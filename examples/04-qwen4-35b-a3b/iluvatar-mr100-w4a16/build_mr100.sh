@@ -56,7 +56,7 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 1
 fi
 
-tmp_dir="$(mktemp -d)"
+tmp_dir="$(mktemp -d "$out_dir/.mr100.XXXXXXXX")"
 cleanup() {
     if [ -n "${tmp_dir:-}" ] && [ -d "$tmp_dir" ]; then
         rm -rf -- "$tmp_dir"
@@ -84,7 +84,8 @@ if [ "$tuned" -eq 0 ]; then
         "$grouped_src" \
         -L/usr/local/corex/lib64 \
         -lcudart \
-        -o "$output"
+        -o "$tmp_dir/reference.so"
+    ln "$tmp_dir/reference.so" "$output"
     exit 0
 fi
 
@@ -104,4 +105,17 @@ clang++ \
     "$tmp_cu" \
     -L/usr/local/corex/lib64 \
     -lcudart \
-    -o "$output"
+    -o "$tmp_dir/tuned.so"
+python3 - "$tmp_dir/tuned.so" "$output" <<'PYTHON'
+import sys
+from pathlib import Path
+from flagmega.io.file_integrity import hash_file, write_json_atomic
+
+source, dest = map(Path, sys.argv[1:])
+stamp = dest.with_suffix(dest.suffix + ".json")
+if stamp.exists() or stamp.is_symlink():
+    raise FileExistsError(stamp)
+digest = hash_file(source)
+dest.hardlink_to(source)
+write_json_atomic(stamp, {"name": dest.name, "sha256": digest, "target": "iluvatar-bi-v150"})
+PYTHON

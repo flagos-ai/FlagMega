@@ -29,14 +29,17 @@ import argparse
 import hashlib
 import json
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
 import jinja2
 
+from flagmega.io.file_integrity import hash_file as sha256_file, write_json_atomic, write_text_atomic
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import BUILD_INPUTS_SCHEMA
+
 _KERNELS_PREFIX = Path("src/flagmega/codegen/triton/kernels")
-BUILD_INPUTS_SCHEMA = "flagmega.mr100-mma-build-inputs/v1"
 BUILD_INPUTS_FILENAME = "build_inputs.json"
 
 
@@ -373,14 +376,6 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def compute_build_input_record(
     repo_root: Path,
     spec: MmaTemplateSpec,
@@ -412,13 +407,17 @@ def can_reuse_built_library(
 ) -> bool:
     if not manifest or manifest.get("schema") != BUILD_INPUTS_SCHEMA:
         return False
-    prev = (manifest.get("targets") or {}).get(expected_record["name"])
+    targets = manifest.get("targets")
+    if not isinstance(targets, Mapping):
+        return False
+    prev = targets.get(expected_record["name"])
     if not isinstance(prev, Mapping):
         return False
     so_path = out_dir / str(expected_record["so_name"])
-    if not so_path.is_file():
+    if so_path.is_symlink() or not so_path.is_file() or not so_path.stat().st_size:
         return False
     for key in (
+        "name",
         "template_rel",
         "template_sha256",
         "context_sha256",
@@ -443,12 +442,6 @@ def _detect_compiler_version(compiler: str = "clang++") -> str:
     return first
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
-    tmp = path.parent / f".{path.name}.tmp"
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
-
-
 def load_build_manifest(manifest_path: Path, *, force: bool = False) -> dict[str, Any]:
     manifest: dict[str, Any] = {"schema": BUILD_INPUTS_SCHEMA, "targets": {}}
     if not manifest_path.is_file():
@@ -461,7 +454,7 @@ def load_build_manifest(manifest_path: Path, *, force: bool = False) -> dict[str
                 f"Corrupt {BUILD_INPUTS_FILENAME} at {manifest_path}; pass --force to rebuild: {exc}"
             ) from exc
         return manifest
-    if isinstance(loaded, dict) and loaded.get("schema") == BUILD_INPUTS_SCHEMA:
+    if isinstance(loaded, dict) and loaded.get("schema") == BUILD_INPUTS_SCHEMA and isinstance(loaded.get("targets"), dict):
         return {"schema": BUILD_INPUTS_SCHEMA, "targets": dict(loaded.get("targets") or {})}
     if not force:
         raise RuntimeError(f"Unsupported {BUILD_INPUTS_FILENAME} schema in {manifest_path}; pass --force.")
@@ -496,7 +489,7 @@ def main() -> None:
     for spec in selected:
         out_cu = out_dir / spec.cu_name
         src = render_mma_target(repo_root, spec)
-        _atomic_write_text(out_cu, src)
+        write_text_atomic(out_cu, src)
         rendered_entries.append((spec, out_cu, src))
     print(f"Rendered {len(rendered_entries)} FlagMega MR100 Jinja templates into {out_dir}")
 
@@ -530,21 +523,19 @@ def main() -> None:
         if not args.force and can_reuse_built_library(out_dir, record, manifest):
             reused += 1
             continue
-        tmp_so = out_dir / f".{spec.so_name}.tmp"
-        try:
+        with tempfile.TemporaryDirectory(dir=out_dir) as staging:
+            tmp_so = Path(staging) / spec.so_name
             subprocess.run([*flags, str(out_cu), "-o", str(tmp_so)], check=True)
+            if not tmp_so.is_file() or not tmp_so.stat().st_size:
+                raise RuntimeError(f"Compiler produced no library for {spec.name}")
+            record["so_sha256"] = sha256_file(tmp_so)
             tmp_so.replace(out_so)
-        except Exception:
-            if tmp_so.exists():
-                tmp_so.unlink()
-            raise
-        record["so_sha256"] = sha256_file(out_so)
         manifest["targets"][spec.name] = record
-        _atomic_write_text(manifest_path, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        write_json_atomic(manifest_path, manifest)
         compiled += 1
 
     if compiled == 0 and not manifest_path.is_file():
-        _atomic_write_text(manifest_path, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        write_json_atomic(manifest_path, manifest)
     print(
         f"MR100 Jinja build complete in {out_dir}: "
         f"{compiled} compiled, {reused} reused (verified via {BUILD_INPUTS_FILENAME})"

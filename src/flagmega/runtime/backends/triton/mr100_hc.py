@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from os import PathLike
 from pathlib import Path
 
-from flagmega.abi.programs import g32_decode
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import CALLS
 from flagmega.runtime.entries.tensor_abi import _torch
 
 from .mr100 import (
@@ -143,7 +143,7 @@ _CHAIN_TEMPLATES: tuple[_ChainTemplate, ...] = (
             _st(9, "n20.vectorized.compute", 32),
             _st(10, "n22.vectorized.compute", 32),
             _st(11, "n24", 16),
-            _st(12, g32_decode.LINEAR_ATTN_HC_MIXED_PROPAGATED_CAST, 16),
+            _st(12, CALLS["LINEAR_ATTN_HC_MIXED_PROPAGATED_CAST"], 16),
         ),
         ws_in0_local=33536,
         ws_in1_local=0,
@@ -177,7 +177,7 @@ _CHAIN_TEMPLATES: tuple[_ChainTemplate, ...] = (
             _st(37, "n66.vectorized.compute", 32),
             _st(38, "n68", 16),
             _st(39, "n71.vectorized.compute", 16),
-            _st(40, g32_decode.LINEAR_MLP_HC_MIXED, 8),
+            _st(40, CALLS["LINEAR_MLP_HC_MIXED"], 8),
         ),
         ws_in0_local=86016,
         ws_in1_local=0,
@@ -193,7 +193,7 @@ _CHAIN_TEMPLATES: tuple[_ChainTemplate, ...] = (
             _st(85, "n186.vectorized.compute", 32),
             _st(86, "n188.vectorized.compute", 32),
             _st(87, "n190", 16),
-            _st(88, g32_decode.QSA_ATTN_HC_MIXED_PROPAGATED_CAST, 16),
+            _st(88, CALLS["QSA_ATTN_HC_MIXED_PROPAGATED_CAST"], 16),
         ),
         ws_in0_local=33024,
         ws_in1_local=0,
@@ -227,7 +227,7 @@ _CHAIN_TEMPLATES: tuple[_ChainTemplate, ...] = (
             _st(132, "n268.vectorized.compute", 32),
             _st(133, "n270", 16),
             _st(134, "n273.vectorized.compute", 16),
-            _st(135, g32_decode.QSA_MLP_HC_MIXED, 8),
+            _st(135, CALLS["QSA_MLP_HC_MIXED"], 8),
         ),
         ws_in0_local=78336,
         ws_in1_local=768,

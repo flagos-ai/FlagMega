@@ -13,14 +13,14 @@ against the live `rdata` buffer at prepare time before any launch is wrapped.
 from __future__ import annotations
 
 import ctypes
-import hashlib
 import json
 import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from flagmega.abi.programs import g32_decode
+from flagmega.io.file_integrity import hash_file
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import ARTIFACT_SHA256, DECODE_HASH
 
 from . import common as _common
 
@@ -42,7 +42,7 @@ _resolve_device = _common._resolve_device
 _resolve_stream = _common._resolve_stream
 
 _EXPECTED_KERNEL_COUNT = 2534
-_EXPECTED_SEMANTIC_HASH = "48a88ed6512ee968631143efa7c7d232b9ce8515df51d52ef1330a6f3c4866f5"
+_EXPECTED_SEMANTIC_HASH = DECODE_HASH
 _EXPECTED_SIG_LEN = 22
 _RDATA_ROOT = 18
 _WS_ROOT = 19
@@ -92,14 +92,6 @@ class _CompactOp:
     rdata_off: int
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _load_and_validate_compact_meta(meta_path: Path, bin_path: Path) -> dict[str, object]:
     if not meta_path.is_file():
         raise FileNotFoundError(f"Missing compact_w8a16 metadata: {meta_path}")
@@ -120,13 +112,15 @@ def _load_and_validate_compact_meta(meta_path: Path, bin_path: Path) -> dict[str
     expected_sha = meta.get("bin_sha256")
     if not isinstance(expected_sha, str) or len(expected_sha) != 64:
         raise ValueError(f"Invalid bin_sha256 in {meta_path}: {expected_sha!r}")
-    actual_sha = _sha256_file(bin_path)
+    actual_sha = hash_file(bin_path)
     if actual_sha != expected_sha:
         raise ValueError(
             f"compact_w8a16.bin SHA-256 mismatch for {bin_path}: expected {expected_sha}, got {actual_sha}"
         )
-    if meta.get("artifact_sha256") != g32_decode.ARTIFACT_SHA256:
+    if meta.get("artifact_sha256") != ARTIFACT_SHA256:
         raise ValueError("compact_w8a16 artifact_sha256 mismatch")
+    if meta.get("quantization", "w8a16_g128") != "w8a16_g128":
+        raise ValueError("Invalid compact projection quantization")
     return meta
 
 

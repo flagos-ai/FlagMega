@@ -15,7 +15,7 @@ from os import PathLike
 from pathlib import Path
 from typing import NamedTuple
 
-from flagmega.abi.programs import g32_decode
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import CALLS, PREFILL_HASH
 from flagmega.runtime.entries.tensor_abi import _torch
 
 from . import mr100 as _mr100
@@ -38,7 +38,7 @@ _EXPECTED_KERNEL_COUNT, _PREFILL_TOKENS, _PROGRAM_SHA256 = (
 )
 _CudaBuffer, _RAW_POOL_DTYPES = _mr100_qsa._CudaBuffer, _mr100_qsa._RAW_POOL_DTYPES
 
-_EXPECTED_SEMANTIC_HASH = "06ca302995d1afa3c613f24558684d246cd5e5589f699cfbe5cdf5759380074a"
+_EXPECTED_SEMANTIC_HASH = PREFILL_HASH
 _EXPECTED_NUM_WARPS, _SCRATCH_BUDGET_BYTES = 4, 500 * 1024 * 1024
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 _INCOMPATIBLE_RUNTIME_ATTRS = ("_frozen_native", "_diagnostic_resources", "_expert_bank", "_program_dag")
@@ -47,7 +47,7 @@ _STATE0_ROOT, _STATE1_ROOT, _KV_ROOT, _SEQ_ROOT, _BT_ROOT = 1, 2, 3, 6, 7
 _RDATA_ROOT, _WS_ROOT, _OFFSETS_ROOT, _TOKENS_ROOT = 18, 19, 21, 22
 
 # GDN (#22) exact fused contract (cfg=1).
-_GDN_ENTRY_SYMBOL, _GDN_EXPECTED_CALL = "flagmega_main_program_22", g32_decode.LINEAR_RECURRENT
+_GDN_ENTRY_SYMBOL, _GDN_EXPECTED_CALL = "flagmega_main_program_22", CALLS["LINEAR_RECURRENT"]
 _GDN_CFG, _GDN_NUM_LAYERS, _GDN_MIN_OFFSET_TABLE_LEN, _GDN_EXPECTED_GRID = 1, 30, 150, (32, 1, 1)
 _GDN_STATE_LAYER_BYTES, _GDN_MIN_SCRATCH_BYTES = 2097152, 67633152  # 32*128*128*4; q4_gdn_scratch_bytes(2048)
 _GDN_SIG_NAMES = {
@@ -76,7 +76,7 @@ _GDN_WS_SLICES = (
 )
 
 # QSA (#131) exact fused contract (8-head scratch launch, max_ctas=64).
-_QSA_ENTRY_SYMBOL, _QSA_EXPECTED_CALL = "flagmega_main_program_131", g32_decode.QSA_ATTENTION
+_QSA_ENTRY_SYMBOL, _QSA_EXPECTED_CALL = "flagmega_main_program_131", CALLS["QSA_ATTENTION"]
 _QSA_NUM_LAYERS, _QSA_NUM_Q_HEADS, _QSA_NUM_KV_HEADS = 10, 16, 2
 _QSA_HEAD_DIM, _QSA_BLOCK_SIZE, _QSA_NUM_SLOTS, _QSA_SLOT_STRIDE = 256, 256, 2051, 2052
 _QSA_EXPECTED_GRID, _QSA_MAX_CTAS = (_PREFILL_TOKENS * _QSA_NUM_Q_HEADS, 1, 1), 64

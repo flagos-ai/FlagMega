@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from os import PathLike
 from pathlib import Path
 
-from flagmega.abi.programs import g32_decode
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import CALLS
 
 from . import common as _common
 from . import score49 as _score49
@@ -202,7 +202,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     6: _EntrySpec(
         entry_id=6,
         entry_symbol="flagmega_main_program_6",
-        expected_call=g32_decode.LINEAR_ATTN_HC_DOWN_VECTORIZED_COMPUTE,
+        expected_call=CALLS["LINEAR_ATTN_HC_DOWN_VECTORIZED_COMPUTE"],
         kind=_KIND_LINEAR,
         grid=(33, 1, 1),
         K=8192,
@@ -216,7 +216,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     8: _EntrySpec(
         entry_id=8,
         entry_symbol="flagmega_main_program_8",
-        expected_call=g32_decode.LINEAR_ATTN_HC_UP_VECTORIZED_COMPUTE,
+        expected_call=CALLS["LINEAR_ATTN_HC_UP_VECTORIZED_COMPUTE"],
         kind=_KIND_LINEAR,
         grid=(128, 1, 1),
         K=256,
@@ -230,7 +230,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     13: _EntrySpec(
         entry_id=13,
         entry_symbol="flagmega_main_program_13",
-        expected_call=g32_decode.LINEAR_QKVZ_VECTORIZED_COMPUTE,
+        expected_call=CALLS["LINEAR_QKVZ_VECTORIZED_COMPUTE"],
         kind=_KIND_LINEAR,
         grid=(192, 1, 1),
         K=2048,
@@ -244,7 +244,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     21: _EntrySpec(
         entry_id=21,
         entry_symbol="flagmega_main_program_21",
-        expected_call=g32_decode.LINEAR_ATTENTION_OUTPUT_VECTORIZED_COMPUTE,
+        expected_call=CALLS["LINEAR_ATTENTION_OUTPUT_VECTORIZED_COMPUTE"],
         kind=_KIND_LINEAR,
         grid=(32, 1, 1),
         K=4096,
@@ -258,7 +258,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     28: _EntrySpec(
         entry_id=28,
         entry_symbol="flagmega_main_program_28",
-        expected_call=g32_decode.LINEAR_MLP_HC_DOWN_VECTORIZED_COMPUTE,
+        expected_call=CALLS["LINEAR_MLP_HC_DOWN_VECTORIZED_COMPUTE"],
         kind=_KIND_LINEAR,
         grid=(33, 1, 1),
         K=8192,
@@ -272,7 +272,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     35: _EntrySpec(
         entry_id=35,
         entry_symbol="flagmega_main_program_35",
-        expected_call=g32_decode.LINEAR_MLP_HC_UP_VECTORIZED_COMPUTE,
+        expected_call=CALLS["LINEAR_MLP_HC_UP_VECTORIZED_COMPUTE"],
         kind=_KIND_LINEAR,
         grid=(128, 1, 1),
         K=256,
@@ -287,7 +287,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     82: _EntrySpec(
         entry_id=82,
         entry_symbol="flagmega_main_program_82",
-        expected_call=g32_decode.QSA_ATTN_HC_DOWN_VECTORIZED_COMPUTE,
+        expected_call=CALLS["QSA_ATTN_HC_DOWN_VECTORIZED_COMPUTE"],
         kind=_KIND_QSA,
         grid=(33, 1, 1),
         K=8192,
@@ -301,7 +301,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     84: _EntrySpec(
         entry_id=84,
         entry_symbol="flagmega_main_program_84",
-        expected_call=g32_decode.QSA_ATTN_HC_UP_VECTORIZED_COMPUTE,
+        expected_call=CALLS["QSA_ATTN_HC_UP_VECTORIZED_COMPUTE"],
         kind=_KIND_QSA,
         grid=(128, 1, 1),
         K=256,
@@ -315,7 +315,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     89: _EntrySpec(
         entry_id=89,
         entry_symbol="flagmega_main_program_89",
-        expected_call=g32_decode.QSA_RAW_KEY_VECTORIZED_COMPUTE,
+        expected_call=CALLS["QSA_RAW_KEY_VECTORIZED_COMPUTE"],
         kind=_KIND_QSA,
         grid=(2, 1, 1),
         K=2048,
@@ -329,7 +329,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     91: _EntrySpec(
         entry_id=91,
         entry_symbol="flagmega_main_program_91",
-        expected_call=g32_decode.QSA_INDEX_QUERY_VECTORIZED_COMPUTE,
+        expected_call=CALLS["QSA_INDEX_QUERY_VECTORIZED_COMPUTE"],
         kind=_KIND_QSA,
         grid=(8, 1, 1),
         K=2048,
@@ -343,7 +343,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     96: _EntrySpec(
         entry_id=96,
         entry_symbol="flagmega_main_program_96",
-        expected_call=g32_decode.QSA_KEY_VECTORIZED_COMPUTE,
+        expected_call=CALLS["QSA_KEY_VECTORIZED_COMPUTE"],
         kind=_KIND_QSA,
         grid=(8, 1, 1),
         K=2048,
@@ -357,7 +357,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     101: _EntrySpec(
         entry_id=101,
         entry_symbol="flagmega_main_program_101",
-        expected_call=g32_decode.QSA_VALUE_VECTORIZED_COMPUTE,
+        expected_call=CALLS["QSA_VALUE_VECTORIZED_COMPUTE"],
         kind=_KIND_QSA,
         grid=(8, 1, 1),
         K=2048,
@@ -371,7 +371,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     103: _EntrySpec(
         entry_id=103,
         entry_symbol="flagmega_main_program_103",
-        expected_call=g32_decode.QSA_QG_VECTORIZED_COMPUTE,
+        expected_call=CALLS["QSA_QG_VECTORIZED_COMPUTE"],
         kind=_KIND_QSA,
         grid=(128, 1, 1),
         K=2048,
@@ -385,7 +385,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     116: _EntrySpec(
         entry_id=116,
         entry_symbol="flagmega_main_program_116",
-        expected_call=g32_decode.QSA_ATTENTION_OUTPUT_VECTORIZED_COMPUTE,
+        expected_call=CALLS["QSA_ATTENTION_OUTPUT_VECTORIZED_COMPUTE"],
         kind=_KIND_QSA,
         grid=(32, 1, 1),
         K=4096,
@@ -399,7 +399,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     123: _EntrySpec(
         entry_id=123,
         entry_symbol="flagmega_main_program_123",
-        expected_call=g32_decode.QSA_MLP_HC_DOWN_VECTORIZED_COMPUTE,
+        expected_call=CALLS["QSA_MLP_HC_DOWN_VECTORIZED_COMPUTE"],
         kind=_KIND_QSA,
         grid=(33, 1, 1),
         K=8192,
@@ -413,7 +413,7 @@ _ENTRY_SPECS: dict[int, _EntrySpec] = {
     130: _EntrySpec(
         entry_id=130,
         entry_symbol="flagmega_main_program_130",
-        expected_call=g32_decode.QSA_MLP_HC_UP_VECTORIZED_COMPUTE,
+        expected_call=CALLS["QSA_MLP_HC_UP_VECTORIZED_COMPUTE"],
         kind=_KIND_QSA,
         grid=(128, 1, 1),
         K=256,

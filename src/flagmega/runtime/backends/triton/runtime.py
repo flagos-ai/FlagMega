@@ -98,6 +98,10 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
             return self._prepared[0].resource_report
         return tuple(prepared.resource_report for prepared in self._prepared)
 
+    @property
+    def required_prefill_chunk_size(self) -> int | None:
+        return getattr(getattr(self, "_mr100_native", None), "required_prefill_chunk_size", None)
+
     def _kernel_launch_specs(self) -> tuple[dict[str, object], ...]:
         """Per-kernel (dynamic_argument_indices, grid) for each entry in
         self.kernels, in launch order.

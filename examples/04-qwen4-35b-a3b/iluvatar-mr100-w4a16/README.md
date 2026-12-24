@@ -2,7 +2,7 @@
 
 You will build and run the full 40-layer Qwen4-35B-A3B W4A16 dual-bucket FlagMega artifact on a single **Iluvatar MR-V100 32 GiB (`iluvatar-bi-v150` / `ivcore11`)** GPU using **100% FlagMega Jinja2-generated operators** (zero hand-written standalone `.cu` sources added), supporting both single-sequence (`B=1`) and true batched CUDA-Graph (`B=2`) execution.
 
-- **Time:** ~2 min to compile the 14 pure-Jinja MR100 libraries and `tuned.so` (reused in <1 s on subsequent runs via `build_inputs.json`), ~30 s to pack lossless compact W8A16 decode weights, and ~2–3 min per 4×(4096+1024) formal benchmark run.
+- **Time:** ~2 min to compile the 14 pure-Jinja MR100 libraries and `tuned.so` (the 14 MMA libraries support reuse via `build_inputs.json`), ~30 s to pack lossless compact W8A16 decode weights, and ~2–3 min per 4×(4096+1024) formal benchmark run.
 
 ## Prerequisites
 
@@ -74,7 +74,16 @@ done
 
 ### 2. Reproduce the inputs and build the native libraries
 
-The opt-in runtime accepts only the artifact manifest SHA-256 below. A compiler or input change can produce a different manifest. In that case use the default path and validate a new binding before enabling MMA. The 14 MMA libraries use input and binary digests in `build_inputs.json`. The reference and tuned builds refuse to overwrite an existing output.
+The opt-in runtime requires the current artifact manifest SHA-256
+`7b7b2db535c8fddf1917ff0208d8cd77e4e62979deb3ca0fbe8f5121630d2bbd`.
+The upstream change to shared constant recipe names changed the bucket hashes.
+Recompile the artifact and repack the compact weights for this revision. A compiler or input change can produce a different manifest. In that case use the default path and validate a new binding before enabling MMA. The 14 MMA libraries use input and binary digests in `build_inputs.json`. The reference and tuned builds refuse to overwrite an existing output.
+Start with a fresh output directory when upgrading. Keep `tuned.so.json` and
+`build_inputs.json` alongside the libraries. The MMA loader checks all 14
+library hashes and the tuned library receipt before loading native code.
+These checks detect corruption in a trusted local build. Only use trusted
+artifacts and libraries. The compact image has its own SHA-256 and W8A16
+group-128 metadata. The example is source-only and publishes no serving package.
 
 Restore the exact prompt token sequences from the recorded runs. The checks below use an absolute `OUT_DIR` and a local `TOKENIZER` for the text smoke test.
 
@@ -104,13 +113,41 @@ python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py \
 The 14 pure-Jinja `.so` libraries produced in `$OUT_DIR` are:
 `dense_mma.so`, `moe_mma.so`, `compact_gemv_mma.so`, `shared_mma.so`, `decmoe_packed.so`, `qsa_prefill_mma.so`, `score_flash.so`, `gdn_prefill_mma.so`, `prefill_turbo.so`, `decfuse_mma.so`, `decfast_mma.so`, `hc_prefill_mma.so`, `decgdn.so`, and `rope.so`.
 
+### Experimental binding scope
+
+The manifest digest and ordered call identities live in the MR100 adapter's
+`bindings.json`. B=2 requires exclusive access to this backend. It temporarily
+rebinds workspace arguments and restores them after each paired launch.
+A reusable backend would need a compiler-emitted typed launch plan identifying
+operations, argument roles, layouts, and mutable per-sequence roots.
+
+Only full 2,048-token chunks use packed native prefill. Smaller prompts and
+the remaining tokens of a longer prompt use the compatible single-token decode
+bucket. This also applies to warmup. A direct short launch of a packed
+projection fails before dispatch to the original layout. Long partial tails
+can take longer because each remaining token requires a decode step.
+
+To check tail handling on the device, compare the final logits of
+`prefill(ids)` against a replay after resetting the backend. For a two-token
+prompt, append each token separately. For 2,050 tokens, prefill the same
+2,048-token prefix and append the last two tokens separately. This isolates
+tail handling from numerical differences between full prefill and decode.
+
 ## Numerical Contracts & Parity Scope
 
 | Mode | CLI flags | Recorded `numerical_contract` | Numerical behavior & verified parity |
 | --- | --- | --- | --- |
 | Default non-MMA (reference) | *(no `--mr100-mma`)* | `qwen4-gguf-w4a16-g32` | Preserves the exact default FlagMega Triton / R43 reference path (`16/16` bit-exact smoke verified on `4096-1`, `c95ed8c2f471`). |
-| Opt-in MMA (strict FP32 routed MoE) | `--mr100-tuned-lib ... --mr100-extra-libs-dir ... --mr100-mma --mr100-strict-fp32-moe` | `qwen4-gguf-w4a16-g32` | Keeps FP32 per-route MoE down-projection outputs while using Tensor-Core BF16 MMA GEMV/attention; 4 tie-break tokens differ at steps 1–4 on synthetic random `4096-1` (`60/64` R43 match, `finite_logits=true`). |
+| Opt-in MMA (strict FP32 routed MoE) | `--mr100-tuned-lib ... --mr100-extra-libs-dir ... --mr100-mma --mr100-strict-fp32-moe` | `qwen4-gguf-w4a16-g32+fp32-routed-moe` | Prefill, B=1 and B=2 preserve each routed down-projection accumulator in FP32 through weighting. The final combined result is BF16. |
 | Opt-in MMA (default BF16 routed MoE) | `--mr100-tuned-lib ... --mr100-extra-libs-dir ... --mr100-mma` | `qwen4-gguf-w4a16-g32+bf16-routed-moe` | Halves the byte width of per-route MoE outputs via BF16 per-route outputs into the fused routed-sum kernel. Matches `1020/1024` R43 tokens on synthetic random `4096-1`, matches True B=2 **1024/1024 bit-for-bit** on both sequences. |
+
+The following device check distinguishes the two route precisions using an
+exact halfway case for both shared and distinct expert IDs. It checks every
+output column in the B=1 and B=2 fused decode kernels.
+
+```bash
+python tests/mr100/check_route_precision.py --lib-dir "$OUT_DIR"
+```
 
 ## Run Commands
 
@@ -133,20 +170,37 @@ python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py --artifact "$ARTIFA
 python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py --artifact "$ARTIFACT" --ids-file "$IDS_4096" --max-new-tokens 16 --ignore-eos --repeat 1
 ```
 
-For strict parity checks, pass `--ref-dir DIR` to `run_b2.py`. Supply one
-`<prompt-stem>-1.json` per input in DIR, containing a JSON token array or an
-object with an `output_ids` array. Each must contain exactly `--max-new-tokens`
-IDs. Missing references and mismatches on either sequence fail the run before
-the report is replaced. Without this option, the runner checks finite logits
-and records tokens for later comparison. Keep reports outside artifact,
-tokenizer and reference directories. Use a `.jsonl` name inside the library directory.
+### Reproduce B=2 parity from the tracked standalone logs
+
+Run from the repository root after the build and input extraction above.
+The tracked references use the default BF16 routed mode. A strict FP32
+comparison requires fresh standalone logs generated with the same flag.
+
+```bash
+EXAMPLE=examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16
+REF_DIR="$OUT_DIR/refs"
+mkdir -p "$REF_DIR"
+for name in 4096 reading32; do
+  head -n 1 "$EXAMPLE/benchmark/b1_$name.jsonl" > "$REF_DIR/$name-1.json"
+done
+python "$EXAMPLE/run_b2.py" --artifact "$ARTIFACT" --lib-dir "$OUT_DIR" \
+  --ids-0 "$IDS_4096" --ids-1 "$IDS_READING32" --max-new-tokens 1024 \
+  --repeat 2 --ref-dir "$REF_DIR" --jsonl-out "$OUT_DIR/b2_parity.jsonl"
+```
+
+Each `<prompt-stem>-1.json` may contain a standalone `token_ids` record,
+an `output_ids` record or an array of exactly `--max-new-tokens` IDs. A missing
+reference or any mismatch fails the run before the report is replaced.
+Without `--ref-dir`, the runner checks finite logits and records the tokens.
+Keep reports outside artifact, tokenizer and reference directories. Use a
+`.jsonl` filename inside the library directory.
 
 ## Measured Performance on MR100 (`4096+1024`)
 
 - **Boundary** — Host-visible CUDA-Graph greedy decode on 4096-1 (4096 prompt tokens + 1024 output tokens = 1023 decode intervals, --ignore-eos), warm median over runs 1-3 using the 14-library pure-Jinja MMA bundle.
-- **Runner snapshot** — `96e89f5` for the 4096+1024 runs. Short FP32 MoE and default smoke results come from the earlier handoff snapshot `1d26ca0`. No matched comparison is available for the 16-token cold smoke.
+- **Runner snapshot** — `96e89f5` for the 4096+1024 runs. The legacy strict-flag and default smoke results come from the earlier handoff snapshot `1d26ca0`. No matched comparison is available for the 16-token cold smoke.
 - **GGUF SHA-256** — `30839c0b677fedfca94c754e36ff3f9112597cb33b8218018b5a12be53cc0620` for the converted checkpoint.
-- **Artifact manifest SHA-256:** `75d0d3f85bc0fee5548a55670d6c903857d77a801d1f4f34f7cb4901c73e602b` (`Iluvatar MR-V100 32 GiB`, `0000:35:00.0`, CoreX `5.0.0`, PyTorch `2.10.0+corex.5.0.0`, FlagTree `0.7.1a2+iluvatar3.6`, `FLAGMEGA_QKV_PIPELINE=0`, `FLAGMEGA_QWEN4_MAX_CONTEXT=5120`, 0 added raw `.cu` files).
+- **Historical benchmark artifact manifest SHA-256:** `75d0d3f85bc0fee5548a55670d6c903857d77a801d1f4f34f7cb4901c73e602b` (`Iluvatar MR-V100 32 GiB`, `0000:35:00.0`, CoreX `5.0.0`, PyTorch `2.10.0+corex.5.0.0`, FlagTree `0.7.1a2+iluvatar3.6`, `FLAGMEGA_QKV_PIPELINE=0`, `FLAGMEGA_QWEN4_MAX_CONTEXT=5120`, 0 added raw `.cu` files).
 - **Summary and figure** [`benchmark/mr100-qwen4-w4a16-bench.json`](benchmark/mr100-qwen4-w4a16-bench.json) and [`figures/mr100-qwen4-throughput.svg`](figures/mr100-qwen4-throughput.svg). Re-render the provenance-bound LF SVG from the repository root with:
 
 ```bash
@@ -157,7 +211,11 @@ python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/figures/render_figures.py
 
 ### Recorded runs
 
-The [4096-1](benchmark/b1_4096.jsonl), [reading32](benchmark/b1_reading32.jsonl), [paired](benchmark/b2_pair.jsonl), [strict](benchmark/b1_strict_fp32.jsonl) and [default](benchmark/b1_default_non_mma.jsonl) logs provide the original measurements. The benchmark summary records each file digest. Final logits were finite. The B=1 native adapter counts fallback calls, including calls outside its 2048-token specialization. The paired runner records graph replays cumulatively.
+The historical `b1_strict_fp32` label records the requested flag on the old
+runner. Those kernels rounded route outputs to BF16. The two legacy rows
+cannot establish accuracy or performance for the corrected FP32 mode.
+
+The [4096-1](benchmark/b1_4096.jsonl), [reading32](benchmark/b1_reading32.jsonl), [paired](benchmark/b2_pair.jsonl), [legacy strict flag](benchmark/b1_strict_fp32.jsonl) and [default](benchmark/b1_default_non_mma.jsonl) logs provide the original measurements. The benchmark summary records each file digest. Final logits were finite. The B=1 native adapter counts fallback calls, including calls outside its 2048-token specialization. The paired runner records graph replays cumulatively.
 
 Times below use host wall time. Step latency reports mean, median and p95 in milliseconds. B=2 throughput counts both sequences. Hashes cover comma-separated output IDs.
 

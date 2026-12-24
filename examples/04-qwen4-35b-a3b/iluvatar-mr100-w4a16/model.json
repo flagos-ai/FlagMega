@@ -25,11 +25,7 @@
     "boundary": "Host-visible CUDA-Graph greedy decode on 4096-1 (4096 prompt tokens + 1024 output tokens = 1023 decode intervals, --ignore-eos), warm median over runs 1-3 using the 14-library pure-Jinja MMA bundle.",
     "flagtree_ref": "0.7.1a2+iluvatar3.6",
     "workload": "4096+1024 (B=1)",
-    "baseline": {
-      "name": "Default cold smoke (4096+16, different workload)",
-      "value": "18.39",
-      "speedup": "No matched comparison"
-    },
+    "baseline": null,
     "note": "Runner snapshot `96e89f5`. The shorter non-MMA cold smoke and older measurements are listed separately in the README."
   },
   "commands": {

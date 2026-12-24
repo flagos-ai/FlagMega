@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from os import PathLike
 from pathlib import Path
 
-from flagmega.abi.programs import g32_decode
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import CALLS, DECODE_HASH
 
 __all__ = ("DecGdnStats", "install_decgdn")
 
@@ -48,9 +48,9 @@ _EXPECTED_SCHEMA = "flagmega.kernel-programs/v6-structured"
 _EXPECTED_PLATFORM = "iluvatar-bi-v150"
 _EXPECTED_DEVICE_PREFIX = "Iluvatar MR-V100"
 _EXPECTED_KERNEL_COUNT = 2534
-_EXPECTED_SEMANTIC_HASH = "48a88ed6512ee968631143efa7c7d232b9ce8515df51d52ef1330a6f3c4866f5"
+_EXPECTED_SEMANTIC_HASH = DECODE_HASH
 _ENTRY_SYMBOL = "flagmega_main_program_15"
-_EXPECTED_CALL = g32_decode.LINEAR_RECURRENT
+_EXPECTED_CALL = CALLS["LINEAR_RECURRENT"]
 _EXPECTED_GRID = (32, 1, 1)
 _EXPECTED_NUM_WARPS = 4
 _EXPECTED_SIG_LEN = 22

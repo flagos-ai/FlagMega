@@ -19,7 +19,7 @@
     "source": "package",
     "template_id": "backends",
     "sha256": "e402651ccb10a784c9c636ac5655def7661114c82e98485bc3121182ca4e3ecf",
-    "renderer_sha256": "3c51f0dd67911489a63410c40524964453d54f0181821e4e4aeb934ee0e5cbb6"
+    "renderer_sha256": "f1de90a788607eb08988c2a8057d29238cb46e23ce794c4a38f7f7ab75e8bf6b"
   },
   "scenarios": [
     "B=1 4096-1 (4096+1024)",

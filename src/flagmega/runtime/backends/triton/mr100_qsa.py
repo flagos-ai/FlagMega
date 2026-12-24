@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
 
-from flagmega.abi.programs import g32_decode
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import CALLS, DECODE_HASH
 from flagmega.runtime.entries.tensor_abi import _torch
 
 from .mr100 import (
@@ -61,7 +61,7 @@ __all__ = (
 )
 
 QSA_DECODE_KERNEL_COUNT = 2534
-_EXPECTED_SEMANTIC_HASH = "48a88ed6512ee968631143efa7c7d232b9ce8515df51d52ef1330a6f3c4866f5"
+_EXPECTED_SEMANTIC_HASH = DECODE_HASH
 _EXPECTED_NUM_WARPS = 4
 
 _NUM_LAYERS = 10
@@ -223,7 +223,7 @@ _IDX_SPEC = _OpSpec(
     name="idx",
     c_symbol="q4_idx",
     entry_symbol="flagmega_main_program_95_qsa_0",
-    expected_call=g32_decode.QSA_QSA_INDICES,
+    expected_call=CALLS["QSA_QSA_INDICES"],
     expected_grid=(1, 1, 1),
     ws_slices=_IDX_WS_SLICES,
 )
@@ -231,7 +231,7 @@ _PV_SPEC = _OpSpec(
     name="pv",
     c_symbol="q4_pv",
     entry_symbol="flagmega_main_program_108_pv",
-    expected_call=g32_decode.QSA_ATTENTION,
+    expected_call=CALLS["QSA_ATTENTION"],
     expected_grid=(_NUM_Q_HEADS * _NUM_TILES * 2, 1, 1),
     ws_slices=_PV_WS_SLICES,
 )

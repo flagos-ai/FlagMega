@@ -11,8 +11,11 @@ a loaded `ArtifactBackend` (`mma=True`):
     topological order, dispatching weight-heavy projections and paired stateful ops to
     FlagMega Jinja B=2 kernels while stateful per-sequence fallback ops run independently
     on `(ws_0, state_0)` and `(ws_1, state_1)`.
-  - Captures CUDA Graphs keyed by the live buffer pointer tuple (safe across any mix
-    of odd/even prompt lengths and dynamic buffer reallocations).
+  - Captures CUDA Graphs over the pinned artifact's fixed workspace and cache addresses.
+
+This experiment requires exclusive access to the prepared backend. Its positional
+bindings and argument swaps must stay local until a compiler-emitted typed launch
+plan describes per-sequence roots and operations for a reusable runtime.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from . import compact_gemv, decfast, dg68, gemv61, moe57, score49
 from . import decfuse as _decfuse
 
 _STATE1_ROOT = 2
@@ -214,13 +218,15 @@ def _bind_b2_symbols(
     decfast_cdll: ctypes.CDLL | None,
     hc_cdll: ctypes.CDLL | None,
     decgdn_cdll: ctypes.CDLL | None,
+    strict_routes: bool,
 ) -> dict[str, Any]:
     vp, ci, i32, i64 = ctypes.c_void_p, ctypes.c_int, ctypes.c_int32, ctypes.c_int64
+    down_sum = "fm_dec_down_sum_b2_fp32" if strict_routes else "fm_dec_down_sum_b2"
     fns: dict[str, Any] = {
         "compact_b2": _bind_optional(compact_cdll, "q4_compact_gemv_b2", [ci, ci] + [vp] * 7 + [ci]),
         "bf16_mma": _bind_optional(compact_cdll, "q4_bf16_gemv_mma", [ci, ci, ci, ci] + [vp] * 6),
         "moe_gate_b2": _bind_optional(decmoe_cdll, "fm_dec_gate_b2", [ci, ci] + [vp] * 9),
-        "moe_down_sum_b2": _bind_optional(decmoe_cdll, "fm_dec_down_sum_b2", [ci, ci] + [vp] * 10),
+        "moe_down_sum_b2": _bind_optional(decmoe_cdll, down_sum, [ci, ci] + [vp] * 10),
         "moe_shared_down_b2": _bind_optional(decmoe_cdll, "fm_dec_shared_down_b2", [ci] + [vp] * 6),
         "router_gemv_b2": _bind_optional(decfast_cdll, "q4_router_gemv_f32_b2", [vp] * 6),
         "router_topk8_b2": _bind_optional(decfast_cdll, "q4_router_topk8_b2", [vp] * 7),
@@ -240,28 +246,30 @@ def _bind_b2_symbols(
     return fns
 
 
-def _discover_cdlls(prepared: Any) -> tuple[Any, Any, Any, Any, Any, Any]:
+def _discover_cdlls(prepared: Any) -> tuple[Any, Any, Any, Any, Any, Any, bool]:
+    from ..mr100_hc import _HcLaunchPeer
+
     compact_cdll = decmoe_cdll = decfuse_cdll = decfast_cdll = hc_cdll = decgdn_cdll = None
     for peer in prepared:
-        cname = type(peer).__name__
-        if cname == "_CompactLaunchPeer" and compact_cdll is None:
+        if isinstance(peer, compact_gemv._CompactLaunchPeer) and compact_cdll is None:
             compact_cdll = peer._adapter._cdll
-        elif cname == "_MoeLaunchPeer" and decmoe_cdll is None:
+        elif isinstance(peer, moe57._MoeLaunchPeer) and decmoe_cdll is None:
             decmoe_cdll = peer._adapter._cdll
-        elif cname == "_DecFuseLaunchPeer" and decfuse_cdll is None:
+            strict_routes = peer._adapter.strict_routes
+        elif isinstance(peer, _decfuse._DecFuseLaunchPeer) and decfuse_cdll is None:
             decfuse_cdll = peer._adapter._cdll
-        elif cname == "_DecFastLaunchPeer" and decfast_cdll is None:
+        elif isinstance(peer, decfast._DecFastLaunchPeer) and decfast_cdll is None:
             decfast_cdll = peer._adapter._cdll
-        elif cname == "_HcLaunchPeer" and hc_cdll is None:
+        elif isinstance(peer, _HcLaunchPeer) and hc_cdll is None:
             hc_cdll = peer._adapter._library.cdll
-        elif cname == "_DecGdnLaunchPeer" and decgdn_cdll is None:
+        elif isinstance(peer, dg68._DecGdnLaunchPeer) and decgdn_cdll is None:
             decgdn_cdll = peer._adapter._cdll
     if compact_cdll is None or decmoe_cdll is None:
         raise RuntimeError(
             "MR100BatchedDecodeRunner requires MR100 MMA decode adapters "
             "(compact_gemv_mma.so + decmoe_packed.so) to be active."
         )
-    return compact_cdll, decmoe_cdll, decfuse_cdll, decfast_cdll, hc_cdll, decgdn_cdll
+    return compact_cdll, decmoe_cdll, decfuse_cdll, decfast_cdll, hc_cdll, decgdn_cdll, strict_routes
 
 
 def _tensor_ptrs(obj: Any, torch_mod: Any) -> list[int]:
@@ -374,13 +382,14 @@ class MR100BatchedDecodeRunner:
         raise RuntimeError(f"Missing root buffer {ridx} on adapter {type(ad).__name__}")
 
     def _classify_peer(self, peer: Any) -> tuple[str, Any, Any] | None:
-        cname = type(peer).__name__
-        if cname == "_DecFuseLaunchPeer":
+        from ..mr100_hc import _HcLaunchPeer
+
+        if isinstance(peer, _decfuse._DecFuseLaunchPeer):
             return self._classify_decfuse_peer(peer)
-        if cname == "_ScoreLaunchPeer" and getattr(peer._op, "is_noop", False):
+        if isinstance(peer, score49._ScoreLaunchPeer) and getattr(peer._op, "is_noop", False):
             self.stats.skipped_noop_ops += 1
             return None
-        if cname == "_HcLaunchPeer":
+        if isinstance(peer, _HcLaunchPeer):
             ref = getattr(peer, "_ref", None)
             if getattr(ref, "step", 0) > 0:
                 self.stats.skipped_noop_ops += 1
@@ -388,20 +397,20 @@ class MR100BatchedDecodeRunner:
             if ref is not None and ref.chain.op_kind == "mlp_prep" and self._fns["hc_mlp_prep_b2"] is not None:
                 self.stats.batched_hc_ops += 1
                 return ("hc_mlp_prep_b2", peer, ref.chain)
-        if cname == "_DecGdnLaunchPeer" and self._fns["decgdn_b2"] is not None:
+        if isinstance(peer, dg68._DecGdnLaunchPeer) and self._fns["decgdn_b2"] is not None:
             self.stats.batched_stateful_ops += 1
             return ("decgdn_b2", peer, peer._op)
-        if cname == "_DecFastLaunchPeer":
+        if isinstance(peer, decfast._DecFastLaunchPeer):
             item = self._classify_decfast_peer(peer)
             if item is not None:
                 return item
-        if cname == "_CompactLaunchPeer":
+        if isinstance(peer, compact_gemv._CompactLaunchPeer):
             self.stats.batched_compact_ops += 1
             return ("compact_b2", peer, peer._op)
-        if cname == "_GemvLaunchPeer" and peer._op.K % 16 == 0 and peer._op.N > 0:
+        if isinstance(peer, gemv61._GemvLaunchPeer) and peer._op.K % 16 == 0 and peer._op.N > 0:
             self.stats.batched_gemv_ops += 1
             return ("gemv_b2", peer, peer._op)
-        if cname == "_MoeLaunchPeer":
+        if isinstance(peer, moe57._MoeLaunchPeer):
             moe_item = self._classify_moe_peer(peer)
             if moe_item is not None:
                 return moe_item

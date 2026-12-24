@@ -451,7 +451,7 @@ __global__ void gate_kernel(
     gate_body<K, N, M, R, U, W, M, DirectRawX>(x, wg_p, sg_p, wu_p, su_p, slots, experts, padded, y);
 }
 
-template <int K, int N, int M, int R, int U, int W, int Pitch, bool OutBf16 = false>
+template <int K, int N, int M, int R, int U, int W, int Pitch, bool OutBf16 = false, bool Strict = false>
 __device__ __forceinline__ void down_body(
     const void *xp,
     const unsigned *wd_p,
@@ -551,8 +551,9 @@ __device__ __forceinline__ void down_body(
                 } else {
                     #pragma unroll
                     for (int b = 0; b < B; ++b) {
-                        const __bf16 rounded = __bf16(acc[a][b][i]);
-                        y[out_base + static_cast<size_t>(b * 16)] = static_cast<float>(rounded);
+                        const float value = acc[a][b][i];
+                        y[out_base + static_cast<size_t>(b * 16)] =
+                            Strict ? value : static_cast<float>(__bf16(value));
                     }
                 }
             }
@@ -560,7 +561,7 @@ __device__ __forceinline__ void down_body(
     }
 }
 
-template <int K, int N, int M, int R, int U, int W, bool OutBf16 = false>
+template <int K, int N, int M, int R, int U, int W, bool OutBf16 = false, bool Strict = false>
 __global__ void down_kernel(
     const void *x,
     const unsigned *wd_p,
@@ -577,10 +578,10 @@ __global__ void down_kernel(
         return;
     }
     if (static_cast<unsigned>(slots[start + 16]) >= static_cast<unsigned>(VALID)) {
-        down_body<K, N, 16, R, U, W, M, OutBf16>(x, wd_p, sd_p, slots, experts, padded, y);
+        down_body<K, N, 16, R, U, W, M, OutBf16, Strict>(x, wd_p, sd_p, slots, experts, padded, y);
         return;
     }
-    down_body<K, N, M, R, U, W, M, OutBf16>(x, wd_p, sd_p, slots, experts, padded, y);
+    down_body<K, N, M, R, U, W, M, OutBf16, Strict>(x, wd_p, sd_p, slots, experts, padded, y);
 }
 
 }  // namespace {{ namespace }}
@@ -747,7 +748,8 @@ extern "C" int fm_gate_direct(
     return static_cast<int>(cudaGetLastError());
 }
 
-extern "C" int fm_down(
+{% for suffix, strict in [("", "false"), ("_fp32", "true")] %}
+extern "C" int fm_down{{ suffix }}(
     const void *x,
     const void *down,
     const int32_t *scratch,
@@ -776,10 +778,11 @@ extern "C" int fm_down(
         {{ namespace }}::DOWN_R,
         {{ namespace }}::DOWN_U,
         {{ namespace }}::DOWN_W,
-        false><<<grid, block, 0, st>>>(x, wd_p, sd_p, scratch, y);
+        false, {{ strict }}><<<grid, block, 0, st>>>(x, wd_p, sd_p, scratch, y);
     return static_cast<int>(cudaGetLastError());
 }
 
+{% endfor %}
 extern "C" int fm_down_bf16(
     const void *x,
     const void *down,

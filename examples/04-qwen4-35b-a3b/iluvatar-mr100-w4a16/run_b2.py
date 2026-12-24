@@ -17,7 +17,7 @@ from flagmega.runtime.backends.triton.mr100 import MR100BatchedDecodeRunner, nat
 from flagmega.serving.backend import ArtifactBackend
 from flagmega.serving.chat import load_tokenizer
 
-from flagmega.abi.programs.g32_decode import ARTIFACT_SHA256 as _MR100_ARTIFACT_SHA256
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import ARTIFACT_SHA256 as _MR100_ARTIFACT_SHA256
 
 
 def _sha256_file(path: Path) -> str:
@@ -74,7 +74,7 @@ def _validate_output(args: argparse.Namespace) -> None:
 
 def _load_reference(path: Path, length: int) -> list[int]:
     raw = json.loads(path.read_text(encoding="utf-8"))
-    tokens = raw.get("output_ids") if isinstance(raw, dict) else raw
+    tokens = raw.get("token_ids", raw.get("output_ids")) if isinstance(raw, dict) else raw
     if not isinstance(tokens, list) or any(type(t) is not int for t in tokens):
         raise ValueError(f"Invalid reference token IDs in {path}")
     if len(tokens) != length:

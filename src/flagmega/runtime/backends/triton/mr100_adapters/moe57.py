@@ -313,7 +313,7 @@ def _normalize_configs(configs: Mapping[int, int]) -> dict[int, int]:
     return out
 
 
-def _load_library(path: Path):
+def _load_library(path: Path, *, strict_routes: bool = False, require_sum: bool = False):
     cdll = ctypes.CDLL(str(path))
     gate_fn = cdll.fm_dec_gate
     gate_fn.argtypes = (
@@ -340,7 +340,9 @@ def _load_library(path: Path):
     )
     down_fn.restype = ctypes.c_int
 
-    down_sum_fn = getattr(cdll, "fm_dec_down_sum", None)
+    down_sum_fn = cdll.fm_dec_down_sum_fp32 if strict_routes else getattr(cdll, "fm_dec_down_sum", None)
+    if require_sum and down_sum_fn is None:
+        raise RuntimeError("Packed MR100 decode requires a fused routed sum")
     if down_sum_fn is not None:
         down_sum_fn.argtypes = (
             ctypes.c_int,
@@ -353,7 +355,7 @@ def _load_library(path: Path):
             ctypes.c_void_p,
         )
         down_sum_fn.restype = ctypes.c_int
-    return cdll, gate_fn, down_fn, down_sum_fn
+    return cdll, gate_fn, down_fn, down_sum_fn, strict_routes
 
 
 def _find_backing_tensor(keepalive: object, torch):
@@ -773,6 +775,7 @@ class _MoeAdapter:
         self._torch, self._dev = torch, dev
         self._cdll, self._gate_fn, self._down_fn = lib_tuple[0], lib_tuple[1], lib_tuple[2]
         self._down_sum_fn = lib_tuple[3] if len(lib_tuple) > 3 else None
+        self.strict_routes = len(lib_tuple) > 4 and lib_tuple[4]
         self.stats = stats
         self._arity, self._dyn_pos, self._static, self._ops = plan
         self._ws_dyn = _WS_ROOT in self._dyn_pos

@@ -12,7 +12,8 @@ import sys
 import time
 from pathlib import Path
 
-ARTIFACT_SHA256 = "75d0d3f85bc0fee5548a55670d6c903857d77a801d1f4f34f7cb4901c73e602b"
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import ARTIFACT_SHA256
+
 EXPECTED_VOCAB_SIZE = 248320
 EXPECTED_PROMPT_LEN = 4096
 EXPECTED_DECODE_STEPS = 6

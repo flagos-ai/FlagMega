@@ -7,11 +7,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import PREFILL_HASH
+
 _EXPECTED_SCHEMA = "flagmega.kernel-programs/v6-structured"
 _EXPECTED_PLATFORM = "iluvatar-bi-v150"
 _EXPECTED_DEVICE_PREFIX = "Iluvatar MR-V100"
 _EXPECTED_KERNEL_COUNT = 3049
-_EXPECTED_SEMANTIC_HASH = "06ca302995d1afa3c613f24558684d246cd5e5589f699cfbe5cdf5759380074a"
+_EXPECTED_SEMANTIC_HASH = PREFILL_HASH
 
 _PREFILL_TOKENS = 2048
 _NUM_LAYERS = 30

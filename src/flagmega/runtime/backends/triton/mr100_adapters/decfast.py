@@ -22,6 +22,8 @@ from . import common as _common
 
 __all__ = ("DecFastStats",)
 
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import DECODE_HASH
+
 _EXPECTED_SCHEMA = _common._EXPECTED_SCHEMA
 _EXPECTED_PLATFORM = _common._EXPECTED_PLATFORM
 _EXPECTED_DEVICE_PREFIX = _common._EXPECTED_DEVICE_PREFIX
@@ -36,7 +38,7 @@ _resolve_device = _common._resolve_device
 _resolve_stream = _common._resolve_stream
 
 _EXPECTED_KERNEL_COUNT = 2534
-_EXPECTED_SEMANTIC_HASH = "48a88ed6512ee968631143efa7c7d232b9ce8515df51d52ef1330a6f3c4866f5"
+_EXPECTED_SEMANTIC_HASH = DECODE_HASH
 _EXPECTED_SIG_LEN = 22
 _VOCAB_SIZE = 248320
 

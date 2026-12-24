@@ -17,12 +17,14 @@ import argparse
 import hashlib
 import json
 import struct
+import tempfile
 import time
 from pathlib import Path
 
 import numpy as np
 
-from flagmega.abi.programs.g32_decode import ARTIFACT_SHA256
+from flagmega.io.file_integrity import hash_file, write_json_atomic
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import ARTIFACT_SHA256
 
 
 def _read_st(model_dir: Path, weight_map: dict[str, str], key: str) -> np.ndarray:
@@ -125,8 +127,6 @@ def main() -> None:
     if artifact_sha256 != ARTIFACT_SHA256:
         raise ValueError("Unsupported MR100 artifact.json SHA-256")
     art = json.loads(manifest_bytes.decode("utf-8"))
-    cg = art["buckets"][0]["codegen"]
-    vals = cg["function_offset_tables"][0]["values"]
     rdata_path = args.artifact_dir / art["shared_readonly"]["image"]
     if not rdata_path.is_file():
         raise FileNotFoundError(f"Missing artifact readonly image: {rdata_path}")
@@ -134,9 +134,16 @@ def main() -> None:
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     bin_path = args.out_dir / "compact_w8a16.bin"
-    bin_tmp = args.out_dir / "compact_w8a16.bin.tmp"
     meta_path = args.out_dir / "compact_w8a16.json"
-    meta_tmp = args.out_dir / "compact_w8a16.json.tmp"
+    with tempfile.TemporaryDirectory(dir=args.out_dir) as staging:
+        _pack(args, art, artifact_sha256, weight_map, rdata_path, Path(staging), bin_path, meta_path)
+    print(f"Completed compact packing in {time.perf_counter() - t0:.2f}s")
+
+
+def _pack(args, art, artifact_sha256, weight_map, rdata_path, staging, bin_path, meta_path):
+    vals = art["buckets"][0]["codegen"]["function_offset_tables"][0]["values"]
+    bin_tmp = staging / bin_path.name
+    meta_tmp = staging / meta_path.name
 
     entries: list[dict[str, int]] = []
     offset = 0
@@ -229,22 +236,24 @@ def main() -> None:
             qb, sb = _pack_and_verify(q116, s116, rf, off116, f"L{ml}(qsa{lid}) #116")
             emit(116, lid, 4096, 2048, off116, qb, sb)
 
-    bin_tmp.replace(bin_path)
+    if bin_tmp.stat().st_size != offset or hash_file(bin_tmp) != bin_hash.hexdigest():
+        raise ValueError("Compact output verification failed")
     meta = {
         "schema": "flagmega_mr100_compact_w8a16_v1",
         "artifact_sha256": artifact_sha256,
+        "quantization": "w8a16_g128",
         "semantic_hash": art["buckets"][0]["semantic_hash"],
         "total_bytes": offset,
         "bin_sha256": bin_hash.hexdigest(),
         "num_entries": len(entries),
         "entries": entries,
     }
-    meta_tmp.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    write_json_atomic(meta_tmp, meta)
+    bin_tmp.replace(bin_path)
     meta_tmp.replace(meta_path)
-    dt = time.perf_counter() - t0
     print(
         f"Packed & bit-verified {len(entries)} w8a16_g128 matrices "
-        f"({offset / (1024**2):.2f} MiB, sha256={meta['bin_sha256'][:12]}) in {dt:.2f}s -> {bin_path}"
+        f"({offset / (1024**2):.2f} MiB, sha256={meta['bin_sha256'][:12]}) -> {bin_path}"
     )
 
 

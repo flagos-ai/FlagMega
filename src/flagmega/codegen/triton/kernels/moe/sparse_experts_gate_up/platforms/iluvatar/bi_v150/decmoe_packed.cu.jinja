@@ -311,6 +311,7 @@ __device__ __forceinline__ uint16_t dm_f32_to_bf16_rn(float x) {
     return static_cast<uint16_t>((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
 }
 
+template<bool RoundRoutes>
 __global__ __launch_bounds__(512) void dec_down_sum_fused_kernel(
     const void* __restrict__ xp,
     const unsigned* __restrict__ wd_p,
@@ -353,7 +354,7 @@ __global__ __launch_bounds__(512) void dec_down_sum_fused_kernel(
                 acc = mma(vec1, __builtin_bit_cast(B4, td1), acc);
             }
         }
-        val = static_cast<float>(static_cast<__bf16>(acc[0]));
+        val = RoundRoutes ? static_cast<float>(static_cast<__bf16>(acc[0])) : acc[0];
     }
     if (sub == 0) {
         s_acc[r][col] = val;
@@ -654,6 +655,7 @@ __global__ __launch_bounds__(WavesPerCta * 64) void dec_routed_gate_b2_kernel(
     }
 }
 
+template<bool RoundRoutes>
 __global__ __launch_bounds__(512) void dec_down_sum_b2_kernel(
     const void* __restrict__ xp0,
     const void* __restrict__ xp1,
@@ -721,9 +723,9 @@ __global__ __launch_bounds__(512) void dec_down_sum_b2_kernel(
             }
         }
         if (sub == 0) {
-            s_acc0[r][col] = static_cast<float>(static_cast<__bf16>(acc[0]));
+            s_acc0[r][col] = RoundRoutes ? static_cast<float>(static_cast<__bf16>(acc[0])) : acc[0];
             if (match_r1 >= 0) {
-                s_acc1[match_r1][col] = static_cast<float>(static_cast<__bf16>(acc[2]));
+                s_acc1[match_r1][col] = RoundRoutes ? static_cast<float>(static_cast<__bf16>(acc[2])) : acc[2];
             }
         }
     } else if (sub == 0) {
@@ -771,7 +773,7 @@ __global__ __launch_bounds__(512) void dec_down_sum_b2_kernel(
                     acc = mma(vec1, __builtin_bit_cast(B4, td1), acc);
                 }
             }
-            val1 = static_cast<float>(static_cast<__bf16>(acc[0]));
+            val1 = RoundRoutes ? static_cast<float>(static_cast<__bf16>(acc[0])) : acc[0];
         }
         if (sub == 0) s_acc1[r][col] = val1;
     }
@@ -907,7 +909,8 @@ __attribute__((visibility("default"))) int fm_dec_gate(
     return static_cast<int>(cudaGetLastError());
 }
 
-__attribute__((visibility("default"))) int fm_dec_down_sum(
+{% for suffix, round_routes in [("", "true"), ("_fp32", "false")] %}
+__attribute__((visibility("default"))) int fm_dec_down_sum{{ suffix }}(
     int routes,
     int cfg,
     const void* x,
@@ -925,11 +928,12 @@ __attribute__((visibility("default"))) int fm_dec_down_sum(
         * static_cast<size_t>(fm_decmoe_packed::kDownG) * 16u;
     const unsigned* wd_p = static_cast<const unsigned*>(down);
     const unsigned short* sd_p = reinterpret_cast<const unsigned short*>(static_cast<const uint8_t*>(down) + wp_bytes);
-    fm_decmoe_packed::dec_down_sum_fused_kernel<<<128, 512, 0, static_cast<cudaStream_t>(stream)>>>(
+    fm_decmoe_packed::dec_down_sum_fused_kernel<{{ round_routes }}><<<128, 512, 0, static_cast<cudaStream_t>(stream)>>>(
         x, wd_p, sd_p, static_cast<const int64_t*>(ids),
         static_cast<const float*>(weights), static_cast<uint16_t*>(out_bf16));
     return static_cast<int>(cudaGetLastError());
 }
+{% endfor %}
 
 __attribute__((visibility("default"))) int fm_dec_down(
     int routes,
@@ -1017,7 +1021,8 @@ __attribute__((visibility("default"))) int fm_dec_gate_b2(
     return static_cast<int>(cudaGetLastError());
 }
 
-__attribute__((visibility("default"))) int fm_dec_down_sum_b2(
+{% for suffix, round_routes in [("", "true"), ("_fp32", "false")] %}
+__attribute__((visibility("default"))) int fm_dec_down_sum_b2{{ suffix }}(
     int routes_per_tok,
     int cfg,
     const void* x0,
@@ -1039,13 +1044,14 @@ __attribute__((visibility("default"))) int fm_dec_down_sum_b2(
         * static_cast<size_t>(fm_decmoe_packed::kDownG) * 16u;
     const unsigned* wd_p = static_cast<const unsigned*>(down);
     const unsigned short* sd_p = reinterpret_cast<const unsigned short*>(static_cast<const uint8_t*>(down) + wp_bytes);
-    fm_decmoe_packed::dec_down_sum_b2_kernel<<<128, 512, 0, static_cast<cudaStream_t>(stream)>>>(
+    fm_decmoe_packed::dec_down_sum_b2_kernel<{{ round_routes }}><<<128, 512, 0, static_cast<cudaStream_t>(stream)>>>(
         x0, x1, wd_p, sd_p,
         static_cast<const int64_t*>(ids0), static_cast<const int64_t*>(ids1),
         static_cast<const float*>(w0), static_cast<const float*>(w1),
         static_cast<uint16_t*>(out0_bf16), static_cast<uint16_t*>(out1_bf16));
     return static_cast<int>(cudaGetLastError());
 }
+{% endfor %}
 
 __attribute__((visibility("default"))) int fm_dec_shared_down_b2(
     int cfg,

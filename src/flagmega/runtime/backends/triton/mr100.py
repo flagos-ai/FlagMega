@@ -440,12 +440,21 @@ def native_prefill(
     if resolved_extra_dir is not None:
         from .mr100_groups import create_extra_groups
 
+        if mma:
+            from .mr100_adapters.bindings import validate_tuned_library
+
+            validate_tuned_library(resolved)
+            if (
+                resolved_mma_dense not in (None, resolved_extra_dir / "dense_mma.so")
+                or resolved_mma_moe not in (None, resolved_extra_dir / "moe_mma.so")
+            ):
+                raise ValueError("MR100 MMA overrides must use the verified bundle")
         extra_groups = create_extra_groups(resolved_extra_dir, mma=mma, bf16_routed_moe=use_bf16_routed_moe)
         extra_stats = extra_groups.stats
     numerical_contract = (
         g32_decode.BF16_ROUTED
         if use_bf16_routed_moe
-        else g32_decode.REFERENCE
+        else g32_decode.FP32_ROUTED if mma and moe and extra_groups is not None else g32_decode.REFERENCE
     )
     stats = NativePrefillStats(
         qsa_decode=qsa_stats,
@@ -608,12 +617,10 @@ def _load_library(
                 ctypes.c_void_p,
             )
             fm_gate_direct.restype = ctypes.c_int
-        use_down_bf16 = bool(
-            bf16_routed_moe
-            and mma_moe_cdll is not None
-            and hasattr(moe_src, "fm_down_bf16")
-        )
-        fm_down = moe_src.fm_down_bf16 if use_down_bf16 else moe_src.fm_down
+        if mma_moe_cdll is not None and inplace_fl_packed:
+            fm_down = moe_src.fm_down_bf16 if bf16_routed_moe else moe_src.fm_down_fp32
+        else:
+            fm_down = moe_src.fm_down
         fm_down.argtypes = (
             ctypes.c_void_p,
             ctypes.c_void_p,
@@ -1288,6 +1295,10 @@ class _NativeLaunchPeer:
     def launch(self, *args, stream=None, **kwargs) -> None:
         adapter = self._adapter
         token_pos = adapter.token_arg_pos
+        if adapter.packed_weights and (
+            token_pos >= len(args) or not _is_plain_int(args[token_pos]) or args[token_pos] != _PREFILL_TOKENS
+        ):
+            raise RuntimeError("Packed MR100 projections require a full prefill chunk")
         if token_pos >= len(args):
             adapter.stats.fallbacks += 1
             self._wrapped.launch(*args, stream=stream, **kwargs)
@@ -1345,6 +1356,7 @@ class _Mr100NativePrefillAdapter:
         ops: dict[int, _DenseOp | _MoeGateOp | _MoeDownOp],
         dispatch_skips: dict[int, _MoeDispatchSkipOp] | None = None,
         use_cublas_dense: bool = False,
+        packed_weights: bool = False,
     ) -> None:
         self._torch = torch
         self._device = device
@@ -1355,6 +1367,7 @@ class _Mr100NativePrefillAdapter:
         self._ops = ops
         self._dispatch_skips = dispatch_skips or {}
         self._use_cublas_dense = use_cublas_dense
+        self.packed_weights = packed_weights
         self._wrapped_direct_gates: set[int] = set()
         self._last_group_key: tuple[str, int, int] | None = None
 
@@ -1594,6 +1607,8 @@ def _try_prepare_decode(
             device=device,
             base_adapter=adapter,
         )
+        if getattr(config.extra_groups, "inplace_fl_packed", False):
+            adapter.required_prefill_chunk_size = _PREFILL_TOKENS
     return True, adapter
 
 
@@ -1748,4 +1763,5 @@ def _prepare_projections(runtime, specs, arguments, device, config):
         ops=ops,
         dispatch_skips=dispatch_skips,
         use_cublas_dense=use_cublas_dense,
+        packed_weights=bool(getattr(config.extra_groups, "inplace_fl_packed", False)),
     )

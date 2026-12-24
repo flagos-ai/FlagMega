@@ -17,7 +17,7 @@ from flagmega.serving.backend import ArtifactBackend
 from flagmega.serving.chat import load_tokenizer
 from flagmega.serving.engine import TextGenerationEngine
 
-from flagmega.abi.programs.g32_decode import ARTIFACT_SHA256 as _MR100_ARTIFACT_SHA256
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import ARTIFACT_SHA256 as _MR100_ARTIFACT_SHA256
 _MR100_PREFILL_TOKENS = 2048
 _MR100_EXPECTED_REGISTERED = 240
 
@@ -41,6 +41,8 @@ def _native_prefill_context(args):
     if strict_fp32_moe and not use_mma:
         raise ValueError("--mr100-strict-fp32-moe requires --mr100-mma")
     extra_dir = getattr(args, "mr100_extra_libs_dir", None)
+    if strict_fp32_moe and extra_dir is None:
+        raise ValueError("--mr100-strict-fp32-moe requires --mr100-extra-libs-dir")
     if extra_dir is not None and not tuned:
         raise ValueError("--mr100-extra-libs-dir requires --mr100-tuned-lib")
     if lib_path is None:
@@ -75,9 +77,9 @@ def _native_prefill_context(args):
     return native(lib_path)
 
 
-def _require_tuned_bindings(stats):
+def _require_tuned_bindings(stats, *, prefill=True):
     a, q, h = stats.attention, stats.qsa_decode, stats.hc_decode
-    if a is None or (a.gdn.registered, a.qsa.registered) != (30, 10) or a.prepare_skips:
+    if prefill and (a is None or (a.gdn.registered, a.qsa.registered) != (30, 10) or a.prepare_skips):
         raise RuntimeError(f"MR100 GDN/QSA prefill bindings incomplete: {a}")
     if q is None or (q.idx_registered, q.pv_registered) != (10, 10) or q.fallbacks:
         raise RuntimeError(f"MR100 QSA decode bindings incomplete: {q}")
@@ -91,7 +93,7 @@ def _require_tuned_bindings(stats):
     expected_hc_chains = 50 if has_df_v2 else 120
     if h is None or h.registered_chains != expected_hc_chains or h.interrupted_chains or h.fallbacks:
         raise RuntimeError(f"MR100 HC decode chains incomplete: {h}")
-    if stats.registered != _MR100_EXPECTED_REGISTERED:
+    if prefill and stats.registered != _MR100_EXPECTED_REGISTERED:
         raise RuntimeError(f"MR100 dense/MoE bindings incomplete: {stats.registered}")
     if eg is not None:
         compact_reg = eg.compact_gemv.registered if eg.compact_gemv is not None else 0
@@ -107,12 +109,15 @@ def _require_tuned_bindings(stats):
             ),
             ("moe", eg.moe.registered == 160 and eg.moe.fallbacks == 0 and eg.moe.captured >= 160),
             ("decgdn", eg.decgdn.registered == 30 and eg.decgdn.fallbacks == 0 and eg.decgdn.captured >= 30),
-            ("hcdown", eg.hcdown.registered == 80),
-            ("shared", eg.shared.registered == 80),
-            ("hc", eg.hc.registered_chains == 160 and eg.hc.interrupted_chains == 0),
-            ("rope", eg.rope.registered == 30),
-            ("extra", eg.extra.registered == 42),
         ]
+        if prefill:
+            checks.extend([
+                ("hcdown", eg.hcdown.registered == 80),
+                ("shared", eg.shared.registered == 80),
+                ("hc", eg.hc.registered_chains == 160 and eg.hc.interrupted_chains == 0),
+                ("rope", eg.rope.registered == 30),
+                ("extra", eg.extra.registered == 42),
+            ])
         if eg.decfast is not None:
             checks.append((
                 "decfast",
@@ -266,8 +271,9 @@ def _run(args, stats):
     b = load(args)
     print(f"Backend ready in {time.perf_counter() - started:.2f}s, capacity={b.capacity}", file=sys.stderr)
     try:
+        packed = args.mr100_mma and args.mr100_extra_libs_dir is not None
         if args.mr100_tuned_lib:
-            _require_tuned_bindings(stats)
+            _require_tuned_bindings(stats, prefill=not packed)
         ids, eos = args.ids, (b.config.eos_token_id,) if args.fixture_cpu else ()
         tokenizer = None
         if args.tokenizer:
@@ -293,7 +299,8 @@ def _run(args, stats):
                 raise RuntimeError(f"Non-finite final logits on iteration {iteration + 1}")
             _require_native_prefill(stats, ids)
             if args.mr100_tuned_lib:
-                _require_tuned_bindings(stats)
+                full_chunk = len(ids) >= _MR100_PREFILL_TOKENS
+                _require_tuned_bindings(stats, prefill=full_chunk or not packed)
                 gdn, qsa = _attention_hits(stats)
                 chunks = len(ids) // _MR100_PREFILL_TOKENS
                 if (gdn - before_gdn, qsa - before_qsa) != (30 * chunks, 10 * chunks):
@@ -310,6 +317,7 @@ def _run(args, stats):
                 record.update(backend="flagmega-artifact", prefill_limit=b.model.max_prefill_tokens)
             if stats is not None:
                 record["native_prefill"] = dataclasses.asdict(stats)
+                record["numerical_contract"] = stats.numerical_contract
             if tokenizer is not None:
                 record["text"] = tokenizer.decode(result.token_ids, skip_special_tokens=True)
             print(json.dumps(record, ensure_ascii=False, allow_nan=False), flush=True)

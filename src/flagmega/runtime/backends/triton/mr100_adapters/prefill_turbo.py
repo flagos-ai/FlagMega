@@ -18,9 +18,11 @@ from . import common as _common
 
 __all__ = ("PrefillTurboStats",)
 
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import PREFILL_HASH
+
 _EXPECTED_PLATFORM = _common._EXPECTED_PLATFORM
 _EXPECTED_KERNEL_COUNT = 3049
-_EXPECTED_SEMANTIC_HASH = "06ca302995d1afa3c613f24558684d246cd5e5589f699cfbe5cdf5759380074a"
+_EXPECTED_SEMANTIC_HASH = PREFILL_HASH
 
 _QSA_WS_OFF = 49408
 _QSA_RDATA_BASE = 2680345856

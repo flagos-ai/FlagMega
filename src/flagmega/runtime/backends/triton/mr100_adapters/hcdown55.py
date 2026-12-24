@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
 
-from flagmega.abi.programs import g32_decode
+from flagmega.runtime.backends.triton.mr100_adapters.bindings import CALLS
 
 from . import common as _common
 
@@ -87,7 +87,7 @@ class _EntrySpec:
 _ENTRY_SPECS: dict[str, _EntrySpec] = {
     "flagmega_main_program_7": _EntrySpec(
         "linear",
-        g32_decode.LINEAR_ATTN_HC_DOWN_VECTORIZED_COMPUTE,
+        CALLS["LINEAR_ATTN_HC_DOWN_VECTORIZED_COMPUTE"],
         _LINEAR_LAYERS,
         (16384 + _PREFILL_TOKENS * 32768) * 2,
         (16384 + _PREFILL_TOKENS * 640) * 2,
@@ -95,7 +95,7 @@ _ENTRY_SPECS: dict[str, _EntrySpec] = {
     ),
     "flagmega_main_program_37": _EntrySpec(
         "linear",
-        g32_decode.LINEAR_MLP_HC_DOWN_VECTORIZED_COMPUTE,
+        CALLS["LINEAR_MLP_HC_DOWN_VECTORIZED_COMPUTE"],
         _LINEAR_LAYERS,
         (16384 + _PREFILL_TOKENS * 8192) * 2,
         16384 * 2,
@@ -103,7 +103,7 @@ _ENTRY_SPECS: dict[str, _EntrySpec] = {
     ),
     "flagmega_main_program_101": _EntrySpec(
         "qsa",
-        g32_decode.QSA_ATTN_HC_DOWN_VECTORIZED_COMPUTE,
+        CALLS["QSA_ATTN_HC_DOWN_VECTORIZED_COMPUTE"],
         _QSA_LAYERS,
         (65536 + _PREFILL_TOKENS * 16384) * 2,
         65536 * 2,
@@ -111,7 +111,7 @@ _ENTRY_SPECS: dict[str, _EntrySpec] = {
     ),
     "flagmega_main_program_148": _EntrySpec(
         "qsa",
-        g32_decode.QSA_MLP_HC_DOWN_VECTORIZED_COMPUTE,
+        CALLS["QSA_MLP_HC_DOWN_VECTORIZED_COMPUTE"],
         _QSA_LAYERS,
         (65536 + _PREFILL_TOKENS * 16384) * 2,
         65536 * 2,

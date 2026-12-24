@@ -31,6 +31,7 @@ from .mr100_adapters import (
     score49,
     shared56,
 )
+from .mr100_adapters.bindings import validate_libraries
 from .mr100_qsa import QSA_DECODE_KERNEL_COUNT, compose_native_adapters
 
 __all__ = (
@@ -136,6 +137,7 @@ def _resolve_bundle_paths(resolved_dir: Path, *, mma: bool) -> tuple[dict[str, P
         for req in (compact_meta, compact_bin):
             if not req.is_file():
                 raise FileNotFoundError(f"Missing required MR100 compact weight file '{req.name}' in {resolved_dir}")
+        validate_libraries(resolved_dir, set(MMA_LIB_FILENAMES.values()))
         return paths, compact_meta, compact_bin
 
     for key, filename in EXTRA_LIB_FILENAMES.items():
@@ -274,7 +276,9 @@ class Mr100ExtraGroups:
             "gemv": gemv61._load_library(paths["gemv"], mma_bf16=self._mma),
             "hcdown": hcdown55._load_library(paths["hcdown"]),
             "shared": shared56._load_library(paths["shared"]),
-            "moe": moe57._load_library(paths["moe"]),
+            "moe": moe57._load_library(
+                paths["moe"], strict_routes=self._mma and not self._bf16_routed_moe, require_sum=self._mma,
+            ),
             "hc": hc51._load_library(paths["hc"]),
             "decgdn": dg68._load_library(paths["decgdn"]),
             "rope": rope66._load_library(paths["rope"]),
