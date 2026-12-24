@@ -1,5 +1,5 @@
 {
-  "artifact_sha256": "7550114a25793105d56dacd15bd3acb43e4f0953266697a123ca8a1b322eaf73",
+  "artifact_sha256": "ba3da32969b5e609c3a77f3181f8fbd2acf516cdea84cb0f420e874f24bd0eac",
   "calls": {
     "LINEAR_ATTENTION_OUTPUT_VECTORIZED_COMPUTE": "decode_linear_gguf_0_attention_output.vectorized.compute",
     "LINEAR_ATTN_HC_DOWN_VECTORIZED_COMPUTE": "decode_linear_gguf_0_attn_hc_down.vectorized.compute",

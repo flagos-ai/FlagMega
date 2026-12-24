@@ -38,6 +38,7 @@ from os import PathLike
 from pathlib import Path
 
 from flagmega.runtime.backends.triton.mr100_adapters.bindings import CALLS, DECODE_HASH
+from flagmega.runtime.backends.triton.mr100_adapters.sequence import NativeSequencePeer, SequenceKind
 from flagmega.runtime.entries.tensor_abi import _torch
 
 from .mr100 import (
@@ -926,8 +927,10 @@ def _validate_and_plan(
     return _DecodePlan(arity=arity, dyn_pos=dyn_pos, static_bufs=_extract_static_buffers(bufs, dyn_pos), ops=ops), None
 
 
-class _QsaLaunchPeer:
+class _QsaLaunchPeer(NativeSequencePeer):
     """Launch peer wrapping a BoundProgram for MR-V100 native QSA decode."""
+
+    sequence_kind = SequenceKind.QSA
 
     def __init__(self, wrapped: object, adapter: _Mr100QsaDecodeAdapter, op: _SiteOp) -> None:
         self._wrapped = wrapped

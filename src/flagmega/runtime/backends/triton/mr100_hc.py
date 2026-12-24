@@ -19,6 +19,7 @@ from os import PathLike
 from pathlib import Path
 
 from flagmega.runtime.backends.triton.mr100_adapters.bindings import CALLS
+from flagmega.runtime.backends.triton.mr100_adapters.sequence import NativeSequencePeer, SequenceKind
 from flagmega.runtime.entries.tensor_abi import _torch
 
 from .mr100 import (
@@ -808,8 +809,26 @@ def _validate_and_plan(
     return _HcPlan(arity, dyn_pos, static_bufs, step_refs), None
 
 
-class _HcLaunchPeer:
+class _HcLaunchPeer(NativeSequencePeer):
     """Launch peer wrapping a BoundProgram for MR-V100 native HC decode."""
+
+    sequence_kind = SequenceKind.HC
+
+    @property
+    def operation(self):
+        return self._ref
+
+    @property
+    def native_library(self):
+        return self._adapter._library.cdll
+
+    def launch_sequence(self, *args, stream):
+        # The paired schedule elides all followers of a fused HC chain.
+        try:
+            if not self._adapter.try_launch(self._ref, args, stream, {}):
+                raise RuntimeError("Cannot run a partial HC chain in paired decode.")
+        finally:
+            self._adapter._active_chain = None
 
     def __init__(self, wrapped: object, adapter: _Mr100HcDecodeAdapter, ref: _HcStepRef) -> None:
         self._wrapped, self._adapter, self._ref = wrapped, adapter, ref

@@ -21,6 +21,7 @@ from pathlib import Path
 
 from flagmega.io.file_integrity import hash_file
 from flagmega.runtime.backends.triton.mr100_adapters.bindings import ARTIFACT_SHA256, DECODE_HASH
+from flagmega.runtime.backends.triton.mr100_adapters.sequence import NativeSequencePeer, SequenceKind
 
 from . import common as _common
 
@@ -273,7 +274,13 @@ def _validate_and_plan(runtime, specs, arguments, torch, dev, meta, cfgs: Mappin
     return (len(root_dyn), dyn_pos, static_bufs, ops, rd_buf), None
 
 
-class _CompactLaunchPeer:
+class _CompactLaunchPeer(NativeSequencePeer):
+    sequence_kind = SequenceKind.COMPACT
+
+    @property
+    def compact_address(self):
+        return self._adapter._blob_ptr
+
     def __init__(self, wrapped: object, adapter: _CompactGemvAdapter, op: _CompactOp) -> None:
         self._wrapped, self._adapter, self._op = wrapped, adapter, op
 

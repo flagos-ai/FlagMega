@@ -18,6 +18,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from flagmega.runtime.backends.triton.mr100_adapters.sequence import NativeSequencePeer, SequenceKind
+
 from . import common as _common
 
 __all__ = ("DecFastStats",)
@@ -367,7 +369,9 @@ def _validate_and_plan(runtime, specs, arguments, torch, dev):
     return (len(root_dyn), dyn_pos, static_bufs, ops), None
 
 
-class _DecFastLaunchPeer:
+class _DecFastLaunchPeer(NativeSequencePeer):
+    sequence_kind = SequenceKind.FAST
+
     def __init__(self, wrapped: object, adapter: _DecFastAdapter, op: _DecFastOp) -> None:
         self._wrapped, self._adapter, self._op = wrapped, adapter, op
 

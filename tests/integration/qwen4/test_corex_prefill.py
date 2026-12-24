@@ -390,6 +390,15 @@ def test_compile_corex_w4a16_single_owner_qkvz_m_tiled(tmp_path, capsys):
     manifest = json.loads((artifact / "artifact.json").read_text())
     buckets = {bucket["id"]: bucket for bucket in manifest["buckets"]}
 
+    from flagmega.abi.programs.sequence_launch import SequenceLaunchPlan
+
+    decode = buckets["decode"]["codegen"]
+    plan = SequenceLaunchPlan.verified(decode)
+    assert [entry.symbol for entry in plan.entries] == [k["entry_symbol"] for k in decode["kernels"]]
+    assert {r.buffer for r in plan.roots if r.role == "workspace"} == {"workspace", "qsa_rank_workspace"}
+    assert any(view.dtype for entry in plan.entries for view in entry.views)
+    assert "sequence_launch_plan" not in buckets["prefill"]["codegen"]
+
     decode_by_key = _collect_packed_projections_by_grid_k(artifact, buckets["decode"])
     decode_expected = {
         (192, 2048): (192, 2048, 1),

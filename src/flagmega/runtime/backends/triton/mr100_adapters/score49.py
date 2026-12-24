@@ -13,6 +13,7 @@ from os import PathLike
 from pathlib import Path
 
 from flagmega.runtime.backends.triton.mr100_adapters.bindings import CALLS, DECODE_HASH
+from flagmega.runtime.backends.triton.mr100_adapters.sequence import NativeSequencePeer, SequenceKind
 
 from . import common as _common
 
@@ -360,7 +361,9 @@ def _validate_and_plan(runtime, specs, arguments, torch, dev, *, flash_mode: boo
     return (len(root_dyn), dyn_pos, static_bufs, ops), None
 
 
-class _ScoreLaunchPeer:
+class _ScoreLaunchPeer(NativeSequencePeer):
+    sequence_kind = SequenceKind.SCORE
+
     def __init__(self, wrapped: object, adapter: _ScoreAdapter, op: _ScoreOp) -> None:
         self._wrapped, self._adapter, self._op = wrapped, adapter, op
 

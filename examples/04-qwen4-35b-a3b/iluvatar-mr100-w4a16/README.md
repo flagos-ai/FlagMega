@@ -75,8 +75,8 @@ done
 ### 2. Reproduce the inputs and build the native libraries
 
 The opt-in runtime requires the current artifact manifest SHA-256
-`7550114a25793105d56dacd15bd3acb43e4f0953266697a123ca8a1b322eaf73`.
-Upstream changes to shared constant recipe names and the target implementation model changed the bucket hashes.
+`ba3da32969b5e609c3a77f3181f8fbd2acf516cdea84cb0f420e874f24bd0eac`.
+The decode launch contract now includes the per-sequence workspace plan.
 Recompile the artifact and repack the compact weights for this revision. A compiler or input change can produce a different manifest. In that case use the default path and validate a new binding before enabling MMA. The 14 MMA libraries use input and binary digests in `build_inputs.json`. The reference and tuned builds refuse to overwrite an existing output.
 Start with a fresh output directory when upgrading. Keep `tuned.so.json` and
 `build_inputs.json` alongside the libraries. The MMA loader checks all 14
@@ -115,11 +115,19 @@ The 14 pure-Jinja `.so` libraries produced in `$OUT_DIR` are:
 
 ### Experimental binding scope
 
-The manifest digest and ordered call identities live in the MR100 adapter's
-`bindings.json`. B=2 requires exclusive access to this backend. It temporarily
-rebinds workspace arguments and restores them after each paired launch.
-A reusable backend would need a compiler-emitted typed launch plan identifying
-operations, argument roles, layouts, and mutable per-sequence roots.
+The compiler emits `codegen.sequence_launch_plan` for the structured decode
+bucket. The plan records entry symbols and calls in launch order, named
+external buffers, read-only pools, and the root, byte offset and dtype of
+each workspace view. The launch contract covers this data. Verification
+reconstructs the plan from the kernel bindings and rejects inconsistencies.
+
+B=2 resolves external buffers by name and dispatches native operations by
+kind. Fallback launches bind a second set of workspace views and scratch
+before graph capture. Both sequences share compiled kernels and read-only
+weights. The runner requires exclusive use of the backend's stream and
+staging resources. The adapter still checks the specific model layout,
+call identities and manifest digest in `bindings.json`. Recompile older
+artifacts to obtain the plan and repack the compact weights.
 
 Only full 2,048-token chunks use packed native prefill. Smaller prompts and
 the remaining tokens of a longer prompt use the compatible single-token decode

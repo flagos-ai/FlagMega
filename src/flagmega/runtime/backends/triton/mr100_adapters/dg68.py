@@ -41,6 +41,7 @@ from os import PathLike
 from pathlib import Path
 
 from flagmega.runtime.backends.triton.mr100_adapters.bindings import CALLS, DECODE_HASH
+from flagmega.runtime.backends.triton.mr100_adapters.sequence import NativeSequencePeer, SequenceKind
 
 __all__ = ("DecGdnStats", "install_decgdn")
 
@@ -786,7 +787,9 @@ def _validate_and_plan(runtime, specs, arguments, torch, dev):
     return (len(root_dyn), dyn_pos, static_bufs, ops, s1_buf.ptr, rd_buf.ptr, ws_buf.ptr), None
 
 
-class _DecGdnLaunchPeer:
+class _DecGdnLaunchPeer(NativeSequencePeer):
+    sequence_kind = SequenceKind.GDN
+
     def __init__(self, wrapped: object, adapter: _DecGdnAdapter, op: _DecGdnOp) -> None:
         self._wrapped, self._adapter, self._op = wrapped, adapter, op
 

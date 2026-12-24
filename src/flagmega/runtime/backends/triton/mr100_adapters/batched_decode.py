@@ -7,15 +7,13 @@ a loaded `ArtifactBackend` (`mma=True`):
   - Allocates a second independent model state (`state_1`) and independent scratch
     workspaces (`ws_1`, `qsa_ws_1`) while sharing 100% of read-only weights (`rdata`,
     compact W8A16 blob, and FL-packed Q4_0 MoE banks).
-  - Walks the verified FlagMega `decode` call graph (`decode_rt._prepared`) in exact
-    topological order, dispatching weight-heavy projections and paired stateful ops to
-    FlagMega Jinja B=2 kernels while stateful per-sequence fallback ops run independently
+  - Follows the compiler's sequence launch plan, dispatching paired projections
+    and stateful ops to native kernels while fallback ops run independently
     on `(ws_0, state_0)` and `(ws_1, state_1)`.
   - Captures CUDA Graphs over the pinned artifact's fixed workspace and cache addresses.
 
-This experiment requires exclusive access to the prepared backend. Its positional
-bindings and argument swaps must stay local until a compiler-emitted typed launch
-plan describes per-sequence roots and operations for a reusable runtime.
+The backend still owns a shared stream and staging resources. The second
+sequence has independent prepared bindings and never edits the first.
 """
 
 from __future__ import annotations
@@ -26,15 +24,14 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from . import compact_gemv, decfast, dg68, gemv61, moe57, score49
-from . import decfuse as _decfuse
+from flagmega.abi.programs.sequence_launch import SequenceEntry
 
-_STATE1_ROOT = 2
-_PLE_ROWS_ROOT = 13
-_LOGITS_ROOT = 15
-_RDATA_ROOT = 18
-_WS_ROOT = 19
-_QSA_WS_ROOT = 20
+from . import decfuse as _decfuse
+from .sequence import SequenceKind
+
+_CACHE_FIELDS = ("kv_caches", "query_start_loc", "seq_lens", "slot_mapping", "block_table")
+_PAGED = tuple(f"paged_state.{field}" for field in _CACHE_FIELDS)
+_INDEX = tuple(f"qsa_index_state.{field}" for field in _CACHE_FIELDS)
 
 _HC_G = 4
 _HC_D = 2048
@@ -87,120 +84,6 @@ class BatchedDecodeStats:
     eager_steps: int = 0
 
 
-def _clone_buf_with_tensor(orig: Any, tensor: Any, torch_mod: Any) -> Any:
-    if isinstance(orig, torch_mod.Tensor):
-        return tensor
-    if dataclasses.is_dataclass(orig) and hasattr(orig, "ptr"):
-        fields = {f.name for f in dataclasses.fields(orig)}
-        updates: dict[str, Any] = {"ptr": int(tensor.data_ptr())}
-        if "tensor" in fields:
-            updates["tensor"] = tensor
-        if "keepalive" in fields:
-            updates["keepalive"] = tensor
-        return dataclasses.replace(orig, **updates)
-    return orig
-
-
-def _discover_workspace_tensors(decode_rt: Any, torch_mod: Any) -> tuple[Any, Any, Any]:
-    """Locate static rdata, workspace (root 19), and qsa_rank_workspace (root 20) tensors."""
-    pools = getattr(decode_rt, "_pool_values", None)
-    if isinstance(pools, dict) and isinstance(pools.get("workspace"), torch_mod.Tensor):
-        return pools.get("rdata"), pools["workspace"], pools.get("qsa_rank_workspace")
-    keys = list(pools.keys()) if isinstance(pools, dict) else None
-    raise RuntimeError(f"Could not locate decode workspace pool in _pool_values={keys}.")
-
-
-def _rebase_tensor_view(
-    t: Any,
-    base0_ptr: int,
-    base0_nbytes: int,
-    base1: Any,
-    torch_mod: Any,
-) -> Any | None:
-    if not isinstance(t, torch_mod.Tensor) or not t.is_cuda:
-        return None
-    ptr = int(t.data_ptr())
-    if not (base0_ptr <= ptr < base0_ptr + base0_nbytes):
-        return None
-    offset = ptr - base0_ptr
-    nbytes = int(t.numel()) * int(t.element_size())
-    return base1.view(torch_mod.uint8).reshape(-1).narrow(0, offset, nbytes).view(t.dtype).view(t.shape)
-
-
-def _collect_prepared_arg_swaps(
-    peer: Any,
-    ws0_ptr: int,
-    ws0_nbytes: int,
-    ws1: Any,
-    qsa0_ptr: int,
-    qsa0_nbytes: int,
-    qsa1: Any,
-    torch_mod: Any,
-) -> list[tuple[Any, tuple[Any, ...], tuple[Any, ...]]]:
-    """Find PreparedKernel._arguments tuples holding static slices of ws0 or qsa_ws0."""
-    swaps: list[tuple[Any, tuple[Any, ...], tuple[Any, ...]]] = []
-    seen: set[int] = set()
-    cur = peer
-    for _ in range(10):
-        if cur is None:
-            break
-        args = getattr(cur, "_arguments", None)
-        if isinstance(args, tuple) and id(cur) not in seen:
-            new_args = list(args)
-            changed = False
-            for idx, item in enumerate(args):
-                rebased = _rebase_tensor_view(item, ws0_ptr, ws0_nbytes, ws1, torch_mod)
-                if rebased is None and qsa1 is not None and qsa0_ptr:
-                    rebased = _rebase_tensor_view(item, qsa0_ptr, qsa0_nbytes, qsa1, torch_mod)
-                if rebased is not None:
-                    new_args[idx] = rebased
-                    changed = True
-            if changed:
-                seen.add(id(cur))
-                swaps.append((cur, args, tuple(new_args)))
-        cur = getattr(cur, "_wrapped", None) or getattr(cur, "prepared", None)
-    return swaps
-
-
-def _collect_swappable_dicts(
-    peer: Any,
-    ws0_ptr: int,
-    qsa_ws0_ptr: int,
-) -> list[tuple[dict[Any, Any], list[tuple[Any, str]]]]:
-    """Collect all _static / _static_roots dicts attached to a peer chain referencing ws0/qsa_ws0."""
-    found: list[tuple[dict[Any, Any], list[tuple[Any, str]]]] = []
-    seen: set[int] = set()
-    cur = peer
-    for _ in range(10):
-        if cur is None:
-            break
-        adapter = getattr(cur, "_adapter", None)
-        candidates = (
-            getattr(adapter, "_static", None) if adapter is not None else None,
-            getattr(cur, "_static_roots", None),
-        )
-        for d in candidates:
-            if not isinstance(d, dict) or id(d) in seen:
-                continue
-            hits = _match_ws_keys(d, ws0_ptr, qsa_ws0_ptr)
-            if hits:
-                seen.add(id(d))
-                found.append((d, hits))
-        cur = getattr(cur, "_wrapped", None) or getattr(cur, "prepared", None)
-    return found
-
-
-def _match_ws_keys(d: dict[Any, Any], ws0_ptr: int, qsa_ws0_ptr: int) -> list[tuple[Any, str]]:
-    hits: list[tuple[Any, str]] = []
-    for k, v in d.items():
-        ptr = int(v.data_ptr()) if hasattr(v, "data_ptr") else getattr(v, "ptr", None)
-        if ptr == ws0_ptr or k == _WS_ROOT:
-            hits.append((k, "ws"))
-        elif (qsa_ws0_ptr and ptr == qsa_ws0_ptr) or k == _QSA_WS_ROOT:
-            hits.append((k, "qsa"))
-    return hits
-
-
 def _bind_optional(cdll: ctypes.CDLL | None, sym: str, argtypes: list[Any], restype: Any = ctypes.c_int) -> Any:
     if cdll is None:
         return None
@@ -247,29 +130,22 @@ def _bind_b2_symbols(
 
 
 def _discover_cdlls(prepared: Any) -> tuple[Any, Any, Any, Any, Any, Any, bool]:
-    from ..mr100_hc import _HcLaunchPeer
-
-    compact_cdll = decmoe_cdll = decfuse_cdll = decfast_cdll = hc_cdll = decgdn_cdll = None
-    for peer in prepared:
-        if isinstance(peer, compact_gemv._CompactLaunchPeer) and compact_cdll is None:
-            compact_cdll = peer._adapter._cdll
-        elif isinstance(peer, moe57._MoeLaunchPeer) and decmoe_cdll is None:
-            decmoe_cdll = peer._adapter._cdll
-            strict_routes = peer._adapter.strict_routes
-        elif isinstance(peer, _decfuse._DecFuseLaunchPeer) and decfuse_cdll is None:
-            decfuse_cdll = peer._adapter._cdll
-        elif isinstance(peer, decfast._DecFastLaunchPeer) and decfast_cdll is None:
-            decfast_cdll = peer._adapter._cdll
-        elif isinstance(peer, _HcLaunchPeer) and hc_cdll is None:
-            hc_cdll = peer._adapter._library.cdll
-        elif isinstance(peer, dg68._DecGdnLaunchPeer) and decgdn_cdll is None:
-            decgdn_cdll = peer._adapter._cdll
-    if compact_cdll is None or decmoe_cdll is None:
-        raise RuntimeError(
-            "MR100BatchedDecodeRunner requires MR100 MMA decode adapters "
-            "(compact_gemv_mma.so + decmoe_packed.so) to be active."
-        )
-    return compact_cdll, decmoe_cdll, decfuse_cdll, decfast_cdll, hc_cdll, decgdn_cdll, strict_routes
+    libraries = {}
+    strict_routes = False
+    for _, peer in prepared:
+        kind = peer.sequence_kind
+        if kind in (SequenceKind.COMPACT, SequenceKind.MOE, SequenceKind.FUSED,
+                    SequenceKind.FAST, SequenceKind.HC, SequenceKind.GDN):
+            libraries[kind] = peer.native_library
+        if kind == SequenceKind.MOE:
+            strict_routes = peer.strict_routes
+    if SequenceKind.COMPACT not in libraries or SequenceKind.MOE not in libraries:
+        raise RuntimeError("Batched decode requires compact and MoE native operations.")
+    return (
+        libraries[SequenceKind.COMPACT], libraries[SequenceKind.MOE], libraries.get(SequenceKind.FUSED),
+        libraries.get(SequenceKind.FAST), libraries.get(SequenceKind.HC), libraries.get(SequenceKind.GDN),
+        strict_routes,
+    )
 
 
 def _tensor_ptrs(obj: Any, torch_mod: Any) -> list[int]:
@@ -293,23 +169,20 @@ class MR100BatchedDecodeRunner:
         self.decode_rt = backend.model.bucket_runtime("decode")
         self.stats = BatchedDecodeStats()
 
-        cdlls = _discover_cdlls(self.decode_rt._prepared)
-        self._fns = _bind_b2_symbols(*cdlls)
-
-        rdata_t, ws0, qsa_ws0 = _discover_workspace_tensors(self.decode_rt, torch)
-        self._rdata_ptr = int(rdata_t.data_ptr()) if rdata_t is not None else 0
-        self._ws0 = ws0
-        self._ws1 = ws0.clone()
-        self._qsa_ws0 = qsa_ws0
-        self._qsa_ws1 = qsa_ws0.clone() if qsa_ws0 is not None else None
-        self._ws0_ptr = int(self._ws0.data_ptr())
-        self._ws0_nbytes = int(self._ws0.numel()) * int(self._ws0.element_size())
-        self._ws1_ptr = int(self._ws1.data_ptr())
-        self._qsa_ws0_ptr = int(self._qsa_ws0.data_ptr()) if self._qsa_ws0 is not None else 0
-        self._qsa_ws0_nbytes = (
-            int(self._qsa_ws0.numel()) * int(self._qsa_ws0.element_size()) if self._qsa_ws0 is not None else 0
-        )
-        self._qsa_ws1_ptr = int(self._qsa_ws1.data_ptr()) if self._qsa_ws1 is not None else 0
+        plan, programs, pools = self.decode_rt.sequence_programs()
+        self._fns = _bind_b2_symbols(*_discover_cdlls(programs))
+        self._positions = {root.buffer: root.dynamic_position for root in plan.roots
+                           if root.dynamic_position is not None}
+        required = {*_PAGED, *_INDEX, "gdn_state.convolution", "gdn_state.recurrent", "ple_rows_1", "logits"}
+        if missing := required.difference(self._positions):
+            raise RuntimeError(f"Missing paired decode buffers: {sorted(missing)}")
+        self._rdata_ptr = pools["rdata"].data_ptr()
+        self._ws0, self._qsa_ws0 = pools["workspace"], pools["qsa_rank_workspace"]
+        lane = {root.index: pools[root.buffer].clone() for root in plan.roots if root.role == "workspace"}
+        by_name = {root.buffer: lane[root.index] for root in plan.roots if root.role == "workspace"}
+        self._ws1, self._qsa_ws1 = by_name["workspace"], by_name["qsa_rank_workspace"]
+        self._ws0_ptr, self._ws1_ptr = self._ws0.data_ptr(), self._ws1.data_ptr()
+        self._qsa_ws0_ptr, self._qsa_ws1_ptr = self._qsa_ws0.data_ptr(), self._qsa_ws1.data_ptr()
 
         self.state0 = backend.state
         self.state1 = backend.model.create_state()
@@ -321,7 +194,8 @@ class MR100BatchedDecodeRunner:
         self.input_ids1 = torch.empty_like(backend.input_ids)
 
         self._verify_isolated_buffers()
-        self._plan = [item for item in (self._classify_peer(p) for p in self.decode_rt._prepared) if item is not None]
+        self._plan = tuple(item for entry, peer in programs
+                           if (item := self._classify_peer(peer, entry, lane)) is not None)
         self._stream = torch.cuda.Stream(device=self.device)
         self._graphs: dict[tuple[Any, ...], Any] = {}
         self._closed = False
@@ -365,89 +239,76 @@ class MR100BatchedDecodeRunner:
             if pa & pb:
                 raise RuntimeError(f"Seq 0 and Seq 1 mutable buffer '{label}' must not alias.")
 
-    def _root_ptr_pair(self, ad: Any, ridx: int, ext0: tuple[Any, ...], ext1: tuple[Any, ...]) -> tuple[int, int]:
-        pos = ad._dyn_pos.get(ridx)
-        if pos is not None:
-            return int(ext0[pos].data_ptr()), int(ext1[pos].data_ptr())
-        if ridx == _WS_ROOT:
-            return self._ws0_ptr, self._ws1_ptr
-        if ridx == _QSA_WS_ROOT:
-            return self._qsa_ws0_ptr, self._qsa_ws1_ptr
-        st = ad._static.get(ridx)
-        if st is not None:
-            p = int(st.data_ptr()) if hasattr(st, "data_ptr") else int(st.ptr)
-            return p, p
-        if ridx == _RDATA_ROOT:
-            return self._rdata_ptr, self._rdata_ptr
-        raise RuntimeError(f"Missing root buffer {ridx} on adapter {type(ad).__name__}")
+    def _root_ptr_pair(self, buffer: str, ext0: tuple[Any, ...], ext1: tuple[Any, ...]) -> tuple[int, int]:
+        pos = self._positions[buffer]
+        return ext0[pos].data_ptr(), ext1[pos].data_ptr()
 
-    def _classify_peer(self, peer: Any) -> tuple[str, Any, Any] | None:
-        from ..mr100_hc import _HcLaunchPeer
-
-        if isinstance(peer, _decfuse._DecFuseLaunchPeer):
-            return self._classify_decfuse_peer(peer)
-        if isinstance(peer, score49._ScoreLaunchPeer) and getattr(peer._op, "is_noop", False):
+    def _classify_peer(self, peer, entry: SequenceEntry, lane) -> tuple[str, Any, Any] | None:
+        kind = peer.sequence_kind
+        if kind == SequenceKind.FUSED:
+            return self._classify_decfuse_peer(peer, entry, lane)
+        if kind == SequenceKind.SCORE and getattr(peer.operation, "is_noop", False):
             self.stats.skipped_noop_ops += 1
             return None
-        if isinstance(peer, _HcLaunchPeer):
-            ref = getattr(peer, "_ref", None)
+        if kind == SequenceKind.HC:
+            ref = peer.operation
             if getattr(ref, "step", 0) > 0:
                 self.stats.skipped_noop_ops += 1
                 return None
             if ref is not None and ref.chain.op_kind == "mlp_prep" and self._fns["hc_mlp_prep_b2"] is not None:
                 self.stats.batched_hc_ops += 1
                 return ("hc_mlp_prep_b2", peer, ref.chain)
-        if isinstance(peer, dg68._DecGdnLaunchPeer) and self._fns["decgdn_b2"] is not None:
+        if kind == SequenceKind.GDN and self._fns["decgdn_b2"] is not None:
             self.stats.batched_stateful_ops += 1
-            return ("decgdn_b2", peer, peer._op)
-        if isinstance(peer, decfast._DecFastLaunchPeer):
+            return ("decgdn_b2", peer, peer.operation)
+        if kind == SequenceKind.FAST:
             item = self._classify_decfast_peer(peer)
             if item is not None:
                 return item
-        if isinstance(peer, compact_gemv._CompactLaunchPeer):
+        if kind == SequenceKind.COMPACT:
             self.stats.batched_compact_ops += 1
-            return ("compact_b2", peer, peer._op)
-        if isinstance(peer, gemv61._GemvLaunchPeer) and peer._op.K % 16 == 0 and peer._op.N > 0:
+            return ("compact_b2", peer, peer.operation)
+        if kind == SequenceKind.GEMV and peer.operation.K % 16 == 0 and peer.operation.N > 0:
             self.stats.batched_gemv_ops += 1
-            return ("gemv_b2", peer, peer._op)
-        if isinstance(peer, moe57._MoeLaunchPeer):
+            return ("gemv_b2", peer, peer.operation)
+        if kind == SequenceKind.MOE:
             moe_item = self._classify_moe_peer(peer)
             if moe_item is not None:
                 return moe_item
-        return self._build_paired_entry(peer)
+        return self._build_paired_entry(peer, entry, lane)
 
     def _classify_decfast_peer(self, peer: Any) -> tuple[str, Any, Any] | None:
-        dfast_kind = getattr(peer._op, "kind", -1)
+        dfast_kind = getattr(peer.operation, "kind", -1)
         if dfast_kind == _DFAST_KIND_ROUTER_GEMV and self._fns["router_gemv_b2"] is not None:
             self.stats.batched_router_ops += 1
-            return ("router_b2", peer, peer._op)
+            return ("router_b2", peer, peer.operation)
         if dfast_kind == _DFAST_KIND_ROUTER_TOPK and self._fns["router_topk8_b2"] is not None:
             self.stats.batched_router_ops += 1
-            return ("router_topk8_b2", peer, peer._op)
+            return ("router_topk8_b2", peer, peer.operation)
         if dfast_kind == _DFAST_KIND_QSA_IDX_SCORE and self._fns["qsa_idx_score_b2"] is not None:
             self.stats.batched_stateful_ops += 1
-            return ("qsa_idx_score_b2", peer, peer._op)
+            return ("qsa_idx_score_b2", peer, peer.operation)
         return None
 
-    def _classify_decfuse_peer(self, peer: Any) -> tuple[str, Any, Any] | None:
-        kind = getattr(peer._op, "kind", -1)
+    def _classify_decfuse_peer(self, peer, entry, lane) -> tuple[str, Any, Any] | None:
+        kind = getattr(peer.operation, "kind", -1)
         if kind == _DF_KIND_NOOP:
             self.stats.skipped_noop_ops += 1
             return None
         if kind in (_DF_KIND_DEC_KV_INDEX, _DF_KIND_DEC_KV_V) and self._fns["dec_kv_write_b2"] is not None:
             self.stats.batched_stateful_ops += 1
-            return ("dec_kv_write_b2", peer, peer._op)
+            return ("dec_kv_write_b2", peer, peer.operation)
         if kind == _DF_KIND_QSA_K_NORM_ROPE_WRITE and self._fns["qsa_k_norm_rope_write_b2"] is not None:
             self.stats.batched_stateful_ops += 1
-            return ("qsa_k_norm_rope_write_b2", peer, peer._op)
+            return ("qsa_k_norm_rope_write_b2", peer, peer.operation)
         spec = _DECFUSE_B2_SPEC.get(kind)
         if spec is not None and self._fns[spec[0]] is not None:
             self.stats.batched_hc_ops += 1
-            return ("decfuse_b2", peer, (spec[0], peer._op))
-        return self._build_paired_entry(peer)
+            return ("decfuse_b2", peer, (spec[0], peer.operation))
+        return self._build_paired_entry(peer, entry, lane)
 
     def _classify_moe_peer(self, peer: Any) -> tuple[str, Any, Any] | None:
-        op = peer._op
+        op = peer.operation
         if op.is_gate and op.routes in (1, 8):
             self.stats.batched_moe_ops += 1
             return ("moe_gate_b2", peer, op)
@@ -459,44 +320,20 @@ class MR100BatchedDecodeRunner:
             return ("moe_shared_down_b2", peer, op)
         return None
 
-    def _build_paired_entry(self, peer: Any) -> tuple[str, Any, Any]:
-        torch = self._torch
-        dicts = _collect_swappable_dicts(peer, self._ws0_ptr, self._qsa_ws0_ptr)
-        swap_entries: list[tuple[dict[Any, Any], dict[Any, Any], dict[Any, Any]]] = []
-        for d, hits in dicts:
-            orig_vals: dict[Any, Any] = {}
-            seq1_vals: dict[Any, Any] = {}
-            for k, tag in hits:
-                orig_vals[k] = d[k]
-                target_t = self._ws1 if tag == "ws" else self._qsa_ws1
-                if target_t is not None:
-                    seq1_vals[k] = _clone_buf_with_tensor(d[k], target_t, torch)
-            if seq1_vals:
-                swap_entries.append((d, orig_vals, seq1_vals))
-        arg_swaps = _collect_prepared_arg_swaps(
-            peer,
-            self._ws0_ptr,
-            self._ws0_nbytes,
-            self._ws1,
-            self._qsa_ws0_ptr,
-            self._qsa_ws0_nbytes,
-            self._qsa_ws1,
-            torch,
-        )
+    def _build_paired_entry(self, peer, entry: SequenceEntry, lane):
         self.stats.paired_ops += 1
-        return ("paired", peer, (swap_entries, arg_swaps))
+        return ("paired", peer, peer.for_sequence(entry, lane))
 
-    def _launch_gemv_b2(self, peer: Any, op: Any, ext0: tuple[Any, ...], ext1: tuple[Any, ...], sh: int) -> None:
-        ad = peer._adapter
+    def _launch_gemv_b2(self, op: Any, ext0: tuple[Any, ...], ext1: tuple[Any, ...], sh: int) -> None:
         if op.x_is_ple_rows:
-            x0_p, x1_p = self._root_ptr_pair(ad, _PLE_ROWS_ROOT, ext0, ext1)
+            x0_p, x1_p = self._root_ptr_pair("ple_rows_1", ext0, ext1)
         else:
             x0_p, x1_p = self._ws0_ptr + op.x_off, self._ws1_ptr + op.x_off
         if op.out_is_logits:
-            o0_p, o1_p = self._root_ptr_pair(ad, _LOGITS_ROOT, ext0, ext1)
+            o0_p, o1_p = self._root_ptr_pair("logits", ext0, ext1)
         else:
             o0_p, o1_p = self._ws0_ptr + op.out_off, self._ws1_ptr + op.out_off
-        rd_base, _ = self._root_ptr_pair(ad, _RDATA_ROOT, ext0, ext1)
+        rd_base = self._rdata_ptr
         rc = self._fns["bf16_mma"](
             op.K,
             op.N,
@@ -512,10 +349,9 @@ class MR100BatchedDecodeRunner:
         if rc != 0:
             raise RuntimeError(f"q4_bf16_gemv_mma B=2 failed rc={rc} entry={op.entry_id}")
 
-    def _launch_moe_b2(self, kind: str, peer: Any, op: Any, sh: int) -> None:
+    def _launch_moe_b2(self, kind: str, op: Any, sh: int) -> None:
         ws0_p, ws1_p = self._ws0_ptr, self._ws1_ptr
-        rd_buf = peer._adapter._static.get(_RDATA_ROOT)
-        rd_base = int(rd_buf.ptr) if rd_buf is not None else self._rdata_ptr
+        rd_base = self._rdata_ptr
         if kind == "moe_gate_b2":
             ids0_p = (ws0_p + op.ids_off) if op.routes == 8 else 0
             ids1_p = (ws1_p + op.ids_off) if op.routes == 8 else 0
@@ -562,7 +398,6 @@ class MR100BatchedDecodeRunner:
 
     def _launch_decfuse_b2(
         self,
-        peer: Any,
         fn_key: str,
         op: Any,
         ext0: tuple[Any, ...],
@@ -570,7 +405,7 @@ class MR100BatchedDecodeRunner:
         sh: int,
     ) -> None:
         w0, w1 = self._ws0_ptr, self._ws1_ptr
-        rd, _ = self._root_ptr_pair(peer._adapter, _RDATA_ROOT, ext0, ext1)
+        rd = self._rdata_ptr
         fn = self._fns[fn_key]
         if fn_key == "hc_up_mix4_b2":
             sc_p = (rd + _decfuse._RDATA_SCALE256_OFF) if op.b_off else 0
@@ -623,13 +458,12 @@ class MR100BatchedDecodeRunner:
                 sh,
             )
         else:
-            rc = self._launch_decfuse_b2_extra(peer, fn_key, op, ext0, ext1, w0, w1, rd, sh)
+            rc = self._launch_decfuse_b2_extra(fn_key, op, ext0, ext1, w0, w1, rd, sh)
         if rc != 0:
             raise RuntimeError(f"{fn_key} failed rc={rc}")
 
     def _launch_decfuse_b2_extra(
         self,
-        peer: Any,
         fn_key: str,
         op: Any,
         ext0: tuple[Any, ...],
@@ -674,7 +508,7 @@ class MR100BatchedDecodeRunner:
                 sh,
             )
         if fn_key == "dec_gdn_conv_b2":
-            s0_p, s1_p = self._root_ptr_pair(peer._adapter, 1, ext0, ext1)
+            s0_p, s1_p = self._root_ptr_pair("gdn_state.convolution", ext0, ext1)
             return fn(
                 w0 + op.a_off,
                 w1 + op.a_off,
@@ -713,20 +547,19 @@ class MR100BatchedDecodeRunner:
         )
 
     def _launch_stateful_b2(
-        self, kind: str, peer: Any, aux: Any, ext0: tuple[Any, ...], ext1: tuple[Any, ...], sh: int
+        self, kind: str, aux: Any, ext0: tuple[Any, ...], ext1: tuple[Any, ...], sh: int
     ) -> None:
         w0, w1 = self._ws0_ptr, self._ws1_ptr
-        ad = peer._adapter
-        rd, _ = self._root_ptr_pair(ad, _RDATA_ROOT, ext0, ext1)
+        rd = self._rdata_ptr
         if kind == "dec_kv_write_b2":
             op = aux
             kv_kind = 0 if op.kind == _DF_KIND_DEC_KV_INDEX else 1
-            roots = (8, 9, 10, 11, 12) if kv_kind == 0 else (3, 4, 5, 6, 7)
-            ptrs = [p for r in roots for p in self._root_ptr_pair(ad, r, ext0, ext1)]
+            roots = _INDEX if kv_kind == 0 else _PAGED
+            ptrs = [p for r in roots for p in self._root_ptr_pair(r, ext0, ext1)]
             rc = self._fns["dec_kv_write_b2"](kv_kind, w0 + op.a_off, w1 + op.a_off, *ptrs, op.b_off, op.c_off, sh)
         elif kind == "qsa_k_norm_rope_write_b2":
             op = aux
-            ptrs = [p for r in (3, 4, 5, 6, 7) for p in self._root_ptr_pair(ad, r, ext0, ext1)]
+            ptrs = [p for r in _PAGED for p in self._root_ptr_pair(r, ext0, ext1)]
             rc = self._fns["qsa_k_norm_rope_write_b2"](
                 w0 + op.a_off,
                 w1 + op.a_off,
@@ -742,10 +575,10 @@ class MR100BatchedDecodeRunner:
             )
         elif kind == "qsa_idx_score_b2":
             op = aux
-            c0, c1 = self._root_ptr_pair(ad, 8, ext0, ext1)
-            t0, t1 = self._root_ptr_pair(ad, 12, ext0, ext1)
-            sl0, sl1 = self._root_ptr_pair(ad, 11, ext0, ext1)
-            rk0, rk1 = self._root_ptr_pair(ad, _QSA_WS_ROOT, ext0, ext1)
+            c0, c1 = self._root_ptr_pair("qsa_index_state.kv_caches", ext0, ext1)
+            t0, t1 = self._root_ptr_pair("qsa_index_state.block_table", ext0, ext1)
+            sl0, sl1 = self._root_ptr_pair("qsa_index_state.slot_mapping", ext0, ext1)
+            rk0, rk1 = self._qsa_ws0_ptr, self._qsa_ws1_ptr
             rc = self._fns["qsa_idx_score_b2"](
                 w0 + op.ws_off,
                 w1 + op.ws_off,
@@ -780,16 +613,15 @@ class MR100BatchedDecodeRunner:
             )
         else:
             op = aux
-            s0_p, s1_p = self._root_ptr_pair(ad, _STATE1_ROOT, ext0, ext1)
+            s0_p, s1_p = self._root_ptr_pair("gdn_state.recurrent", ext0, ext1)
             rc = self._fns["decgdn_b2"](s0_p, s1_p, op.layer_id, rd, op.rdata_off, w0, w1, op.ws_off, sh)
         if rc != 0:
             raise RuntimeError(f"{kind} failed rc={rc}")
 
-    def _launch_router_b2(self, kind: str, peer: Any, op: Any, sh: int) -> None:
+    def _launch_router_b2(self, kind: str, op: Any, sh: int) -> None:
         w0, w1 = self._ws0_ptr, self._ws1_ptr
         if kind == "router_b2":
-            rd_buf = peer._adapter._static.get(_RDATA_ROOT)
-            rd = int(rd_buf.ptr) if rd_buf is not None else self._rdata_ptr
+            rd = self._rdata_ptr
             rc = self._fns["router_gemv_b2"](
                 w0 + op.ws_off + op.x_rel,
                 w1 + op.ws_off + op.x_rel,
@@ -811,41 +643,13 @@ class MR100BatchedDecodeRunner:
         if rc != 0:
             raise RuntimeError(f"{kind} failed rc={rc}")
 
-    def _launch_paired(
-        self,
-        peer: Any,
-        aux: tuple[Any, Any],
-        ext0: tuple[Any, ...],
-        ext1: tuple[Any, ...],
-        sh: int,
-    ) -> None:
-        swap_entries, arg_swaps = aux
-        ad_hc = getattr(peer, "_adapter", None)
-        has_hc_chain = ad_hc is not None and hasattr(ad_hc, "_active_chain")
-        peer.launch(*ext0, stream=sh)
-        if has_hc_chain:
-            ad_hc._active_chain = None
-        try:
-            for d, _, seq1_vals in swap_entries:
-                d.update(seq1_vals)
-            for pk, _, seq1_args in arg_swaps:
-                pk._arguments = seq1_args
-            peer.launch(*ext1, stream=sh)
-        finally:
-            if has_hc_chain:
-                ad_hc._active_chain = None
-            for pk, orig_args, _ in arg_swaps:
-                pk._arguments = orig_args
-            for d, orig_vals, _ in swap_entries:
-                d.update(orig_vals)
-
     def _launch_b2_graph_body(self, ext0: tuple[Any, ...], ext1: tuple[Any, ...], sh: int) -> None:
         ws0_p, ws1_p = self._ws0_ptr, self._ws1_ptr
         p_compact = self._fns["compact_b2"]
         for kind, peer, aux in self._plan:
             if kind == "compact_b2":
                 op = aux
-                blob_p = peer._adapter._blob_ptr
+                blob_p = peer.compact_address
                 rc = p_compact(
                     op.K,
                     op.N,
@@ -861,13 +665,13 @@ class MR100BatchedDecodeRunner:
                 if rc != 0:
                     raise RuntimeError(f"q4_compact_gemv_b2 failed rc={rc} entry={op.entry_id}")
             elif kind == "gemv_b2":
-                self._launch_gemv_b2(peer, aux, ext0, ext1, sh)
+                self._launch_gemv_b2(aux, ext0, ext1, sh)
             elif kind in ("moe_gate_b2", "moe_down_sum_b2", "moe_shared_down_b2"):
-                self._launch_moe_b2(kind, peer, aux, sh)
+                self._launch_moe_b2(kind, aux, sh)
             elif kind == "decfuse_b2":
-                self._launch_decfuse_b2(peer, aux[0], aux[1], ext0, ext1, sh)
+                self._launch_decfuse_b2(aux[0], aux[1], ext0, ext1, sh)
             elif kind in ("router_b2", "router_topk8_b2"):
-                self._launch_router_b2(kind, peer, aux, sh)
+                self._launch_router_b2(kind, aux, sh)
             elif kind in (
                 "dec_kv_write_b2",
                 "qsa_k_norm_rope_write_b2",
@@ -875,9 +679,10 @@ class MR100BatchedDecodeRunner:
                 "hc_mlp_prep_b2",
                 "decgdn_b2",
             ):
-                self._launch_stateful_b2(kind, peer, aux, ext0, ext1, sh)
+                self._launch_stateful_b2(kind, aux, ext0, ext1, sh)
             else:
-                self._launch_paired(peer, aux, ext0, ext1, sh)
+                peer.launch_sequence(*ext0, stream=sh)
+                aux.launch_sequence(*ext1, stream=sh)
 
     def _ensure_capacity(self, state: Any, next_len: int) -> None:
         ensure_fn = getattr(self.decode_rt, "ensure_kv_capacity", None)
@@ -1033,5 +838,6 @@ class MR100BatchedDecodeRunner:
         self._closed = True
         self._stream.synchronize()
         self._graphs.clear()
+        self._plan = ()
         if hasattr(self.state1, "close"):
             self.state1.close()

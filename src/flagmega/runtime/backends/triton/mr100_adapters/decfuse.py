@@ -26,6 +26,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from flagmega.runtime.backends.triton.mr100_adapters.sequence import NativeSequencePeer, SequenceKind
+
 from . import common as _common
 
 __all__ = ("DecFuseStats",)
@@ -640,7 +642,9 @@ def _validate_and_plan(
     return (len(root_dyn), dyn_pos, static_bufs, ops), None
 
 
-class _DecFuseLaunchPeer:
+class _DecFuseLaunchPeer(NativeSequencePeer):
+    sequence_kind = SequenceKind.FUSED
+
     def __init__(self, wrapped: object, adapter: _DecFuseAdapter, op: _DecFuseOp) -> None:
         self._wrapped, self._adapter, self._op = wrapped, adapter, op
 

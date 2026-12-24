@@ -246,66 +246,15 @@ def test_run_py_preserves_default_tuned_signature(tmp_path, monkeypatch):
     assert recorded == [((tuned_lib,), {"qsa_decode": True, "hc_decode": True, "attention": True})]
 
 
-def test_batched_decode_workspace_rebasing_and_graph_key():
-    from flagmega.runtime.backends.triton.mr100_adapters.batched_decode import (
-        MR100BatchedDecodeRunner,
-        _collect_prepared_arg_swaps,
-    )
+def test_batched_decode_graph_key():
+    from flagmega.runtime.backends.triton.mr100_adapters.batched_decode import MR100BatchedDecodeRunner
 
     class _FakeTensor:
-        def __init__(self, base, offset=0, nbytes=16, dtype="bf16", shape=(8,)):
+        def __init__(self, base):
             self._base = base
-            self._offset = offset
-            self._nbytes = nbytes
-            self.dtype = dtype
-            self.shape = shape
-            self.is_cuda = True
 
         def data_ptr(self):
-            return self._base + self._offset
-
-        def numel(self):
-            return self._nbytes // 2
-
-        def element_size(self):
-            return 2
-
-        def view(self, arg):
-            if arg == "u8":
-                return self
-            if isinstance(arg, tuple):
-                return _FakeTensor(self._base, self._offset, self._nbytes, self.dtype, arg)
-            return _FakeTensor(self._base, self._offset, self._nbytes, arg, self.shape)
-
-        def reshape(self, *_):
-            return self
-
-        def narrow(self, _dim, start, length):
-            return _FakeTensor(self._base, self._offset + start, length, self.dtype, self.shape)
-
-    class _FakeTorch:
-        Tensor = _FakeTensor
-        uint8 = "u8"
-
-    class _FakePrepared:
-        def __init__(self, args):
-            self._arguments = args
-
-    ws0_base, ws1_base = 0x100000, 0x200000
-    ws1 = _FakeTensor(ws1_base, 0, 4096)
-    slice0 = _FakeTensor(ws0_base, 512, 64, "bf16", (32,))
-    unrelated = _FakeTensor(0x900000, 0, 64)
-    pk = _FakePrepared((unrelated, slice0, 123))
-
-    swaps = _collect_prepared_arg_swaps(pk, ws0_base, 4096, ws1, 0, 0, None, _FakeTorch)
-    assert len(swaps) == 1
-    obj, orig, seq1 = swaps[0]
-    assert obj is pk
-    assert orig == (unrelated, slice0, 123)
-    assert seq1[0] is unrelated
-    assert seq1[1].data_ptr() == ws1_base + 512
-    assert seq1[1].shape == (32,)
-    assert seq1[2] == 123
+            return self._base
 
     # Verify buffer-pointer graph key distinguishes mixed odd/even history states
     runner = object.__new__(MR100BatchedDecodeRunner)

@@ -102,6 +102,16 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
     def required_prefill_chunk_size(self) -> int | None:
         return getattr(getattr(self, "_mr100_native", None), "required_prefill_chunk_size", None)
 
+    def sequence_programs(self):
+        """Resolve the compiler's per-invocation ABI in verified launch order."""
+        from flagmega.abi.programs.sequence_launch import SequenceLaunchPlan
+
+        plan = SequenceLaunchPlan.verified(self.codegen)
+        programs = tuple(zip(plan.entries, self._prepared, strict=True))
+        pools = {root.buffer: self._pool_values[root.buffer] for root in plan.roots
+                 if root.role in ("workspace", "readonly")}
+        return plan, programs, pools
+
     def _kernel_launch_specs(self) -> tuple[dict[str, object], ...]:
         """Per-kernel (dynamic_argument_indices, grid) for each entry in
         self.kernels, in launch order.

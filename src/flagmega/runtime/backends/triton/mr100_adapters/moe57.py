@@ -35,6 +35,8 @@ from dataclasses import dataclass, field
 from os import PathLike
 from pathlib import Path
 
+from flagmega.runtime.backends.triton.mr100_adapters.sequence import NativeSequencePeer, SequenceKind
+
 from . import common as _common
 from . import score49 as _score49
 
@@ -757,7 +759,13 @@ def _validate_and_plan(
     return (len(root_dyn), dyn_pos, static_bufs, ops), None
 
 
-class _MoeLaunchPeer:
+class _MoeLaunchPeer(NativeSequencePeer):
+    sequence_kind = SequenceKind.MOE
+
+    @property
+    def strict_routes(self):
+        return self._adapter.strict_routes
+
     def __init__(self, wrapped: object, adapter: _MoeAdapter, op: _MoeOp) -> None:
         self._wrapped, self._adapter, self._op = wrapped, adapter, op
 

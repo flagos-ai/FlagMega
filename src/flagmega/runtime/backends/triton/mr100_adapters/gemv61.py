@@ -49,6 +49,7 @@ from os import PathLike
 from pathlib import Path
 
 from flagmega.runtime.backends.triton.mr100_adapters.bindings import CALLS
+from flagmega.runtime.backends.triton.mr100_adapters.sequence import NativeSequencePeer, SequenceKind
 
 from . import common as _common
 from . import score49 as _score49
@@ -987,7 +988,9 @@ def _validate_and_plan(runtime, specs, arguments, torch, dev, selected: Mapping[
     return (len(root_dyn), dyn_pos, static_bufs, ops), None
 
 
-class _GemvLaunchPeer:
+class _GemvLaunchPeer(NativeSequencePeer):
+    sequence_kind = SequenceKind.GEMV
+
     def __init__(self, wrapped: object, adapter: _GemvAdapter, op: _GemvOp) -> None:
         self._wrapped, self._adapter, self._op = wrapped, adapter, op
 
