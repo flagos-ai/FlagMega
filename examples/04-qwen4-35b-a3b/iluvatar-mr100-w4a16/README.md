@@ -75,8 +75,8 @@ done
 ### 2. Reproduce the inputs and build the native libraries
 
 The opt-in runtime requires the current artifact manifest SHA-256
-`7b7b2db535c8fddf1917ff0208d8cd77e4e62979deb3ca0fbe8f5121630d2bbd`.
-The upstream change to shared constant recipe names changed the bucket hashes.
+`7550114a25793105d56dacd15bd3acb43e4f0953266697a123ca8a1b322eaf73`.
+Upstream changes to shared constant recipe names and the target implementation model changed the bucket hashes.
 Recompile the artifact and repack the compact weights for this revision. A compiler or input change can produce a different manifest. In that case use the default path and validate a new binding before enabling MMA. The 14 MMA libraries use input and binary digests in `build_inputs.json`. The reference and tuned builds refuse to overwrite an existing output.
 Start with a fresh output directory when upgrading. Keep `tuned.so.json` and
 `build_inputs.json` alongside the libraries. The MMA loader checks all 14

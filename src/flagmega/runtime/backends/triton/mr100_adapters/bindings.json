@@ -1,5 +1,5 @@
 {
-  "artifact_sha256": "7b7b2db535c8fddf1917ff0208d8cd77e4e62979deb3ca0fbe8f5121630d2bbd",
+  "artifact_sha256": "7550114a25793105d56dacd15bd3acb43e4f0953266697a123ca8a1b322eaf73",
   "calls": {
     "LINEAR_ATTENTION_OUTPUT_VECTORIZED_COMPUTE": "decode_linear_gguf_0_attention_output.vectorized.compute",
     "LINEAR_ATTN_HC_DOWN_VECTORIZED_COMPUTE": "decode_linear_gguf_0_attn_hc_down.vectorized.compute",
@@ -29,6 +29,6 @@
     "QSA_RAW_KEY_VECTORIZED_COMPUTE": "decode_qsa_gguf_3_raw_key.vectorized.compute",
     "QSA_VALUE_VECTORIZED_COMPUTE": "decode_qsa_gguf_3_value.vectorized.compute"
   },
-  "decode_semantic_hash": "13d9f755bec050c0b32e54fb9374c1efd6ad8e585c25fdb80d15d73d2e2e853f",
-  "prefill_semantic_hash": "535b88eec26e1c65500d37770739db9639c83bd7a69f847995bdb11392ee7944"
+  "decode_semantic_hash": "a2553cd04aaf949624d6da8e17f253aef8e2215f87a1d8d5ad3687e64c8a67e9",
+  "prefill_semantic_hash": "b50373fc7baaa613d58e64fa585c6a7b1252bb51fde1fbd6b4495a0110558265"
 }
