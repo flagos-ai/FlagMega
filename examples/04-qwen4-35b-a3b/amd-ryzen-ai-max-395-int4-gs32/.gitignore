@@ -5,3 +5,4 @@ artifacts/
 *.so
 *.json
 !model.json
+!figures/benchmark-results.json
