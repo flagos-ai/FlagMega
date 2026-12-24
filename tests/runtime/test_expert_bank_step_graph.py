@@ -76,9 +76,9 @@ def test_bank_step_graph_ping_pong_and_eager_overrides(monkeypatch):
     assert a.item() == 6
     assert enqueued == [False, False, True, True]
     assert len(runtime._step_graphs) == 2
-    for (stream, _), (_, owners, _) in runtime._step_graphs.items():
+    for (stream, _), entry in runtime._step_graphs.items():
         assert stream == runtime._bank_stream.cuda_stream
-        assert owners[-1] is descriptor
+        assert entry.bindings[-1] is descriptor
 
     runtime._launch_external((a, b), capture_graph=False)
     with monkeypatch.context() as patch:
@@ -95,8 +95,8 @@ def test_bank_step_graph_ping_pong_and_eager_overrides(monkeypatch):
         runtime._launch_external((a, output))
         runtime._launch_external((a, output))
     assert len(runtime._step_graphs) == 8
-    assert all(owners[1] is not a and owners[1] is not b
-               for _, owners, _ in runtime._step_graphs.values())
+    assert all(entry.bindings[1] is not a and entry.bindings[1] is not b
+               for entry in runtime._step_graphs.values())
     runtime._clear_step_graphs()
     assert not runtime._step_graphs and not runtime._seen_step_graph_keys
     assert extra[-1].item() == 9

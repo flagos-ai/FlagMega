@@ -1,8 +1,16 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 from types import SimpleNamespace
+from urllib.request import getproxies
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def direct_loopback_requests(monkeypatch):
+    # The mock Hub and serving HTTP servers bind to 127.0.0.1 on ephemeral ports.
+    no_proxy = getproxies().get("no")
+    monkeypatch.setenv("no_proxy", f"127.0.0.1,{no_proxy}" if no_proxy else "127.0.0.1")
 
 
 class FakeBackend:
