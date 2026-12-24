@@ -34,6 +34,10 @@ import sys
 from tests.integration.qwen4.gguf_fixture import build_split_checkpoint
 build_split_checkpoint(Path(sys.argv[1]), random_seed=21, w4a16=True, stem="Qwen4-W4A16")
 PY
+# The public W4A16 importer needs the dual-bucket configuration.
+flagmega import --model "$FIXTURE/Qwen4-W4A16-00001-of-00003.gguf" --full-model \
+  --buckets 1,2-2048 --output "$FIXTURE/imported.py" --json
+flagmega verify "$FIXTURE/imported.py" --expect-stage imported --expect-dialect high_level --json
 python "$EXAMPLE/run.py" \
   --fixture-cpu "$FIXTURE/Qwen4-W4A16-00001-of-00003.gguf" \
   --ids '[13,2,0,33,42,7,16,17,8]' --max-new-tokens 4 --ignore-eos --check-prefill

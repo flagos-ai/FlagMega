@@ -141,3 +141,24 @@ def test_cross_page_and_single_token_tail(native, length, limits):
             b.close()
     assert runs[0][0] == runs[1][0]
     torch.testing.assert_close(runs[0][1], runs[1][1], rtol=.01, atol=.003)
+
+
+def test_dual_bucket_gguf_public_cli(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    shards, _, _ = build_split_checkpoint(tmp_path, random_seed=21, w4a16=True, stem="Qwen4-W4A16")
+    output = tmp_path / "imported.py"
+
+    def cli(*args):
+        result = subprocess.run(
+            [sys.executable, "-m", "flagmega", *args, "--json"], capture_output=True, text=True, check=True,
+        )
+        payload = json.loads(result.stdout)
+        assert payload["ok"] and payload["schema"] == "flagmega.cli/v1"
+        return payload
+
+    imported = cli("import", "--model", shards[0], "--full-model", "--buckets", "1,2-2048", "--output", output)
+    verified = cli("verify", output, "--expect-stage", "imported", "--expect-dialect", "high_level")
+    assert verified["input_semantic_hash"] == imported["output_semantic_hash"]
