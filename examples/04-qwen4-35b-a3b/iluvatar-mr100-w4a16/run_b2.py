@@ -89,6 +89,8 @@ def main() -> None:
     tuned_lib = _validate_b2_inputs(args)
     ids0 = _read_ids(args.ids_0)
     ids1 = _read_ids(args.ids_1)
+    if not ids0 or not ids1:
+        ap.error("both prompts must contain token IDs")
 
     with native_prefill(
         tuned_lib,
@@ -103,6 +105,11 @@ def main() -> None:
     ) as stats:
         backend = ArtifactBackend.load(args.artifact, device="cuda:0", cuda_graph=True)
         try:
+            for seq, ids in enumerate((ids0, ids1)):
+                if len(ids) + args.max_new_tokens - 1 > backend.capacity:
+                    ap.error(f"sequence {seq} exceeds the artifact context capacity")
+                if any(token < 0 or token >= backend.vocab_size for token in ids):
+                    ap.error(f"sequence {seq} contains an invalid token ID")
             tok_dec = load_tokenizer(args.tokenizer, backend)[0] if args.tokenizer is not None else None
             with MR100BatchedDecodeRunner(backend, cuda_graph=True) as runner:
                 records = []

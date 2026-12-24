@@ -438,3 +438,41 @@ def test_compact_projection_ranges_checked_before_native_load():
         with pytest.raises(ValueError):
             _validate_compact_layout(meta)
         entries[-1][field] = original
+
+
+@pytest.mark.parametrize(
+    ("option", "requires"),
+    [
+        ("mr100_mma", "--mr100-tuned-lib"),
+        ("mr100_strict_fp32_moe", "--mr100-mma"),
+        ("mr100_extra_libs_dir", "--mr100-tuned-lib"),
+    ],
+)
+def test_native_options_cannot_silently_use_the_default_path(option, requires):
+    run = _load_module("mr100_missing_tuned", _EXAMPLE / "run.py")
+    args = argparse.Namespace(mr100_prefill_lib=None)
+    setattr(args, option, True)
+    with pytest.raises(ValueError, match=requires):
+        run._native_prefill_context(args)
+
+
+def test_benchmark_logs_match_published_runs():
+    directory = _EXAMPLE / "benchmark"
+    summary = json.loads((directory / "mr100-qwen4-w4a16-bench.json").read_text())
+    for case, info in summary["raw_logs"].items():
+        raw = (directory / info["path"]).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == info["sha256"]
+        records = [json.loads(line) for line in raw.splitlines()]
+        for record, published in zip(records, summary["runs"][case], strict=True):
+            if case == "b2_pair":
+                assert all(record["finite_logits"])
+                assert record["tg_tok_s"] == published["tg_tok_s"]
+                for index, standalone in enumerate(("b1_4096", "b1_reading32")):
+                    assert record[f"sha_{index}"] == summary["runs"][standalone][0]["sha256"]
+                continue
+            assert record["finite_logits"]
+            assert len(record["prompt_tokens"]) == 4096
+            assert len(record["decode_step_ms"]) == published["decode_tokens"]
+            assert record["decode_tokens_per_second"] == published["decode_tokens_per_second"]
+            encoded = ",".join(map(str, record["token_ids"])).encode()
+            assert hashlib.sha256(encoded).hexdigest() == published["sha256"]

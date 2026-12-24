@@ -41,7 +41,7 @@ python "$EXAMPLE/run.py" \
 
 ## Build & Verify on MR100
 
-All commands below run from the repository root on an exclusive idle MR100 (`CUDA_VISIBLE_DEVICES=0`). Write compiled libraries and packed weights to an output directory **outside** the repository tree (`OUT_DIR`).
+All commands below run from the repository root on an exclusive idle MR100 (`CUDA_VISIBLE_DEVICES=0`). Write compiled libraries and packed weights to a fresh absolute directory **outside** the repository tree (`OUT_DIR`).
 
 ### 1. Compile and Verify the Dual-Bucket Artifact
 
@@ -53,29 +53,48 @@ set -euo pipefail
 : "${OUT_DIR:?output directory outside the repository for compiled MR100 libraries}"
 
 export CUDA_VISIBLE_DEVICES=0
-export FLAGMEGA_QKV_PIPELINE=0
-export FLAGMEGA_QWEN4_MAX_CONTEXT=5120
+mkdir -p "$OUT_DIR"
+export FLAGMEGA_QKV_PIPELINE=0 FLAGMEGA_QWEN4_MAX_CONTEXT=5120
+export FLAGMEGA_AD_SOLVE_WORKERS=8 SOLVE_PROCESSOR_COUNT=8
 
 flagmega compile --model "$MODEL" --full-model --buckets 1,2-2048 \
-  --target iluvatar-bi-v150 --emit-executable --no-rdata-cache \
+  --target iluvatar-bi-v150 --placement x=1/b --codegen-backend triton --emit-executable --no-rdata-cache \
   --output "$ARTIFACT" --json
+flagmega artifact verify "$ARTIFACT" --json
 
 for phase in decode prefill; do
   flagmega verify "$ARTIFACT/buckets/$phase/ir/final.py" \
     --expect-stage bufferized_tir --expect-dialect bufferized_tir --json
 done
-flagmega artifact verify "$ARTIFACT" --json
 ```
 
-### 2. Render & Compile All Pure-Jinja MR100 Operator Libraries
+### 2. Reproduce the inputs and build the native libraries
 
-Every MR100 native library is rendered strictly via `jinja2.StrictUndefined` from templates under `src/flagmega/codegen/triton/kernels/.../platforms/iluvatar/bi_v150/*.cu.jinja`. Cached `.so` reuse is bound to template, context, compiler, and flag digests in `$OUT_DIR/build_inputs.json`.
+The opt-in runtime accepts only the artifact manifest SHA-256 below. A compiler or input change can produce a different manifest. In that case use the default path and validate a new binding before enabling MMA. The 14 MMA libraries use input and binary digests in `build_inputs.json`. The reference and tuned builds refuse to overwrite an existing output.
+
+Restore the exact prompt token sequences from the recorded runs.
+
+```bash
+EXAMPLE=examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16
+for name in 4096 reading32; do
+  python -c 'import json,sys; print(*json.loads(sys.stdin.readline())["prompt_tokens"])' \
+    < "$EXAMPLE/benchmark/b1_$name.jsonl" > "$OUT_DIR/$name.txt"
+done
+export IDS_4096="$OUT_DIR/4096.txt" IDS_READING32="$OUT_DIR/reading32.txt"
+```
+
+Build the libraries and run the B=1 benchmark.
 
 ```bash
 bash examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/build_mr100.sh --tuned "$OUT_DIR/tuned.so"
 python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/build_mr100_mma.py --out-dir "$OUT_DIR"
 python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/pack_compact_w8a16.py \
   --model-dir "$MODEL_SAFETENSORS" --artifact "$ARTIFACT" --out-dir "$OUT_DIR"
+python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py \
+  --artifact "$ARTIFACT" --ids-file "$IDS_4096" \
+  --max-new-tokens 1024 --ignore-eos --repeat 4 \
+  --mr100-tuned-lib "$OUT_DIR/tuned.so" \
+  --mr100-extra-libs-dir "$OUT_DIR" --mr100-mma
 ```
 
 The 14 pure-Jinja `.so` libraries produced in `$OUT_DIR` are:
@@ -87,7 +106,7 @@ The 14 pure-Jinja `.so` libraries produced in `$OUT_DIR` are:
 | --- | --- | --- | --- |
 | Default non-MMA (reference) | *(no `--mr100-mma`)* | `qwen4-gguf-w4a16-g32` | Preserves the exact default FlagMega Triton / R43 reference path (`16/16` bit-exact smoke verified on `4096-1`, `c95ed8c2f471`). |
 | Opt-in MMA (strict FP32 routed MoE) | `--mr100-tuned-lib ... --mr100-extra-libs-dir ... --mr100-mma --mr100-strict-fp32-moe` | `qwen4-gguf-w4a16-g32` | Keeps FP32 per-route MoE down-projection outputs while using Tensor-Core BF16 MMA GEMV/attention; 4 tie-break tokens differ at steps 1–4 on synthetic random `4096-1` (`60/64` R43 match, `finite_logits=true`). |
-| Opt-in MMA (default BF16 routed MoE) | `--mr100-tuned-lib ... --mr100-extra-libs-dir ... --mr100-mma` | `qwen4-gguf-w4a16-g32+bf16-routed-moe` | Halves prefill MoE down-projection traffic via BF16 per-route outputs into the fused routed-sum kernel. Matches `1020/1024` R43 tokens on synthetic random `4096-1`, produces fluent technical Chinese on `reading32`, and matches True B=2 **1024/1024 bit-for-bit** on both sequences. |
+| Opt-in MMA (default BF16 routed MoE) | `--mr100-tuned-lib ... --mr100-extra-libs-dir ... --mr100-mma` | `qwen4-gguf-w4a16-g32+bf16-routed-moe` | Halves the byte width of per-route MoE outputs via BF16 per-route outputs into the fused routed-sum kernel. Matches `1020/1024` R43 tokens on synthetic random `4096-1`, matches True B=2 **1024/1024 bit-for-bit** on both sequences. |
 
 ## Run Commands
 
@@ -99,35 +118,24 @@ python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py \
   --prompt 'What is FlagMega?' --max-new-tokens 16 --check-prefill
 ```
 
-### B=1 Formal Benchmark (`4× 4096+1024`)
+### Other recorded workloads
+
+The commands use the same prompt IDs for the standalone and paired runs. Each B=2 step generates one token per sequence.
 
 ```bash
-python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py \
-  --artifact "$ARTIFACT" --ids-file "$IDS_4096" \
-  --max-new-tokens 1024 --ignore-eos --repeat 4 \
-  --mr100-tuned-lib "$OUT_DIR/tuned.so" \
-  --mr100-extra-libs-dir "$OUT_DIR" --mr100-mma
-```
-
-Add `--mr100-strict-fp32-moe` to retain FP32 per-route MoE outputs.
-
-### True B=2 Batched CUDA-Graph Benchmark (`4× 2×(4096+1024)`)
-
-`run_b2.py` executes two completely independent sequences (`state_0`, `state_1`) in lockstep with shared read-only weights, coalesced B=2 MoE/GEMV/stateful Jinja kernels, and CUDA Graph capture keyed by the full live buffer-pointer tuple:
-
-```bash
-python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run_b2.py \
-  --artifact "$ARTIFACT" --lib-dir "$OUT_DIR" \
-  --ids-0 "$IDS_4096" --ids-1 "$IDS_READING32" \
-  --tokenizer "$TOKENIZER" --max-new-tokens 1024 --repeat 4 \
-  --jsonl-out "$OUT_DIR/b2_pair.jsonl"
+python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py --artifact "$ARTIFACT" --ids-file "$IDS_READING32" --tokenizer "$TOKENIZER" --max-new-tokens 1024 --ignore-eos --repeat 4 --mr100-tuned-lib "$OUT_DIR/tuned.so" --mr100-extra-libs-dir "$OUT_DIR" --mr100-mma
+python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run_b2.py --artifact "$ARTIFACT" --lib-dir "$OUT_DIR" --ids-0 "$IDS_4096" --ids-1 "$IDS_READING32" --tokenizer "$TOKENIZER" --max-new-tokens 1024 --repeat 4 --jsonl-out "$OUT_DIR/b2_pair.jsonl"
+python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py --artifact "$ARTIFACT" --ids-file "$IDS_4096" --max-new-tokens 64 --ignore-eos --repeat 2 --mr100-tuned-lib "$OUT_DIR/tuned.so" --mr100-extra-libs-dir "$OUT_DIR" --mr100-mma --mr100-strict-fp32-moe
+python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py --artifact "$ARTIFACT" --ids-file "$IDS_4096" --max-new-tokens 16 --ignore-eos --repeat 1
 ```
 
 ## Measured Performance on MR100 (`4096+1024`)
 
-- **Boundary:** Host-visible CUDA-Graph greedy decode on 4096-1 (4096 prompt tokens + 1024 output tokens = 1023 decode intervals, --ignore-eos), warm median over runs 1-3 using the 14-library pure-Jinja MMA bundle; cold run and B=2 pair (120.47 tokens/s warm median) reported separately.
+- **Boundary** — Host-visible CUDA-Graph greedy decode on 4096-1 (4096 prompt tokens + 1024 output tokens = 1023 decode intervals, --ignore-eos), warm median over runs 1-3 using the 14-library pure-Jinja MMA bundle.
+- **Runner snapshot** — `1d26ca0` for the 4096+1024 runs. Short FP32 MoE and default smoke results come from the earlier handoff snapshot `1d26ca0`. No matched comparison is available for the 16-token cold smoke.
+- **GGUF SHA-256** — `30839c0b677fedfca94c754e36ff3f9112597cb33b8218018b5a12be53cc0620` for the converted checkpoint.
 - **Artifact manifest SHA-256:** `75d0d3f85bc0fee5548a55670d6c903857d77a801d1f4f34f7cb4901c73e602b` (`Iluvatar MR-V100 32 GiB`, `0000:35:00.0`, CoreX `5.0.0`, PyTorch `2.10.0+corex.5.0.0`, FlagTree `0.7.1a2+iluvatar3.6`, `FLAGMEGA_QKV_PIPELINE=0`, `FLAGMEGA_QWEN4_MAX_CONTEXT=5120`, 0 added raw `.cu` files).
-- **Raw data & reproducible figure:** [`benchmark/mr100-qwen4-w4a16-bench.json`](benchmark/mr100-qwen4-w4a16-bench.json) and [`figures/mr100-qwen4-throughput.svg`](figures/mr100-qwen4-throughput.svg). Re-render the provenance-bound LF SVG from the repository root with:
+- **Summary and figure** [`benchmark/mr100-qwen4-w4a16-bench.json`](benchmark/mr100-qwen4-w4a16-bench.json) and [`figures/mr100-qwen4-throughput.svg`](figures/mr100-qwen4-throughput.svg). Re-render the provenance-bound LF SVG from the repository root with:
 
 ```bash
 python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/figures/render_figures.py
@@ -135,42 +143,32 @@ python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/figures/render_figures.py
 
 ![Qwen4-35B-A3B W4A16 MR100 Decode Throughput](figures/mr100-qwen4-throughput.svg)
 
-### Current-Tree Per-Run Results (Cold + Warm)
+### Recorded runs
 
-Every run verified `finite_logits=true`, zero kernel fallbacks, and 4/4 bit-identical outputs across repeats.
+The [4096-1](benchmark/b1_4096.jsonl), [reading32](benchmark/b1_reading32.jsonl), [paired](benchmark/b2_pair.jsonl), [strict](benchmark/b1_strict_fp32.jsonl) and [default](benchmark/b1_default_non_mma.jsonl) logs provide the original measurements. The manifest records each file digest. Final logits were finite. The B=1 native adapter counts fallback calls, including calls outside its 2048-token specialization. The paired runner records graph replays cumulatively.
 
-| Workload | Run | Phase | TTFT (s) | Prefill (tok/s) | Decode (tok/s) | Decode ms/tok (mean / p50 / p95) | End-to-End (tok/s) | Output SHA-256 (12 hex) |
-| --- | --- | --- | ---: | ---: | ---: | --- | ---: | --- |
-| B=1 `4096-1` (4096+1024, MMA) | 0 | cold | 1.2287 | 3,335.57 | 75.18 | 13.301 / 13.299 / 13.327 | 69.02 | `da1d8172bac4` |
-| B=1 `4096-1` (4096+1024, MMA) | 1 | warm | 1.0987 | 3,730.62 | 75.19 | 13.300 / 13.299 / 13.323 | 69.64 | `da1d8172bac4` |
-| B=1 `4096-1` (4096+1024, MMA) | 2 | warm | 1.0990 | 3,729.52 | 75.20 | 13.298 / 13.298 / 13.325 | 69.65 | `da1d8172bac4` |
-| B=1 `4096-1` (4096+1024, MMA) | 3 | warm | 1.0996 | 3,727.58 | 75.20 | 13.297 / 13.297 / 13.324 | 69.65 | `da1d8172bac4` |
-| B=1 `reading32` (4096+1024, MMA) | 0 | cold | 1.2342 | 3,322.58 | 74.69 | 13.389 / 13.394 / 13.432 | 68.58 | `f2f57d2f7a0d` |
-| B=1 `reading32` (4096+1024, MMA) | 1 | warm | 1.1233 | 3,648.92 | 75.11 | 13.313 / 13.312 / 13.341 | 69.46 | `f2f57d2f7a0d` |
-| B=1 `reading32` (4096+1024, MMA) | 2 | warm | 1.1209 | 3,656.73 | 75.12 | 13.312 / 13.312 / 13.342 | 69.47 | `f2f57d2f7a0d` |
-| B=1 `reading32` (4096+1024, MMA) | 3 | warm | 1.1235 | 3,648.23 | 75.10 | 13.315 / 13.312 / 13.338 | 69.45 | `f2f57d2f7a0d` |
-| True B=2 `4096-1 + reading32` (MMA) | 0 | cold | 2.4277 | 3,374.42 | 119.77 | 16.699 / — / — (2 tok/step) | 104.96 | `da1d8172bac4` / `f2f57d2f7a0d` |
-| True B=2 `4096-1 + reading32` (MMA) | 1 | warm | 2.2162 | 3,696.43 | 120.47 | 16.602 / — / — (2 tok/step) | 106.66 | `da1d8172bac4` / `f2f57d2f7a0d` |
-| True B=2 `4096-1 + reading32` (MMA) | 2 | warm | 2.2176 | 3,694.04 | 120.49 | 16.599 / — / — (2 tok/step) | 106.67 | `da1d8172bac4` / `f2f57d2f7a0d` |
-| True B=2 `4096-1 + reading32` (MMA) | 3 | warm | 2.2166 | 3,695.72 | 120.45 | 16.604 / — / — (2 tok/step) | 106.65 | `da1d8172bac4` / `f2f57d2f7a0d` |
-| B=1 `4096-1` strict FP32 MoE (4096+64) | 0 | cold | 1.2406 | 3,303.79 | 75.12 | 13.311 / 13.297 / 13.401 | 30.78 | `5b4e81c33899` |
-| B=1 `4096-1` strict FP32 MoE (4096+64) | 1 | warm | 1.1098 | 3,693.32 | 75.22 | 13.294 / 13.295 / 13.318 | 32.87 | `5b4e81c33899` |
-| B=1 `4096-1` default non-MMA (4096+16 smoke) | 0 | cold | 70.8625 | 57.80 | 18.39 | 54.387 / 54.248 / 56.555 | 0.22 | `c95ed8c2f471` |
+Times below use host wall time. Step latency reports mean, median and p95 in milliseconds. B=2 throughput counts both sequences. Hashes cover comma-separated output IDs.
 
-- **Current-tree headline (`4096-1` B=1 warm median):** **75.20** tokens/s decode (**4.09x** vs current-tree default non-MMA smoke **18.39** tokens/s) and **3,729.52** tokens/s prefill.
-- **B=2 parity & CUDA Graph coverage:** Both B=2 sequences match their standalone B=1 outputs **1024/1024 bit-for-bit** (`da1d8172bac4` and `f2f57d2f7a0d`), with `graph_captures=2`, `graph_replays=1023/run`, `eager_steps=0`, `batched_compact_ops=80`, `batched_gemv_ops=55`, `batched_moe_ops=160`, `batched_hc_ops=410`, `batched_router_ops=80`, `batched_stateful_ops=70`, `paired_ops=59`, and `skipped_noop_ops=1620`.
+| Workload | Run | Phase | TTFT (s) | Prefill (tok/s) | Decode (tok/s) | Step ms (mean / p50 / p95) | End-to-end (tok/s) | SHA-256 prefix |
+| --- | ---: | --- | ---: | ---: | ---: | --- | ---: | --- |
+| `b1_4096` | 0 | cold | 1.2287 | 3,335.57 | 75.18 | 13.301 / 13.299 / 13.327 | 69.02 | `da1d8172bac4` |
+| `b1_4096` | 1 | warm | 1.0987 | 3,730.62 | 75.19 | 13.300 / 13.299 / 13.323 | 69.64 | `da1d8172bac4` |
+| `b1_4096` | 2 | warm | 1.0990 | 3,729.52 | 75.20 | 13.298 / 13.298 / 13.325 | 69.65 | `da1d8172bac4` |
+| `b1_4096` | 3 | warm | 1.0996 | 3,727.58 | 75.20 | 13.297 / 13.297 / 13.324 | 69.65 | `da1d8172bac4` |
+| `b1_reading32` | 0 | cold | 1.2342 | 3,322.58 | 74.69 | 13.389 / 13.394 / 13.432 | 68.58 | `f2f57d2f7a0d` |
+| `b1_reading32` | 1 | warm | 1.1233 | 3,648.92 | 75.11 | 13.313 / 13.312 / 13.341 | 69.46 | `f2f57d2f7a0d` |
+| `b1_reading32` | 2 | warm | 1.1209 | 3,656.73 | 75.12 | 13.312 / 13.312 / 13.342 | 69.47 | `f2f57d2f7a0d` |
+| `b1_reading32` | 3 | warm | 1.1235 | 3,648.23 | 75.10 | 13.315 / 13.312 / 13.338 | 69.45 | `f2f57d2f7a0d` |
+| `b1_strict_fp32` | 0 | cold | 1.2406 | 3,303.79 | 75.12 | 13.311 / 13.296 / 13.401 | 30.78 | `5b4e81c33899` |
+| `b1_strict_fp32` | 1 | warm | 1.1098 | 3,693.32 | 75.22 | 13.294 / 13.295 / 13.318 | 32.87 | `5b4e81c33899` |
+| `b1_default_non_mma` | 0 | cold | 70.8625 | 57.80 | 18.39 | 54.387 / 54.248 / 56.555 | 0.22 | `c95ed8c2f471` |
+| `b2_pair` | 0 | cold | 2.4277 | 3,374.42 | 119.77 | unavailable | 104.96 | `da1d8172bac4 / f2f57d2f7a0d` |
+| `b2_pair` | 1 | warm | 2.2162 | 3,696.43 | 120.47 | unavailable | 106.66 | `da1d8172bac4 / f2f57d2f7a0d` |
+| `b2_pair` | 2 | warm | 2.2176 | 3,694.04 | 120.49 | unavailable | 106.67 | `da1d8172bac4 / f2f57d2f7a0d` |
+| `b2_pair` | 3 | warm | 2.2166 | 3,695.72 | 120.45 | unavailable | 106.65 | `da1d8172bac4 / f2f57d2f7a0d` |
 
-### Historical References (Not Reproduced by This Checkout)
+The warm decode medians are **75.20** tokens/s on 4096-1, **75.11** on reading32 and **120.47** across both sequences. Both paired outputs match the standalone token hashes in all four runs.
 
-Per [`docs/guides/benchmarking.md`](../../../docs/guides/benchmarking.md), earlier-lineage measurements from prior harnesses/packaging are kept separate from the current-tree runs above:
+### Historical references
 
-| Historical Reference (`4096+1024`, B=1) | Prefill (tok/s) | Decode (tok/s) | Delta vs current B=1 MMA (`75.20` / `3,729.52`) |
-| --- | ---: | ---: | --- |
-| FlagMega `prod126` (historical direct baseline) | 449.92 | 44.88 | 8.29× prefill / 1.68× decode |
-| vLLM-FL R57 (historical MR100 B=1 ref) | 3,331.19 | 67.41 | +12.0% prefill / +11.6% decode |
-
-## Next Steps
-
-- Review the architecture and layer contracts in [`docs/design/00-architecture.md`](../../../docs/design/00-architecture.md).
-- See the documentation map in [`docs/README.md`](../../../docs/README.md) and vendor integration notes in [`docs/vendors/index.md`](../../../docs/vendors/index.md).
-- Before opening a PR, run the full lint, stub, doc-link, and portal checks documented in [`CONTRIBUTING.md`](../../../CONTRIBUTING.md).
+Earlier measurements with different harnesses are included for context only. FlagMega prod126 recorded 449.92 prefill and 44.88 decode tokens/s. vLLM-FL R57 recorded 3,331.19 prefill and 67.41 decode tokens/s.

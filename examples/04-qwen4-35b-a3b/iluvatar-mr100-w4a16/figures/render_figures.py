@@ -27,9 +27,6 @@ def build_decode_figure_source(bench: dict) -> dict:
     b1_4096_tg = _warm_median(runs["b1_4096"], "decode_tokens_per_second")
     b1_r32_tg = _warm_median(runs["b1_reading32"], "decode_tokens_per_second")
     b2_tg = _warm_median(runs["b2_pair"], "tg_tok_s")
-    non_mma_tg = float(runs["b1_default_non_mma"][0]["decode_tokens_per_second"])
-    hist_vllm_tg = float(bench["historical_references"]["vllm_fl_r57_b1"]["decode_tokens_per_second"])
-
     rel_bench = "../../benchmark/mr100-qwen4-w4a16-bench.json"
     return {
         "schema_version": 1,
@@ -41,13 +38,10 @@ def build_decode_figure_source(bench: dict) -> dict:
         "unit": "tokens/s",
         "cohort": (
             "Iluvatar MR-V100 32 GiB (CoreX 5.0.0, PyTorch 2.10.0+corex.5.0.0, FlagTree 0.7.1a2+iluvatar3.6); "
-            "pure-Jinja 14-library MMA bundle, warm median over 3 repeats (1023 decode steps/seq, greedy, finite logits)"
+            f"runner {bench['environment']['runner_revision'][:7]}, pure-Jinja 14-library MMA bundle, warm median over 3 repeats (1023 decode steps/seq, greedy, finite logits)"
         ),
         "x_axis": "scenario",
-        "uncertainty_method": (
-            "Each bar is the warm median (runs 1-3) for MMA workloads or single smoke run for default non-MMA; "
-            "vLLM-FL R57 is labeled as a historical reference"
-        ),
+        "uncertainty_method": "Warm median over runs 1-3. B=2 reports aggregate throughput.",
         "provenance": [
             {"path": rel_bench, "sha256": sha(BENCH_PATH)},
         ],
@@ -57,71 +51,20 @@ def build_decode_figure_source(bench: dict) -> dict:
             "B=1 reading32 (4096+1024)",
             "True B=2 pair (2x(4096+1024))",
         ],
-        "frameworks": [
-            "FlagMega pure-Jinja MMA",
-            "FlagMega default non-MMA (4096+16 smoke)",
-            "vLLM-FL R57 (historical B=1 ref)",
-        ],
+        "frameworks": ["FlagMega pure-Jinja MMA"],
         "rows": [
             {
-                "scenario": "B=1 4096-1 (4096+1024)",
+                "scenario": scenario,
                 "label": "FlagMega pure-Jinja MMA",
-                "value": round(b1_4096_tg, 2),
+                "value": round(value, 2),
                 "status": "measured",
-                "measurement_ids": ["b1_4096.run1", "b1_4096.run2", "b1_4096.run3"],
-            },
-            {
-                "scenario": "B=1 4096-1 (4096+1024)",
-                "label": "FlagMega default non-MMA (4096+16 smoke)",
-                "value": round(non_mma_tg, 2),
-                "status": "measured",
-                "measurement_ids": ["b1_default_non_mma.run0"],
-            },
-            {
-                "scenario": "B=1 4096-1 (4096+1024)",
-                "label": "vLLM-FL R57 (historical B=1 ref)",
-                "value": round(hist_vllm_tg, 2),
-                "status": "measured",
-                "measurement_ids": ["historical_references.vllm_fl_r57_b1"],
-            },
-            {
-                "scenario": "B=1 reading32 (4096+1024)",
-                "label": "FlagMega pure-Jinja MMA",
-                "value": round(b1_r32_tg, 2),
-                "status": "measured",
-                "measurement_ids": ["b1_reading32.run1", "b1_reading32.run2", "b1_reading32.run3"],
-            },
-            {
-                "scenario": "B=1 reading32 (4096+1024)",
-                "label": "FlagMega default non-MMA (4096+16 smoke)",
-                "value": None,
-                "reason": "Default non-MMA smoke ran on 4096-1 only",
-            },
-            {
-                "scenario": "B=1 reading32 (4096+1024)",
-                "label": "vLLM-FL R57 (historical B=1 ref)",
-                "value": None,
-                "reason": "Historical vLLM-FL R57 reference recorded on 4096-1 only",
-            },
-            {
-                "scenario": "True B=2 pair (2x(4096+1024))",
-                "label": "FlagMega pure-Jinja MMA",
-                "value": round(b2_tg, 2),
-                "status": "measured",
-                "measurement_ids": ["b2_pair.run1", "b2_pair.run2", "b2_pair.run3"],
-            },
-            {
-                "scenario": "True B=2 pair (2x(4096+1024))",
-                "label": "FlagMega default non-MMA (4096+16 smoke)",
-                "value": None,
-                "reason": "True B=2 runner targets the opt-in MMA bundle",
-            },
-            {
-                "scenario": "True B=2 pair (2x(4096+1024))",
-                "label": "vLLM-FL R57 (historical B=1 ref)",
-                "value": None,
-                "reason": "Historical vLLM-FL R57 reference is B=1 only",
-            },
+                "measurement_ids": [f"{name}.run{i}" for i in (1, 2, 3)],
+            }
+            for scenario, name, value in (
+                ("B=1 4096-1 (4096+1024)", "b1_4096", b1_4096_tg),
+                ("B=1 reading32 (4096+1024)", "b1_reading32", b1_r32_tg),
+                ("True B=2 pair (2x(4096+1024))", "b2_pair", b2_tg),
+            )
         ],
     }
 

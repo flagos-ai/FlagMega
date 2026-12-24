@@ -34,6 +34,15 @@ def _native_prefill_context(args):
     tuned = getattr(args, "mr100_tuned_lib", None)
     lib_path = tuned or args.mr100_prefill_lib
     option = "--mr100-tuned-lib" if tuned else "--mr100-prefill-lib"
+    use_mma = bool(getattr(args, "mr100_mma", False))
+    strict_fp32_moe = bool(getattr(args, "mr100_strict_fp32_moe", False))
+    if use_mma and not tuned:
+        raise ValueError("--mr100-mma requires --mr100-tuned-lib")
+    if strict_fp32_moe and not use_mma:
+        raise ValueError("--mr100-strict-fp32-moe requires --mr100-mma")
+    extra_dir = getattr(args, "mr100_extra_libs_dir", None)
+    if extra_dir is not None and not tuned:
+        raise ValueError("--mr100-extra-libs-dir requires --mr100-tuned-lib")
     if lib_path is None:
         return contextlib.nullcontext()
     if args.fixture_cpu or args.artifact is None:
@@ -48,21 +57,12 @@ def _native_prefill_context(args):
         raise ValueError(
             f"Unsupported artifact.json SHA256 for {option}: {digest} != {_MR100_ARTIFACT_SHA256}"
         )
-    extra_dir = getattr(args, "mr100_extra_libs_dir", None)
     if extra_dir is not None:
-        if not tuned:
-            raise ValueError("--mr100-extra-libs-dir requires --mr100-tuned-lib")
         if not extra_dir.is_absolute() or not extra_dir.is_dir():
             raise ValueError(f"--mr100-extra-libs-dir must be an existing absolute directory: {extra_dir}")
     import flagmega.runtime.backends.triton.mr100
 
     native = flagmega.runtime.backends.triton.mr100.native_prefill
-    use_mma = bool(getattr(args, "mr100_mma", False))
-    strict_fp32_moe = bool(getattr(args, "mr100_strict_fp32_moe", False))
-    if use_mma and not tuned:
-        raise ValueError("--mr100-mma requires --mr100-tuned-lib")
-    if strict_fp32_moe and not use_mma:
-        raise ValueError("--mr100-strict-fp32-moe requires --mr100-mma")
     if tuned:
         kwargs = {"qsa_decode": True, "hc_decode": True, "attention": True}
         if extra_dir is not None:

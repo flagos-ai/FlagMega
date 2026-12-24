@@ -6,13 +6,13 @@
   "group_by": "scenario",
   "metric": "Decode throughput",
   "unit": "tokens/s",
-  "cohort": "Iluvatar MR-V100 32 GiB (CoreX 5.0.0, PyTorch 2.10.0+corex.5.0.0, FlagTree 0.7.1a2+iluvatar3.6); pure-Jinja 14-library MMA bundle, warm median over 3 repeats (1023 decode steps/seq, greedy, finite logits)",
+  "cohort": "Iluvatar MR-V100 32 GiB (CoreX 5.0.0, PyTorch 2.10.0+corex.5.0.0, FlagTree 0.7.1a2+iluvatar3.6); runner 1d26ca0, pure-Jinja 14-library MMA bundle, warm median over 3 repeats (1023 decode steps/seq, greedy, finite logits)",
   "x_axis": "scenario",
-  "uncertainty_method": "Each bar is the warm median (runs 1-3) for MMA workloads or single smoke run for default non-MMA; vLLM-FL R57 is labeled as a historical reference",
+  "uncertainty_method": "Warm median over runs 1-3. B=2 reports aggregate throughput.",
   "provenance": [
     {
       "path": "../../benchmark/mr100-qwen4-w4a16-bench.json",
-      "sha256": "d4f170947000f634f73a53429af3f5f1454baeec2a823fd3f609c9eeddacebab"
+      "sha256": "9fad5c50443b225d46989841358cd515458d66dc2b7696705cded1e9ea7c6082"
     }
   ],
   "template_binding": {
@@ -27,9 +27,7 @@
     "True B=2 pair (2x(4096+1024))"
   ],
   "frameworks": [
-    "FlagMega pure-Jinja MMA",
-    "FlagMega default non-MMA (4096+16 smoke)",
-    "vLLM-FL R57 (historical B=1 ref)"
+    "FlagMega pure-Jinja MMA"
   ],
   "rows": [
     {
@@ -44,24 +42,6 @@
       ]
     },
     {
-      "scenario": "B=1 4096-1 (4096+1024)",
-      "label": "FlagMega default non-MMA (4096+16 smoke)",
-      "value": 18.39,
-      "status": "measured",
-      "measurement_ids": [
-        "b1_default_non_mma.run0"
-      ]
-    },
-    {
-      "scenario": "B=1 4096-1 (4096+1024)",
-      "label": "vLLM-FL R57 (historical B=1 ref)",
-      "value": 67.41,
-      "status": "measured",
-      "measurement_ids": [
-        "historical_references.vllm_fl_r57_b1"
-      ]
-    },
-    {
       "scenario": "B=1 reading32 (4096+1024)",
       "label": "FlagMega pure-Jinja MMA",
       "value": 75.11,
@@ -73,18 +53,6 @@
       ]
     },
     {
-      "scenario": "B=1 reading32 (4096+1024)",
-      "label": "FlagMega default non-MMA (4096+16 smoke)",
-      "value": null,
-      "reason": "Default non-MMA smoke ran on 4096-1 only"
-    },
-    {
-      "scenario": "B=1 reading32 (4096+1024)",
-      "label": "vLLM-FL R57 (historical B=1 ref)",
-      "value": null,
-      "reason": "Historical vLLM-FL R57 reference recorded on 4096-1 only"
-    },
-    {
       "scenario": "True B=2 pair (2x(4096+1024))",
       "label": "FlagMega pure-Jinja MMA",
       "value": 120.47,
@@ -94,18 +62,6 @@
         "b2_pair.run2",
         "b2_pair.run3"
       ]
-    },
-    {
-      "scenario": "True B=2 pair (2x(4096+1024))",
-      "label": "FlagMega default non-MMA (4096+16 smoke)",
-      "value": null,
-      "reason": "True B=2 runner targets the opt-in MMA bundle"
-    },
-    {
-      "scenario": "True B=2 pair (2x(4096+1024))",
-      "label": "vLLM-FL R57 (historical B=1 ref)",
-      "value": null,
-      "reason": "Historical vLLM-FL R57 reference is B=1 only"
     }
   ]
 }
