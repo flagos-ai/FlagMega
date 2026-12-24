@@ -48,7 +48,7 @@ from flagmega.artifacts.multi_bucket import (
     verify_shared_staging_requests,
 )
 from flagmega.artifacts.program_sources import verify_program_source_sections
-from flagmega.artifacts.rdata import RDATA_COMPOSITE_DIGEST_KINDS, verify_rdata
+from flagmega.artifacts.rdata import RDATA_COMPOSITE_DIGEST_KINDS, RDATA_EXTERNAL_DIGEST_KIND, verify_rdata
 from flagmega.artifacts.source_layout import SOURCE_LAYOUT_DIGEST, strict_json_loads, verify_expert_bank_assets
 from flagmega.artifacts.triton_source import verify_triton_source
 from flagmega.contracts.codegen import CodegenBackend
@@ -293,7 +293,10 @@ def _read_artifact(
     )
     by_name = section_map(sections)
     host_staging = manifest.get("host_staging")
-    if "host_staging" in manifest and (host_staging is None or manifest.get("status") != "executable"):
+    if "host_staging" in manifest and (host_staging is None or (
+            manifest.get("status") != "executable"
+            and (not isinstance(host_staging, Mapping) or host_staging.get("storage") != "external-gguf")
+    )):
         raise ArtifactError("Host staging requires a descriptor on an executable artifact.")
     verify_host_staging(
         artifact, host_staging, by_name, verify_payload=verify_rdata_payload and not trust_verified,
@@ -328,10 +331,10 @@ def _read_artifact(
     final_text = resolve_artifact_path(artifact, by_name["ir.text"].path)
     if not trust_verified and final_text.read_text(encoding="utf-8") != text_source(module):
         raise ArtifactError("FlagMega artifact compact IL/script dump is stale.")
-    rdata = rdata_descriptor
-    _verify_readonly_artifact_sections(
-        rdata, by_name, artifact, module, verify_rdata_payload and not trust_verified,
+    readonly_index = _verify_readonly_artifact_sections(
+        rdata_descriptor, by_name, artifact, module, verify_rdata_payload and not trust_verified,
     )
+    _verify_external_staging_sources(host_staging, readonly_index)
     return manifest, module, package
 
 
@@ -423,15 +426,17 @@ def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend, *, t
     shared = manifest["shared_readonly"]
     if type(shared["segment_nbytes"]) is not int or shared["segment_nbytes"] != pinned.segment_nbytes:
         raise ArtifactError("Shared readonly segment differs from the anchor layout.")
-    if shared.get("image") is not None:
-        require_sections(by_name, {"rdata.index": "rdata.index/v1",
-                                   "rdata.image": _image_kind(shared.get("digest_kind"))})
-        if shared.get("index") != "assets/rdata.index.json" or shared["image"] != "assets/rdata.bin":
-            raise ArtifactError("Multi-bucket artifact requires one top-level rdata index and image.")
+    index = None
+    if shared.get("index") is not None:
+        required = _readonly_required_sections(shared)
+        require_sections(by_name, required)
+        expected_image = "assets/rdata.bin" if "rdata.image" in required else None
+        if shared["index"] != "assets/rdata.index.json" or shared.get("image") != expected_image:
+            raise ArtifactError("Multi-bucket artifact has an invalid shared readonly layout.")
         index = _verify_readonly_artifact_sections(
             shared, by_name, artifact, anchor.module, verify_rdata_payload and not trust_verified,
         )
-        if index["image"] != "rdata.bin":
+        if index["image"] != ("rdata.bin" if expected_image else None):
             raise ArtifactError("Shared readonly index must identify the top-level rdata image.")
         compact = any(owner.storage_kind is DistributedBufferStorageKind.COMPACT_PER_CHIP
                       for owner in pinned.owners)
@@ -445,6 +450,8 @@ def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend, *, t
         verify_rdata_payload and not trust_verified, backend,
     )
 
+    _verify_external_staging_sources(manifest.get("host_staging"), index)
+
     max_workspace = max(item["workspace_nbytes"] for item in descriptors)
     if manifest["max_workspace_nbytes"] != max_workspace or abi != {
         "schema": MULTI_BUCKET_ABI_SCHEMA,
@@ -456,6 +463,16 @@ def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend, *, t
     }:
         raise ArtifactError("Multi-bucket ABI does not match its external dimensions or memory envelope.")
     return VerifiedMultiBucketPackage(abi, buckets)
+
+
+def _verify_external_staging_sources(descriptor, index):
+    if descriptor is None or descriptor.get("storage") != "external-gguf":
+        return
+    if index is None or index.get("digest_kind") != RDATA_EXTERNAL_DIGEST_KIND:
+        raise ArtifactError("External host staging requires an external readonly index.")
+    sources = {source["remote_path"]: source for source in index["external_sources"]}
+    if any(sources.get(source["remote_path"]) != source for source in descriptor["sources"]):
+        raise ArtifactError("External host staging sources differ from the readonly shard audit.")
 
 
 def _verify_shared_staging(artifact, manifest, anchor, buckets, by_name, bank_sections, verify_rdata_payload, backend):
@@ -531,8 +548,7 @@ def _verify_artifact_section_contract(rdata_descriptor, manifest, backend, by_na
     if rdata_descriptor is not None:
         if not isinstance(rdata_descriptor, Mapping):
             raise ArtifactError("Artifact rdata descriptor must be an object or null.")
-        image_kind = _image_kind(rdata_descriptor.get("digest_kind"))
-        required.update({"rdata.index": "rdata.index/v1", "rdata.image": image_kind})
+        required.update(_readonly_required_sections(rdata_descriptor))
     codegen_backend = manifest.get("codegen_backend")
     if not isinstance(codegen_backend, str) or not codegen_backend:
         raise ArtifactError("Artifact manifest must declare a non-empty codegen_backend.")
@@ -565,13 +581,26 @@ def _verify_artifact_section_contract(rdata_descriptor, manifest, backend, by_na
     return status, codegen_backend
 
 
+def _readonly_required_sections(descriptor):
+    required = {"rdata.index": "rdata.index/v1"}
+    if descriptor.get("digest_kind") != RDATA_EXTERNAL_DIGEST_KIND:
+        required["rdata.image"] = _image_kind(descriptor.get("digest_kind"))
+    return required
+
+
 def _verify_readonly_artifact_sections(rdata, by_name, artifact, module, verify_rdata_payload):
     if rdata is not None:
         if not isinstance(rdata, Mapping):
             raise ArtifactError("Artifact rdata descriptor must be an object or null.")
         if str(rdata.get("index")) != by_name["rdata.index"].path:
             raise ArtifactError("Artifact rdata index path does not match its section.")
-        if str(rdata.get("image")) != by_name["rdata.image"].path:
+        external = rdata.get("digest_kind") == RDATA_EXTERNAL_DIGEST_KIND
+        if external:
+            if (rdata.get("image", False) is not None or any(
+                    name == "rdata.image" or section.kind == "rdata.source/v1" for name, section in by_name.items()
+            )):
+                raise ArtifactError("External readonly data must only publish its index section.")
+        elif str(rdata.get("image")) != by_name["rdata.image"].path:
             raise ArtifactError("Artifact rdata image path does not match its section.")
         # The payload digest is deferred to the component that maps the bytes, the
         # same delegation ``defer_hashes`` already applies to the image section.
@@ -588,6 +617,8 @@ def _verify_readonly_artifact_sections(rdata, by_name, artifact, module, verify_
             raise ArtifactError("FlagMega artifact rdata summary does not match its verified index.")
         if index.get("digest_kind", "sha256") != rdata.get("digest_kind", "sha256"):
             raise ArtifactError("FlagMega artifact rdata digest kind does not match its verified index.")
+        if external:
+            return index
         image_section = by_name["rdata.image"]
         expected_kind = _image_kind(index.get("digest_kind"))
         if image_section.kind != expected_kind:

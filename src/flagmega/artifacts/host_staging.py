@@ -15,9 +15,10 @@ from flagmega.artifacts.source_verification import (
     verified_source_digest,
 )
 from flagmega.errors import ArtifactError
-from flagmega.io.checkpoint_storage import CheckpointStorage
+from flagmega.io.checkpoint_storage import CheckpointStorage, validate_external_gguf_sources
 from flagmega.io.file_integrity import clone_file, file_identity, hash_file
 from flagmega.ir import DType, TensorType, logical_type, tensor_type
+from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
 from flagmega.ir.schemas.host_staging import HOST_STAGING_DIMENSIONS as _DIMENSIONS
 from flagmega.ir.schemas.host_staging import HOST_STAGING_INDEX_FIELDS as _INDEX_FIELDS
 from flagmega.ir.schemas.host_staging import host_staging_table_indices as _table_indices
@@ -34,7 +35,7 @@ def _object_list(value, label):
     return value
 
 
-def _generic_tables(metadata):
+def _generic_tables(metadata, *, resolve_paths=True):
     """Read the descriptor-shaped IR metadata, with paths to checkpoint sources."""
     if not isinstance(metadata, Mapping):
         raise ArtifactError("Host staging metadata must be an object.")
@@ -44,7 +45,7 @@ def _generic_tables(metadata):
         path = source.get("path")
         if not isinstance(path, (str, Path)) or not path:
             raise ArtifactError("Host staging metadata source needs a checkpoint path.")
-        paths.append(Path(path).resolve())
+        paths.append(Path(path).resolve() if resolve_paths else Path(path))
     tables = []
     embedding = dict(metadata["token_embedding"]) if "token_embedding" in metadata else None
     values = metadata.get("tables")
@@ -101,11 +102,29 @@ def _pack_q8_0_host_staging(module, checkpoint, destination, directory, config, 
     return descriptor, sections
 
 
-def pack_host_staging(module, checkpoint: CheckpointStorage, destination, *, require_reflink=False):
+def _pack_external_host_staging(module, checkpoint, config, paths, tables, embedding):
+    external_sources = getattr(checkpoint, "external_sources", None)
+    if external_sources is None:
+        raise ArtifactError("External host staging requires an audited GGUF manifest.")
+    by_path = {Path(source["remote_path"]): source for source in external_sources()}
+    try:
+        sources = [by_path[path] for path in paths]
+    except KeyError as error:
+        raise ArtifactError(f"Host staging source is absent from its external GGUF manifest: {error}.") from error
+    descriptor = {**_descriptor(config, sources, tables, embedding), "storage": "external-gguf"}
+    verify_host_staging(None, descriptor, {})
+    verify_host_staging_abi(module, descriptor)
+    return descriptor, []
+
+
+def pack_host_staging(module, checkpoint: CheckpointStorage, destination, *,
+                      require_reflink=False, external_readonly=False):
     generic = module.metadata.get("host_staging_tables")
     if generic is None:
         return None, []
-    config, paths, tables, embedding = _generic_tables(generic)
+    config, paths, tables, embedding = _generic_tables(generic, resolve_paths=not external_readonly)
+    if external_readonly:
+        return _pack_external_host_staging(module, checkpoint, config, paths, tables, embedding)
 
     destination = Path(destination)
     directory = destination / "assets" / "host_tables"
@@ -182,13 +201,16 @@ def _validate_descriptor(descriptor):
     sources = _object_list(descriptor.get("sources"), "sources")
     if not _integers([source.get("nbytes") for source in sources], len(sources), minimum=1):
         raise ArtifactError("Host staging source sizes must be positive integers.")
+    external = descriptor.get("storage") == "external-gguf"
+    if descriptor.get("storage") not in (None, "external-gguf"):
+        raise ArtifactError("Unknown host staging storage kind.")
     used_sources = set()
     tables = descriptor.get("tables")
     embedding = descriptor.get("token_embedding")
     if tables or embedding is None or not isinstance(tables, (tuple, list)):
         tables = _object_list(tables, "tables")
     if embedding is not None:
-        used_sources.add(_validate_token_embedding(embedding, sources, vocab, len(tables)))
+        used_sources.add(_validate_token_embedding(embedding, sources, vocab, len(tables), external=external))
     for index, table in enumerate(tables):
         if any(type(table.get(key)) is not int or table[key] != value
                for key, value in _table_indices(index).items()):
@@ -198,14 +220,25 @@ def _validate_descriptor(descriptor):
         fp8 = source_dtype == "float8_e4m3fn"
         encoding = table.get("encoding")
         q8_0 = encoding == "q8_0"
+        native = encoding == "gguf"
+        ggml_type = table.get("ggml_type")
+        supported_native = {"IQ4_NL", "Q4_0", "Q8_0"}
+        native_type = isinstance(ggml_type, str) and ggml_type in supported_native
+        if (external and not native_type) or (native and not native_type):
+            raise ArtifactError("Invalid native host staging table encoding.")
         if (type(row_bytes) is not int or row_bytes <= 0 or not _integers(shape, 2, minimum=1)
                 or not isinstance(dtype, str) or dtype not in _HOST_DTYPES
                 or (fp8 and (dtype == "uint8" or tuple(shape) != (1, heads * row_bytes)))
-                or encoding not in (None, "q8_0")
+                or encoding not in (None, "q8_0", "gguf")
+                or (external and (fp8 or q8_0 or (not native and dtype != "uint8")
+                                  or row_bytes % BLOCK_BYTES[ggml_type]))
+                or (native and (dtype != "float32" or row_bytes % BLOCK_BYTES[ggml_type]
+                                or tuple(shape) != (1, heads * row_bytes // BLOCK_BYTES[ggml_type]
+                                                    * block_elements(ggml_type))))
                 or (q8_0 and (source_dtype != "q8_0" or dtype == "uint8" or type(table.get("block_size")) is not int
                               or table["block_size"] != 32 or row_bytes % 34
                               or tuple(shape) != (1, heads * (row_bytes // 34) * 32)))
-                or (not fp8 and not q8_0 and (source_dtype != dtype or dtype == "float32"
+                or (not fp8 and not q8_0 and not native and (source_dtype != dtype or dtype == "float32"
                                  or prod(shape) * _HOST_DTYPES[dtype].itemsize != heads * row_bytes))
                 or (dtype == "uint8" and tuple(shape) != (heads, row_bytes))
                 or (dtype != "uint8" and shape[0] != 1)
@@ -220,7 +253,7 @@ def _validate_descriptor(descriptor):
         raise ArtifactError("Host staging contains an unused source.")
 
 
-def _validate_token_embedding(embedding, sources, vocab, table_count):
+def _validate_token_embedding(embedding, sources, vocab, table_count, *, external):
     if not isinstance(embedding, Mapping):
         raise ArtifactError("Host token embedding must be an object.")
     source, offset, nbytes, parameter = (embedding.get(key) for key in
@@ -233,10 +266,12 @@ def _validate_token_embedding(embedding, sources, vocab, table_count):
     row_bytes = embedding.get("row_bytes") if q8_0 else width * DType.BFLOAT16.itemsize
     if (not _integers((source, offset, nbytes, parameter), 4, minimum=0)
             or source >= len(sources) or not _integers(shape, 2, minimum=1) or shape[0] != 1
-            or encoding not in (None, "q8_0")
+            or encoding not in (None, "q8_0") or (external and not q8_0)
             or (q8_0 and (type(row_bytes) is not int or width % 32 or row_bytes != width // 32 * 34
                           or type(embedding.get("block_size")) is not int
-                          or embedding["block_size"] != 32 or offset != 0 or nbytes != sources[source]["nbytes"]))
+                          or embedding["block_size"] != 32
+                          or (not external and embedding.get("ggml_type") != "Q8_0"
+                              and (offset != 0 or nbytes != sources[source]["nbytes"]))))
             or nbytes != vocab * row_bytes
             or offset + nbytes > sources[source]["nbytes"] or parameter != 4 + 2 * table_count
             or (padding is not None and (type(padding) is not int or not 0 <= padding < vocab))):
@@ -328,6 +363,12 @@ def verify_host_staging_abi(module, descriptor):
 
 
 def verify_host_staging_payload(artifact, sources):
+    if any("remote_path" in source for source in sources):
+        try:
+            validate_external_gguf_sources(sources, check_local=True)
+        except (ValueError, OSError) as error:
+            raise ArtifactError(f"Invalid external host staging source: {error}") from error
+        return
     for source in sources:
         path = resolve_artifact_path(artifact, source["path"])
         if path.stat().st_size != source["nbytes"]:
@@ -345,6 +386,14 @@ def verify_host_staging(artifact, descriptor, sections_by_name, *, verify_payloa
         return
     _validate_descriptor(descriptor)
     sources = descriptor["sources"]
+    if descriptor.get("storage") == "external-gguf":
+        if sections:
+            raise ArtifactError("External host staging must not publish host table snapshots.")
+        try:
+            validate_external_gguf_sources(sources, check_local=True)
+        except (ValueError, OSError) as error:
+            raise ArtifactError(f"Invalid external host staging source: {error}") from error
+        return
     if set(sections) != {f"host_staging.source.{i}" for i in range(len(sources))}:
         raise ArtifactError("Host staging source sections do not match the descriptor.")
     for index, source in enumerate(sources):

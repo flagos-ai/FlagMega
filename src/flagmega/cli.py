@@ -578,7 +578,10 @@ def _import_from_args(args: argparse.Namespace) -> IRModule:
                    enable_shape_bucket=not args.no_shape_bucket, entry=args.entry,
                    **_read_import_buckets(args.buckets))
     if args.full_model:
-        return import_model(args.model, **options)
+        target = getattr(args, "target", None)
+        platform = "nvidia" if target is None else getattr(get_target(target), "codegen_platform", "nvidia")
+        cuda_graph_decode = platform in {"nvidia", "amd", "iluvatar"}
+        return import_model(args.model, cuda_graph_decode=cuda_graph_decode, **options)
     return import_model_layer(args.model, layer=args.layer, **options)
 
 
@@ -651,7 +654,10 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
             and args.numerical_profile != source.metadata.get("numerical_contract", "nncase")):
         raise IRSchemaError("--numerical-profile does not match the saved IR; select the contract at import.")
     declaration = shape_bucket_declaration(source)
-    fan_out = (args.emit_executable and args.stop_after is None and declaration is not None
+    checkpoint_path = args.model if from_model else getattr(args, "checkpoint", None)
+    external_readonly = checkpoint_path is not None and str(checkpoint_path).lower().endswith(".gguf-manifest.json")
+    staged_buckets = external_readonly and args.stop_after is not None and not args.emit_executable
+    fan_out = ((staged_buckets or (args.emit_executable and args.stop_after is None)) and declaration is not None
                and declaration["enable"] and declaration["schema"] == DECLARATION_SCHEMA_V2
                and len(declaration["buckets"]) > 1 and "bucket" not in declaration
                and BINDING_KEY not in source.metadata and compiler.options.shape_bucket_segment is None)
@@ -660,14 +666,13 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
         observer = capture.record if capture is not None else None
         multi = None
         if fan_out:
-            multi = compiler.compile_buckets(source, on_boundary=observer)
+            multi = compiler.compile_buckets(source, stop_after=args.stop_after, on_boundary=observer,
+                                             share_readonly=not staged_buckets)
             result = multi.anchor.result
         else:
             result = compiler.compile(source, stop_after=args.stop_after, on_boundary=observer)
         if capture is not None:
             capture.check_requested()
-        checkpoint_path = (args.model if args.command == "compile" and args.model is not None else getattr(
-            args, "checkpoint", None))
         checkpoint = None if checkpoint_path is None else checkpoint_from_path(checkpoint_path)
         integrity_report = getattr(args, "checkpoint_integrity_report", None)
         if integrity_report is not None:
@@ -677,16 +682,30 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
             attach_report(integrity_report)
         # An early stop writes an editable IR artifact. Keep the original
         # checkpoint available to resume, when readonly buffers exist.
-        if args.stop_after is not None and not args.emit_executable and result.module.stage != "bufferized_tir":
-            checkpoint = None
-        rdata_cache_dir = _rdata_cache_dir(args, checkpoint)
-        if multi is not None:
+        if args.stop_after is not None and not args.emit_executable:
+            can_pack = getattr(result.module, "stage", None) == "bufferized_tir" or (
+                external_readonly and "buffer_plan" in result.module.metadata
+            )
+            if not can_pack:
+                checkpoint = None
+        rdata_cache_dir = None if external_readonly else _rdata_cache_dir(args, checkpoint)
+        outputs = []
+        if multi is not None and staged_buckets:
+            artifact = Path(args.output)
+            for bucket in multi.buckets:
+                outputs.append(write_artifact(
+                    bucket.module, artifact / bucket_path(bucket.spec.id), target=args.target,
+                    checkpoint=checkpoint, codegen_backend=codegen_backend,
+                    external_readonly=external_readonly,
+                ))
+        elif multi is not None:
             backend_options = {key: value for key, value in (
                 ("cpp_max_registers", args.cpp_max_registers), ("cpp_operator_profile", args.cpp_operator_profile),
             ) if value is not None}
             artifact = write_multi_bucket_artifact(
                 multi, args.output, target=args.target, checkpoint=checkpoint,
                 codegen_backend=codegen_backend, backend_options=backend_options, rdata_cache_dir=rdata_cache_dir,
+                external_readonly=external_readonly,
             )
         else:
             artifact = write_artifact(
@@ -701,6 +720,7 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
                 cpp_operator_profile=args.cpp_operator_profile,
                 dumper=result.diagnostics.dumper,
                 rdata_cache_dir=rdata_cache_dir,
+                external_readonly=external_readonly,
             )
         if capture is not None:
             anchor_ir = None if multi is None else artifact / bucket_path(multi.anchor.spec.id) / "ir" / "final.py"
@@ -709,7 +729,7 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
         args.command,
         input_semantic_hash=source.semantic_hash,
         output_semantic_hash=result.module.semantic_hash,
-        outputs=[str(artifact)],
+        outputs=[str(path) for path in (outputs or [artifact])],
         module=_summary(result.module),
         reports=[report.to_data() for report in result.reports],
         **({"buckets": [{"id": bucket.spec.id, "ranges": bucket.spec.ranges}

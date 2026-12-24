@@ -1,0 +1,242 @@
+// Generated from verified FlagMega TIR.
+#include <ftt/ftt.h>
+#include <ftt/arch/spacemit/kernels.h>
+#include <ftt/arch/spacemit/recurrent.h>
+#include <ftt/arch/spacemit/attention.h>
+#include <ftt/runtime.h>
+#include <array>
+#include <unordered_map>
+
+using namespace ftt::k3;
+
+namespace {
+struct BoundSlot {
+    Byte *data;
+    const Byte *panel;
+    Type type;
+
+    Tensor tensor(std::initializer_list<Index> shape, std::initializer_list<Index> stride) const {
+        return Tensor(data, type, shape, stride, panel);
+    }
+};
+
+class BindingCache {
+    struct Sample {
+        std::uint64_t key = shared_pool_request;
+        Byte *value = nullptr;
+    };
+
+    LaunchContext source_{};
+    void *first_arg_ = nullptr;
+    int tokens_ = 0;
+    bool ready_ = false;
+    std::vector<std::uint64_t> arguments_;
+    // Plain readonly, compact flags, and panels have separate sentinels,
+    // as do compact and panel queries made using a bound pointer.
+    std::array<Sample, 5> samples_{};
+    std::unordered_map<std::uint64_t, Byte *> pending_;
+
+    static std::size_t sample_index(std::uint64_t key) {
+        if (key & pointer_readonly_tag) return key & compact_readonly_tag ? 3 : 4;
+        if (key & compact_readonly_tag) return 1;
+        if (key & panel_readonly_tag) return 2;
+        return 0;
+    }
+
+    Byte *resolve(std::uint64_t key) {
+        if (auto it = pending_.find(key); it != pending_.end()) return it->second;
+        auto *value = source_.readonly_at(key);
+        pending_.emplace(key, value);
+        auto &sample = samples_[sample_index(key)];
+        if (sample.key == shared_pool_request) sample = {key, value};
+        return value;
+    }
+
+    BoundSlot tensor(Byte *data, std::uint64_t key, Type type) {
+        if (!source_.resolve) return {data, nullptr, type};
+        if (type == Type::f32 && resolve(key | compact_readonly_tag)) type = Type::bf16;
+        const auto *panel = (type == Type::u8 || type == Type::bf16 || type == Type::f32)
+            ? resolve(key | panel_readonly_tag) : nullptr;
+        return {data, panel, type};
+    }
+
+public:
+    bool validate_or_reset(const LaunchContext &source, void *first_arg, int tokens,
+                           std::span<const std::uint64_t> arguments = {}) {
+        // Launch has joined all readers before the caller can reuse the cache.
+        const bool same_source = ready_ && source.user == source_.user && source.resolve == source_.resolve
+            && first_arg == first_arg_ && tokens == tokens_
+            && std::ranges::equal(arguments, arguments_);
+        if (same_source) {
+            auto refreshed = samples_;
+            for (auto &sample : refreshed)
+                if (sample.key != shared_pool_request) sample.value = source.readonly_at(sample.key);
+            bool valid = true;
+            for (std::size_t i = 0; i < samples_.size(); ++i)
+                if (samples_[i].value != refreshed[i].value) valid = false;
+            if (valid) return true;
+            samples_ = refreshed;
+            for (const auto &sample : samples_)
+                if (sample.key != shared_pool_request) pending_.emplace(sample.key, sample.value);
+        } else {
+            pending_.clear();
+            samples_ = {};
+        }
+        ready_ = false;
+        source_ = {source.user, source.resolve, nullptr};
+        first_arg_ = first_arg;
+        tokens_ = tokens;
+        arguments_.assign(arguments.begin(), arguments.end());
+        return false;
+    }
+
+    void finish() {
+        pending_.clear();
+        ready_ = true;
+    }
+
+    BoundSlot readonly(std::uint64_t offset) { return {resolve(offset), nullptr, Type::u8}; }
+    BoundSlot readonly(std::uint64_t offset, Type type) { return tensor(resolve(offset), offset, type); }
+    BoundSlot bound(Byte *data, Type type) {
+        const auto key = std::uint64_t(reinterpret_cast<std::uintptr_t>(data)) | pointer_readonly_tag;
+        return tensor(data, key, type);
+    }
+};
+
+template<class T>
+std::uint64_t argument_bits(T value) {
+    static_assert(sizeof(T) <= sizeof(std::uint64_t));
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(value));
+    return bits;
+}
+
+bool records_operators() {
+    auto *worker = ftt::arch::a100_team();
+    return !worker || worker->id == 0;
+}
+}
+
+{% macro formals(function) -%}
+{% for name in function.arguments %}, [[maybe_unused]] {% if name in function.scalar %}{{ function.scalar[name] | cpptype }}{% else %}Byte *{% endif %} {{ name }}{% endfor %}{% for dimension in function.dimensions.values() %}, [[maybe_unused]] int {{ dimension }}{% endfor %}
+{%- endmacro %}
+{% macro aliases(function) %}
+{% for alias, dimension in function.dimensions.items() %}
+    [[maybe_unused]] const auto {{ alias }} = {{ dimension }};
+{% endfor %}
+{% endmacro %}
+{% macro launch_arguments() -%}
+{% for argument in native_runner.arguments %}{% if argument.runtime_value_kind | default("") == "scalar" %}, *static_cast<{{ argument.dtype | cpptype }} *>(arguments[{{ loop.index0 }}]){% else %}, static_cast<Byte *>(arguments[{{ loop.index0 }}]){% endif %}{% endfor %}{% if native_runtime_dimensions %}, dim_tokens{% endif %}
+{%- endmacro %}
+{% for function in device_functions %}
+{% set local_count = function.binding_slots | default([]) | length %}
+{% set children = function.statements | selectattr("nested") | list %}
+[[maybe_unused]] static constexpr std::size_t binding_count_{{ function.name }} =
+    {{ local_count }}{% for child in children %} + binding_count_{{ child.callee }}{% endfor %};
+[[maybe_unused]] static constexpr bool a100_safe_{{ function.name }} = {{ function.team_safe | default("false") }};
+
+static void bind_{{ function.name }}([[maybe_unused]] LaunchContext &context,
+                                     [[maybe_unused]] BindingCache &cache, [[maybe_unused]] BoundSlot *slots{{ formals(function) }}) {
+{{ aliases(function) }}
+{% for expression in function.binding_slots | default([]) %}
+    slots[{{ loop.index0 }}] = {{ expression }};
+{% endfor %}
+{% set frame = namespace(offset=local_count | string) %}
+{% for child in children %}
+    if constexpr (binding_count_{{ child.callee }} != 0)
+        bind_{{ child.callee }}(context, cache, slots + ({{ frame.offset }}){% for value in child["values"] %}, {{ value }}{% endfor %}{% for dimension in function.dimensions.values() %}, {{ dimension }}{% endfor %});
+{% set frame.offset = frame.offset ~ " + binding_count_" ~ child.callee %}
+{% endfor %}
+}
+
+[[gnu::noinline]] static void run_{{ function.name }}(LaunchContext &context, [[maybe_unused]] const BoundSlot *slots{{ formals(function) }}) {
+{{ aliases(function) }}
+{% set frame = namespace(offset=local_count | string) %}
+{% for statement in function.statements %}
+{% if statement.nested %}
+    run_{{ statement.callee }}(context, slots + ({{ frame.offset }}){% for value in statement["values"] %}, {{ value }}{% endfor %}{% for dimension in function.dimensions.values() %}, {{ dimension }}{% endfor %});
+{% set frame.offset = frame.offset ~ " + binding_count_" ~ statement.callee %}
+{% elif statement.empty_count | default(0) %}
+    if (records_operators()) {
+        if (context.spans) {
+            for (int i = 0; i < {{ statement.empty_count }}; ++i) {
+                OperatorTimer timer(context);
+            }
+        } else {
+            context.ordinal += {{ statement.empty_count }};
+        }
+    }
+{% else %}
+    {
+        const auto invoke = [&] { {{ statement.kernel }}({{ statement["values"] | join(", ") }}); };
+        if (records_operators()) {
+            OperatorTimer timer(context);
+            invoke();
+        } else {
+            invoke();
+        }
+    }
+{% endif %}
+{% endfor %}
+}
+
+{% endfor %}
+extern "C" int flagmega_k3_launch(void **arguments, LaunchContext *context, int dim_tokens) {
+    try {
+        context->ordinal = 0;
+        auto *pool = context->resolve ? context->readonly_at(shared_pool_request) : nullptr;
+        ftt::arch::ThreadPoolScope dispatch(reinterpret_cast<ftt::arch::ThreadPool *>(pool));
+        constexpr auto slot_count = binding_count_{{ entry_function }};
+        thread_local std::array<BoundSlot, slot_count ? slot_count : 1> slots;
+        if constexpr (slot_count != 0) {
+            thread_local BindingCache cache;
+{% set dynamic_bindings = device_functions | selectattr("dynamic_bindings", "defined") | selectattr("dynamic_bindings") | list %}
+            const std::array<std::uint64_t, {{ native_runner.arguments | length }}> keys{
+{% for argument in native_runner.arguments %}
+{% if argument.runtime_value_kind | default("") == "scalar" %}
+                {{ "argument_bits(*static_cast<" ~ (argument.dtype | cpptype) ~ " *>(arguments[" ~ loop.index0 ~ "]))" if dynamic_bindings else "0" }},
+{% else %}
+                reinterpret_cast<std::uintptr_t>(arguments[{{ loop.index0 }}]),
+{% endif %}
+{% endfor %}
+            };
+            if (!cache.validate_or_reset(*context, {{ "arguments[0]" if native_runner.arguments else "nullptr" }}, dim_tokens, keys)) {
+                bind_{{ entry_function }}(*context, cache, slots.data(){{ launch_arguments() }});
+                cache.finish();
+            }
+        }
+        const auto run = [&] { run_{{ entry_function }}(*context, slots.data(){{ launch_arguments() }}); };
+#if defined(FTT_SPACEMIT_SPERT)
+        if constexpr (a100_safe_{{ entry_function }}) {
+            if (dim_tokens == 1 && ftt::arch::a100_team_enabled()
+                && ftt::arch::run_in_a100_team(ftt::arch::a100_stream(), run)) return 0;
+        }
+#endif
+        run();
+        return 0;
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "SpacemiT K3 operator %zu: %s\n", context->ordinal, error.what());
+        return 1;
+    } catch (...) {
+        std::fprintf(stderr, "SpacemiT K3 operator %zu: unknown exception\n", context->ordinal);
+        return 1;
+    }
+}
+extern "C" int flagmega_argument_count() { return {{ native_runner.arguments | length }}; }
+extern "C" int flagmega_abi_version() { return 1; }
+
+extern "C" int flagmega_k3_materialize(const char *key, Byte *output, std::uint64_t count,
+                                       Byte *const *inputs) {
+{% for recipe in constant_recipes %}
+    if (std::string_view(key) == {{ recipe.key | tojson }}) {
+        if (count != {{ recipe.count }}) return 1;
+        const Tensor out(output, Type::{{ recipe.dtype }}, {static_cast<Index>(count)}, {1});
+{% for input in recipe.inputs %}
+        const Tensor input_{{ loop.index0 }}(inputs[{{ loop.index0 }}], Type::{{ input }}, {}, {});
+{% endfor %}
+        for (std::uint64_t i = 0; i < count; ++i) out.set_at(i, {{ recipe.expression }});
+        return 0;
+    }
+{% endfor %}
+    return 1;
+}

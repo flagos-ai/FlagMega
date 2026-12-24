@@ -18,7 +18,7 @@ from flagmega.abi.package.runtime_binding import (
     DEVICE_CONTEXT_HANDLES,
     runtime_dimension_arguments,
 )
-from flagmega.artifacts.rdata import read_rdata_index, verify_rdata
+from flagmega.artifacts.rdata import RDATA_EXTERNAL_SCHEMA, read_rdata_index, verify_rdata
 from flagmega.errors import ArtifactError, IRVerificationError, RuntimeContractError
 from flagmega.ir import RefType, VectorType, verify_buffer_plan
 from flagmega.ir.types.dim_expr import Dimension
@@ -1108,6 +1108,8 @@ class BaseCallGraphRuntime(RuntimeModule):
             return self._transform_readonly_pool(pool)
         assets = self.artifact / "assets"
         published = read_rdata_index(assets)
+        if published["schema"] == RDATA_EXTERNAL_SCHEMA:
+            raise ArtifactError("External GGUF readonly execution requires a native shard mapper.")
         chip = _runtime_chip_index(int(published.get("chip_count", 1)))
         if self._trust_verified:
             index = verify_rdata(assets, module=None, verify_image_bytes=False)
