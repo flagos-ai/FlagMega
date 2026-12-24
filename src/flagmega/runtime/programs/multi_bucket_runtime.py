@@ -394,7 +394,7 @@ class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
         if ("decode" not in self._descriptors
                 or len(self.bucket_ids) < 2
                 or self._descriptors["decode"]["ranges"] != {"tokens": [1, 1]}
-                or self._descriptors["decode"]["execution_mode"] != "cuda_graph"):
+                or self._descriptors["decode"]["execution_mode"] not in {"cuda_graph", "eager_static"}):
             raise RuntimeContractError("Host staging requires a decode point and a contiguous prefill interval.")
         prefill_ids = sorted(
             (bucket for bucket in self.bucket_ids if bucket != "decode"),

@@ -146,4 +146,10 @@ FLAGMEGA_K3_Q8_BF16_PANELS=1 FLAGMEGA_K3_Q8_ROUTER_PANEL=1 \
   python "$WORK_DIR/compile.py" --checkpoint "/mnt/nvme/models/ggml-org-Q4_K_M/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf" --output "$OUT_DIR"
 FLAGMEGA_K3_GDN_FP16_STATE=1 \
   "$OUT_DIR/k3_runner" "$OUT_DIR" "<prompt-token-ids>" --steps 128 --runs 3 --warmup 1
+
+# 4. Serve directly via FlagMega's unified serving CLI on the SpacemiT K3 board:
+python -m flagmega.serving.chat_cli \
+  --artifact "$OUT_DIR" \
+  --checkpoint "/mnt/nvme/models/ggml-org-Q4_K_M" \
+  --device cpu --no-cuda-graph --fast-load
 ```
