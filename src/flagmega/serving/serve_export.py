@@ -218,7 +218,7 @@ def export_serve_artifact(
             src,
             output_dir,
             hardware=profile.hardware,
-            quantization=quantization or "q4_k_m",
+            quantization=quantization,
             gguf_path=gguf_path,
             gguf_sha256=gguf_sha256,
             target=profile.target,

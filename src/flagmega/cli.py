@@ -257,7 +257,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     artifact_export_serve.add_argument(
         "--quantization", default=None,
-        help="Hexagon bundle quantization label (default for unpacked Hexagon bundles: q4_k_m)",
+        help="Hexagon bundle quantization label (default: release.json quantization, else q4_k_m)",
     )
     artifact_export_serve.add_argument(
         "--gguf", default=None, help="Hexagon bundle GGUF model file under assets/model/",

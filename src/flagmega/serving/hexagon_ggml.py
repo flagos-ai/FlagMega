@@ -29,6 +29,7 @@ from flagmega.artifacts.serve_package import ServeExportResult, verify_serve_fil
 from flagmega.errors import ArtifactError
 from flagmega.io.file_integrity import hash_file, write_json_atomic
 from flagmega.serving.engine import GenerationResult
+from flagmega.serving.hardware import normalize_token
 from flagmega.serving.metrics import GenerationMetrics
 
 HEXAGON_GGML_SERVE_SCHEMA = "flagmega.hexagon-ggml-serve/v1"
@@ -761,7 +762,7 @@ def export_hexagon_ggml_artifact(
     output_dir: str | Path,
     *,
     hardware: str,
-    quantization: str,
+    quantization: str | None = None,
     gguf_path: str | Path | None = None,
     gguf_sha256: str | None = None,
     target: str = "hexagon-v81",
@@ -782,6 +783,13 @@ def export_hexagon_ggml_artifact(
         raise ArtifactError(f"Output path {dst} exists and is not a directory.")
 
     rel_meta = _load_release_metadata(src)
+    declared_quant = str(rel_meta.get("quantization") or "").strip() or None
+    requested_quant = str(quantization or "").strip() or None
+    if requested_quant and declared_quant and normalize_token(requested_quant) != normalize_token(declared_quant):
+        raise ArtifactError(
+            f"Requested quantization {requested_quant!r} disagrees with release.json quantization {declared_quant!r}."
+        )
+    resolved_quant = requested_quant or declared_quant or "q4_k_m"
     subparts = _parse_positive_int(rel_meta["subparts"], "release.json subparts")
     parts_context = _resolve_parts_context(src / "parts", subparts)
     if rel_meta.get("context") is not None:
@@ -821,7 +829,7 @@ def export_hexagon_ggml_artifact(
         )
         metadata: dict[str, Any] = {
             "hardware": hardware,
-            "quantization": quantization,
+            "quantization": resolved_quant,
             "model": str(rel_meta.get("model") or ""),
             "versions": dict(rel_meta.get("versions") or {}),
         }

@@ -121,6 +121,8 @@ def test_v73_benchmark_replays_full_recorded_inputs_for_prompted_and_unprompted_
     assert result["decode_input_tokens"] == recorded_inputs
     assert result["decode_tokens"] == flagmega_outputs
     assert result["first_diff_vs_llama"] == expected_first_diff
+    assert len(result["decode_latency_ms"]) == 6 * 2
+    assert all(isinstance(v, (int, float)) and v >= 0 for v in result["decode_latency_ms"])
     # Warmup run ([recorded_inputs[0]]) followed by 1 trajectory run + 3 repeats (all replaying recorded_inputs).
     assert backend.recorded_runs[0] == [recorded_inputs[0]]
     assert all(run == recorded_inputs for run in backend.recorded_runs[1:])
@@ -170,5 +172,6 @@ def test_v73_benchmark_without_llama_json_and_with_prefill(monkeypatch, tmp_path
     assert "inputs_identical" not in result
     assert result["decode_input_tokens"] == [1, 11, 12, 13]
     assert result["decode_tokens"] == [11, 12, 13, 14]
+    assert len(result["decode_latency_ms"]) == 4 * 2
     assert set(result["prefill_tok_s"]) == {"8", "16"}
     assert all(len(runs) == 3 for runs in result["prefill_runs_tok_s"].values())

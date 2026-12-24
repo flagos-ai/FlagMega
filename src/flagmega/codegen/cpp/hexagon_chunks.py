@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Split a Hexagon program's weight image (rdata) into chunks that a ggml host allocates separately.
 
-FlagMega lays a program's weights out as one image behind one launch argument. Under llama.cpp the weights belong to
-ggml buffers, and one buffer of a whole part does not fit the DSP's 32-bit address space. The C++ code generator
-emits chunked references natively: every ``rdata + constant`` outside the head region addresses
+FlagMega lays a program's weights out as one image behind one launch argument. Under a ggml host the weights belong
+to separate host buffers, and one buffer of a whole part does not fit the DSP's 32-bit address space. The C++ code
+generator emits chunked references natively: every ``rdata + constant`` outside the head region addresses
 ``ftt_rdata_chunk[k]``, passed as one launch argument per chunk after the program's own arguments.
 
 The library carries its chunk table. ``flagmega.hosting.hexagon_provider`` copies it into the manifest, and the
-runtime (``fmr_manifest_check_library``) refuses a manifest with other chunks.
+runtime (``fmr_manifest_check_library``) refuses a manifest with other chunks. See ``docs/guides/hexagon.md`` for
+host runtime integration details.
 """
 
 from __future__ import annotations

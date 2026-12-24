@@ -131,6 +131,7 @@ def test_build_keeps_one_part_of_weights_on_disk(build_model, qwen4_gguf, tmp_pa
 
     # Re-running with keep_weights=True after default cleanup must restore rdata.bin and pass load_artifact.
     from flagmega.artifacts import load_artifact
+    from flagmega.cli import main as cli_main
     from flagmega.hosting.compiler_host import default_compiler_host
 
     cpp_backend = default_compiler_host().codegen_backends.get("cpp")
@@ -140,6 +141,20 @@ def test_build_keeps_one_part_of_weights_on_disk(build_model, qwen4_gguf, tmp_pa
             prog_dir = out / f"{prog_name}-s{part}"
             assert (prog_dir / "assets" / "rdata.bin").is_file()
             load_artifact(prog_dir, backend=cpp_backend)
+
+    # Truncating a retained rdata.bin to zero bytes must invalidate cache reuse and rebuild the part.
+    trunc_target = out / "decode-s0" / "assets" / "rdata.bin"
+    trunc_target.write_bytes(b"")
+    assert trunc_target.stat().st_size == 0
+    assert cli_main(["artifact", "verify", str(out / "decode-s0"), "--json"]) != 0
+    before_trunc_renders = len(images)
+    build_model.build(spec_more_prefill, gguf_copy, out, target="hexagon-v73", context=768, keep_weights=True)
+    assert len(images) == before_trunc_renders + 1  # only part 0 rebuilt; part 1 reused
+    for prog_name in ("decode", "prefill64", "prefill32"):
+        prog_dir = out / f"{prog_name}-s0"
+        assert (prog_dir / "assets" / "rdata.bin").stat().st_size > 0
+        load_artifact(prog_dir, backend=cpp_backend)
+        assert cli_main(["artifact", "verify", str(prog_dir), "--json"]) == 0
 
 
 class _TinyGguf:

@@ -219,6 +219,21 @@ def import_part(spec: ModelSpec, checkpoint, index: int, *, phase: str, tokens: 
     ).import_module()
 
 
+def _artifact_is_valid(program_dir: Path, *, cpp_backend, verify_rdata: bool) -> bool:
+    """Return True when ``program_dir`` passes FlagMega's artifact verification."""
+    from flagmega.artifacts import load_artifact
+    from flagmega.errors import FlagMegaError
+
+    try:
+        if verify_rdata:
+            load_artifact(program_dir, backend=cpp_backend, verify_rdata_payload=True)
+        else:
+            load_program_ir_module(program_dir)
+    except (FlagMegaError, OSError, ValueError):
+        return False
+    return True
+
+
 def render(spec: ModelSpec, checkpoint, out: Path, *, target: str, context: int, prefill: list[int],
            force: bool, parts: list[int] | None = None) -> None:
     from flagmega.artifacts import load_artifact, write_artifact
@@ -241,8 +256,8 @@ def render(spec: ModelSpec, checkpoint, out: Path, *, target: str, context: int,
             reusable = (
                 not force
                 and (directory / "artifact.json").is_file()
-                and (phase == "prefill" or weights.is_file())
                 and _read_stamp(stamp_path) == expected_inputs
+                and _artifact_is_valid(directory, cpp_backend=cpp_backend, verify_rdata=(phase == "decode"))
             )
             if reusable:
                 print(f"  reusing {directory.name}", flush=True)
@@ -262,6 +277,21 @@ def render(spec: ModelSpec, checkpoint, out: Path, *, target: str, context: int,
             if phase == "prefill":  # the part's decode weights: one copy on disk
                 weights.unlink(missing_ok=True)
                 os.link(out / f"decode-s{index}" / "assets" / "rdata.bin", weights)
+                if reusable and not _artifact_is_valid(directory, cpp_backend=cpp_backend, verify_rdata=True):
+                    start = time.perf_counter()
+                    shutil.rmtree(directory, ignore_errors=True)
+                    module = import_part(spec, checkpoint, index, phase=phase, tokens=tokens, context=context)
+                    compiled = Compiler(options).compile(module).module
+                    write_artifact(compiled, directory, target=target, checkpoint=checkpoint, emit_executable=True,
+                                   codegen_backend="cpp", cpp_build_library=False)
+                    load_artifact(directory, backend=cpp_backend)
+                    _write_stamp(stamp_path, expected_inputs)
+                    del module, compiled
+                    gc.collect()
+                    weights.unlink(missing_ok=True)
+                    os.link(out / f"decode-s{index}" / "assets" / "rdata.bin", weights)
+                    print(f"  {directory.name}: rebuilt after failed verify, {time.perf_counter() - start:.0f} s",
+                          flush=True)
 
 
 def load_program_ir_module(program_dir: Path):
@@ -315,6 +345,7 @@ def build(spec: ModelSpec, gguf_path: Path, out: Path, *, target: str, context: 
           force: bool = False, keep_weights: bool = False) -> Path:
     """Build ``out/<library>`` and the manifests beside it; returns the library."""
     from flagmega.codegen.cpp.build import build_hexagon_program_library
+    from flagmega.hosting.compiler_host import default_compiler_host
     from flagmega.hosting.hexagon_provider import GgufFile, export_part, record_library
     from flagmega.importer import InPlaceGGUFCheckpoint
 
@@ -323,6 +354,7 @@ def build(spec: ModelSpec, gguf_path: Path, out: Path, *, target: str, context: 
     prefill = list(spec.prefill_sizes)
     out.mkdir(parents=True, exist_ok=True)
     library = out / spec.library
+    cpp_backend = default_compiler_host().codegen_backends.get("cpp")
     gguf, checkpoint = GgufFile(str(gguf_path)), InPlaceGGUFCheckpoint(gguf_path)
     gguf_fp = gguf_fingerprint(gguf_path)
     sources, manifests = [], []
@@ -339,7 +371,6 @@ def build(spec: ModelSpec, gguf_path: Path, out: Path, *, target: str, context: 
         done = (
             all((ggml_dir / fname).is_file() for fname in ("manifest.txt", "derived.bin", "init.bin"))
             and _read_stamp(part_stamp_path) == expected_part_inputs
-            and (not keep_weights or all((program / "assets" / "rdata.bin").is_file() for program in programs))
             and all(
                 (out / f"{name}-s{index}" / "artifact.json").is_file()
                 and (out / f"{name}-s{index}" / "generated_kernels.cpp").is_file()
@@ -348,6 +379,10 @@ def build(spec: ModelSpec, gguf_path: Path, out: Path, *, target: str, context: 
                     spec, gguf_fp, index, target=target, context=context, phase=phase, tokens=tokens,
                 )
                 for name, phase, tokens in program_specs
+            )
+            and (
+                not keep_weights
+                or all(_artifact_is_valid(program, cpp_backend=cpp_backend, verify_rdata=True) for program in programs)
             )
         )
         if done and not force:

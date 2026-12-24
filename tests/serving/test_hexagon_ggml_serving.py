@@ -947,6 +947,57 @@ def test_cli_artifact_export_serve_preserves_identity_and_schema(tmp_path, capsy
     assert "parameter_size" not in manifest["metadata"]
     assert manifest["runtime"]["gguf"]["source"] == "ModelScope: openbmb/MiniCPM5-15B-A2B-GGUF"
 
+    # Declared quantization in release.json is preserved when --quantization is omitted,
+    # accepted when case-equivalent, and rejected when a conflicting --quantization is passed.
+    rel_data["quantization"] = "q8_0"
+    rel_path.write_text(json.dumps(rel_data), encoding="utf-8")
+    out_q8 = tmp_path / "serve-minicpm5-q8"
+    rc_q8 = cli_main([
+        "artifact",
+        "export-serve",
+        str(src_runtime),
+        "--output",
+        str(out_q8),
+        "--gguf",
+        str(minicpm_gguf),
+        "--json",
+    ])
+    assert rc_q8 == 0
+    _ = capsys.readouterr()
+    q8_manifest = verify_hexagon_ggml_artifact(out_q8, verify_payloads=True)
+    assert q8_manifest["metadata"]["quantization"] == "q8_0"
+
+    rc_case = cli_main([
+        "artifact",
+        "export-serve",
+        str(src_runtime),
+        "--output",
+        str(tmp_path / "serve-minicpm5-Q8"),
+        "--quantization",
+        "Q8_0",
+        "--gguf",
+        str(minicpm_gguf),
+        "--json",
+    ])
+    assert rc_case == 0
+    _ = capsys.readouterr()
+
+    rc_mismatch = cli_main([
+        "artifact",
+        "export-serve",
+        str(src_runtime),
+        "--output",
+        str(tmp_path / "serve-minicpm5-bad-quant"),
+        "--quantization",
+        "q4_k_m",
+        "--gguf",
+        str(minicpm_gguf),
+        "--json",
+    ])
+    assert rc_mismatch != 0
+    mismatch_payload = json.loads(capsys.readouterr().out)
+    assert "disagrees with release.json quantization" in mismatch_payload["error"]["message"]
+
 
 def test_hexagon_ggml_rejects_whole_bundle_provider_incompatibilities(tmp_path):
     """Reject kv_layout != llama, target mismatch vs bundle/parts, and block_count mismatch across subparts."""

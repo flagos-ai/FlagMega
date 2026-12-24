@@ -91,6 +91,7 @@ def main():
     result["decode_median_ms"] = round(statistics.median(latencies), 2)
     result["decode_mean_ms"] = round(statistics.mean(latencies), 2)
     result["decode_run_median_ms"] = run_medians
+    result["decode_latency_ms"] = [round(ms, 4) for ms in latencies]
     result["decode_input_tokens"], result["decode_tokens"] = inputs, outputs
     tok_s = (1e3 / result["decode_median_ms"]) if result["decode_median_ms"] > 0 else 0.0
     line = (f"decode: median {result['decode_median_ms']} ms/token ({tok_s:.2f} tok/s), "
