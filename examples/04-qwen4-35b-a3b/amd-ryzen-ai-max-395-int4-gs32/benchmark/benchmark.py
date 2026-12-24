@@ -18,13 +18,6 @@ import subprocess
 import sys
 import time
 
-DEFAULT_RENDER_CMD = (
-    "python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/benchmark/benchmark.py "
-    "--render-svg "
-    "--input examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/figures/benchmark-results.json "
-    "--output examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/figures/comparison.svg"
-)
-
 AMD_DAY0_BLOG_URL = (
     "https://www.amd.com/en/developer/resources/technical-articles/2026/"
     "day-0-qwen4-35b-a3b-on-amd-ryzen-ai-max.html"
@@ -46,6 +39,14 @@ def _git_head() -> str:
         return "unknown"
 
 
+def _bundle_checkpoint(programs):
+    """Report common checkpoint provenance only when every program recorded it."""
+    checkpoint = programs[0]["serve_ir"]["metadata"].get("checkpoint_provenance")
+    if any(p["serve_ir"]["metadata"].get("checkpoint_provenance") != checkpoint for p in programs[1:]):
+        return None
+    return checkpoint
+
+
 def _run_benchmark(
     artifact_dir: Path,
     *,
@@ -54,11 +55,25 @@ def _run_benchmark(
     compiled_revision: str,
 ) -> dict[str, object]:
     import torch
+    from flagmega.artifacts.serve_package import SERVE_ARTIFACT_SCHEMA
     from flagmega.serving.backend import ArtifactBackend
 
-    manifest = json.loads((artifact_dir / "artifact.json").read_text(encoding="utf-8"))
-    backend = ArtifactBackend.load(artifact_dir, device=device)
+    manifest_bytes = (artifact_dir / "artifact.json").read_bytes()
+    manifest = json.loads(manifest_bytes)
+    if (manifest.get("schema") != SERVE_ARTIFACT_SCHEMA or manifest.get("target") != "amd-gfx1151"
+            or manifest.get("codegen_backend") != "cpp" or not manifest.get("programs")):
+        raise ValueError("The benchmark requires an amd-gfx1151 C++ serve bundle with fixed-token programs.")
+    device = torch.device(device)
+    if device.type != "cuda" or not torch.version.hip:
+        raise ValueError("The benchmark requires a ROCm PyTorch device (for example, cuda:0).")
+    if device.index is None:
+        device = torch.device("cuda", torch.cuda.current_device())
+    properties = torch.cuda.get_device_properties(device)
+
+    backend = ArtifactBackend.load(artifact_dir, device=str(device))
     try:
+        if manifest != backend.model.manifest:
+            raise RuntimeError("The serve bundle manifest changed while loading it.")
         prompt_16 = [151644, 872, 198, 9707, 11, 1265, 374, 264, 1296, 13, 151645, 198, 151644, 77091, 198, 198]
         prompt_300 = [151644, 872, 198] + ([9707, 11, 1265, 374, 264, 1296] * 49)[:292] + [151645, 198, 151644, 77091, 198]
 
@@ -84,14 +99,14 @@ def _run_benchmark(
             backend.reset()
             backend.prefill(prompt_16)
             tok = backend.sample()
-            torch.cuda.synchronize()
+            torch.cuda.synchronize(device)
             t0 = time.perf_counter()
             step_ms = []
             for _ in range(128):
                 ts = time.perf_counter()
                 backend.append(tok)
                 tok = backend.sample()
-                torch.cuda.synchronize()
+                torch.cuda.synchronize(device)
                 step_ms.append((time.perf_counter() - ts) * 1e3)
             dt = time.perf_counter() - t0
             if not bool(torch.isfinite(backend.logits).all().item()):
@@ -108,13 +123,13 @@ def _run_benchmark(
                 "tok_per_s": round(128.0 / dt, 2),
             })
 
-        # WMMA smoke check (300-token prompt exercising s256 + s1 decode).
+        # Smoke check of prefill and decode dispatch for a 300-token prompt.
         backend.reset()
-        torch.cuda.synchronize()
+        torch.cuda.synchronize(device)
         t0 = time.perf_counter()
         backend.prefill(prompt_300)
         tok = backend.sample()
-        torch.cuda.synchronize()
+        torch.cuda.synchronize(device)
         t1 = time.perf_counter()
         if not bool(torch.isfinite(backend.logits).all().item()):
             raise RuntimeError("Non-finite logits during 300-token WMMA smoke check.")
@@ -122,7 +137,7 @@ def _run_benchmark(
         for _ in range(127):
             backend.append(out_tokens[-1])
             out_tokens.append(int(backend.sample()))
-        torch.cuda.synchronize()
+        torch.cuda.synchronize(device)
         t2 = time.perf_counter()
         wmma_smoke = {
             "prompt_tokens": len(prompt_300),
@@ -140,11 +155,11 @@ def _run_benchmark(
             entries = []
             for idx in range(1, runs + 1):
                 backend.reset()
-                torch.cuda.synchronize()
+                torch.cuda.synchronize(device)
                 t0 = time.perf_counter()
                 backend.prefill(prompt)
                 tok = backend.sample()
-                torch.cuda.synchronize()
+                torch.cuda.synchronize(device)
                 dt = time.perf_counter() - t0
                 if not bool(torch.isfinite(backend.logits).all().item()):
                     raise RuntimeError(f"Non-finite logits during {key} run {idx}.")
@@ -171,31 +186,28 @@ def _run_benchmark(
         "compiled_flagmega_revision": compiled_revision,
         "runtime_flagmega_revision": _git_head(),
         "artifact_semantic_hash": manifest.get("artifact_semantic_hash"),
-        "programs": [p["id"] for p in manifest.get("programs", ())],
-        "device": device,
+        "artifact_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+        "programs": [p["id"] for p in manifest["programs"]],
+        "shared_leading_bytes": manifest["shared_leading_rdata"]["nbytes"],
+        "device": str(device),
         "decode_preflight": {"finite_logits_each_step": True, "greedy_reset_replay": True},
-        "checkpoint": {
-            "repo": "amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32",
-            "hf_revision": "ddd740721c058a6cb261f39b37251c7f224fc874",
-            "genai_config_sha256": "a095e872ca5f5191d1da0269c89846e214cc27af9bcf21682eaf03527cfc4ab8",
-        },
+        "checkpoint": _bundle_checkpoint(manifest["programs"]),
         "hardware": {
-            "device": "AMD Ryzen AI Max+ 395 (Radeon 8060S, gfx1151)",
-            "target": "amd-gfx1151",
-            "compute_units": 40,
-            "workgroup_processors": 20,
-            "memory": "96.0 GiB HIP pool on 128 GiB unified LPDDR5X",
+            "device": properties.name,
+            "target": manifest["target"],
+            "multiprocessor_count": properties.multi_processor_count,
+            "visible_memory_bytes": properties.total_memory,
         },
         "software": {
             "os": f"{platform.system()} {platform.release()}",
-            "rocm_hip": getattr(torch.version, "hip", "unknown"),
+            "rocm_hip": torch.version.hip,
             "pytorch": torch.__version__,
             "python": platform.python_version(),
         },
         "measurement_boundary": (
-            "Host-visible batch-1 greedy timing on the compiled 4-bucket pure-FlagMega C++ HIP serve-bundle "
-            "(s1, s256, s1024, s4096 sharing 19.035 GiB leading weights via MappedReadonlyPool, exact per-row QSA, "
-            "no MTP/DFlash, zero env vars) on Linux ROCm 7.2, excluding model load and warmup."
+            "Host-visible batch-1 greedy timing on the verified FlagMega C++ HIP serve bundle. "
+            "Decode timing excludes prompt ingest. TTFT includes prompt ingest and the first sample. "
+            "Both exclude model load, warmup and numerical preflight."
         ),
         "flagmega": {
             "decode_128": {
@@ -222,14 +234,22 @@ def render_comparison_svg(source_json: Path, output_svg: Path) -> None:
     raw_bytes = source_json.read_bytes().replace(b"\r\n", b"\n")
     data = json.loads(raw_bytes.decode("utf-8"))
     source_sha = hashlib.sha256(raw_bytes).hexdigest()
+    script = Path(__file__).resolve()
+    repo_root = script.parents[4]
+    source_path = source_json.resolve()
+    if source_path.is_relative_to(repo_root):
+        source_path = source_path.relative_to(repo_root)
     meta = {
         "schema_version": 1,
-        "synthetic": False,
+        "synthetic": data.get("synthetic", False),
         "provenance": [{"path": source_json.name, "sha256": source_sha}],
         "compiled_flagmega_revision": data.get("compiled_flagmega_revision"),
         "runtime_flagmega_revision": data.get("runtime_flagmega_revision"),
         "artifact_semantic_hash": data.get("artifact_semantic_hash"),
-        "render_command": DEFAULT_RENDER_CMD,
+        "render_command": shlex.join((
+            "python3", str(script.relative_to(repo_root)), "--render-svg", "--input", str(source_path),
+            "--output", str(source_path.with_name("comparison.svg")),
+        )),
     }
 
     fm_decode = float(data["flagmega"]["decode_128"]["median_tok_per_s"])
@@ -262,14 +282,18 @@ def render_comparison_svg(source_json: Path, output_svg: Path) -> None:
         )
 
     runs = len(data["flagmega"]["decode_128"]["runs"])
-    device = f", {data['device']}" if "device" in data else ""
+    hardware = data["hardware"]
+    software = data["software"]
+    runtime = f"{software['os'].split()[0]} ROCm {software['rocm_hip']}"
+    device = f" / {data['device']}" if "device" in data else ""
+    compiled_revision = str(data.get("compiled_flagmega_revision") or "unknown")[:12]
+    runtime_revision = str(data.get("runtime_flagmega_revision") or "unknown")[:12]
     subtitle = (
-        f"Qwen4-35B-A3B INT4-gs32 on AMD Ryzen AI Max+ 395 (Radeon 8060S, gfx1151{device}) | "
-        f"FlagMega compiled rev {data.get('compiled_flagmega_revision')} / runtime rev "
-        f"{data.get('runtime_flagmega_revision')} (Linux ROCm 7.2, {runs}-run median, exact QSA, no MTP)"
+        f"{hardware['target']}{device} | FlagMega compiled rev {compiled_revision} / runtime rev "
+        f"{runtime_revision} ({runtime}, {runs}-run median)"
     )
     footnote = (
-        f"Separate OS/runtime boundaries: FlagMega runs on Linux ROCm 7.2 (source {source_json.name} "
+        f"Separate OS/runtime boundaries: FlagMega runs on {runtime} (source {source_json.name} "
         f"sha256:{source_sha[:12]}); AMD HIP EP v0.5.4 values are published Windows Day-0 blog figures "
         "(cross-OS speedup omitted)."
     )
@@ -280,11 +304,11 @@ def render_comparison_svg(source_json: Path, output_svg: Path) -> None:
         '<rect width="100%" height="100%" fill="#ffffff"/>',
         '<g font-family="Inter,DejaVu Sans,sans-serif">',
         '<text x="28" y="34" font-size="20" font-weight="700" fill="#0f172a">'
-        "Qwen4-35B-A3B INT4-gs32 on AMD Ryzen AI Max+ 395 (gfx1151)</text>",
+        f"Qwen4-35B-A3B INT4-gs32 on {escape(hardware['device'])}</text>",
         f'<text x="28" y="57" font-size="12" fill="#475569">{escape(subtitle)}</text>',
         # Legend
         '<rect x="28" y="74" width="12" height="12" rx="2" fill="#0072b2"/>',
-        f'<text x="46" y="84" font-size="12" fill="#334155">FlagMega C++ HIP (Linux ROCm 7.2, {runs}-run median)</text>',
+        f'<text x="46" y="84" font-size="12" fill="#334155">FlagMega C++ HIP ({escape(runtime)})</text>',
         '<rect x="370" y="74" width="12" height="12" rx="2" fill="#64748b"/>',
         '<text x="388" y="84" font-size="12" fill="#334155">'
         "AMD HIP EP v0.5.4 (Windows Day-0 blog, separate boundary)</text>",
@@ -296,7 +320,7 @@ def render_comparison_svg(source_json: Path, output_svg: Path) -> None:
         bar_rect(
             135, 110, fm_decode, dec_max, "#0072b2",
             f"{fm_decode:.2f} tok/s", f"FlagMega ({fm_ms:.2f} ms/tok)",
-            f"FlagMega Linux ROCm 7.2 decode {runs}-run median: {fm_decode:.2f} tok/s ({fm_ms:.2f} ms/tok)",
+            f"FlagMega {runtime} decode {runs}-run median: {fm_decode:.2f} tok/s ({fm_ms:.2f} ms/tok)",
         ),
         bar_rect(
             335, 110, ref_decode, dec_max, "#64748b",
@@ -311,12 +335,12 @@ def render_comparison_svg(source_json: Path, output_svg: Path) -> None:
         bar_rect(
             640, 115, fm_16k, ttft_max, "#0284c7",
             f"{fm_16k:.3f} s", f"FlagMega 16K ({fm_16k_tps:.0f} t/s)",
-            f"FlagMega Linux ROCm 7.2 16K TTFT {runs}-run median: {fm_16k:.3f} s ({fm_16k_tps:.1f} tok/s)",
+            f"FlagMega {runtime} 16K TTFT {runs}-run median: {fm_16k:.3f} s ({fm_16k_tps:.1f} tok/s)",
         ),
         bar_rect(
             815, 115, fm_32k, ttft_max, "#0072b2",
             f"{fm_32k:.3f} s", f"FlagMega 32K ({fm_32k_tps:.0f} t/s)",
-            f"FlagMega Linux ROCm 7.2 32K TTFT {runs}-run median: {fm_32k:.3f} s ({fm_32k_tps:.1f} tok/s)",
+            f"FlagMega {runtime} 32K TTFT {runs}-run median: {fm_32k:.3f} s ({fm_32k_tps:.1f} tok/s)",
         ),
         bar_rect(
             990, 115, ref_32k, ttft_max, "#64748b",
@@ -333,7 +357,7 @@ def render_comparison_svg(source_json: Path, output_svg: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("artifact", nargs="?", type=Path, help="Path to verified 4-bucket serve-bundle directory")
+    parser.add_argument("artifact", nargs="?", type=Path, help="Path to an amd-gfx1151 C++ serve bundle")
     parser.add_argument("--device", default="cuda:0", help="ROCm/HIP device string (default: cuda:0)")
     parser.add_argument("--runs", type=int, default=3, help="Measured repetitions per workload (default: 3)")
     parser.add_argument("--compiled-revision", help="FlagMega revision that compiled the bundle (required for timing)")
@@ -343,8 +367,6 @@ def main() -> int:
     parser.add_argument("--input", type=Path, help="Source benchmark JSON path for --render-svg")
     args = parser.parse_args()
 
-    if args.runs < 1:
-        parser.error("--runs must be at least 1")
     if args.render_svg:
         if args.input is None:
             raise SystemExit("--render-svg requires --input <benchmark-results.json>.")
@@ -354,6 +376,8 @@ def main() -> int:
 
     if args.artifact is None:
         raise SystemExit("Provide a serve-bundle directory or pass --render-svg --input <json>.")
+    if args.runs < 2:
+        parser.error("--runs must be at least 2 when measuring a serve bundle")
     if not args.compiled_revision:
         parser.error("--compiled-revision is required when measuring a serve bundle")
     result = _run_benchmark(

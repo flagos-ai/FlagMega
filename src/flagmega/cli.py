@@ -706,8 +706,12 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
     source = _import_from_args(args) if from_model else load_module(args.input)
     if args.command == "compile" and not from_model:
         source = select_entry(source, args.entry)
-        if args.max_batched_tokens is not None or args.max_num_seqs is not None or args.buckets is not None:
-            raise IRSchemaError("Set token bounds and bucket ranges when importing the checkpoint.")
+        if any(value is not None for value in (
+            args.max_batched_tokens, args.max_num_seqs, args.buckets,
+            args.fixed_tokens, args.context_tokens, args.qsa_query_block,
+        )):
+            raise IRSchemaError("Set token bounds, bucket ranges, KV context, and QSA query blocks "
+                                "when importing the checkpoint.")
         if args.no_shape_bucket:
             declaration = shape_bucket_declaration(source)
             if BINDING_KEY in source.metadata:

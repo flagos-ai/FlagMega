@@ -27,6 +27,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True,
                         help="Path to the amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32 directory")
+    parser.add_argument("--revision", help="Source checkpoint revision to record in the compiled artifact")
     parser.add_argument("--output", type=Path, required=True,
                         help="Output directory for compiled artifact(s)")
     parser.add_argument("--tokens", default="1",
@@ -44,6 +45,8 @@ def main() -> int:
         raise SystemExit("--tokens must be a comma-separated list of positive integers.")
 
     common = ["--target", "amd-gfx1151", "--codegen-backend", "cpp", "--emit-executable", "--dump-stages", "none"]
+    if args.revision is not None:
+        common.extend(["--revision", args.revision])
     if args.no_rdata_cache:
         common.append("--no-rdata-cache")
     elif args.rdata_cache_dir is not None:

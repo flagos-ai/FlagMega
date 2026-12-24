@@ -16,6 +16,7 @@ Supported export profile:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from dataclasses import dataclass
@@ -180,9 +181,11 @@ class OnnxInt4Checkpoint(GGUFCheckpoint):
             raise ImporterError(f"INT4 ONNX checkpoint {root} lacks {', '.join(missing)}.")
         self.path = root / "text.onnx"
         try:
-            raw_config = json.loads((root / "genai_config.json").read_text(encoding="utf-8"))
+            config_bytes = (root / "genai_config.json").read_bytes()
+            raw_config = json.loads(config_bytes.decode("utf-8"))
         except (OSError, ValueError) as error:
             raise ImporterError(f"INT4 ONNX checkpoint {root} has unreadable genai_config.json: {error}") from error
+        self.genai_config_sha256 = hashlib.sha256(config_bytes).hexdigest()
         if not isinstance(raw_config, dict) or not isinstance(raw_config.get("model"), dict):
             raise ImporterError(f"INT4 ONNX checkpoint {root} genai_config.json lacks a valid 'model' profile.")
         self._model = raw_config["model"]

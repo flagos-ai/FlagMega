@@ -70,6 +70,7 @@ _SERVE_IR_METADATA_KEYS = (
     "host_token_embedding",
     "host_table_storage",
     "host_staging_tables",
+    "checkpoint_provenance",
     "tokens_per_call",
     "rollback_slots",
     "prefill_kept_rows",
@@ -1046,7 +1047,8 @@ def _validate_cpp_bundle_compatibility(
         if key == "host_staging_tables":
             d_val = _sanitize_host_staging_tables(d_val)
             p_val = _sanitize_host_staging_tables(p_val)
-        if (key in decode_meta or key in prog_meta) and d_val != p_val:
+        # An existing bundle has JSON lists where a compiled module has frozen tuples.
+        if (key in decode_meta or key in prog_meta) and _plain_json(d_val) != _plain_json(p_val):
             raise ArtifactError(
                 f"Program {prog_id!r} metadata {key!r} ({p_val!r}) "
                 f"disagrees with decode program ({d_val!r})."

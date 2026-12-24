@@ -481,6 +481,7 @@ class Qwen4MoeImporter:
 
     def import_module(self):
         c = self.config
+        config_digest = getattr(self.checkpoint, "genai_config_sha256", None)
 
         metadata = {
             "architecture": "Qwen4MoeForConditionalGeneration",
@@ -505,6 +506,10 @@ class Qwen4MoeImporter:
             "num_experts": c.num_experts,
             "num_experts_per_tok": c.num_experts_per_tok,
             "numerical_contract": "qwen4-gguf-decode" if self.gguf else "qwen4-bf16-decode",
+            **({"checkpoint_provenance": {
+                "format": "onnx-int4-gs32", "declared_revision": self.revision,
+                "genai_config_sha256": config_digest,
+            }} if config_digest is not None else {}),
         }
         if self.enable_prefill:
             metadata["shape_bucket"] = self._build_shape_bucket_metadata()

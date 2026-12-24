@@ -2,7 +2,7 @@
 
 Pure FlagMega C++ HIP codegen (`--target amd-gfx1151 --codegen-backend cpp`, FTT C++ templates + headers, zero hand-rolled standalone runtime engines) for **amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32** on AMD Radeon 8060S (`gfx1151`, RDNA 3.5, 40 CUs / 20 WGPs, 128 GiB unified LPDDR5X).
 
-**Outcome & time**: Compile 4 static buckets (`s1`, `s256`, `s1024`, `s4096`), export a deduplicated 42.6 GiB `flagmega.serve-artifact/v1` bundle, verify every payload SHA-256, and serve OpenAI/Ollama-compatible chat (~15–20 min cold compile; ~15 s warm load).
+Compile four static buckets (`s1`, `s256`, `s1024`, `s4096`), export a deduplicated `flagmega.serve-artifact/v1` bundle, verify every payload SHA-256, and serve OpenAI/Ollama-compatible chat. The historical bundle at `471fdba5` used 42.6 GiB.
 
 **Prerequisites**: Follow [Installation](../../../docs/start/installation.md) with ROCm/HIP (`hipcc`) and PyTorch ROCm installed on Linux.
 
@@ -22,14 +22,18 @@ Pure FlagMega C++ HIP codegen (`--target amd-gfx1151 --codegen-backend cpp`, FTT
 
 ## Compile & Verify
 
+The revision below identifies the pinned checkpoint above. Set it to the source revision of your local checkpoint when using a different snapshot. The build records the declared revision and the hash of the local `genai_config.json`.
+
 ```bash
 CHECKPOINT="/path/to/amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32"
+CHECKPOINT_REVISION="ddd740721c058a6cb261f39b37251c7f224fc874"
 OUT_ROOT="/path/to/artifacts"
 COMPILED_REVISION="$(git rev-parse HEAD)"
 
 # Compile decode (T=1) and prefill chunks (T=256, 1024, 4096) for 32K context
 python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/compile.py \
   --checkpoint "$CHECKPOINT" \
+  --revision "$CHECKPOINT_REVISION" \
   --tokens 1,256,1024,4096 \
   --context-tokens 32768 \
   --output "$OUT_ROOT"
@@ -37,7 +41,7 @@ python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/compile.py \
 
 ## Export Minimal Serve Artifact, Verify & Benchmark
 
-Export a deduplicated 4-bucket `flagmega.serve-artifact/v1` bundle (`assets/rdata_leading.bin` shared once across `s1`, `s256`, `s1024`, `s4096`; 11 files, ~42.6 GiB; zero Triton, zero JIT), verify every payload SHA-256, and run both a WMMA prefill smoke check and the 3-run 16K/32K TTFT + decode benchmark:
+Export the four programs with one shared `assets/rdata_leading.bin`, verify the bundle, and run a 300-token prefill smoke check and three measured runs of the 16K/32K TTFT and decode workloads. The benchmark records the actual device, ROCm version, verified manifest digest, program IDs, and any checkpoint provenance recorded by every program.
 
 ```bash
 # 1. Export deduplicated 4-bucket C++ serve bundle (11 files total)
@@ -68,20 +72,20 @@ python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/benchmark/bench
   --output examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/figures/comparison.svg
 ```
 
-## Measured Performance (Two Separate Measurement Boundaries)
+## Historical measurements at `471fdba5`
 
 ![Qwen4-35B-A3B INT4-gs32 on AMD Ryzen AI Max+ 395 (gfx1151)](figures/comparison.svg)
 
 This pure C++ HIP path does not use FlagTree, so the recorded `flagtree_ref` is `null`.
 When testing another bundle, set `--compiled-revision` to the commit used to build it.
 The current script checks finite logits and greedy replay after reset for both decode workloads before timing.
-The pinned results predate these checks.
+The archived results predate these checks and describe the `471fdba5` build.
 
 Raw benchmark provenance: [figures/benchmark-results.json](figures/benchmark-results.json) (SHA-256 `816552e1b55c89786793c66a62f87bbef920734f0b5633f0915b1a417e3e40fc`, rendered by command #5 above).
 
 ### 1. FlagMega (`amd-gfx1151`, Linux ROCm 7.2, 4-bucket `serve-bundle`, zero env vars)
 
-Measured on the compiled 4-bucket pure-FlagMega C++ HIP `serve-bundle` (`s1`, `s256`, `s1024`, `s4096` sharing `19.035 GiB` of leading weights via `MappedReadonlyPool`, exact per-row QSA, no MTP/DFlash) on Linux ROCm 7.2 via command #4 above (compiled, verified, and run at FlagMega `471fdba5`):
+The archived run used the four-bucket C++ HIP `serve-bundle` (`s1`, `s256`, `s1024`, `s4096`) with 19.035 GiB of shared leading weights, exact per-row QSA, and no MTP/DFlash. The bundle was compiled, verified, and run at FlagMega `471fdba5` on Linux ROCm 7.2. The raw JSON records the historical command.
 
 | Workload | Run 1 | Run 2 | Run 3 | Median |
 | :--- | :---: | :---: | :---: | :---: |
@@ -89,7 +93,7 @@ Measured on the compiled 4-bucket pure-FlagMega C++ HIP `serve-bundle` (`s1`, `s
 | 16K TTFT (`16,384` tok prefill + first token) | 6.548 s (`2,502.1 tok/s`) | 6.417 s (`2,553.0 tok/s`) | 6.452 s (`2,539.4 tok/s`) | **6.452 s** (`2,539.4 tok/s`) |
 | 32K TTFT (`32,768` tok prefill + first token) | 13.339 s (`2,456.5 tok/s`) | 13.321 s (`2,459.9 tok/s`) | 13.403 s (`2,444.9 tok/s`) | **13.339 s** (`2,456.5 tok/s`) |
 
-WMMA smoke check (included in command #4, 300-token prompt exercising `s256` + `s1` decode): TTFT `425.3 ms`, decode `81.31 tok/s` (`12.30 ms/tok`), finite logits.
+The archived 300-token WMMA smoke check exercised `s256` and `s1` decode. It reported finite logits, `425.3 ms` TTFT, and `81.31 tok/s` decode (`12.30 ms/tok`).
 
 Canonical-artifact vs. serve-bundle handoff check (4096-token prefill + 16-token decode handoff): `KL = 0.000e+00`, `max_abs = 0.000e+00`, 16/16 exact greedy token match.
 

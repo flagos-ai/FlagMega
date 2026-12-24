@@ -205,7 +205,8 @@ def _build_synthetic_qwen4_onnx(root) -> None:
     ))
 
 
-def test_public_cli_import_supports_amd_qwen4_onnx_profile_and_rejects_incompatible(tmp_path):
+def test_public_cli_import_supports_amd_qwen4_onnx_profile_and_rejects_incompatible(tmp_path, capsys):
+    import hashlib
     import json
     from flagmega import cli as flagmega_cli
 
@@ -215,6 +216,7 @@ def test_public_cli_import_supports_amd_qwen4_onnx_profile_and_rejects_incompati
     rc = flagmega_cli.main([
         "import",
         "--model", str(ckpt),
+        "--revision", "fixture-revision",
         "--full-model",
         "--context-tokens", "256",
         "--fixed-tokens", "1",
@@ -224,6 +226,13 @@ def test_public_cli_import_supports_amd_qwen4_onnx_profile_and_rejects_incompati
     assert rc == 0
     assert out_ir.is_file()
     assert flagmega_cli.main(["verify", str(out_ir), "--expect-stage", "imported", "--json"]) == 0
+    capsys.readouterr()
+    assert flagmega_cli.main(["inspect", str(out_ir), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["metadata"]["checkpoint_provenance"] == {
+        "format": "onnx-int4-gs32",
+        "declared_revision": "fixture-revision",
+        "genai_config_sha256": hashlib.sha256((ckpt / "genai_config.json").read_bytes()).hexdigest(),
+    }
 
     # A .safetensors file co-located next to ONNX files must not be hijacked by OnnxInt4Checkpoint.accepts.
     st_file = ckpt / "model.safetensors"

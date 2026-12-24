@@ -210,6 +210,9 @@ flagmega compile (--model PATH | --input FILE.py) --output DIR \
 An executable compile with multiple enabled buckets emits `flagmega.artifact/v3`. Select one
 bucket or disable bucketing to emit a single package.
 
+Set `--fixed-tokens`, `--context-tokens`, and `--qsa-query-block` during `import` or
+`compile --model`. `compile --input` gets these settings from the saved IR.
+
 When `--input` is used with `--emit-executable`, a `--checkpoint` is required if the plan has
 read-only data.
 
@@ -266,7 +269,7 @@ Exports a minimal serve-only binary artifact containing only runtime-required fi
   required packed expert banks and host staging tables. Triton uses the 2-file `assets/cubins/`
   bundle, and C++ uses its compiled shared libraries. Compilation-only files (`programs/*.py`, `buckets/*/ir/final.py`, `final.script`, `*_abi.json`, `assets/sources/`) are
   stripped and every remaining binary file is SHA-256 verified.
-  C++ builds can bundle fixed-token programs with repeated `--prefill-artifact DIR`.
+  Host-staged C++ builds can bundle fixed-token programs with repeated `--prefill-artifact DIR`.
   The bundle shares `assets/rdata_leading.bin` and stores each program's `rdata_tail.bin`
   and shared library separately. Passing an existing C++ bundle as `PATH` extends it with
   additional prefill buckets.

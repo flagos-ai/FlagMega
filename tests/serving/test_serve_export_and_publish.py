@@ -223,10 +223,9 @@ def _add_host_embedding(manifest, root):
             entry["outputs"].append("token_embedding_row")
 
 
-def test_verify_and_publish_cpp_multi_program_serve_bundle(tmp_path):
-    """Verify manifest structure and publish dry-run only. ELF placeholders cannot be loaded."""
-    from flagmega.artifacts.reader import VerifiedCppProgramBundle
-
+@pytest.fixture
+def cpp_serve_bundle(tmp_path):
+    """Create a bundle with small payloads and ELF placeholders for packaging tests."""
     root = tmp_path / "amd-cpp-bundle"
     (root / "assets").mkdir(parents=True)
     (root / "programs" / "s1").mkdir(parents=True)
@@ -256,7 +255,7 @@ def test_verify_and_publish_cpp_multi_program_serve_bundle(tmp_path):
             "semantic_hash": pid * 16,
             "dialect": "tir",
             "stage": "bufferized_tir",
-            "metadata": {"vocab_size": 32, "tokens_per_call": tokens},
+            "metadata": {"vocab_size": 32, "tokens_per_call": tokens, "ple_layer_ids": [1]},
             "function_map": {"main": {"parameters": ["p0"], "outputs": ["o0"]}},
             "node_map": {
                 "p0": {
@@ -343,6 +342,14 @@ def test_verify_and_publish_cpp_multi_program_serve_bundle(tmp_path):
         "serve_ir": p1["serve_ir"],
         "serve_plan": p1["serve_plan"],
     }
+    return root, manifest
+
+
+def test_verify_and_publish_cpp_multi_program_serve_bundle(cpp_serve_bundle):
+    from flagmega.artifacts.reader import VerifiedCppProgramBundle
+
+    root, manifest = cpp_serve_bundle
+    p4096 = manifest["programs"][1]
     (root / "artifact.json").write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(ArtifactError, match="missing its host_staging descriptor"):
         verify_serve_artifact(root, verify_payloads=True)
@@ -397,6 +404,70 @@ def test_verify_and_publish_cpp_multi_program_serve_bundle(tmp_path):
     (root / "programs" / "s4096" / "libflagmega_generated.so").unlink()
     with pytest.raises(ArtifactError, match="Missing serve artifact file"):
         verify_artifact_directory(root, strict_full_verify=False)
+
+
+def test_export_serve_extends_json_bundle_with_compiled_metadata(tmp_path, cpp_serve_bundle, monkeypatch, capsys):
+    from copy import deepcopy
+
+    from flagmega import cli
+    from flagmega.artifacts.rdata import RDATA_INDEX_SCHEMA_V2
+    from flagmega.artifacts.serve_package import ServeIRModuleProxy
+    from flagmega.serving import serve_export
+
+    root, manifest = cpp_serve_bundle
+    _add_host_embedding(manifest, root)
+    for entry in manifest["programs"]:
+        entry["serve_ir"]["metadata"]["host_staging_tables"] = {"tables": [{"shape": [1, 32]}]}
+    (root / "artifact.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    source = tmp_path / "compiled-prefill"
+    assets = source / "assets"
+    assets.mkdir(parents=True)
+    leading = (root / manifest["shared_leading_rdata"]["path"]).read_bytes()
+    payload = leading + b"private tail"
+    (assets / "rdata.bin").write_bytes(payload)
+    (assets / "rdata.index.json").write_text(json.dumps({
+        "schema": RDATA_INDEX_SCHEMA_V2, "image": "rdata.bin", "nbytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(), "entries": [],
+    }), encoding="utf-8")
+    (source / "kernel.so").write_bytes(b"\x7fELF_S256")
+    prefill = deepcopy(manifest["programs"][1])
+    prefill["codegen"] = {**prefill["codegen"], "library": "kernel.so",
+                         "library_sha256": hashlib.sha256(b"\x7fELF_S256").hexdigest()}
+    prefill["host_staging"] = manifest["host_staging"]
+    ir = prefill["serve_ir"]
+    ir["metadata"].update(tokens_per_call=256, ple_layer_ids=(1,),
+                          host_staging_tables={"tables": ({"shape": (1, 32)},)})
+    ir["node_map"]["p0"]["type"]["shape"][0]["value"] = 256
+    ir["node_map"]["token_embedding_row"]["type"]["shape"][0]["value"] = 256
+    module = ServeIRModuleProxy(ir, prefill["serve_plan"])
+
+    read_artifact = serve_export._read_artifact
+
+    def read(path, **kwargs):
+        if path == source:
+            return prefill, module, None
+        return read_artifact(path, **kwargs)
+
+    # Provide the canonical IR and buffer plan without compiling a HIP library on the test host.
+    monkeypatch.setattr(serve_export, "_read_artifact", read)
+    monkeypatch.setattr(serve_export, "_resolve_bucket_facts", lambda *args, **kwargs: {})
+    monkeypatch.setattr("flagmega.artifacts.serve_package.verify_buffer_plan", lambda _: module.serve_buffer_plan)
+    output = tmp_path / "extended"
+    args = ["artifact", "export-serve", str(root), "--prefill-artifact", str(source),
+            "--output", str(output), "--json"]
+    assert cli.main(args) == 0, capsys.readouterr()
+    _, _, bundle = verify_serve_artifact(output)
+    assert [program.tokens for program in bundle.programs] == [1, 256, 4096]
+    assert (output / "programs/s256/rdata_tail.bin").read_bytes() == b"private tail"
+    assert (output / "assets/rdata_leading.bin").read_bytes() == leading
+
+    capsys.readouterr()
+    module.metadata["ple_layer_ids"] = (2,)
+    assert cli.main(args) == 50
+    assert "metadata 'ple_layer_ids'" in json.loads(capsys.readouterr().out)["error"]["message"]
+    _, _, bundle = verify_serve_artifact(output)
+    assert [program.tokens for program in bundle.programs] == [1, 256, 4096]
 
 
 def test_cli_artifact_verify_accepts_triton_serve_artifact(tmp_path):
