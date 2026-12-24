@@ -5,16 +5,21 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-_CONTROL_TOKEN_RE = re.compile(r"<\|(?:im_end|im_start|endoftext|eot_id)\|>.*$", re.DOTALL)
+_CONTROL_TOKENS = ("<|im_end|>", "<|im_start|>", "<|endoftext|>", "<|eot_id|>")
+_CONTROL_TOKEN_RE = re.compile(
+    r"(?:" + "|".join(re.escape(token) for token in _CONTROL_TOKENS) + r").*$",
+    re.DOTALL,
+)
 _TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
-_XML_FUNCTION_RE = re.compile(r"<function=([^>\s]+)>\s*(.*?)\s*</function>", re.DOTALL)
-_XML_PARAM_RE = re.compile(r"<parameter=([^>\s]+)>\s*(.*?)\s*</parameter>", re.DOTALL)
+_XML_FUNCTION_RE = re.compile(r"<function=([^>\s]+)>\s*(.*)\s*</function>", re.DOTALL)
+_XML_PARAM_RE = re.compile(r"<parameter=([^>\s]+)>(.*?)</parameter>", re.DOTALL)
 
 _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
@@ -66,16 +71,42 @@ class ParsedAssistantOutput:
     tool_calls: tuple[ParsedToolCall, ...] = ()
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Non-standard JSON constant: {token}")
+
+
+def _parse_finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"Non-finite JSON float: {token}")
+    return value
+
+
 def _coerce_xml_value(raw: str) -> Any:
-    text = raw.strip()
-    if not text:
+    if not raw:
         return ""
-    if text[0] in '{["0123456789-' or text in {"true", "false", "null"}:
+    if raw == raw.strip() and (raw[0] in "{[0123456789-" or raw in {"true", "false", "null"}):
         try:
-            return json.loads(text)
+            return json.loads(
+                raw,
+                parse_constant=_reject_json_constant,
+                parse_float=_parse_finite_float,
+            )
         except ValueError:
-            return text
-    return text
+            return raw
+    return raw
+
+
+def _strip_single_wrapper_newline(raw: str) -> str:
+    if raw.startswith("\r\n"):
+        raw = raw[2:]
+    elif raw.startswith("\n"):
+        raw = raw[1:]
+    if raw.endswith("\r\n"):
+        raw = raw[:-2]
+    elif raw.endswith("\n"):
+        raw = raw[:-1]
+    return raw
 
 
 def _parse_single_tool_call(body: str, *, id_prefix: str = "toolu_") -> ParsedToolCall | None:
@@ -90,12 +121,9 @@ def _parse_single_tool_call(body: str, *, id_prefix: str = "toolu_") -> ParsedTo
         args: dict[str, Any] = {}
         for param_match in _XML_PARAM_RE.finditer(inner):
             key = param_match.group(1).strip()
-            val_raw = param_match.group(2)
-            # Preserve exact string content when it is not a JSON literal/object.
-            if val_raw.startswith("\n"):
-                val_raw = val_raw[1:]
-            if val_raw.endswith("\n"):
-                val_raw = val_raw[:-1]
+            # Preserve exact string content (including indentation) after removing
+            # at most one optional wrapper newline immediately inside the XML tags.
+            val_raw = _strip_single_wrapper_newline(param_match.group(2))
             args[key] = _coerce_xml_value(val_raw)
         if name:
             return ParsedToolCall(id=f"{id_prefix}{uuid.uuid4().hex[:20]}", name=name, arguments=args)
@@ -120,39 +148,11 @@ def _parse_single_tool_call(body: str, *, id_prefix: str = "toolu_") -> ParsedTo
     return ParsedToolCall(id=f"{id_prefix}{uuid.uuid4().hex[:20]}", name=name, arguments=args_dict)
 
 
-def parse_assistant_output(
-    raw_text: str,
+def _extract_tool_calls_only(
+    text: str,
     *,
-    starts_in_thinking: bool = False,
-    id_prefix: str = "toolu_",
-) -> ParsedAssistantOutput:
-    """Split raw decoded assistant text into thinking, visible text, and tool calls."""
-    cleaned = _CONTROL_TOKEN_RE.sub("", raw_text)
-    thinking_parts: list[str] = []
-    rest = cleaned
-
-    if starts_in_thinking:
-        if rest.startswith(_THINK_OPEN):
-            rest = rest[len(_THINK_OPEN):]
-        close_idx = rest.find(_THINK_CLOSE)
-        if close_idx != -1:
-            thinking_parts.append(rest[:close_idx].strip())
-            rest = rest[close_idx + len(_THINK_CLOSE):]
-        else:
-            # Output hit max_tokens before closing </think>; treat as thinking only if no tool call appeared.
-            if _TOOL_OPEN not in rest:
-                return ParsedAssistantOutput(content="", thinking=rest.strip(), tool_calls=())
-    else:
-        while _THINK_OPEN in rest:
-            open_idx = rest.find(_THINK_OPEN)
-            close_idx = rest.find(_THINK_CLOSE, open_idx + len(_THINK_OPEN))
-            if close_idx == -1:
-                thinking_parts.append(rest[open_idx + len(_THINK_OPEN):].strip())
-                rest = rest[:open_idx]
-                break
-            thinking_parts.append(rest[open_idx + len(_THINK_OPEN):close_idx].strip())
-            rest = rest[:open_idx] + rest[close_idx + len(_THINK_CLOSE):]
-
+    id_prefix: str,
+) -> tuple[str, list[ParsedToolCall]]:
     tool_calls: list[ParsedToolCall] = []
 
     def _collect(match: re.Match[str]) -> str:
@@ -162,7 +162,76 @@ def parse_assistant_output(
             return ""
         return match.group(0)
 
-    visible = _TOOL_CALL_BLOCK_RE.sub(_collect, rest).strip()
+    remainder = _TOOL_CALL_BLOCK_RE.sub(_collect, text)
+    return remainder, tool_calls
+
+
+def parse_assistant_output(
+    raw_text: str,
+    *,
+    starts_in_thinking: bool = False,
+    id_prefix: str = "toolu_",
+) -> ParsedAssistantOutput:
+    """Split raw decoded assistant text into thinking, visible text, and tool calls."""
+    rest = _CONTROL_TOKEN_RE.sub("", raw_text)
+    thinking_parts: list[str] = []
+    visible_parts: list[str] = []
+    tool_calls: list[ParsedToolCall] = []
+
+    if starts_in_thinking:
+        if rest.startswith(_THINK_OPEN):
+            rest = rest[len(_THINK_OPEN):]
+        close_idx = rest.find(_THINK_CLOSE)
+        if close_idx != -1:
+            thinking_parts.append(rest[:close_idx].strip())
+            rest = rest[close_idx + len(_THINK_CLOSE):]
+        else:
+            # Output ended without closing </think>: extract valid tool calls if the model
+            # skipped </think>, otherwise preserve the entire text as thinking.
+            remainder, extracted = _extract_tool_calls_only(rest, id_prefix=id_prefix)
+            if extracted:
+                return ParsedAssistantOutput(
+                    content="",
+                    thinking=remainder.strip(),
+                    tool_calls=tuple(extracted),
+                )
+            return ParsedAssistantOutput(content="", thinking=rest.strip(), tool_calls=())
+
+    # Single left-to-right scan so <think> inside <tool_call> payloads and
+    # <tool_call> inside <think> reasoning never interfere with one another.
+    pos = 0
+    length = len(rest)
+    while pos < length:
+        match = _find_first_tag(rest[pos:], (_THINK_OPEN, _TOOL_OPEN))
+        if match is None:
+            visible_parts.append(rest[pos:])
+            break
+        rel_pos, tag = match
+        tag_pos = pos + rel_pos
+        if tag_pos > pos:
+            visible_parts.append(rest[pos:tag_pos])
+        body_start = tag_pos + len(tag)
+        if tag == _THINK_OPEN:
+            close_idx = rest.find(_THINK_CLOSE, body_start)
+            if close_idx == -1:
+                thinking_parts.append(rest[body_start:].strip())
+                break
+            thinking_parts.append(rest[body_start:close_idx].strip())
+            pos = close_idx + len(_THINK_CLOSE)
+            continue
+        close_idx = rest.find(_TOOL_CLOSE, body_start)
+        if close_idx == -1:
+            # Unclosed <tool_call> (truncated by control token or max_tokens): drop partial raw XML.
+            break
+        parsed = _parse_single_tool_call(rest[body_start:close_idx], id_prefix=id_prefix)
+        block_end = close_idx + len(_TOOL_CLOSE)
+        if parsed is not None:
+            tool_calls.append(parsed)
+        else:
+            visible_parts.append(rest[tag_pos:block_end])
+        pos = block_end
+
+    visible = "".join(visible_parts).strip()
     thinking = "\n".join(part for part in thinking_parts if part)
     return ParsedAssistantOutput(content=visible, thinking=thinking, tool_calls=tuple(tool_calls))
 
@@ -178,8 +247,22 @@ def _trailing_tag_prefix_len(text: str, tags: Sequence[str]) -> int:
     return hold
 
 
+def _find_first_tag(text: str, tags: Sequence[str]) -> tuple[int, str] | None:
+    found: tuple[int, str] | None = None
+    for tag in tags:
+        pos = text.find(tag)
+        if pos != -1 and (found is None or pos < found[0]):
+            found = (pos, tag)
+    return found
+
+
 class StreamingOutputSplitter:
     """Incrementally split raw model text into ('thinking'|'text', delta) while buffering tool calls."""
+
+    _THINKING_TAGS = (_THINK_CLOSE, _TOOL_OPEN, *_CONTROL_TOKENS)
+    _THINKING_TOOL_TAGS = (_TOOL_CLOSE, _THINK_CLOSE, *_CONTROL_TOKENS)
+    _TOOL_TAGS = (_TOOL_CLOSE, *_CONTROL_TOKENS)
+    _TEXT_TAGS = (_THINK_OPEN, _TOOL_OPEN, *_CONTROL_TOKENS)
 
     def __init__(
         self,
@@ -189,10 +272,11 @@ class StreamingOutputSplitter:
     ) -> None:
         self._emit = emit
         self._state = "thinking" if starts_in_thinking else "text"
+        self._strip_leading_think = bool(starts_in_thinking)
         self._buf = ""
 
     def feed(self, chunk: str) -> None:
-        if not chunk:
+        if not chunk or self._state == "done":
             return
         self._buf += chunk
         self._drain(final=False)
@@ -200,72 +284,134 @@ class StreamingOutputSplitter:
     def finish(self) -> None:
         self._drain(final=True)
 
+    def _drain_thinking(self, *, final: bool) -> bool:
+        if self._strip_leading_think:
+            if self._buf.startswith(_THINK_OPEN):
+                self._buf = self._buf[len(_THINK_OPEN):]
+                self._strip_leading_think = False
+                return True
+            if not final and _THINK_OPEN.startswith(self._buf):
+                return False
+            self._strip_leading_think = False
+
+        match = _find_first_tag(self._buf, self._THINKING_TAGS)
+        if match is not None:
+            pos, tag = match
+            if pos > 0:
+                self._emit("thinking", self._buf[:pos])
+            if tag == _THINK_CLOSE:
+                self._buf = self._buf[pos + len(_THINK_CLOSE):]
+                self._state = "text"
+                return True
+            if tag == _TOOL_OPEN:
+                self._buf = self._buf[pos + len(_TOOL_OPEN):]
+                self._state = "thinking_tool"
+                return True
+            self._buf = ""
+            self._state = "done"
+            return False
+        if final:
+            self._emit("thinking", self._buf)
+            self._buf = ""
+            return False
+        hold = _trailing_tag_prefix_len(self._buf, self._THINKING_TAGS)
+        safe = len(self._buf) - hold
+        if safe > 0:
+            self._emit("thinking", self._buf[:safe])
+            self._buf = self._buf[safe:]
+        return False
+
+    def _drain_thinking_tool(self, *, final: bool) -> bool:
+        match = _find_first_tag(self._buf, self._THINKING_TOOL_TAGS)
+        if match is not None:
+            pos, tag = match
+            if tag == _THINK_CLOSE:
+                # Literal "<tool_call>" prose inside thinking before </think>.
+                self._emit("thinking", _TOOL_OPEN + self._buf[:pos])
+                self._buf = self._buf[pos + len(_THINK_CLOSE):]
+                self._state = "text"
+                return True
+            if tag == _TOOL_CLOSE:
+                body = self._buf[:pos]
+                self._buf = self._buf[pos + len(_TOOL_CLOSE):]
+                self._state = "thinking"
+                if _parse_single_tool_call(body) is None:
+                    self._emit("thinking", _TOOL_OPEN + body + _TOOL_CLOSE)
+                return True
+            self._emit("thinking", _TOOL_OPEN + self._buf[:pos])
+            self._buf = ""
+            self._state = "done"
+            return False
+        if final:
+            self._emit("thinking", _TOOL_OPEN + self._buf)
+            self._buf = ""
+            self._state = "done"
+        return False
+
+    def _drain_tool(self, *, final: bool) -> bool:
+        match = _find_first_tag(self._buf, self._TOOL_TAGS)
+        if match is not None:
+            pos, tag = match
+            if tag == _TOOL_CLOSE:
+                # Drop raw XML tool block from text stream; structured tool_calls are emitted at block boundary.
+                self._buf = self._buf[pos + len(_TOOL_CLOSE):]
+                self._state = "text"
+                return True
+            self._buf = ""
+            self._state = "done"
+            return False
+        if final:
+            self._buf = ""
+            return False
+        hold = _trailing_tag_prefix_len(self._buf, self._TOOL_TAGS)
+        self._buf = self._buf[-hold:] if hold else ""
+        return False
+
+    def _drain_text(self, *, final: bool) -> bool:
+        match = _find_first_tag(self._buf, self._TEXT_TAGS)
+        if match is not None:
+            pos, tag = match
+            if pos > 0:
+                self._emit("text", self._buf[:pos])
+            if tag == _THINK_OPEN:
+                self._buf = self._buf[pos + len(_THINK_OPEN):]
+                self._state = "thinking"
+                return True
+            if tag == _TOOL_OPEN:
+                self._buf = self._buf[pos + len(_TOOL_OPEN):]
+                self._state = "tool"
+                return True
+            # Control token like <|im_end|>: stop emitting remaining raw tokens.
+            self._buf = ""
+            self._state = "done"
+            return False
+        if final:
+            self._emit("text", self._buf)
+            self._buf = ""
+            return False
+        hold = _trailing_tag_prefix_len(self._buf, self._TEXT_TAGS)
+        safe = len(self._buf) - hold
+        if safe > 0:
+            self._emit("text", self._buf[:safe])
+            self._buf = self._buf[safe:]
+        return False
+
     def _drain(self, *, final: bool) -> None:
-        while self._buf:
+        while self._buf or (final and self._state == "thinking_tool"):
             if self._state == "done":
                 self._buf = ""
                 return
             if self._state == "thinking":
-                idx = self._buf.find(_THINK_CLOSE)
-                if idx != -1:
-                    if idx > 0:
-                        self._emit("thinking", self._buf[:idx])
-                    self._buf = self._buf[idx + len(_THINK_CLOSE):]
-                    self._state = "text"
-                    continue
-                if final:
-                    self._emit("thinking", self._buf)
-                    self._buf = ""
+                if not self._drain_thinking(final=final):
                     return
-                hold = _trailing_tag_prefix_len(self._buf, (_THINK_CLOSE,))
-                safe = len(self._buf) - hold
-                if safe > 0:
-                    self._emit("thinking", self._buf[:safe])
-                    self._buf = self._buf[safe:]
+            elif self._state == "thinking_tool":
+                if not self._drain_thinking_tool(final=final):
+                    return
+            elif self._state == "tool":
+                if not self._drain_tool(final=final):
+                    return
+            elif not self._drain_text(final=final):
                 return
-
-            if self._state == "tool":
-                idx = self._buf.find(_TOOL_CLOSE)
-                if idx != -1:
-                    # Drop raw XML tool block from text stream; structured tool_calls are emitted at block boundary.
-                    self._buf = self._buf[idx + len(_TOOL_CLOSE):]
-                    self._state = "text"
-                    continue
-                if final:
-                    self._buf = ""
-                return
-
-            # state == "text"
-            think_idx = self._buf.find(_THINK_OPEN)
-            tool_idx = self._buf.find(_TOOL_OPEN)
-            ctrl_idx = self._buf.find("<|")
-            candidates = [(i, k) for i, k in ((think_idx, "think"), (tool_idx, "tool"), (ctrl_idx, "ctrl")) if i != -1]
-            if candidates:
-                pos, kind = min(candidates, key=lambda item: item[0])
-                if pos > 0:
-                    self._emit("text", self._buf[:pos])
-                if kind == "think":
-                    self._buf = self._buf[pos + len(_THINK_OPEN):]
-                    self._state = "thinking"
-                    continue
-                if kind == "tool":
-                    self._buf = self._buf[pos + len(_TOOL_OPEN):]
-                    self._state = "tool"
-                    continue
-                # Control token like <|im_end|>: stop emitting remaining raw tokens.
-                self._buf = ""
-                self._state = "done"
-                return
-            if final:
-                self._emit("text", self._buf)
-                self._buf = ""
-                return
-            hold = _trailing_tag_prefix_len(self._buf, (_THINK_OPEN, _TOOL_OPEN, "<|im_end|>", "<|endoftext|>"))
-            safe = len(self._buf) - hold
-            if safe > 0:
-                self._emit("text", self._buf[:safe])
-                self._buf = self._buf[safe:]
-            return
 
 
 def normalize_tools(raw_tools: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:

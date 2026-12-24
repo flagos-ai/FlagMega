@@ -233,6 +233,215 @@ def test_streaming_output_splitter_char_by_char_never_leaks_tags():
         assert forbidden not in text
 
 
+@pytest.mark.parametrize("ctrl", ("<|im_end|>", "<|im_start|>", "<|endoftext|>", "<|eot_id|>"))
+def test_streaming_splitter_preserves_bare_pipe_and_stops_on_all_control_tokens(ctrl):
+    # Ordinary code containing "<|" or near-miss tokens must never truncate the stream.
+    prose = "result = f <| x + 1  # also <|unknown|> and <|im_endx|>"
+    deltas: list[tuple[str, str]] = []
+    splitter = StreamingOutputSplitter(lambda k, d: deltas.append((k, d)), starts_in_thinking=False)
+    for ch in prose:
+        splitter.feed(ch)
+    splitter.finish()
+    assert "".join(d for k, d in deltas if k == "text") == prose
+    assert parse_assistant_output(prose, starts_in_thinking=False).content == prose
+
+    # All four control tokens must stop streaming in text, thinking, and tool states without leaking.
+    for state_raw, starts_in_thinking, expected_kind, expected_text in (
+        (f"visible <| ok{ctrl}leaked", False, "text", "visible <| ok"),
+        (f"still thinking <| ok{ctrl}leaked", True, "thinking", "still thinking <| ok"),
+        (f"before<tool_call>partial{ctrl}</tool_call>leaked", False, "text", "before"),
+        (f"{ctrl}leaked", True, "thinking", ""),
+        (f"<think{ctrl}leaked", True, "thinking", "<think"),
+    ):
+        out: list[tuple[str, str]] = []
+        sp = StreamingOutputSplitter(
+            lambda k, d, sink=out: sink.append((k, d)),
+            starts_in_thinking=starts_in_thinking,
+        )
+        for ch in state_raw:
+            sp.feed(ch)
+        sp.finish()
+        emitted = "".join(d for k, d in out if k == expected_kind)
+        assert emitted == expected_text
+        for _, chunk in out:
+            assert ctrl not in chunk
+            assert "leaked" not in chunk
+
+    # Control-truncated unclosed <tool_call> matches streaming and batch parity.
+    truncated = f"before<tool_call>partial{ctrl}</tool_call>leaked"
+    parsed_trunc = parse_assistant_output(truncated, starts_in_thinking=False)
+    assert parsed_trunc.content == "before"
+    assert parsed_trunc.tool_calls == ()
+
+
+def test_qwen_xml_tool_call_preserves_indentation_whitespace_and_blank_lines():
+    raw = (
+        "<tool_call>\n"
+        "<function=Edit>\n"
+        "<parameter=old_string>\n"
+        "    if ready:\n"
+        "        return value\n"
+        "\n"
+        "</parameter>\n"
+        "<parameter=quoted_col0>\n"
+        '"hello"\n'
+        "</parameter>\n"
+        "<parameter=quoted_escape>\n"
+        '"a\\nb"\n'
+        "</parameter>\n"
+        "<parameter=indented_quote>\n"
+        '    "hello"\n'
+        "</parameter>\n"
+        "<parameter=indented_num>\n"
+        "    42\n"
+        "</parameter>\n"
+        "<parameter=spaces_only>\n"
+        "    \n"
+        "</parameter>\n"
+        "<parameter=inline_padded_num> 30 </parameter>\n"
+        "<parameter=crlf_block>\r\n"
+        "    line1\r\n"
+        "    line2\r\n"
+        "</parameter>\n"
+        "<parameter=multiline_json>\n"
+        "{\n"
+        '  "k": [1, 2]\n'
+        "}\n"
+        "</parameter>\n"
+        "<parameter=empty_none></parameter>\n"
+        "<parameter=empty_lf>\n</parameter>\n"
+        "<parameter=empty_crlf>\r\n</parameter>\n"
+        "<parameter=empty_two_lf>\n\n</parameter>\n"
+        "<parameter=one_lf>\n\n\n</parameter>\n"
+        "<parameter=empty_two_crlf>\r\n\r\n</parameter>\n"
+        "<parameter=neg_inf>\n-Infinity\n</parameter>\n"
+        "<parameter=huge_float>\n1e99999\n</parameter>\n"
+        "<parameter=nan_obj>\n{\"a\": NaN}\n</parameter>\n"
+        "<parameter=count>\n"
+        "30\n"
+        "</parameter>\n"
+        "</function>\n"
+        "</tool_call>"
+    )
+    parsed = parse_assistant_output(raw, starts_in_thinking=False)
+    assert len(parsed.tool_calls) == 1
+    args = parsed.tool_calls[0].arguments
+    assert args["old_string"] == "    if ready:\n        return value\n"
+    assert args["quoted_col0"] == '"hello"'
+    assert args["quoted_escape"] == '"a\\nb"'
+    assert args["indented_quote"] == '    "hello"'
+    assert args["indented_num"] == "    42"
+    assert args["spaces_only"] == "    "
+    assert args["inline_padded_num"] == " 30 "
+    assert args["crlf_block"] == "    line1\r\n    line2"
+    assert args["multiline_json"] == {"k": [1, 2]}
+    assert args["empty_none"] == ""
+    assert args["empty_lf"] == ""
+    assert args["empty_crlf"] == ""
+    assert args["empty_two_lf"] == ""
+    assert args["one_lf"] == "\n"
+    assert args["empty_two_crlf"] == ""
+    assert args["neg_inf"] == "-Infinity"
+    assert args["huge_float"] == "1e99999"
+    assert args["nan_obj"] == '{"a": NaN}'
+    assert args["count"] == 30
+    # All parsed arguments must serialize cleanly as strict RFC 8259 JSON (no NaN/Infinity).
+    assert json.loads(json.dumps(args, allow_nan=False)) == args
+
+
+@pytest.mark.parametrize("starts_in_thinking", (True, False))
+def test_xml_tool_call_containing_think_and_function_tags_stays_intact(starts_in_thinking):
+    prefix = "<think>Editing protocol.py</think>\nEditing now.\n"
+    raw = (
+        f"{prefix}"
+        "<tool_call>\n"
+        "<function=Edit>\n"
+        '<parameter=old_string>\n_THINK_OPEN = "<think>"\nraw = \'<function=x></function>\'\n</parameter>\n'
+        '<parameter=new_string>\n_THINK_OPEN = "<think>"\n_THINK_CLOSE = "</think>"\n</parameter>\n'
+        "</function>\n"
+        "</tool_call>"
+    )
+    parsed = parse_assistant_output(raw, starts_in_thinking=starts_in_thinking)
+    assert parsed.thinking == "Editing protocol.py"
+    assert parsed.content == "Editing now."
+    assert len(parsed.tool_calls) == 1
+    assert parsed.tool_calls[0].name == "Edit"
+    assert parsed.tool_calls[0].arguments == {
+        "old_string": '_THINK_OPEN = "<think>"\nraw = \'<function=x></function>\'',
+        "new_string": '_THINK_OPEN = "<think>"\n_THINK_CLOSE = "</think>"',
+    }
+
+    deltas: list[tuple[str, str]] = []
+    splitter = StreamingOutputSplitter(lambda k, d: deltas.append((k, d)), starts_in_thinking=starts_in_thinking)
+    for ch in raw:
+        splitter.feed(ch)
+    splitter.finish()
+    assert "".join(d for k, d in deltas if k == "thinking") == "Editing protocol.py"
+    assert "".join(d for k, d in deltas if k == "text").strip() == "Editing now."
+
+
+def test_streaming_and_batch_parity_for_leading_and_repeated_think_blocks():
+    raw = "<think>thought1</think>ans1<think>thought2</think>ans2<|im_end|>junk"
+    deltas: list[tuple[str, str]] = []
+    splitter = StreamingOutputSplitter(lambda k, d: deltas.append((k, d)), starts_in_thinking=True)
+    for ch in raw:
+        splitter.feed(ch)
+    splitter.finish()
+
+    stream_thinking = "".join(d for k, d in deltas if k == "thinking")
+    stream_text = "".join(d for k, d in deltas if k == "text")
+    assert stream_thinking == "thought1thought2"
+    assert stream_text == "ans1ans2"
+
+    parsed = parse_assistant_output(raw, starts_in_thinking=True)
+    assert parsed.thinking == "thought1\nthought2"
+    assert parsed.content == "ans1ans2"
+
+    # Partial "<think>" prefixes that diverge or end at EOF must not be dropped.
+    for edge_raw, exp_think, exp_text in (
+        ("<table/>note</think>ok", "<table/>note", "ok"),
+        ("<th", "<th", ""),
+        ("<think>", "", ""),
+        ("<think></think>ans", "", "ans"),
+        ("</think>direct", "", "direct"),
+        ("I will use <tool_call> tag</think>ok", "I will use <tool_call> tag", "ok"),
+        ("Still thinking about <tool_call> syntax", "Still thinking about <tool_call> syntax", ""),
+    ):
+        edge_deltas: list[tuple[str, str]] = []
+        sp = StreamingOutputSplitter(
+            lambda k, d, sink=edge_deltas: sink.append((k, d)),
+            starts_in_thinking=True,
+        )
+        for ch in edge_raw:
+            sp.feed(ch)
+        sp.finish()
+        sp.finish()  # Idempotent finish.
+        assert "".join(d for k, d in edge_deltas if k == "thinking") == exp_think
+        assert "".join(d for k, d in edge_deltas if k == "text") == exp_text
+        edge_parsed = parse_assistant_output(edge_raw, starts_in_thinking=True)
+        assert edge_parsed.thinking == exp_think.strip()
+        assert edge_parsed.content == exp_text.strip()
+
+    # Model forgets </think> before emitting a real tool call: suppress raw XML in thinking stream & parse tool call.
+    no_close = (
+        "Let me call bash\n"
+        "<tool_call>\n<function=Bash>\n<parameter=command>\nls\n</parameter>\n</function>\n</tool_call>"
+    )
+    nc_deltas: list[tuple[str, str]] = []
+    nc_sp = StreamingOutputSplitter(lambda k, d: nc_deltas.append((k, d)), starts_in_thinking=True)
+    for ch in no_close:
+        nc_sp.feed(ch)
+    nc_sp.finish()
+    assert "".join(d for k, d in nc_deltas if k == "thinking").strip() == "Let me call bash"
+    assert "".join(d for k, d in nc_deltas if k == "text") == ""
+    nc_parsed = parse_assistant_output(no_close, starts_in_thinking=True)
+    assert nc_parsed.thinking == "Let me call bash"
+    assert nc_parsed.content == ""
+    assert len(nc_parsed.tool_calls) == 1
+    assert nc_parsed.tool_calls[0].name == "Bash"
+    assert nc_parsed.tool_calls[0].arguments == {"command": "ls"}
+
+
 def test_anthropic_to_chat_messages_and_tool_normalization():
     system = [{"type": "text", "text": "You are Claude."}, {"type": "text", "text": "Be brief."}]
     messages = [
