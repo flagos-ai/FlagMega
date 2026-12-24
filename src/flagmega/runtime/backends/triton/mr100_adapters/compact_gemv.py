@@ -119,7 +119,7 @@ def _load_and_validate_compact_meta(meta_path: Path, bin_path: Path) -> dict[str
         )
     if meta.get("artifact_sha256") != ARTIFACT_SHA256:
         raise ValueError("compact_w8a16 artifact_sha256 mismatch")
-    if meta.get("quantization", "w8a16_g128") != "w8a16_g128":
+    if meta.get("quantization") != "w8a16_g128":
         raise ValueError("Invalid compact projection quantization")
     return meta
 

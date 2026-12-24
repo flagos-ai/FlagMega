@@ -342,6 +342,10 @@ def test_compact_w8a16_meta_and_sha256_validation(tmp_path: Path):
     meta = json.loads(meta_path.read_text())
     meta["artifact_sha256"] = ARTIFACT_SHA256
     meta_path.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="quantization"):
+        _load_and_validate_compact_meta(meta_path, bin_path)
+    meta["quantization"] = "w8a16_g128"
+    meta_path.write_text(json.dumps(meta))
     loaded = _load_and_validate_compact_meta(meta_path, bin_path)
     meta["quantization"] = "q4_k_m"
     meta_path.write_text(json.dumps(meta))
