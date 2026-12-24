@@ -1393,6 +1393,7 @@ def _verify_serve_files(
     codegen_backend: str = "triton",
     verify_payloads: bool,
     trust_verified: bool,
+    always_hash: frozenset[str] = frozenset(),
 ) -> None:
     if codegen_backend != "cpp":
         for required in ("assets/cubins/manifest.json", "assets/cubins/kernels.bin"):
@@ -1407,7 +1408,12 @@ def _verify_serve_files(
         expected_nbytes = int(desc.get("nbytes", -1))
         if target.stat().st_size != expected_nbytes:
             raise ArtifactError(f"Size mismatch for serve artifact file {rel_path!r}.")
-        must_hash = verify_payloads or str(rel_path).endswith(".so") or rel_path == "assets/cubins/manifest.json"
+        must_hash = (
+            verify_payloads
+            or str(rel_path) in always_hash
+            or str(rel_path).endswith(".so")
+            or rel_path == "assets/cubins/manifest.json"
+        )
         if must_hash and not trust_verified:
             expected_sha = str(desc.get("sha256") or "")
             if hash_file(target) != expected_sha:
@@ -1450,6 +1456,33 @@ def _build_serve_buckets(
     return anchor_module, VerifiedMultiBucketPackage(abi=manifest["multi_bucket_abi"], buckets=tuple(verified_buckets))
 
 
+def _verify_cpp_codegen_descriptor(
+    codegen: Any,
+    files: Mapping[str, Any],
+    context: str,
+) -> None:
+    if not isinstance(codegen, Mapping):
+        raise ArtifactError(f"{context} is missing its codegen descriptor.")
+    lib_rel = str(codegen.get("library") or "")
+    if not lib_rel or lib_rel not in files:
+        raise ArtifactError(f"{context} is missing verified library {lib_rel!r}.")
+    lib_sha = codegen.get("library_sha256")
+    if not isinstance(lib_sha, str) or len(lib_sha) != 64 or lib_sha != str(files[lib_rel]["sha256"]):
+        raise ArtifactError(f"{context} library {lib_rel!r} SHA-256 is missing or disagrees with files table.")
+    cpp_programs = codegen.get("cpp_programs")
+    if cpp_programs is not None:
+        entries = cpp_programs.get("entries") if isinstance(cpp_programs, Mapping) else None
+        if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)) or not entries:
+            raise ArtifactError(f"{context} cpp_programs must declare a non-empty entries list.")
+        for entry in entries:
+            if (
+                not isinstance(entry, Mapping)
+                or type(entry.get("entry_id")) is not int
+                or not isinstance(entry.get("signature"), Sequence)
+            ):
+                raise ArtifactError(f"{context} cpp_programs entry is missing required entry_id or signature.")
+
+
 def _verify_cpp_program_entry(
     p_data: Mapping[str, Any],
     files: Mapping[str, Any],
@@ -1474,12 +1507,7 @@ def _verify_cpp_program_entry(
         raise ArtifactError(f"C++ serve bundle program {pid!r} has invalid or duplicate token count {tokens}.")
     seen_tokens.add(tokens)
 
-    codegen = p_data.get("codegen")
-    if not isinstance(codegen, Mapping):
-        raise ArtifactError(f"C++ serve bundle program {pid!r} is missing its codegen descriptor.")
-    lib_rel = str(codegen.get("library") or "")
-    if lib_rel not in files or str(codegen.get("library_sha256") or "") != str(files[lib_rel]["sha256"]):
-        raise ArtifactError(f"C++ serve bundle is missing or mismatched library {lib_rel!r} for program {pid!r}.")
+    _verify_cpp_codegen_descriptor(p_data.get("codegen"), files, f"C++ serve bundle program {pid!r}")
 
     rdata = p_data.get("rdata")
     if not isinstance(rdata, Mapping):
@@ -1542,15 +1570,7 @@ def _verify_single_cpp_serve_artifact(
     manifest: Mapping[str, Any],
     files: Mapping[str, Any],
 ) -> tuple[dict[str, Any], ServeIRModuleProxy, None]:
-    codegen = manifest.get("codegen")
-    if not isinstance(codegen, Mapping):
-        raise ArtifactError("C++ serve artifact is missing its codegen descriptor.")
-    lib_rel = str(codegen.get("library") or "")
-    if not lib_rel or lib_rel not in files:
-        raise ArtifactError(f"C++ serve artifact is missing verified library {lib_rel!r}.")
-    lib_sha = codegen.get("library_sha256")
-    if not isinstance(lib_sha, str) or len(lib_sha) != 64 or lib_sha != str(files[lib_rel]["sha256"]):
-        raise ArtifactError(f"C++ serve artifact library {lib_rel!r} SHA-256 is missing or disagrees with files table.")
+    _verify_cpp_codegen_descriptor(manifest.get("codegen"), files, "C++ serve artifact")
     shared_ro = manifest.get("shared_readonly")
     if "shared_readonly" in manifest or "assets/rdata.bin" in files:
         if not isinstance(shared_ro, Mapping) or not isinstance(shared_ro.get("dense_image"), str):
@@ -1658,8 +1678,24 @@ def verify_serve_artifact(
         raise ArtifactError("Serve artifact manifest is missing its verified files table.")
     try:
         backend = str(manifest.get("codegen_backend") or "triton")
+        always_hash_set: set[str] = set()
+        if backend == "cpp":
+            top_codegen = manifest.get("codegen")
+            if isinstance(top_codegen, Mapping) and isinstance(top_codegen.get("library"), str):
+                always_hash_set.add(top_codegen["library"])
+            raw_programs = manifest.get("programs")
+            if isinstance(raw_programs, Sequence) and not isinstance(raw_programs, (str, bytes)):
+                for prog in raw_programs:
+                    p_cg = prog.get("codegen") if isinstance(prog, Mapping) else None
+                    if isinstance(p_cg, Mapping) and isinstance(p_cg.get("library"), str):
+                        always_hash_set.add(p_cg["library"])
         _verify_serve_files(
-            root, files, codegen_backend=backend, verify_payloads=verify_payloads, trust_verified=trust_verified,
+            root,
+            files,
+            codegen_backend=backend,
+            verify_payloads=verify_payloads,
+            trust_verified=trust_verified,
+            always_hash=frozenset(always_hash_set),
         )
 
         if backend == "cpp":

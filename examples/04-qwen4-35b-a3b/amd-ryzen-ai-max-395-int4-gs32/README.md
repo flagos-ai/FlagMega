@@ -14,7 +14,7 @@ Pure FlagMega C++ HIP codegen (`--target amd-gfx1151 --codegen-backend cpp`, FTT
 
 ## Pinned Checkpoint & Software Environment
 
-- **FlagMega**: `amd-gfx1151` C++ HIP backend (`--target amd-gfx1151 --codegen-backend cpp`, verified with `flagmega artifact verify --json` and live Radeon 8060S execution)
+- **FlagMega**: `amd-gfx1151` C++ HIP backend (`--target amd-gfx1151 --codegen-backend cpp`; `serve-bundle` compiled at FlagMega `89b4c54d` with `artifact_semantic_hash` `bfeaed38b44107edb78391acb44323c56969cfe0cfd3af275cf55894b672558d`, verified and benchmarked on FlagMega `16fd9cf7`)
 - **Checkpoint**: `amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32` (Hugging Face revision `ddd740721c058a6cb261f39b37251c7f224fc874`, `genai_config.json` SHA-256 `a095e872ca5f5191d1da0269c89846e214cc27af9bcf21682eaf03527cfc4ab8`)
 - **Hardware**: AMD Ryzen AI Max+ 395 / Radeon 8060S Graphics (`gfx1151`, 20 WGPs / 40 CUs, 96.0 GiB HIP pool on 128 GiB unified LPDDR5X)
 - **Software**: Ubuntu Linux kernel `7.0.0-48-generic`, ROCm/HIP `7.2.53211`, PyTorch `2.13.0+git733fca1`, Python `3.12.12`
@@ -52,76 +52,38 @@ python3 -m flagmega artifact verify "$OUT_ROOT/serve-bundle" --json
 # 3. Verify detected Ryzen AI Max+ 395 hardware profile
 python3 -m flagmega serve --show-hardware --json
 
-# 4. WMMA prefill smoke check (300 tokens -> exercises s256 WMMA chunk + s1 decode, finite logits)
-python3 -c '
-import time, torch
-from flagmega.serving.backend import ArtifactBackend
-backend = ArtifactBackend.load("'"$OUT_ROOT"'/serve-bundle", device="cuda:0")
-prompt = [151644, 872, 198] + ([9707, 11, 1265, 374, 264, 1296] * 49)[:292] + [151645, 198, 151644, 77091, 198]
-backend.reset()
-t0 = time.perf_counter()
-backend.prefill(prompt)
-tok = backend.sample()
-torch.cuda.synchronize()
-t1 = time.perf_counter()
-assert torch.isfinite(backend.logits).all(), "non-finite logits"
-out = [tok]
-for _ in range(127):
-    backend.append(out[-1])
-    out.append(backend.sample())
-torch.cuda.synchronize()
-t2 = time.perf_counter()
-print(f"WMMA smoke (300 tok): ttft={(t1-t0)*1e3:.1f}ms decode={127/(t2-t1):.2f} tok/s first_tokens={out[:8]}")
-backend.close()
-'
+# 4. Run reproducible 3-run benchmark (decode + 300-tok WMMA smoke + 16K/32K TTFT) and render SVG figure
+python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/benchmark/benchmark.py \
+  "$OUT_ROOT/serve-bundle" \
+  --device cuda:0 \
+  --runs 3 \
+  --output examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/figures/benchmark-results.json \
+  --svg examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/figures/comparison.svg
 
-# 5. Reproducible 3-run benchmark: 128-token decode, 16K TTFT (16,384 tok), and 32K TTFT (32,768 tok)
-python3 -c '
-import time, torch
-from flagmega.serving.backend import ArtifactBackend
-backend = ArtifactBackend.load("'"$OUT_ROOT"'/serve-bundle", device="cuda:0")
-prompt_16 = [151644, 872, 198, 9707, 11, 1265, 374, 264, 1296, 13, 151645, 198, 151644, 77091, 198, 198]
-for run in range(1, 4):
-    backend.reset()
-    backend.prefill(prompt_16)
-    tok = backend.sample()
-    torch.cuda.synchronize()
-    t0 = time.perf_counter()
-    for _ in range(128):
-        backend.append(tok)
-        tok = backend.sample()
-    torch.cuda.synchronize()
-    dt = time.perf_counter() - t0
-    print(f"DECODE_128 run {run}: {dt*1e3:.1f}ms -> {128/dt:.2f} tok/s ({dt*1e3/128:.2f} ms/tok)")
-for n_tok in (16384, 32768):
-    prompt = ([9707, 11, 1265, 374, 264, 1296, 315, 279] * (n_tok // 8))[:n_tok]
-    for run in range(1, 4):
-        backend.reset()
-        torch.cuda.synchronize()
-        t0 = time.perf_counter()
-        backend.prefill(prompt)
-        tok = backend.sample()
-        torch.cuda.synchronize()
-        dt = time.perf_counter() - t0
-        assert torch.isfinite(backend.logits).all()
-        print(f"TTFT_{n_tok} run {run}: {dt:.3f}s ({n_tok/dt:.1f} tok/s) first_tok={tok}")
-backend.close()
-'
+# 5. Re-render the SVG figure deterministically from the pinned raw benchmark JSON
+python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/benchmark/benchmark.py \
+  --render-svg \
+  --input examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/figures/benchmark-results.json \
+  --output examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/figures/comparison.svg
 ```
 
 ## Measured Performance (Two Separate Measurement Boundaries)
 
+![Qwen4-35B-A3B INT4-gs32 on AMD Ryzen AI Max+ 395 (gfx1151)](figures/comparison.svg)
+
+Raw benchmark provenance: [figures/benchmark-results.json](figures/benchmark-results.json) (SHA-256 `b56d3df2e612a7fe56582e318a70973c7864dcd1b5dc20aa2d320de5819d6a42`, rendered by command #5 above).
+
 ### 1. FlagMega (`amd-gfx1151`, Linux ROCm 7.2, 4-bucket `serve-bundle`, zero env vars)
 
-Measured on the compiled 4-bucket pure-FlagMega C++ HIP `serve-bundle` (`s1`, `s256`, `s1024`, `s4096` sharing `19.035 GiB` of leading weights via `MappedReadonlyPool`, exact per-row QSA, no MTP/DFlash) on Linux ROCm 7.2 via command #5 above:
+Measured on the compiled 4-bucket pure-FlagMega C++ HIP `serve-bundle` (`s1`, `s256`, `s1024`, `s4096` sharing `19.035 GiB` of leading weights via `MappedReadonlyPool`, exact per-row QSA, no MTP/DFlash) on Linux ROCm 7.2 via command #4 above (compiled at `89b4c54d`, verified and run on `16fd9cf7`):
 
 | Workload | Run 1 | Run 2 | Run 3 | Median |
 | :--- | :---: | :---: | :---: | :---: |
-| Decode (`T=1`, 128 tok, HIP Graph, 16-tok prompt) | 84.14 tok/s (`11.89 ms/tok`) | 83.86 tok/s (`11.92 ms/tok`) | 84.10 tok/s (`11.89 ms/tok`) | **84.10 tok/s** (`11.89 ms/tok`) |
-| 16K TTFT (`16,384` tok prefill + first token) | 6.768 s (`2,420.7 tok/s`) | 6.647 s (`2,464.8 tok/s`) | 6.609 s (`2,478.9 tok/s`) | **6.647 s** (`2,464.8 tok/s`) |
-| 32K TTFT (`32,768` tok prefill + first token) | 13.534 s (`2,421.1 tok/s`) | 13.750 s (`2,383.2 tok/s`) | 13.695 s (`2,392.6 tok/s`) | **13.695 s** (`2,392.6 tok/s`) |
+| Decode (`T=1`, 128 tok, HIP Graph, 16-tok prompt) | 83.28 tok/s (`12.01 ms/tok`) | 84.66 tok/s (`11.81 ms/tok`) | 84.71 tok/s (`11.80 ms/tok`) | **84.66 tok/s** (`11.81 ms/tok`) |
+| 16K TTFT (`16,384` tok prefill + first token) | 6.555 s (`2,499.7 tok/s`) | 6.417 s (`2,553.1 tok/s`) | 6.578 s (`2,490.8 tok/s`) | **6.555 s** (`2,499.7 tok/s`) |
+| 32K TTFT (`32,768` tok prefill + first token) | 13.207 s (`2,481.1 tok/s`) | 13.188 s (`2,484.7 tok/s`) | 13.439 s (`2,438.3 tok/s`) | **13.207 s** (`2,481.1 tok/s`) |
 
-WMMA smoke check (command #4, 300-token prompt exercising `s256` + `s1` decode): TTFT `372.2 ms`, decode `81.51 tok/s` (`12.27 ms/tok`), finite logits.
+WMMA smoke check (included in command #4, 300-token prompt exercising `s256` + `s1` decode): TTFT `450.0 ms`, decode `84.12 tok/s` (`11.89 ms/tok`), finite logits.
 
 Canonical-artifact vs. serve-bundle handoff check (4096-token prefill + 16-token decode handoff): `KL = 0.000e+00`, `max_abs = 0.000e+00`, 16/16 exact greedy token match.
 
@@ -139,9 +101,10 @@ From AMD's Day-0 blog ([Qwen4-35B-A3B on AMD Ryzen AI Max](https://www.amd.com/e
 ## Serve (Ollama / OpenAI API) & Publish
 
 ```bash
-# Start Ollama / OpenAI-compatible HTTP server (no env vars needed on 64+ GiB HIP)
+# Start Ollama / OpenAI-compatible HTTP server with a fresh --models-dir so the newly exported bundle is always selected
 python3 -m flagmega serve "$OUT_ROOT/serve-bundle" \
   --checkpoint "$CHECKPOINT" \
+  --models-dir "$OUT_ROOT/serve-models" \
   --name qwen4-amd-395
 
 # Smoke-test the running HTTP server with one OpenAI-compatible chat request

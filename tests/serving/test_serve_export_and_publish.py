@@ -823,6 +823,32 @@ def test_cpp_serve_verify_hardening_and_host_staging_path_sanitization(tmp_path)
     with pytest.raises(ArtifactError, match="SHA-256 digest mismatch"):
         verify_serve_artifact(root, verify_payloads=False, trust_verified=False)
 
+    # Non-.so-named C++ libraries declared in codegen.library MUST also be hashed when verify_payloads=False.
+    (root / "assets" / "libflagmega_generated.so.1").write_bytes(so_bytes)
+    alt_manifest = json.loads(json.dumps(base_manifest))
+    alt_manifest["codegen"]["library"] = "assets/libflagmega_generated.so.1"
+    alt_manifest["files"] = {
+        "assets/libflagmega_generated.so.1": {"nbytes": len(so_bytes), "sha256": so_sha},
+        "assets/rdata.bin": {"nbytes": len(rdata_bytes), "sha256": rdata_sha},
+    }
+    (root / "artifact.json").write_text(json.dumps(alt_manifest), encoding="utf-8")
+    verify_serve_artifact(root, verify_payloads=False, trust_verified=False)
+    (root / "assets" / "libflagmega_generated.so.1").write_bytes(b"\x7fELFtamper")
+    with pytest.raises(ArtifactError, match="SHA-256 digest mismatch"):
+        verify_serve_artifact(root, verify_payloads=False, trust_verified=False)
+
+    # cpp_programs with empty entries or missing entry_id/signature must be rejected to match CppProgramLibrary.
+    (root / "assets" / "libflagmega_generated.so").write_bytes(so_bytes)
+    bad_progs = json.loads(json.dumps(base_manifest))
+    bad_progs["codegen"]["cpp_programs"] = {"entries": []}
+    (root / "artifact.json").write_text(json.dumps(bad_progs), encoding="utf-8")
+    with pytest.raises(ArtifactError, match="entries"):
+        verify_serve_artifact(root, verify_payloads=True)
+    bad_progs["codegen"]["cpp_programs"] = {"entries": [{"entry_id": 0}]}
+    (root / "artifact.json").write_text(json.dumps(bad_progs), encoding="utf-8")
+    with pytest.raises(ArtifactError, match="signature"):
+        verify_serve_artifact(root, verify_payloads=True)
+
 
 def test_cpp_bundle_runtime_uses_weakrefs_and_propagates_capture_graph():
     from dataclasses import dataclass

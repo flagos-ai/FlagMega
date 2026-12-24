@@ -20,7 +20,7 @@
   "backend": "cpp-hip",
   "performance": {
     "metric": "Batch-1 decode throughput (no MTP, 3-run median)",
-    "value": "84.10",
+    "value": "84.66",
     "unit": "tokens/s",
     "boundary": "Measured on the compiled 4-bucket pure-FlagMega C++ HIP `serve-bundle` (`s1`, `s256`, `s1024`, `s4096` sharing `19.035 GiB` of leading weights via `MappedReadonlyPool`, exact per-row QSA, no MTP/DFlash) on Linux ROCm 7.2",
     "flagtree_ref": null,
@@ -35,9 +35,11 @@
     "setup": "CHECKPOINT=\"/path/to/amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32\"\nOUT_ROOT=\"/path/to/artifacts\"",
     "compile": "python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/compile.py \\\n  --checkpoint \"$CHECKPOINT\" \\\n  --tokens 1,256,1024,4096 \\\n  --context-tokens 32768 \\\n  --output \"$OUT_ROOT\"",
     "export": "python3 -m flagmega artifact export-serve \"$OUT_ROOT/s1\" \\\n  --prefill-artifact \"$OUT_ROOT/s256\" \\\n  --prefill-artifact \"$OUT_ROOT/s1024\" \\\n  --prefill-artifact \"$OUT_ROOT/s4096\" \\\n  --output \"$OUT_ROOT/serve-bundle\"",
-    "run": "python3 -m flagmega serve \"$OUT_ROOT/serve-bundle\" \\\n  --checkpoint \"$CHECKPOINT\" \\\n  --name qwen4-amd-395"
+    "run": "python3 -m flagmega serve \"$OUT_ROOT/serve-bundle\" \\\n  --checkpoint \"$CHECKPOINT\" \\\n  --models-dir \"$OUT_ROOT/serve-models\" \\\n  --name qwen4-amd-395"
   },
-  "figures": [],
+  "figures": [
+    "figures/comparison.svg"
+  ],
   "published_artifact": null,
   "flagrelease": {
     "release_id": "qwen4-35b-a3b-amd-gfx1151-int4-gs32",
