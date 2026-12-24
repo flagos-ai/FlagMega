@@ -14,6 +14,7 @@ import pytest
 
 from flagmega import ir
 from flagmega.artifacts import write_artifact
+from flagmega.artifacts import serve_package as serve_pkg
 from flagmega.cli import main as cli_main
 from flagmega.codegen.cpp import backend as cpp_backend
 from flagmega.codegen.cpp.platforms.spacemit.k3 import build as k3_build
@@ -57,6 +58,7 @@ def _patch_host_k3_builder(monkeypatch):
 
     monkeypatch.setattr(k3_build, "build_library", _local_build)
     monkeypatch.setattr(cpp_backend, "is_riscv_elf", lambda header, *, shared=True: True)
+    monkeypatch.setattr(serve_pkg, "_is_riscv_elf_header", lambda header: True)
 
 
 def _make_storage(tensors: dict[str, object]) -> DictStorage:
@@ -347,3 +349,124 @@ def test_host_staged_multi_bucket_accepts_eager_static_decode(tmp_path):
 
     with pytest.raises(RuntimeContractError, match="Host staging"):
         _build_runtime("invalid_mode")
+
+
+def test_spacemit_k3_hardware_detection_and_variant_matching(tmp_path):
+    from flagmega.serving.hardware import _detect_spacemit_k3, resolve_hardware, select_matching_variant
+
+    dt = tmp_path / "device-tree"
+    dt.mkdir(parents=True)
+    (dt / "compatible").write_bytes(b"spacemit,k3-pico-itx\x00")
+    (dt / "model").write_bytes(b"SpacemiT K3 Pico ITX\x00")
+    (tmp_path / "meminfo").write_text("MemTotal:       32828820 kB\n", encoding="utf-8")
+
+    detected = _detect_spacemit_k3(machine="riscv64", proc_root=tmp_path)
+    assert detected is not None
+    assert detected.vendor == "spacemit"
+    assert detected.target == "spacemit-k3"
+    assert detected.hardware == "spacemit-k3"
+    assert detected.device == "cpu"
+    assert detected.device_name == "SpacemiT K3 Pico ITX"
+    assert detected.vram_bytes == 32828820 * 1024
+
+    assert _detect_spacemit_k3(machine="x86_64", proc_root=tmp_path) is None
+
+    explicit = resolve_hardware(hardware="spacemit-k3")
+    assert explicit.vendor == "spacemit"
+    assert explicit.target == "spacemit-k3"
+    assert explicit.device == "cpu"
+
+    variants = [
+        {
+            "id": "nvidia-rtx5060ti-nvfp4",
+            "hardware": ["nvidia-rtx5060ti"],
+            "target": "nvidia-sm120",
+            "quantization": "nvfp4",
+            "revision": "nvidia-rtx5060ti-nvfp4",
+        },
+        {
+            "id": "spacemit-k3-q4-k-m",
+            "hardware": ["spacemit-k3"],
+            "target": "spacemit-k3",
+            "quantization": "q4_k_m",
+            "revision": "spacemit-k3-q4-k-m",
+            "backend": "cpp",
+        },
+    ]
+    matched = select_matching_variant(variants, detected)
+    assert matched["id"] == "spacemit-k3-q4-k-m"
+
+
+def test_spacemit_k3_export_serve_and_publish_dry_run(tmp_path, monkeypatch):
+    from flagmega.serving.publish import publish_artifact_to_hub
+    from flagmega.serving.serve_export import export_serve_artifact
+
+    torch = pytest.importorskip("torch")
+    _patch_host_k3_builder(monkeypatch)
+
+    vocab_size = 16
+    config = PagedAttentionStateConfig(
+        num_layers=1, num_kv_heads=1, head_dim=8, block_size=4, num_blocks=4, lanes=8,
+        cache_dtype=ir.DType.BFLOAT16,
+    )
+    builder = ir.IRBuilder(
+        dialect="high_level", stage="imported", metadata={"vocab_size": vocab_size, "num_layers": 1},
+    )
+    input_ids = builder.var("input_ids", ir.tensor_type("int32", (1,)))
+    state = builder.var("state", config.ref_type)
+    table = builder.weight("logits_table", ir.tensor_type("float32", (vocab_size, vocab_size)),
+                           key="logits_table", source="memory")
+    k_val = builder.weight("k_val", ir.tensor_type("bfloat16", (1, 1, 8)), key="k_val", source="memory")
+    with construction_scope(builder):
+        logits = ir.F.nn.embedding(input_ids, table)
+        layer_id = ir.F.builtin.splat_const(ir.tensor_type("int32", ()), 0)
+        advance = ir.F.builtin.splat_const(ir.tensor_type("bool", ()), True)
+        next_state = ir.F.nn.update_paged_attention_kv_cache(
+            k_val, state, layer_id, advance, cache_kind="key", layout=("seq", "head", "dim"),
+        )
+        next_token = ir.F.nn.greedy_sample(logits)
+    builder.function("main", (input_ids, state), (logits, next_token, next_state))
+    module = builder.build(entry="main")
+
+    logits_table = torch.zeros((vocab_size, vocab_size), dtype=torch.float32)
+    for tok in range(vocab_size):
+        logits_table[tok, (tok + 1) % vocab_size] = 8.0
+    checkpoint = _make_storage({
+        "logits_table": logits_table,
+        "k_val": torch.ones((1, 1, 8), dtype=torch.bfloat16),
+    })
+
+    full_dir = tmp_path / "k3-full"
+    serve_dir = tmp_path / "k3-serve"
+    _compile_k3_artifact(module, full_dir, checkpoint=checkpoint)
+
+    export_res = export_serve_artifact(full_dir, serve_dir, device="cpu", verify=True)
+    assert export_res.output_dir == serve_dir
+    rel_files = sorted(p.relative_to(serve_dir).as_posix() for p in serve_dir.rglob("*") if p.is_file())
+    assert rel_files == ["artifact.json", "assets/rdata.bin", "libflagmega_generated.so"]
+
+    backend = ArtifactBackend.load(serve_dir, device="cpu", cuda_graph=False, warmups=1)
+    try:
+        info = backend.info()
+        assert info["device"] == "cpu"
+        assert info["artifact_source_sha256"]
+        engine = TextGenerationEngine(backend, eos_token_ids={15})
+        result = engine.generate([2], max_new_tokens=3)
+        assert list(result.token_ids) == [3, 4, 5]
+    finally:
+        backend.close()
+
+    pub = publish_artifact_to_hub(
+        full_dir,
+        repo_id="FlagRelease/Qwen4-35B-A3B-FlagMega",
+        hardware="spacemit-k3",
+        quantization="q4_k_m",
+        private=False,
+        device="cpu",
+        dry_run=True,
+    )
+    assert pub.dry_run is True
+    assert pub.variant_id == "spacemit-k3-q4-k-m"
+    assert pub.branch == "spacemit-k3-q4-k-m"
+    assert pub.target == "spacemit-k3"
+

@@ -849,12 +849,18 @@ def _handle_artifact_precompile_cubins(args: argparse.Namespace) -> dict[str, An
 
 
 def _handle_artifact_export_serve(args: argparse.Namespace) -> dict[str, Any]:
+    from flagmega.artifacts.reader import read_artifact_manifest
     from flagmega.serving.publish import precompile_artifact_cubins
     from flagmega.serving.serve_export import export_serve_artifact
 
     src = Path(args.path).expanduser().resolve()
+    src_manifest = read_artifact_manifest(src)
     cubin_manifest = src / "assets" / "cubins" / "manifest.json"
-    if args.precompile_cubins and not cubin_manifest.is_file():
+    if (
+        str(src_manifest.get("codegen_backend") or "triton") != "cpp"
+        and args.precompile_cubins
+        and not cubin_manifest.is_file()
+    ):
         precompile_artifact_cubins(src, device=args.device, trust_verified=bool(args.fast_load))
     result = export_serve_artifact(
         src, args.output, device=args.device, verify=True, trust_verified=bool(args.fast_load),
