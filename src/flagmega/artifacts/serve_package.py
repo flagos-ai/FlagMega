@@ -1449,15 +1449,57 @@ def _verify_cpp_program_entry(
     return VerifiedCppProgram(id=pid, tokens=tokens, manifest=prog_manifest, module=ir_proxy), tail_nbytes
 
 
+def _verify_cpp_host_staging(
+    manifest: Mapping[str, Any],
+    files: Mapping[str, Any],
+    modules: Sequence[ServeIRModuleProxy],
+) -> None:
+    host_staging = manifest.get("host_staging")
+    if host_staging is None:
+        if any(mod.metadata.get("host_staging_tables") is not None for mod in modules):
+            raise ArtifactError("Host-staged C++ serve artifact is missing its host_staging descriptor.")
+        return
+    if not isinstance(host_staging, Mapping):
+        raise ArtifactError("C++ serve artifact host_staging descriptor must be a mapping.")
+    from flagmega.artifacts.host_staging import verify_host_staging_abi
+
+    for source in host_staging.get("sources") or ():
+        src_path = str(source.get("path") or "") if isinstance(source, Mapping) else ""
+        if (
+            not src_path
+            or src_path not in files
+            or int(source.get("nbytes", -1)) != int(files[src_path]["nbytes"])
+            or str(source.get("sha256") or "") != str(files[src_path]["sha256"])
+        ):
+            raise ArtifactError(f"C++ serve bundle host_staging source {src_path!r} disagrees with files table.")
+    for mod in modules:
+        verify_host_staging_abi(mod, host_staging)
+
+
 def _verify_cpp_serve_artifact(
     manifest: Mapping[str, Any],
     files: Mapping[str, Any],
 ) -> tuple[dict[str, Any], ServeIRModuleProxy, Any | None]:
     if "programs" not in manifest:
-        lib_rel = str((manifest.get("codegen") or {}).get("library") or "")
+        codegen = manifest.get("codegen") or {}
+        lib_rel = str(codegen.get("library") or "")
         if not lib_rel or lib_rel not in files:
             raise ArtifactError(f"C++ serve artifact is missing verified library {lib_rel!r}.")
-        return dict(manifest), ServeIRModuleProxy(manifest["serve_ir"], manifest["serve_plan"]), None
+        lib_sha = codegen.get("library_sha256")
+        if isinstance(lib_sha, str) and len(lib_sha) == 64 and lib_sha != str(files[lib_rel]["sha256"]):
+            raise ArtifactError(f"C++ serve artifact library {lib_rel!r} SHA-256 disagrees with files table.")
+        shared_ro = manifest.get("shared_readonly")
+        if isinstance(shared_ro, Mapping) and isinstance(shared_ro.get("dense_image"), str):
+            rdata_rel = str(shared_ro["dense_image"])
+            if (
+                rdata_rel not in files
+                or int(shared_ro.get("nbytes", -1)) != int(files[rdata_rel]["nbytes"])
+                or str(shared_ro.get("sha256") or "") != str(files[rdata_rel]["sha256"])
+            ):
+                raise ArtifactError(f"C++ serve artifact readonly image {rdata_rel!r} disagrees with files table.")
+        ir_proxy = ServeIRModuleProxy(manifest["serve_ir"], manifest["serve_plan"])
+        _verify_cpp_host_staging(manifest, files, (ir_proxy,))
+        return dict(manifest), ir_proxy, None
     leading_desc = manifest.get("shared_leading_rdata")
     leading_rel = str(leading_desc.get("path") or "") if isinstance(leading_desc, Mapping) else ""
     if not leading_rel or leading_rel not in files:
@@ -1507,21 +1549,7 @@ def _verify_cpp_serve_artifact(
         or int(shared_ro.get("nbytes", -1)) != total_rdata_bytes
     ):
         raise ArtifactError("C++ serve bundle shared_readonly summary disagrees with program split sizes.")
-    host_staging = manifest.get("host_staging")
-    if isinstance(host_staging, Mapping):
-        from flagmega.artifacts.host_staging import verify_host_staging_abi
-
-        for source in host_staging.get("sources") or ():
-            src_path = str(source.get("path") or "") if isinstance(source, Mapping) else ""
-            if (
-                not src_path
-                or src_path not in files
-                or int(source.get("nbytes", -1)) != int(files[src_path]["nbytes"])
-                or str(source.get("sha256") or "") != str(files[src_path]["sha256"])
-            ):
-                raise ArtifactError(f"C++ serve bundle host_staging source {src_path!r} disagrees with files table.")
-        for prog in verified_programs:
-            verify_host_staging_abi(prog.module, host_staging)
+    _verify_cpp_host_staging(manifest, files, tuple(prog.module for prog in verified_programs))
     for prog in verified_programs:
         if prog.id != decode_program.id:
             _validate_cpp_bundle_compatibility(decode_program.module, prog.module, prog.id, prog.tokens)

@@ -871,14 +871,14 @@ def _handle_artifact_export_serve(args: argparse.Namespace) -> dict[str, Any]:
     cubin_manifest = src / "assets" / "cubins" / "manifest.json"
     if args.precompile_cubins and manifest.get("codegen_backend") != "cpp" and not cubin_manifest.is_file():
         precompile_artifact_cubins(src, device=args.device, trust_verified=bool(args.fast_load))
-    result = export_serve_artifact(
-        src,
-        args.output,
-        prefill_artifacts=tuple(args.prefill_artifact or ()),
-        device=args.device,
-        verify=True,
-        trust_verified=bool(args.fast_load),
-    )
+    export_kwargs: dict[str, Any] = {
+        "device": args.device,
+        "verify": True,
+        "trust_verified": bool(args.fast_load),
+    }
+    if args.prefill_artifact:
+        export_kwargs["prefill_artifacts"] = tuple(args.prefill_artifact)
+    result = export_serve_artifact(src, args.output, **export_kwargs)
     return _ok("artifact.export-serve", **result.to_dict())
 
 
@@ -888,27 +888,28 @@ def _handle_artifact_publish(args: argparse.Namespace) -> dict[str, Any]:
     token = args.token
     if not token and args.token_file:
         token = Path(args.token_file).expanduser().read_text(encoding="utf-8").strip()
-    result = publish_artifact_to_hub(
-        args.path,
-        repo_id=args.repo,
-        hardware=args.hardware,
-        quantization=args.quantization,
-        model_name=args.model_name,
-        branch=args.branch,
-        checkpoint=args.checkpoint,
-        tokenizer_repo=args.tokenizer_repo,
-        min_vram_gb=args.min_vram_gb,
-        flagtree_ref=args.flagtree_ref,
-        private=bool(args.private),
-        endpoint=args.endpoint,
-        token=token,
-        staging_dir=args.staging_dir,
-        prefill_artifacts=tuple(args.prefill_artifact or ()),
-        num_workers=int(args.workers),
-        verify=True,
-        device=args.device,
-        dry_run=bool(args.dry_run),
-    )
+    publish_kwargs: dict[str, Any] = {
+        "repo_id": args.repo,
+        "hardware": args.hardware,
+        "quantization": args.quantization,
+        "model_name": args.model_name,
+        "branch": args.branch,
+        "checkpoint": args.checkpoint,
+        "tokenizer_repo": args.tokenizer_repo,
+        "min_vram_gb": args.min_vram_gb,
+        "flagtree_ref": args.flagtree_ref,
+        "private": bool(args.private),
+        "endpoint": args.endpoint,
+        "token": token,
+        "staging_dir": args.staging_dir,
+        "num_workers": int(args.workers),
+        "verify": True,
+        "device": args.device,
+        "dry_run": bool(args.dry_run),
+    }
+    if args.prefill_artifact:
+        publish_kwargs["prefill_artifacts"] = tuple(args.prefill_artifact)
+    result = publish_artifact_to_hub(args.path, **publish_kwargs)
     return _ok("artifact.publish", **result.to_dict())
 
 

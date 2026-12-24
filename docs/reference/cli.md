@@ -141,6 +141,7 @@ with `stage --decisions`.
 flagmega import --model PATH [--revision REV] [--numerical-profile NAME]
   [--layer N | --full-model] [--entry NAME] [--bucket ID]
   [--buckets RANGES | --no-shape-bucket] [--max-batched-tokens N] [--max-num-seqs N]
+  [--fixed-tokens N] [--context-tokens N] [--qsa-query-block N]
   --output FILE.py [--json]
 ```
 
@@ -152,6 +153,9 @@ flagmega import --model PATH [--revision REV] [--numerical-profile NAME]
 | `--no-shape-bucket` | off | Keep the full bounded dynamic interval. |
 | `--max-batched-tokens N` | 2048 for text decoders | Bound total input tokens in one call. A range list supplies its upper bound when this option is omitted. |
 | `--max-num-seqs N` | 64 for text decoders | Bound active sequences and selected logits rows. |
+| `--fixed-tokens N` | unset | Fixed tokens per call for static decode, speculative verify, or fixed-chunk prefill imports. |
+| `--context-tokens N` | Model default | KV cache capacity in tokens for model import. |
+| `--qsa-query-block N` | 1 (exact per-row) | Opt-in QSA query block size for shared sparse-attention selection on prefill chunks. |
 | `--entry NAME` | Model default | Select a named entry in a multi-entry module. |
 | `--bucket ID` | Declaration default | Record a single bucket selection by id or zero-based index. |
 | `--numerical-profile` | `nncase` | Import contract; recorded in metadata. |
@@ -178,6 +182,7 @@ For example, `nvidia-sm90` can form DSA attention with the backend unset. An exp
 flagmega compile (--model PATH | --input FILE.py) --output DIR \
   [--full-model | --layer N] [--entry NAME] [--bucket ID]
   [--buckets RANGES | --no-shape-bucket] [--max-batched-tokens N] [--max-num-seqs N]
+  [--fixed-tokens N] [--context-tokens N] [--qsa-query-block N]
   [--numerical-profile NAME] [--revision REV]
   [--checkpoint PATH] [--stop-after BOUNDARY] [--emit-executable]
   [--dump-stages all|none|STAGE,...]
@@ -243,13 +248,16 @@ or running cold JIT compilation.
 ## artifact export-serve
 
 ```sh
-flagmega artifact export-serve PATH --output DIR [--precompile-cubins] [--device cuda:0] [--fast-load] [--json]
+flagmega artifact export-serve PATH --output DIR [--prefill-artifact DIR ...]
+  [--precompile-cubins] [--device cuda:0] [--fast-load] [--json]
 ```
 
 Exports a minimal serve-only binary artifact (`flagmega.serve-artifact/v1`) containing
 only runtime-required files: a compact `artifact.json`, a single flat dense
 `assets/rdata.bin` (with all `assets/sources/` tensors baked in), packed expert banks and
-host staging tables, and the 2-file `assets/cubins/` bundle. All compilation-only files
+host staging tables, and the 2-file `assets/cubins/` bundle (or for C++ multi-program bundles
+built with repeatable `--prefill-artifact DIR`, a shared `assets/rdata_leading.bin` plus
+per-program `rdata_tail.bin` and `libflagmega_generated.so`). All compilation-only files
 (`programs/*.py`, `buckets/*/ir/final.py`, `final.script`, `*_abi.json`, `assets/sources/`)
 are stripped and every remaining binary file is SHA-256 verified.
 
@@ -258,9 +266,9 @@ are stripped and every remaining binary file is SHA-256 verified.
 ```sh
 flagmega artifact publish PATH --repo OWNER/REPO --hardware SKU --quantization DTYPE
   [--model-name NAME] [--branch BRANCH] [--checkpoint DIR] [--tokenizer-repo REPO]
-  [--min-vram-gb GB] [--flagtree-ref SHA] [--private | --no-private]
-  [--endpoint URL] [--token TOKEN | --token-file FILE] [--staging-dir DIR]
-  [--workers N] [--device cuda:0] [--dry-run] [--json]
+  [--prefill-artifact DIR ...] [--min-vram-gb GB] [--flagtree-ref SHA]
+  [--private | --no-private] [--endpoint URL] [--token TOKEN | --token-file FILE]
+  [--staging-dir DIR] [--workers N] [--device cuda:0] [--dry-run] [--json]
 ```
 
 Exports a precompiled minimal serve-only binary artifact (`flagmega.serve-artifact/v1`,

@@ -10,6 +10,7 @@ Pure FlagMega C++ HIP codegen (`--target amd-gfx1151 --codegen-backend cpp`, FTT
 
 ## Pinned Checkpoint & Software Environment
 
+- **FlagMega**: PR #35 branch `amd-gfx1151-pr33` (benchmark measurements run on commit `3cebe1ac` / verified on `b8e26cc0`)
 - **Checkpoint**: `amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32` (Hugging Face revision `ddd740721c058a6cb261f39b37251c7f224fc874`, `genai_config.json` SHA-256 `a095e872ca5f5191d1da0269c89846e214cc27af9bcf21682eaf03527cfc4ab8`)
 - **Hardware**: AMD Ryzen AI Max+ 395 / Radeon 8060S Graphics (`gfx1151`, 20 WGPs / 40 CUs, 96.0 GiB HIP pool on 128 GiB unified LPDDR5X)
 - **Software**: Ubuntu Linux kernel `7.0.0-48-generic`, ROCm/HIP `7.2.53211`, PyTorch `2.13.0+git733fca1`, Python `3.12.12`
@@ -138,6 +139,11 @@ From AMD's Day-0 blog ([Qwen4-35B-A3B on AMD Ryzen AI Max](https://www.amd.com/e
 python3 -m flagmega serve "$OUT_ROOT/serve-bundle" \
   --checkpoint "$CHECKPOINT" \
   --name qwen4-amd-395
+
+# Smoke-test the running HTTP server with one OpenAI-compatible chat request
+curl -sS http://127.0.0.1:11434/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"qwen4-amd-395","messages":[{"role":"user","content":"Reply with one word: ready"}],"max_tokens":16,"temperature":0}'
 
 # Publish to Hugging Face (variant branch: amd-ryzen-ai-max-395-int4-gs32)
 python3 -m flagmega artifact publish "$OUT_ROOT/serve-bundle" \

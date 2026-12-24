@@ -433,19 +433,22 @@ def test_cpp_bundle_verifier_rejects_state_context_and_rdata_mismatches(tmp_path
         kv_pages: int = 1024,
         ple_hist_rows: int = 9,
         seg_override: int | None = None,
+        with_host_staging_meta: bool = False,
     ):
         seg_nbytes = (len(leading) + len(tail_bytes)) if seg_override is None else seg_override
+        meta: dict[str, object] = {
+            "vocab_size": 32,
+            "context_length": ctx_len,
+            "tokens_per_call": tokens,
+        }
+        if with_host_staging_meta:
+            meta["host_staging_tables"] = [{"name": "engram", "rows": 64}]
         serve_ir = {
             "entry": "main",
             "semantic_hash": hashlib.sha256(pid.encode()).hexdigest(),
             "dialect": "tir",
             "stage": "bufferized_tir",
-            "metadata": {
-                "vocab_size": 32,
-                "context_length": ctx_len,
-                "tokens_per_call": tokens,
-                "host_staging_tables": [{"name": "engram", "rows": 64}],
-            },
+            "metadata": meta,
             "function_map": {
                 "main": {
                     "parameters": ["input_ids", "paged_state", "ple_rows_1", "ple_history_1"],
@@ -572,6 +575,19 @@ def test_cpp_bundle_verifier_rejects_state_context_and_rdata_mismatches(tmp_path
             "serve_plan": p1["serve_plan"],
         }
         (root / "artifact.json").write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
+
+    # Missing host_staging descriptor when host_staging_tables is declared -> rejected.
+    p1_hs = _make_prog(
+        "s1", 1, "programs/s1/rdata_tail.bin", "programs/s1/libflagmega_generated.so", tail_s1,
+        with_host_staging_meta=True,
+    )
+    p256_hs = _make_prog(
+        "s256", 256, "programs/s256/rdata_tail.bin", "programs/s256/libflagmega_generated.so", tail_s256,
+        with_host_staging_meta=True,
+    )
+    _write_manifest(p1_hs, p256_hs)
+    with pytest.raises(ArtifactError, match="missing its host_staging descriptor"):
+        verify_serve_artifact(root, verify_payloads=True)
 
     # Baseline valid bundle passes.
     p1 = _make_prog("s1", 1, "programs/s1/rdata_tail.bin", "programs/s1/libflagmega_generated.so", tail_s1)
