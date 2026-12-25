@@ -6,15 +6,23 @@ import hashlib
 import json
 import os
 import stat
+from dataclasses import dataclass
 from pathlib import Path
 
+from flagmega.abi.native.ggml import MANIFEST_HEADER, SHARE_MAP_HEADER
+from flagmega.artifacts.reader import read_artifact_manifest
+from flagmega.artifacts.serve_package import SERVE_ARTIFACT_SCHEMA, ServeIRModuleProxy, verify_serve_artifact
 from flagmega.errors import ArtifactError
+from flagmega.io.artifact_paths import resolve_artifact_path
+from flagmega.io.file_integrity import hash_file
 
-_CHUNK_SIZE = 1 << 20
+ARM_GGML_BACKEND = "arm-ggml"
+ARM_GGML_MANIFEST = "arm-ggml.json"
+ARM_GGML_HARDWARE = "armv9-cix-p1"
 _HEX = frozenset("0123456789abcdef")
 _EXPECTED_META: dict[str, object] = {
     "schema": "flagmega.arm-ggml/v1",
-    "hardware": "armv9-cix-p1",
+    "hardware": ARM_GGML_HARDWARE,
     "target": "cpu-aarch64",
     "context": 2048,
     "workers": 8,
@@ -37,6 +45,11 @@ _EXPECTED_FILES = frozenset(
         *(rel for _, _, rel in _PROGRAMS),
     }
 )
+
+
+def has_arm_ggml(root: Path) -> bool:
+    companion = root / ARM_GGML_MANIFEST
+    return companion.exists() or companion.is_symlink()
 
 
 def _exact_eq(actual: object, expected: object) -> bool:
@@ -62,15 +75,12 @@ def _resolve_inputs(root: Path, gguf: Path) -> tuple[Path, Path]:
 
 
 def _safe_path(root: Path, rel: str) -> Path:
-    rel_path = Path(rel)
-    if rel_path.is_absolute() or ".." in rel_path.parts:
-        raise ArtifactError(f"path escapes root: {rel}")
     try:
-        resolved = (root / rel_path).resolve(strict=True)
-    except OSError as exc:
-        raise ArtifactError(f"missing artifact file: {rel}") from exc
-    if not resolved.is_relative_to(root) or not resolved.is_file():
-        raise ArtifactError(f"invalid or escaping artifact file: {rel}")
+        resolved = resolve_artifact_path(root, rel)
+    except (OSError, RuntimeError) as exc:
+        raise ArtifactError(f"invalid artifact path: {rel}") from exc
+    if not resolved.is_file():
+        raise ArtifactError(f"missing artifact file: {rel}")
     return resolved
 
 
@@ -92,15 +102,11 @@ def _parse_spec(spec: object, label: str) -> tuple[int, str]:
 
 def _check_file(path: Path, spec: object, label: str) -> None:
     expected_bytes, expected_sha = _parse_spec(spec, label)
-    digest, total = hashlib.sha256(), 0
     try:
-        with path.open("rb") as fh:
-            while chunk := fh.read(_CHUNK_SIZE):
-                total += len(chunk)
-                digest.update(chunk)
+        matches = path.stat().st_size == expected_bytes and hash_file(path) == expected_sha
     except OSError as exc:
         raise ArtifactError(f"failed reading {label}: {exc}") from exc
-    if total != expected_bytes or digest.hexdigest() != expected_sha:
+    if not matches:
         raise ArtifactError(f"integrity mismatch for {label}")
 
 
@@ -120,25 +126,61 @@ def verify_arm_ggml(root: Path, gguf: Path, pin: str) -> dict:
     if not isinstance(pin, str) or len(pin) != 64 or any(c not in _HEX for c in pin):
         raise ArtifactError("invalid manifest sha256 pin")
     root_abs, gguf_abs = _resolve_inputs(root, gguf)
-    manifest_path = _safe_path(root_abs, "arm-ggml.json")
-    digest, chunks = hashlib.sha256(), []
+    manifest_path = _safe_path(root_abs, ARM_GGML_MANIFEST)
     try:
-        with manifest_path.open("rb") as fh:
-            while chunk := fh.read(_CHUNK_SIZE):
-                digest.update(chunk)
-                chunks.append(chunk)
+        raw = manifest_path.read_bytes()
     except OSError as exc:
         raise ArtifactError(f"failed reading arm-ggml.json: {exc}") from exc
-    if digest.hexdigest() != pin:
+    if hashlib.sha256(raw).hexdigest() != pin:
         raise ArtifactError("arm-ggml.json sha256 does not match pin")
     try:
-        manifest = _check_manifest(json.loads(b"".join(chunks).decode("utf-8")))
+        manifest = _check_manifest(json.loads(raw.decode("utf-8")))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ArtifactError(f"invalid arm-ggml.json: {exc}") from exc
     for rel in sorted(_EXPECTED_FILES):
         _check_file(_safe_path(root_abs, rel), manifest["files"][rel], rel)
     _check_file(gguf_abs, manifest.get("gguf"), "gguf")
     return manifest
+
+
+def require_arm_file(name: str) -> Path:
+    path = Path(os.environ.get(name, "").strip())
+    if not path.is_absolute() or not path.is_file():
+        raise ArtifactError(f"{name} must point to an existing file by absolute path.")
+    return path.resolve()
+
+
+@dataclass(frozen=True)
+class VerifiedArmGgml:
+    gguf: Path
+    pin: str
+    provider: dict
+    artifact: dict
+    module: ServeIRModuleProxy
+
+
+def verify_configured_arm_ggml(root: Path) -> VerifiedArmGgml:
+    """Verify the pinned provider files and the native serve descriptor they accompany."""
+    gguf = require_arm_file("FLAGMEGA_ARM_GGUF")
+    pin = os.environ.get("FLAGMEGA_ARM_MANIFEST_SHA256", "").strip()
+    if not pin:
+        raise ArtifactError("FLAGMEGA_ARM_MANIFEST_SHA256 must be set to the trusted ARM bundle digest.")
+    root = root.resolve()
+    provider = verify_arm_ggml(root, gguf, pin)
+    descriptor = read_artifact_manifest(root)
+    if (descriptor.get("schema"), descriptor.get("target"), descriptor.get("codegen_backend")) != (
+        SERVE_ARTIFACT_SCHEMA, provider["target"], "cpp",
+    ):
+        raise ArtifactError("ARM ggml requires a matching C++ serve artifact descriptor.")
+    files = descriptor.get("files")
+    if not isinstance(files, dict) or any(
+        name not in provider["files"] or _parse_spec(spec, name) != _parse_spec(provider["files"][name], name)
+        for name, spec in files.items()
+    ):
+        raise ArtifactError("C++ serve artifact files disagree with the pinned ARM ggml manifest.")
+    native, module, _ = verify_serve_artifact(root, verify_payloads=False)
+    _render_templates(root, gguf, root, provider)
+    return VerifiedArmGgml(gguf, pin, provider, native, module)
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -168,21 +210,37 @@ def render_arm_ggml(root: Path, gguf: Path, state: Path, manifest: dict) -> None
     root_abs, gguf_abs = _resolve_inputs(root, gguf)
     _validate_state_directory(state)
     state_abs = state.resolve()
-    paths = (root_abs, gguf_abs, state_abs)
+    rendered = _render_templates(root_abs, gguf_abs, state_abs, manifest)
+    if not state.exists():
+        try:
+            state.mkdir(parents=True, mode=0o700)
+            os.chmod(state, 0o700)
+        except OSError as exc:
+            raise ArtifactError(f"failed creating state directory: {exc}") from exc
+    for name, text in rendered.items():
+        _write_private(state_abs / name, text)
+
+
+def _render_templates(root: Path, gguf: Path, state: Path, manifest: dict) -> dict[str, str]:
+    paths = (root, gguf, state)
     if any(ch.isspace() for p in paths for ch in str(p)):
         raise ArtifactError("root, gguf, and state paths must not contain whitespace")
     replacements = {
-        "@ROOT@": str(root_abs),
-        "@GGUF@": str(gguf_abs),
-        "@STATE@": str(state_abs),
+        "@ROOT@": str(root),
+        "@GGUF@": str(gguf),
+        "@STATE@": str(state),
     }
+    files = manifest["files"]
     rendered: dict[str, str] = {}
     for name, rel in (
         ("share.map", "assets/arm/share.map.in"),
         ("ggml-cpu.manifest", "assets/arm/ggml-cpu.manifest.in"),
     ):
         try:
-            text = _safe_path(root_abs, rel).read_text(encoding="utf-8")
+            data = _safe_path(root, rel).read_bytes()
+            if (len(data), hashlib.sha256(data).hexdigest()) != _parse_spec(files[rel], rel):
+                raise ArtifactError(f"integrity mismatch for {rel}")
+            text = data.decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise ArtifactError(f"failed reading {rel}: {exc}") from exc
         for token, value in replacements.items():
@@ -190,13 +248,12 @@ def render_arm_ggml(root: Path, gguf: Path, state: Path, manifest: dict) -> None
         if any(token in text for token in replacements):
             raise ArtifactError(f"unresolved placeholder in {rel}")
         rendered[name] = text
-    files = manifest["files"]
-    rdata_bytes, _ = _parse_spec(files["assets/rdata.bin"], "assets/rdata.bin")
+    rdata_bytes, rdata_sha = _parse_spec(files["assets/rdata.bin"], "assets/rdata.bin")
     gguf_bytes, _ = _parse_spec(manifest.get("gguf"), "gguf")
     expected_head = [
-        "FMSHARE 1",
-        f"rdata {root_abs / 'assets/rdata.bin'} {rdata_bytes}",
-        f"gguf {gguf_abs} {gguf_bytes}",
+        SHARE_MAP_HEADER,
+        f"rdata {root / 'assets/rdata.bin'} {rdata_bytes}",
+        f"gguf {gguf} {gguf_bytes}",
     ]
     if rendered["share.map"].splitlines()[:3] != expected_head:
         raise ArtifactError("rendered share.map header mismatch")
@@ -206,27 +263,25 @@ def render_arm_ggml(root: Path, gguf: Path, state: Path, manifest: dict) -> None
             str(idx),
             str(rows),
             "1",
-            str(root_abs / rel),
+            str(root / rel),
             _parse_spec(files[rel], rel)[1],
         ]
         for idx, rows, rel in _PROGRAMS
     ]
-    progs, share_maps = [], []
-    for line in rendered["ggml-cpu.manifest"].splitlines():
-        parts = line.split()
-        if parts and parts[0] == "program":
-            progs.append(parts)
-        elif parts and parts[0] == "share_map":
-            share_maps.append(parts)
+    lines = rendered["ggml-cpu.manifest"].splitlines()
+    expected_header = [
+        MANIFEST_HEADER,
+        f"policy cpu-worker/v1 {manifest['workers']}",
+        "kv_layout llama",
+        f"capacity {manifest['context']}",
+        f"rdata {rdata_bytes} {rdata_sha}",
+        f"share_map {state / 'share.map'}",
+    ]
+    if lines[:len(expected_header)] != expected_header:
+        raise ArtifactError("rendered ggml-cpu.manifest header mismatch")
+    progs = [line.split() for line in lines[len(expected_header):] if line.startswith("program ")]
     if progs != expected_progs:
         raise ArtifactError("rendered ggml-cpu.manifest program lines mismatch")
-    if share_maps != [["share_map", str(state_abs / "share.map")]]:
-        raise ArtifactError("rendered ggml-cpu.manifest share_map line mismatch")
-    if not state.exists():
-        try:
-            state.mkdir(parents=True, mode=0o700)
-            os.chmod(state, 0o700)
-        except OSError as exc:
-            raise ArtifactError(f"failed creating state directory: {exc}") from exc
-    _write_private(state_abs / "share.map", rendered["share.map"])
-    _write_private(state_abs / "ggml-cpu.manifest", rendered["ggml-cpu.manifest"])
+    if any(not line.startswith(("program ", "arg ")) for line in lines[len(expected_header):]):
+        raise ArtifactError("unexpected record in rendered ggml-cpu.manifest")
+    return rendered

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import shutil
+import sys
 
 import pytest
 
@@ -17,3 +18,11 @@ def test_compiler_path(monkeypatch):
         flagmega.codegen.cpp.build.resolve_toolchain("cpu-aarch64").compiler
     )
     assert actual == cxx and actual.startswith("/")
+
+
+def test_explicit_relative_compiler_path(tmp_path, monkeypatch):
+    compiler = tmp_path / "local-cxx"
+    compiler.symlink_to(sys.executable)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FLAGMEGA_CPU_CXX", "./local-cxx")
+    assert flagmega.codegen.cpp.build.resolve_toolchain("cpu-aarch64").compiler == compiler

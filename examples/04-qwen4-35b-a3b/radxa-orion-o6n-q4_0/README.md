@@ -235,6 +235,8 @@ export FLAGMEGA_RT_LIBRARY="$RT_LIB"
 export FLAGMEGA_ARM_GGUF="$GGUF"
 export FLAGMEGA_ARM_MANIFEST_SHA256=16693fcf81993ac6edc62c3b20ee50ab575f44092a6b1aa5e73fee39d2a9f0a2
 
+python -m flagmega artifact verify "$IMAGE" --json
+
 taskset -c 0,1,6-11 python -m flagmega serve "$IMAGE" \
   --name armv9-cix-p1-q4-0 \
   --hardware armv9-cix-p1 \
@@ -242,6 +244,9 @@ taskset -c 0,1,6-11 python -m flagmega serve "$IMAGE" \
   --preload \
   -c 2048
 ```
+
+The compiled context holds up to 2048 tokens. `-c` can request a smaller context, and
+omitting it selects the compiled capacity.
 
 Verify inference against `/api/generate` on default port `11434`.
 
