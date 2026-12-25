@@ -397,11 +397,15 @@ class DirectCudaLaunchSession:
         self._attrs = attrs
         num_warps = int(getattr(metadata, "num_warps", 4))
         shared = int(getattr(metadata, "shared", 0))
+        target = getattr(metadata, "target", None)
+        warp_size = getattr(target, "warp_size", 32)
+        if not isinstance(warp_size, int) or warp_size not in (32, 64):
+            raise RuntimeContractError(f"Unsupported cubin warp size: {warp_size!r}")
         self._config = _CULaunchConfig(
             gridDimX=1,
             gridDimY=1,
             gridDimZ=1,
-            blockDimX=32 * num_warps,
+            blockDimX=warp_size * num_warps,
             blockDimY=1,
             blockDimZ=1,
             sharedMemBytes=shared,

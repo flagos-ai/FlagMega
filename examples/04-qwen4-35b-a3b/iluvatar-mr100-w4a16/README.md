@@ -72,6 +72,23 @@ for phase in decode prefill; do
 done
 ```
 
+#### Export a serve-only artifact on MR100
+
+For the default W4A16 path, capture the decode and prefill kernels on the target
+GPU and export the [MR100 serving format](https://huggingface.co/FlagRelease/Qwen4-35B-A3B-FlagMega/tree/illuvatar).
+Use a separate build directory for capture so the tuned benchmark inputs stay unchanged.
+
+```bash
+cp -a "$ARTIFACT" "$OUT_DIR/capture"
+flagmega artifact precompile-cubins "$OUT_DIR/capture" --device cuda:0 --json
+flagmega artifact export-serve "$OUT_DIR/capture" --output "$OUT_DIR/serve" --json
+```
+
+The serve directory contains the root manifest, `assets/cubins/{manifest.json,kernels.bin}`,
+`assets/rdata.bin` and the referenced host tables. CoreX uses 64 threads per warp.
+The runtime reads the warp size from the cubin metadata and launches directly without
+Triton JIT. The optional tuned libraries below are separate from this export.
+
 ### 2. Reproduce the inputs and build the native libraries
 
 The opt-in runtime requires the current artifact manifest SHA-256

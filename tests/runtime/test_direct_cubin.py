@@ -228,7 +228,8 @@ def test_cuda_launch_struct_abi_sizes():
     assert ctypes.sizeof(_CULaunchConfig) == 56
 
 
-def test_direct_cubin_loads_validates_and_launches_without_triton(tmp_path):
+@pytest.mark.parametrize("target, threads", [(None, 128), ({"backend": "corex", "arch": 71, "warp_size": 64}, 256)])
+def test_direct_cubin_loads_validates_and_launches_without_triton(tmp_path, target, threads):
     root_hash = "a" * 64
     bucket_hash = "b" * 64
     symbol = "flagmega_main_program_0"
@@ -251,6 +252,8 @@ def test_direct_cubin_loads_validates_and_launches_without_triton(tmp_path):
         "ptxas_spill_store_bytes": 0,
         "ptxas_spill_load_bytes": 0,
     }
+    if target is not None:
+        metadata["target"] = target
     _write_direct_bundle(
         tmp_path,
         root_hash=root_hash,
@@ -316,7 +319,7 @@ def test_direct_cubin_loads_validates_and_launches_without_triton(tmp_path):
             assert len(fake_lib.launches) == 1
             rec = fake_lib.launches[0]
             assert rec["grid"] == (4, 1, 1)
-            assert rec["block"] == (128, 1, 1)
+            assert rec["block"] == (threads, 1, 1)
             assert rec["shared"] == 65536
             assert rec["stream"] == 0x9990
             assert rec["attrs"] == [(6, 1)]  # PDL attribute
