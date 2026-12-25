@@ -62,6 +62,7 @@ def test_roles(build_model):
     assert build_model.ModelSpec.parse(_model(host_output=False, parts=["0-1"])).role(0) is None
 
 
+@pytest.mark.full_model
 @pytest.mark.parametrize("target", ["hexagon-v73", "hexagon-v81"])
 def test_tiny_qwen4_renders_and_splits_its_weights(build_model, qwen4_gguf, tmp_path, target):  # noqa: F811
     from flagmega.hosting.hexagon_provider import GgufFile
@@ -85,6 +86,7 @@ def test_tiny_qwen4_renders_and_splits_its_weights(build_model, qwen4_gguf, tmp_
         assert declared == len(chunk_files[part].read_text().splitlines()) - 1
 
 
+@pytest.mark.full_model
 def test_build_keeps_one_part_of_weights_on_disk(build_model, qwen4_gguf, tmp_path, monkeypatch):  # noqa: F811
     """The manifests do not depend on when the weight images are deleted, and a finished part is not built again."""
     import shutil
@@ -227,6 +229,7 @@ def test_build_keeps_one_part_of_weights_on_disk(build_model, qwen4_gguf, tmp_pa
     assert cli_main(["artifact", "verify", str(out / "prefill32-s0"), "--json"]) == 0
 
 
+@pytest.mark.full_model
 def test_build_repairs_cached_provider_files(qwen4_gguf, tmp_path, monkeypatch):  # noqa: F811
     import flagmega.codegen.cpp.build as cpp_build
 
@@ -363,6 +366,7 @@ def qwen35moe_gguf(tmp_path):
     return path
 
 
+@pytest.mark.full_model
 @pytest.mark.parametrize("target", ["hexagon-v73", "hexagon-v81"])
 @pytest.mark.parametrize("family,output", [("minicpm5_gguf", False), ("qwen35moe_gguf", True)])
 def test_ggml_decoder_models_render(build_model, request, tmp_path, monkeypatch, family, output, target):
@@ -379,6 +383,7 @@ def test_ggml_decoder_models_render(build_model, request, tmp_path, monkeypatch,
         assert "ftt/arch/hexagon/" in (tmp_path / name / "generated_kernels.cpp").read_text()
 
 
+@pytest.mark.full_model
 def test_cli_artifact_build_hexagon_entry_point(minicpm5_gguf, tmp_path, monkeypatch, capsys):
     """Public CLI `flagmega artifact build-hexagon` drives flagmega.hosting.hexagon_build.build."""
     import flagmega.codegen.cpp.build as cpp_build

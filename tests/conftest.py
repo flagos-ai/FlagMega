@@ -103,6 +103,7 @@ def _parse_shard(raw: str) -> tuple[int, int] | None:
     return index, total
 
 
+@pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
     backend = active_backend()
     for item in items:

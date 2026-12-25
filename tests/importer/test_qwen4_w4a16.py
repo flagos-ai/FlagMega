@@ -153,6 +153,7 @@ def test_cross_page_and_single_token_tail(native, length, limits):
     torch.testing.assert_close(runs[0][1], runs[1][1], rtol=.01, atol=.003)
 
 
+@pytest.mark.full_model
 def test_dual_bucket_gguf_public_cli(native, tmp_path, monkeypatch):
     import io
     import json

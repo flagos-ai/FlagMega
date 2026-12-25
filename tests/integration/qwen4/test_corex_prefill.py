@@ -89,6 +89,7 @@ def rdata_cache(tmp_path_factory):
     return tmp_path_factory.mktemp("corex_rdata_cache")
 
 
+@pytest.mark.full_model
 def test_compile_corex_w4a16(wide_gguf, rdata_cache, tmp_path, capsys):
     import json
 
@@ -375,6 +376,7 @@ def _collect_packed_projections_by_grid_k(artifact, bucket):
     return by_key
 
 
+@pytest.mark.full_model
 def test_compile_corex_w4a16_single_owner_qkvz_m_tiled(wide_gguf, rdata_cache, tmp_path, capsys):
     import json
 

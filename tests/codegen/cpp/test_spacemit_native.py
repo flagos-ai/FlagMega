@@ -348,6 +348,7 @@ int main() {
     subprocess.run([str(binary)], check=True)
 
 
+@pytest.mark.full_model
 def test_k3_loop1_kernel_suite(tmp_path, monkeypatch):
     import json
     import shutil
