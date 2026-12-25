@@ -225,7 +225,7 @@ flagmega artifact publish /path/to/k3-compiled-artifact \
   --min-vram-gb 32
 
 # On SpacemiT K3:
-FLAGMEGA_K3_GDN_FP16_STATE=1 flagmega serve FlagRelease/Qwen4-35B-A3B-FlagMega
+flagmega serve FlagRelease/Qwen4-35B-A3B-FlagMega
 ```
 
 ## Interactive chat CLI

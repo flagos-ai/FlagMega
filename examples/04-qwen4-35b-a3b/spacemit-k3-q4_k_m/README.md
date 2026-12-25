@@ -28,7 +28,7 @@ A verified 64K `flagmega.serve-artifact/v1` bundle (`assets/rdata.bin` + `assets
 
 ```sh
 # Terminal 1 (on SpacemiT K3): download, verify, and serve
-FLAGMEGA_K3_GDN_FP16_STATE=1 flagmega serve FlagRelease/Qwen4-35B-A3B-FlagMega
+flagmega serve FlagRelease/Qwen4-35B-A3B-FlagMega
 
 # Terminal 2: connect Claude Code directly to FlagMega on K3
 ANTHROPIC_BASE_URL=http://127.0.0.1:11434 \
@@ -153,10 +153,9 @@ flagmega artifact verify "$OUT_DIR" --json
 
 # 3. Benchmark warm pp512 / tg128 on SpacemiT K3 (PPL-verified 0.0423% delta vs canonical CPU llama.cpp;
 #    8.63 tok/s @d512, 8.79 tok/s @d64, 79.22 tok/s pp512)
-FLAGMEGA_K3_GDN_FP16_STATE=1 \
-  "$OUT_DIR/k3_runner" "$OUT_DIR" "<prompt-token-ids>" --steps 128 --runs 3 --warmup 1
+"$OUT_DIR/k3_runner" "$OUT_DIR" "<prompt-token-ids>" --steps 128 --runs 3 --warmup 1
 
 # 4. Serve directly via FlagMega's unified Ollama/OpenAI/Anthropic HTTP server on SpacemiT K3:
-FLAGMEGA_K3_GDN_FP16_STATE=1 flagmega serve "$OUT_DIR" \
+flagmega serve "$OUT_DIR" \
   --checkpoint "/mnt/nvme/models/ggml-org-Q4_K_M"
 ```

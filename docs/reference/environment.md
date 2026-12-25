@@ -57,7 +57,7 @@ capture and replay. `run()` submits kernels directly with freshly allocated outp
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `FLAGMEGA_K3_THREADS` | `16` (all cores) | Total worker thread count for the SpacemiT K3 heterogeneous X100/A100 runtime. |
-| `FLAGMEGA_K3_GDN_FP16_STATE` | `0` | Set `1` to store GDN recurrent state in FP16 (halving recurrent state DRAM traffic; PPL-verified for Qwen4-35B-A3B Q4_K_M). |
+| `FLAGMEGA_K3_GDN_FP16_STATE` | `1` | Stores GDN recurrent state in FP16 on SpacemiT K3 (`zvfh`), halving recurrent state DRAM traffic (PPL-verified for Qwen4-35B-A3B Q4_K_M). Set `0` to force strict FP32 GDN state. |
 | `FLAGMEGA_K3_MMAP_RDATA` | `0` | By default, K3 streams `assets/rdata.bin` into 2 MiB-aligned anonymous THP pages and evicts the file page cache per chunk. Set `1` to fall back to `MAP_PRIVATE` file `mmap`. |
 
 ## CPU test reproducibility
