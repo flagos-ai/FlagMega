@@ -144,7 +144,7 @@ class Qwen4MoeImporter:
     pack_dense_q6_k = False
 
     @staticmethod
-    def _parse_longctx_options(buckets, num_blocks, block_size, modelopt):
+    def _parse_longctx_options(buckets, num_blocks, block_size, modelopt, *, num_tokens):
         prefill_max_env = os.environ.get("FLAGMEGA_QWEN4_PREFILL_MAX_TOKENS")
         prefill_max = int(prefill_max_env) if prefill_max_env is not None else 2048
         if prefill_max < 2:
@@ -162,6 +162,11 @@ class Qwen4MoeImporter:
             num_blocks = max(num_blocks, (max_context + block_size - 1) // block_size)
         elif modelopt:
             num_blocks = max(num_blocks, (prefill_max + 64 + block_size - 1) // block_size)
+        capacity = num_blocks * block_size
+        if num_tokens > capacity:
+            raise ImporterError(
+                f"Qwen4 fixed token count {num_tokens} exceeds the KV cache capacity of {capacity} tokens."
+            )
         kv_quant = os.environ.get("FLAGMEGA_QWEN4_KV_QUANT") or None
         if kv_quant not in {None, "int8_g64"}:
             raise ImporterError(f"Unsupported FLAGMEGA_QWEN4_KV_QUANT {kv_quant!r}.")
@@ -208,7 +213,7 @@ class Qwen4MoeImporter:
         if num_tokens > 1:
             self.dflash_tap_layers = _dflash_tap_layers(self.checkpoint)
         self.prefill_max_tokens, num_blocks, self.kv_quant = self._parse_longctx_options(
-            buckets, num_blocks, block_size, modelopt,
+            buckets, num_blocks, block_size, modelopt, num_tokens=num_tokens,
         )
         self.tokens = DimVar("tokens", 1, self.prefill_max_tokens) if self.enable_prefill else num_tokens
         self.activation_dtype = DType.FLOAT32 if self.gguf else DType.BFLOAT16

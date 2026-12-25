@@ -155,7 +155,7 @@ flagmega import --model PATH [--revision REV] [--numerical-profile NAME]
 | `--no-shape-bucket` | off | Keep the full bounded dynamic interval. |
 | `--max-batched-tokens N` | 2048 for text decoders | Bound total input tokens in one call. A range list supplies its upper bound when this option is omitted. |
 | `--max-num-seqs N` | 64 for text decoders | Bound active sequences and selected logits rows. |
-| `--fixed-tokens N` | unset | Fixed tokens per call for static decode, speculative verify, or fixed-chunk prefill imports (`qwen4_moe` only). |
+| `--fixed-tokens N` | unset | Fixed tokens per call for static decode, speculative verify, or fixed-chunk prefill imports (`qwen4_moe` only; must fit in the KV cache). |
 | `--context-tokens N` | Model default | KV cache capacity in tokens (`qwen4_moe` only; must be a positive multiple of the KV block size, 256). |
 | `--qsa-query-block N` | 1 (exact per-row) | Opt-in QSA query block size for shared sparse-attention selection on prefill chunks (`qwen4_moe` only; must divide `--fixed-tokens`). |
 | `--entry NAME` | Model default | Select a named entry in a multi-entry module. |

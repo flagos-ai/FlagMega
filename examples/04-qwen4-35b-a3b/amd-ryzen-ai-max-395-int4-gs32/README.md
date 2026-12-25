@@ -41,7 +41,7 @@ python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/compile.py \
 
 ## Export Minimal Serve Artifact, Verify & Benchmark
 
-Export the four programs with one shared `assets/rdata_leading.bin`, verify the bundle, and run a 300-token prefill smoke check and three measured runs of the 16K/32K TTFT and decode workloads. The benchmark records the actual device, ROCm version, verified manifest digest, program IDs, and any checkpoint provenance recorded by every program.
+Export the four programs with one shared `assets/rdata_leading.bin`, verify the bundle, and run a 300-token prefill smoke check and three measured runs of the 16K/32K TTFT and decode workloads. The benchmark requires the four compiled bucket sizes and at least 32K of context. It records the actual device, ROCm version, verified manifest digest, program IDs, and any checkpoint provenance recorded by every program.
 
 ```bash
 # 1. Export deduplicated 4-bucket C++ serve bundle (11 files total)
@@ -111,7 +111,7 @@ From AMD's Day-0 blog ([Qwen4-35B-A3B on AMD Ryzen AI Max](https://www.amd.com/e
 ## Serve (Ollama / OpenAI API) & Publish
 
 ```bash
-# Start the server. On subsequent exports, choose a new --models-dir to avoid reusing a cached model.
+# Start the server and register this local bundle under the model name.
 python3 -m flagmega serve "$OUT_ROOT/serve-bundle" \
   --checkpoint "$CHECKPOINT" \
   --models-dir "$OUT_ROOT/serve-models" \

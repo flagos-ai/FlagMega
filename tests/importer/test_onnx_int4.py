@@ -251,3 +251,18 @@ def test_public_cli_import_supports_amd_qwen4_onnx_profile_and_rejects_incompati
     assert flagmega_cli.main([
         "import", "--model", str(bad), "--context-tokens", "256", "--output", str(tmp_path / "bad.py"), "--json",
     ]) != 0
+
+
+def test_public_cli_import_rejects_a_fixed_step_larger_than_the_cache(tmp_path, capsys):
+    from flagmega import cli as flagmega_cli
+
+    checkpoint = tmp_path / "qwen4-onnx"
+    _build_synthetic_qwen4_onnx(checkpoint)
+    output = tmp_path / "oversized.py"
+    assert flagmega_cli.main([
+        "import", "--model", str(checkpoint), "--full-model",
+        "--fixed-tokens", "512", "--context-tokens", "256",
+        "--output", str(output), "--json",
+    ]) != 0
+    assert "exceeds the KV cache capacity" in capsys.readouterr().out
+    assert not output.exists()

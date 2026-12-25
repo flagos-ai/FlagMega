@@ -63,6 +63,8 @@ def _run_benchmark(
     if (manifest.get("schema") != SERVE_ARTIFACT_SCHEMA or manifest.get("target") != "amd-gfx1151"
             or manifest.get("codegen_backend") != "cpp" or not manifest.get("programs")):
         raise ValueError("The benchmark requires an amd-gfx1151 C++ serve bundle with fixed-token programs.")
+    if sorted(p["tokens"] for p in manifest["programs"]) != [1, 256, 1024, 4096]:
+        raise ValueError("The benchmark requires fixed-token programs of sizes 1, 256, 1024, and 4096.")
     device = torch.device(device)
     if device.type != "cuda" or not torch.version.hip:
         raise ValueError("The benchmark requires a ROCm PyTorch device (for example, cuda:0).")
@@ -74,6 +76,8 @@ def _run_benchmark(
     try:
         if manifest != backend.model.manifest:
             raise RuntimeError("The serve bundle manifest changed while loading it.")
+        if backend.capacity < 32768:
+            raise ValueError("The benchmark requires at least a 32768-token context.")
         prompt_16 = [151644, 872, 198, 9707, 11, 1265, 374, 264, 1296, 13, 151645, 198, 151644, 77091, 198, 198]
         prompt_300 = [151644, 872, 198] + ([9707, 11, 1265, 374, 264, 1296] * 49)[:292] + [151645, 198, 151644, 77091, 198]
 

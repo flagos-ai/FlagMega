@@ -54,14 +54,16 @@ def test_amd_benchmark_records_loaded_artifact_and_selected_device(tmp_path, mon
     manifest = {
         "schema": "flagmega.serve-artifact/v1", "target": "amd-gfx1151", "codegen_backend": "cpp",
         "shared_leading_rdata": {"nbytes": 4096},
-        "programs": [{"id": "s1", "serve_ir": {"metadata": {}}},
-                     {"id": "s256", "serve_ir": {"metadata": {}}}],
+        "programs": [
+            {"id": f"s{tokens}", "tokens": tokens, "serve_ir": {"metadata": {}}}
+            for tokens in (1, 256, 1024, 4096)
+        ],
     }
     payload = json.dumps(manifest).encode()
     (tmp_path / "artifact.json").write_bytes(payload)
     fake_device = SimpleNamespace(name="AMD test device", total_memory=2**36, multi_processor_count=36)
     backend = SimpleNamespace(
-        model=SimpleNamespace(manifest=manifest), logits=torch.zeros(1),
+        model=SimpleNamespace(manifest=manifest), logits=torch.zeros(1), capacity=32768,
         reset=lambda: None, prefill=lambda _: None, sample=lambda: 1, append=lambda _: None, close=lambda: None,
     )
     devices = []
@@ -73,7 +75,7 @@ def test_amd_benchmark_records_loaded_artifact_and_selected_device(tmp_path, mon
     result = benchmark["_run_benchmark"](tmp_path, device="cuda:1", runs=2, compiled_revision="fixture-revision")
 
     assert result["artifact_manifest_sha256"] == sha256(payload).hexdigest()
-    assert result["programs"] == ["s1", "s256"]
+    assert result["programs"] == ["s1", "s256", "s1024", "s4096"]
     assert result["shared_leading_bytes"] == 4096
     assert result["checkpoint"] is None
     assert result["hardware"] == {
@@ -82,3 +84,12 @@ def test_amd_benchmark_records_loaded_artifact_and_selected_device(tmp_path, mon
     }
     assert result["software"]["rocm_hip"] == "7.3.0-test"
     assert devices and set(devices) == {"cuda:1"}
+
+    backend.capacity = 16384
+    with pytest.raises(ValueError, match="32768-token context"):
+        benchmark["_run_benchmark"](tmp_path, device="cuda:1", runs=2, compiled_revision="fixture-revision")
+    backend.capacity = 32768
+    manifest["programs"].pop()
+    (tmp_path / "artifact.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="fixed-token programs of sizes"):
+        benchmark["_run_benchmark"](tmp_path, device="cuda:1", runs=2, compiled_revision="fixture-revision")

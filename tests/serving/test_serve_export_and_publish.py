@@ -406,6 +406,44 @@ def test_verify_and_publish_cpp_multi_program_serve_bundle(cpp_serve_bundle):
         verify_artifact_directory(root, strict_full_verify=False)
 
 
+def test_serve_explicit_cpp_bundle_replaces_registered_alias(tmp_path, cpp_serve_bundle, monkeypatch):
+    from shutil import copytree
+
+    from flagmega import cli
+    from flagmega.serving import server
+    from flagmega.serving.hardware import resolve_hardware
+    from flagmega.serving.store import ModelStore
+
+    old, manifest = cpp_serve_bundle
+    _add_host_embedding(manifest, old)
+    (old / "artifact.json").write_text(json.dumps(manifest), encoding="utf-8")
+    new = tmp_path / "new-bundle"
+    copytree(old, new)
+    store = ModelStore(tmp_path / "models")
+    profile = resolve_hardware(hardware="amd-ryzen-ai-max-395")
+    store.register_local(old, name="qwen4-amd", profile=profile)
+    served_paths = []
+
+    class _Server:
+        def __init__(self, address, manager, *, default_model):
+            self.server_address = address
+            served_paths.append(manager.store.get_model(default_model).artifact_dir)
+
+        def serve_forever(self):
+            pass
+
+        def server_close(self):
+            pass
+
+    monkeypatch.setattr(server, "OllamaServer", _Server)
+    assert cli.main([
+        "serve", str(new), "--hardware", profile.hardware, "--models-dir", str(store.root),
+        "--name", "qwen4-amd", "--no-preload",
+    ]) == 0
+    assert served_paths == [new]
+    assert store.get_model("qwen4-amd").artifact_dir == new
+
+
 def test_export_serve_extends_json_bundle_with_compiled_metadata(tmp_path, cpp_serve_bundle, monkeypatch, capsys):
     from copy import deepcopy
 
@@ -1019,6 +1057,7 @@ def test_cpp_bundle_runtime_uses_weakrefs_and_propagates_capture_graph():
     from dataclasses import dataclass
     import gc
     from types import SimpleNamespace
+    from flagmega.errors import RuntimeContractError
     from flagmega.runtime.programs.cpp_bundle_runtime import HostStagedCppBundleRuntime
 
     @dataclass
@@ -1037,6 +1076,7 @@ def test_cpp_bundle_runtime_uses_weakrefs_and_propagates_capture_graph():
 
     class _FakeDecode:
         _capacity = 256
+        _config = {"vocab_size": 32}
         device = "cpu"
         resource_report = None
 
@@ -1054,6 +1094,17 @@ def test_cpp_bundle_runtime_uses_weakrefs_and_propagates_capture_graph():
     assert id(st) in rt._decode_history_base
     rt.prefill_into(None, None, [7, 8], st, capture_graph=False)
     assert calls == [(False, 7), (False, 8)]
+    calls.clear()
+    st.length = 255
+    with pytest.raises(RuntimeContractError, match="cache capacity"):
+        rt.prefill_into(None, None, [7, 8], st)
+    assert not calls
+    assert st.length == 255
+    st.length = 0
+    for bad_token in (True, 1.5, -1, 32):
+        with pytest.raises(RuntimeContractError, match="valid token IDs"):
+            rt.prefill_into(None, None, [7, bad_token], st)
+        assert not calls
     del st
     gc.collect()
     assert len(rt._decode_history_base) == 0

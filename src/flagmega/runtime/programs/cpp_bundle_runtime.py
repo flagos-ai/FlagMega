@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from flagmega.errors import ArtifactError
+from flagmega.errors import ArtifactError, RuntimeContractError
 from flagmega.runtime.core.device_backend import synchronize_device
 from flagmega.runtime.entries.tensor_abi import _torch
 
@@ -186,11 +186,16 @@ class HostStagedCppBundleRuntime:
         *,
         capture_graph: bool = True,
     ) -> None:
-        torch = _torch()
-        token_list = [int(tok) for tok in tokens]
+        token_list = list(tokens)
         total = len(token_list)
         if total == 0:
             return
+        vocab_size = self._decode._config["vocab_size"]
+        if any(type(token) is not int or not 0 <= token < vocab_size for token in token_list):
+            raise RuntimeContractError("Host prefill requires valid token IDs.")
+        if state.length + total > self._capacity:
+            raise RuntimeContractError("Host prefill exceeds artifact cache capacity.")
+        torch = _torch()
         base_a, base_b = self._history_base_for(state)
         smallest = self._prefill[-1][0] if self._prefill else 0
 
