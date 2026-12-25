@@ -18,6 +18,7 @@ import shutil
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from importlib.resources import files as package_files
 from math import prod
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,6 +47,7 @@ from flagmega.ir.types import data_type_from_data
 from flagmega.ir.types.distributed_type import placement_from_data, sbp_from_data
 
 SERVE_ARTIFACT_SCHEMA = "flagmega.serve-artifact/v1"
+_NVFP4_HOST_SOURCE = "assets/host_kernels/cpu_nvfp4_experts.c"
 _COPY_CHUNK_BYTES = 8 * 1024 * 1024
 
 _SERVE_IR_METADATA_KEYS = (
@@ -75,6 +77,7 @@ _SERVE_IR_METADATA_KEYS = (
     "rollback_slots",
     "prefill_kept_rows",
     "dflash_tap_layers",
+    "speculative_state_abi",
     "ple_layer_ids",
     "shape_bucket_binding",
     "kv_cache_config",
@@ -101,6 +104,9 @@ _SERVE_KERNEL_FIELDS = (
     "stream_index",
     "fork_gather",
     "join_gather",
+    "publish_gather_inputs",
+    "fork_shared",
+    "join_shared",
     "task_owner_partition",
     "expert_cache_phase",
     "expert_projection_phase",
@@ -617,6 +623,8 @@ def _strip_codegen_for_serve(
         result["external_writes"] = list(runtime_facts["external_writes"])
     if runtime_facts.get("bank_graph_split_plan") is not None:
         result["bank_graph_split_plan"] = runtime_facts["bank_graph_split_plan"]
+    if runtime_facts.get("compact_cpu_bindings"):
+        result["compact_cpu_bindings"] = runtime_facts["compact_cpu_bindings"]
     return result
 
 
@@ -867,6 +875,14 @@ def write_serve_artifact(
         for shared_key in ("expert_bank", "host_staging"):
             if shared_key in source_manifest and source_manifest[shared_key] is not None:
                 out_manifest[shared_key] = source_manifest[shared_key]
+        bank = anchor_module.metadata.get("expert_bank") or source_manifest.get("expert_bank")
+        if isinstance(bank, Mapping) and bank.get("nvfp4") is not None and bank.get("cold_bytes", 0) > 0:
+            source = package_files("flagmega.runtime.backends.triton").joinpath("cpu_nvfp4_experts.c")
+            destination = stage_dir / _NVFP4_HOST_SOURCE
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(source.read_bytes())
+            files[_NVFP4_HOST_SOURCE] = {"nbytes": destination.stat().st_size, "sha256": hash_file(destination)}
+            out_manifest["host_kernels"] = {"nvfp4_experts": _NVFP4_HOST_SOURCE}
 
         if multi_bucket_package is not None:
             out_manifest["anchor_bucket_id"] = str(source_manifest["anchor_bucket_id"])
@@ -892,6 +908,7 @@ def write_serve_artifact(
                         "semantic_hash": str(bm["semantic_hash"]),
                         "launch_contract_sha256": str(bm.get("launch_contract_sha256") or ""),
                         "execution_mode": str(bm["execution_mode"]),
+                        **({"role": bm["role"]} if "role" in bm else {}),
                         "ranges": bm["ranges"],
                         "dim_bounds": bm["dim_bounds"],
                         "fix_var_map": bm["fix_var_map"],
@@ -1455,7 +1472,7 @@ def verify_serve_file_entries(
             or rel_path.endswith(".so")
             or rel_path == "assets/cubins/manifest.json"
         )
-        if must_hash and not trust_verified:
+        if rel_path == _NVFP4_HOST_SOURCE or (must_hash and not trust_verified):
             expected_sha = str(desc["sha256"]).strip().lower()
             actual_sha = hash_file(target).lower()
             if actual_sha != expected_sha:
@@ -1463,7 +1480,6 @@ def verify_serve_file_entries(
                     f"SHA-256 digest mismatch for serve artifact file {rel_path!r}: "
                     f"expected {expected_sha}, got {actual_sha}."
                 )
-
 
 
 def _verify_serve_cpp_libraries(root: Path, manifest: Mapping[str, Any], files: Mapping[str, Any]) -> None:
@@ -1507,7 +1523,8 @@ def _build_serve_buckets(
                 index=int(b_data["index"]),
                 ranges=ranges,
                 fix_var_map={str(k): int(v) for k, v in b_data.get("fix_var_map", {}).items()},
-                is_static_point=bool(b_data.get("is_static_point", False)),
+                execution_mode=b_data["execution_mode"],
+                role=b_data.get("role"),
             )
         verified_buckets.append(VerifiedBucket(spec=spec, manifest=dict(b_data), module=ir_proxy, package=None))
         if bid == manifest.get("anchor_bucket_id"):
@@ -1771,6 +1788,20 @@ def _verify_cpp_serve_layout(root, manifest, files):
     return dict(manifest), anchor, package
 
 
+def _cpp_always_hash_libraries(manifest: Mapping[str, Any]) -> frozenset[str]:
+    always_hash_set: set[str] = set()
+    top_codegen = manifest.get("codegen")
+    if isinstance(top_codegen, Mapping) and isinstance(top_codegen.get("library"), str):
+        always_hash_set.add(top_codegen["library"])
+    raw_programs = manifest.get("programs")
+    if isinstance(raw_programs, Sequence) and not isinstance(raw_programs, (str, bytes)):
+        for prog in raw_programs:
+            p_cg = prog.get("codegen") if isinstance(prog, Mapping) else None
+            if isinstance(p_cg, Mapping) and isinstance(p_cg.get("library"), str):
+                always_hash_set.add(p_cg["library"])
+    return frozenset(always_hash_set)
+
+
 def verify_serve_artifact(
     artifact_dir: str | Path,
     *,
@@ -1793,18 +1824,12 @@ def verify_serve_artifact(
     if not isinstance(files, Mapping) or not files:
         raise ArtifactError("Serve artifact manifest is missing its verified files table.")
     try:
+        if "host_kernels" in manifest and (
+            manifest["host_kernels"] != {"nvfp4_experts": _NVFP4_HOST_SOURCE} or _NVFP4_HOST_SOURCE not in files
+        ):
+            raise ArtifactError("Serve artifact NVFP4 host kernel must refer to its verified source file.")
         backend = str(manifest.get("codegen_backend") or "triton")
-        always_hash_set: set[str] = set()
-        if backend == "cpp":
-            top_codegen = manifest.get("codegen")
-            if isinstance(top_codegen, Mapping) and isinstance(top_codegen.get("library"), str):
-                always_hash_set.add(top_codegen["library"])
-            raw_programs = manifest.get("programs")
-            if isinstance(raw_programs, Sequence) and not isinstance(raw_programs, (str, bytes)):
-                for prog in raw_programs:
-                    p_cg = prog.get("codegen") if isinstance(prog, Mapping) else None
-                    if isinstance(p_cg, Mapping) and isinstance(p_cg.get("library"), str):
-                        always_hash_set.add(p_cg["library"])
+        always_hash = _cpp_always_hash_libraries(manifest) if backend == "cpp" else frozenset()
         required_files = (
             ("assets/cubins/manifest.json", "assets/cubins/kernels.bin") if backend != "cpp" else ()
         )
@@ -1813,7 +1838,7 @@ def verify_serve_artifact(
             files,
             verify_payloads=verify_payloads,
             trust_verified=trust_verified,
-            always_hash=frozenset(always_hash_set),
+            always_hash=always_hash,
             required_files=required_files,
         )
 

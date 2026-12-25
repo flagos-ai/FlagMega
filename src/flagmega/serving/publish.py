@@ -208,7 +208,7 @@ def precompile_artifact_cubins(
         try:
             # Exercise decode and every prefill bucket so all kernel specializations are captured.
             backend.append(0)
-            runtime = getattr(backend, "runtime", None)
+            runtime = getattr(backend, "runtime", None) or getattr(backend, "model", None)
             prefill_ids = getattr(runtime, "_prefill_bucket_ids", None)
             descriptors = getattr(runtime, "_descriptors", None)
             if prefill_ids and isinstance(descriptors, Mapping):

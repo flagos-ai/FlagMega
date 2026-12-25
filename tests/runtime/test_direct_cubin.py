@@ -80,7 +80,7 @@ class _FakeCudaLib:
         self.func_attrs_set: list[tuple[int, int]] = []
         self.cache_configs: list[int] = []
         self.launches: list[dict[str, object]] = []
-        self._has_ctx = False
+        self._context = 0
 
         self.cuCtxGetCurrent = self._wrap(self._cuCtxGetCurrent)
         self.cuDevicePrimaryCtxRetain = self._wrap(self._cuDevicePrimaryCtxRetain)
@@ -106,7 +106,7 @@ class _FakeCudaLib:
         return _Fn()
 
     def _cuCtxGetCurrent(self, out_ptr):
-        out_ptr._obj.value = 0x1000 if self._has_ctx else 0
+        out_ptr._obj.value = self._context
         return 0
 
     def _cuDevicePrimaryCtxRetain(self, out_ptr, device):
@@ -114,7 +114,7 @@ class _FakeCudaLib:
         return 0
 
     def _cuCtxSetCurrent(self, ctx):
-        self._has_ctx = bool(ctx.value)
+        self._context = ctx.value
         return 0
 
     def _cuModuleLoadData(self, mod_out, data_ptr):
@@ -394,3 +394,32 @@ def test_direct_cubin_rejects_tampered_blob(tmp_path):
             bundle.load_compiled(proxies[0], args, launch_opts, device="cuda:0")
     finally:
         bundle.close()
+
+
+
+def test_direct_cubin_reuses_one_module_per_digest_inside_a_context():
+    from hashlib import sha256
+
+    from flagmega.runtime.hal.nvidia.direct_cubin import DirectCudaCompiledKernel
+
+    library = _FakeCudaLib()
+    driver = DirectCudaDriver(library)
+    binary = b"cubin containing two functions"
+
+    def load(name):
+        return DirectCudaCompiledKernel(
+            cubin_bytes=binary, cubin_sha256=sha256(binary).hexdigest(), metadata={"name": name},
+            params=(), pointer_alignments={}, driver=driver,
+        ).run
+
+    first = load("first")
+    second = load("second")
+    assert first.module == second.module
+    assert first.function != second.function
+    assert load("first").function == first.function
+    assert len(library.loaded_modules) == 1
+    assert library.loaded_functions == ["first", "second"]
+
+    library._context += 1
+    assert load("first").module != first.module
+    assert len(library.loaded_modules) == 2
