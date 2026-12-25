@@ -259,3 +259,4 @@ extern "C" int flagmega_k3_launch(void **arguments, LaunchContext *context, int 
 }
 extern "C" int flagmega_argument_count() { return {{ native_runner.arguments | length }}; }
 extern "C" int flagmega_abi_version() { return 1; }
+extern "C" void *flagmega_k3_shared_pool() { return &ftt::arch::thread_pool(); }

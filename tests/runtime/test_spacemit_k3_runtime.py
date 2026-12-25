@@ -469,3 +469,39 @@ def test_spacemit_k3_export_serve_and_publish_dry_run(tmp_path, monkeypatch):
     assert pub.variant_id == "spacemit-k3-q4-k-m"
     assert pub.branch == "spacemit-k3-q4-k-m"
     assert pub.target == "spacemit-k3"
+
+
+def test_spacemit_k3_runtime_registers_shared_pool_pointer(tmp_path, monkeypatch):
+    """Compiled K3 libraries export flagmega_k3_shared_pool and expose it on _SHARED_POOL_REQUEST."""
+    import torch
+
+    from flagmega.runtime.backends.cpp.platforms.spacemit.k3 import runtime as k3_runtime
+
+    if shutil.which("c++") is None and shutil.which("g++") is None and shutil.which("clang++") is None:
+        pytest.skip("requires a C++ compiler")
+    _patch_host_k3_builder(monkeypatch)
+
+    builder = ir.IRBuilder(dialect="high_level", stage="imported")
+    x = builder.var("x", ir.tensor_type("float32", (4,)))
+    w = builder.weight("w", ir.tensor_type("float32", (4,)), key="w", source="memory")
+    with construction_scope(builder):
+        y = ir.F.math.add(x, w)
+    builder.function("main", (x,), (y,))
+    module = builder.build(entry="main")
+    ckpt = _make_storage({"w": torch.ones(4, dtype=torch.float32)})
+    artifact_dir = tmp_path / "k3-shared-pool"
+    _compile_k3_artifact(module, artifact_dir, checkpoint=ckpt)
+
+    rt = load_runtime(artifact_dir)
+    try:
+        rt.load(device="cpu")
+        x_in = torch.zeros(4, dtype=torch.float32)
+        out = torch.empty(4, dtype=torch.float32)
+        rt.prepare(x_in)
+        rt.run_into(out, x_in)
+        assert k3_runtime._SHARED_POOL_PTR != 0
+        assert rt._launch_context is not None
+        assert int(rt._launch_context.resolve(None, k3_runtime._SHARED_POOL_REQUEST)) == k3_runtime._SHARED_POOL_PTR
+    finally:
+        rt.close()
+

@@ -307,3 +307,29 @@ def test_routed_banks_keep_token_routes_separate():
     })
     expected = torch.nn.functional.silu(torch.tensor([[1.0], [4.0]])) * torch.tensor([[1.0], [4.0]])
     torch.testing.assert_close(result, expected)
+
+
+def test_k3_pack_weights_preserves_output_lanes_on_q8_block_scaled_matmul():
+    from flagmega.targets.spacemit.k3.passes.pack_weights import pack_k3_weights
+
+    class Q8VectorOut(ir.Module):
+        def forward(self):
+            x = self.input("x", ir.tensor_type("float32", (1, 2048)))
+            w = self.weight("v_proj", ir.tensor_type("uint8", (512, 2176)), source="memory", key="v_proj")
+            scale = ir.F.builtin.splat_const(ir.tensor_type("float32", (512, 64)), 1.0)
+            y = ir.F.math.block_scaled_matmul(
+                x, w, scale,
+                weight_block_n=1, weight_block_k=32, weight_encoding="Q8_0",
+                activation_quantization="q8_0_rne_f32", output_lanes=(8,),
+            )
+            self.function("main", (x,), (y,))
+
+    module = ir.verify_module(Q8VectorOut(dialect="high_level", stage="imported", entry="main").build())
+    packed = ir.verify_module(pack_k3_weights(module))
+    packed_ops = [n for n in packed.nodes if n.op == "spacemit_k3.packed_block_scaled_matmul"]
+    assert len(packed_ops) == 1
+    node = packed_ops[0]
+    assert node.attrs["panel_kind"] == "q8_panel_v2"
+    assert node.attrs["output_lanes"] == (8,)
+    assert node.type == ir.tensor_type(ir.VectorType(ir.DType.FLOAT32, (8,)), (1, 64))
+

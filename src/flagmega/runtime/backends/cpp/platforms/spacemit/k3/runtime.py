@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 from pathlib import Path
 
 from flagmega.artifacts.manifest import resolve_artifact_path
@@ -13,6 +14,11 @@ from flagmega.runtime.programs.call_graph_runtime import BaseCallGraphRuntime
 
 _SHARED_POOL_REQUEST = (1 << 64) - 1
 _EXPECTED_ABI_VERSION = 1
+_MADV_HUGEPAGE = 14
+_HUGE_PAGE_MIN_BYTES = 2 * 1024 * 1024
+_SHARED_POOL_PTR: int = 0
+_SHARED_POOL_OWNER: object | None = None
+_LIBC: ctypes.CDLL | None = None
 _RESOLVE_CALLBACK = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64)
 _SCALAR_CTYPES = {
     "bool": ctypes.c_bool,
@@ -70,6 +76,23 @@ class _SpacemitK3Library:
         self._launch = launch_fn
         self.abi_version = abi_version
         self.argument_count = argument_count
+        self._register_shared_pool(library)
+
+    @staticmethod
+    def _register_shared_pool(library: ctypes.CDLL) -> None:
+        global _SHARED_POOL_PTR, _SHARED_POOL_OWNER
+        if _SHARED_POOL_PTR:
+            return
+        pool_fn = getattr(library, "flagmega_k3_shared_pool", None)
+        if pool_fn is None:
+            return
+        pool_fn.argtypes = []
+        pool_fn.restype = ctypes.c_void_p
+        ptr = pool_fn()
+        if ptr:
+            _SHARED_POOL_PTR = int(ptr)
+            # Keep the owning shared library alive for the lifetime of the shared pool pointer.
+            _SHARED_POOL_OWNER = library
 
     def launch(self, pointers: tuple[ctypes.c_void_p, ...], context: _LaunchContext, dim_tokens: int) -> None:
         arg_array = (ctypes.c_void_p * len(pointers))(*pointers) if pointers else None
@@ -78,6 +101,21 @@ class _SpacemitK3Library:
             raise RuntimeContractError(
                 f"SpacemiT K3 native launch failed with status {status} at operator {context.ordinal}."
             )
+
+
+def _advise_huge_pages(address: int, nbytes: int) -> None:
+    global _LIBC
+    if sys.platform != "linux" or not address or nbytes < _HUGE_PAGE_MIN_BYTES:
+        return
+    try:
+        if _LIBC is None:
+            libc = ctypes.CDLL("libc.so.6")
+            libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+            libc.madvise.restype = ctypes.c_int
+            _LIBC = libc
+        _LIBC.madvise(ctypes.c_void_p(address), ctypes.c_size_t(nbytes), _MADV_HUGEPAGE)
+    except (OSError, AttributeError):
+        return
 
 
 def _tensor_pointer(value: object) -> int:
@@ -142,11 +180,12 @@ class SpacemitK3CallGraphRuntime(BaseCallGraphRuntime):
                 tensor = self._pool_values[str(pool["name"])]
                 rdata_base = int(tensor.data_ptr())
                 rdata_nbytes = int(tensor.numel() * tensor.element_size())
+                _advise_huge_pages(rdata_base, rdata_nbytes)
                 break
 
         def _resolve(_user, offset: int) -> int:
             if offset == _SHARED_POOL_REQUEST:
-                return 0
+                return _SHARED_POOL_PTR
             if offset >= rdata_nbytes:
                 return 0
             return rdata_base + offset

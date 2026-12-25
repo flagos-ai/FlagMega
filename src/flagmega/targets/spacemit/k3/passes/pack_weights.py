@@ -228,7 +228,7 @@ class _K3Packer:
         encoding = node.attrs.get("weight_encoding")
         if (has_ops(node.attrs) or encoding not in ("Q4_K", "Q8_0")
                 or node.attrs.get("paired_swiglu") or node.attrs.get("int8_plane_screen")
-                or node.attrs.get("output_lanes") or node.attrs.get("output_data_type") not in (None, "float32")):
+                or node.attrs.get("output_data_type") not in (None, "float32")):
             return None
         a_node, w_node = self.node_map[node.inputs[0]], self.node_map[node.inputs[1]]
         a_tensor, w_tensor = tensor_of(a_node.type), tensor_of(w_node.type)
@@ -244,14 +244,18 @@ class _K3Packer:
             return None
         kind = "q4_panel_v2" if encoding == "Q4_K" else select_q8_panel_kind(rows, stride)
         packed = self.emit_pack(w_node, kind)
+        attrs: dict[str, object] = {
+            "weight_encoding": encoding,
+            "activation_quantization": node.attrs.get("activation_quantization", "ggml_q8_1"),
+            "weight_shape": (rows, stride),
+            "panel_kind": kind,
+        }
+        output_lanes = node.attrs.get("output_lanes")
+        if output_lanes:
+            attrs["output_lanes"] = tuple(output_lanes)
         return _make_node(
             node.id, "spacemit_k3.packed_block_scaled_matmul", (a_node, packed),
-            {
-                "weight_encoding": encoding,
-                "activation_quantization": node.attrs.get("activation_quantization", "ggml_q8_1"),
-                "weight_shape": (rows, stride),
-                "panel_kind": kind,
-            },
+            attrs,
             metadata=_strip_candidate_metadata(node),
         )
 
