@@ -23,6 +23,9 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 #if defined(__CUDA_ARCH__)
             const float rope_cos_product = __fmul_rn(rope_value, rope_cos);
             const float rope_sin_product = __fmul_rn(rope_rotated, rope_sin);
+#elif defined(FTT_ARCH_HEXAGON)
+            const float rope_cos_product = rope_value * rope_cos;
+            const float rope_sin_product = rope_rotated * rope_sin;
 #else
             const volatile float rope_cos_product = rope_value * rope_cos;
             const volatile float rope_sin_product = rope_rotated * rope_sin;

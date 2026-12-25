@@ -52,9 +52,11 @@ from .matmul.partial_rms_packed_dense_matmul_glu import PartialRmsPackedDenseMat
 from .matmul.rms_packed_dense_matmul_glu import RmsPackedDenseMatmulGluCandidateProvider
 from .matmul.split_k_dense_glu import SplitKDenseGluCandidateProvider
 from .moe.fp32_router_logits import Fp32RouterLogitsCandidateProvider
+from .moe.group_routes import GroupRoutesCandidateProvider
 from .moe.quantized_decode import QuantizedMoeDecodeCandidateProvider
 from .moe.routed_bank_down import RoutedBankDownCandidateProvider
 from .moe.routed_bank_gate_up import RoutedBankGateUpCandidateProvider
+from .moe.routed_experts import RoutedExpertsCandidateProvider
 from .moe.sparse_experts import SparseExpertsCandidateProvider
 from .norm.add_norm_stats import AddNormStatsCandidateProvider
 from .norm.gather_reduce_add_norm_apply import (
@@ -73,6 +75,7 @@ from .recurrent.delta_rule import DeltaRuleCandidateProvider
 from .recurrent.hc_gate_scale import HcGateScaleCandidateProvider
 from .recurrent.ple import PlePrefillCandidateProvider
 from .recurrent.ple_convolution import PleCandidateProvider
+from .residual.token_rows import TokenRowsCandidateProvider
 from .tensor.static_tensor import StaticTensorCandidateProvider
 from .tensor.tensor_transform import TensorTransformCandidateProvider
 
@@ -107,6 +110,8 @@ def default_triton_candidate_registry(
             GatedBlockFp8CandidateProvider(),
             HcPreCandidateProvider(),
             HyperInjectCandidateProvider(),
+            TokenRowsCandidateProvider(),
+            GroupRoutesCandidateProvider(),
             SwigluBlockScaledMatMulCandidateProvider(),
             GatedResidualInjectCandidateProvider(),
             InterleavedProjectionCandidateProvider(),
@@ -118,6 +123,7 @@ def default_triton_candidate_registry(
             SplitKDenseGluCandidateProvider(),
             EmbeddingCandidateProvider(),
             GreedySampleCandidateProvider(),
+            RoutedExpertsCandidateProvider(),
             RmsNormCandidateProvider(),
             norm_stats_provider or NormStatsCandidateProvider(),
             norm_apply_provider or NormApplyCandidateProvider(),
@@ -166,6 +172,7 @@ __all__ = [
     "EmbeddingCandidateProvider",
     "GdnCandidateProvider",
     "GreedySampleCandidateProvider",
+    "RoutedExpertsCandidateProvider",
     "MatmulGluCandidateProvider",
     "MhcCandidateProvider",
     "HcGateScaleCandidateProvider",

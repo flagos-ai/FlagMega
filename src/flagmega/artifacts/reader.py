@@ -49,7 +49,10 @@ from flagmega.artifacts.multi_bucket import (
     verify_shared_staging_requests,
 )
 from flagmega.artifacts.program_sources import verify_program_source_sections
-from flagmega.artifacts.rdata import RDATA_COMPOSITE_DIGEST_KINDS, verify_rdata
+from flagmega.artifacts.rdata import (
+    RDATA_COMPOSITE_DIGEST_KINDS,
+    verify_rdata,
+)
 from flagmega.artifacts.source_layout import SOURCE_LAYOUT_DIGEST, strict_json_loads, verify_expert_bank_assets
 from flagmega.artifacts.triton_source import verify_triton_source
 from flagmega.contracts.codegen import CodegenBackend
@@ -144,10 +147,14 @@ def _verify_codegen_artifact(artifact, manifest, module, backend_name, sections)
         raise ArtifactError("Readonly layout section requires the Triton codegen backend.")
     records = verify_program_source_sections(codegen, sections, supported=backend_name == "triton")
     if backend_name == "cpp":
-        require_sections(sections, {"codegen.library": "codegen.cpp-library/v1"})
-        library = sections["codegen.library"]
-        if codegen.get("library") != library.path or codegen.get("library_sha256") != library.sha256:
-            raise ArtifactError("Artifact codegen descriptor does not match its built library section.")
+        if codegen.get("library") is None:
+            if "codegen.library" in sections or codegen.get("library_sha256") is not None:
+                raise ArtifactError("Source-only C++ artifact must not carry a library section.")
+        else:
+            require_sections(sections, {"codegen.library": "codegen.cpp-library/v1"})
+            library = sections["codegen.library"]
+            if codegen.get("library") != library.path or codegen.get("library_sha256") != library.sha256:
+                raise ArtifactError("Artifact codegen descriptor does not match its built library section.")
     if any("q8_schedule" in scope for scope in (manifest.get("metadata", {}), module.metadata, codegen)):
         schedule = plain_package_value(module.metadata.get("q8_schedule"))
         if backend_name != "triton" or schedule is None or schedule != codegen.get("q8_schedule") or (
@@ -331,9 +338,8 @@ def _read_artifact(
     final_text = resolve_artifact_path(artifact, by_name["ir.text"].path)
     if not trust_verified and final_text.read_text(encoding="utf-8") != text_source(module):
         raise ArtifactError("FlagMega artifact compact IL/script dump is stale.")
-    rdata = rdata_descriptor
     _verify_readonly_artifact_sections(
-        rdata, by_name, artifact, module, verify_rdata_payload and not trust_verified,
+        rdata_descriptor, by_name, artifact, module, verify_rdata_payload and not trust_verified,
     )
     return manifest, module, package
 
@@ -350,6 +356,20 @@ class VerifiedBucket:
 class VerifiedMultiBucketPackage:
     abi: dict
     buckets: tuple[VerifiedBucket, ...]
+
+
+@dataclass(frozen=True)
+class VerifiedCppProgram:
+    id: str
+    tokens: int
+    manifest: dict
+    module: object
+
+
+@dataclass(frozen=True)
+class VerifiedCppProgramBundle:
+    decode_id: str
+    programs: tuple[VerifiedCppProgram, ...]
 
 
 def verify_artifact(path, *, backend=None):
@@ -534,8 +554,7 @@ def _verify_artifact_section_contract(rdata_descriptor, manifest, backend, by_na
     if rdata_descriptor is not None:
         if not isinstance(rdata_descriptor, Mapping):
             raise ArtifactError("Artifact rdata descriptor must be an object or null.")
-        image_kind = _image_kind(rdata_descriptor.get("digest_kind"))
-        required.update({"rdata.index": "rdata.index/v1", "rdata.image": image_kind})
+        required.update(_readonly_required_sections(rdata_descriptor))
     codegen_backend = manifest.get("codegen_backend")
     if not isinstance(codegen_backend, str) or not codegen_backend:
         raise ArtifactError("Artifact manifest must declare a non-empty codegen_backend.")
@@ -568,6 +587,10 @@ def _verify_artifact_section_contract(rdata_descriptor, manifest, backend, by_na
     return status, codegen_backend
 
 
+def _readonly_required_sections(descriptor):
+    return {"rdata.index": "rdata.index/v1", "rdata.image": _image_kind(descriptor.get("digest_kind"))}
+
+
 def _verify_readonly_artifact_sections(rdata, by_name, artifact, module, verify_rdata_payload):
     if rdata is not None:
         if not isinstance(rdata, Mapping):
@@ -578,10 +601,6 @@ def _verify_readonly_artifact_sections(rdata, by_name, artifact, module, verify_
             raise ArtifactError("Artifact rdata image path does not match its section.")
         # The payload digest is deferred to the component that maps the bytes, the
         # same delegation ``defer_hashes`` already applies to the image section.
-        # Loading inspects metadata; it never reads the payload, and for a
-        # chip-sharded image it cannot know which segment this rank will map.
-        # Hashing here would cost a full pass over the image that the runtime
-        # then repeats, scoped correctly, moments later.
         index = verify_rdata(
             resolve_artifact_path(artifact, by_name["rdata.index"].path).parent,
             module=module,
@@ -598,7 +617,11 @@ def _verify_readonly_artifact_sections(rdata, by_name, artifact, module, verify_
         if index["sha256"] != image_section.sha256 or index["nbytes"] != image_section.nbytes:
             raise ArtifactError("FlagMega artifact rdata image section does not match its verified index.")
         source_sections = {name: section for name, section in by_name.items() if section.kind == "rdata.source/v1"}
-        expected_sources = {f"rdata.source.{i}": source for i, source in enumerate(index.get("sources", []))}
+        expected_sources = {
+            f"rdata.source.{i}": source
+            for i, source in enumerate(index.get("sources", []))
+            if "external" not in source
+        }
         if set(source_sections) != set(expected_sources):
             raise ArtifactError("FlagMega artifact source sections do not cover its rdata snapshots.")
         for name, source in expected_sources.items():

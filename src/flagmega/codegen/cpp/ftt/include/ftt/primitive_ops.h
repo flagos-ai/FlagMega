@@ -39,7 +39,14 @@ template <class T> FTT_DEVICE_INLINE float to_float(T value) {
 }
 
 FTT_DEVICE_INLINE float to_float(bfloat16_t value) {
-#if defined(FTT_ARCH_NVIDIA)
+#if defined(FTT_ARCH_AMD)
+    unsigned short narrow;
+    __builtin_memcpy(&narrow, &value, sizeof(narrow));
+    const unsigned int bits = static_cast<unsigned int>(narrow) << 16;
+    float result;
+    __builtin_memcpy(&result, &bits, sizeof(result));
+    return result;
+#elif defined(FTT_ARCH_NVIDIA)
     return __bfloat162float(value);
 #elif defined(FTT_DEVICE_PASS)
     return static_cast<float>(value);
@@ -53,7 +60,16 @@ FTT_DEVICE_INLINE float to_float(bfloat16_t value) {
 }
 
 FTT_DEVICE_INLINE bfloat16_t to_bfloat16(float value) {
-#if defined(FTT_ARCH_NVIDIA)
+#if defined(FTT_ARCH_AMD)
+    // Round half to even; gfx11 has no conversion instruction with this mode.
+    unsigned int bits;
+    __builtin_memcpy(&bits, &value, sizeof(bits));
+    const unsigned short narrow = value != value ? 0x7fc0u
+        : static_cast<unsigned short>((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
+    bfloat16_t result;
+    __builtin_memcpy(&result, &narrow, sizeof(result));
+    return result;
+#elif defined(FTT_ARCH_NVIDIA)
     return __float2bfloat16_rn(value);
 #elif defined(FTT_DEVICE_PASS)
     return static_cast<bfloat16_t>(value);
@@ -64,6 +80,64 @@ FTT_DEVICE_INLINE bfloat16_t to_bfloat16(float value) {
     const unsigned int rounded =
         bits + 0x7fffu + ((bits >> 16) & 1u);
     return bfloat16_t{static_cast<unsigned short>(rounded >> 16)};
+#endif
+}
+
+FTT_DEVICE_INLINE float round_float16(float value) {
+#if defined(FTT_ARCH_AMD)
+    return static_cast<float>(static_cast<_Float16>(value));
+#elif defined(FTT_ARCH_NVIDIA)
+    return __half2float(__float2half_rn(value));
+#else
+    unsigned int bits;
+    __builtin_memcpy(&bits, &value, sizeof(bits));
+    const unsigned int sign = (bits >> 16) & 0x8000u;
+    const unsigned int exp = (bits >> 23) & 0xffu;
+    const unsigned int frac = bits & 0x7fffffu;
+    unsigned int half_bits;
+    if (exp == 0xffu) {
+        half_bits = sign | 0x7c00u | (frac ? 0x0200u | (frac >> 13) : 0u);
+    } else if (exp > 142u) {
+        half_bits = sign | 0x7c00u;
+    } else if (exp < 113u) {
+        if (exp < 102u) {
+            half_bits = sign;
+        } else {
+            const unsigned int mant = 0x800000u | frac;
+            const unsigned int shift = 126u - exp;
+            const unsigned int round_bit = 1u << (shift - 1u);
+            const unsigned int sticky = mant & (round_bit - 1u);
+            unsigned int sub = mant >> shift;
+            if ((mant & round_bit) && (sticky || (sub & 1u))) sub += 1u;
+            half_bits = sign | sub;
+        }
+    } else {
+        unsigned int h = ((exp - 112u) << 10) | (frac >> 13);
+        const unsigned int rem = frac & 0x1fffu;
+        if (rem > 0x1000u || (rem == 0x1000u && (h & 1u))) h += 1u;
+        half_bits = sign | h;
+    }
+    const unsigned int h_sign = (half_bits & 0x8000u) << 16;
+    const unsigned int h_exp = (half_bits >> 10) & 0x1fu;
+    const unsigned int h_frac = half_bits & 0x3ffu;
+    unsigned int out_bits;
+    if (h_exp == 0u) {
+        if (h_frac == 0u) {
+            out_bits = h_sign;
+        } else {
+            unsigned int f = h_frac;
+            unsigned int e = 113u;
+            while ((f & 0x400u) == 0u) { f <<= 1; --e; }
+            out_bits = h_sign | (e << 23) | ((f & 0x3ffu) << 13);
+        }
+    } else if (h_exp == 0x1fu) {
+        out_bits = h_sign | 0x7f800000u | (h_frac << 13);
+    } else {
+        out_bits = h_sign | ((h_exp + 112u) << 23) | (h_frac << 13);
+    }
+    float out;
+    __builtin_memcpy(&out, &out_bits, sizeof(out));
+    return out;
 #endif
 }
 
@@ -98,6 +172,17 @@ template <class T> FTT_DEVICE_INLINE T store_as(const T *, float value) {
 
 FTT_DEVICE_INLINE bfloat16_t store_as(const bfloat16_t *, float value) {
     return to_bfloat16(value);
+}
+
+// Element copy that preserves integer/exact payloads when source and
+// destination share an element type and converts through float otherwise.
+template <class T> FTT_DEVICE_INLINE T copy_as(const T *, T value) {
+    return value;
+}
+
+template <class TDst, class TSrc>
+FTT_DEVICE_INLINE TDst copy_as(const TDst *dst, TSrc value) {
+    return store_as(dst, to_float(value));
 }
 
 // Integer counterpart of `store_as`: narrow an index/length computed in
@@ -894,8 +979,11 @@ FTT_DEVICE_INLINE bf16_run_t<Count> load_run(const bfloat16_t *source) {
     bf16_run_t<Count> value;
     FTT_UNROLL
     for (int i = 0; i < Count / 8; ++i) {
-#if defined(FTT_ARCH_ESPRESSIF_ESP32P4)
+#if defined(FTT_ARCH_ESPRESSIF_ESP32P4) || defined(FTT_ARCH_SPACEMIT_K3)
         __builtin_memcpy(&value.word[i * 4], source + i * 8, 16);
+#elif defined(FTT_ARCH_HEXAGON)
+        // No CUDA vector types: a 16-byte copy, which the compiler lowers to a wide load.
+        __builtin_memcpy(&value.word[i * 4], reinterpret_cast<const unsigned char *>(source) + i * 16, 16);
 #else
         float4 wide = reinterpret_cast<const float4 *>(source)[i];
         __builtin_memcpy(&value.word[i * 4], &wide, sizeof(wide));

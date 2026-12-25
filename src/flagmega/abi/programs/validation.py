@@ -734,16 +734,13 @@ def _verify_cpp_root_threads(codegen, abi):
     config = CppCodegenConfig.from_data(codegen["cpp_codegen_config"]) if "cpp_codegen_config" in codegen else None
     planned = abi.package_plan["launch"]["num_warps"]
     warp_size = abi.capability_snapshot.get("warp_size", codegen.get("warp_size"))
-    # Mirror _cpp_block_threads: CPU emulation runs one warp per block as a single
-    # OpenMP team, iluvatar keeps the measured COREX default, others follow num_warps.
-    if config and config.block_threads is not None:
-        expected = config.block_threads
-    elif abi.target_platform == "iluvatar":
-        expected = 1024
-    elif abi.target_platform == "cpu":
-        expected = warp_size
-    else:
-        expected = planned * warp_size
+    expected = config.block_threads if config and config.block_threads is not None else (
+        1024 if abi.target_platform == "iluvatar"
+        else warp_size if abi.target_platform == "cpu"
+        else 1 if abi.target_platform == "hexagon"
+        else max(planned * warp_size, 256) if abi.target_platform == "amd"
+        else planned * warp_size
+    )
     if type(codegen.get("block_threads")) is not int or codegen["block_threads"] != expected:
         raise ArtifactError("Executable block_threads differs from the typed TIR package plan.")
 

@@ -92,7 +92,6 @@ class CompilerHost:
     def create_session(self, options: CompileOptions, module: IRModule | None = None) -> CompileSession:
         if options.effective_dump_flags and options.work_dir is None:
             raise StageError("Dump flags require CompileOptions.work_dir (CLI: --work-dir).")
-        backend = self.codegen_backends.resolve_optional(options.codegen_backend)
         topology = options.topology
         if topology is not None and topology != "auto":
             try:
@@ -112,8 +111,12 @@ class CompilerHost:
             execution_policy=options.execution_policy, worker_count=options.worker_count,
             weight_quantization=options.weight_quantization,
         )
+        target = registration.factory(context)
+        backend = self.codegen_backends.resolve_optional(
+            options.codegen_backend or getattr(target, "codegen_backend", None)
+        )
         return CompileSession(
-            self, options, registration.factory(context),
+            self, options, target,
             backend, DiagnosticSession(options.work_dir, dump_flags=options.effective_dump_flags),
         )
 

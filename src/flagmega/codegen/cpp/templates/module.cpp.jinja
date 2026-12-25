@@ -13,7 +13,21 @@ static ftt::bfloat16_t _ftt_post_norm_diagnostic[{{ cpu_attention_diagnostic.cap
 static ftt::bfloat16_t _ftt_gate_up_diagnostic[{{ cpu_attention_diagnostic.gate_up_capacity }}];
 static thread_local bool _ftt_attention_diagnostic_active = false;
 {% endif %}
-{% if distributed_entry and platform != "nvidia" %}
+{% if platform == "hexagon" %}
+// The worker pool behind the kernels' parallel loops (entrypoints/_common.cpp.jinja).
+#include <ftt/arch/hexagon/pool.h>
+{% if hexagon_rdata_chunks | default(()) %}
+{% if hexagon_report_chunks | default(false) %}
+extern "C" __attribute__((weak)) void ftt_hexagon_chunk_done(const void *base);
+{% endif %}
+static unsigned char *ftt_rdata_chunk[{{ (hexagon_rdata_chunks | length) - 1 }}];
+{% endif %}
+{% if hexagon_calls | default({}) %}
+// The calls the schedule fuses or chains (entrypoints/call_graph.cpp.jinja).
+#include <ftt/arch/hexagon/hc_decode.h>
+{% endif %}
+{% endif %}
+{% if distributed_entry and platform not in ("nvidia", "amd") %}
 
 // Grid-barrier arrival counters. Declared before the kernel templates because
 // a kernel whose schedule has an internal grid barrier refers to them.
@@ -27,6 +41,13 @@ static thread_local bool _ftt_attention_diagnostic_active = false;
 // Slot 0 is the whole-grid barrier; the rest are one slot per axis-group
 // instance, indexed by FTT_BARRIER_GROUP_*_SLOT.
 __device__ unsigned int _ftt_grid_barrier_counters[{{ grid_barrier_counter_slots }}];
+{% endif %}
+{% if platform | default("") == "amd" %}
+{{ amd_lds_arena }}
+{% if cpp_prefetch_code | default(false) %}
+// The first function of this program: its address starts the range that prefetch_code reads.
+static __device__ __attribute__((noinline, used)) void ftt_code_begin() { __asm__ __volatile__(""); }
+{% endif %}
 {% endif %}
 {% if sme_arena_elems %}
 {% if platform == "cpu" %}

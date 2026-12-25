@@ -20,10 +20,14 @@ from .sampling import SamplingConfig
 
 def create_parser():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--artifact", type=Path, required=True)
-    parser.add_argument("--prefill-artifact", type=Path,
-                        help="Artifact compiled for a fixed token chunk; whole chunks of an uncached prompt "
-                             "skip the one-token scan")
+    parser.add_argument(
+        "--artifact", type=Path, required=True,
+        help="Artifact directory; Hexagon pipelined parts as a comma-separated list in order",
+    )
+    parser.add_argument(
+        "--prefill-artifact",
+        help="Fixed-size prefill artifact; Hexagon parts use a comma-separated list in order",
+    )
     parser.add_argument(
         "--checkpoint", type=Path, required=True, help="Local tokenizer/config checkpoint; weights come from artifact"
     )
@@ -67,6 +71,35 @@ def create_parser():
     return parser
 
 
+def _artifact_target(artifact):
+    manifest = Path(artifact) / "artifact.json"
+    return json.loads(manifest.read_text()).get("target") if manifest.is_file() else None
+
+
+def _load_chat_backend(args, parser, sampling, *, workers):
+    parts = [Path(part) for part in str(args.artifact).split(",")]
+    if str(_artifact_target(parts[0])).startswith("hexagon-"):
+        from .hexagon_backend import HexagonPipelineBackend
+        prefill = [Path(part) for part in args.prefill_artifact.split(",")] if args.prefill_artifact else []
+        return HexagonPipelineBackend.load(parts, prefill=prefill, sampling=sampling)
+    if len(parts) != 1:
+        parser.error("Several artifacts form a pipeline only for a Hexagon target")
+    from .backend import ArtifactBackend
+    load_options = {
+        "device": args.device,
+        "sampling": sampling,
+        "cuda_graph": args.cuda_graph,
+        "warmups": args.warmups,
+    }
+    if args.fast_load:
+        load_options["trust_verified"] = True
+    if workers is not None:
+        load_options["worker_count"] = workers
+    if args.prefill_artifact is not None:
+        load_options["prefill_artifact"] = Path(args.prefill_artifact)
+    return ArtifactBackend.load(args.artifact, **load_options)
+
+
 def thread_options(threads, workers, cpu):
     """Split the CLI thread options into (torch intra-op threads, worker count)."""
 
@@ -105,7 +138,6 @@ def main(argv=None):
 
     import torch
 
-    from .backend import ArtifactBackend
     cpu = torch.device(args.device).type == "cpu"
     threads, workers = thread_options(
         1 if args.threads is None else args.threads, args.workers, cpu)
@@ -114,12 +146,7 @@ def main(argv=None):
     # Host-side torch work is small and serial; a wider intra-op pool only
     # spins on cores the OpenMP team needs between launches.
     torch.set_num_threads(threads)
-    load_options = {"device": args.device, "sampling": sampling,
-                    "cuda_graph": args.cuda_graph, "warmups": args.warmups,
-                    "worker_count": workers, "prefill_artifact": args.prefill_artifact}
-    if args.fast_load:
-        load_options["trust_verified"] = True
-    backend = ArtifactBackend.load(args.artifact, **load_options)
+    backend = _load_chat_backend(args, parser, sampling, workers=workers)
     output = None
     try:
         tokenizer, eos = load_tokenizer(args.checkpoint, backend)
@@ -146,6 +173,7 @@ def main(argv=None):
         if getattr(backend, "prefill", None) is not None:
             prefill = f"compiled {backend.prefill_chunk}-token chunks, token-scan tail"
         load_mode = " | fast-load" if args.fast_load else ""
+        device_label = info["gpu"] or info["device"]
         timing = f"load {backend.load_ms:.2f} ms; prepare/JIT/graph {backend.prepare_ms:.2f} ms"
         first_step_ms = getattr(backend, "first_step_ms", None)
         warmup_ms = getattr(backend, "warmup_ms", None)
@@ -153,7 +181,7 @@ def main(argv=None):
             timing += f"; first step {first_step_ms:.2f} ms"
         if warmup_ms is not None:
             timing += f"; warmup {warmup_ms:.2f} ms"
-        print(f"FlagMega | {info['gpu']} | context {engine.capacity} | prefill: {prefill}{load_mode}\n"
+        print(f"FlagMega | {device_label} | context {engine.capacity} | prefill: {prefill}{load_mode}\n"
               f"{timing}",
               file=sys.stderr, flush=True)
         last = None

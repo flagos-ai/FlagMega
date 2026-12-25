@@ -13,6 +13,9 @@ from flagmega.targets.core.base import (
 )
 
 _EXPORT_MODULES = {
+    "SpacemitK3Target": "flagmega.targets.spacemit.k3.target",
+    "SpacemitK3Machine": "flagmega.targets.spacemit.k3.machine",
+    "SpacemitK3Capability": "flagmega.targets.spacemit.k3.capability",
     "EspressifEsp32p4Capability": "flagmega.targets.espressif.esp32p4.capability",
     "EspressifEsp32p4Machine": "flagmega.targets.espressif.esp32p4.machine",
     "EspressifEsp32p4Target": "flagmega.targets.espressif.esp32p4.target",
@@ -20,6 +23,7 @@ _EXPORT_MODULES = {
     "ASCEND_910B_24AIC": "flagmega.targets.core.topology",
     "ASCEND_910C_24AIC": "flagmega.targets.core.topology",
     "AmdGfx1100Target": "flagmega.targets.amd.gfx1100.target",
+    "AmdGfx1151Target": "flagmega.targets.amd.gfx1151.target",
     "AmdGfx1201Target": "flagmega.targets.amd.gfx1201.target",
     "Ascend910Capability": "flagmega.targets.ascend",
     "Ascend910Machine": "flagmega.targets.ascend",
@@ -27,8 +31,16 @@ _EXPORT_MODULES = {
     "CpuAarch64Capability": "flagmega.targets.cpu.aarch64.target",
     "CpuAarch64Machine": "flagmega.targets.cpu.aarch64.target",
     "CpuAarch64Target": "flagmega.targets.cpu.aarch64.target",
+    "HexagonCapability": "flagmega.targets.hexagon",
+    "HexagonMachine": "flagmega.targets.hexagon",
+    "HexagonTarget": "flagmega.targets.hexagon",
+    "HexagonV73Target": "flagmega.targets.hexagon.v73.target",
+    "HexagonV81Target": "flagmega.targets.hexagon.v81.target",
     "DEVICE_TOPOLOGY_SCHEMA": "flagmega.targets.core.topology",
     "DeviceTopologyProfile": "flagmega.targets.core.topology",
+    "EnflameGcu400Capability": "flagmega.targets.enflame.capability",
+    "EnflameGcu400Machine": "flagmega.targets.enflame.machine",
+    "EnflameGcu400Target": "flagmega.targets.enflame.gcu400.target",
     "FttTarget": "flagmega.targets.ftt.ftt",
     "FttTargetMachine": "flagmega.targets.core.machine",
     "FttTargetOptions": "flagmega.targets.ftt.options",
@@ -61,15 +73,20 @@ _EXPORT_MODULES = {
 }
 
 _BUILTIN_TARGETS = (
+    "SpacemitK3Target",
     "EspressifEsp32p4Target",
     "NvidiaSm90Target",
     "NvidiaSm120Target",
     "IluvatarBiV150Target",
+    "EnflameGcu400Target",
     "NvidiaSm89Target",
     "AmdGfx1100Target",
+    "AmdGfx1151Target",
     "AmdGfx1201Target",
     "Ascend910Target",
     "CpuAarch64Target",
+    "HexagonV73Target",
+    "HexagonV81Target",
 )
 _BUILTIN_TARGETS_LOCK = RLock()
 _BUILTIN_TARGETS_REGISTERED = False
@@ -96,6 +113,9 @@ def __getattr__(name):
 
 
 __all__ = [
+    "SpacemitK3Target",
+    "SpacemitK3Machine",
+    "SpacemitK3Capability",
     "EspressifEsp32p4Capability",
     "EspressifEsp32p4Machine",
     "EspressifEsp32p4Target",
@@ -108,8 +128,16 @@ __all__ = [
     "CpuAarch64Capability",
     "CpuAarch64Machine",
     "CpuAarch64Target",
+    "HexagonCapability",
+    "HexagonMachine",
+    "HexagonTarget",
+    "HexagonV73Target",
+    "HexagonV81Target",
     "DEVICE_TOPOLOGY_SCHEMA",
     "DeviceTopologyProfile",
+    "EnflameGcu400Capability",
+    "EnflameGcu400Machine",
+    "EnflameGcu400Target",
     "H800_SXM_132SM",
     "H20_SXM_78SM",
     "RTX_4090_128SM",

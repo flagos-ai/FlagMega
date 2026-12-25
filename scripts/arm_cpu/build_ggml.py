@@ -9,7 +9,7 @@
 1. OUT/decode and OUT/prefill<N>: FlagMega CPU artifacts (cpu-worker/v1, int8 activations) with llama.cpp's KV
    layout, one block of --context cells (prefill_probe.py compile). The prefill artifacts' rdata.bin is the decode
    artifact's (same image SHA-256): they are hard-linked to it, one copy on disk.
-2. OUT/share.map: where llama.cpp's GGUF tensors live in that image (flagmega.serving.shared_weights map).
+2. OUT/share.map: where llama.cpp's GGUF tensors live in that image (flagmega.export.shared_weights map).
 3. OUT/ggml-cpu.manifest: the programs, their arguments and roles (flagmega.export.ggml_cpu).
 
 Run llama.cpp with FLAGOS_CPU_AARCH64_FM_MANIFEST=OUT/ggml-cpu.manifest FLAGOS_CPU_AARCH64_SHARE_MAP=OUT/share.map,
@@ -126,7 +126,7 @@ def main():
                             workers=args.workers)
             link_rdata(out / "decode", out / f"prefill{n}")
     print("== 2. share map", flush=True)
-    from flagmega.serving.shared_weights import build_share_map, write_share_map
+    from flagmega.export.shared_weights import build_share_map, write_share_map
     write_share_map(build_share_map(programs[0] / "artifact", GGUF), out / "share.map")
     print("== 3. manifest", flush=True)
     from flagmega.export.ggml_cpu import export

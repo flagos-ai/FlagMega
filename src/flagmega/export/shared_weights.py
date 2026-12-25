@@ -11,7 +11,7 @@ every other tensor is stored as-is or re-laid-out.  This module builds a
 image and with which row/expert strides: llama.cpp's weight tensors are placed
 in the rdata pool the FlagMega programs read, so the weights exist once.
 
-    python -m flagmega.serving.shared_weights map <artifact> <gguf> <out.map> --allow-disk
+    python -m flagmega.export.shared_weights map <artifact> <gguf> <out.map> --allow-disk
 
 ``stage`` copies an artifact onto a huge-page tmpfs (a file-backed pool,
 FLAGOS_CPU_AARCH64_POOL=file).

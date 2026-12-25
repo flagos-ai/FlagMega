@@ -103,6 +103,45 @@ class MemoryCheckpoint(DictStorage, _TypedCheckpoint):
 
 class GGUFCheckpoint(GgufStorage, _TypedCheckpoint):
     _QWEN_PREFIX = "model.language_model."
+    _HYBRID_ARCHITECTURES = frozenset({"qwen35", "qwen3next"})
+    # GGUF tensor names below ``blk.<layer>.`` and their Hugging Face names below ``layers.<layer>.``.
+    _LAYER_TENSORS = {
+        "attn_norm.weight": "input_layernorm.weight",
+        "attn_qkv.weight": "linear_attn.in_proj_qkv.weight",
+        "attn_gate.weight": "linear_attn.in_proj_z.weight",
+        "attn_q.weight": "self_attn.q_proj.weight",
+        "attn_k.weight": "self_attn.k_proj.weight",
+        "attn_v.weight": "self_attn.v_proj.weight",
+        "attn_q_norm.weight": "self_attn.q_norm.weight",
+        "attn_k_norm.weight": "self_attn.k_norm.weight",
+        "attn_output.weight": "self_attn.o_proj.weight",
+        "ssm_beta.weight": "linear_attn.in_proj_b.weight",
+        "ssm_alpha.weight": "linear_attn.in_proj_a.weight",
+        "ssm_conv1d.weight": "linear_attn.conv1d.weight",
+        "ssm_a": "linear_attn.A_log",
+        "ssm_dt.bias": "linear_attn.dt_bias",
+        "ssm_norm.weight": "linear_attn.norm.weight",
+        "ssm_out.weight": "linear_attn.out_proj.weight",
+        "post_attention_norm.weight": "post_attention_layernorm.weight",
+        "ffn_norm.weight": "post_attention_layernorm.weight",
+        "ffn_gate.weight": "mlp.gate_proj.weight",
+        "ffn_up.weight": "mlp.up_proj.weight",
+        "ffn_down.weight": "mlp.down_proj.weight",
+        "nextn.eh_proj.weight": "nextn.eh_proj.weight",
+        "nextn.enorm.weight": "nextn.enorm.weight",
+        "nextn.hnorm.weight": "nextn.hnorm.weight",
+        "nextn.shared_head_norm.weight": "nextn.shared_head_norm.weight",
+        "nextn.embed_tokens.weight": "nextn.embed_tokens.weight",
+        "nextn.shared_head_head.weight": "nextn.shared_head_head.weight",
+        "ffn_gate_inp.weight": "mlp.gate.weight",
+        "ffn_gate_inp_shexp.weight": "mlp.shared_expert_gate.weight",
+        "ffn_gate_exps.weight": "mlp.experts.gate_proj.weight",
+        "ffn_up_exps.weight": "mlp.experts.up_proj.weight",
+        "ffn_down_exps.weight": "mlp.experts.down_proj.weight",
+        "ffn_gate_shexp.weight": "mlp.shared_expert.gate_proj.weight",
+        "ffn_up_shexp.weight": "mlp.shared_expert.up_proj.weight",
+        "ffn_down_shexp.weight": "mlp.shared_expert.down_proj.weight",
+    }
 
     def _configure_tensors(self, architecture: str) -> None:
         self._aliases = self._build_aliases()
@@ -137,20 +176,26 @@ class GGUFCheckpoint(GgufStorage, _TypedCheckpoint):
             physical_shape = (1, *physical_shape)
         return shape, physical_shape
 
-    def _transform_loaded_values(self, key, values):
+    def _external_transform(self, key):
         if key in self._aliases and self._config["model_type"] != "qwen3":
-            # GGML stores the actual decay coefficient and RMS multiplier;
-            # HF's semantic graph expects A_log and a zero-centred norm weight.
-            # These tiny F32 parameters are unrelated to quantized matrices.
             if key.endswith("linear_attn.A_log"):
-                import numpy as np
+                return "log_neg"
+            if (key.endswith(("norm.weight", ".ple.norm_key.weight", ".ple.norm_query.weight",
+                              ".ple.norm_conv.weight")) and not key.endswith("linear_attn.norm.weight")):
+                return "subtract_one"
+        return "identity"
 
-                if not np.all(values < 0):
-                    raise ImporterError(f"GGUF SSM decay {key!r} must be strictly negative.")
-                values = np.log(-values)
-            elif (key.endswith(("norm.weight", ".ple.norm_key.weight", ".ple.norm_query.weight",
-                                ".ple.norm_conv.weight")) and not key.endswith("linear_attn.norm.weight")):
-                values = values - 1.0
+    def _transform_loaded_values(self, key, values):
+        # GGML stores the actual decay coefficient and RMS multiplier.
+        transform = self._external_transform(key)
+        if transform == "log_neg":
+            import numpy as np
+
+            if not np.all(values < 0):
+                raise ImporterError(f"GGUF SSM decay {key!r} must be strictly negative.")
+            return np.log(-values)
+        if transform == "subtract_one":
+            return values - 1.0
         return values
 
     def quantization_of(self, key: str) -> str | None:
@@ -167,13 +212,16 @@ class GGUFCheckpoint(GgufStorage, _TypedCheckpoint):
         if arch == "qwen4exp":
             from flagmega.importer.models.qwen4_moe.gguf import config_from_gguf
             return config_from_gguf(self)
-        if arch not in {"qwen35", "qwen3next"}:
+        if arch not in self._HYBRID_ARCHITECTURES:
             raise ImporterError(
                 f"Unsupported GGUF checkpoint architecture {arch!r}; expected qwen3, qwen35, qwen35moe, qwen3next, "
                 f"qwen4exp or dflash."
             )
         hidden = _gguf_positive_int(self._metadata(f"{arch}.embedding_length"), "embedding_length")
-        intermediate = _gguf_positive_int(self._metadata(f"{arch}.feed_forward_length"), "feed_forward_length")
+        intermediate = _gguf_positive_int(
+            self._metadata(f"{arch}.feed_forward_length", self._metadata(f"{arch}.expert_feed_forward_length")),
+            "feed_forward_length",
+        )
         layers = _gguf_positive_int(self._metadata(f"{arch}.block_count"), "block_count")
         inner = _gguf_positive_int(self._metadata(f"{arch}.ssm.inner_size"), "ssm.inner_size")
         key_heads = _gguf_positive_int(self._metadata(f"{arch}.ssm.group_count"), "ssm.group_count")
@@ -251,7 +299,7 @@ class GGUFCheckpoint(GgufStorage, _TypedCheckpoint):
             },
             "gguf": {
                 "path": self.path.name, "architecture": arch, "value_head_order":
-                "tiled" if arch == "qwen35" else "grouped",
+                "grouped" if arch == "qwen3next" else "tiled",
                 "nextn_predict_layers": int(self._metadata(f"{arch}.nextn_predict_layers", 0)),
             },
         }
@@ -412,7 +460,10 @@ class GGUFCheckpoint(GgufStorage, _TypedCheckpoint):
             return tensor_aliases(self._raw, self._QWEN_PREFIX, self._metadata("qwen4exp.ple.layers", ()))
         if self._metadata("general.architecture") == "dflash":
             return aliases  # DFlash norms are GGML multipliers, not Qwen zero-centred HF weights.
-        prefix = "model." if self._metadata("general.architecture") == "qwen3" else self._QWEN_PREFIX
+        return self._layer_aliases("model." if self._metadata("general.architecture") == "qwen3" else self._QWEN_PREFIX)
+
+    def _layer_aliases(self, prefix: str) -> dict[str, str]:
+        aliases: dict[str, str] = {}
         for raw in self._raw:
             if raw == "output.weight":
                 aliases["lm_head.weight"] = raw
@@ -433,55 +484,35 @@ class GGUFCheckpoint(GgufStorage, _TypedCheckpoint):
             except ValueError:
                 continue
             tail = ".".join(parts[2:])
-            names = {
-                "attn_norm.weight": "input_layernorm.weight",
-                "attn_qkv.weight": "linear_attn.in_proj_qkv.weight",
-                "attn_gate.weight": "linear_attn.in_proj_z.weight",
-                "attn_q.weight": "self_attn.q_proj.weight",
-                "attn_k.weight": "self_attn.k_proj.weight",
-                "attn_v.weight": "self_attn.v_proj.weight",
-                "attn_q_norm.weight": "self_attn.q_norm.weight",
-                "attn_k_norm.weight": "self_attn.k_norm.weight",
-                "attn_output.weight": "self_attn.o_proj.weight",
-                "ssm_beta.weight": "linear_attn.in_proj_b.weight",
-                "ssm_alpha.weight": "linear_attn.in_proj_a.weight",
-                "ssm_conv1d.weight": "linear_attn.conv1d.weight",
-                "ssm_a": "linear_attn.A_log",
-                "ssm_dt.bias": "linear_attn.dt_bias",
-                "ssm_norm.weight": "linear_attn.norm.weight",
-                "ssm_out.weight": "linear_attn.out_proj.weight",
-                "post_attention_norm.weight": "post_attention_layernorm.weight",
-                "ffn_norm.weight": "post_attention_layernorm.weight",
-                "ffn_gate.weight": "mlp.gate_proj.weight",
-                "ffn_up.weight": "mlp.up_proj.weight",
-                "ffn_down.weight": "mlp.down_proj.weight",
-                "nextn.eh_proj.weight": "nextn.eh_proj.weight",
-                "nextn.enorm.weight": "nextn.enorm.weight",
-                "nextn.hnorm.weight": "nextn.hnorm.weight",
-                "nextn.shared_head_norm.weight": "nextn.shared_head_norm.weight",
-                "nextn.embed_tokens.weight": "nextn.embed_tokens.weight",
-                "nextn.shared_head_head.weight": "nextn.shared_head_head.weight",
-                "ffn_gate_inp.weight": "mlp.gate.weight",
-                "ffn_gate_inp_shexp.weight": "mlp.shared_expert_gate.weight",
-                "ffn_gate_exps.weight": "mlp.experts.gate_proj.weight",
-                "ffn_up_exps.weight": "mlp.experts.up_proj.weight",
-                "ffn_down_exps.weight": "mlp.experts.down_proj.weight",
-                "ffn_gate_shexp.weight": "mlp.shared_expert.gate_proj.weight",
-                "ffn_up_shexp.weight": "mlp.shared_expert.up_proj.weight",
-                "ffn_down_shexp.weight": "mlp.shared_expert.down_proj.weight",
-            }
-            mapped = names.get(tail)
+            mapped = self._LAYER_TENSORS.get(tail)
             if mapped is not None:
                 aliases[f"{prefix}layers.{layer}.{mapped}"] = raw
         return aliases
 
 
-def checkpoint_from_path(path: str | Path) -> Checkpoint:
-    """Open a safetensors directory, safetensors file, or GGUF file."""
+def checkpoint_from_path(path: str | Path, *, in_place_gguf: bool = False) -> Checkpoint:
+    """Open a safetensors directory, safetensors file, GGUF file, or INT4 ONNX directory."""
 
     value = Path(path)
+    if in_place_gguf:
+        if not (value.is_file() and value.suffix.lower() == ".gguf"):
+            raise ImporterError("--in-place-gguf requires a .gguf checkpoint file.")
+        from flagmega.importer.gguf_in_place import InPlaceGGUFCheckpoint
+
+        return InPlaceGGUFCheckpoint(value)
     if value.is_file() and value.suffix.lower() == ".gguf":
-        return GGUFCheckpoint(value)
+        try:
+            return GGUFCheckpoint(value)
+        except ImporterError as error:
+            if "Unsupported GGUF checkpoint architecture" not in str(error):
+                raise
+            from flagmega.importer.gguf_in_place import InPlaceGGUFCheckpoint
+
+            return InPlaceGGUFCheckpoint(value)
+    from flagmega.importer.formats.onnx_int4 import OnnxInt4Checkpoint
+
+    if OnnxInt4Checkpoint.accepts(value):
+        return OnnxInt4Checkpoint(value)
     return DirectoryCheckpoint(value)
 
 

@@ -9,9 +9,16 @@ from dataclasses import replace
 from flagmega.errors import EvaluationError
 from flagmega.evaluator.providers.tensor_helpers import scaled_projection
 from flagmega.ir.core.model import Node
-from flagmega.ir.formats.block_scaled import block_scaled_linear, ggml_q8_1_dequantize
+from flagmega.ir.formats.block_scaled import (
+    FP16_OPERANDS,
+    Q8_1_RNE_HP,
+    block_scaled_linear,
+    ggml_q8_1_dequantize,
+    ggml_q8_1_hp_dequantize,
+)
 from flagmega.ir.formats.quantized import block_elements, native_linear
 from flagmega.ir.ops.math.matmul import MatMul
+from flagmega.ir.ops.nn.moe.group_routes import group_layout, ungroup
 from flagmega.ir.ops.nn.moe.quantized_moe_decode import packed_expert_layout
 from flagmega.ir.ops.nn.moe.sparse_experts_combine import evaluate_combine
 from flagmega.ir.ops.nn.moe.sparse_experts_common import element_type, pack_result, unpack_value, validate_expert_ids
@@ -43,36 +50,89 @@ def evaluate_partitioned_sparse_experts_down(cls, node, arguments, context):
     return pack_result(result, node.type, context)
 
 
+def evaluate_group_routes(cls, node, arguments, context):
+    from flagmega.errors import EvaluationError
+
+    torch = context.torch
+    ids = arguments[0].reshape(-1).long()
+    experts, rows = node.attrs["experts"], node.attrs["rows"]
+    if ids.numel() > 0 and (int(ids.min().item()) < 0 or int(ids.max().item()) >= experts):
+        raise EvaluationError(f"GroupRoutes expert IDs must be within [0, {experts}).")
+    counts = torch.bincount(ids, minlength=experts)
+    first = torch.cat((counts.new_zeros(1), counts.cumsum(0)))
+    tiles = [expert << 16 | part for expert, count in enumerate(counts.tolist()) for part in range(-(-count // rows))]
+    table = counts.new_zeros(group_layout(ids.numel(), experts, rows)[3])
+    table[:len(tiles)] = counts.new_tensor(tiles)
+    return torch.cat((first, counts.new_tensor([len(tiles)]), table, torch.argsort(ids, stable=True))).int()[None]
+
+
 def evaluate_routed_bank_down(cls, node, arguments, context):
     value, ids, bank, scores = arguments
     torch = context.torch
-    selected = bank.index_select(0, ids.reshape(-1).long())
+    grouped = node.attrs.get("group_rows")
+    chosen = ungroup(ids, bank.shape[0], grouped) if grouped else ids.reshape(-1).long()
+    selected = bank.index_select(0, chosen)
     encoding = node.attrs["weight_encoding"]
     block = block_elements(encoding)
     mode = node.attrs["activation_quantization"]
     scale = value.new_ones((bank.shape[1], value.shape[1] // block))
-    result = None
-    for activation, weight, score in zip(value.split(1), selected, scores[0], strict=True):
-        down = block_scaled_linear(
-            activation, weight, scale, block_n=1, block_k=block, output_dtype=torch.float32,
-            weight_encoding=encoding, activation_quantization="dynamic_fp8" if mode == "none" else mode,
-        )
-        weighted = down * score
-        result = weighted if result is None else result + weighted
-    return result
+    tokens = int(node.attrs.get("tokens", ids.shape[0]))
+    per = value.shape[0] // tokens
+    rows = []
+    routed = []
+    route_scores = scores.reshape(-1)
+    for token in range(tokens):
+        result = None
+        span = slice(token * per, (token + 1) * per)
+        for activation, weight, score in zip(value[span].split(1), selected[span], route_scores[span], strict=True):
+            down = block_scaled_linear(
+                activation, weight, scale, block_n=1, block_k=block, output_dtype=torch.float32,
+                weight_encoding=encoding, activation_quantization=mode,
+            )
+            weighted = down * score
+            routed.append(weighted)
+            result = weighted if result is None else result + weighted
+        rows.append(result)
+    if node.attrs.get("per_route"):
+        out = torch.cat(routed)
+        return out.half() if node.attrs.get("output_dtype") == "float16" else out
+    return rows[0] if tokens == 1 else torch.cat(rows)
 
 
 def evaluate_routed_bank_gate_up(cls, node, arguments, context):
     value, ids, gate, up = arguments
     torch = context.torch
-    if node.attrs["activation_quantization"] == "ggml_q8_1_fp32":
-        value = ggml_q8_1_dequantize(value, fp32=True)
+    mode = node.attrs["activation_quantization"]
+    if mode in ("ggml_q8_1_fp32", "ggml_q8_1"):
+        value = ggml_q8_1_dequantize(value, fp32=mode == "ggml_q8_1_fp32")
+    elif mode == Q8_1_RNE_HP:
+        value = ggml_q8_1_hp_dequantize(value)
     encoding = node.attrs["weight_encoding"]
-    chosen = ids.reshape(-1).long()
+    grouped = node.attrs.get("group_rows")
+    chosen = ungroup(ids, gate.shape[0], grouped) if grouped else ids.reshape(-1).long()
     rows = gate.shape[1]
-    gate, up = (native_linear(value, bank.index_select(0, chosen).flatten(0, 1), encoding).reshape(-1, rows)
-                for bank in (gate, up))
-    return torch.nn.functional.silu(gate) * up
+    tokens = value.shape[0]
+    per = chosen.numel() // tokens
+    results = []
+    for token in range(tokens):
+        picked = chosen[token * per:(token + 1) * per]
+        if mode in ("ggml_q8_1_ds4", FP16_OPERANDS):
+            activation = value[token:token + 1]
+            block = block_elements(encoding)
+            projected = []
+            for bank in (gate, up):
+                weight = bank.index_select(0, picked).flatten(0, 1)
+                scale = activation.new_ones((weight.shape[0], activation.shape[1] // block))
+                projected.append(block_scaled_linear(
+                    activation, weight, scale, block_n=1, block_k=block,
+                    weight_encoding=encoding, activation_quantization=mode,
+                ).reshape(-1, rows))
+            gates, ups = projected
+        else:
+            gates, ups = (native_linear(value[token:token + 1], bank.index_select(0, picked).flatten(0, 1),
+                                        encoding).reshape(-1, rows) for bank in (gate, up))
+        results.append(torch.nn.functional.silu(gates) * ups)
+    return torch.cat(results)
 
 
 def evaluate_router_staged_top_k(cls, node, arguments, context):
@@ -294,11 +354,68 @@ def evaluate_quantized_moe_packed_shared_decode(cls, node, arguments, context):
     )
 
 
+def evaluate_native_routed_experts(cls, node, arguments, context):
+    from flagmega.ir.formats.block_scaled import block_scaled_linear
+
+    torch = context.torch
+    attrs = node.attrs
+    value = cls.value.read(arguments)
+    logits = value.float() @ cls.router_weight.read(arguments).float().T
+    shared = cls.shared.read(arguments).float()
+    shared_gate_w = cls.shared_gate_weight.read(arguments)
+    shared_gate = None if shared_gate_w is None else torch.sigmoid(value.float() @ shared_gate_w.float())
+    router_bias_w = cls.router_bias.read(arguments)
+    stacks = {name: getattr(cls, name + "_weight").read(arguments) for name in ("gate", "up", "down")}
+    hidden, inter, top_k = value.shape[1], attrs["intermediate_size"], attrs["top_k"]
+    quant = (
+        {}
+        if attrs["activation_quantization"] is None
+        else {"activation_quantization": attrs["activation_quantization"]}
+    )
+    scoring = attrs.get("scoring", "softmax")
+    scaling = float(attrs.get("scaling", 1.0))
+
+    def project(x, name, expert, n, k):
+        scale = torch.ones(((n + 127) // 128, (k + 127) // 128), dtype=torch.float32)
+        return block_scaled_linear(
+            x[None, :],
+            stacks[name][expert],
+            scale,
+            block_n=128,
+            block_k=128,
+            output_dtype=torch.float32,
+            weight_encoding=attrs[name + "_encoding"],
+            **quant,
+        )[0]
+
+    result = torch.zeros((value.shape[0], hidden), dtype=torch.float32)
+    probabilities = torch.sigmoid(logits) if scoring == "sigmoid" else logits.softmax(dim=-1)
+    selection = probabilities + router_bias_w.float() if router_bias_w is not None else probabilities
+    for t in range(value.shape[0]):
+        _, ids = selection[t].topk(top_k)
+        weights = probabilities[t, ids]
+        if attrs["normalize"]:
+            denom = weights.sum().clamp(min=6.103515625e-5) if scoring == "sigmoid" else weights.sum()
+            weights = weights / denom
+        if scaling != 1.0:
+            weights = weights * scaling
+        x = value[t]
+        for weight, expert in zip(weights.tolist(), ids.tolist(), strict=True):
+            gate = project(x, "gate", expert, inter, hidden)
+            up = project(x, "up", expert, inter, hidden)
+            activation = gate * torch.sigmoid(gate) * up
+            result[t] += weight * project(activation, "down", expert, hidden, inter)
+        result[t] += shared[t] if shared_gate is None else (shared_gate[t] * shared[t])
+    return result
+
+
 HANDLERS = {
+    "nn.group_routes": evaluate_group_routes,
     "nn.partitioned_sparse_experts_down": evaluate_partitioned_sparse_experts_down,
     "nn.quantized_moe_decode": evaluate_quantized_moe_decode,
     "nn.quantized_moe_packed_shared_decode": evaluate_quantized_moe_packed_shared_decode,
     "nn.quantized_moe_shared_decode": evaluate_quantized_moe_shared_decode,
+    "nn.routed_experts": evaluate_native_routed_experts,
     "nn.routed_bank_down": evaluate_routed_bank_down,
     "nn.routed_bank_gate_up": evaluate_routed_bank_gate_up,
     "nn.router_staged_topk": evaluate_router_staged_top_k,

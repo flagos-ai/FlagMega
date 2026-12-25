@@ -24,6 +24,8 @@ def portable_router_elementwise_implementations() -> tuple[TritonImplementation,
             ("exp", "axes"),
             ("sigmoid", "scalar"),
             ("sigmoid", "axes"),
+            ("signed_root_sigmoid", "scalar"),
+            ("scale", "scalar"),
         )
     )
 

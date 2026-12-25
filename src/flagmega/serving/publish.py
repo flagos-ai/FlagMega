@@ -23,11 +23,17 @@ from flagmega.runtime.backends.triton.precompiled_cubins import (
 )
 from flagmega.serving.backend import ArtifactBackend
 from flagmega.serving.hardware import normalize_token, resolve_hardware
+from flagmega.serving.hexagon_ggml import (
+    HEXAGON_GGML_SERVE_SCHEMA,
+    is_hexagon_ggml_manifest,
+    verify_hexagon_ggml_artifact,
+)
 from flagmega.serving.hub import HUB_INDEX_FILENAME, HUB_INDEX_SCHEMA, parse_hub_index
 from flagmega.serving.serve_export import export_serve_artifact
 
 _TOKENIZER_FILES = (
     "config.json",
+    "genai_config.json",
     "generation_config.json",
     "tokenizer.json",
     "tokenizer_config.json",
@@ -219,6 +225,20 @@ def precompile_artifact_cubins(
         return recorder.finalize()
 
 
+def _verify_hexagon_publish_options(manifest, quantization, quant_norm, prefill_artifacts):
+    if prefill_artifacts:
+        raise ArtifactError("--prefill-artifact requires a compiled C++ artifact or C++ serve bundle.")
+    metadata = manifest.get("metadata")
+    declared_quantization = metadata.get("quantization") if isinstance(metadata, Mapping) else None
+    if declared_quantization is not None and (
+        not isinstance(declared_quantization, str)
+        or normalize_token(declared_quantization) != quant_norm
+    ):
+        raise ArtifactError(
+            f"Artifact quantization {declared_quantization!r} does not match --quantization {quantization!r}."
+        )
+
+
 def publish_artifact_to_hub(
     artifact_dir: str | Path,
     *,
@@ -235,6 +255,7 @@ def publish_artifact_to_hub(
     endpoint: str = "https://huggingface.co",
     token: str | None = None,
     staging_dir: str | Path | None = None,
+    prefill_artifacts: tuple[str | Path, ...] = (),
     num_workers: int = 8,
     verify: bool = True,
     device: str = "cuda:0",
@@ -248,6 +269,9 @@ def publish_artifact_to_hub(
 
     src = Path(artifact_dir).expanduser().resolve()
     manifest = read_artifact_manifest(src)
+    is_hexagon_src = is_hexagon_ggml_manifest(manifest)
+    if is_hexagon_src:
+        _verify_hexagon_publish_options(manifest, quantization, quant_norm, prefill_artifacts)
     artifact_target = str(manifest.get("target") or "")
     if artifact_target and normalize_token(artifact_target) != normalize_token(profile.target):
         raise ArtifactError(
@@ -255,8 +279,8 @@ def publish_artifact_to_hub(
             f"(target {profile.target!r})."
         )
 
-    variant_id = f"{profile.hardware}-{quant_norm}"
-    variant_branch = branch or variant_id
+    variant_branch = branch or f"{profile.hardware}-{quant_norm}"
+    variant_id = branch or f"{profile.hardware}-{quant_norm}"
     resolved_model_name = model_name or repo_id.split("/")[-1]
     backend = str(manifest.get("codegen_backend") or "triton")
     variant_entry: dict[str, Any] = {
@@ -287,7 +311,22 @@ def publish_artifact_to_hub(
             except (OSError, ValueError):
                 has_direct_cubins = False
 
-        if is_minimal_src:
+        if is_hexagon_src:
+            if verify:
+                verify_hexagon_ggml_artifact(src, verify_payloads=True, trust_verified=False)
+            publish_dir = src
+            all_files = [p for p in src.rglob("*") if p.is_file()]
+            gguf_info = (manifest.get("runtime") or {}).get("gguf") or {}
+            export_result = ServeExportResult(
+                source_dir=src,
+                output_dir=src,
+                file_count=len(all_files),
+                total_bytes=sum(p.stat().st_size for p in all_files),
+                manifest_bytes=(src / "artifact.json").stat().st_size,
+                rdata_bytes=int(gguf_info.get("bytes") or 0),
+                artifact_schema=HEXAGON_GGML_SERVE_SCHEMA,
+            )
+        elif is_minimal_src and not prefill_artifacts:
             if verify:
                 verify_serve_artifact(src, verify_payloads=True, trust_verified=False)
             publish_dir = src
@@ -301,11 +340,16 @@ def publish_artifact_to_hub(
                 rdata_bytes=int((manifest.get("shared_readonly") or {}).get("nbytes", 0)),
             )
         else:
-            if not has_direct_cubins:
+            if backend != "cpp" and not has_direct_cubins:
                 precompile_artifact_cubins(src, device=device, trust_verified=not verify)
             publish_dir = tmp_path / "serve-artifact"
             export_result = export_serve_artifact(
-                src, publish_dir, device=device, verify=verify, trust_verified=not verify,
+                src,
+                publish_dir,
+                prefill_artifacts=prefill_artifacts,
+                device=device,
+                verify=verify,
+                trust_verified=not verify,
             )
         expected_files = {
             item.relative_to(publish_dir).as_posix()

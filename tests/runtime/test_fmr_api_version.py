@@ -4,8 +4,8 @@
 
 FMR_API_VERSION is a load-time compatibility gate for host programs (llama.cpp's
 ggml-flagos provider refuses a different major version). Bumping it is an ABI
-change that must come with the new API, not an empty increment, so the current
-version 2 is pinned here until a real revision lands.
+change tied to the interfaces in flagmega_rt.h. API 3 adds the native
+manifest reader, weight CRC, and library verification.
 """
 
 import ctypes
@@ -21,7 +21,7 @@ import flagmega.runtime as runtime_package
 
 
 NATIVE = Path(runtime_package.__file__).parent / "native"
-CURRENT_API_VERSION = 2
+CURRENT_API_VERSION = 3
 
 
 def _header_version() -> int:
@@ -31,7 +31,7 @@ def _header_version() -> int:
     return int(match.group(1))
 
 
-def test_header_pins_api_version_2():
+def test_header_pins_api_version_3():
     assert _header_version() == CURRENT_API_VERSION
 
 
