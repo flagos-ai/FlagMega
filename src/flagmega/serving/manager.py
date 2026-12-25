@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 import time
@@ -249,6 +250,15 @@ class CompletionOutput:
 
 
 def _default_backend_loader(record: InstalledModel, config: ServeConfig) -> Any:
+    if (
+        record.backend == "cpp"
+        and config.hardware.hardware == "armv9-cix-p1"
+        and (record.artifact_dir / "arm-ggml.json").is_file()
+        and os.environ.get("FLAGMEGA_ARM_MANIFEST_SHA256")
+    ):
+        from flagmega.serving.arm_session import ArmGgmlSession
+
+        return ArmGgmlSession(record.artifact_dir, ctx_size=config.ctx_size)
     if record.backend == HEXAGON_GGML_BACKEND:
         return HexagonGgmlServerSession.load(
             record.artifact_dir,
