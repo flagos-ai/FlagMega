@@ -132,7 +132,7 @@ def cpu_aarch64_toolchain() -> CppToolchain:
     """
     override = os.environ.get("FLAGMEGA_CPU_CXX")
     if override:
-        compiler = Path(override)
+        compiler = Path(shutil.which(override) or override)
     else:
         compiler = None
         for name in ("clang++", "g++", "c++"):
