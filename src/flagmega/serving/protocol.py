@@ -13,13 +13,9 @@ from dataclasses import dataclass
 from typing import Any
 
 _CONTROL_TOKENS = ("<|im_end|>", "<|im_start|>", "<|endoftext|>", "<|eot_id|>")
-_CONTROL_TOKEN_RE = re.compile(
-    r"(?:" + "|".join(re.escape(token) for token in _CONTROL_TOKENS) + r").*$",
-    re.DOTALL,
-)
-_TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
-_XML_FUNCTION_RE = re.compile(r"<function=([^>\s]+)>\s*(.*)\s*</function>", re.DOTALL)
-_XML_PARAM_RE = re.compile(r"<parameter=([^>\s]+)>(.*?)</parameter>", re.DOTALL)
+_XML_FUNCTION_RE = re.compile(r"<function=([^<>/\s]+)>\s*(.*)\s*</function>", re.DOTALL)
+_XML_PARAM_RE = re.compile(r"<parameter=([^<>\s]+)>(.*?)</parameter>", re.DOTALL)
+_XML_FN_PREFIX = "<function="
 
 _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
@@ -41,7 +37,7 @@ class ParsedToolCall:
             "type": "function",
             "function": {
                 "name": self.name,
-                "arguments": json.dumps(self.arguments, ensure_ascii=False),
+                "arguments": json.dumps(self.arguments, ensure_ascii=False, allow_nan=False),
             },
         }
 
@@ -82,16 +78,167 @@ def _parse_finite_float(token: str) -> float:
     return value
 
 
-def _coerce_xml_value(raw: str) -> Any:
+def strict_json_loads(raw: str) -> Any:
+    """Decode strict RFC 8259 JSON, rejecting NaN/Infinity and overflowing floats."""
+    return json.loads(
+        raw,
+        parse_constant=_reject_json_constant,
+        parse_float=_parse_finite_float,
+    )
+
+
+def _resolve_local_schema_ref(ref: str, root: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    if not isinstance(root, Mapping) or not ref.startswith("#/"):
+        return None
+    node: Any = root
+    for segment in ref[2:].split("/"):
+        key = segment.replace("~1", "/").replace("~0", "~")
+        if not isinstance(node, Mapping) or key not in node:
+            return None
+        node = node[key]
+    return node if isinstance(node, Mapping) else None
+
+
+def _json_value_schema_type(value: Any) -> str | None:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return None
+
+
+def _infer_types_from_values(schema: Mapping[str, Any]) -> set[str]:
+    types: set[str] = set()
+    if "const" in schema:
+        inferred = _json_value_schema_type(schema["const"])
+        if inferred is not None:
+            types.add(inferred)
+    enum_vals = schema.get("enum")
+    if isinstance(enum_vals, Sequence) and not isinstance(enum_vals, (str, bytes, bytearray)):
+        for item in enum_vals:
+            inferred = _json_value_schema_type(item)
+            if inferred is not None:
+                types.add(inferred)
+    return types
+
+
+def _schema_declared_types(
+    schema: Mapping[str, Any] | None,
+    *,
+    root: Mapping[str, Any] | None = None,
+    _seen: frozenset[str] = frozenset(),
+) -> frozenset[str]:
+    if not isinstance(schema, Mapping):
+        return frozenset()
+    types: set[str] = set()
+    ref = schema.get("$ref")
+    if isinstance(ref, str) and ref not in _seen:
+        target = _resolve_local_schema_ref(ref, root)
+        if target is not None:
+            types.update(_schema_declared_types(target, root=root, _seen=_seen | {ref}))
+    raw_type = schema.get("type")
+    if isinstance(raw_type, str):
+        types.add(raw_type)
+    elif isinstance(raw_type, Sequence) and not isinstance(raw_type, (str, bytes, bytearray)):
+        types.update(entry for entry in raw_type if isinstance(entry, str))
+    for combiner in ("anyOf", "oneOf", "allOf"):
+        variants = schema.get(combiner)
+        if isinstance(variants, Sequence) and not isinstance(variants, (str, bytes, bytearray)):
+            for variant in variants:
+                if isinstance(variant, Mapping):
+                    types.update(_schema_declared_types(variant, root=root, _seen=_seen))
+    if not types:
+        types.update(_infer_types_from_values(schema))
+    if schema.get("nullable") is True and types:
+        types.add("null")
+    return frozenset(types)
+
+
+def _matches_schema_type(value: Any, declared: frozenset[str]) -> bool:
+    if value is None:
+        return "null" in declared
+    if isinstance(value, bool):
+        return "boolean" in declared
+    if isinstance(value, int):
+        return "integer" in declared or "number" in declared
+    if isinstance(value, float):
+        return "number" in declared
+    if isinstance(value, list):
+        return "array" in declared
+    if isinstance(value, dict):
+        return "object" in declared
+    if isinstance(value, str):
+        return "string" in declared
+    return False
+
+
+def _build_tool_param_schemas(
+    tools: Sequence[Mapping[str, Any]] | None,
+) -> dict[str, tuple[Mapping[str, Any], dict[str, Mapping[str, Any]]]]:
+    schemas: dict[str, tuple[Mapping[str, Any], dict[str, Mapping[str, Any]]]] = {}
+    for item in normalize_tools(tools):
+        fn = item.get("function")
+        if not isinstance(fn, Mapping):
+            continue
+        name = str(fn.get("name") or "").strip()
+        params = fn.get("parameters") or fn.get("input_schema")
+        if not name or not isinstance(params, Mapping):
+            continue
+        props = params.get("properties")
+        if isinstance(props, Mapping):
+            schemas[name] = (
+                params,
+                {
+                    str(key): value
+                    for key, value in props.items()
+                    if isinstance(value, Mapping)
+                },
+            )
+    return schemas
+
+
+def _coerce_xml_value(
+    raw: str,
+    schema: Mapping[str, Any] | None = None,
+    *,
+    schema_root: Mapping[str, Any] | None = None,
+) -> Any:
     if not raw:
         return ""
+    declared = _schema_declared_types(schema, root=schema_root)
+    if declared:
+        if "string" not in declared:
+            candidate = raw.strip()
+            if not candidate:
+                return raw
+            try:
+                parsed = strict_json_loads(candidate)
+            except ValueError:
+                return raw
+            return parsed if _matches_schema_type(parsed, declared) else raw
+        if declared == frozenset({"string"}):
+            return raw
+        non_string = declared - {"string"}
+        if raw == raw.strip() and (raw[0] in "{[0123456789-" or raw in {"true", "false", "null"}):
+            try:
+                parsed = strict_json_loads(raw)
+            except ValueError:
+                return raw
+            return parsed if _matches_schema_type(parsed, non_string) else raw
+        return raw
     if raw == raw.strip() and (raw[0] in "{[0123456789-" or raw in {"true", "false", "null"}):
         try:
-            return json.loads(
-                raw,
-                parse_constant=_reject_json_constant,
-                parse_float=_parse_finite_float,
-            )
+            return strict_json_loads(raw)
         except ValueError:
             return raw
     return raw
@@ -109,28 +256,65 @@ def _strip_single_wrapper_newline(raw: str) -> str:
     return raw
 
 
-def _parse_single_tool_call(body: str, *, id_prefix: str = "toolu_") -> ParsedToolCall | None:
+def _normalize_json_tool_arguments(raw_args: Any) -> dict[str, Any]:
+    if raw_args is None:
+        return {}
+    if isinstance(raw_args, Mapping):
+        return dict(raw_args)
+    if isinstance(raw_args, str):
+        try:
+            parsed = strict_json_loads(raw_args)
+        except ValueError:
+            return {"raw": raw_args}
+        if isinstance(parsed, Mapping):
+            return dict(parsed)
+        return {"raw": raw_args}
+    return {"raw": raw_args}
+
+
+def _parse_xml_parameters(
+    inner: str,
+    tool_props: Mapping[str, Mapping[str, Any]],
+    schema_root: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Parse XML parameters strictly, rejecting any non-whitespace stray text or tags between them."""
+    args: dict[str, Any] = {}
+    pos = 0
+    for param_match in _XML_PARAM_RE.finditer(inner):
+        if inner[pos:param_match.start()].strip():
+            return None
+        key = param_match.group(1).strip()
+        val_raw = _strip_single_wrapper_newline(param_match.group(2))
+        args[key] = _coerce_xml_value(val_raw, tool_props.get(key), schema_root=schema_root)
+        pos = param_match.end()
+    if inner[pos:].strip():
+        return None
+    return args
+
+
+def _parse_single_tool_call(
+    body: str,
+    *,
+    id_prefix: str = "toolu_",
+    param_schemas: Mapping[str, tuple[Mapping[str, Any], Mapping[str, Mapping[str, Any]]]] | None = None,
+) -> ParsedToolCall | None:
     stripped = body.strip()
     if not stripped:
         return None
     # Format 1: Qwen4 XML <function=NAME><parameter=KEY>VAL</parameter></function>
-    fn_match = _XML_FUNCTION_RE.search(stripped)
+    fn_match = _XML_FUNCTION_RE.fullmatch(stripped)
     if fn_match is not None:
         name = fn_match.group(1).strip()
         inner = fn_match.group(2)
-        args: dict[str, Any] = {}
-        for param_match in _XML_PARAM_RE.finditer(inner):
-            key = param_match.group(1).strip()
-            # Preserve exact string content (including indentation) after removing
-            # at most one optional wrapper newline immediately inside the XML tags.
-            val_raw = _strip_single_wrapper_newline(param_match.group(2))
-            args[key] = _coerce_xml_value(val_raw)
-        if name:
+        schema_entry = param_schemas.get(name) if param_schemas else None
+        schema_root, tool_props = schema_entry if schema_entry is not None else (None, {})
+        args = _parse_xml_parameters(inner, tool_props, schema_root)
+        if name and args is not None:
             return ParsedToolCall(id=f"{id_prefix}{uuid.uuid4().hex[:20]}", name=name, arguments=args)
 
     # Format 2: JSON {"name": ..., "arguments": {...}}
     try:
-        obj = json.loads(stripped)
+        obj = strict_json_loads(stripped)
     except ValueError:
         return None
     if not isinstance(obj, Mapping):
@@ -139,31 +323,30 @@ def _parse_single_tool_call(body: str, *, id_prefix: str = "toolu_") -> ParsedTo
     if not name:
         return None
     raw_args = obj.get("arguments", obj.get("input", {}))
-    if isinstance(raw_args, str):
-        try:
-            raw_args = json.loads(raw_args)
-        except ValueError:
-            raw_args = {"raw": raw_args}
-    args_dict = dict(raw_args) if isinstance(raw_args, Mapping) else {}
+    args_dict = _normalize_json_tool_arguments(raw_args)
     return ParsedToolCall(id=f"{id_prefix}{uuid.uuid4().hex[:20]}", name=name, arguments=args_dict)
 
 
-def _extract_tool_calls_only(
-    text: str,
-    *,
-    id_prefix: str,
-) -> tuple[str, list[ParsedToolCall]]:
-    tool_calls: list[ParsedToolCall] = []
+def _is_relaxed_json_tool_call(body: str) -> bool:
+    """Whether ``body`` is a syntactically complete JSON tool call rejected only for non-finite numbers."""
+    stripped = body.strip()
+    if not stripped.startswith("{"):
+        return False
+    try:
+        obj = json.loads(stripped)
+    except ValueError:
+        return False
+    return isinstance(obj, Mapping) and bool(str(obj.get("name") or "").strip())
 
-    def _collect(match: re.Match[str]) -> str:
-        parsed = _parse_single_tool_call(match.group(1), id_prefix=id_prefix)
-        if parsed is not None:
-            tool_calls.append(parsed)
-            return ""
-        return match.group(0)
 
-    remainder = _TOOL_CALL_BLOCK_RE.sub(_collect, text)
-    return remainder, tool_calls
+def _could_start_tool_call(body: str) -> bool:
+    """Whether ``body`` after ``<tool_call>`` could still become a valid XML or JSON tool call."""
+    trimmed = body.lstrip()
+    if not trimmed or trimmed.startswith("{"):
+        return True
+    if len(trimmed) < len(_XML_FN_PREFIX):
+        return _XML_FN_PREFIX.startswith(trimmed)
+    return trimmed.startswith(_XML_FN_PREFIX)
 
 
 def parse_assistant_output(
@@ -171,69 +354,18 @@ def parse_assistant_output(
     *,
     starts_in_thinking: bool = False,
     id_prefix: str = "toolu_",
+    tools: Sequence[Mapping[str, Any]] | None = None,
 ) -> ParsedAssistantOutput:
     """Split raw decoded assistant text into thinking, visible text, and tool calls."""
-    rest = _CONTROL_TOKEN_RE.sub("", raw_text)
-    thinking_parts: list[str] = []
-    visible_parts: list[str] = []
-    tool_calls: list[ParsedToolCall] = []
-
-    if starts_in_thinking:
-        if rest.startswith(_THINK_OPEN):
-            rest = rest[len(_THINK_OPEN):]
-        close_idx = rest.find(_THINK_CLOSE)
-        if close_idx != -1:
-            thinking_parts.append(rest[:close_idx].strip())
-            rest = rest[close_idx + len(_THINK_CLOSE):]
-        else:
-            # Output ended without closing </think>: extract valid tool calls if the model
-            # skipped </think>, otherwise preserve the entire text as thinking.
-            remainder, extracted = _extract_tool_calls_only(rest, id_prefix=id_prefix)
-            if extracted:
-                return ParsedAssistantOutput(
-                    content="",
-                    thinking=remainder.strip(),
-                    tool_calls=tuple(extracted),
-                )
-            return ParsedAssistantOutput(content="", thinking=rest.strip(), tool_calls=())
-
-    # Single left-to-right scan so <think> inside <tool_call> payloads and
-    # <tool_call> inside <think> reasoning never interfere with one another.
-    pos = 0
-    length = len(rest)
-    while pos < length:
-        match = _find_first_tag(rest[pos:], (_THINK_OPEN, _TOOL_OPEN))
-        if match is None:
-            visible_parts.append(rest[pos:])
-            break
-        rel_pos, tag = match
-        tag_pos = pos + rel_pos
-        if tag_pos > pos:
-            visible_parts.append(rest[pos:tag_pos])
-        body_start = tag_pos + len(tag)
-        if tag == _THINK_OPEN:
-            close_idx = rest.find(_THINK_CLOSE, body_start)
-            if close_idx == -1:
-                thinking_parts.append(rest[body_start:].strip())
-                break
-            thinking_parts.append(rest[body_start:close_idx].strip())
-            pos = close_idx + len(_THINK_CLOSE)
-            continue
-        close_idx = rest.find(_TOOL_CLOSE, body_start)
-        if close_idx == -1:
-            # Unclosed <tool_call> (truncated by control token or max_tokens): drop partial raw XML.
-            break
-        parsed = _parse_single_tool_call(rest[body_start:close_idx], id_prefix=id_prefix)
-        block_end = close_idx + len(_TOOL_CLOSE)
-        if parsed is not None:
-            tool_calls.append(parsed)
-        else:
-            visible_parts.append(rest[tag_pos:block_end])
-        pos = block_end
-
-    visible = "".join(visible_parts).strip()
-    thinking = "\n".join(part for part in thinking_parts if part)
-    return ParsedAssistantOutput(content=visible, thinking=thinking, tool_calls=tuple(tool_calls))
+    splitter = StreamingOutputSplitter(
+        lambda _kind, _delta: None,
+        starts_in_thinking=starts_in_thinking,
+        id_prefix=id_prefix,
+        tools=tools,
+    )
+    splitter.feed(raw_text)
+    splitter.finish()
+    return splitter.parsed()
 
 
 def _trailing_tag_prefix_len(text: str, tags: Sequence[str]) -> int:
@@ -257,10 +389,9 @@ def _find_first_tag(text: str, tags: Sequence[str]) -> tuple[int, str] | None:
 
 
 class StreamingOutputSplitter:
-    """Incrementally split raw model text into ('thinking'|'text', delta) while buffering tool calls."""
+    """Shared state machine splitting raw model text into thinking, text, and tool calls."""
 
     _THINKING_TAGS = (_THINK_CLOSE, _TOOL_OPEN, *_CONTROL_TOKENS)
-    _THINKING_TOOL_TAGS = (_TOOL_CLOSE, _THINK_CLOSE, *_CONTROL_TOKENS)
     _TOOL_TAGS = (_TOOL_CLOSE, *_CONTROL_TOKENS)
     _TEXT_TAGS = (_THINK_OPEN, _TOOL_OPEN, *_CONTROL_TOKENS)
 
@@ -269,11 +400,37 @@ class StreamingOutputSplitter:
         emit: Callable[[str, str], None],
         *,
         starts_in_thinking: bool = False,
+        id_prefix: str = "toolu_",
+        tools: Sequence[Mapping[str, Any]] | None = None,
     ) -> None:
         self._emit = emit
+        self._id_prefix = id_prefix
+        self._param_schemas = _build_tool_param_schemas(tools)
         self._state = "thinking" if starts_in_thinking else "text"
         self._strip_leading_think = bool(starts_in_thinking)
         self._buf = ""
+        # Buffered segments after a candidate <tool_call>...</tool_call> inside a thinking
+        # block, held until </think> (keep verbatim as thinking) or output end (recover tools).
+        self._pending: list[tuple[str, str, ParsedToolCall | None]] = []
+        self._thinking_blocks: list[list[str]] = [[]]
+        self._visible_parts: list[str] = []
+        self._tool_calls: list[ParsedToolCall] = []
+
+    @property
+    def tool_calls(self) -> tuple[ParsedToolCall, ...]:
+        return tuple(self._tool_calls)
+
+    def parsed(self) -> ParsedAssistantOutput:
+        """Return the structured batch representation matching emitted stream deltas."""
+        thinking = "\n".join(
+            part for block in self._thinking_blocks if (part := "".join(block).strip())
+        )
+        visible = "".join(self._visible_parts).strip()
+        return ParsedAssistantOutput(
+            content=visible,
+            thinking=thinking,
+            tool_calls=tuple(self._tool_calls),
+        )
 
     def feed(self, chunk: str) -> None:
         if not chunk or self._state == "done":
@@ -283,6 +440,56 @@ class StreamingOutputSplitter:
 
     def finish(self) -> None:
         self._drain(final=True)
+
+    def _record_emit(self, kind: str, delta: str) -> None:
+        if not delta:
+            return
+        if kind == "thinking":
+            self._thinking_blocks[-1].append(delta)
+        else:
+            self._visible_parts.append(delta)
+        self._emit(kind, delta)
+
+    def _emit_thinking(self, text: str) -> None:
+        if not text:
+            return
+        if self._pending:
+            self._pending.append(("raw", text, None))
+        else:
+            self._record_emit("thinking", text)
+
+    def _flush_pending_as_thinking(self) -> None:
+        if not self._pending:
+            return
+        pending = self._pending
+        self._pending = []
+        for _, raw, _ in pending:
+            if raw:
+                self._record_emit("thinking", raw)
+
+    def _resolve_pending_at_end(self) -> bool:
+        if not self._pending:
+            return False
+        has_tool = any(kind == "tool" and call is not None for kind, _, call in self._pending)
+        pending = self._pending
+        self._pending = []
+        if not has_tool:
+            for _, raw, _ in pending:
+                if raw:
+                    self._record_emit("thinking", raw)
+            return False
+        for kind, raw, call in pending:
+            if kind == "tool" and call is not None:
+                self._tool_calls.append(call)
+            elif raw:
+                self._record_emit("thinking", raw)
+        return True
+
+    def _close_thinking(self) -> None:
+        self._flush_pending_as_thinking()
+        self._state = "text"
+        if self._thinking_blocks[-1]:
+            self._thinking_blocks.append([])
 
     def _drain_thinking(self, *, final: bool) -> bool:
         if self._strip_leading_think:
@@ -294,58 +501,99 @@ class StreamingOutputSplitter:
                 return False
             self._strip_leading_think = False
 
-        match = _find_first_tag(self._buf, self._THINKING_TAGS)
+        tags = self._THINKING_TAGS
+        match = _find_first_tag(self._buf, tags)
         if match is not None:
             pos, tag = match
             if pos > 0:
-                self._emit("thinking", self._buf[:pos])
+                self._emit_thinking(self._buf[:pos])
             if tag == _THINK_CLOSE:
                 self._buf = self._buf[pos + len(_THINK_CLOSE):]
-                self._state = "text"
+                self._close_thinking()
                 return True
             if tag == _TOOL_OPEN:
                 self._buf = self._buf[pos + len(_TOOL_OPEN):]
                 self._state = "thinking_tool"
                 return True
+            self._resolve_pending_at_end()
             self._buf = ""
             self._state = "done"
             return False
         if final:
-            self._emit("thinking", self._buf)
+            self._emit_thinking(self._buf)
+            self._resolve_pending_at_end()
             self._buf = ""
+            self._state = "done"
             return False
-        hold = _trailing_tag_prefix_len(self._buf, self._THINKING_TAGS)
+        hold = _trailing_tag_prefix_len(self._buf, tags)
         safe = len(self._buf) - hold
         if safe > 0:
-            self._emit("thinking", self._buf[:safe])
+            self._emit_thinking(self._buf[:safe])
             self._buf = self._buf[safe:]
         return False
 
     def _drain_thinking_tool(self, *, final: bool) -> bool:
-        match = _find_first_tag(self._buf, self._THINKING_TOOL_TAGS)
+        if not _could_start_tool_call(self._buf):
+            # Prose "<tool_call>" inside thinking that cannot open an XML or JSON call.
+            self._emit_thinking(_TOOL_OPEN)
+            self._state = "thinking"
+            return True
+
+        match = _find_first_tag(self._buf, self._TOOL_TAGS)
         if match is not None:
             pos, tag = match
-            if tag == _THINK_CLOSE:
-                # Literal "<tool_call>" prose inside thinking before </think>.
-                self._emit("thinking", _TOOL_OPEN + self._buf[:pos])
-                self._buf = self._buf[pos + len(_THINK_CLOSE):]
-                self._state = "text"
-                return True
+            body = self._buf[:pos]
             if tag == _TOOL_CLOSE:
-                body = self._buf[:pos]
-                self._buf = self._buf[pos + len(_TOOL_CLOSE):]
+                remainder = self._buf[pos + len(_TOOL_CLOSE):]
+                parsed = _parse_single_tool_call(
+                    body, id_prefix=self._id_prefix, param_schemas=self._param_schemas,
+                )
+                if parsed is not None:
+                    self._pending.append(("tool", _TOOL_OPEN + body + _TOOL_CLOSE, parsed))
+                    self._buf = remainder
+                    self._state = "thinking"
+                    return True
+                if _is_relaxed_json_tool_call(body):
+                    self._emit_thinking(_TOOL_OPEN + body + _TOOL_CLOSE)
+                    self._buf = remainder
+                    self._state = "thinking"
+                    return True
+                close_think = body.find(_THINK_CLOSE)
+                inner_tool = body.find(_TOOL_OPEN)
+                if inner_tool != -1 and (close_think == -1 or inner_tool < close_think):
+                    self._emit_thinking(_TOOL_OPEN + body[:inner_tool])
+                    self._buf = body[inner_tool:] + _TOOL_CLOSE + remainder
+                    self._state = "thinking"
+                    return True
+                if close_think != -1:
+                    self._emit_thinking(_TOOL_OPEN + body[:close_think])
+                    self._close_thinking()
+                    self._buf = body[close_think + len(_THINK_CLOSE):] + _TOOL_CLOSE + remainder
+                    return True
+                self._emit_thinking(_TOOL_OPEN + body + _TOOL_CLOSE)
+                self._buf = remainder
                 self._state = "thinking"
-                if _parse_single_tool_call(body) is None:
-                    self._emit("thinking", _TOOL_OPEN + body + _TOOL_CLOSE)
                 return True
-            self._emit("thinking", _TOOL_OPEN + self._buf[:pos])
-            self._buf = ""
-            self._state = "done"
-            return False
+            # Control token reached before </tool_call>.
+            tail = self._buf[pos:]
+            return self._finish_unclosed_thinking_tool(body, tail)
+
         if final:
-            self._emit("thinking", _TOOL_OPEN + self._buf)
-            self._buf = ""
-            self._state = "done"
+            return self._finish_unclosed_thinking_tool(self._buf, "")
+        return False
+
+    def _finish_unclosed_thinking_tool(self, body: str, tail: str) -> bool:
+        close_think = body.find(_THINK_CLOSE)
+        if close_think != -1:
+            self._emit_thinking(_TOOL_OPEN + body[:close_think])
+            self._close_thinking()
+            self._buf = body[close_think + len(_THINK_CLOSE):] + tail
+            return True
+        recovered = self._resolve_pending_at_end()
+        if not recovered:
+            self._emit_thinking(_TOOL_OPEN + body)
+        self._buf = ""
+        self._state = "done"
         return False
 
     def _drain_tool(self, *, final: bool) -> bool:
@@ -353,18 +601,31 @@ class StreamingOutputSplitter:
         if match is not None:
             pos, tag = match
             if tag == _TOOL_CLOSE:
-                # Drop raw XML tool block from text stream; structured tool_calls are emitted at block boundary.
-                self._buf = self._buf[pos + len(_TOOL_CLOSE):]
+                body = self._buf[:pos]
+                remainder = self._buf[pos + len(_TOOL_CLOSE):]
                 self._state = "text"
+                parsed = _parse_single_tool_call(
+                    body, id_prefix=self._id_prefix, param_schemas=self._param_schemas,
+                )
+                if parsed is not None:
+                    self._tool_calls.append(parsed)
+                    self._buf = remainder
+                else:
+                    inner_tool = body.find(_TOOL_OPEN)
+                    if inner_tool != -1:
+                        self._record_emit("text", _TOOL_OPEN + body[:inner_tool])
+                        self._buf = body[inner_tool:] + _TOOL_CLOSE + remainder
+                    else:
+                        self._record_emit("text", _TOOL_OPEN + body + _TOOL_CLOSE)
+                        self._buf = remainder
                 return True
             self._buf = ""
             self._state = "done"
             return False
         if final:
             self._buf = ""
+            self._state = "done"
             return False
-        hold = _trailing_tag_prefix_len(self._buf, self._TOOL_TAGS)
-        self._buf = self._buf[-hold:] if hold else ""
         return False
 
     def _drain_text(self, *, final: bool) -> bool:
@@ -372,7 +633,7 @@ class StreamingOutputSplitter:
         if match is not None:
             pos, tag = match
             if pos > 0:
-                self._emit("text", self._buf[:pos])
+                self._record_emit("text", self._buf[:pos])
             if tag == _THINK_OPEN:
                 self._buf = self._buf[pos + len(_THINK_OPEN):]
                 self._state = "thinking"
@@ -386,18 +647,19 @@ class StreamingOutputSplitter:
             self._state = "done"
             return False
         if final:
-            self._emit("text", self._buf)
+            self._record_emit("text", self._buf)
             self._buf = ""
+            self._state = "done"
             return False
         hold = _trailing_tag_prefix_len(self._buf, self._TEXT_TAGS)
         safe = len(self._buf) - hold
         if safe > 0:
-            self._emit("text", self._buf[:safe])
+            self._record_emit("text", self._buf[:safe])
             self._buf = self._buf[safe:]
         return False
 
     def _drain(self, *, final: bool) -> None:
-        while self._buf or (final and self._state == "thinking_tool"):
+        while self._buf or (final and (self._state in {"thinking_tool", "tool"} or bool(self._pending))):
             if self._state == "done":
                 self._buf = ""
                 return
@@ -458,7 +720,7 @@ def _flatten_content_blocks(content: Any) -> str:
                 elif "content" in item:
                     parts.append(_flatten_content_blocks(item["content"]))
         return "\n".join(part for part in parts if part)
-    return json.dumps(content, ensure_ascii=False)
+    return json.dumps(content, ensure_ascii=False, allow_nan=False)
 
 
 def normalize_chat_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -477,15 +739,7 @@ def normalize_chat_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict[
                 fn = call_copy.get("function")
                 if isinstance(fn, Mapping):
                     fn_copy = dict(fn)
-                    raw_args = fn_copy.get("arguments")
-                    if isinstance(raw_args, str):
-                        try:
-                            parsed = json.loads(raw_args)
-                            fn_copy["arguments"] = parsed if isinstance(parsed, Mapping) else {"value": parsed}
-                        except ValueError:
-                            fn_copy["arguments"] = {"raw": raw_args}
-                    elif raw_args is None:
-                        fn_copy["arguments"] = {}
+                    fn_copy["arguments"] = _normalize_json_tool_arguments(fn_copy.get("arguments"))
                     call_copy["function"] = fn_copy
                 fixed_calls.append(call_copy)
             entry["tool_calls"] = fixed_calls
@@ -645,4 +899,5 @@ __all__ = [
     "normalize_chat_messages",
     "normalize_tools",
     "parse_assistant_output",
+    "strict_json_loads",
 ]

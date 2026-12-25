@@ -813,3 +813,512 @@ def test_openai_streaming_tool_calls(tmp_path):
         server.server_close()
         manager.close()
         thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("starts_in_thinking", (True, False))
+def test_closed_thinking_preserves_complete_tool_call_example_in_streaming_and_batch(starts_in_thinking):
+    example = "<tool_call><function=read_file><parameter=path>a.py</parameter></function></tool_call>"
+    prefix = "" if starts_in_thinking else "<think>"
+    raw = f"{prefix}Before example {example} after example.</think>Final answer.<|im_end|>"
+
+    parsed = parse_assistant_output(raw, starts_in_thinking=starts_in_thinking)
+    assert parsed.thinking == f"Before example {example} after example."
+    assert parsed.content == "Final answer."
+    assert parsed.tool_calls == ()
+
+    deltas: list[tuple[str, str]] = []
+    splitter = StreamingOutputSplitter(
+        lambda k, d: deltas.append((k, d)),
+        starts_in_thinking=starts_in_thinking,
+    )
+    for ch in raw:
+        splitter.feed(ch)
+    splitter.finish()
+    streamed_thinking = "".join(d for k, d in deltas if k == "thinking")
+    streamed_text = "".join(d for k, d in deltas if k == "text")
+    assert streamed_thinking == parsed.thinking
+    assert streamed_text == parsed.content
+    assert splitter.parsed() == parsed
+
+    # Even a closed thinking example whose Edit argument embeds a literal </think> must stay intact
+    # for both starts_in_thinking=True and explicit <think> (starts_in_thinking=False).
+    nested_example = (
+        "<tool_call><function=Edit>"
+        "<parameter=old_string>\n</think>\n</parameter>"
+        "<parameter=new_string>\nx\n</parameter>"
+        "</function></tool_call>"
+    )
+    raw_nested = f"{prefix}Example: {nested_example} done.</think>Visible."
+    parsed_nested = parse_assistant_output(raw_nested, starts_in_thinking=starts_in_thinking)
+    assert parsed_nested.thinking == f"Example: {nested_example} done."
+    assert parsed_nested.content == "Visible."
+    assert parsed_nested.tool_calls == ()
+    nested_deltas: list[tuple[str, str]] = []
+    nested_sp = StreamingOutputSplitter(
+        lambda k, d: nested_deltas.append((k, d)),
+        starts_in_thinking=starts_in_thinking,
+    )
+    for ch in raw_nested:
+        nested_sp.feed(ch)
+    nested_sp.finish()
+    assert "".join(d for k, d in nested_deltas if k == "thinking") == parsed_nested.thinking
+    assert "".join(d for k, d in nested_deltas if k == "text") == parsed_nested.content
+
+    # Repeated <think> block containing a literal </think> inside a <tool_call> example.
+    if starts_in_thinking:
+        raw_rep = f"t1</think>mid<think>Ex {nested_example} end</think>Visible"
+        parsed_rep = parse_assistant_output(raw_rep, starts_in_thinking=True)
+        assert parsed_rep.thinking == f"t1\nEx {nested_example} end"
+        assert parsed_rep.content == "midVisible"
+        assert parsed_rep.tool_calls == ()
+
+    # Relaxed JSON tool call rejected only for 1e999 must not split thinking on an embedded </think>.
+    raw_inf_think = (
+        f'{prefix}Ex <tool_call>{{"name":"Edit","arguments":{{"old":"</think>","x":1e999}}}}'
+        "</tool_call> end</think>Visible"
+    )
+    parsed_inf_think = parse_assistant_output(raw_inf_think, starts_in_thinking=starts_in_thinking)
+    assert parsed_inf_think.thinking == (
+        'Ex <tool_call>{"name":"Edit","arguments":{"old":"</think>","x":1e999}}</tool_call> end'
+    )
+    assert parsed_inf_think.content == "Visible"
+    assert parsed_inf_think.tool_calls == ()
+
+
+def test_omitted_close_think_recovery_preserves_literal_close_think_in_tool_arguments():
+    xml_raw = (
+        "Need to edit protocol.py\n"
+        "<tool_call>\n"
+        "<function=Edit>\n"
+        "<parameter=old_string>\n_THINK_CLOSE = \"</think>\"\n</parameter>\n"
+        "<parameter=new_string>\n_THINK_CLOSE = \"</thought>\"\n</parameter>\n"
+        "</function>\n"
+        "</tool_call><|im_end|>"
+    )
+    json_raw = (
+        "Need to edit protocol.py\n"
+        '<tool_call>{"name": "Edit", "arguments": {"old_string": "</think>", "new_string": "x"}}</tool_call>'
+    )
+    for raw, expected_old, expected_new in (
+        (xml_raw, '_THINK_CLOSE = "</think>"', '_THINK_CLOSE = "</thought>"'),
+        (json_raw, "</think>", "x"),
+    ):
+        parsed = parse_assistant_output(raw, starts_in_thinking=True)
+        assert parsed.thinking == "Need to edit protocol.py"
+        assert parsed.content == ""
+        assert len(parsed.tool_calls) == 1
+        assert parsed.tool_calls[0].name == "Edit"
+        assert parsed.tool_calls[0].arguments == {"old_string": expected_old, "new_string": expected_new}
+
+        deltas: list[tuple[str, str]] = []
+        sp = StreamingOutputSplitter(lambda k, d, sink=deltas: sink.append((k, d)), starts_in_thinking=True)
+        for ch in raw:
+            sp.feed(ch)
+        sp.finish()
+        assert "".join(d for k, d in deltas if k == "thinking").strip() == parsed.thinking
+        assert "".join(d for k, d in deltas if k == "text") == ""
+        assert sp.parsed().tool_calls[0].arguments == parsed.tool_calls[0].arguments
+
+    # Prose <tool_call>, unclosed/stray <tool_call>, or malformed JSON before real </think> or real <tool_call>.
+    for starts, edge_raw, exp_thinking, exp_text, exp_tools in (
+        (True, "Talk about <tool_call> tags.</think>Hello!", "Talk about <tool_call> tags.", "Hello!", ()),
+        (True, "Draft <tool_call><function=broken</think>Answer.", "Draft <tool_call><function=broken", "Answer.", ()),
+        (
+            True,
+            "Draft <tool_call><function=broken</think>Answer "
+            "<tool_call><function=ok><parameter=x>1</parameter></function></tool_call>",
+            "Draft <tool_call><function=broken",
+            "Answer",
+            (("ok", {"x": 1}),),
+        ),
+        (
+            True,
+            "Draft <tool_call><function=Read>\nOops</think>Answer "
+            "<tool_call><function=Bash><parameter=command>ls</parameter></function></tool_call>",
+            "Draft <tool_call><function=Read>\nOops",
+            "Answer",
+            (("Bash", {"command": "ls"}),),
+        ),
+        (
+            False,
+            "Hello <tool_call><function=Read>\nActually "
+            "<tool_call><function=Bash><parameter=command>ls</parameter></function></tool_call>",
+            "",
+            "Hello <tool_call><function=Read>\nActually",
+            (("Bash", {"command": "ls"}),),
+        ),
+        (
+            True,
+            "Draft <tool_call>{bad\nActually:\n"
+            "<tool_call><function=ok><parameter=x>1</parameter></function></tool_call>",
+            "Draft <tool_call>{bad\nActually:",
+            "",
+            (("ok", {"x": 1}),),
+        ),
+        (
+            True,
+            'Draft <tool_call>{bad}</think><tool_call><function=ping><parameter=n>1</parameter></function></tool_call>',
+            "Draft <tool_call>{bad}",
+            "",
+            (("ping", {"n": 1}),),
+        ),
+        (
+            False,
+            "<think>Need bash\n<tool_call><function=Bash><parameter=command>ls</parameter></function></tool_call>",
+            "Need bash",
+            "",
+            (("Bash", {"command": "ls"}),),
+        ),
+        (
+            False,
+            "<tool_call><function=a><parameter=x>1</parameter></function>"
+            "<function=b><parameter=y>2</parameter></function></tool_call>",
+            "",
+            "<tool_call><function=a><parameter=x>1</parameter></function>"
+            "<function=b><parameter=y>2</parameter></function></tool_call>",
+            (),
+        ),
+    ):
+        parsed_edge = parse_assistant_output(edge_raw, starts_in_thinking=starts)
+        assert parsed_edge.thinking == exp_thinking
+        assert parsed_edge.content == exp_text
+        assert tuple((c.name, c.arguments) for c in parsed_edge.tool_calls) == exp_tools
+
+        deltas = []
+        sp = StreamingOutputSplitter(lambda k, d, sink=deltas: sink.append((k, d)), starts_in_thinking=starts)
+        for ch in edge_raw:
+            sp.feed(ch)
+        sp.finish()
+        assert "".join(d for k, d in deltas if k == "thinking").strip() == exp_thinking
+        assert "".join(d for k, d in deltas if k == "text").strip() == exp_text
+        assert tuple((c.name, c.arguments) for c in sp.parsed().tool_calls) == exp_tools
+
+
+def test_xml_value_coercion_respects_declared_tool_parameter_schema():
+    tools = [
+        {
+            "name": "search",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer"},
+                    "offset": {"type": ["integer", "null"]},
+                    "threshold": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+                    "enabled": {"type": "boolean"},
+                    "tags": {"type": "array"},
+                    "query": {"type": "string"},
+                    "code": {"type": "string"},
+                    "flexible": {"type": ["string", "integer"]},
+                    "nullable_int": {"type": "integer", "nullable": True},
+                    "enum_int": {"enum": [1, 2, 3]},
+                    "ref_int": {"$ref": "#/$defs/Count"},
+                    "all_of_bool": {"allOf": [{"type": "boolean"}]},
+                },
+                "$defs": {"Count": {"type": "integer"}},
+            },
+        }
+    ]
+    raw = (
+        "<tool_call>\n"
+        "<function=search>\n"
+        "<parameter=limit> 3 </parameter>\n"
+        "<parameter=offset> null </parameter>\n"
+        "<parameter=threshold> 0.75 </parameter>\n"
+        "<parameter=enabled> true </parameter>\n"
+        "<parameter=tags> [\"a\", \"b\"] </parameter>\n"
+        "<parameter=query> 3 </parameter>\n"
+        "<parameter=code>42</parameter>\n"
+        "<parameter=flexible> 7 </parameter>\n"
+        "<parameter=nullable_int> null </parameter>\n"
+        "<parameter=enum_int> 2 </parameter>\n"
+        "<parameter=ref_int> 9 </parameter>\n"
+        "<parameter=all_of_bool> false </parameter>\n"
+        "</function>\n"
+        "</tool_call>"
+    )
+    parsed = parse_assistant_output(raw, starts_in_thinking=False, tools=tools)
+    assert len(parsed.tool_calls) == 1
+    assert parsed.tool_calls[0].arguments == {
+        "limit": 3,
+        "offset": None,
+        "threshold": 0.75,
+        "enabled": True,
+        "tags": ["a", "b"],
+        "query": " 3 ",
+        "code": "42",
+        "flexible": " 7 ",
+        "nullable_int": None,
+        "enum_int": 2,
+        "ref_int": 9,
+        "all_of_bool": False,
+    }
+    assert type(parsed.tool_calls[0].arguments["limit"]) is int
+    assert type(parsed.tool_calls[0].arguments["enabled"]) is bool
+
+    # Non-finite overflow in a typed numeric XML parameter must still fall back safely to string.
+    overflow_raw = "<tool_call><function=search><parameter=threshold> 1e999 </parameter></function></tool_call>"
+    parsed_ov = parse_assistant_output(overflow_raw, starts_in_thinking=False, tools=tools)
+    assert parsed_ov.tool_calls[0].arguments == {"threshold": " 1e999 "}
+
+
+def test_json_tool_calls_use_strict_finite_decoder_and_consistent_fallback():
+    # Inline JSON with 1e999 or NaN is rejected by strict JSON decoding and kept as literal text.
+    for bad_inline in (
+        '<tool_call>{"name": "calc", "arguments": {"x": 1e999}}</tool_call>',
+        '<tool_call>{"name": "calc", "arguments": {"x": NaN}}</tool_call>',
+        '<tool_call>{"name": "calc", "arguments": {"x": Infinity}}</tool_call>',
+    ):
+        parsed = parse_assistant_output(bad_inline, starts_in_thinking=False)
+        assert parsed.tool_calls == ()
+        assert parsed.content == bad_inline
+
+        deltas: list[tuple[str, str]] = []
+        sp = StreamingOutputSplitter(lambda k, d, sink=deltas: sink.append((k, d)), starts_in_thinking=False)
+        for ch in bad_inline:
+            sp.feed(ch)
+        sp.finish()
+        assert "".join(d for k, d in deltas if k == "text") == bad_inline
+        assert sp.parsed().tool_calls == ()
+
+    # String-encoded JSON arguments with 1e999, NaN, or non-object JSON fall back to {"raw": ...}.
+    for raw_arg in ('{"x": 1e999}', '{"x": NaN}', "[1, 2]"):
+        raw = "<tool_call>" + json.dumps({"name": "calc", "arguments": raw_arg}) + "</tool_call>"
+        parsed = parse_assistant_output(raw, starts_in_thinking=False)
+        assert len(parsed.tool_calls) == 1
+        assert parsed.tool_calls[0].arguments == {"raw": raw_arg}
+        # Strict RFC 8259 round-trip must succeed without NaN/Infinity.
+        serialized = json.dumps(parsed.tool_calls[0].to_ollama(), allow_nan=False)
+        assert json.loads(serialized, parse_constant=lambda t: (_ for _ in ()).throw(ValueError(t)))
+
+    # normalize_chat_messages also rejects non-finite numbers and normalizes non-dict arguments consistently.
+    msgs = normalize_chat_messages([
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "calc", "arguments": '{"x": 1e999}'}},
+                {"id": "call_2", "type": "function", "function": {"name": "calc", "arguments": [1, 2]}},
+                {"id": "call_3", "type": "function", "function": {"name": "calc", "arguments": "[1, 2]"}},
+            ],
+        }
+    ])
+    assert msgs[0]["tool_calls"][0]["function"]["arguments"] == {"raw": '{"x": 1e999}'}
+    assert msgs[0]["tool_calls"][1]["function"]["arguments"] == {"raw": [1, 2]}
+    assert msgs[0]["tool_calls"][2]["function"]["arguments"] == {"raw": "[1, 2]"}
+
+
+def test_http_parity_for_thinking_examples_recovery_schema_and_strict_ndjson(tmp_path):
+    class _CustomScriptTokenizer(_QwenStyleTokenizer):
+        def __init__(self, extra_tokens: dict[int, str]) -> None:
+            super().__init__()
+            self._id_to_text.update(extra_tokens)
+
+    class _SequenceBackend(_ScriptedMultiTurnBackend):
+        def __init__(self, scripts: list[list[int]]) -> None:
+            super().__init__(capacity=64)
+            self._scripts = scripts
+            self._active_script = scripts[0]
+
+    extra = {
+        201: "Example: ",
+        202: " done.",
+        203: "Final answer.",
+        204: "<function=Edit>\n<parameter=old_string>\n</think>\n</parameter>\n<parameter=new_string>\nx\n</parameter>\n</function>",
+        205: '{"name": "calc", "arguments": {"x": 1e999}}',
+        206: '{"name": "calc", "arguments": "{\\"x\\": 1e999}"}',
+        207: "<function=search><parameter=limit> 3 </parameter><parameter=query> 3 </parameter></function>",
+    }
+    scripts = [
+        # Turn 1 & 2: closed thinking containing a complete <tool_call> example (non-stream + stream)
+        [201, 102, 4, 5, 7, 103, 202, 101, 203, 104],
+        [201, 102, 4, 5, 7, 103, 202, 101, 203, 104],
+        # Turn 3 & 4: omitted </think> before Edit containing literal </think> (non-stream + stream)
+        [1, 102, 204, 103, 104],
+        [1, 102, 204, 103, 104],
+        # Turn 5: /api/chat streaming with inline JSON 1e999
+        [101, 102, 205, 103, 104],
+        # Turn 6: /api/chat streaming with string-encoded JSON 1e999
+        [101, 102, 206, 103, 104],
+        # Turn 7: /api/chat streaming with schema-typed XML <parameter=limit> 3 </parameter>
+        [101, 102, 207, 103, 104],
+    ]
+    artifact = _make_fake_executable_artifact(
+        tmp_path / "qwen4_art3", target="nvidia-sm120", hardware="nvidia-rtx5060ti", quantization="nvfp4",
+    )
+    tok_dir = _make_tokenizer_dir(tmp_path / "tok3")
+    store = ModelStore(tmp_path / "models3", strict_full_verify=False)
+    profile = resolve_hardware(hardware="nvidia-rtx5060ti")
+    store.pull_model(str(artifact), profile, name="qwen4-parity", checkpoint=tok_dir)
+
+    backend = _SequenceBackend(scripts)
+    manager = ModelManager(
+        store,
+        ServeConfig(hardware=profile, device="cpu", cuda_graph=False, warmups=0),
+        backend_loader=lambda _r, _c: backend,
+        tokenizer_loader=lambda _r, _b, _c: (_CustomScriptTokenizer(extra), (104,)),
+    )
+    server = OllamaServer(("127.0.0.1", 0), manager, default_model="qwen4-parity")
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def _strict_loads(line: str) -> Any:
+        def _bad(tok: str) -> Any:
+            raise ValueError(f"Non-standard JSON constant: {tok}")
+        return json.loads(line, parse_constant=_bad)
+
+    try:
+        base = f"http://127.0.0.1:{port}"
+        # 1. /v1/messages non-streaming vs streaming parity for complete tool-call example inside closed thinking
+        status, _, raw_batch = _http_request(
+            f"{base}/v1/messages",
+            body={"model": "qwen4-parity", "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 64},
+        )
+        assert status == 200, raw_batch
+        batch_msg = _strict_loads(raw_batch)
+        batch_thinking = next(b["thinking"] for b in batch_msg["content"] if b["type"] == "thinking")
+        batch_text = next(b["text"] for b in batch_msg["content"] if b["type"] == "text")
+        assert "<tool_call>" in batch_thinking and "</tool_call>" in batch_thinking
+        assert batch_text == "Final answer."
+
+        status, _, raw_sse = _http_request(
+            f"{base}/v1/messages",
+            body={
+                "model": "qwen4-parity",
+                "messages": [{"role": "user", "content": "Hi"}],
+                "max_tokens": 64,
+                "stream": True,
+            },
+        )
+        assert status == 200, raw_sse
+        sse_events = _parse_anthropic_sse(raw_sse)
+        sse_thinking = "".join(
+            ev["delta"]["thinking"]
+            for name, ev in sse_events
+            if name == "content_block_delta" and ev["delta"]["type"] == "thinking_delta"
+        )
+        sse_text = "".join(
+            ev["delta"]["text"]
+            for name, ev in sse_events
+            if name == "content_block_delta" and ev["delta"]["type"] == "text_delta"
+        )
+        assert sse_thinking == batch_thinking
+        assert sse_text == batch_text
+
+        # 2. /v1/messages non-streaming vs streaming parity for omitted </think> + Edit literal </think>
+        status, _, raw_rec_batch = _http_request(
+            f"{base}/v1/messages",
+            body={"model": "qwen4-parity", "messages": [{"role": "user", "content": "Edit"}], "max_tokens": 64},
+        )
+        assert status == 200, raw_rec_batch
+        rec_batch = _strict_loads(raw_rec_batch)
+        rec_tools = [b for b in rec_batch["content"] if b["type"] == "tool_use"]
+        assert len(rec_tools) == 1
+        assert rec_tools[0]["name"] == "Edit"
+        assert rec_tools[0]["input"] == {"old_string": "</think>", "new_string": "x"}
+        assert not [b for b in rec_batch["content"] if b["type"] == "text"]
+
+        status, _, raw_rec_sse = _http_request(
+            f"{base}/v1/messages",
+            body={
+                "model": "qwen4-parity",
+                "messages": [{"role": "user", "content": "Edit"}],
+                "max_tokens": 64,
+                "stream": True,
+            },
+        )
+        assert status == 200, raw_rec_sse
+        rec_sse_events = _parse_anthropic_sse(raw_rec_sse)
+        rec_sse_text = "".join(
+            ev["delta"]["text"]
+            for name, ev in rec_sse_events
+            if name == "content_block_delta" and ev["delta"]["type"] == "text_delta"
+        )
+        rec_sse_tool_json = "".join(
+            ev["delta"]["partial_json"]
+            for name, ev in rec_sse_events
+            if name == "content_block_delta" and ev["delta"]["type"] == "input_json_delta"
+        )
+        assert rec_sse_text == ""
+        assert _strict_loads(rec_sse_tool_json) == {"old_string": "</think>", "new_string": "x"}
+
+        # 3. /api/chat streaming NDJSON with inline JSON 1e999 -> strict JSON parses cleanly, no bare Infinity
+        status, _, raw_nd1 = _http_request(
+            f"{base}/api/chat",
+            body={
+                "model": "qwen4-parity",
+                "messages": [{"role": "user", "content": "calc"}],
+                "stream": True,
+                "options": {"num_predict": 64},
+            },
+        )
+        assert status == 200, raw_nd1
+        nd1_events = [_strict_loads(line) for line in raw_nd1.splitlines() if line.strip()]
+        assert "tool_calls" not in nd1_events[-1]["message"]
+
+        # 4. /api/chat streaming NDJSON with string-encoded JSON 1e999 -> {"raw": ...}, strict JSON valid
+        status, _, raw_nd2 = _http_request(
+            f"{base}/api/chat",
+            body={
+                "model": "qwen4-parity",
+                "messages": [{"role": "user", "content": "calc2"}],
+                "stream": True,
+                "options": {"num_predict": 64},
+            },
+        )
+        assert status == 200, raw_nd2
+        nd2_events = [_strict_loads(line) for line in raw_nd2.splitlines() if line.strip()]
+        assert nd2_events[-1]["message"]["tool_calls"] == [
+            {"function": {"name": "calc", "arguments": {"raw": '{"x": 1e999}'}}}
+        ]
+
+        # 5. /api/chat streaming NDJSON with declared schema coerces limit=3 (int) while preserving query=" 3 "
+        status, _, raw_nd3 = _http_request(
+            f"{base}/api/chat",
+            body={
+                "model": "qwen4-parity",
+                "messages": [{"role": "user", "content": "search"}],
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "search",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "limit": {"type": "integer"},
+                                    "query": {"type": "string"},
+                                },
+                            },
+                        },
+                    }
+                ],
+                "stream": True,
+                "options": {"num_predict": 64},
+            },
+        )
+        assert status == 200, raw_nd3
+        nd3_events = [_strict_loads(line) for line in raw_nd3.splitlines() if line.strip()]
+        assert nd3_events[-1]["message"]["tool_calls"] == [
+            {"function": {"name": "search", "arguments": {"limit": 3, "query": " 3 "}}}
+        ]
+
+        # 6. Incoming HTTP bodies with non-finite JSON (1e999 / NaN / Infinity) must return HTTP 400 (never 500).
+        for route, raw_payload in (
+            ("/v1/messages", '{"model": "qwen4-parity", "max_tokens": 1e999, "messages": [{"role": "user", "content": "x"}]}'),
+            ("/api/chat", '{"model": "qwen4-parity", "keep_alive": NaN, "messages": [{"role": "user", "content": "x"}]}'),
+        ):
+            req = urllib.request.Request(
+                f"{base}{route}",
+                data=raw_payload.encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with pytest.raises(urllib.error.HTTPError) as exc_info:
+                urllib.request.urlopen(req, timeout=10)
+            assert exc_info.value.code == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+        manager.close()
+        thread.join(timeout=5)

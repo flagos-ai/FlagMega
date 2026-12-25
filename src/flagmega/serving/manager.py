@@ -623,6 +623,7 @@ class ModelManager:
         parse_structured: bool = False,
         starts_in_thinking: bool = False,
         tool_id_prefix: str = "toolu_",
+        tools: Sequence[Mapping[str, Any]] | None = None,
     ) -> CompletionOutput:
         if not prompt_tokens:
             raise ServingRequestError("Prompt encoded to zero tokens.")
@@ -644,7 +645,12 @@ class ModelManager:
                 elif kind == "text":
                     on_chunk(delta)
 
-            splitter = StreamingOutputSplitter(_dispatch_delta, starts_in_thinking=starts_in_thinking)
+            splitter = StreamingOutputSplitter(
+                _dispatch_delta,
+                starts_in_thinking=starts_in_thinking,
+                id_prefix=tool_id_prefix,
+                tools=tools,
+            )
             stream = _StopAwareStream(loaded.tokenizer, splitter.feed, stops, skip_special_tokens=False)
         else:
             stream = _StopAwareStream(loaded.tokenizer, on_chunk, stops, skip_special_tokens=True)
@@ -662,12 +668,8 @@ class ModelManager:
             splitter.finish()
         reason = "stop" if stream.stopped else result.finish_reason
         context = (*result.prompt_tokens, *result.token_ids)
-        if parse_structured:
-            parsed = parse_assistant_output(
-                stream.text,
-                starts_in_thinking=starts_in_thinking,
-                id_prefix=tool_id_prefix,
-            )
+        if splitter is not None:
+            parsed = splitter.parsed()
             return CompletionOutput(
                 model=loaded.record.name,
                 text=parsed.content,
@@ -812,6 +814,7 @@ class ModelManager:
                         text,
                         starts_in_thinking=False,
                         id_prefix=tool_id_prefix,
+                        tools=tools,
                     )
                     output = CompletionOutput(
                         model=loaded.record.name,
@@ -841,6 +844,7 @@ class ModelManager:
                         parse_structured=True,
                         starts_in_thinking=starts_in_thinking,
                         tool_id_prefix=tool_id_prefix,
+                        tools=tools,
                         load_ns=load_ns,
                         started=started,
                         tokenization_ms=tokenization_ms,
