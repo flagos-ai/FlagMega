@@ -81,29 +81,6 @@ def flagcx_available() -> bool:
         return False
 
 
-def pytest_addoption(parser):
-    parser.addoption(
-        "--flagmega-shard",
-        action="store",
-        default="",
-        help="Deterministic round-robin shard selector in K/N form (1-indexed, e.g. 1/4).",
-    )
-
-
-def _parse_shard(raw: str) -> tuple[int, int] | None:
-    text = (raw or "").strip()
-    if not text:
-        return None
-    parts = text.split("/")
-    if len(parts) != 2 or not all(part.isdigit() for part in parts):
-        raise pytest.UsageError(f"Invalid --flagmega-shard {raw!r}; expected K/N (e.g. 1/4).")
-    index, total = int(parts[0]), int(parts[1])
-    if total < 1 or not 1 <= index <= total:
-        raise pytest.UsageError(f"Invalid --flagmega-shard {raw!r}; require 1 <= K <= N.")
-    return index, total
-
-
-@pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
     backend = active_backend()
     for item in items:
@@ -116,11 +93,3 @@ def pytest_collection_modifyitems(config, items):
                 item.add_marker(pytest.mark.skip(reason="filesystem does not support reflinks"))
             elif item.get_closest_marker("requires_flagcx") and not flagcx_available():
                 item.add_marker(pytest.mark.skip(reason="FlagCX distributed runtime is not installed"))
-    shard = _parse_shard(config.getoption("--flagmega-shard"))
-    if shard is not None:
-        index, total = shard
-        selected = [item for pos, item in enumerate(items) if pos % total == index - 1]
-        deselected = [item for pos, item in enumerate(items) if pos % total != index - 1]
-        if deselected:
-            config.hook.pytest_deselected(items=deselected)
-        items[:] = selected
