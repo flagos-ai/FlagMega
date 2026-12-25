@@ -212,11 +212,13 @@ def precompile_artifact_cubins(
             prefill_ids = getattr(runtime, "_prefill_bucket_ids", None)
             descriptors = getattr(runtime, "_descriptors", None)
             if prefill_ids and isinstance(descriptors, Mapping):
+                verify_limit = int(os.environ.get("FLAGMEGA_VERIFY_PREFILL_MAX_TOKENS", "64"))
                 for bucket_id in prefill_ids:
-                    lo = int(descriptors[bucket_id]["ranges"]["tokens"][0])
-                    if lo <= backend.capacity:
+                    lo, hi = (int(v) for v in descriptors[bucket_id]["ranges"]["tokens"])
+                    probe = min(hi, max(lo, verify_limit + 1))
+                    if probe <= backend.capacity:
                         backend.reset()
-                        backend.prefill((0,) * lo)
+                        backend.prefill((0,) * probe)
             elif backend.capacity >= 2:
                 backend.reset()
                 backend.prefill((0, 0))
