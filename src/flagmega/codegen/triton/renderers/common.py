@@ -7,26 +7,41 @@ from __future__ import annotations
 import keyword
 import re
 from collections.abc import Mapping
+
+from flagmega.abi.package.call_encoding import call_metadata as _compat_call_metadata
+from flagmega.abi.package.call_encoding import call_runtime_arguments as _compat_call_runtime_arguments
+from flagmega.abi.package.call_encoding import call_symbol as _compat_call_symbol
+from flagmega.abi.package.call_encoding import encoder_arguments as _compat_encoder_arguments
 from flagmega.codegen.triton.descriptors.descriptor_abi import device_descriptor_request
-from flagmega.codegen.triton.layout.dimension_expression import emit_dimension
+
+_call_metadata = _compat_call_metadata
+_call_runtime_arguments = _compat_call_runtime_arguments
+_call_symbol = _compat_call_symbol
+_encoder_arguments = _compat_encoder_arguments
+from math import prod
+
+from flagmega.abi.package.dim_format import emit_dimension
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_buffer_pointer,
     emit_global_scalar_offset,
     emit_local_scalar_offset,
     emit_logical_coordinate,
+    simplify_active_predicate,
 )
 from flagmega.errors import CodegenError
 from flagmega.ir import (
+    Dimension,
     DistributedType,
     is_fully_replicated,
     local_shard_descriptor,
-    type_from_data, tensor_type, vector_type,
+    tensor_type,
+    type_from_data,
+    vector_type,
 )
-from math import prod
+from flagmega.ir.types.dim_expr import dim, iter_dim_vars
 
-
-_MAX_OWNER_LOCAL_ROWS = 6
+_MAX_OWNER_LOCAL_ROWS = 8
 
 
 def _bind_explicit_task_recipe(call, raw):
@@ -39,7 +54,7 @@ def _bind_explicit_task_recipe(call, raw):
     mapping = raw.get("parameters", {}).get("task_mapping")
     if not isinstance(mapping, Mapping) or "work_size" not in mapping:
         return
-    from flagmega.ir.launch_recipe import TaskLaunchRecipe
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
     recipe = TaskLaunchRecipe.from_data(mapping).to_data()
     encoded = call.get("task_launch_recipe")
     if encoded is not None and dict(encoded) != recipe:
@@ -176,9 +191,7 @@ def _static_pipe_commits(call) -> int:
     return tiles if known else 0
 
 
-def _bind_transfer_pipeline_parameters(
-    call: dict[str, object], raw: Mapping[str, object]
-) -> None:
+def _bind_transfer_pipeline_parameters(call: dict[str, object], raw: Mapping[str, object]) -> None:
     """Describe role-local formals from the typed transfer contract.
 
     Pipe endpoints and consumer-owned Shared buffers are device-function
@@ -210,18 +223,7 @@ def _bind_transfer_pipeline_parameters(
             raise CodegenError(f"Transfer-pipeline parameter {name!r} must be a positive integer.")
         call[name] = value
 
-    def workspace(index: object, owner: str) -> Mapping[str, object]:
-        if isinstance(index, bool) or not isinstance(index, int):
-            raise CodegenError(f"{owner} workspace index must be an integer.")
-        try:
-            value = workspaces[index]
-        except IndexError as error:
-            raise CodegenError(f"{owner} workspace index {index} is outside the Shared ABI.") from error
-        if not isinstance(value, Mapping):
-            raise CodegenError(f"{owner} Shared workspace must be a mapping.")
-        name = str(value.get("name", ""))
-        _require_pipeline_identifier(name, f"{owner} Shared workspace")
-        return value
+    workspace = _pipeline_workspace_lookup(workspaces)
 
     encoded_channels = []
     consumer_parameters = []
@@ -283,6 +285,48 @@ def _bind_transfer_pipeline_parameters(
         })
         consumer_parameters.append(parameter)
 
+    encoded_auxiliary = _bind_pipeline_auxiliary(
+        pipeline, encoded_channels, encoded_consumer_workspaces, workspace, consumer_parameters
+    )
+
+    call["pipeline_contract"] = dict(pipeline)
+    call["shared_workspaces"] = tuple(workspaces)
+    call["pipeline_channels"] = tuple(encoded_channels)
+    # A counted loop reuses one pipe instance for every trip, so it must know
+    # how many iterations a single invocation consumes to keep the iteration
+    # stream gap-free across trips.  Only the renderer knows the tile counts
+    # that decide it, so publish the product on the encoded call.
+    # Only a stage whose tile counts are known publishes a commit count. A
+    # stage whose stream length is decided at run time (paged attention closes
+    # at a dynamic `sequence`) must report nothing rather than a wrong guess:
+    # a counted loop can only reuse one pipe instance when it can advance the
+    # iteration base by exactly the number of commits each trip issues.
+    call["pipeline_commits_per_invocation"] = _static_pipe_commits(call)
+    call["pipeline_consumer_workspaces"] = tuple(
+        encoded_consumer_workspaces
+    )
+    call["pipeline_consumer_parameters"] = tuple(consumer_parameters)
+    call["pipeline_producer_parameters"] = tuple(producer_parameters)
+    call["pipeline_auxiliary_consumer"] = encoded_auxiliary
+
+
+def _pipeline_workspace_lookup(workspaces):
+    def workspace(index: object, owner: str) -> Mapping[str, object]:
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise CodegenError(f"{owner} workspace index must be an integer.")
+        try:
+            value = workspaces[index]
+        except IndexError as error:
+            raise CodegenError(f"{owner} workspace index {index} is outside the Shared ABI.") from error
+        if not isinstance(value, Mapping):
+            raise CodegenError(f"{owner} Shared workspace must be a mapping.")
+        name = str(value.get("name", ""))
+        _require_pipeline_identifier(name, f"{owner} Shared workspace")
+        return value
+    return workspace
+
+
+def _bind_pipeline_auxiliary(pipeline, encoded_channels, encoded_consumer_workspaces, workspace, consumer_parameters):
     auxiliary = pipeline.get("auxiliary_consumer")
     encoded_auxiliary = None
     if auxiliary is not None:
@@ -327,26 +371,7 @@ def _bind_transfer_pipeline_parameters(
             "parameters": auxiliary_parameters,
         }
         consumer_parameters.extend(primary_parameters)
-
-    call["pipeline_contract"] = dict(pipeline)
-    call["shared_workspaces"] = tuple(workspaces)
-    call["pipeline_channels"] = tuple(encoded_channels)
-    # A counted loop reuses one pipe instance for every trip, so it must know
-    # how many iterations a single invocation consumes to keep the iteration
-    # stream gap-free across trips.  Only the renderer knows the tile counts
-    # that decide it, so publish the product on the encoded call.
-    # Only a stage whose tile counts are known publishes a commit count. A
-    # stage whose stream length is decided at run time (paged attention closes
-    # at a dynamic `sequence`) must report nothing rather than a wrong guess:
-    # a counted loop can only reuse one pipe instance when it can advance the
-    # iteration base by exactly the number of commits each trip issues.
-    call["pipeline_commits_per_invocation"] = _static_pipe_commits(call)
-    call["pipeline_consumer_workspaces"] = tuple(
-        encoded_consumer_workspaces
-    )
-    call["pipeline_consumer_parameters"] = tuple(consumer_parameters)
-    call["pipeline_producer_parameters"] = tuple(producer_parameters)
-    call["pipeline_auxiliary_consumer"] = encoded_auxiliary
+    return encoded_auxiliary
 
 
 def _require_pipeline_identifier(value: str, owner: str) -> None:
@@ -354,45 +379,8 @@ def _require_pipeline_identifier(value: str, owner: str) -> None:
         raise CodegenError(f"{owner} name {value!r} is not a Python identifier.")
 
 
-def _call_runtime_arguments(raw) -> list[str]:
-    arguments: list[str] = []
-    for group in ("inputs", "outputs", "workspaces"):
-        parameters = raw.get(group, ())
-        if not isinstance(parameters, (tuple, list)):
-            raise CodegenError(f"TIR call has no {group!r} parameter list.")
-        for parameter in parameters:
-            if not isinstance(parameter, Mapping):
-                raise CodegenError("TIR call parameter binding must be a mapping.")
-            buffers = parameter.get("buffers", ())
-            if not isinstance(buffers, (tuple, list)):
-                raise CodegenError("TIR call buffer binding must be a sequence.")
-            for binding in buffers:
-                if not isinstance(binding, Mapping):
-                    raise CodegenError("TIR call buffer binding must be a mapping.")
-                abi = binding.get("abi")
-                if not isinstance(abi, Mapping):
-                    raise CodegenError("TIR call buffer has no physical ABI.")
-                if binding.get("runtime_value_kind") == "immediate":
-                    continue
-                argument = binding.get("runtime_argument")
-                if not isinstance(argument, str):
-                    raise CodegenError("TIR call buffer has no runtime argument.")
-                if argument not in arguments:
-                    arguments.append(argument)
-                for dependency in binding.get("address_arguments", ()):
-                    if dependency not in arguments:
-                        arguments.append(dependency)
-    return arguments
 
 
-def _call_symbol(function_name: str, ordinal: int, call_id: str) -> str:
-    function_stem = re.sub(
-        r"[^a-zA-Z0-9_]+", "_", function_name
-    ).strip("_").lower()
-    call_stem = re.sub(
-        r"[^a-zA-Z0-9_]+", "_", call_id
-    ).strip("_").lower()
-    return f"_flagmega_{function_stem}_call_{ordinal}_{call_stem}"
 
 
 def _parameter(raw, group: str, formal: str) -> Mapping[str, object]:
@@ -517,6 +505,37 @@ def _pointer(binding: Mapping[str, object]) -> str:
     )
 
 
+def _logical_dimensions(abi):
+    data = abi.get("logical_shape_data")
+    if data is not None:
+        return tuple(Dimension.from_data(axis) for axis in data)
+    return tuple(dim(axis) for axis in abi["logical_shape"])
+
+
+def bind_active_shape(abi, names):
+    """Project typed active extents into the device wrapper's scalar namespace."""
+    data = abi.get("active_shape_data")
+    if data is None:
+        return abi
+    shape = tuple(Dimension.from_data(value) for value in data)
+    expressions = []
+    for value in shape:
+        symbols = {v.symbol: names.get(v.symbol, v.symbol) for v in iter_dim_vars(value)}
+        expressions.append(emit_dimension(value, symbols=symbols))
+    return {**abi, "active_shape_expressions": tuple(expressions)}
+
+
+def _active_prefix_size(abi, end, *, scale=1):
+    """Loop over the active prefix while retaining compile-time inner strides."""
+    capacity = _static_shape(abi, "local_capacity_shape")[:end]
+    shape = _logical_dimensions(abi)[:end]
+    if not shape or shape[0].is_fixed or any(not axis.is_fixed for axis in shape[1:]):
+        return prod(capacity) * scale
+    inner = prod(capacity[1:]) * scale
+    extent = emit_active_extent(abi, 0)
+    return f"({extent}) * {inner}" if inner != 1 else extent
+
+
 def _static_shape(abi: Mapping[str, object], key: str) -> tuple[int, ...]:
     try:
         values = tuple(int(value) for value in abi[key])
@@ -600,10 +619,12 @@ def _semantic_weight_block_shape(
 
 
 def _scalar_logical_axis_extent(abi: Mapping[str, object], axis: int) -> int:
-    shape = _static_shape(abi, "logical_shape")
+    shape = _logical_dimensions(abi)
     index = axis if axis >= 0 else len(shape) + axis
+    if not shape[index].is_fixed:
+        raise CodegenError("This renderer requires a fixed scalar feature extent.")
     lane_count = int(abi.get("scalar_lane_count", 1))
-    return shape[index] * lane_count
+    return shape[index].fixed_value * lane_count
 
 
 def _scalar_last_axis_domain(
@@ -782,6 +803,7 @@ def _scalar_local_domain(
     *,
     row_coordinate: str | None = None,
     reduction_axis: int | None = None,
+    bounded: bool = False,
 ) -> dict[str, object]:
     """Build an owner-local domain whose induction variable counts scalars.
 
@@ -798,6 +820,8 @@ def _scalar_local_domain(
     single-axis suffix, so the default stays byte-identical to the last-axis form.
     """
 
+    # Only use the flat capacity as a proof when the caller guards every
+    # access with an explicit flat tail mask.
     shape = _static_shape(abi, "local_capacity_shape")
     lane_count = int(abi.get("scalar_lane_count", 1))
     if lane_count <= 0:
@@ -841,12 +865,15 @@ def _scalar_local_domain(
         emit_logical_coordinate(abi, axis, local_coordinates)
         for axis in range(len(shape))
     )
+    capacity = prod(shape) * lane_count
+    bounds = {flat_coordinate: capacity} if bounded else None
     return {
-        "capacity": prod(shape) * lane_count,
+        "capacity": capacity,
+        "bounded_vars": bounds,
         "local_coordinates": local_coordinates,
         "logical_coordinates": logical_coordinates,
         "lane_coordinate": lane_coordinate,
-        "active": active,
+        "active": simplify_active_predicate(active, bounded_vars=bounds, _truncating=True) if bounded else active,
     }
 
 
@@ -968,6 +995,7 @@ def _access_in_result_domain(
             operand_abi,
             domain["logical_coordinates"],
             lane_coordinate=lane_coordinate,
+            bounded_vars=domain.get("bounded_vars"),
         )
     if not _same_local_mapping(operand_abi, result_abi):
         distributed = operand_abi.get("distributed_type")
@@ -982,6 +1010,7 @@ def _access_in_result_domain(
             # by logical coordinates; it does not require a communication op.
             return emit_local_scalar_offset(
                 operand_abi, domain["logical_coordinates"], lane_coordinate=lane_coordinate,
+                bounded_vars=domain.get("bounded_vars"),
             )
         raise CodegenError(
             "Elementwise local operands use different owner mappings; insert "
@@ -991,6 +1020,7 @@ def _access_in_result_domain(
         operand_abi,
         domain["local_coordinates"],
         lane_coordinate=lane_coordinate,
+        bounded_vars=domain.get("bounded_vars"),
     )
 
 
@@ -1007,41 +1037,141 @@ def _mesh_coordinates(rank: int) -> tuple[str, ...]:
     return tuple(f"shard_coord{axis}" for axis in range(rank))
 
 
+def _native_view_bounds(shape, abi, dim_bounds, *, label, name):
+    from flagmega.ir.types.dim_expr import Dimension, DimVar
+
+    active_shape = tuple(map(str, shape))
+    if shape and isinstance(shape[0], Dimension) and not shape[0].is_fixed:
+        logical_shape = tuple(map(dim, shape))
+        tokens = shape[0]
+        if (
+            not isinstance(tokens, DimVar)
+            or tokens.minimum is None
+            or tokens.maximum is None
+            or tokens.minimum < 0
+            or tokens.minimum > tokens.maximum
+            or any(not axis.is_fixed for axis in logical_shape[1:])
+        ):
+            raise CodegenError(f"{label} requires the same bounded active token prefix for {name!r}.")
+        bounds = (tokens.minimum, tokens.maximum)
+        existing = dim_bounds.get(tokens.symbol)
+        if existing is not None and existing != bounds:
+            raise CodegenError(f"{label} has inconsistent bounds for runtime dimension {tokens.symbol!r}.")
+        dim_bounds[tokens.symbol] = bounds
+        static_shape = (tokens.maximum, *(axis.fixed_value for axis in logical_shape[1:]))
+        if (
+            _logical_dimensions(abi) != logical_shape
+            or tuple(Dimension.from_data(axis) for axis in abi.get("active_shape_data", ())) != logical_shape
+        ):
+            raise CodegenError(f"{label} requires the same bounded active token prefix for {name!r}.")
+        return static_shape, (emit_active_extent(abi, 0), *active_shape[1:]), tokens.symbol
+    static_shape = tuple(axis.fixed_value if isinstance(axis, Dimension) else axis for axis in shape)
+    return static_shape, active_shape, None
+
+
+def _native_view_linear_offset(abi, *, label, name, alignment, has_view):
+    linear = abi.get("pool_byte_offset_linear")
+    if linear is None:
+        return None, 0
+    if (
+        has_view
+        or (abi.get("storage") not in {"rdata", "workspace"} and not abi.get("pooled", False))
+        or not isinstance(linear, Mapping)
+    ):
+        raise CodegenError(f"{label} requires a valid pooled affine byte offset for {name!r}.")
+    symbol = linear.get("symbol")
+    stride = linear.get("stride_bytes")
+    if (
+        not isinstance(symbol, str)
+        or not symbol.isidentifier()
+        or type(stride) is not int
+        or stride < 0
+        or stride % alignment
+    ):
+        raise CodegenError(f"{label} requires an aligned non-negative linear byte offset for {name!r}.")
+    return (symbol, stride) if stride else (None, 0)
+
+
+def _native_view_layer_slice(abi, binding, *, label, name, alignment, layer_slices, nbytes, size_symbol):
+    from flagmega.ir.types.dim_expr import Dimension, DimVar
+
+    view = abi.get("view_byte_offset")
+    if view is None:
+        return 0
+    variables = tuple(abi.get("offset_bindings", ()))
+    expression = Dimension.from_data(view)
+    variable = next((term for term in getattr(expression, "operands", ()) if isinstance(term, DimVar)), None)
+    address_arguments = binding.get("address_arguments", ())
+    if (
+        name not in layer_slices
+        or abi["storage"] != "parameter"
+        or size_symbol is not None
+        or variable is None
+        or variables != (variable.symbol,)
+        or variable.minimum != 0
+        or variable.maximum is None
+        or expression != variable * nbytes
+        or len(address_arguments) != 1
+        or nbytes % alignment
+    ):
+        raise CodegenError(f"{label} requires a complete bounded layer slice for {name!r}.")
+    return variable.maximum * nbytes
+
+
+def _native_views_overlap(lhs, rhs, dim_bounds):
+    base, sym_a, s0_a, s1_a, e0_a, e1_a = lhs
+    other_base, sym_b, s0_b, s1_b, e0_b, e1_b = rhs
+    if base != other_base:
+        return False
+    if sym_a is None and sym_b is None:
+        return s0_a < e0_b and s0_b < e0_a
+    if sym_a is not None and sym_b is not None and sym_a != sym_b:
+        return True
+    symbol = sym_a or sym_b
+    bounds = dim_bounds.get(symbol)
+    if bounds is None:
+        a_before_b = e0_a <= s0_b and e1_a <= s1_b
+        b_before_a = e0_b <= s0_a and e1_b <= s1_a
+        return not (a_before_b or b_before_a)
+    lo, hi = bounds
+    a_before_b = e0_a + e1_a * lo <= s0_b + s1_b * lo and e0_a + e1_a * hi <= s0_b + s1_b * hi
+    b_before_a = e0_b + e1_b * lo <= s0_a + s1_a * lo and e0_b + e1_b * hi <= s0_a + s1_a * hi
+    return not (a_before_b or b_before_a)
+
+
 def _checked_native_views(raw, specs, *, writable, label, alignment, layer_slices=(), exact_aliases=(),
                           state_aliases=True, state_alias_input="state"):
     """Prove the complete, single-owner physical views used by the native grids."""
     from flagmega.ir import VectorType
-    from flagmega.ir.dim_expr import Dimension, DimVar
 
     ranges = {}
     pointers = {}
+    dim_bounds = {}
     for name, (binding, spec) in specs.items():
-        dtype, shape = spec
+        dtype, raw_shape = spec
         abi = binding["abi"]
+        shape, active_shape, size_symbol = _native_view_bounds(raw_shape, abi, dim_bounds, label=label, name=name)
         lanes = dtype.lanes if isinstance(dtype, VectorType) else ()
         scalar = dtype.elem_type if lanes else dtype
         dtypes = scalar if isinstance(scalar, tuple) else (scalar,)
         strides = tuple(prod((*shape[axis + 1:], *lanes)) for axis in range(len(shape)))
         identity = tuple(f"local_coord_{axis}" for axis in range(len(shape)))
         offset = abi["pool_byte_offset"]
+        required_alignment = max(alignment, abi["scalar_itemsize"])
         nbytes = prod(shape) * prod(lanes) * abi["scalar_itemsize"]
-        last_offset = offset
         view = abi.get("view_byte_offset")
         address_arguments = binding.get("address_arguments", ())
-        if view is not None:
-            variables = tuple(abi.get("offset_bindings", ()))
-            expression = Dimension.from_data(view)
-            variable = next((term for term in getattr(expression, "operands", ())
-                             if isinstance(term, DimVar)), None)
-            if (name not in layer_slices or abi["storage"] != "parameter"
-                    or variable is None or variables != (variable.symbol,)
-                    or variable.minimum != 0 or variable.maximum is None
-                    or expression != variable * nbytes or len(address_arguments) != 1
-                    or nbytes % alignment):
-                raise CodegenError(f"{label} requires a complete bounded layer slice for {name!r}.")
-            last_offset += variable.maximum * nbytes
+        linear_symbol, linear_stride = _native_view_linear_offset(
+            abi, label=label, name=name, alignment=required_alignment, has_view=view is not None,
+        )
+        last_offset = offset + _native_view_layer_slice(
+            abi, binding, label=label, name=name, alignment=alignment,
+            layer_slices=layer_slices, nbytes=nbytes, size_symbol=size_symbol,
+        )
+        if linear_symbol is not None and size_symbol is not None and linear_symbol != size_symbol:
+            raise CodegenError(f"{label} has mismatched affine offset and token symbols for {name!r}.")
         if (_static_shape(abi, "local_capacity_shape") != shape or _static_shape(abi, "logical_shape") != shape
-                or tuple(map(str, abi["active_shape_expressions"])) != tuple(map(str, shape))
+                or tuple(map(str, abi["active_shape_expressions"])) != active_shape
                 or tuple(abi["scalar_storage_strides"]) != strides
                 or tuple(abi["storage_coordinate_expressions"]) != identity
                 or tuple(abi["logical_coordinate_expressions"]) != identity
@@ -1050,9 +1180,17 @@ def _checked_native_views(raw, specs, *, writable, label, alignment, layer_slice
                 or abi["memory_sharing_scope"] != "chip" or abi["owner_count"] != 1
                 or abi.get("placement_owner_count", 1) != 1 or abi["component_stride_scalar_elements"]
                 or abi.get("pool_scope_stride_bytes", 0) or (view is None and address_arguments)
-                or offset < 0 or offset % max(alignment, abi["scalar_itemsize"])):
+                or type(offset) is not int or offset < 0 or offset % required_alignment):
             raise CodegenError(f"{label} requires a complete contiguous CHIP view for {name!r}.")
-        ranges[name] = (binding["runtime_argument"], offset, last_offset + nbytes)
+        range_symbol = linear_symbol or size_symbol
+        if size_symbol is not None:
+            row_bytes = prod(shape[1:]) * prod(lanes) * abi["scalar_itemsize"]
+            end_base = offset
+            end_stride = linear_stride + row_bytes
+        else:
+            end_base = last_offset + nbytes
+            end_stride = linear_stride
+        ranges[name] = (binding["runtime_argument"], range_symbol, offset, linear_stride, end_base, end_stride)
         pointers[name] = _pointer(binding)
     if state_aliases:
         for source, destination in zip(_buffers(raw, "inputs", state_alias_input), _buffers(raw, "outputs", "result_1"),
@@ -1061,11 +1199,11 @@ def _checked_native_views(raw, specs, *, writable, label, alignment, layer_slice
                     or source["abi"]["physical_buffer"] != destination["abi"]["physical_buffer"]):
                 raise CodegenError(f"{label} requires state fields to retain their input aliases.")
     for name in pointers.keys() & set(writable):
-        base, start, end = ranges[name]
-        if any(other != name and base == other_base and start < other_end and other_start < end
-               and not ((name, other) in exact_aliases and start == other_start and end == other_end
+        view_range = ranges[name]
+        if any(other != name and _native_views_overlap(view_range, other_range, dim_bounds)
+               and not ((name, other) in exact_aliases and view_range == other_range
                         and pointers[name] == pointers[other])
-               for other, (other_base, other_start, other_end) in ranges.items()):
+               for other, other_range in ranges.items()):
             raise CodegenError(f"{label} writable view {name!r} overlaps another live view.")
     return pointers
 
@@ -1118,60 +1256,29 @@ def _norm_apply_stats_offsets(
     )
 
 
-def _call_metadata(raw, function_name, ordinal):
-    if not isinstance(raw, Mapping):
-        raise CodegenError("TIR kernel_calls entries must be mappings.")
-    family = str(raw.get("family", ""))
-    facts = raw.get("facts", {})
-    if not isinstance(facts, Mapping):
-        raise CodegenError("TIR call facts must be a mapping.")
-    internal_grid_barriers = facts.get("internal_grid_barriers", 0)
-    if (
-        isinstance(internal_grid_barriers, bool)
-        or not isinstance(internal_grid_barriers, int)
-        or internal_grid_barriers < 0
-    ):
-        raise CodegenError(
-            "TIR internal_grid_barriers fact must be a non-negative integer."
-        )
-    call = {
-        **dict(raw),
-        "ordinal": ordinal,
-        "call": str(raw.get("call", "")),
-        "symbol": _call_symbol(
-            function_name, ordinal, str(raw.get("call", ""))
-        ),
-        "family": family,
-        "variant": str(raw.get("variant", "")),
-        "execution_kind": str(raw.get("execution_kind", "")),
-        "internal_grid_barriers": internal_grid_barriers,
-        "arguments": _call_runtime_arguments(raw),
-    }
-    call["signature"] = ", ".join(call["arguments"])
-    return call
 
 
-def _encoder_arguments(raw, family, owned_pool_origins, readonly_device_views):
-    encoder_raw = raw
-    if owned_pool_origins:
-        encoder_raw = {**raw, "owned_pool_origins": owned_pool_origins}
-    if readonly_device_views:
-        device_views = {}
-        for argument in raw.get("inputs", ()):
-            for binding in argument.get("buffers", ()):
-                view = readonly_device_views.get(binding["actual"])
-                if view is not None:
-                    if family != "dense_matmul_glu" or argument["formal"] not in {"gate_weight", "up_weight"}:
-                        raise CodegenError("Readonly device view reached an incompatible family operand.")
-                    device_views[argument["formal"]] = view
-        if device_views:
-            encoder_raw = {**encoder_raw, "readonly_device_views": device_views}
-    return encoder_raw
+
+
+def _ascend_encoder_arguments(raw):
+    # Wide byte-pool views on C220 require a conversion through the address.
+    arguments = {**raw, "platform": "ascend"}
+    for group in ("inputs", "outputs", "workspaces"):
+        if group in raw:
+            arguments[group] = [
+                {**formal, "buffers": [
+                    {**binding, "abi": {**binding["abi"], "address_cast": True}}
+                    if binding["abi"]["scalar_dtype"] == "int64" else binding
+                    for binding in formal["buffers"]
+                ]}
+                for formal in raw[group]
+            ]
+    return arguments
 
 
 def _bind_rendered_operands(call, raw, family):
     from flagmega.codegen.triton.layout.fusion import decode_fusion_attrs, require_fusion
-    from flagmega.ir.op_fusion import has_ops
+    from flagmega.ir.fusion.op_fusion import has_ops
     if has_ops(raw.get("semantic_attrs", {})):
         from flagmega.ir import Node, NoneType, get_definition
         attrs = decode_fusion_attrs(raw["semantic_attrs"])
@@ -1218,7 +1325,21 @@ def _tensor_type(abi):
     dtype = abi["scalar_dtype"]
     if abi["scalar_lane_shape"]:
         dtype = vector_type(dtype, abi["scalar_lane_shape"])
-    return tensor_type(dtype, abi["logical_shape"])
+    return tensor_type(dtype, _logical_dimensions(abi))
+
+
+def dense_token_abi(abi, dtype):
+    """Bind a bounded leading token axis and tightly packed scalar features."""
+    logical = _logical_dimensions(abi)
+    capacity = _static_shape(abi, "local_capacity_shape")
+    if (len(logical) < 2 or len(logical) != len(capacity)
+            or (logical[0].maximum, *(axis.value for axis in logical[1:])) != capacity
+            or abi["scalar_dtype"] != dtype or int(abi.get("scalar_lane_count", 1)) != 1
+            or tuple(abi["scalar_storage_strides"]) != tuple(prod(capacity[i + 1:]) for i in range(len(capacity)))
+            or tuple(abi["storage_coordinate_expressions"]) != tuple(f"local_coord_{i}" for i in range(len(capacity)))):
+        raise CodegenError("A complete dense scalar token buffer is required.")
+    rows = logical[0].fixed_value if logical[0].is_fixed else emit_active_extent(abi, 0)
+    return (rows, *capacity[1:])
 
 
 def dense_row_abi(abi, dtype):

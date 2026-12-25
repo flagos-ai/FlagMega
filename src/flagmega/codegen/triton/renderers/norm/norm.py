@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from math import prod
+
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_global_scalar_offset,
@@ -14,16 +16,19 @@ from flagmega.codegen.triton.layout.physical_access import (
 )
 from flagmega.codegen.triton.renderers.common import (
     _access_in_result_domain,
+    _active_prefix_size,
     _bounded_vector_tile,
     _buffer,
     _checked_native_views,
-    _norm_apply_stats_offsets,
     _contiguous_local_offset_in_domain,
     _flatten_leading_logical_row,
+    _logical_dimensions,
+    _norm_apply_stats_offsets,
     _pointer,
     _same_axis_mapping,
     _scalar_local_domain,
     _static_shape,
+    _tensor_type,
     _triton_dtype,
     _unflattened_coordinates,
 )
@@ -41,7 +46,6 @@ from flagmega.codegen.triton.renderers.distributed.boxing import (
     _split_hierarchy_axes,
 )
 from flagmega.errors import CodegenError
-from math import prod
 
 
 def _rms_norm_call(raw) -> dict[str, object]:
@@ -51,15 +55,15 @@ def _rms_norm_call(raw) -> dict[str, object]:
     value_abi = value["abi"]
     weight_abi = weight["abi"]
     result_abi = result["abi"]
-    logical_shape = _static_shape(result_abi, "logical_shape")
-    value_logical_shape = _static_shape(value_abi, "logical_shape")
-    weight_logical_shape = _static_shape(weight_abi, "logical_shape")
+    logical_shape = _logical_dimensions(result_abi)
+    value_logical_shape = _logical_dimensions(value_abi)
+    weight_logical_shape = _logical_dimensions(weight_abi)
     if not logical_shape or value_logical_shape != logical_shape:
         raise CodegenError(
             "TIR RMSNorm value and result must have one identical, non-empty "
             "logical shape."
         )
-    if weight_logical_shape != (logical_shape[-1],):
+    if not logical_shape[-1].is_fixed or weight_logical_shape != (logical_shape[-1],):
         raise CodegenError(
             "TIR RMSNorm weight must exactly match the normalized last axis: "
             f"expected {(logical_shape[-1],)}, got {weight_logical_shape}."
@@ -126,7 +130,8 @@ def _rms_norm_call(raw) -> dict[str, object]:
         "lane_coordinate": lane_coordinate,
         "outer_capacity": prod(outer_shape, start=1),
         "reduction_capacity": reduction_capacity,
-        "normalization_size": logical_shape[-1] * lane_count,
+        "normalization_size": logical_shape[-1].fixed_value * lane_count,
+        **({"active_outer": _active_prefix_size(result_abi, -1)} if result_abi.get("active_shape_data") else {}),
         "active": f"({source_active}) & ({result_active})",
         "writer_active": _canonical_writer_active(result_abi),
         "value_offset": _access_in_result_domain(
@@ -177,7 +182,7 @@ def _add_norm_stats_call(raw) -> dict[str, object]:
     residual_abi = residual["abi"]
     result_abi = result["abi"]
     stats_abi = stats["abi"]
-    shape = _static_shape(result_abi, "logical_shape")
+    shape = tuple(axis.maximum for axis in _logical_dimensions(result_abi))
     lane_count = int(result_abi.get("scalar_lane_count", 1))
     lane_shape = tuple(result_abi.get("scalar_lane_shape", ()))
     if lane_count <= 0:
@@ -210,7 +215,7 @@ def _add_norm_stats_call(raw) -> dict[str, object]:
         return {
             "source": _pointer(source), "residual": _pointer(residual),
             "result": _pointer(result), "stats": _pointer(stats), "partials": None,
-            "rows": prod(local_shape[:-1]), "columns": columns, "mode": "local_rows_rms",
+            "rows": _active_prefix_size(result_abi, -1), "columns": columns, "mode": "local_rows_rms",
             "active": domain["active"],
             "source_offset": _access_in_result_domain(source_abi, result_abi, domain,
                                                        lane_coordinate=domain["lane_coordinate"]),
@@ -313,6 +318,7 @@ def _add_norm_stats_call(raw) -> dict[str, object]:
             "partials": None,
             "mode": "local_partial_rms",
             "local_m": local_m,
+            "active_m": _active_prefix_size(result_abi, -1),
             "local_capacity": local_capacity,
             "active": domain["active"],
             "source_offset": _access_in_result_domain(
@@ -412,7 +418,7 @@ def _gather_reduce_add_norm_stats_call(raw) -> dict[str, object]:
         stats_abi, "0", row_coordinate=stats_finalize_row
     )
     stats_partial_token = _flatten_leading_logical_row(
-        _static_shape(stats_abi, "logical_shape"),
+        tuple(axis.maximum for axis in _logical_dimensions(stats_abi)),
         stats_finalize_domain["logical_coordinates"],
     )
     if bool(raw.get("semantic_attrs", {}).get("use_mean", False)):
@@ -564,6 +570,8 @@ def _gather_reduce_add_norm_stats_call(raw) -> dict[str, object]:
         "local_capacity": scalar_capacity,
         "local_m": local_m,
         "stats_local_m": stats_local_m,
+        "active_m": _active_prefix_size(partial_abi, -1),
+        "stats_active_m": _active_prefix_size(stats_abi, -1),
         "stats_partial_token": stats_partial_token,
         "stats_partials_store_offset": (
             "shard_index" if local_m == 1
@@ -963,7 +971,7 @@ def _norm_apply_context(
     scale_abi = scale["abi"]
     bias_abi = bias["abi"]
     result_abi = result["abi"]
-    logical_shape = _static_shape(result_abi, "logical_shape")
+    logical_shape = _logical_dimensions(result_abi)
     attrs = raw.get("semantic_attrs", {})
     axis = int(attrs.get("axis", 0))
     axis = axis + len(logical_shape) if axis < 0 else axis
@@ -972,6 +980,8 @@ def _norm_apply_context(
             f"TIR NormApply axis {attrs.get('axis')!r} is outside rank "
             f"{len(logical_shape)}."
         )
+    if any(not extent.is_fixed for extent in logical_shape[axis:]):
+        raise CodegenError("NormApply requires fixed reduction axes.")
     use_mean = bool(attrs.get("use_mean", False))
     lane_count = int(result_abi.get("scalar_lane_count", 1))
     lane_shape = tuple(result_abi.get("scalar_lane_shape", ()))
@@ -1026,7 +1036,7 @@ def _norm_apply_context(
             raise CodegenError(
                 "TIR GatedNormApply gate vector lanes must match the result."
             )
-        if _static_shape(gate_abi, "logical_shape") != logical_shape:
+        if _logical_dimensions(gate_abi) != logical_shape:
             raise CodegenError(
                 "TIR GatedNormApply gate shape must equal the result shape."
             )
@@ -1043,8 +1053,33 @@ def _norm_apply_context(
             "gate_type": _triton_dtype(str(gate_abi["scalar_dtype"])),
             "activation": activation,
         }
+    source_offset = _access_in_result_domain(
+        source_abi, result_abi, domain,
+        lane_coordinate=lane_coordinate,
+    )
+    result_offset = emit_local_scalar_offset(
+        result_abi,
+        local_coordinates,
+        lane_coordinate=lane_coordinate,
+    )
+    tile = _bounded_vector_tile(
+        raw["parameters"]["block_size"],
+        scalar_capacity,
+        name="NormApply block_size",
+    )
+    corex_fields = (
+        _validate_corex_norm_apply_tiles(
+            raw, gate_formal, source, stats, scale, bias, result, source_offset, result_offset, tile,
+        )
+        if (
+            raw["parameters"].get("corex_norm_apply_tiles") is True
+            or (gate_formal is None and raw.get("variant") == "local" and "task_mapping" in raw["parameters"])
+        )
+        else {}
+    )
     return {
         **gate_context,
+        **corex_fields,
         "source": _pointer(source),
         "stats": _pointer(stats),
         "scale": _pointer(scale),
@@ -1058,10 +1093,7 @@ def _norm_apply_context(
         "accurate_math": attrs.get("math_mode", "fast") == "accurate",
         "active": active,
         "writer_active": _canonical_writer_active(result_abi),
-        "source_offset": _access_in_result_domain(
-            source_abi, result_abi, domain,
-            lane_coordinate=lane_coordinate,
-        ),
+        "source_offset": source_offset,
         "stats_sum_offset": stats_offsets[0] if use_mean else None,
         "stats_square_sum_offset": stats_offsets[-1],
         "scale_offset": _norm_apply_parameter_offset(
@@ -1084,21 +1116,80 @@ def _norm_apply_context(
             lane_coordinate,
             "bias",
         ),
-        "result_offset": emit_local_scalar_offset(
-            result_abi,
-            local_coordinates,
-            lane_coordinate=lane_coordinate,
-        ),
-        "normalization_size": prod(logical_shape[axis:], start=1) * lane_count,
-        "tile": _bounded_vector_tile(
-            raw["parameters"]["block_size"],
-            scalar_capacity,
-            name="NormApply block_size",
-        ),
+        "result_offset": result_offset,
+        "normalization_size": prod(extent.fixed_value for extent in logical_shape[axis:]) * lane_count,
+        **({"active_elements": _active_prefix_size(result_abi, None, scale=lane_count)}
+           if result_abi.get("active_shape_data") else {}),
+        "tile": tile,
         "epsilon": repr(float(attrs.get("epsilon", 0.0))),
         "input_type": _triton_dtype(str(attrs.get("input_dtype", source_abi["scalar_dtype"]))),
         "input_conversion_type": (_triton_dtype(str(attrs["input_dtype"])) if attrs.get("input_dtype") else None),
         "output_type": _triton_dtype(str(result_abi["scalar_dtype"])),
+    }
+
+
+def _validate_corex_norm_apply_tiles(
+    raw, gate_formal, source, stats, scale, bias, result, source_offset, result_offset, tile,
+) -> dict[str, object]:
+    from flagmega.codegen.triton.layout.single_owner import corex_norm_apply_recipe
+    from flagmega.errors import IRSchemaError
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+
+    source_abi = source["abi"]
+    stats_abi = stats["abi"]
+    scale_abi = scale["abi"]
+    bias_abi = bias["abi"]
+    result_abi = result["abi"]
+    abis = (source_abi, stats_abi, scale_abi, bias_abi, result_abi)
+    task_mapping = raw["parameters"].get("task_mapping")
+    result_physical = result_abi.get("physical_buffer")
+    if (
+        raw.get("platform") != "iluvatar"
+        or gate_formal is not None
+        or raw.get("family") != "norm_apply"
+        or raw.get("variant") != "local"
+        or raw["parameters"].get("corex_norm_apply_tiles") is not True
+        or any(abi.get("owner_count") != 1 for abi in abis)
+        or any(int(abi.get("pool_scope_stride_bytes", 0)) != 0 for abi in abis)
+        or not isinstance(result_physical, str)
+        or not result_physical
+        or any(not isinstance(abi.get("physical_buffer"), str) or not abi.get("physical_buffer") for abi in abis)
+        or result_physical in {
+            stats_abi["physical_buffer"],
+            scale_abi["physical_buffer"],
+            bias_abi["physical_buffer"],
+        }
+        or (
+            source_abi["physical_buffer"] == result_physical
+            and (source_offset != result_offset or _pointer(source) != _pointer(result))
+        )
+        or not isinstance(task_mapping, Mapping)
+        or "work_size" not in task_mapping
+    ):
+        raise CodegenError("CoreX norm_apply tiles require a complete ordinary task mapping.")
+    try:
+        recipe = TaskLaunchRecipe.from_data(task_mapping)
+    except IRSchemaError as error:
+        raise CodegenError("CoreX norm_apply tiles require a complete ordinary task mapping.") from error
+    expected = corex_norm_apply_recipe(
+        _tensor_type(source_abi),
+        _tensor_type(stats_abi),
+        _tensor_type(scale_abi),
+        _tensor_type(bias_abi),
+        _tensor_type(result_abi),
+        tile,
+    )
+    if (
+        recipe.program_kind.value != "ordinary"
+        or recipe.tile_size != tile
+        or expected is None
+        or expected != recipe
+    ):
+        raise CodegenError("CoreX norm_apply tiles require a complete ordinary task mapping.")
+    return {
+        "corex_norm_apply_tiles": True,
+        "requires_task_launch": True,
+        "task_launch_recipe": recipe.to_data(),
     }
 
 
@@ -1283,7 +1374,8 @@ def _gather_reduce_norm_apply_call(raw) -> dict[str, object]:
         "has_bias": bool(attrs.get("has_bias", True)),
         "axis": axis,
         "use_mean": use_mean,
-        "local_outer_capacity": prod(outer_shape, start=1),
+        "local_outer_capacity": (_active_prefix_size(result_abi, axis) if raw.get("corex_dynamic")
+                                 else prod(outer_shape, start=1)),
         "round_before_scale": bool(attrs.get("round_before_scale", False)),
         "local_inner_capacity": scalar_inner_capacity,
         "outer_active": outer_active,
@@ -1348,17 +1440,21 @@ def _norm_apply_parameter_offset(
 ) -> str:
     result_shape = _static_shape(result_abi, "logical_shape")
     parameter_shape = _static_shape(parameter_abi, "logical_shape")
-    suffix_shape = result_shape[axis:]
-    if len(parameter_shape) != len(suffix_shape) or any(
+    # Parameters are end-aligned on the result shape. Rank-equal parameters cover the
+    # normalized suffix exactly (start == axis, coordinates identical to the suffix form);
+    # opt-in wider_parameters nodes may cover axes before the suffix, broadcasting
+    # through unit dimensions.
+    start = len(result_shape) - len(parameter_shape)
+    if start < 0 or start > axis or any(
         actual not in {1, expected}
-        for actual, expected in zip(parameter_shape, suffix_shape, strict=True)
+        for actual, expected in zip(parameter_shape, result_shape[start:], strict=True)
     ):
         raise CodegenError(
             f"TIR NormApply {name} is not broadcastable to normalized suffix "
-            f"{suffix_shape}: got {parameter_shape}."
+            f"{result_shape[axis:]}: got {parameter_shape}."
         )
     global_parameter_coordinates = tuple(
-        "0" if extent == 1 else logical_coordinates[axis + index]
+        "0" if extent == 1 else logical_coordinates[start + index]
         for index, extent in enumerate(parameter_shape)
     )
     if str(parameter_abi["coordinate_space"]) == "canonical_global":
@@ -1370,7 +1466,7 @@ def _norm_apply_parameter_offset(
     parameter_local = _static_shape(parameter_abi, "local_capacity_shape")
     result_local = _static_shape(result_abi, "local_capacity_shape")
     local_parameter_coordinates = tuple(
-        "0" if extent == 1 else local_coordinates[axis + index]
+        "0" if extent == 1 else local_coordinates[start + index]
         for index, extent in enumerate(parameter_shape)
     )
     for index, extent in enumerate(parameter_shape):
@@ -1381,7 +1477,7 @@ def _norm_apply_parameter_offset(
                     "non-unit local extent."
                 )
             continue
-        result_axis = axis + index
+        result_axis = start + index
         if (
             parameter_local[index] != result_local[result_axis]
             or not _same_axis_mapping(
@@ -1430,56 +1526,63 @@ def _canonical_norm_stats_execution_active(raw, call) -> str | None:
         return None
     placements = []
     for index, abi in enumerate(abis):
-        distributed = abi.get("distributed_type")
-        if distributed is None:
+        placement = _complete_norm_stats_placement(abi, index)
+        if placement is None:
             return None
-        if not isinstance(distributed, Mapping):
-            raise CodegenError("Complete NormStats requires a valid distributed ABI.")
-        placement = distributed.get("placement")
-        if not isinstance(placement, Mapping):
-            raise CodegenError("Complete NormStats has no placement ABI.")
-        hierarchy = placement.get("hierarchy")
-        if (not isinstance(hierarchy, (tuple, list)) or not hierarchy
-                or any(type(extent) is not int or extent <= 0 for extent in hierarchy)):
-            raise CodegenError("Complete NormStats placement extents must be positive integers.")
-        levels = placement.get("hierarchy_levels", "") or "b" * len(hierarchy)
-        if (not isinstance(levels, str) or len(levels) != len(hierarchy)
-                or any(level not in "bcd" for level in levels)):
-            raise CodegenError("Complete NormStats placement levels must match its rank.")
-        policies = distributed.get("axis_policies")
-        shape = _static_shape(abi, "local_capacity_shape")
-        if (not isinstance(policies, (tuple, list)) or len(policies) != len(shape)
-                or any(not isinstance(policy, Mapping)
-                       or policy.get("kind") not in {"broadcast", "split"} for policy in policies)):
-            raise CodegenError("Complete NormStats has invalid axis policies.")
-        if distributed.get("partial") is not None or any(
-                policy["kind"] != "broadcast" for policy in policies):
-            return None
-        if tuple(abi.get("logical_shape", ())) != shape:
-            return None
-        exclusive = distributed.get("exclusive")
-        if exclusive is not None:
-            if not isinstance(exclusive, Mapping):
-                raise CodegenError("Complete NormStats has an invalid E domain.")
-            axes = exclusive.get("axes", ())
-            owners = exclusive.get("owner_coordinates")
-            owners = (0,) * len(axes) if owners is None else owners
-            if (not isinstance(axes, (tuple, list)) or not isinstance(owners, (tuple, list))
-                    or not axes or len(axes) != len(owners)
-                    or any(type(axis) is not int or not 0 <= axis < len(hierarchy) for axis in axes)
-                    or len(set(axes)) != len(axes)
-                    or any(type(owner) is not int or not 0 <= owner < hierarchy[axis]
-                           for axis, owner in zip(axes, owners))):
-                raise CodegenError("Complete NormStats has invalid E owner coordinates.")
-            # The unchanged canonical writer elects block coordinate zero for
-            # complete B storage. An output domain excluding it proves no owner.
-            if index == 1 and any(levels[axis] == "b" and owner != 0
-                                  for axis, owner in zip(axes, owners)):
-                return None
         placements.append(placement)
     if placements[0] != placements[1]:
         return None
     return call["writer_active"]
+
+
+def _complete_norm_stats_placement(abi, index):
+    distributed = abi.get("distributed_type")
+    if distributed is None:
+        return None
+    if not isinstance(distributed, Mapping):
+        raise CodegenError("Complete NormStats requires a valid distributed ABI.")
+    placement = distributed.get("placement")
+    if not isinstance(placement, Mapping):
+        raise CodegenError("Complete NormStats has no placement ABI.")
+    hierarchy = placement.get("hierarchy")
+    if (not isinstance(hierarchy, (tuple, list)) or not hierarchy
+            or any(type(extent) is not int or extent <= 0 for extent in hierarchy)):
+        raise CodegenError("Complete NormStats placement extents must be positive integers.")
+    levels = placement.get("hierarchy_levels", "") or "b" * len(hierarchy)
+    if (not isinstance(levels, str) or len(levels) != len(hierarchy)
+            or any(level not in "bcd" for level in levels)):
+        raise CodegenError("Complete NormStats placement levels must match its rank.")
+    policies = distributed.get("axis_policies")
+    shape = _static_shape(abi, "local_capacity_shape")
+    if (not isinstance(policies, (tuple, list)) or len(policies) != len(shape)
+            or any(not isinstance(policy, Mapping)
+                   or policy.get("kind") not in {"broadcast", "split"} for policy in policies)):
+        raise CodegenError("Complete NormStats has invalid axis policies.")
+    if distributed.get("partial") is not None or any(
+            policy["kind"] != "broadcast" for policy in policies):
+        return None
+    if tuple(abi.get("logical_shape", ())) != shape:
+        return None
+    exclusive = distributed.get("exclusive")
+    if exclusive is not None:
+        if not isinstance(exclusive, Mapping):
+            raise CodegenError("Complete NormStats has an invalid E domain.")
+        axes = exclusive.get("axes", ())
+        owners = exclusive.get("owner_coordinates")
+        owners = (0,) * len(axes) if owners is None else owners
+        if (not isinstance(axes, (tuple, list)) or not isinstance(owners, (tuple, list))
+                or not axes or len(axes) != len(owners)
+                or any(type(axis) is not int or not 0 <= axis < len(hierarchy) for axis in axes)
+                or len(set(axes)) != len(axes)
+                or any(type(owner) is not int or not 0 <= owner < hierarchy[axis]
+                       for axis, owner in zip(axes, owners, strict=True))):
+            raise CodegenError("Complete NormStats has invalid E owner coordinates.")
+        # The unchanged canonical writer elects block coordinate zero for
+        # complete B storage. An output domain excluding it proves no owner.
+        if index == 1 and any(levels[axis] == "b" and owner != 0
+                              for axis, owner in zip(axes, owners, strict=True)):
+            return None
+    return placement
 
 
 def _norm_stats_call(raw) -> dict[str, object]:
@@ -1507,6 +1610,8 @@ def _norm_stats_call(raw) -> dict[str, object]:
             f"TIR NormStats axis {attrs.get('axis')!r} is outside rank "
             f"{len(source_shape)}."
         )
+    if any(not extent.is_fixed for extent in _logical_dimensions(source_abi)[axis:]):
+        raise CodegenError("NormStats requires fixed reduction axes.")
     use_mean = bool(attrs.get("use_mean", False))
     if reduction_algorithm == "fma_1024" and use_mean:
         raise CodegenError("TIR NormStats fma_1024 supports RMS statistics only.")
@@ -1570,7 +1675,18 @@ def _norm_stats_call(raw) -> dict[str, object]:
     ordered_tree = group > 1 or attrs.get("reduction_order", "unspecified") != "unspecified"
     if ordered_tree and (reduction_layout != "default" or reduction_algorithm != "tree"):
         raise CodegenError("Grouped NormStats requires its declared tree, without an alternative reduction algorithm.")
+    corex_fields = (
+        _validate_corex_norm_stats_tiles(
+            raw, source_abi, result_abi, axis, reduction_algorithm, reduction_layout,
+        )
+        if (
+            raw["parameters"].get("corex_norm_stats_tiles") is True
+            or (raw.get("variant") == "local" and "task_mapping" in raw["parameters"])
+        )
+        else {}
+    )
     return {
+        **corex_fields,
         "reduction_group_size": group,
         "ordered_tree": ordered_tree,
         "tiled_fma": attrs.get("reduction_order") == "tile_fma",
@@ -1589,6 +1705,7 @@ def _norm_stats_call(raw) -> dict[str, object]:
         "use_mean": use_mean,
         "lane_count": lane_count,
         "outer_capacity": prod(outer_shape, start=1),
+        **({"active_outer": _active_prefix_size(source_abi, axis)} if source_abi.get("active_shape_data") else {}),
         "reduction_capacity": reduction_capacity,
         "source_active": source_active,
         "outer_active": outer_active,
@@ -1607,21 +1724,74 @@ def _norm_stats_call(raw) -> dict[str, object]:
     }
 
 
+def _validate_corex_norm_stats_tiles(
+    raw, source_abi, result_abi, axis, reduction_algorithm, reduction_layout,
+) -> dict[str, object]:
+    from flagmega.codegen.triton.layout.single_owner import corex_norm_stats_recipe
+    from flagmega.errors import IRSchemaError
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+
+    task_mapping = raw["parameters"].get("task_mapping")
+    source_physical = source_abi.get("physical_buffer")
+    result_physical = result_abi.get("physical_buffer")
+    if (
+        raw.get("platform") != "iluvatar"
+        or raw.get("family") != "norm_stats"
+        or raw.get("variant") != "local"
+        or raw["parameters"].get("corex_norm_stats_tiles") is not True
+        or reduction_algorithm != "tree"
+        or reduction_layout != "default"
+        or source_abi.get("owner_count") != 1
+        or result_abi.get("owner_count") != 1
+        or int(source_abi.get("pool_scope_stride_bytes", 0)) != 0
+        or int(result_abi.get("pool_scope_stride_bytes", 0)) != 0
+        or not isinstance(source_physical, str)
+        or not source_physical
+        or not isinstance(result_physical, str)
+        or not result_physical
+        or source_physical == result_physical
+        or not isinstance(task_mapping, Mapping)
+        or "work_size" not in task_mapping
+    ):
+        raise CodegenError("CoreX norm_stats tiles require a complete ordinary task mapping.")
+    try:
+        recipe = TaskLaunchRecipe.from_data(task_mapping)
+    except IRSchemaError as error:
+        raise CodegenError("CoreX norm_stats tiles require a complete ordinary task mapping.") from error
+    expected = corex_norm_stats_recipe(_tensor_type(source_abi), _tensor_type(result_abi), axis)
+    if (
+        recipe.program_kind.value != "ordinary"
+        or recipe.tile_size != 1
+        or expected is None
+        or expected != recipe
+    ):
+        raise CodegenError("CoreX norm_stats tiles require a complete ordinary task mapping.")
+    return {
+        "corex_norm_stats_tiles": True,
+        "requires_task_launch": True,
+        "task_launch_recipe": recipe.to_data(),
+    }
+
+
 def _sm120_norm_q8_call(raw):
     from math import isfinite
 
-    from flagmega.ir import VectorType
-    from flagmega.ir.ops.nn.norm.add_rms_norm_q8_prepare import (
-        activation_types, q8_type, scale_types, stats_type,
+    from flagmega.dialects.quantized.iq4_xs_q8_1.ops.add_rms_norm_q8_prepare import (
+        activation_types,
+        q8_type,
+        scale_types,
+        stats_type,
     )
-
-    from flagmega.ir.ops.nn.norm.dual_rms_norm_q8_prepare import dual_q8_type
+    from flagmega.dialects.quantized.iq4_xs_q8_1.ops.dual_rms_norm_q8_prepare import dual_q8_type
+    from flagmega.ir import VectorType
 
     params = raw["parameters"]
     attrs = raw["semantic_attrs"]
     family = raw["family"]
     warps = params["num_warps"]
-    source_formal = {"add_rms_norm_q8": "source", "norm_apply_q8": "value", "dual_rms_norm_q8": "left"}.get(family, "input")
+    source_formal = {"add_rms_norm_q8": "source", "norm_apply_q8": "value", "dual_rms_norm_q8": "left"}.get(
+        family, "input"
+    )
     activation_shape = _static_shape(_buffer(raw, "inputs", source_formal)["abi"], "logical_shape")
     width = params["hidden_size"]
     if len(activation_shape) != 2 or activation_shape[0] < 1 or width <= 0 or width % 32:
@@ -1638,9 +1808,15 @@ def _sm120_norm_q8_call(raw):
     def view(group, formal, accepted):
         binding = _buffer(raw, group, formal)
         abi = binding["abi"]
-        spec = next((t for t in accepted if tuple(d.fixed_value for d in t.shape) == _static_shape(abi, "logical_shape")
-                     and (t.dtype.elem_type if isinstance(t.dtype, VectorType) else t.dtype).value == abi["scalar_dtype"]),
-                    None)
+        spec = next(
+            (
+                t
+                for t in accepted
+                if tuple(d.fixed_value for d in t.shape) == _static_shape(abi, "logical_shape")
+                and (t.dtype.elem_type if isinstance(t.dtype, VectorType) else t.dtype).value == abi["scalar_dtype"]
+            ),
+            None,
+        )
         if spec is None:
             raise CodegenError(f"SM120 norm kernel has an unsupported view for {formal!r}.")
         return binding, (spec.dtype, tuple(dim.fixed_value for dim in spec.shape))
@@ -1688,14 +1864,12 @@ def _sm120_norm_q8_call(raw):
             outputs["q8"] = view("outputs", "result_1", q8)
         else:
             outputs["stats"] = view("outputs", "result_1", stats)
-    if raw["variant"] == "sm120_fast":
-        if (warps not in (4, 8, 16, 32) or params["vec"] not in (2, 4, 8)
-                or params["tile"] != warps * 32 * params["vec"]
-                or attrs["use_mean"] or attrs["axis"] not in (1, -1) or attrs.get("round_before_scale")):
-            raise CodegenError("SM120 fast norms require full-row RMS semantics and a valid tile.")
-    if "q8" in outputs or family == "norm_apply":
-        if epsilon is None or not isfinite(epsilon) or epsilon <= 0:
-            raise CodegenError("SM120 norm apply requires finite positive epsilon.")
+    if raw["variant"] == "sm120_fast" and (warps not in (4, 8, 16, 32) or params["vec"] not in (2, 4, 8)
+            or params["tile"] != warps * 32 * params["vec"]
+            or attrs["use_mean"] or attrs["axis"] not in (1, -1) or attrs.get("round_before_scale")):
+        raise CodegenError("SM120 fast norms require full-row RMS semantics and a valid tile.")
+    if ("q8" in outputs or family == "norm_apply") and (epsilon is None or not isfinite(epsilon) or epsilon <= 0):
+        raise CodegenError("SM120 norm apply requires finite positive epsilon.")
     if "q8" in outputs:
         q8_abi = outputs["q8"][0]["abi"]
         if q8_abi["pool_byte_offset"] % 4 or q8_abi["alignment_bytes"] % 4:

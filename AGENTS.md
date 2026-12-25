@@ -16,7 +16,8 @@ Python checkpoint.
 1. [`README.md`](README.md) — what it is and the three entry paths.
 2. [`docs/README.md`](docs/README.md) — the documentation map.
 3. This file — the working contract.
-4. For optimization work: [`skills/flagmega-developer/SKILL.md`](skills/flagmega-developer/SKILL.md).
+4. Use [`flagmega query`](docs/reference/cli.md#query) for source lookup before grepping.
+5. For optimization work: [`skills/flagmega-developer/SKILL.md`](skills/flagmega-developer/SKILL.md).
 
 ## Hard rules
 
@@ -40,19 +41,26 @@ Python checkpoint.
 # Install check
 flagmega --help
 
+# Source lookup
+flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
+flagmega query op nn.rms_norm --json
+flagmega query target nvidia-sm120 --json
+flagmega query deps targets.nvidia.sm120 --json
+flagmega query symbols targets.nvidia.sm120.target --json
+
 # Import and inspect
-flagmega import --model "$CHECKPOINT" --full-model --mode decode-1 --output "$WORK/imported.py"
+flagmega import --model "$CHECKPOINT" --full-model --output "$WORK/imported.py"
 flagmega verify "$WORK/imported.py" --expect-stage imported
 flagmega inspect "$WORK/imported.py" --json
 
 # Compile, verify, run
-flagmega compile --model "$CHECKPOINT" --full-model --mode decode-1 \
+flagmega compile --model "$CHECKPOINT" --full-model --bucket decode \
   --target "$TARGET" --emit-executable --output "$WORK/artifact"
 flagmega artifact verify "$WORK/artifact"
 flagmega artifact run "$WORK/artifact" --input input.pt --device cuda:0 --output output.pt
 
 # Stop, decide, resume
-flagmega compile --model "$CHECKPOINT" --full-model --mode decode-1 \
+flagmega compile --model "$CHECKPOINT" --full-model --bucket decode \
   --target "$TARGET" --stop-after propose-distribution --output "$WORK/candidates"
 flagmega candidates "$WORK/candidates/ir/final.py"
 flagmega select "$WORK/candidates/ir/final.py" --point "$POINT" --candidate "$CAND" \
@@ -67,6 +75,12 @@ flagmega opt init --work-dir "$RUN"          # draft the task, then --answers ..
 flagmega opt brief --work-dir "$RUN"         # the next action; run it every turn
 flagmega opt dispatch --work-dir "$RUN" --kind codex --gpu auto --prompt-file "$PROMPT"
 flagmega opt wait --work-dir "$RUN" --any    # block until a job finishes; never poll
+
+# Architecture, taxonomy, stubs, docs, and style gates
+flagmega lint --json
+ruff check src/flagmega
+python scripts/generate_op_stubs.py --check
+python scripts/check_docs_links.py
 
 # Tests
 CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
@@ -95,6 +109,9 @@ unsupported selection, 30 review required, 40 codegen, 50 artifact, 60 runtime, 
 **For a code change:**
 
 - A regression test exists and fails before the change.
+- `flagmega lint --json` (all 16 rules across `arch`, `taxonomy`, `static`, `style`),
+  `ruff check src/flagmega`, `python scripts/generate_op_stubs.py --check`, and
+  `python scripts/check_docs_links.py` pass with zero findings.
 - The CPU suite passes; GPU claims name the hardware and FlagTree revision.
 - No verification was weakened.
 - Docs and CLI behavior agree.
@@ -104,6 +121,7 @@ unsupported selection, 30 review required, 40 codegen, 50 artifact, 60 runtime, 
 | Question | File |
 | --- | --- |
 | How do I install FlagTree? | [`docs/start/installation.md`](docs/start/installation.md) |
+| What is the architecture and directory taxonomy? | [`docs/design/00-architecture.md`](docs/design/00-architecture.md) |
 | What is the stage order? | [`docs/reference/stages.md`](docs/reference/stages.md) |
 | What does this flag do? | [`docs/reference/cli.md`](docs/reference/cli.md) |
 | How do I edit and resume? | [`docs/guides/edit-and-resume.md`](docs/guides/edit-and-resume.md) |

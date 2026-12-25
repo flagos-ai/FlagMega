@@ -3,12 +3,12 @@
 """Local down projections with explicit router-ordered accumulation."""
 
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_triton_scalar_type
-from flagmega.codegen.triton.renderers.moe.sparse_common import last_axis_offset, stage_context
 from flagmega.codegen.triton.renderers.moe.pipeline import pipeline_context
+from flagmega.codegen.triton.renderers.moe.sparse_common import last_axis_offset, stage_context
+from flagmega.dialects.ftt.ops.sparse_experts import SparseExpertsDownCombine
 from flagmega.errors import CodegenError
 from flagmega.ir.ops.nn.moe.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
 from flagmega.ir.ops.nn.moe.sparse_experts_down import SparseExpertsDown
-from flagmega.ir.ops.ftt.sparse_experts import SparseExpertsDownCombine
 from flagmega.ir.types import VectorType, data_type
 
 
@@ -24,12 +24,18 @@ def sparse_experts_down_call(raw):
             or output_tile_n < 64 or output_tile_n & (output_tile_n - 1)):
         raise CodegenError("output_tile_n must be a power of two of at least 64.")
     context, operands, result = stage_context(raw, definition, "down_weight", partitioned=partitioned)
+    weight_n = "_fm_n" if context["weight_encoding"] else "_fm_n[:, None]"
+    weight_k = "0" if context["weight_encoding"] else "_fm_k[None, :]"
     tasks = raw["parameters"].get("tasks_per_owner", 1)
     if (type(tasks) is not int or tasks < 1
             or tasks > 1 and (not partitioned or raw["variant"] != "wgmma"
                               or context["scalar_n"] != tasks * output_tile_n)):
         raise CodegenError("Down tasks must exactly partition each owner's output into WGMMA tiles.")
-    dtype = data_type(raw["semantic_attrs"]["output_dtype"]) if fused and raw["semantic_attrs"]["output_dtype"] is not None else data_type(result["abi"]["scalar_dtype"])
+    dtype = (
+        data_type(raw["semantic_attrs"]["output_dtype"])
+        if fused and raw["semantic_attrs"]["output_dtype"] is not None
+        else data_type(result["abi"]["scalar_dtype"])
+    )
     dtype = dtype.elem_type if isinstance(dtype, VectorType) else dtype
     return {
         **context,
@@ -40,16 +46,27 @@ def sparse_experts_down_call(raw):
         **({"task_partition": {"tasks_per_owner": tasks, "owner_extent": context["scalar_n"],
                                 "task_extent": output_tile_n, "disjoint_writes": True}} if tasks > 1 else {}),
         "weighted_dtype": emit_triton_scalar_type(dtype.value),
-        "activation_offset":
-        last_axis_offset(operands["activations"]["abi"],
-                         ("_fm_token", "_fm_route", "_fm_partition") if partitioned else ("_fm_token", "_fm_route"), "_fm_k"),
-        "weight_offset":
-        emit_local_scalar_offset(operands["down_weight"]["abi"],
-            ("_fm_expert", "_fm_partition", "_fm_n[:, None]", "_fm_k[None, :]") if partitioned
-            else ("_fm_expert", "_fm_n[:, None]", "_fm_k[None, :]")),
-        "probability_offset":
-        emit_local_scalar_offset(operands["router_expert_weights"]["abi"], ("_fm_token", "_fm_route")) if fused else None,
-        "result_offset":
-        last_axis_offset(result["abi"], ("_fm_partition", "_fm_token", "_fm_route") if partitioned else
-                         ("_fm_token",) if fused else ("_fm_token", "_fm_route"), "_fm_n"),
+        "activation_offset": last_axis_offset(
+            operands["activations"]["abi"],
+            ("_fm_token", "_fm_route", "_fm_partition") if partitioned else ("_fm_token", "_fm_route"),
+            "_fm_k",
+        ),
+        "weight_offset": emit_local_scalar_offset(
+            operands["down_weight"]["abi"],
+            ("_fm_expert", "_fm_partition", weight_n, weight_k) if partitioned else ("_fm_expert", weight_n, weight_k),
+        ),
+        "probability_offset": emit_local_scalar_offset(
+            operands["router_expert_weights"]["abi"], ("_fm_token", "_fm_route")
+        )
+        if fused
+        else None,
+        "result_offset": last_axis_offset(
+            result["abi"],
+            ("_fm_partition", "_fm_token", "_fm_route")
+            if partitioned
+            else ("_fm_token",)
+            if fused
+            else ("_fm_token", "_fm_route"),
+            "_fm_n",
+        ),
     }

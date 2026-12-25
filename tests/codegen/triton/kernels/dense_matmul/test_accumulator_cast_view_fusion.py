@@ -1,13 +1,15 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Preserve accumulator rounding while fusing across a pure ownership view."""
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 from math import prod
 import pytest
 from flagmega import ir as fm
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.tir.fuse_packed_accumulator_cast import fuse_packed_accumulator_casts
-from flagmega.rules.neutral._utility import make_node
+from flagmega.passes.tir.fusion.fuse_packed_accumulator_cast import fuse_packed_accumulator_casts
+from flagmega.rules.neutral.helpers.utility import make_node
 from tests.devices import is_nvidia_sm90
 
 
@@ -143,10 +145,9 @@ def test_device_rounding_across_view_matches_unfused_kernel(case, tmp_path):
     import torch
     from math import prod
     from flagmega.artifacts import write_artifact
-    from flagmega.compiler import Compiler
     from flagmega.options import CompileOptions
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Run
     from flagmega.selection import apply_plan, override_plan
     from flagmega.targets import NvidiaSm90Target
 
@@ -156,6 +157,7 @@ def test_device_rounding_across_view_matches_unfused_kernel(case, tmp_path):
     mesh = source.node_map['projection'].type.placement
 
     class Target(NvidiaSm90Target):
+        fused = False
 
         def propose_tir(self, module):
             module = super().propose_tir(fuse_packed_accumulator_casts(module) if self.fused else module)
@@ -163,6 +165,9 @@ def test_device_rounding_across_view_matches_unfused_kernel(case, tmp_path):
                 module,
                 override_plan(module, [('tir.projection', 'tir.dense_matmul.packed_k_major_mma_accumulator')],
                               policy='test.cast_view', rationale='Same ordered FP32 accumulator and BF16 rounding.'))
+
+    class FusedTarget(Target):
+        fused = True
 
     base = NvidiaSm90Target().triton_implementation_model
     runtimes = []
@@ -181,10 +186,9 @@ def test_device_rounding_across_view_matches_unfused_kernel(case, tmp_path):
 
     try:
         for fused in (False, True):
-            compiler = Compiler(CompileOptions(placement=mesh))
-            target = Target(triton_implementation_model=base).with_placement(mesh)
-            target.fused = fused
-            compiler.target = target
+            target_type = FusedTarget if fused else Target
+            target = target_type(triton_implementation_model=base).with_placement(mesh)
+            compiler = compiler_for_target(target, CompileOptions(placement=mesh))
             module = compiler.compile(source).module
             dense = [d for d in module.kernel_definitions if d.dispatch.microkernel.family == 'dense_matmul']
             assert len(dense) == 1
@@ -212,7 +216,7 @@ def test_device_rounding_across_view_matches_unfused_kernel(case, tmp_path):
             Run.prepare(runtime, *args)
             assert runtime.resource_report['spill_bytes'] == 0
         generator = torch.Generator().manual_seed(3847)
-        for mutation in range(6):
+        for _ in range(6):
             x = (torch.randint(-16, 17, (1, 256), generator=generator).float() / 128).bfloat16()
             w = (torch.randint(-16, 17, (256, 256), generator=generator).float() / 128).bfloat16()
             inputs['x'].copy_(x)

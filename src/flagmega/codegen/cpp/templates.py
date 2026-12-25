@@ -10,18 +10,18 @@ both trees. Only the file extension and template root differ.
 
 from __future__ import annotations
 
+import math
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-import re
-from typing import Mapping
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, TemplateError, pass_context
 
 from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
 from flagmega.codegen.cpp.expressions import cpp_scalar_type, translate
-from flagmega.errors import CodegenError
 from flagmega.codegen.cpp.fusion import elementwise_program, ordered_casts
-
+from flagmega.errors import CodegenError
 
 _SNAKE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 
@@ -66,6 +66,8 @@ class CppTemplateRegistry:
         # algebra: the strings are Python expressions, and the filter is the
         # only sanctioned path that turns them into C++. A template that
         # interpolates one directly would emit Python `//` into C++.
+        from flagmega.codegen.cpp.platforms.amd import fold_layer_calls
+        self.environment.filters["fold_layer_calls"] = fold_layer_calls
         self.environment.filters["cppexpr"] = _expression
         self.environment.filters["cpptype"] = cpp_scalar_type
         self.environment.filters["cppargs"] = _argument_list
@@ -124,7 +126,11 @@ def _scalar_types(context) -> dict[str, str]:
 
 @pass_context
 def _expression(context, value: object) -> str:
-    return translate(value, scalar_types=_scalar_types(context))
+    return translate(
+        value,
+        scalar_types=_scalar_types(context),
+        rdata_chunks=context.get("hexagon_rdata_chunks"),
+    )
 
 
 @pass_context
@@ -150,8 +156,17 @@ def _argument_list(context, value: object) -> str:
             arguments.append(text[start:index])
             start = index + 1
     arguments.append(text[start:])
+    scalar_types = _scalar_types(context)
+    rdata_chunks = context.get("hexagon_rdata_chunks")
     return ", ".join(
-        translate(argument, scalar_types=_scalar_types(context)) for argument in arguments if argument.strip()
+        translate(
+            argument,
+            scalar_types=scalar_types,
+            rdata_chunks=rdata_chunks,
+            allow_bare_rdata=True,
+        )
+        for argument in arguments
+        if argument.strip()
     )
 
 
@@ -164,7 +179,7 @@ def _float_literal(value: object) -> str:
     """
 
     number = float(value)
-    if number != number:
+    if math.isnan(number):
         return "__builtin_nanf(\"\")"
     if number == float("inf"):
         return "__builtin_inff()"

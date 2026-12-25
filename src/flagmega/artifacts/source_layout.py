@@ -14,12 +14,12 @@ import json
 import os
 import struct
 import tempfile
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from math import prod
 from pathlib import Path
 from types import SimpleNamespace
-from collections.abc import Mapping
 
 from flagmega.artifacts.manifest import hash_file, record_section, resolve_artifact_path
 from flagmega.artifacts.source_verification import (
@@ -29,12 +29,21 @@ from flagmega.artifacts.source_verification import (
 )
 from flagmega.errors import ArtifactError, IRVerificationError
 from flagmega.ir import DistributedBufferStorageKind, VectorType
-from flagmega.ir.bufferization.memory_pool import EXPERT_BANK_SCHEMA, ExpertBank, I64_MAX, IQ3S_GRID_SHA256
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import BlockCyclicSplit, block_owner_axes, chip_owner_axes
-from flagmega.ir.local_shard import local_shard_descriptor, unravel_placement_index
-from flagmega.ir.op_fusion import has_ops
+from flagmega.ir.bufferization.contracts import expert_pack_layer_encodings as expert_pack_layer_encodings
+from flagmega.ir.bufferization.memory_pool import (
+    EXPERT_BANK_SCHEMA,
+    I64_MAX,
+    IQ3S_GRID_SHA256,
+    NVFP4_PACK_SCHEMA,
+    ExpertBank,
+    NVFP4ExpertLayout,
+    nvfp4_bank,
+)
+from flagmega.ir.fusion.op_fusion import has_ops
 from flagmega.ir.ops.core import get_definition, tensor_nbytes
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import BlockCyclicSplit, block_owner_axes, chip_owner_axes
+from flagmega.ir.types.local_shard import local_shard_descriptor, unravel_placement_index
 
 SOURCE_LAYOUT_SCHEMA = "flagmega.rdata-index/v5"
 SOURCE_LAYOUT_DIGEST = "sha256-source-layout/v1"
@@ -205,6 +214,101 @@ def _validate_pack_placement(manifest):
         raise ArtifactError("C3_PLACEMENT_BINDING: selection differs from the frozen counts.")
 
 
+
+
+def nvfp4_bank_tables(layout):
+    descriptors, offsets = bytearray(), bytearray()
+    resident_begin = cold_begin = 0
+    fields = tuple(value for component in layout.components for value in component)
+    for layer in range(layout.num_layers):
+        resident = frozenset(layout.resident_experts(layer))
+        resident_size = len(resident) * layout.slot_bytes
+        cold_size = (layout.num_experts - len(resident)) * layout.slot_bytes
+        descriptors.extend(struct.pack("<18q", 2, layout.expert_bytes, resident_begin, resident_size,
+                                       cold_begin, cold_size, *fields))
+        resident_begin += resident_size
+        cold_begin += cold_size
+        resident_offset = cold_offset = 0
+        for expert in range(layout.num_experts):
+            if expert in resident:
+                offsets.extend(struct.pack("<2q", resident_offset, -1))
+                resident_offset += layout.slot_bytes
+            else:
+                offsets.extend(struct.pack("<2q", -1, cold_offset))
+                cold_offset += layout.slot_bytes
+    return bytes(descriptors), bytes(offsets)
+
+
+def pack_modelopt_expert_bank(artifact, bank, checkpoint, prefix):
+    """Copy the per-expert code and scale ranges into immutable packed tiers."""
+    from contextlib import ExitStack
+
+    from flagmega.io.modelopt_ranges import expert_ranges
+
+    directory = Path(artifact) / "assets" / "expert-bank" / bank.manifest_sha256
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    layout = bank.nvfp4
+    keys = frozenset(checkpoint.keys)
+    reuse = directory.is_dir()
+    with tempfile.TemporaryDirectory(prefix=".modelopt-", dir=directory.parent) as temporary:
+        staging = Path(temporary) / "bank"
+        staging.mkdir()
+        checksums = [hashlib.sha256(), hashlib.sha256()]
+        identities = {}
+        with ExitStack() as stack:
+            writers = [] if reuse else [stack.enter_context((staging / EXPERT_BANK_FILES[name]).open("wb"))
+                                        for name in EXPERT_IMAGE_ROOTS]
+            readers = {}
+            payload = bytearray(layout.slot_bytes)
+            for layer in range(layout.num_layers):
+                resident = frozenset(layout.resident_experts(layer))
+                for expert in range(layout.num_experts):
+                    tier = int(expert not in resident)
+                    ranges = expert_ranges(checkpoint, prefix, layer, expert, layout.projection_shapes, keys)
+                    for (offset, _, _, _), spans in zip(layout.components, ranges, strict=True):
+                        for span in spans:
+                            if span.path not in readers:
+                                identities[span.path] = file_identity(span.path)
+                                readers[span.path] = stack.enter_context(span.path.open("rb"))
+                            source = readers[span.path]
+                            source.seek(span.offset)
+                            if source.readinto(memoryview(payload)[offset:offset + span.nbytes]) != span.nbytes:
+                                raise ArtifactError(f"Short ModelOpt expert tensor read from {span.path}.")
+                            offset += span.nbytes
+                    if writers:
+                        writers[tier].write(payload)
+                    checksums[tier].update(payload)
+        if any(file_identity(path) != identity for path, identity in identities.items()):
+            raise ArtifactError("A ModelOpt expert source changed during packing.")
+        files = {}
+        for name, size, checksum in zip(EXPERT_IMAGE_ROOTS, (bank.resident_bytes, bank.cold_bytes),
+                                        checksums, strict=True):
+            file = EXPERT_BANK_FILES[name]
+            files[file] = dict(bytes=size, sha256=checksum.hexdigest())
+        for name, data in zip(("layer_desc", "expert_offsets"), nvfp4_bank_tables(layout), strict=True):
+            file = EXPERT_BANK_FILES[name]
+            (staging / file).write_bytes(data)
+            files[file] = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest(),
+                               shape=list(bank.roots[name].shape), dtype="<i8")
+        manifest = dict(schema=NVFP4_PACK_SCHEMA, layout=layout.to_data(), files=files)
+        (staging / "manifest.json").write_bytes(canonical_json(manifest))
+        descriptor = _bank_asset_records(bank, manifest)
+        for path in staging.iterdir():
+            path.chmod(0o444)
+        if not reuse:
+            try:
+                staging.rename(directory)
+            except OSError:
+                if not directory.is_dir():
+                    raise
+                reuse = True
+        if reuse:
+            # The hashes above are computed from this checkpoint's expert bytes.
+            paths, _ = read_expert_bank_assets(artifact, descriptor, bank)
+            _verify_bank_images(paths, descriptor)
+    return descriptor, _bank_sections(artifact, bank, descriptor, NVFP4_PACK_SCHEMA)
+
+
 def expert_bank_request(path):
     """Build the compiler metadata from the original D1a packing manifest."""
     bank, _ = _read_expert_pack(path)
@@ -215,14 +319,23 @@ def _read_expert_pack(path):
     try:
         raw = Path(path).read_bytes()
         manifest = strict_json_loads(raw)
-        _validate_pack_placement(manifest)
         files = manifest["files"]
-        bank = ExpertBank.from_data({
-            "schema": EXPERT_BANK_SCHEMA,
-            "manifest_sha256": hashlib.sha256(raw).hexdigest(),
-            "resident_bytes": files["resident.bin"]["bytes"],
-            "cold_bytes": files["cold.bin"]["bytes"],
-        })
+        if manifest["schema"] == NVFP4_PACK_SCHEMA:
+            if set(manifest) != {"schema", "layout", "files"}:
+                raise ArtifactError("Invalid ModelOpt expert bank manifest fields.")
+            bank = nvfp4_bank(NVFP4ExpertLayout(**manifest["layout"]))
+            for name, size in zip(EXPERT_IMAGE_ROOTS, (bank.resident_bytes, bank.cold_bytes), strict=True):
+                record = files[EXPERT_BANK_FILES[name]]
+                if set(record) != {"bytes", "sha256"} or type(record["bytes"]) is not int or record["bytes"] != size:
+                    raise ArtifactError("ModelOpt expert bank image differs from its layout.")
+        else:
+            _validate_pack_placement(manifest)
+            bank = ExpertBank.from_data({
+                "schema": EXPERT_BANK_SCHEMA,
+                "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+                "resident_bytes": files["resident.bin"]["bytes"],
+                "cold_bytes": files["cold.bin"]["bytes"],
+            })
         if set(files) != {EXPERT_BANK_FILES[name] for name in EXPERT_BANK_FILES if name != "iq3s_grid"}:
             raise ArtifactError("Expert bank pack must contain exactly two images and two tables.")
         for name in files:
@@ -239,14 +352,13 @@ def _read_expert_pack(path):
     return bank, manifest
 
 
-def expert_pack_layer_encodings(layer_id):
-    """Encodings pinned by the existing C3 expert pack schema."""
-    return ("IQ4_XS" if layer_id == 39 else "IQ3_S",
-            "Q6_K" if layer_id in (34, 38, 39) else "IQ4_XS")
-
-
 def validate_expert_bank_tables(manifest, layer_desc, expert_offsets):
-    """Verify every C3 row and both tiers using nonwrapping Python integers."""
+    """Verify every descriptor and offset against the packed placement."""
+    if manifest["schema"] == NVFP4_PACK_SCHEMA:
+        expected = nvfp4_bank_tables(NVFP4ExpertLayout(**manifest["layout"]))
+        if (layer_desc, expert_offsets) != expected:
+            raise ArtifactError("ModelOpt expert descriptors or tier offsets differ from the verified layout.")
+        return
     from flagmega.ir.ops.nn.moe.routed_experts import BLOCK_BYTES, ENCODING_IDS, STAGE_SLOT_BYTES
 
     try:
@@ -260,19 +372,26 @@ def _validate_expert_bank_tables(manifest, layer_desc, expert_offsets,
                                  block_bytes, encoding_ids, slot_bytes):
     if len(layer_desc) != 5760 or len(expert_offsets) != 163840:
         raise ArtifactError("Expert bank tables must have the exact C3 byte sizes.")
-    if (manifest["layer_desc_fields"] != ["version", "expert_bytes", "resident_begin", "resident_bytes", "cold_begin", "cold_bytes"]
-            or manifest["component_fields"] != ["component_offset", "component_bytes", "row_stride_bytes", "ggml_encoding_id"]
-            or manifest["expert_offsets_fields"] != ["resident_offset", "cold_offset"]
-            or manifest["component_order"] != ["gate", "up", "down"]
-            or manifest["expert_image_transform"] != "identity"
-            or manifest["tier_begins_relative_to"] != "image_root"
-            or manifest["expert_offsets_relative_to"] != "layer_slab"
-            or canonical_json(manifest["alignment_bytes"]) != canonical_json(
-                dict(layer_slabs=4096, expert_starts=128, component_starts=128,
-                     stage_slot_starts=128, descriptor_roots=8))
-            or canonical_json(manifest["stage"]) != canonical_json(
-                dict(slots=8, slot_bytes=slot_bytes, bytes=8 * slot_bytes, index="route_rank", stream="serialized"))
-            or len(manifest["layers"]) != 40):
+    if (
+        manifest["layer_desc_fields"]
+        != ["version", "expert_bytes", "resident_begin", "resident_bytes", "cold_begin", "cold_bytes"]
+        or manifest["component_fields"]
+        != ["component_offset", "component_bytes", "row_stride_bytes", "ggml_encoding_id"]
+        or manifest["expert_offsets_fields"] != ["resident_offset", "cold_offset"]
+        or manifest["component_order"] != ["gate", "up", "down"]
+        or manifest["expert_image_transform"] != "identity"
+        or manifest["tier_begins_relative_to"] != "image_root"
+        or manifest["expert_offsets_relative_to"] != "layer_slab"
+        or canonical_json(manifest["alignment_bytes"])
+        != canonical_json(
+            dict(layer_slabs=4096, expert_starts=128, component_starts=128, stage_slot_starts=128, descriptor_roots=8)
+        )
+        or canonical_json(manifest["stage"])
+        != canonical_json(
+            dict(slots=8, slot_bytes=slot_bytes, bytes=8 * slot_bytes, index="route_rank", stream="serialized")
+        )
+        or len(manifest["layers"]) != 40
+    ):
         raise ArtifactError("Expert bank manifest differs from the C3 layout.")
     _validate_pack_placement(manifest)
     placement = manifest["placement"]
@@ -286,30 +405,45 @@ def _validate_expert_bank_tables(manifest, layer_desc, expert_offsets,
         if hashlib.sha256(layer_desc).hexdigest() != prefix_files["layer_desc.bin"]["sha256"]:
             raise ArtifactError("C3_FROZEN_TABLE: descriptor differs from the pinned prefix descriptor.")
         prefix_pairs = hashlib.sha256()
-    source = manifest["source"]
-    records = source["tensors"]
-    if (not _valid_digest(source["sha256"]) or source["format"] != "GGUF v3 little endian"
-            or type(source["bytes"]) is not int or not 0 < source["bytes"] <= I64_MAX
-            or type(source["data_start_offset"]) is not int
-            or not 0 <= source["data_start_offset"] <= source["bytes"]
-            or type(source["tensor_count"]) is not int or source["tensor_count"] != len(records)
-            or not isinstance(source["path"], str)):
-        raise ArtifactError("Expert bank GGUF provenance has invalid size, digest or source inventory.")
-    if manifest["identity"] != expert_pack_identity(manifest):
-        raise ArtifactError("Expert bank placement identity differs from its packing provenance.")
-    source_end = source["data_start_offset"]
-    by_key = {}
-    for record in sorted(records, key=lambda record: record["byte_offset"]):
-        begin, size, key = record["byte_offset"], record["bytes"], record["logical_key"]
-        if (type(begin) is not int or type(size) is not int or size <= 0 or not source_end <= begin
-                or size > source["bytes"] - begin or key is not None and key in by_key):
-            raise ArtifactError("Expert bank source spans overlap or exceed the GGUF image.")
-        source_end = begin + size
-        if key is not None:
-            by_key[key] = record
-    sizes = [manifest["files"][EXPERT_BANK_FILES[name]]["bytes"] for name in EXPERT_IMAGE_ROOTS]
+    by_key, sizes = _verify_expert_pack_sources(manifest)
     ends = [0, 0]
     pairs = struct.iter_unpack("<2q", expert_offsets)
+    _verify_expert_bank_layers(
+        layer_desc,
+        block_bytes,
+        encoding_ids,
+        by_key,
+        slot_bytes,
+        resident,
+        ends,
+        sizes,
+        manifest,
+        ranked,
+        prefix_pairs,
+        placement,
+        pairs,
+    )
+    if ends != sizes:
+        raise ArtifactError("Expert bank layer slabs do not reach their declared arena extents.")
+    if ranked and prefix_pairs.hexdigest() != prefix_files["expert_offsets.bin"]["sha256"]:
+        raise ArtifactError("C3_FROZEN_TABLE: reconstructed prefix offsets differ from the pinned prefix table.")
+
+
+def _verify_expert_bank_layers(
+    layer_desc,
+    block_bytes,
+    encoding_ids,
+    by_key,
+    slot_bytes,
+    resident,
+    ends,
+    sizes,
+    manifest,
+    ranked,
+    prefix_pairs,
+    placement,
+    pairs,
+):
     for layer, row in enumerate(struct.iter_unpack("<18q", layer_desc)):
         version, size, *tiers = row[:6]
         gate, down = expert_pack_layer_encodings(layer)
@@ -346,24 +480,7 @@ def _validate_expert_bank_tables(manifest, layer_desc, expert_offsets,
         expected = [(expert * size, -1) if expert < resident else (-1, (expert - resident) * size)
                     for expert in range(256)]
         if ranked:
-            for pair in expected:
-                prefix_pairs.update(struct.pack("<2q", *pair))
-            for promoted, demoted in placement["swap_pairs"][layer]:
-                expected[promoted], expected[demoted] = expected[demoted], expected[promoted]
-            owners = (set(), set())
-            actual = [next(pairs) for _ in range(256)]
-            for expert, (first, second) in enumerate(actual):
-                tier = int(first == -1)
-                offset, sentinel = (second, first) if tier else (first, second)
-                if (sentinel != -1 or not 0 <= offset <= tiers[2 * tier + 1] - size
-                        or offset % size or offset in owners[tier]):
-                    raise ArtifactError(f"C3_SLOT_OWNERSHIP: invalid or duplicate slot in layer {layer}, expert {expert}.")
-                owners[tier].add(offset)
-            if (len(owners[0]), len(owners[1])) != (resident, 256 - resident):
-                raise ArtifactError(f"C3_SLOT_OWNERSHIP: missing tier slots in layer {layer}.")
-            for expert, (pair, frozen) in enumerate(zip(actual, expected, strict=True)):
-                if pair != frozen:
-                    raise ArtifactError(f"C3_FROZEN_TABLE: layer {layer}, expert {expert} has {pair}, expected {frozen}.")
+            _verify_ranked_expert_offsets(expected, prefix_pairs, placement, layer, pairs, tiers, size, resident)
             continue
         for expert in range(256):
             first, second = next(pairs)
@@ -373,11 +490,64 @@ def _validate_expert_bank_tables(manifest, layer_desc, expert_offsets,
             if first >= tiers[1] or second >= tiers[3]:
                 raise ArtifactError(f"Expert bank layer {layer} expert {expert} offset is out of range.")
             if (first, second) != expected[expert]:
-                raise ArtifactError(f"Expert bank layer {layer} expert {expert} offsets differ from dense packed placement.")
-    if ends != sizes:
-        raise ArtifactError("Expert bank layer slabs do not reach their declared arena extents.")
-    if ranked and prefix_pairs.hexdigest() != prefix_files["expert_offsets.bin"]["sha256"]:
-        raise ArtifactError("C3_FROZEN_TABLE: reconstructed prefix offsets differ from the pinned prefix table.")
+                raise ArtifactError(
+                    f"Expert bank layer {layer} expert {expert} offsets differ from dense packed placement."
+                )
+
+
+def _verify_expert_pack_sources(manifest):
+    source = manifest["source"]
+    records = source["tensors"]
+    if (not _valid_digest(source["sha256"]) or source["format"] != "GGUF v3 little endian"
+            or type(source["bytes"]) is not int or not 0 < source["bytes"] <= I64_MAX
+            or type(source["data_start_offset"]) is not int
+            or not 0 <= source["data_start_offset"] <= source["bytes"]
+            or type(source["tensor_count"]) is not int or source["tensor_count"] != len(records)
+            or not isinstance(source["path"], str)):
+        raise ArtifactError("Expert bank GGUF provenance has invalid size, digest or source inventory.")
+    if manifest["identity"] != expert_pack_identity(manifest):
+        raise ArtifactError("Expert bank placement identity differs from its packing provenance.")
+    source_end = source["data_start_offset"]
+    by_key = {}
+    for record in sorted(records, key=lambda record: record["byte_offset"]):
+        begin, size, key = record["byte_offset"], record["bytes"], record["logical_key"]
+        if (type(begin) is not int or type(size) is not int or size <= 0 or not source_end <= begin
+                or size > source["bytes"] - begin or key is not None and key in by_key):
+            raise ArtifactError("Expert bank source spans overlap or exceed the GGUF image.")
+        source_end = begin + size
+        if key is not None:
+            by_key[key] = record
+    sizes = [manifest["files"][EXPERT_BANK_FILES[name]]["bytes"] for name in EXPERT_IMAGE_ROOTS]
+    return by_key, sizes
+
+
+def _verify_ranked_expert_offsets(expected, prefix_pairs, placement, layer, pairs, tiers, size, resident):
+    for pair in expected:
+        prefix_pairs.update(struct.pack("<2q", *pair))
+    for promoted, demoted in placement["swap_pairs"][layer]:
+        expected[promoted], expected[demoted] = expected[demoted], expected[promoted]
+    owners = (set(), set())
+    actual = [next(pairs) for _ in range(256)]
+    for expert, (first, second) in enumerate(actual):
+        tier = int(first == -1)
+        offset, sentinel = (second, first) if tier else (first, second)
+        if (
+            sentinel != -1
+            or not 0 <= offset <= tiers[2 * tier + 1] - size
+            or offset % size
+            or offset in owners[tier]
+        ):
+            raise ArtifactError(
+                f"C3_SLOT_OWNERSHIP: invalid or duplicate slot in layer {layer}, expert {expert}."
+            )
+        owners[tier].add(offset)
+    if (len(owners[0]), len(owners[1])) != (resident, 256 - resident):
+        raise ArtifactError(f"C3_SLOT_OWNERSHIP: missing tier slots in layer {layer}.")
+    for expert, (pair, frozen) in enumerate(zip(actual, expected, strict=True)):
+        if pair != frozen:
+            raise ArtifactError(
+                f"C3_FROZEN_TABLE: layer {layer}, expert {expert} has {pair}, expected {frozen}."
+            )
 
 
 def _bank_asset_records(bank, manifest):
@@ -397,7 +567,8 @@ def _bank_asset_records(bank, manifest):
 def _bank_sections(artifact, bank, descriptor, packing_schema):
     manifest = resolve_artifact_path(artifact, descriptor["packing_manifest"])
     sections = [record_section(artifact, manifest, name="expert_bank.manifest", kind=packing_schema,
-                               known_sha256=bank.manifest_sha256, known_nbytes=manifest.stat().st_size)]
+                               known_sha256=bank.manifest_sha256 if bank.nvfp4 is None else hash_file(manifest),
+                               known_nbytes=manifest.stat().st_size)]
     for name, root in descriptor["roots"].items():
         if "path" in root:
             sections.append(record_section(artifact, resolve_artifact_path(artifact, root["path"]),
@@ -408,7 +579,10 @@ def _bank_sections(artifact, bank, descriptor, packing_schema):
 
 def _verified_bank_tables(paths, descriptor, manifest):
     payloads = {}
-    for name in ("layer_desc", "expert_offsets", "iq3s_grid"):
+    names = ("layer_desc", "expert_offsets")
+    if "iq3s_grid" in paths:
+        names += ("iq3s_grid",)
+    for name in names:
         data = paths[name].read_bytes()
         record = descriptor["roots"][name]
         if len(data) != record["file_nbytes"] or hashlib.sha256(data).hexdigest() != record["sha256"]:
@@ -624,11 +798,16 @@ def build_program(buffer, nodes, output, range_getter):
             "axis": axis, "operands": operands, "transforms": transforms}
 
 
-def prepare_programs(module, checkpoint, buffers, destination, *, readonly_source=None, require_reflink=False):
+def prepare_programs(
+    module, checkpoint, buffers, destination, *, readonly_source=None, require_reflink=False, source_snapshot_dir=None,
+):
     if readonly_source is not None:
         from flagmega.artifacts.materialized_source import prove_output_reuse
         proof = prove_output_reuse(module, readonly_source)
-        programs = [{**p, "operands": [{**o, "path": str(readonly_source.path)} for o in p["operands"]]} for p in proof["programs"]]
+        programs = [
+            {**p, "operands": [{**o, "path": str(readonly_source.path)} for o in p["operands"]]}
+            for p in proof["programs"]
+        ]
         return _snapshot_programs(programs, readonly_source, destination, require_reflink=True)
     if (not getattr(checkpoint, "supports_source_layout", True)
             or not callable(getattr(checkpoint, "source_file_digest", None))):
@@ -645,10 +824,37 @@ def prepare_programs(module, checkpoint, buffers, destination, *, readonly_sourc
         program = build_program(buffer, recipe.node_map, buffer.weight_key, getter)
         if program is not None:
             programs.append(program)
-    return _snapshot_programs(programs, checkpoint, destination, require_reflink=require_reflink)
+    if getattr(checkpoint, "references_sources", False):
+        return _reference_programs(programs, checkpoint)
+    return _snapshot_programs(programs, checkpoint, destination, require_reflink=require_reflink,
+                              source_snapshot_dir=source_snapshot_dir)
 
 
-def _snapshot_programs(programs, checkpoint, destination, *, require_reflink=False):
+def _number_sources(programs, paths):
+    source_indices = {path: index for index, path in enumerate(paths)}
+    for program in programs:
+        for operand in program["operands"]:
+            operand["source"] = source_indices[operand.pop("path")]
+
+
+def _reference_programs(programs, checkpoint):
+    """Record the checkpoint files by absolute path and digest instead of snapshotting them into the artifact."""
+    paths = sorted({operand["path"] for p in programs for operand in p["operands"]})
+    sources = []
+    for name in paths:
+        source = Path(name).resolve()
+        stat = source.stat()
+        before = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        digest = checkpoint.source_file_digest(Path(name))
+        stat = source.stat()
+        if before != (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns):
+            raise ArtifactError(f"Source {source} changed while recording its digest.")
+        sources.append({"external": str(source), "nbytes": before[2], "sha256": digest})
+    _number_sources(programs, paths)
+    return programs, sources
+
+
+def _snapshot_programs(programs, checkpoint, destination, *, require_reflink=False, source_snapshot_dir=None):
     paths = sorted({operand["path"] for p in programs for operand in p["operands"]})
     if not paths:
         return [], []
@@ -656,51 +862,94 @@ def _snapshot_programs(programs, checkpoint, destination, *, require_reflink=Fal
     def snapshot(item, staging):
         index, name = item
         source = Path(name)
-        stat = source.stat()
-        before = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        before = file_identity(source)
         digest = checkpoint.source_file_digest(source)
         relative = f"sources/{index:04d}.bin"
-        if require_reflink:
-            _clone_file(source, staging / f"{index:04d}.bin", require_reflink=True)
+        target = destination / relative
+        existing = file_identity(target) if not require_reflink and target.is_file() else None
+        if (existing is not None and existing[2] == before[2]
+                and verified_source_digest(target, digest, hash_file) == digest):
+            snapshot, identity = target, existing
         else:
-            _clone_file(source, staging / f"{index:04d}.bin")
-        stat = source.stat()
-        after = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-        if before != after:
+            snapshot = staging / target.name
+            seed, seed_identity = source, before
+            if not require_reflink and source_snapshot_dir is not None:
+                candidate = source_snapshot_dir / relative
+                if candidate.is_file():
+                    existing = file_identity(candidate)
+                    if existing[2] == before[2] and verified_source_digest(candidate, digest, hash_file) == digest:
+                        seed, seed_identity = candidate, existing
+            _clone_file(seed, snapshot, require_reflink=require_reflink)
+            if file_identity(seed) != seed_identity:
+                raise ArtifactError(f"Source {seed} changed while snapshotting readonly data.")
+            identity = file_identity(snapshot)
+        if file_identity(source) != before:
             raise ArtifactError(f"Source {source} changed while snapshotting readonly data.")
-        return ({"path": relative, "nbytes": before[2], "sha256": digest},
-                file_identity(staging / f"{index:04d}.bin"))
+        return ({"path": relative, "nbytes": before[2], "sha256": digest}, snapshot, identity)
 
     with tempfile.TemporaryDirectory(prefix=".rdata-source-snapshots-", dir=destination) as temporary:
         staging = Path(temporary)
-        with ThreadPoolExecutor(max_workers=min(32, len(paths)), thread_name_prefix="flagmega-source-snapshot") as workers:
+        with ThreadPoolExecutor(
+            max_workers=min(32, len(paths)), thread_name_prefix="flagmega-source-snapshot"
+        ) as workers:
             snapshots = list(workers.map(lambda item: snapshot(item, staging), enumerate(paths)))
         (destination / "sources").mkdir(exist_ok=True)
         sources = []
-        for index, (source, identity) in enumerate(snapshots):
+        for source, snapshot, identity in snapshots:
             path = destination / source["path"]
-            os.replace(staging / f"{index:04d}.bin", path)
+            if path != snapshot:
+                os.replace(snapshot, path)
             relocated = file_identity(path)
             # Rename may change ctime, but cannot change the copied bytes.
             # Bind the copy proof to the final version only after checking the
             # same inode, size and data-modification time survived relocation.
-            if relocated[:4] != identity[:4]:
+            if (relocated != identity if snapshot == path else relocated[:4] != identity[:4]):
                 raise ArtifactError(f"Readonly source snapshot changed while publishing: {path}.")
             remember_snapshot_digest(path, source["sha256"], relocated)
             sources.append(source)
-    source_indices = {path: index for index, path in enumerate(paths)}
-    for program in programs:
-        for operand in program["operands"]:
-            operand["source"] = source_indices[operand.pop("path")]
+    _number_sources(programs, paths)
     return programs, sources
+
+
+def source_file(root, source):
+    """Path of one rdata source. A source is a snapshot inside the artifact ("path", relative to its assets) or, for a
+    checkpoint referenced in place (GGUFCheckpoint.references_sources), the checkpoint file itself ("external", an
+    absolute path). Both record the file's SHA-256 and size; loading checks them, so a moved or changed file fails."""
+    if not isinstance(source, Mapping):
+        raise ArtifactError("Rdata source descriptor is invalid.")
+    external = source.get("external")
+    if external is not None:
+        if "path" in source or not isinstance(external, str) or not os.path.isabs(external):
+            raise ArtifactError("Rdata external source must name one absolute file and no snapshot.")
+        path = Path(external)
+        if not path.exists():
+            # A build made on another host (x86 with the Hexagon tools) runs where the checkpoint has another
+            # directory: FLAGMEGA_SOURCE_PATH lists where to look for a file of the same name and size. Its SHA-256
+            # is checked as for the recorded path.
+            for directory in os.environ.get("FLAGMEGA_SOURCE_PATH", "").split(os.pathsep):
+                candidate = Path(directory) / path.name if directory else None
+                if candidate is not None and candidate.is_file() and candidate.stat().st_size == source.get("nbytes"):
+                    return candidate.resolve()
+        return path.resolve()
+    return resolve_artifact_path(root, str(source.get("path", "")))
+
+
+def source_name(source):
+    return source.get("external") or source.get("path")
 
 
 def component_layouts(buffer, chip):
     """Yield dense byte-coordinate maps, in physical block-owner order."""
     if buffer.distributed_storage_kind is not DistributedBufferStorageKind.COMPACT_PER_CHIP:
-        yield buffer.offset, [*buffer.shape,
-                              *(buffer.dtype.lanes if isinstance(buffer.dtype, VectorType) else ()),
-                              (buffer.dtype.elem_type if isinstance(buffer.dtype, VectorType) else buffer.dtype).itemsize], []
+        yield (
+            buffer.offset,
+            [
+                *buffer.shape,
+                *(buffer.dtype.lanes if isinstance(buffer.dtype, VectorType) else ()),
+                (buffer.dtype.elem_type if isinstance(buffer.dtype, VectorType) else buffer.dtype).itemsize,
+            ],
+            [],
+        )
         return
     distributed = buffer.distributed_type
     chip_axes = chip_owner_axes(distributed)
@@ -747,18 +996,40 @@ def validate_source_layout(root, index, module, *, segment, verify_bytes, reuse_
     if segment is not None and not 0 <= segment < count:
         raise ArtifactError("Rdata source layout chip segment is out of range.")
     sources, programs, chunks = index.get("sources"), index.get("programs"), index.get("segment_chunks")
-    if not isinstance(sources, list) or not isinstance(programs, list) or not isinstance(chunks, list) or len(chunks) != count:
+    if (
+        not isinstance(sources, list)
+        or not isinstance(programs, list)
+        or not isinstance(chunks, list)
+        or len(chunks) != count
+    ):
         raise ArtifactError("Rdata source layout tables are invalid.")
     paths = []
     for source in sources:
         if not isinstance(source, dict) or not _valid_digest(source.get("sha256")):
             raise ArtifactError("Rdata source digest is invalid.")
-        path = resolve_artifact_path(root, str(source.get("path", "")))
+        path = source_file(root, source)
         if not path.is_file() or path.stat().st_size != source.get("nbytes") or path in paths:
             raise ArtifactError("Rdata source snapshot is missing, duplicated or has an invalid size.")
         paths.append(path)
     ranges = []
     seen = set()
+    ranges = _verify_layout_programs(programs, seen, sources, size, ranges)
+    _verify_segment_chunks(chunks, ranges, size)
+    _verify_materialized_sources(index, module, programs, paths)
+    if verify_bytes:
+        def audit(item):
+            path, source = item
+            actual = (verified_source_digest(path, source["sha256"], hash_file)
+                      if reuse_source_proofs else hash_file(path))
+            if actual != source["sha256"]:
+                raise ArtifactError(f"Rdata source hash mismatch: {source_name(source)}.")
+        with ThreadPoolExecutor(max_workers=min(32, max(1, len(sources)))) as workers:
+            list(workers.map(audit, zip(paths, sources, strict=True)))
+        from flagmega.artifacts.rdata import _verify_chunk_hashes
+        _verify_chunk_hashes(Path(root) / index["image"], index, segment)
+
+
+def _verify_layout_programs(programs, seen, sources, size, ranges):
     for program in programs:
         buffer_id = program.get("buffer")
         if buffer_id in seen:
@@ -778,7 +1049,9 @@ def validate_source_layout(root, index, module, *, segment, verify_bytes, reuse_
                     or prod(dims) != prod(shape)):
                 raise ArtifactError("Rdata source transform has invalid byte geometry.")
             cursor = 1
-            for stride, extent in sorted((stride, extent) for stride, extent in zip(strides, dims) if extent != 1):
+            for stride, extent in sorted(
+                (stride, extent) for stride, extent in zip(strides, dims, strict=True) if extent != 1
+            ):
                 if stride != cursor:
                     raise ArtifactError("Rdata source transform is not a bijective byte layout.")
                 cursor *= extent
@@ -797,9 +1070,19 @@ def validate_source_layout(root, index, module, *, segment, verify_bytes, reuse_
         if extent != concat_shape[axis]:
             raise ArtifactError("Rdata source concat operands do not cover its axis.")
         for offset, nbytes in program.get("ranges", []):
-            if type(offset) is not int or type(nbytes) is not int or offset < 0 or nbytes <= 0 or offset + nbytes > size:
+            if (
+                type(offset) is not int
+                or type(nbytes) is not int
+                or offset < 0
+                or nbytes <= 0
+                or offset + nbytes > size
+            ):
                 raise ArtifactError("Rdata source destination range is invalid.")
             ranges.append((offset, offset + nbytes))
+    return ranges
+
+
+def _verify_segment_chunks(chunks, ranges, size):
     for table in chunks:
         coverage = list(ranges)
         for chunk in table:
@@ -815,6 +1098,9 @@ def validate_source_layout(root, index, module, *, segment, verify_bytes, reuse_
             cursor = end
         if cursor != size:
             raise ArtifactError("Rdata source layout does not cover the complete chip segment.")
+
+
+def _verify_materialized_sources(index, module, programs, paths):
     if "materialized_sources" in index:
         from flagmega.artifacts.materialized_source import validate_materialized_source_table
         validate_materialized_source_table(index, module)
@@ -826,8 +1112,12 @@ def validate_source_layout(root, index, module, *, segment, verify_bytes, reuse_
             buffer = buffers.get(program["buffer"])
             if buffer is None or buffer.weight_key not in recipes:
                 raise ArtifactError("Rdata source program does not name a constant recipe buffer.")
-            bindings = {operand["key"]: SimpleNamespace(path=paths[operand["source"]], offset=operand["offset"], nbytes=operand["nbytes"])
-                        for operand in program["operands"]}
+            bindings = {
+                operand["key"]: SimpleNamespace(
+                    path=paths[operand["source"]], offset=operand["offset"], nbytes=operand["nbytes"]
+                )
+                for operand in program["operands"]
+            }
             expected = build_program(buffer, recipes[buffer.weight_key].node_map, buffer.weight_key, bindings.get)
             if expected is None:
                 raise ArtifactError("Rdata source program defers a numeric constant operation.")
@@ -836,17 +1126,6 @@ def validate_source_layout(root, index, module, *, segment, verify_bytes, reuse_
             expected["ranges"] = [list(pair) for pair in program_ranges(buffer)]
             if expected != program:
                 raise ArtifactError("Rdata source program differs from its constant recipe or buffer layout.")
-    if verify_bytes:
-        def audit(item):
-            path, source = item
-            actual = (verified_source_digest(path, source["sha256"], hash_file)
-                      if reuse_source_proofs else hash_file(path))
-            if actual != source["sha256"]:
-                raise ArtifactError(f"Rdata source hash mismatch: {source['path']}.")
-        with ThreadPoolExecutor(max_workers=min(32, max(1, len(sources)))) as workers:
-            list(workers.map(audit, zip(paths, sources, strict=True)))
-        from flagmega.artifacts.rdata import _verify_chunk_hashes
-        _verify_chunk_hashes(Path(root) / index["image"], index, segment)
 
 
 def _valid_digest(value):

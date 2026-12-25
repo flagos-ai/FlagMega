@@ -4,12 +4,12 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from inspect import signature
 
-from flagmega.errors import EvaluationError, IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DistributedType, DType, Effect, IRType, Node, effect
+from flagmega.errors import IRSchemaError
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DistributedType, DType, Effect, IRType, Node, effect
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -18,18 +18,11 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.ops.nn.attention._attention_layout import (
-    normalize_attention_layout,
-    to_seq_head_dim,
-)
-from flagmega.ir.ops.nn.attention._paged_attention_state import (
-    PagedAttentionState,
-    paged_attention_state_config_from_type,
-)
-from flagmega.ir.ops.nn.attention.qwen3_paged_attention import _scalar_bool, _scalar_int
-from flagmega.ir.ops.tensors.unpack import unpack_physical
-from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
+from flagmega.ir.ops.nn.attention.attention_layout import normalize_attention_layout
+from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type, paged_attention_state_config_from_type
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 
 @op_definition(
@@ -56,6 +49,16 @@ class UpdatePagedAttentionKVCache(OpDefinition):
     layout = attribute_parameter()
 
     @classmethod
+    def construct_functional(cls, slots: Node, state: Node, layer_id: Node, advance_sequence: Node | None = None,
+                             *, cache_kind, layout, name: str | None = None, metadata=None) -> Node:
+        advance = paged_update_advance(state, advance_sequence)
+        return cls.construct(slots, state, layer_id, advance, cache_kind=cache_kind, layout=layout,
+                             name=name, metadata=metadata)
+
+    functional_signature = signature(construct_functional.__func__)
+    functional_signature = functional_signature.replace(parameters=tuple(functional_signature.parameters.values())[1:])
+
+    @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
         attrs = super().normalize_attrs(attributes)
         cache_kind = str(attrs["cache_kind"]).lower()
@@ -72,47 +75,26 @@ class UpdatePagedAttentionKVCache(OpDefinition):
         # layer_id/advance_sequence are nncase-style Attribute operands.  They
         # remain scalar values at the launch ABI and do not participate in the
         # distributed type relation.
-        if isinstance(slots_type, DistributedType):
-            if slots_type.partial is not None:
-                raise IRSchemaError(
-                    "UpdatePagedAttentionKVCache requires materialized slots.")
-        return cls.state.type_of(inputs)
+        if isinstance(slots_type, DistributedType) and slots_type.partial is not None:
+            raise IRSchemaError(
+                "UpdatePagedAttentionKVCache requires materialized slots.")
+        state = cls.state.type_of(inputs)
+        if is_ragged_paged_type(state):
+            verify_ragged_slots(slots_type, state, attrs["layout"], fields=1)
+        return state
+
+    @classmethod
+    def input_memory_effect(cls, parameter, value_type):
+        if parameter is cls.state and is_ragged_paged_type(value_type):
+            return MemoryEffect.for_fields(
+                kv_caches=MemoryEffect.CHIP_READ_WRITE.partitioned_by_argument(2),
+                slot_mapping=MemoryEffect.CHIP_READ,
+            )
+        return super().input_memory_effect(parameter, value_type)
 
     @classmethod
     def infer_effect(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> Effect:
         return effect("read_write", "paged_attention_kv_cache")
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        slots = cls.slots.read(arguments)
-        slots_type = tensor_of(context.types[cls.slots.read(node.inputs)])
-        if isinstance(slots_type.dtype, VectorType):
-            config = paged_attention_state_config_from_type(
-                context.types[cls.state.read(node.inputs)]
-            )
-            if slots_type.dtype.lanes != (config.lanes,):
-                raise EvaluationError(
-                    "UpdatePagedAttentionKVCache slot vector lanes do not match "
-                    "the configured cache."
-                )
-            slots = unpack_physical(
-                slots,
-                slots_type.rank,
-                slots_type.dtype.lanes,
-                (tuple(node.attrs["layout"]).index("dim"),),
-            )
-        slots = to_seq_head_dim(slots, tuple(node.attrs["layout"]))
-        state = cls.state.read(arguments)
-        if not isinstance(state, PagedAttentionState):
-            raise EvaluationError(
-                "UpdatePagedAttentionKVCache state must evaluate to PagedAttentionState.")
-        state.update(
-            slots,
-            cache_kind=str(node.attrs["cache_kind"]),
-            layer_id=_scalar_int(cls.layer_id.read(arguments)),
-            advance_sequence=_scalar_bool(cls.advance_sequence.read(arguments)),
-        )
-        return state
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:
@@ -120,3 +102,27 @@ class UpdatePagedAttentionKVCache(OpDefinition):
 
 
 __all__ = ["UpdatePagedAttentionKVCache"]
+
+
+def verify_ragged_slots(slots_type, state, layout, *, fields):
+    config = paged_attention_state_config_from_type(state)
+    slots = tensor_of(slots_type)
+    lanes = slots.dtype.lane_count if isinstance(slots.dtype, VectorType) else 1
+    dtype = slots.dtype.elem_type if isinstance(slots.dtype, VectorType) else slots.dtype
+    tokens, heads, width = (slots.shape[layout.index(axis)] for axis in ("seq", "head", "dim"))
+    if (layout[0] != "seq" or tokens != config.tokens or heads.fixed_value != config.num_kv_heads
+            or width.fixed_value is None or width.fixed_value * lanes != fields * config.head_dim
+            or dtype not in {DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32}):
+        raise IRSchemaError(
+            "Ragged KV slots require a leading token axis matching slot_mapping and the cache geometry.")
+
+
+def paged_update_advance(state, advance_sequence):
+    if advance_sequence is not None:
+        return advance_sequence
+    if not is_ragged_paged_type(state.type):
+        raise IRSchemaError("Legacy paged KV updates require advance_sequence.")
+    from flagmega.ir.core.model import tensor_type
+    from flagmega.ir.functional import F
+
+    return F.builtin.scalar_const(tensor_type(DType.BOOL, ()), False)

@@ -3,10 +3,7 @@
 """Selected expert down projections, retaining every route in FP32."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import local_tensor_type
-from flagmega.ir.local_shard import max_chip_active_elements
-from flagmega.ir.model import SBP, DistributedType, DType, SBPPartial, tensor_type
+from flagmega.ir.core.model import SBP, DistributedType, DType, SBPPartial, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -16,7 +13,7 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.moe._sparse_experts import (
+from flagmega.ir.ops.nn.moe.sparse_experts_common import (
     EXPERT_SCALE,
     ROUTER_IDS,
     check_routes,
@@ -25,8 +22,8 @@ from flagmega.ir.ops.nn.moe._sparse_experts import (
     expert_weight_tensor,
     floating_tensor,
     lanes,
-    normalize_sparse_quantization,
     normalize_projection_order,
+    normalize_sparse_quantization,
     pack_result,
     require_policies,
     require_shape,
@@ -40,6 +37,9 @@ from flagmega.ir.ops.nn.moe._sparse_experts import (
     verify_quantization_group_shards,
     verify_sparse_quantization,
 )
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import local_tensor_type
+from flagmega.ir.types.local_shard import max_chip_active_elements
 
 
 @op_definition("nn.sparse_experts_down", namespace="nn", functional_name="sparse_experts_down",
@@ -55,6 +55,7 @@ class SparseExpertsDown(OpDefinition):
     weight_block_n = attribute_parameter(default=128)
     weight_block_k = attribute_parameter(default=128)
     activation_quantization = attribute_parameter(default="dynamic_fp8")
+    weight_encoding = attribute_parameter(default=None)
     reduction_order = attribute_parameter(default="relaxed")
 
     @classmethod
@@ -72,9 +73,12 @@ class SparseExpertsDown(OpDefinition):
         validate_projection_order(attrs, types["activations"], types["down_weight"])
         verify_sparse_quantization(activation, down, tensors["down_proj_scale"], attrs)
         experts, hidden, intermediate = down.shape
-        if down.dtype not in {element_type(activation.dtype), DType.FLOAT8_E4M3FN}:
+        encoding = attrs.get("weight_encoding")
+        if encoding and tensors["down_input_scale"].rank != 2:
+            raise IRSchemaError("Native sparse experts require per-expert scales.")
+        if encoding is None and down.dtype not in {element_type(activation.dtype), DType.FLOAT8_E4M3FN}:
             raise IRSchemaError("SparseExpertsDown weights must be BF16/FP8 and match each other.")
-        if activation.shape[2] * lanes(activation.dtype) != intermediate:
+        if encoding is None and activation.shape[2] * lanes(activation.dtype) != intermediate:
             raise IRSchemaError("SparseExpertsDown activation intermediate extent does not match weights.")
         check_routes(ids, activation.shape[0], experts)
         require_shape(ids, activation.shape[:2], "router_expert_ids")
@@ -94,6 +98,8 @@ class SparseExpertsDown(OpDefinition):
             return output
         broadcast = SBP.broadcast()
         token, route, intermediate_policy = types["activations"].axis_policies
+        if encoding and intermediate_policy != broadcast:
+            raise IRSchemaError("Native sparse expert down projections require complete packed rows.")
         scalar_intermediate = scale_policy(intermediate_policy, lanes(activation.dtype), 1)
         scalar_output = types["down_weight"].axis_policies[1]
         output_policy = scale_policy(scalar_output, 1, lanes(output.dtype))
@@ -110,11 +116,6 @@ class SparseExpertsDown(OpDefinition):
             raise IRSchemaError("SparseExpertsDown cannot move per-route rounding across a split-K reduction.")
         return DistributedType(output, (token, route, output_policy), placement,
                                partial=SBPPartial(reduction_axes) if reduction_axes else None)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        values = {parameter.name: parameter.read(arguments) for parameter in cls.input_parameters}
-        return evaluate_down(values, context.types[cls.activations.read(node.inputs)], node.type, node.attrs, context)
 
     @classmethod
     def cost(cls, node):
@@ -140,7 +141,8 @@ def evaluate_down(values, activation_type, output_type, attrs, context):
                                            block_n=int(attrs["weight_block_n"]),
                                            block_k=int(attrs["weight_block_k"]),
                                            activation_quantization=attrs.get("activation_quantization", "dynamic_fp8"),
-                                           reduction_order=attrs.get("reduction_order", "relaxed"))
+                                           reduction_order=attrs.get("reduction_order", "relaxed"),
+                                           weight_encoding=attrs.get("weight_encoding"))
             if attrs["round_projection"]:
                 projection = projection.to(dtype).float()
             output[token, route] = projection

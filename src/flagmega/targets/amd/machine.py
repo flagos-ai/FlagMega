@@ -16,34 +16,27 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.ir import IRModule, Placement
+# T0 placeholders — reused from the NVIDIA machine until RDNA policies land.
+from flagmega.contracts.tir_backend import default_tir_backend
+from flagmega.dialects.ftt.rules.decompose_paged_attention import head_divisible_paged_attention_split_plan
 from flagmega.errors import IRVerificationError
-from flagmega.targets.ftt_options import FttTargetOptions
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.rules.ftt.decompose_paged_attention import (
-    head_divisible_paged_attention_split_plan,
-)
+from flagmega.ir import IRModule, Placement
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.passes.distributed.cost.operation_cost import DistributedOperationCostModel
+from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.passes.distributed.materialize.realization import SameChipParameterViewReshardRealizationPolicy
+from flagmega.passes.graph.norm.form_norm_stats import fold_widening_norm_stats_casts
 from flagmega.targets.amd.capability import (
     AmdCapability,
-    Gfx1100Capability,
-    Gfx1201Capability,
+    gfx1100_capability,
+    gfx1151_capability,
+    gfx1201_capability,
 )
-from flagmega.targets.selection import CapabilitySelectionPolicy
-from flagmega.passes.graph.norm.norm_stats import fold_widening_norm_stats_casts
-from flagmega.passes.auto_distributed.realization import (
-    SameChipParameterViewReshardRealizationPolicy,
-)
-from flagmega.targets.topology import DeviceTopologyProfile, bound_transfer_pipeline_to_shared_memory
-from flagmega.passes.auto_distributed.operation_cost import (
-    DistributedOperationCostModel,
-)
-from flagmega.passes.auto_distributed.reshard_cost import (
-    DistributedReshardCostModel,
-)
-
-# T0 placeholders — reused from the NVIDIA machine until RDNA policies land.
-from flagmega.targets.portable_triton_implementations import (
-    portable_triton_implementation_model as _placeholder_implementation_model,
+from flagmega.targets.core.selection import CapabilitySelectionPolicy
+from flagmega.targets.core.topology import DeviceTopologyProfile, bound_transfer_pipeline_to_shared_memory
+from flagmega.targets.ftt.options import FttTargetOptions
+from flagmega.targets.nvidia.launch import (
+    sm90_launch_parameters as _placeholder_launch_parameters,
 )
 from flagmega.targets.nvidia.memory import (
     sm90_bufferization_options as _placeholder_bufferization_options,
@@ -51,12 +44,9 @@ from flagmega.targets.nvidia.memory import (
 from flagmega.targets.nvidia.package import (
     sm90_codegen_package_plan as _placeholder_codegen_package_plan,
 )
-from flagmega.targets.nvidia.launch import (
-    sm90_launch_parameters as _placeholder_launch_parameters,
-)
+from flagmega.targets.nvidia.shared_layout import verify_shared_workspaces
 from flagmega.targets.nvidia.verifier import verify_sm90_module as _placeholder_verify_module
 from flagmega.targets.nvidia.workspaces import attach_workspace_requirements
-from flagmega.targets.nvidia.shared_layout import verify_shared_workspaces
 
 
 class _AmdRdnaMachine:
@@ -82,6 +72,8 @@ class _AmdRdnaMachine:
         # The device-specific DRAM model uses reference board rates.
         if self.codegen_architecture == "gfx1100":
             return DeviceTopologyProfile("amd-rdna3-reference", 48, 96 << 20, 960, 2500)
+        if self.codegen_architecture == "gfx1151":
+            return DeviceTopologyProfile("amd-rdna3.5-strix-halo", 20, 32 << 20, 220, 2900)
         return DeviceTopologyProfile("amd-rdna4-reference", 32, 64 << 20, 640, 2970)
 
     def default_ftt_options(self) -> FttTargetOptions:
@@ -89,8 +81,9 @@ class _AmdRdnaMachine:
         # a megakernel across the block grid of a single GPU -- not a device mesh.
         # It must stay non-degenerate (at least one block axis extent > 1) or the
         # paged-attention decomposition has no block axis to split across.
+        mesh = (8, 8) if self.codegen_architecture == "gfx1151" else (8, 16)
         return FttTargetOptions(
-            placements=(Placement((8, 16), "yx", "bb"),),
+            placements=(Placement(mesh, "yx", "bb"),),
             vector_lane_bytes=16,
             vector_max_axes=1,
             packing_vector_bytes=16,
@@ -159,10 +152,15 @@ class _AmdRdnaMachine:
             if supplied is not None
             else self._implementation_model
             if self._implementation_model is not None
-            else _placeholder_implementation_model()
+            else default_tir_backend().portable_catalog()
         )
 
         def _cap_cooperative_warps(impl):
+            if (
+                self.codegen_architecture == "gfx1151"
+                and (impl.facts.get("portable_triton") is False or "_wmma" in impl.id)
+            ):
+                return impl
             params = dict(impl.parameters)
             warps = params.get("compute_num_warps")
             if warps is not None and warps > self._COOPERATIVE_MAX_WARPS:
@@ -178,7 +176,9 @@ class _AmdRdnaMachine:
         return replace(
             model,
             implementations=tuple(
-                _cap_cooperative_warps(bound_transfer_pipeline_to_shared_memory(_rdna_parameters(impl), self.capability))
+                _cap_cooperative_warps(
+                    bound_transfer_pipeline_to_shared_memory(_rdna_parameters(impl), self.capability)
+                )
                 for impl in model.implementations
                 if impl.variant != "packed_k_major_threaded_fma"
             ),
@@ -280,12 +280,49 @@ class _AmdRdnaMachine:
 
 class AmdGfx1100Machine(_AmdRdnaMachine):
     def __init__(self, capability: AmdCapability | None = None, *, implementation_model=None) -> None:
-        super().__init__(capability or Gfx1100Capability(), implementation_model=implementation_model)
+        super().__init__(capability or gfx1100_capability(), implementation_model=implementation_model)
+
+
+class _Gfx1151SplitCandidateProvider:
+    """Wrap the target split provider to keep multi-token activation rows whole on gfx1151."""
+
+    keep_multi_token_rows_whole = True
+
+    def __init__(self, base) -> None:
+        self._base = base
+        self.identity = f"{base.identity}:gfx1151-whole-token-rows"
+
+    def get_candidates(self, context):
+        return self._base.get_candidates(context)
+
+
+class AmdGfx1151Machine(_AmdRdnaMachine):
+    # There is no gfx1151 C++ kernel for the fused whole-head RMSNorm + RoPE.
+    supports_rms_norm_rope = False
+
+    def __init__(self, capability: AmdCapability | None = None, *, implementation_model=None) -> None:
+        super().__init__(capability or gfx1151_capability(), implementation_model=implementation_model)
+
+    def distributed_split_candidate_provider(self, options, base_provider):
+        del options
+        return _Gfx1151SplitCandidateProvider(base_provider)
+
+    def bufferization_options(self):
+        # Expert banks and embeddings lead the readonly pool, so that the decode, verify
+        # and prefill programs of one model can map one copy of them.
+        return replace(_placeholder_bufferization_options(self.capability), rdata_leading_bytes=64 << 20)
+
+    def triton_implementation_model(self, supplied=None):
+        if supplied is not None or self._implementation_model is not None:
+            return super().triton_implementation_model(supplied=supplied)
+        return super().triton_implementation_model(
+            supplied=default_tir_backend().catalog("amd-gfx1151")
+        )
 
 
 class AmdGfx1201Machine(_AmdRdnaMachine):
     def __init__(self, capability: AmdCapability | None = None, *, implementation_model=None) -> None:
-        super().__init__(capability or Gfx1201Capability(), implementation_model=implementation_model)
+        super().__init__(capability or gfx1201_capability(), implementation_model=implementation_model)
 
 
-__all__ = ["AmdGfx1100Machine", "AmdGfx1201Machine"]
+__all__ = ["AmdGfx1100Machine", "AmdGfx1151Machine", "AmdGfx1201Machine"]

@@ -4,36 +4,31 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Callable
 
+from flagmega.abi.package.package_plan import selected_kernel_nodes
+from flagmega.contracts.codegen import CodegenBackend
+from flagmega.contracts.target import Target
 from flagmega.errors import StageError
 from flagmega.ir import IRModule, ProvenanceRecord, verify_module
-from flagmega.passes.auto_distributed.independent_task_domain import (
-    apply_independent_task_domains, ordinary_paged_attention_supported, prepare_ordinary_decode,
+from flagmega.passes.core.constants import (
+    ConstantCSEPass,
+    ConstantPhase,
+    FreezeConstantIslandsPass,
+    constant_phase,
+    freeze_constant_islands,
+    thaw_constant_islands,
 )
-from flagmega.passes.graph.matmul.form_dense_linear import form_dense_linear
-from flagmega.passes.graph.residual.form_hc_pre import form_hc_pre
-from flagmega.passes.graph.residual.form_hyper_inject import form_hyper_inject, hoist_gated_projection_gates
-from flagmega.passes.graph.matmul.interleaved_projection import form_interleaved_projection
-from flagmega.passes.shape_bucket import bind_shape_buckets
-from flagmega.passes.target_independent import decompose_complex_ops
-from flagmega.passes.graph.moe.form_dense_routing import form_dense_routing
-from flagmega.passes.graph.recurrent.form_parallel_ple import form_parallel_ple
-from flagmega.ir.execution_mesh import (
-    ExecutionMesh, effective_execution_mesh, node_execution_mesh, placement_for_execution_mesh, with_execution_mesh,
-)
-from flagmega.passes.tir.fuse_attention_gate import fuse_attention_gate
-from flagmega.passes.tir.fuse_distributed_ops import fuse_distributed_ops
-from flagmega.passes.tir.fuse_sm120_norm_q8 import fuse_sm120_norm_q8
-from flagmega.passes.g3_adapter_inventory import check_g3_adapters
-from flagmega.passes.graph.norm.norm_stats import (
-    finalize_norm_stats_bindings,
-    fuse_norm_stats_apply,
-    lower_add_norm_stats,
+from flagmega.passes.core.g3_adapter_inventory import check_g3_adapters
+from flagmega.passes.core.shape_bucket import bind_shape_buckets
+from flagmega.passes.core.target_independent import decompose_complex_ops
+from flagmega.passes.distributed.policy import lower_vectorization_contracts
+from flagmega.passes.distributed.search.independent_task_domain import (
+    apply_independent_task_domains,
+    prepare_ordinary_decode,
 )
 from flagmega.passes.functions import (
-    form_add_norm_stats,
     hoist_call_invariant_expressions,
     lift_constant_parameter_expressions,
     post_function_boundary_pack_propagation,
@@ -43,39 +38,31 @@ from flagmega.passes.functions import (
     sink_norm_stats_boxing_across_function_boundaries,
     thread_norm_stats_across_function_boundaries,
 )
-from flagmega.passes.constants import (
-    ConstantCSEPass,
-    ConstantPhase,
-    FreezeConstantIslandsPass,
-    constant_phase,
-    freeze_constant_islands,
-    thaw_constant_islands,
-)
-from flagmega.passes.tir.lower_tensor_subspans import lower_tensor_subspans
-from flagmega.passes.graph.matmul.packed_qkv_combine import (
+from flagmega.passes.functions.form_function_add_norm_stats import form_add_norm_stats
+from flagmega.passes.graph.matmul.combine_packed_qkv import (
     fold_materialized_packed_qkv_parallel_linear_combine,
     lower_packed_qkv_parallel_linear_combine,
 )
-from flagmega.passes.auto_distributed.policy import (
-    lower_vectorization_contracts, )
-from flagmega.passes.tir import (
-    canonicalize_packed_qkv_weights,
-    fuse_bank_qkv_weights,
-    lower_transfer_pipeline_regions,
-    lower_tuple_boxing,
-    materialize_execution_functions,
+from flagmega.passes.graph.moe.form_dense_routing import form_dense_routing
+from flagmega.passes.graph.norm.form_norm_stats import (
+    finalize_norm_stats_bindings,
+    fuse_norm_stats_apply,
+    lower_add_norm_stats,
 )
+from flagmega.passes.graph.recurrent.form_parallel_ple import form_parallel_ple, mark_parallel_ple_domains
+from flagmega.passes.graph.residual.form_hyper_inject import hoist_gated_projection_gates
+from flagmega.passes.tir.fusion.fuse_attention_gate import fuse_attention_gate
+from flagmega.passes.tir.fusion.fuse_bank_qkv_weights import fuse_bank_qkv_weights
+from flagmega.passes.tir.fusion.fuse_distributed_ops import fuse_distributed_ops
+from flagmega.passes.tir.lowering.canonicalize_packed_qkv_weights import canonicalize_packed_qkv_weights
+from flagmega.passes.tir.lowering.lower_tensor_subspans import lower_tensor_subspans
+from flagmega.passes.tir.lowering.lower_transfer_pipeline_regions import lower_transfer_pipeline_regions
+from flagmega.passes.tir.lowering.lower_tuple_boxing import lower_tuple_boxing
+from flagmega.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
 from flagmega.rules import DataflowRewriter
 from flagmega.rules.neutral import auto_packing_neutral_rules
-from flagmega.rules.ftt.decompose_paged_attention import (
-    decompose_paged_attention_rule,
-    paged_attention_split_plan,
-    paged_attention_work,
-)
-from flagmega.codegen.triton.programs.kernel_dispatch import selected_kernel_nodes
-from flagmega.targets.base import Target
 
-StageTransform = Callable[[IRModule, Target], IRModule]
+StageTransform = Callable[..., IRModule]
 
 
 @dataclass(frozen=True)
@@ -89,11 +76,15 @@ class Stage:
     compatible_input_stages: frozenset[str] = frozenset()
     target_extension: bool = False
     adapter_checkpoint: str | None = None
+    backend_transform: Callable[[IRModule, Target, CodegenBackend], IRModule] | None = None
 
     def accepts(self, module_stage: str) -> bool:
         return module_stage == self.input_stage or module_stage in self.compatible_input_stages
 
-    def run(self, module: IRModule, target: Target, *, require_adapter_free: bool = False) -> IRModule:
+    def run(
+        self, module: IRModule, target: Target, *, require_adapter_free: bool = False,
+        codegen_backend: CodegenBackend | None = None, transform_options=None,
+    ) -> IRModule:
         verify_module(module)
         if not self.accepts(module.stage):
             accepted = sorted({self.input_stage, *self.compatible_input_stages})
@@ -102,7 +93,11 @@ class Stage:
                 stage=module.stage,
             )
         parent_hash = module.semantic_hash
-        result = self.transform(module, target)
+        result = (
+            self.backend_transform(module, target, codegen_backend)
+            if self.backend_transform is not None and codegen_backend is not None
+            else self.transform(module, target, **(transform_options or {}))
+        )
         result = replace(
             result,
             stage=self.output_stage,
@@ -117,7 +112,6 @@ class Stage:
         return result
 
 
-_STAGES: dict[str, Stage] = {}
 _STAGE_ALIASES = {
     "form-qkv-rope-with-cache": "decompose-gdn",
     "fuse-gather-reduce-add-norm-apply": "fuse-distributed-ops",
@@ -126,22 +120,50 @@ _STAGE_ALIASES = {
 }
 
 
-def register_stage(stage: Stage) -> None:
-    if stage.name in _STAGES:
-        raise ValueError(f"Stage {stage.name!r} is already registered.")
-    _STAGES[stage.name] = stage
+class StageRegistry:
+    """Named stages and the historical aliases accepted by the CLI."""
+
+    def __init__(self, stages=(), *, aliases=None):
+        self._stages: dict[str, Stage] = {}
+        self._aliases = dict(aliases or {})
+        for stage in stages:
+            self.register(stage)
+
+    def register(self, stage: Stage) -> None:
+        if stage.name in self._stages or stage.name in self._aliases:
+            raise ValueError(f"Stage {stage.name!r} is already registered.")
+        self._stages[stage.name] = stage
+
+    def get(self, name: str) -> Stage:
+        try:
+            return self._stages[self._aliases.get(name, name)]
+        except KeyError as error:
+            raise StageError(f"Unknown FlagMega stage {name!r}; available: {sorted(self._stages)}") from error
+
+    def names(self) -> tuple[str, ...]:
+        return tuple(sorted({*self._stages, *self._aliases}))
+
+    @property
+    def stages(self) -> tuple[Stage, ...]:
+        return tuple(self._stages.values())
+
+    def copy(self) -> StageRegistry:
+        return StageRegistry(self._stages.values(), aliases=self._aliases)
 
 
-def get_stage(name: str) -> Stage:
-    try:
-        return _STAGES[_STAGE_ALIASES.get(name, name)]
-    except KeyError as error:
-        raise StageError(f"Unknown FlagMega stage {name!r}; available: {sorted(_STAGES)}") from error
+builtin_stages = StageRegistry(aliases=_STAGE_ALIASES)
+register_stage = builtin_stages.register
+get_stage = builtin_stages.get
+stage_names = builtin_stages.names
 
 
 def next_stage(module_stage: str) -> Stage | None:
-    exact = [stage for stage in _STAGES.values() if stage.input_stage == module_stage and not stage.target_extension]
-    matches = exact or [stage for stage in _STAGES.values() if stage.accepts(module_stage) and not stage.target_extension]
+    exact = [
+        stage for stage in builtin_stages.stages if stage.input_stage == module_stage and not stage.target_extension
+    ]
+    matches = exact or [
+        stage for stage in builtin_stages.stages if stage.accepts(module_stage) and not stage.target_extension
+    ]
     if not matches:
         return None
     if len(matches) != 1:
@@ -149,54 +171,36 @@ def next_stage(module_stage: str) -> Stage | None:
     return matches[0]
 
 
-def stage_names() -> tuple[str, ...]:
-    return tuple(sorted({*_STAGES, *_STAGE_ALIASES}))
+def apply_target_hook(target: Target, hook: str, module: IRModule, *args, **kwargs) -> IRModule:
+    transform = getattr(target, hook, None)
+    return module if transform is None else transform(module, *args, **kwargs)
 
 
-def _propose_distribution(module: IRModule, target: Target) -> IRModule:
+def run_extension_stage(target: Target, name: str, module: IRModule) -> IRModule:
+    run = getattr(target, "run_extension_stage", None)
+    return module if run is None else run(name, module)
+
+
+def _propose_distribution(module: IRModule, target: Target, **options) -> IRModule:
     # Direct stage invocation may resume an older ``stats_combined`` Python
     # checkpoint. The grouped pipeline exposes removal and constant outlining
     # separately; direct stage calls need the same search preparation.
-    return target.propose_distribution(_prepare_distribution(module, target))
+    return target.propose_distribution(_prepare_distribution(module, target), **options)
 
 
-def _auto_distribute(module: IRModule, target: Target) -> IRModule:
+def _auto_distribute(module: IRModule, target: Target, **options) -> IRModule:
     if module.stage == "distribution_candidates":
-        return target.apply_distribution(module)
-    return target.auto_distribute(_prepare_distribution(module, target))
+        return target.apply_distribution(module, **options)
+    return target.auto_distribute(_prepare_distribution(module, target), **options)
 
 
 def _prepare_distribution(module: IRModule, target: Target) -> IRModule:
-    module = _form_dsa_attention(module, target)
-    module = _mark_parallel_ple_domains(module)
+    module = apply_target_hook(target, "prepare_distribution_domains", module)
     return apply_independent_task_domains(_pre_distribution_freeze(module, target), target)
 
 
-def _mark_parallel_ple_domains(module: IRModule) -> IRModule:
-    short_convs = {node.id for node in module.nodes if node.op == "nn.ple_short_conv"}
-    residuals = {node.id for node in module.nodes if node.op == "builtin.get_item"
-                 and node.attrs["index"] == 0 and node.inputs[0] in short_convs}
-    warps = {"nn.ple_grouped_gate": 8, "nn.ple_gated_norm": 8, "nn.ple_short_conv": 4}
-    updated = []
-    for node in module.nodes:
-        add = (node.op == "math.add" or (node.op == "math.vectorized_binary" and
-                                        node.attrs.get("binary_op") == "add"))
-        residual = add and node.effect.is_pure and any(name in residuals for name in node.inputs)
-        if residual:
-            residuals.add(node.id)
-        if (node.op in warps or residual) and node_execution_mesh(node) is None:
-            metadata = {**node.metadata, "execution_mesh": ExecutionMesh.dynamic().to_data(),
-                        "kernel_program_kind": "ordinary"}
-            if node.op in warps:
-                metadata.setdefault("kernel_num_warps", warps[node.op])
-            node = replace(node, metadata=metadata)
-        updated.append(node)
-    return replace(module, nodes=tuple(updated))
-
-
 def _form_dsa_attention(module: IRModule, target: Target) -> IRModule:
-    form = getattr(target, "form_dsa_attention", None)
-    return form(module) if form is not None else module
+    return run_extension_stage(target, "form-dsa-attention", module)
 
 
 def _lower_vectorization_contracts(module: IRModule, _target: Target) -> IRModule:
@@ -204,7 +208,7 @@ def _lower_vectorization_contracts(module: IRModule, _target: Target) -> IRModul
 
 
 def _propose_vectorization(module: IRModule, target: Target) -> IRModule:
-    module = _prepare_image_primitives(module, target)
+    module = apply_target_hook(target, "prepare_pre_vectorize", module)
     return target.propose_vectorization(prepare_ordinary_decode(module, target))
 
 
@@ -224,56 +228,11 @@ def _apply_packing(module: IRModule, target: Target) -> IRModule:
 
 
 def _decompose_paged_attention(module: IRModule, target: Target) -> IRModule:
-    if module.metadata.get("single_gpu_ordinary_decode"):
-        # The ordinary variant publishes invocation-local partials between
-        # launches, independent of the physical distribution hierarchy.
-        def ordinary_split(node):
-            if node.op != "nn.paged_attention" or not ordinary_paged_attention_supported(node, module):
-                return node
-            node = with_execution_mesh(node, ExecutionMesh.fixed((1,)))
-            return replace(node, op="ftt.paged_attention_split",
-                           attrs={**node.attrs, "probability_rounding": "none"},
-                           metadata={**node.metadata, "kernel_program_kind": "ordinary"})
-
-        nodes = tuple(map(ordinary_split, module.nodes))
-        metadata = dict(module.metadata)
-        if any(node.op == "nn.paged_attention" or (
-                node.op.startswith(("math.", "nn.", "ftt.", "tensors."))
-                and (node.metadata.get("kernel_program_kind", module.metadata.get("kernel_program_kind")) == "persistent"
-                     or (mesh := effective_execution_mesh(module, node)) is not None
-                     and mesh.fixed_size is not None and mesh.fixed_size > 1)) for node in nodes):
-            metadata.pop("single_gpu_ordinary_decode")
-        module = replace(module, nodes=nodes, metadata=metadata)
-    # The split count is a property of the attention work (context geometry and
-    # the GQA group), not of the mesh shape; the mesh only says which split
-    # counts are expressible.
-    work = paged_attention_work(module)
-    if work is None:
-        # No paged attention in this module, so there is no attention work to
-        # plan a split for and the rule would match nothing.
-        return module
-    placements = target.distributed_placements(module)
-    def plan(node):
-        mesh = effective_execution_mesh(module, node)
-        domains = tuple(placement_for_execution_mesh(placement, mesh) for placement in placements)
-        unit_block_axes = tuple(index for index in range(domains[0].rank)
-                                if all(index < domain.rank and domain.is_physical_block_axis(index)
-                                       and domain.physical_level_size("b") == 1 for domain in domains))
-        if unit_block_axes:
-            # The sole physical owner computes the full causal prefix.
-            return unit_block_axes[0], 1
-        machine_plan = getattr(getattr(target, "machine", None), "paged_attention_split_plan", None)
-        plan = machine_plan(module, domains) if machine_plan is not None else None
-        return plan if plan is not None else paged_attention_split_plan(domains, work)
-
-    return DataflowRewriter((decompose_paged_attention_rule(plan_for_node=plan), )).rewrite(module)
+    return run_extension_stage(target, "decompose-paged-attention", module)
 
 
 def _propose_tir(module: IRModule, target: Target) -> IRModule:
-    # A direct stage call can resume a pre-normalization Python checkpoint.
-    # The grouped pipeline exposes the transformation and its own dumps.
-    module = lower_tuple_boxing(module)
-    # Packed function-boundary rewrites can also sink the gate after qkvz.
+    module = apply_target_hook(target, "prepare_pre_tir_proposal", lower_tuple_boxing(module))
     return target.propose_tir(hoist_gated_projection_gates(module))
 
 
@@ -281,10 +240,9 @@ def _lower_to_tir(module: IRModule, target: Target) -> IRModule:
     return target.lower_to_tir(module)
 
 
-def _canonicalize_packed_qkv_weights(module: IRModule, _target: Target) -> IRModule:
-    # A loop body reads its weights from a parameter bank, so fuse those three
-    # fields first; the canonicalizer then sees one already fused RHS.
-    return fuse_bank_qkv_weights(canonicalize_packed_qkv_weights(module))
+def _canonicalize_packed_qkv_weights(module: IRModule, target: Target) -> IRModule:
+    module = fuse_bank_qkv_weights(canonicalize_packed_qkv_weights(module))
+    return apply_target_hook(target, "canonicalize_tir_weights", module)
 
 
 def _propose_microkernels(module: IRModule, target: Target) -> IRModule:
@@ -294,13 +252,17 @@ def _propose_microkernels(module: IRModule, target: Target) -> IRModule:
 
 
 def _select_microkernels(module: IRModule, target: Target) -> IRModule:
-    return target.select_microkernels(module)
+    return apply_target_hook(target, "canonicalize_tir_weights", target.select_microkernels(module), final=True)
 
 
-def _finalize_tir_package(module: IRModule, target: Target) -> IRModule:
+def _finalize_tir_package(
+    module: IRModule, target: Target, backend: CodegenBackend | None = None,
+) -> IRModule:
     kernels = selected_kernel_nodes(module)
-    from flagmega.codegen.triton.programs.execution_programs import plan_execution_programs
-    module = plan_execution_programs(module, target, kernels)
+    module = (
+        apply_target_hook(target, "plan_execution_programs", module, kernels)
+        if backend is None else backend.plan_package(module, target, kernels)
+    )
     launch_contract = {
         **dict(module.metadata.get("launch_contract", {})),
         **target.plan_launch(module, kernels),
@@ -323,28 +285,17 @@ def _finalize_tir_package(module: IRModule, target: Target) -> IRModule:
 
 
 def _constant_cse(module: IRModule, target: Target) -> IRModule:
-    from flagmega.passes.lower_sm120_nvfp4 import lower_sm120_nvfp4
-
-    return ConstantCSEPass().run(lower_sm120_nvfp4(module, target))
+    return ConstantCSEPass().run(apply_target_hook(target, "prepare_constant_cse", module))
 
 
-def _freeze_constants(module: IRModule, _target: Target) -> IRModule:
-    return FreezeConstantIslandsPass().run(module)
-
-
-def _prepare_image_primitives(module: IRModule, target: Target) -> IRModule:
-    if (getattr(target, "codegen_architecture", None) == "sm120" and getattr(target, "codegen_backend", None) == "triton"
-            and any(node.op in {"nn.causal_conv_frame", "nn.row_normalize"} for node in module.nodes)):
-        from flagmega.passes.graph.tensor.prepare_image_primitives import prepare_image_primitives
-
-        return prepare_image_primitives(module)
-    return module
+def _freeze_constants(module: IRModule, _target: Target, *, preserve_sharded_views: bool = False) -> IRModule:
+    return FreezeConstantIslandsPass().run(module, preserve_sharded_views=preserve_sharded_views)
 
 
 def _pre_distribution_freeze(module: IRModule, target: Target) -> IRModule:
     if constant_phase(module) == ConstantPhase.FROZEN:
         return verify_module(module)
-    return freeze_constant_islands(_prepare_image_primitives(remove_unused_functions(module), target))
+    return freeze_constant_islands(apply_target_hook(target, "prepare_pre_vectorize", remove_unused_functions(module)))
 
 
 def _post_distribution_thaw(module: IRModule, _target: Target) -> IRModule:
@@ -354,8 +305,8 @@ def _post_distribution_thaw(module: IRModule, _target: Target) -> IRModule:
     return thaw_constant_islands(module)
 
 
-def _bufferize(module: IRModule, target: Target) -> IRModule:
-    return target.bufferize(module)
+def _bufferize(module: IRModule, target: Target, **options) -> IRModule:
+    return target.bufferize(module, **options)
 
 
 def _plan_function_memory(module: IRModule, target: Target) -> IRModule:
@@ -380,37 +331,35 @@ register_stage(
         "shape_buckets_bound",
         "decomposed",
         lambda module, target: decompose_complex_ops(
-            module, interleaved_projection=getattr(getattr(target, "machine", None), "forms_interleaved_projection", True)),
-        compatible_input_stages=frozenset({"imported", "canonical", "egraph_candidates", "extracted", "normalization_decomposed"}),
-    ))
+            module,
+            interleaved_projection=getattr(getattr(target, "machine", None), "forms_interleaved_projection", True),
+            rms_norm_rope=getattr(getattr(target, "machine", None), "supports_rms_norm_rope", True),
+        ),
+        compatible_input_stages=frozenset(
+            {"imported", "canonical", "egraph_candidates", "extracted", "normalization_decomposed"}
+        ),
+    )
+)
 
 register_stage(Stage(
     "form-dense-routing", "decomposed", "dense_routing_formed",
-    lambda module, _target: form_dense_routing(module),
+    lambda module, target: form_dense_routing(module, prefill_router=getattr(target, "symbolic_prefill", False)),
 ))
 
 register_stage(Stage(
     "form-parallel-ple", "dense_routing_formed", "dense_routing_formed",
-    lambda module, _target: form_parallel_ple(module), target_extension=True,
+    lambda module, target: (
+        mark_parallel_ple_domains(
+            form_parallel_ple(module, prefill=getattr(target, "symbolic_prefill", False)),
+        )
+        if getattr(getattr(target, "machine", None), "forms_parallel_ple", True)
+        else module
+    ),
+    target_extension=True,
 ))
 
 def _fuse_routed_expert_banks(module: IRModule, target: Target) -> IRModule:
-    from flagmega.codegen.triton.candidates.moe.routed_bank_down import supports_routed_bank_down
-    from flagmega.passes.graph.moe.routed_bank_down import fuse_routed_bank_down
-    from flagmega.passes.graph.moe.routed_bank_gate_up import fuse_routed_bank_gate_up
-
-    catalog = getattr(target, "triton_implementation_model", None)
-    if (target.codegen_architecture == "sm90"
-            and getattr(target, "codegen_backend", None) in (None, "triton")
-            and catalog is not None):
-        catalog = catalog() if callable(catalog) else catalog
-        down_impls = catalog.find("routed_bank_down")
-        if down_impls and catalog.find("routed_bank_gate_up"):
-            def admit_down(encoding, routes, width, rows):
-                return any(supports_routed_bank_down(impl, encoding, routes, width, rows) for impl in down_impls)
-
-            return fuse_routed_bank_down(fuse_routed_bank_gate_up(module), admit=admit_down)
-    return module
+    return run_extension_stage(target, "fuse-routed-expert-banks", module)
 
 
 register_stage(Stage(
@@ -425,11 +374,7 @@ register_stage(Stage(
 
 
 def _fuse_shared_expert_and_inject(module: IRModule, target: Target) -> IRModule:
-    from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
-
-    if getattr(target, "codegen_backend", None) in (None, "triton") and target.codegen_architecture == "sm90":
-        return fuse_shared_expert_and_inject(module)
-    return module
+    return run_extension_stage(target, "fuse-shared-expert-and-inject", module)
 
 
 register_stage(Stage(
@@ -441,10 +386,7 @@ register_stage(Stage(
 
 
 def _hoist_call_invariants(module: IRModule, target: Target) -> IRModule:
-    if module.stage not in {"routed_expert_banks_fused", "hc_pre_formed", "shared_expert_and_inject_fused"}:
-        # Keep explicit stage calls and generic backend entry points working.
-        module = _fuse_routed_expert_banks(module, target)
-    return hoist_call_invariant_expressions(module)
+    return hoist_call_invariant_expressions(apply_target_hook(target, "prepare_before_hoist", module))
 
 
 register_stage(
@@ -468,13 +410,8 @@ register_stage(
         selection_point=True,
         compatible_input_stages=frozenset({"decomposed", "hc_pre_formed"}),
     ))
-def _bind_shape_buckets(module: IRModule, _target: Target) -> IRModule:
-    # The declaration is imported metadata, not a target option: a checkpoint
-    # must keep its symbolic extents and selected segment when resumed.
-    from flagmega.targets.ftt import FttTarget
-    # FTT also supports symbolic intermediate checkpoints without choosing a
-    # static bucket. Explicit declarations still bind before either backend.
-    if isinstance(_target, FttTarget) and "shape_bucket" not in module.metadata:
+def _bind_shape_buckets(module: IRModule, target: Target) -> IRModule:
+    if getattr(target, "supports_symbolic_checkpoints", False) and "shape_bucket" not in module.metadata:
         return module
     return bind_shape_buckets(module)
 
@@ -533,16 +470,28 @@ register_stage(
         "form-add-norm-stats",
         "attention_decomposed",
         "stats_combined",
-        lambda module, _target: form_add_norm_stats(module),
+        lambda module, target: (
+            form_add_norm_stats(module) if getattr(target, "combines_add_norm_stats", True) else module
+        ),
         compatible_input_stages=frozenset({"stats_threaded"}),
     ))
 
 
 def _fuse_distributed_tensor_boundaries(module, target):
-    from flagmega.passes.rewriter import DataflowPass
+    from flagmega.passes.core.rewriter import DataflowPass
     result = fuse_attention_gate(module)
     return DataflowPass("AbsorbSupportedNumericBoundariesAfterDistribution", target.pre_post_ops_rules(),
                         rewrite_constants=False).run(result)
+
+
+def _remove_unused_functions(module: IRModule, target: Target) -> IRModule:
+    result = remove_unused_functions(module)
+    if getattr(target, "entry_parameter_pack_views", False):
+        # Opt-in: the target passes entry tensors contiguously, so a pack of the
+        # innermost axis of an entry parameter is a view, not an adapter.
+        from flagmega.passes.functions.pack_entry_parameter_views import view_entry_parameter_packs
+        result = view_entry_parameter_packs(result)
+    return result
 
 
 register_stage(
@@ -550,7 +499,7 @@ register_stage(
         "remove-unused-functions",
         "stats_combined",
         "unused_functions_removed",
-        lambda module, _target: remove_unused_functions(module),
+        _remove_unused_functions,
         adapter_checkpoint="02_AutoPackingPass/After",
     ))
 register_stage(
@@ -708,10 +657,10 @@ register_stage(
     Stage("freeze-constants", "constant_parameters_lifted", "frozen_constants", _freeze_constants,
           compatible_input_stages=frozenset({"canonical_constants"})))
 def _fuse_distributed_ops(module, target):
-    module = fuse_distributed_ops(module, fusion_rules=target.pre_post_ops_rules())
-    if getattr(target, "ordinary_decode", False):
-        module = fuse_sm120_norm_q8(module)
-    return module
+    rewrite = getattr(target, "fuse_target_distributed_ops", None)
+    if rewrite is None:
+        return fuse_distributed_ops(module, fusion_rules=target.pre_post_ops_rules(), fuse_qkv_cache_front=False)
+    return rewrite(module)
 
 
 register_stage(
@@ -773,6 +722,7 @@ register_stage(
         "packaged_tir",
         _finalize_tir_package,
         output_dialect="semantic_tir",
+        backend_transform=_finalize_tir_package,
     ))
 register_stage(
     Stage(
@@ -820,17 +770,7 @@ register_stage(
     ))
 
 def _insert_iq4_q8_preparation(module, target):
-    from flagmega.passes.graph.quantized.insert_iq4_q8_preparation import insert_iq4_q8_preparation
-
-    if getattr(target, "ordinary_decode", False):
-        from flagmega.codegen.triton.renderers.quantized.iq4_q8_sm120 import variant
-
-        return insert_iq4_q8_preparation(module, qualified_variant=variant)
-    if module.metadata.get("iq4_q8_share_same_source") is True:
-        from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row_renderer import supports_projection_shape
-
-        return insert_iq4_q8_preparation(module, projection_shapes=supports_projection_shape)
-    return insert_iq4_q8_preparation(module)
+    return run_extension_stage(target, "insert-iq4-q8-preparation", module)
 
 
 register_stage(Stage(
@@ -842,8 +782,10 @@ register_stage(Stage(
 
 register_stage(Stage(
     "form-hyper-inject", "dense_routing_formed", "hyper_inject_formed",
-    lambda module, _target: form_hyper_inject(module),
-    compatible_input_stages=frozenset({"decomposed", "iq4_q8_prepared"}),
+    lambda module, target: run_extension_stage(target, "form-hyper-inject", module),
+    compatible_input_stages=frozenset({
+        "decomposed", "iq4_q8_prepared", "dense_linear_formed", "routed_expert_banks_fused",
+    }),
     target_extension=True,
 ))
 
@@ -856,14 +798,14 @@ register_stage(Stage(
 
 register_stage(Stage(
     "form-interleaved-projection", "dense_routing_formed", "interleaved_projection_formed",
-    lambda module, _target: form_interleaved_projection(module, allow_q8_fp32=True),
+    lambda module, target: run_extension_stage(target, "form-interleaved-projection", module),
     compatible_input_stages=frozenset({"decomposed", "iq4_q8_prepared", "hyper_inject_formed", "dsa_attention_formed"}),
     target_extension=True,
 ))
 
 register_stage(Stage(
     "form-dense-linear", "decomposed", "dense_linear_formed",
-    lambda module, _target: form_dense_linear(module),
+    lambda module, target: run_extension_stage(target, "form-dense-linear", module),
     compatible_input_stages=frozenset({
         "dense_routing_formed", "iq4_q8_prepared", "hyper_inject_formed",
         "dsa_attention_formed", "interleaved_projection_formed",
@@ -871,9 +813,13 @@ register_stage(Stage(
     target_extension=True,
 ))
 
+def _form_hc_pre(module, target):
+    return run_extension_stage(target, "form-hc-pre", module)
+
+
 register_stage(Stage(
     "form-hc-pre", "decomposed", "hc_pre_formed",
-    lambda module, _target: form_hc_pre(module),
+    _form_hc_pre,
     compatible_input_stages=frozenset({
         "dense_routing_formed", "iq4_q8_prepared", "hyper_inject_formed",
         "dsa_attention_formed", "interleaved_projection_formed",

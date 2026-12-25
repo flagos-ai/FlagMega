@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Build the built-in NextN draft and fixed-width SM120 verification artifacts."""
 
 import argparse
@@ -14,10 +16,10 @@ from pathlib import Path
 
 from flagmega.artifacts.rdata import _aliases_rdata_owner
 from flagmega.artifacts.readonly_layout import relocate_readonly
-from flagmega.evaluator.numpy_backend import iter_numpy_materialized_constant_assets
+from flagmega.evaluator.backends.numpy_backend import iter_numpy_materialized_constant_assets
 from flagmega.importer import GGUFCheckpoint
-from flagmega.importer.qwen3_5_dense import Qwen35DenseImporter
-from flagmega.importer.qwen3_5_mtp import Qwen35MTPImporter
+from flagmega.importer.models.qwen3_5.dense import Qwen35DenseImporter
+from flagmega.importer.models.qwen3_5.mtp import Qwen35MTPImporter
 from flagmega.ir import emit_module, load_module, verify_buffer_plan
 
 MTP_DIR = Path(__file__).resolve().parent
@@ -238,7 +240,7 @@ def extend_suite(suite, checkpoint_path, placement):
     ir_dir = suite / "ir"
     ir_dir.mkdir(exist_ok=True)
     try:
-        imported = Qwen35DenseImporter(checkpoint, num_tokens=6, _expose_hidden=True).import_module()
+        imported = Qwen35DenseImporter(checkpoint, _fixed_tokens=6, _expose_hidden=True).import_module()
         target = compile_phase(imported, ir_dir, name, placement)
         offsets = target_offsets(target, checkpoint, canonical_plan, identities)
         emit_phase(target, offsets, size, suite / name, checkpoint_path, ir_dir)
@@ -255,7 +257,7 @@ def build_suite(suite, checkpoint_path, placement):
     checkpoint = GGUFCheckpoint(checkpoint_path)
     draft = compile_phase(Qwen35MTPImporter(checkpoint).import_module(), ir_dir,
                           "draft_mtp1", placement)
-    target = compile_phase(Qwen35DenseImporter(checkpoint, num_tokens=1, _expose_hidden=True).import_module(),
+    target = compile_phase(Qwen35DenseImporter(checkpoint, _fixed_tokens=1, _expose_hidden=True).import_module(),
                            ir_dir, "verify_t1", placement)
     target_plan = verify_buffer_plan(target)
     draft_plan = verify_buffer_plan(draft)
@@ -284,7 +286,7 @@ def build_suite(suite, checkpoint_path, placement):
                 verified.append(name)
         for rows in range(2, 7):
             name = f"verify_t{rows}"
-            imported = Qwen35DenseImporter(checkpoint, num_tokens=rows, _expose_hidden=True,
+            imported = Qwen35DenseImporter(checkpoint, _fixed_tokens=rows, _expose_hidden=True,
                                            _expose_gdn_trace=transactional, _gdn_out_of_place=transactional).import_module()
             target = compile_phase(imported, ir_dir, name, placement)
             offsets = target_offsets(target, checkpoint, target_plan, identities)

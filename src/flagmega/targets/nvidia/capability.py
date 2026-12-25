@@ -4,8 +4,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import ClassVar, Iterable, Mapping
+from typing import ClassVar
 
 from flagmega.errors import IRSchemaError
 
@@ -14,7 +15,7 @@ from flagmega.errors import IRSchemaError
 class Sm90Capability:
     compute_major: ClassVar[int] = 9
     schema: ClassVar[str] = "flagmega.nvidia-sm90-capability/v1"
-    supported_program_compile_options: ClassVar[frozenset[str]] = frozenset({'maxnreg'})
+    supported_program_compile_options: ClassVar[frozenset[str]] = frozenset({'maxnreg', 'launch_pdl'})
     compute_capability: tuple[int, int] = (9, 0)
     warp_size: int = 32
     max_threads_per_block: int = 1024
@@ -30,6 +31,16 @@ class Sm90Capability:
     supports_mma_v3: bool = True
 
     supports_wmma: bool = True
+    supports_pdl: bool = True
+
+    def supports_program_compile_option(self, name: str) -> bool:
+        if name in self.supported_program_compile_options:
+            return True
+        if name != "enable_static_shared":
+            return False
+        from triton.backends.nvidia.compiler import CUDAOptions
+
+        return name in CUDAOptions.__dataclass_fields__
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "compute_capability", tuple(self.compute_capability))
@@ -57,6 +68,7 @@ class Sm90Capability:
                 "supports_grid_sync",
                 "supports_mma_v3",
                 "supports_wmma",
+                "supports_pdl",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise IRSchemaError(f"Sm90Capability {name} must be bool.")
@@ -78,6 +90,7 @@ class Sm90Capability:
             (self.supports_grid_sync, "grid_sync"),
             (self.supports_mma_v3, "mma_v3"),
             (self.supports_wmma, "wmma"),
+            (self.supports_pdl, "pdl"),
         ):
             if enabled:
                 values.add(name)
@@ -107,7 +120,11 @@ class Sm90Capability:
             "supports_grid_sync": self.supports_grid_sync,
             "supports_mma_v3": self.supports_mma_v3,
             "supports_wmma": self.supports_wmma,
+            "supports_pdl": self.supports_pdl,
         }
+
+    def to_snapshot(self) -> dict[str, object]:
+        return self.to_data()
 
     @classmethod
     def from_data(cls, data: Mapping[str, object]) -> Sm90Capability:
@@ -128,6 +145,7 @@ class Sm90Capability:
             supports_grid_sync=data["supports_grid_sync"],
             supports_mma_v3=data["supports_mma_v3"],
             supports_wmma=data.get("supports_wmma", True),
+            supports_pdl=data.get("supports_pdl", True),
         )
 
 
@@ -154,6 +172,7 @@ class Sm89Capability:
     supports_mma_v3: bool = False  # wgmma is Hopper-only
 
     supports_wmma: bool = True
+    supports_pdl: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "compute_capability", tuple(self.compute_capability))
@@ -168,8 +187,17 @@ class Sm89Capability:
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
                 raise IRSchemaError(f"Sm89Capability {name} must be positive.")
-        for name in ("supports_fp8_mma", "supports_async_copy", "supports_cooperative_grid",
-                     "supports_tma", "supports_warp_specialize", "supports_grid_sync", "supports_mma_v3", "supports_wmma"):
+        for name in (
+            "supports_fp8_mma",
+            "supports_async_copy",
+            "supports_cooperative_grid",
+            "supports_tma",
+            "supports_warp_specialize",
+            "supports_grid_sync",
+            "supports_mma_v3",
+            "supports_wmma",
+            "supports_pdl",
+        ):
             if not isinstance(getattr(self, name), bool):
                 raise IRSchemaError(f"Sm89Capability {name} must be bool.")
 
@@ -185,6 +213,7 @@ class Sm89Capability:
             (self.supports_grid_sync, "grid_sync"),
             (self.supports_mma_v3, "mma_v3"),
             (self.supports_wmma, "wmma"),
+            (self.supports_pdl, "pdl"),
         ):
             if enabled:
                 values.add(name)
@@ -213,10 +242,14 @@ class Sm89Capability:
             "supports_grid_sync": self.supports_grid_sync,
             "supports_mma_v3": self.supports_mma_v3,
             "supports_wmma": self.supports_wmma,
+            "supports_pdl": self.supports_pdl,
         }
 
+    def to_snapshot(self) -> dict[str, object]:
+        return self.to_data()
+
     @classmethod
-    def from_data(cls, data: Mapping[str, object]) -> "Sm89Capability":
+    def from_data(cls, data: Mapping[str, object]) -> Sm89Capability:
         if data.get("schema") != "flagmega.nvidia-sm89-capability/v1":
             raise IRSchemaError(f"Unsupported SM89 capability schema {data.get('schema')!r}.")
         fields = {k: v for k, v in data.items() if k != "schema"}

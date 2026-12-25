@@ -4,23 +4,24 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from math import prod
-from typing import Any, Mapping
+from typing import Any
 
 from flagmega.ir.bufferization.alias import AliasInfo, AliasKind
 from flagmega.ir.bufferization.mem_span import MemSpan
 from flagmega.ir.bufferization.physical_buffer import PhysicalAllocation, PhysicalBuffer
-from flagmega.ir.dim_expr import DimensionLike
-from flagmega.ir.distributed_storage import DistributedBufferStorageKind
-from flagmega.ir.distributed_type import (
+from flagmega.ir.core.model import DistributedType, type_from_data
+from flagmega.ir.types import DataType, data_type_from_data, data_type_to_data
+from flagmega.ir.types.dim_expr import Dimension, DimensionLike
+from flagmega.ir.types.distributed_storage import DistributedBufferStorageKind
+from flagmega.ir.types.distributed_type import (
     block_owner_count,
     is_component_shard_subview,
     local_shape,
     placement_owner_count,
 )
-from flagmega.ir.model import DistributedType, type_from_data
-from flagmega.ir.types import DataType, data_type_from_data, data_type_to_data
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ class BufferDescriptor:
     # remains the only address/alias truth; this supplies executable SSA uses.
     offset_bindings: tuple[tuple[str, str], ...] = ()
     owner_stride_bytes: int | None = None
+    logical_shape: tuple[Dimension, ...] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "shape", tuple(int(value) for value in self.shape))
@@ -84,6 +86,14 @@ class BufferDescriptor:
             raise ValueError("An explicit owner stride requires aligned compact-per-owner storage.")
         if len(self.shape) != len(self.strides):
             raise ValueError("BufferDescriptor shape/stride ranks must match.")
+        if self.logical_shape is not None:
+            logical_shape = tuple(self.logical_shape)
+            if (len(logical_shape) != len(self.shape)
+                    or any(not isinstance(axis, Dimension) or axis.maximum != capacity
+                           or (axis.is_fixed and axis.fixed_value != capacity)
+                           for axis, capacity in zip(logical_shape, self.shape, strict=True))):
+                raise ValueError("BufferDescriptor logical_shape must match its capacity shape.")
+            object.__setattr__(self, "logical_shape", logical_shape)
         if self.distributed_type is None:
             if (
                 self.distributed_storage_kind
@@ -99,6 +109,8 @@ class BufferDescriptor:
         )
         if logical.dtype != self.dtype or None in logical_shape or tuple(logical_shape) != self.shape:
             raise ValueError("BufferDescriptor DistributedType must match its logical dtype/shape.")
+        if self.logical_shape is not None and self.logical_shape != logical.shape:
+            raise ValueError("BufferDescriptor logical_shape must match its DistributedType.")
         if (
             self.distributed_type.partial is not None
             and self.distributed_storage_kind is DistributedBufferStorageKind.CANONICAL_GLOBAL
@@ -115,12 +127,17 @@ class BufferDescriptor:
             raise ValueError(
                 "Replicated-local storage requires a non-partial distributed tensor."
             )
-        if self.distributed_storage_kind is DistributedBufferStorageKind.EXCLUSIVE_LOCAL:
-            if self.distributed_type.exclusive is None or any(
-                not self.distributed_type.placement.is_physical_block_axis(axis)
-                for axis in self.distributed_type.exclusive.axes
-            ):
-                raise ValueError("Exclusive-local storage requires physical block E axes.")
+        if (
+            (self.distributed_storage_kind is DistributedBufferStorageKind.EXCLUSIVE_LOCAL)
+            and (
+                self.distributed_type.exclusive is None
+                or any(
+                    not self.distributed_type.placement.is_physical_block_axis(axis)
+                    for axis in self.distributed_type.exclusive.axes
+                )
+            )
+        ):
+            raise ValueError("Exclusive-local storage requires physical block E axes.")
         if self.distributed_backing_type is not None:
             backing = self.distributed_backing_type
             if self.distributed_storage_kind not in {
@@ -287,6 +304,7 @@ class BufferDescriptor:
         field: str | None = None,
         role: str = "view",
         offset_bindings: tuple[tuple[str, str], ...] = (),
+        logical_shape: tuple[Dimension, ...] | None = None,
     ) -> BufferDescriptor:
         """Create a typed logical view without creating physical storage."""
 
@@ -294,6 +312,7 @@ class BufferDescriptor:
             id=id,
             dtype=dtype,
             shape=tuple(shape),
+            logical_shape=logical_shape,
             strides=tuple(strides),
             storage=self.storage,
             alignment=self.alignment if alignment is None else int(alignment),
@@ -333,6 +352,8 @@ class BufferDescriptor:
             "id": self.id,
             "dtype": data_type_to_data(self.dtype),
             "shape": list(self.shape),
+            **({"logical_shape": [axis.to_data() for axis in self.logical_shape]}
+               if self.logical_shape is not None else {}),
             "strides": list(self.strides),
             "storage": self.storage,
             "alignment": self.alignment,
@@ -376,6 +397,8 @@ class BufferDescriptor:
             offset_bindings=tuple(data.get("offset_bindings", {}).items()),
             dtype=data_type_from_data(data["dtype"]),
             shape=tuple(int(value) for value in data["shape"]),
+            logical_shape=(None if data.get("logical_shape") is None else
+                           tuple(Dimension.from_data(axis) for axis in data["logical_shape"])),
             strides=tuple(int(value) for value in data["strides"]),
             storage=str(data["storage"]),
             alignment=int(data["alignment"]),

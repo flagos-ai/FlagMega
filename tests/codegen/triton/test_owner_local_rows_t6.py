@@ -8,10 +8,10 @@ from unittest.mock import Mock
 import pytest
 
 from flagmega import ir
-from flagmega.codegen.triton.abi.call_abi import describe_local_buffer_abi
+from flagmega.abi.package.call_abi import describe_local_buffer_abi
 from flagmega.codegen.triton.kernel_call_renderers import prepare_kernel_calls
 from flagmega.errors import CodegenError, RuntimeContractError
-from flagmega.runtime.speculative import SpeculativeStep, speculative_step
+from flagmega.runtime.programs.speculative import SpeculativeStep, speculative_step
 
 
 def test_speculative_step_verifies_six_rows():
@@ -71,11 +71,11 @@ def _render_call(family, rows):
 
 
 @pytest.mark.parametrize("family", ["block_fp8", "matmul_glu", "interleaved_projection"])
-def test_simt_accepts_six_owner_local_rows(family):
-    assert _render_call(family, 6)["local_m"] == 6
+def test_simt_accepts_eight_owner_local_rows(family):
+    assert _render_call(family, 8)["local_m"] == 8
 
 
 @pytest.mark.parametrize("family", ["block_fp8", "matmul_glu", "interleaved_projection"])
-def test_simt_rejects_seven_owner_local_rows(family):
-    with pytest.raises(CodegenError, match="owner-local rows; got 7"):
-        _render_call(family, 7)
+def test_simt_rejects_nine_owner_local_rows(family):
+    with pytest.raises(CodegenError, match="owner-local rows; got 9"):
+        _render_call(family, 9)

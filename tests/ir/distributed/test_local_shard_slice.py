@@ -13,7 +13,7 @@ from itertools import product
 import pytest
 
 from flagmega import ir as fm
-from flagmega.ir.local_shard import local_shard_descriptor
+from flagmega.ir.types.local_shard import local_shard_descriptor
 
 
 def _elements(axis):
@@ -58,7 +58,7 @@ def test_a_dynamic_extent_has_no_slice_proof():
     """``affine_stride`` tolerates a dynamic extent; a slice cannot."""
 
     value = fm.DistributedType(fm.tensor_type("float32", (fm.DimVar("n", 1, 4096), )), (fm.SBP.split_contiguous(
-        (0, )), ), fm.Placement((8, ), "x", "b"))
+        (0, ), 512), ), fm.Placement((8, ), "x", "b"))
     axis = local_shard_descriptor(value, (0, )).axes[0]
     assert axis.affine_stride == 1
     assert axis.local_slice is None

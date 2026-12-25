@@ -195,8 +195,12 @@ def test_profile_capture_refuses_outside_a_dispatched_job(
     assert "dispatch" in out
 
 
-def test_profile_capture_records_the_trace_and_ttgir_evidence_by_default(
-    tmp_path, capsys, monkeypatch
+@pytest.mark.parametrize(("hardware", "expected"), [
+    ({"vendor": "nvidia", "model": "NVIDIA GeForce RTX 5090"}, "cuda:0"),
+    ({"vendor": "ascend", "model": "Ascend910_9382"}, "npu:0"),
+])
+def test_profile_capture_defaults_to_the_task_device_and_requests_trace_evidence(
+    tmp_path, capsys, monkeypatch, harness, hardware, expected,
 ) -> None:
     calls: list[dict] = []
 
@@ -208,21 +212,24 @@ def test_profile_capture_records_the_trace_and_ttgir_evidence_by_default(
     job = tmp_path / "job"
     job.mkdir()
     monkeypatch.setenv("FLAGMEGA_JOB_DIR", str(job))
+    work = harness(device=hardware).work
     base = [
         "opt", "profile", "capture", "--artifact", str(job / "artifact"),
-        "--input", "input.pt", "--work-dir", str(tmp_path),
+        "--input", "input.pt", "--work-dir", str(work),
     ]
 
     assert cli.main(base) == 0
     capsys.readouterr()
-    assert cli.main([*base, "--no-graph", "--no-ttgir"]) == 0
+    assert cli.main([*base, "--device", "cpu", "--no-graph", "--no-ttgir"]) == 0
     capsys.readouterr()
 
     assert [(call["dump_ttgir"], call["graph"]) for call in calls] == [(True, True), (False, False)]
+    assert [call["device"] for call in calls] == [expected, "cpu"]
 
 
+@pytest.mark.parametrize(("vendor", "expected"), [("nvidia", "cuda:0"), ("ascend", "npu:0")])
 def test_kernel_trace_capture_records_nothing_while_its_job_runs(
-    harness, capsys, monkeypatch
+    harness, capsys, monkeypatch, vendor, expected,
 ) -> None:
     """The trace is captured inside the job; recording waits for the receipt.
 
@@ -239,12 +246,14 @@ def test_kernel_trace_capture_records_nothing_while_its_job_runs(
     h.begin()
     h.to_kernel_loops([h.plan_kernel("k", covers=["attn"])])
     job_id = "job-live"
-    job_dir = h.work / "optimize" / "jobs" / job_id
+    job_dir = h.work / ".local" / "optimize" / "jobs" / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("FLAGMEGA_JOB_ID", job_id)
     monkeypatch.setenv("FLAGMEGA_JOB_DIR", str(job_dir))
+    monkeypatch.setattr(jobs_mod, "task_device", lambda work: {"vendor": vendor})
 
     def fake_capture(**kwargs):
+        assert kwargs["device"] == expected
         _, document, pin = make_kernel_trace(
             job_dir,
             job_id=job_id,
@@ -288,7 +297,7 @@ def test_kernel_record_pins_the_trace_of_a_succeeded_job(harness, capsys, progra
     h.begin()
     h.to_kernel_loops([h.plan_kernel("k", covers=["flagmega_main"])])
     job_id = h.job([1.0, 1.0])
-    directory = h.work / "optimize" / "jobs" / job_id
+    directory = h.work / ".local" / "optimize" / "jobs" / job_id
     path, _, _ = make_kernel_trace(
         directory,
         job_id=job_id,
@@ -737,6 +746,49 @@ def test_an_executable_artifact_without_codegen_is_not_accepted(
     out = _opt(capsys, work, "loop", "artifact", "--path", str(built_artifact), expect=50)
     assert "codegen" in out
     assert state_mod.load_state(work)["artifacts"]["loops"]["g001"]["verified"] is False
+
+
+def test_multi_bucket_v3_verify_artifact_requires_codegen_per_bucket(tmp_path, monkeypatch) -> None:
+    import types
+
+    from flagmega.optimize import cli as opt_cli
+
+    def fake_run(payload):
+        return lambda *args, **kwargs: types.SimpleNamespace(
+            returncode=0, stdout=json.dumps(payload), stderr=""
+        )
+
+    monkeypatch.setattr(
+        opt_cli.subprocess,
+        "run",
+        fake_run({
+            "ok": True,
+            "input_semantic_hash": "abc",
+            "artifact": {
+                "schema": "flagmega.artifact/v3",
+                "status": "executable",
+                "buckets": [{"id": "decode", "codegen": {"kernels": []}}, {"id": "prefill", "codegen": {"kernels": []}}],
+            },
+        }),
+    )
+    receipt = opt_cli._verify_artifact(tmp_path, 30.0)
+    assert receipt["ok"] is True and receipt["codegen"] is True
+
+    monkeypatch.setattr(
+        opt_cli.subprocess,
+        "run",
+        fake_run({
+            "ok": True,
+            "input_semantic_hash": "abc",
+            "artifact": {
+                "schema": "flagmega.artifact/v3",
+                "status": "executable",
+                "buckets": [{"id": "decode", "codegen": {"kernels": []}}, {"id": "prefill"}],
+            },
+        }),
+    )
+    receipt = opt_cli._verify_artifact(tmp_path, 30.0)
+    assert receipt["ok"] is True and receipt["codegen"] is False
 
 
 def test_a_directory_without_artifact_json_is_refused(tmp_path, manifest, capsys, built_artifact) -> None:
@@ -1201,7 +1253,7 @@ def test_worker_cli_allows_capture_and_device_commands(harness, capsys, monkeypa
     monkeypatch.setenv("FLAGMEGA_JOB_ID", "job-self")
     monkeypatch.setenv("FLAGMEGA_WORK_DIR", str(h.work))
     monkeypatch.setenv("FLAGMEGA_JOB_DIR", str(job_dir))
-    monkeypatch.setattr(resources, "detect_devices", lambda: [])
+    monkeypatch.setattr(resources, "detect_devices", lambda **kwargs: [])
     monkeypatch.setattr(profile_mod, "capture", lambda **kw: {
         "summary": "captured", "control": {"overhead_pct": 1.0}, "hotspots": ["attn"],
     })

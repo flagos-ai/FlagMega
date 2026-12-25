@@ -7,12 +7,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir import (
-    FUNCTION_MEMORY_PLACEMENT_SCHEMA,
-    MEMORY_SPACE_METADATA,
-    materialize_kernel_prim_functions,
-    plan_function_memory,
-)
+from flagmega.passes.tir import FUNCTION_MEMORY_PLACEMENT_SCHEMA, MEMORY_SPACE_METADATA, materialize_kernel_prim_functions
+from flagmega.passes.tir.lowering.plan_function_memory import plan_function_memory
 from flagmega.passes.tir.bufferize import BufferizationOptions
 
 
@@ -64,6 +60,7 @@ def _chain(
     collective_consumer=False,
     through_view=False,
     through_sharded_view=False,
+    separate_tiled_program=False,
 ):
     value_type = _distributed_type(partial=partial)
     builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
@@ -105,8 +102,21 @@ def _chain(
         id="consumer",
         attrs=_kernel_attrs(collective=collective_consumer),
     )
-    builder.function("main", (source, ), (consumer, ))
-    return materialize_kernel_prim_functions(builder.build(entry="main"))
+    outputs = (consumer, )
+    if separate_tiled_program:
+        attrs = _kernel_attrs()
+        attrs["facts"]["compact_tensor_tasks"] = True
+        tiled = builder.call("tir.kernel", (source, ), value_type, id="tiled", attrs=attrs)
+        outputs += (tiled, )
+    builder.function("main", (source, ), outputs)
+    module = builder.build(entry="main")
+    if separate_tiled_program:
+        module = replace(module, metadata={"kernel_program_partition": (
+            {"symbol": "persistent", "program_kind": "persistent", "execution_mesh": {"kind": "fixed"},
+             "calls": ("producer", "consumer")},
+            {"symbol": "tiled", "program_kind": "ordinary", "calls": ("tiled", )},
+        )})
+    return materialize_kernel_prim_functions(module)
 
 
 def test_owner_local_distributed_edge_is_placed_in_block_pool():
@@ -120,6 +130,13 @@ def test_owner_local_distributed_edge_is_placed_in_block_pool():
         "block_local": "block_local_data",
         "promoted": ("producer", ),
     }
+
+
+def test_separate_tiled_launch_keeps_persistent_owner_local_edges():
+    result = plan_function_memory(_chain(separate_tiled_program=True), _options())
+
+    assert result.node_map["producer"].metadata[MEMORY_SPACE_METADATA] == "block_local_data"
+    assert MEMORY_SPACE_METADATA not in result.node_map["tiled"].metadata
 
 
 def test_fixed_owner_producer_cannot_populate_all_private_replicas():

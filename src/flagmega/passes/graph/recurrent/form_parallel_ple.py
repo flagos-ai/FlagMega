@@ -5,15 +5,22 @@
 from collections import defaultdict
 from dataclasses import replace
 
-from flagmega.ir import DType, TensorType, verify_module
-from flagmega.ir.distributed_inference import all_broadcast
-from flagmega.rules.neutral._utility import make_node
+from flagmega.ir import DimVar, DType, IRModule, TensorType, verify_module
+from flagmega.ir.fusion.op_fusion import has_ops
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, node_execution_mesh
+from flagmega.ir.types.distributed_inference import all_broadcast
+from flagmega.rules.neutral.helpers.utility import make_node
 
 
 def _shape(node):
-    if (isinstance(node.type, TensorType) and node.type.dtype == DType.FLOAT32
-            and all(dim.is_fixed for dim in node.type.shape)):
-        return tuple(dim.fixed_value for dim in node.type.shape)
+    if not isinstance(node.type, TensorType) or node.type.dtype != DType.FLOAT32:
+        return ()
+    shape = node.type.shape
+    if all(dim.is_fixed for dim in shape):
+        return tuple(dim.fixed_value for dim in shape)
+    if (isinstance(shape[0], DimVar) and shape[0].minimum is not None and shape[0].minimum >= 2
+            and shape[0].maximum is not None and all(dim.is_fixed for dim in shape[1:])):
+        return (shape[0], *(dim.fixed_value for dim in shape[1:]))
     return ()
 
 
@@ -40,6 +47,9 @@ def _grouped_norm(node, nodes):
         return None
     value, stats, scale, bias = (nodes[name] for name in norm.inputs)
     shape = _shape(value)
+    if (shape and isinstance(shape[0], DimVar) and affine.op == "tensors.broadcast_to"
+            and not has_ops(affine.attrs)):
+        affine = nodes[affine.inputs[0]]
     if (len(shape) != 3 or shape != _shape(product)
             or _shape(affine) not in {(1, *shape[1:]), shape}
             or stats.op != "nn.norm_stats" or stats.inputs != (value.id,)
@@ -61,9 +71,16 @@ def _grouped_gate(node, nodes):
     if score.op != "math.mul":
         return None
     left, right = (nodes[name] for name in score.inputs)
-    if _constant(left) is not None:
+
+    def coefficient(value):
+        if (isinstance(_shape(node)[0], DimVar) and value.op == "tensors.broadcast_to"
+                and not has_ops(value.attrs)):
+            value = nodes[value.inputs[0]]
+        return _constant(value)
+
+    if coefficient(left) is not None:
         left, right = right, left
-    dot_scale = _constant(right)
+    dot_scale = coefficient(right)
     dot = _uncast(left, nodes)
     if (dot_scale is None or dot.op != "math.reduce_sum"
             or dot.attrs["axes"] not in ((-1,), (2,)) or dot.attrs["keep_dims"]):
@@ -176,7 +193,11 @@ def _fold_residual_epilogues(module):
     )))
 
 
-def form_parallel_ple(module):
+def _matchable_ple_nodes(module, prefill):
+    return (node for node in module.nodes if prefill or not any(isinstance(dim, DimVar) for dim in _shape(node)))
+
+
+def form_parallel_ple(module, *, prefill=False):
     """Replace exact PLE subgraphs while retaining the input compiler stage."""
     nodes = module.node_map
     positions = {node.id: index for index, node in enumerate(module.nodes)}
@@ -202,7 +223,7 @@ def form_parallel_ple(module):
                 pending.extend(nodes[name].inputs)
         return result
 
-    for node in module.nodes:
+    for node in _matchable_ple_nodes(module, prefill):
         if gate := _grouped_gate(node, nodes):
             replacements[node.id] = (gate,)
             dead_candidates.update(ancestors(node.inputs, retained=gate.inputs))
@@ -254,3 +275,25 @@ def form_parallel_ple(module):
             live.update(node.inputs)
     formed = verify_module(replace(module, nodes=tuple(reversed(result))))
     return _fold_residual_epilogues(formed)
+
+
+def mark_parallel_ple_domains(module: IRModule) -> IRModule:
+    short_convs = {node.id for node in module.nodes if node.op == "nn.ple_short_conv"}
+    residuals = {node.id for node in module.nodes if node.op == "builtin.get_item"
+                 and node.attrs["index"] == 0 and node.inputs[0] in short_convs}
+    warps = {"nn.ple_grouped_gate": 8, "nn.ple_gated_norm": 8, "nn.ple_short_conv": 4}
+    updated = []
+    for node in module.nodes:
+        add = (node.op == "math.add" or (node.op == "math.vectorized_binary" and
+                                        node.attrs.get("binary_op") == "add"))
+        residual = add and node.effect.is_pure and any(name in residuals for name in node.inputs)
+        if residual:
+            residuals.add(node.id)
+        if (node.op in warps or residual) and node_execution_mesh(node) is None:
+            metadata = {**node.metadata, "execution_mesh": ExecutionMesh.dynamic().to_data(),
+                        "kernel_program_kind": "ordinary"}
+            if node.op in warps:
+                metadata.setdefault("kernel_num_warps", warps[node.op])
+            node = replace(node, metadata=metadata)
+        updated.append(node)
+    return replace(module, nodes=tuple(updated))

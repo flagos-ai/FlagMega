@@ -4,61 +4,84 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import tempfile
-import struct
-import errno
-import re
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
+from itertools import pairwise, product
+from pathlib import Path
 from threading import Condition, Event, Lock
-from typing import Mapping, TYPE_CHECKING
-from itertools import product
 
-try:
-    import fcntl
-except ImportError:  # Range-copy assembly is also available without Unix ioctls.
-    fcntl = None
-
-from flagmega.errors import ArtifactError
-from flagmega.evaluator import (
-    iter_numpy_materialized_constant_assets,
-)
-from flagmega.evaluator.numpy_backend import NumpyStorageReader, materialize_numpy_recipe
-from flagmega.ir import IRModule, verify_buffer_plan, verify_module
-from flagmega.ir import DistributedBufferStorageKind, VectorType
-from flagmega.ir.distributed_type import (
-    block_owner_axes,
-    chip_owner_axes,
-    launch_chip_count,
-)
-from flagmega.ir.local_shard import local_shard_descriptor, unravel_placement_index
-from flagmega.ir.ops.core import get_definition
-from flagmega.ir.types import data_type_to_data
-from flagmega.artifacts.manifest import hash_file, write_json_atomic
 from flagmega.artifacts.source_layout import (
-    SOURCE_LAYOUT_SCHEMA, SOURCE_LAYOUT_DIGEST, prepare_programs,
-    program_ranges, content_digest, validate_source_layout,
+    SOURCE_LAYOUT_DIGEST,
+    SOURCE_LAYOUT_SCHEMA,
+    content_digest,
+    prepare_programs,
+    program_ranges,
+    validate_source_layout,
 )
 from flagmega.artifacts.source_verification import (
-    file_identity, remember_snapshot_digest, verified_source_digest,
+    remember_snapshot_digest,
+    verified_source_digest,
 )
-
-
-if TYPE_CHECKING:
-    from flagmega.importer.checkpoint import Checkpoint, TensorByteRange
-
+from flagmega.errors import ArtifactError
+from flagmega.io.checkpoint_storage import (
+    CheckpointStorage,
+    TensorByteRange,
+)
+from flagmega.io.file_integrity import (
+    _FICLONE as _FICLONE,
+)
+from flagmega.io.file_integrity import (
+    _FICLONERANGE as _FICLONERANGE,
+)
+from flagmega.io.file_integrity import (
+    _bind_clone_destination as _bind_clone_destination,
+)
+from flagmega.io.file_integrity import (
+    _overlay_clone_source as _overlay_clone_source,
+)
+from flagmega.io.file_integrity import (
+    clone_file as _clone_file,
+)
+from flagmega.io.file_integrity import (
+    clone_file_range,
+    file_identity,
+    hash_file,
+)
+from flagmega.io.file_integrity import (
+    fcntl as fcntl,
+)
+from flagmega.io.file_integrity import (
+    write_json_atomic as _write_json_atomic,
+)
+from flagmega.ir import DistributedBufferStorageKind, IRModule, VectorType, verify_buffer_plan, verify_module
+from flagmega.ir.ops.core import get_definition
+from flagmega.ir.schemas.pinned_readonly import is_readonly_view as _aliases_rdata_owner
+from flagmega.ir.types import data_type_to_data
+from flagmega.ir.types.distributed_type import block_owner_axes, chip_owner_axes, launch_chip_count
+from flagmega.ir.types.local_shard import local_shard_descriptor, unravel_placement_index
+from flagmega.weight_quantization import (
+    INT8_WEIGHT_QUANTIZATION,
+    encode_packed_weight_int8,
+    int8_weight_buffers,
+    packed_k_major_tiles,
+    uses_int8_weights,
+)
 
 RDATA_INDEX_SCHEMA = "flagmega.rdata-index/v4"
 RDATA_INDEX_SCHEMA_V3 = "flagmega.rdata-index/v3"
 RDATA_INDEX_SCHEMA_V2 = "flagmega.rdata-index/v2"
 # v1 lacks ``segment_sha256``.  Such an image can only be verified whole.
 RDATA_INDEX_SCHEMA_V1 = "flagmega.rdata-index/v1"
-_SUPPORTED_RDATA_INDEX_SCHEMAS = frozenset({SOURCE_LAYOUT_SCHEMA, RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3, RDATA_INDEX_SCHEMA_V2, RDATA_INDEX_SCHEMA_V1})
+_SUPPORTED_RDATA_INDEX_SCHEMAS = frozenset(
+    {SOURCE_LAYOUT_SCHEMA, RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3,
+     RDATA_INDEX_SCHEMA_V2, RDATA_INDEX_SCHEMA_V1}
+)
 RDATA_SEGMENT_DIGEST_KIND = "sha256-segments/v1"
 RDATA_CHUNK_DIGEST_KIND = "sha256-chunks/v1"
 RDATA_COMPOSITE_DIGEST_KINDS = frozenset({RDATA_SEGMENT_DIGEST_KIND, RDATA_CHUNK_DIGEST_KIND, SOURCE_LAYOUT_DIGEST})
@@ -66,25 +89,24 @@ RDATA_CACHE_SCHEMA = "flagmega.rdata-cache/v2"
 # Writer scheduling, mappings and digest metadata do not change packed bytes.
 # Keep the physical materializer ABI stable so verified v3 cache images remain
 # reusable; the reader independently versions and validates index formats.
-RDATA_MATERIALIZER_ABI = "flagmega.readonly-materialization/v2"
+RDATA_MATERIALIZER_ABI = "flagmega.readonly-materialization/v3"
 _HASH_CHUNK_BYTES = 8 * 1024 * 1024
 _ZERO_HASH_CHUNK = bytes(_HASH_CHUNK_BYTES)
-_FICLONE = 0x40049409
-_FICLONERANGE = 0x4020940D
 
-def _aliases_rdata_owner(buffer) -> bool:
-    """True when ``buffer`` is a view over bytes another rdata buffer owns.
+def write_json_atomic(path: str | Path, value: object) -> None:
+    _write_json_atomic(path, value)
 
-    A view carries its owner's ``weight_key`` so address resolution can find
-    the tensor behind it, but it holds no storage of its own and must not be
-    packed -- the owner already contributes those bytes.
-    """
-    alias = getattr(buffer, "alias", None)
-    if alias is None:
-        return False
-    from flagmega.ir.bufferization.alias import AliasKind
 
-    return alias.kind == AliasKind.VIEW and bool(alias.source)
+def iter_numpy_materialized_constant_assets(*args, **kwargs):
+    from flagmega.evaluator import iter_numpy_materialized_constant_assets as materialize
+
+    return materialize(*args, **kwargs)
+
+
+def materialize_numpy_recipe(*args, **kwargs):
+    from flagmega.evaluator.backends.numpy_backend import materialize_numpy_recipe as materialize
+
+    return materialize(*args, **kwargs)
 
 
 def _source_tensor(checkpoint, buffer, module=None):
@@ -121,8 +143,8 @@ def _replay_bank_field(checkpoint, buffer, module):
     different permutation of the same elements -- indistinguishable to a check
     that only compares element multisets.
     """
-    from flagmega.evaluator.context import EvaluationContext
-    from flagmega.evaluator.torch_backend import CheckpointWeightResolver
+    from flagmega.evaluator.backends.torch_backend import CheckpointWeightResolver
+    from flagmega.evaluator.core.context import EvaluationContext
     from flagmega.ir.ops.builtin.parameter_bank import ParameterBankValue
 
     group = str(buffer.rdata_group or buffer.source_node or "")
@@ -166,12 +188,13 @@ def _replay_bank_field(checkpoint, buffer, module):
 
 def pack_rdata(
     module: IRModule,
-    checkpoint: Checkpoint,
+    checkpoint: CheckpointStorage,
     output_dir: str | Path,
     *,
     cache_dir: str | Path | None = None,
     readonly_source=None,
     require_reflink: bool = False,
+    source_layout: bool = True,
 ) -> dict[str, object]:
     """Pack readonly data, optionally reusing a trusted local build cache.
 
@@ -185,9 +208,12 @@ def pack_rdata(
         from flagmega.artifacts.materialized_source import prove_output_reuse, require
         prove_output_reuse(module, readonly_source)
         key_data = _rdata_cache_key_data(module, checkpoint)
-        require(key_data is not None and key_data["checkpoint"] == readonly_source.checkpoint_identity, "writer checkpoint identity differs")
+        require(
+            key_data is not None and key_data["checkpoint"] == readonly_source.checkpoint_identity,
+            "writer checkpoint identity differs",
+        )
     if cache_dir is not None:
-        cache_key = _rdata_cache_key(module, checkpoint)
+        cache_key = _rdata_cache_key(module, checkpoint, source_layout=source_layout)
         if cache_key is not None:
             return _pack_rdata_cached(
                 module,
@@ -197,16 +223,17 @@ def pack_rdata(
                 cache_key,
                 readonly_source=readonly_source,
                 require_reflink=require_reflink,
+                source_layout=source_layout,
             )
-    return _pack_rdata_uncached(module, checkpoint, output_dir,
+    return _pack_rdata_uncached(module, checkpoint, output_dir, source_layout=source_layout,
                                 readonly_source=readonly_source, require_reflink=require_reflink)
 
 
 def _pack_rdata_uncached(
     module: IRModule,
-    checkpoint: Checkpoint,
+    checkpoint: CheckpointStorage,
     output_dir: str | Path,
-    *, readonly_source=None, require_reflink=False,
+    *, readonly_source=None, require_reflink=False, source_layout=True, source_snapshot_dir=None,
 ) -> dict[str, object]:
     plan = verify_buffer_plan(module)
     destination = Path(output_dir)
@@ -240,33 +267,32 @@ def _pack_rdata_uncached(
     )
     recipe_outputs = frozenset(recipe_output_order)
     requested_outputs = recipe_outputs & set(by_key)
-    from flagmega.importer.checkpoint import TensorByteRange
-
-    direct_ranges: dict[str, TensorByteRange] = {}
-    tensor_byte_range = getattr(checkpoint, "tensor_byte_range", None)
-    if tensor_byte_range is not None and readonly_source is None:
-        for output in recipe_output_order:
-            if output not in requested_outputs:
-                continue
-            source_key = _checkpoint_storage_key(module, output)
-            if source_key is None:
-                continue
-            byte_range = tensor_byte_range(source_key)
-            if byte_range is not None:
-                if not isinstance(byte_range, TensorByteRange):
-                    raise ArtifactError(
-                        f"Checkpoint tensor_byte_range({source_key!r}) returned "
-                        f"{type(byte_range).__name__}, expected TensorByteRange or None."
-                    )
-                direct_ranges[output] = byte_range
+    direct_ranges = _direct_buffer_ranges(checkpoint, readonly_source, recipe_output_order, requested_outputs, module)
+    # A quantized weight is re-encoded from its materialized BF16 packing, so
+    # it never streams checkpoint bytes directly. A source-layout program (an
+    # address-only copy) cannot express that re-encoded packing either.
+    int8_keys = frozenset(buffer.weight_key for buffer in int8_weight_buffers(module, buffers))
+    direct_ranges = {
+        output: byte_range for output, byte_range in direct_ranges.items()
+        if output not in int8_keys
+    }
     evaluated_outputs = requested_outputs - set(direct_ranges)
     ordered_buffers = sorted(
         buffers,
         key=lambda value: (value.offset, value.id),
     )
-    programs, sources = prepare_programs(module, checkpoint, ordered_buffers, destination,
-                                        readonly_source=readonly_source, require_reflink=require_reflink)
+    programs, sources = [], []
+    if source_layout:
+        programs, sources = prepare_programs(
+            module, checkpoint, ordered_buffers, destination,
+            readonly_source=readonly_source, require_reflink=require_reflink,
+            source_snapshot_dir=source_snapshot_dir,
+        )
     buffer_by_id = {buffer.id: buffer for buffer in ordered_buffers}
+    if any(buffer_by_id[program["buffer"]].weight_key in int8_keys for program in programs):
+        raise ArtifactError(
+            "int8 packed weights cannot be written through a source-layout program."
+        )
     virtual_outputs = {buffer_by_id[program["buffer"]].weight_key for program in programs}
     for program in programs:
         program["ranges"] = [list(pair) for pair in program_ranges(buffer_by_id[program["buffer"]])]
@@ -306,16 +332,17 @@ def _pack_rdata_uncached(
                     virtual_outputs=virtual_outputs,
                     require_reflink=require_reflink or readonly_source is not None,
                     virtual_ranges=[tuple(pair) for program in programs for pair in program["ranges"]],
+                    int8_keys=int8_keys,
                 )
             elif can_hash_while_writing:
                 entries, payload_hash = _pack_in_offset_order(
                     stream, module, checkpoint, ordered_buffers, direct_ranges,
-                    evaluated_outputs, recipe_outputs, image_nbytes,
+                    evaluated_outputs, recipe_outputs, image_nbytes, int8_keys,
                 )
             else:
                 entries = _pack_with_post_hash(
                     stream, module, checkpoint, by_key, direct_ranges,
-                    evaluated_outputs, recipe_outputs,
+                    evaluated_outputs, recipe_outputs, int8_keys,
                 )
             stream.flush()
             os.fsync(stream.fileno())
@@ -341,19 +368,21 @@ def _pack_rdata_uncached(
         # Failed multi-gigabyte packs must not strand a hidden sparse image in
         # the artifact directory.  Preserve the original exception even if a
         # best-effort cleanup races with external filesystem activity.
-        try:
+        with suppress(OSError):
             temporary_image.unlink(missing_ok=True)
-        except OSError:
-            pass
         raise
     index = {
-        "schema": SOURCE_LAYOUT_SCHEMA if programs else (RDATA_INDEX_SCHEMA if segment_chunks is not None else RDATA_INDEX_SCHEMA_V3),
+        "schema": SOURCE_LAYOUT_SCHEMA
+        if programs
+        else (RDATA_INDEX_SCHEMA if segment_chunks is not None else RDATA_INDEX_SCHEMA_V3),
         "image": image_path.name,
         "nbytes": image_nbytes,
         "segment_nbytes": segment_nbytes,
         "chip_count": chip_count,
         "alignment": plan.alignment,
-        "digest_kind": SOURCE_LAYOUT_DIGEST if programs else (RDATA_CHUNK_DIGEST_KIND if segment_chunks is not None else "sha256"),
+        "digest_kind": SOURCE_LAYOUT_DIGEST
+        if programs
+        else (RDATA_CHUNK_DIGEST_KIND if segment_chunks is not None else "sha256"),
         "segment_sha256": segment_hashes,
         "entries": entries,
     }
@@ -364,11 +393,35 @@ def _pack_rdata_uncached(
         index.update(programs=programs, sources=sources)
     if readonly_source is not None:
         from flagmega.artifacts.materialized_source import prove_output_reuse
-        index["materialized_sources"] = [{**readonly_source.table, "bindings": prove_output_reuse(module, readonly_source)["bindings"]}]
+
+        index["materialized_sources"] = [
+            {**readonly_source.table, "bindings": prove_output_reuse(module, readonly_source)["bindings"]}
+        ]
         index["materialized_checkpoint_identity"] = readonly_source.checkpoint_identity
     index["sha256"] = content_digest(index) if programs else _segment_content_digest(index)
     write_json_atomic(index_path, index)
     return index
+
+
+def _direct_buffer_ranges(checkpoint, readonly_source, recipe_output_order, requested_outputs, module):
+    direct_ranges: dict[str, TensorByteRange] = {}
+    tensor_byte_range = getattr(checkpoint, "tensor_byte_range", None)
+    if tensor_byte_range is not None and readonly_source is None:
+        for output in recipe_output_order:
+            if output not in requested_outputs:
+                continue
+            source_key = _checkpoint_storage_key(module, output)
+            if source_key is None:
+                continue
+            byte_range = tensor_byte_range(source_key)
+            if byte_range is not None:
+                if not isinstance(byte_range, TensorByteRange):
+                    raise ArtifactError(
+                        f"Checkpoint tensor_byte_range({source_key!r}) returned "
+                        f"{type(byte_range).__name__}, expected TensorByteRange or None."
+                    )
+                direct_ranges[output] = byte_range
+    return direct_ranges
 
 
 def _pack_chip_segments(
@@ -385,6 +438,7 @@ def _pack_chip_segments(
     virtual_outputs=frozenset(),
     virtual_ranges=None,
     require_reflink=False,
+    int8_keys=frozenset(),
 ):
     """Write one chip-local image segment per launch chip.
 
@@ -392,6 +446,8 @@ def _pack_chip_segments(
     coordinates. Other buffers are replicated in each segment; this keeps the
     image ABI valid for mixed replicated and sharded constants.
     """
+    from flagmega.evaluator.backends.numpy_backend import NumpyStorageReader
+
     entries_by_key = {}
     buffer_by_key = {buffer.weight_key: buffer for buffer in buffers}
     segment_chunks = [[] for _ in range(chip_count)]
@@ -418,8 +474,9 @@ def _pack_chip_segments(
             if sharded:
                 _write_chip_sharded_buffer(writer, buffer, array, chip, base)
             else:
-                writer.seek(base + buffer.offset)
-                _write_all(writer, array)
+                for relative, piece in _buffer_pieces(buffer, array, buffer.weight_key in int8_keys):
+                    writer.seek(base + buffer.offset + relative)
+                    _write_all(writer, piece)
             with result_lock:
                 segment_chunks[chip].extend(writer.chunks)
 
@@ -427,12 +484,80 @@ def _pack_chip_segments(
         # writes cannot occupy the workers needed to finish those writes.
         list(writer_pool.map(write_chip, range(chip_count)))
         with result_lock:
-            entries_by_key[buffer.weight_key] = _rdata_entry(buffer)
+            entries_by_key[buffer.weight_key] = _rdata_entry(
+                buffer, int8=buffer.weight_key in int8_keys
+            )
 
-    recipes = [recipe for recipe in module.constant_recipes
-               if any(output in evaluated_outputs for output in recipe.outputs)]
-    with image, ThreadPoolExecutor(max_workers=max(chip_count, workers),
-                            thread_name_prefix="flagmega-rdata-write") as writer_pool:
+    _write_chip_segment_buffers(
+        module,
+        evaluated_outputs,
+        image,
+        chip_count,
+        workers,
+        failed,
+        buffer_by_key,
+        budget,
+        checkpoint,
+        storage_reader,
+        write_source,
+        buffers,
+        entries_by_key,
+        virtual_outputs,
+        direct_ranges,
+        recipe_outputs,
+    )
+    if set(entries_by_key) != set(buffer_by_key):
+        raise ArtifactError("Rdata packing did not cover every planned buffer.")
+    if virtual_ranges is None:
+        virtual_ranges = [pair for buffer in buffers if buffer.weight_key in virtual_outputs
+                          for pair in program_ranges(buffer)]
+    for chunks in segment_chunks:
+        chunks.sort(key=lambda chunk: chunk["offset"])
+        cursor = 0
+        padding = []
+        coverage = [(chunk["offset"], chunk["nbytes"]) for chunk in chunks]
+        coverage.extend(virtual_ranges)
+        for start, count in sorted(coverage):
+            if start < cursor:
+                raise ArtifactError("Rdata writes overlap in a chip segment.")
+            if start > cursor:
+                padding.extend(_zero_chunks(cursor, start - cursor))
+            cursor = start + count
+        if cursor < segment_nbytes:
+            padding.extend(_zero_chunks(cursor, segment_nbytes - cursor))
+        chunks.extend(padding)
+        chunks.sort(key=lambda chunk: chunk["offset"])
+    return list(entries_by_key.values()), segment_chunks
+
+
+def _write_chip_segment_buffers(
+    module,
+    evaluated_outputs,
+    image,
+    chip_count,
+    workers,
+    failed,
+    buffer_by_key,
+    budget,
+    checkpoint,
+    storage_reader,
+    write_source,
+    buffers,
+    entries_by_key,
+    virtual_outputs,
+    direct_ranges,
+    recipe_outputs,
+):
+    recipes = [
+        recipe for recipe in module.constant_recipes if any(output in evaluated_outputs for output in recipe.outputs)
+    ]
+    with (
+        image,
+        ThreadPoolExecutor(
+            max_workers=max(chip_count, workers), thread_name_prefix="flagmega-rdata-write"
+        ) as writer_pool,
+    ):
+
         def materialize(recipe):
             if failed.is_set():
                 return
@@ -474,28 +599,6 @@ def _pack_chip_segments(
             else:
                 write_source(buffer, checkpoint.load_tensor(key, device="cpu"), writer_pool)
         image.assemble()
-    if set(entries_by_key) != set(buffer_by_key):
-        raise ArtifactError("Rdata packing did not cover every planned buffer.")
-    if virtual_ranges is None:
-        virtual_ranges = [pair for buffer in buffers if buffer.weight_key in virtual_outputs
-                          for pair in program_ranges(buffer)]
-    for chunks in segment_chunks:
-        chunks.sort(key=lambda chunk: chunk["offset"])
-        cursor = 0
-        padding = []
-        coverage = [(chunk["offset"], chunk["nbytes"]) for chunk in chunks]
-        coverage.extend(virtual_ranges)
-        for start, count in sorted(coverage):
-            if start < cursor:
-                raise ArtifactError("Rdata writes overlap in a chip segment.")
-            if start > cursor:
-                padding.extend(_zero_chunks(cursor, start - cursor))
-            cursor = start + count
-        if cursor < segment_nbytes:
-            padding.extend(_zero_chunks(cursor, segment_nbytes - cursor))
-        chunks.extend(padding)
-        chunks.sort(key=lambda chunk: chunk["offset"])
-    return list(entries_by_key.values()), segment_chunks
 
 
 class _MaterializationBudget:
@@ -503,7 +606,35 @@ class _MaterializationBudget:
 
     def __init__(self, nbytes=None):
         if nbytes is None:
-            available = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+            # If the host cannot report available pages, reserve one recipe
+            # at a time until a platform memory limit is available.
+            available = 0
+            if hasattr(os, "sysconf"):
+                for key in ("SC_AVPHYS_PAGES", "SC_PHYS_PAGES"):
+                    with suppress(OSError, ValueError):
+                        available = os.sysconf(key) * os.sysconf("SC_PAGE_SIZE")
+                        if available > 0:
+                            break
+            else:
+                import ctypes
+
+                class _MEMORYSTATUSEX(ctypes.Structure):
+                    _fields_ = [
+                        ("dwLength", ctypes.c_ulong),
+                        ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong),
+                        ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong),
+                        ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong),
+                        ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                    ]
+
+                stat = _MEMORYSTATUSEX(dwLength=ctypes.sizeof(_MEMORYSTATUSEX))
+                windll = getattr(ctypes, "windll", None)
+                ok = windll is not None and bool(windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)))
+                available = stat.ullAvailPhys if ok else 8 * 1024**3
             try:
                 for line in Path("/proc/meminfo").read_text().splitlines():
                     if line.startswith("MemAvailable:"):
@@ -531,9 +662,9 @@ class _MaterializationBudget:
 
 
 def _recipe_storage_budget(recipe, buffers, chip_count):
+    from flagmega.ir.core.model import DistributedType, TensorType, TupleType
     from flagmega.ir.ops.core import tensor_nbytes
-    from flagmega.ir.distributed_inference import tensor_of
-    from flagmega.ir.model import DistributedType, TensorType, TupleType
+    from flagmega.ir.types.distributed_inference import tensor_of
     def size(value_type):
         if isinstance(value_type, (TensorType, DistributedType)):
             return tensor_nbytes(tensor_of(value_type)) or 0
@@ -656,15 +787,15 @@ def _range_numpy_array(buffer, source):
     return numpy.memmap(source.path, dtype=storage_dtype, mode="r", offset=source.offset, shape=shape, order="C")
 
 
-def _rdata_cache_key(module: IRModule, checkpoint: Checkpoint) -> str | None:
-    key_data = _rdata_cache_key_data(module, checkpoint)
+def _rdata_cache_key(module: IRModule, checkpoint: CheckpointStorage, *, source_layout=True) -> str | None:
+    key_data = _rdata_cache_key_data(module, checkpoint, source_layout=source_layout)
     if key_data is None:
         return None
     encoded = json.dumps(key_data, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _rdata_cache_key_data(module: IRModule, checkpoint: Checkpoint) -> dict | None:
+def _rdata_cache_key_data(module: IRModule, checkpoint: CheckpointStorage, *, source_layout=True) -> dict | None:
     plan = verify_buffer_plan(module)
     buffers = sorted(
         (value for value in plan.buffers
@@ -705,8 +836,11 @@ def _rdata_cache_key_data(module: IRModule, checkpoint: Checkpoint) -> dict | No
         "schema": RDATA_CACHE_SCHEMA,
         "materializer": RDATA_MATERIALIZER_ABI,
         **({"source_layout": SOURCE_LAYOUT_DIGEST}
-           if getattr(checkpoint, "supports_source_layout", True)
+           if source_layout and getattr(checkpoint, "supports_source_layout", True)
            and callable(getattr(checkpoint, "source_file_digest", None)) else {}),
+        # BF16 keys stay byte-identical; only int8 packing extends the key.
+        **({"weight_quantization": INT8_WEIGHT_QUANTIZATION}
+           if uses_int8_weights(module) else {}),
         "alignment": plan.alignment,
         "nbytes": plan.rdata_bytes,
         "chip_count": launch_chip_count(module),
@@ -738,11 +872,11 @@ def _rdata_cache_key_data(module: IRModule, checkpoint: Checkpoint) -> dict | No
 
 def _pack_rdata_cached(
     module: IRModule,
-    checkpoint: Checkpoint,
+    checkpoint: CheckpointStorage,
     output_dir: str | Path,
     cache_root: Path,
     cache_key: str,
-    *, readonly_source=None, require_reflink=False,
+    *, readonly_source=None, require_reflink=False, source_layout=True,
 ) -> dict[str, object]:
     cache_root.mkdir(parents=True, exist_ok=True)
     entry = cache_root / cache_key
@@ -753,8 +887,11 @@ def _pack_rdata_cached(
             dir=cache_root,
         ))
         try:
-            index = _pack_rdata_uncached(module, checkpoint, staging,
-                                         readonly_source=readonly_source, require_reflink=require_reflink)
+            index = _pack_rdata_uncached(
+                module, checkpoint, staging, source_layout=source_layout,
+                readonly_source=readonly_source, require_reflink=require_reflink,
+                source_snapshot_dir=Path(output_dir),
+            )
             image = staging / "rdata.bin"
             index_path = staging / "rdata.index.json"
             manifest = {
@@ -768,8 +905,12 @@ def _pack_rdata_cached(
             for path in (image, index_path, staging / "cache.json"):
                 path.chmod(0o444)
             for source in index.get("sources", []):
+                if "external" in source:
+                    continue
                 path = staging / source["path"]
-                before = _verified_snapshot_identity(path, source["sha256"], require_existing=readonly_source is not None)
+                before = _verified_snapshot_identity(
+                    path, source["sha256"], require_existing=readonly_source is not None
+                )
                 path.chmod(0o444)
                 after = file_identity(path)
                 # Freezing our freshly published snapshot changes ctime, not
@@ -779,13 +920,13 @@ def _pack_rdata_cached(
                 remember_snapshot_digest(path, source["sha256"], after)
             try:
                 staging.rename(entry)
-            except FileExistsError:
+            except FileExistsError as error:
                 shutil.rmtree(staging)
                 index = _load_rdata_cache_entry(entry, cache_key)
                 if index is None:
                     raise ArtifactError(
                         f"Concurrent rdata cache entry {entry} is invalid."
-                    )
+                    ) from error
             else:
                 staging = None
         finally:
@@ -803,9 +944,15 @@ def _pack_rdata_cached(
         _clone_file(entry / "rdata.bin", destination / "rdata.bin")
     _clone_file(entry / "rdata.index.json", destination / "rdata.index.json")
     for source in index.get("sources", []):
+        if "external" in source:
+            continue
         target = destination / source["path"]
         target.parent.mkdir(parents=True, exist_ok=True)
         original = entry / source["path"]
+        if (not require_reflink and readonly_source is None and target.is_file()
+                and target.stat().st_size == source["nbytes"]
+                and verified_source_digest(target, source["sha256"], hash_file) == source["sha256"]):
+            continue
         before = _verified_snapshot_identity(original, source["sha256"], require_existing=readonly_source is not None)
         if require_reflink or readonly_source is not None:
             _clone_file(original, target, require_reflink=True)
@@ -863,128 +1010,6 @@ def _load_rdata_cache_entry(
     return index
 
 
-def _clone_file(source: Path, destination: Path, *, require_reflink=False) -> None:
-    """Atomically materialize an independent reflink, with copy fallback."""
-
-    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
-    try:
-        try:
-            import fcntl
-
-            with temporary.open("w+b", buffering=0) as output_stream:
-                with source.open("rb", buffering=0) as input_stream:
-                    try:
-                        fcntl.ioctl(output_stream.fileno(), _FICLONE, input_stream.fileno())
-                    except OSError as error:
-                        if error.errno != errno.EXDEV:
-                            raise
-                        backing = _overlay_clone_source(source, os.fstat(output_stream.fileno()).st_dev)
-                        backing = source if backing is None else backing
-                        alias = _bind_clone_destination(temporary, backing)
-                        if alias is None:
-                            raise
-                        with backing.open("rb", buffering=0) as backing_stream, alias.open("r+b", buffering=0) as alias_stream:
-                            fcntl.ioctl(alias_stream.fileno(), _FICLONE, backing_stream.fileno())
-        except (ImportError, OSError):
-            temporary.unlink(missing_ok=True)
-            if require_reflink:
-                raise
-            shutil.copyfile(source, temporary)
-        os.replace(temporary, destination)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-
-
-def _overlay_clone_source(source: Path, destination_device: int, *, mountinfo=None) -> Path | None:
-    """Find an exposed upper inode when OverlayFS obscures a same-FS clone.
-
-    This is a filesystem capability check, independent of container paths. Only
-    regular upper files with exactly the same inode, size and timestamps are
-    accepted. Lower files, metacopy/redirect files and unavailable backing
-    mounts retain the ordinary copy implementation.
-    """
-    if mountinfo is None:
-        try:
-            mountinfo = Path("/proc/self/mountinfo").read_text()
-        except OSError:
-            return None
-    def unescape(value):
-        return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), value)
-    source = source.resolve()
-    matches = []
-    for line in mountinfo.splitlines():
-        fields = line.split()
-        try:
-            separator = fields.index("-")
-            mountpoint = Path(unescape(fields[4]))
-            relative = source.relative_to(mountpoint)
-        except (ValueError, IndexError):
-            continue
-        matches.append((len(mountpoint.parts), fields, separator, relative))
-    if not matches:
-        return None
-    _, fields, separator, relative = max(matches, key=lambda item: item[0])
-    if fields[separator + 1] != "overlay" or fields[3] != "/":
-        return None
-    options = dict(part.split("=", 1) for part in fields[separator + 3].split(",") if "=" in part)
-    upper = options.get("upperdir")
-    if upper is None:
-        return None
-    candidate = Path(unescape(upper)) / relative
-    try:
-        actual, underlying = source.stat(), candidate.stat()
-        if (not candidate.is_file() or underlying.st_dev != destination_device
-                or (actual.st_ino, actual.st_size, actual.st_mtime_ns, actual.st_ctime_ns)
-                != (underlying.st_ino, underlying.st_size, underlying.st_mtime_ns, underlying.st_ctime_ns)
-                or any(name.endswith(("overlay.metacopy", "overlay.redirect")) for name in os.listxattr(candidate))):
-            return None
-    except OSError:
-        return None
-    return candidate
-
-
-def _bind_clone_destination(destination, source, *, mountinfo=None):
-    """Open bind-mounted files through the source mount for VFS remap legality."""
-    if mountinfo is None:
-        try:
-            mountinfo = Path("/proc/self/mountinfo").read_text()
-        except OSError:
-            return None
-    records = []
-    for line in mountinfo.splitlines():
-        fields = line.split()
-        if len(fields) < 6:
-            continue
-        decode = lambda value: re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), value)
-        records.append((fields[2], Path(decode(fields[3])), Path(decode(fields[4]))))
-    def containing(path):
-        # Canonicalize the queried path once, rather than once per mount.
-        # Large container mount tables made every source snapshot repeat
-        # hundreds of filesystem walks without adding any identity proof.
-        path = path.resolve()
-        matches = []
-        for record in records:
-            try:
-                relative = path.relative_to(record[2])
-            except ValueError:
-                continue
-            matches.append((len(record[2].parts), record, relative))
-        return max(matches, key=lambda item: item[0]) if matches else None
-    source_mount, destination_mount = containing(source), containing(destination)
-    if source_mount is None or destination_mount is None or source_mount[1][0] != destination_mount[1][0]:
-        return None
-    _, src, _ = source_mount
-    _, dst, relative = destination_mount
-    try:
-        alias = src[2] / (dst[1] / relative).relative_to(src[1])
-        if not alias.samefile(destination):
-            return None
-    except (ValueError, OSError):
-        return None
-    return alias
-
-
 def _pack_in_offset_order(
     stream,
     module,
@@ -994,6 +1019,7 @@ def _pack_in_offset_order(
     evaluated_outputs,
     recipe_outputs,
     image_nbytes,
+    int8_keys=frozenset(),
 ):
     materialized = iter_numpy_materialized_constant_assets(
         module,
@@ -1025,14 +1051,14 @@ def _pack_in_offset_order(
                     f"got {materialized_key!r}."
                 )
             entry = _write_rdata_entry(
-                stream, buffer, tensor, image_hasher=image_hasher
+                stream, buffer, tensor, image_hasher=image_hasher, int8=key in int8_keys
             )
         elif key in recipe_outputs:
             raise ArtifactError(f"Constant recipe output {key!r} was not materialized.")
         else:
             tensor = _source_tensor(checkpoint, buffer, module)
             entry = _write_rdata_entry(
-                stream, buffer, tensor, image_hasher=image_hasher
+                stream, buffer, tensor, image_hasher=image_hasher, int8=key in int8_keys
             )
         entries.append(entry)
         cursor = buffer.offset + buffer.nbytes
@@ -1054,6 +1080,7 @@ def _pack_with_post_hash(
     direct_ranges,
     evaluated_outputs,
     recipe_outputs,
+    int8_keys=frozenset(),
 ):
     entries = []
     written: set[str] = set()
@@ -1062,7 +1089,7 @@ def _pack_with_post_hash(
         checkpoint,
         outputs=evaluated_outputs,
     ):
-        entries.append(_write_rdata_entry(stream, by_key[key], tensor))
+        entries.append(_write_rdata_entry(stream, by_key[key], tensor, int8=key in int8_keys))
         written.add(key)
     for key, byte_range in direct_ranges.items():
         entries.append(_write_rdata_range(stream, by_key[key], byte_range))
@@ -1073,23 +1100,49 @@ def _pack_with_post_hash(
         if key in recipe_outputs:
             raise ArtifactError(f"Constant recipe output {key!r} was not materialized.")
         entries.append(
-            _write_rdata_entry(stream, buffer, _source_tensor(checkpoint, buffer, module))
+            _write_rdata_entry(
+                stream, buffer, _source_tensor(checkpoint, buffer, module),
+                int8=key in int8_keys,
+            )
         )
     return entries
 
 
-def _write_rdata_entry(stream, buffer, tensor, *, image_hasher=None) -> dict[str, object]:
+def _buffer_pieces(buffer, raw: memoryview, int8: bool) -> tuple[tuple[int, memoryview], ...]:
+    """Return (buffer-relative offset, bytes) runs covering one readonly buffer."""
+
+    if not int8:
+        return ((0, raw),)
+    k_groups, n_groups = packed_k_major_tiles(buffer)
+    data, scales = encode_packed_weight_int8(raw, k_groups, n_groups)
+    # The scales start at the first byte the BF16 image would have held beyond
+    # the int8 tiles; the rest of the buffer stays untouched (sparse).
+    scale_offset = len(data)
+    if scale_offset + len(scales) > buffer.nbytes:
+        raise ArtifactError(f"int8 scales do not fit in rdata buffer {buffer.id!r}.")
+    return ((0, memoryview(data)), (scale_offset, memoryview(scales)))
+
+
+def _write_rdata_entry(
+    stream, buffer, tensor, *, image_hasher=None, int8=False
+) -> dict[str, object]:
     raw = _tensor_buffer(tensor)
     if raw.nbytes != buffer.nbytes:
         raise ArtifactError(
             f"Checkpoint tensor {buffer.weight_key!r} has {raw.nbytes} bytes; "
             f"IR requires {buffer.nbytes}."
         )
-    stream.seek(buffer.offset)
-    _write_all(stream, raw)
+    cursor = buffer.offset
+    for relative, piece in _buffer_pieces(buffer, raw, int8):
+        cursor = buffer.offset + relative
+        stream.seek(cursor)
+        _write_all(stream, piece)
+        if image_hasher is not None:
+            image_hasher.update(piece)
+        cursor += piece.nbytes
     if image_hasher is not None:
-        image_hasher.update(raw)
-    return _rdata_entry(buffer)
+        _hash_zeros(image_hasher, buffer.offset + buffer.nbytes - cursor)
+    return _rdata_entry(buffer, int8=int8)
 
 
 def _write_rdata_range(
@@ -1189,7 +1242,8 @@ class _StripedImage:
         self.nbytes = nbytes
         self.preallocate = preallocate
         self.part_nbytes = max(256 * 1024**2, ((nbytes + 128 * 4096 - 1) // (128 * 4096)) * 4096)
-        self.directory = tempfile.TemporaryDirectory(prefix=".rdata-extents-", dir=Path(stream.name).parent)
+        scratch = None if require_reflink else os.environ.get("FLAGMEGA_RDATA_EXTENT_TMPDIR")
+        self.directory = tempfile.TemporaryDirectory(prefix=".rdata-extents-", dir=scratch or Path(stream.name).parent)
         self.parts = {}
         self.lock = Lock()
 
@@ -1197,7 +1251,7 @@ class _StripedImage:
         return self
 
     def __exit__(self, *args):
-        for path, array in self.parts.values():
+        for _path, array in self.parts.values():
             array._mmap.close()
         self.parts.clear()
         self.directory.cleanup()
@@ -1235,21 +1289,10 @@ class _StripedImage:
         # extents. The artifact boundary fsyncs the assembled destination.
         for part, (path, array) in sorted(self.parts.items()):
             with path.open("rb") as source:
-                request = struct.pack("qQQQ", source.fileno(), 0, array.nbytes, part * self.part_nbytes)
-                try:
-                    if fcntl is None:
-                        raise OSError(errno.EOPNOTSUPP, "shared extent cloning is unavailable")
-                    fcntl.ioctl(self.stream.fileno(), _FICLONERANGE, request)
-                except OSError as error:
-                    if self.require_reflink or error.errno not in {errno.EOPNOTSUPP, errno.ENOTTY, errno.EXDEV}:
-                        raise
-                    # Filesystems without shared extents use the same layout
-                    # producer and a bounded range-copy assembly backend.
-                    # Materialization, byte coverage and digest checks are
-                    # identical; only the filesystem's copy primitive differs.
-                    self.stream.seek(part * self.part_nbytes)
-                    while chunk := source.read(_HASH_CHUNK_BYTES):
-                        _write_all(self.stream, memoryview(chunk))
+                clone_file_range(
+                    source.fileno(), 0, self.stream.fileno(), part * self.part_nbytes, array.nbytes,
+                    require_reflink=self.require_reflink,
+                )
             # Writers have joined. Consume each staging extent as soon as its
             # bytes belong to the image, so copy assembly needs one extra extent
             # instead of retaining a second complete image until context exit.
@@ -1266,7 +1309,7 @@ def _zero_chunks(offset, nbytes):
                "sha256": hashlib.sha256(memoryview(_ZERO_HASH_CHUNK)[:count]).hexdigest()}
 
 
-def _rdata_entry(buffer) -> dict[str, object]:
+def _rdata_entry(buffer, *, int8=False) -> dict[str, object]:
     return {
         "buffer": buffer.id,
         "key": buffer.weight_key,
@@ -1274,6 +1317,8 @@ def _rdata_entry(buffer) -> dict[str, object]:
         "shape": list(buffer.shape),
         "offset": buffer.offset,
         "nbytes": buffer.nbytes,
+        # The IR dtype stays BF16 (the address layout); only the bytes differ.
+        **({"weight_quantization": INT8_WEIGHT_QUANTIZATION} if int8 else {}),
     }
 
 
@@ -1295,7 +1340,7 @@ def _checkpoint_storage_key(module: IRModule, output: str) -> str | None:
     visited: set[str] = set()
     while current.id not in visited:
         visited.add(current.id)
-        from flagmega.ir.op_fusion import has_ops
+        from flagmega.ir.fusion.op_fusion import has_ops
         if has_ops(current.attrs):
             return None
         if current.op == "builtin.weight":
@@ -1385,6 +1430,27 @@ def verify_rdata(
     segment_format = index.get("schema") in {RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3}
     if segment_format and index.get("sha256") != _segment_content_digest(index):
         raise ArtifactError("Rdata content digest does not match its chip segment metadata.")
+    entries, ranges = _verify_rdata_index_entries(index, segment_nbytes)
+    if verify_image_bytes and index.get("schema") != SOURCE_LAYOUT_SCHEMA:
+        if index.get("schema") == RDATA_INDEX_SCHEMA:
+            _verify_chunk_hashes(image, index, segment)
+        elif segment_format and segment is None:
+            if _segment_digests(image, segment_nbytes, chip_count) != index["segment_sha256"]:
+                raise ArtifactError("Rdata image hash does not match its chip segment index.")
+        elif segment is None:
+            _verify_image_hashes(image, str(index.get("sha256", "")), ranges)
+        else:
+            _verify_segment_hashes(image, index, [] if segment_format else ranges,
+                                   segment, segment_nbytes, chip_count)
+    if module is not None:
+        _verify_module_contract(module, index, entries)
+    if index.get("schema") == SOURCE_LAYOUT_SCHEMA:
+        validate_source_layout(root, index, module, segment=segment, verify_bytes=verify_image_bytes,
+                               reuse_source_proofs=reuse_source_proofs)
+    return index
+
+
+def _verify_rdata_index_entries(index, segment_nbytes):
     entries = index.get("entries")
     if not isinstance(entries, list):
         raise ArtifactError("Rdata index entries must be a list.")
@@ -1412,26 +1478,10 @@ def verify_rdata(
             raise ArtifactError(f"Rdata entry {weight_key!r} is out of bounds.")
         ranges.append((start, end, weight_key, str(entry.get("sha256", ""))))
     ranges.sort()
-    for lhs, rhs in zip(ranges, ranges[1:]):
+    for lhs, rhs in pairwise(ranges):
         if lhs[1] > rhs[0]:
             raise ArtifactError(f"Rdata entries {lhs[2]!r} and {rhs[2]!r} overlap.")
-    if verify_image_bytes and index.get("schema") != SOURCE_LAYOUT_SCHEMA:
-        if index.get("schema") == RDATA_INDEX_SCHEMA:
-            _verify_chunk_hashes(image, index, segment)
-        elif segment_format and segment is None:
-            if _segment_digests(image, segment_nbytes, chip_count) != index["segment_sha256"]:
-                raise ArtifactError("Rdata image hash does not match its chip segment index.")
-        elif segment is None:
-            _verify_image_hashes(image, str(index.get("sha256", "")), ranges)
-        else:
-            _verify_segment_hashes(image, index, [] if segment_format else ranges,
-                                   segment, segment_nbytes, chip_count)
-    if module is not None:
-        _verify_module_contract(module, index, entries)
-    if index.get("schema") == SOURCE_LAYOUT_SCHEMA:
-        validate_source_layout(root, index, module, segment=segment, verify_bytes=verify_image_bytes,
-                               reuse_source_proofs=reuse_source_proofs)
-    return index
+    return entries, ranges
 
 
 def _verify_segment_hashes(
@@ -1544,8 +1594,12 @@ def _segment_content_digest(index: Mapping[str, object]) -> str:
             raise ArtifactError("Rdata segment digest does not match its chunk table.")
     if count == 1 and not chunk_format:
         return digests[0]
-    table = {"domain": "flagmega.rdata-segments/v2" if chunk_format else "flagmega.rdata-segments/v1", "chip_count": count,
-             "segment_nbytes": int(index["segment_nbytes"]), "segment_sha256": digests}
+    table = {
+        "domain": "flagmega.rdata-segments/v2" if chunk_format else "flagmega.rdata-segments/v1",
+        "chip_count": count,
+        "segment_nbytes": int(index["segment_nbytes"]),
+        "segment_sha256": digests,
+    }
     return hashlib.sha256(json.dumps(table, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -1699,8 +1753,16 @@ def _verify_module_contract(
     }
     if set(actual) != set(expected):
         raise ArtifactError("Rdata entries do not exactly cover the module readonly-data buffers.")
+    quantized_keys = {
+        buffer.weight_key for buffer in int8_weight_buffers(module, plan.buffers)
+    }
     for buffer_id, buffer in expected.items():
         entry = actual[buffer_id]
+        declared = entry.get("weight_quantization")
+        if (declared == INT8_WEIGHT_QUANTIZATION) != (buffer.weight_key in quantized_keys):
+            raise ArtifactError(
+                f"Rdata entry {buffer_id!r} does not match the module weight quantization."
+            )
         contract = {
             "key": buffer.weight_key,
             "dtype": data_type_to_data(buffer.dtype),
@@ -1712,7 +1774,6 @@ def _verify_module_contract(
             if entry.get(field) != value:
                 raise ArtifactError(
                     f"Rdata entry {buffer_id!r} field {field!r} does not match the module buffer plan.")
-
 
 def _tensor_buffer(tensor) -> memoryview:
     try:

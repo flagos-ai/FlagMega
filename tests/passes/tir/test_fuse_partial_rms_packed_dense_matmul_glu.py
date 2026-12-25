@@ -1,18 +1,22 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
+from math import prod
 
 import pytest
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir.partial_rms_packed_dense_matmul_glu import fuse_partial_rms_packed_dense_matmul_glu
+from flagmega.passes.tir.fusion.fuse_partial_rms_packed_dense_matmul_glu import fuse_partial_rms_packed_dense_matmul_glu
 
 
-def graph(*, extra=None, norm_attrs=None, vector=True):
+def graph(*, extra=None, norm_attrs=None, vector=True, raw_dtype='float32', statistics_axes=(0, 1)):
     p, b = fm.Placement((8, 16), 'yx', 'bb'), fm.SBP.broadcast()
     lane = 4 if vector else 1
-    split = fm.SBP.split_contiguous((0, 1), granularity=16 // lane)
-    dtype = fm.vector_type('float32', (4, )) if vector else fm.DType.FLOAT32
+    statistics_owners = prod(p.hierarchy[axis] for axis in statistics_axes)
+    split = fm.SBP.split_contiguous(statistics_axes, granularity=2048 // (statistics_owners * lane))
+    dtype = fm.vector_type(raw_dtype, (4, )) if vector else fm.DType(raw_dtype)
     affine_dtype = fm.vector_type('bfloat16', (4, )) if vector else fm.DType.BFLOAT16
     raw_type = fm.DistributedType(fm.tensor_type(dtype, (1, 2048 // lane)), (b, split), p)
     param_type = fm.DistributedType(fm.tensor_type(affine_dtype, (2048 // lane, )), (split, ), p)
@@ -102,8 +106,7 @@ def explicit_target():
 @pytest.fixture(scope='module')
 def compiled_partial():
     from flagmega.compiler import Compiler
-    compiler = Compiler()
-    compiler.target = explicit_target()
+    compiler = compiler_for_target(explicit_target())
     return compiler.compile(fuse_partial_rms_packed_dense_matmul_glu(graph(extra='raw'), partial_group_size=32)).module
 
 
@@ -133,7 +136,7 @@ def test_normal_planner_has_real_raw_and_partial_chip_backing(compiled_partial):
                                          ('scalar_dtype', 'bfloat16'), ('pool_scope_local', True)])
 def test_encoder_rejects_invalid_partial_backing(compiled_partial, field, value):
     from copy import deepcopy
-    from flagmega.codegen.triton.abi.runtime_binding import describe_function_runtime_binding
+    from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
     from flagmega.codegen.triton.kernel_call_renderers import _dense_matmul_glu_call
     from flagmega.errors import CodegenError
     binding = describe_function_runtime_binding(compiled_partial)
@@ -145,8 +148,37 @@ def test_encoder_rejects_invalid_partial_backing(compiled_partial, field, value)
 
 def test_partial_variant_not_offered_to_three_input_glu():
     from flagmega.compiler import Compiler
-    compiler = Compiler()
-    compiler.target = explicit_target()
-    proposed = compiler.compile(graph(), stop_after='propose-tir').module
+    compiler = compiler_for_target(explicit_target())
+    proposed = compiler.compile(graph(extra='norm'), stop_after='propose-tir').module
     point = next(p for p in proposed.selection_points if p.owner == 'glu')
     assert 'tir.dense_matmul_glu.test_explicit_partial_rms' not in {c.id for c in point.candidates}
+
+
+def test_sm90_fuses_bf16_rms_with_rounding_before_scale():
+    from flagmega.compiler import Compiler
+    from flagmega.targets import NvidiaSm90Target
+
+    compiler = compiler_for_target(NvidiaSm90Target())
+    source = graph(raw_dtype='bfloat16', norm_attrs={'round_before_scale': True})
+    fused = compiler.compile(source, stop_after='fuse-distributed-ops').module
+    glu = fused.node_map['glu']
+    assert glu.op == 'ftt.partial_rms_packed_dense_matmul_glu'
+    assert glu.attrs['round_before_scale'] is True
+    assert fused.node_map[glu.inputs[0]].type.tensor.dtype == fm.DType.BFLOAT16
+    assert glu.inputs[-1] == 'stats'
+
+
+def test_partial_rms_gathers_only_the_normalized_axes():
+    from flagmega.codegen.triton import describe_tir_package
+    from flagmega.compiler import Compiler
+    from flagmega.targets import NvidiaSm90Target
+
+    compiler = compiler_for_target(NvidiaSm90Target())
+    source = graph(raw_dtype='bfloat16', statistics_axes=(1,))
+    compiled = compiler.compile(source).module
+    call, = [call for call in describe_tir_package(compiled)['render_calls'] if call['family'] == 'dense_matmul_glu']
+    norm = call['norm_stage']
+    assert norm['partial_owner_count'] == 16
+    assert norm['tree_group_size'] == 128
+    assert norm['partial_group_size'] == 16
+    assert 'shard_y' in norm['partial_stats_offset']

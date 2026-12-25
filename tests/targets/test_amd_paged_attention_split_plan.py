@@ -7,15 +7,11 @@ from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.importer import import_qwen3_model
 from flagmega.options import CompileOptions
-from flagmega.rules.ftt.decompose_paged_attention import (
-    PagedAttentionWork,
-    head_divisible_paged_attention_split_plan,
-    paged_attention_split_plan,
-)
+from flagmega.dialects.ftt.rules.decompose_paged_attention import PagedAttentionWork, head_divisible_paged_attention_split_plan, paged_attention_split_plan
 
 pytest.importorskip("torch")
 
-from tests.qwen3.helpers import full_checkpoint_wmma  # noqa: E402
+from tests.integration.qwen3.helpers import full_checkpoint_wmma  # noqa: E402
 
 MESH = (fm.Placement((8, 16), "yx", "bb"),)
 
@@ -46,7 +42,7 @@ def _partial_split(target, num_attention_heads, num_key_value_heads=4):
         num_key_value_heads=num_key_value_heads, head_dim=8, vocab=64,
     )
     module = import_qwen3_model(checkpoint)
-    options = CompileOptions(target=target)
+    options = CompileOptions(target=target, shape_bucket_segment=0)
     module = Compiler(options).compile(module, stop_after="decompose-paged-attention").module
     partials = [node for node in module.nodes if node.op == "ftt.paged_attention_partial"]
     assert partials

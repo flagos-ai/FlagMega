@@ -10,10 +10,6 @@ from flagmega.ir.bufferization.function_plan import (
     KernelCallBufferBinding,
 )
 from flagmega.ir.bufferization.mem_span import MemSpan
-from flagmega.ir.bufferization.memory_pool import (
-    CallMemoryPoolBinding,
-    FunctionMemoryPool,
-)
 from flagmega.ir.bufferization.memory import (
     AllocationPolicy,
     AllocationStrategy,
@@ -21,20 +17,26 @@ from flagmega.ir.bufferization.memory import (
     MemorySharingScope,
     MemorySpace,
 )
-from flagmega.ir.bufferization.physical_buffer import PhysicalAllocation, PhysicalBuffer
+from flagmega.ir.bufferization.memory_pool import (
+    AffinePoolSize,
+    CallMemoryPoolBinding,
+    FunctionMemoryPool,
+)
+from flagmega.ir.bufferization.physical_buffer import AffinePlacement, PhysicalAllocation, PhysicalBuffer
 from flagmega.ir.bufferization.plan import (
     BUFFER_PLAN_SCHEMA,
-    LEGACY_BUFFER_PLAN_SCHEMA,
     BufferPlan,
 )
 from flagmega.ir.bufferization.synchronization import (
+    SYNCHRONIZATION_SCHEMA,
     MemoryRange,
     MemorySynchronizationPlan,
-    SYNCHRONIZATION_SCHEMA,
     SynchronizationEvent,
 )
 
 __all__ = [
+    "AffinePlacement",
+    "AffinePoolSize",
     "AllocationPolicy",
     "AllocationRecord",
     "AllocationStrategy",
@@ -48,7 +50,6 @@ __all__ = [
     "FunctionBufferPlan",
     "FunctionMemoryPool",
     "KernelCallBufferBinding",
-    "LEGACY_BUFFER_PLAN_SCHEMA",
     "MemoryAllocationScope",
     "MemorySharingScope",
     "MemorySpace",

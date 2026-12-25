@@ -7,7 +7,7 @@
   <a href="https://github.com/flagos-ai/FlagMega/actions/workflows/docs.yml"><img src="https://github.com/flagos-ai/FlagMega/actions/workflows/docs.yml/badge.svg?branch=main" alt="Docs"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"></a>
   <a href="docs/start/installation.md"><img src="https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-3776AB" alt="Python 3.10–3.12"></a>
-  <a href="docs/concepts/targets.md"><img src="https://img.shields.io/badge/backends-NVIDIA%20%7C%20AMD%20%7C%20Iluvatar-76B900" alt="Backends"></a>
+  <a href="docs/design/03-targets-and-codegen.md"><img src="https://img.shields.io/badge/backends-NVIDIA%20%7C%20AMD%20%7C%20Iluvatar-76B900" alt="Backends"></a>
   <a href="docs/community/qq.md"><img src="https://img.shields.io/badge/QQ%20group-1085142103-12B7F5" alt="QQ 群 1085142103"></a>
 </p>
 
@@ -129,6 +129,8 @@ of what you changed and why.
 完整的 agent 接入方式见 [`docs/agents/`](docs/agents/README.md)，现成提示词见
 [提示词库](docs/agents/prompts.md)。
 
+在源码仓库中用 [`flagmega query`](docs/reference/cli.md#query) 查找算子、编译目标、阶段和源码符号。
+
 ## 社区
 
 - **QQ 群：[1085142103](docs/community/qq.md)**——讨论 FlagTree/FlagMega、贴 trace、报后端问题的
@@ -173,25 +175,30 @@ Qwen3.8 27B IQ4_XS，单张 **RTX 5060 Ti 16 GB**，默认频率，greedy 采样
 | GLM5 MoE | `glm5_moe` | decode-1 |
 | DFlash | `dflash` | decode-1 |
 
-**目标**——`nvidia-sm90`、`nvidia-sm89`、`nvidia-sm120`、`amd-gfx1100`、`amd-gfx1201`、
-`iluvatar-bi-v150`。见[目标](docs/concepts/targets.md)。
+**目标**——`nvidia-sm90`、`nvidia-sm89`、`nvidia-sm120`、`amd-gfx1100`、`amd-gfx1151`、`amd-gfx1201`、
+`iluvatar-bi-v150`、`ascend-910`、`espressif-esp32p4`、`hexagon-v73`、`hexagon-v81`。见[目标](docs/design/03-targets-and-codegen.md)。
 
 **后端**——默认生成基于 Triton Language Extensions (TLE) 的 kernel；也可走 FTT 的 C++ 预编译
 后端。两者消费同一套 buffer plan 和调用 ABI。
 
 ## 文档
 
+[FlagMega 文档站](https://flagos-ai.github.io/FlagMega/)提供英文原版的
+[设计评审首页](docs/design/index.md)和构建时生成的
+[代码图谱](https://flagos-ai.github.io/FlagMega/atlas/)。可使用浏览器翻译阅读。
+
 按你正在做的事选入口：
 
 | 你在做什么 | 从这里开始 | 时间 |
 | --- | --- | --- |
 | 跑一个模型 | [安装](docs/start/installation.md) → [快速开始](docs/start/quickstart.md) → [第一个模型](docs/start/first-model.md) | ~30 分钟 |
-| 理解编译器 | [流水线](docs/concepts/pipeline.md) → [IR](docs/concepts/ir.md) → [目标](docs/concepts/targets.md) | ~40 分钟 |
+| 理解编译器 | [架构与设计哲学](docs/design/00-architecture.md) → [流水线](docs/design/02-pipeline-and-selection.md) → [IR](docs/design/01-ir-and-dialects.md) → [目标](docs/design/03-targets-and-codegen.md) | ~50 分钟 |
 | 改编译决策 | [编辑与继续](docs/guides/edit-and-resume.md) → [Artifact](docs/guides/artifacts.md) | ~20 分钟 |
 | 用 agent 驱动 | [Agent 指南](docs/agents/README.md) → [提示词](docs/agents/prompts.md) → [Skill](docs/agents/skill.md) | ~15 分钟 |
 | 查命令 | [CLI 参考](docs/reference/cli.md) → [阶段表](docs/reference/stages.md) | — |
 
-完整地图见 [`docs/README.md`](docs/README.md)；`llms.txt` 是给模型的紧凑索引。
+查看[模型与产物目录](https://flagos-ai.github.io/FlagMega/models/)和[硬件接入指南](docs/vendors/index.md)。
+[`llms.txt`](llms.txt) 是给模型的紧凑索引。
 
 ## 仓库结构
 

@@ -2,18 +2,30 @@
 # SPDX-License-Identifier: Apache-2.0
 """Materialized distributed reshard operation."""
 
+from collections.abc import Mapping, Sequence
 from math import prod
-from typing import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import DistributedType, IRType, Node, TensorType, TupleType
-from flagmega.ir.ops.core import OpCost, OpCostFactors, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_elements, tensor_nbytes
-from flagmega.ir.distributed_inference import broadcast_ir_type
-from flagmega.ir.distributed_type import (
-    SBPSplit, boxing_crossing_chip_axes, is_local_shard_subview, local_tensor_type,
+from flagmega.ir.core.model import DistributedType, IRType, Node, TensorType, TupleType
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpCostFactors,
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_elements,
 )
-from flagmega.ir.local_shard import chip_active_element_bounds
-from flagmega.ir.type_pattern import is_ir_type
+from flagmega.ir.types.dim_cost import shape_cost_elements
+from flagmega.ir.types.distributed_inference import broadcast_ir_type
+from flagmega.ir.types.distributed_type import (
+    SBPSplit,
+    boxing_crossing_chip_axes,
+    is_local_shard_subview,
+    local_tensor_type,
+)
+from flagmega.ir.types.local_shard import chip_active_element_bounds
+from flagmega.ir.types.type_pattern import is_ir_type
 
 
 @op_definition(
@@ -50,10 +62,6 @@ class Boxing(OpDefinition):
         return target
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        return cls.value.read(arguments)
-
-    @classmethod
     def materialize_numpy(cls, node, arguments, context):
         del node, context
         return cls.value.read(arguments)
@@ -65,11 +73,14 @@ class Boxing(OpDefinition):
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
-        source = cls.value.type_of(inputs)
-        return _boxing_factors(source, return_type)
+        return cls.estimate_cost(cls.value.type_of(inputs), return_type)
+
+    @staticmethod
+    def estimate_cost(source, target, *, dim_bindings=None):
+        return _boxing_factors(source, target, dim_bindings)
 
 
-def _boxing_factors(source, target):
+def _boxing_factors(source, target, dim_bindings):
     if source == target:
         return OpCostFactors()
     if not isinstance(source, (TensorType, DistributedType)) or not isinstance(target, (TensorType, DistributedType)):
@@ -77,9 +88,9 @@ def _boxing_factors(source, target):
     if isinstance(target, DistributedType) and target.partial is not None:
         return None
     if isinstance(target, TensorType) and isinstance(source, DistributedType):
-        return _boxing_factors(source, broadcast_ir_type(target, source.placement))
-    source_bounds = _chip_local_byte_bounds(source)
-    target_bytes = chip_local_bytes(target)
+        return _boxing_factors(source, broadcast_ir_type(target, source.placement), dim_bindings)
+    source_bounds = _chip_local_byte_bounds(source, dim_bindings)
+    target_bytes = chip_local_bytes(target, dim_bindings=dim_bindings)
     if source_bounds is None or target_bytes is None:
         return None
     smallest_source_bytes, source_bytes = source_bounds
@@ -102,9 +113,11 @@ def _boxing_factors(source, target):
         block_fan_in = prod(placement.hierarchy[axis] for axis in reduced if placement.is_physical_block_axis(axis))
         chip_fan_in = prod(placement.hierarchy[axis] for axis in reduced if axis in crossing)
         local = local_tensor_type(target)
-        size, count = tensor_nbytes(local), tensor_elements(local)
-        if size is None or count is None:
+        elements = shape_cost_elements(local.shape, dim_bindings)
+        if elements is None:
             return None
+        size = elements * local.dtype.itemsize
+        count = elements * getattr(local.dtype, "lane_count", 1)
         if not crossing:
             return OpCostFactors(
                 elementwise_operations=count * (block_fan_in - 1),
@@ -162,22 +175,27 @@ def _split_axes(value):
             for axis in policy.hierarchy_axes}
 
 
-def _chip_local_byte_bounds(value: IRType) -> tuple[int, int] | None:
+def _chip_local_byte_bounds(value: IRType, dim_bindings) -> tuple[int, int] | None:
+    tensor = value.tensor if isinstance(value, DistributedType) else value
+    if (dim_bindings is None and isinstance(tensor, TensorType)
+            and any(not axis.is_fixed for axis in tensor.shape)):
+        return None
     if isinstance(value, DistributedType):
-        bounds = chip_active_element_bounds(value)
+        bounds = chip_active_element_bounds(value, dim_bindings=dim_bindings)
         if bounds is not None:
             smallest, largest = bounds
             itemsize = value.tensor.dtype.itemsize
             return smallest * itemsize, largest * itemsize
     elif isinstance(value, TensorType):
-        size = tensor_nbytes(value)
-        if size is not None:
+        elements = shape_cost_elements(value.shape, dim_bindings)
+        if elements is not None:
+            size = elements * value.dtype.itemsize
             return size, size
     return None
 
 
-def chip_local_bytes(value: IRType) -> int | None:
-    bounds = _chip_local_byte_bounds(value)
+def chip_local_bytes(value: IRType, *, dim_bindings=None) -> int | None:
+    bounds = _chip_local_byte_bounds(value, dim_bindings)
     return None if bounds is None else bounds[1]
 
 
@@ -185,6 +203,8 @@ def chip_local_elements(value: IRType) -> int | None:
     if isinstance(value, TensorType):
         return tensor_elements(value)
     if isinstance(value, DistributedType):
+        if any(not axis.is_fixed for axis in value.tensor.shape):
+            return None
         bounds = chip_active_element_bounds(value)
         if bounds is not None:
             return bounds[1] * getattr(value.tensor.dtype, "lane_count", 1)
@@ -199,7 +219,7 @@ def _same_logical_type(lhs: IRType, rhs: IRType) -> bool:
             and len(lhs.fields) == len(rhs.fields)
             and all(
                 _same_logical_type(lhs_field, rhs_field)
-                for lhs_field, rhs_field in zip(lhs.fields, rhs.fields)
+                for lhs_field, rhs_field in zip(lhs.fields, rhs.fields, strict=True)
             )
         )
     lhs_tensor = lhs.tensor if isinstance(lhs, DistributedType) else lhs

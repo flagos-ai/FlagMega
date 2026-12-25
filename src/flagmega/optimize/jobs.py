@@ -15,7 +15,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
-import fcntl
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import json
 import os
 import re
@@ -26,8 +30,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any
 
 import flagmega
 from flagmega.optimize import clock, hook, resources
@@ -47,6 +53,7 @@ KILL_GRACE_SECONDS = 5.0
 UNLAUNCHED_GRACE_SECONDS = 60.0
 
 _JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_CODEX_THREAD_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _TERMINAL = ("succeeded", "failed", "cancelled")
 
 
@@ -63,6 +70,10 @@ def local_cache_dir(work_dir: str | Path) -> Path:
 
 def job_dir(work_dir: str | Path, job_id: str) -> Path:
     return jobs_root(work_dir) / job_id
+
+
+def valid_job_id(job_id: str) -> bool:
+    return bool(_JOB_ID.fullmatch(job_id))
 
 
 def done_path(work_dir: str | Path, job_id: str) -> Path:
@@ -101,6 +112,79 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     return document if isinstance(document, dict) else None
 
 
+def log_records(path: Path) -> Iterator[tuple[str, dict[str, Any] | None]]:
+    """Read JSONL events and plain lines without retaining an unbounded line."""
+
+    try:
+        stream = path.open(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    with stream:
+        limit = 256 * 1024
+        while line := stream.readline(limit):
+            if len(line) == limit and not line.endswith("\n"):
+                while rest := stream.readline(limit):
+                    if rest.endswith("\n"):
+                        break
+                yield line[:399] + "…", None
+                continue
+            line = line.strip()
+            if line:
+                try:
+                    value = json.loads(line) if line.startswith("{") else None
+                except (ValueError, RecursionError):
+                    value = None
+                yield line, value if isinstance(value, dict) else None
+
+
+def _thread_from_event(event: Mapping[str, Any]) -> str | None:
+    value = event.get("thread_id")
+    return value if (
+        event.get("type") == "thread.started" and isinstance(value, str) and _CODEX_THREAD_ID.fullmatch(value)
+    ) else None
+
+
+def codex_thread_id(directory: Path, done: Mapping[str, Any]) -> str | None:
+    value = done.get("codex_thread_id")
+    if isinstance(value, str) and _CODEX_THREAD_ID.fullmatch(value):
+        return value
+    return next((thread for _, event in log_records(directory / "log.txt")
+                 if event and (thread := _thread_from_event(event))), None)
+
+
+def _pin_codex_thread(directory: Path, done: dict[str, Any]) -> None:
+    if done.get("action") == "codex" and (thread := codex_thread_id(directory, done)):
+        done["codex_thread_id"] = thread
+
+
+def _resume_codex(work: Path, action: str, job_id: str) -> tuple[str, dict[str, Any]]:
+    if action != "codex":
+        raise TaskError("--resume-job requires a Codex job")
+    if not valid_job_id(job_id):
+        raise TaskError(f"invalid previous job id {job_id!r}")
+    directory = job_dir(work, job_id)
+    command = _read_json(directory / "command.json")
+    if not command or command.get("action") != "codex":
+        raise TaskError(f"previous job {job_id!r} is not a recorded Codex job")
+    thread = codex_thread_id(directory, _read_json(directory / "done.json") or {})
+    if not thread:
+        raise TaskError(f"previous Codex job {job_id!r} has no recorded thread_id")
+    return thread, command
+
+
+def _codex_argv(codex, root, directory, model, effort, sandbox, thread):
+    config = ["-m", model, "-c", f"model_reasoning_effort={effort}"]
+    output = ["--json", "-o", str(directory / "last.md")]
+    if thread:
+        # Resume reads the working directory from the worker, and takes sandbox
+        # settings as config overrides rather than exec's fresh-session flags.
+        config += ["-c", f"sandbox_mode={json.dumps(sandbox)}"]
+        if sandbox == "workspace-write":
+            config += ["-c", f"sandbox_workspace_write.writable_roots={json.dumps([str(directory)])}"]
+        return [codex, "exec", "resume", thread, *config, *output, "-"]
+    return [codex, "exec", "-C", str(root), *config, "-s", sandbox, "--add-dir", str(directory), *output]
+
+
 def _read_int(path: Path) -> int | None:
     try:
         return int(path.read_text(encoding="utf-8").strip())
@@ -112,7 +196,8 @@ def _read_int(path: Path) -> int | None:
 def _file_lock(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        if fcntl is not None:
+            fcntl.flock(handle, fcntl.LOCK_EX)
         yield
 
 
@@ -139,10 +224,8 @@ def start_ticks(pid: int) -> int | None:
 
 
 def _reap(pid: int) -> None:
-    try:
+    with contextlib.suppress(ChildProcessError, OSError):
         os.waitpid(pid, os.WNOHANG)
-    except (ChildProcessError, OSError):
-        pass
 
 
 def alive(pid: int, ticks: int | None = None) -> bool:
@@ -182,10 +265,8 @@ def _kill_group(pgid: int, grace: float = KILL_GRACE_SECONDS) -> None:
         except (ProcessLookupError, PermissionError):
             return
         time.sleep(0.05)
-    try:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pgid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
 
 
 def session_pid() -> int:
@@ -230,8 +311,8 @@ def prepare(
     prompt_file: str | Path | None = None,
     argv: Sequence[str] = (),
     worktree: str | Path | None = None,
-    model: str = DEFAULT_MODEL,
-    effort: str = DEFAULT_EFFORT,
+    model: str | None = None,
+    effort: str | None = None,
     sandbox: str | None = None,
     gpus: Sequence[Any] = (),
     gpu_count: int = 0,
@@ -239,17 +320,22 @@ def prepare(
     timeout: float | None = None,
     codex: str | None = None,
     job_id: str | None = None,
+    resume_job: str | None = None,
 ) -> str:
     """Validate, create the job directory, record the job, and return its id."""
 
     if action not in ACTIONS:
         raise TaskError(f"unknown job action {action!r}; use one of {', '.join(ACTIONS)}")
     work = Path(work_dir).resolve()
+    thread, previous = _resume_codex(work, action, resume_job) if resume_job is not None else (None, {})
+    worktree = worktree or previous.get("worktree")
+    model = model or previous.get("model") or DEFAULT_MODEL
+    effort = effort or previous.get("effort") or DEFAULT_EFFORT
     root = Path(worktree).expanduser().resolve() if worktree else work
     if not root.is_dir():
         raise TaskError(f"worktree {root} is not a directory")
     identifier = job_id or new_job_id()
-    if not _JOB_ID.match(identifier):
+    if not valid_job_id(identifier):
         raise TaskError(f"job id {identifier!r} must match {_JOB_ID.pattern}")
     if gpus and gpu_count:
         raise TaskError("pass explicit GPUs or a GPU count, not both")
@@ -297,25 +383,7 @@ def prepare(
             sandbox = os.environ.get("FLAGMEGA_CODEX_SANDBOX") or sandbox
     command: list[str] = [str(part) for part in argv]
     if action == "codex":
-        command = [
-            codex or codex_binary(),
-            "exec",
-            "-C",
-            str(root),
-            "-m",
-            model,
-            "-c",
-            f"model_reasoning_effort={effort}",
-            "-s",
-            sandbox,
-            # The job directory is where result.json goes; keep it writable
-            # when the job works in a separate worktree.
-            "--add-dir",
-            str(directory),
-            "--json",
-            "-o",
-            str(directory / "last.md"),
-        ]
+        command = _codex_argv(codex or codex_binary(), root, directory, model, effort, sandbox, thread)
 
     document = {
         "schema": JOB_SCHEMA,
@@ -334,6 +402,8 @@ def prepare(
         "timeout": timeout,
         "created_at": clock.utcnow(),
     }
+    if resume_job is not None:
+        document["resume_job"] = resume_job
     _write_json(directory / "command.json", document)
     return identifier
 
@@ -437,63 +507,67 @@ def prepare_worktrees(
         root.mkdir(parents=True, exist_ok=True)
         for name in ("artifacts", "figures"):
             (work / name).mkdir(exist_ok=True)
-        for index in range(slots):
-            slot = root / f"slot-{index}"
-            if not slot.exists() and not slot.is_symlink():
-                _git(repo, "worktree", "prune")
-                _git(repo, "worktree", "add", "--detach", str(slot), "HEAD")
-            elif (slot.is_symlink() or not (slot / ".git").is_file()
-                  or _git_path(slot, "--git-common-dir").resolve() != common_dir):
-                raise TaskError(f"{slot} is not a worktree of {repo}")
-            slot_work = slot / relative
-            if slot_work.resolve() != slot_work:
-                raise TaskError(f"{slot_work} must be a real directory")
-            slot_work.mkdir(parents=True, exist_ok=True)
-            if sync_dirty:
-                tracked_roots = _git(
-                    slot, "ls-tree", "--name-only", "HEAD", "--", "src", "tests"
-                )
-                if tracked_roots:
-                    paths = [os.fsdecode(path) for path in tracked_roots.splitlines()]
-                    _git(slot, "checkout", "-f", "-q", "HEAD", "--", *paths)
-                _git(slot, "clean", "-fdq", "--", "src", "tests")
-            for name in (hook.LOCAL_DIR_NAME, "artifacts", "figures", "prompts.json"):
-                _share_worktree_leaf(slot, work, relative, name)
-            for source in deleted:
-                relative_source = source.relative_to(repo)
-                target = slot / relative_source
-                if target.is_dir() and not target.is_symlink():
-                    shutil.rmtree(target)
-                else:
-                    target.unlink(missing_ok=True)
-                parent = target.parent
-                tree_root = slot / relative_source.parts[0]
-                while parent != tree_root and parent != slot:
-                    try:
-                        parent.rmdir()
-                    except OSError:
-                        break
-                    parent = parent.parent
-            for source in dirty:
-                target = slot / source.relative_to(repo)
-                if target.is_dir() and not target.is_symlink():
-                    shutil.rmtree(target)
-                parent = target.parent
-                while parent != slot and (parent.exists() or parent.is_symlink()):
-                    if parent.is_symlink() or not parent.is_dir():
-                        parent.unlink()
-                    parent = parent.parent
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if source.is_symlink() or target.is_symlink():
-                    target.unlink(missing_ok=True)
-                if source.is_symlink():
-                    target.symlink_to(source.readlink())
-                else:
-                    shutil.copy2(source, target)
-            prepared.append({"worktree": str(slot), "work_dir": str(slot_work)})
+        _prepare_worker_checkout(slots, root, repo, common_dir, relative, sync_dirty, work, deleted, dirty, prepared)
     except (OSError, ValueError) as error:
         raise TaskError(f"{work}: cannot prepare worktrees: {error}") from error
     return prepared
+
+
+def _prepare_worker_checkout(slots, root, repo, common_dir, relative, sync_dirty, work, deleted, dirty, prepared):
+    for index in range(slots):
+        slot = root / f"slot-{index}"
+        if not slot.exists() and not slot.is_symlink():
+            _git(repo, "worktree", "prune")
+            _git(repo, "worktree", "add", "--detach", str(slot), "HEAD")
+        elif (slot.is_symlink() or not (slot / ".git").is_file()
+              or _git_path(slot, "--git-common-dir").resolve() != common_dir):
+            raise TaskError(f"{slot} is not a worktree of {repo}")
+        slot_work = slot / relative
+        if slot_work.resolve() != slot_work:
+            raise TaskError(f"{slot_work} must be a real directory")
+        slot_work.mkdir(parents=True, exist_ok=True)
+        if sync_dirty:
+            tracked_roots = _git(
+                slot, "ls-tree", "--name-only", "HEAD", "--", "src", "tests"
+            )
+            if tracked_roots:
+                paths = [os.fsdecode(path) for path in tracked_roots.splitlines()]
+                _git(slot, "checkout", "-f", "-q", "HEAD", "--", *paths)
+            _git(slot, "clean", "-fdq", "--", "src", "tests")
+        for name in (hook.LOCAL_DIR_NAME, "artifacts", "figures", "prompts.json"):
+            _share_worktree_leaf(slot, work, relative, name)
+        for source in deleted:
+            relative_source = source.relative_to(repo)
+            target = slot / relative_source
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+            else:
+                target.unlink(missing_ok=True)
+            parent = target.parent
+            tree_root = slot / relative_source.parts[0]
+            while parent != tree_root and parent != slot:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
+                parent = parent.parent
+        for source in dirty:
+            target = slot / source.relative_to(repo)
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+            parent = target.parent
+            while parent != slot and (parent.exists() or parent.is_symlink()):
+                if parent.is_symlink() or not parent.is_dir():
+                    parent.unlink()
+                parent = parent.parent
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_symlink() or target.is_symlink():
+                target.unlink(missing_ok=True)
+            if source.is_symlink():
+                target.symlink_to(source.readlink())
+            else:
+                shutil.copy2(source, target)
+        prepared.append({"worktree": str(slot), "work_dir": str(slot_work)})
 
 
 def launch(work_dir: str | Path, job_id: str) -> int:
@@ -543,7 +617,8 @@ def _launch_worker(work: Path, job_id: str, directory: Path) -> int:
         )
         raise JobError(f"cannot launch job {job_id!r}: {error}") from error
     pid_path(work, job_id).write_text(f"{process.pid}\n", encoding="utf-8")
-    try:
+    # The worker may already have finished and recorded the job.
+    with suppress(OptimizeError):
         state_mod.apply_event(
             work,
             {
@@ -553,9 +628,6 @@ def _launch_worker(work: Path, job_id: str, directory: Path) -> int:
                 "start_ticks": start_ticks(process.pid),
             },
         )
-    except OptimizeError:
-        # The worker may already have finished and recorded the job.
-        pass
     return process.pid
 
 
@@ -567,7 +639,8 @@ def spawn(work_dir: str | Path, **kwargs: Any) -> str:
     return job_id
 
 
-def _task_device_model(work_dir: str | Path) -> str:
+def task_device(work_dir: str | Path) -> Mapping[str, Any]:
+    """Return the device from the frozen task or its state snapshot."""
     state = state_mod.load_state(work_dir)
     device = ((state or {}).get("policy") or {}).get("device") or {}
     if not device:
@@ -575,17 +648,19 @@ def _task_device_model(work_dir: str | Path) -> str:
             device = task_mod.load_frozen(work_dir).get("device") or {}
         except TaskError:
             device = {}
-    return str(device.get("model") or "")
+    return device
 
 
-def dispatch(work_dir: str | Path, spec: Mapping[str, Any]) -> dict[str, Any]:
+def dispatch(work_dir: str | Path, spec: Mapping[str, Any], *, resume_job: str | None = None) -> dict[str, Any]:
     """Prepare and launch a job from a mapping; return its recorded job."""
 
     action = str(spec.get("kind") or spec.get("action") or "codex")
     if action not in ACTIONS:
         raise TaskError(f"unknown job kind {action!r}; use one of {', '.join(ACTIONS)}")
 
-    model = _task_device_model(work_dir)
+    task_hardware = task_device(work_dir)
+    model = str(task_hardware.get("model") or "")
+    vendor = task_hardware.get("vendor")
     selection = spec.get("gpu")
     count = int(spec.get("gpus") or 0)
     explicit: list[dict[str, Any]] = []
@@ -594,7 +669,7 @@ def dispatch(work_dir: str | Path, spec: Mapping[str, Any]) -> dict[str, Any]:
         gpu_count = max(count, 1)
         # Fail fast when the host can never satisfy the request; the worker
         # still waits for the cards to become free.
-        detected = resources.detect_devices()
+        detected = resources.detect_devices(vendor=vendor)
         matching = [device for device in detected if resources.matches_model(device, model)]
         if not matching:
             raise ResourceError(f"no detected GPU matches the task device {model!r}")
@@ -607,7 +682,7 @@ def dispatch(work_dir: str | Path, spec: Mapping[str, Any]) -> dict[str, Any]:
             index = int(str(selection))
         except ValueError as error:
             raise TaskError(f"--gpu must be an index or 'auto', not {selection!r}") from error
-        devices = {device["index"]: device for device in resources.detect_devices()}
+        devices = {device["index"]: device for device in resources.detect_devices(vendor=vendor)}
         if index not in devices:
             raise ResourceError(f"GPU {index} is not present")
         if not resources.matches_model(devices[index], model):
@@ -629,6 +704,7 @@ def dispatch(work_dir: str | Path, spec: Mapping[str, Any]) -> dict[str, Any]:
         "gpu_model": model,
         "timeout": spec.get("timeout_s"),
         "job_id": spec.get("id"),
+        "resume_job": resume_job if resume_job is not None else spec.get("resume_job"),
     }
     if spec.get("model"):
         options["model"] = str(spec["model"])
@@ -648,7 +724,7 @@ def dispatch(work_dir: str | Path, spec: Mapping[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # worker
 
-def _wait_leases(document: Mapping[str, Any], job_id: str) -> list[resources.Lease]:
+def _wait_leases(document: Mapping[str, Any], job_id: str, *, vendor: str | None = None) -> list[resources.Lease]:
     """Lease the requested cards, waiting up to the job's lease budget."""
 
     timeout = document.get("timeout")
@@ -658,6 +734,11 @@ def _wait_leases(document: Mapping[str, Any], job_id: str) -> list[resources.Lea
     count = int(document.get("gpu_count") or 0)
     model = str(document.get("gpu_model") or "")
 
+    pool = [] if explicit else sorted(
+        (device for device in resources.detect_devices(vendor=vendor)
+         if resources.matches_model(device, model)),
+        key=lambda device: device["index"],
+    )
     while True:
         leases: list[resources.Lease] = []
         if explicit:
@@ -669,12 +750,7 @@ def _wait_leases(document: Mapping[str, Any], job_id: str) -> list[resources.Lea
             if len(leases) == len(explicit):
                 return leases
         else:
-            pool = [
-                device
-                for device in resources.detect_devices()
-                if resources.matches_model(device, model)
-            ]
-            for device in sorted(pool, key=lambda item: item["index"]):
+            for device in pool:
                 if len(leases) == count:
                     break
                 lease = resources.try_lease(device, job=job_id)
@@ -775,28 +851,11 @@ def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
         waited = 0.0
         if needs_gpu:
             started_wait = time.monotonic()
-            leases = _wait_leases(document, job_id)
+            vendor = task_device(work).get("vendor")
+            leases = _wait_leases(document, job_id, vendor=vendor)
             waited = time.monotonic() - started_wait
             devices = [dict(lease.device) for lease in leases]
-        environment = worker_environment(document.get("worktree"))
-        environment["FLAGMEGA_JOB_ID"] = job_id
-        environment["FLAGMEGA_JOB_DIR"] = str(directory)
-        environment["FLAGMEGA_WORK_DIR"] = str(work)
-        task_mod.ignore_local_dir(work)
-        cache = local_cache_dir(work)
-        for name in ("rdata-cache", "triton-seed", "integrity"):
-            (cache / name).mkdir(parents=True, exist_ok=True)
-        environment.setdefault("FLAGMEGA_OPT_CACHE_DIR", str(cache))
-        environment.setdefault("FLAGMEGA_OPT_RDATA_CACHE_DIR", str(cache / "rdata-cache"))
-        environment.setdefault("FLAGMEGA_OPT_TRITON_SEED_DIR", str(cache / "triton-seed"))
-        environment.setdefault("TRITON_CACHE_DIR", str(directory / "triton-cache"))
-        cwd = Path(document["worktree"])
-        seed = environment["FLAGMEGA_OPT_TRITON_SEED_DIR"]
-        triton = environment["TRITON_CACHE_DIR"]
-        cache_paths = ((cwd / seed).resolve(), (cwd / triton).resolve()) if seed and triton else None
-        if leases:
-            environment["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-            environment["CUDA_VISIBLE_DEVICES"] = _visible_devices(leases)
+        environment, cwd, cache_paths = _prepare_job_environment(work, leases, document, job_id, directory)
         prompt = Path(str(document.get("prompt") or ""))
         if action == "codex" and prompt.is_file():
             stdin = prompt.open("rb")
@@ -860,27 +919,7 @@ def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
             lease.release()
 
     result_path = directory / "result.json"
-    result_ok: bool | None = None
-    if result_path.is_file():
-        try:
-            result = json.loads(result_path.read_text(encoding="utf-8"))
-            if not isinstance(result, dict):
-                raise ValueError("result.json must be a JSON object")
-            reported = result.get("status")
-            if action == "codex" and reported != "succeeded":
-                raise ValueError(f"a codex result.json must report \"status\": \"succeeded\", not {reported!r}")
-            if reported in ("failed", "cancelled") and status == "succeeded":
-                status = "failed"
-                error = f"the job reported {reported!r} in result.json"
-            result_ok = True
-        except (OSError, json.JSONDecodeError, ValueError) as exception:
-            result_ok = False
-            if status == "succeeded":
-                status = "failed"
-                error = f"invalid result.json: {exception}"
-    elif action == "codex" and status == "succeeded":
-        status = "failed"
-        error = "the codex job did not write result.json"
+    status, error, result_ok = _read_completed_job_result(result_path, action, status, error)
 
     last_message = ""
     last_path = directory / "last.md"
@@ -901,11 +940,16 @@ def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
         "started_at": started,
         "finished_at": clock.utcnow(),
     }
+    return _commit_job_done_record(lifecycle_lock, work, job_id, done)
+
+
+def _commit_job_done_record(lifecycle_lock, work, job_id, done):
     with _file_lock(lifecycle_lock):
         existing = read_done(work, job_id)
         if existing is not None and existing["status"] == "cancelled":
             _ingest(work, job_id, existing)
             return existing
+        _pin_codex_thread(job_dir(work, job_id), done)
         _write_json(done_path(work, job_id), done)
         if not _ingest(work, job_id, done):
             record = ((state_mod.load_state(work) or {}).get("jobs") or {}).get(job_id) or {}
@@ -913,6 +957,59 @@ def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
                 done["state_error"] = "could not record job_finished"
                 _write_json(done_path(work, job_id), done)
     return done
+
+
+def _prepare_job_environment(work, leases, document, job_id, directory):
+    environment = worker_environment(document.get("worktree"))
+    environment["FLAGMEGA_JOB_ID"] = job_id
+    environment["FLAGMEGA_JOB_DIR"] = str(directory)
+    environment["FLAGMEGA_WORK_DIR"] = str(work)
+    task_mod.ignore_local_dir(work)
+    cache = local_cache_dir(work)
+    for name in ("rdata-cache", "triton-seed", "integrity"):
+        (cache / name).mkdir(parents=True, exist_ok=True)
+    environment.setdefault("FLAGMEGA_OPT_CACHE_DIR", str(cache))
+    environment.setdefault("FLAGMEGA_OPT_RDATA_CACHE_DIR", str(cache / "rdata-cache"))
+    environment.setdefault("FLAGMEGA_OPT_TRITON_SEED_DIR", str(cache / "triton-seed"))
+    environment.setdefault("TRITON_CACHE_DIR", str(directory / "triton-cache"))
+    cwd = Path(document["worktree"])
+    seed = environment["FLAGMEGA_OPT_TRITON_SEED_DIR"]
+    triton = environment["TRITON_CACHE_DIR"]
+    cache_paths = ((cwd / seed).resolve(), (cwd / triton).resolve()) if seed and triton else None
+    if leases and any(lease.device.get("vendor") == "ascend" for lease in leases):
+        if any(lease.device.get("vendor") != "ascend" for lease in leases):
+            raise ResourceError("A job cannot combine Ascend and CUDA device leases.")
+        environment.pop("CUDA_VISIBLE_DEVICES", None)
+        environment["ASCEND_RT_VISIBLE_DEVICES"] = ",".join(str(lease.index) for lease in leases)
+    elif leases:
+        environment["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        environment["CUDA_VISIBLE_DEVICES"] = _visible_devices(leases)
+    return environment, cwd, cache_paths
+
+
+def _read_completed_job_result(result_path, action, status, error):
+    result_ok = None
+    if result_path.is_file():
+        try:
+            result = json.loads(result_path.read_text(encoding="utf-8"))
+            if not isinstance(result, dict):
+                raise ValueError("result.json must be a JSON object")
+            reported = result.get("status")
+            if action == "codex" and reported != "succeeded":
+                raise ValueError(f"a codex result.json must report \"status\": \"succeeded\", not {reported!r}")
+            if reported in ("failed", "cancelled") and status == "succeeded":
+                status = "failed"
+                error = f"the job reported {reported!r} in result.json"
+            result_ok = True
+        except (OSError, json.JSONDecodeError, ValueError) as exception:
+            result_ok = False
+            if status == "succeeded":
+                status = "failed"
+                error = f"invalid result.json: {exception}"
+    elif action == "codex" and status == "succeeded":
+        status = "failed"
+        error = "the codex job did not write result.json"
+    return status, error, result_ok
 
 
 # ---------------------------------------------------------------------------
@@ -1006,6 +1103,7 @@ def cancel(
                 "started_at": str(record.get("started_at") or clock.utcnow()),
                 "finished_at": clock.utcnow(),
             }
+            _pin_codex_thread(job_dir(work, job_id), done)
             _write_json(done_path(work, job_id), done)
 
     if worker_alive and worker_pid is not None:
@@ -1076,11 +1174,13 @@ def reconcile(work_dir: str | Path, ids: Sequence[str] | None = None) -> list[st
                     done = {
                         "schema": DONE_SCHEMA,
                         "job_id": job_id,
+                        "action": str(record.get("action") or "command"),
                         "status": "failed",
                         "exit_code": None,
                         "error": reason,
                         "finished_at": clock.utcnow(),
                     }
+                    _pin_codex_thread(job_dir(work, job_id), done)
                     _write_json(done_path(work, job_id), done)
         if _ingest(work, job_id, done):
             ended.append(job_id)

@@ -19,10 +19,10 @@ from dataclasses import replace
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, Placement
-from flagmega.passes.auto_distributed.operation_cost import DistributedOperationCostModel
-from flagmega.passes.auto_distributed.realization import SameChipParameterViewReshardRealizationPolicy
-from flagmega.passes.auto_distributed.reshard_cost import DistributedReshardCostModel
-from flagmega.targets.ftt_options import FttTargetOptions
+from flagmega.passes.distributed.cost.operation_cost import DistributedOperationCostModel
+from flagmega.passes.distributed.materialize.realization import SameChipParameterViewReshardRealizationPolicy
+from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.targets.ftt.options import FttTargetOptions
 from flagmega.targets.hcu.capability import HcuCapability
 from flagmega.targets.nvidia.launch import sm90_launch_parameters as _placeholder_launch_parameters
 from flagmega.targets.nvidia.memory import sm90_bufferization_options as _placeholder_bufferization_options
@@ -30,8 +30,8 @@ from flagmega.targets.nvidia.package import sm90_codegen_package_plan as _placeh
 from flagmega.targets.nvidia.shared_layout import verify_shared_workspaces
 from flagmega.targets.nvidia.verifier import verify_sm90_module as _placeholder_verify_module
 from flagmega.targets.nvidia.workspaces import attach_workspace_requirements
-from flagmega.targets.selection import CapabilitySelectionPolicy
-from flagmega.targets.topology import DeviceTopologyProfile, bound_transfer_pipeline_to_shared_memory
+from flagmega.targets.core.selection import CapabilitySelectionPolicy
+from flagmega.targets.core.topology import DeviceTopologyProfile, bound_transfer_pipeline_to_shared_memory
 
 # AMD-style warp cap: 4 * wave64 = 256 threads / CTA.
 _MAX_WARPS = 4
@@ -107,7 +107,7 @@ def _admit(impl, capability: HcuCapability) -> bool:
 def hcu_portable_triton_implementation_model(capability: HcuCapability | None = None):
     """Ordinary-decode portable catalog admitted by ``HcuCapability``."""
 
-    from flagmega.targets.nvidia.machine import _ordinary_portable_model
+    from flagmega.codegen.triton.catalogs.platforms.nvidia.common import _ordinary_portable_model
 
     capability = capability or HcuCapability()
     base = _ordinary_portable_model()

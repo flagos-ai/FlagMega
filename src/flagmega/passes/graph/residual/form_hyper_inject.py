@@ -5,10 +5,9 @@
 from collections import Counter, defaultdict
 from dataclasses import replace
 
-from flagmega.ir import DType, DimConst, TensorType, tensor_type, verify_module
+from flagmega.ir import DimConst, DType, TensorType, tensor_type, verify_module
 from flagmega.ir.ops.tensors.slice import Slice
-from flagmega.rules.neutral._utility import make_node
-
+from flagmega.rules.neutral.helpers.utility import make_node
 
 _GATE_CONSTANTS = {"builtin.const_asset", "builtin.scalar_const", "builtin.splat_const"}
 _GATE_PRODUCERS = _GATE_CONSTANTS | {
@@ -68,28 +67,32 @@ def hoist_gated_projection_gates(module):
     return verify_module(replace(module, nodes=scheduled))
 
 
-def _gated_segments(concat, nodes, uses):
+def _plain(node, op):
+    return node.op == op and node.effect.is_pure and not (node.attrs.get("pre_ops") or node.attrs.get("post_ops"))
+
+
+def match_gated_segments(concat, nodes, uses):
     gates = len(concat.inputs)
-    if concat.op != "tensors.concat" or gates < 2 or concat.attrs["axis"] not in (-1, 1):
+    if not _plain(concat, "tensors.concat") or gates < 2 or concat.attrs["axis"] not in (-1, 1):
         return None
     value = gate = None
     chain = set()
     for index, segment in enumerate(concat.inputs):
         mul = nodes[segment]
-        if mul.op != "math.mul":
+        if not _plain(mul, "math.mul"):
             return None
         for value_id, broadcast_id in (mul.inputs, mul.inputs[::-1]):
             broadcast = nodes[broadcast_id]
-            if broadcast.op != "tensors.broadcast_to":
+            if not _plain(broadcast, "tensors.broadcast_to"):
                 continue
             sliced = nodes[broadcast.inputs[0]]
-            if sliced.op != "tensors.slice":
+            if not _plain(sliced, "tensors.slice"):
                 continue
             gate_node = nodes[sliced.inputs[0]]
             value_node = nodes[value_id]
             if (not isinstance(value_node.type, TensorType) or value_node.type.dtype != DType.FLOAT32
-                    or value_node.type.rank != 2 or not value_node.type.shape[0].is_fixed
-                    or value_node.type.shape[0].fixed_value < 1
+                    or value_node.type.rank != 2 or value_node.type.shape[0].minimum is None
+                    or value_node.type.shape[0].minimum < 1
                     or value_node.type != broadcast.type
                     or not isinstance(gate_node.type, TensorType) or gate_node.type.dtype != DType.FLOAT32
                     or gate_node.type.shape != (value_node.type.shape[0], DimConst(gates))
@@ -116,7 +119,10 @@ def _iq4_projection(node):
 
 
 def form_hyper_inject(module):
-    if module.stage not in {"decomposed", "iq4_q8_prepared"}:
+    if module.stage not in {
+        "decomposed", "dense_routing_formed", "iq4_q8_prepared",
+        "dense_linear_formed", "routed_expert_banks_fused",
+    }:
         return module
     nodes = module.node_map
     users = defaultdict(list)
@@ -126,34 +132,7 @@ def form_hyper_inject(module):
         for source in node.inputs:
             users[source].append(node)
     replacements, removed, aliases = {}, set(), {}
-    for concat in module.nodes:
-        if concat.id in removed:
-            continue
-        matched = _gated_segments(concat, nodes, uses)
-        if matched is None:
-            continue
-        value, gate, chain = matched
-        metadata = {"formed_by": "FormHyperInject"}
-        if (len(concat.inputs) == 4 and value.type.shape[0].fixed_value == 1
-                and _iq4_projection(value) and uses[value.id] == len(concat.inputs)):
-            projection = make_node(
-                "nn.gated_block_scaled_matmul", value.id, tuple(nodes[i] for i in value.inputs) + (gate,),
-                value.attrs, {**value.metadata, **metadata},
-            )
-            # The concat position follows the gate and all projection operands.
-            # A gate that depends on the projection would add another use.
-            replacements[concat.id] = (projection,)
-            aliases[concat.id] = value.id
-            removed.update((*chain, value.id))
-        elif uses[concat.id] == 1 and users[concat.id] and users[concat.id][0].op == "math.add":
-            add = users[concat.id][0]
-            streams = next((nodes[i] for i in add.inputs if i != concat.id), None)
-            if streams is None or streams.type != concat.type:
-                continue
-            replacements[add.id] = (make_node(
-                "nn.hyper_inject", add.id, (streams, value, gate), {}, {**add.metadata, **metadata},
-            ),)
-            removed.update((*chain, concat.id))
+    _match_hyper_inject_concats(module, removed, nodes, uses, replacements, aliases, users)
 
     for view in module.nodes:
         if view.op != "tensors.reshape" or view.id in removed:
@@ -167,9 +146,9 @@ def form_hyper_inject(module):
         if not isinstance(value.type, TensorType) or value.type.rank != 2:
             continue
         tokens, width = value.type.shape
-        if not all(dim.is_fixed for dim in (tokens, width)):
+        if tokens.minimum is None or tokens.minimum < 1 or not width.is_fixed:
             continue
-        tokens, width = tokens.fixed_value, width.fixed_value
+        tokens, width = tokens.value if tokens.is_fixed else tokens, width.fixed_value
         if view.type.shape != tensor_type(value.type.dtype, (tokens, gates, width)).shape:
             continue
         expanded = make_node("tensors.reshape", concat.id, (value,), {"shape": (tokens, 1, width)}, concat.metadata)
@@ -190,3 +169,34 @@ def form_hyper_inject(module):
     functions = tuple(replace(fn, outputs=tuple(aliases.get(i, i) for i in fn.outputs)) for fn in module.functions)
     formed = verify_module(replace(module, nodes=tuple(rewritten), functions=functions))
     return hoist_gated_projection_gates(formed)
+
+
+def _match_hyper_inject_concats(module, removed, nodes, uses, replacements, aliases, users):
+    for concat in module.nodes:
+        if concat.id in removed:
+            continue
+        matched = match_gated_segments(concat, nodes, uses)
+        if matched is None:
+            continue
+        value, gate, chain = matched
+        metadata = {"formed_by": "FormHyperInject"}
+        if (len(concat.inputs) == 4 and value.type.shape[0].value == 1
+                and _iq4_projection(value) and uses[value.id] == len(concat.inputs)):
+            projection = make_node(
+                "nn.gated_block_scaled_matmul", value.id, tuple(nodes[i] for i in value.inputs) + (gate,),
+                value.attrs, {**value.metadata, **metadata},
+            )
+            # The concat position follows the gate and all projection operands.
+            # A gate that depends on the projection would add another use.
+            replacements[concat.id] = (projection,)
+            aliases[concat.id] = value.id
+            removed.update((*chain, value.id))
+        elif uses[concat.id] == 1 and users[concat.id] and users[concat.id][0].op == "math.add":
+            add = users[concat.id][0]
+            streams = next((nodes[i] for i in add.inputs if i != concat.id), None)
+            if streams is None or streams.type != concat.type:
+                continue
+            replacements[add.id] = (make_node(
+                "nn.hyper_inject", add.id, (streams, value, gate), {}, {**add.metadata, **metadata},
+            ),)
+            removed.update((*chain, concat.id))

@@ -8,8 +8,8 @@ import pytest
 import torch
 
 from flagmega.importer import importer_registry
-from flagmega.importer.checkpoint import MemoryCheckpoint, TensorInfo
-from flagmega.importer.llama3 import (
+from flagmega.importer.core.checkpoint import MemoryCheckpoint, TensorInfo
+from flagmega.importer.models.llama3.importer import (
     Llama3LayerConfig,
     Llama3LayerImporter,
     Llama3ModelImporter,
@@ -74,7 +74,7 @@ def _checkpoint(config):
 def test_registry_resolves_llama():
     spec = importer_registry.resolve(_config(), full_model=True)
     assert spec.name == "llama3"
-    assert spec.execution_modes == frozenset({"decode-1", "prefill"})
+    assert spec.import_model is not None
 
 
 def test_model_import_has_no_qk_norm_and_pins_scaled_rotary():

@@ -22,9 +22,10 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from flagmega.optimize.errors import StateError
 from flagmega.optimize.render import swimlane
@@ -144,6 +145,7 @@ def build_document(
     kernel: str,
     programs: Sequence[str],
     invocation: str | None = None,
+    step_label: str = "decode step",
 ) -> dict[str, Any]:
     """Rebase one recorded step onto the launches of ``programs``.
 
@@ -153,7 +155,7 @@ def build_document(
     timeline is the kernel's own share of the step.
     """
 
-    from flagmega.runtime.graph_trace import normalize_trace
+    from flagmega.runtime.profiling.graph_trace import normalize_trace
 
     trace = normalize_trace(trace, error_cls=StateError)
     kernel = _nonempty(kernel, "kernel")
@@ -210,7 +212,7 @@ def build_document(
         "schema": KERNEL_TRACE_SCHEMA,
         "schema_version": 1,
         "synthetic": False,
-        "title": f"Kernel {kernel}: program lifetimes over one decode step",
+        "title": f"Kernel {kernel}: program lifetimes over one {step_label}",
         "kernel": kernel,
         "programs": names,
         "artifact": _artifact(trace["artifact"], "kernel trace.artifact"),
@@ -223,7 +225,7 @@ def build_document(
             {
                 "label": kernel,
                 "invocation": invocation,
-                "scope": "one decode step, device timeline",
+                "scope": f"one {step_label}, device timeline",
                 "timebase": {**clock, "alignment": "validated_common"},
                 "lanes": lanes,
             }
@@ -471,11 +473,12 @@ def capture(
     artifact: str | Path,
     inputs: Sequence[str | Path],
     output: str | Path | None = None,
-    device: str = "cuda:0",
+    device: str | None = None,
     warmup: int = DEFAULT_WARMUP,
     job_id: str | None = None,
     job_dir: str | Path | None = None,
     invocation: str | None = None,
+    step_label: str = "decode step",
     now: str | None = None,
     backend: Any = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -520,9 +523,10 @@ def capture(
     input_paths = [Path(path) for path in inputs]
     _require(bool(input_paths), "kernel trace capture needs at least one --input tensor")
 
-    if backend is None:
-        from flagmega.optimize.profile import _TorchBackend
+    from flagmega.optimize.profile import _TorchBackend, capture_device
 
+    device = capture_device(device)
+    if backend is None:
         backend = _TorchBackend(device)
     runner = backend.runner(artifact_directory, tuple(str(path) for path in input_paths), device)
     recorder: Any = None
@@ -532,7 +536,7 @@ def capture(
             runner.step()
         backend.synchronize()
 
-        from flagmega.runtime import graph_trace as graph_trace_mod
+        from flagmega.runtime.profiling import graph_trace as graph_trace_mod
 
         recorder = graph_trace_mod.GraphTrace(backend.graph_clock())
         with recorder:

@@ -5,9 +5,10 @@
 from collections import defaultdict
 from dataclasses import replace
 
+from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, IRModule, Node, TensorType, get_definition, verify_module
-from flagmega.ir.axis import normalize_axis
-from flagmega.passes.functions.graph import function_nodes
+from flagmega.ir.core.graph_walk import function_nodes
+from flagmega.ir.types.axis import normalize_axis
 from flagmega.rules.rewriter import DataflowRewriter
 
 
@@ -30,7 +31,40 @@ def _source_metadata(node):
     return {"source_location": location} if location is not None else {}
 
 
+def _recover_rows_projection(logits, softmax, nodes, private_to):
+    """A multi-token step's router: T rows of the decode projection, one matmul."""
+    shape = _fp32_shape(logits)
+    if (logits.op != "math.reduce_sum" or len(shape) != 2 or shape[0] < 2 or shape[1] <= 1
+            or logits.attrs["axes"] not in ((-1,), (2,)) or logits.attrs["keep_dims"]
+            or not private_to(logits, softmax)):
+        return logits
+    tokens, experts = shape
+    product = nodes[logits.inputs[0]]
+    if product.op != "math.mul" or not private_to(product, logits):
+        return logits
+    lhs, rhs = (nodes[value] for value in product.inputs)
+    for repeated, spread in ((lhs, rhs), (rhs, lhs)):
+        if (repeated.op != "tensors.broadcast_to" or spread.op != "tensors.broadcast_to"
+                or not private_to(repeated, product) or not private_to(spread, product)):
+            continue
+        view, weight = nodes[repeated.inputs[0]], nodes[spread.inputs[0]]
+        if view.op != "tensors.reshape" or weight.op == "tensors.cast" or not private_to(view, repeated):
+            continue
+        activation = nodes[view.inputs[0]]
+        act_shape = _fp32_shape(activation)
+        if len(act_shape) != 2 or act_shape[0] != tokens:
+            continue
+        width = act_shape[1]
+        if (_fp32_shape(view) == (tokens, 1, width) and _fp32_shape(weight) == (experts, width)
+                and _fp32_shape(repeated) == _fp32_shape(spread) == (tokens, experts, width)):
+            return _call("math.matmul", logits.id, (activation, weight),
+                         metadata=_source_metadata(logits), transpose_b=True, output_data_type="float32")
+    return logits
+
+
 def _recover_projection(logits, softmax, nodes, private_to):
+    if logits.op == "math.reduce_sum":
+        return _recover_rows_projection(logits, softmax, nodes, private_to)
     shape = _fp32_shape(logits)
     if (logits.op != "tensors.reshape" or len(shape) != 2 or shape[0] != 1 or shape[1] <= 1
             or not private_to(logits, softmax)):
@@ -76,7 +110,23 @@ def _renormalized(scores, users, nodes, protected, private_to):
     return None
 
 
-def form_dense_routing(module: IRModule) -> IRModule:
+def _prefill_router_projection(logits, nodes):
+    attrs = logits.attrs
+    if (logits.op != "math.matmul" or logits.type.rank != 2 or logits.type.shape[0].is_fixed
+            or attrs.get("transpose_a") or not attrs.get("transpose_b") or attrs.get("round_product")
+            or attrs.get("pre_ops") or attrs.get("post_ops") or attrs.get("reduction_order", "relaxed") != "relaxed"):
+        return logits
+    activation, weight = (nodes[value] for value in logits.inputs)
+    if weight.op == "tensors.cast" and weight.attrs["dtype"] == "float32" and not weight.attrs.get("post_ops"):
+        weight = nodes[weight.inputs[0]]
+    try:
+        projection = _call("nn.fp32_router_logits", logits.id, (activation, weight), metadata=logits.metadata)
+    except IRSchemaError:
+        return logits
+    return projection if projection.type == logits.type else logits
+
+
+def form_dense_routing(module: IRModule, *, prefill_router=False) -> IRModule:
     nodes = module.node_map
     protected = {value for fn in module.functions for value in (*fn.parameters, *fn.outputs)}
     users = defaultdict(list)
@@ -115,6 +165,8 @@ def form_dense_routing(module: IRModule) -> IRModule:
                           if len(scores) == 1 else None)
             original = nodes[softmax.inputs[0]]
             logits = _recover_projection(original, softmax, nodes, private_to)
+            if prefill_router:
+                logits = _prefill_router_projection(logits, nodes)
             if logits is not original:
                 replacements[logits.id] = logits
             none_id = f"{top.id}_routing_bias"

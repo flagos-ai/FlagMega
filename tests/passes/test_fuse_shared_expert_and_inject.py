@@ -9,8 +9,8 @@ from flagmega.artifacts import write_artifact
 from flagmega.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.ir.execution_mesh import ExecutionMesh, node_execution_mesh
-from flagmega.passes.auto_distributed.independent_task_domain import apply_independent_task_domains
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, node_execution_mesh
+from flagmega.passes.distributed.search.independent_task_domain import apply_independent_task_domains
 from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
 from flagmega.selection import apply_plan, override_plan
 from flagmega.stages import _prepare_distribution
@@ -18,7 +18,7 @@ from flagmega.targets import NvidiaSm90Target
 from tests.codegen.triton.kernels.block_fp8.test_dequantized_runtime import _require_sm90, _run
 
 
-def _layer(encoding, *, scaled=False, matmul=False, expanded_silu=False):
+def _layer(encoding, *, scaled=False, matmul=False, expanded_silu=False, router=False):
     class Layer(ir.Module):
         def forward(self):
             inputs = []
@@ -46,8 +46,10 @@ def _layer(encoding, *, scaled=False, matmul=False, expanded_silu=False):
                          if expanded_silu else ir.F.math.silu(gate))
             intermediate = ir.F.math.mul(up, activated, name="swiglu")
             down = project("down", intermediate, 2048, 512, encoding)
-            shared_weight = arg("shared_weight", (1, 2048))
-            if matmul:
+            shared_weight = arg("shared_weight", (1, 2048), "bfloat16" if router else "float32")
+            if router:
+                logit = ir.F.nn.fp32_router_logits(x, shared_weight)
+            elif matmul:
                 logit = ir.F.math.matmul(x, shared_weight, transpose_b=True)
             else:
                 expanded = ir.F.tensors.broadcast_to(x, shape=(1, 2048))
@@ -68,6 +70,14 @@ def _layer(encoding, *, scaled=False, matmul=False, expanded_silu=False):
             self.function("main", tuple(inputs), (output,))
 
     return Layer(dialect="high_level", stage="decomposed", entry="main").build()
+
+
+def test_bf16_router_weight_fuses_without_a_cast():
+    graph = fuse_shared_expert_and_inject(_layer("IQ4_XS", router=True))
+    output = graph.node_map["output"]
+    assert output.op == "nn.gated_residual_inject"
+    assert output.inputs[2] == "shared_weight"
+    assert graph.node_map["shared_weight"].type.dtype == ir.DType.BFLOAT16
 
 
 def _values(graph, encoding):
@@ -108,7 +118,7 @@ def test_fusion_matches_evaluator_exactly(scaled, matmul, expanded_silu):
 @pytest.mark.parametrize("encoding", ["IQ4_XS", "Q5_K"])
 def test_short_projection_needs_ordinary_producer_and_consumer(encoding):
     from dataclasses import replace
-    from flagmega.ir.execution_mesh import with_execution_mesh
+    from flagmega.ir.schemas.execution_mesh import with_execution_mesh
 
     target = NvidiaSm90Target()
     graph = _layer(encoding)

@@ -24,7 +24,8 @@ from .conftest import FAKE_DIGEST, record_profile_job
 def _make_exec_artifact(directory: Path, *, tag: str = "v1") -> tuple[Path, str]:
     directory.mkdir(parents=True, exist_ok=True)
     manifest = {
-        "schema": "flagmega.artifact/v1",
+        "schema": "flagmega.artifact/v2",
+        "flagmega_artifact_version": 2,
         "target": "nvidia-sm120",
         "tag": tag,
     }
@@ -72,6 +73,8 @@ def test_done_phase_accepts_final_best_profile_and_gates_closure(harness, capsys
     h.advance("INTEGRATE")
     h.apply({
         "type": "record_artifact",
+        "generalization": {"ok": True, "summary": "ok"},
+        "architecture": {"ok": True, "summary": "ok"},
         "path": str(art2),
         "artifact_sha256": sha2,
         "verify_exit_code": 0,
@@ -173,6 +176,71 @@ def test_done_phase_accepts_final_best_profile_and_gates_closure(harness, capsys
     assert "changed since" in next(c for c in drifted_gate["checks"] if c["id"] == "report")["detail"]
     assert "opt report" in brief_mod.build(h.work)["next"]
     assert FAKE_DIGEST
+
+
+def test_done_phase_accepts_best_profile_when_top_is_within_noise_band(harness, capsys) -> None:
+    h = harness(
+        goal={"target": 100.0},
+        stop={"target_metric": 100.0},
+        budgets={"noise_pct": 2.0, "max_big_loops": 3},
+    )
+    art1, sha1 = h.work / "artifact", FAKE_DIGEST
+    art2, sha2 = _make_exec_artifact(h.work / ".local_builds" / "g002", tag="g002")
+    art3, sha3 = _make_exec_artifact(h.work / ".local_builds" / "g003", tag="g003")
+
+    h.baseline()
+    h.sota_e2e()
+    h.begin()
+    h.loop(value=38.0)
+    h.close("s1_pass")
+
+    def run_s2_loop(source, build, kernel, value, outcome):
+        profile_art, profile_sha = source
+        artifact, digest = build
+        h.start()
+        h.profile(hotspots=[kernel], artifact_path=str(profile_art), artifact_sha256=profile_sha)
+        h.advance("GRAPH_PLAN")
+        h.analysis(artifact_sha256=profile_sha)
+        h.plan([h.plan_kernel(kernel, no_sota=True)])
+        h.advance("KERNEL_LOOPS")
+        h.kernel_result(kernel, 0.5)
+        h.integrate()
+        h.apply({
+            "type": "record_artifact",
+            "generalization": {"ok": True, "summary": "ok"},
+            "architecture": {"ok": True, "summary": "ok"},
+            "path": str(artifact),
+            "artifact_sha256": digest,
+            "verify_exit_code": 0,
+            "verified": True,
+        })
+        h.analysis(artifact_sha256=digest)
+        h.advance("VERIFY_MEASURE")
+        h.candidate(value, artifact_sha256=digest)
+        h.advance("DECIDE")
+        h.close(outcome)
+
+    run_s2_loop((art1, sha1), (art2, sha2), "k_mlp", 45.0, "continue")
+    stale_profile = h.state["profile"]
+    run_s2_loop((art2, sha2), (art3, sha3), "k_proj", 45.4, "s2_budget")
+
+    assert h.state["phase"] == "DONE"
+    assert h.state["measurements"]["best"]["artifact_sha256"] == sha2
+    assert h.state["measurements"]["top"]["artifact_sha256"] == sha3
+
+    # Restore the earlier loop-start profile to simulate stale final evidence.
+    h.state["profile"] = stale_profile
+    state_mod._save_state(h.work, h.state)
+    done_gate = gates.evaluate(state_mod.load_state(h.work), "done")
+    final_profile = next(c for c in done_gate["checks"] if c["id"] == "final_profile")
+    assert final_profile["ok"] is False
+    assert f"final best artifact {sha2[:12]}" in final_profile["detail"]
+
+    best_job, best_prof = record_profile_job(h.work, artifact=art2, digest=sha2)
+    status = cli.main(["opt", "profile", "--work-dir", str(h.work), "--file", str(best_prof), "--job", best_job])
+    assert status == 0, capsys.readouterr().err
+    done_gate = gates.evaluate(state_mod.load_state(h.work), "done")
+    assert next(c for c in done_gate["checks"] if c["id"] == "final_profile")["ok"] is True
 
 
 def test_artifact_publish_supports_multi_entry_subdirs_and_refuses_clutter(tmp_path, capsys) -> None:
@@ -319,4 +387,91 @@ def test_verify_published_rejects_supersession_without_matching_kernel_hash(tmp_
     )
     assert any("supersedes_kernels_sha256" in problem for problem in problems)
     assert any("missing final best artifact" in problem for problem in problems)
+
+
+def test_publish_and_verify_multi_bucket_v3_artifact(tmp_path):
+    artifact = tmp_path / "v3-art"
+    (artifact / "programs").mkdir(parents=True)
+    (artifact / "buckets" / "decode" / "ir").mkdir(parents=True)
+    (artifact / "buckets" / "prefill" / "ir").mkdir(parents=True)
+    (artifact / "programs" / "prefill_main.py").write_text("# prefill kernels\n", encoding="utf-8")
+    (artifact / "buckets" / "decode" / "ir" / "final.script").write_text("// decode tir\n", encoding="utf-8")
+    (artifact / "buckets" / "prefill" / "ir" / "final.script").write_text("// prefill tir\n", encoding="utf-8")
+    manifest = {
+        "schema": "flagmega.artifact/v3",
+        "status": "executable",
+        "target": "nvidia-sm120",
+        "anchor_bucket_id": "prefill",
+        "buckets": [
+            {
+                "id": "decode",
+                "final_text": "buckets/decode/ir/final.script",
+                "codegen": {"source": "programs/decode_main.py"},
+            },
+            {
+                "id": "prefill",
+                "final_text": "buckets/prefill/ir/final.script",
+                "codegen": {"source": "programs/prefill_main.py"},
+            },
+        ],
+    }
+    manifest_bytes = json.dumps(manifest).encode("utf-8")
+    (artifact / "artifact.json").write_bytes(manifest_bytes)
+    digest = hashlib.sha256(manifest_bytes).hexdigest()
+
+    bundle = tmp_path / "published"
+    result = artifacts_mod.publish(tmp_path, artifact=artifact, output=bundle)
+
+    assert result["artifact_sha256"] == digest
+    assert "generated/generated_kernels.py" in result["files"]
+    assert "ir/bufferized_tir/final.script" in result["files"]
+    assert "ir/buckets/decode/bufferized_tir/final.script" in result["files"]
+    assert "ir/buckets/prefill/bufferized_tir/final.script" in result["files"]
+    assert artifacts_mod.verify_published(bundle, expected_best_sha256=digest) == []
+
+
+def test_publish_multi_bucket_v3_cpp_artifact(tmp_path, monkeypatch):
+    artifact = tmp_path / "v3-cpp-art"
+    (artifact / "programs").mkdir(parents=True)
+    (artifact / "buckets" / "decode" / "ir").mkdir(parents=True)
+    (artifact / "buckets" / "prefill" / "ir").mkdir(parents=True)
+    cpp_bytes = b"// verified prefill C++ source\n"
+    (artifact / "programs" / "prefill_main.cpp").write_bytes(cpp_bytes)
+    (artifact / "buckets" / "decode" / "ir" / "final.script").write_text("// decode tir\n", encoding="utf-8")
+    (artifact / "buckets" / "prefill" / "ir" / "final.script").write_text("// prefill tir\n", encoding="utf-8")
+    cpp_sha = hashlib.sha256(cpp_bytes).hexdigest()
+    manifest = {
+        "schema": "flagmega.artifact/v3",
+        "status": "executable",
+        "codegen_backend": "cpp",
+        "target": "spacemit-k3",
+        "anchor_bucket_id": "prefill",
+        "sections": [],
+        "buckets": [
+            {
+                "id": "decode",
+                "final_text": "buckets/decode/ir/final.script",
+                "sections": [],
+            },
+            {
+                "id": "prefill",
+                "final_text": "buckets/prefill/ir/final.script",
+                "sections": [
+                    {"name": "codegen.source", "path": "programs/prefill_main.cpp", "sha256": cpp_sha},
+                ],
+            },
+        ],
+    }
+    manifest_bytes = json.dumps(manifest).encode("utf-8")
+    (artifact / "artifact.json").write_bytes(manifest_bytes)
+    digest = hashlib.sha256(manifest_bytes).hexdigest()
+
+    monkeypatch.setattr(artifacts_mod.fm, "load_artifact", lambda path, backend=None: (manifest, None))
+    bundle = tmp_path / "published"
+    result = artifacts_mod.publish(tmp_path, artifact=artifact, output=bundle)
+
+    assert result["artifact_sha256"] == digest
+    assert "generated/generated_kernels.cpp" in result["files"]
+    assert (bundle / "generated" / "generated_kernels.cpp").read_bytes() == cpp_bytes
+    assert artifacts_mod.verify_published(bundle, expected_best_sha256=digest) == []
 

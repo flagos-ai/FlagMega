@@ -6,11 +6,19 @@ from __future__ import annotations
 
 import html
 import json
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Iterable, Mapping
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, IRType, Node
+
+
+def runtime_boundary(node: Node) -> bool:
+    # A runtime_only op must stay a per-function runtime op. Like an effectful
+    # value it is an opaque boundary: its result lives in function-local
+    # workspace, so merging it into a globally shared e-class would illegally
+    # share one allocation across functions.
+    return node.metadata.get("runtime_only") is True
 
 
 @dataclass(frozen=True)
@@ -60,7 +68,7 @@ class EGraph:
 
     def add_module(self, module: IRModule) -> dict[str, int]:
         for node in module.nodes:
-            if not node.effect.is_pure:
+            if not node.effect.is_pure or runtime_boundary(node):
                 continue
             for input_id in node.inputs:
                 if input_id not in self._node_class:
@@ -267,7 +275,9 @@ class EGraph:
     def roots_for_module(self, module: IRModule) -> tuple[int, ...]:
         root_ids = {value for function in module.functions
                     for value in (*function.parameters, *function.outputs)}
-        root_ids.update(input_id for node in module.nodes if not node.effect.is_pure for input_id in node.inputs)
+        root_ids.update(input_id for node in module.nodes
+                        if not node.effect.is_pure or runtime_boundary(node)
+                        for input_id in node.inputs)
         roots = {
             self.class_for_node(node_id)
             for node_id in root_ids
@@ -336,7 +346,8 @@ def attrs_key_for(node: Node) -> str:
 
     node_data = node.to_data()
     attrs = node_data["attrs"]
-    if node.op in {"builtin.var", "egraph.opaque"}:
+    # Deferred constants are computed in function-local workspace at runtime.
+    if node.op in {"builtin.var", "egraph.opaque"} or node.metadata.get("defer_constant_materialization"):
         attrs = {"semantic_attrs": attrs, "source_identity": node.id}
     # A typed e-node is (op, children, semantic attributes, result type).
     # Most result types are inferable from the first three fields, but source

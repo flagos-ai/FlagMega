@@ -4,19 +4,23 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-import hashlib
-import json
-import os
 from pathlib import Path
-from typing import Mapping
 
 from flagmega.errors import ArtifactError
+from flagmega.io.artifact_paths import (
+    _validate_relative_path,
+)
+from flagmega.io.artifact_paths import (
+    resolve_artifact_path as resolve_artifact_path,
+)
+from flagmega.io.file_integrity import hash_file as hash_file
+from flagmega.io.file_integrity import write_json_atomic as _write_json_atomic
 from flagmega.ir import IRModule
 
-
 ARTIFACT_SCHEMA = "flagmega.artifact/v2"
-_HASH_CHUNK_BYTES = 8 * 1024 * 1024
+ARTIFACT_SCHEMA_V3 = "flagmega.artifact/v3"
 
 
 @dataclass(frozen=True)
@@ -63,16 +67,6 @@ class ArtifactSection:
             raise ArtifactError(f"Malformed artifact section: {error}.") from error
 
 
-def hash_file(path: str | Path) -> str:
-    """Return a SHA-256 digest without materializing the complete file."""
-
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        while chunk := stream.read(_HASH_CHUNK_BYTES):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def record_section(
     root: str | Path,
     path: str | Path,
@@ -114,7 +108,7 @@ def record_section(
     return ArtifactSection(name, kind, relative.as_posix(), actual_nbytes, digest)
 
 
-def parse_sections(data: object) -> tuple[ArtifactSection, ...]:
+def parse_sections(data: object, *, allow_shared_programs: bool = False) -> tuple[ArtifactSection, ...]:
     if not isinstance(data, list):
         raise ArtifactError("Artifact manifest sections must be a list.")
     sections = tuple(ArtifactSection.from_data(value) for value in data)
@@ -123,7 +117,13 @@ def parse_sections(data: object) -> tuple[ArtifactSection, ...]:
     if len(set(names)) != len(names):
         raise ArtifactError("Artifact section names must be unique.")
     if len(set(paths)) != len(paths):
-        raise ArtifactError("Artifact section paths must be unique.")
+        seen = {}
+        for section in sections:
+            prior = seen.setdefault(section.path, section)
+            if prior is not section and (
+                    not allow_shared_programs or not section.path.startswith("programs/")
+                    or (section.sha256, section.nbytes) != (prior.sha256, prior.nbytes)):
+                raise ArtifactError("Artifact section paths must be unique.")
     return sections
 
 
@@ -184,17 +184,6 @@ def require_sections(
                 f"Artifact section {name!r} has kind {section.kind!r}, expected {kind!r}.")
 
 
-def resolve_artifact_path(root: str | Path, relative: str) -> Path:
-    _validate_relative_path(relative)
-    artifact = Path(root).resolve()
-    path = (artifact / relative).resolve()
-    try:
-        path.relative_to(artifact)
-    except ValueError as error:
-        raise ArtifactError(f"Artifact path {relative!r} escapes {artifact}.") from error
-    return path
-
-
 def module_abi(module: IRModule) -> dict[str, object]:
     """Return the runtime-visible function/type contract, independent of codegen."""
 
@@ -220,21 +209,12 @@ def module_abi(module: IRModule) -> dict[str, object]:
 
 
 def write_json_atomic(path: str | Path, value: object) -> None:
-    destination = Path(path)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(temporary, destination)
-
-
-def _validate_relative_path(value: str) -> None:
-    path = Path(value)
-    if not value or path.is_absolute() or ".." in path.parts or path == Path("."):
-        raise ArtifactError(f"Artifact section path must be a safe relative path, got {value!r}.")
+    _write_json_atomic(path, value)
 
 
 __all__ = [
     "ARTIFACT_SCHEMA",
+    "ARTIFACT_SCHEMA_V3",
     "ArtifactSection",
     "hash_file",
     "module_abi",

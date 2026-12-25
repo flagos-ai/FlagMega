@@ -7,11 +7,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from numbers import Real
 
+from flagmega.codegen.triton.microkernels.core import TIRMicroKernelContext, TIRMicroKernelProposal
 from flagmega.errors import CodegenError, IRSchemaError
 from flagmega.ir import get_definition
-
-from flagmega.codegen.triton.microkernels.core import TIRMicroKernelContext, TIRMicroKernelProposal
-
 
 _FAMILY_BY_OP = {
     "nn.rotary_embedding": "rotary_embedding",
@@ -72,8 +70,12 @@ class AttentionPrimitiveMicroKernelProvider:
             # The sharded path has a physical TIR selection and task recipe.
             implementations = tuple(impl for impl in implementations if not impl.facts.get("independent_ple_tasks"))
         if family == "dsa_paged_attention":
-            # Split-KV candidates carry a workspace ABI through physical TIR selection.
-            implementations = tuple(impl for impl in implementations if not impl.facts.get("phased_whole_head"))
+            # Phased candidates carry a workspace ABI through physical TIR selection.
+            implementations = tuple(
+                impl
+                for impl in implementations
+                if not impl.facts.get("phased_whole_head") and not impl.facts.get("phased_dsa_corex")
+            )
         if not implementations:
             raise CodegenError(
                 f"Implementation model {context.implementation_model.name!r} has no "
@@ -81,7 +83,7 @@ class AttentionPrimitiveMicroKernelProvider:
             )
         local = tuple(value for value in implementations if value.contract.get("single_owner_ordinary"))
         if local:
-            from flagmega.ir.execution_mesh import effective_execution_mesh
+            from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 
             callers = tuple(node for node in context.module.nodes
                             if node.op == "tir.call" and node.attrs.get("callee") == context.function.name)

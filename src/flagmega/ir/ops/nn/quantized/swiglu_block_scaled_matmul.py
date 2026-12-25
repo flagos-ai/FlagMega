@@ -1,18 +1,31 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Two native IQ4_XS projections sharing one activation quantization."""
+"""Two packed projections sharing one activation row."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, tensor_of
-from flagmega.ir.model import SBP, DistributedType
-from flagmega.ir.distributed_type import SBPSplit
-from flagmega.ir.ops.core import _local_cost_type
-from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
-from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
+from flagmega.ir.core.model import SBP, DistributedType
+from flagmega.ir.ops.core import OpDefinition, _local_cost_type, attribute_parameter, input_parameter, op_definition
 from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
+from flagmega.ir.ops.math.matmul_cost import projection_cost_factors
 from flagmega.ir.ops.nn.quantized.gated_block_scaled_matmul import project_iq4_xs_q8_1_numpy
-from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
+from flagmega.ir.types.distributed_type import SBPSplit
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
+
+PROJECTION_MODES = {
+    "IQ4_XS": (256, ("ggml_q8_1_fp32",)),
+    "Q4_0": (32, ("none", "dynamic_fp8")),
+}
+
+
+def project_q4_0_numpy(activation, weight, np):
+    rows, k = weight.shape[0], activation.shape[1]
+    blocks = weight.reshape(rows, k // 32, 18)
+    scales = np.ascontiguousarray(blocks[..., :2]).view("<f2").astype(np.float32)
+    packed = blocks[..., 2:]
+    codes = np.concatenate((packed & 15, packed >> 4), axis=-1).astype(np.float32) - 8
+    return activation @ (codes * scales).reshape(rows, k).T
 
 
 @op_definition("nn.swiglu_block_scaled_matmul", namespace="nn", functional_name="swiglu_block_scaled_matmul",
@@ -36,10 +49,10 @@ class SwigluBlockScaledMatMul(OpDefinition):
     @classmethod
     def normalize_attrs(cls, attributes):
         attrs = super().normalize_attrs(attributes)
-        if (attrs["weight_encoding"], attrs["weight_block_n"], attrs["weight_block_k"],
-                attrs["activation_quantization"], attrs["output_data_type"]) != (
-                "IQ4_XS", 1, 256, "ggml_q8_1_fp32", "float32"):
-            raise IRSchemaError("SwiGLU requires IQ4_XS weights, FP32 Q8_1 quantization and FP32 output.")
+        mode = PROJECTION_MODES.get(attrs["weight_encoding"])
+        if (mode is None or attrs["weight_block_n"] != 1 or attrs["weight_block_k"] != mode[0]
+                or attrs["activation_quantization"] not in mode[1] or attrs["output_data_type"] != "float32"):
+            raise IRSchemaError("SwiGLU requires matching IQ4_XS or Q4_0 projection attributes and FP32 output.")
         if type(attrs["explicit_sigmoid"]) is not bool:
             raise IRSchemaError("SwiGLU explicit_sigmoid must be boolean.")
         return attrs
@@ -52,11 +65,19 @@ class SwigluBlockScaledMatMul(OpDefinition):
         activation = tensor_of(types[0])
         rows, k = activation.shape
         _, n = tensor_of(gate).shape
-        if (gate != up or activation.dtype != DType.FLOAT32
-                or not all(dim.is_fixed for dim in (rows, n, k))
-                or rows.fixed_value != 1 or n.fixed_value < 4 or n.fixed_value % 4
-                or k.fixed_value < 256 or k.fixed_value % 256):
-            raise IRSchemaError("SwiGLU requires one FP32 activation row, K divisible by 256 and N divisible by four.")
+        if (
+            gate != up
+            or activation.dtype != DType.FLOAT32
+            or not all(dim.is_fixed for dim in (rows, n, k))
+            or rows.fixed_value != 1
+            or n.fixed_value < 4
+            or n.fixed_value % 4
+            or k.fixed_value < attrs["weight_block_k"]
+            or k.fixed_value % attrs["weight_block_k"]
+        ):
+            raise IRSchemaError(
+                "SwiGLU requires one FP32 activation row, K aligned to the weight block and N divisible by four."
+            )
         if isinstance(gate, DistributedType) and not all(map(all_broadcast, types)):
             gate_weight, up_weight = types[1], types[3]
             n_policy = gate.axis_policies[1]
@@ -78,17 +99,13 @@ class SwigluBlockScaledMatMul(OpDefinition):
         )
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        gate = BlockScaledMatMul.evaluate(node, arguments[:3], context)
-        up = BlockScaledMatMul.evaluate(node, (arguments[0], *arguments[3:]), context)
-        activated = (gate * gate.sigmoid() if node.attrs["explicit_sigmoid"]
-                     else context.torch.nn.functional.silu(gate))
-        return activated * up
-
-    @classmethod
     def materialize_numpy(cls, node, arguments, context):
         np = context.numpy
         activation, gate_weight, _, up_weight, _ = arguments
-        gate = project_iq4_xs_q8_1_numpy(activation, gate_weight, np)
-        up = project_iq4_xs_q8_1_numpy(activation, up_weight, np)
+        if node.attrs["weight_encoding"] == "IQ4_XS":
+            gate = project_iq4_xs_q8_1_numpy(activation, gate_weight, np)
+            up = project_iq4_xs_q8_1_numpy(activation, up_weight, np)
+        else:
+            gate = project_q4_0_numpy(activation, gate_weight, np)
+            up = project_q4_0_numpy(activation, up_weight, np)
         return (gate * (1.0 / (1.0 + np.exp(-gate)))) * up

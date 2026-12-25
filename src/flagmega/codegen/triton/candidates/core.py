@@ -8,20 +8,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar, Protocol
 
-from flagmega.errors import CodegenError
-from flagmega.ir import Candidate, IRModule, Node
-from flagmega.ir.tir.transfer_pipeline_validation import transfer_dtype_mismatch
 from flagmega.codegen.triton.implementation import (
     TritonImplementation,
     TritonImplementationModel,
 )
-from flagmega.passes.tir.norm_consumer import NormConsumerMatch
-from flagmega.passes.tir.projection_logits_argmax import (
-    ProjectionLogitsArgmaxMatch,
-)
-from flagmega.passes.tir.projection_residual_norm import (
-    ProjectionResidualNormMatch,
-)
+from flagmega.errors import CodegenError
+from flagmega.ir import Candidate, IRModule, Node
+from flagmega.ir.fusion.norm_consumer import NormConsumerMatch
+from flagmega.ir.fusion.projection_logits_argmax import ProjectionLogitsArgmaxMatch
+from flagmega.ir.fusion.projection_residual_norm import ProjectionResidualNormMatch
+from flagmega.ir.tir.pipeline.transfer_pipeline_validation import transfer_dtype_mismatch
 
 
 @dataclass(frozen=True)
@@ -136,7 +132,11 @@ class TritonCandidateContext:
     ) -> str:
         from flagmega.codegen.triton.cost_model import CostContext
 
-        cost_context = CostContext(self.module, self.target, node, candidates) if node is not None and self.target is not None else None
+        cost_context = (
+            CostContext(self.module, self.target, node, candidates)
+            if node is not None and self.target is not None
+            else None
+        )
         return self.implementation_model.choose_default(
             family,
             tuple(candidate.id for candidate in candidates),
@@ -206,6 +206,21 @@ def _proposal(
     default: str | None = None,
 ) -> TritonCandidateProposal:
     return TritonCandidateProposal(candidates, default or candidates[0].id)
+
+
+
+def propose_ragged(node, context, family, work, *, tile=1, implementations=None):
+    if implementations is None:
+        implementations = context.implementations(family, node=node)
+    if context.codegen_backend not in (None, "triton") or not implementations:
+        raise CodegenError(f"{node.op} requires a Triton implementation for ragged execution.", node_id=node.id)
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+
+    recipe = TaskLaunchRecipe(work, tile, "ordinary")
+    return _proposal(tuple(
+        context.configure_implementation(implementation, semantic_parameters={"task_mapping": recipe.to_data()})
+        for implementation in implementations
+    ))
 
 
 def _default_proposal(context, node, family, candidates):

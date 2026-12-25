@@ -4,10 +4,10 @@
 
 from math import prod
 
+from flagmega.dialects.quantized.nvfp4.ops import ops as nvfp4
 from flagmega.ir import TupleType
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.nn.quantized import nvfp4
 from flagmega.ir.ops.nn.tensor import image_primitives
+from flagmega.ir.types.distributed_inference import tensor_of
 
 NVFP4_FAMILIES = tuple(sorted(name.removeprefix("nn.") for name in nvfp4.OP_NAMES))
 
@@ -79,7 +79,7 @@ def task_count(family, shape, *extra_shapes, params=None):
 
 def _result_shapes(result_type):
     fields = result_type.fields if isinstance(result_type, TupleType) else (result_type,)
-    return tuple(tuple(dim.fixed_value for dim in tensor_of(field).shape) for field in fields)
+    return tuple(tuple(dim.maximum for dim in tensor_of(field).shape) for field in fields)
 
 
 def plan_task_geometry(family, result_type, default_warps, *, parameters=None):

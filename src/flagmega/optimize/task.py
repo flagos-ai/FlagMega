@@ -14,19 +14,22 @@ orchestrator asks the user those questions and records the answers, and
 
 from __future__ import annotations
 
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import hashlib
 import json
 import math
 import os
-from contextlib import ExitStack
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping, NoReturn
+from typing import Any, NoReturn
 
 import yaml
 
 from flagmega.optimize import hook
-from flagmega.optimize.errors import StateError, TaskError
+from flagmega.optimize.errors import TaskError
 
 TASK_SCHEMA = "flagmega.optimize.task/v1"
 ASK = "ASK"
@@ -37,9 +40,9 @@ FROZEN_FILE = "task.frozen.yaml"
 FROZEN_SHA_FILE = "task.frozen.sha256"
 EXAMPLE_FILE = Path(__file__).with_name("assets") / "task.example.yaml"
 
-DEVICE_VENDORS = ("nvidia", "amd", "iluvatar")
+DEVICE_VENDORS = ("nvidia", "amd", "iluvatar", "ascend", "espressif", "spacemit")
 METRIC_DIRECTIONS = ("higher", "lower")
-WORKLOAD_MODES = ("decode", "prefill")
+WORKLOAD_MODES = ("decode", "prefill", "inference")
 VERIFIER_MODES = ("async", "sync", "none")
 
 
@@ -365,7 +368,8 @@ _LOCAL_IGNORE = ("/" + hook.LOCAL_DIR_NAME).encode()
 
 def _append_gitignore(work: Path, entries: tuple[bytes, ...]) -> None:
     with (work / ".gitignore").open("a+b") as ignore:
-        fcntl.flock(ignore, fcntl.LOCK_EX)
+        if fcntl is not None:
+            fcntl.flock(ignore, fcntl.LOCK_EX)
         ignore.seek(0)
         content = ignore.read()
         existing = set(content.splitlines())
@@ -377,13 +381,6 @@ def _append_gitignore(work: Path, entries: tuple[bytes, ...]) -> None:
 
 def ignore_local_dir(work: Path) -> None:
     _append_gitignore(work, (_LOCAL_IGNORE,))
-
-
-def ignore_legacy_publications(work: Path) -> None:
-    try:
-        _append_gitignore(work, (*_PUBLICATION_IGNORE, b"/optimize/figures/**/*.json"))
-    except OSError as error:
-        raise TaskError(f"{work}: cannot update the optimization work directory's .gitignore: {error}") from error
 
 
 def prepare_local_layout(work: Path, run: Path) -> None:
@@ -404,108 +401,6 @@ def prepare_local_layout(work: Path, run: Path) -> None:
             pass
     except OSError as error:
         raise TaskError(f"{work}: cannot prepare the optimization work directory: {error}") from error
-
-
-def _relocate_paths(value: Any, prefixes: Mapping[str, str]) -> Any:
-    if isinstance(value, str):
-        for old, new in prefixes.items():
-            if value == old or value.startswith(old + "/"):
-                return new + value[len(old):]
-    elif isinstance(value, list):
-        return [_relocate_paths(item, prefixes) for item in value]
-    elif isinstance(value, dict):
-        return {
-            _relocate_paths(key, prefixes): _relocate_paths(item, prefixes)
-            for key, item in value.items()
-        }
-    return value
-
-
-def _move_into_run(source: Path, target: Path, undo: ExitStack) -> None:
-    if not source.exists() and not source.is_symlink():
-        return
-    if target.exists() or target.is_symlink():
-        if any(path.is_symlink() or not path.is_dir() for path in (source, target)):
-            raise StateError(f"cannot migrate {source}: {target} already exists")
-        for child in list(source.iterdir()):
-            _move_into_run(child, target / child.name, undo)
-        source.rmdir()
-        undo.callback(source.mkdir)
-    else:
-        source.rename(target)
-        undo.callback(target.rename, source)
-
-
-def migrate_layout(work: Path) -> dict[str, Any]:
-    """Move a stopped legacy run into .local, preserving its state and event paths."""
-
-    from flagmega.optimize import clock
-    from flagmega.optimize import state as state_mod
-
-    requested = work
-    work = work.resolve()
-    legacy = work / hook.WORK_DIR_NAME
-    run = work / hook.LOCAL_DIR_NAME / hook.WORK_DIR_NAME
-    result = {"run_dir": str(run), "already_local": True}
-    if not legacy.exists():
-        if run.is_dir():
-            return result
-        raise StateError(f"{work}: no optimization layout to migrate")
-
-    try:
-        if not legacy.is_dir() or legacy.is_symlink():
-            raise StateError(f"{legacy}: expected a legacy run directory")
-        if optimize_dir(work) != legacy and not run.exists():
-            # Recognize legacy scratch directories even before a draft was written.
-            (legacy / "state").mkdir(exist_ok=True)
-        with state_mod._locked(work), ExitStack() as undo:
-            if not legacy.exists() and run.is_dir():
-                return result
-            current = state_mod.load_state(work)
-            if hook.running_jobs(current):
-                raise StateError("cannot migrate layout while jobs are running")
-            if run.exists() or run.is_symlink():
-                raise StateError(f"cannot migrate {legacy}: {run} already exists")
-
-            names = (hook.WORK_DIR_NAME, "plans", "briefs")
-            prefixes = {
-                f"{base}/{name}": str(destination)
-                for base in (requested, work)
-                for name, destination in zip(names, (run, run / "plans", run / "briefs"))
-            }
-            run.parent.mkdir(parents=True, exist_ok=True)
-            legacy.rename(run)
-            undo.callback(run.rename, legacy)
-            for name in ("plans", "briefs"):
-                _move_into_run(work / name, run / name, undo)
-
-            snapshot = state_mod.state_path(work)
-            events = state_mod.events_path(work)
-            for path in (snapshot, events):
-                if not path.is_file():
-                    continue
-                original = path.read_text(encoding="utf-8")
-                if path == snapshot:
-                    data = _relocate_paths(json.loads(original), prefixes)
-                    relocated = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-                else:
-                    records = _relocate_paths(state_mod.read_events(work), prefixes)
-                    relocated = "".join(json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n"
-                                        for record in records)
-                undo.callback(atomic_write_text, path, original)
-                if original != relocated:
-                    atomic_write_text(path, relocated)
-
-            migrated = state_mod.load_state(work)
-            if current is not None:
-                if migrated is None or migrated["revision"] != current["revision"]:
-                    raise StateError("the migrated run state has a different revision")
-                state_mod._ensure_state_locked(work, clock.utcnow())
-            prepare_local_layout(work, run)
-            undo.pop_all()
-    except (OSError, ValueError) as error:
-        raise StateError(f"{work}: cannot migrate the optimization layout: {error}") from error
-    return {**result, "already_local": False}
 
 
 def task_path(work_dir: os.PathLike[str] | str) -> Path:

@@ -29,11 +29,11 @@ def published_bundle():
     return bundle
 
 
-def test_h800_publication_matches_the_measured_artifact(published_bundle):
+def test_h800_publication_matches_the_canonical_artifact(published_bundle):
     assert verify_published(
         published_bundle,
-        expected_best_sha256="26aa8ea8dc4b9911446c8b91f78adc42b1062a1f736efe39b492411a7ea78869",
-        allow_superseded=True,
+        expected_best_sha256="f5f9afa467952f1f93d15e47618aee9f5d1465130a71ed0273a8c6e675a037c7",
+        allow_superseded=False,
     ) == []
 
 
@@ -46,12 +46,13 @@ def test_h800_published_kernel_helper_imports_resolve(published_bundle):
     ]
     assert imports
     for node in imports:
+        assert node.module.startswith("flagmega.runtime.backends.triton.kernels.")
         module = importlib.import_module(node.module)
         for symbol in node.names:
             assert getattr(module, symbol.name) is not None, (node.module, symbol.name)
 
 
-def test_perf_case_prefers_the_local_job_directory_and_falls_back_to_legacy(tmp_path):
+def test_perf_case_uses_the_local_job_directory(tmp_path):
     script = runpy.run_path(str(EXAMPLE / "tools/perf_case.py"))
     default_cases_path = script["default_cases_path"]
     assert script["DEFAULT_CASES"] == default_cases_path()
@@ -63,7 +64,7 @@ def test_perf_case_prefers_the_local_job_directory_and_falls_back_to_legacy(tmp_
 
     legacy_cases.parent.mkdir(parents=True)
     legacy_cases.touch()
-    assert default_cases_path(tmp_path) == legacy_cases
+    assert default_cases_path(tmp_path) == local_cases
 
     local_cases.parent.mkdir(parents=True)
     local_cases.touch()
@@ -108,3 +109,25 @@ def test_tuned_h800_compile_explains_how_to_supply_missing_ir(monkeypatch, tmp_p
         runpy.run_path(str(script))["main"]()
     assert error.value.code == 2
     assert f"missing decision input {ir}" in capsys.readouterr().err
+
+
+def test_h800_baseline_compile_uses_decode_bucket(monkeypatch, tmp_path):
+    script = EXAMPLE / "compile.py"
+    output = tmp_path / "artifact"
+    monkeypatch.setattr(sys, "argv", [
+        str(script), "--checkpoint", "model.gguf", "--output", str(output), "--decisions", "none",
+    ])
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command[3:])
+        return subprocess.CompletedProcess(command, returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    assert runpy.run_path(str(script))["main"]() == 0
+    compile_command, verify_command = commands
+    assert compile_command[0] == "compile"
+    assert "--mode" not in compile_command
+    assert compile_command[compile_command.index("--bucket") + 1] == "decode"
+    assert verify_command == ["artifact", "verify", str(output)]

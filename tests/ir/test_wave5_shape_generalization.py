@@ -1,3 +1,5 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Check structural shape contracts and the derived kernel geometry."""
 
 import re
@@ -11,24 +13,26 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.codegen.triton import render_triton_package
-from flagmega.codegen.triton.renderers.quantized import iq4_q8_mlp_down_renderer as down
-from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp
-from flagmega.codegen.triton.renderers.quantized.iq4_q8_sm120 import variant
+from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import mlp_down as down
+from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import warp_row as warp
+from flagmega.codegen.triton.candidates.quantized.platforms.nvidia.sm120.iq4_xs_q8_1 import variant
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError, IRSchemaError
-from flagmega.evaluator.iq4_q8 import evaluate_prepare
-from flagmega.ir.block_formats import require_block_format_trait
-from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetState, GatedDeltaNetStateConfig, GatedDeltaNetStateKind
-from flagmega.ir.ops.nn.attention._paged_attention_state import PagedAttentionState, PagedAttentionStateConfig
-from flagmega.ir.ops.nn.norm.add_rms_norm_q8_prepare import AddRMSNormQ8Prepare
-from flagmega.ir.ops.nn.norm.dual_rms_norm_q8_prepare import DualRMSNormQ8Prepare
+from flagmega.evaluator.math_ref.quantized.iq4_xs_q8_1 import evaluate_prepare
+from flagmega.ir.formats.block_formats import require_block_format_trait
+from flagmega.runtime.states.gdn import GatedDeltaNetState
+from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig, GatedDeltaNetStateKind
+from flagmega.runtime.states.paged_attention import PagedAttentionState
+from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
+from flagmega.dialects.quantized.iq4_xs_q8_1.ops.add_rms_norm_q8_prepare import AddRMSNormQ8Prepare
+from flagmega.dialects.quantized.iq4_xs_q8_1.ops.dual_rms_norm_q8_prepare import DualRMSNormQ8Prepare
 from flagmega.ir.ops.nn.moe.fp32_router_logits import Fp32RouterLogits
-from flagmega.ir.ops.nn.recurrent.gdn_fused_q8 import GdnFusedQ8, GdnGeometry
+from flagmega.dialects.quantized.iq4_xs_q8_1.ops.gdn_fused_q8 import GdnFusedQ8, GdnGeometry
 from flagmega.ir.ops.nn.attention.gqa_decode_attn import GqaDecodeAttention, operands_for_rows
-from flagmega.ir.ops.nn.quantized.iq4_xs_q8_1_interleaved_projection import IQ4XSQ8_1InterleavedProjection
-from flagmega.ir.ops.nn.norm.norm_apply_q8_prepare import NormApplyQ8Prepare
+from flagmega.dialects.quantized.iq4_xs_q8_1.ops.interleaved_projection import IQ4XSQ8_1InterleavedProjection
+from flagmega.dialects.quantized.iq4_xs_q8_1.ops.norm_apply_q8_prepare import NormApplyQ8Prepare
 from flagmega.options import CompileOptions
-from flagmega.targets.nvidia.ops.recurrent.gdn import SM90_DIRECT32, SM90_PHASED_V5, matches_sm90_direct_kernel, sm90_direct_views_for
+from flagmega.codegen.triton.catalogs.recurrent.gdn import SM90_DIRECT32, SM90_PHASED_V5, matches_sm90_direct_kernel, sm90_direct_views_for
 
 
 def nodes(*types):
@@ -88,13 +92,68 @@ def test_router_geometry(tmp_path, hidden, experts, tile):
     assert f", {hidden}, {tile})" in source
 
 
+def test_bf16_router_uses_four_rows_per_cta(tmp_path):
+    def build(module):
+        x = module.input("x", fm.tensor_type("float32", (1, 2048)))
+        w = module.input("w", fm.tensor_type("bfloat16", (256, 2048)))
+        y = fm.F.nn.fp32_router_logits(x, w, name="router", metadata={"execution_mesh": (1,)})
+        module.function("main", (x, w), (fm.F.math.add(y, y),))
+
+    result, source = render(graph(build), tmp_path)
+    assert result["kernels"][0]["grid"] == [64, 1, 1]
+    assert "router_four_rows_k256(" in source
+
+
+@pytest.mark.gpu
+def test_bf16_router_preserves_fp32_reduction_and_expert_ids():
+    import torch
+
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 0):
+        pytest.skip("requires NVIDIA SM120")
+    from flagmega.runtime.backends.triton.kernels.nvidia.common.fp32_router_logits import (
+        router_four_rows_k256, router_row_k256,
+    )
+
+    generator = torch.Generator(device="cuda").manual_seed(170)
+    weights = torch.randn((256, 2048), device="cuda", dtype=torch.bfloat16, generator=generator)
+    legacy_weights = weights.float()
+    reference = torch.empty(256, device="cuda")
+    actual = torch.empty_like(reference)
+    for _ in range(4):
+        x = torch.randn(2048, device="cuda", generator=generator)
+        router_row_k256[(256,)](x, legacy_weights, reference, 2048, 256, num_warps=4, enable_fp_fusion=False)
+        kernel = router_four_rows_k256[(64,)](x, weights, actual, 2048, num_warps=4, enable_fp_fusion=False)
+        assert kernel.n_spills == 0
+        assert torch.equal(reference.view(torch.int32), actual.view(torch.int32))
+        assert torch.equal(reference.topk(8).indices, actual.topk(8).indices)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("hidden", [2048, 2049])
+def test_scalar_router_converts_bf16_weights_before_fp32_multiply(hidden):
+    from flagmega.runtime.backends.triton.kernels.nvidia.common.fp32_router_logits import router_row_k256
+
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 0):
+        pytest.skip("requires NVIDIA SM120")
+
+    activation = torch.ones(hidden, device="cuda", dtype=torch.float32)
+    weights = torch.ones((1, hidden), device="cuda", dtype=torch.bfloat16)
+    actual = torch.empty(1, device="cuda", dtype=torch.float32)
+
+    router_row_k256[(1,)](
+        activation, weights, actual, hidden, 256, MASKED_K=hidden % 256 != 0, num_warps=4,
+    )
+
+    torch.testing.assert_close(actual, torch.full_like(actual, hidden), rtol=0, atol=0)
+
+
 @pytest.mark.nvidia
 def test_sm120_router_large_weight_rows_use_64_bit_offsets():
     import triton
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
-    from flagmega.codegen.triton.renderers.moe.fp32_router_logits_renderer import router_row_k256
+    from flagmega.runtime.backends.triton.kernels.nvidia.common.fp32_router_logits import router_row_k256
 
     # At 65,537 experts the last row is 2**31 FP32 elements into the weights.
     source = ASTSource(
@@ -459,5 +518,5 @@ def test_shared_preparation_accepts_unseen_projections(tmp_path, rows):
     module = graph(build, rows=rows)
     module = replace(module, metadata={**module.metadata, "iq4_q8_share_same_source": True})
     package, source = render(module, tmp_path)
-    assert "iq4_q8_warp_row" in source
+    assert "from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.warp_row import " in source
     assert len(package["kernels"]) == 3

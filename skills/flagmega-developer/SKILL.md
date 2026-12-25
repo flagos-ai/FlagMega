@@ -5,11 +5,8 @@ description: Run a FlagMega optimization as a code-enforced workflow — measure
 
 # FlagMega optimization
 
-The workflow lives in the `flagmega opt` state machine, not in this file. The
-machine refuses illegal steps, binds every candidate to a verified artifact
-digest, and moves `best` only on a gain outside the noise band. Your job is to
-drive it and to dispatch the work; when this document and the CLI disagree,
-the CLI is right.
+The `flagmega opt` state machine binds each candidate to a verified artifact
+and moves `best` on a gain outside the noise band. Drive it through the CLI.
 
 ## Your role
 
@@ -27,17 +24,16 @@ them again before recording.
 | Executors (one per plan or kernel) | `codex exec` `gpt-6.2-sol`, effort `high` (`xhigh` only for open-ended root-cause debugging) | Code, measurements, `result.json` |
 | Collector | `codex exec` | `flagmega opt figures collect` output only |
 
-Prompt files for each role are in [`assets/prompts/`](assets/prompts/); dispatch
-them unchanged, filling only the bracketed fields. An expert writes a plan and
-a rationale — never a performance number. Only a dispatched job that ran on the
-task device produces numbers, and only `flagmega opt measure` records them.
+Fill the [role prompts](assets/prompts/) before dispatch. Experts write plans and rationale.
+Jobs measure on the task device, and `flagmega opt measure` records the numbers.
 
 ## Every turn
 
-1. Run `flagmega opt brief` and do what its last line says.
+1. Read the latest `flagmega opt brief` or the brief returned by
+   `flagmega opt wait --with-brief`. Follow its next action.
 2. Change the run only through `flagmega opt` commands.
 3. Start long work with `flagmega opt dispatch`, then
-   `flagmega opt wait --any` in the background, and end the turn. Never poll:
+   `flagmega opt wait --any --with-brief` in the background, and end the turn. Never poll:
    with jobs running, `sleep`, `watch`, `tail -f`, and short `opt wait
    --timeout` slices are refused by the project hook, and so is a turn that
    ends with no waiter.
@@ -51,6 +47,16 @@ trace`. Run targeted tests during kernel iteration. Run the full non-GPU CPU
 `pytest` suite once on the final `INTEGRATE` diff, and only when it changes
 `src/flagmega/`. Jobs limited to `examples/` and intermediate kernel attempts
 use targeted tests.
+
+Follow the [L0–L6 placement rules](references/workflow.md#source-placement-and-verification).
+Refresh changed op stubs with `python scripts/generate_op_stubs.py --write`
+and run `flagmega lint --json` before full builds and handoff.
+Use `flagmega opt job summary` and `flagmega opt dispatch --resume-job ID --prompt-file continuation.md` for jobs.
+Build role handoffs with `flagmega opt context-pack`, check files with `flagmega opt schema` and
+`flagmega opt validate`, and run build checks with `flagmega opt eval`.
+Start with `flagmega query kernel`, `flagmega query artifact`, `flagmega analyze cubin`, and
+`flagmega analyze diff` before raw searches or disassembly.
+[Role handoffs and command examples](references/roles.md#compact-job-handoffs)
 
 ## Before the first number
 
@@ -70,10 +76,8 @@ put E2E/SOTA/numerics harnesses and `prompts.json` / `reference_tokens.json` in
 (never dump `bench_*.py`, `benchmark*.py`, or `numerics*.py` flat in `DIR/`).
 Commit curated scripts, reports, and SVGs. Git ignores generated
 `artifacts/**/*.py` and `figures/**/*.json` for local publication and verification.
-Migrate legacy `DIR/optimize/` runs when idle.
 
-`examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/` is a full worked run on one
-RTX 5060 Ti. Start your work dir from it when the task is similar.
+`examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/` is a full worked run on one RTX 5060 Ti.
 
 ## Phase 1 — match SOTA, then stop
 
@@ -84,10 +88,9 @@ counterpart. Each kernel is a small loop: attempt, dispatch, measure, dispute
 or accept. Then integrate, build, `flagmega opt loop artifact` (which runs
 `flagmega artifact verify` itself), measure the candidate, decide.
 
-The stage-1 gate is both per operator and end to end at `goal.sota.ratio`. If
-it does not pass, `flagmega opt decide` says `s1_blocked` and the run pauses on
-you: report the measured gap, then ask the user whether to extend stage 1,
-waive named failing checks, or stop.
+The stage-1 gate applies per operator and end to end at `goal.sota.ratio`.
+On `s1_blocked`, report the gap and ask whether to extend stage 1, waive
+named failing checks, or stop.
 
 ## Phase 2 — free optimization
 
@@ -98,11 +101,8 @@ consecutive no-gain loops, on budget, or when the user says stop.
 
 ## Profiling
 
-A loop starts with a tool-owned profile: `flagmega opt profile capture` runs
-the artifact inside a dispatched job, then `flagmega opt profile --file ...
---job ...` records its derived hotspot table. The table comes from device
-time, not from an agent's opinion. See
-[`references/profiling.md`](references/profiling.md).
+`flagmega opt profile capture` runs in a job. Record its device hotspots with
+`flagmega opt profile --file ... --job ...`. [Profiling](references/profiling.md)
 
 ## Measurements
 
@@ -124,14 +124,14 @@ flagmega opt figures publish     # clean self-contained bundle in DIR/figures/ (
 flagmega opt artifact publish    # lightweight IR/TIR + generated_kernels.py in DIR/artifacts/ (no .bin weights)
 ```
 
-Rate charts plot decode throughput in tokens/s from raw `runs_ms`; kernel charts
-keep their own metric. In `DONE`, profile the final best artifact if the closing
+`flagmega opt figures collect` compares backends across scenarios. When both phases
+are recorded, it emits `comparison-prefill.svg` and `comparison-decode.svg` in tokens/s.
+In `DONE`, profile the final best artifact if the closing
 loop changed it, run `flagmega opt artifact publish`, then `flagmega opt report
 --file README.md` (which refreshes and cleans `DIR/figures/` and verifies every
 embedded `figures/*.svg` link) and `flagmega opt gate --stage done`.
 
 ## When something is wrong
-
 `flagmega opt brief` names the next action; `flagmega opt status --json` has
 the detail. Exit codes: 10 invalid task or artifact, 30 decision required from
 you, 50 artifact verification failed, 60 job or resource failure, 1 state. A

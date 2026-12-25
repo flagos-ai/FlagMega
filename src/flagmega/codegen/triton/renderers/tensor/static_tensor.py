@@ -5,22 +5,53 @@
 from math import log, prod, sqrt
 
 from flagmega.codegen.triton.families.static_tensor import (
-    FUSED_TENSOR_FAMILIES, _ceil, _column_tile, _head_tile, _pow2, task_count,
+    FUSED_TENSOR_FAMILIES,
+    _ceil,
+    _column_tile,
+    _head_tile,
+    _pow2,
+    task_count,
 )
+from flagmega.codegen.triton.layout.physical_access import emit_active_extent
 from flagmega.errors import CodegenError
 
 
 def compact_tensor(binding):
-    from flagmega.codegen.triton.renderers.common import _pointer, _static_shape
+    from flagmega.codegen.triton.renderers.common import _logical_dimensions, _pointer, _static_shape
 
     abi = binding["abi"]
-    shape = _static_shape(abi, "logical_shape")
+    dimensions = _logical_dimensions(abi)
+    shape = tuple(dimension.maximum for dimension in dimensions)
     strides = _static_shape(abi, "scalar_storage_strides")
     if (shape != _static_shape(abi, "local_capacity_shape")
             or any(d > 1 and stride != prod(shape[i + 1:])
                    for i, (d, stride) in enumerate(zip(shape, strides, strict=True)))):
         raise CodegenError("Static tensor primitives require contiguous, fully replicated tensors.")
     return shape, _pointer(binding)
+
+
+def _active_tensor_task_fields(family, inputs, output):
+    from flagmega.codegen.triton.renderers.common import _active_prefix_size, _logical_dimensions
+
+    abi = output["abi"]
+    shape = _logical_dimensions(abi)
+    dynamic_rows = bool(shape and not shape[0].is_fixed)
+    fields = {}
+    if family == "sequence_attention":
+        for index, field in ((1, "k"), (3, "prefix_k_len")):
+            if index < len(inputs) and not _logical_dimensions(inputs[index]["abi"])[0].is_fixed:
+                fields[field] = emit_active_extent(inputs[index]["abi"], 0)
+    if not dynamic_rows:
+        return fields
+    fields["size"] = _active_prefix_size(abi, None)
+    if family in ("block_scaled_fp4_matmul", "dense_projection"):
+        rows = emit_active_extent(abi, 0)
+        columns = _ceil(shape[-1].fixed_value, 32)
+        fields.update(m=rows, active_tasks=f"((({rows}) + 15) // 16) * {columns}")
+    elif family in ("row_normalize", "sequence_attention"):
+        rows = _active_prefix_size(abi, -1)
+        fields.update(rows=rows, active_tasks=rows)
+    return fields
 
 
 def static_tensor_call(raw):
@@ -115,8 +146,18 @@ def static_tensor_call(raw):
         oh, ow, oc = out
         factor = attrs["factor"]
         temporal = attrs["temporal_factor"]
-        fields.update(tile=params.get("elements_per_cta", 128), w=w, c=c, oh=oh, ow=ow, oc=oc, factor=factor, temporal=temporal,
-                      subpixel=attrs["channels"] is not None, repeats=oc * temporal * factor**2 // c)
+        fields.update(
+            tile=params.get("elements_per_cta", 128),
+            w=w,
+            c=c,
+            oh=oh,
+            ow=ow,
+            oc=oc,
+            factor=factor,
+            temporal=temporal,
+            subpixel=attrs["channels"] is not None,
+            repeats=oc * temporal * factor**2 // c,
+        )
     if family in ("block_scaled_fp4_matmul", "dense_projection", "causal_conv_frame"):
         tile_elements = params.get("bm", 16) * params.get("bn", 32)
     elif family in ("row_normalize", "sequence_attention", "timestep_features"):
@@ -124,6 +165,7 @@ def static_tensor_call(raw):
                          else out[-1] * params.get("rows_per_cta", 1))
     else:
         tile_elements = params.get("elements_per_cta", 128)
+    fields.update(_active_tensor_task_fields(family, inputs, outputs[0]))
     return _partition(fields, tile_elements)
 
 
@@ -167,9 +209,22 @@ def fused_tensor_fields(family, input_shapes, pointers, output_shapes, results, 
             block_q = block_k = _head_tile(max(hq, hk))
         else:
             block_q, block_k = _head_tile(hq), _head_tile(hk)
-        fields.update(key=pointers[1], q_weight=pointers[2], k_weight=pointers[3], table=pointers[4],
-                      paired=attrs["interleaved"] and pair_aligned, hq=hq, hk=hk, block_q=block_q, block_k=block_k, half=width // 2, half_tile=_pow2(width // 2),
-                      tiles_q=_ceil(hq, block_q), tiles_k=_ceil(hk, block_k), split=split)
+        fields.update(
+            key=pointers[1],
+            q_weight=pointers[2],
+            k_weight=pointers[3],
+            table=pointers[4],
+            paired=attrs["interleaved"] and pair_aligned,
+            hq=hq,
+            hk=hk,
+            block_q=block_q,
+            block_k=block_k,
+            half=width // 2,
+            half_tile=_pow2(width // 2),
+            tiles_q=_ceil(hq, block_q),
+            tiles_k=_ceil(hk, block_k),
+            split=split,
+        )
         tile_elements = width * (max(block_q, block_k) if split else hq + hk)
     elif family == "gated_residual_norm_scale":
         fields.update(update_ptr=pointers[1], gate=pointers[2], scale=pointers[3], tile=_pow2(width))

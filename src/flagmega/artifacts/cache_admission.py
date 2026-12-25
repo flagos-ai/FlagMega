@@ -6,15 +6,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 import shutil
 import tempfile
+from pathlib import Path
 
 from flagmega.artifacts import rdata
 from flagmega.artifacts.manifest import resolve_artifact_path, write_json_atomic
 from flagmega.artifacts.source_layout import SOURCE_LAYOUT_SCHEMA, validate_source_layout
 from flagmega.artifacts.source_verification import (
-    file_identity, remember_snapshot_digest, verified_source_digest,
+    file_identity,
+    remember_snapshot_digest,
+    verified_source_digest,
 )
 from flagmega.errors import ArtifactError
 
@@ -52,6 +54,68 @@ def rebind_rdata_cache_entry(module, checkpoint, cache_dir, historical_key_data)
             != {k:v for k,v in new_checkpoint.items() if k != "sources"}):
         raise ArtifactError("Readonly cache tensor metadata changed.")
     validate_source_layout(original, index, module, segment=None, verify_bytes=False)
+    expected, new_sources, source_identities, getter = _verify_admission_source_digests(
+        old_checkpoint, new_checkpoint, index, checkpoint
+    )
+    paths = [original / "rdata.bin", original / "rdata.index.json"]
+    snapshot_sources = [s for s in index["sources"] if "external" not in s]
+    paths.extend(resolve_artifact_path(original, s["path"]) for s in snapshot_sources)
+    identities = {p:file_identity(p) for p in paths}
+    if any(p.stat().st_mode & 0o222 for p in paths):
+        raise ArtifactError("Cache admission requires immutable input files.")
+    def missing_snapshot_proof(path):
+        raise ArtifactError(f"Cache snapshot needs an independent byte audit: {path}.")
+    for snapshot in snapshot_sources:
+        path = resolve_artifact_path(original, snapshot["path"])
+        verified_source_digest(path, snapshot["sha256"], missing_snapshot_proof)
+
+    def unchanged():
+        return (all(file_identity(p) == identity for p,identity in source_identities.items())
+                and all(file_identity(p) == identity for p,identity in identities.items()))
+
+    destination = root / new_key
+    if destination.exists():
+        if rdata._load_rdata_cache_entry(destination, new_key) != index or not unchanged():
+            raise ArtifactError("Current cache destination is invalid or input changed.")
+        return new_key
+    staging = Path(tempfile.mkdtemp(prefix=f".{new_key}.", dir=root))
+    try:
+        # Use the ordinary publisher's independent reflinks and snapshot proof
+        # transfer. The original cache's inode and ctime remain unchanged.
+        snapshots = {resolve_artifact_path(original, s["path"]):s["sha256"] for s in snapshot_sources}
+        for path in paths:
+            target = staging / path.relative_to(original)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            rdata._clone_file(path, target)
+            target.chmod(0o444)
+            if path in snapshots:
+                if file_identity(path) != identities[path]:
+                    raise ArtifactError("Source snapshot changed while cloning its verified version.")
+                remember_snapshot_digest(target, snapshots[path], file_identity(target))
+        manifest = json.loads((original/"cache.json").read_text())
+        manifest["key"] = new_key
+        write_json_atomic(staging/"cache.json", manifest)
+        (staging/"cache.json").chmod(0o444)
+        if not unchanged():
+            raise ArtifactError("Readonly cache input changed during admission.")
+        write_json_atomic(staging/"admission.json", dict(
+            schema="flagmega.rdata-cache-admission/v1", historical_key=old_key, current_key=new_key,
+            layout_and_recipes_equal=True, tensor_metadata_equal=True,
+            verified_source_digests={name:proof[0] for name,proof in expected.items()},
+            checkpoint_payload_read=False, snapshot_payload_rehashed=False,
+            cache_assets_cloned_by_normal_publisher=True, recipes_materialized=False))
+        try:
+            staging.rename(destination)
+        except FileExistsError as error:
+            if rdata._load_rdata_cache_entry(destination, new_key) != index:
+                raise ArtifactError("Concurrent cache admission published an invalid entry.") from error
+        return new_key
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+
+
+def _verify_admission_source_digests(old_checkpoint, new_checkpoint, index, checkpoint):
     old_sources = {s["source"]:s for s in old_checkpoint.get("sources", [])}
     new_sources = {s["source"]:s for s in new_checkpoint.get("sources", [])}
     if not old_sources or old_sources.keys() != new_sources.keys():
@@ -78,61 +142,7 @@ def rebind_rdata_cache_entry(module, checkpoint, cache_dir, historical_key_data)
                 or getter(path) != digest or file_identity(path) != before):
             raise ArtifactError(f"Missing or changed verified checkpoint proof for {name}.")
         source_identities[path] = before
-    paths = [original/"rdata.bin", original/"rdata.index.json"]
-    paths.extend(resolve_artifact_path(original, s["path"]) for s in index["sources"])
-    identities = {p:file_identity(p) for p in paths}
-    if any(p.stat().st_mode & 0o222 for p in paths):
-        raise ArtifactError("Cache admission requires immutable input files.")
-    def missing_snapshot_proof(path):
-        raise ArtifactError(f"Cache snapshot needs an independent byte audit: {path}.")
-    for snapshot in index["sources"]:
-        path = resolve_artifact_path(original, snapshot["path"])
-        verified_source_digest(path, snapshot["sha256"], missing_snapshot_proof)
-
-    def unchanged():
-        return (all(file_identity(p) == identity for p,identity in source_identities.items())
-                and all(file_identity(p) == identity for p,identity in identities.items()))
-
-    destination = root / new_key
-    if destination.exists():
-        if rdata._load_rdata_cache_entry(destination, new_key) != index or not unchanged():
-            raise ArtifactError("Current cache destination is invalid or input changed.")
-        return new_key
-    staging = Path(tempfile.mkdtemp(prefix=f".{new_key}.", dir=root))
-    try:
-        # Use the ordinary publisher's independent reflinks and snapshot proof
-        # transfer. The original cache's inode and ctime remain unchanged.
-        snapshots = {resolve_artifact_path(original, s["path"]):s["sha256"] for s in index["sources"]}
-        for path in paths:
-            target = staging / path.relative_to(original)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            rdata._clone_file(path, target)
-            target.chmod(0o444)
-            if path in snapshots:
-                if file_identity(path) != identities[path]:
-                    raise ArtifactError("Source snapshot changed while cloning its verified version.")
-                remember_snapshot_digest(target, snapshots[path], file_identity(target))
-        manifest = json.loads((original/"cache.json").read_text())
-        manifest["key"] = new_key
-        write_json_atomic(staging/"cache.json", manifest)
-        (staging/"cache.json").chmod(0o444)
-        if not unchanged():
-            raise ArtifactError("Readonly cache input changed during admission.")
-        write_json_atomic(staging/"admission.json", dict(
-            schema="flagmega.rdata-cache-admission/v1", historical_key=old_key, current_key=new_key,
-            layout_and_recipes_equal=True, tensor_metadata_equal=True,
-            verified_source_digests={name:proof[0] for name,proof in expected.items()},
-            checkpoint_payload_read=False, snapshot_payload_rehashed=False,
-            cache_assets_cloned_by_normal_publisher=True, recipes_materialized=False))
-        try:
-            staging.rename(destination)
-        except FileExistsError:
-            if rdata._load_rdata_cache_entry(destination, new_key) != index:
-                raise ArtifactError("Concurrent cache admission published an invalid entry.")
-        return new_key
-    finally:
-        if staging.exists():
-            shutil.rmtree(staging)
+    return expected, new_sources, source_identities, getter
 
 
 __all__ = ["rebind_rdata_cache_entry"]

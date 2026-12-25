@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Canonical operation categories for kernel template families."""
 
+from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Mapping
-
 
 OP_CATEGORIES: tuple[str, ...] = (
     "attention",
@@ -27,16 +26,22 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "dsa_paged_attention": "attention",
     "gather_reduce_qkv_rope_with_cache": "attention",
     "gqa_decode_attn": "attention",
+    "rms_qkv_proj": "attention",
+    "rope_kv_cache_gqa_decode": "attention",
     "mla_projection": "attention",
     "paged_attention_combine": "attention",
     "paged_attention_gated_combine": "attention",
     "paged_attention_partial": "attention",
     "paged_attention_split": "attention",
+    "packed_qkv_cache_front": "attention",
     "qkv_rope_with_cache": "attention",
     "qsa_indexer": "attention",
     "rms_norm_rope": "attention",
     "rope": "attention",
     "rotary_embedding": "attention",
+    "rotary_positions": "attention",
+    "ragged_kv_update": "attention",
+    "ragged_paged_attention": "attention",
     "update_paged_attention_kv_cache": "attention",
     "update_paged_attention_kv_cache_pair": "attention",
 
@@ -48,18 +53,22 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "delta_rule_gates": "recurrent",
     "delta_rule_log_prefix": "recurrent",
     "gdn_convolution": "recurrent",
+    "ragged_gdn_convolution": "recurrent",
+    "ragged_gdn_recurrent": "recurrent",
     "gdn_fused_q8": "recurrent",
     "gdn_recurrent": "recurrent",
     "kda_convolution": "recurrent",
     "kda_gated_recurrent_core": "recurrent",
     "kda_input_projection": "recurrent",
     "kda_recurrent_core": "recurrent",
+    "ple_convolution": "recurrent",
     "ple_gate": "recurrent",
     "ple_gated_norm": "recurrent",
     "ple_grouped_gate": "recurrent",
     "ple_short_conv": "recurrent",
 
     "dense_matmul": "matmul",
+    "sm90_pdl_gemv": "matmul",
     "dense_matmul_glu": "matmul",
     "interleaved_projection": "matmul",
     "partitioned_linear": "matmul",
@@ -82,6 +91,7 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
 
     "fp32_router_logits": "moe",
     "partitioned_sparse_experts_down": "moe",
+    "quantized_moe_decode": "moe",
     "routed_bank_down": "moe",
     "routed_bank_gate_up": "moe",
     "routed_experts": "moe",
@@ -90,6 +100,9 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "routed_experts_gate_up": "moe",
     "routed_experts_gather": "moe",
     "routed_experts_hidden_q8": "moe",
+    "routed_experts_nvfp4_gate_up": "moe",
+    "routed_experts_nvfp4_grouped": "moe",
+    "routed_experts_nvfp4_down": "moe",
     "routed_experts_swiglu_q8": "moe",
     "sparse_experts_dispatch": "moe",
     "sparse_experts_down": "moe",
@@ -112,6 +125,7 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "vectorized_add_norm_stats": "norm",
 
     "gated_residual_inject": "residual",
+    "hc_gate_scale": "residual",
     "hc_pre_collapse": "residual",
     "hc_pre_down_gate": "residual",
     "hc_pre_norm": "residual",
@@ -129,6 +143,7 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "broadcast_to": "tensor",
     "concat": "tensor",
     "gather": "tensor",
+    "gather_rows": "tensor",
     "pack": "tensor",
     "pad": "tensor",
     "slice": "tensor",

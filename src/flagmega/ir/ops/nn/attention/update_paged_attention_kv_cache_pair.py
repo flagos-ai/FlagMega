@@ -2,13 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Publish distinct [K | V] fields or one shared latent in one cache epoch."""
 
+from inspect import signature
 from math import prod
 
-from flagmega.errors import EvaluationError, IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import SBPSplit, local_shape
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DistributedType, DType, effect, tensor_type
+from flagmega.errors import IRSchemaError
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DistributedType, DType, Node, effect, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -19,15 +18,13 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.attention._attention_layout import normalize_attention_layout, to_seq_head_dim
-from flagmega.ir.ops.nn.attention._paged_attention_state import (
-    PagedAttentionState,
-    paged_attention_state_config_from_type,
-)
-from flagmega.ir.ops.nn.attention.qwen3_paged_attention import _scalar_bool, _scalar_int
-from flagmega.ir.ops.tensors.unpack import unpack_physical
-from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
+from flagmega.ir.ops.nn.attention.attention_layout import normalize_attention_layout
+from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache import paged_update_advance, verify_ragged_slots
+from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type, paged_attention_state_config_from_type
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import SBPSplit, local_shape
+from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 
 @op_definition(
@@ -36,6 +33,15 @@ from flagmega.ir.types import VectorType
     display_name="NN.UpdatePagedAttentionKVCachePair",
 )
 class UpdatePagedAttentionKVCachePair(OpDefinition):
+    @classmethod
+    def pattern_condition(cls, attrs, condition):
+        shared_kv = attrs.pop("shared_kv", None)
+        if shared_kv is None:
+            return condition
+        return lambda node: node.attrs.get("shared_kv", False) is shared_kv and (
+            condition is None or condition(node)
+        )
+
     slots = input_parameter(is_tensor() & has_rank(3))
     state = input_parameter(
         is_ref(), parameter_kind=ParameterKind.ATTRIBUTE,
@@ -47,6 +53,16 @@ class UpdatePagedAttentionKVCachePair(OpDefinition):
                                        parameter_kind=ParameterKind.ATTRIBUTE)
     layout = attribute_parameter()
     shared_kv = attribute_parameter(default=False)
+
+    @classmethod
+    def construct_functional(cls, slots: Node, state: Node, layer_id: Node, advance_sequence: Node | None = None,
+                             *, layout, shared_kv=False, name: str | None = None, metadata=None) -> Node:
+        advance = paged_update_advance(state, advance_sequence)
+        return cls.construct(slots, state, layer_id, advance, layout=layout, shared_kv=shared_kv,
+                             name=name, metadata=metadata)
+
+    functional_signature = signature(construct_functional.__func__)
+    functional_signature = functional_signature.replace(parameters=tuple(functional_signature.parameters.values())[1:])
 
     @classmethod
     def normalize_attrs(cls, attributes):
@@ -67,16 +83,21 @@ class UpdatePagedAttentionKVCachePair(OpDefinition):
         scalar = slots.dtype.elem_type if isinstance(slots.dtype, VectorType) else slots.dtype
         lanes = prod(slots.dtype.lanes) if isinstance(slots.dtype, VectorType) else 1
         layout = tuple(attrs["layout"])
-        if scalar != DType.BFLOAT16:
-            raise IRSchemaError("UpdatePagedAttentionKVCachePair requires bfloat16 slots.")
-        if any(not dim.is_fixed for dim in slots.shape):
-            raise IRSchemaError("UpdatePagedAttentionKVCachePair requires static chunk geometry.")
         fields = 1 if attrs.get("shared_kv", False) else 2
-        if (slots.shape[layout.index("seq")].fixed_value <= 0
-                or slots.shape[layout.index("head")].fixed_value != config.num_kv_heads
-                or slots.shape[layout.index("dim")].fixed_value * lanes != fields * config.head_dim):
-            width = "D" if fields == 1 else "2D"
-            raise IRSchemaError(f"UpdatePagedAttentionKVCachePair slots must have scalar shape [T, H, {width}] matching the cache.")
+        if config.is_ragged:
+            verify_ragged_slots(slots_type, cls.state.type_of(inputs), layout, fields=fields)
+        else:
+            if scalar != DType.BFLOAT16:
+                raise IRSchemaError("UpdatePagedAttentionKVCachePair requires bfloat16 slots.")
+            if any(not dim.is_fixed for dim in slots.shape):
+                raise IRSchemaError("UpdatePagedAttentionKVCachePair requires static chunk geometry.")
+            if (slots.shape[layout.index("seq")].fixed_value <= 0
+                    or slots.shape[layout.index("head")].fixed_value != config.num_kv_heads
+                    or slots.shape[layout.index("dim")].fixed_value * lanes != fields * config.head_dim):
+                width = "D" if fields == 1 else "2D"
+                raise IRSchemaError(
+                    f"UpdatePagedAttentionKVCachePair slots must have scalar shape [T, H, {width}] matching the cache."
+                )
         if isinstance(slots_type, DistributedType):
             if slots_type.partial is not None:
                 raise IRSchemaError("UpdatePagedAttentionKVCachePair requires materialized slots.")
@@ -92,27 +113,17 @@ class UpdatePagedAttentionKVCachePair(OpDefinition):
         return cls.state.type_of(inputs)
 
     @classmethod
-    def infer_effect(cls, inputs, attrs):
-        return effect("read_write", "paged_attention_kv_cache")
+    def input_memory_effect(cls, parameter, value_type):
+        if parameter is cls.state and is_ragged_paged_type(value_type):
+            return MemoryEffect.for_fields(
+                kv_caches=MemoryEffect.CHIP_READ_WRITE.partitioned_by_argument(2),
+                slot_mapping=MemoryEffect.CHIP_READ,
+            )
+        return super().input_memory_effect(parameter, value_type)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        slots = cls.slots.read(arguments)
-        slots_type = tensor_of(context.types[cls.slots.read(node.inputs)])
-        layout = tuple(node.attrs["layout"])
-        if isinstance(slots_type.dtype, VectorType):
-            slots = unpack_physical(slots, slots_type.rank, slots_type.dtype.lanes,
-                                    (layout.index("dim"),) * len(slots_type.dtype.lanes))
-        slots = to_seq_head_dim(slots, layout)
-        state = cls.state.read(arguments)
-        if not isinstance(state, PagedAttentionState):
-            raise EvaluationError("UpdatePagedAttentionKVCachePair state must evaluate to PagedAttentionState.")
-        dim = state.config.head_dim
-        key, value = (slots, slots) if node.attrs.get("shared_kv", False) else (slots[..., :dim], slots[..., dim:])
-        state.append(key, value,
-                     layer_id=_scalar_int(cls.layer_id.read(arguments)),
-                     advance_sequence=_scalar_bool(cls.advance_sequence.read(arguments)))
-        return state
+    def infer_effect(cls, inputs, attrs):
+        return effect("read_write", "paged_attention_kv_cache")
 
     @classmethod
     def cost(cls, node):

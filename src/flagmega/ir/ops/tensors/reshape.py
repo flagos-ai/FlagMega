@@ -1,27 +1,36 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Static logical tensor reshape."""
+"""Logical tensor reshape with exact element-count checking."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from math import prod
-from typing import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.dim_expr import dim_mul, equivalent_dim, try_div_exactly
-from flagmega.ir.distributed_type import (
-    BlockCyclicSplit,
+from flagmega.ir.core.model import DistributedType, IRType, Node, TensorLayout, TensorType, tensor_type
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpCostFactors,
+    OpDefinition,
+    _local_cost_type,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_nbytes,
+)
+from flagmega.ir.types.dim_expr import Dimension, dim_mul, equivalent_dim, try_div_exactly
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import (
     SBP,
+    BlockCyclicSplit,
     SBPBroadCast,
     SBPSplit,
     SplitStage,
     is_distributable,
     scale_split_units,
 )
-from flagmega.ir.model import DistributedType, IRType, Node, TensorLayout, TensorType, tensor_type
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.core import OpCost, OpCostFactors, OpDefinition, _local_cost_type, attribute_parameter, input_parameter, op_definition, tensor_nbytes
-from flagmega.ir.type_pattern import is_tensor
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition("tensors.reshape", namespace="tensors", functional_name="reshape", display_name="Tensors.Reshape")
@@ -30,7 +39,7 @@ class Reshape(OpDefinition):
     numpy_materializable = True
     value = input_parameter(is_tensor())
     byte_preserving_input_parameters = (value,)
-    shape = attribute_parameter()
+    shape = attribute_parameter(positional=True)
 
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
@@ -38,11 +47,14 @@ class Reshape(OpDefinition):
         shape = attrs["shape"]
         if not isinstance(shape, (tuple, list)) or not shape:
             raise IRSchemaError("F.tensors.reshape shape must be a non-empty integer sequence.")
-        values = tuple(shape)
-        if any(isinstance(value, bool) or not isinstance(value, int) or value == 0 or value < -1 for value in values):
-            raise IRSchemaError("F.tensors.reshape dimensions must be positive integers or one -1.")
-        if values.count(-1) > 1:
-            raise IRSchemaError("F.tensors.reshape accepts at most one inferred dimension.")
+        values = tuple(value.fixed_value if isinstance(value, Dimension) and value.is_fixed else value
+                       for value in shape)
+        if any(not (type(value) is int and (value == -1 or value > 0)
+                    or isinstance(value, Dimension) and value.minimum is not None and value.minimum > 0)
+               for value in values):
+            raise IRSchemaError("F.tensors.reshape dimensions must be positive dimensions or one -1.")
+        if values.count(-1) > 1 or -1 in values and any(isinstance(value, Dimension) for value in values):
+            raise IRSchemaError("F.tensors.reshape requires fixed extents around an inferred dimension.")
         return {"shape": values}
 
     @classmethod
@@ -79,19 +91,6 @@ class Reshape(OpDefinition):
             # Only exact, bidirectionally proven owner maps are inverse relations.
             return ()
         return ((required,),)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        input_type = tensor_of(context.types[cls.value.read(node.inputs)])
-        output_type = tensor_of(node.type)
-        shape = tuple(dimension.fixed_value for dimension in output_type.shape)
-        lane_shape = (
-            tuple(int(lane) for lane in input_type.dtype.lanes)
-            if hasattr(input_type.dtype, "lanes")
-            else ()
-        )
-        return value.reshape((*shape, *lane_shape)).contiguous()
 
     @classmethod
     def materialize_numpy(cls, node, arguments, context):
@@ -134,26 +133,26 @@ class Reshape(OpDefinition):
             source.dtype != target.dtype
             or source.layout != TensorLayout()
             or target.layout != TensorLayout()
-            or any(not dimension.is_fixed for tensor in (source, target) for dimension in tensor.shape)
         ):
             return None
-        if prod(d.fixed_value for d in source.shape) != prod(d.fixed_value for d in target.shape):
+        if (any(not dimension.is_fixed for tensor in (source, target) for dimension in tensor.shape[1:])
+                or not equivalent_dim(dim_mul(*source.shape), dim_mul(*target.shape))):
             return None
-        # Verified reshape inference already proves the distributed owners.
+        # Dense leading-axis views share both their capacity and active byte prefix.
         return 0
 
 
 def _reshape_tensor_type(value: TensorType, requested_shape) -> TensorType:
     static_input = all(dimension.is_fixed for dimension in value.shape)
-    if static_input:
-        input_elements = prod(dimension.fixed_value for dimension in value.shape)
-    else:
-        # A bucketed (symbolic) leading extent may still reshape when the
-        # requested shape keeps one inferred axis: the quotient proves the
-        # element-count identity for every bucket value.
-        input_elements = dim_mul(*value.shape)
-    shape = list(int(dimension) for dimension in requested_shape)
-    known = prod(dimension for dimension in shape if dimension != -1)
+    # A bucketed leading extent can reshape if an inferred axis proves the
+    # element-count identity for every bucket value.
+    input_elements = (
+        prod(dimension.fixed_value for dimension in value.shape) if static_input else dim_mul(*value.shape)
+    )
+    shape = list(requested_shape)
+    explicit = tuple(dimension for dimension in shape if dimension != -1)
+    known = (dim_mul(*explicit) if any(isinstance(dimension, Dimension) for dimension in explicit)
+             else prod(explicit))
     if -1 in shape:
         if static_input:
             if input_elements % known:
@@ -166,10 +165,6 @@ def _reshape_tensor_type(value: TensorType, requested_shape) -> TensorType:
                     "F.tensors.reshape cannot prove the inferred dimension of a "
                     f"dynamic input shape {value.shape} is integral for {tuple(shape)}.")
             shape[shape.index(-1)] = quotient
-    elif static_input:
-        if known != input_elements:
-            raise IRSchemaError(
-                f"F.tensors.reshape changes logical element count from {input_elements} to {known}.")
     elif not equivalent_dim(input_elements, known):
         raise IRSchemaError(
             f"F.tensors.reshape changes logical element count from {input_elements} to {known}.")
@@ -188,14 +183,16 @@ def _reshape_axis_policies(
     stages produced by PyFTT's hierarchy-aware split provider.
     """
 
+    if source.tensor.shape == output.shape:
+        return source.axis_policies
+    if all(isinstance(policy, SBPBroadCast) for policy in source.axis_policies):
+        return tuple(SBP.broadcast() for _ in output.shape)
+    if any(not axis.is_fixed for axis in (*source.tensor.shape, *output.shape)):
+        raise _distributed_reshape_error(source, output)
     input_shape = tuple(dimension.fixed_value for dimension in source.tensor.shape)
     output_shape = tuple(dimension.fixed_value for dimension in output.shape)
-    if input_shape == output_shape:
-        return source.axis_policies
     matrix = _reshape_shape_map_matrix(input_shape, output_shape)
     if matrix is None:
-        if all(isinstance(policy, SBPBroadCast) for policy in source.axis_policies):
-            return tuple(SBP.broadcast() for _ in output_shape)
         raise _distributed_reshape_error(source, output)
 
     forward, backward = _complete_shape_map(matrix)
@@ -211,6 +208,37 @@ def _reshape_axis_policies(
     policies: list[SBP | None] = [None] * len(output_shape)
 
     # One input axis expanded into one or more output axes.
+    _project_split_reshape_policies(forward, source, policies, output_shape, input_shape, output)
+
+    # One or more input axes flattened into one output axis.
+    _project_merged_reshape_policies(backward, policies, source, input_shape, output)
+
+    if any(policy is None for policy in policies):
+        mapped_input_axes = set(forward)
+        for input_axes in backward.values():
+            mapped_input_axes.update(input_axes)
+        if any(
+            not isinstance(policy, SBPBroadCast)
+            for axis, policy in enumerate(source.axis_policies)
+            if axis not in mapped_input_axes
+        ):
+            raise _distributed_reshape_error(source, output)
+        policies = [
+            SBP.broadcast() if policy is None else policy
+            for policy in policies
+        ]
+
+    typed_policies = tuple(policy for policy in policies if policy is not None)
+    if len(typed_policies) != len(output_shape) or not is_distributable(
+        output,
+        typed_policies,
+        source.placement,
+    ):
+        raise _distributed_reshape_error(source, output)
+    return typed_policies
+
+
+def _project_split_reshape_policies(forward, source, policies, output_shape, input_shape, output):
     for input_axis, output_axes in forward.items():
         input_policy = source.axis_policies[input_axis]
         if not isinstance(input_policy, SBPSplit):
@@ -237,7 +265,8 @@ def _reshape_axis_policies(
                 reshaped_policy if output_axis == split_axis else SBP.broadcast()
             )
 
-    # One or more input axes flattened into one output axis.
+
+def _project_merged_reshape_policies(backward, policies, source, input_shape, output):
     for output_axis, input_axes in backward.items():
         if policies[output_axis] is not None:
             continue
@@ -277,30 +306,6 @@ def _reshape_axis_policies(
             policies[output_axis] = scaled
         else:
             policies[output_axis] = SBP.broadcast()
-
-    if any(policy is None for policy in policies):
-        mapped_input_axes = set(forward)
-        for input_axes in backward.values():
-            mapped_input_axes.update(input_axes)
-        if any(
-            not isinstance(policy, SBPBroadCast)
-            for axis, policy in enumerate(source.axis_policies)
-            if axis not in mapped_input_axes
-        ):
-            raise _distributed_reshape_error(source, output)
-        policies = [
-            SBP.broadcast() if policy is None else policy
-            for policy in policies
-        ]
-
-    typed_policies = tuple(policy for policy in policies if policy is not None)
-    if len(typed_policies) != len(output_shape) or not is_distributable(
-        output,
-        typed_policies,
-        source.placement,
-    ):
-        raise _distributed_reshape_error(source, output)
-    return typed_policies
 
 
 def _reshape_shape_map_matrix(

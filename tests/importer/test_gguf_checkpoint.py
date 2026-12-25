@@ -11,7 +11,7 @@ import pytest
 from flagmega.artifacts.rdata import _write_rdata_range
 from flagmega.errors import ArtifactError, ImporterError
 from flagmega.importer import GGUFCheckpoint, TensorByteRange, checkpoint_from_path
-from flagmega.importer.qwen3_5 import Qwen35Layer0Importer
+from flagmega.importer.models.qwen3_5.common import Qwen35Layer0Importer
 from flagmega.compiler import Compiler
 from flagmega.options import CompileOptions
 from flagmega.artifacts import pack_rdata
@@ -51,6 +51,10 @@ def checkpoint(tmp_path):
                                                                      1.5), ("ssm_conv1d.weight", (768, 4), 0.25),
                                ("ssm_a", (2, ), -2.0), ("ssm_dt.bias", (2, ), 0.1), ("ssm_norm.weight", (128, ), 0.5)):
         writer.add_tensor("blk.0." + name, np.full(shape, value, dtype=np.float32))
+    bf16_values = np.arange(32, dtype=np.float32).reshape(4, 8) / 8.0
+    bf16_bits = bf16_values.flatten().view(np.uint32)
+    bf16_bits = ((bf16_bits + 0x7FFF + ((bf16_bits >> 16) & 1)) >> 16).astype(np.uint16).reshape(4, 8)
+    writer.add_tensor("blk.0.bf16_probe.weight", bf16_bits, raw_dtype=gguf.GGMLQuantizationType.BF16)
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
     writer.write_tensors_to_file()
@@ -77,6 +81,16 @@ def test_gguf_preserves_packed_storage_and_scalar_semantics(checkpoint):
     assert torch.all(checkpoint.load_tensor("blk.0.ssm_a") == -2)
     assert torch.all(checkpoint.load_tensor("model.language_model.layers.0.input_layernorm.weight") == 0.25)
     assert torch.all(checkpoint.load_tensor("blk.0.attn_norm.weight") == 1.25)
+
+
+def test_gguf_bf16_scalar_load_decodes_byte_storage(checkpoint):
+    key = "blk.0.bf16_probe.weight"
+    assert checkpoint.tensor_info(key).shape == (4, 8)
+    loaded = checkpoint.load_tensor(key)
+    assert loaded.shape == (4, 8)
+    values = np.arange(32, dtype=np.float32).reshape(4, 8) / 8.0
+    expected = torch.from_numpy(values).to(torch.bfloat16).float()
+    torch.testing.assert_close(loaded.float(), expected, rtol=0, atol=0)
 
 
 def test_gguf_compile_copies_quantized_ranges_without_materializing(checkpoint, tmp_path):
@@ -112,7 +126,7 @@ def test_plain_checkpoint_byte_range_still_requires_exact_allocation(tmp_path):
 
 def test_dense_gguf_imports_all_layers_with_exact_packed_storage(checkpoint, tmp_path):
     from math import prod
-    from flagmega.importer.model import import_model
+    from flagmega.importer.core.model import import_model
     from flagmega.ir import DType
 
     path = tmp_path / 'hybrid-iq4.gguf'
@@ -160,9 +174,9 @@ def test_dense_gguf_imports_all_layers_with_exact_packed_storage(checkpoint, tmp
     logits = next(n for n in imported.nodes if n.id == 'logits')
     assert logits.type.dtype == DType.FLOAT32
 
-    from flagmega.importer.qwen3_5_dense import Qwen35DenseImporter
+    from flagmega.importer.models.qwen3_5.dense import Qwen35DenseImporter
 
-    traced = Qwen35DenseImporter(source, num_tokens=6, _expose_hidden=True, _expose_gdn_trace=True).import_module()
+    traced = Qwen35DenseImporter(source, _fixed_tokens=6, _expose_hidden=True, _expose_gdn_trace=True).import_module()
     outputs = next(f.outputs for f in traced.functions if f.name == "main")
     for layer in range(3):
         for name, width in (("qkv", 768), ("input", 256)):
@@ -171,8 +185,39 @@ def test_dense_gguf_imports_all_layers_with_exact_packed_storage(checkpoint, tmp
             assert tuple(d.fixed_value for d in traced.node_map[output].type.shape) == (6, width)
 
 
+def test_dense_gguf_imports_mixed_q4_0_q8_0_weights(checkpoint, tmp_path):
+    from flagmega.importer.core.model import import_model
+
+    path = tmp_path / "mixed-Q4_0.gguf"
+    writer = gguf.GGUFWriter(path, arch="qwen35")
+    for key, value in {
+        "embedding_length": 256, "feed_forward_length": 512, "block_count": 1,
+        "ssm.inner_size": 256, "ssm.group_count": 2, "ssm.time_step_rank": 2, "ssm.conv_kernel": 4,
+        "attention.head_count": 4, "attention.head_count_kv": 2, "attention.key_length": 64,
+        "rope.dimension_count": 16,
+    }.items():
+        writer.add_uint32("qwen35." + key, value)
+    for name, tensor in checkpoint._raw.items():
+        if tensor.tensor_type.name in {"IQ4_XS", "Q4_K"}:
+            encoding = gguf.GGMLQuantizationType.Q4_0 if name == "token_embd.weight" else gguf.GGMLQuantizationType.Q8_0
+            width, rows = map(int, tensor.shape)
+            block, size = gguf.GGML_QUANT_SIZES[encoding]
+            writer.add_tensor(name, np.zeros((rows, width // block * size), dtype=np.uint8), raw_dtype=encoding)
+        else:
+            writer.add_tensor(name, tensor.data, raw_dtype=tensor.tensor_type)
+    writer.add_tensor("output_norm.weight", np.ones(256, dtype=np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    graph = import_model(GGUFCheckpoint(path))
+    assert graph.node_map["token_embedding"].attrs["weight_encoding"] == "Q4_0"
+    assert graph.node_map["decode_linear_0_in_proj_qkv"].attrs["weight_encoding"] == "Q8_0"
+
+
 def test_mtp_kv_sync_imports_only_the_shifted_attention_path(tmp_path):
-    from flagmega.importer.qwen3_5_mtp import Qwen35MTPImporter
+    from flagmega.importer.models.qwen3_5.mtp import Qwen35MTPImporter
 
     path = tmp_path / "nextn.gguf"
     writer = gguf.GGUFWriter(path, arch="qwen35")
@@ -203,7 +248,7 @@ def test_mtp_kv_sync_imports_only_the_shifted_attention_path(tmp_path):
 
     for rows in range(1, 7):
         module = Qwen35MTPImporter(path, num_tokens=rows, kv_sync=True).import_module()
-        assert module.metadata["mode"] == "mtp-kv-sync"
+        assert module.metadata["mtp_kv_only"] is True
         main = next(f for f in module.functions if f.name == "main")
         assert main.parameters == ("input_ids", "hidden_input", "paged_state")
         assert len(main.outputs) == 2

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from flagmega.diagnostics.dump import DumpFlags
 from flagmega.ir import Placement
+from flagmega.weight_quantization import validate_weight_quantization
 
 
 def parse_placement(value: str) -> Placement:
@@ -61,18 +62,21 @@ class CompileOptions:
     # artifact's ``shape_bucket_binding`` metadata.
     shape_bucket_segment: int | None = None
     topology: str | None = None
+    execution_policy: str | None = None
+    worker_count: int | None = None
+    weight_quantization: str | None = None
 
     def __post_init__(self) -> None:
-        if self.topology is not None:
-            from flagmega.targets.topology import topology_preset_names
-
-            presets = topology_preset_names()
-            if not isinstance(self.topology, str) or self.topology not in ("auto", *presets):
-                raise ValueError(f"topology must be 'auto' or a registered preset ({', '.join(presets)}).")
-        if self.heterogeneous_protocol is not None and (not isinstance(self.heterogeneous_protocol, str) or not self.heterogeneous_protocol.strip()):
+        if self.topology is not None and (not isinstance(self.topology, str) or not self.topology.strip()):
+            raise ValueError("topology must be 'auto' or a non-empty registered preset name.")
+        if self.heterogeneous_protocol is not None and (
+            not isinstance(self.heterogeneous_protocol, str) or not self.heterogeneous_protocol.strip()
+        ):
             raise ValueError("heterogeneous_protocol must be a non-empty protocol name.")
-        if self.codegen_backend not in (None, "cpp", "triton"):
-            raise ValueError("codegen_backend must be 'cpp' or 'triton'.")
+        if self.codegen_backend is not None and (
+                not isinstance(self.codegen_backend, str) or not self.codegen_backend.strip()):
+            raise ValueError("codegen_backend must be a non-empty registered backend name.")
+        validate_weight_quantization(self.weight_quantization)
         if self.bufferize_opt_level not in (None, "fast", "optimized"):
             raise ValueError("bufferize_opt_level must be 'fast' or 'optimized'.")
         if (self.shape_bucket_segment is not None
@@ -80,6 +84,14 @@ class CompileOptions:
                      or not isinstance(self.shape_bucket_segment, int)
                      or self.shape_bucket_segment < 0)):
             raise ValueError("shape_bucket_segment must be a non-negative integer.")
+        if self.execution_policy is not None and (
+            not isinstance(self.execution_policy, str) or not self.execution_policy.strip()
+        ):
+            raise ValueError("execution_policy must be a non-empty string.")
+        if self.worker_count is not None and (
+            type(self.worker_count) is not int or self.worker_count <= 0
+        ):
+            raise ValueError("worker_count must be a positive integer.")
 
     @property
     def effective_dump_flags(self) -> DumpFlags:

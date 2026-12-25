@@ -101,4 +101,17 @@ def test_importer_rejects_invalid_numerical_profile_registration(profiles):
 def test_qwen4_registry_supports_full_model_decode(model_type):
     spec = importer_registry.resolve({"model_type": model_type}, full_model=True)
     assert spec.name == "qwen4_moe"
-    assert "decode-1" in spec.execution_modes
+    assert spec.import_model is not None
+
+
+def test_registry_extends_model_dispatch():
+    from flagmega.importer.core.model import register_builtin_importers
+
+    registry = ModelImporterRegistry()
+    register_builtin_importers(registry)
+    assert [spec.name for spec in registry.specs] == [spec.name for spec in importer_registry.specs]
+    for actual, expected in zip(registry.specs, importer_registry.specs, strict=True):
+        assert actual.architectures == expected.architectures
+        assert actual.model_types == expected.model_types
+    spec = registry.register(ModelImporterSpec("unit", frozenset(), frozenset({"unit"}), _layer))
+    assert registry.resolve({"model_type": "unit"}, full_model=False) is spec

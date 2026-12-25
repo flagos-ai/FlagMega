@@ -6,15 +6,14 @@ from __future__ import annotations
 
 from math import prod
 
-from flagmega.ir import DistributedType, Node, ReduceOp, SBPBroadCast, TupleType
-from flagmega.ir.ops.ftt.add_norm_stats import can_materialize_sum_partial
-from flagmega.codegen.triton.abi.vectorization import (
+from flagmega.abi.package.vectorization import (
     configured_vector_schedule,
     consumed_vector_contracts,
     vectorization_contract,
 )
-
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
+from flagmega.dialects.ftt.ops.add_norm_stats import can_materialize_sum_partial
+from flagmega.ir import DistributedType, Node, ReduceOp, SBPBroadCast, TupleType
 
 
 class AddNormStatsCandidateProvider:
@@ -47,12 +46,8 @@ class AddNormStatsCandidateProvider:
         if not isinstance(stats_type, DistributedType):
             return None
         value = value_type.tensor
-        if any(not dimension.is_fixed for dimension in value.shape[:-1]):
-            return None
-        rows = prod(
-            (dimension.fixed_value for dimension in value.shape[:-1]),
-            start=1,
-        )
+        dynamic = any(not dimension.is_fixed for dimension in value.shape[:-1])
+        multiple_rows = dynamic or any(dimension.fixed_value != 1 for dimension in value.shape[:-1])
         # M==1 (decode) reduces a single row; M>1 (prefill) reduces each leading
         # row independently with per-row RMS statistics (the local_partial_rms
         # template iterates an explicit add_stats_row loop).
@@ -114,7 +109,7 @@ class AddNormStatsCandidateProvider:
             for implementation in implementations
             if (context.cooperative_grid or "cooperative_grid" not in implementation.requires)
             and (family != "add_norm_stats"
-                 or (implementation.contract.get("outer_rows") == "multiple") == (rows != 1))
+                 or (implementation.contract.get("outer_rows") == "multiple") == multiple_rows)
         )
         candidates = tuple(
             context.configure_implementation(

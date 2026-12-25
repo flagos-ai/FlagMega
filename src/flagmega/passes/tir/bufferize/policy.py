@@ -10,18 +10,17 @@ from flagmega.ir import (
     IRModule,
     Node,
     kernel_dispatch_of,
-    make_buffer_plan,
     verify_buffer_plan,
 )
 from flagmega.passes.tir import (
-    bind_prim_function_buffers,
-    materialize_memory_synchronization,
     specialize_prim_functions_for_buffer_layouts,
 )
-from flagmega.passes.tir.bufferize import plan_memory_synchronization
-from flagmega.passes.tir.bufferize.planner import BufferizationOptions
 from flagmega.passes.tir.bufferize.allocation_session import AllocationSession
-from flagmega.passes.tir.function_memory import plan_function_memory
+from flagmega.passes.tir.bufferize.planner import BufferizationOptions, plan_buffers
+from flagmega.passes.tir.bufferize.synchronization import plan_memory_synchronization
+from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.passes.tir.lowering.materialize_memory_synchronization import materialize_memory_synchronization
+from flagmega.passes.tir.lowering.plan_function_memory import plan_function_memory
 
 
 class FttBufferizationPolicy:
@@ -54,12 +53,14 @@ class FttBufferizationPolicy:
     def plan_function_memory(self, module: IRModule) -> IRModule:
         return plan_function_memory(self._with_protocol(module), self.options)
 
-    def bufferize(self, module: IRModule) -> IRModule:
+    def bufferize(self, module: IRModule, *, pinned_readonly_plan=None) -> IRModule:
         module = self._with_protocol(module)
-        session = AllocationSession(self.options)
-        plan = make_buffer_plan(
+        options = (self.options if pinned_readonly_plan is None
+                   else replace(self.options, pinned_readonly_plan=pinned_readonly_plan))
+        session = AllocationSession(options)
+        plan = plan_buffers(
             module,
-            options=self.options,
+            options=options,
             allocation_session=session,
         )
         specialized = specialize_prim_functions_for_buffer_layouts(module, plan)
@@ -67,7 +68,7 @@ class FttBufferizationPolicy:
             module = specialized
             # PrimFunction names own shared-workspace identities and kernel
             # call records, so a specialized call graph requires a fresh plan.
-            plan = make_buffer_plan(module, options=self.options, allocation_session=session)
+            plan = plan_buffers(module, options=options, allocation_session=session)
         module = bind_prim_function_buffers(module, plan=plan)
         nodes: list[Node] = []
         for node in module.nodes:

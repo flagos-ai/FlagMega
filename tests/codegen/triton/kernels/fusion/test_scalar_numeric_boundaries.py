@@ -1,12 +1,14 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Non-pointwise owners preserve numeric conversion boundaries in registers."""
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 import pytest
 from flagmega import ir as fm
 from flagmega.codegen.triton.layout.fusion import fusion_rules
-from flagmega.passes.rewriter import DataflowPass
-from flagmega.rules.neutral._utility import make_node
+from flagmega.passes.core.rewriter import DataflowPass
+from flagmega.rules.neutral.helpers.utility import make_node
 from tests.devices import is_nvidia_sm90
 
 
@@ -128,10 +130,9 @@ def test_device_numeric_boundaries_preserve_all_output_bits(mode, tiled, tmp_pat
     import torch
     from math import prod
     from flagmega.artifacts import write_artifact
-    from flagmega.compiler import Compiler
     from flagmega.options import CompileOptions
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Run
     from flagmega.targets import NvidiaSm90Target
     if not is_nvidia_sm90():
         pytest.skip('SM90 required')
@@ -145,10 +146,15 @@ def test_device_numeric_boundaries_preserve_all_output_bits(mode, tiled, tmp_pat
         catalog = replace(catalog, implementations=(*catalog.implementations, impl),
                           preferences={**catalog.preferences, 'reduce_sum': (impl.id, )})
 
-    class Target(NvidiaSm90Target):
+    class FusedTarget(NvidiaSm90Target):
 
         def pre_post_ops_rules(self):
-            return fusion_rules() if self.fused else ()
+            return fusion_rules()
+
+    class UnfusedTarget(NvidiaSm90Target):
+
+        def pre_post_ops_rules(self):
+            return ()
 
     runtimes = []
     outputs = []
@@ -166,9 +172,9 @@ def test_device_numeric_boundaries_preserve_all_output_bits(mode, tiled, tmp_pat
 
     try:
         for fused in (False, True):
-            compiler = Compiler(CompileOptions(placement=mesh))
-            compiler.target = Target(triton_implementation_model=catalog).with_placement(mesh)
-            compiler.target.fused = fused
+            target_type = FusedTarget if fused else UnfusedTarget
+            target = target_type(triton_implementation_model=catalog).with_placement(mesh)
+            compiler = compiler_for_target(target, CompileOptions(placement=mesh))
             compiled = compiler.compile(source).module
             assert (not any(k.dispatch.semantic_op == 'tensors.cast' for k in compiled.kernel_definitions)) == fused
             runtime = load(write_artifact(compiled, tmp_path / str(fused), target='nvidia-sm90', emit_executable=True),

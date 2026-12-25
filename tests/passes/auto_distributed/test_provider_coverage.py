@@ -5,13 +5,14 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.auto_distributed import (
+from flagmega.passes.distributed import (
     DistributedCandidateProviderRegistry,
     PagedAttentionCombineCandidateProvider,
     PagedAttentionPartialCandidateProvider,
     TypeInferenceCandidateProvider,
     build_search_graph,
 )
+from flagmega.passes.distributed.providers.attention import RaggedPagedAttentionCandidateProvider
 from flagmega.targets import NvidiaSm90Target
 
 
@@ -109,7 +110,10 @@ def test_all_current_semantic_families_are_explicitly_classified():
             "tensors.unpack",
     ):
         assert isinstance(registry.try_get(op_name), TypeInferenceCandidateProvider)
-    assert registry.try_get("nn.paged_attention") is None
+    assert isinstance(
+        registry.try_get("nn.paged_attention"),
+        RaggedPagedAttentionCandidateProvider,
+    )
     assert isinstance(
         registry.try_get("ftt.paged_attention_partial"),
         PagedAttentionPartialCandidateProvider,

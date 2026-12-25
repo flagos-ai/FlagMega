@@ -8,14 +8,24 @@ from functools import lru_cache
 from itertools import product
 from math import prod
 
-from flagmega.codegen.triton.abi.distribution import (
-    dense_matmul_distribution_contract,
-)
-from flagmega.codegen.triton.abi.vectorization import (
+from flagmega.abi.package.distribution import dense_matmul_distribution_contract
+from flagmega.abi.package.vectorization import (
     configured_vector_schedule,
     consumed_vector_contracts,
     vectorization_contract,
 )
+from flagmega.abi.programs import g32_decode
+from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
+from flagmega.codegen.triton.layout.single_owner import corex_complete_view, corex_g32_diagnostic
+from flagmega.codegen.triton.renderers.matmul.dense import corex_packed_projection_tiles, corex_router_recipe
+from flagmega.dialects.ftt.ops.matmul_promotion import promoted_projection_type
+from flagmega.dialects.ftt.ops.packed_matmul import PackedMatMul
+from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
+    _supports_local_rows,
+    _supports_reduction_order,
+    supports_descriptor_weight_storage,
+)
+from flagmega.errors import CodegenError
 from flagmega.ir import (
     Candidate,
     DistributedType,
@@ -27,21 +37,28 @@ from flagmega.ir import (
     VectorType,
     logical_type,
 )
-from flagmega.ir.distributed_type import (
-    ReduceOp,
-    SBPBroadCast,
-    SBPSplit,
-    local_shape,
-)
-from flagmega.ir.local_shard import local_shard_descriptor
-from flagmega.ir.execution_mesh import ExecutionMeshKind, effective_execution_mesh
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.formats.split_product import split_wmma_shape
+from flagmega.ir.fusion.op_fusion import has_ops
+from flagmega.ir.fusion.projection_logits_argmax import is_projection_view, scalar_row
 from flagmega.ir.ops.math.matmul import MatMul
-from flagmega.ir.ops.ftt._matmul_promotion import promoted_projection_type
-from flagmega.ir.ops.ftt.packed_matmul import PackedMatMul
-from flagmega.ir.ops.tensors._k_major import k_major_layout_name
+from flagmega.ir.ops.tensors.k_major import k_major_layout_name
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, ExecutionMeshKind, effective_execution_mesh
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.types.distributed_inference import all_broadcast
+from flagmega.ir.types.distributed_type import ReduceOp, SBPBroadCast, SBPSplit, local_shape
+from flagmega.ir.types.local_shard import local_shard_descriptor
 
-from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
+# Guarded BI-V150 x=1/b decode HC_down (M=1, K=8192, N=264) tile_n=8 toggle.
+_COREX_HC_DOWN_DECODE_TN8 = True
+
+
+def _projection_norm_match(context, node):
+    if (
+        getattr(context.target, "name", None) == "cpu-aarch64"
+        or not context.is_reusable(node)
+    ):
+        return None
+    return context.projection_norm_matches.get(node.id)
 
 
 class DenseMatmulCandidateProvider:
@@ -54,19 +71,48 @@ class DenseMatmulCandidateProvider:
         node: Node,
         context: TritonCandidateContext,
     ) -> TritonCandidateProposal | None:
+        tiles = [item for item in context.implementations("dense_matmul") if item.variant == "split_wmma"]
+        if tiles and (shape := split_wmma_shape(node, context.module)) is not None:
+            mesh = effective_execution_mesh(context.module, node)
+            if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
+                tasks = -(-shape[0] // tiles[0].parameters["tile_m"]) * (shape[1] // tiles[0].parameters["tile_n"])
+                candidate = _configure_dense_implementation(
+                    context, tiles[0], vectorization_contract(node),
+                    dense_matmul_distribution_contract(node, context.module),
+                    semantic_parameters={"task_mapping": TaskLaunchRecipe(tasks, 1, "ordinary").to_data()})
+                return TritonCandidateProposal((candidate,), candidate.id)
         if node.attrs.get("round_product"):
             mesh = effective_execution_mesh(context.module, node)
-            if mesh is None or mesh.fixed_size != 1:
+            is_amd = getattr(context.target, "codegen_architecture", None) == "gfx1151"
+            if mesh is not None and mesh.fixed_size == 1:
+                out_t = logical_type(node.type)
+                in_t = logical_type(context.module.node_map[node.inputs[0]].type)
+                out_n = out_t.shape[-1].fixed_value if isinstance(out_t, TensorType) and out_t.shape[-1].is_fixed else 0
+                in_k = in_t.shape[-1].fixed_value if isinstance(in_t, TensorType) and in_t.shape[-1].is_fixed else 0
+                options = tuple(_configure_dense_implementation(
+                                    context, implementation, vectorization_contract(node),
+                                    dense_matmul_distribution_contract(node, context.module))
+                                for implementation in context.implementations("dense_matmul", node=node)
+                                if implementation.variant == "warp_gemv"
+                                and (not is_amd or out_n % implementation.parameters["tile_n"] == 0))
+                if not options:
+                    return None
+                preferred = options[0].id
+                if is_amd:
+                    want_tile = 64 if (out_n >= 4096 and in_k <= 512 and out_n % 64 == 0) else 4
+                    for opt in options:
+                        if opt.parameters.get("tile_n") == want_tile:
+                            preferred = opt.id
+                            break
+                default = context.choose_default("dense_matmul", options, node=node, portable_fallback=preferred)
+                if is_amd:
+                    default = preferred
+                return TritonCandidateProposal(options, default)
+            if not is_amd:
                 return None
-            options = tuple(_configure_dense_implementation(
-                                context, implementation, vectorization_contract(node),
-                                dense_matmul_distribution_contract(node, context.module))
-                            for implementation in context.implementations("dense_matmul", node=node)
-                            if implementation.variant == "warp_gemv")
-            if not options:
+            out_t = logical_type(node.type)
+            if not (isinstance(out_t, TensorType) and _scalar_dtype(out_t) == DType.FLOAT32):
                 return None
-            default = context.choose_default("dense_matmul", options, node=node, portable_fallback=options[0].id)
-            return TritonCandidateProposal(options, default)
         output_type = logical_type(node.type)
         if (
             not isinstance(output_type, TensorType)
@@ -126,6 +172,25 @@ class DenseMatmulCandidateProvider:
             )
         else:
             packed_layout = str(node.attrs["packed_layout"])
+
+        def packed_parameters(implementation):
+            parameters = {"packed_layout": packed_layout}
+            if (
+                node.op == "ftt.packed_matmul"
+                and implementation.variant == "packed_k_major_gemv"
+                and packed_layout == "k_major_n8_k16"
+                and context.module.metadata.get("model_type") == g32_decode.MODEL_TYPE
+                and getattr(context.target, "single_cta_diagnostic", False)
+                and not (node.attrs.get("fused_reduce") or node.attrs.get("post_ops"))
+                and all(isinstance(context.module.node_map[arg].type, NoneType) for arg in node.inputs[2:])
+            ):
+                tiles = corex_packed_projection_tiles(
+                    *(context.module.node_map[arg].type for arg in node.inputs[:2]),
+                    node.type, implementation.parameters["tile_n"],
+                )
+                if tiles is not None:
+                    parameters["task_mapping"] = tiles[0].to_data()
+            return parameters
 
         def applicable(epilogue: str):
             return tuple(
@@ -189,15 +254,11 @@ class DenseMatmulCandidateProvider:
                 implementation,
                 vector_contract,
                 distribution_contract,
-                semantic_parameters={"packed_layout": packed_layout},
+                semantic_parameters=packed_parameters(implementation),
             )
             for implementation in applicable("none")
         )
-        match = (
-            context.projection_norm_matches.get(node.id)
-            if context.is_reusable(node)
-            else None
-        )
+        match = _projection_norm_match(context, node)
         if match is not None:
             fused_vectors = consumed_vector_contracts(
                 context.module,
@@ -234,40 +295,48 @@ class DenseMatmulCandidateProvider:
                 for implementation in applicable("residual_norm_stats")
             )
         logits_match = context.projection_logits_matches.get(node.id)
-        logits_vectors = (
-            None
-            if logits_match is None
-            else consumed_vector_contracts(
-                context.module,
-                {"logits_cast": (logits_match.logits, "axes")},
-            )
-        )
-        if logits_match is not None and logits_vectors is not None:
-            variants += tuple(
+        fused = ()
+        if logits_match is not None and _supports_packed_argmax(node, context, logits_match):
+            norm, norm_views = _closed_projection_norm(node, context.module)
+            fused = tuple(
                 _configure_dense_implementation(
-                    context,
-                    implementation,
-                    vector_contract,
-                    distribution_contract,
+                    context, implementation, vector_contract, distribution_contract,
                     semantic_parameters={
                         "packed_layout": packed_layout,
                         "epilogue": "cast_logits_argmax",
                         "logits_output": logits_match.logits,
                         "sampler": logits_match.sampler,
-                        "consumed_vector_contracts": logits_vectors,
+                        "logits_cast": logits_match.cast,
+                        "projection_adapters": logits_match.adapters,
+                        "lhs_norm": norm,
+                        "lhs_norm_views": norm_views,
                     },
-                    facts={
-                        "projection_result_single_use": True,
-                        "materializes_projection": False,
-                        "materializes_fp32_logits": True,
-                    },
+                    facts={"materializes_fp32_logits": True},
                 )
                 for implementation in applicable("cast_logits_argmax")
+                if reduction_extent == implementation.parameters["lhs_stage_extent"]
             )
+            variants += fused
         if not variants:
             return None
+        has_fused = bool(fused) or (match is not None and fused_vectors is not None)
+        default = _corex_hc_down_decode_default(
+            node,
+            context,
+            variants,
+            has_fused=has_fused,
+            input_type=input_type,
+            weight_type=weight_type,
+            output_type=output_type,
+            packed_layout=packed_layout,
+            reduction_extent=reduction_extent,
+            output_extent=output_extent,
+        )
         return TritonCandidateProposal(
-            variants, context.choose_default("dense_matmul", variants, node=node)
+            variants,
+            default
+            if default is not None
+            else context.choose_default("dense_matmul", fused or variants, node=None if fused else node),
         )
 
     def _propose_logical(
@@ -300,12 +369,23 @@ class DenseMatmulCandidateProvider:
                        or value.dtype not in (DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16)
                        or not all(dim.is_fixed for dim in value.shape)
                        for value in (input_type, rhs_type, output_type))
-                or input_type.dtype != rhs_type.dtype
+                or implementation.contract.get("required_weight_dtype", input_type.dtype.value) != rhs_type.dtype.value
                 or output_type.dtype not in (input_type.dtype, DType.FLOAT32)
                 or implementation.contract.get("required_input_dtype", input_type.dtype.value) != input_type.dtype.value
-                or implementation.contract.get("required_output_dtype", output_type.dtype.value) != output_type.dtype.value
-                or input_type.shape[0].fixed_value != 1 or reduction_extent < 64
-                or local_output_extent is None or local_output_extent < implementation.parameters["tile_n"]
+                or implementation.contract.get("required_output_dtype", output_type.dtype.value)
+                != output_type.dtype.value
+                or (
+                    implementation.contract.get("min_k") is not None
+                    and reduction_extent < implementation.contract["min_k"]
+                )
+                or (
+                    implementation.contract.get("max_k") is not None
+                    and reduction_extent > implementation.contract["max_k"]
+                )
+                or input_type.shape[0].fixed_value != 1
+                or reduction_extent < 64
+                or local_output_extent is None
+                or local_output_extent < implementation.parameters["tile_n"]
                 or node.metadata.get("kernel_program_kind", "ordinary") != "ordinary"
             ):
                 return False
@@ -315,9 +395,15 @@ class DenseMatmulCandidateProvider:
                     or _scalar_dtype(input_type) not in (DType.BFLOAT16, DType.FLOAT16)
                     or _scalar_dtype(input_type) != _scalar_dtype(rhs_type)):
                 return False
-            if not _supports_reduction_order(implementation, node.attrs):
+            if not (
+                _supports_reduction_order(implementation, node.attrs)
+                and _supports_local_rows(implementation, context.module.node_map[node.inputs[0]].type)
+            ):
                 return False
-            if not _supports_local_rows(implementation, context.module.node_map[node.inputs[0]].type):
+            if (
+                vector_contract["kind"] != "scalar"
+                and int(implementation.parameters["tile_n"]) % int(vector_contract["lane_count"]) != 0
+            ):
                 return False
             required_transpose_b = implementation.contract.get("transpose_b")
             if (
@@ -358,13 +444,24 @@ class DenseMatmulCandidateProvider:
                 )
             )
 
+        def logical_parameters(implementation):
+            if implementation.contract.get("supports_task_launch_recipe"):
+                recipe = TaskLaunchRecipe(local_output_extent, implementation.parameters["tile_n"], "ordinary")
+                return {"task_mapping": recipe.to_data()}
+            if (node.op == "math.vectorized_matmul" and implementation.variant == "gemv"
+                    and corex_g32_diagnostic(context)):
+                recipe = corex_router_recipe(
+                    *(context.module.node_map[arg].type for arg in node.inputs),
+                    node.type, node.attrs, implementation.parameters,
+                )
+                if recipe is not None:
+                    return {"task_mapping": recipe.to_data()}
+            return None
+
         variants = tuple(
             _configure_dense_implementation(
                 context, implementation, vector_contract, distribution_contract,
-                semantic_parameters={
-                    "task_mapping": TaskLaunchRecipe(
-                        local_output_extent, implementation.parameters["tile_n"], "ordinary").to_data(),
-                } if implementation.contract.get("supports_task_launch_recipe") else None,
+                semantic_parameters=logical_parameters(implementation),
             )
             for implementation in context.implementations(
                 "dense_matmul",
@@ -376,11 +473,7 @@ class DenseMatmulCandidateProvider:
             )
             if applicable(implementation)
         )
-        match = (
-            context.projection_norm_matches.get(node.id)
-            if context.is_reusable(node)
-            else None
-        )
+        match = _projection_norm_match(context, node)
         if match is not None:
             fused_vectors = consumed_vector_contracts(
                 context.module,
@@ -477,6 +570,89 @@ class DenseMatmulCandidateProvider:
         return TritonCandidateProposal(variants, default)
 
 
+def _corex_hc_down_decode_default(
+    node: Node,
+    context: TritonCandidateContext,
+    variants: tuple[Candidate, ...],
+    *,
+    has_fused: bool,
+    input_type: TensorType,
+    weight_type: object,
+    output_type: TensorType,
+    packed_layout: str,
+    reduction_extent: int | None,
+    output_extent: int | None,
+) -> str | None:
+    if type(_COREX_HC_DOWN_DECODE_TN8) is not bool:
+        raise CodegenError("CoreX decode HC_down TN8 control must be a bool.")
+    if not _COREX_HC_DOWN_DECODE_TN8 or has_fused:
+        return None
+    if not corex_g32_diagnostic(context):
+        return None
+    if (
+        node.op != "ftt.packed_matmul"
+        or packed_layout != "k_major_n8_k16"
+        or node.attrs.get("fused_reduce")
+        or node.attrs.get("post_ops")
+        or node.attrs.get("pre_ops")
+        or any(not isinstance(context.module.node_map[arg].type, NoneType) for arg in node.inputs[2:])
+    ):
+        return None
+    if (
+        node.metadata.get("kernel_program_kind") not in (None, "ordinary")
+        or context.module.metadata.get("kernel_program_kind") not in (None, "ordinary")
+    ):
+        return None
+    mesh = effective_execution_mesh(context.module, node)
+    if mesh is not None and mesh not in (ExecutionMesh.fixed((1,)), ExecutionMesh.dynamic()):
+        return None
+    if (
+        not isinstance(weight_type, TensorType)
+        or input_type.rank != 2
+        or output_type.rank != 2
+        or not input_type.shape[0].is_fixed
+        or input_type.shape[0].fixed_value != 1
+        or not output_type.shape[0].is_fixed
+        or output_type.shape[0].fixed_value != 1
+        or (reduction_extent, output_extent) != (8192, 264)
+        or input_type.dtype != DType.BFLOAT16
+        or weight_type.dtype != VectorType(DType.BFLOAT16, (8, 2, 8))
+        or tuple(axis.value for axis in weight_type.shape) != (512, 33)
+        or output_type.dtype != VectorType(DType.BFLOAT16, (8,))
+        or tuple(axis.value for axis in output_type.shape) != (1, 33)
+    ):
+        return None
+    operands = (
+        context.module.node_map[node.inputs[0]].type,
+        context.module.node_map[node.inputs[1]].type,
+        node.type,
+    )
+    if not all(corex_complete_view(value) for value in operands):
+        return None
+    if not any("task_mapping" in candidate.parameters for candidate in variants):
+        return None
+    expected_mapping = TaskLaunchRecipe(33, 1, "ordinary").to_data()
+    candidate_id = "tir.dense_matmul.packed_k_major_gemv_tn8_bk256"
+    for candidate in variants:
+        if candidate.id != candidate_id:
+            continue
+        parameters = candidate.parameters
+        if (
+            parameters.get("variant") == "packed_k_major_gemv"
+            and parameters.get("tile_n") == 8
+            and parameters.get("block_k") == 256
+            and parameters.get("epilogue", "none") == "none"
+            and parameters.get("task_mapping") == expected_mapping
+            and "compute_num_warps" not in parameters
+            and "exact_num_warps" not in parameters
+        ):
+            return candidate.id
+        raise CodegenError(
+            "CoreX decode HC_down TN8 candidate ABI does not match the expected 33-CTA ordinary recipe."
+        )
+    return None
+
+
 def _local_leading_rows(value_type):
     """Product of the non-reduction leading extents (the GEMM M), or None.
 
@@ -493,13 +669,6 @@ def _local_leading_rows(value_type):
     return prod(dimension.fixed_value for dimension in shape[:-1])
 
 
-def _supports_local_rows(implementation, value_type):
-    shape = local_shape(value_type) if isinstance(value_type, DistributedType) else logical_type(value_type).shape
-    if not shape or any(not dimension.is_fixed for dimension in shape[:-1]):
-        return False
-    return (prod(d.fixed_value for d in shape[:-1]) == 1
-            or implementation.contract.get("supports_local_row_loop", False)
-            or implementation.contract.get("supports_local_row_tile", False))
 
 
 def _supports_contiguous_descriptor_tiles(
@@ -560,6 +729,93 @@ def _supports_contiguous_descriptor_tiles(
     )
 
 
+def _supports_packed_argmax(node, context, match):
+    module = context.module
+    result = node.type
+    if (context.codegen_backend == "cpp"
+            or node.op != "ftt.packed_matmul" or has_ops(node.attrs) or node.attrs.get("fused_reduce")
+            or any(not isinstance(module.node_map[value].type, NoneType) for value in node.inputs[2:])
+            or not isinstance(result, DistributedType) or result.partial is not None
+            or result.exclusive is not None or set(result.placement.hierarchy_levels) != {"b"}
+            or not isinstance(result.axis_policies[0], SBPBroadCast)
+            or not isinstance(result.axis_policies[-1], SBPSplit)
+            or set(result.axis_policies[-1].hierarchy_axes) != set(range(len(result.placement.hierarchy)))
+            or any(module.node_map[value].op == "distributed.boxing" for value in match.adapters)):
+        return False
+    dtype, shape = scalar_row(result)
+    lhs = module.node_map[node.inputs[0]].type
+    logits = module.node_map[match.logits].type
+    sampler = module.node_map[match.sampler].type
+    entry_outputs = module.function_map[module.entry].outputs
+    return (
+        len(shape) == 2 and shape[0] == 1 and shape[1] < (1 << 31)
+        and match.public_logits in entry_outputs and match.sampler in entry_outputs
+        and all_broadcast(lhs)
+        and isinstance(logits, DistributedType) and logits.placement == result.placement
+        and all_broadcast(sampler)
+        and (match.cast is None or (
+            dtype == DType.BFLOAT16
+            and all(module.node_map[value].op == "tensors.bitcast" for value in match.adapters)
+        ))
+    )
+
+
+def _closed_projection_norm(node, module):
+    """Find a normalization whose value is used exclusively as this GEMV row."""
+    public = {value for function in module.functions for value in function.outputs}
+    uses = {}
+    for consumer in module.nodes:
+        for value in consumer.inputs:
+            uses[value] = uses.get(value, 0) + 1
+    current = module.node_map[node.inputs[0]]
+    views = []
+    while current.id not in public and uses[current.id] == 1:
+        if current.op == "nn.rms_norm":
+            raw, scale = current.inputs
+            if (current.attrs.get("compute_profile", "default") == "default"
+                    and not has_ops(current.attrs)
+                    and _complete_norm_rows(module, current, raw, scale)):
+                return current.id, tuple(views)
+            break
+        if current.op == "ftt.gather_reduce_norm_apply":
+            stats, raw, scale, bias = current.inputs
+            partial = module.node_map[stats].type
+            if (not current.attrs["use_mean"] and current.attrs["axis"] in (-1, 1)
+                    and not current.attrs.get("input_dtype") and not current.attrs.get("output_dtype")
+                    and not has_ops(current.attrs)
+                    and _complete_norm_rows(module, current, raw, scale, bias)
+                    and isinstance(partial, DistributedType) and partial.partial is not None
+                    and partial.placement == current.type.placement
+                    and tuple(partial.partial.axes) == tuple(range(len(partial.placement.hierarchy)))
+                    and scalar_row(partial) == (DType.FLOAT32, (1, 1, 1))):
+                return current.id, tuple(views)
+            break
+        if len(current.inputs) != 1 or current.op == "distributed.boxing":
+            break
+        source = module.node_map[current.inputs[0]]
+        if not is_projection_view(source, current):
+            break
+        views.append(current.id)
+        current = source
+    return None, ()
+
+
+def _complete_norm_rows(module, norm, raw, *affine):
+    row = scalar_row(norm.type)
+    if row is None:
+        return False
+    dtype, shape = row
+    if dtype != DType.BFLOAT16 or len(shape) != 2 or shape[0] != 1:
+        return False
+    raw_type = module.node_map[raw].type
+    affine_types = tuple(module.node_map[value].type for value in affine)
+    return (
+        scalar_row(raw_type) == (DType.BFLOAT16, shape)
+        and all(scalar_row(value) == (DType.BFLOAT16, shape[1:]) for value in affine_types)
+        and all(isinstance(value, DistributedType) and all_broadcast(value) and value.placement == norm.type.placement
+                for value in (norm.type, raw_type, *affine_types))
+    )
+
 def _supports_packed_descriptor_tiles(
     node: Node,
     module,
@@ -619,57 +875,8 @@ def _supports_packed_descriptor_tiles(
     )
 
 
-def supports_descriptor_weight_storage(implementation, value_type) -> bool:
-    """Reject a single tensor map over a weight this chip does not fully hold.
-
-    A single map spans the canonical tensor, so its base address must be
-    canonical global: selecting it obliges every chip to store a whole copy of
-    the weight. When the weight is split across chips that copy is pure
-    replication, and for a large model it is the difference between fitting in
-    device memory and not. A descriptor table reads the same weight from
-    chip-local storage, so the single form is not applicable here.
-
-    The chip count comes from the weight's own placement rather than the
-    module's launch contract: `_finalize_tir_package` installs that contract
-    long after candidates are proposed, so `launch_chip_count` answers 1 here
-    and would make this test vacuous on exactly the multi-chip launches it
-    exists to constrain.
-    """
-
-    if (
-        not implementation.facts.get("host_tensor_descriptor")
-        or implementation.parameters.get("descriptor_kind") == "table"
-        or not isinstance(value_type, DistributedType)
-    ):
-        return True
-    placement = value_type.placement
-    chip_count = placement.physical_level_size("c") * placement.physical_level_size("d")
-    if chip_count <= 1:
-        return True
-    return not _is_chip_split(value_type)
 
 
-def _is_chip_split(value_type: DistributedType) -> bool:
-    """Check whether any chip placement axis splits the tensor.
-
-    This mirrors the bufferizer's own chip-split test, so candidate
-    applicability and the storage kind it later derives cannot disagree.
-    """
-
-    chip_axes = {
-        axis
-        for axis, level in enumerate(value_type.placement.hierarchy_levels)
-        if level in {"c", "d"}
-    }
-    return any(
-        isinstance(policy, SBPSplit)
-        and any(
-            axis in chip_axes
-            for stage in policy.stages
-            for axis in stage.hierarchy_axes
-        )
-        for policy in value_type.axis_policies
-    )
 
 
 @lru_cache(maxsize=1024)
@@ -722,10 +929,6 @@ class MatMulNormStatsCandidateProvider:
         ):
             return None
         value_type = output_type.fields[0]
-        # M==1 (decode) reduces one row; M>1 (prefill) iterates an explicit row
-        # loop with per-row RMS statistics (the fused template owns the loop).
-        if any(not dimension.is_fixed for dimension in value_type.shape[:-1]):
-            return None
         axis = int(node.attrs["axis"])
         axis = axis + value_type.rank if axis < 0 else axis
         if axis != value_type.rank - 1:
@@ -828,57 +1031,9 @@ class MatMulNormStatsCandidateProvider:
             == tuple(range(matmul_type.placement.rank))
         )
 
-        def applicable(implementation) -> bool:
-            if (not _supports_reduction_order(implementation, node.attrs)
-                    or not _supports_local_rows(implementation, lhs.type)):
-                return False
-            if not _supports_lhs_staging(implementation, lhs.type):
-                return False
-            # This op fuses a projection, so it reaches the same
-            # `host_tensor_descriptor` implementations the plain dense_matmul
-            # provider does and owes the weight the same storage rule: a single
-            # canonical map would oblige every chip to hold the whole weight.
-            if not supports_descriptor_weight_storage(
-                implementation, context.module.node_map[node.inputs[1]].type
-            ):
-                return False
-            statistics_kind = implementation.contract.get("statistics_kind")
-            if statistics_kind == "owner_partial":
-                if not owner_partial_fast_path:
-                    return False
-            elif statistics_kind != "local_shard":
-                return False
-            block_k = implementation.parameters.get("block_k")
-            tile_n = implementation.parameters.get("tile_n")
-            full_tiles = (
-                reduction_extent is not None
-                and isinstance(block_k, int)
-                and reduction_extent % block_k == 0
-                and output_extent is not None
-                and isinstance(tile_n, int)
-                and output_extent % tile_n == 0
-            )
-            if not implementation.contract.get(
-                "requires_full_reduction_tiles", False
-            ):
-                full_tiles = True
-            if not full_tiles:
-                return False
-            affine_rhs = implementation.contract.get("requires_affine_local_tiles", False)
-            if not (implementation.contract.get("requires_contiguous_local_tiles", False) or affine_rhs):
-                return True
-            descriptor_proof = (
-                _supports_packed_descriptor_tiles
-                if input_kind == "packed"
-                else _supports_contiguous_descriptor_tiles
-            )
-            return descriptor_proof(
-                synthetic,
-                context.module,
-                block_k=block_k,
-                tile_n=tile_n,
-                **({"affine_rhs": affine_rhs} if input_kind == "packed" else {}),
-            )
+        applicable = _dense_statistics_predicate(
+            node, lhs, context, owner_partial_fast_path, reduction_extent, output_extent, input_kind, synthetic
+        )
 
         candidates = tuple(
             _configure_dense_implementation(
@@ -930,22 +1085,75 @@ class MatMulNormStatsCandidateProvider:
         )
 
 
-def _supports_reduction_order(implementation, attrs):
-    from flagmega.ir.ops.math.matmul import SPLIT_K4_REDUCTION_ORDER
+def _dense_statistics_predicate(
+    node, lhs, context, owner_partial_fast_path, reduction_extent, output_extent, input_kind, synthetic
+):
+    def applicable(implementation) -> bool:
+        if (not _supports_reduction_order(implementation, node.attrs)
+                or not _supports_local_rows(implementation, lhs.type)):
+            return False
+        if not _supports_lhs_staging(implementation, lhs.type):
+            return False
+        if implementation.parameters.get("lhs_copy_kind") == "prefer_async":
+            backing = lhs
+            while backing.op == "distributed.sharded_view":
+                backing = context.module.node_map[backing.inputs[0]]
+            if backing.op == "builtin.var":
+                return False
+        # This op fuses a projection, so it reaches the same
+        # `host_tensor_descriptor` implementations the plain dense_matmul
+        # provider does and owes the weight the same storage rule: a single
+        # canonical map would oblige every chip to hold the whole weight.
+        if not supports_descriptor_weight_storage(
+            implementation, context.module.node_map[node.inputs[1]].type
+        ):
+            return False
+        statistics_kind = implementation.contract.get("statistics_kind")
+        if statistics_kind == "owner_partial":
+            if not owner_partial_fast_path:
+                return False
+        elif statistics_kind != "local_shard":
+            return False
+        block_k = implementation.parameters.get("block_k")
+        tile_n = implementation.parameters.get("tile_n")
+        full_tiles = (
+            reduction_extent is not None
+            and isinstance(block_k, int)
+            and reduction_extent % block_k == 0
+            and output_extent is not None
+            and isinstance(tile_n, int)
+            and output_extent % tile_n == 0
+        )
+        if not implementation.contract.get(
+            "requires_full_reduction_tiles", False
+        ):
+            full_tiles = True
+        if not full_tiles:
+            return False
+        min_reduction_tiles = implementation.contract.get("min_reduction_tiles")
+        if min_reduction_tiles is not None and (
+            reduction_extent is None or reduction_extent < block_k * min_reduction_tiles
+        ):
+            return False
+        affine_rhs = implementation.contract.get("requires_affine_local_tiles", False)
+        if not (implementation.contract.get("requires_contiguous_local_tiles", False) or affine_rhs):
+            return True
+        descriptor_proof = (
+            _supports_packed_descriptor_tiles
+            if input_kind == "packed"
+            else _supports_contiguous_descriptor_tiles
+        )
+        return descriptor_proof(
+            synthetic,
+            context.module,
+            block_k=block_k,
+            tile_n=tile_n,
+            **({"affine_rhs": affine_rhs} if input_kind == "packed" else {}),
+        )
 
-    order = attrs.get("reduction_order", "relaxed")
-    split_k4 = implementation.facts.get("split_k4_ordered_mma_accumulation", False)
-    split_mode = implementation.parameters.get("accumulation_mode") == "split_k4_mma"
-    if split_k4 or split_mode:
-        return (order == SPLIT_K4_REDUCTION_ORDER
-                and split_k4 is True and split_mode
-                and not implementation.facts.get("ordered_mma_accumulation", False)
-                and implementation.parameters.get("accumulation_splits", 1) == 1)
-    if order == "relaxed":
-        return True
-    return (order == "mma_k16"
-            and implementation.facts.get("ordered_mma_accumulation", False)
-            and implementation.parameters.get("accumulation_splits", 1) == 1)
+    return applicable
+
+
 
 
 def _supports_lhs_staging(implementation, value_type) -> bool:
@@ -960,7 +1168,7 @@ def _supports_lhs_staging(implementation, value_type) -> bool:
         if _scalar_dtype(logical_type(value_type)) != lhs_workspace.type.dtype:
             return False
     extent = _local_scalar_last_axis_extent(value_type)
-    if implementation.parameters.get("lhs_copy_kind", "sync") == "async":
+    if implementation.parameters.get("lhs_copy_kind") in {"async", "prefer_async"}:
         from flagmega.codegen.triton.layout.row_transfer import has_full_static_rows
 
         tile = implementation.parameters.get("lhs_copy_tile")

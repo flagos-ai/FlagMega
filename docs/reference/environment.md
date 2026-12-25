@@ -46,6 +46,12 @@ ordinary single-device execution and eligible scratch storage. The first `run_in
 with a buffer binding submits kernels directly. Reusing that binding allows CUDA Graph
 capture and replay. `run()` submits kernels directly with freshly allocated outputs.
 
+## SM120 NVFP4 prefill
+
+| Variable | Value | Effect |
+| --- | --- | --- |
+| `FLAGMEGA_DISABLE_ASYNC_COLD_STAGE` | `1` | Uses direct mapped-host reads for grouped prefill. Set before runtime preparation to compare against copy-stream staging. |
+
 ## CPU test reproducibility
 
 The CPU suite is run with GPUs hidden and single-threaded math libraries:
@@ -69,6 +75,28 @@ CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 | `CODEX_HOME` | `~/.codex` | Where Codex looks for skills; the developer skill goes under `$CODEX_HOME/skills`. |
 | `FLAGMEGA_CODEX_SANDBOX` | `danger-full-access` | Sandbox mode passed to `codex exec -s` for `flagmega opt dispatch --kind codex`. An empty value uses the default. |
 
+## Serving and Hub downloads
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `FLAGMEGA_MODELS_DIR` | `~/.cache/flagmega/models` | Local model store directory for `flagmega serve`. |
+| `FLAGMEGA_SERVE_HOST` | `127.0.0.1` | Default bind host (or `host:port`) for `flagmega serve` (also falls back to `OLLAMA_HOST`). |
+| `FLAGMEGA_SERVE_PORT` | `11434` | Default bind port for `flagmega serve`. |
+| `FLAGMEGA_HUB` | `huggingface` | Default model hub (`huggingface` or `modelscope`) for short `owner/repo` references. |
+| `FLAGMEGA_DEVICE_NGRAM_TABLE` | auto on 64+ GiB HIP | Set `1` to force GPU-resident FP8 n-gram tables or `0` to keep them in host memory. |
+| `FLAGMEGA_HIPCC` | `$ROCM_PATH/bin/hipcc` | Override path to `hipcc` for the AMD C++ HIP backend (`ROCM_PATH`/`HIP_PATH` also apply). |
+| `HF_ENDPOINT` | `https://huggingface.co` | Custom Hugging Face endpoint or mirror URL. |
+| `HF_TOKEN` | — | Optional Hugging Face authentication token. |
+| `MODELSCOPE_ENDPOINT` | `https://modelscope.cn` | Custom ModelScope endpoint URL. |
+| `MODELSCOPE_API_TOKEN` | — | Optional ModelScope authentication token. |
+
+## Documentation build
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `FLAGMEGA_DOCS_GITHUB_REF` | `main` | GitHub revision for source links in the generated portal and Atlas. |
+| `FLAGMEGA_FLAGRELEASE_INDEX` | `ci/flagrelease-index.json` when present | Path to a FlagRelease CI index that adds downloads to the model catalog. |
+
 ## Internal knobs
 
 `FLAGMEGA_*` variables fall into a few groups:
@@ -76,9 +104,32 @@ CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 - solver controls (`FLAGMEGA_LAYOUT_SOLVE_*`, `FLAGMEGA_AD_SOLVE_*`) for allocation and
   distribution search;
 - codegen/ABI controls (`FLAGMEGA_CPP_*`, `FLAGMEGA_IR_VERSION`, `FLAGMEGA_CPP_ABI_VERSION`);
+- packing scratch (`FLAGMEGA_RDATA_EXTENT_TMPDIR`), a directory for temporary readonly extents when range-copy assembly is allowed;
 - program and grid controls (`FLAGMEGA_KERNEL_PROGRAMS`, `FLAGMEGA_GRID_MESH`,
   `FLAGMEGA_PROGRAM_EXECUTION`);
 - target-specific tuning (`FLAGMEGA_QKV_*`, `FLAGMEGA_FUNCTION_OFFSET_TABLES`).
+
+The Qwen4 ModelOpt importer reads `FLAGMEGA_QWEN4_INT8_SCALE_DTYPE` for packed INT8
+projections. Scales default to `float32` and can use `float16`. With
+`FLAGMEGA_QWEN4_PACK_DENSE_INT8=1`, setting `FLAGMEGA_QWEN4_FUSE_INT8_PROJECTIONS=1`
+groups same-input attention and shared-expert matrices into larger INT8 GEMVs.
+
+For the Qwen4 ModelOpt `x=1/b` decode with `FLAGMEGA_QWEN4_INT8_FP32_STREAMS=1`,
+the following optional settings select SM120 Triton schedules.
+
+| Variable (set to `1`) | Effect |
+| --- | --- |
+| `FLAGMEGA_QWEN4_HYBRID_Q6K_Q8` | Packs dense attention and shared-expert projections in Q6_K, hyper-connections in block-32 FP16-scaled INT8 (`hc8`), and the language-model head, token embeddings, and PLE host tables in block-32 `Q8_0` alongside native ModelOpt NVFP4 routed experts. |
+| `FLAGMEGA_HOST_Q8_CACHE_DIR` | Directory path (non-boolean) used to cache and reuse content-verified `Q8_0` host lookup and embedding snapshots across builds. |
+| `FLAGMEGA_QWEN4_PACK_DENSE_Q6_K` | Packs the GDN and QSA input and output projections in Q6_K within the packed INT8 FP32 streams profile. |
+| `FLAGMEGA_QWEN4_INT8_REUSE_ROWS` | Selects INT8 GEMV tiles that reuse FP32 activations across four rows per warp. |
+| `FLAGMEGA_QWEN4_PREACTIVATE_NVFP4` | Applies routed SwiGLU in the gate/up kernel and reads activated FP32 rows in the down kernel. |
+| `FLAGMEGA_QWEN4_OVERLAP_GATHER` | Overlaps mapped expert copies on a second CUDA stream with the shared expert and resident routed projections. |
+| `FLAGMEGA_QWEN4_DYNAMIC_EXPERT_SLOTS` | Sets the maximum number of evictable NVFP4 slots per layer during overlapped decode. A value of `0` pins the entire resident bank and lets the routing kernel plan copies into the staging pool. |
+| `FLAGMEGA_QWEN4_SCREEN_INT8_HEAD` | Stores the signed INT8 codes as contiguous 4/2/2-bit planes with the original FP16 block scales. The first pass publishes midpoint logits and bounds. Refinement recomputes every possible greedy winner with all eight bits. |
+| `FLAGMEGA_QWEN4_SM120_DECODE_TUNING` | With INT8 head screening enabled, starts with the high four bits, sets a cutoff using exact seed logits, and loads the middle and low planes for progressively smaller candidate lists. Enables the SM120 routed and HC schedules and fuses routed accumulation into residual injection. The example exposes this setting as `--sm120-decode-tuning`. |
+| `FLAGMEGA_QWEN4_QSA_BF16_NORMS` | Rounds the QSA RMS normalization inputs and intermediate RoPE outputs to BF16 inside the fused kernels. |
+| `FLAGMEGA_QWEN4_BF16_RESIDUALS` | Rounds HC residual updates to BF16 at their original boundary while using FP32 for stream storage. |
 
 The C++ renderer reads its `FLAGMEGA_CPP_*` tuning knobs through `CppCodegenConfig` at
 render time. The package records that configuration in `codegen.cpp_codegen_config`,

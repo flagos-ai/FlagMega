@@ -5,8 +5,7 @@
 from math import isfinite
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import SBP, DistributedType, DType
+from flagmega.ir.core.model import SBP, DistributedType, DType
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -15,7 +14,7 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.moe._sparse_experts import (
+from flagmega.ir.ops.nn.moe.sparse_experts_common import (
     EXPERT_SCALE,
     ROUTER_IDS,
     check_routes,
@@ -41,11 +40,20 @@ from flagmega.ir.ops.nn.moe._sparse_experts import (
     validate_projection_order,
     verify_sparse_quantization,
 )
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 @op_definition("nn.sparse_experts_gate_up", namespace="nn", functional_name="sparse_experts_gate_up",
                display_name="NN.SparseExpertsGateUp")
 class SparseExpertsGateUp(OpDefinition):
+    @classmethod
+    def normalize_pattern_attr(cls, name, value):
+        if name in {"output_dtype", "intermediate_dtype"}:
+            from flagmega.ir.ops.nn.moe.sparse_experts import SparseExperts
+
+            return SparseExperts.normalize_attrs({"output_dtype": value})["output_dtype"]
+        return value
+
     supports_broadcast_lifting = False
     dispatched = input_parameter(floating_tensor(3, packed=True))
     router_expert_ids = input_parameter(ROUTER_IDS)
@@ -63,6 +71,7 @@ class SparseExpertsGateUp(OpDefinition):
     weight_block_n = attribute_parameter(default=128)
     weight_block_k = attribute_parameter(default=128)
     activation_quantization = attribute_parameter(default="dynamic_fp8")
+    weight_encoding = attribute_parameter(default=None)
     reduction_order = attribute_parameter(default="relaxed")
 
     @classmethod
@@ -87,14 +96,17 @@ class SparseExpertsGateUp(OpDefinition):
         validate_projection_order(attrs, types["dispatched"], types["gate_weight"], types["up_weight"])
         for name, weight in (("gate", gate), ("up", up)):
             verify_sparse_quantization(q, weight, tensors[f"{name}_proj_scale"], attrs)
-        if gate != up or gate.dtype not in {element_type(q.dtype), DType.FLOAT8_E4M3FN}:
+        encoding = attrs.get("weight_encoding")
+        if gate != up or (encoding is None and gate.dtype not in {element_type(q.dtype), DType.FLOAT8_E4M3FN}):
             raise IRSchemaError("SparseExpertsGateUp gate/up weights must match each other and be BF16/FP8.")
         experts, intermediate, hidden = gate.shape
-        if q.shape[2] * lanes(q.dtype) != hidden:
+        if encoding is None and q.shape[2] * lanes(q.dtype) != hidden:
             raise IRSchemaError("SparseExpertsGateUp activation hidden extent does not match weights.")
         check_routes(ids, q.shape[0], experts)
         require_shape(ids, q.shape[:2], "router_expert_ids")
         scale_names = ("gate_input_scale", "gate_proj_scale", "up_input_scale", "up_proj_scale")
+        if encoding and any(tensors[name].rank != 2 for name in scale_names):
+            raise IRSchemaError("Native sparse experts require per-expert scales.")
         block_n = int(attrs["weight_block_n"])
         block_k = int(attrs["weight_block_k"])
         for name in scale_names:
@@ -127,11 +139,6 @@ class SparseExpertsGateUp(OpDefinition):
         return DistributedType(output, (token, route, intermediate_policy), placement)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        values = {parameter.name: parameter.read(arguments) for parameter in cls.input_parameters}
-        return evaluate_gate_up(values, context.types[cls.dispatched.read(node.inputs)], node.type, node.attrs, context)
-
-    @classmethod
     def cost(cls, node):
         output = tensor_of(node.type)
         routes = static_elements(output.shape[:2])
@@ -160,12 +167,14 @@ def evaluate_gate_up(values, q_type, output_type, attrs, context):
                                      values["gate_proj_scale"][expert],
                                      block_n=int(attrs["weight_block_n"]), block_k=int(attrs["weight_block_k"]),
                                      activation_quantization=attrs.get("activation_quantization", "dynamic_fp8"),
-                                     reduction_order=attrs.get("reduction_order", "relaxed"))
+                                     reduction_order=attrs.get("reduction_order", "relaxed"),
+                                     weight_encoding=attrs.get("weight_encoding"))
             up = scaled_projection(q[token, route], up_weight[expert], values["up_input_scale"][expert],
                                    values["up_proj_scale"][expert],
                                    block_n=int(attrs["weight_block_n"]), block_k=int(attrs["weight_block_k"]),
                                    activation_quantization=attrs.get("activation_quantization", "dynamic_fp8"),
-                                   reduction_order=attrs.get("reduction_order", "relaxed"))
+                                   reduction_order=attrs.get("reduction_order", "relaxed"),
+                                     weight_encoding=attrs.get("weight_encoding"))
             if attrs["round_projections"]:
                 gate, up = gate.to(dtype).float(), up.to(dtype).float()
             if attrs["gate_clamp_max"] is not None:

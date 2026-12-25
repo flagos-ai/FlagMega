@@ -7,7 +7,7 @@
   <a href="https://github.com/flagos-ai/FlagMega/actions/workflows/docs.yml"><img src="https://github.com/flagos-ai/FlagMega/actions/workflows/docs.yml/badge.svg?branch=main" alt="Docs"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"></a>
   <a href="docs/start/installation.md"><img src="https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-3776AB" alt="Python 3.10–3.12"></a>
-  <a href="docs/concepts/targets.md"><img src="https://img.shields.io/badge/backends-NVIDIA%20%7C%20AMD%20%7C%20Iluvatar-76B900" alt="Backends"></a>
+  <a href="docs/design/03-targets-and-codegen.md"><img src="https://img.shields.io/badge/backends-NVIDIA%20%7C%20AMD%20%7C%20Iluvatar-76B900" alt="Backends"></a>
   <a href="docs/community/qq.md"><img src="https://img.shields.io/badge/QQ%20group-1085142103-12B7F5" alt="QQ group 1085142103"></a>
 </p>
 
@@ -96,7 +96,7 @@ export CUDA_VISIBLE_DEVICES=0
 CHECKPOINT=/path/to/Llama-3.2-1B-Instruct
 WORK_DIR="$(mktemp -d)"
 
-flagmega compile --model "$CHECKPOINT" --full-model --mode decode-1 \
+flagmega compile --model "$CHECKPOINT" --full-model --bucket decode \
     --target nvidia-sm90 --emit-executable --output "$WORK_DIR/artifact"
 flagmega artifact verify "$WORK_DIR/artifact"
 
@@ -144,6 +144,9 @@ The agent can then: import → stop → edit → verify → resume → verify ar
 measure. [`docs/agents/`](docs/agents/README.md) has the full integration guide and a
 [prompt library](docs/agents/prompts.md).
 
+Use [`flagmega query`](docs/reference/cli.md#query) to locate operators, targets,
+stages, and source symbols from a checkout.
+
 ## Community
 
 - **QQ group: [1085142103](docs/community/qq.md)** — the fastest place to ask about
@@ -188,35 +191,43 @@ what is measured. [`examples/README.md`](examples/README.md) is the index.
 **Models** — importers resolve by `config.json` (`architectures` / `model_type`). Format
 support is `safetensors` (directory) or `GGUF`, installed as extras.
 
-| Family | Importer | Modes |
+| Family | Importer | Entry |
 | --- | --- | --- |
-| Llama 3.x | `llama3` | decode-1, prefill |
-| Qwen3 | `qwen3` | decode-1, prefill |
-| Qwen3.5 dense | `qwen3.5` | decode-1 (layer 0) |
-| Qwen3.5 / Qwen3.8 MoE | `qwen3.5_moe` | decode-1, prefill |
-| GLM5 MoE | `glm5_moe` | decode-1 |
-| DFlash | `dflash` | decode-1 |
+| Llama 3.x | `llama3` | `main` |
+| Qwen3 | `qwen3` | `main` |
+| Qwen3.5 dense | `qwen3.5` | `main`, optional `mtp_draft` for NextN GGUF |
+| Qwen3.5 / Qwen3.8 MoE | `qwen3.5_moe` | `main` |
+| Qwen Image 2.1 transformer | `qwen_image_21_dit` | `encode_condition`, `denoise_step` |
+
+Text decoders use bounded Ragged token, sequence, and logits dimensions. Select `--bucket decode`
+for a single-token artifact, or compile the enabled interval buckets into one executable.
 
 **Targets** — `nvidia-sm90`, `nvidia-sm89`, `nvidia-sm120`, `amd-gfx1100`,
-`amd-gfx1201`, `iluvatar-bi-v150`. See [Targets](docs/concepts/targets.md).
+`amd-gfx1151`, `amd-gfx1201`, `iluvatar-bi-v150`, `ascend-910`, `espressif-esp32p4`, `hexagon-v73`, `hexagon-v81`. See [Targets](docs/design/03-targets-and-codegen.md).
 
 **Backends** — Triton Language Extensions (TLE) kernels by default; an ahead-of-time C++
 backend through FTT. Both consume the same buffer plan and call ABI.
 
 ## Documentation
 
+Browse the [FlagMega documentation site](https://flagos-ai.github.io/FlagMega/) for
+the [Design Review Hub](docs/design/index.md) and live
+[Code Atlas](https://flagos-ai.github.io/FlagMega/atlas/).
+
 Start with the path that matches what you are doing:
 
 | Path | Start here | Time |
 | --- | --- | --- |
 | Run a model | [Installation](docs/start/installation.md) → [Quickstart](docs/start/quickstart.md) → [First model](docs/start/first-model.md) | ~30 min |
-| Understand the compiler | [Pipeline](docs/concepts/pipeline.md) → [IR](docs/concepts/ir.md) → [Targets](docs/concepts/targets.md) | ~40 min |
+| Understand the compiler | [Architecture](docs/design/00-architecture.md) → [Pipeline](docs/design/02-pipeline-and-selection.md) → [IR](docs/design/01-ir-and-dialects.md) → [Targets](docs/design/03-targets-and-codegen.md) | ~50 min |
+| Review a design change | [Design Review Hub](docs/design/index.md) → [Code Atlas](https://flagos-ai.github.io/FlagMega/atlas/) → [Review Radar](https://flagos-ai.github.io/FlagMega/atlas/radar/) | ~10 min to get oriented |
 | Change decisions | [Edit and resume](docs/guides/edit-and-resume.md) → [Artifacts](docs/guides/artifacts.md) | ~20 min |
 | Drive it with an agent | [Agent guide](docs/agents/README.md) → [Prompts](docs/agents/prompts.md) → [Skill](docs/agents/skill.md) | ~15 min |
 | Look up a command | [CLI reference](docs/reference/cli.md) → [Stages](docs/reference/stages.md) | — |
 
-The full map, including concepts, guides, reference, internals, FAQ, and troubleshooting,
-is [`docs/README.md`](docs/README.md). `llms.txt` is the compact machine-readable index.
+The [model and artifact catalog](https://flagos-ai.github.io/FlagMega/models/) lists runnable
+configurations and published downloads. The [vendor guide](docs/vendors/index.md) covers
+backend integration. See [`llms.txt`](llms.txt) for the machine-readable index.
 
 ## Repository layout
 

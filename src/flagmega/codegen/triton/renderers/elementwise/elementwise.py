@@ -5,26 +5,30 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from math import prod
+
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_global_scalar_offset,
     emit_local_scalar_offset,
     emit_logical_coordinate,
     emit_triton_scalar_type,
+    simplify_active_predicate,
 )
 from flagmega.codegen.triton.renderers.common import (
     _access_in_result_domain,
+    _active_prefix_size,
     _buffer,
     _pointer,
     _scalar_expression,
     _scalar_local_domain,
     _static_shape,
+    _tensor_type,
     _triton_dtype,
     _unflattened_coordinates,
 )
 from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
 from flagmega.errors import CodegenError
-from math import prod
 
 
 def _elementwise_call(raw) -> dict[str, object]:
@@ -57,31 +61,38 @@ def _elementwise_call(raw) -> dict[str, object]:
     lhs_padding = attrs.get('lhs_pack', {}).get('padding', {})
     rhs_padding = attrs.get('rhs_pack', {}).get('padding', {})
     read_predicates = () if lhs_padding or rhs_padding else (lhs_active, rhs_active)
-    active = " & ".join(
+    active = simplify_active_predicate(" & ".join(
         f"({value})" for value in (domain["active"], *read_predicates, _canonical_writer_active(result_abi))
-        if value != "True"
-    ) or "True"
+    ), bounded_vars=domain["bounded_vars"], _truncating=True)
     from flagmega.codegen.triton.layout.fusion import elementwise_program
-    from flagmega.ir.op_fusion import has_ops
+    from flagmega.ir.fusion.op_fusion import has_ops
     fusion_lines, fusion_value = elementwise_program(raw) if has_ops(raw.get("semantic_attrs", {})) else ((), "")
     task_mapping = raw['parameters'].get('task_mapping')
     recipe = None
     if task_mapping is not None:
-        from flagmega.ir.launch_recipe import TaskLaunchRecipe, TASK_LAUNCH_SCHEMA
-        if (not isinstance(task_mapping, Mapping) or set(task_mapping) != {'schema', 'program_kind', 'max_ctas', 'ctas_per_sm'}
-                or task_mapping.get('schema') != TASK_LAUNCH_SCHEMA):
-            raise CodegenError('Elementwise dynamic task mapping is invalid.')
-        recipe = TaskLaunchRecipe(domain['capacity'], int(physical['elements_per_program']),
-                                  task_mapping['program_kind'], task_mapping['max_ctas'], task_mapping['ctas_per_sm'])
+        from flagmega.abi.package.package_plan import task_recipe
+
+        recipe = task_recipe(raw["parameters"], _tensor_type(result_abi), node_id=raw["call"])
     fixed_tile = raw["parameters"].get("fixed_tensor_tile")
+    tile = int(physical["elements_per_program"])
+    corex_tiles = raw["parameters"].get("corex_elementwise_tiles") is True
+    if corex_tiles:
+        _validate_corex_elementwise_tiles(
+            raw, variant, lhs, rhs, result_abi, schedule, tile, fixed_tile, recipe
+        )
     return {
         **({"task_partition": fixed_tensor_partition(domain["capacity"], fixed_tile)} if fixed_tile else {}),
+        **({"corex_elementwise_tiles": True, "requires_task_launch": True} if corex_tiles else {}),
         "fusion_lines":
         fusion_lines,
         "fusion_value":
         fusion_value,
         "math_mode":
         raw.get("semantic_attrs", {}).get("math_mode", "fast"),
+        "floor_epsilon":
+        float(raw.get("semantic_attrs", {}).get("floor_epsilon", 1e-6)),
+        "scale":
+        float(raw.get("semantic_attrs", {}).get("scale", 1.0)),
         "lhs":
         _scalar_expression(lhs) if lhs_is_scalar else _pointer(lhs),
         "lhs_scalar_type":
@@ -93,6 +104,8 @@ def _elementwise_call(raw) -> dict[str, object]:
         _pointer(result),
         "local_capacity":
         domain["capacity"],
+        **({"active_elements": _active_prefix_size(result_abi, None, scale=result_abi["scalar_lane_count"])}
+           if result_abi.get("active_shape_data") and domain["padded_shape"] == domain["logical_shape"] else {}),
         "logical_capacity":
         domain["logical_capacity"],
         "logical_shape":
@@ -120,11 +133,39 @@ def _elementwise_call(raw) -> dict[str, object]:
             result_abi,
             domain["local_coordinates"],
             lane_coordinate=domain.get("lane_coordinate"),
+            bounded_vars=domain["bounded_vars"],
         ),
-        "tile": fixed_tile or int(physical["elements_per_program"]),
+        "tile": fixed_tile or tile,
         **({'task_launch_recipe': recipe.to_data()} if recipe is not None else {}),
         "output_type": _triton_dtype(str(result_abi["scalar_dtype"])),
     }
+
+
+def _validate_corex_elementwise_tiles(raw, variant, lhs, rhs, result_abi, schedule, tile, fixed_tile, recipe):
+    from flagmega.codegen.triton.layout.single_owner import corex_elementwise_recipe
+
+    semantic_op = "tensors.cast" if variant == "cast" else f"math.{variant}"
+    input_types = (
+        (_tensor_type(lhs["abi"]),)
+        if rhs is None
+        else (_tensor_type(lhs["abi"]), _tensor_type(rhs["abi"]))
+    )
+    contract = schedule.get("contract") if isinstance(schedule, Mapping) else None
+    task_mapping = raw["parameters"].get("task_mapping")
+    expected = corex_elementwise_recipe(semantic_op, _tensor_type(result_abi), input_types, contract, tile)
+    if (
+        raw.get("platform") != "iluvatar"
+        or fixed_tile is not None
+        or variant not in {"add", "mul", "sigmoid", "cast"}
+        or not isinstance(task_mapping, Mapping)
+        or "work_size" not in task_mapping
+        or recipe is None
+        or recipe.program_kind.value != "ordinary"
+        or recipe.tile_size != tile
+        or expected is None
+        or expected != recipe
+    ):
+        raise CodegenError("CoreX elementwise tiles require a complete ordinary task mapping.")
 
 
 def _elementwise_domain(
@@ -164,7 +205,7 @@ def _elementwise_domain(
                 "A typed-vector elementwise result must agree with its selected "
                 "vector axes/lanes contract."
             )
-        scalar = _scalar_local_domain(abi, flat_coordinate)
+        scalar = _scalar_local_domain(abi, flat_coordinate, bounded=True)
         return {
             **scalar,
             "logical_capacity": prod(shape) * abi_lane_count,
@@ -188,15 +229,18 @@ def _elementwise_domain(
         emit_logical_coordinate(abi, axis, local_coordinates)
         for axis in range(len(shape))
     )
+    capacity = prod(padded_shape)
+    bounded_vars = {flat_coordinate: capacity}
     return {
-        "capacity": prod(padded_shape),
+        "capacity": capacity,
+        "bounded_vars": bounded_vars,
         "logical_capacity": prod(shape),
         "logical_shape": shape,
         "padded_shape": padded_shape,
         "vector_axes": axes,
         "local_coordinates": local_coordinates,
         "logical_coordinates": logical_coordinates,
-        "active": active,
+        "active": simplify_active_predicate(active, bounded_vars=bounded_vars, _truncating=True),
     }
 
 
@@ -231,7 +275,7 @@ def _elementwise_operand_access(
     variant = str(raw.get("variant", raw.get("parameters", {}).get("variant", "")))
     attrs = raw.get("semantic_attrs", {})
     from flagmega.codegen.triton.layout.fusion import decode_fusion_attrs, vector_axes
-    from flagmega.ir.op_fusion import has_ops
+    from flagmega.ir.fusion.op_fusion import has_ops
     if (variant != "cast" and not has_ops(attrs)) or not isinstance(attrs, Mapping):
         raise CodegenError(
             "Elementwise operands with different VectorType lanes require an "
@@ -285,10 +329,11 @@ def _result_lane_operand_access(operand_abi, result_abi, domain, packing, output
         raise CodegenError('Arithmetic result lane access disagrees with the operand representation.')
     active = ' & '.join(f'(({coordinate}) < ({emit_active_extent(operand_abi, axis)}))'
                         for axis, coordinate in enumerate(local)) or 'True'
-    offset = (emit_global_scalar_offset(operand_abi, logical, lane_coordinate=lane_coordinate)
+    bounds = domain.get("bounded_vars")
+    offset = (emit_global_scalar_offset(operand_abi, logical, lane_coordinate=lane_coordinate, bounded_vars=bounds)
               if str(operand_abi.get('coordinate_space')) == 'canonical_global' else
-              emit_local_scalar_offset(operand_abi, local, lane_coordinate=lane_coordinate))
-    return offset, active
+              emit_local_scalar_offset(operand_abi, local, lane_coordinate=lane_coordinate, bounded_vars=bounds))
+    return offset, simplify_active_predicate(active, bounded_vars=bounds, _truncating=True)
 
 
 def _packed_operand_access(operand_abi, result_abi, domain, packing):
@@ -306,16 +351,17 @@ def _packed_operand_access(operand_abi, result_abi, domain, packing):
     if (len(operand_shape) != len(result_shape) or result_lanes != (*lanes, *operand_lanes)
             or len(pads) != len(result_shape)
             or any(not source <= target * products.get(axis, 1) <= source + pads[axis]
-                   for axis, (source, target) in enumerate(zip(operand_shape, result_shape)))):
+                   for axis, (source, target) in enumerate(zip(operand_shape, result_shape, strict=True)))):
         raise CodegenError('Vectorized binary operand packing disagrees with its physical ABI.')
     flat_lane = domain.get('lane_coordinate')
     if not isinstance(flat_lane, str):
         raise CodegenError('Packed binary result has no scalar lane coordinate.')
     components = _lane_components(flat_lane, result_lanes)
+    packed_components = components[:len(lanes)]
 
     def expand(coordinates):
         coordinates = list(coordinates)
-        for axis, lane, component in zip(axes, lanes, components):
+        for axis, lane, component in zip(axes, lanes, packed_components, strict=True):
             coordinates[axis] = f'(({coordinates[axis]}) * {lane} + ({component}))'
         return tuple(coordinates)
 
@@ -324,12 +370,13 @@ def _packed_operand_access(operand_abi, result_abi, domain, packing):
                     if operand_lanes else None)
     active = ' & '.join(f'(({coordinate}) < ({emit_active_extent(operand_abi, axis)}))'
                         for axis, coordinate in enumerate(local)) or 'True'
+    bounds = domain.get("bounded_vars")
     if str(operand_abi.get('coordinate_space')) == 'canonical_global':
         offset = emit_global_scalar_offset(operand_abi, expand(domain['logical_coordinates']),
-                                          lane_coordinate=operand_lane)
+                                          lane_coordinate=operand_lane, bounded_vars=bounds)
     else:
-        offset = emit_local_scalar_offset(operand_abi, local, lane_coordinate=operand_lane)
-    return offset, active
+        offset = emit_local_scalar_offset(operand_abi, local, lane_coordinate=operand_lane, bounded_vars=bounds)
+    return offset, simplify_active_predicate(active, bounded_vars=bounds, _truncating=True)
 
 
 def _vectorized_cast_operand_access(
@@ -373,6 +420,7 @@ def _vectorized_cast_operand_access(
         f"(({coordinate}) < ({emit_active_extent(operand_abi, axis)}))"
         for axis, coordinate in enumerate(input_coordinates)
     ) or "True"
+    bounds = domain.get("bounded_vars")
     if str(operand_abi.get("coordinate_space")) == "canonical_global":
         global_coordinates, _ = _repack_vector_coordinates(
             tuple(domain["logical_coordinates"]),
@@ -385,14 +433,16 @@ def _vectorized_cast_operand_access(
             operand_abi,
             global_coordinates,
             lane_coordinate=input_lane,
+            bounded_vars=bounds,
         )
     else:
         offset = emit_local_scalar_offset(
             operand_abi,
             input_coordinates,
             lane_coordinate=input_lane,
+            bounded_vars=bounds,
         )
-    return offset, active
+    return offset, simplify_active_predicate(active, bounded_vars=bounds, _truncating=True)
 
 
 def _repack_vector_coordinates(
@@ -403,7 +453,7 @@ def _repack_vector_coordinates(
     output_components: tuple[str, ...],
 ) -> tuple[tuple[str, ...], list[str]]:
     coordinates = list(base_coordinates)
-    from flagmega.ir.ops.ftt.vectorized_cast import cast_vector_axes
+    from flagmega.dialects.ftt.ops.vectorized_cast import cast_vector_axes
     input_axes, output_axes = cast_vector_axes(input_lanes, output_lanes, axes, len(base_coordinates))
     components: list[str] = [""] * len(input_lanes)
     # Pack permits multiple lane groups on the same logical axis. Recover

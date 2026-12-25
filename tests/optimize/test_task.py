@@ -239,7 +239,12 @@ def test_discover_work_dir_walks_up(tmp_path: Path) -> None:
     nested.mkdir(parents=True)
     assert task_mod.discover_work_dir(nested) is None
 
-    state = tmp_path / "optimize" / "state"
+    state = tmp_path / ".local" / "optimize" / "state"
     state.mkdir(parents=True)
     (state / "run.json").write_text("{}", encoding="utf-8")
     assert task_mod.discover_work_dir(nested) == tmp_path.resolve()
+
+
+def test_ascend_is_a_supported_task_vendor(manifest) -> None:
+    document = manifest(device={"vendor": "ascend", "model": "Ascend910_9382"})
+    assert task_mod.validate_task(document) == document

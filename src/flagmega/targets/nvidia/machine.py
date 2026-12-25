@@ -9,37 +9,24 @@ packing, vectorization, or distribution rules.
 from __future__ import annotations
 
 from dataclasses import replace
-from functools import lru_cache
 
-from flagmega.ir import IRModule
-from flagmega.errors import IRVerificationError
-from flagmega.targets.ftt_options import FttTargetOptions
-from flagmega.targets.nvidia.capability import Sm90Capability, Sm89Capability
-from flagmega.targets.portable_triton_implementations import (
-    portable_triton_implementation_model,
-)
-from flagmega.targets.nvidia.launch import sm90_launch_parameters
-from flagmega.targets.nvidia.memory import sm90_bufferization_options
-from flagmega.targets.nvidia.package import sm90_codegen_package_plan
-from flagmega.targets.selection import CapabilitySelectionPolicy
-from flagmega.targets.topology import (
-    DeviceTopologyProfile,
+from flagmega.contracts.tir_backend import default_tir_backend
+from flagmega.targets.core.geometry import FttGeometryMachine
+from flagmega.targets.core.topology import (
     H800_SXM_132SM,
     RTX_4090_128SM,
+    DeviceTopologyProfile,
     bound_transfer_pipeline_to_shared_memory,
     cost_model_from_topology,
     default_cooperative_placement,
     resolve_device_topology,
 )
-from flagmega.passes.auto_distributed.reshard_cost import (
-    DistributedReshardCostModel,
-)
-from flagmega.targets.nvidia.verifier import verify_sm90_module
-from flagmega.targets.nvidia.workspaces import attach_workspace_requirements
+from flagmega.targets.ftt.options import FttTargetOptions
+from flagmega.targets.nvidia.capability import Sm89Capability, Sm90Capability
 from flagmega.targets.nvidia.shared_layout import verify_shared_workspaces
 
 
-class NvidiaSm90Machine:
+class NvidiaSm90Machine(FttGeometryMachine):
     """Physical services for an SM90 device, independent of FTT graph rules."""
 
     name = "nvidia-sm90"
@@ -55,7 +42,7 @@ class NvidiaSm90Machine:
         implementation_model=None,
     ) -> None:
         self.capability = capability or Sm90Capability()
-        self.topology = resolve_device_topology(topology, default=H800_SXM_132SM)
+        self.topology = resolve_device_topology(topology, default=H800_SXM_132SM, expected_platform="nvidia")
         if implementation_model is not None:
             verify_shared_workspaces(implementation_model)
         self._implementation_model = implementation_model
@@ -72,13 +59,14 @@ class NvidiaSm90Machine:
         )
 
     def triton_implementation_model(self, supplied=None):
-        return supplied or self._implementation_model or _sm90_implementation_model()
-
-    def bufferization_options(self):
-        return sm90_bufferization_options(self.capability)
+        return supplied or self._implementation_model or default_tir_backend().catalog(
+            "nvidia-sm90",
+            hopper_decode=self.codegen_architecture == "sm90"
+        )
 
     def memory_synchronization_protocol(self, module):
         from collections.abc import Mapping
+
         from flagmega.ir.bufferization.synchronization_protocol import MemorySynchronizationProtocol
         # Derived machines such as COREX own a different lowering protocol.
         if self.codegen_platform != "nvidia":
@@ -94,238 +82,8 @@ class NvidiaSm90Machine:
             2 if cooperative else 1,
         )
 
-    def distributed_reshard_cost_model(self):
-        operation_cost = self.distributed_operation_cost_model()
-        return DistributedReshardCostModel(
-            grid_synchronization_cost=operation_cost.grid_synchronization_cycles,
-            operation_cost_model=operation_cost,
-        )
-
     def distributed_operation_cost_model(self):
         return cost_model_from_topology(self.topology)
-
-    def selection_policy(self, options: FttTargetOptions):
-        del options
-        return CapabilitySelectionPolicy()
-
-    def annotate_workspaces(self, node, candidates, module, *, mesh_hierarchy):
-        return attach_workspace_requirements(
-            node,
-            candidates,
-            module,
-            mesh_hierarchy=mesh_hierarchy,
-            topology=getattr(self, "topology", None),
-        )
-
-    def plan_launch(self, module, kernel_nodes) -> dict[str, object]:
-        return sm90_launch_parameters(module, kernel_nodes)
-
-    def plan_codegen_package(
-        self,
-        module,
-        kernel_nodes,
-        options: FttTargetOptions,
-    ) -> dict[str, object]:
-        return sm90_codegen_package_plan(
-            module,
-            kernel_nodes,
-            self.capability,
-            options,
-        )
-
-    def verify(
-        self,
-        module: IRModule,
-        *,
-        target_name: str,
-        target_backend: str,
-        policy_version: str,
-        target_options: FttTargetOptions,
-        implementation_model,
-    ) -> None:
-        if module.stage in {
-            "selected_tir",
-            "canonicalized_tir",
-            "microkernel_candidates",
-            "selected_microkernels",
-            "packaged_tir",
-            "memory_placed_tir",
-            "allocated_tir",
-            "scheduled_tir",
-            "synchronized_tir",
-            "bufferized_tir",
-        }:
-            expected = {
-                "target_backend": target_backend,
-                "target_machine": self.name,
-                "target_machine_policy": self.policy_version,
-            }
-            mismatches = {
-                name: (value, module.metadata.get(name))
-                for name, value in expected.items()
-                if module.metadata.get(name) != value
-            }
-            if mismatches:
-                raise IRVerificationError(
-                    f"SM90 backend/machine identity differs from the active target: {mismatches}.",
-                    stage=module.stage,
-                )
-        verify_sm90_module(
-            module,
-            self.capability,
-            target_name=target_name,
-            policy_version=policy_version,
-            target_options=target_options,
-            implementation_model=implementation_model,
-        )
-
-
-def _ordinary_decode_implementations():
-    from flagmega.codegen.triton.implementation import TritonImplementation
-    from flagmega.targets.nvidia.ops.matmul.split_n_gemv import split_n_lowp_gemv_implementations
-
-    return (
-        *split_n_lowp_gemv_implementations(),
-        TritonImplementation("tir.greedy_sample.local_argmax", "greedy_sample", "distributed_argmax",
-                            {"vocab_tile": 1024, "single_owner": True},
-                            {"tie_break": "lowest_index", "single_owner": True}),
-        TritonImplementation("tir.dense_matmul.warp_gemv", "dense_matmul", "warp_gemv",
-                            {"tile_n": 4, "compute_num_warps": 4},
-                            facts={"internal_grid_barriers": 0, "required_codegen_backend": "triton"}),
-        TritonImplementation("tir.update_paged_attention_kv_cache.decode_local",
-                            "update_paged_attention_kv_cache", "decode_local", {"elements_per_program": 128},
-                            {"mode": "decode", "single_owner_ordinary": True}, facts={"internal_grid_barriers": 0}),
-        TritonImplementation("tir.update_paged_attention_kv_cache_pair.decode_local",
-                            "update_paged_attention_kv_cache_pair", "decode_local", {"elements_per_program": 128},
-                            {"mode": "decode", "single_owner_ordinary": True}, facts={"internal_grid_barriers": 0}),
-        *(TritonImplementation(f"tir.{family}.decode_local", family, "decode_local",
-                               {"elements_per_program": 128}, {"mode": "decode", "single_owner_ordinary": True},
-                               facts={"internal_grid_barriers": 0})
-          for family in ("qkv_rope_with_cache", "gather_reduce_qkv_rope_with_cache")),
-        TritonImplementation("tir.qsa_indexer.decode_phased", "qsa_indexer", "decode_phased",
-                            {"groups_per_tile": 2, "score_tasks": 64, "compute_num_warps": 8},
-                            {"mode": "decode", "single_owner_ordinary": True},
-                            requires=("ptx",), facts={"internal_grid_barriers": 0, "phased_qsa": True}),
-    )
-
-
-@lru_cache(maxsize=1)
-def _ordinary_portable_model():
-    base = portable_triton_implementation_model()
-    return replace(base, implementations=(*base.implementations, *_ordinary_decode_implementations()),
-                   use_cost_model=True)
-
-
-@lru_cache(maxsize=2)
-def _sm90_implementation_model():
-    from flagmega.codegen.triton.candidates.moe.routed_bank_gate_up import SM90_IMPLEMENTATIONS as ROUTED_GATE_UP
-    from flagmega.targets.nvidia.ops.quantized.block_fp8 import (
-        Q5_K_DP4A, Q5_K_DP4A_ROW4, Q5_K_DP4A_V3, Q5_K_DP4A_V4, Q5_K_DP4A_WARP,
-        Q6_K_DP4A, Q6_K_DP4A_Q8, Q6_K_Q8_PREPARE, iq4_xs_dp4a_implementations,
-        iq4_xs_row_task_implementations,
-    )
-    from flagmega.targets.nvidia.ops.moe.routed_bank_down import ROUTED_BANK_DOWN
-    from flagmega.targets.nvidia.ops.residual.gated_residual_inject import INJECT_IMPLEMENTATIONS
-    from flagmega.targets.nvidia.ops.quantized.swiglu_block_scaled_matmul import SWIGLU_IMPLEMENTATIONS
-    from flagmega.targets.nvidia.ops.matmul.split_k_dense_glu import split_k_dense_glu_implementations
-    from flagmega.targets.nvidia.ops.recurrent.delta_rule import resident_delta_rule_implementations
-    from flagmega.targets.nvidia.ops.recurrent.gdn import SM90_WHOLE_HEAD_IMPLEMENTATIONS, SM90_PHASED_IMPLEMENTATIONS, SM90_DIRECT_IMPLEMENTATIONS
-    from flagmega.targets.nvidia.ops.attention.dsa_paged_attention import SM90_DSA_GQA_SPLIT_KV, SM90_RMS_NORM_ROPE
-    from flagmega.targets.nvidia.ops.moe.sparse_experts_ordered import ordered_sparse_experts_implementations
-    from flagmega.targets.nvidia.ops.matmul.split_n_gemv import split_n_fp32_gemv_implementations, staged_routing_warp_implementations
-    from flagmega.targets.nvidia.ops.matmul.dense_matmul import (
-        packed_mma_accumulator_implementations, packed_mma_norm_stats_implementations, ordered_mma_glu_implementations,
-    )
-    base = _ordinary_portable_model()
-    # These GEMV tiles fit an eight-warp consumer. Requiring sixteen warps
-    # enlarges every consumer in a persistent pipeline, where fixed device
-    # calls prevent register redistribution to its state-heavy stages.
-    eight_warp_gemv = {
-        "tir.dense_matmul.split_k_n_packed_k_major_gemv_tn64",
-        "tir.qkv_parallel_linear.packed_fused_gemv_tn256",
-    }
-    implementations = tuple(
-        replace(value, facts={**value.facts, "ordered_mma_accumulation": True})
-        if value.id == "tir.dense_matmul.packed_k_major_mma" else
-        replace(value, parameters={**value.parameters, "bounded_accurate_trig": True})
-        if value.family == "rotary_embedding" else
-        replace(value, parameters={**value.parameters, "compute_num_warps": 8})
-        if value.id in eight_warp_gemv else value
-        for value in base.implementations
-    )
-    ordered = (*packed_mma_accumulator_implementations(), *packed_mma_norm_stats_implementations())
-    glu = ordered_mma_glu_implementations()
-    recurrent = resident_delta_rule_implementations()
-    experts = ordered_sparse_experts_implementations()
-    split_glu = split_k_dense_glu_implementations()
-    split_n = split_n_fp32_gemv_implementations()
-    routing = staged_routing_warp_implementations()
-    local_routing = base.preferences.get("staged_routing", tuple(
-        value.id for value in base.find("staged_routing", indexing="local")))
-    preferences = {
-        **base.preferences,
-        "dsa_paged_attention": (SM90_DSA_GQA_SPLIT_KV.id, *base.preferences["dsa_paged_attention"]),
-        "rms_norm_rope": (SM90_RMS_NORM_ROPE.id,),
-        "greedy_sample": ("tir.greedy_sample.local_argmax", *base.preferences["greedy_sample"]),
-        "dense_matmul": ("tir.dense_matmul.split_n_gemv_tn1_bk1024_w4_ev",
-                         "tir.dense_matmul.split_n_gemv_tn1_bk256_w4", *base.preferences["dense_matmul"],
-                         "tir.dense_matmul.packed_k_major_mma", *(value.id for value in ordered)),
-        "staged_routing": (*(value.id for value in routing), *local_routing),
-        "dense_matmul_glu": (*base.preferences["dense_matmul_glu"], *(value.id for value in glu)),
-        "gdn_recurrent": (*(impl.id for impl in reversed(SM90_PHASED_IMPLEMENTATIONS)),
-                          *(impl.id for impl in SM90_DIRECT_IMPLEMENTATIONS), *base.preferences["gdn_recurrent"]),
-        "block_fp8": ("tir.block_fp8.mma", Q6_K_DP4A_Q8.id, Q6_K_DP4A.id,
-                      *(impl.id for impl in Q5_K_DP4A_V4),
-                      *(impl.id for impl in iq4_xs_row_task_implementations() if impl.family == "block_fp8"),
-                      "tir.block_fp8.gguf_simt", "tir.block_fp8.simt"),
-        "gated_block_fp8": (*(impl.id for impl in iq4_xs_dp4a_implementations()
-                              if impl.family == "gated_block_fp8" and impl.parameters.get("iq4_round_to_even")),
-                            "tir.gated_block_fp8.simt"),
-        "interleaved_projection": (*(impl.id for impl in iq4_xs_row_task_implementations()
-                                     if impl.family == "interleaved_projection"), "tir.interleaved_projection.simt"),
-        "routed_bank_gate_up": tuple(impl.id for impl in sorted(
-            ROUTED_GATE_UP, key=lambda impl: (not impl.parameters.get("v4"), not impl.parameters.get("v3"),
-                                             impl.parameters.get("fp32_simt", False)))),
-        "routed_bank_down": tuple(impl.id for impl in sorted(
-            ROUTED_BANK_DOWN, key=lambda impl: (impl.variant not in ("simt_iq4_xs_v4", "dp4a_q5_k_v4"),
-                                               not impl.parameters.get("pre_load"),
-                                               impl.parameters.get("weight_cache") != 1))),
-        "swiglu_block_scaled_matmul": tuple(impl.id for impl in reversed(SWIGLU_IMPLEMENTATIONS)),
-        "gated_residual_inject": tuple(impl.id for impl in reversed(INJECT_IMPLEMENTATIONS)),
-        "kda_input_projection": ("tir.kda_input_projection.wgmma_local",
-                                 *tuple(value for value in base.preferences.get("kda_input_projection", ())
-                                        if value != "tir.kda_input_projection.wgmma_local")),
-        "partitioned_linear": ("tir.partitioned_linear.wgmma_local",
-                               *tuple(value for value in base.preferences.get("partitioned_linear", ())
-                                      if value != "tir.partitioned_linear.wgmma_local")),
-        "hc_pre_collapse": ("tir.hc_pre_collapse.local_t256", "tir.hc_pre_collapse.local",
-                            "tir.hc_pre_collapse.local_t1024"),
-        **{value.family: (value.id, *base.preferences[value.family]) for value in recurrent},
-        **{value.family: (*base.preferences.get(value.family, tuple(
-            item.id for item in base.implementations if item.family == value.family)), value.id)
-           for value in experts},
-        'split_k_dense_glu': tuple(value.id for value in split_glu),
-    }
-    row_tasks = (
-        Q6_K_DP4A, Q6_K_DP4A_Q8, Q5_K_DP4A, Q5_K_DP4A_ROW4,
-        *Q5_K_DP4A_WARP, *Q5_K_DP4A_V3, *Q5_K_DP4A_V4,
-        *iq4_xs_dp4a_implementations(), *iq4_xs_row_task_implementations(),
-    )
-    row_tasks = tuple(replace(impl, facts={
-        **impl.facts, "default_maxnreg": 48 if impl.parameters.get("prequantize_q8_1") else 64,
-    }) for impl in row_tasks)
-    implementations = tuple(
-        replace(impl, facts={**impl.facts, "default_maxnreg": 64})
-        if impl.family == "block_fp8" and impl.variant == "simt" else impl
-        for impl in implementations
-    )
-    return replace(base, name="nvidia-sm90-ordered/v1", implementations=(
-        *implementations, *ordered, *glu, *recurrent, *experts, *split_glu, *split_n, *routing,
-        Q6_K_Q8_PREPARE, *row_tasks,
-        *SM90_WHOLE_HEAD_IMPLEMENTATIONS, *ROUTED_GATE_UP, *ROUTED_BANK_DOWN,
-        *SWIGLU_IMPLEMENTATIONS, *INJECT_IMPLEMENTATIONS,
-        SM90_DSA_GQA_SPLIT_KV, SM90_RMS_NORM_ROPE,
-    ), preferences=preferences, _cost_model_preferences=None)
 
 
 class NvidiaSm89Machine(NvidiaSm90Machine):
@@ -342,12 +100,12 @@ class NvidiaSm89Machine(NvidiaSm90Machine):
     ) -> None:
         super().__init__(
             capability or Sm89Capability(),
-            topology=resolve_device_topology(topology, default=RTX_4090_128SM),
+            topology=resolve_device_topology(topology, default=RTX_4090_128SM, expected_platform="nvidia"),
             implementation_model=implementation_model,
         )
 
     def triton_implementation_model(self, supplied=None):
-        model = supplied or self._implementation_model or _ordinary_portable_model()
+        model = supplied or self._implementation_model or default_tir_backend().ordinary_catalog()
         bounded = tuple(bound_transfer_pipeline_to_shared_memory(impl, self.capability)
                         for impl in model.implementations)
         return replace(model, implementations=bounded)

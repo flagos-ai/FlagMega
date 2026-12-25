@@ -8,20 +8,18 @@ from collections.abc import Mapping
 from math import prod
 from numbers import Real
 
+from flagmega.codegen.triton.microkernels.core import TIRMicroKernelContext, TIRMicroKernelProposal
 from flagmega.errors import CodegenError
 from flagmega.ir import (
-    DType,
     DistributedType,
+    DType,
     IRType,
     RefType,
     TensorType,
     VectorType,
     logical_type,
 )
-from flagmega.ir.distributed_type import local_shape
-
-from flagmega.codegen.triton.microkernels.core import TIRMicroKernelContext, TIRMicroKernelProposal
-
+from flagmega.ir.types.distributed_type import local_shape
 
 _FAMILY_BY_OP = {
     "ftt.paged_attention_partial": "paged_attention_partial",
@@ -61,7 +59,7 @@ class PagedAttentionSplitMicroKernelProvider:
         implementations = tuple(
             implementation
             for implementation in context.implementations(family, mode="decode")
-            if _applicable(context, implementation.contract, implementation.parameters)
+            if _applicable(context, implementation.contract, implementation.parameters, implementation.facts)
         )
         if not implementations:
             raise CodegenError(
@@ -89,12 +87,17 @@ class PagedAttentionSplitMicroKernelProvider:
         )
 
 
-def _applicable(context, contract, parameters) -> bool:
+def _applicable(context, contract, parameters, facts=None) -> bool:
     """Match optional machine profiles to the semantic owner-local ABI."""
 
     if context.dispatch.semantic_op != 'ftt.paged_attention_partial':
         return True
     attrs = context.dispatch.semantic_attrs
+    if (attrs.get("probability_rounding", "normalized") == "online_fp16"
+            and not (facts or {}).get("online_fp16_probabilities")):
+        # Only an implementation that states it computes the FP16 online
+        # softmax may serve it (Hexagon's HMX prefill kernel).
+        return False
     if attrs.get("probability_rounding", "normalized") == "online_bf16":
         block = attrs.get("softmax_block_size", 64)
         # Context shards cannot independently choose probability origins:

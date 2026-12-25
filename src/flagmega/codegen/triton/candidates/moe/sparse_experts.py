@@ -4,22 +4,38 @@
 
 from itertools import product
 
+from flagmega.abi.programs import g32_decode
+from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
+from flagmega.codegen.triton.candidates.matmul.dense_matmul import _supports_reduction_order
+from flagmega.codegen.triton.layout.single_owner import corex_g32_diagnostic
 from flagmega.codegen.triton.renderers.moe.cooperative_geometry import cooperative_gate_geometry
 from flagmega.codegen.triton.renderers.moe.mma import supports_block_fp8_wgmma
 from flagmega.codegen.triton.renderers.moe.routed import encoding_for
+from flagmega.codegen.triton.renderers.moe.sparse_common import (
+    COREX_EXPERT_OPS,
+    COREX_ROUTE_OPS,
+    corex_expert_task_recipe,
+    corex_route_task_recipe,
+)
 from flagmega.errors import CodegenError
-from flagmega.ir import DType, DistributedType, VectorType, local_tensor_type, local_shard_descriptor, logical_type
+from flagmega.ir import DistributedType, DType, VectorType, local_shard_descriptor, local_tensor_type, logical_type
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.ops.nn.moe.routed_experts import ROUTED_STAGES
-
-from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
-from flagmega.codegen.triton.candidates.matmul.dense_matmul import _supports_reduction_order
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 class SparseExpertsCandidateProvider:
-    op_names = frozenset({"nn.sparse_experts_gate_up", "nn.sparse_experts_down",
-                          "nn.partitioned_sparse_experts_down",
-                          "nn.sparse_experts_dispatch", "nn.sparse_experts_weighted_sum", 'ftt.dispatched_experts_gate_up', 'ftt.sparse_experts_down_combine'}) | frozenset(ROUTED_STAGES)
+    op_names = frozenset(
+        {
+            "nn.sparse_experts_gate_up",
+            "nn.sparse_experts_down",
+            "nn.partitioned_sparse_experts_down",
+            "nn.sparse_experts_dispatch",
+            "nn.sparse_experts_weighted_sum",
+            "ftt.dispatched_experts_gate_up",
+            "ftt.sparse_experts_down_combine",
+        }
+    ) | frozenset(ROUTED_STAGES)
 
     def propose(self, node, context):
         if node.op in ROUTED_STAGES:
@@ -30,18 +46,31 @@ class SparseExpertsCandidateProvider:
                 raise CodegenError(f"{node.op} requires one SM120 native implementation for {encoding!r}.")
             candidate = context.configure_implementation(matches[0])
             return TritonCandidateProposal((candidate,), candidate.id)
-        family = {'ftt.dispatched_experts_gate_up': "sparse_experts_gate_up", 'ftt.sparse_experts_down_combine': "sparse_experts_down"}.get(node.op, node.op.removeprefix("nn."))
+        family = {
+            "ftt.dispatched_experts_gate_up": "sparse_experts_gate_up",
+            "ftt.sparse_experts_down_combine": "sparse_experts_down",
+        }.get(node.op, node.op.removeprefix("nn."))
         facts = {}
         if family == "partitioned_sparse_experts_down":
-            from flagmega.ir.ops.nn.moe._sparse_experts import element_type
+            from flagmega.ir.ops.nn.moe.sparse_experts_common import element_type
 
             parameters = get_definition(node.op).input_parameters
             weight = next(parameter for parameter in parameters if parameter.name == "down_weight")
             dtype = element_type(logical_type(context.module.node_map[weight.read(node.inputs)].type).dtype)
             if dtype == DType.FLOAT8_E4M3FN or node.attrs.get("activation_quantization", "dynamic_fp8") != "none":
                 facts["requires"] = ("fp8",)
+        if getattr(context.target, "codegen_platform", None) == "ascend":
+            for parameter in get_definition(node.op).input_parameters:
+                if parameter.name.endswith(("_weight", "_proj_scale")):
+                    tensor = tensor_of(context.module.node_map[parameter.read(node.inputs)].type)
+                    if tensor.dtype.value == "float8_e4m3fn" or (
+                            parameter.name.endswith("_proj_scale") and tensor.rank > 2):
+                        return None
         candidates = tuple(
-            context.configure_implementation(implementation, facts=facts)
+            context.configure_implementation(
+                implementation, facts=facts,
+                semantic_parameters=_corex_expert_parameters(implementation, node, context),
+            )
             for implementation in context.implementations(family, node=node, indexing="local", rounding="explicit")
             if _supports_local_n(implementation, node.type)
             and _supports_reduction_order(implementation, node.attrs)
@@ -63,11 +92,28 @@ class SparseExpertsCandidateProvider:
             candidates, context.choose_default(family, candidates, node=node, portable_fallback=f"tir.{family}.simt"))
 
 
+def _corex_expert_parameters(implementation, node, context):
+    if node.op in COREX_ROUTE_OPS:
+        if (implementation.variant != "simt" or context.module.metadata.get("model_type") != g32_decode.MODEL_TYPE
+                or not corex_g32_diagnostic(context)):
+            return None
+        source, routing = (context.module.node_map[arg].type for arg in node.inputs)
+        recipe = corex_route_task_recipe(node.op, node.attrs, source, routing, node.type)
+        return {"task_mapping": recipe.to_data()} if recipe is not None else None
+    if (node.op not in COREX_EXPERT_OPS or implementation.variant != "simt"
+            or context.module.metadata.get("model_type") != g32_decode.MODEL_TYPE
+            or not getattr(context.target, "single_cta_diagnostic", False)):
+        return None
+    activation, ids = (context.module.node_map[arg].type for arg in node.inputs[:2])
+    recipe = corex_expert_task_recipe(node.op, node.attrs, implementation.parameters, activation, ids, node.type)
+    return {"task_mapping": recipe.to_data()} if recipe is not None else None
+
+
 def _supports_bf16(implementation, node, context):
     if not implementation.contract.get("requires_bf16", False):
         return True
-    from flagmega.ir.ops.nn.moe._sparse_experts import element_type
     from flagmega.ir import DType
+    from flagmega.ir.ops.nn.moe.sparse_experts_common import element_type
     definition = get_definition(node.op)
     parameters = tuple(p for p in definition.input_parameters
                        if p.name in {"q", "dispatched", "activations", "gate_weight", "up_weight", "down_weight"})
@@ -108,7 +154,10 @@ def _supports_weight_tiles(implementation, node, context):
         if isinstance(value, DistributedType):
             for owner in product(*(range(extent) for extent in value.placement.hierarchy)):
                 descriptor = local_shard_descriptor(value, owner)
-                if any(axis.affine_stride is None for axis in descriptor.axes) or descriptor.axes[-1].affine_stride != 1:
+                if (
+                    any(axis.affine_stride is None for axis in descriptor.axes)
+                    or descriptor.axes[-1].affine_stride != 1
+                ):
                     return False
                 # Expert and row strides are already aligned by the dense K extent.
                 if descriptor.axes[-1].map_local_to_global(0).fixed_value * weight.dtype.itemsize % alignment:

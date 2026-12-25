@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """A peer-reading program closes its device epoch before successor reuse."""
+from tests.compiler_host import compiler_for_target
+
 from copy import deepcopy
 from dataclasses import replace
 from types import SimpleNamespace
@@ -12,13 +14,13 @@ from flagmega.codegen.triton.tir_package import describe_tir_package
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError
 from flagmega.options import CompileOptions
-from flagmega.runtime.kernel_programs import verified_kernel_programs
+from flagmega.runtime.programs.kernel_programs import verified_kernel_programs
 from flagmega.targets import NvidiaSm90Target
 from tests.codegen.triton.test_kernel_programs import import_source
 
 
-def compile_peer_programs():
-    mesh = fm.Placement((4, 2, 2), "cyx", "cbb")
+def compile_peer_programs(mesh=None):
+    mesh = mesh or fm.Placement((4, 2, 2), "cyx", "cbb")
     kind = fm.DistributedType(fm.tensor_type("float32", (4, 16)), (fm.SBP.split_contiguous(
         (0, ), 1), fm.SBP.broadcast()), mesh)
 
@@ -44,8 +46,7 @@ def compile_peer_programs():
                         for name, parent in (("old", None), ("published", "old"), ("after", "published")))
                 })
 
-    compiler = Compiler(CompileOptions(placement=mesh))
-    compiler.target = Target()
+    compiler = compiler_for_target(Target(), CompileOptions(placement=mesh))
     return compiler.compile(
         Graph(dialect="distributed", stage="frozen_constants", entry="main",
               metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()).module
@@ -82,10 +83,18 @@ def test_peer_completion_cannot_claim_noncooperative_residency(tmp_path):
         verified_kernel_programs(package, kernels, module)
 
 
+def test_chip_local_boxing_orders_through_the_previous_launch():
+    module = compile_peer_programs(fm.Placement((4, 2), "yx", "bb"))
+    descriptor = describe_tir_package(module)
+    published = descriptor["kernels"][1]
+    assert published["symbol"] == "program_published"
+    assert published["requires_grid_wide_sync"] is False
+
+
 @pytest.mark.parametrize("case,removed", [("completed", True), ("new_writer", False), ("unknown_range", False),
                                           ("explicit", False)])
 def test_completion_elision_requires_global_coverage_of_every_range(case, removed):
-    from flagmega.codegen.triton.programs.program_dependencies import elide_completed_device_barriers
+    from flagmega.abi.programs.dependencies import elide_completed_device_barriers
 
     programs = (dict(symbol="producer", depends_on=()), dict(symbol="peer", depends_on=("producer", )),
                 dict(symbol="new", depends_on=("peer", )), dict(symbol="reader", depends_on=("new", )))

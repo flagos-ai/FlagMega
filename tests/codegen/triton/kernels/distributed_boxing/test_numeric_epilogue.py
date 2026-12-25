@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pure ownership copies own conversion without crossing a reduction."""
 
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 import pytest
 from flagmega import ir as fm
 from flagmega.codegen.triton.layout.fusion import fusion_rules
-from flagmega.passes.rewriter import DataflowPass
-from flagmega.rules.neutral._utility import make_node
+from flagmega.passes.core.rewriter import DataflowPass
+from flagmega.rules.neutral.helpers.utility import make_node
 from tests.devices import is_nvidia_sm90
 
 
@@ -141,10 +143,9 @@ def test_device_copy_conversion_preserves_inputs_guards_and_rounding(mode, tmp_p
     import torch
     from math import prod
     from flagmega.artifacts import write_artifact
-    from flagmega.compiler import Compiler
     from flagmega.options import CompileOptions
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Run
     from flagmega.targets import NvidiaSm90Target
 
     if not is_nvidia_sm90():
@@ -152,10 +153,15 @@ def test_device_copy_conversion_preserves_inputs_guards_and_rounding(mode, tmp_p
     source = graph(mode)
     mesh = source.node_map["x"].type.placement
 
-    class Target(NvidiaSm90Target):
+    class FusedTarget(NvidiaSm90Target):
 
         def pre_post_ops_rules(self):
-            return fusion_rules() if self.fused else ()
+            return fusion_rules()
+
+    class UnfusedTarget(NvidiaSm90Target):
+
+        def pre_post_ops_rules(self):
+            return ()
 
     runtimes = []
     outputs = []
@@ -173,9 +179,8 @@ def test_device_copy_conversion_preserves_inputs_guards_and_rounding(mode, tmp_p
 
     try:
         for fused in (False, True):
-            c = Compiler(CompileOptions(placement=mesh))
-            c.target = Target().with_placement(mesh)
-            c.target.fused = fused
+            target_type = FusedTarget if fused else UnfusedTarget
+            c = compiler_for_target(target_type().with_placement(mesh), CompileOptions(placement=mesh))
             m = c.compile(source).module
             assert (not any(k.dispatch.semantic_op in {"tensors.cast", "ftt.vectorized_cast"}
                             for k in m.kernel_definitions)) == fused

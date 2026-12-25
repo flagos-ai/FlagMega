@@ -4,13 +4,10 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.dim_expr import DimConst
-from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
-from flagmega.ir.ops.nn.attention._rotary_distribution import has_remote_rotary_pairs
-from flagmega.ir.model import DistributedType, IRType, Node
+from flagmega.ir.core.model import DistributedType, IRType, Node
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -21,15 +18,18 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import has_rank, is_tensor
+from flagmega.ir.ops.nn.attention.rotary_distribution import has_remote_rotary_pairs
 from flagmega.ir.ops.nn.norm.norm_stats import _local_cost_tensor
+from flagmega.ir.types.dim_expr import DimConst
+from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, tensor_of
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 @op_definition("nn.rope", namespace="nn", functional_name="rope", display_name="NN.RoPE")
 class RoPE(OpDefinition):
     input = input_parameter(is_tensor() & has_rank(3))
-    cos = input_parameter(is_tensor() & has_rank(3))
-    sin = input_parameter(is_tensor() & has_rank(3))
+    cos = input_parameter(is_tensor() & (has_rank(2) | has_rank(3)))
+    sin = input_parameter(is_tensor() & (has_rank(2) | has_rank(3)))
     # Scalar coordinates, independent of a later typed-vector representation.
     # None keeps the historical full-head RoPE contract.
     rotary_dim = attribute_parameter(default=None)
@@ -73,7 +73,8 @@ class RoPE(OpDefinition):
             raise IRSchemaError("RoPE cos and sin must have identical shapes.")
         if cosine.shape[-1] != cls.rotary_extent(value.shape[-1], attrs):
             raise IRSchemaError("RoPE cos/sin must match the rotary dimension.")
-        for source, target in zip(cosine.shape[:-1], value.shape[:-1]):
+        table_axes = cosine.shape[:-1] if cosine.rank == 3 else (cosine.shape[0], DimConst(1))
+        for source, target in zip(table_axes, value.shape[:-1], strict=True):
             if source != target and source.value != 1:
                 raise IRSchemaError("RoPE cos/sin are not broadcastable to the input.")
         placement = placement_of(value_type, cosine_type, sine_type)
@@ -95,17 +96,13 @@ class RoPE(OpDefinition):
             raise IRSchemaError("RoPE requires owner-local rotary pairs; reshard before RoPE.")
         return value_type
 
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.input.read(arguments)
-        return cls.apply_rotary(value, cls.cos.read(arguments), cls.sin.read(arguments),
-                                node.attrs.get("rotary_dim"), context.torch)
-
     @staticmethod
     def apply_rotary(value, cosine, sine, rotary_dim, torch):
         extent = value.shape[-1] if rotary_dim is None else rotary_dim
         # Like nncase, storage dtypes do not introduce intermediate rounding.
         # In particular, an FP32 rotary table must not first pass through BF16.
+        if cosine.ndim == value.ndim - 1:
+            cosine, sine = cosine.unsqueeze(-2), sine.unsqueeze(-2)
         prefix = value[..., :extent].float()
         half = extent // 2
         rotated = torch.cat((-prefix[..., half:], prefix[..., :half]), dim=-1)

@@ -1,0 +1,32 @@
+{
+  "source": "https://github.com/flagos-ai/FlagTree/actions/runs/49951240927",
+  "workload": {
+    "model": "Qwen4-35B-A3B IQ4_XS 40-layer random GGUF v1",
+    "target": "nvidia-sm90",
+    "topology": null,
+    "weight_seed": 2026,
+    "prompt_token": 17,
+    "warmup_tokens": 128,
+    "timed_tokens": 100,
+    "metric": "synchronized greedy decode ms/token"
+  },
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "driver": "610.57.04",
+  "pytorch": "2.13.0+cu129",
+  "cuda": "12.9",
+  "application_clocks_mhz": [
+    null,
+    null
+  ],
+  "flagtree_revision": "009b9247837d7eab2d2a4eefe5df87bf626acc20",
+  "flagtree_build": "NVIDIA CI (COMPILE_KERNEL=1, DIST_DEV=1, FLAGCX_RECOMPILE=ON)",
+  "flagmega_revision": "e7ff36d94950f7312a75643028fa4bf4e81b5865",
+  "artifact_semantic_hash": "47fb4dea5df8b0ae7a0b45e6a869d39faf3ba80de6b0ce5faa6d974c7d310872",
+  "samples_ms_per_token": [
+    3.9255777467042208,
+    3.908975049853325,
+    3.92041920684278,
+    3.914691498503089,
+    3.9038075413554907
+  ]
+}

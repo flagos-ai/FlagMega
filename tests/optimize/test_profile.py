@@ -288,7 +288,7 @@ class FakeGraphClock:
 def _no_real_launch(monkeypatch: pytest.MonkeyPatch) -> None:
     """The fake runner launches programs; the boundary underneath must not run one."""
 
-    from flagmega.runtime.prepared import PreparedKernel
+    from flagmega.runtime.core.prepared import PreparedKernel
 
     monkeypatch.setattr(PreparedKernel, "launch", lambda self, *arguments, stream=None: None)
 
@@ -322,7 +322,7 @@ class FakeBackend:
                 backend.resets += 1
 
             def step(self) -> None:
-                from flagmega.runtime.prepared import PreparedKernel
+                from flagmega.runtime.core.prepared import PreparedKernel
 
                 backend.steps += 1
                 for name in backend.kernels:
@@ -433,7 +433,7 @@ def test_capture_profiles_warmup_control_and_the_profiled_window(tmp_path: Path)
 
 
 def test_capture_pins_a_device_timeline_of_one_step(tmp_path: Path) -> None:
-    from flagmega.runtime.graph_trace import GRAPH_TRACE_SCHEMA
+    from flagmega.runtime.profiling.graph_trace import GRAPH_TRACE_SCHEMA
 
     backend = fake_backend()
     document = capture(tmp_path, backend)
@@ -649,6 +649,29 @@ def test_artifact_runner_keeps_the_single_tensor_run_contract(
     assert runtime.ran == [(value,), (value,)]
 
 
+def test_artifact_runner_initializes_gcu_before_loading_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from flagmega.runtime.core import device_backend
+
+    events: list[tuple[Any, ...]] = []
+
+    def initialize_gcu_runtime(torch: Any) -> None:
+        events.append(("initialize_gcu",))
+
+    monkeypatch.setattr(device_backend, "initialize_gcu_runtime", initialize_gcu_runtime)
+    runtime = RunRuntime([_ARGUMENTS[0]])
+    monkeypatch.setattr("flagmega.runtime.load", lambda path, device=None: runtime)
+
+    class OrderTorch(FakeTorch):
+        def load(self, path: str, **kwargs: Any) -> Any:
+            events.append(("load", str(path), kwargs.get("map_location")))
+            return super().load(path, **kwargs)
+
+    profile._ArtifactRunner(OrderTorch({"input.pt": object()}), Path("artifact"), ("input.pt",), "gcu:0")
+    assert events == [("initialize_gcu",), ("load", "input.pt", "gcu:0")]
+
+
 def test_artifact_runner_profiles_the_qwen4_logits_token_state_abi(monkeypatch):
     token_input, state, logits, next_token = object(), object(), object(), object()
     prepared, ran = [], []
@@ -664,6 +687,28 @@ def test_artifact_runner_profiles_the_qwen4_logits_token_state_abi(monkeypatch):
     runner.step()
     assert prepared == [((token_input, state), {"logits": logits, "next_token": next_token})]
     assert ran == [(logits, next_token, token_input, state)]
+
+
+def test_artifact_runner_resets_host_staged_buffers_in_place(monkeypatch):
+    token, state, logits, next_token = object(), object(), object(), object()
+    calls = []
+
+    def allocate():
+        calls.append("allocate")
+        return state
+
+    runtime = SimpleNamespace(
+        result_kind="host_staged_logits_token_state",
+        create_state=allocate,
+        reset_state=lambda value: calls.append(("reset", value)),
+        create_outputs=lambda: (logits, next_token),
+        prepare=lambda ids, value, **kw: calls.append((ids, value, kw)),
+    )
+    runner = artifact_runner(monkeypatch, runtime, {"input.pt": token})
+    runner.reset()
+    runner.reset()
+    prepare = (token, state, {"logits": logits, "next_token": next_token})
+    assert calls == ["allocate", prepare, ("reset", state), prepare]
 
 
 def test_artifact_runner_refuses_a_bundle_missing_an_argument(
@@ -781,12 +826,12 @@ def test_artifact_runner_binds_a_named_bundle_by_input_slot_name(
     assert runtime.ran == [tuple(values)]
 
 
-class FakeEventProfiler:
+class FakeProfiler:
     def __init__(self, rows: list[Any]) -> None:
         self.rows = rows
         self.exported: list[Path] = []
 
-    def __enter__(self) -> "FakeEventProfiler":
+    def __enter__(self) -> "FakeProfiler":
         return self
 
     def __exit__(self, *exc: Any) -> bool:
@@ -800,58 +845,75 @@ class FakeEventProfiler:
         path.write_text("{}", encoding="utf-8")
 
 
-class FakeBackendWithoutCupti(FakeBackend):
-    def __init__(self, rows: list[Any], durations: list[float], fallback_rows: list[Any]) -> None:
-        super().__init__(rows, durations)
-        self.fallback_rows = fallback_rows
-        self.event_profilers: list[FakeEventProfiler] = []
+class FakeBackendWithEventProfiler(FakeBackend):
+    def __init__(self, samples: list[float], native_rows: list[list[Any]], event_rows: list[Any]) -> None:
+        super().__init__([], samples)
+        self.native_rows = iter(native_rows)
+        self.event_rows = event_rows
+        self.event_profilers: list[FakeProfiler] = []
 
-    def profiler(self) -> Any:
-        backend = self
+    def profiler(self) -> FakeProfiler:
+        return FakeProfiler(next(self.native_rows))
 
-        class Profiler:
-            def __enter__(self) -> "Profiler":
-                return self
-
-            def __exit__(self, *exc: Any) -> bool:
-                return False
-
-            def key_averages(self) -> list[Any]:
-                return backend.rows
-
-        return Profiler()
-
-    def event_profiler(self) -> FakeEventProfiler:
-        profiler = FakeEventProfiler(self.fallback_rows)
+    def event_profiler(self) -> FakeProfiler:
+        profiler = FakeProfiler(self.event_rows)
         self.event_profilers.append(profiler)
         return profiler
 
 
-def test_capture_falls_back_to_events_when_cupti_sees_no_device_work(
+@pytest.mark.parametrize(
+    ("wrapper_present", "eager_attributes_kernels"),
+    [(False, False), (True, True), (True, False)],
+    ids=["empty-native-profile", "eager-native-recovery", "eager-event-fallback"],
+)
+def test_underattributed_native_profile_retries_with_matched_eager_windows(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wrapper_present: bool,
+    eager_attributes_kernels: bool,
 ) -> None:
     steps = 4
-    fallback_rows = [
+    graph_flag = "FLAGMEGA_DISABLE_DEVICE_GRAPH"
+    monkeypatch.setenv(graph_flag, "0")
+    wrapper_rows = []
+    if wrapper_present:
+        wrapper_rows.append(SimpleNamespace(key="fill_wrapper", count=steps, self_device_time_total=10.0))
+    kernel_rows = [
         SimpleNamespace(key="streamk", count=steps, self_device_time_total=90_000.0),
         SimpleNamespace(key="attn", count=steps, self_device_time_total=10_000.0),
     ]
-    backend = FakeBackendWithoutCupti(
-        rows=[],
-        durations=durations(steps)
-        + [sample for _ in range(steps) for sample in (0.0, 0.014)],
-        fallback_rows=fallback_rows,
-    )
-    document = capture(tmp_path, backend)
+    samples = durations(steps, control_ms=100.0, profiled_ms=100.0)
+    samples += durations(steps, control_ms=50.0, profiled_ms=55.0)
+    if not eager_attributes_kernels:
+        samples += durations(steps, control_ms=60.0, profiled_ms=72.0)
+    eager_rows = kernel_rows if eager_attributes_kernels else wrapper_rows
+    backend = FakeBackendWithEventProfiler(samples, [wrapper_rows, eager_rows], kernel_rows)
+    read_time = backend.clock
+    graph_flags = []
+
+    def clock():
+        graph_flags.append(os.environ[graph_flag])
+        return read_time()
+
+    monkeypatch.setattr(backend, "clock", clock)
+    document = capture(tmp_path, backend, device="npu:0")
     assert [row["name"] for row in document["operators"]] == ["streamk", "attn"]
-    assert len(backend.event_profilers) == 1
-    assert document["control"]["profiled"]["runs"] == [14.0] * steps
-    assert document["control"]["overhead_pct"] == pytest.approx(40.0)
+    expected_fallbacks = 0 if eager_attributes_kernels else 1
+    assert len(backend.event_profilers) == expected_fallbacks
+    assert graph_flags == ["0"] * (4 * steps) + ["1"] * (4 * steps * (1 + expected_fallbacks))
+    assert os.environ[graph_flag] == "0"
+    control_ms, profiled_ms, overhead_pct = (
+        (50.0, 55.0, 10.0) if eager_attributes_kernels else (60.0, 72.0, 20.0)
+    )
+    assert document["control"]["unprofiled"]["runs"] == [control_ms] * steps
+    assert document["control"]["profiled"]["runs"] == [profiled_ms] * steps
+    assert document["control"]["overhead_pct"] == pytest.approx(overhead_pct)
 
 
 def test_event_profiler_merges_launches_by_kernel_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from flagmega.runtime.prepared import PreparedKernel
+    from flagmega.runtime.core.prepared import PreparedKernel
 
     class Event:
         def __init__(self, milliseconds: float) -> None:
@@ -957,7 +1019,7 @@ def test_capture_pins_ttgir_evidence_and_restores_the_environment(
 def test_capture_recompiles_only_when_verified_ttgir_is_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warm_source: str
 ) -> None:
-    from flagmega.runtime.prepared import PreparedKernel
+    from flagmega.runtime.core.prepared import PreparedKernel
 
     ttgir = 'module attributes {"ttg.num-warps" = 4 : i32, ttg.target = "cuda:120"} {}\n'
     artifact, _ = write_artifact(tmp_path / "evidence-artifact", json.dumps({
@@ -1019,3 +1081,102 @@ def test_capture_recompiles_only_when_verified_ttgir_is_missing(
     for entry in evidence["entries"]:
         assert entry["sha256"] == hashlib.sha256(ttgir.encode()).hexdigest()
         assert (evidence_dir / entry["path"]).read_bytes() == ttgir.encode()
+
+
+def test_npu_device_info_does_not_require_cuda_capability(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    properties = SimpleNamespace(
+        name="Ascend910_9382", major=None, minor=None, cube_core_num=24,
+        vector_core_num=48, uuid="npu-uuid",
+    )
+    npu = SimpleNamespace(is_available=lambda: True, get_device_properties=lambda device: properties)
+    torch = SimpleNamespace(
+        npu=npu, device=lambda name: SimpleNamespace(type="npu"),
+        version=SimpleNamespace(cuda=None), __version__="2.7.1",
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "torch_npu", SimpleNamespace(__version__="2.7.1.post8"))
+    info = profile._TorchBackend("npu:0").device_info()
+    assert info["model"] == "Ascend910_9382"
+    assert info["capability"] == "c220-24aic-48aiv"
+    assert info["npu"] == "2.7.1.post8"
+
+
+def test_ascend_profile_skips_ttgir_without_opt_out(tmp_path, monkeypatch):
+    from flagmega.analyze.ttgir import triton_target
+
+    job_dir = tmp_path / "jobs" / "job-1"
+    job_dir.mkdir(parents=True)
+    artifact = tmp_path / "artifact"
+    artifact.mkdir()
+    (artifact / "artifact.json").write_text(json.dumps({"status": "executable", "target": "ascend-910"}))
+    inputs = tmp_path / "input.pt"
+    inputs.touch()
+    monkeypatch.delenv("TRITON_KERNEL_DUMP", raising=False)
+    document = profile.capture(
+        artifact=artifact, inputs=[str(inputs)], job_id="job-1", job_dir=job_dir,
+        backend=fake_backend(), graph=False, dump_ttgir=True, device="npu:0", steps=4,
+    )
+    assert "ttgir" not in document
+    assert not (job_dir / "profile" / "ttgir").exists()
+    assert triton_target("ascend-910") == "npu"
+
+
+def test_capture_device_uses_frozen_ascend_task_and_keeps_explicit_override(harness, monkeypatch):
+    h = harness(device={"vendor": "ascend", "model": "Ascend910_9382"})
+    monkeypatch.setenv("FLAGMEGA_WORK_DIR", str(h.work))
+    assert profile.capture_device(None) == "npu:0"
+    assert profile.capture_device("cuda:1") == "cuda:1"
+
+
+def test_artifact_runner_uses_prefill_into_for_multi_token_prompt(tmp_path, monkeypatch):
+    import torch
+
+    import flagmega.runtime as runtime_mod
+
+    prompt = torch.arange(8, dtype=torch.int64)
+    prompt_path = tmp_path / "prompt.pt"
+    torch.save(prompt, prompt_path)
+
+    calls: list[str] = []
+
+    class FakeState:
+        def __init__(self) -> None:
+            self.length = 0
+
+    class FakeRuntime:
+        result_kind = "host_staged_logits_token_state"
+
+        def create_state(self):
+            calls.append("create_state")
+            return FakeState()
+
+        def create_outputs(self):
+            calls.append("create_outputs")
+            return ("logits", "next_token")
+
+        def reset_state(self, state):
+            calls.append(f"reset:{state.length}")
+            state.length = 0
+
+        def prepare(self, *args, **kwargs):
+            raise AssertionError("prepare() must not be called for multi-token prefill")
+
+        def run_into(self, *args, **kwargs):
+            raise AssertionError("run_into() must not be called for multi-token prefill")
+
+        def prefill_into(self, logits, next_token, tokens, state):
+            assert logits == "logits" and next_token == "next_token"
+            assert tokens.device.type == "cpu" and tokens.numel() == 8
+            state.length += int(tokens.numel())
+            calls.append(f"prefill:{state.length}")
+
+    monkeypatch.setattr(runtime_mod, "load", lambda *_args, **_kwargs: FakeRuntime())
+    runner = profile._ArtifactRunner(torch, tmp_path / "art", (str(prompt_path),), "cpu")
+    runner.reset()
+    runner.step()
+    runner.step()
+
+    assert calls == ["create_state", "create_outputs", "prefill:8", "reset:8", "prefill:8"]

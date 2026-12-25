@@ -2,14 +2,36 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from tests.runtime.test_self_contained_host_staging_and_dag import _artifact_cli, host_staged_artifact
 
 
-def test_host_lookup_gathers_into_caller_memory(tmp_path):
-    from flagmega.runtime.host_staging import ArtifactHostLookupTable
+def test_read_next_token_reuses_completed_host_copy_until_input_mutation():
+    import torch
+    from flagmega.runtime.memory.host_staging import GeneratedHostStagedDecodeModule
+
+    runtime = object.__new__(GeneratedHostStagedDecodeModule)
+    runtime._bank_stream = Mock()
+    token = torch.tensor([11], dtype=torch.int32)
+    state = SimpleNamespace(
+        staged_token=(token, token.data_ptr(), token._version), staged_token_value=None,
+        pinned_next_token=torch.tensor([17], dtype=torch.int32),
+    )
+    assert runtime.read_next_token(token, state) == 17
+    assert runtime.read_next_token(token, state) == 17
+    runtime._bank_stream.synchronize.assert_called_once_with()
+    token.fill_(19)
+    assert runtime.read_next_token(token, state) == 19
+    assert runtime.read_next_token(torch.tensor([23], dtype=torch.int32), state) == 23
+    runtime._bank_stream.synchronize.assert_called_once_with()
+
+
+def test_host_lookup_gathers_into_caller_memory(tmp_path, monkeypatch):
+    from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable
 
     source = tmp_path / "rows"
     source.write_bytes(bytes(range(16)))
@@ -19,10 +41,23 @@ def test_host_lookup_gathers_into_caller_memory(tmp_path):
                     "multipliers": [1, 1], "sizes": [4], "offsets": [0]},
         eos=0, heads_per_ngram=1,
     )
+    reads = []
+    read = table._read
+
+    def record_read(shard, relative, nbytes):
+        reads.append(relative)
+        return read(shard, relative, nbytes)
+
+    monkeypatch.setattr(table, "_read", record_read)
     data = bytearray(4)
     with memoryview(data) as out:
         table.gather_into(1, (0,), out)
         assert data == bytes(range(4, 8))
+        table.gather_into(2, (0,), out)
+        assert data == bytes(range(8, 12))
+        table.gather_into(1, (0,), out)
+        assert data == bytes(range(4, 8))
+    assert reads == [4, 8]
     table.close()
     table.close()
 
@@ -37,7 +72,7 @@ def test_host_graph_replays_one_step_and_profiles_kernels(monkeypatch):
         pytest.skip("Set FLAGMEGA_TEST_GRAPH_ARTIFACT to a host-staged artifact with capture-safe kernels")
     _artifact_cli("artifact", "verify", artifact)
     from flagmega.runtime import load
-    from flagmega.runtime.prepared import PreparedKernel
+    from flagmega.runtime.core.prepared import PreparedKernel
 
     def snapshot(state, logits, token):
         return tuple(t.cpu().clone() for t in (

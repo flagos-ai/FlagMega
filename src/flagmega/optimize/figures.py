@@ -21,17 +21,18 @@ Outputs live in ``figures/`` under the run directory:
 
 from __future__ import annotations
 
-from html import escape
 import hashlib
 import json
 import math
 import os
 import re
 import tempfile
+from collections.abc import Mapping, Sequence
+from itertools import pairwise
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
-from flagmega.optimize import gates, hook
+from flagmega.optimize import gates
 from flagmega.optimize import kernel_trace as kernel_trace_mod
 from flagmega.optimize import profile as profile_mod
 from flagmega.optimize import state as state_mod
@@ -45,8 +46,10 @@ FIGURES_DIR = "figures"
 #: Every rate figure is plotted in this unit: the state machine decides on the
 #: task metric, but a reader compares runs and frameworks in tokens/s.
 THROUGHPUT_METRIC = "Decode throughput"
+PREFILL_THROUGHPUT_METRIC = "Prefill throughput"
 THROUGHPUT_UNIT = "tokens/s"
 SCENARIO_BREAKDOWN_SCHEMA = "flagmega.optimize.scenario-breakdown/v1"
+PHASES = ("prefill", "decode")
 
 
 def figures_dir(work_dir: str | Path) -> Path:
@@ -66,10 +69,13 @@ def _protected_output(target: Path) -> bool:
 
     for candidate in (target.absolute(), target.resolve()):
         parts = candidate.parts
-        pairs = set(zip(parts, parts[1:]))
+        pairs = set(pairwise(parts))
         if ("optimize", "state") in pairs or ("optimize", "jobs") in pairs:
             return True
-        if candidate.name in ("task.yaml", "task.frozen.yaml", "task.frozen.sha256") and candidate.parent.name == "optimize":
+        if (
+            candidate.name in ("task.yaml", "task.frozen.yaml", "task.frozen.sha256")
+            and candidate.parent.name == "optimize"
+        ):
             return True
     return False
 
@@ -98,16 +104,88 @@ def _measurement_index(snapshot: Mapping[str, Any]) -> dict[str, Mapping[str, An
     return index
 
 
+def _positive_runs(runs: Any, count: int) -> bool:
+    return (
+        isinstance(runs, list)
+        and len(runs) == count
+        and all(type(x) in (int, float) and math.isfinite(x) and x > 0 for x in runs)
+    )
+
+
+def _same_runs(runs: Any, recorded: list[Any]) -> bool:
+    return _positive_runs(runs, len(recorded)) and _positive_runs(recorded, len(recorded)) and all(
+        gates.same_value(left, right) for left, right in zip(runs, recorded, strict=True)
+    )
+
+
+def _validate_scenario_runs(entry, scenarios, count, label, source, *, phased):
+    per_scenario = entry.get("scenarios") if isinstance(entry, Mapping) else None
+    required = set(scenarios)
+    if (
+        not isinstance(per_scenario, Mapping) or not per_scenario
+        or not (set(per_scenario) <= required if phased else set(per_scenario) == required)
+    ):
+        raise FigureError(f"{source}: scenario breakdown for {label!r} must cover valid scenarios in {scenarios!r}")
+    matrix = []
+    for scenario in scenarios:
+        if scenario not in per_scenario:
+            continue
+        cell = per_scenario[scenario]
+        runs = cell.get("runs_ms") if isinstance(cell, Mapping) else None
+        if not _positive_runs(runs, count):
+            raise FigureError(f"{source}: scenario {scenario!r} for {label!r} needs {count} positive runs_ms")
+        matrix.append([float(x) for x in runs])
+    return matrix
+
+
+def _validate_primary_scenario(entry, recorded, phase, measurement_id, source):
+    primary = entry.get("primary_scenario")
+    per_scenario = entry["scenarios"]
+    if not isinstance(primary, str) or not primary.strip():
+        raise FigureError(f"{source}: primary_scenario_ms breakdown for {measurement_id!r} needs a primary_scenario")
+    if not _same_runs(entry.get("primary_runs_ms"), recorded):
+        raise FigureError(f"{source}: primary_runs_ms disagrees with measurement {measurement_id!r} runs_ms")
+    if primary in per_scenario:
+        if not _same_runs(per_scenario[primary]["runs_ms"], recorded):
+            raise FigureError(f"{source}: primary scenario {primary!r} disagrees with measurement {measurement_id!r}")
+        return
+    primary_phase = entry.get("primary_phase", _scenario_phase(primary, {}))
+    if phase not in PHASES or primary_phase not in PHASES or primary_phase == phase:
+        raise FigureError(
+            f"{source}: primary scenario {primary!r} is missing from the breakdown for {measurement_id!r}"
+        )
+
+
+def _validate_extra_frameworks(breakdown, index, source):
+    extras = breakdown.get("extra_frameworks", {})
+    if not isinstance(extras, Mapping):
+        raise FigureError(f"{source}: extra_frameworks must be a mapping")
+    entries = breakdown["measurements"]
+    labels = {entry.get("framework") for entry in entries.values()}
+    for label, entry in extras.items():
+        if not isinstance(label, str) or not label.strip() or label in labels or not isinstance(entry, Mapping):
+            raise FigureError(f"{source}: invalid extra framework {label!r}")
+        measurement_id = entry.get("source_measurement_id")
+        measurement = index.get(measurement_id)
+        if measurement_id not in entries or not measurement or measurement.get("kind") != "sota_e2e":
+            raise FigureError(f"{source}: extra framework {label!r} must cite the pinned SOTA measurement")
+        _validate_scenario_runs(
+            entry, breakdown["scenarios"], len(measurement["runs_ms"]), label, source, phased=True
+        )
+
+
 def _validate_scenario_breakdown(
     breakdown: Mapping[str, Any],
     index: Mapping[str, Mapping[str, Any]],
     source: Path,
 ) -> None:
     scenarios = breakdown.get("scenarios")
-    if not isinstance(scenarios, list) or len(scenarios) < 2 or not all(
+    phase = breakdown.get("phase")
+    minimum = 1 if phase in PHASES else 2
+    if not isinstance(scenarios, list) or len(scenarios) < minimum or not all(
         isinstance(s, str) and s.strip() for s in scenarios
     ):
-        raise FigureError(f"{source}: scenario breakdown needs at least two named scenarios")
+        raise FigureError(f"{source}: scenario breakdown needs at least {minimum} named scenario(s)")
     entries = breakdown.get("measurements")
     if not isinstance(entries, Mapping) or not entries:
         raise FigureError(f"{source}: scenario breakdown needs at least one measurement entry")
@@ -118,29 +196,45 @@ def _validate_scenario_breakdown(
         recorded = measurement.get("runs_ms")
         if not isinstance(recorded, list) or not recorded:
             raise FigureError(f"{source}: scenario breakdown measurement {measurement_id!r} lacks runs_ms")
-        per_scenario = entry.get("scenarios") if isinstance(entry, Mapping) else None
-        if not isinstance(per_scenario, Mapping) or list(per_scenario.keys()) != scenarios:
-            raise FigureError(f"{source}: scenario breakdown for {measurement_id!r} must cover {scenarios!r} in order")
-        matrix: list[list[float]] = []
-        for scenario in scenarios:
-            cell = per_scenario.get(scenario)
-            runs = cell.get("runs_ms") if isinstance(cell, Mapping) else None
-            if (
-                not isinstance(runs, list)
-                or len(runs) != len(recorded)
-                or not all(type(x) in (int, float) and math.isfinite(x) and x > 0 for x in runs)
-            ):
-                raise FigureError(
-                    f"{source}: scenario {scenario!r} for {measurement_id!r} needs {len(recorded)} positive runs_ms"
-                )
-            matrix.append([float(x) for x in runs])
-        for round_idx, expected_mean in enumerate(recorded):
-            actual_mean = sum(col[round_idx] for col in matrix) / len(matrix)
-            if type(expected_mean) not in (int, float) or not gates.same_value(actual_mean, float(expected_mean)):
-                raise FigureError(
-                    f"{source}: scenario breakdown round {round_idx + 1} mean ({actual_mean!r}) "
-                    f"disagrees with measurement {measurement_id!r} runs_ms ({expected_mean!r})"
-                )
+        matrix = _validate_scenario_runs(
+            entry, scenarios, len(recorded), measurement_id, source, phased=phase in PHASES
+        )
+        aggregation = entry.get("aggregation", "round_mean_ms")
+        if aggregation == "primary_scenario_ms":
+            _validate_primary_scenario(entry, recorded, phase, measurement_id, source)
+        elif aggregation == "primary_prompt_ttft_ms":
+            _validate_prompt_ttft(entry, recorded, measurement_id, source)
+        else:
+            for round_idx, expected_mean in enumerate(recorded):
+                actual_mean = sum(col[round_idx] for col in matrix) / len(matrix)
+                if type(expected_mean) not in (int, float) or not gates.same_value(actual_mean, float(expected_mean)):
+                    raise FigureError(
+                        f"{source}: scenario breakdown round {round_idx + 1} mean ({actual_mean!r}) "
+                        f"disagrees with measurement {measurement_id!r} runs_ms ({expected_mean!r})"
+                    )
+    if "extra_frameworks" in breakdown:
+        _validate_extra_frameworks(breakdown, index, source)
+
+
+def _validate_prompt_ttft(entry, recorded, measurement_id, source):
+    primary = entry.get("primary_scenario")
+    prompt_tokens = entry.get("prompt_tokens")
+    per_scenario = entry["scenarios"]
+    if (
+        not isinstance(primary, str) or primary not in per_scenario
+        or type(prompt_tokens) is not int or prompt_tokens <= 0
+    ):
+        raise FigureError(
+            f"{source}: primary_prompt_ttft_ms breakdown for {measurement_id!r} needs valid primary_scenario "
+            "and positive integer prompt_tokens"
+        )
+    for idx, (per_token, ttft) in enumerate(zip(per_scenario[primary]["runs_ms"], recorded, strict=True), start=1):
+        actual = float(per_token) * prompt_tokens
+        if type(ttft) not in (int, float) or not gates.same_value(actual, float(ttft)):
+            raise FigureError(
+                f"{source}: scenario breakdown round {idx} primary TTFT ({actual!r}) "
+                f"disagrees with measurement {measurement_id!r} runs_ms ({ttft!r})"
+            )
 
 
 def _check_derivation(
@@ -182,7 +276,7 @@ def _check_derivation(
         raise FigureError(
             f"{source}: the derivation for measurement {measurement_id!r} must copy its per-run times"
         )
-    for index, (left, right) in enumerate(zip(copied, recorded), start=1):
+    for index, (left, right) in enumerate(zip(copied, recorded, strict=True), start=1):
         if (
             type(left) not in (int, float)
             or type(right) not in (int, float)
@@ -207,35 +301,9 @@ def _check_derivation(
             f"({derivation.get('source_metric')!r} {source_value!r} {derivation.get('source_unit')!r}) "
             f"disagrees with the pinned measurement ({metric!r} {value!r} {unit!r})"
         )
-    active_timings: Sequence[Any] = recorded
+    active_timings = recorded
     if "scenario" in derivation or "scenario_runs_ms" in derivation:
-        if len(breakdowns) != 1:
-            raise FigureError(f"{source}: scenario throughput needs exactly one pinned scenario breakdown")
-        scenario = derivation.get("scenario")
-        if not isinstance(scenario, str) or scenario != row.get("scenario"):
-            raise FigureError(f"{source}: derivation scenario {scenario!r} disagrees with row scenario {row.get('scenario')!r}")
-        entry = (breakdowns[0].get("measurements") or {}).get(measurement_id) or {}
-        cell = ((entry.get("scenarios") or {}).get(scenario)) or {}
-        expected_timings = cell.get("runs_ms")
-        scenario_copied = derivation.get("scenario_runs_ms")
-        if (
-            not isinstance(expected_timings, list)
-            or not isinstance(scenario_copied, list)
-            or len(scenario_copied) != len(expected_timings)
-        ):
-            raise FigureError(
-                f"{source}: scenario {scenario!r} for {measurement_id!r} must copy its pinned scenario_runs_ms"
-            )
-        for index, (left, right) in enumerate(zip(scenario_copied, expected_timings), start=1):
-            if (
-                type(left) not in (int, float)
-                or type(right) not in (int, float)
-                or not gates.same_value(left, right)
-            ):
-                raise FigureError(
-                    f"{source}: scenario_runs_ms[{index}] for {scenario!r} disagrees with pinned breakdown"
-                )
-        active_timings = expected_timings
+        active_timings = _scenario_derivation_runs(source, row, derivation, measurement_id, breakdowns)
     rates = [float(tokens) * 1000.0 / float(timing) for timing in active_timings]
     derived = gates.summarize(rates, statistic)
     plotted = row.get("value")
@@ -246,12 +314,59 @@ def _check_derivation(
         )
 
 
+def _scenario_derivation_runs(source, row, derivation, measurement_id, breakdowns):
+    if len(breakdowns) != 1:
+        raise FigureError(f"{source}: scenario throughput needs exactly one pinned scenario breakdown")
+    breakdown = breakdowns[0]
+    scenario = derivation.get("scenario")
+    if not isinstance(scenario, str) or scenario != row.get("scenario"):
+        raise FigureError(
+            f"{source}: derivation scenario {scenario!r} disagrees with row scenario {row.get('scenario')!r}"
+        )
+    entry = breakdown["measurements"].get(measurement_id, {})
+    if breakdown.get("phase") in PHASES:
+        label = row["label"]
+        if derivation.get("framework") != label or derivation.get("tokens_per_step") != 1:
+            raise FigureError(f"{source}: phased throughput must match the row's framework and use per-token timings")
+        extra = breakdown.get("extra_frameworks", {}).get(label)
+        if extra is not None and extra["source_measurement_id"] == measurement_id:
+            entry = extra
+        elif label != entry.get("framework"):
+            raise FigureError(f"{source}: framework {label!r} does not match the pinned scenario breakdown")
+    expected = entry.get("scenarios", {}).get(scenario, {}).get("runs_ms")
+    if not isinstance(expected, list) or not _same_runs(derivation.get("scenario_runs_ms"), expected):
+        raise FigureError(f"{source}: scenario_runs_ms for {scenario!r} disagrees with pinned breakdown")
+    return expected
+
+
 def _check_pinned_rows(data: Mapping[str, Any], source: Path) -> None:
     """Recompute figure values from their pinned measurements or operator profile."""
 
-    indexes = []
-    profiles = []
-    breakdowns = []
+    indexes, profiles, breakdowns = _load_figure_evidence(data, source)
+    if "phase" in data or any(breakdown.get("phase") in PHASES for breakdown in breakdowns):
+        if (
+            data["synthetic"] or len(indexes) != 1 or len(breakdowns) != 1 or data.get("phase") not in PHASES
+            or data["phase"] != breakdowns[0].get("phase") or data.get("scenarios") != breakdowns[0].get("scenarios")
+        ):
+            raise FigureError(f"{source}: phased comparison needs one matching breakdown and one state snapshot")
+        for row in data["rows"]:
+            if row.get("value") is not None and (
+                not isinstance(row.get("derivation"), Mapping) or "scenario" not in row["derivation"]
+                or len(row["measurement_ids"]) != 1 or "low" in row or "high" in row
+            ):
+                raise FigureError(f"{source}: phased comparison bars need a scenario derivation and one measurement id")
+
+    if profiles and data.get("chart_role") == "graph_operator_latency":
+        if len(profiles) != 1 or len(indexes) != 1:
+            raise FigureError(f"{source}: operator latency needs one profile and one state snapshot")
+        _check_profile_rows(data, source, profiles[0], indexes[0])
+        return
+
+    _verify_pinned_baseline_rows(indexes, breakdowns, source, data)
+
+
+def _load_figure_evidence(data, source):
+    indexes, profiles, breakdowns = [], [], []
     for pin in data.get("provenance") or []:
         if not isinstance(pin, Mapping):
             continue
@@ -270,13 +385,10 @@ def _check_pinned_rows(data: Mapping[str, Any], source: Path) -> None:
             profiles.append(document)
         if document.get("schema") == SCENARIO_BREAKDOWN_SCHEMA:
             breakdowns.append(document)
+    return indexes, profiles, breakdowns
 
-    if profiles and data.get("chart_role") == "graph_operator_latency":
-        if len(profiles) != 1 or len(indexes) != 1:
-            raise FigureError(f"{source}: operator latency needs one profile and one state snapshot")
-        _check_profile_rows(data, source, profiles[0], indexes[0])
-        return
 
+def _verify_pinned_baseline_rows(indexes, breakdowns, source, data):
     for index in indexes:
         for breakdown in breakdowns:
             _validate_scenario_breakdown(breakdown, index, source)
@@ -404,21 +516,18 @@ def render_source(source: str | Path, output: str | Path | None = None) -> Path:
         raise FigureError("the output would write the run state; figures belong under optimize/figures")
     svg = _validated_svg(source)
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        dir=target.parent,
-        prefix=f".{target.name}.",
-        suffix=".tmp",
-        delete=False,
-    )
+    temporary = None
     try:
-        with temporary:
-            temporary.write(svg)
-        os.replace(temporary.name, target)
-    except BaseException:
-        Path(temporary.name).unlink(missing_ok=True)
-        raise
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent, prefix=f".{target.name}.",
+            suffix=".tmp", delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(svg)
+        os.replace(temporary, target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     return target
 
 
@@ -478,7 +587,10 @@ def _base(state: Mapping[str, Any], template_id: str, snapshot: Path, sources: P
         "synthetic": False,
         "cohort": cohort,
         "provenance": [
-            {"path": Path("..", snapshot.relative_to(sources.parent)).as_posix(), "sha256": _sha256(snapshot.read_bytes())}
+            {
+                "path": Path("..", snapshot.relative_to(sources.parent)).as_posix(),
+                "sha256": _sha256(snapshot.read_bytes()),
+            }
         ],
         **values,
         "kind": definition["kind"],
@@ -610,7 +722,15 @@ def _history(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dict[st
 
     policy = gates.policy_of(state)
     direction = policy["direction"]
-    tokens = _tokens_per_step(policy)
+    direct = policy.get("workload", {}).get("mode") in ("inference", "prefill")
+    metric = policy["metric"] if direct else THROUGHPUT_METRIC
+    unit = policy["unit"] if direct else THROUGHPUT_UNIT
+    description = ("Each point is its measurement's recorded statistic" if direct else
+                   "Each point is its measurement's statistic of tokens per step over the recorded times")
+    tokens = None if direct else _tokens_per_step(policy)
+
+    def plot_point(measurement):
+        return (float(measurement["value"]), None) if direct else _throughput_point(measurement, tokens)
     baseline = state["measurements"].get("baseline")
     if not _measured(baseline):
         return None
@@ -621,7 +741,7 @@ def _history(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dict[st
     milestones: list[dict[str, Any]] = []
 
     baseline_summary = _baseline_improvement(baseline)
-    baseline_point = _throughput_point(baseline, tokens)
+    baseline_point = plot_point(baseline)
     if isinstance(baseline_point, str):
         rows.append(
             {
@@ -672,7 +792,7 @@ def _history(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dict[st
         value = float(best["value"])
         achieved = gates.gain_ok(direction, previous_value, value, policy["noise_pct"])
         improvement = _loop_improvement(state, loop, entry, best)
-        point = _throughput_point(best, tokens)
+        point = plot_point(best)
         if isinstance(point, str):
             rows.append({"label": series, "x": index, "value": None, "reason": point,
                          "point_id": loop, "main_improvement": improvement})
@@ -717,12 +837,12 @@ def _history(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dict[st
         snapshot,
         sources,
         title="End-to-end result per big loop",
-        metric=THROUGHPUT_METRIC,
-        unit=THROUGHPUT_UNIT,
+        metric=metric,
+        unit=unit,
         x_axis="milestone",
-        direction="higher",
+        direction=direction if direct else "higher",
         uncertainty_method=(
-            f"Each point is its measurement's statistic of tokens per step over the recorded times; "
+            f"{description}; "
             f"a gain within {policy['noise_pct']:g}% of the task metric is no-gain"
         ),
         rows=rows,
@@ -747,7 +867,7 @@ def _history(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dict[st
         else:
             status_text = str(
                 row.get("reason")
-                or f"unchanged ({row['value']:.6f} {THROUGHPUT_UNIT}; {row.get('status', 'no_gain')})"
+                or f"unchanged ({row['value']:.6f} {unit}; {row.get('status', 'no_gain')})"
             )
             revision_table.append(
                 {
@@ -818,29 +938,7 @@ def _natural_scenario_key(raw: Any) -> tuple[int, int | str]:
 def _extract_scenario_timings_from_doc(doc: Mapping[str, Any]) -> list[tuple[str, list[float]]] | None:
     per_k = doc.get("per_k")
     if isinstance(per_k, Mapping) and len(per_k) >= 2:
-        groups: list[tuple[str, list[float]]] = []
-        for raw_key in sorted(per_k.keys(), key=_natural_scenario_key):
-            records = per_k.get(raw_key)
-            if not isinstance(records, list) or len(records) < 2:
-                return None
-            ordered = sorted(
-                (r for r in records if isinstance(r, Mapping)),
-                key=lambda r: int(r["run_idx"]) if isinstance(r.get("run_idx"), int) else (
-                    int(r["run"]) if isinstance(r.get("run"), int) else 0
-                ),
-            )
-            if len(ordered) != len(records):
-                return None
-            timings: list[float] = []
-            for item in ordered:
-                ms = item.get("ms_per_token")
-                if type(ms) not in (int, float) or not math.isfinite(ms) or ms <= 0:
-                    return None
-                timings.append(float(ms))
-            key_text = str(raw_key).strip()
-            label = f"mtp={int(key_text)}" if key_text.isdigit() else key_text
-            groups.append((label, timings))
-        return groups
+        return _scenario_timings_from_per_k(per_k)
 
     records = doc.get("measurements")
     if isinstance(records, list) and len(records) >= 4:
@@ -889,26 +987,152 @@ def _extract_scenario_timings_from_doc(doc: Mapping[str, Any]) -> list[tuple[str
     return None
 
 
-def _job_scenario_timings(
-    state: Mapping[str, Any], measurement: Mapping[str, Any] | None
-) -> list[tuple[str, list[float]]] | None:
-    if not isinstance(measurement, Mapping) or not _measured(measurement) or measurement.get("numerics") == "fail":
+def _scenario_timings_from_per_k(per_k):
+    groups: list[tuple[str, list[float]]] = []
+    for raw_key in sorted(per_k.keys(), key=_natural_scenario_key):
+        records = per_k.get(raw_key)
+        if not isinstance(records, list) or len(records) < 2:
+            return None
+        ordered = sorted(
+            (r for r in records if isinstance(r, Mapping)),
+            key=lambda r: int(r["run_idx"]) if isinstance(r.get("run_idx"), int) else (
+                int(r["run"]) if isinstance(r.get("run"), int) else 0
+            ),
+        )
+        if len(ordered) != len(records):
+            return None
+        timings: list[float] = []
+        for item in ordered:
+            ms = item.get("ms_per_token")
+            if type(ms) not in (int, float) or not math.isfinite(ms) or ms <= 0:
+                return None
+            timings.append(float(ms))
+        key_text = str(raw_key).strip()
+        label = f"mtp={int(key_text)}" if key_text.isdigit() else key_text
+        groups.append((label, timings))
+    return groups
+
+
+def _extract_prompt_scenario_timings(
+    doc: Mapping[str, Any], recorded: Sequence[Any],
+) -> tuple[list[tuple[str, list[float]]], dict[str, Any]] | None:
+    prompts_map = doc.get("prompts")
+    if not isinstance(prompts_map, Mapping) or len(prompts_map) < 2:
         return None
-    recorded = measurement.get("runs_ms")
-    if not isinstance(recorded, list) or not recorded:
+    parsed: list[tuple[int, list[float]]] = []
+    for raw_len, payload in prompts_map.items():
+        text = str(raw_len).strip()
+        if not text.isdigit():
+            return None
+        plen = int(text)
+        if plen <= 0 or not isinstance(payload, Mapping):
+            return None
+        runs = payload.get("runs")
+        if not isinstance(runs, list) or len(runs) != len(recorded):
+            return None
+        per_tok_ms: list[float] = []
+        for item in runs:
+            ttft = item.get("ttft_ms") if isinstance(item, Mapping) else None
+            if type(ttft) not in (int, float) or not math.isfinite(ttft) or ttft <= 0:
+                return None
+            per_tok_ms.append(float(ttft) / plen)
+        parsed.append((plen, per_tok_ms))
+    parsed.sort(key=lambda pair: pair[0])
+    primary: tuple[str, int] | None = None
+    for plen, per_tok_ms in parsed:
+        if all(
+            type(expected) in (int, float) and gates.same_value(per_tok_ms[idx] * plen, float(expected))
+            for idx, expected in enumerate(recorded)
+        ):
+            primary = (f"P={plen}", plen)
+            break
+    if primary is None:
         return None
+    groups = [(f"P={plen}", per_tok_ms) for plen, per_tok_ms in parsed]
+    meta = {
+        "aggregation": "primary_prompt_ttft_ms",
+        "primary_scenario": primary[0],
+        "prompt_tokens": primary[1],
+    }
+    return groups, meta
+
+
+def _scenario_phase(name: str, cell: Mapping[str, Any]) -> str | None:
+    if "+" in name:
+        return None
+    phase = cell.get("phase")
+    if phase in PHASES:
+        return phase
+    name = name.lower()
+    if name.startswith("prefill") or re.fullmatch(r"(?:pp|p=)\d+", name):
+        return "prefill"
+    if name.startswith("decode") or re.fullmatch(r"(?:tg\d+(?:@.*)?|mtp=\d+)", name):
+        return "decode"
+    return None
+
+
+def _embedded_number_key(name: str) -> tuple:
+    parts = re.split(r"(\d+)", name.casefold())
+    return tuple(int(part) if idx % 2 else part for idx, part in enumerate(parts)), name
+
+
+def _phase_scenario_timings(doc, count):
+    """Return per-token timings partitioned by phase."""
+
+    scenarios = doc.get("scenarios")
+    if not isinstance(scenarios, Mapping):
+        return None
+    timings = {phase: {} for phase in PHASES}
+    for name, cell in scenarios.items():
+        if not name.strip() or not isinstance(cell, Mapping) or (phase := _scenario_phase(name, cell)) is None:
+            continue
+        runs = cell.get("runs_ms", cell.get("runs"))
+        if not _positive_runs(runs, count):
+            return None
+        runs_ms = [float(run) for run in runs] if "runs_ms" in cell else [1000.0 / run for run in runs]
+        if not _positive_runs(runs_ms, count):
+            return None
+        timings[phase][name] = runs_ms
+    return timings
+
+
+def _primary_scenario_timings(doc, recorded):
+    timings = _phase_scenario_timings(doc, len(recorded))
+    if timings is None or not all(timings.values()):
+        return None
+    phases = {name: phase for phase, entries in timings.items() for name in entries}
+    groups = sorted(
+        ((name, runs) for entries in timings.values() for name, runs in entries.items()),
+        key=lambda item: _embedded_number_key(item[0]),
+    )
+    primary = next((name for name, runs in groups if _same_runs(runs, recorded)), None)
+    if primary is None:
+        return None
+    return groups, {
+        "aggregation": "primary_scenario_ms",
+        "primary_scenario": primary,
+        "primary_runs_ms": dict(groups)[primary],
+        "primary_phase": phases[primary],
+        "phases": phases,
+        "all_stacks": doc.get("all_stacks"),
+        "selected_stack": doc.get("selected_stack"),
+        "software": doc.get("software"),
+    }
+
+
+def _job_timing_documents(state, measurement, *, prefer_runs):
     job_id = str(measurement.get("job") or "").strip()
     if not job_id:
-        return None
+        return
     job = ((state.get("jobs") or {}).get(job_id)) or {}
     job_dir_text = str(job.get("job_file") or "").strip()
     if not job_dir_text:
-        return None
+        return
     job_dir = Path(job_dir_text)
     if not job_dir.is_dir():
-        return None
+        return
     skip = {"job.json", "done.json", "command.json", "result.json"}
-    for candidate in sorted(job_dir.glob("*.json")):
+    for candidate in sorted(job_dir.glob("*.json"), key=lambda path: (prefer_runs and path.name != "runs.json", path)):
         if candidate.name in skip:
             continue
         try:
@@ -917,8 +1141,27 @@ def _job_scenario_timings(
             doc = json.loads(candidate.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(doc, Mapping):
+        if isinstance(doc, Mapping):
+            yield doc
+
+
+def _job_scenario_timings(
+    state: Mapping[str, Any], measurement: Mapping[str, Any] | None, *, phased: bool = False
+) -> tuple[list[tuple[str, list[float]]], dict[str, Any]] | None:
+    if not isinstance(measurement, Mapping) or not _measured(measurement) or measurement.get("numerics") == "fail":
+        return None
+    recorded = measurement.get("runs_ms")
+    if not isinstance(recorded, list) or not recorded:
+        return None
+    for doc in _job_timing_documents(state, measurement, prefer_runs=phased):
+        if phased:
+            primary = _primary_scenario_timings(doc, recorded)
+            if primary is not None:
+                return primary
             continue
+        prompt_groups = _extract_prompt_scenario_timings(doc, recorded)
+        if prompt_groups is not None:
+            return prompt_groups
         groups = _extract_scenario_timings_from_doc(doc)
         if groups is None:
             continue
@@ -931,7 +1174,7 @@ def _job_scenario_timings(
                 consistent = False
                 break
         if consistent:
-            return groups
+            return groups, {"aggregation": "round_mean_ms"}
     return None
 
 
@@ -947,13 +1190,24 @@ def _comparison(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dict
         (sota_label, sota, "no verified SOTA measurement recorded"),
         *unavailable,
     ]
-    tokens_per_step = _tokens_per_step(policy)
+    mode = policy.get("workload", {}).get("mode")
+    if mode == "inference":
+        return _bars(
+            state, snapshot, sources, title="Backend comparison", metric=policy["metric"], unit=policy["unit"],
+            scenario=str(state.get("task")), entries=entries, aggregation="Recorded statistic of each measurement",
+        )
+    prefill_mode = mode == "prefill"
+    tokens_per_step = 1.0 if prefill_mode else _tokens_per_step(policy)
+    chart_metric = policy["metric"] if prefill_mode else THROUGHPUT_METRIC
+    chart_unit = policy["unit"] if prefill_mode else THROUGHPUT_UNIT
     aggregation = (
-        f"Each bar is the recorded statistic of one verified measurement converted to {THROUGHPUT_UNIT}; "
+        f"Each bar is the recorded statistic of one verified measurement converted to {chart_unit}; "
         "no interval is drawn"
     )
-    best_scenarios = _job_scenario_timings(state, best if isinstance(best, Mapping) else None)
-    sota_scenarios = _job_scenario_timings(state, sota if isinstance(sota, Mapping) else None)
+    best_res = _job_scenario_timings(state, best if isinstance(best, Mapping) else None)
+    sota_res = _job_scenario_timings(state, sota if isinstance(sota, Mapping) else None)
+    best_scenarios, best_meta = best_res if best_res is not None else (None, {})
+    sota_scenarios, sota_meta = sota_res if sota_res is not None else (None, {})
     if best_scenarios is not None or sota_scenarios is not None:
         scenarios: list[str] = []
         for group in (best_scenarios or [], sota_scenarios or []):
@@ -961,10 +1215,10 @@ def _comparison(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dict
                 if name not in scenarios:
                     scenarios.append(name)
         breakdown_measurements: dict[str, Any] = {}
-        for item, group in ((best, best_scenarios), (sota, sota_scenarios)):
+        for item, group, meta in ((best, best_scenarios, best_meta), (sota, sota_scenarios, sota_meta)):
             if isinstance(item, Mapping) and group is not None and [name for name, _ in group] == scenarios:
                 breakdown_measurements[str(item["id"])] = {
-                    "aggregation": "round_mean_ms",
+                    **meta,
                     "scenarios": {name: {"runs_ms": runs} for name, runs in group},
                 }
         if breakdown_measurements:
@@ -1024,15 +1278,19 @@ def _comparison(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dict
                 copy = data_dir / "comparison-scenarios.json"
                 if not copy.is_file() or copy.read_bytes() != breakdown_bytes:
                     copy.write_bytes(breakdown_bytes)
-                x_axis = "MTP depth" if all(name.startswith("mtp=") for name in scenarios) else "scenario"
+                x_axis = (
+                    "MTP depth" if all(name.startswith("mtp=") for name in scenarios)
+                    else "prompt length" if all(name.startswith("P=") for name in scenarios)
+                    else "scenario"
+                )
                 document = _base(
                     state,
                     "backends",
                     snapshot,
                     sources,
                     title="Backend comparison",
-                    metric=THROUGHPUT_METRIC,
-                    unit=THROUGHPUT_UNIT,
+                    metric=chart_metric,
+                    unit=chart_unit,
                     x_axis=x_axis,
                     uncertainty_method=aggregation,
                     scenarios=scenarios,
@@ -1048,13 +1306,152 @@ def _comparison(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dict
         snapshot,
         sources,
         title="Backend comparison",
-        metric=THROUGHPUT_METRIC,
-        unit=THROUGHPUT_UNIT,
+        metric=chart_metric,
+        unit=chart_unit,
         scenario=str(state.get("task")),
         entries=entries,
-        aggregation=aggregation,
-        tokens_per_step=tokens_per_step,
+        aggregation="Recorded statistic of each measurement" if prefill_mode else aggregation,
+        tokens_per_step=None if prefill_mode else tokens_per_step,
     )
+
+
+def _external_scenario_stacks(sota, meta, taken_labels):
+    """Read measured alternatives from the selected SOTA job's timing document."""
+
+    all_stacks = meta.get("all_stacks")
+    if not isinstance(all_stacks, Mapping):
+        return {}
+    selected_software = (sota.get("software"), meta.get("software"))
+    selected_key = meta.get("selected_stack")
+    seen = {label.casefold() for label in taken_labels}
+    extras = {}
+    for key, stack in sorted(all_stacks.items()):
+        if key == selected_key or not isinstance(stack, Mapping):
+            continue
+        software = stack.get("software")
+        if not selected_key and isinstance(software, str) and software in selected_software:
+            continue
+        label = str(stack.get("label") or software or key).strip()
+        if not label or label.casefold() in seen:
+            continue
+        timings = _phase_scenario_timings(stack, len(sota["runs_ms"]))
+        if timings is None or not all(timings.values()):
+            continue
+        extras[label] = timings
+        seen.add(label.casefold())
+    return extras
+
+
+def _phased_scenario_row(label, scenario, measurement, entry, missing):
+    row = {"scenario": scenario, "label": label, "value": None}
+    if entry is None or scenario not in entry["scenarios"]:
+        return {**row, "reason": missing}
+    scenario_runs = entry["scenarios"][scenario]["runs_ms"]
+    statistic = str(measurement.get("statistic") or "median")
+    return {
+        **row,
+        "value": gates.summarize([1000.0 / ms for ms in scenario_runs], statistic),
+        "status": "measured",
+        "measurement_ids": [str(measurement["id"])],
+        "derivation": {
+            "kind": "throughput",
+            "framework": label,
+            "scenario": scenario,
+            "scenario_runs_ms": scenario_runs,
+            "statistic": statistic,
+            "tokens_per_step": 1.0,
+            "runs_ms": measurement["runs_ms"],
+            "source_metric": measurement.get("metric"),
+            "source_unit": measurement.get("unit"),
+            "source_value": measurement["value"],
+        },
+    }
+
+
+def _phased_comparison(state, snapshot, sources, phase, entries, extras, unavailable):
+    measurements = {}
+    for label, measurement, timing in entries:
+        if timing is None:
+            continue
+        groups, meta = timing
+        measurements[str(measurement["id"])] = {
+            key: meta[key] for key in ("aggregation", "primary_scenario", "primary_runs_ms", "primary_phase")
+        } | {
+            "framework": label,
+            "scenarios": {name: {"runs_ms": runs} for name, runs in groups if meta["phases"][name] == phase},
+        }
+    sota = state["measurements"].get("sota_e2e")
+    extra_frameworks = {
+        label: {
+            "source_measurement_id": str(sota["id"]),
+            "scenarios": {name: {"runs_ms": runs} for name, runs in timings[phase].items()},
+        }
+        for label, timings in extras.items()
+    }
+    scenarios = sorted({
+        name for entry in (*measurements.values(), *extra_frameworks.values()) for name in entry["scenarios"]
+    }, key=_embedded_number_key)
+    frameworks = [
+        (label, measurement, measurements.get(str(measurement["id"])) if timing is not None else None,
+         "no verified timing recorded for this scenario")
+        for label, measurement, timing in entries
+    ] + [
+        (label, sota, entry, "no verified timing recorded for this scenario")
+        for label, entry in extra_frameworks.items()
+    ] + [(label, None, None, reason) for label, _, reason in unavailable]
+    breakdown = {
+        "schema": SCENARIO_BREAKDOWN_SCHEMA,
+        "phase": phase,
+        "scenarios": scenarios,
+        "measurements": measurements,
+        "extra_frameworks": extra_frameworks,
+    }
+    payload = (json.dumps(breakdown, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    path = sources.parent / "data" / f"comparison-{phase}-scenarios.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.is_file() or path.read_bytes() != payload:
+        path.write_bytes(payload)
+    device = gates.policy_of(state).get("device") or {}
+    document = _base(
+        state, "backends", snapshot, sources, phase=phase,
+        title=f"{phase.title()} backend comparison",
+        cohort=f"{state.get('task')}: {device.get('model', '?')}",
+        metric=PREFILL_THROUGHPUT_METRIC if phase == "prefill" else THROUGHPUT_METRIC,
+        unit=THROUGHPUT_UNIT,
+        x_axis="scenario",
+        uncertainty_method="Each bar summarizes the per-run throughput for one scenario",
+        scenarios=scenarios,
+        frameworks=[label for label, *_ in frameworks],
+        rows=[
+            _phased_scenario_row(label, scenario, measurement, entry, missing)
+            for scenario in scenarios
+            for label, measurement, entry, missing in frameworks
+        ],
+    )
+    document["provenance"].append({"path": f"../data/{path.name}", "sha256": _sha256(payload)})
+    return document
+
+
+def _comparisons(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dict[str, dict[str, Any]]:
+    best, sota = (state["measurements"].get(key) for key in ("best", "sota_e2e"))
+    best_timing = _job_scenario_timings(state, best, phased=True)
+    sota_timing = _job_scenario_timings(state, sota, phased=True)
+    if best_timing is None and sota_timing is None:
+        legacy = _comparison(state, snapshot, sources)
+        return {"comparison": legacy} if legacy is not None else {}
+
+    sota_label = str((sota or {}).get("software") or "SOTA")
+    if sota_label.casefold() == "flagmega":
+        sota_label = "SOTA"
+    entries = [("FlagMega", best, best_timing), (sota_label, sota, sota_timing)]
+    labels = {label for label, _, _ in entries}
+    extras = _external_scenario_stacks(sota, sota_timing[1], labels) if sota_timing is not None else {}
+    labels.update(extras)
+    unavailable = [row for row in _probed_unavailable_backends(state, sota) if row[0] not in labels]
+    return {
+        f"comparison-{phase}": _phased_comparison(state, snapshot, sources, phase, entries, extras, unavailable)
+        for phase in PHASES
+    }
 
 
 def kernel_records(state: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
@@ -1150,7 +1547,7 @@ def _graph_trace(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dic
     rendered tick marks are reproducible from the bundle alone.
     """
 
-    from flagmega.runtime.graph_trace import normalize_trace
+    from flagmega.runtime.profiling.graph_trace import normalize_trace
 
     profile = state.get("profile")
     if not isinstance(profile, Mapping):
@@ -1200,13 +1597,16 @@ def _graph_trace(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dic
                 "intervals": intervals,
             }
         )
+    inference = gates.policy_of(state)["workload"].get("mode") == "inference"
+    step_label = "inference step" if inference else "decode step"
+    metric = "Device timeline" if inference else THROUGHPUT_METRIC
     document = _base(
         state,
         "graph",
         snapshot,
         sources,
-        title="Device timeline of one decode step",
-        metric=THROUGHPUT_METRIC,
+        title=f"Device timeline of one {step_label}",
+        metric=metric,
         unit="ns",
         x_axis="revision",
         invocation=f"loop-{profile.get('loop')}-step-{trace['step']}",
@@ -1232,7 +1632,9 @@ def _group_launches(launches: Sequence[Mapping[str, Any]]) -> dict[str, list[Map
     return grouped
 
 
-def _probed_unavailable_backends(state: Mapping[str, Any], sota: Mapping[str, Any] | None) -> list[tuple[str, None, str]]:
+def _probed_unavailable_backends(
+    state: Mapping[str, Any], sota: Mapping[str, Any] | None
+) -> list[tuple[str, None, str]]:
     if not isinstance(sota, Mapping):
         return []
     job_id = str(sota.get("job") or "").strip()
@@ -1360,9 +1762,11 @@ def derive(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dict[str,
     """``{name: source}`` for every figure the state supports."""
 
     derived: dict[str, dict[str, Any]] = {}
+    history = _history(state, snapshot, sources)
+    if history is not None:
+        derived["history"] = history
+    derived.update(_comparisons(state, snapshot, sources))
     for name, builder in (
-        ("history", _history),
-        ("comparison", _comparison),
         ("operator-latency", _operator_latency),
         ("graph-trace", _graph_trace),
     ):
@@ -1515,7 +1919,9 @@ def _prune_bundle(
     keep_data: set[Path],
 ) -> list[str]:
     removed: list[str] = []
-    for candidate in sorted((directory / "snapshots").glob("state-*.json")) if (directory / "snapshots").is_dir() else ():
+    for candidate in (
+        sorted((directory / "snapshots").glob("state-*.json")) if (directory / "snapshots").is_dir() else ()
+    ):
         if candidate.resolve() not in keep_snapshots:
             candidate.unlink(missing_ok=True)
             removed.append(str(candidate))
@@ -1547,11 +1953,7 @@ def publish(work_dir: str | Path, output: str | Path | None = None, *, clean: bo
     """
 
     root = Path(work_dir)
-    if output is None:
-        run = task_mod.optimize_dir(root)
-        target = (run if run == root / hook.WORK_DIR_NAME else root) / FIGURES_DIR
-    else:
-        target = Path(output)
+    target = root / FIGURES_DIR if output is None else Path(output)
     for probe in (target / "sources" / "figure.json", target / "snapshots" / "state.json"):
         if _protected_output(probe):
             raise FigureError("the output would write the run state; figures belong under optimize/figures")

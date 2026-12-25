@@ -1,0 +1,65 @@
+{
+  "schema": "flagmega.example-catalog/v1",
+  "id": "qwen4-35b-a3b-nvidia-rtx5060ti-nvfp4",
+  "model": {
+    "name": "Qwen4-35B-A3B",
+    "family": "qwen4",
+    "task": "llm-prefill-decode",
+    "checkpoint": "RadixArk/Qwen4-35B-A3B-NVFP4@b5e5f103d041"
+  },
+  "hardware": {
+    "vendor": "NVIDIA",
+    "device": "NVIDIA GeForce RTX 5060 Ti 16GB",
+    "target": "nvidia-sm120",
+    "cards": 1
+  },
+  "precision": {
+    "quantization": "NVFP4",
+    "format": "safetensors"
+  },
+  "backend": "triton-tle",
+  "performance": {
+    "metric": "Median prefill throughput",
+    "value": "4,662.61",
+    "unit": "tokens/s",
+    "boundary": "Host-visible batch-1 greedy prefill + decode without MTP or prompt cache, excluding model load, JIT, graph capture, and warmup. The primary workload uses `prompt_len = 1024` and `gen_len = 64`.",
+    "flagtree_ref": "649f646c0dc5ef4c563f153425113215be359304",
+    "workload": "Prompt 1024 (3 runs, 256K INT8 KV)",
+    "baseline": {
+      "name": "Basalt base-q8ple@8a71034",
+      "value": "3,440.68",
+      "speedup": "+35.51%"
+    },
+    "additional_baselines": [
+      {
+        "name": "FlagMega Single-Token Scan Baseline (baseline-6d2c95)",
+        "value": "119.17",
+        "speedup": "39.13x"
+      }
+    ]
+  },
+  "commands": {
+    "setup": "export CUDA_VISIBLE_DEVICES=0\nWORK_DIR=\"examples/04-qwen4-35b-a3b/nvidia-rtx5060ti-nvfp4\"\nCHECKPOINT=\"/path/to/RadixArk-Qwen4-35B-A3B-NVFP4\"\nEXPERT_PROFILE=\"/path/to/qwen4exp-40x256.prof\"\nOUT_ROOT=\"/path/to/scratch-volume\"",
+    "compile": "FLAGMEGA_QWEN4_KV_QUANT=int8_g64 \\\nFLAGMEGA_QWEN4_MAX_CONTEXT=262400 \\\nFLAGMEGA_QWEN4_PREFILL_MAX_TOKENS=8192 \\\nFLAGMEGA_HOST_Q8_CACHE_DIR=\"$OUT_ROOT/host-q8-tables\" \\\n  python3 \"$WORK_DIR/compile.py\" \\\n  --checkpoint \"$CHECKPOINT\" \\\n  --expert-profile \"$EXPERT_PROFILE\" \\\n  --hybrid-q6k-q8 \\\n  --enable-prefill \\\n  --prefill-short-max 256 \\\n  --screen-dp4a3 \\\n  --output \"$OUT_ROOT/qwen4-sm120-256k\"\n\npython3 -m flagmega artifact verify \"$OUT_ROOT/qwen4-sm120-256k\" --json",
+    "run": "FLAGMEGA_EXPERT_PROFILE=\"$EXPERT_PROFILE\" \\\n  python3 \"$WORK_DIR/benchmark/benchmark_prefill.py\" \\\n  \"$OUT_ROOT/qwen4-sm120-256k\" \\\n  --device cuda:0 \\\n  --runs 3 \\\n  --output \"$OUT_ROOT/benchmark.json\" \\\n  --runs-json \"$OUT_ROOT/runs.json\""
+  },
+  "figures": [
+    "figures/comparison.svg",
+    "figures/history.svg",
+    "figures/operator-latency.svg",
+    "figures/graph-trace.svg",
+    "figures/kernel-prefill-gdn-chunked-wy.svg",
+    "figures/kernel-prefill-hc8-residual-mma.svg",
+    "figures/kernel-prefill-nvfp4-moe-and-dual-bucket.svg",
+    "figures/kernel-prefill-q6k-mma.svg",
+    "figures/kernel-prefill-qsa-flash-attn.svg"
+  ],
+  "published_artifact": "artifacts/published.json",
+  "flagrelease": {
+    "release_id": "qwen4-35b-a3b-nvidia-sm120-nvfp4",
+    "status": "source_only",
+    "url": null,
+    "sha256": null,
+    "flagtree_ref": null
+  }
+}

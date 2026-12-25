@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Check relative links and heading anchors in the repository's Markdown files.
 
 Usage:
@@ -10,14 +12,17 @@ An anchor is accepted if it matches a heading slug or an explicit HTML anchor
 
 Exit code 0 means every relative link and anchor resolved.
 Relative links in docs/ must also stay within the MkDocs documentation directory.
+Generated Atlas and portal pages and assets are checked in memory.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 SKIP_DIRS = {".git", ".local", "build", "dist", "node_modules", "__pycache__", ".venv"}
 LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 REFERENCE_LINK_RE = re.compile(
@@ -56,46 +61,53 @@ def slug(text: str) -> str:
 
 
 def markdown_files(root: Path) -> list[Path]:
-    return sorted(
-        path
-        for path in root.rglob("*.md")
-        if not any(part in SKIP_DIRS for part in path.relative_to(root).parts)
-    )
+    found: list[Path] = []
+    for current, dirs, files in os.walk(root):
+        dirs[:] = sorted(name for name in dirs if name not in SKIP_DIRS)
+        directory = Path(current)
+        found.extend(directory / name for name in sorted(files) if name.endswith(".md"))
+    return found
 
 
-def collect_anchors(files: list[Path]) -> dict[Path, set[str]]:
-    anchors: dict[Path, set[str]] = {}
-    for path in files:
-        try:
-            content = path.read_text(encoding="utf-8")
-        except OSError:
-            anchors[path] = set()
-            continue
-        found = set()
-        for line in strip_fenced_code(content).splitlines():
-            match = HEADING_RE.match(line)
-            if match:
-                found.add(slug(match.group(2)))
-            found.update(EXPLICIT_ANCHOR_RE.findall(line))
-        anchors[path] = found
-    return anchors
+def collect_anchors(content: str) -> set[str]:
+    found = set()
+    for line in content.splitlines():
+        match = HEADING_RE.match(line)
+        if match:
+            found.add(slug(match.group(2)))
+        found.update(EXPLICIT_ANCHOR_RE.findall(line))
+    return found
+
+
+def virtual_docs(root: Path) -> tuple[dict[Path, str], set[Path]]:
+    if not (root / "src" / "flagmega").is_dir():
+        return {}, set()
+
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+    from flagmega.query import build_codebase_graph, render_atlas_pages, render_portal_pages
+
+    docs = root / "docs"
+    graph = build_codebase_graph(root)
+    portal, assets = render_portal_pages(root, graph=graph)
+    pages = {**render_atlas_pages(root, graph=graph), **portal}
+    return {docs / uri: markdown for uri, markdown in pages.items()}, {docs / uri for uri in assets}
 
 
 def check(root: Path) -> list[str]:
-    files = markdown_files(root)
-    anchors = collect_anchors(files)
     docs_dir = root / "docs"
     errors: list[str] = []
-    checked = 0
-
-    for path in files:
-        rel = path.relative_to(root)
+    pages, assets = virtual_docs(root)
+    for path in markdown_files(root):
         try:
-            content = path.read_text(encoding="utf-8")
+            pages[path] = path.read_text(encoding="utf-8")
         except OSError as exc:
-            errors.append(f"{rel}: cannot read ({exc})")
-            continue
-        content = strip_fenced_code(content)
+            errors.append(f"{path.relative_to(root)}: cannot read ({exc})")
+
+    pages = {path: strip_fenced_code(content) for path, content in pages.items()}
+    anchors = {path: collect_anchors(content) for path, content in pages.items()}
+    checked = 0
+    for path, content in sorted(pages.items()):
+        rel = path.relative_to(root)
         references = (angle or bare for angle, bare in REFERENCE_LINK_RE.findall(content))
         for link in (*LINK_RE.findall(content), *references):
             target = link.removeprefix("<").removesuffix(">")
@@ -116,19 +128,18 @@ def check(root: Path) -> list[str]:
             if docs_dir in path.parents and not dest.is_relative_to(docs_dir):
                 errors.append(f"{rel}: link escapes docs/: {target}")
                 continue
-            if not dest.exists():
+            if dest not in pages and dest not in assets and not dest.exists():
                 errors.append(f"{rel}: missing target {target}")
                 continue
-            if anchor and dest.suffix == ".md" and dest in anchors:
-                if anchor not in anchors[dest]:
-                    errors.append(f"{rel}: missing anchor {target}")
+            if anchor and dest.suffix == ".md" and dest in anchors and anchor not in anchors[dest]:
+                errors.append(f"{rel}: missing anchor {target}")
 
-    print(f"checked {checked} relative links across {len(files)} Markdown files")
+    print(f"checked {checked} relative links across {len(pages)} Markdown files")
     return errors
 
 
 def main(argv: list[str]) -> int:
-    root = Path(argv[1]).resolve() if len(argv) > 1 else Path(__file__).resolve().parent.parent
+    root = Path(argv[1]).resolve() if len(argv) > 1 else REPO_ROOT
     errors = check(root)
     if errors:
         print("\n".join(errors))

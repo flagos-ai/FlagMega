@@ -4,13 +4,12 @@
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-import re
 
 from flagmega.codegen.cpp.expressions import register_cast, translate_register
 from flagmega.errors import CodegenError
-
 
 _TARGET = re.compile(r'^(?:pre_[a-z][a-z0-9_]*_[0-9]+|base_result|post_result_[0-9]+)$')
 
@@ -23,9 +22,9 @@ class RegisterProgram:
 
 def elementwise_program(call: Mapping[str, object]) -> RegisterProgram:
     """Translate a closed descriptor program; never interpolate Python lines."""
-    if call.get('family') != 'elementwise' or call.get('variant') not in {
-        'add', 'mul', 'div', 'sigmoid', 'silu', 'cast'
-    }:
+    family, variant = call.get('family'), call.get('variant')
+    elementwise = family == 'elementwise' and variant in {'add', 'mul', 'div', 'sigmoid', 'silu', 'cast'}
+    if not elementwise and (family, variant) != ('broadcast_to', 'local'):
         raise CodegenError(f'C++ register fusion has no owner for {call.get("family")}/{call.get("variant")}.')
     lines = call.get('fusion_lines', ())
     if not isinstance(lines, (tuple, list)) or not lines:

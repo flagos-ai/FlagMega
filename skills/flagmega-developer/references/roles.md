@@ -6,6 +6,11 @@ unchanged, with only the bracketed fields filled in. An expert never reports a
 performance number; only a job that ran on the task device produces one, and
 only `flagmega opt measure` records it.
 
+Plan, implement, and review changes against the
+[L0–L6 placement rules](workflow.md#source-placement-and-verification).
+Executors and verifiers use `flagmega lint --json` in the edited worktree
+and carry the lint result in the handoff.
+
 ## Orchestrator (you)
 
 - Read `flagmega opt brief` every turn; the last line is the next action.
@@ -14,6 +19,45 @@ only `flagmega opt measure` records it.
 - Report progress to the user with the numbers `opt status`/`gate` print.
 - Ask with `opt block`, never with a fabricated answer.
 - Never poll. `opt wait --any` in the background, then end the turn.
+
+## Compact job handoffs
+
+Use `flagmega opt job summary ID --json` to inspect a job outside the wait
+cycle. The receipt includes its outcome, a bounded result summary, and
+recorded Codex thread and token usage. Resume an interrupted Codex job
+with `flagmega opt dispatch --resume-job ID --prompt-file continuation.md`.
+The prior worktree, model, and effort are defaults, and the new job keeps
+its own logs and result.
+
+Build the expert or executor prompt from a role-specific context pack:
+
+```sh
+flagmega opt context-pack --role graph-expert --output context.md
+flagmega opt context-pack --role kernel-expert --kernel "$KERNEL" \
+  --artifact "$ARTIFACT" --cache-dir "$TRITON_CACHE_DIR"
+```
+
+Use `--role executor` for an implementation job. Get the exact document
+shape with `flagmega opt schema plan`, `opt schema result`, or
+`opt schema profile|task|kernel-trace` with one kind at a time. Before handing
+back a plan or result, run `flagmega opt validate --kind plan --file plan.json`
+or `flagmega opt validate --kind result --file result.json`. Specify
+`--work-dir` when the job is outside the owning run directory.
+
+Experts and executors start source investigation with `flagmega query kernel NAME
+--artifact DIR --json` and `flagmega query artifact DIR --kernel NAME --section source`.
+Use `--section ir` for matching checkpoint calls. Inspect resources and
+instruction widths with `flagmega analyze cubin --artifact DIR --cache-dir DIR
+--disassemble`. Save JSON with `--output`, then compare before and after using
+`flagmega analyze diff --lhs before.json --rhs after.json --format markdown`.
+Use raw source searches or disassembly when those receipts leave a specific gap.
+
+After the build, run `flagmega opt eval --artifact DIR` for verification,
+lint, and generalization. Use `--gates` to select checks and pass
+`--cache-dir`, `--numerics-cmd`, and `--bench-cmd` for optional gates.
+Evaluation runs numerics before the benchmark and stops at the first failed
+gate by default. Use `--log-dir` to retain full subprocess output.
+Record the accepted build and measured runs through the usual loop commands.
 
 ## Graph expert — `assets/prompts/graph-expert.md`
 

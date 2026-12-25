@@ -23,16 +23,18 @@ import secrets
 import shlex
 import subprocess
 import sys
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any
 
+from flagmega import lint
 from flagmega.optimize import artifacts as artifacts_mod
 from flagmega.optimize import brief as brief_mod
-from flagmega.optimize import clock, evidence as evidence_mod, figures as figures_mod, gates, hook, jobs, resources
-from flagmega.optimize import generalization_gate
+from flagmega.optimize import clock, gates, generalization_gate, hook, jobs, resources, stage_ir, workflow
+from flagmega.optimize import evidence as evidence_mod
+from flagmega.optimize import figures as figures_mod
 from flagmega.optimize import kernel_trace as kernel_trace_mod
 from flagmega.optimize import profile as profile_mod
-from flagmega.optimize import stage_ir
 from flagmega.optimize import state as state_mod
 from flagmega.optimize import task as task_mod
 from flagmega.optimize.errors import (
@@ -109,6 +111,7 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     """Register the ``opt`` subcommands on ``parser``."""
 
     subparsers = parser.add_subparsers(dest="opt_command", required=True)
+    workflow.add_parsers(subparsers, _json_option)
 
     init = subparsers.add_parser("init", help="Set up a work directory and draft or freeze its task contract")
     init.add_argument("--work-dir", help="The work directory (default: $FLAGMEGA_OPT_WORK_DIR, else the cwd)")
@@ -116,10 +119,6 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     init.add_argument("--apply", action="store_true", help="Freeze the answered contract")
     init.add_argument("--force", action="store_true", help="Rewrite an existing draft")
     _json_option(init)
-
-    migrate = subparsers.add_parser("migrate-layout", help="Move a legacy run into .local/optimize")
-    migrate.add_argument("--work-dir")
-    _json_option(migrate)
 
     worktree = subparsers.add_parser("worktree", help="Manage isolated executor checkouts")
     worktree_subparsers = worktree.add_subparsers(dest="worktree_command", required=True)
@@ -164,6 +163,7 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     dispatch.add_argument("--label", default="")
     dispatch.add_argument("--prompt", help="Prompt text (`-` reads stdin)")
     dispatch.add_argument("--prompt-file")
+    dispatch.add_argument("--resume-job", help="Continue a previous Codex job's recorded session")
     dispatch.add_argument("argv", nargs="*", help="The command for --kind command, after `--`")
     dispatch.add_argument("--worktree", help="Directory the job runs in (default: the work dir)")
     dispatch.add_argument("--gpu", help="GPU index, or 'auto' to lease free cards matching the task device")
@@ -178,6 +178,7 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     wait.add_argument("--job", dest="jobs", action="append")
     wait.add_argument("--any", action="store_true", help="Return when the first job finishes")
     wait.add_argument("--timeout", type=float)
+    wait.add_argument("--with-brief", action="store_true", help="Include completed job summaries and the run brief")
     wait.add_argument("--follow-state", action="store_true", help="Wait through gaps between background jobs")
     wait.add_argument("--since-revision", type=int, help="Observe a state revision after this one")
     wait.add_argument("--takeover", action="store_true",
@@ -224,7 +225,7 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
         ),
     )
     profile.add_argument("--work-dir")
-    profile.add_argument("--file", help="Profile JSON written by `opt profile capture`")
+    profile.add_argument("--file", help="Recorded flagmega.profile/v1 JSON")
     profile.add_argument("--job", help="The job that produced the profile")
     profile_subparsers = profile.add_subparsers(dest="profile_command")
     profile_capture = profile_subparsers.add_parser(
@@ -237,7 +238,7 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
                                       "or pass one dict/tuple .pt bundle; per-step inputs repeat the set")
     profile_capture.add_argument("--output",
                                  help="Profile directory inside the job directory (default: $FLAGMEGA_JOB_DIR/profile)")
-    profile_capture.add_argument("--device", default="cuda:0")
+    profile_capture.add_argument("--device", help="PyTorch device (default: npu:0 for Ascend tasks, cuda:0 otherwise)")
     profile_capture.add_argument("--steps", type=int, default=profile_mod.DEFAULT_STEPS)
     profile_capture.add_argument("--warmup", type=int, default=profile_mod.DEFAULT_WARMUP)
     profile_capture.add_argument("--top", type=int, default=profile_mod.DEFAULT_TOP)
@@ -279,7 +280,9 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     kernel_trace_parser.add_argument(
         "--output", help="Trace directory inside the job directory (default: $FLAGMEGA_JOB_DIR/kernel-trace)"
     )
-    kernel_trace_parser.add_argument("--device", default="cuda:0")
+    kernel_trace_parser.add_argument(
+        "--device", help="PyTorch device (default: npu:0 for Ascend tasks, cuda:0 otherwise)"
+    )
     kernel_trace_parser.add_argument("--warmup", type=int, default=kernel_trace_mod.DEFAULT_WARMUP)
     kernel_trace_parser.add_argument("--json", action="store_true", dest="json_output",
                                      default=argparse.SUPPRESS)
@@ -428,6 +431,11 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     job = subparsers.add_parser("job", help="Background job bookkeeping")
     job_subparsers = job.add_subparsers(dest="job_command", required=True)
 
+    job_summary = job_subparsers.add_parser("summary", help="Read a bounded summary of a job")
+    job_summary.add_argument("job_id")
+    job_summary.add_argument("--work-dir")
+    _json_option(job_summary)
+
     job_record = job_subparsers.add_parser("record")
     job_record.add_argument("--work-dir")
     job_record.add_argument("--job-id", required=True)
@@ -471,7 +479,9 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
         "figures", help="Derive the run's figures and dashboard, render one source, or publish a bundle"
     )
     figures_subparsers = figures.add_subparsers(dest="figures_command", required=True)
-    collect = figures_subparsers.add_parser("collect", help="Freeze the state and rebuild every figure and the dashboard")
+    collect = figures_subparsers.add_parser(
+        "collect", help="Freeze the state and rebuild every figure and the dashboard"
+    )
     collect.add_argument("--work-dir")
     _json_option(collect)
     render = figures_subparsers.add_parser("render", help="Validate one figure source and draw its SVG")
@@ -484,7 +494,7 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     )
     publish.add_argument("--work-dir")
     publish.add_argument(
-        "--output", help="Bundle directory (defaults to figures/ in the work directory, or optimize/figures/ for legacy runs)"
+        "--output", help="Bundle directory (defaults to figures/ in the work directory)"
     )
     publish.add_argument(
         "--clean", dest="clean", action="store_true", default=True,
@@ -502,7 +512,7 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     artifact_subparsers = artifact.add_subparsers(dest="artifact_command", required=True)
     artifact_publish = artifact_subparsers.add_parser(
         "publish",
-        help="Publish reviewable IR/TIR checkpoints and generated_kernels.py into artifacts/",
+        help="Publish reviewable IR/TIR checkpoints and generated kernel source into artifacts/",
     )
     artifact_publish.add_argument("--work-dir")
     artifact_publish.add_argument(
@@ -695,12 +705,18 @@ def _verify_artifact(path: Path, timeout: float) -> dict[str, Any]:
     elif report.get("ok") is not True:
         message = "exit 0 without an ok JSON report"
     artifact = report.get("artifact") if isinstance(report.get("artifact"), dict) else {}
+    buckets = artifact.get("buckets")
+    has_codegen = isinstance(artifact.get("codegen"), Mapping) or (
+        isinstance(buckets, list)
+        and bool(buckets)
+        and all(isinstance(bucket, Mapping) and isinstance(bucket.get("codegen"), Mapping) for bucket in buckets)
+    )
     return {
         "command": " ".join(["flagmega", "artifact", "verify", str(path), "--json"]),
         "exit_code": completed.returncode,
         "ok": completed.returncode == 0 and report.get("ok") is True,
         "status": artifact.get("status"),
-        "codegen": isinstance(artifact.get("codegen"), Mapping),
+        "codegen": has_codegen,
         "semantic_hash": report.get("input_semantic_hash"),
         "error": message,
     }
@@ -728,11 +744,7 @@ def _cmd_init(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     root = _init_root(args)
     answers = _json_arg(args.answers, "--answers")
     run = task_mod.optimize_dir(root)
-    legacy = run == root / hook.WORK_DIR_NAME
-    if legacy:
-        task_mod.ignore_legacy_publications(root)
-    else:
-        task_mod.prepare_local_layout(root, run)
+    task_mod.prepare_local_layout(root, run)
     path = run / task_mod.TASK_FILE
 
     written = False
@@ -760,28 +772,12 @@ def _cmd_init(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         if unresolved:
             lines.append("ask the user for: " + ", ".join(unresolved))
         lines.append("next: fill every ASK value, then `flagmega opt init --apply`")
-    if legacy:
-        try:
-            (run / ".layout-hint-shown").touch(exist_ok=False)
-        except OSError:
-            # A previous init or a read-only directory needs no new marker.
-            pass
-        else:
-            hint = "This run uses optimize/. A new work directory would use .local/optimize/."
-            data["layout_hint"] = hint
-            lines.insert(0, hint)
     return data, lines
 
 
 def _layout_root(args: argparse.Namespace) -> Path:
     return Path(args.work_dir or os.environ.get(hook.WORK_ENV, "").strip()
                 or task_mod.discover_work_dir() or Path.cwd())
-
-
-def _cmd_migrate_layout(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
-    result = task_mod.migrate_layout(_layout_root(args))
-    action = "already local" if result["already_local"] else "migrated run"
-    return result, [f"{action}: {result['run_dir']}"]
 
 
 def _cmd_worktree(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
@@ -807,10 +803,7 @@ def _cmd_start(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
 
 
 def _cmd_brief(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
-    if args.work_dir:
-        root = Path(args.work_dir)
-    else:
-        root = task_mod.discover_work_dir(Path.cwd()) or Path.cwd()
+    root = Path(args.work_dir) if args.work_dir else task_mod.discover_work_dir(Path.cwd()) or Path.cwd()
     report = brief_mod.build(root)
     if args.hook and not report.get("active"):
         return {}, []
@@ -954,12 +947,13 @@ def _cmd_dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         "kind": args.kind,
         "id": args.job_id or jobs.new_job_id(),
         "label": args.label,
-        "cwd": args.worktree or str(root),
+        "cwd": args.worktree,
         "gpu": args.gpu,
         "gpus": args.gpus,
         "timeout_s": args.timeout_s,
         "model": args.model,
         "effort": args.effort,
+        "resume_job": args.resume_job,
     }
     if args.kind == "codex":
         if args.argv:
@@ -993,6 +987,9 @@ def _cmd_wait(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
             raise JobError(f"timed out waiting for state after revision {report['revision']}")
         raise JobError("timed out; still running: " + ", ".join(report["running"]))
 
+    if args.with_brief and report["jobs"]:
+        return workflow.with_wait_brief(root, report)
+
     lines = []
     for job in report["jobs"]:
         line = f"job {job['id']}: {job['status']}"
@@ -1013,19 +1010,19 @@ def _cmd_wait(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
 
 def _cmd_devices(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     root = Path(args.work_dir) if args.work_dir else task_mod.discover_work_dir(Path.cwd())
-    model = ""
-    if root is not None:
-        try:
-            model = str(task_mod.load_frozen(root)["device"]["model"])
-        except TaskError:
-            model = ""
+    hardware = jobs.task_device(root) if root is not None else {}
+    model = str(hardware.get("model") or "")
+    detected = (
+        resources.detect_devices(vendor=hardware["vendor"]) if hardware.get("vendor")
+        else resources.detect_devices()
+    )
     devices = [
         {
             **device,
             "free": resources.is_free(device),
             "matches_task": bool(model) and resources.matches_model(device, model),
         }
-        for device in resources.detect_devices()
+        for device in detected
     ]
     lines = [
         f"gpu {device['index']}: {device['name']}, {device['memory_mib']:.0f} MiB, "
@@ -1112,7 +1109,7 @@ def _capture_profile(args: argparse.Namespace) -> tuple[dict[str, Any], list[str
         artifact=args.artifact,
         inputs=args.inputs,
         output=args.output,
-        device=args.device,
+        device=profile_mod.capture_device(args.device, getattr(args, "work_dir", None)),
         steps=args.steps,
         warmup=args.warmup,
         top=args.top,
@@ -1181,7 +1178,7 @@ def _cmd_kernel(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         artifact=args.artifact,
         inputs=args.inputs,
         output=args.output,
-        device=args.device,
+        device=profile_mod.capture_device(args.device, root),
         warmup=args.warmup,
         invocation=f"loop-{loop_id}-step-1" if loop_id else None,
     )
@@ -1332,8 +1329,10 @@ def _cmd_analyze(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         documents["artifact"] = document
         reports["artifact"] = render_report(document)
 
+    from flagmega.analyze.ttgir import supports_ttgir
+
     ttgir_ruleset = rulesets.get("ttgir")
-    if ttgir_ruleset is not None and evidence is not None:
+    if ttgir_ruleset is not None and evidence is not None and supports_ttgir(artifact_facts.target):
         packs, rules = _analysis_selection(ttgir_ruleset)
         ttgir_facts = collect_ttgir_facts(evidence)
         require_matching_artifact(ttgir_facts, artifact_facts)
@@ -1534,6 +1533,17 @@ def _record_artifact(root: Path, args: argparse.Namespace) -> tuple[dict[str, An
         }
         if _sha256_file(manifest) != before:
             raise ArtifactCheckError(f"{manifest} changed during the generalization gate; record the artifact again")
+        architecture = lint.evaluate_lint_gate(lint.find_repo_root())
+        if architecture["ok"] is not True:
+            details = [
+                f"{item['path']}:{item['line']} {item['rule']} ({item['message']})"
+                for item in architecture["findings"][:5]
+            ]
+            summary = "; ".join((architecture["summary"], *details))
+            raise TaskError(f"Architecture gate failed: {summary}")
+        event["architecture"] = {key: architecture[key] for key in ("schema", "ok", "summary")}
+        if _sha256_file(manifest) != before:
+            raise ArtifactCheckError(f"{manifest} changed during the architecture gate; record the artifact again")
     state = state_mod.apply_event(root, event)
     loop_id = state["loop"]["id"]
     data = {
@@ -1562,6 +1572,7 @@ def _record_artifact(root: Path, args: argparse.Namespace) -> tuple[dict[str, An
             f"{detail}; recorded as unverified for loop {loop_id}"
         )
     data["generalization"] = event["generalization"]
+    data["architecture"] = event["architecture"]
     lines = [f"artifact {path} verified (sha256 {before[:12]}) for loop {loop_id}"]
     stage_manifest = stage_ir.find_manifest(jobs.jobs_root(root), before)
     if stage_manifest is not None:
@@ -1713,6 +1724,9 @@ def _cmd_verify(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
 
 def _cmd_job(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     root = _root(args)
+    if args.job_command == "summary":
+        summary = workflow.summarize_job(root, args.job_id)
+        return summary, workflow.render_job_summary(summary)
     if args.job_command == "record":
         event: dict[str, Any] = {
             "type": "record_job",
@@ -1938,7 +1952,6 @@ def _cmd_check(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
 
 _HANDLERS: dict[str, Callable[[argparse.Namespace], tuple[dict[str, Any], list[str]]]] = {
     "init": _cmd_init,
-    "migrate-layout": _cmd_migrate_layout,
     "worktree": _cmd_worktree,
     "start": _cmd_start,
     "brief": _cmd_brief,
@@ -1965,11 +1978,29 @@ _HANDLERS: dict[str, Callable[[argparse.Namespace], tuple[dict[str, Any], list[s
     "check": _cmd_check,
     "figures": _cmd_figures,
     "artifact": _cmd_artifact,
+    "schema": workflow.run_schema,
+    "validate": workflow.run_validate,
+    "context-pack": workflow.run_context,
+    "eval": workflow.run_evaluation,
 }
 
 #: Commands that change the run and so end with the brief's next action,
 #: unless they already print a command-specific one.
-_NEXT_AFTER = frozenset({"measure", "profile", "kernel", "analyze", "plan", "loop", "waive", "verify-measurement", "job", "wait", "artifact"})
+_NEXT_AFTER = frozenset(
+    {
+        "measure",
+        "profile",
+        "kernel",
+        "analyze",
+        "plan",
+        "loop",
+        "waive",
+        "verify-measurement",
+        "job",
+        "wait",
+        "artifact",
+    }
+)
 
 
 def _has_next(lines: list[str]) -> bool:
@@ -2000,7 +2031,7 @@ def run(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
             if worker_job:
                 raise JobError(hook.worker_command_error(args.opt_command, worker_job))
     data, lines = handler(args)
-    if args.opt_command in _NEXT_AFTER and not _has_next(lines):
+    if args.opt_command in _NEXT_AFTER and subcommand != "summary" and not _has_next(lines):
         state = state_mod.load_state(_root(args))
         if state is not None:
             action = brief_mod.next_action(state)
@@ -2026,6 +2057,8 @@ def main(args: argparse.Namespace) -> int:
         return exit_code(error)
 
     _emit(args, data, lines)
+    if args.opt_command == "eval":
+        return data["exit_code"]
     if data.get("pass") is False or data.get("accepted") is False:
         return 1
     return 0
