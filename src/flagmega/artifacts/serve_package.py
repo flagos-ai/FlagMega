@@ -76,8 +76,14 @@ _SERVE_IR_METADATA_KEYS = (
     "tokens_per_call",
     "rollback_slots",
     "prefill_kept_rows",
+    "prefill_tap_window",
+    "prefill_taps_only",
+    "verify_external_head",
     "dflash_tap_layers",
+    "dflash_head_key",
+    "int8_head_weight_layout",
     "speculative_state_abi",
+    "sm120_lazy_gdn_commit",
     "ple_layer_ids",
     "shape_bucket_binding",
     "kv_cache_config",
@@ -192,11 +198,26 @@ class ServeBufferPlanProxy:
                 ranges.append(SimpleNamespace(byte_offset=view[0], byte_size=view[1]))
             self.zeroed_views[space] = tuple(ranges)
         zeroed_role = WorkspaceLifetime.PERSISTENT_ZEROED.buffer_role
-        self.buffers = tuple(
-            SimpleNamespace(role=zeroed_role, storage=space)
+        zeroed_buffers = [
+            SimpleNamespace(role=zeroed_role, storage=space, weight_key=None, alias=None)
             for space, views in self.zeroed_views.items()
             if views
-        )
+        ]
+        rdata_weight_buffers = [
+            SimpleNamespace(
+                role=None,
+                weight_key=str(item["weight_key"]),
+                storage=str(item.get("storage", "rdata")),
+                alias=item.get("alias"),
+                shape=tuple(int(d) for d in item["shape"]),
+                strides=tuple(int(s) for s in item["strides"]),
+                dtype=data_type_from_data(item["dtype"]),
+                offset=int(item["offset"]),
+                mem_span=SimpleNamespace(nbytes=int(item["nbytes"])),
+            )
+            for item in data.get("rdata_weights", ())
+        ]
+        self.buffers = tuple(zeroed_buffers + rdata_weight_buffers)
         self.buffer_map: dict[str, Any] = {
             str(buf_id): SimpleNamespace(
                 id=str(buf_id),
@@ -538,6 +559,31 @@ def _extract_serve_ir_and_plan(
                 "nbytes": int(buf.physical_access_span.nbytes),
             }
 
+    rdata_weights = []
+    head_key = metadata.get("dflash_head_key")
+    if isinstance(head_key, str) and head_key:
+        from flagmega.ir.types import data_type_to_data
+
+        wanted = {f"{head_key}.codes", f"{head_key}.scales"}
+        for buf in plan.buffers:
+            if (
+                buf.storage == "rdata"
+                and buf.alias is None
+                and buf.weight_key in wanted
+            ):
+                rdata_weights.append(
+                    {
+                        "weight_key": str(buf.weight_key),
+                        "storage": "rdata",
+                        "alias": None,
+                        "shape": [int(d) for d in buf.shape],
+                        "strides": [int(s) for s in buf.strides],
+                        "dtype": data_type_to_data(buf.dtype),
+                        "offset": int(buf.offset),
+                        "nbytes": int(buf.mem_span.nbytes),
+                    }
+                )
+
     serve_plan = {
         "alignment": int(plan.alignment),
         "default_workspace": str(plan.default_workspace),
@@ -557,6 +603,7 @@ def _extract_serve_ir_and_plan(
         },
         "zeroed_views": {str(k): [[int(v[0]), int(v[1])] for v in vs] for k, vs in (zeroed_views or {}).items()},
         "external_buffers": external_buffers,
+        **({"rdata_weights": rdata_weights} if rdata_weights else {}),
     }
     return serve_ir, serve_plan
 
@@ -625,6 +672,8 @@ def _strip_codegen_for_serve(
         result["bank_graph_split_plan"] = runtime_facts["bank_graph_split_plan"]
     if runtime_facts.get("compact_cpu_bindings"):
         result["compact_cpu_bindings"] = runtime_facts["compact_cpu_bindings"]
+    if runtime_facts.get("prefill_cpu_bindings"):
+        result["prefill_cpu_bindings"] = runtime_facts["prefill_cpu_bindings"]
     return result
 
 

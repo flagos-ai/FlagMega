@@ -187,11 +187,17 @@ def _resolve_bucket_facts(
         "zeroed_views": zeroed_views,
     }
     if target == "nvidia-sm120":
+        from flagmega.runtime.backends.triton.cpu_nvfp4_experts import prefill_cpu_bindings
         from flagmega.runtime.backends.triton.small_t_cpu_experts import compact_cpu_bindings
 
         bindings = compact_cpu_bindings(specs, codegen["runtime_binding"], ir_module)
         if bindings:
             facts["compact_cpu_bindings"] = bindings
+        prefill_bindings = prefill_cpu_bindings(
+            range(len(specs)), specs, codegen["runtime_binding"], module=ir_module,
+        )
+        if prefill_bindings:
+            facts["prefill_cpu_bindings"] = prefill_bindings
     if is_decode:
         split = _compute_bank_graph_split_plan(ir_module, manifest, specs)
         if split is not None:

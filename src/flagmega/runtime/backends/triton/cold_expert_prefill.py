@@ -505,29 +505,73 @@ class ColdExpertPrefillStager:
             self._cpu.close()
 
     def _plan_clock_warmup(self, layer):
-        from flagmega.runtime.backends.triton.kernels.nvidia.sm120.prefill_clock import plan_clock_warmup
+        from flagmega.runtime.backends.triton.precompiled_cubins import launch_helper_kernel
 
-        return plan_clock_warmup[(1,)](
-            self.snapshot, self.expert_offsets[layer], self._clock_entries[layer], *self._clock_scratch,
-            self._route_counts[layer],
+        def _load():
+            from flagmega.runtime.backends.triton.kernels.nvidia.sm120.prefill_clock import plan_clock_warmup
+
+            return plan_clock_warmup
+
+        return launch_helper_kernel(
+            "prefill_clock.plan_clock_warmup",
+            _load,
+            (1,),
+            (
+                self.snapshot,
+                self.expert_offsets[layer],
+                self._clock_entries[layer],
+                *self._clock_scratch,
+                self._route_counts[layer],
+            ),
+            {},
+            device=self.snapshot.device,
         )
 
     def _copy_clock_warmup(self, layer, bank, cold_count):
-        from flagmega.runtime.backends.triton.kernels.nvidia.sm120.prefill_clock import copy_staged_clock_rows
+        from flagmega.runtime.backends.triton.precompiled_cubins import launch_helper_kernel
+
+        def _load():
+            from flagmega.runtime.backends.triton.kernels.nvidia.sm120.prefill_clock import copy_staged_clock_rows
+
+            return copy_staged_clock_rows
 
         destinations, _, copied = self._clock_scratch
         stripes = 32
-        return copy_staged_clock_rows[(cold_count, stripes)](
-            self._clock_resident, self.staging[bank], self.stage_map[bank], destinations, copied,
-            self._layer_res_bases[layer], self.slot_bytes // 4, 2048, stripes,
+        return launch_helper_kernel(
+            "prefill_clock.copy_staged_clock_rows",
+            _load,
+            (cold_count, stripes),
+            (
+                self._clock_resident,
+                self.staging[bank],
+                self.stage_map[bank],
+                destinations,
+                copied,
+                self._layer_res_bases[layer],
+                self.slot_bytes // 4,
+                2048,
+                stripes,
+            ),
+            {},
+            device=self._clock_resident.device,
         )
 
     def _publish_clock_warmup(self, layer):
-        from flagmega.runtime.backends.triton.kernels.nvidia.sm120.prefill_clock import publish_clock_warmup
+        from flagmega.runtime.backends.triton.precompiled_cubins import launch_helper_kernel
+
+        def _load():
+            from flagmega.runtime.backends.triton.kernels.nvidia.sm120.prefill_clock import publish_clock_warmup
+
+            return publish_clock_warmup
 
         _, replacements, copied = self._clock_scratch
-        return publish_clock_warmup[(1,)](
-            self.expert_offsets[layer], self._clock_entries[layer], replacements, copied,
+        return launch_helper_kernel(
+            "prefill_clock.publish_clock_warmup",
+            _load,
+            (1,),
+            (self.expert_offsets[layer], self._clock_entries[layer], replacements, copied),
+            {},
+            device=replacements.device,
         )
 
     def _active_projections(self, kernels):

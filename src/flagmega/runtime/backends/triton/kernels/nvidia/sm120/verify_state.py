@@ -9,62 +9,21 @@ During verify, attention uses the original query position and a speculative end
 position derived from the verify row. The live lengths are published by commit.
 """
 
-from math import prod
-
 import torch
 import triton
 import triton.language as tl
 from triton.experimental.tle.language import gpu
 from triton.language.extra.cuda import libdevice
 
-from flagmega.ir.schemas.states.speculative_verify import VERIFY_TRACE_LAYOUT, verify_trace_layout
+from flagmega.ir.schemas.states.speculative_verify import VERIFY_TRACE_LAYOUT
 from flagmega.runtime.backends.triton.kernels.nvidia.sm90.gdn_whole_head_phased import (
     _sm90_load4,
     _sm90_sigmoid_v5,
     normalized_qk_v5,
 )
+from flagmega.runtime.backends.triton.verify_state_runtime import VerifyTraceArena as VerifyTraceArena
 
 _GDN_LAYERS = tl.constexpr(VERIFY_TRACE_LAYOUT["gdn_trace_decay"][0][0])
-
-
-class VerifyTraceArena:
-    """One reusable allocation for the raw conv inputs and rank-one updates."""
-
-    layout = {name: (shape, getattr(torch, dtype)) for name, (shape, dtype) in VERIFY_TRACE_LAYOUT.items()}
-
-    def __init__(self, device=None, *, storage=None, ple_output=False, tokens=8, ple_ring=False):
-        offset = 0
-        slices = {}
-        self.tokens = tokens
-        self.ple_ring = ple_ring
-        layout = verify_trace_layout(VERIFY_TRACE_LAYOUT, tokens)
-        for name, (shape, dtype_name) in layout.items():
-            dtype = getattr(torch, dtype_name)
-            if name == "ple_trace" and ple_output:
-                shape = (9 if ple_ring else max(9, tokens), 8192)
-            offset = triton.cdiv(offset, 256) * 256
-            size = prod(shape) * dtype.itemsize
-            slices[name] = (offset, size, shape, dtype)
-            offset += size
-            if name == "gdn_trace_decay":
-                # The pending counts occupy a private plane after the ABI-visible
-                # decays. Match their layer stride so a compiled call receiving
-                # a layer slice can access its own marker with the same offset.
-                slices["gdn_pending_keep"] = (offset, size, shape, dtype)
-                offset += size
-        if storage is None:
-            storage = torch.empty(offset, dtype=torch.uint8, device=device)
-        if (storage.dtype != torch.uint8 or storage.ndim != 1 or not storage.is_contiguous()
-                or storage.storage_offset() % 256 or storage.numel() < offset):
-            raise ValueError("arena storage must be an aligned contiguous uint8 buffer of sufficient size")
-        self.buffer = storage[:offset]
-        for name, (start, size, shape, dtype) in slices.items():
-            setattr(self, name, storage.narrow(0, start, size).view(dtype).view(shape))
-        self.gdn_pending_keep = self.gdn_pending_keep[:, 0]
-        self.gdn_pending_keep.zero_()
-        if ple_output:
-            self.ple_output = self.ple_trace[:9]
-            self.ple_trace = self.ple_trace[:tokens]
 
 
 @triton.jit

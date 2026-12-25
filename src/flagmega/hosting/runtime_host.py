@@ -70,7 +70,7 @@ class RuntimeHost:
 def _verification_head(runtime):
     import torch
 
-    from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_dense_m8 import (
+    from flagmega.hosting.verify_head import (
         head_m8_workspace,
         head_plane_views,
         launch_screened_head_m8,

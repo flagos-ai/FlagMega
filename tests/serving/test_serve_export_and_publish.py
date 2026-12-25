@@ -1324,3 +1324,55 @@ def test_publish_mirrors_root_config_json_on_main_branch(tmp_path, monkeypatch):
     assert "tokenizer/config.json" in staged_main_files
     assert "config.json" in staged_main_files
     assert staged_main_files["config.json"] == staged_main_files["tokenizer/config.json"]
+
+
+def test_serve_package_preserves_dflash2_metadata_and_rdata_weights():
+    from flagmega.artifacts.serve_package import _SERVE_IR_METADATA_KEYS, ServeBufferPlanProxy
+    from flagmega.runtime.programs.multi_bucket_runtime import HostStagedMultiBucketRuntime
+
+    for key in (
+        "prefill_tap_window",
+        "prefill_taps_only",
+        "verify_external_head",
+        "dflash_head_key",
+        "int8_head_weight_layout",
+        "sm120_lazy_gdn_commit",
+    ):
+        assert key in _SERVE_IR_METADATA_KEYS
+
+    plan = ServeBufferPlanProxy(
+        {
+            "alignment": 256,
+            "default_workspace": "workspace",
+            "function_map": {},
+            "memory_space_map": {},
+            "zeroed_views": {},
+            "external_buffers": {},
+            "rdata_weights": [
+                {
+                    "weight_key": "lm_head.weight.codes",
+                    "storage": "rdata",
+                    "alias": None,
+                    "shape": [248320, 2048],
+                    "strides": [2048, 1],
+                    "dtype": "uint8",
+                    "offset": 1024,
+                    "nbytes": 248320 * 2048,
+                }
+            ],
+        },
+        expert_bank_data=None,
+    )
+    matches = [b for b in plan.buffers if b.weight_key == "lm_head.weight.codes" and b.storage == "rdata"]
+    assert len(matches) == 1
+    assert matches[0].shape == (248320, 2048)
+    assert matches[0].offset == 1024
+    assert matches[0].mem_span.nbytes == 248320 * 2048
+
+    stub = HostStagedMultiBucketRuntime.__new__(HostStagedMultiBucketRuntime)
+    stub._descriptors = {
+        "prefill": {"serve_ir": {"metadata": {"prefill_tap_window": 2048, "prefill_taps_only": False}}}
+    }
+    stub._runtimes = {}
+    assert stub._bucket_metadata("prefill")["prefill_tap_window"] == 2048
+    assert stub._prefill_tap_rows(12360, "prefill") == 2048

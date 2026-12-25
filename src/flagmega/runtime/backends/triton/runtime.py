@@ -273,7 +273,16 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                         and not self._native_expert_fallback.available(source_path)):
                     return stager
 
-                if bindings := prefill_cpu_bindings(groups, specs, self.runtime_binding, module=self.ir_module):
+                if getattr(self.ir_module, "is_serve_artifact", False):
+                    raw_bindings = self.codegen.get("prefill_cpu_bindings") or {}
+                    bindings = {
+                        int(i): (item[0], item[1])
+                        for i, item in raw_bindings.items()
+                        if int(i) in groups
+                    }
+                else:
+                    bindings = prefill_cpu_bindings(groups, specs, self.runtime_binding, module=self.ir_module)
+                if bindings:
                     stager.bind_cpu(PrefillCpuOffload(
                         torch, self._device, mapped.host_address, bank.nvfp4, bindings,
                         source_path=source_path,
@@ -817,11 +826,14 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                 or os.environ.get("FLAGMEGA_DISABLE_BATCH_LAUNCH") == "1" or not self._step_graph_enabled()):
             return None
 
-        from triton import knobs
-
-        hooks = (knobs.runtime.launch_enter_hook, knobs.runtime.launch_exit_hook)
-        if any(getattr(hook, "calls", hook) for hook in hooks):
-            return None
+        try:
+            from triton import knobs
+        except ImportError:
+            knobs = None
+        if knobs is not None:
+            hooks = (knobs.runtime.launch_enter_hook, knobs.runtime.launch_exit_hook)
+            if any(getattr(hook, "calls", hook) for hook in hooks):
+                return None
         torch = _torch()
         if any(not isinstance(value, torch.Tensor) and type(value) not in (bool, int) for value in arguments):
             return None

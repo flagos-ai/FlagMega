@@ -1023,7 +1023,7 @@ class HostStagedDecodeEntry:
             })
             trace = None
             if self.ir_module.metadata.get("speculative_state_abi") == 1:
-                from flagmega.runtime.backends.triton.kernels.nvidia.sm120.verify_state import VerifyTraceArena
+                from flagmega.runtime.backends.triton.verify_state_runtime import VerifyTraceArena
 
                 trace_tokens = dict(self._parameter_types[1].fields)["gdn_conv_qkv"].shape[1].fixed_value
                 trace = VerifyTraceArena(device=self._device, ple_output=True, tokens=trace_tokens,
@@ -1706,7 +1706,7 @@ class HostStagedDecodeEntry:
         return ids, rows
 
     def _commit_packed_prefill_rows(self, host, device, views, ids, rows, packed, staging):
-        from flagmega.runtime.backends.triton.kernels.nvidia.sm120.q8_dequant import q8_0_rows_to_bf16
+        from flagmega.runtime.backends.triton.q8_dequant_runtime import q8_0_rows_to_bf16
 
         end_ids = views[0][1]
         device[:end_ids].copy_(host[:end_ids], non_blocking=True)
@@ -1732,7 +1732,7 @@ class HostStagedDecodeEntry:
         if not any(packed_sizes):
             return None
 
-        from flagmega.runtime.backends.triton.kernels.nvidia.sm120.q8_dequant import q8_0_rows_to_bf16
+        from flagmega.runtime.backends.triton.q8_dequant_runtime import q8_0_rows_to_bf16
 
         torch = _torch()
         views, _ = self._prefill_layout(size)

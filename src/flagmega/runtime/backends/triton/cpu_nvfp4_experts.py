@@ -684,7 +684,12 @@ class _PrefillCpuBatch:
                 result.add_(contribution)
 
     def _combine_delta(self, parts, contribution, result):
-        from flagmega.runtime.backends.triton.kernels.portable.residual_inject import combine_cpu_gated_delta
+        from flagmega.runtime.backends.triton.precompiled_cubins import launch_helper_kernel
+
+        def _load():
+            from flagmega.runtime.backends.triton.kernels.portable.residual_inject import combine_cpu_gated_delta
+
+            return combine_cpu_gated_delta
 
         torch = self.offload.torch
         tokens, width = self.hidden_shape
@@ -693,9 +698,13 @@ class _PrefillCpuBatch:
         logit = _view(torch, self.roots, self.views["shared_logit"], (tokens, 1))
         down = _view(torch, self.roots, self.views["shared_down"], self.hidden_shape)
         tile = 128
-        combine_cpu_gated_delta[(tokens * -(-width // tile),)](
-            parts, scores, logit, down, contribution, result, width, top_k, tile,
-            num_warps=4, enable_fp_fusion=False,
+        launch_helper_kernel(
+            "residual_inject.combine_cpu_gated_delta",
+            _load,
+            (tokens * -(-width // tile),),
+            (parts, scores, logit, down, contribution, result, width, top_k, tile),
+            {"num_warps": 4, "enable_fp_fusion": False},
+            device=result.device,
         )
 
     def drain(self):

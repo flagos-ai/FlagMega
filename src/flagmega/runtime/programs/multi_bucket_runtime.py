@@ -237,21 +237,33 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
                         if self.manifest.get("target") == "nvidia-sm120" else 0)
         return 2 * self._prefill_staging_slot_nbytes(tokens) + packed_bytes
 
+    def _bucket_metadata(self, bucket):
+        if bucket is None:
+            return {}
+        desc = getattr(self, "_descriptors", {}).get(bucket, {})
+        meta = desc.get("metadata")
+        if meta:
+            return meta
+        serve_ir = desc.get("serve_ir")
+        if isinstance(serve_ir, dict) and serve_ir.get("metadata"):
+            return serve_ir["metadata"]
+        runtime = getattr(self, "_runtimes", {}).get(bucket)
+        ir_module = getattr(runtime, "ir_module", None)
+        return getattr(ir_module, "metadata", {}) or {}
+
     def _prefill_auxiliary_specs(self, tokens, *, bucket=None, external_taps=False):
-        descriptors = getattr(self, "_descriptors", {})
         decode_module = getattr(getattr(self, "_decode", None), "ir_module", None)
-        small = descriptors.get(self._small_t_bucket_id, {})
-        metadata = getattr(decode_module, "metadata", small.get("metadata", {}))
+        metadata = getattr(decode_module, "metadata", None) or self._bucket_metadata(self._small_t_bucket_id)
         if "dflash_tap_layers" not in metadata:
             return ()
         torch = _torch()
-        taps_only = descriptors.get(bucket, {}).get("metadata", {}).get("prefill_taps_only") is True
+        taps_only = self._bucket_metadata(bucket).get("prefill_taps_only") is True
         tap_rows = self._prefill_tap_rows(tokens, bucket)
         taps = () if external_taps else (((tap_rows, 10240), torch.bfloat16),)
         return taps if taps_only else (*taps, ((tokens, 2048), torch.float32))
 
     def _prefill_tap_rows(self, tokens, bucket):
-        metadata = getattr(self, "_descriptors", {}).get(bucket, {}).get("metadata", {})
+        metadata = self._bucket_metadata(bucket)
         return min(tokens, metadata.get("prefill_tap_window", tokens))
 
     def _prefill_auxiliary_nbytes(self, tokens, *, bucket=None, external_taps=False):
@@ -508,6 +520,8 @@ class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
         self._verify_head = None
         self._verify_logits = None
         self.ev_taps_ready = None
+        self._helper_cubin_bundle = None
+        self._helper_cubin_bundle_loaded = False
         prefill_ids = sorted(
             (bucket for bucket in self.bucket_ids if bucket != self._small_t_bucket_id and bucket not in verify_ids),
             key=lambda bucket: self._descriptors[bucket]["ranges"]["tokens"][0],
@@ -576,10 +590,22 @@ class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
         self._verify_head = head
         self._verify_logits = compute_logits
 
+    def _get_helper_cubin_bundle(self):
+        if not self._helper_cubin_bundle_loaded:
+            from flagmega.runtime.backends.triton.precompiled_cubins import PrecompiledCubinBundle
+
+            self._helper_cubin_bundle = PrecompiledCubinBundle.load_if_present(self.artifact)
+            self._helper_cubin_bundle_loaded = True
+        return self._helper_cubin_bundle
+
     def _release_resources(self):
         self._verify_head = None
         self._verify_logits = None
         self.ev_taps_ready = None
+        if self._helper_cubin_bundle is not None:
+            self._helper_cubin_bundle.close()
+            self._helper_cubin_bundle = None
+        self._helper_cubin_bundle_loaded = False
         super()._release_resources()
 
     def verify_head_weights(self):
@@ -652,23 +678,26 @@ class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
 
     @contextmanager
     def _host_submission(self):
+        from flagmega.runtime.backends.triton.precompiled_cubins import bind_cubin_bundle
+
         with self._lock:
             self._require_loaded()
-            if self._cuda_stream is None:
-                yield
-                return
-            torch = _torch()
-            caller = torch.cuda.current_stream(self.device)
-            if caller.cuda_stream == self._cuda_stream.cuda_stream:
-                yield
-                return
-            if not caller.query():
-                self._cuda_stream.wait_stream(caller)
-            try:
-                with torch.cuda.stream(self._cuda_stream):
+            with bind_cubin_bundle(self._get_helper_cubin_bundle()):
+                if self._cuda_stream is None:
                     yield
-            finally:
-                caller.wait_stream(self._cuda_stream)
+                    return
+                torch = _torch()
+                caller = torch.cuda.current_stream(self.device)
+                if caller.cuda_stream == self._cuda_stream.cuda_stream:
+                    yield
+                    return
+                if not caller.query():
+                    self._cuda_stream.wait_stream(caller)
+                try:
+                    with torch.cuda.stream(self._cuda_stream):
+                        yield
+                finally:
+                    caller.wait_stream(self._cuda_stream)
 
     def prepare(self, input_ids, state, *, logits=None, next_token=None):
         with self._host_submission():
@@ -1004,7 +1033,7 @@ class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
     def _flush_verify_gdn(state):
         transaction = getattr(state, "verify_buffers", None)
         if transaction is not None and transaction.pending_gdn_keep:
-            from flagmega.runtime.backends.triton.kernels.nvidia.sm120.verify_state import flush_pending_gdn
+            from flagmega.runtime.backends.triton.verify_state_runtime import flush_pending_gdn
 
             flush_pending_gdn(state.gdn.recurrent, state.verify_trace, transaction.pending_gdn_keep)
             transaction.pending_gdn_keep = 0
@@ -1193,7 +1222,7 @@ class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
 
     @staticmethod
     def _commit_verify_prefix(state, n_keep, *, lazy_gdn=False):
-        from flagmega.runtime.backends.triton.kernels.nvidia.sm120.verify_state import verify_commit_fused_960cta
+        from flagmega.runtime.backends.triton.verify_state_runtime import verify_commit_fused_960cta
 
         verify_commit_fused_960cta(
             state.gdn.recurrent, state.gdn.convolution, state.history[0],
