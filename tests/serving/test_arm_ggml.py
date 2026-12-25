@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import hashlib
 import json
+import socket
 import sys
 import textwrap
 from pathlib import Path
@@ -172,6 +173,21 @@ def test_arm_session_context_may_fit_within_compiled_capacity(bundle, monkeypatc
         session.close()
     with pytest.raises(ArtifactError, match="2048"):
         ArmGgmlSession(root, ctx_size=2049)
+
+
+def test_busy_serving_port_does_not_start_arm_provider(bundle, tmp_path, monkeypatch):
+    root, _, _, _ = bundle
+    _configure_arm(bundle, monkeypatch)
+    launches = []
+    monkeypatch.setattr(ArmGgmlSession, "_start_process", lambda self, **kwargs: launches.append(self))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        assert main([
+            "serve", str(root), "--hardware", "cix-p1", "--port", str(listener.getsockname()[1]),
+            "--models-dir", str(tmp_path / "store"), "--json",
+        ]) == 1
+    assert not launches
 
 
 def test_configured_local_arm_serve(bundle, tmp_path, monkeypatch, capsys):
