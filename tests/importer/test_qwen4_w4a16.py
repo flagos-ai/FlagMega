@@ -143,13 +143,16 @@ def test_cross_page_and_single_token_tail(native, length, limits):
     torch.testing.assert_close(runs[0][1], runs[1][1], rtol=.01, atol=.003)
 
 
-def test_dual_bucket_gguf_public_cli(tmp_path):
+def test_dual_bucket_gguf_public_cli(tmp_path, monkeypatch):
     import json
     import subprocess
     import sys
 
+    monkeypatch.setenv("FLAGMEGA_QKV_PIPELINE", "0")
+    monkeypatch.setenv("FLAGMEGA_QWEN4_MAX_CONTEXT", "5120")
     shards, _, _ = build_split_checkpoint(tmp_path, random_seed=21, w4a16=True, stem="Qwen4-W4A16")
     output = tmp_path / "imported.py"
+    artifact = tmp_path / "artifact"
 
     def cli(*args):
         result = subprocess.run(
@@ -162,3 +165,13 @@ def test_dual_bucket_gguf_public_cli(tmp_path):
     imported = cli("import", "--model", shards[0], "--full-model", "--buckets", "1,2-2048", "--output", output)
     verified = cli("verify", output, "--expect-stage", "imported", "--expect-dialect", "high_level")
     assert verified["input_semantic_hash"] == imported["output_semantic_hash"]
+    cli(
+        "compile", "--input", output, "--checkpoint", shards[0], "--target", "iluvatar-mr100",
+        "--placement", "x=1/b", "--codegen-backend", "triton", "--emit-executable", "--no-rdata-cache",
+        "--output", artifact,
+    )
+    verified_artifact = cli("artifact", "verify", artifact)["artifact"]
+    assert verified_artifact["target"] == "iluvatar-mr100"
+    for bucket in ("decode", "prefill"):
+        cli("verify", artifact / "buckets" / bucket / "ir" / "final.py",
+            "--expect-stage", "bufferized_tir", "--expect-dialect", "bufferized_tir")

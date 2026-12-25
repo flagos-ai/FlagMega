@@ -25,10 +25,29 @@ from flagmega.runtime.backends.triton.precompiled_cubins import (
 )
 from flagmega.runtime.core.prepared import PreparedKernel, _validate_resources
 from flagmega.runtime.hal.nvidia.direct_cubin import (
+    DirectCudaCompiledKernel,
     DirectCudaDriver,
     _CULaunchAttribute,
     _CULaunchConfig,
 )
+
+
+def test_direct_cubin_handles_belong_to_the_live_driver(monkeypatch):
+    from flagmega.runtime.hal.nvidia import direct_cubin
+
+    # Simulate reuse of a Python address by two successive driver objects.
+    monkeypatch.setattr(direct_cubin, "id", lambda driver: 0, raising=False)
+    binary = b"\x7fELF-driver-cache-fixture"
+    kwargs = {
+        "cubin_bytes": binary, "cubin_sha256": hashlib.sha256(binary).hexdigest(),
+        "metadata": {"name": "cache_fixture"}, "params": (), "pointer_alignments": {},
+    }
+    for _ in range(2):
+        library = _FakeCudaLib()
+        driver = DirectCudaDriver(library)
+        for _ in range(2):
+            assert DirectCudaCompiledKernel(driver=driver, **kwargs).run.function
+        assert len(library.loaded_functions) == 1
 
 
 class _BlockTritonImports:

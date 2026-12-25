@@ -148,9 +148,16 @@ def _pack_gguf_host_staging(module, destination, directory, config, paths, table
     if embedding is not None:
         embedding.update(copy_spans([embedding]))
     for table in tables:
-        rows = table["shards"][-1]["row_end"]
-        span = copy_spans(table["shards"])
-        table["shards"] = [{**span, "row_end": rows}]
+        shards = table["shards"]
+        if any("weight_scale" in shard for shard in shards):
+            for shard in shards:
+                scale = shard.get("weight_scale")
+                shard.update(copy_spans([shard]))
+                if scale is not None:
+                    shard["weight_scale"] = {**scale, **copy_spans([scale])}
+        else:
+            span = copy_spans(shards)
+            table["shards"] = [{**span, "row_end": shards[-1]["row_end"]}]
     descriptor = _descriptor(config, sources, tables, embedding)
     _validate_descriptor(descriptor)
     verify_host_staging_abi(module, descriptor)
@@ -168,10 +175,8 @@ def pack_host_staging(module, checkpoint: CheckpointStorage, destination, *,
     directory.mkdir(parents=True, exist_ok=True)
     if module.metadata.get("host_table_storage") == "q8_0":
         return _pack_q8_0_host_staging(module, checkpoint, destination, directory, config, paths, tables, embedding)
-    # BF16 MR100 PLE tables reference byte spans in the same GGUF as device weights.
-    # Stage only those spans instead of duplicating the entire model in host_tables.
-    pack_spans = (module.metadata.get("target") == "iluvatar-mr100" and paths
-                  and all(path.suffix.lower() == ".gguf" for path in paths))
+    # GGUF host tables can share source files with the device weights.
+    pack_spans = all(path.suffix.lower() == ".gguf" for path in paths)
     if (pack_spans
             or (embedding is not None and (embedding.get("encoding") == "gguf" or "ggml_type" in embedding))
             or any(table.get("encoding") == "gguf" or "ggml_type" in table for table in tables)):
@@ -369,10 +374,17 @@ def verify_host_staging_abi(module, descriptor):
             or any(table.get("encoding") != "q8_0" for table in tables)
     ):
         raise ArtifactError("Q8_0 host table staging requires Q8_0 storage descriptors.")
-    if len(parameters) != 4 + 2 * len(tables) + (embedding is not None) or len(entry.outputs) != 5 + len(tables):
+    # The descriptor holds one token's rows; a fixed multi-token step stages one per token, and a
+    # verify step also takes T - 1 GDN states and updates and returns rollback PLE histories.
+    tokens = int(module.metadata.get("tokens_per_call", 1))
+    slots = int(module.metadata.get("rollback_slots", tokens - 1))
+    extra = len(entry.outputs) - 5 - len(tables) - slots - (len(tables) if slots else 0) - (tokens > 1)
+    if (len(parameters) != 4 + 2 * len(tables) + (embedding is not None) + slots + (slots > 0)
+            + 2 * bool(module.metadata.get("prefill_kept_rows"))
+            or extra not in ((0, 1) if tokens > 1 else (0,))):
         raise ArtifactError("Host staging table count does not match the entry ABI.")
     logits = logical_type(module.node_map[entry.outputs[0]].type)
-    expected_shape = (1, descriptor["vocab_size"])
+    expected_shape = (tokens if slots or tokens == 1 else 1, descriptor["vocab_size"])
     if (not isinstance(logits, TensorType)
             or tuple(dim.fixed_value if dim.is_fixed else None for dim in logits.shape) != expected_shape):
         raise ArtifactError("Host staging vocabulary does not match the entry logits shape.")
@@ -382,7 +394,7 @@ def verify_host_staging_abi(module, descriptor):
     def expected_row(dtype, shape):
         if shape[0] == 1 and dtype != DType.UINT8 and isinstance(ids, TensorType) and ids.rank == 1:
             return tensor_type(dtype, (ids.shape[0], *shape[1:]))
-        return tensor_type(dtype, shape)
+        return tensor_type(dtype, (tokens * shape[0], *shape[1:]))
 
     if embedding is not None:
         parameter = parameters[embedding["rows_parameter_index"]]

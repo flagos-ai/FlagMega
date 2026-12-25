@@ -13,6 +13,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from flagmega.abi.native.cpu_policy import CPU_EXECUTION_POLICY, CPU_WORKER_EXECUTION_POLICY
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
 from flagmega.abi.programs.schedule import describe_function_schedule
 from flagmega.artifacts import load_artifact, write_artifact, write_multi_bucket_artifact
@@ -49,6 +50,7 @@ from flagmega.runtime import load as load_runtime
 from flagmega.selection import emit_plan, load_plan, override_plan
 from flagmega.stages import stage_names
 from flagmega.targets import get_target, target_names
+from flagmega.weight_quantization import WEIGHT_QUANTIZATIONS
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -132,6 +134,18 @@ def _parser() -> argparse.ArgumentParser:
     compile_command.add_argument("--stop-after")
     compile_command.add_argument("--emit-executable", action="store_true")
     _codegen_option(compile_command, default_backend=None)
+    compile_command.add_argument(
+        "--execution-policy", choices=(CPU_EXECUTION_POLICY, CPU_WORKER_EXECUTION_POLICY),
+        help="cpu-aarch64 execution policy: emulated-grid/v1 (test oracle) or cpu-worker/v1 (OpenMP team)",
+    )
+    compile_command.add_argument(
+        "--worker-count", type=int,
+        help="cpu-worker/v1 team size (1..1024); omitted defaults to one worker per host core",
+    )
+    compile_command.add_argument(
+        "--weight-quantization", choices=WEIGHT_QUANTIZATIONS,
+        help="cpu-aarch64 weight storage: bf16 (default) or int8 (requires cpu-worker/v1 and the C++ backend)",
+    )
     compile_command.add_argument(
         "--checkpoint-integrity-report",
         help="Completed local checkpoint SHA-256 audit to reuse for unchanged source files",
@@ -244,6 +258,10 @@ def _parser() -> argparse.ArgumentParser:
     artifact_export_serve.add_argument("--output", required=True, help="Output directory for minimal serve artifact")
     artifact_export_serve.add_argument("--device", default="cuda:0", help="Target accelerator device (default: cuda:0)")
     artifact_export_serve.add_argument(
+        "--prefill-artifact", action="append", default=[],
+        help="Optional fixed-token C++ prefill chunk artifact directory with shared leading weights (repeatable)",
+    )
+    artifact_export_serve.add_argument(
         "--precompile-cubins", action="store_true",
         help="Capture direct-launch cubins on --device before exporting if not already present",
     )
@@ -319,6 +337,10 @@ def _parser() -> argparse.ArgumentParser:
         "--device", default="cuda:0", help="Accelerator device for precompiling cubins if needed (default: cuda:0)",
     )
     artifact_publish.add_argument(
+        "--prefill-artifact", action="append", default=[],
+        help="Optional fixed-token C++ prefill chunk artifact directory with shared leading weights (repeatable)",
+    )
+    artifact_publish.add_argument(
         "--dry-run", action="store_true", help="Export and verify locally without uploading to the Hub",
     )
     _json_option(artifact_publish)
@@ -385,6 +407,10 @@ def _import_options(parser: argparse.ArgumentParser) -> None:
     buckets.add_argument("--no-shape-bucket", action="store_true", help="Compile the full bounded dynamic interval")
     parser.add_argument("--max-num-seqs", type=int, help="Maximum active sequences and selected logits rows")
     parser.add_argument("--max-batched-tokens", type=int, help="Upper bound on the total input tokens in one call")
+    parser.add_argument("--fixed-tokens", type=int, help="Fixed tokens per call for static decode/verify/prefill")
+    parser.add_argument("--context-tokens", type=int, help="KV cache capacity in tokens for model import")
+    parser.add_argument("--qsa-query-block", type=int,
+                        help="Opt-in QSA query block size for shared sparse-attention selection")
     parser.add_argument("--entry", help="Select a named function from the imported module")
     parser.add_argument(
         "--in-place-gguf",
@@ -458,6 +484,9 @@ def _options(args: argparse.Namespace, module: IRModule | None = None) -> Compil
             getattr(args, "shape_bucket_segment", None) if module is None else _bucket_index(args, module)
         ),
         require_adapter_free=args.require_adapter_free,
+        execution_policy=getattr(args, "execution_policy", None),
+        worker_count=getattr(args, "worker_count", None),
+        weight_quantization=getattr(args, "weight_quantization", None),
     )
 
 
@@ -622,6 +651,12 @@ def _import_from_args(args: argparse.Namespace) -> IRModule:
                    max_num_seqs=args.max_num_seqs, max_batched_tokens=args.max_batched_tokens,
                    enable_shape_bucket=not args.no_shape_bucket, entry=args.entry,
                    **_read_import_buckets(args.buckets))
+    if args.fixed_tokens is not None:
+        options["num_tokens"] = args.fixed_tokens
+    if args.context_tokens is not None:
+        options["context_tokens"] = args.context_tokens
+    if args.qsa_query_block is not None:
+        options["qsa_query_block"] = args.qsa_query_block
     if getattr(args, "in_place_gguf", False):
         options["in_place_gguf"] = True
     if args.full_model:
@@ -688,8 +723,12 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
     source = _import_from_args(args) if from_model else load_module(args.input)
     if args.command == "compile" and not from_model:
         source = select_entry(source, args.entry)
-        if args.max_batched_tokens is not None or args.max_num_seqs is not None or args.buckets is not None:
-            raise IRSchemaError("Set token bounds and bucket ranges when importing the checkpoint.")
+        if any(value is not None for value in (
+            args.max_batched_tokens, args.max_num_seqs, args.buckets,
+            args.fixed_tokens, args.context_tokens, args.qsa_query_block,
+        )):
+            raise IRSchemaError("Set token bounds, bucket ranges, KV context, and QSA query blocks "
+                                "when importing the checkpoint.")
         if args.no_shape_bucket:
             declaration = shape_bucket_declaration(source)
             if BINDING_KEY in source.metadata:
@@ -924,7 +963,9 @@ def _handle_artifact_export_serve(args: argparse.Namespace) -> dict[str, Any]:
         src_manifest = read_artifact_manifest(src)
         if str(src_manifest.get("codegen_backend") or "triton") != "cpp":
             precompile_artifact_cubins(src, device=args.device, trust_verified=bool(args.fast_load))
-    hex_kwargs: dict[str, Any] = {}
+    export_kwargs: dict[str, Any] = {}
+    if args.prefill_artifact:
+        export_kwargs["prefill_artifacts"] = tuple(args.prefill_artifact)
     for attr, key in (
         ("hardware", "hardware"),
         ("quantization", "quantization"),
@@ -935,11 +976,11 @@ def _handle_artifact_export_serve(args: argparse.Namespace) -> dict[str, Any]:
     ):
         value = getattr(args, attr, None)
         if value is not None:
-            hex_kwargs[key] = value
+            export_kwargs[key] = value
     if not bool(getattr(args, "hardlink_gguf", True)):
-        hex_kwargs["hardlink_gguf"] = False
+        export_kwargs["hardlink_gguf"] = False
     result = export_serve_artifact(
-        src, args.output, device=args.device, verify=True, trust_verified=bool(args.fast_load), **hex_kwargs,
+        src, args.output, device=args.device, verify=True, trust_verified=bool(args.fast_load), **export_kwargs,
     )
     return _ok("artifact.export-serve", **result.to_dict())
 
@@ -992,26 +1033,28 @@ def _handle_artifact_publish(args: argparse.Namespace) -> dict[str, Any]:
     token = args.token
     if not token and args.token_file:
         token = Path(args.token_file).expanduser().read_text(encoding="utf-8").strip()
-    result = publish_artifact_to_hub(
-        args.path,
-        repo_id=args.repo,
-        hardware=args.hardware,
-        quantization=args.quantization,
-        model_name=args.model_name,
-        branch=args.branch,
-        checkpoint=args.checkpoint,
-        tokenizer_repo=args.tokenizer_repo,
-        min_vram_gb=args.min_vram_gb,
-        flagtree_ref=args.flagtree_ref,
-        private=bool(args.private),
-        endpoint=args.endpoint,
-        token=token,
-        staging_dir=args.staging_dir,
-        num_workers=int(args.workers),
-        verify=True,
-        device=args.device,
-        dry_run=bool(args.dry_run),
-    )
+    publish_kwargs: dict[str, Any] = {
+        "repo_id": args.repo,
+        "hardware": args.hardware,
+        "quantization": args.quantization,
+        "model_name": args.model_name,
+        "branch": args.branch,
+        "checkpoint": args.checkpoint,
+        "tokenizer_repo": args.tokenizer_repo,
+        "min_vram_gb": args.min_vram_gb,
+        "flagtree_ref": args.flagtree_ref,
+        "private": bool(args.private),
+        "endpoint": args.endpoint,
+        "token": token,
+        "staging_dir": args.staging_dir,
+        "num_workers": int(args.workers),
+        "verify": True,
+        "device": args.device,
+        "dry_run": bool(args.dry_run),
+    }
+    if args.prefill_artifact:
+        publish_kwargs["prefill_artifacts"] = tuple(args.prefill_artifact)
+    result = publish_artifact_to_hub(args.path, **publish_kwargs)
     return _ok("artifact.publish", **result.to_dict())
 
 
@@ -1078,6 +1121,23 @@ def _run_raw_tir_artifact(runtime, inputs, torch):
                  if argument.get("role") == "result")
 
 
+def _initialize_gcu_device(torch):
+    """Import torch_gcu before ``artifact run`` deserializes inputs to GCU.
+
+    The runtime HAL runs ``prepare_process_environment`` after the artifact is
+    loaded, while the CLI loads its ``--input`` tensors first.  Import the
+    extension here so ``torch.load(map_location="gcu:N")`` has the GCU device
+    registration/serialization hooks, and apply the same int64 default the
+    HAL uses before the import.
+    """
+    from flagmega.runtime.core.device_backend import initialize_gcu_runtime
+
+    try:
+        return initialize_gcu_runtime(torch)
+    except ImportError as error:
+        raise RuntimeContractError("Running a GCU artifact requires torch_gcu.") from error
+
+
 def _artifact_run_device(requested: str, torch) -> str:
     """Resolve the default accelerator device to each torchrun worker's local rank."""
     import os
@@ -1090,6 +1150,8 @@ def _artifact_run_device(requested: str, torch) -> str:
             namespace = device_namespace(torch, requested)
         except ImportError as error:
             raise RuntimeContractError("Running an NPU artifact requires torch_npu.") from error
+    elif kind == "gcu":
+        namespace = _initialize_gcu_device(torch)
     elif kind == "cuda":
         namespace = torch.cuda
     else:
@@ -1105,6 +1167,10 @@ def _artifact_run_device(requested: str, torch) -> str:
         raise RuntimeContractError(
             f"LOCAL_RANK must be an integer, got {local_rank!r}."
         ) from error
+    if namespace is None:
+        raise RuntimeContractError(
+            f"Running a {kind.upper()} artifact requires torch_{kind}."
+        )
     count = int(namespace.device_count())
     if index < 0 or index >= count:
         raise RuntimeContractError(

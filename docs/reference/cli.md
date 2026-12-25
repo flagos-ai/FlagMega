@@ -87,9 +87,17 @@ Codegen options:
 
 | Option | Meaning |
 | --- | --- |
-| `--codegen-backend {triton,cpp}` | Selects the backend for backend-specific passes and proposals, and for executable source when emitted. On `compile`, `resume`, and `replay`, ESP32-P4 and Hexagon (`hexagon-v73`, `hexagon-v81`) default to `cpp` and other built-in targets default to `triton`. On `stage`, omitting the flag leaves `codegen_backend` unset (`None`) and preserves target-defined stage defaults. |
+| `--codegen-backend {triton,cpp}` | Selects the backend for backend-specific passes and proposals, and for executable source when emitted. On `compile`, `resume`, and `replay`, ESP32-P4, `cpu-aarch64`, and Hexagon (`hexagon-v73`, `hexagon-v81`) default to `cpp` and other built-in targets default to `triton`. On `stage`, omitting the flag leaves `codegen_backend` unset (`None`) and preserves target-defined stage defaults. |
 | `--cpp-operator-profile {...}` | Separate eager diagnostic timestamps that are ineligible for ordinary timing. Available on `compile`, `resume`, and `replay` for supported GPU C++ targets. The ESP32-P4 example captures operator times through its board runner. |
 | `--cpp-max-registers N` | Optional NVIDIA C++ register limit per thread (1–255) when emitting an executable on `compile`, `resume`, or `replay`. |
+
+CPU execution options (`compile` only, `cpu-aarch64` target):
+
+| Option | Meaning |
+| --- | --- |
+| `--execution-policy {emulated-grid/v1,cpu-worker/v1}` | CPU execution policy. `cpu-worker/v1` (the default) runs an OpenMP worker team; `emulated-grid/v1` keeps the emulated CTA as the test oracle. |
+| `--worker-count N` | `cpu-worker/v1` team size (1–1024). Omitted defaults to one worker per host core. Requires `--execution-policy cpu-worker/v1`. |
+| `--weight-quantization {bf16,int8}` | Weight storage. `bf16` is the default; `int8` is weight-only symmetric per-row int8 and requires `cpu-worker/v1` and the C++ backend. |
 
 ## verify
 
@@ -143,6 +151,7 @@ with `stage --decisions`.
 flagmega import --model PATH [--revision REV] [--numerical-profile NAME]
   [--layer N | --full-model] [--entry NAME] [--bucket ID]
   [--buckets RANGES | --no-shape-bucket] [--max-batched-tokens N] [--max-num-seqs N]
+  [--fixed-tokens N] [--context-tokens N] [--qsa-query-block N]
   [--in-place-gguf] --output FILE.py [--json]
 ```
 
@@ -154,6 +163,9 @@ flagmega import --model PATH [--revision REV] [--numerical-profile NAME]
 | `--no-shape-bucket` | off | Keep the full bounded dynamic interval. |
 | `--max-batched-tokens N` | 2048 for text decoders | Bound total input tokens in one call. A range list supplies its upper bound when this option is omitted. |
 | `--max-num-seqs N` | 64 for text decoders | Bound active sequences and selected logits rows. |
+| `--fixed-tokens N` | unset | Fixed tokens per call for static decode, speculative verify, or fixed-chunk prefill imports (`qwen4_moe` only; must fit in the KV cache). |
+| `--context-tokens N` | Model default | KV cache capacity in tokens (`qwen4_moe` only; must be a positive multiple of the KV block size, 256). |
+| `--qsa-query-block N` | 1 (exact per-row) | Opt-in QSA query block size for shared sparse-attention selection on prefill chunks (`qwen4_moe` only; must divide `--fixed-tokens`). |
 | `--entry NAME` | Model default | Select a named entry in a multi-entry module. |
 | `--bucket ID` | Declaration default | Record a single bucket selection by id or zero-based index. |
 | `--numerical-profile` | `nncase` | Import contract; recorded in metadata. |
@@ -181,10 +193,12 @@ For example, `nvidia-sm90` can form DSA attention with the backend unset. An exp
 flagmega compile (--model PATH | --input FILE.py) --output DIR \
   [--full-model | --layer N] [--entry NAME] [--bucket ID]
   [--buckets RANGES | --no-shape-bucket] [--max-batched-tokens N] [--max-num-seqs N]
+  [--fixed-tokens N] [--context-tokens N] [--qsa-query-block N]
   [--numerical-profile NAME] [--revision REV] [--in-place-gguf]
   [--checkpoint PATH] [--stop-after BOUNDARY] [--emit-executable]
   [--dump-stages all|none|STAGE,...]
   [--checkpoint-integrity-report FILE] [--rdata-cache-dir DIR | --no-rdata-cache]
+  [--execution-policy POLICY] [--worker-count N] [--weight-quantization MODE]
   [codegen options] [compiler options]
 ```
 
@@ -201,9 +215,15 @@ flagmega compile (--model PATH | --input FILE.py) --output DIR \
 | `--numerical-profile` | With `--input`, must match the saved IR. |
 | `--bucket ID` | Refine one bucket by id or index. Also available on `stage`, `resume`, and `replay`. |
 | `--entry NAME` | Select a named entry when compiling a model or imported IR. |
+| `--execution-policy POLICY` | `cpu-aarch64` execution policy (`emulated-grid/v1` or `cpu-worker/v1`); see [CPU execution options](#shared-compiler-options). |
+| `--worker-count N` | `cpu-worker/v1` team size (1–1024); defaults to one worker per host core. |
+| `--weight-quantization MODE` | `cpu-aarch64` weight storage (`bf16` or `int8`); `int8` requires `cpu-worker/v1` and the C++ backend. |
 
 An executable compile with multiple enabled buckets emits `flagmega.artifact/v3`. Select one
 bucket or disable bucketing to emit a single package.
+
+Set `--fixed-tokens`, `--context-tokens`, and `--qsa-query-block` during `import` or
+`compile --model`. `compile --input` gets these settings from the saved IR.
 
 When `--input` is used with `--emit-executable`, a `--checkpoint` is required if the plan has
 read-only data.
@@ -248,7 +268,8 @@ or running cold JIT compilation.
 ## artifact export-serve
 
 ```sh
-flagmega artifact export-serve PATH --output DIR [--precompile-cubins] [--device cuda:0] [--fast-load] \
+flagmega artifact export-serve PATH --output DIR [--prefill-artifact DIR ...] \
+  [--precompile-cubins] [--device cuda:0] [--fast-load] \
   [--hardware SKU] [--quantization DTYPE] [--gguf FILE] [--gguf-sha256 HEX] \
   [--model-family NAME] [--parameter-size SIZE] [--hardlink-gguf | --no-hardlink-gguf] [--json]
 ```
@@ -256,10 +277,14 @@ flagmega artifact export-serve PATH --output DIR [--precompile-cubins] [--device
 Exports a minimal serve-only binary artifact containing only runtime-required files:
 
 - For a compiled FlagMega artifact (`artifact.json`), emits `flagmega.serve-artifact/v1` with a compact
-  `artifact.json`, a single flat dense `assets/rdata.bin` (with all `assets/sources/` tensors baked in),
-  packed expert banks and host staging tables, and the 2-file `assets/cubins/` bundle. Compilation-only
-  files (`programs/*.py`, `buckets/*/ir/final.py`, `final.script`, `*_abi.json`, `assets/sources/`) are
+  `artifact.json`, a flat dense `assets/rdata.bin` with all source tensors baked in, and any
+  required packed expert banks and host staging tables. Triton uses the 2-file `assets/cubins/`
+  bundle, and C++ uses its compiled shared libraries. Compilation-only files (`programs/*.py`, `buckets/*/ir/final.py`, `final.script`, `*_abi.json`, `assets/sources/`) are
   stripped and every remaining binary file is SHA-256 verified.
+  Host-staged C++ builds can bundle fixed-token programs with repeated `--prefill-artifact DIR`.
+  The bundle shares `assets/rdata_leading.bin` and stores each program's `rdata_tail.bin`
+  and shared library separately. Passing an existing C++ bundle as `PATH` extends it with
+  additional prefill buckets.
 - For an unpacked Hexagon `ggml-flagos` runtime bundle (`release.json` without `artifact.json`), emits
   `flagmega.hexagon-ggml-serve/v1` with `artifact.json` and `assets/` layout. Derives and validates KV
   context length, `kv_layout=llama`, target, and `block_count` across all compiled
@@ -288,16 +313,18 @@ each freshly rendered part artifact before removing temporary `rdata.bin` copies
 ```sh
 flagmega artifact publish PATH --repo OWNER/REPO --hardware SKU --quantization DTYPE
   [--model-name NAME] [--branch BRANCH] [--checkpoint DIR] [--tokenizer-repo REPO]
-  [--min-vram-gb GB] [--flagtree-ref SHA] [--private | --no-private]
-  [--endpoint URL] [--token TOKEN | --token-file FILE] [--staging-dir DIR]
-  [--workers N] [--device cuda:0] [--dry-run] [--json]
+  [--prefill-artifact DIR ...] [--min-vram-gb GB] [--flagtree-ref SHA]
+  [--private | --no-private] [--endpoint URL] [--token TOKEN | --token-file FILE]
+  [--staging-dir DIR] [--workers N] [--device cuda:0] [--dry-run] [--json]
 ```
 
-Exports a precompiled minimal serve-only binary artifact (`flagmega.serve-artifact/v1`,
-precompiling cubins on `--device` if not already present), verifies every file's SHA-256,
-pushes only the minimal binary files to the variant branch (`<hardware>-<quantization>`
-by default) in branch-per-variant layout, and updates `flagmega-hub.json` and `README.md`
-on `main`. Defaults to `--private`.
+Publishes a `flagmega.serve-artifact/v1` bundle or an exported
+`flagmega.hexagon-ggml-serve/v1` artifact. Verifies every file's SHA-256, uploads the runtime
+files to the variant branch (`<hardware>-<quantization>` by default), and updates
+`flagmega-hub.json` and `README.md` on `main`. A compiled FlagMega artifact is exported
+during publication. Triton cubins are precompiled on `--device` when needed. For compiled
+C++ artifacts and C++ serve bundles, repeat `--prefill-artifact DIR` to add fixed-token
+prefill programs alongside the `T=1` decode program. Defaults to `--private`.
 
 ## artifact refresh-codegen
 

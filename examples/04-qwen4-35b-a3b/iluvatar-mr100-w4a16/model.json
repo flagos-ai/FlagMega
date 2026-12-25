@@ -19,19 +19,19 @@
   },
   "backend": "triton",
   "performance": {
-    "metric": "Warm median B=1 decode throughput",
+    "metric": "Historical warm median B=1 decode throughput",
     "value": "74.33",
     "unit": "tokens/s",
     "boundary": "Host-visible CUDA-Graph greedy decode on 4096-1 (4096 prompt tokens + 1024 output tokens = 1023 decode intervals, --ignore-eos), warm median over runs 1-3 using the 14-library pure-Jinja MMA bundle.",
     "flagtree_ref": "0.7.1a2+iluvatar3.6",
     "workload": "4096+1024 (B=1)",
     "baseline": null,
-    "note": "Runner snapshot `96e89f5`. The shorter non-MMA cold smoke and older measurements are listed separately in the README."
+    "note": "Runner snapshot `96e89f5`. The optional MMA binding has a separate artifact identity. The shorter default smoke is reported in the README."
   },
   "commands": {
     "setup": "mkdir -p \"$OUT_DIR\"\nexport FLAGMEGA_QKV_PIPELINE=0 FLAGMEGA_QWEN4_MAX_CONTEXT=5120\nexport FLAGMEGA_AD_SOLVE_WORKERS=8 SOLVE_PROCESSOR_COUNT=8",
     "compile": "flagmega compile --model \"$MODEL\" --full-model --buckets 1,2-2048 \\\n  --target iluvatar-mr100 --placement x=1/b --codegen-backend triton --emit-executable --no-rdata-cache \\\n  --output \"$ARTIFACT\" --json\nflagmega artifact verify \"$ARTIFACT\" --json",
-    "run": "bash examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/build_mr100.sh --tuned \"$OUT_DIR/tuned.so\"\npython examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/build_mr100_mma.py --out-dir \"$OUT_DIR\"\npython examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/pack_compact_w8a16.py \\\n  --model-dir \"$MODEL_SAFETENSORS\" --artifact \"$ARTIFACT\" --out-dir \"$OUT_DIR\"\npython examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py \\\n  --artifact \"$ARTIFACT\" --ids-file \"$IDS_4096\" \\\n  --max-new-tokens 1024 --ignore-eos --repeat 4 \\\n  --mr100-tuned-lib \"$OUT_DIR/tuned.so\" \\\n  --mr100-extra-libs-dir \"$OUT_DIR\" --mr100-mma"
+    "run": "python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py \\\n  --artifact \"$ARTIFACT\" --tokenizer \"$TOKENIZER\" \\\n  --prompt 'What is FlagMega?' --max-new-tokens 16 --check-prefill"
   },
   "figures": [
     "figures/mr100-qwen4-throughput.svg"

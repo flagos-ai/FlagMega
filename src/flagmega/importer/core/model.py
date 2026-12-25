@@ -128,16 +128,10 @@ def register_builtin_importers(registry: ModelImporterRegistry) -> None:
             "qwen3.5_moe",
             frozenset({"Qwen3_5MoeForConditionalGeneration", "Qwen3_5MoeForCausalLM"}),
             frozenset({"qwen3_5_moe", "qwen3_5_moe_text"}),
-            lambda source, layer, revision, **options: (
-                _import_ggml_decoder_layer(source, layer, revision)
-                if _is_in_place_gguf(source)
-                else Qwen35MoeImporter(source, layer=layer, revision=revision, **options).import_module()
-            ),
-            lambda source, revision, **options: (
-                _import_ggml_decoder_model(source, revision)
-                if _is_in_place_gguf(source)
-                else Qwen35MoeImporter(source, revision=revision, **options).import_module()
-            ),
+            lambda source, layer, revision, *, batch, **options: _import_qwen35_moe(
+                source, layer, revision, batch=batch, **options),
+            lambda source, revision, *, batch, **options: _import_qwen35_moe(
+                source, None, revision, batch=batch, **options),
             numerical_profiles={VLLM_AE10_INDUCTOR_LEVEL3: apply_qwen35_moe_vllm_profile},
         ))
     registry.register(ModelImporterSpec(
@@ -155,23 +149,66 @@ def register_builtin_importers(registry: ModelImporterRegistry) -> None:
         lambda source, layer, revision, **options: (
             _import_qwen4_exp_layer(source, layer, revision)
             if _is_in_place_gguf(source)
-            else Qwen4MoeImporter(source, layer=layer, revision=revision).import_module()
+            else Qwen4MoeImporter(
+                source, layer=layer, revision=revision,
+                context_tokens=options.get("context_tokens"),
+                num_tokens=options.get("num_tokens", 1),
+                qsa_query_block=options.get("qsa_query_block", 1),
+            ).import_module()
         ),
         lambda source, revision, **options: (
             _import_qwen4_exp_model(source, revision)
             if _is_in_place_gguf(source)
             else Qwen4MoeImporter(
                 source, revision=revision, buckets=options.get("buckets"),
+                context_tokens=options.get("context_tokens"),
+                num_tokens=options.get("num_tokens", 1),
+                qsa_query_block=options.get("qsa_query_block", 1),
                 cuda_graph_decode=options.get("cuda_graph_decode", True),
             ).import_module()
         ),
     ))
+
+    registry.register(
+        ModelImporterSpec(
+            "qwen4",
+            frozenset({"Qwen4ForConditionalGeneration"}),
+            frozenset({"qwen4"}),
+            lambda source, layer, revision, *, batch, **options: _import_qwen4(
+                source, layer, revision, **options),
+            lambda source, revision, *, batch, **options: _import_qwen4(
+                source, None, revision, **options),
+        ))
 
 
 def _import_qwen35_layer(source: Checkpoint, layer: int, revision: str | None, *, batch: RaggedBatch) -> IRModule:
     if layer != 0:
         raise ImporterError("Qwen3.5/Qwen3.8 single-layer import currently supports only layer 0.")
     return Qwen35Layer0Importer(source, revision=revision, batch=batch).import_module()
+
+
+def _import_qwen35_moe(source: Checkpoint, layer: int | None, revision: str | None, *,
+                       batch: RaggedBatch, **options) -> IRModule:
+    if _is_in_place_gguf(source):
+        return (_import_ggml_decoder_model(source, revision) if layer is None
+                else _import_ggml_decoder_layer(source, layer, revision))
+    if source.config.get("quantization_config", {}).get("quant_method") == "gguf":
+        from flagmega.importer.models.qwen3_5.gguf import Qwen35MoeGgufImporter
+
+        if options.get("execution_phase", "decode") != "decode":
+            raise ImporterError("GGUF Qwen3.5 MoE decode currently supports only the decode-1 execution phase.")
+        return Qwen35MoeGgufImporter(source, layer=layer, revision=revision, **options).import_module()
+    return Qwen35MoeImporter(source, layer=layer, revision=revision, batch=batch, **options).import_module()
+
+
+def _import_qwen4(source: Checkpoint, layer: int | None, revision: str | None, **options) -> IRModule:
+    if layer is not None:
+        raise ImporterError("Qwen4 imports the full model only; HC/PLE depend on the complete stream.")
+    if source.config.get("quantization_config", {}).get("quant_method") != "gguf":
+        raise ImporterError("Qwen4 currently requires a native GGUF checkpoint.")
+    from flagmega.importer.models.qwen4.gguf import Qwen4GgufImporter
+
+    return Qwen4GgufImporter(source, layer=None, revision=revision, **options).import_module()
 
 
 register_builtin_importers(importer_registry)
@@ -189,11 +226,15 @@ def import_model_layer(
     buckets: Sequence[tuple[str, int, int]] | None = None,
     enable_shape_bucket: bool = True,
     entry: str | None = None,
+    context_tokens: int | None = None,
+    num_tokens: int = 1,
+    qsa_query_block: int = 1,
     in_place_gguf: bool = False,
 ) -> IRModule:
     """Import one layer after resolving the architecture from the checkpoint."""
     return _import(checkpoint, layer, revision, numerical_profile, max_batched_tokens, max_num_seqs,
-                   shape_bucket, buckets, enable_shape_bucket, entry, True, in_place_gguf)
+                   shape_bucket, buckets, enable_shape_bucket, entry, True, in_place_gguf,
+                   context_tokens=context_tokens, num_tokens=num_tokens, qsa_query_block=qsa_query_block)
 
 
 def import_model(
@@ -207,17 +248,21 @@ def import_model(
     buckets: Sequence[tuple[str, int, int]] | None = None,
     enable_shape_bucket: bool = True,
     entry: str | None = None,
+    context_tokens: int | None = None,
+    num_tokens: int = 1,
+    qsa_query_block: int = 1,
     cuda_graph_decode: bool = True,
     in_place_gguf: bool = False,
 ) -> IRModule:
     """Import a complete supported model after architecture dispatch."""
     return _import(checkpoint, None, revision, numerical_profile, max_batched_tokens, max_num_seqs,
-                   shape_bucket, buckets, enable_shape_bucket, entry, cuda_graph_decode, in_place_gguf)
+                   shape_bucket, buckets, enable_shape_bucket, entry, cuda_graph_decode, in_place_gguf,
+                   context_tokens=context_tokens, num_tokens=num_tokens, qsa_query_block=qsa_query_block)
 
 
 def _import(
     checkpoint, layer, revision, profile, token_limit, seq_limit, shape_bucket, buckets, enable, entry,
-    cuda_graph_decode=True, in_place_gguf=False,
+    cuda_graph_decode=True, in_place_gguf=False, *, context_tokens=None, num_tokens=1, qsa_query_block=1,
 ):
     source = (
         checkpoint_from_path(checkpoint, in_place_gguf=in_place_gguf)
@@ -240,12 +285,19 @@ def _import(
         seq_limit = variables.get("num_seqs", {}).get("max")
     batch = RaggedBatch(RaggedBatch.max_batched_tokens if token_limit is None else token_limit,
                        RaggedBatch.max_num_seqs if seq_limit is None else seq_limit)
+    if spec.name != "qwen4_moe" and (context_tokens is not None or num_tokens != 1 or qsa_query_block != 1):
+        raise ImporterError(f"Importer {spec.name!r} does not accept context_tokens, num_tokens, or qsa_query_block.")
+    extra = ({"context_tokens": context_tokens, "num_tokens": num_tokens, "qsa_query_block": qsa_query_block}
+             if spec.name == "qwen4_moe" else {})
     if layer is None:
         assert spec.import_model is not None
-        options = {"buckets": buckets, "cuda_graph_decode": cuda_graph_decode} if spec.name == "qwen4_moe" else {}
+        options = (
+            {"buckets": buckets, "cuda_graph_decode": cuda_graph_decode, **extra}
+            if spec.name == "qwen4_moe" else {}
+        )
         module = spec.import_model(source, revision, batch=batch, **options)
     else:
-        module = spec.import_layer(source, layer, revision, batch=batch)
+        module = spec.import_layer(source, layer, revision, batch=batch, **extra)
     module = select_entry(module, entry)
     declaration = module.metadata.get("shape_bucket")
     if declaration is None and (token_limit is not None or seq_limit is not None or shape_bucket is not None):

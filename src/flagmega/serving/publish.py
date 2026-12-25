@@ -34,6 +34,7 @@ from flagmega.serving.serve_export import export_serve_artifact
 
 _TOKENIZER_FILES = (
     "config.json",
+    "genai_config.json",
     "generation_config.json",
     "tokenizer.json",
     "tokenizer_config.json",
@@ -255,6 +256,7 @@ def publish_artifact_to_hub(
     endpoint: str = "https://huggingface.co",
     token: str | None = None,
     staging_dir: str | Path | None = None,
+    prefill_artifacts: tuple[str | Path, ...] = (),
     num_workers: int = 8,
     verify: bool = True,
     device: str = "cuda:0",
@@ -270,6 +272,8 @@ def publish_artifact_to_hub(
     manifest = read_artifact_manifest(src)
     is_hexagon_src = is_hexagon_ggml_manifest(manifest)
     _check_quantization(manifest, quant_norm)
+    if is_hexagon_src and prefill_artifacts:
+        raise ArtifactError("--prefill-artifact requires a compiled C++ artifact or C++ serve bundle.")
     artifact_target = str(manifest.get("target") or "")
     if artifact_target and normalize_token(artifact_target) != normalize_token(profile.target):
         raise ArtifactError(
@@ -324,7 +328,7 @@ def publish_artifact_to_hub(
                 rdata_bytes=int(gguf_info.get("bytes") or 0),
                 artifact_schema=HEXAGON_GGML_SERVE_SCHEMA,
             )
-        elif is_minimal_src:
+        elif is_minimal_src and not prefill_artifacts:
             if verify:
                 verify_serve_artifact(src, verify_payloads=True, trust_verified=False)
             publish_dir = src
@@ -342,7 +346,12 @@ def publish_artifact_to_hub(
                 precompile_artifact_cubins(src, device=device, trust_verified=not verify)
             publish_dir = tmp_path / "serve-artifact"
             export_result = export_serve_artifact(
-                src, publish_dir, device=device, verify=verify, trust_verified=not verify,
+                src,
+                publish_dir,
+                prefill_artifacts=prefill_artifacts,
+                device=device,
+                verify=verify,
+                trust_verified=not verify,
             )
         expected_files = {
             item.relative_to(publish_dir).as_posix()

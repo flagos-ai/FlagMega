@@ -52,7 +52,6 @@ All commands below run from the repository root on an exclusive idle MR100 (`CUD
 ```bash
 set -euo pipefail
 : "${MODEL:?path to converted W4A16 model.gguf}"
-: "${MODEL_SAFETENSORS:?path to FlagRelease/Qwen4-35B-A3B-W4A16-iluvatar-FlagOS safetensors directory}"
 : "${ARTIFACT:?persistent output directory for dual-bucket artifact}"
 : "${OUT_DIR:?output directory outside the repository for compiled MR100 libraries}"
 
@@ -82,6 +81,7 @@ Use a separate build directory for capture so the tuned benchmark inputs stay un
 cp -a "$ARTIFACT" "$OUT_DIR/capture"
 flagmega artifact precompile-cubins "$OUT_DIR/capture" --device cuda:0 --json
 flagmega artifact export-serve "$OUT_DIR/capture" --output "$OUT_DIR/serve" --json
+flagmega artifact verify "$OUT_DIR/serve" --json
 ```
 
 The serve directory contains the root manifest, `assets/cubins/{manifest.json,kernels.bin}`,
@@ -89,18 +89,38 @@ The serve directory contains the root manifest, `assets/cubins/{manifest.json,ke
 The runtime reads the warp size from the cubin metadata and launches directly without
 Triton JIT. The optional tuned libraries below are separate from this export.
 
-### 2. Reproduce the inputs and build the native libraries
+### 2. Run the default numerical smoke check
 
-The opt-in runtime requires the current artifact manifest SHA-256
+Set `TOKENIZER` to the local tokenizer directory. The default path uses the
+artifact from step 1.
+
+```bash
+python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py \
+  --artifact "$ARTIFACT" --tokenizer "$TOKENIZER" \
+  --prompt 'What is FlagMega?' --max-new-tokens 16 --check-prefill
+```
+
+### 3. Build the optional MMA libraries and reproduce the paired runs
+
+The validated MMA binding requires artifact manifest SHA-256
 `9f75b2bbda98b8e2d7436d94ba2cf1b139a99984044bda2c5b9bbfeb96590322`.
-The decode launch contract now includes the per-sequence workspace plan.
-Recompile the artifact and repack the compact weights for this revision. A compiler or input change can produce a different manifest. In that case use the default path and validate a new binding before enabling MMA. The 14 MMA libraries use input and binary digests in `build_inputs.json`. The reference and tuned builds refuse to overwrite an existing output.
+Use the verified artifact from the
+[recorded compiler revision](https://github.com/kevinzs2048/FlagMega/tree/ebf33d4ec2c74f3a861a347f413e73bf09b73f7b)
+and the source checkpoint used to build it. Run `flagmega artifact verify` and
+compare `sha256sum "$ARTIFACT/artifact.json"` with the digest above before
+packing compact weights. Use the smoke check in step 2 for builds that produce
+a new manifest. Binding a new artifact requires validating its workspace plan,
+native call identities and compact weight layout on MR100.
+
+Set `MODEL_SAFETENSORS` to the original W4A16 safetensors directory.
+The 14 MMA libraries use input and binary digests in `build_inputs.json`.
+The reference and tuned builds refuse to overwrite an existing output.
 Start with a fresh output directory when upgrading. Keep `tuned.so.json` and
 `build_inputs.json` alongside the libraries. The MMA loader checks all 14
 library hashes and the tuned library receipt before loading native code.
 These checks detect corruption in a trusted local build. Only use trusted
 artifacts and libraries. The compact image has its own SHA-256 and W8A16
-group-128 metadata. The example is source-only and publishes no serving package.
+group-128 metadata. The default W4A16 export has a separate serving format.
 
 Restore the exact prompt token sequences from the recorded runs. The checks below use an absolute `OUT_DIR` and a local `TOKENIZER` for the text smoke test.
 
@@ -143,8 +163,7 @@ kind. Fallback launches bind a second set of workspace views and scratch
 before graph capture. Both sequences share compiled kernels and read-only
 weights. The runner requires exclusive use of the backend's stream and
 staging resources. The adapter still checks the specific model layout,
-call identities and manifest digest in `bindings.json`. Recompile older
-artifacts to obtain the plan and repack the compact weights.
+call identities and manifest digest in `bindings.json`.
 
 Only full 2,048-token chunks use packed native prefill. Smaller prompts and
 the remaining tokens of a longer prompt use the compatible single-token decode
@@ -175,14 +194,6 @@ python tests/mr100/check_route_precision.py --lib-dir "$OUT_DIR"
 ```
 
 ## Run Commands
-
-### Smoke Check (Finite Logits + Prefill Parity)
-
-```bash
-python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py \
-  --artifact "$ARTIFACT" --tokenizer "$TOKENIZER" \
-  --prompt 'What is FlagMega?' --max-new-tokens 16 --check-prefill
-```
 
 ### Other recorded workloads
 
@@ -220,7 +231,7 @@ Without `--ref-dir`, the runner checks finite logits and records the tokens.
 Keep reports outside artifact, tokenizer and reference directories. Use a
 `.jsonl` filename inside the library directory.
 
-## Measured Performance on MR100 (`4096+1024`)
+## Historical Performance on MR100 (`4096+1024`)
 
 - **Boundary** — Host-visible CUDA-Graph greedy decode on 4096-1 (4096 prompt tokens + 1024 output tokens = 1023 decode intervals, --ignore-eos), warm median over runs 1-3 using the 14-library pure-Jinja MMA bundle.
 - **Runner snapshot** — `96e89f5` for the 4096+1024 runs. The legacy strict-flag and default smoke results come from the earlier handoff snapshot `1d26ca0`. No matched comparison is available for the 16-token cold smoke.
