@@ -3,11 +3,15 @@
 """Regression checks for pyproject.toml Python version and platform dependency markers."""
 
 from pathlib import Path
-import tomllib
 
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 import pytest
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
