@@ -249,7 +249,8 @@ def test_streaming_splitter_preserves_bare_pipe_and_stops_on_all_control_tokens(
     for state_raw, starts_in_thinking, expected_kind, expected_text in (
         (f"visible <| ok{ctrl}leaked", False, "text", "visible <| ok"),
         (f"still thinking <| ok{ctrl}leaked", True, "thinking", "still thinking <| ok"),
-        (f"before<tool_call>partial{ctrl}</tool_call>leaked", False, "text", "before"),
+        (f"before<tool_call><function=foo><parameter=x>partial{ctrl}</tool_call>leaked", False, "text", "before"),
+        (f"before<tool_call>partial{ctrl}</tool_call>leaked", False, "text", "before<tool_call>partial"),
         (f"{ctrl}leaked", True, "thinking", ""),
         (f"<think{ctrl}leaked", True, "thinking", "<think"),
     ):
@@ -268,10 +269,15 @@ def test_streaming_splitter_preserves_bare_pipe_and_stops_on_all_control_tokens(
             assert "leaked" not in chunk
 
     # Control-truncated unclosed <tool_call> matches streaming and batch parity.
-    truncated = f"before<tool_call>partial{ctrl}</tool_call>leaked"
+    truncated = f"before<tool_call><function=foo><parameter=x>partial{ctrl}</tool_call>leaked"
     parsed_trunc = parse_assistant_output(truncated, starts_in_thinking=False)
     assert parsed_trunc.content == "before"
     assert parsed_trunc.tool_calls == ()
+
+    literal_before_ctrl = f"before<tool_call>partial{ctrl}</tool_call>leaked"
+    parsed_lit = parse_assistant_output(literal_before_ctrl, starts_in_thinking=False)
+    assert parsed_lit.content == "before<tool_call>partial"
+    assert parsed_lit.tool_calls == ()
 
 
 def test_qwen_xml_tool_call_preserves_indentation_whitespace_and_blank_lines():
@@ -1060,6 +1066,215 @@ def test_xml_value_coercion_respects_declared_tool_parameter_schema():
     parsed_ov = parse_assistant_output(overflow_raw, starts_in_thinking=False, tools=tools)
     assert parsed_ov.tool_calls[0].arguments == {"threshold": " 1e999 "}
 
+    # Schema composition: allOf intersection, root $ref (chained/cyclic), number∩integer, and nullable allOf.
+    composed_tools = [
+        {
+            "name": "composed",
+            "input_schema": {
+                "$ref": "#/$defs/InputAlias",
+                "$defs": {
+                    "InputAlias": {"$ref": "#/$defs/InputObj"},
+                    "Count": {"type": "integer"},
+                    "Cycle": {"$ref": "#/$defs/Cycle"},
+                    "InputObj": {
+                        "type": "object",
+                        "allOf": [
+                            {
+                                "properties": {
+                                    "limit": {"type": "integer"},
+                                    "strict_str": {
+                                        "allOf": [{"type": ["string", "integer"]}, {"type": "string"}],
+                                    },
+                                    "narrowed_prop": {"type": ["string", "integer"]},
+                                    "num_and_int": {
+                                        "allOf": [{"type": "number"}, {"type": "integer"}],
+                                    },
+                                    "desc_and_int": {
+                                        "allOf": [{"description": "max items"}, {"type": "integer"}],
+                                    },
+                                    "contradiction": {
+                                        "allOf": [{"type": "string"}, {"type": "integer"}],
+                                    },
+                                    "nullable_ref": {
+                                        "allOf": [{"$ref": "#/$defs/Count"}],
+                                        "nullable": True,
+                                    },
+                                    "cycle_prop": {"$ref": "#/$defs/Cycle"},
+                                }
+                            },
+                            {"properties": {"narrowed_prop": {"type": "string"}}},
+                        ],
+                    },
+                },
+            },
+        },
+        {
+            "name": "cyclic_root",
+            "input_schema": {
+                "$ref": "#/$defs/Loop",
+                "$defs": {"Loop": {"$ref": "#/$defs/Loop"}},
+            },
+        },
+    ]
+    composed_raw = (
+        "<tool_call><function=composed>"
+        "<parameter=limit> 3 </parameter>"
+        "<parameter=strict_str>42</parameter>"
+        "<parameter=narrowed_prop>99</parameter>"
+        "<parameter=num_and_int> 7 </parameter>"
+        "<parameter=desc_and_int> 5 </parameter>"
+        "<parameter=contradiction>42</parameter>"
+        "<parameter=nullable_ref> null </parameter>"
+        "<parameter=cycle_prop>12</parameter>"
+        "</function></tool_call>"
+    )
+    parsed_comp = parse_assistant_output(composed_raw, starts_in_thinking=False, tools=composed_tools)
+    assert len(parsed_comp.tool_calls) == 1
+    assert parsed_comp.tool_calls[0].arguments == {
+        "limit": 3,
+        "strict_str": "42",
+        "narrowed_prop": "99",
+        "num_and_int": 7,
+        "desc_and_int": 5,
+        "contradiction": "42",
+        "nullable_ref": None,
+        "cycle_prop": 12,
+    }
+    assert type(parsed_comp.tool_calls[0].arguments["limit"]) is int
+    assert type(parsed_comp.tool_calls[0].arguments["strict_str"]) is str
+    assert type(parsed_comp.tool_calls[0].arguments["narrowed_prop"]) is str
+
+    # Non-integer float against allOf(number, integer) must not coerce to float.
+    float_raw = "<tool_call><function=composed><parameter=num_and_int> 3.5 </parameter></function></tool_call>"
+    parsed_flt = parse_assistant_output(float_raw, starts_in_thinking=False, tools=composed_tools)
+    assert parsed_flt.tool_calls[0].arguments == {"num_and_int": " 3.5 "}
+
+    # Cyclic root $ref must terminate cleanly without recursion errors.
+    cyc_raw = "<tool_call><function=cyclic_root><parameter=x>1</parameter></function></tool_call>"
+    parsed_cyc = parse_assistant_output(cyc_raw, starts_in_thinking=False, tools=composed_tools)
+    assert parsed_cyc.tool_calls[0].arguments == {"x": 1}
+
+
+def test_visible_text_preserves_literal_tool_call_opener_across_chunks_and_eof():
+    cases = (
+        (
+            "Use the literal `<tool_call>` marker here. This is the answer.",
+            "Use the literal `<tool_call>` marker here. This is the answer.",
+            (),
+        ),
+        (
+            "Use <tool_call>   marker after whitespace.",
+            "Use <tool_call>   marker after whitespace.",
+            (),
+        ),
+        (
+            "Use <tool_call><fun ction=not_a_call> still text",
+            "Use <tool_call><fun ction=not_a_call> still text",
+            (),
+        ),
+        (
+            "Trailing literal <tool_call>",
+            "Trailing literal <tool_call>",
+            (),
+        ),
+        (
+            "Trailing whitespace <tool_call>   ",
+            "Trailing whitespace <tool_call>",
+            (),
+        ),
+        (
+            "Trailing prefix <tool_call><func",
+            "Trailing prefix <tool_call><func",
+            (),
+        ),
+        (
+            "Literal <tool_call> before real <tool_call><function=ping><parameter=n>1</parameter></function></tool_call>",
+            "Literal <tool_call> before real",
+            (("ping", {"n": 1}),),
+        ),
+    )
+    for raw, expected_content, expected_tools in cases:
+        parsed = parse_assistant_output(raw, starts_in_thinking=False)
+        assert parsed.content == expected_content
+        assert tuple((c.name, c.arguments) for c in parsed.tool_calls) == expected_tools
+
+        # Verify 1-char-at-a-time streaming AND split right after "<tool_call>   ".
+        for chunk_mode in ("char", "ws_split"):
+            deltas: list[tuple[str, str]] = []
+            sp = StreamingOutputSplitter(lambda k, d, sink=deltas: sink.append((k, d)), starts_in_thinking=False)
+            if chunk_mode == "char":
+                for ch in raw:
+                    sp.feed(ch)
+            else:
+                marker = "<tool_call>   "
+                idx = raw.find(marker)
+                if idx != -1:
+                    sp.feed(raw[: idx + len(marker)])
+                    sp.feed(raw[idx + len(marker) :])
+                else:
+                    mid = len(raw) // 2
+                    sp.feed(raw[:mid])
+                    sp.feed(raw[mid:])
+            sp.finish()
+            assert "".join(d for k, d in deltas if k == "text").strip() == expected_content
+            assert tuple((c.name, c.arguments) for c in sp.parsed().tool_calls) == expected_tools
+
+
+def test_long_tool_call_scans_linearly_and_handles_split_delimiters(monkeypatch):
+    import flagmega.serving.protocol as proto
+
+    payload = "    line = 'x' * 64\n" * 4000  # ~80 KB Edit payload
+    chunk_size = 16
+    max_window_seen = 0
+    orig_find = proto._find_first_tag
+
+    def _recording_find(text, tags):
+        nonlocal max_window_seen
+        max_window_seen = max(max_window_seen, len(text))
+        return orig_find(text, tags)
+
+    monkeypatch.setattr(proto, "_find_first_tag", _recording_find)
+
+    for starts_in_thinking, prefix in ((False, "Edit:"), (True, "Plan:\n")):
+        raw = (
+            f"{prefix}<tool_call>\n<function=Edit>\n"
+            f"<parameter=new_string>\n{payload}\n</parameter>\n"
+            "</function>\n</tool_call>Done."
+        )
+        max_window_seen = 0
+        deltas: list[tuple[str, str]] = []
+        sp = StreamingOutputSplitter(
+            lambda k, d, sink=deltas: sink.append((k, d)),
+            starts_in_thinking=starts_in_thinking,
+        )
+        for i in range(0, len(raw), chunk_size):
+            sp.feed(raw[i : i + chunk_size])
+        sp.finish()
+        assert max_window_seen <= StreamingOutputSplitter._TOOL_SCAN_OVERLAP + chunk_size
+        parsed = sp.parsed()
+        assert len(parsed.tool_calls) == 1
+        assert parsed.tool_calls[0].name == "Edit"
+        assert parsed.tool_calls[0].arguments == {"new_string": payload}
+
+    # Every possible split offset across </tool_call> and the longest control token <|endoftext|>.
+    monkeypatch.setattr(proto, "_find_first_tag", orig_find)
+    for tag in ("</tool_call>", "<|endoftext|>"):
+        body = "<function=ping><parameter=msg>" + ("a" * 30) + "</parameter></function>"
+        raw = f"pre<tool_call>{body}{tag}post"
+        tag_start = raw.index(tag)
+        for split_offset in range(1, len(tag)):
+            cut = tag_start + split_offset
+            deltas = []
+            sp = StreamingOutputSplitter(lambda k, d, sink=deltas: sink.append((k, d)), starts_in_thinking=False)
+            sp.feed(raw[:cut])
+            sp.feed(raw[cut:])
+            sp.finish()
+            expected = parse_assistant_output(raw, starts_in_thinking=False)
+            assert sp.parsed().content == expected.content
+            assert tuple((c.name, c.arguments) for c in sp.parsed().tool_calls) == tuple(
+                (c.name, c.arguments) for c in expected.tool_calls
+            )
+
 
 def test_json_tool_calls_use_strict_finite_decoder_and_consistent_fallback():
     # Inline JSON with 1e999 or NaN is rejected by strict JSON decoding and kept as literal text.
@@ -1127,6 +1342,9 @@ def test_http_parity_for_thinking_examples_recovery_schema_and_strict_ndjson(tmp
         205: '{"name": "calc", "arguments": {"x": 1e999}}',
         206: '{"name": "calc", "arguments": "{\\"x\\": 1e999}"}',
         207: "<function=search><parameter=limit> 3 </parameter><parameter=query> 3 </parameter></function>",
+        208: "Use the literal `",
+        209: "` marker here. This is the answer.",
+        210: "<function=search><parameter=limit> 3 </parameter><parameter=label>42</parameter></function>",
     }
     scripts = [
         # Turn 1 & 2: closed thinking containing a complete <tool_call> example (non-stream + stream)
@@ -1141,6 +1359,12 @@ def test_http_parity_for_thinking_examples_recovery_schema_and_strict_ndjson(tmp
         [101, 102, 206, 103, 104],
         # Turn 7: /api/chat streaming with schema-typed XML <parameter=limit> 3 </parameter>
         [101, 102, 207, 103, 104],
+        # Turn 8 & 9: literal <tool_call> in visible text (non-stream + stream /v1/messages)
+        [101, 208, 102, 209, 104],
+        [101, 208, 102, 209, 104],
+        # Turn 10 & 11: root $ref + allOf intersection schema coercion (non-stream + stream /v1/messages)
+        [101, 102, 210, 103, 104],
+        [101, 102, 210, 103, 104],
     ]
     artifact = _make_fake_executable_artifact(
         tmp_path / "qwen4_art3", target="nvidia-sm120", hardware="nvidia-rtx5060ti", quantization="nvfp4",
@@ -1303,7 +1527,94 @@ def test_http_parity_for_thinking_examples_recovery_schema_and_strict_ndjson(tmp
             {"function": {"name": "search", "arguments": {"limit": 3, "query": " 3 "}}}
         ]
 
-        # 6. Incoming HTTP bodies with non-finite JSON (1e999 / NaN / Infinity) must return HTTP 400 (never 500).
+        # 6. /v1/messages non-streaming vs streaming parity for literal <tool_call> in visible text
+        expected_literal = "Use the literal `<tool_call>` marker here. This is the answer."
+        status, _, raw_lit_batch = _http_request(
+            f"{base}/v1/messages",
+            body={"model": "qwen4-parity", "messages": [{"role": "user", "content": "lit"}], "max_tokens": 64},
+        )
+        assert status == 200, raw_lit_batch
+        lit_batch = _strict_loads(raw_lit_batch)
+        assert lit_batch["stop_reason"] == "end_turn"
+        assert next(b["text"] for b in lit_batch["content"] if b["type"] == "text") == expected_literal
+
+        status, _, raw_lit_sse = _http_request(
+            f"{base}/v1/messages",
+            body={
+                "model": "qwen4-parity",
+                "messages": [{"role": "user", "content": "lit"}],
+                "max_tokens": 64,
+                "stream": True,
+            },
+        )
+        assert status == 200, raw_lit_sse
+        lit_sse_events = _parse_anthropic_sse(raw_lit_sse)
+        lit_sse_text = "".join(
+            ev["delta"]["text"]
+            for name, ev in lit_sse_events
+            if name == "content_block_delta" and ev["delta"]["type"] == "text_delta"
+        )
+        assert lit_sse_text == expected_literal
+
+        # 7. /v1/messages non-streaming vs streaming parity for root $ref + allOf intersection
+        composed_schema_tools = [
+            {
+                "name": "search",
+                "input_schema": {
+                    "$ref": "#/$defs/SearchInput",
+                    "$defs": {
+                        "SearchInput": {
+                            "type": "object",
+                            "properties": {
+                                "limit": {"type": "integer"},
+                                "label": {
+                                    "allOf": [{"type": ["string", "integer"]}, {"type": "string"}],
+                                },
+                            },
+                        }
+                    },
+                },
+            }
+        ]
+        status, _, raw_sch_batch = _http_request(
+            f"{base}/v1/messages",
+            body={
+                "model": "qwen4-parity",
+                "messages": [{"role": "user", "content": "sch"}],
+                "tools": composed_schema_tools,
+                "max_tokens": 64,
+            },
+        )
+        assert status == 200, raw_sch_batch
+        sch_batch = _strict_loads(raw_sch_batch)
+        sch_tool = next(b for b in sch_batch["content"] if b["type"] == "tool_use")
+        assert sch_tool["input"] == {"limit": 3, "label": "42"}
+        assert type(sch_tool["input"]["limit"]) is int
+        assert type(sch_tool["input"]["label"]) is str
+
+        status, _, raw_sch_sse = _http_request(
+            f"{base}/v1/messages",
+            body={
+                "model": "qwen4-parity",
+                "messages": [{"role": "user", "content": "sch"}],
+                "tools": composed_schema_tools,
+                "max_tokens": 64,
+                "stream": True,
+            },
+        )
+        assert status == 200, raw_sch_sse
+        sch_sse_events = _parse_anthropic_sse(raw_sch_sse)
+        sch_sse_json = "".join(
+            ev["delta"]["partial_json"]
+            for name, ev in sch_sse_events
+            if name == "content_block_delta" and ev["delta"]["type"] == "input_json_delta"
+        )
+        sch_sse_args = _strict_loads(sch_sse_json)
+        assert sch_sse_args == {"limit": 3, "label": "42"}
+        assert type(sch_sse_args["limit"]) is int
+        assert type(sch_sse_args["label"]) is str
+
+        # 8. Incoming HTTP bodies with non-finite JSON (1e999 / NaN / Infinity) must return HTTP 400 (never 500).
         for route, raw_payload in (
             ("/v1/messages", '{"model": "qwen4-parity", "max_tokens": 1e999, "messages": [{"role": "user", "content": "x"}]}'),
             ("/api/chat", '{"model": "qwen4-parity", "keep_alive": NaN, "messages": [{"role": "user", "content": "x"}]}'),

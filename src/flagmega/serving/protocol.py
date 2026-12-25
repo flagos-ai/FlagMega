@@ -132,36 +132,83 @@ def _infer_types_from_values(schema: Mapping[str, Any]) -> set[str]:
     return types
 
 
-def _schema_declared_types(
+def _expand_numeric_subtype(types: frozenset[str]) -> frozenset[str]:
+    return types | {"integer"} if "number" in types else types
+
+
+def _intersect_schema_types(
+    lhs: frozenset[str] | None,
+    rhs: frozenset[str] | None,
+) -> frozenset[str] | None:
+    if lhs is None:
+        return rhs
+    if rhs is None:
+        return lhs
+    return _expand_numeric_subtype(lhs) & _expand_numeric_subtype(rhs)
+
+
+def _schema_allowed_types(
     schema: Mapping[str, Any] | None,
     *,
     root: Mapping[str, Any] | None = None,
     _seen: frozenset[str] = frozenset(),
-) -> frozenset[str]:
+) -> frozenset[str] | None:
+    """Infer the allowed JSON Schema primitive types, or ``None`` if unconstrained."""
     if not isinstance(schema, Mapping):
-        return frozenset()
-    types: set[str] = set()
+        return None
+    allowed: frozenset[str] | None = None
     ref = schema.get("$ref")
     if isinstance(ref, str) and ref not in _seen:
         target = _resolve_local_schema_ref(ref, root)
         if target is not None:
-            types.update(_schema_declared_types(target, root=root, _seen=_seen | {ref}))
+            allowed = _intersect_schema_types(
+                allowed,
+                _schema_allowed_types(target, root=root, _seen=_seen | {ref}),
+            )
     raw_type = schema.get("type")
     if isinstance(raw_type, str):
-        types.add(raw_type)
+        allowed = _intersect_schema_types(allowed, frozenset({raw_type}))
     elif isinstance(raw_type, Sequence) and not isinstance(raw_type, (str, bytes, bytearray)):
-        types.update(entry for entry in raw_type if isinstance(entry, str))
-    for combiner in ("anyOf", "oneOf", "allOf"):
-        variants = schema.get(combiner)
+        allowed = _intersect_schema_types(
+            allowed, frozenset(entry for entry in raw_type if isinstance(entry, str)),
+        )
+    value_types = _infer_types_from_values(schema)
+    if value_types:
+        allowed = _intersect_schema_types(allowed, frozenset(value_types))
+    for union_key in ("anyOf", "oneOf"):
+        variants = schema.get(union_key)
         if isinstance(variants, Sequence) and not isinstance(variants, (str, bytes, bytearray)):
-            for variant in variants:
-                if isinstance(variant, Mapping):
-                    types.update(_schema_declared_types(variant, root=root, _seen=_seen))
-    if not types:
-        types.update(_infer_types_from_values(schema))
-    if schema.get("nullable") is True and types:
-        types.add("null")
-    return frozenset(types)
+            branch_union = _union_variant_types(variants, root=root, _seen=_seen)
+            allowed = _intersect_schema_types(allowed, branch_union)
+    all_of = schema.get("allOf")
+    if isinstance(all_of, Sequence) and not isinstance(all_of, (str, bytes, bytearray)):
+        for variant in all_of:
+            if isinstance(variant, Mapping):
+                allowed = _intersect_schema_types(
+                    allowed, _schema_allowed_types(variant, root=root, _seen=_seen),
+                )
+    if schema.get("nullable") is True and allowed:
+        allowed = allowed | {"null"}
+    return allowed
+
+
+def _union_variant_types(
+    variants: Sequence[Any],
+    *,
+    root: Mapping[str, Any] | None,
+    _seen: frozenset[str],
+) -> frozenset[str] | None:
+    combined: set[str] = set()
+    saw_mapping = False
+    for variant in variants:
+        if not isinstance(variant, Mapping):
+            continue
+        saw_mapping = True
+        branch = _schema_allowed_types(variant, root=root, _seen=_seen)
+        if branch is None:
+            return None
+        combined.update(branch)
+    return frozenset(combined) if saw_mapping else None
 
 
 def _matches_schema_type(value: Any, declared: frozenset[str]) -> bool:
@@ -182,6 +229,45 @@ def _matches_schema_type(value: Any, declared: frozenset[str]) -> bool:
     return False
 
 
+def _merge_property_schema(
+    target: dict[str, Mapping[str, Any]],
+    key: str,
+    schema: Mapping[str, Any],
+) -> None:
+    existing = target.get(key)
+    target[key] = schema if existing is None else {"allOf": [existing, schema]}
+
+
+def _extract_object_properties(
+    schema: Mapping[str, Any] | None,
+    *,
+    root: Mapping[str, Any],
+    _seen: frozenset[str] = frozenset(),
+) -> dict[str, Mapping[str, Any]]:
+    """Extract parameter properties, resolving root ``$ref`` and ``allOf`` compositions."""
+    if not isinstance(schema, Mapping):
+        return {}
+    props: dict[str, Mapping[str, Any]] = {}
+    ref = schema.get("$ref")
+    if isinstance(ref, str) and ref not in _seen:
+        target = _resolve_local_schema_ref(ref, root)
+        if target is not None:
+            for key, value in _extract_object_properties(target, root=root, _seen=_seen | {ref}).items():
+                _merge_property_schema(props, key, value)
+    all_of = schema.get("allOf")
+    if isinstance(all_of, Sequence) and not isinstance(all_of, (str, bytes, bytearray)):
+        for variant in all_of:
+            if isinstance(variant, Mapping):
+                for key, value in _extract_object_properties(variant, root=root, _seen=_seen).items():
+                    _merge_property_schema(props, key, value)
+    direct = schema.get("properties")
+    if isinstance(direct, Mapping):
+        for key, value in direct.items():
+            if isinstance(value, Mapping):
+                _merge_property_schema(props, str(key), value)
+    return props
+
+
 def _build_tool_param_schemas(
     tools: Sequence[Mapping[str, Any]] | None,
 ) -> dict[str, tuple[Mapping[str, Any], dict[str, Mapping[str, Any]]]]:
@@ -194,16 +280,9 @@ def _build_tool_param_schemas(
         params = fn.get("parameters") or fn.get("input_schema")
         if not name or not isinstance(params, Mapping):
             continue
-        props = params.get("properties")
-        if isinstance(props, Mapping):
-            schemas[name] = (
-                params,
-                {
-                    str(key): value
-                    for key, value in props.items()
-                    if isinstance(value, Mapping)
-                },
-            )
+        props = _extract_object_properties(params, root=params)
+        if props:
+            schemas[name] = (params, props)
     return schemas
 
 
@@ -215,8 +294,10 @@ def _coerce_xml_value(
 ) -> Any:
     if not raw:
         return ""
-    declared = _schema_declared_types(schema, root=schema_root)
-    if declared:
+    declared = _schema_allowed_types(schema, root=schema_root)
+    if declared is not None:
+        if not declared or declared == frozenset({"string"}):
+            return raw
         if "string" not in declared:
             candidate = raw.strip()
             if not candidate:
@@ -226,8 +307,6 @@ def _coerce_xml_value(
             except ValueError:
                 return raw
             return parsed if _matches_schema_type(parsed, declared) else raw
-        if declared == frozenset({"string"}):
-            return raw
         non_string = declared - {"string"}
         if raw == raw.strip() and (raw[0] in "{[0123456789-" or raw in {"true", "false", "null"}):
             try:
@@ -339,16 +418,6 @@ def _is_relaxed_json_tool_call(body: str) -> bool:
     return isinstance(obj, Mapping) and bool(str(obj.get("name") or "").strip())
 
 
-def _could_start_tool_call(body: str) -> bool:
-    """Whether ``body`` after ``<tool_call>`` could still become a valid XML or JSON tool call."""
-    trimmed = body.lstrip()
-    if not trimmed or trimmed.startswith("{"):
-        return True
-    if len(trimmed) < len(_XML_FN_PREFIX):
-        return _XML_FN_PREFIX.startswith(trimmed)
-    return trimmed.startswith(_XML_FN_PREFIX)
-
-
 def parse_assistant_output(
     raw_text: str,
     *,
@@ -393,6 +462,7 @@ class StreamingOutputSplitter:
 
     _THINKING_TAGS = (_THINK_CLOSE, _TOOL_OPEN, *_CONTROL_TOKENS)
     _TOOL_TAGS = (_TOOL_CLOSE, *_CONTROL_TOKENS)
+    _TOOL_SCAN_OVERLAP = max(len(tag) for tag in _TOOL_TAGS) - 1
     _TEXT_TAGS = (_THINK_OPEN, _TOOL_OPEN, *_CONTROL_TOKENS)
 
     def __init__(
@@ -409,12 +479,56 @@ class StreamingOutputSplitter:
         self._state = "thinking" if starts_in_thinking else "text"
         self._strip_leading_think = bool(starts_in_thinking)
         self._buf = ""
+        self._tool_chunks: list[str] = []
+        self._tool_tail = ""
+        self._tool_opener_buf = ""
+        self._tool_opener_confirmed = False
         # Buffered segments after a candidate <tool_call>...</tool_call> inside a thinking
         # block, held until </think> (keep verbatim as thinking) or output end (recover tools).
         self._pending: list[tuple[str, str, ParsedToolCall | None]] = []
         self._thinking_blocks: list[list[str]] = [[]]
         self._visible_parts: list[str] = []
         self._tool_calls: list[ParsedToolCall] = []
+
+    def _reset_tool_state(self) -> None:
+        self._tool_chunks = []
+        self._tool_tail = ""
+        self._tool_opener_buf = ""
+        self._tool_opener_confirmed = False
+
+    def _advance_tool_opener(self, chunk: str) -> bool:
+        """Update tool-opener check incrementally; return False if text cannot open a tool call."""
+        if self._tool_opener_confirmed or not chunk:
+            return True
+        if not self._tool_opener_buf:
+            chunk = chunk.lstrip()
+            if not chunk:
+                return True
+        need = len(_XML_FN_PREFIX) - len(self._tool_opener_buf)
+        if need > 0:
+            self._tool_opener_buf += chunk[:need]
+        if self._tool_opener_buf.startswith("{") or self._tool_opener_buf.startswith(_XML_FN_PREFIX):
+            self._tool_opener_confirmed = True
+            return True
+        return (
+            len(self._tool_opener_buf) < len(_XML_FN_PREFIX)
+            and _XML_FN_PREFIX.startswith(self._tool_opener_buf)
+        )
+
+    def _scan_tool_chunk(self, chunk: str) -> tuple[str, str, str] | None:
+        """Scan only the delimiter overlap plus ``chunk`` for ``</tool_call>`` or control tokens."""
+        if not chunk:
+            return None
+        window = self._tool_tail + chunk
+        match = _find_first_tag(window, self._TOOL_TAGS)
+        if match is None:
+            self._tool_chunks.append(chunk)
+            self._tool_tail = window[-self._TOOL_SCAN_OVERLAP:]
+            return None
+        pos, tag = match
+        full = "".join(self._tool_chunks) + chunk
+        abs_pos = len(full) - len(window) + pos
+        return full[:abs_pos], tag, full[abs_pos + len(tag):]
 
     @property
     def tool_calls(self) -> tuple[ParsedToolCall, ...]:
@@ -513,6 +627,7 @@ class StreamingOutputSplitter:
                 return True
             if tag == _TOOL_OPEN:
                 self._buf = self._buf[pos + len(_TOOL_OPEN):]
+                self._reset_tool_state()
                 self._state = "thinking_tool"
                 return True
             self._resolve_pending_at_end()
@@ -533,18 +648,22 @@ class StreamingOutputSplitter:
         return False
 
     def _drain_thinking_tool(self, *, final: bool) -> bool:
-        if not _could_start_tool_call(self._buf):
+        chunk = self._buf
+        self._buf = ""
+        if not self._advance_tool_opener(chunk):
             # Prose "<tool_call>" inside thinking that cannot open an XML or JSON call.
+            full = "".join(self._tool_chunks) + chunk
+            self._reset_tool_state()
             self._emit_thinking(_TOOL_OPEN)
+            self._buf = full
             self._state = "thinking"
             return True
 
-        match = _find_first_tag(self._buf, self._TOOL_TAGS)
-        if match is not None:
-            pos, tag = match
-            body = self._buf[:pos]
+        hit = self._scan_tool_chunk(chunk)
+        if hit is not None:
+            body, tag, remainder = hit
+            self._reset_tool_state()
             if tag == _TOOL_CLOSE:
-                remainder = self._buf[pos + len(_TOOL_CLOSE):]
                 parsed = _parse_single_tool_call(
                     body, id_prefix=self._id_prefix, param_schemas=self._param_schemas,
                 )
@@ -575,11 +694,12 @@ class StreamingOutputSplitter:
                 self._state = "thinking"
                 return True
             # Control token reached before </tool_call>.
-            tail = self._buf[pos:]
-            return self._finish_unclosed_thinking_tool(body, tail)
+            return self._finish_unclosed_thinking_tool(body, tag + remainder)
 
         if final:
-            return self._finish_unclosed_thinking_tool(self._buf, "")
+            body = "".join(self._tool_chunks)
+            self._reset_tool_state()
+            return self._finish_unclosed_thinking_tool(body, "")
         return False
 
     def _finish_unclosed_thinking_tool(self, body: str, tail: str) -> bool:
@@ -597,12 +717,23 @@ class StreamingOutputSplitter:
         return False
 
     def _drain_tool(self, *, final: bool) -> bool:
-        match = _find_first_tag(self._buf, self._TOOL_TAGS)
-        if match is not None:
-            pos, tag = match
+        chunk = self._buf
+        self._buf = ""
+        if not self._advance_tool_opener(chunk):
+            # Literal "<tool_call>" in visible text that cannot open an XML or JSON call.
+            full = "".join(self._tool_chunks) + chunk
+            self._reset_tool_state()
+            self._record_emit("text", _TOOL_OPEN)
+            self._buf = full
+            self._state = "text"
+            return True
+
+        hit = self._scan_tool_chunk(chunk)
+        if hit is not None:
+            body, tag, remainder = hit
+            confirmed = self._tool_opener_confirmed
+            self._reset_tool_state()
             if tag == _TOOL_CLOSE:
-                body = self._buf[:pos]
-                remainder = self._buf[pos + len(_TOOL_CLOSE):]
                 self._state = "text"
                 parsed = _parse_single_tool_call(
                     body, id_prefix=self._id_prefix, param_schemas=self._param_schemas,
@@ -619,10 +750,17 @@ class StreamingOutputSplitter:
                         self._record_emit("text", _TOOL_OPEN + body + _TOOL_CLOSE)
                         self._buf = remainder
                 return True
+            if not confirmed:
+                self._record_emit("text", _TOOL_OPEN + body)
             self._buf = ""
             self._state = "done"
             return False
         if final:
+            body = "".join(self._tool_chunks)
+            confirmed = self._tool_opener_confirmed
+            self._reset_tool_state()
+            if not confirmed:
+                self._record_emit("text", _TOOL_OPEN + body)
             self._buf = ""
             self._state = "done"
             return False
@@ -640,6 +778,7 @@ class StreamingOutputSplitter:
                 return True
             if tag == _TOOL_OPEN:
                 self._buf = self._buf[pos + len(_TOOL_OPEN):]
+                self._reset_tool_state()
                 self._state = "tool"
                 return True
             # Control token like <|im_end|>: stop emitting remaining raw tokens.
