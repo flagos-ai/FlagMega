@@ -238,7 +238,7 @@ def test_prefill_chunks_fit_remaining_tail_space():
 ])
 def test_short_prefill_verify(size, limit, capacity, require_logits, with_taps, replay, monkeypatch):
     from flagmega.ir.schemas.shape_bucket import BINDING_KEY
-    from flagmega.runtime.backends.triton.kernels.nvidia.sm120 import verify_state
+    from flagmega.runtime.backends.triton import verify_state_runtime as verify_state
     from flagmega.runtime.programs.multi_bucket_runtime import HostStagedMultiBucketRuntime
 
     monkeypatch.delenv("FLAGMEGA_VERIFY_PREFILL_MAX_TOKENS", raising=False)
@@ -1166,7 +1166,7 @@ def test_verify_commit_publishes_prefix_on_dedicated_stream(monkeypatch):
     from threading import RLock
 
     from flagmega.errors import RuntimeContractError
-    from flagmega.runtime.backends.triton.kernels.nvidia.sm120 import verify_state
+    from flagmega.runtime.backends.triton import verify_state_runtime as verify_state
     from flagmega.runtime.programs.multi_bucket_runtime import HostStagedMultiBucketRuntime
 
     updates = []
@@ -1539,7 +1539,7 @@ def test_verify_widths_capture_into_one_pool(monkeypatch):
 def test_verify_head_graph_warmup_replay_and_output_binding(monkeypatch):
     from contextlib import contextmanager
 
-    from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import verify_dense_m8
+    from flagmega.hosting import verify_head as verify_dense_m8
     from flagmega.hosting.runtime_host import _verification_head
 
     events = []
