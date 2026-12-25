@@ -256,7 +256,7 @@ def _default_backend_loader(record: InstalledModel, config: ServeConfig) -> Any:
         and (record.artifact_dir / "arm-ggml.json").is_file()
         and os.environ.get("FLAGMEGA_ARM_MANIFEST_SHA256")
     ):
-        from flagmega.serving.arm_session import ArmGgmlSession
+        from flagmega.serving.arm_ggml.session import ArmGgmlSession
 
         return ArmGgmlSession(record.artifact_dir, ctx_size=config.ctx_size)
     if record.backend == HEXAGON_GGML_BACKEND:
