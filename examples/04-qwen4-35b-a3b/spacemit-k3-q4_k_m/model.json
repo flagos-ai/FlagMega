@@ -22,7 +22,7 @@
     "metric": "Median tg128 decode throughput at 64K context (co-measured with pp512 prefill, no MTP)",
     "value": "8.6289",
     "unit": "tokens/s",
-    "boundary": "Warm batch-1 greedy `pp64..512 / tg128@d64..512` (no MTP, 64K context over standard 4 KiB-aligned `assets/rdata.bin` with NVMe SSD staging) on idle `baai-k3` at locked `[2.20, 1.80] GHz`, excluding model load, compilation, and 1 warmup run (`3` measured runs). `tg128@d64 = 8.7853 tok/s`, `tg128@d512 = 8.6289 tok/s`, `pp512 = 79.22 tok/s`; `ArtifactBackend` `tg128@d512 = 8.4212 tok/s`, live `flagmega serve` `8.675 tok/s`.",
+    "boundary": "Warm batch-1 greedy `pp64..512 / tg128@d64..512` (no MTP) on idle `baai-k3` (`55–59 °C`) with NVMe SSD staging enabled, excluding model load, compilation, and 1 warmup run (`3` measured runs). Every FlagMega `tg128@dN` run times 128 decode steps **after** prefilling the `N`-token prompt (`KV = N..N+128`).",
     "flagtree_ref": null,
     "workload": "pp64..512 / tg128@d64..512 (64K context, 3 warm runs, no MTP)",
     "baseline": {
@@ -32,9 +32,9 @@
     },
     "additional_baselines": [
       {
-        "name": "FlagMega Previous Published 4K External-GGUF Winner (g004, c66166a7; tg128@d512)",
+        "name": "FlagMega Previous Published 4K External-GGUF Winner (g004, c66166a7; tg128@d512, 16x smaller context)",
         "value": "8.4813",
-        "speedup": "+1.74% (at 16x context)"
+        "speedup": "+1.74%"
       },
       {
         "name": "FlagMega S1 Published Winner (g001, 2ee29b)",
@@ -60,9 +60,9 @@
   },
   "commands": {
     "setup": "export PATH=\"$PWD/.venv/bin:$PATH\"\nWORK_DIR=\"examples/04-qwen4-35b-a3b/spacemit-k3-q4_k_m\"\nOUT_DIR=\"$WORK_DIR/.local/repro-artifact\"",
-    "compile": "FLAGMEGA_K3_Q8_BF16_PANELS=1 FLAGMEGA_K3_Q8_ROUTER_PANEL=1 FLAGMEGA_QWEN4_MAX_CONTEXT=65536 \\\n  python \"$WORK_DIR/compile.py\" --checkpoint \"/mnt/nvme/models/ggml-org-Q4_K_M/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf\" --output \"$OUT_DIR\"",
+    "compile": "FLAGMEGA_K3_Q8_BF16_PANELS=1 FLAGMEGA_K3_Q8_ROUTER_PANEL=1 FLAGMEGA_QWEN4_MAX_CONTEXT=65536 \\\n  python \"$WORK_DIR/compile.py\" \\\n    --checkpoint \"/mnt/nvme/models/ggml-org-Q4_K_M/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf\" \\\n    --output \"$OUT_DIR\"",
     "serve": "FLAGMEGA_K3_GDN_FP16_STATE=1 flagmega serve FlagRelease/Qwen4-35B-A3B-FlagMega",
-    "run": "FLAGMEGA_K3_GDN_FP16_STATE=1 python \"$WORK_DIR/benchmark/benchmark.py\" \\\n  --artifact \"$OUT_DIR\" \\\n  --runs 3 --warmup 1 \\\n  --output \"$WORK_DIR/.local/repro-bench\""
+    "run": "FLAGMEGA_K3_GDN_FP16_STATE=1 \\\n  \"$OUT_DIR/k3_runner\" \"$OUT_DIR\" \"<prompt-token-ids>\" --steps 128 --runs 3 --warmup 1"
   },
   "figures": [
     "figures/comparison-prefill.svg",
