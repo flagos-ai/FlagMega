@@ -36,6 +36,8 @@ _VECTORIZABLE_SEMANTIC_OPS = frozenset({
     "math.vectorized_matmul",
     "math.div",
     "math.sigmoid",
+    "math.signed_root_sigmoid",
+    "math.scale",
     "math.packed_dense_matmul",
     "math.silu",
     "math.vectorized_binary",
@@ -241,6 +243,7 @@ class TritonTirLoweringPolicy:
             "target_implementation_model": dict(
                 implementation_catalog_for(target).snapshot()
             ),
+            **getattr(target, "execution_metadata", lambda: {})(),
             "codegen_template_target": {
                 "platform": target.codegen_platform,
                 "architecture": target.codegen_architecture,
@@ -306,7 +309,7 @@ class TritonTirLoweringPolicy:
 
 
 def _lower_structural_node(node, nodes, inputs, module, distribution_adapters):
-    if node.op in {"nn.gdn_state_slice", "tir.ref_slice"}:
+    if node.op in {"nn.gdn_state_slice", "nn.ple_state_slice", "tir.ref_slice"}:
         from flagmega.ir.schemas.states.gdn import is_ragged_gdn_type
 
         attrs = {"length": int(node.attrs.get("length", 1)), **node.attrs}
