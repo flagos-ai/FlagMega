@@ -64,5 +64,7 @@ jobs:
       cpu-only: true
       # Match the hosted runner so CPU-heavy tests do not starve the hook subprocess.
       cpu-workers: 4
+      cpu-shards: '[1, 2, 3, 4]'
+      cpu-shard-count: 4
       python-version: '3.12'
       flagtree-ref: ${{ inputs.flagtree-ref }}

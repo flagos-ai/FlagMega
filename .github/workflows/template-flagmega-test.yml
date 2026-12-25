@@ -61,6 +61,16 @@ on:
         required: false
         type: number
         default: 32
+      cpu-shards:
+        description: 'JSON array of 1-indexed shard numbers for parallel CPU-only matrix runs'
+        required: false
+        type: string
+        default: '[1]'
+      cpu-shard-count:
+        description: 'Total number of parallel CPU-only shards (1 disables sharding)'
+        required: false
+        type: number
+        default: 1
       gpu-workers-per-device:
         description: >-
           pytest-xdist workers per visible device for the shared GPU suite.
@@ -291,11 +301,15 @@ jobs:
         shell: bash
         run: rm -rf "$RUNNER_TEMP/flagtree-build-venv" "$GITHUB_WORKSPACE/flagtree"
 
-  flagmega-test:
-    name: FlagMega tests (${{ inputs.backend }})
+  flagmega-test-shard:
+    name: FlagMega tests (${{ inputs.backend }}${{ inputs.cpu-shard-count > 1 && format(' {0}/{1}', matrix.shard, inputs.cpu-shard-count) || '' }})
     needs: build-flagtree-wheel
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.cpu-shards) }}
     env:
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
       OMP_NUM_THREADS: '1'
@@ -304,6 +318,8 @@ jobs:
       FLAGTREE_WHEEL_BACKEND: ${{ inputs.backend }}
       GPU_ENV_VAR: ${{ inputs.gpu-env-var }}
       CPU_WORKERS: ${{ inputs.cpu-workers }}
+      CPU_SHARD: ${{ matrix.shard }}
+      CPU_SHARD_COUNT: ${{ inputs.cpu-shard-count }}
       GPU_WORKERS_PER_DEVICE: ${{ inputs.gpu-workers-per-device }}
       CPU_ONLY: ${{ inputs.cpu-only }}
       TORCH_INSTALL_COMMAND: ${{ inputs.torch-install-command }}
@@ -466,9 +482,15 @@ jobs:
 
           if [[ "$CPU_ONLY" == "true" ]]; then
             echo "CPU-only run: skipping the GPU phases"
+            shard_args=()
+            if (( ${CPU_SHARD_COUNT:-1} > 1 )); then
+              shard_args=(--flagmega-shard "${CPU_SHARD}/${CPU_SHARD_COUNT}")
+              echo "Running CPU shard ${CPU_SHARD}/${CPU_SHARD_COUNT}"
+            fi
             cpu_status=0
             env "$GPU_ENV_VAR=" python -m pytest tests \
               -n "$CPU_WORKERS" --dist worksteal -m 'not gpu and not multi_gpu' \
+              "${shard_args[@]}" \
               --junitxml="$REPORTS_DIR/cpu.xml" --durations=20 || cpu_status=$?
             # pytest exits 5 when a marker expression selects no test at all.
             if (( cpu_status == 5 )); then
@@ -548,7 +570,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: flagmega-test-reports-${{ inputs.backend }}
+          name: flagmega-test-reports-${{ inputs.backend }}${{ inputs.cpu-shard-count > 1 && format('-shard-{0}', matrix.shard) || '' }}
           path: ${{ runner.temp }}/flagmega-reports
           if-no-files-found: ignore
           retention-days: 7
@@ -570,3 +592,22 @@ jobs:
         run: |
           # Keep the test venv: the restore/save steps cache it for the next run.
           rm -rf "$RUNNER_TEMP/flagtree-wheel" "$RUNNER_TEMP/flagmega-reports"
+
+  flagmega-test:
+    name: ${{ inputs.cpu-shard-count > 1 && format('FlagMega tests ({0})', inputs.backend) || format('FlagMega tests summary ({0})', inputs.backend) }}
+    if: ${{ always() && inputs.cpu-shard-count > 1 }}
+    needs: [build-flagtree-wheel, flagmega-test-shard]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check all shard results
+        shell: bash
+        run: |
+          if [[ "${{ needs.build-flagtree-wheel.result }}" != "success" ]]; then
+            echo "::error::FlagTree wheel build did not succeed (${{ needs.build-flagtree-wheel.result }})."
+            exit 1
+          fi
+          if [[ "${{ needs.flagmega-test-shard.result }}" != "success" ]]; then
+            echo "::error::One or more FlagMega CPU test shards failed (${{ needs.flagmega-test-shard.result }})."
+            exit 1
+          fi
+          echo "All ${{ inputs.cpu-shard-count }} FlagMega CPU test shards succeeded."
