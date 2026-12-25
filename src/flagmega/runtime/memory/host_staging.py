@@ -252,26 +252,44 @@ class ArtifactHostLookupTable:
             tokens, context, eos=self._eos, multipliers=self._multipliers, sizes=self._sizes,
             offsets=self._offsets, heads_per_ngram=self._heads_per_ngram,
         )
-        import numpy as np
-
         indices = rows.flatten().numpy()
         destination = output.view(_torch().uint8).numpy().reshape(indices.size, -1)
         if self._row_files:
             for position, row in enumerate(indices.tolist()):
                 destination[position] = np.frombuffer(self._cached_row(row), dtype=np.uint8)
             return
+        if self._q8_0 and self._shard_ends[-1] <= indices.size // 2:
+            # The index fits in at most half as many entries as the batch, so
+            # resolve duplicates directly and gather the decoded rows once.
+            positions = np.zeros(self._shard_ends[-1], dtype=np.intp)
+            positions[indices] = 1
+            unique = np.flatnonzero(positions)
+            positions[unique] = np.arange(len(unique), dtype=np.intp)
+            decoded = np.empty((len(unique), destination.shape[1]), dtype=np.uint8)
+            self._gather_mapped_batch(unique, decoded, sorted_unique=True)
+            np.take(decoded, positions[indices], axis=0, out=destination, mode="clip")
+            return
+        self._gather_mapped_batch(indices, destination)
+
+    def _gather_mapped_batch(self, indices, destination, *, sorted_unique=False):
         start = 0
         for shard in self._shards:
             end = shard["row_end"]
             if len(self._shards) == 1:
                 selected, local = slice(None), indices
+            elif sorted_unique:
+                selected = slice(*indices.searchsorted((start, end)))
+                local = indices[selected] - start
             else:
                 selected = np.flatnonzero((start <= indices) & (indices < end))
                 local = indices[selected] - start
             if local.size:
                 with self._read(shard, 0, shard["nbytes"]) as view:
                     source = np.frombuffer(view, dtype=np.uint8).reshape(end - start, self._row_bytes)
-                    if self._q8_0:
+                    if sorted_unique:
+                        self._prefetch_shard_rows(shard, local, sorted_rows=True)
+                        self._decode_q8_chunks(source, local, destination[selected], slice(None))
+                    elif self._q8_0:
                         self._decode_q8_batch(shard, source, local, destination, selected)
                     else:
                         destination[selected] = self._decode_batch_shard(
@@ -281,18 +299,15 @@ class ArtifactHostLookupTable:
             start = end
 
     def _decode_q8_batch(self, shard, source, local, destination, selected):
-        import numpy as np
-
-        if len(local) > 1:
-            self._prefetch_shard_rows(shard, local)
-
         # Sample across tokens and heads before paying for a sort, since a
         # high-cardinality prompt is cheaper to gather directly.
         sample = local[::17]
         if np.unique(sample).size * 3 >= sample.size * 2:
+            self._prefetch_shard_rows(shard, local)
             self._decode_q8_chunks(source, local, destination, selected)
             return
         unique, inverse = np.unique(local, return_inverse=True)
+        self._prefetch_shard_rows(shard, unique, sorted_rows=True)
         decoded = np.empty((len(unique), destination.shape[1]), dtype=np.uint8)
         self._decode_q8_chunks(source, unique, decoded, slice(None))
         if isinstance(selected, slice):
@@ -345,10 +360,8 @@ class ArtifactHostLookupTable:
         local_row = row - (self._shard_ends[index - 1] if index else 0)
         return shard, local_row
 
-    def _prefetch_shard_rows(self, shard, local_rows):
-        import numpy as np
-
-        if not hasattr(mmap, "MADV_WILLNEED"):
+    def _prefetch_shard_rows(self, shard, local_rows, *, sorted_rows=False):
+        if len(local_rows) < 2 or not hasattr(mmap, "MADV_WILLNEED"):
             return
         mapped = self._files.get(self._sources[shard["source"]])
         if mapped is None:
@@ -358,7 +371,8 @@ class ArtifactHostLookupTable:
         if not hasattr(mapping, "madvise") or limit < (1 << 20):
             return
         page_size = mmap.PAGESIZE
-        offsets = shard["offset"] + np.sort(local_rows) * self._row_bytes
+        rows = local_rows if sorted_rows else np.sort(local_rows)
+        offsets = shard["offset"] + rows * self._row_bytes
         starts = offsets // page_size * page_size
         ends = np.minimum((offsets + self._row_bytes + page_size - 1) // page_size * page_size, limit)
         # Equal-size rows make both page endpoints monotonic after sorting.
