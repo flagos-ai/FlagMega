@@ -126,7 +126,14 @@ def build_pipeline_source_schedule(
         )
         builder.in_loop = bool(in_loop)
         builder.incoming_readiness = incoming_readiness
-        builder.loop_variable = _induction_formal(module, name) if in_loop else None
+        formal = _induction_formal(module, name) if in_loop else None
+        if formal is not None:
+            formal = next(
+                (str(item["runtime_argument"]) for item in bindings[name].get("values", ())
+                 if item.get("role") == "parameter" and item.get("value") == formal and item.get("runtime_argument")),
+                formal,
+            )
+        builder.loop_variable = formal
         builder.host_scope = name in host_functions
         schedule = builder.build(body, context)
         native_schedules = {}

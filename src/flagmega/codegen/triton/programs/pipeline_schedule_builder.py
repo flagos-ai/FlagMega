@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 
 from flagmega.abi.memory.descriptor_resources import DescriptorResources
 from flagmega.abi.memory.function_pool_abi import ROW_INDEX, function_pool_actuals, function_pool_aliases
+from flagmega.abi.package.runtime_binding import loop_variable_identifier
 from flagmega.abi.programs.pipeline_function_abi import descriptor_requests, instantiate_resources
 from flagmega.codegen.triton.programs.function_call import emit_function_call_arguments
 from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
@@ -452,11 +453,12 @@ class _PipelineSourceBuilder(PipelineTransferEmitter):
                          'axis_group_axes':(), 'loop_carry':True}
         carry_prologue = [*copies('initial','current'), carry_barrier] if statement.carry_bindings else []
         nested: list[dict[str, object]] = []
+        loop_local = loop_variable_identifier(statement.loop_var.name)
         outer_in_loop = self.in_loop
         outer_loop_variable = self.loop_variable
         outer_loop_trips = self.loop_trips
         self.in_loop = True
-        self.loop_variable = statement.loop_var.name
+        self.loop_variable = loop_local
         self.loop_trips = _trip_count(
             _static_bound(statement.domain.start),
             _static_bound(statement.domain.stop),
@@ -521,7 +523,8 @@ class _PipelineSourceBuilder(PipelineTransferEmitter):
 
         output.append({
             "kind": "loop",
-            "loop_var": statement.loop_var.name,
+            "call": f"{context.function_name}.{statement.loop_var.name}",
+            "loop_var": loop_local,
             # The manifest is JSON, so publish plain bounds rather
             # than DimConst objects.
             "start": _static_bound(statement.domain.start),

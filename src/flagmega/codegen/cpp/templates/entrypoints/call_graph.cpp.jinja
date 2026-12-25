@@ -62,6 +62,17 @@ extern "C" __attribute__((weak)) int ftt_hexagon_launch_flags = 0;
 {% else %}
     ftt::arch::cta_sync();
 {% endif %}
+{% elif event.kind == "loop" %}
+{% if event.prologue_events | default(()) %}
+{{ entry_events_body(event.prologue_events | default(())) }}
+{% endif %}
+    // control.for @{{ event.body_function }} over [{{ event.start }}, {{ event.stop }}) step {{ event.step }}
+    for (long long {{ event.loop_var }} = {{ event.start }}LL; {{ event.loop_var }} < {{ event.stop }}LL; {{ event.loop_var }} += {{ event.step }}LL) {
+{{ entry_events_body(event.events) | indent(4, true) }}
+    }
+{% if event.epilogue_events | default(()) %}
+{{ entry_events_body(event.epilogue_events | default(())) }}
+{% endif %}
 {% elif event.kind == "loop_copy" %}
     for (ftt::dim_t _fm_loop_offsets = ftt::arch::thread_id(); _fm_loop_offsets < {{ event.capacity }}LL; _fm_loop_offsets += {{ block_threads }}) {
         if (({{ event.active | cppexpr }}) && ({{ event.writer_active | cppexpr }})) {
