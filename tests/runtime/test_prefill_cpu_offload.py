@@ -529,6 +529,15 @@ def test_compact_cpu_clock_caps_admission_and_protects_current_routes(
     cold_pairs = torch.full_like(ids, -1)
     work = [torch.zeros(size, dtype=torch.int32)
             for size in (capacity + 1, capacity, capacity, capacity * 2, capacity * 4 + 2)]
+    orig_patch_lang = interpreter._patch_lang
+
+    def patch_lang_numpy2(fn):
+        scope = orig_patch_lang(fn)
+        scope.set_attr(tl.tensor, "__index__", lambda self: int(self.handle.data.item()))
+        return scope
+
+    monkeypatch.setattr(interpreter, "_patch_lang", patch_lang_numpy2)
+
     def call_interpreted(kernel, *args, **kwargs):
         scope = interpreter._patch_lang(kernel.fn)
         try:

@@ -302,6 +302,15 @@ def test_compact_routes_and_clock_cpu(monkeypatch, count, route_lists, histogram
         route_compact_plan_m8,
     )
 
+    orig_patch_lang = interpreter._patch_lang
+
+    def patch_lang_numpy2(fn):
+        scope = orig_patch_lang(fn)
+        scope.set_attr(tl.tensor, "__index__", lambda self: int(self.handle.data.item()))
+        return scope
+
+    monkeypatch.setattr(interpreter, "_patch_lang", patch_lang_numpy2)
+
     def call_interpreted(kernel, *args, **kwargs):
         scope = interpreter._patch_lang(kernel.fn)
         try:
@@ -602,7 +611,17 @@ def test_shared_gate_up_and_row_quantization_are_bit_exact():
 if __name__ == "__main__":
     import numpy as np
     import triton.language as tl
+    from triton.runtime import interpreter as _triton_interp
     from triton.runtime.interpreter import TensorHandle
+
+    _orig_patch_lang = _triton_interp._patch_lang
+
+    def _patch_lang_numpy2(fn):
+        scope = _orig_patch_lang(fn)
+        scope.set_attr(tl.tensor, "__index__", lambda self: int(self.handle.data.item()))
+        return scope
+
+    _triton_interp._patch_lang = _patch_lang_numpy2
 
     from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import verify_nvfp4_moe_m8 as compact
 

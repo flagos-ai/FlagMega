@@ -906,11 +906,17 @@ def test_speculative_warmup_requests_prefill_logits():
 
 
 def test_adaptive_warmup_samples_every_width(monkeypatch):
+    from itertools import count
+
+    from flagmega.runtime.programs import dflash2_speculative
+
     calls = []
     target = FakeTarget(7, calls)
     target.supports_adaptive_verify = True
     drafter = FakeDrafter(calls, target.ev_taps_ready)
     drafter.draft_with_confidence = lambda anchor, pos: (drafter.draft(anchor, pos), [0.99] * 7)
+    ticks = count(1_000_000, 1_000_000)
+    monkeypatch.setattr(dflash2_speculative, "perf_counter_ns", lambda: next(ticks))
     monkeypatch.setenv("FLAGMEGA_DFLASH2_ADAPTIVE_WINDOW", "1")
     session = DFlash2SpeculativeSession(target, drafter)
     session.generate([3, 4], SimpleNamespace(length=0), gen_len=128, warmup_windows=True)
@@ -1518,7 +1524,7 @@ def test_verify_widths_capture_into_one_pool(monkeypatch):
     monkeypatch.setattr(torch.cuda, "CUDAGraph", Mock())
     monkeypatch.setattr(torch.cuda, "current_stream", lambda device: stream)
     monkeypatch.setattr(torch.cuda, "graph", graph)
-    monkeypatch.setattr(torch._C, "_cuda_getCurrentRawStream", lambda device: stream.cuda_stream)
+    monkeypatch.setattr(torch._C, "_cuda_getCurrentRawStream", lambda device: stream.cuda_stream, raising=False)
     monkeypatch.setattr(verify_transaction, "cuda_async_submit", lambda: driver)
     for width in (1, 8, 4):
         logits = torch.empty((1, 32))

@@ -289,7 +289,17 @@ if __name__ == "__main__":
     import torch
     import triton
     import triton.language as tl
+    from triton.runtime import interpreter as _triton_interp
     from triton.runtime.interpreter import InterpreterBuilder, TensorHandle
+
+    _orig_patch_lang = _triton_interp._patch_lang
+
+    def _patch_lang_numpy2(fn):
+        scope = _orig_patch_lang(fn)
+        scope.set_attr(tl.tensor, "__index__", lambda self: int(self.handle.data.item()))
+        return scope
+
+    _triton_interp._patch_lang = _patch_lang_numpy2
 
     from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import prefill_nvfp4_moe
     from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.q6_k_mma import _store_row_int8
