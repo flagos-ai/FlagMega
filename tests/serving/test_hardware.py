@@ -192,3 +192,16 @@ def test_qualcomm_x2_elite_extreme_resolution_and_matching():
     assert select_matching_variant(variants, x2ee_profile)["id"] == "qualcomm-x2-elite-extreme-q4_k_m"
     assert select_matching_variant(variants, x2ee_profile, variant_hint="q4_k_m")["id"] == "qualcomm-x2-elite-extreme-q4_k_m"
 
+
+@pytest.mark.parametrize("name", ["Iluvatar MR-V100", "MR100", "Iluvatar MR100"])
+def test_corex_mr100_card_selection(name):
+    torch = _fake_cuda_torch(name=name, major=7, minor=1, sm_count=16, corex=True)
+    profile = detect_hardware(torch_module=torch)
+    assert profile.hardware == "iluvatar-mr100"
+    assert profile.target == "iluvatar-bi-v150"
+    assert profile.target not in profile.match_keys()
+    assert resolve_hardware(hardware=name).hardware == profile.hardware
+    variant = {"id": "mr100-w4a16", "hardware": ["iluvatar-mr100"], "target": "iluvatar-bi-v150"}
+    assert select_matching_variant([variant], profile) == variant
+    with pytest.raises(ArtifactError):
+        select_matching_variant([variant], resolve_hardware(hardware="bi-v150"))
