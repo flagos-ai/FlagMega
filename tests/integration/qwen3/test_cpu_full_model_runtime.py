@@ -34,7 +34,7 @@ pytestmark = pytest.mark.skipif(
 def cpu_model(tmp_path_factory):
     checkpoint = full_checkpoint_wmma(num_hidden_layers=2)
     imported = import_qwen3_model(
-        checkpoint, execution_phase="decode", num_tokens=1,
+        checkpoint, execution_phase="decode-1",
         block_size=2, num_blocks=3,
     )
     compiled = Compiler(
@@ -55,7 +55,7 @@ def cpu_model(tmp_path_factory):
 def cpu_worker_model(request, tmp_path_factory):
     checkpoint = full_checkpoint_wmma(num_hidden_layers=2)
     imported = import_qwen3_model(
-        checkpoint, execution_phase="decode", num_tokens=1,
+        checkpoint, execution_phase="decode-1",
         block_size=2, num_blocks=3,
     )
     workers = request.param

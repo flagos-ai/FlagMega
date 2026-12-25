@@ -25,7 +25,7 @@
 #   OUT=~/q4_0-real/pr33-ggml4k15 B=~/clean/llama.cpp-qwen4/build-kai/bin \
 #   PROVIDER=~/clean/ggml-flagos-fm/build/bin/libggml-flagos.so \
 #   RT_LIB=~/q4_0-real/pr33-libflagmega_rt.so \
-#   GGUF=~/models/qwen4-35b-a3b-gguf/Qwen4-35B-A3B-Q4_0.gguf bash qwen4_bench.sh
+#   GGUF=~/models/qwen4-35b-a3b-gguf/Qwen4-35B-A3B-Q4_0.gguf bash benchmark/benchmark.sh
 set -euo pipefail
 OUT=${OUT:-$HOME/q4_0-real/pr33-ggml4k15}
 B=${B:-$HOME/clean/llama.cpp-qwen4/build-kai/bin}

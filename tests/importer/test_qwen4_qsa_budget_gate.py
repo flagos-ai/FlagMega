@@ -70,3 +70,9 @@ def test_parse_without_indexer_defaults_to_none():
 def test_parse_rejects_invalid_indexer_top_k(bad):
     with pytest.raises(ImporterError, match="indexer_top_k"):
         Qwen4Config.parse({**_text_config(), "indexer_top_k": bad})
+
+def test_fixed_prefill_must_fit_in_the_cache():
+    with pytest.raises(ImporterError, match="fixed token count.*exceeds the KV cache capacity"):
+        Qwen4GgufImporter(
+            _budget_checkpoint(8), execution_phase="prefill", num_tokens=9, block_size=8, num_blocks=1,
+        )

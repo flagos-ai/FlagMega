@@ -602,6 +602,8 @@ def _find_native_vector_dependencies(module, native_vector_ops, node_map, native
         "builtin.get_item",
         "builtin.identity",
         "builtin.tuple",
+        # Propagation may emit a physical broadcast without the compiler-internal flag.
+        "tensors.broadcast_to",
         *_DISTRIBUTION_ADAPTER_OPS,
     })
     # Native consumers own their physical operand graph even when they were

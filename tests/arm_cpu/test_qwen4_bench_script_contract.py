@@ -11,7 +11,9 @@ assembled below so a repo-wide grep for them stays clean.
 
 from pathlib import Path
 
-_BENCH = Path(__file__).resolve().parents[2] / "scripts" / "arm_cpu" / "qwen4_bench.sh"
+_BENCH = Path(__file__).resolve().parents[2] / (
+    "examples/04-qwen4-35b-a3b/radxa-orion-o6n-q4_0/benchmark/benchmark.sh"
+)
 # Assembled, not literal, so the repo-wide residue grep does not match this guard.
 _EXTERNAL_REPORT = "FINAL_" + "REPORT"
 _JARGON = "\u53e3\u5f84"

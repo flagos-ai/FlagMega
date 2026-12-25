@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compile Qwen4-35B-A3B cpu-worker/v1 C++ artifacts (decode-1 and prefill-N).
 
-Mirrors the qwen3.5 build chain: import -> verify -> compile -> write_artifact.
+Mirrors the qwen3.5 build chain: import -> verify -> compile through the public CLI.
 The real GGUF is mixed precision (Q4_0 bulk + BF16/F32/Q8_0 small tensors);
 quantized matrices use native ftt::quantized::dot kernels, dense tensors use
 BF16->F32 matmul.
 
 Usage:
-  qwen4_compile.py --phase decode --tokens 1 --out ~/qwen4-work/decode1
-  qwen4_compile.py --phase prefill --tokens 512 --out ~/qwen4-work/prefill512
+  compile_program.py --phase decode --tokens 1 --out ~/qwen4-work/decode1
+  compile_program.py --phase prefill --tokens 512 --out ~/qwen4-work/prefill512
 
 Environment overrides (defaults keep the board layout):
   FLAGMEGA_QWEN4_GGUF  default --gguf checkpoint path
@@ -19,15 +19,13 @@ Environment overrides (defaults keep the board layout):
 import argparse
 import os
 import shutil
-import time
+import subprocess
+import sys
 from pathlib import Path
 
-from flagmega.artifacts import write_artifact
-from flagmega.compiler import Compiler
 from flagmega.importer import GGUFCheckpoint
 from flagmega.importer.models.qwen4.gguf import Qwen4GgufImporter
-from flagmega.ir import verify_module
-from flagmega.options import CompileOptions
+from flagmega.ir import emit_module
 
 
 def main():
@@ -69,25 +67,25 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     gguf = Path(args.gguf).expanduser()
 
-    t = time.time()
-    imp = Qwen4GgufImporter(GGUFCheckpoint(gguf), execution_phase=args.phase, num_tokens=args.tokens,
-                            num_blocks=args.num_blocks, block_size=args.block_size, all_logits=args.all_logits,
-                            ple_table_input=args.ple_table_input, fused_hc_norm=args.fused_hc_norm)
-    m = imp.import_module()
-    verify_module(m)
-    print(f"import+verify OK {len(m.functions)} functions in {time.time() - t:.1f}s", flush=True)
-
-    t = time.time()
-    opts = dict(target="cpu-aarch64", codegen_backend="cpp", execution_policy="cpu-worker/v1",
-                worker_count=args.workers)
-    compiled = Compiler(CompileOptions(**opts)).compile(m).module
-    print(f"compiled in {time.time() - t:.1f}s", flush=True)
-
-    t = time.time()
-    art = write_artifact(compiled, out / "artifact", target="cpu-aarch64", checkpoint=GGUFCheckpoint(gguf),
-                         emit_executable=True, codegen_backend="cpp",
-                         rdata_cache_dir=Path(args.rdata_cache).expanduser() if args.rdata_cache else None)
-    print(f"artifact in {time.time() - t:.1f}s: {art}", flush=True)
+    importer = Qwen4GgufImporter(
+        GGUFCheckpoint(gguf), execution_phase=args.phase, num_tokens=args.tokens,
+        num_blocks=args.num_blocks, block_size=args.block_size, all_logits=args.all_logits,
+        ple_table_input=args.ple_table_input, fused_hc_norm=args.fused_hc_norm,
+    )
+    imported_ir = emit_module(importer.import_module(), out / "imported.py")
+    flagmega = [sys.executable, "-m", "flagmega"]
+    subprocess.run([
+        *flagmega, "verify", str(imported_ir), "--expect-stage", "imported", "--expect-dialect", "high_level",
+    ], check=True)
+    compile_command = [
+        *flagmega, "compile", "--input", str(imported_ir), "--checkpoint", str(gguf),
+        "--target", "cpu-aarch64", "--codegen-backend", "cpp", "--execution-policy", "cpu-worker/v1",
+        "--worker-count", str(args.workers), "--emit-executable", "--dump-stages", "none",
+        "--output", str(out / "artifact"),
+    ]
+    if args.rdata_cache:
+        compile_command += ["--rdata-cache-dir", str(Path(args.rdata_cache).expanduser())]
+    subprocess.run(compile_command, check=True)
     print("COMPILE DONE", flush=True)
 
 

@@ -3,7 +3,7 @@
 
 """build_ggml.py must build a Qwen4 (qwen4exp) provider package as well as Qwen3.5.
 
-The Qwen4 compile backend is qwen4_compile.py (Qwen4GgufImporter, verify_module, int8
+The Qwen4 compile backend is compile_program.py (Qwen4GgufImporter, verify_module, int8
 activations, a shared rdata cache), not the Qwen3.5 prefill_probe.py.  These tests pin
 the per-program compile command without running a compiler: subprocess is mocked and
 the source artifact directory the function renames is pre-created.
@@ -45,7 +45,7 @@ def test_qwen4_prefill_uses_qwen4_compile_backend(captured, tmp_path):
     bg.compile_program(out, 512, 4096, False, model="qwen4")
     cmd = captured[0]
     assert cmd[0] == sys.executable
-    assert cmd[1].endswith("qwen4_compile.py")
+    assert cmd[1].endswith("compile_program.py")
     assert cmd[cmd.index("--phase") + 1] == "prefill"
     assert cmd[cmd.index("--tokens") + 1] == "512"
     assert cmd[cmd.index("--num-blocks") + 1] == "1"
@@ -60,7 +60,7 @@ def test_qwen4_decode_uses_decode_phase_one_token(captured, tmp_path):
     _stage_source(out, "decode")
     bg.compile_program(out, 1, 4096, False, model="qwen4")
     cmd = captured[0]
-    assert cmd[1].endswith("qwen4_compile.py")
+    assert cmd[1].endswith("compile_program.py")
     assert cmd[cmd.index("--phase") + 1] == "decode"
     assert cmd[cmd.index("--tokens") + 1] == "1"
     assert (out / "decode").is_dir()
@@ -83,3 +83,21 @@ def test_qwen35_still_uses_prefill_probe(captured, tmp_path):
     assert cmd[1].endswith("prefill_probe.py")
     assert "compile" in cmd
     assert (out / "prefill512").is_dir()
+
+def test_failed_rdata_link_preserves_prefill_image(tmp_path, monkeypatch):
+    import json
+
+    decode, prefill = tmp_path / "decode", tmp_path / "prefill"
+    for program in (decode, prefill):
+        assets = program / "artifact" / "assets"
+        assets.mkdir(parents=True)
+        (assets / "rdata.bin").write_bytes(b"same")
+        (assets / "rdata.index.json").write_text(json.dumps({"sha256": "fixture", "nbytes": 4}))
+
+    def fail_link(*args):
+        raise OSError("link failed")
+
+    monkeypatch.setattr(bg.os, "link", fail_link)
+    with pytest.raises(OSError, match="link failed"):
+        bg.link_rdata(decode, prefill)
+    assert (prefill / "artifact" / "assets" / "rdata.bin").read_bytes() == b"same"

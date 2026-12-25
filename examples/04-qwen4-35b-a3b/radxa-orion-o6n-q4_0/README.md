@@ -18,17 +18,21 @@ KV cache and GDN state; FlagMega executes the compiled decode and prefill progra
 - External runtime dependencies, provisioned separately on the board (not in this
   repository): the llama.cpp `build-kai` bin dir (clang-19 + KleidiAI), the
   ggml-flagos provider `libggml-flagos.so`, and `libflagmega_rt.so` from the
-  artifact build. The [bench harness](../../../scripts/arm_cpu/qwen4_bench.sh)
+  artifact build. The [bench harness](benchmark/benchmark.sh)
   header lists every path and environment variable.
 
 ## Compile and verify
 
 Run from the repository root. Set `CHECKPOINT` to the GGUF and `OUT_ROOT` to the
-output directory. The default is the k15 fusion configuration (`--fused-hc-norm
+output directory. The default uses a 2,048-token context and the k15 fusion configuration
+(`--fused-hc-norm
 --ple-table-input`, int8 activations, 8 workers); pass `--no-fused-hc-norm` /
 `--no-ple-table-input` to build the unfused chain.
 
 ```sh
+CHECKPOINT="/path/to/Qwen4-35B-A3B-Q4_0.gguf"
+OUT_ROOT="/path/to/artifacts"
+
 python3 examples/04-qwen4-35b-a3b/radxa-orion-o6n-q4_0/compile.py --checkpoint "$CHECKPOINT" --output "$OUT_ROOT"
 ```
 
@@ -45,46 +49,53 @@ provisioned (see the harness header for `B`, `PROVIDER`, `RT_LIB`, `GGUF`), run 
 fixed measurement protocol — 1 discarded pp512 warmup, then 3 rounds of pp512/tg128:
 
 ```sh
-OUT="$OUT_ROOT" bash scripts/arm_cpu/qwen4_bench.sh
+GGUF="$CHECKPOINT" OUT="$OUT_ROOT" bash examples/04-qwen4-35b-a3b/radxa-orion-o6n-q4_0/benchmark/benchmark.sh
 ```
 
 For interactive text generation, point the same provider environment at llama-cli
 instead of llama-bench. The [benchmark guide](../../../docs/guides/benchmarking.md)
 explains the numerical gate and timing boundary.
 
-## Performance
+## Historical performance
 
-qwen4_bench.sh harness (1 pp512 warmup + 3 rounds pp512/tg128, -r 3) on 8 Cortex-A720 big cores (taskset 0,1,6-11), k15 fusion, 18.74 GiB rdata pool MADV_POPULATE_READ resident
+![Historical in-process pp512 and tg128 throughput on Radxa Orion O6N](figures/comparison.svg)
 
-Measured on the refactored `arm-cpu-qwen4-pr33` code (compiler output byte-identical
-to the pre-refactor artifact), 3 rounds × 3 reps, every round reported:
+The original PR reports these round summaries for eight Cortex-A720 cores on a
+pre-merge k15 build with a 4,096-token KV cache. Each FlagMega round used three
+repetitions after warmup. The boundary is synchronous in-process llama-bench
+throughput. The author reported a llama.cpp aggregate and pp512 dispersion.
+The raw repetitions and exact artifact build revision are unavailable.
 
-| Metric | FlagMega (k15), rounds 1/2/3 | llama.cpp build-kai baseline | Speedup |
+| Workload | FlagMega, resident pool (tok/s) | FlagMega, chunked A/B (tok/s) | llama.cpp baseline (tok/s) |
 | --- | --- | --- | --- |
-| tg128 decode | 14.18 / 14.34 / 14.33 tok/s (median 14.33) | 12.16 tok/s | +17.8% |
-| pp512 prefill | 68.95 / 68.40 / 69.29 tok/s | 53.72 ± 0.83 tok/s | see note |
+| tg128 | 14.18 / 14.34 / 14.33 | 14.28 / 14.30 / 14.31 | 12.16 |
+| pp512 | 68.95 / 68.40 / 69.29 | 65.95 / 66.16 / 65.51 | 53.72 ± 0.83 |
 
-Baseline: llama.cpp build-kai (clang-19 + KleidiAI), 8 big cores, dotprod/i8mm/bf16/SVE2.
-The boundary is synchronous llama-bench in-process throughput, not a standalone
-FlagMega artifact run.
+The resident-pool protocol kept the candidate's 18.74 GiB rdata resident across
+rounds. The chunked A/B protocol cleared the counterpart's rdata pages between
+blocks. The figure shows each protocol separately.
 
-**pp512 protocol note.** The harness keeps the rdata pool resident across rounds, so
-its pp512 (~68.9 tok/s) runs higher than a stricter chunked A/B protocol that clears
-the counterpart version's rdata pages between blocks (pp512 65.95 / 66.16 / 65.51,
-+22.7% vs the same 53.72 baseline; tg128 14.28 / 14.30 / 14.31). tg128 agrees across
-both protocols. Read the pp512 speedup with its protocol boundary; the chunked A/B
-figure is the conservative same-session comparison.
+Archived in-process llama-bench on eight Cortex-A720 cores, 4,096-token KV capacity, resident 18.74 GiB rdata pool. The current recipe uses a 2,048-token KV capacity.
+
+Speedup is N/A (historical summary).
+
+The [archived summary](figures/benchmark-summary.json) records the source and
+measurement environment. Its SHA-256 is `6a59ba8f1d133986262676a5592466d9d806204b3bd606e7faf1b3be901a7f41`.
+Render with Python and Matplotlib 3.10.8 from the repository root:
+
+```sh
+python3 examples/04-qwen4-35b-a3b/radxa-orion-o6n-q4_0/benchmark/render_summary.py
+```
 
 ## Correctness
 
-The k15 fusion is bit-for-bit identical to the unfused chain: a separate-process
+The historical numerical gate reported that the k15 fusion was bit-for-bit identical to the unfused chain: a separate-process
 numerical gate (P3) compares logits and GDN recurrent state at steps 8/16/32 with
 `torch.equal`, alongside a k13 vs k15 A/B comparison.
 
 ## Reproducibility
 
-Every value above was collected on the board and cross-checked against the source
-repositories. The board snapshots under `~/clean/*` carry no `.git`, so the host and
+The original PR reports the board measurements and identifies the source revisions below. The board snapshots under `~/clean/*` carry no `.git`, so the host and
 provider revisions were triangulated from build-tree `COMMIT` files, a full clone
 history, and per-file git-blob comparison — not `git rev-parse` on the snapshot (which
 would fail). Paths below are the board layout; substitute your own.
@@ -130,16 +141,16 @@ board build/doc adjustments, so the provider source is unchanged.
 CC=clang-19 bash src/flagmega/runtime/native/build.sh ~/q4_0-real/pr33-libflagmega_rt.so
 ```
 
-`build.sh` compiles `flagmega_rt_plan.c flagmega_rt_kv.c` with
+`build.sh` compiles the API v3 runtime, including the prefill planner, KV helpers, and manifest reader, with
 `-O2 -std=c11 -Wall -Wextra -Werror -fPIC -shared -lm`.
 
 ### Measurement commands
 
 The FlagMega run is the harness, which loads the provider inside llama-bench (provider
-environment from the [harness header](../../../scripts/arm_cpu/qwen4_bench.sh)):
+environment from the [harness header](benchmark/benchmark.sh)):
 
 ```sh
-OUT="$OUT_ROOT" bash scripts/arm_cpu/qwen4_bench.sh
+GGUF="$CHECKPOINT" OUT="$OUT_ROOT" bash examples/04-qwen4-35b-a3b/radxa-orion-o6n-q4_0/benchmark/benchmark.sh
 ```
 
 Its llama-bench invocation on the 8 big cores (`$B` = build-kai bin dir) is:
@@ -166,7 +177,7 @@ taskset -c 0,1,6-11 "$B/llama-bench" -m "$GGUF" -ngl 0 \
 ### Accuracy
 
 ```sh
-PYTHONPATH=src python3 scripts/arm_cpu/qwen4_probe.py \
+PYTHONPATH=src python3 examples/04-qwen4-35b-a3b/radxa-orion-o6n-q4_0/validation/qwen4_probe.py \
   --artifact "$OUT_ROOT/decode/artifact" --gguf "$GGUF" --tokens 1,2,3 --ref
 ```
 
@@ -181,10 +192,10 @@ Correctness is the stricter same-precision check.
 
 ### Measurement context
 
-The performance table was measured on an artifact built with `--context 4096` (KV capacity
-4096). The compile default is now **2048**; pp512/tg128 are short workloads that fit either
-capacity, so the default change does not alter these numbers. Rebuild with `--context 2048`
-to reproduce at the new default — the short-workload throughput is unchanged.
+The current build chain defaults to `--context 2048`, which fits the dense
+attention path's QSA budget. The historical runs used `--context 4096` on a build
+from before the budget check. The current build requires a fresh board
+measurement at the supported capacity.
 
 ## Limitations
 

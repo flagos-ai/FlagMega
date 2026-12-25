@@ -38,12 +38,12 @@ NATIVE_ENCODINGS = ("IQ4_XS", "Q4_K", "Q4_0", "Q4_1", "Q6_K")
 
 
 @dataclass(frozen=True)
-class _LegacyDecodeBatch:
-    """Fixed single-token batch for the legacy (non-ragged) decode-1 import.
+class _FixedTokenBatch:
+    """Fixed-token batch for the non-ragged decode and prefill entries.
 
     The C++ CPU route lowers the legacy ``update_paged_attention_kv_cache`` and
     state-based rotary families; the ragged scheduler metadata has no C++
-    implementation. This batch pins tokens/logits_rows to a fixed 1 and exposes
+    implementation. This batch emits one logits row and exposes
     no dynamic shape bucket, so the imported graph keeps the legacy families.
     """
 
@@ -185,6 +185,7 @@ def _build_attention_dataflow(
     updated_state_id: str | None = None,
     position_embeddings=None,
     positions=None,
+    advance_sequence=None,
     inverse_frequencies=(),
     encodings: Mapping[str, str | None] | None = None,
 ):
@@ -353,7 +354,7 @@ def _build_attention_dataflow(
     )
     updated_state = builder.call(
         "nn.update_paged_attention_kv_cache",
-        [packed_value, key_state, layer_id, do_not_advance],
+        [packed_value, key_state, layer_id, do_not_advance if advance_sequence is None else advance_sequence],
         state.type,
         id=updated_state_id or node_id("value_cache_update"),
         effect=effect("read_write", "paged_attention_kv_cache"),
@@ -636,14 +637,17 @@ class Qwen3ModelImporter:
         batch: RaggedBatch = DEFAULT_RAGGED_BATCH,
         native_compute_profile: str | None = None,
         execution_phase: str = "ragged",
+        num_tokens: int = 1,
     ) -> None:
-        if execution_phase not in ("ragged", "decode-1"):
-            raise ImporterError("Qwen3 import supports execution_phase 'ragged' or 'decode-1'.")
+        if execution_phase not in ("ragged", "decode-1", "prefill"):
+            raise ImporterError("Qwen3 import supports execution_phase 'ragged', 'decode-1', or 'prefill'.")
+        if type(num_tokens) is not int or (num_tokens < 2 if execution_phase == "prefill" else num_tokens != 1):
+            raise ImporterError("Qwen3 fixed prefill requires at least two tokens. Other phases use num_tokens=1.")
+        if num_tokens > block_size * num_blocks:
+            raise ImporterError("Qwen3 fixed step exceeds the KV cache capacity.")
         self.native_compute_profile = _reject_native_profile(native_compute_profile)
         self.execution_phase = execution_phase
-        # decode-1 is the legacy non-ragged route the C++ CPU backend lowers; the
-        # default stays ragged for the serving/evaluator scheduler contract.
-        self.batch = _LegacyDecodeBatch() if execution_phase == "decode-1" else batch
+        self.batch = batch if execution_phase == "ragged" else _FixedTokenBatch(tokens=num_tokens)
         self.checkpoint = (
             checkpoint_from_path(checkpoint) if isinstance(checkpoint, (str, Path)) else checkpoint
         )
@@ -712,6 +716,7 @@ class Qwen3ModelImporter:
                 },
             },
         )
+        fixed_step = self.execution_phase != "ragged"
         tokens = self.batch.tokens
         hidden_type = tensor_type(DType.BFLOAT16, [tokens, config.hidden_size])
         intermediate_type = tensor_type(DType.BFLOAT16, [tokens, config.intermediate_size])
@@ -719,10 +724,10 @@ class Qwen3ModelImporter:
         head_logits_bf16_type = tensor_type(DType.BFLOAT16, [rows, config.vocab_size])
         head_logits_type = tensor_type(DType.FLOAT32, [rows, config.vocab_size])
         token_type = tensor_type(DType.INT32, [rows])
-        logits_indices = builder.var("logits_indices", token_type, id="logits_indices")
+        logits_indices = None if fixed_step else builder.var("logits_indices", token_type, id="logits_indices")
         state_type = self.state_config.ref_type
         input_ids = builder.var("input_ids", tensor_type(DType.INT32, [tokens]), id="input_ids")
-        positions = builder.var("positions", tensor_type(DType.INT32, [tokens]), id="positions")
+        positions = None if fixed_step else builder.var("positions", input_ids.type, id="positions")
         state = builder.var(
             "paged_attention_kv_cache", state_type, id="paged_attention_kv_cache"
         )
@@ -819,7 +824,7 @@ class Qwen3ModelImporter:
         # the final decoder call, so this read must precede that call chain.
         position_embeddings = _build_rotary_embedding(
             builder, prefix="main", value=hidden, config=config,
-            **({"state": entry_state} if self.execution_phase == "decode-1" else {"positions": positions}),
+            **({"state": entry_state} if fixed_step else {"positions": positions}),
         )
 
         def build_decode_body(name, encodings, storage):
@@ -857,6 +862,9 @@ class Qwen3ModelImporter:
             decode_layer_id = decode_parameter(
                 "layer_id", tensor_type(DType.INT32, [])
             )
+            advance_sequence = (
+                decode_parameter("advance_sequence", tensor_type(DType.BOOL, ())) if fixed_step else None
+            )
             decode_parameters = (
                 decode_hidden,
                 decode_state,
@@ -874,6 +882,7 @@ class Qwen3ModelImporter:
                 decode_layer_id,
                 decode_cos,
                 decode_sin,
+                *(() if advance_sequence is None else (advance_sequence,)),
             )
 
             attention_encodings = None
@@ -910,6 +919,7 @@ class Qwen3ModelImporter:
                 output_id=f"{name}_attention_output",
                 updated_state_id=f"{name}_updated_state",
                 position_embeddings=(decode_cos, decode_sin),
+                advance_sequence=advance_sequence,
                 encodings=attention_encodings,
             )
             decode_after_attention = builder.call(
@@ -1020,6 +1030,12 @@ class Qwen3ModelImporter:
                 id=f"{prefix}_id",
                 attrs={"value": layer},
             )
+            advance = ()
+            if fixed_step:
+                advance = (builder.call(
+                    "builtin.scalar_const", [], tensor_type(DType.BOOL, ()),
+                    id=f"{prefix}_advance", attrs={"value": layer + 1 == config.num_hidden_layers},
+                ),)
             call = builder.call(
                 "builtin.call",
                 [
@@ -1038,6 +1054,7 @@ class Qwen3ModelImporter:
                     down_weight,
                     layer_id,
                     *position_embeddings,
+                    *advance,
                 ],
                 TupleType((hidden_type, state_type)),
                 id=f"{prefix}_decode_layer_call",
@@ -1071,10 +1088,7 @@ class Qwen3ModelImporter:
             node_id="w_norm_weight",
         )[0]
         head_hidden_type = tensor_type(DType.BFLOAT16, [rows, config.hidden_size])
-        head_input = builder.call(
-            "tensors.gather", [hidden, logits_indices], head_hidden_type,
-            id="select_logits_hidden", attrs={"axis": 0}, metadata={"valid_logits_indices": True},
-        )
+        head_input = self._lm_head_input(builder, hidden, head_hidden_type, logits_indices)
         final_hidden = builder.call(
             "nn.rms_norm",
             [head_input, final_norm_weight],
@@ -1114,8 +1128,7 @@ class Qwen3ModelImporter:
                 id="logits",
                 attrs={"dtype": DType.FLOAT32.value},
             )
-        next_token = builder.call("nn.greedy_sample", [logits], token_type, id="next_token")
-        builder.function("main", [input_ids, positions, logits_indices, entry_state], [logits, next_token, state])
+        self._finish_entry(builder, input_ids, positions, logits_indices, entry_state, state, logits, token_type)
         for name, (parameters, outputs) in decode_bodies.items():
             builder.function(
                 name,
@@ -1140,6 +1153,29 @@ class Qwen3ModelImporter:
         if info.dtype != dtype:
             raise ImporterError(f"Tensor {key!r} must use {dtype.value}, got {info.dtype.value}.")
         return info
+
+    def _lm_head_input(self, builder, hidden, output_type, logits_indices):
+        if self.execution_phase == "prefill":
+            tokens = self.batch.tokens
+            return builder.call(
+                "tensors.slice", [hidden], output_type, id="select_logits_hidden",
+                attrs={"axes": (0,), "starts": (tokens - 1,), "ends": (tokens,), "steps": (1,)},
+            )
+        if logits_indices is None:
+            return hidden
+        return builder.call(
+            "tensors.gather", [hidden, logits_indices], output_type,
+            id="select_logits_hidden", attrs={"axis": 0}, metadata={"valid_logits_indices": True},
+        )
+
+    def _finish_entry(self, builder, input_ids, positions, logits_indices, entry_state, state, logits, token_type):
+        outputs = [logits]
+        if self.execution_phase != "prefill":
+            outputs.append(builder.call("nn.greedy_sample", [logits], token_type, id="next_token"))
+        parameters = (
+            [input_ids, entry_state] if positions is None else [input_ids, positions, logits_indices, entry_state]
+        )
+        builder.function("main", parameters, [*outputs, state])
 
     def _weight_info(self, key: str, shape: tuple[int, ...]) -> TensorInfo:
         info = self.checkpoint.tensor_info(key)
@@ -1179,6 +1215,7 @@ def import_qwen3_model(
     batch: RaggedBatch = DEFAULT_RAGGED_BATCH,
     native_compute_profile: str | None = None,
     execution_phase: str = "ragged",
+    num_tokens: int = 1,
 ) -> IRModule:
     return Qwen3ModelImporter(
         checkpoint,
@@ -1188,6 +1225,7 @@ def import_qwen3_model(
         batch=batch,
         native_compute_profile=native_compute_profile,
         execution_phase=execution_phase,
+        num_tokens=num_tokens,
     ).import_module()
 
 

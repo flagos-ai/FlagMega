@@ -19,24 +19,27 @@
   },
   "backend": "cpp",
   "performance": {
-    "metric": "Batch-1 tg128 decode throughput (qwen4_bench.sh harness, k15)",
+    "metric": "Historical batch-1 tg128 decode throughput (3-round median)",
     "value": "14.33",
     "unit": "tokens/s",
-    "boundary": "qwen4_bench.sh harness (1 pp512 warmup + 3 rounds pp512/tg128, -r 3) on 8 Cortex-A720 big cores (taskset 0,1,6-11), k15 fusion, 18.74 GiB rdata pool MADV_POPULATE_READ resident",
+    "boundary": "Archived in-process llama-bench on eight Cortex-A720 cores, 4,096-token KV capacity, resident 18.74 GiB rdata pool. The current recipe uses a 2,048-token KV capacity.",
     "flagtree_ref": "N/A (native C++/FTT)",
     "workload": "tg128 decode (128 tokens), 3 rounds x 3 reps; pp512 prefill measured alongside",
     "baseline": {
       "name": "llama.cpp build-kai (clang-19 + KleidiAI)",
       "value": "12.16",
-      "speedup": "+17.8%"
-    }
+      "speedup": "N/A (historical summary)"
+    },
+    "note": "See the archived round summaries and the separate resident-pool and chunked A/B protocols."
   },
   "commands": {
-    "setup": null,
+    "setup": "CHECKPOINT=\"/path/to/Qwen4-35B-A3B-Q4_0.gguf\"\nOUT_ROOT=\"/path/to/artifacts\"",
     "compile": "python3 examples/04-qwen4-35b-a3b/radxa-orion-o6n-q4_0/compile.py --checkpoint \"$CHECKPOINT\" --output \"$OUT_ROOT\"",
-    "run": "OUT=\"$OUT_ROOT\" bash scripts/arm_cpu/qwen4_bench.sh"
+    "run": "GGUF=\"$CHECKPOINT\" OUT=\"$OUT_ROOT\" bash examples/04-qwen4-35b-a3b/radxa-orion-o6n-q4_0/benchmark/benchmark.sh"
   },
-  "figures": [],
+  "figures": [
+    "figures/comparison.svg"
+  ],
   "published_artifact": null,
   "flagrelease": {
     "release_id": "qwen4-35b-a3b-radxa-orion-o6n-q4_0",

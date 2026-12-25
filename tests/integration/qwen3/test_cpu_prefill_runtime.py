@@ -43,7 +43,7 @@ POLICIES = {
 
 def _emit(checkpoint, phase, tokens, policy, root):
     imported = import_qwen3_model(
-        checkpoint, execution_phase=phase, num_tokens=tokens, **PAGES
+        checkpoint, execution_phase="decode-1" if phase == "decode" else phase, num_tokens=tokens, **PAGES
     )
     compiled = Compiler(
         CompileOptions(target="cpu-aarch64", codegen_backend="cpp", **POLICIES[policy])

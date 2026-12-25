@@ -45,7 +45,7 @@ def main():
     # Run against the source tree when FlagMega is not installed into the environment.
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(ROOT / "src"), env.get("PYTHONPATH")) if p)
 
-    build = [BUILD_GGML, "--model", "qwen4", "--gguf", args.checkpoint.expanduser(),
+    build = [BUILD_GGML, "--model", "qwen4", "--gguf", args.checkpoint.expanduser().resolve(),
              "--workers", args.workers, "--context", args.context,
              "--prefill-sizes", args.prefill_sizes, "--out", out]
     if not args.no_fused_hc_norm:
@@ -54,16 +54,10 @@ def main():
         build.append("--ple-table-input")
 
     if args.rdata_cache is not None:
-        work = out / ".work"
-        work.mkdir(parents=True, exist_ok=True)
-        cache = work / "rdata-cache"
-        if not cache.exists():
-            cache.symlink_to(args.rdata_cache.expanduser().resolve(), target_is_directory=True)
+        build.extend(("--rdata-cache", args.rdata_cache.expanduser().resolve()))
 
     try:
         run(*build, env=env)
-        for artifact in sorted(out.glob("*/artifact")):
-            run("-m", "flagmega", "artifact", "verify", artifact, env=env)
     except subprocess.CalledProcessError as error:
         return error.returncode
     print(f"\nmanifest: {out / 'ggml-cpu.manifest'}\nshare.map: {out / 'share.map'}", flush=True)

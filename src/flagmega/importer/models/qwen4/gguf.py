@@ -5,7 +5,7 @@
 Mirrors the Qwen3.5 MoE GGUF importer's reusable-decoder structure, adding the
 hyper-connection (HC) stream wrapper, per-layer embeddings (PLE) and the Qwen4
 GDN/attention numerics (sigmoid output gate, tiled value heads, add QK-norm,
-direct GGUF RMSNorm gammas).  The mathematics follow scripts/arm_cpu/qwen4_ref.py.
+direct GGUF RMSNorm gammas).  The example includes a NumPy reference for the dense attention boundary.
 """
 
 from collections import Counter
@@ -621,8 +621,13 @@ class Qwen4GgufImporter:
         self.gdn_config = GatedDeltaNetStateConfig(max(1, counts['linear_attention']), c.num_key_heads,
                                                    c.num_value_heads, c.key_head_dim, c.gdn_value_head_dim,
                                                    c.conv_kernel_size, c.hidden_size)
-        if c.indexer_top_k is not None and block_size * num_blocks > c.indexer_top_k:
-            raise ImporterError(f"Qwen4 KV capacity {block_size * num_blocks} (block_size x num_blocks) exceeds "
+        capacity = block_size * num_blocks
+        if num_tokens > capacity:
+            raise ImporterError(
+                f"Qwen4 fixed token count {num_tokens} exceeds the KV cache capacity of {capacity} tokens."
+            )
+        if c.indexer_top_k is not None and capacity > c.indexer_top_k:
+            raise ImporterError(f"Qwen4 KV capacity {capacity} (block_size x num_blocks) exceeds "
                                 f"indexer_top_k={c.indexer_top_k}: the compiled attention is dense over the paged "
                                 "KV cache, so a capacity beyond the QSA indexer budget would silently run dense "
                                 "attention where the model selects only the top-k keys. Reduce block_size or "

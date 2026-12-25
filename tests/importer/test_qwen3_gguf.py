@@ -301,3 +301,26 @@ def test_qwen3_gguf_cpu_compile_streams_packed_ranges(checkpoint, tmp_path):
             assert entry["nbytes"] == span.nbytes and entry["dtype"] == "uint8"
             copied += 1
     assert copied == 15
+
+
+def test_qwen3_fixed_entries_advance_the_cache_and_select_the_last_token(checkpoint):
+    from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+
+    programs = (
+        import_qwen3_model(checkpoint, execution_phase="decode-1", block_size=4, num_blocks=2),
+        import_qwen3_model(checkpoint, execution_phase="prefill", num_tokens=3, block_size=4, num_blocks=2),
+    )
+    token_ids = torch.tensor([3, 11, 19], dtype=torch.int32)
+    evaluator = TorchEvaluator(DictWeightResolver(packed_values(checkpoint)))
+    last_logits = []
+    for module, count in zip(programs, (1, 3), strict=True):
+        entry = module.function_map[module.entry]
+        assert entry.parameters == ("input_ids", "paged_attention_kv_cache")
+        config = paged_attention_state_config_from_type(module.node_map[entry.parameters[1]].type)
+        state = create_paged_attention_state(config, device="cpu")
+        for offset, ids in enumerate(token_ids.split(count), start=1):
+            outputs = evaluator.run(module, {"input_ids": ids, "paged_attention_kv_cache": state})
+            assert state.sequence_length == offset * count
+            assert outputs[0].shape == (1, VOCAB)
+        last_logits.append(outputs[0])
+    torch.testing.assert_close(*last_logits, atol=0.15, rtol=0.04)
