@@ -123,4 +123,3 @@ def test_cpu_sve_artifact_rejects_undetectable_host_isa(monkeypatch):
     monkeypatch.setattr("flagmega.runtime.backends.cpp.runtime._cpu_host_isa", lambda: None)
     with pytest.raises(RuntimeContractError, match="undetectable"):
         _validate_cpu_execution_contract(_cpu_codegen(required_isa=("sve2",)))
-

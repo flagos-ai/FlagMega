@@ -477,7 +477,7 @@ def test_cpu_worker_moe_gemv_team_matches_scalar_reference(tmp_path, encoding):
                 hidden_groups=hidden // 4,
                 weight_encoding=encoding, down_weight_encoding=encoding, destination_offset='0')
     lib = worker_library(tmp_path, 'kernels/moe/quantized_moe_decode/platforms/cpu_worker/gemv.cpp.jinja',
-                         call, types, arch='FTT_ARCH_CPU', defines=('-std=c++20',))
+                         call, types, arch='FTT_ARCH_CPU', defines=('-std=c++20', '-Werror=format'))
     result = np.full(hidden, np.nan, np.float32)
     args = (source, router.reshape(-1), gate_packed.reshape(-1), up_packed.reshape(-1),
             down_packed.reshape(-1), result)

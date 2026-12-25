@@ -738,7 +738,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     }();
     (void)ftt_phase_registered;
     static double ftt_phase_worker_seconds[32][5] = {};
-    static int ftt_phase_worker_launch = 0;
+    static int ftt_phase_worker_launches[32] = {};
     static const int ftt_phase_trace_launches = [] {
         const char *value = std::getenv("FTT_MOE_WORKER_TRACE");
         return value != nullptr ? std::atoi(value) : 0;
@@ -1291,7 +1291,8 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     FTT_MOE_WORK_DONE(4)
     FTT_MOE_PHASE_MARK(4)
     if (ftt_phase_any_on && ftt_phase_trace_launches > 0 && ftt_thread < 32) {
-        std::fprintf(stderr, "[ftt-moe-w] %s launch=%d w=%d cpu=%d A=%.3f B=%.3f C=%.3f D=%.3f M=%.3f "
+        int &ftt_phase_worker_launch = ftt_phase_worker_launches[ftt_thread];
+        std::fprintf(stderr, "[ftt-moe-w] %s launch=%d w=%lld cpu=%d A=%.3f B=%.3f C=%.3f D=%.3f M=%.3f "
                      "busyA=%.3f busyB=%.3f busyC=%.3f busyD=%.3f busyM=%.3f\n",
                      "{{ call.symbol }}", ftt_phase_worker_launch, ftt_thread, FTT_MOE_TRACE_CPU(),
                      ftt_phase_worker_seconds[ftt_thread][0] * 1e3,
