@@ -74,7 +74,7 @@ done
 #### Export a serve-only artifact on MR100
 
 For the default W4A16 path, capture the decode and prefill kernels on the target
-GPU and export the [MR100 serving format](https://huggingface.co/FlagRelease/Qwen4-35B-A3B-FlagMega/tree/illuvatar).
+GPU and export the [MR100 serving format](https://huggingface.co/FlagRelease/Qwen4-35B-A3B-FlagMega/tree/iluvatar-mr100-w4a16).
 Use a separate build directory for capture so the tuned benchmark inputs stay unchanged.
 
 ```bash
