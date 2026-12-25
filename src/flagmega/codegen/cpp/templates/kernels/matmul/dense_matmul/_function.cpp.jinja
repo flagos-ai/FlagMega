@@ -12,10 +12,19 @@
    Products are formed in FP32, matching the Triton form -- bf16 operands
    multiplied in bf16 would lose the product's low bits before accumulation. #}
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{% if dense_worker | default(false) %}
+{{ entry.mesh_coordinates(worker=true) }}
+{{ entry.worker_identity() }}
+{# Each worker owns complete output elements. The scalar contraction
+   has no team-wide lane reduction and uses the renderer's physical offsets. #}
+{% set streams = 1 %}
+{% set lane = 0 %}
+{% else %}
 {{ entry.mesh_coordinates() }}
 {{ entry.thread_identity() }}
 {% set streams = call.k_streams | default(1) %}
 {% set lane = call.weight_k_lane | default(0) %}
+{% endif %}
 {% set chunk = 8 %}
 {# Tile only where the scalar walk was underfilling the block. Above that it
    already saturates residency and the wider load just adds address

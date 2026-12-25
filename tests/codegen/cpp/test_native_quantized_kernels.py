@@ -1146,3 +1146,86 @@ def test_cpu_worker_moe_slot_local_tail_pool():
     assert body.count('ftt_moe_next_d.value.fetch_add') >= 2
     # the C tail pool runs before the section barrier, the tailed down rows only after it
     assert body.index('ftt_moe_tail_units') < body.index('FTT_MOE_PHASE_MARK(2)') < body.index('ftt_moe_tail_d_units')
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="OpenMP host build")
+def test_cpu_worker_unpacked_dense_gemv_keeps_each_dot_on_one_worker(tmp_path):
+    from flagmega.codegen.cpp.templates import CppKernelTemplateSpec
+
+    rows, outputs, features = 3, 9, 17
+    rng = np.random.default_rng(9)
+    source = rng.integers(-3, 4, size=(rows, features)).astype(np.float32)
+    weight = rng.integers(-3, 4, size=(outputs, features)).astype(np.float32)
+    result = np.full((rows, outputs), np.nan, np.float32)
+    call = dict(
+        family="dense_matmul", variant="gemv", source="value", weight="weight", result="result",
+        local_m_capacity=rows, local_n_capacity=outputs, local_k_capacity=features,
+        global_n="dense_local_n_offsets", global_k="dense_local_k_offsets",
+        source_offset=f"dense_local_m * {features} + dense_global_k",
+        weight_offset=f"dense_global_n * {features} + dense_global_k",
+        result_offset=f"dense_local_m * {outputs} + dense_global_n",
+        result_active="True", source_active="True", k_streams=8,
+    )
+    spec = CppKernelTemplateSpec("dense_matmul", "gemv", "cpu_worker")
+    template = CppTemplateRegistry().resolve(spec)
+    assert "/platforms/cpu_worker/" in template
+    lib = worker_library(
+        tmp_path, template, call, {"value": "float", "weight": "float", "result": "float"},
+        arch="FTT_ARCH_CPU", defines=("-std=c++20",),
+    )
+    lib.run_team(*(array.ctypes.data_as(ctypes.c_void_p) for array in (source, weight, result)))
+    np.testing.assert_array_equal(result, source @ weight.T)
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="OpenMP host build")
+def test_cpu_worker_broadcast_preserves_fused_rounding(tmp_path):
+    from flagmega.codegen.cpp.fusion import validate_call
+
+    source = np.array([1.01, -0.57, 2.17], np.float32)
+    result = np.full(6, np.nan, np.float32)
+    call = dict(
+        family="broadcast_to", variant="local", source="value", result="result",
+        capacity=6, active="True", writer_active="True",
+        source_offset="_fm_offsets % 3", result_offset="_fm_offsets",
+        fusion_lines=("base_result = lhs_value.to(tl.bfloat16)",
+                      "post_result_0 = base_result.to(tl.float32)"),
+        fusion_value="post_result_0",
+    )
+    validate_call(call)
+    lib = worker_library(
+        tmp_path, "kernels/tensor/broadcast_to/platforms/cpu_worker/local.cpp.jinja",
+        call, {"value": "float", "result": "float"}, arch="FTT_ARCH_CPU", defines=("-std=c++20",),
+    )
+    lib.run_team(*(array.ctypes.data_as(ctypes.c_void_p) for array in (source, result)))
+    np.testing.assert_array_equal(result, np.tile(f32(bf16(source)), 2))
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="OpenMP host build")
+@pytest.mark.parametrize("encoding", [None, "Q8_0"])
+def test_cpu_worker_embedding_respects_weight_storage(tmp_path, encoding):
+    codes = np.arange(-32, 32, dtype=np.int8).reshape(2, 32)
+    values = codes.astype(np.float32) / 2
+    ids = np.array([1, 0], np.int32)
+    result = np.full_like(values, np.nan)
+    weight = values
+    element_type = "float"
+    if encoding is not None:
+        weight = np.empty((2, 34), np.uint8)
+        weight[:, :2] = np.frombuffer(np.float16(0.5).tobytes(), np.uint8)
+        weight[:, 2:] = codes.view(np.uint8)
+        element_type = "unsigned char"
+    call = dict(
+        family="embedding", variant="decode", indices="ids", weight="weight", result="result",
+        rows=2, row_active="True", indices_offset="embedding_row", writer_active="True",
+        vocab_size=2, padding_idx=-1, local_capacity=32, active="32", weight_encoding=encoding,
+        native_weight_row_offset=None if encoding is None else "token_id * 34",
+        global_feature="local_offsets", weight_offset="token_id * 32 + local_offsets",
+        result_offset="embedding_row * 32 + local_offsets",
+    )
+    lib = worker_library(
+        tmp_path, "kernels/embedding/embedding/platforms/cpu_worker/decode.cpp.jinja",
+        call, {"ids": "int", "weight": element_type, "result": "float"},
+        arch="FTT_ARCH_CPU", defines=("-std=c++20",),
+    )
+    lib.run_team(*(array.ctypes.data_as(ctypes.c_void_p) for array in (ids, weight, result)))
+    np.testing.assert_array_equal(result, values[ids])

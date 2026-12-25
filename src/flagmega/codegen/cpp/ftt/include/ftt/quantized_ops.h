@@ -142,18 +142,7 @@ FTT_DEVICE_INLINE float decode(const unsigned char *row, dim_t feature) {
         return (load_f16(block + 208) * scale) * static_cast<float>(code);
     }
     const float d = load_f16(block);
-    if constexpr (Format == encoding::q6_k) {
-        // ql: 64 low nibbles then 64 high per 128-wide half; qh holds the top two bits.
-        const int half = static_cast<int>((feature % 256) / 128);
-        const int rest = static_cast<int>(feature % 128);
-        const int sub = rest / 32;
-        const int inner = rest % 32;
-        const int low = (block[half * 64 + (sub % 2) * 32 + inner] >> (4 * (sub / 2))) & 15;
-        const int high = (block[128 + half * 32 + inner] >> (2 * sub)) & 3;
-        const int scale = static_cast<signed char>(block[192 + half * 8 + sub * 2 + inner / 16]);
-        return load_f16(block + 208) * static_cast<float>(scale)
-             * static_cast<float>((low | (high << 4)) - 32);
-    } else if constexpr (Format == encoding::q4_0) {
+    if constexpr (Format == encoding::q4_0) {
         return d * static_cast<float>(static_cast<int>(nibble(block + 2, lane)) - 8);
     } else if constexpr (Format == encoding::q4_1) {
         return d * static_cast<float>(nibble(block + 4, lane)) + load_f16(block + 2);
@@ -2058,12 +2047,16 @@ FTT_DEVICE_INLINE bool bf16_rows8(const unsigned char *rows, dim_t row_stride, c
 FTT_DEVICE_INLINE void prefetch_bytes(const void *address) { FTT_PF(address); }
 
 FTT_DEVICE_INLINE long prefetch_distance() {
+#if defined(FTT_CPU_PREFETCH)
     static const long distance = [] {
         const char *value = std::getenv("FTT_PF_BYTES");
         long bytes = value != nullptr ? std::atol(value) : FTT_CPU_PREFETCH_BYTES;
         return bytes > 0 ? bytes : 0;
     }();
     return distance;
+#else
+    return 0;
+#endif
 }
 
 // Projection with int16_block32 activation quantization: each 32-feature
