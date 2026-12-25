@@ -34,6 +34,9 @@
     {# B data has one chip-local logical owner; physical CTA ids belong only
        to the selected dynamic task mapping, never to this data coordinate. #}
     shard_coord{{ axis }} = tl.full((), 0, tl.int64)
+{% elif mesh_hierarchy[axis] == 1 %}
+    {# One shard on this axis: its coordinate is 0, with no TLE query. #}
+    shard_coord{{ axis }} = tl.full((), 0, tl.int64)
 {% else %}
     shard_coord{{ axis }} = tle.shard_id(FLAGMEGA_GRID_MESH, '{{ mesh_axis_names[axis] }}').to(tl.int64)
 {% endif %}
@@ -97,7 +100,9 @@ def {{ call.symbol }}({{ call.signature }}):
 {%- endmacro %}
 
 {% macro stage_barrier(axis_group_key=none, census=none) -%}
-{% if distributed_entry %}    tle.distributed_barrier({% if axis_group_key %}FLAGMEGA_GRID_AXIS_GROUP_{{ axis_group_key }}{% else %}FLAGMEGA_GRID_MESH{% endif %}{% if mesh_requires_device_dptr | default(false) %}, device_dptr=device_dptr{% endif %}{% if census is not none %}, census={{ census }}{% endif %})
+{% if distributed_entry and (mesh_hierarchy | default([1]) | max) <= 1
+      and not mesh_requires_device_dptr | default(false) %}    tl.debug_barrier()
+{% elif distributed_entry %}    tle.distributed_barrier({% if axis_group_key %}FLAGMEGA_GRID_AXIS_GROUP_{{ axis_group_key }}{% else %}FLAGMEGA_GRID_MESH{% endif %}{% if mesh_requires_device_dptr | default(false) %}, device_dptr=device_dptr{% endif %}{% if census is not none %}, census={{ census }}{% endif %})
 {% else %}    tl.debug_barrier()
 {% endif %}{%- endmacro %}
 
