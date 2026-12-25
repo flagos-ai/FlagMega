@@ -91,11 +91,21 @@ def compact_cpu_bindings(specs, runtime_binding, module):
             operands["parts"] = operands["result"]
         if any(name not in operands for name in _OPERANDS):
             continue
-        layer = call["semantic_attrs"].get("layer_id")
-        if layer is None and invocation is not None and "layer_index" in operands:
-            layer = next((edge["actual_runtime_argument"] for edge in invocation["arguments"]
-                          if edge["formal"] == operands["layer_index"]["actual"]
-                          and edge["actual_runtime_value_kind"] == "immediate"), None)
+        raw_layer = call["semantic_attrs"].get("layer_id")
+        try:
+            layer = None if raw_layer is None else int(raw_layer)
+        except (TypeError, ValueError):
+            layer = None
+        if layer is None and invocation is not None:
+            formal = raw_layer if isinstance(raw_layer, str) else (
+                operands["layer_index"]["actual"] if "layer_index" in operands else None
+            )
+            if formal is not None:
+                resolved = next((edge["actual_runtime_argument"] for edge in invocation["arguments"]
+                                 if edge["formal"] == formal
+                                 and edge["actual_runtime_value_kind"] == "immediate"), None)
+                if resolved is not None:
+                    layer = int(resolved)
         if layer is None:
             continue
         views = (_nested_grouped_views(operands, invocation, _OPERANDS) if invocation is not None

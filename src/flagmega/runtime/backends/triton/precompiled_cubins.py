@@ -445,7 +445,7 @@ class PrecompiledCubinBundle:
                         phase, layer, experts, s1, s2 = cs
                         proxy.flagmega_cold_stage = (
                             int(phase),
-                            int(layer),
+                            layer if isinstance(layer, str) else int(layer),
                             int(experts),
                             get_proxy(str(s1)) if s1 is not None else None,
                             get_proxy(str(s2)) if s2 is not None else None,
@@ -612,7 +612,13 @@ class PrecompiledCubinRecorder:
                 phase, layer, experts, s1, s2 = marker
                 s1_sym = _kernel_symbol(s1) if s1 is not None else None
                 s2_sym = _kernel_symbol(s2) if s2 is not None else None
-                cold_stages[sym] = [int(phase), int(layer), int(experts), s1_sym, s2_sym]
+                cold_stages[sym] = [
+                    int(phase),
+                    layer if isinstance(layer, str) else int(layer),
+                    int(experts),
+                    s1_sym,
+                    s2_sym,
+                ]
                 if s1 is not None:
                     register_kernel(s1)
                 if s2 is not None:
