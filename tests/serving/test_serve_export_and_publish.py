@@ -183,12 +183,12 @@ def test_publish_rejects_hardware_target_mismatch(tmp_path):
 def test_publish_rejects_mislabeled_quantization_before_staging(tmp_path, monkeypatch, metadata):
     from flagmega.serving import publish
 
-    manifest = {"target": "iluvatar-bi-v150", "buckets": [{"metadata": {}}, {"metadata": metadata}]}
+    manifest = {"target": "iluvatar-mr100", "buckets": [{"metadata": {}}, {"metadata": metadata}]}
     monkeypatch.setattr(publish, "read_artifact_manifest", lambda _: manifest)
     stage = tmp_path / "stage"
     with pytest.raises(ArtifactError, match="--quantization"):
         publish_artifact_to_hub(
-            tmp_path / "artifact", repo_id="FlagRelease/TestModel", hardware="iluvatar-bi-v150",
+            tmp_path / "artifact", repo_id="FlagRelease/TestModel", hardware="iluvatar-mr100",
             quantization="bf16", staging_dir=stage, dry_run=True,
         )
     assert not stage.exists()

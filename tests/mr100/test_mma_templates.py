@@ -103,7 +103,7 @@ def test_all_mma_templates_render_deterministically(mma_builder):
         assert tpl_path.is_file(), f"Missing Jinja template: {tpl_path}"
         assert tpl_path.name.endswith(".cu.jinja")
         assert "src/flagmega/codegen/triton/kernels/" in str(spec.template_rel)
-        assert "/platforms/iluvatar/bi_v150/" in spec.template_rel.as_posix()
+        assert "/platforms/iluvatar/mr100/" in spec.template_rel.as_posix()
         code = mma_builder.render_mma_target(_ROOT, spec)
         assert code == mma_builder.render_mma_target(_ROOT, spec)
         assert "{{" not in code and "{%" not in code
@@ -649,7 +649,7 @@ def test_mma_bundle_validates_receipts_before_loading(tmp_path, monkeypatch):
     tuned = tmp_path / "tuned.so"
     tuned.write_bytes(b"tuned")
     (tmp_path / "tuned.so.json").write_text(json.dumps({
-        "name": tuned.name, "target": "iluvatar-bi-v150", "sha256": hashlib.sha256(b"tuned").hexdigest(),
+        "name": tuned.name, "target": "iluvatar-mr100", "sha256": hashlib.sha256(b"tuned").hexdigest(),
     }))
     bindings.validate_tuned_library(tuned)
     tuned.write_bytes(b"stale")

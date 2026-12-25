@@ -36,7 +36,7 @@ COREX_ELEMENTWISE_IR_OPS = frozenset({
 
 
 def corex_g32_diagnostic(context):
-    return (getattr(context.target, "name", None) == "iluvatar-bi-v150"
+    return (getattr(context.target, "name", None) in ("iluvatar-bi-v150", "iluvatar-mr100")
             and getattr(context.target, "single_cta_diagnostic", False)
             and context.codegen_backend in (None, "triton")
             and context.module.metadata.get("numerical_contract") == g32_decode.REFERENCE

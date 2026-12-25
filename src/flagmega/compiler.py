@@ -246,7 +246,7 @@ class Compiler:
             and self.options.codegen_backend in (None, "triton")
             and (
                 (self.options.target == "nvidia-sm120" and module.metadata.get("fp32_residual_fusions") is True)
-                or (self.options.target == "iluvatar-bi-v150"
+                or (self.options.target in ("iluvatar-bi-v150", "iluvatar-mr100")
                     and module.metadata.get("numerical_contract") == g32_decode.REFERENCE)
             )
             and any(spec.id == "prefill" and not spec.is_static_point for spec in specs)
@@ -325,7 +325,7 @@ class Compiler:
         buckets = []
         pinned = None
         for (spec, compiler, observe, first), current in zip(stages, shared, strict=True):
-            if self.options.target == "iluvatar-bi-v150":
+            if self.options.target in ("iluvatar-bi-v150", "iluvatar-mr100"):
                 current = replace(current, metadata={**current.metadata, "shared_bucket_readonly": True})
             result = compiler._compile(current, stop_after=None, on_boundary=observe, pinned_readonly_plan=pinned)
             if pinned is None:

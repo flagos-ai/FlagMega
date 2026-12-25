@@ -36,7 +36,7 @@ WARMUP_STEPS = 4
 GRAPH_RUNS = 2
 MAX_LAUNCHES_PER_FORWARD = 8192
 RTOL, ATOL = 0.01, 0.003
-TARGET = "iluvatar-bi-v150"
+TARGET = "iluvatar-mr100"
 
 DEFINITION = re.compile(r"^( {0,4})def (\w+)\(")
 TIR_CALL = re.compile(r"^\s*#\s*tir\.call\s+(.+?)\s*->\s*([^\s/@]+)/([^\s]+)\s+\(")

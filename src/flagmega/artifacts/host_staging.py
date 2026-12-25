@@ -168,7 +168,12 @@ def pack_host_staging(module, checkpoint: CheckpointStorage, destination, *,
     directory.mkdir(parents=True, exist_ok=True)
     if module.metadata.get("host_table_storage") == "q8_0":
         return _pack_q8_0_host_staging(module, checkpoint, destination, directory, config, paths, tables, embedding)
-    if ((embedding is not None and (embedding.get("encoding") == "gguf" or "ggml_type" in embedding))
+    # BF16 MR100 PLE tables reference byte spans in the same GGUF as device weights.
+    # Stage only those spans instead of duplicating the entire model in host_tables.
+    pack_spans = (module.metadata.get("target") == "iluvatar-mr100" and paths
+                  and all(path.suffix.lower() == ".gguf" for path in paths))
+    if (pack_spans
+            or (embedding is not None and (embedding.get("encoding") == "gguf" or "ggml_type" in embedding))
             or any(table.get("encoding") == "gguf" or "ggml_type" in table for table in tables)):
         return _pack_gguf_host_staging(module, destination, directory, config, paths, tables, embedding)
 

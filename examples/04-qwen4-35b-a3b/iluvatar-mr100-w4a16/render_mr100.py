@@ -37,35 +37,35 @@ import jinja2
 
 GDN_PREFILL_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/"
-    "platforms/iluvatar/bi_v150/gdn_prefill.cu.jinja"
+    "platforms/iluvatar/mr100/gdn_prefill.cu.jinja"
 )
 QSA_PREFILL_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/attention/dsa_paged_attention/"
-    "platforms/iluvatar/bi_v150/qsa_prefill.cu.jinja"
+    "platforms/iluvatar/mr100/qsa_prefill.cu.jinja"
 )
 GATE_UP_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/moe/sparse_experts_gate_up/"
-    "platforms/iluvatar/bi_v150/gate_up.cu.jinja"
+    "platforms/iluvatar/mr100/gate_up.cu.jinja"
 )
 HCUP_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/matmul/dense_matmul/"
-    "platforms/iluvatar/bi_v150/hcup.cu.jinja"
+    "platforms/iluvatar/mr100/hcup.cu.jinja"
 )
 BIG_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/matmul/dense_matmul/"
-    "platforms/iluvatar/bi_v150/big.cu.jinja"
+    "platforms/iluvatar/mr100/big.cu.jinja"
 )
 QSA_TOPK_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/attention/qsa_indexer/"
-    "platforms/iluvatar/bi_v150/qsa_topk.cu.jinja"
+    "platforms/iluvatar/mr100/qsa_topk.cu.jinja"
 )
 QSA_PV_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/attention/dsa_paged_attention/"
-    "platforms/iluvatar/bi_v150/qsa_pv.cu.jinja"
+    "platforms/iluvatar/mr100/qsa_pv.cu.jinja"
 )
 HC_DECODE_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/residual/hc_pre_norm/"
-    "platforms/iluvatar/bi_v150/hc_decode.cu.jinja"
+    "platforms/iluvatar/mr100/hc_decode.cu.jinja"
 )
 
 GATE_UP_CONTEXT: dict[str, Any] = {
@@ -532,7 +532,7 @@ def main(argv: list[str] | None = None) -> int:
             ("matmul/dense_matmul", "q4_dense_exact.cu"),
             ("moe/sparse_experts_gate_up", "q4_grouped_exact.cu"),
         ):
-            template = kernels / op / "platforms/iluvatar/bi_v150" / f"{name}.jinja"
+            template = kernels / op / "platforms/iluvatar/mr100" / f"{name}.jinja"
             write_output_exclusive(args.reference_dir / name, render_template_file(template, {}))
         return 0
     rendered = render_combined_cu(args.repo_root.resolve())

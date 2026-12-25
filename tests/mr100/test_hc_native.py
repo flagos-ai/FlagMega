@@ -386,7 +386,7 @@ def _build_decode_fixture(
     known_sources = mr100_hc._HC_SOURCE_DIGESTS | mr100_qsa._QSA_SOURCE_DIGESTS
     program_sources = [{"symbol": sym, "source_sha256": known_sources[sym]} for sym in all_symbols]
 
-    manifest = {"target": "iluvatar-bi-v150", "world_size": 1}
+    manifest = {"target": "iluvatar-mr100", "world_size": 1}
     codegen = {
         "kernel_program_schema": mr100._EXPECTED_SCHEMA,
         "semantic_hash": mr100_qsa._EXPECTED_SEMANTIC_HASH,

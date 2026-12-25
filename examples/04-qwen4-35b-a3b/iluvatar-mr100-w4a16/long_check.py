@@ -301,7 +301,7 @@ def main():
         buckets, _ = artifact_contract(json.loads(manifest_bytes))
         for bucket in buckets.values():
             layer_contract(bucket["metadata"])
-        emit("load_start", target="iluvatar-bi-v150", artifact=str(args.artifact),
+        emit("load_start", target="iluvatar-mr100", artifact=str(args.artifact),
              manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest(), ids_sha256=ids_hash,
              ids_file=str(args.ids_file), num_ids=len(ids), torch_version=torch.__version__,
              device=torch.cuda.get_device_name(0), rtol=RTOL, atol=ATOL)

@@ -198,10 +198,11 @@ def test_corex_mr100_card_selection(name):
     torch = _fake_cuda_torch(name=name, major=7, minor=1, sm_count=16, corex=True)
     profile = detect_hardware(torch_module=torch)
     assert profile.hardware == "iluvatar-mr100"
-    assert profile.target == "iluvatar-bi-v150"
-    assert profile.target not in profile.match_keys()
+    assert profile.target == "iluvatar-mr100"
+    assert profile.arch == "ivcore11"
+    assert "iluvatar-bi-v150" not in profile.match_keys()
     assert resolve_hardware(hardware=name).hardware == profile.hardware
-    variant = {"id": "mr100-w4a16", "hardware": ["iluvatar-mr100"], "target": "iluvatar-bi-v150"}
+    variant = {"id": "mr100-w4a16", "hardware": ["iluvatar-mr100"], "target": "iluvatar-mr100"}
     assert select_matching_variant([variant], profile) == variant
     with pytest.raises(ArtifactError):
         select_matching_variant([variant], resolve_hardware(hardware="bi-v150"))

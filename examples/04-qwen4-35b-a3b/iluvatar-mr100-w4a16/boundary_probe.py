@@ -403,7 +403,7 @@ def main():
             raise RuntimeError("Expose exactly one CoreX MR100 through CUDA_VISIBLE_DEVICES")
         torch.set_num_threads(1)
         emit("load_start", artifact=str(args.artifact), ids_file=str(args.ids_file), ids_sha256=IDS_SHA256,
-             manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest(), target="iluvatar-bi-v150",
+             manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest(), target="iluvatar-mr100",
              device=torch.cuda.get_device_name(0), torch_version=torch.__version__, rtol=RTOL, atol=ATOL,
              prompt_tail=ids[PREFIX:],
              coverage="Layer-ordered live state and logits. Rank slots and DSA intermediates are not traced.")

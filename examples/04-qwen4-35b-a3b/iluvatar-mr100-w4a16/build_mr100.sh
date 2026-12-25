@@ -117,5 +117,5 @@ if stamp.exists() or stamp.is_symlink():
     raise FileExistsError(stamp)
 digest = hash_file(source)
 dest.hardlink_to(source)
-write_json_atomic(stamp, {"name": dest.name, "sha256": digest, "target": "iluvatar-bi-v150"})
+write_json_atomic(stamp, {"name": dest.name, "sha256": digest, "target": "iluvatar-mr100"})
 PYTHON

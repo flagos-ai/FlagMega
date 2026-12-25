@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from .mr100_qsa import NativeQsaDecodeStats, QsaDecodeLibrary
 
 _EXPECTED_SCHEMA = "flagmega.kernel-programs/v6-structured"
-_EXPECTED_PLATFORM = "iluvatar-bi-v150"
+_EXPECTED_PLATFORM = "iluvatar-mr100"
 _EXPECTED_DEVICE_PREFIX = "Iluvatar MR-V100"
 _EXPECTED_KERNEL_COUNT = 3049
 _PREFILL_TOKENS = 2048

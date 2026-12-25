@@ -46,6 +46,6 @@ def validate_tuned_library(path: Path) -> None:
     stamp = path.with_suffix(path.suffix + ".json")
     record = json.loads(stamp.read_text(encoding="utf-8"))
     if not isinstance(record, dict) or record != {
-        "name": path.name, "sha256": hash_file(path), "target": "iluvatar-bi-v150",
+        "name": path.name, "sha256": hash_file(path), "target": "iluvatar-mr100",
     }:
         raise ValueError(f"MR100 tuned library does not match {stamp}")

@@ -61,6 +61,7 @@ class _IluvatarTargetConfiguration:
 class IluvatarBiV150Target(_IluvatarTargetConfiguration, PyFttTarget):
     """FlagMega PyFTT target selecting COREX-compatible Triton kernels."""
 
+    machine_type = IluvatarBiV150Machine
     name = "iluvatar-bi-v150"
     policy_version = "pyftt-iluvatar-bi-v150/v1"
 
@@ -130,7 +131,7 @@ class IluvatarBiV150Target(_IluvatarTargetConfiguration, PyFttTarget):
         self._explicit_implementation_model = triton_implementation_model is not None
         if module_profile is not None and config is None:
             config = IluvatarTargetConfig.from_env_or_defaults()
-        machine = IluvatarBiV150Machine(capability, config=config, implementation_model=triton_implementation_model)
+        machine = self.machine_type(capability, config=config, implementation_model=triton_implementation_model)
         super().__init__(machine, target_name=self.name, policy_version=self.policy_version,
                          options=options or machine.default_ftt_options(),
                          triton_implementation_model=triton_implementation_model, **kwargs)

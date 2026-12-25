@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B W4A16 on Iluvatar MR100 (FlagMega Prefill & Decode)
 
-You will build and run the full 40-layer Qwen4-35B-A3B W4A16 dual-bucket FlagMega artifact on a single **Iluvatar MR-V100 32 GiB (`iluvatar-bi-v150` / `ivcore11`)** GPU using **100% FlagMega Jinja2-generated operators** (zero hand-written standalone `.cu` sources added), supporting both single-sequence (`B=1`) and true batched CUDA-Graph (`B=2`) execution.
+You will build and run the full 40-layer Qwen4-35B-A3B W4A16 dual-bucket FlagMega artifact on a single **Iluvatar MR-V100 32 GiB (`iluvatar-mr100` / `ivcore11`)** GPU using **100% FlagMega Jinja2-generated operators** (zero hand-written standalone `.cu` sources added), supporting both single-sequence (`B=1`) and true batched CUDA-Graph (`B=2`) execution.
 
 - **Time:** ~2 min to compile the 14 pure-Jinja MR100 libraries and `tuned.so` (the 14 MMA libraries support reuse via `build_inputs.json`), ~30 s to pack lossless compact W8A16 decode weights, and ~2–3 min per 4×(4096+1024) formal benchmark run.
 
@@ -62,7 +62,7 @@ export FLAGMEGA_QKV_PIPELINE=0 FLAGMEGA_QWEN4_MAX_CONTEXT=5120
 export FLAGMEGA_AD_SOLVE_WORKERS=8 SOLVE_PROCESSOR_COUNT=8
 
 flagmega compile --model "$MODEL" --full-model --buckets 1,2-2048 \
-  --target iluvatar-bi-v150 --placement x=1/b --codegen-backend triton --emit-executable --no-rdata-cache \
+  --target iluvatar-mr100 --placement x=1/b --codegen-backend triton --emit-executable --no-rdata-cache \
   --output "$ARTIFACT" --json
 flagmega artifact verify "$ARTIFACT" --json
 
@@ -92,7 +92,7 @@ Triton JIT. The optional tuned libraries below are separate from this export.
 ### 2. Reproduce the inputs and build the native libraries
 
 The opt-in runtime requires the current artifact manifest SHA-256
-`ba3da32969b5e609c3a77f3181f8fbd2acf516cdea84cb0f420e874f24bd0eac`.
+`9f75b2bbda98b8e2d7436d94ba2cf1b139a99984044bda2c5b9bbfeb96590322`.
 The decode launch contract now includes the per-sequence workspace plan.
 Recompile the artifact and repack the compact weights for this revision. A compiler or input change can produce a different manifest. In that case use the default path and validate a new binding before enabling MMA. The 14 MMA libraries use input and binary digests in `build_inputs.json`. The reference and tuned builds refuse to overwrite an existing output.
 Start with a fresh output directory when upgrading. Keep `tuned.so.json` and

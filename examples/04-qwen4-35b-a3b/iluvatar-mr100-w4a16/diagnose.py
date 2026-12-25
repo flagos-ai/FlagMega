@@ -36,7 +36,7 @@ def require(field, actual, expected):
 
 
 def artifact_contract(manifest):
-    require("target", manifest.get("target"), "iluvatar-bi-v150")
+    require("target", manifest.get("target"), "iluvatar-mr100")
     require("artifact.status", manifest.get("status"), "executable")
     require("artifact.expert_bank", manifest.get("expert_bank"), None)
     require("bucket count", len(manifest["buckets"]), 2)

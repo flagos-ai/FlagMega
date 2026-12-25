@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Deterministic FlagMega MR100 (iluvatar-bi-v150 / ivcore11) MMA Jinja2 renderer & compiler.
+"""Deterministic FlagMega MR100 (iluvatar-mr100 / ivcore11) MMA Jinja2 renderer & compiler.
 
 Renders ALL 14 MR100 MMA operator libraries strictly from explicit FlagMega
-Jinja2 templates under `src/flagmega/codegen/triton/kernels/.../platforms/iluvatar/bi_v150/*.cu.jinja`
+Jinja2 templates under `src/flagmega/codegen/triton/kernels/.../platforms/iluvatar/mr100/*.cu.jinja`
 using `jinja2.StrictUndefined` and validated schedule/shape contexts, and binds
 cached `.so` reuse strictly to input digests in `build_inputs.json`:
   1. dense_mma.so        <- matmul/dense_matmul/.../dense_mma.cu.jinja (-lcublas)
@@ -55,89 +55,89 @@ class MmaTemplateSpec:
 MMA_TEMPLATE_SPECS: tuple[MmaTemplateSpec, ...] = (
     MmaTemplateSpec(
         name="dense_mma",
-        template_rel=_KERNELS_PREFIX / "matmul/dense_matmul/platforms/iluvatar/bi_v150/dense_mma.cu.jinja",
+        template_rel=_KERNELS_PREFIX / "matmul/dense_matmul/platforms/iluvatar/mr100/dense_mma.cu.jinja",
         cu_name="dense_mma.cu",
         so_name="dense_mma.so",
         extra_flags=("-lcublas",),
     ),
     MmaTemplateSpec(
         name="moe_mma",
-        template_rel=_KERNELS_PREFIX / "moe/sparse_experts_gate_up/platforms/iluvatar/bi_v150/fl_packed_mma.cu.jinja",
+        template_rel=_KERNELS_PREFIX / "moe/sparse_experts_gate_up/platforms/iluvatar/mr100/fl_packed_mma.cu.jinja",
         cu_name="moe_mma.cu",
         so_name="moe_mma.so",
     ),
     MmaTemplateSpec(
         name="compact_gemv_mma",
-        template_rel=_KERNELS_PREFIX / "matmul/dense_matmul/platforms/iluvatar/bi_v150/compact_gemv_mma.cu.jinja",
+        template_rel=_KERNELS_PREFIX / "matmul/dense_matmul/platforms/iluvatar/mr100/compact_gemv_mma.cu.jinja",
         cu_name="compact_gemv_mma.cu",
         so_name="compact_gemv_mma.so",
     ),
     MmaTemplateSpec(
         name="shared_mma",
-        template_rel=_KERNELS_PREFIX / "matmul/dense_matmul_glu/platforms/iluvatar/bi_v150/shared_mma.cu.jinja",
+        template_rel=_KERNELS_PREFIX / "matmul/dense_matmul_glu/platforms/iluvatar/mr100/shared_mma.cu.jinja",
         cu_name="shared_mma.cu",
         so_name="shared_mma.so",
         extra_flags=("-lcublas",),
     ),
     MmaTemplateSpec(
         name="decmoe_packed",
-        template_rel=_KERNELS_PREFIX / "moe/sparse_experts_gate_up/platforms/iluvatar/bi_v150/decmoe_packed.cu.jinja",
+        template_rel=_KERNELS_PREFIX / "moe/sparse_experts_gate_up/platforms/iluvatar/mr100/decmoe_packed.cu.jinja",
         cu_name="decmoe_packed.cu",
         so_name="decmoe_packed.so",
     ),
     MmaTemplateSpec(
         name="qsa_prefill_mma",
-        template_rel=_KERNELS_PREFIX / "attention/dsa_paged_attention/platforms/iluvatar/bi_v150/qsa_prefill_mma.cu.jinja",
+        template_rel=_KERNELS_PREFIX / "attention/dsa_paged_attention/platforms/iluvatar/mr100/qsa_prefill_mma.cu.jinja",
         cu_name="qsa_prefill_mma.cu",
         so_name="qsa_prefill_mma.so",
     ),
     MmaTemplateSpec(
         name="score_flash",
-        template_rel=_KERNELS_PREFIX / "attention/dsa_paged_attention/platforms/iluvatar/bi_v150/qsa_score_flash.cu.jinja",
+        template_rel=_KERNELS_PREFIX / "attention/dsa_paged_attention/platforms/iluvatar/mr100/qsa_score_flash.cu.jinja",
         cu_name="score_flash.cu",
         so_name="score_flash.so",
     ),
     MmaTemplateSpec(
         name="gdn_prefill_mma",
-        template_rel=_KERNELS_PREFIX / "recurrent/gdn_recurrent/platforms/iluvatar/bi_v150/gdn_prefill_mma.cu.jinja",
+        template_rel=_KERNELS_PREFIX / "recurrent/gdn_recurrent/platforms/iluvatar/mr100/gdn_prefill_mma.cu.jinja",
         cu_name="gdn_prefill_mma.cu",
         so_name="gdn_prefill_mma.so",
     ),
     MmaTemplateSpec(
         name="prefill_turbo",
-        template_rel=_KERNELS_PREFIX / "residual/hyper_inject/platforms/iluvatar/bi_v150/prefill_turbo.cu.jinja",
+        template_rel=_KERNELS_PREFIX / "residual/hyper_inject/platforms/iluvatar/mr100/prefill_turbo.cu.jinja",
         cu_name="prefill_turbo.cu",
         so_name="prefill_turbo.so",
         extra_flags=("-lcublas",),
     ),
     MmaTemplateSpec(
         name="decfuse_mma",
-        template_rel=_KERNELS_PREFIX / "residual/hc_pre_norm/platforms/iluvatar/bi_v150/hc_decfuse_mma.cu.jinja",
+        template_rel=_KERNELS_PREFIX / "residual/hc_pre_norm/platforms/iluvatar/mr100/hc_decfuse_mma.cu.jinja",
         cu_name="decfuse_mma.cu",
         so_name="decfuse_mma.so",
     ),
     MmaTemplateSpec(
         name="decfast_mma",
-        template_rel=_KERNELS_PREFIX / "attention/qsa_indexer/platforms/iluvatar/bi_v150/decfast_mma.cu.jinja",
+        template_rel=_KERNELS_PREFIX / "attention/qsa_indexer/platforms/iluvatar/mr100/decfast_mma.cu.jinja",
         cu_name="decfast_mma.cu",
         so_name="decfast_mma.so",
     ),
     MmaTemplateSpec(
         name="hc_prefill_mma",
-        template_rel=_KERNELS_PREFIX / "residual/hc_pre_norm/platforms/iluvatar/bi_v150/hc_prefill_mma.cu.jinja",
+        template_rel=_KERNELS_PREFIX / "residual/hc_pre_norm/platforms/iluvatar/mr100/hc_prefill_mma.cu.jinja",
         cu_name="hc_prefill_mma.cu",
         so_name="hc_prefill_mma.so",
     ),
     MmaTemplateSpec(
         name="decgdn",
-        template_rel=_KERNELS_PREFIX / "recurrent/gdn_recurrent/platforms/iluvatar/bi_v150/gdn_decode.cu.jinja",
+        template_rel=_KERNELS_PREFIX / "recurrent/gdn_recurrent/platforms/iluvatar/mr100/gdn_decode.cu.jinja",
         cu_name="gdn_decode.cu",
         so_name="decgdn.so",
         extra_flags=("-ffp-contract=off",),
     ),
     MmaTemplateSpec(
         name="rope",
-        template_rel=_KERNELS_PREFIX / "attention/rope/platforms/iluvatar/bi_v150/rope_prefill.cu.jinja",
+        template_rel=_KERNELS_PREFIX / "attention/rope/platforms/iluvatar/mr100/rope_prefill.cu.jinja",
         cu_name="rope_prefill.cu",
         so_name="rope.so",
         extra_flags=("-ffp-contract=off",),

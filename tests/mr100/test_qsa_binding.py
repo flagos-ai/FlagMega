@@ -330,7 +330,7 @@ def _make_decode_bundle(
         "dynamic_argument_indices": list(dynamic_roots),
     }
     runtime = _FakeRuntime(
-        manifest={"target": "iluvatar-bi-v150", "world_size": 1},
+        manifest={"target": "iluvatar-mr100", "world_size": 1},
         codegen=codegen,
         kernels=tuple(object() for _ in range(mr100_qsa.QSA_DECODE_KERNEL_COUNT)),
         ir_module=SimpleNamespace(semantic_hash=mr100_qsa._EXPECTED_SEMANTIC_HASH),
@@ -370,7 +370,7 @@ def _make_prefill_bundle(dev: _FakeDevice | None = None) -> dict[str, object]:
         "dynamic_argument_indices": [mr100._TOKENS_ROOT_INDEX],
     }
     runtime = _FakeRuntime(
-        manifest={"target": "iluvatar-bi-v150", "world_size": 1},
+        manifest={"target": "iluvatar-mr100", "world_size": 1},
         codegen=codegen,
         kernels=tuple(object() for _ in range(mr100._EXPECTED_KERNEL_COUNT)),
     )
