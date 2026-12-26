@@ -1,5 +1,7 @@
 # Serving
 
+> 中文版：[`serving.zh-CN.md`](serving.zh-CN.md)
+
 FlagMega serves full-vocabulary text decoder artifacts directly — both through an
 Ollama-compatible HTTP server (`flagmega serve`) with automatic hardware-matched downloads
 from Hugging Face, ModelScope, or direct URLs, and through a standalone interactive chat

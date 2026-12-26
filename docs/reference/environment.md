@@ -1,5 +1,7 @@
 # Environment
 
+> 中文版：[`environment.zh-CN.md`](environment.zh-CN.md)
+
 Only the variables below are user-facing. Everything else under `FLAGMEGA_*` is an internal
 development or tuning knob; it is not a compatibility surface, and a specific name may change
 without a deprecation.

@@ -1,5 +1,7 @@
 # Developer skill
 
+> 中文版：[`skill.zh-CN.md`](skill.zh-CN.md)
+
 `skills/flagmega-developer/` turns "make this model faster and prove it" into
 a workflow that code enforces. The workflow itself is the `flagmega opt`
 subcommand: an append-only state machine that refuses illegal steps, binds

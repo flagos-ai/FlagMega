@@ -1,5 +1,7 @@
 # Staged Pipeline, Rewrites & Selection
 
+> 中文版：[`02-pipeline-and-selection.zh-CN.md`](02-pipeline-and-selection.zh-CN.md)
+
 **Outcome and time.** In 14 minutes you will be able to locate a stage contract, distinguish
 rewriting from committing a selection, and review an edited checkpoint before resuming.
 

@@ -1,5 +1,7 @@
 # Artifact format
 
+> 中文版：[`artifact-format.zh-CN.md`](artifact-format.zh-CN.md)
+
 An artifact is a directory with a manifest (`artifact.json`), the final IR, generated source,
 and packed read-only data. Single-package artifacts use `flagmega.artifact/v2`.
 See [multi-bucket executables](#multi-bucket-executables) for `flagmega.artifact/v3`.

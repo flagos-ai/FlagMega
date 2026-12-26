@@ -1,5 +1,7 @@
 # Architecture & Design Review Hub
 
+> 中文版：[`index.zh-CN.md`](index.zh-CN.md)
+
 **Outcome and time.** In 10 minutes you will be able to trace a proposed change from its
 layer boundary to the owning module, its symbols, and the evidence needed to review it.
 

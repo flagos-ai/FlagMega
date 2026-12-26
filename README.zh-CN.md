@@ -6,9 +6,9 @@
   <a href="https://github.com/flagos-ai/FlagMega/actions/workflows/flagmega-ci.yml"><img src="https://github.com/flagos-ai/FlagMega/actions/workflows/flagmega-ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/flagos-ai/FlagMega/actions/workflows/docs.yml"><img src="https://github.com/flagos-ai/FlagMega/actions/workflows/docs.yml/badge.svg?branch=main" alt="Docs"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"></a>
-  <a href="docs/start/installation.md"><img src="https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-3776AB" alt="Python 3.10–3.12"></a>
-  <a href="docs/design/03-targets-and-codegen.md"><img src="https://img.shields.io/badge/backends-NVIDIA%20%7C%20AMD%20%7C%20Iluvatar-76B900" alt="Backends"></a>
-  <a href="docs/community/qq.md"><img src="https://img.shields.io/badge/QQ%20group-1085142103-12B7F5" alt="QQ 群 1085142103"></a>
+  <a href="docs/start/installation.zh-CN.md"><img src="https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-3776AB" alt="Python 3.10–3.12"></a>
+  <a href="docs/design/03-targets-and-codegen.zh-CN.md"><img src="https://img.shields.io/badge/backends-NVIDIA%20%7C%20AMD%20%7C%20Iluvatar-76B900" alt="Backends"></a>
+  <a href="docs/community/qq.zh-CN.md"><img src="https://img.shields.io/badge/QQ%20group-1085142103-12B7F5" alt="QQ 群 1085142103"></a>
 </p>
 
 <h1 align="center">FlagMega</h1>
@@ -71,7 +71,7 @@ flagmega inspect silu.py --json
 
 ## 编译一个模型
 
-先安装对应后端的 FlagTree，再安装 FlagMega（完整矩阵见[安装](docs/start/installation.md)）：
+先安装对应后端的 FlagTree，再安装 FlagMega（完整矩阵见[安装](docs/start/installation.zh-CN.md)）：
 
 ```sh
 git clone https://github.com/flagos-ai/FlagMega.git
@@ -101,7 +101,7 @@ flagmega artifact run "$WORK_DIR/artifact" --input "$WORK_DIR/input.pt" \
 ```
 
 输出包含 logits、greedy 下一个 token，以及这一步之后的 paged KV cache。完整步骤、前置条件和
-结果解读见[跑通第一个模型](docs/start/first-model.md)。
+结果解读见[跑通第一个模型](docs/start/first-model.zh-CN.md)。
 
 ## 交给 agent
 
@@ -126,14 +126,14 @@ Deliverable: the artifact path, the verify output, one decode run, and a short r
 of what you changed and why.
 ```
 
-完整的 agent 接入方式见 [`docs/agents/`](docs/agents/README.md)，现成提示词见
-[提示词库](docs/agents/prompts.md)。
+完整的 agent 接入方式见 [`docs/agents/`](docs/agents/README.zh-CN.md)，现成提示词见
+[提示词库](docs/agents/prompts.zh-CN.md)。
 
-在源码仓库中用 [`flagmega query`](docs/reference/cli.md#query) 查找算子、编译目标、阶段和源码符号。
+在源码仓库中用 [`flagmega query`](docs/reference/cli.zh-CN.md#query) 查找算子、编译目标、阶段和源码符号。
 
 ## 社区
 
-- **QQ 群：[1085142103](docs/community/qq.md)**——讨论 FlagTree/FlagMega、贴 trace、报后端问题的
+- **QQ 群：[1085142103](docs/community/qq.zh-CN.md)**——讨论 FlagTree/FlagMega、贴 trace、报后端问题的
   最快渠道。提问时请附：命令、target、stage、完整报错。
 - **Issue**：<https://github.com/flagos-ai/FlagMega/issues>。最好附一个可复现命令和它的 JSON 报错。
 - **贡献**：[`CONTRIBUTING.md`](CONTRIBUTING.md)——开发环境、测试、文档规则和 review 清单。
@@ -176,28 +176,26 @@ Qwen3.8 27B IQ4_XS，单张 **RTX 5060 Ti 16 GB**，默认频率，greedy 采样
 | DFlash | `dflash` | decode-1 |
 
 **目标**——`nvidia-sm90`、`nvidia-sm89`、`nvidia-sm120`、`amd-gfx1100`、`amd-gfx1151`、`amd-gfx1201`、
-`iluvatar-bi-v150`、`ascend-910`、`espressif-esp32p4`、`hexagon-v73`、`hexagon-v81`。见[目标](docs/design/03-targets-and-codegen.md)。
+`iluvatar-bi-v150`、`ascend-910`、`espressif-esp32p4`、`hexagon-v73`、`hexagon-v81`。见[目标](docs/design/03-targets-and-codegen.zh-CN.md)。
 
 **后端**——默认生成基于 Triton Language Extensions (TLE) 的 kernel；也可走 FTT 的 C++ 预编译
 后端。两者消费同一套 buffer plan 和调用 ABI。
 
 ## 文档
 
-[FlagMega 文档站](https://flagos-ai.github.io/FlagMega/)提供英文原版的
-[设计评审首页](docs/design/index.md)和构建时生成的
-[代码图谱](https://flagos-ai.github.io/FlagMega/atlas/)。可使用浏览器翻译阅读。
+[FlagMega 文档站](https://flagos-ai.github.io/FlagMega/)提供中英双语文档（[中文首页](docs/README.zh-CN.md) / [English](docs/README.md)）、[设计评审首页](docs/design/index.zh-CN.md)和构建时生成的[代码图谱](https://flagos-ai.github.io/FlagMega/atlas/)。
 
 按你正在做的事选入口：
 
 | 你在做什么 | 从这里开始 | 时间 |
 | --- | --- | --- |
-| 跑一个模型 | [安装](docs/start/installation.md) → [快速开始](docs/start/quickstart.md) → [第一个模型](docs/start/first-model.md) | ~30 分钟 |
-| 理解编译器 | [架构与设计哲学](docs/design/00-architecture.md) → [流水线](docs/design/02-pipeline-and-selection.md) → [IR](docs/design/01-ir-and-dialects.md) → [目标](docs/design/03-targets-and-codegen.md) | ~50 分钟 |
-| 改编译决策 | [编辑与继续](docs/guides/edit-and-resume.md) → [Artifact](docs/guides/artifacts.md) | ~20 分钟 |
-| 用 agent 驱动 | [Agent 指南](docs/agents/README.md) → [提示词](docs/agents/prompts.md) → [Skill](docs/agents/skill.md) | ~15 分钟 |
-| 查命令 | [CLI 参考](docs/reference/cli.md) → [阶段表](docs/reference/stages.md) | — |
+| 跑一个模型 | [安装](docs/start/installation.zh-CN.md) → [快速开始](docs/start/quickstart.zh-CN.md) → [第一个模型](docs/start/first-model.zh-CN.md) | ~30 分钟 |
+| 理解编译器 | [架构与设计哲学](docs/design/00-architecture.zh-CN.md) → [流水线](docs/design/02-pipeline-and-selection.zh-CN.md) → [IR](docs/design/01-ir-and-dialects.zh-CN.md) → [目标](docs/design/03-targets-and-codegen.zh-CN.md) | ~50 分钟 |
+| 改编译决策 | [编辑与继续](docs/guides/edit-and-resume.zh-CN.md) → [Artifact](docs/guides/artifacts.zh-CN.md) | ~20 分钟 |
+| 用 agent 驱动 | [Agent 指南](docs/agents/README.zh-CN.md) → [提示词](docs/agents/prompts.zh-CN.md) → [Skill](docs/agents/skill.zh-CN.md) | ~15 分钟 |
+| 查命令 | [CLI 参考](docs/reference/cli.zh-CN.md) → [阶段表](docs/reference/stages.zh-CN.md) | — |
 
-查看[模型与产物目录](https://flagos-ai.github.io/FlagMega/models/)和[硬件接入指南](docs/vendors/index.md)。
+查看[模型与产物目录](https://flagos-ai.github.io/FlagMega/models/)和[硬件接入指南](docs/vendors/index.zh-CN.md)。
 [`llms.txt`](llms.txt) 是给模型的紧凑索引。
 
 ## 仓库结构

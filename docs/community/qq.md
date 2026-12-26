@@ -1,5 +1,7 @@
 # QQ group
 
+> 中文版：[`qq.zh-CN.md`](qq.zh-CN.md)
+
 **Group number: 1085142103**
 
 The QQ group is the fastest place to ask about FlagTree/FlagMega, share a trace, or report a

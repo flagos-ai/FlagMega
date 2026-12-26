@@ -1,5 +1,7 @@
 # Targets, Codegen Backends & Microkernels
 
+> 中文版：[`03-targets-and-codegen.zh-CN.md`](03-targets-and-codegen.zh-CN.md)
+
 **Outcome and time.** In 12 minutes you will be able to trace a kernel choice from target
 capabilities through a catalog and renderer to the execution package.
 

@@ -1,5 +1,7 @@
 # Your first model
 
+> 中文版：[`first-model.zh-CN.md`](first-model.zh-CN.md)
+
 **You will get:** a compiled, verified artifact for a real checkpoint and one batch-one decode
 step on the GPU, including logits and the greedy next token. **Time:** 20–40 minutes, most of
 it the first compile.

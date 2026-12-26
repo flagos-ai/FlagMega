@@ -1,5 +1,7 @@
 # Agent guide
 
+> 中文版：[`README.zh-CN.md`](README.zh-CN.md)
+
 FlagMega is built to be driven by a coding agent. There is no separate agent API to learn
 first: the CLI is the API, the Python IR is the edit surface, and every boundary is a file.
 That is a deliberate design choice, not a side effect.

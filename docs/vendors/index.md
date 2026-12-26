@@ -1,5 +1,7 @@
 # Integrate a hardware backend
 
+> 中文版：[`index.zh-CN.md`](index.zh-CN.md)
+
 Start with a target for one architecture and one executable model. The
 [live target and extension matrix](matrix.md) shows the built-in targets, registration
 sites, source locations, placement rules, and recipes for this checkout.

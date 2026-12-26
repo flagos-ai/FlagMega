@@ -1,5 +1,7 @@
 # Reviewing changes
 
+> 中文版：[`reviewing-changes.zh-CN.md`](reviewing-changes.zh-CN.md)
+
 Use this guide before reviewing, opening, or updating a pull request. In about ten minutes,
 identify the contracts the change touches and the evidence needed to review it. Start with
 the [architecture and taxonomy](../design/00-architecture.md) and the PR's exact base and head.

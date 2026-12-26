@@ -1,0 +1,103 @@
+# 分阶段管线、重写与选择
+
+> English: [`02-pipeline-and-selection.md`](02-pipeline-and-selection.md)
+
+**阅读目标与耗时。** 在 14 分钟内，你将能够定位任意 stage 契约、区分图重写与决策提交，并在恢复编译前完成对已编辑 checkpoint 的评审。
+
+**前置条件。** 请先阅读[核心 IR 与 Dialect](01-ir-and-dialects.zh-CN.md)。如需实操以下命令，请先参考[编辑与恢复指南](../guides/edit-and-resume.zh-CN.md)准备好可信 checkpoint 与工作目录。
+
+![46 阶段白盒管线与独立编译器门禁](../assets/diagrams/staged-pipeline-gates.svg)
+
+当前版本中，注册表包含 46 个共享具名 stage 以及 9 个 target 扩展 stage。具体 target 会解析出适用于自身编译的路径。关于最新顺序、状态名与 dialect，请查阅 [stage 参考](../reference/stages.zh-CN.md)或运行 `flagmega query stage`。
+
+<a id="owns-and-non-goals"></a>
+## 职责归属与非目标
+
+| 所有者 | 负责内容 | 不负责内容 |
+| --- | --- | --- |
+| Stage 注册表 | 具名输入/输出状态、兼容输入集以及 pass 入口 | 后端启动实现 |
+| 重写引擎 | 模式合法性、等价类维护、最优图提取与诊断 | 评审批准或基准测试证据 |
+| Target 扩展 | 在已声明接入点上执行硬件特定变换 | 通用管线的核心 import 方向 |
+| 选择机制（Selection） | 候选标识、默认或显式决策及其理由记录 | 代用户直接修改 checkpoint 源码 |
+
+<a id="key-trade-offs-and-invariants"></a>
+## 关键权衡与不变量
+
+<a id="stage-groups-and-verification"></a>
+### Stage 分组与验证
+
+导入阶段产出 `high_level` IR。早期 pass 会绑定形状分桶（shape bucket）、分解复合算子，并在传播函数边界布局前提出向量化与打包（packing）候选。随后分布规划选择所有权、显式重分片（reshard）与通信。紧接着 TIR 选择、lowering、微内核选择、显存放置、分配与同步阶段产出 `bufferized_tir`。
+
+Pass 管理器会在每个边界校验输入结构、检查可接受的 stage 与 dialect、执行变换、校验输出及 target 不变量并记录溯源信息。`--require-adapter-free` 会在声明该约束的 stage 检查 adapter 清单。`compile` 执行完整分组，`stage` 执行单步迁移，`resume` 或 `replay` 从给定 checkpoint 继续。`--stop-after` 可接受 stage 名、分组名或输出状态名；在可执行产物发射之前中止的编译会产出 `compiler_ir` 类型的 artifact。配合 `--work-dir` 与 `--dump-flags` 可以检查 pass 转储与诊断信息。
+
+<a id="equivalence-and-extraction"></a>
+### 等价性与图提取
+
+类型化重写规则可向 e-graph 中加入等价形式；饱和（saturation）阶段探索这些等价形态，CP-SAT 提取器则根据声明的代价模型选出无环计算图。这只是管线中的工具之一：当编辑必须保持区域副作用或同时作用于多个输出时，管线仍使用有序数据流重写。
+
+评审一条重写规则时，应先在当前生效的数值契约下验证语义等价性，再检查代价模型。对于图提取，即便多个等价选择共享公共子表达式，最终提取出的计算图也必须保持良好类型且无环。
+
+<a id="propose-review-commit"></a>
+### 提案、评审与提交
+
+向量化、打包、分布规划、TIR 变体及微内核均设有具名提案点（proposal point）。提案携带候选数据与标识符，由下游消费 stage 将兼容的选择提交至新的 checkpoint。评审人工覆写时，应核对原始提案点、兼容性以及选择计划中记录的依据。
+
+`--require-review` 会在选择点处以退出码 30 暂停，便于交接候选 checkpoint 做出决策后再运行消费 stage。手握已预选的边界后，兼容的 stage 状态正是后续能够无缝 `resume` 的前提。
+
+<a id="stop-edit-and-resume"></a>
+### 中止、编辑与恢复
+
+设 `CHECKPOINT` 指向可信模型路径、`WORK_DIR` 为可写目录，可以先在分布提案边界中止并检查产出：
+
+```sh
+flagmega compile --model "$CHECKPOINT" --full-model --bucket decode \
+  --target nvidia-sm120 --stop-after propose-distribution --output "$WORK_DIR/candidates"
+flagmega candidates "$WORK_DIR/candidates/ir/final.py" --json
+```
+
+如需记录选择决策，可依据 `candidates` 输出的提案点与候选 ID 运行 `flagmega select`，再将生成的计划传给 `flagmega stage auto-distributed --decisions`。若需做结构性修改，可复制并编辑发射出的 Python checkpoint，并在交回编译器前验证其状态与 dialect：
+
+```sh
+flagmega verify "$WORK_DIR/edited.py" \
+  --expect-stage distribution_candidates --expect-dialect high_level
+flagmega diff "$WORK_DIR/candidates/ir/final.py" "$WORK_DIR/edited.py"
+flagmega resume --input "$WORK_DIR/edited.py" --checkpoint "$CHECKPOINT" \
+  --target nvidia-sm120 --emit-executable --output "$WORK_DIR/artifact"
+flagmega artifact verify "$WORK_DIR/artifact"
+```
+
+在采纳新 artifact 之前，应先评审语义 diff。请始终把对计算图的修改保留在 Python IR 中，以便编译器校验改动并重新计算下游依赖决策。
+
+<a id="packing-and-distribution"></a>
+## 打包与分布规划
+
+- `HoistCallInvariantExpressions` 将基于相同不可变 SSA 实参的纯表达式外提到调用方。`LiftConstantParameterExpressions` 在所有调用点（含嵌套包装函数）上证明定长不可变输入，即便各调用方权重不同也会分别计算并精炼公共被调函数的 ABI。`constant_parameters_lifted` 边界会在常量冻结前暴露这些表达式。
+- `PackResultProducers` 将 embedding 特征打包前移至查表侧，并赋予旋转编码表生产者向量结果，同时保持共享标量消费者与单次位置读取可见。位宽扩展元素可在同一逻辑轴上将一个向量包拆分为两个分量。表示形式提取规则对等价算子（包括元组字段与视图）优先选择打包结果，该偏好独立于物理代价模型。`LowerVectorizationContracts` 保留合法的字节视图链。
+- `pre-distribution-freeze` 在不加载权重的前提下，将确定性常量孤岛外提为不透明的 `const_asset` 叶子节点；求解器仍负责选择运行时布局与重分片边。`post-distribution-thaw` 按选定边界类型与显式 Boxing 恢复普通表达式，再由 CSE、常量提升与最终冻结封闭只读配方。通用重写会尊重冻结边界。
+- 分布规划提供者负责推导前向与逆向类型关系，每个逆向元组在前向推导中都必须精确还原请求的输出类型。在进入 CP-SAT 之前，单调工作表（monotone worklist）会先传播生产者与消费者布局。请保持 SplitStage 坐标顺序，并将 `SBPPartial.axes` 视为所有者集合；既有提案保留其已保存选择。
+- 代价模型采用单芯片带宽，按执行块轴缩放局部流量，并以最繁忙分片刻画带掩码或不规则（ragged）所有权。共享不可变视图与多结果发布可在每次调用中分摊一次完成开销，而 partial 归约与独立生产者各自计价。若布局与解析代价兼容，求解器可联合评估私有的打包 MatMul/AddNormStats 算子对。在真机验证所选方案时，需考虑缓冲区复用屏障与后续融合的影响。
+- `fuse-attention-gate` 会在冻结常量之前根据选定的分布式类型形成私有门控合并；后续的分布式融合 pass 也兼容旧版可恢复 checkpoint。在未中断的连续编译中，分析管理器可以复用已证明未变更的提案；而 `resume` 则会构建全新的分析管理器。
+
+<a id="code-enforced-guardrails"></a>
+## 代码级强制护栏
+
+```sh
+flagmega lint --rule arch/layer-dag --rule taxonomy/transform-verb-prefix --json
+flagmega query stage --json
+flagmega query stage propose-distribution --json
+flagmega query deps passes --json
+```
+
+Stage 查询会返回输入输出状态、dialect、target 扩展及源码位置；借助这些字段可以精确测试改动生效的边界。
+
+<a id="drill-down"></a>
+## 深入查看
+
+- [Passes and stages](../atlas/subsystems/passes.md#module-inventory)：查看 stage 与 pass 定义。
+- [Rewrite engines](../atlas/subsystems/engines.md#subpackage-dependencies)：查看规则与提取器依赖。
+- [Review Radar](../atlas/radar.md#highest-complexity-functions)：定位高密度 pass 逻辑以供重点评审。
+
+<a id="next"></a>
+## 下一步
+
+继续阅读[Target、代码生成后端与微内核](03-targets-and-codegen.zh-CN.md)，了解候选实现从何而来以及选中的实现如何变成源码。

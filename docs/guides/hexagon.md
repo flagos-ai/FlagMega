@@ -1,5 +1,7 @@
 # Qualcomm Hexagon NPU
 
+> 中文版：[`hexagon.zh-CN.md`](hexagon.zh-CN.md)
+
 FlagMega compiles GGUF decoder models to C++ for the Hexagon NPU (the cDSP): HVX vector code, HMX matrix code and
 DMA. The result is one library that llama.cpp runs through the
 [`ggml-flagos`](https://github.com/flagos-ai/ggml-flagos) backend. This page explains how the pieces fit and how to

@@ -1,5 +1,7 @@
 # ABI, Self-Verifying v2 Artifacts & Runtime Isolation
 
+> 中文版：[`04-abi-artifacts-and-runtime.zh-CN.md`](04-abi-artifacts-and-runtime.zh-CN.md)
+
 **Outcome and time.** In 13 minutes you will be able to follow the execution ABI from
 bufferized TIR through artifact verification to backend selection and device admission.
 

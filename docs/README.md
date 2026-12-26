@@ -6,6 +6,8 @@ hide:
 
 # FlagMega
 
+> 中文版：[`README.zh-CN.md`](README.zh-CN.md)
+
 A white-box staged model compiler and runtime for FlagTree with typed Python IR, Triton/TLE
 and C++/FTT backends, 12 semantic compiler stages, and numerical and architecture checks.
 

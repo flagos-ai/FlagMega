@@ -1,5 +1,7 @@
 # Edit and resume
 
+> 中文版：[`edit-and-resume.zh-CN.md`](edit-and-resume.zh-CN.md)
+
 This is the workflow FlagMega exists for: stop the compiler at a boundary, change what you
 disagree with, verify the change, and continue. The compiler does not ask you to reimplement
 a pass or patch generated source.

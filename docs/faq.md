@@ -1,5 +1,7 @@
 # FAQ
 
+> 中文版：[`faq.zh-CN.md`](faq.zh-CN.md)
+
 ## What is FlagMega?
 
 A staged model compiler and runtime for FlagTree. It imports a checkpoint into typed Python

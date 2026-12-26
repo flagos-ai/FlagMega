@@ -1,5 +1,7 @@
 # Numerical Contracts, Lint Gates & Agent Query
 
+> 中文版：[`05-numerics-and-gates.zh-CN.md`](05-numerics-and-gates.zh-CN.md)
+
 **Outcome and time.** In 12 minutes you will be able to distinguish numerical, structural,
 and performance evidence and route an agent to the source and checks for a proposed change.
 

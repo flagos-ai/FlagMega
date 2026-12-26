@@ -1,5 +1,7 @@
 # Quickstart: IR in five minutes
 
+> 中文版：[`quickstart.zh-CN.md`](quickstart.zh-CN.md)
+
 **You will get:** a small IR checkpoint built from Python, verified and inspected, plus a
 worked `diff` between two variants. **No GPU, no checkpoint, no weights.** **Time:** 5 minutes.
 

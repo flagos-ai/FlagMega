@@ -1,5 +1,7 @@
 # CLI reference
 
+> 中文版：[`cli.zh-CN.md`](cli.zh-CN.md)
+
 `flagmega` is the compiler's public interface. `python -m flagmega` is equivalent.
 Use `--json` for the single-line machine-readable envelope.
 

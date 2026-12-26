@@ -1,5 +1,7 @@
 # Import
 
+> 中文版：[`import.zh-CN.md`](import.zh-CN.md)
+
 Import turns a checkpoint into typed Python IR. It is the only stage that reads model
 weights, and the only place where a source-runtime numerical profile is chosen.
 

@@ -104,6 +104,44 @@ nav:
       - Community (QQ): community/qq.md
       - Contributing: https://github.com/flagos-ai/FlagMega/blob/main/CONTRIBUTING.md
       - 中文 README: https://github.com/flagos-ai/FlagMega/blob/main/README.zh-CN.md
+  - 中文文档:
+      - 首页: README.zh-CN.md
+      - 编译与优化:
+          - 快速上手:
+              - 安装指南: start/installation.zh-CN.md
+              - 快速开始: start/quickstart.zh-CN.md
+              - 跑通第一个模型: start/first-model.zh-CN.md
+          - 工作流指南:
+              - 导入模型: guides/import.zh-CN.md
+              - 编辑与继续 IR: guides/edit-and-resume.zh-CN.md
+              - Artifact 与验证: guides/artifacts.zh-CN.md
+              - 文本推理服务: guides/serving.zh-CN.md
+              - 性能基准测试: guides/benchmarking.zh-CN.md
+              - 多卡分布式: guides/distributed.zh-CN.md
+              - Hexagon 后端: guides/hexagon.zh-CN.md
+          - Agent 自动优化:
+              - Agent 指南: agents/README.zh-CN.md
+              - 提示词库: agents/prompts.zh-CN.md
+              - 开发者 Skill (flagmega opt): agents/skill.zh-CN.md
+      - 硬件后端接入:
+          - 厂商接入指南: vendors/index.zh-CN.md
+      - 架构设计:
+          - 设计评审总览: design/index.zh-CN.md
+          - 变更评审指南: guides/reviewing-changes.zh-CN.md
+          - 系统分层与目录规范: design/00-architecture.zh-CN.md
+          - 核心 IR、融合与方言: design/01-ir-and-dialects.zh-CN.md
+          - 分阶段流水线、重写与选择: design/02-pipeline-and-selection.zh-CN.md
+          - 目标、代码生成与微内核: design/03-targets-and-codegen.zh-CN.md
+          - ABI、Artifact 与运行时: design/04-abi-artifacts-and-runtime.zh-CN.md
+          - 数值契约、Lint 与查询: design/05-numerics-and-gates.zh-CN.md
+      - 参考手册:
+          - CLI 命令参考: reference/cli.zh-CN.md
+          - 编译阶段表: reference/stages.zh-CN.md
+          - Artifact 格式: reference/artifact-format.zh-CN.md
+          - 环境变量与依赖: reference/environment.zh-CN.md
+          - 常见问题 (FAQ): faq.zh-CN.md
+          - 故障排查: troubleshooting.zh-CN.md
+          - 社区交流 (QQ): community/qq.zh-CN.md
 
 markdown_extensions:
   - admonition
