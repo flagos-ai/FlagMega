@@ -1,0 +1,34 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "amd-gfx1201"
+vendor = "amd"
+arch = "gfx1201"
+execution_model = "simt"
+default_backend = "triton"
+supported_backends = ["triton"]
+reference_device = "Radeon AI PRO R9700"
+sources = ["https://rocm.docs.amd.com/en/latest/reference/gpu-specs.html", "https://www.amd.com/en/products/graphics/workstations/radeon-ai-pro/ai-9000-series/amd-radeon-ai-pro-r9700.html"]
+features = ["bf16_mma", "fp8_mma", "dp4a"]
+quant_encodings = ["q4_0", "q6_k", "iq4_xs", "q8_0", "q8_1", "block_fp8"]
+
+[compute]
+name = "cu"
+count = 64
+vector_width_bits = 32
+warp_or_lane_width = 32
+max_threads_per_block = 1024
+
+[compute.peak_tflops]
+fp32 = 47.8
+fp16 = 191
+
+[[memory]]
+name = "gddr"
+capacity_bytes = 34359738368
+bandwidth_gbps = 640
+alignment_bytes = 128
+
+[[memory]]
+name = "lds"
+capacity_bytes = 65536
+alignment_bytes = 16
+supports_async_dma = false

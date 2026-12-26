@@ -5,7 +5,6 @@
 from collections.abc import Mapping
 from dataclasses import replace
 
-from flagmega.abi.memory.residency_contracts import SM120_MAX_SHARED_MEMORY_BYTES
 from flagmega.errors import ArtifactError, RuntimeContractError
 from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
 from flagmega.runtime.hal.base import BaseDeviceHal
@@ -16,7 +15,7 @@ class NvidiaDeviceHal(BaseDeviceHal):
     platform = "nvidia"
     compute_capabilities = {"nvidia-sm89": (8, 9), "nvidia-sm90": (9, 0), "nvidia-sm120": (12, 0)}
     shared_memory_limits = {
-        "nvidia-sm89": 101376, "nvidia-sm90": 227328, "nvidia-sm120": SM120_MAX_SHARED_MEMORY_BYTES,
+        "nvidia-sm89": 101376, "nvidia-sm90": 227328, "nvidia-sm120": nvidia_residency.SM120_MAX_SHARED_MEMORY_BYTES,
     }
 
     def validate_device(self, torch, device, target):

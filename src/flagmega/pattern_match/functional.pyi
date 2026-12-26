@@ -35,6 +35,17 @@ class _builtin:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
+    def is_fused_region(
+        *operands: PatternInput,
+        region: Any = ...,
+        pattern: Any = ...,
+        schedule_hint: Any = ...,
+        rounding_contract: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_none(
         *,
         target_name: str | None = ...,
@@ -680,15 +691,6 @@ class _math:
         call_name: str | None = ...,
         condition: Condition = ...,
     ) -> Pattern: ...
-    @staticmethod
-    def is_pack_int8_projection_weight(
-        weight: PatternInput = ...,
-        scale: PatternInput = ...,
-        *,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
     @staticmethod
     def is_packed_block_scaled_matmul(
         value: PatternInput = ...,
@@ -1384,6 +1386,18 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
+    def is_grouped_matmul(
+        value: PatternInput = ...,
+        weights: PatternInput = ...,
+        expert_indices: PatternInput = ...,
+        *,
+        transpose_weight: Any = ...,
+        dtype: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_hc8_pre_mix(
         streams: PatternInput = ...,
         residual: PatternInput = ...,
@@ -1767,6 +1781,29 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
+    def is_moe_combine(
+        values: PatternInput = ...,
+        weights: PatternInput = ...,
+        *,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
+    def is_moe_route(
+        logits: PatternInput = ...,
+        *,
+        topk: Any = ...,
+        group_count: Any = ...,
+        topk_group: Any = ...,
+        score_fn: Any = ...,
+        normalize: Any = ...,
+        weight_scale: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_norm_apply(
         input: PatternInput = ...,
         stats: PatternInput = ...,
@@ -1858,43 +1895,6 @@ class _nn:
         partial_amax: PatternInput = ...,
         *,
         store_multiplier: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_pack_int8_weight(
-        weight: PatternInput = ...,
-        *,
-        block_k: Any = ...,
-        scale_dtype: Any = ...,
-        bit_planes: Any = ...,
-        rounding: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_pack_nvfp4_weight(
-        weight: PatternInput = ...,
-        *,
-        scale_policy: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_pack_q4_0x8_weight(
-        weight: PatternInput = ...,
-        *,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_pack_q6_k_weight(
-        weight: PatternInput = ...,
-        *,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -2320,19 +2320,6 @@ class _nn:
         mix_product_cast_dtype: Any = ...,
         collapsed_dtype: Any = ...,
         injection_scale: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_requantize_block_scaled_fp8(
-        weight: PatternInput = ...,
-        scale: PatternInput = ...,
-        *,
-        block_n: Any = ...,
-        block_k: Any = ...,
-        minimum_amax: Any = ...,
-        scale_division: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -2824,6 +2811,16 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
+    def is_sparse_index_select(
+        query: PatternInput = ...,
+        block_keys: PatternInput = ...,
+        *query_start_loc: PatternInput,
+        topk: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_spatial_upsample(
         value: PatternInput = ...,
         *,
@@ -3067,9 +3064,10 @@ class _tensors:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_encode_u8_as_f16(
+    def is_dequantize(
         value: PatternInput = ...,
         *,
+        dtype: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -3126,6 +3124,24 @@ class _tensors:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
+    def is_quantize(
+        value: PatternInput = ...,
+        *,
+        encoding: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
+    def is_repack(
+        value: PatternInput = ...,
+        *,
+        layout: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_reshape(
         value: PatternInput = ...,
         shape: Any = ...,
@@ -3156,14 +3172,6 @@ class _tensors:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_swap_nibbles(
-        value: PatternInput = ...,
-        *,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_top_k(
         value: PatternInput = ...,
         *,
@@ -3177,21 +3185,20 @@ class _tensors:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_unpack(
-        value: PatternInput = ...,
-        *,
-        axes: Any = ...,
-        axis: Any = ...,
+    def is_transform_weight_storage(
+        *operands: PatternInput,
+        transform: Any = ...,
+        options: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_unswizzle_block_scale(
+    def is_unpack(
         value: PatternInput = ...,
         *,
-        rows: Any = ...,
-        groups: Any = ...,
+        axes: Any = ...,
+        axis: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,

@@ -39,8 +39,7 @@ from flagmega.ir import DimVar, DType, F, Module, TupleType, effect, tensor_type
 from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout, nvfp4_bank
 from flagmega.ir.formats.block_scaled import Q8_0_RNE_F32, Q8_1_RNE_HP
 from flagmega.ir.formats.quantized import BLOCK_BYTES
-from flagmega.ir.ops.nn.quantized.pack_nvfp4_weight import nvfp4_weight_types
-from flagmega.ir.ops.nn.quantized.pack_q6_k_weight import q6_k_weight_type
+from flagmega.ir.ops.tensors.transform_weight_storage import nvfp4_weight_types, q6_k_weight_type
 from flagmega.ir.schemas.shape_bucket import SPECULATIVE_VERIFY_ROLE
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
@@ -737,7 +736,8 @@ class _Qwen4MoeGraph(Module):
         if encoding == "Q4_0X8":
             source = self.weight(key, value_type, key=key, source=info.source, id="w_" + key.replace(".", "_"),
                                  metadata={"gguf_encoding": "Q4_0"})
-            return F.nn.pack_q4_0x8_weight(source, name=f"{key}.q4_0x8", metadata=metadata)
+            return F.tensors.transform_weight_storage(
+                source, transform="q4_0x8", name=f"{key}.q4_0x8", metadata=metadata)
         return self.weight(key, value_type, key=key, source=info.source, id="w_" + key.replace(".", "_"),
                            metadata=metadata)
 
@@ -752,19 +752,19 @@ class _Qwen4MoeGraph(Module):
             metadata = {"gguf_encoding": "Q6_K"}
             if group is not None:
                 metadata["rdata_group"] = {**group, "sources_by_position": True}
-            return F.nn.pack_q6_k_weight(source, name=f"{key}.q6_k",
-                                         metadata=metadata)
+            return F.tensors.transform_weight_storage(source, transform="q6_k", name=f"{key}.q6_k", metadata=metadata)
         if importer.nvfp4_projection(name, value_type):
-            packed = F.nn.pack_nvfp4_weight(source)
+            packed = F.tensors.transform_weight_storage(source, transform="nvfp4")
         else:
             head = name == "lm_head.weight"
             rounding = "default"
             if importer.hybrid_q6k_q8:
                 rounding = "ggml_q8_0" if head else "hc8"
-            packed = F.nn.pack_int8_weight(
-                source, block_k=32 if importer.hybrid_q6k_q8 else INT8_BLOCK_K,
-                scale_dtype=importer.int8_scale_dtype, rounding=rounding,
-                bit_planes=self._screen_head_mode if head else False)
+            packed = F.tensors.transform_weight_storage(source, transform="int8", options={
+                "block_k": 32 if importer.hybrid_q6k_q8 else INT8_BLOCK_K,
+                "scale_dtype": importer.int8_scale_dtype, "rounding": rounding,
+                "bit_planes": self._screen_head_mode if head else False,
+            })
         fields = []
         for i, component in enumerate(("codes", "scales")):
             metadata = None if group is None else {"rdata_group": {

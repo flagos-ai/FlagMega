@@ -187,10 +187,12 @@ class DiagnosticResourceContract:
             _error("requires existing timing-ineligible typed diagnostics.")
         if {key: trace.get(key) for key in _TRACE_FIELDS} != data["trace_identity"]:
             _error("trace configuration/dictionary identity differs.")
-        from flagmega.abi.diagnostics.trace_schema import validate_triton_trace_option as validate_option
+        from flagmega.abi.diagnostics.trace_schema import validate_triton_trace_schema
         from flagmega.errors import CodegenError
         try:
-            validate_option(trace.get("config"), target=data["target"], codegen_backend=data["codegen_backend"])
+            if data["target"] != "nvidia-sm90" or data["codegen_backend"] != "triton":
+                raise CodegenError("Typed diagnostic tracing requires an explicit NVIDIA SM90 Triton executable.")
+            validate_triton_trace_schema(trace.get("config"))
         except CodegenError as error:
             raise ArtifactError(str(error)) from error
         pins, census = _verify_trace_pins(data, trace, root, manifest)

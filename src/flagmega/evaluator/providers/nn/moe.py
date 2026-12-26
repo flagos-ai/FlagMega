@@ -7,6 +7,11 @@ from __future__ import annotations
 from dataclasses import replace
 
 from flagmega.errors import EvaluationError
+from flagmega.evaluator.providers.nn.moe_primitives import (
+    evaluate_grouped_matmul,
+    evaluate_moe_combine,
+    evaluate_moe_route,
+)
 from flagmega.evaluator.providers.tensor_helpers import scaled_projection
 from flagmega.ir.core.model import Node
 from flagmega.ir.formats.block_scaled import (
@@ -469,6 +474,9 @@ def evaluate_native_routed_experts(cls, node, arguments, context):
 
 
 HANDLERS = {
+    "nn.moe_route": evaluate_moe_route,
+    "nn.grouped_matmul": evaluate_grouped_matmul,
+    "nn.moe_combine": evaluate_moe_combine,
     "nn.group_routes": evaluate_group_routes,
     "nn.partitioned_sparse_experts_down": evaluate_partitioned_sparse_experts_down,
     "nn.quantized_moe_decode": evaluate_quantized_moe_decode,

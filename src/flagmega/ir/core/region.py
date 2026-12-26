@@ -4,9 +4,10 @@
 
 import json
 from dataclasses import dataclass
+from functools import cached_property
 
 from flagmega.errors import IRVerificationError
-from flagmega.ir.core.model import PURE, Effect, Function
+from flagmega.ir.core.model import PURE, Effect, Function, IRModule, Node
 
 
 @dataclass(frozen=True)
@@ -104,4 +105,32 @@ def region_fingerprint(module, region):
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-__all__ = ["Region", "Yield", "is_region", "region_fingerprint"]
+__all__ = ["InlineRegion", "Region", "Yield", "is_region", "region_fingerprint"]
+
+
+@dataclass(frozen=True)
+class InlineRegion:
+    """An SSA body with its own node arena and explicit inputs and outputs."""
+
+    region: Region
+    nodes: tuple[Node, ...]
+
+    def __post_init__(self):
+        object.__setattr__(self, "nodes", tuple(self.nodes))
+        if not isinstance(self.region, Region):
+            raise TypeError("An inline region requires a Region signature.")
+
+    @cached_property
+    def module(self) -> IRModule:
+        return IRModule("high_level", "imported", self.nodes, (self.region,), self.region.name)
+
+    def to_data(self):
+        return {"region": self.region.to_data(), "nodes": [node.to_data() for node in self.nodes]}
+
+    @classmethod
+    def from_data(cls, data):
+        region = data["region"]
+        return cls(
+            Region(region["name"], region["parameters"], region["outputs"], region.get("attrs", {})),
+            tuple(Node.from_data(node) for node in data["nodes"]),
+        )

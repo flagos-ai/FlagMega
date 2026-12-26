@@ -10,13 +10,13 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from flagmega.ir.schemas.states.speculative_verify import DFLASH_TAP_WINDOW
+from flagmega.ir.schemas.states.speculative_verify import MAX_SPECULATIVE_TAP_WINDOW
 
 TAP_LAYERS = (19, 23, 27, 31, 35)
 
 CAPACITY = 2112
 
-WINDOW = DFLASH_TAP_WINDOW
+WINDOW = MAX_SPECULATIVE_TAP_WINDOW
 
 _COMMIT_CHUNK = 256
 

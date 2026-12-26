@@ -49,7 +49,7 @@ FILES = [
     "src/flagmega/codegen/triton/kernels/quantized/block_fp8/platforms/ascend/c220/vocab_gemv.py.jinja",
     "src/flagmega/ir/functional.py",
     "src/flagmega/ir/ops/tensors/__init__.py",
-    "src/flagmega/ir/ops/tensors/encode_u8_as_f16.py",
+    "src/flagmega/ir/ops/tensors/transform_weight_storage.py",
     "tests/codegen/triton/kernels/block_fp8/test_ascend_vocab_gemv.py",
     "examples/04-qwen4-35b-a3b/ascend-910-q4_0/benchmark/kernels/bench_q4_0_wide_gemv_lm_head.py",
 ]

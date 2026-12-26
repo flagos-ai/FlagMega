@@ -150,7 +150,7 @@ def canonicalize_planar_routed_q4_weights(module):
             metadata["planar_q4_0_tile_n"] = tile_n
         code_bytes = 16
         if fp16:
-            codes = add(source, "f16_codes", "tensors.encode_u8_as_f16", (codes,), {})
+            codes = add(source, "f16_codes", "tensors.transform_weight_storage", (codes,), {"transform": "u8_as_f16"})
             codes = add(source, "f16_code_bytes", "tensors.bitcast", (codes,), {"dtype": "uint8"})
             code_bytes *= 2
             metadata["planar_q4_0_fp16_codes"] = True

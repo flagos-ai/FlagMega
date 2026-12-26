@@ -4,19 +4,19 @@
 
 from dataclasses import asdict, replace
 
-from flagmega.abi.platforms.nvidia.gqa_decode_config import (
+from flagmega.codegen.triton.implementation import TritonImplementation
+from flagmega.codegen.triton.layout.platforms.nvidia.sm120.gqa_decode_config import (
     DEFAULT_DECODE_PARAMETERS,
 )
-from flagmega.abi.platforms.nvidia.gqa_decode_config import (
+from flagmega.codegen.triton.layout.platforms.nvidia.sm120.gqa_decode_config import (
     MULTIROW_CONFIGS as MULTIROW_CONFIGS,
 )
-from flagmega.abi.platforms.nvidia.gqa_decode_config import (
+from flagmega.codegen.triton.layout.platforms.nvidia.sm120.gqa_decode_config import (
     MultiRowDecodeConfig as MultiRowDecodeConfig,
 )
-from flagmega.abi.platforms.nvidia.gqa_decode_config import (
+from flagmega.codegen.triton.layout.platforms.nvidia.sm120.gqa_decode_config import (
     multirow_config as multirow_config,
 )
-from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.ir.types.distributed_inference import tensor_of
 
 SM120_GQA_DECODE_IMPLEMENTATION = TritonImplementation(

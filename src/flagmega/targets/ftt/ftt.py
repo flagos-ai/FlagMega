@@ -20,10 +20,11 @@ from flagmega.passes.distributed import DistributedCandidateProviderRegistry
 from flagmega.passes.distributed.materialize.realization import DistributedReshardRealizationPolicy
 from flagmega.passes.distributed.pass_driver import AutoDistributedPass
 from flagmega.passes.vectorize.auto_vectorize import AutoVectorizePass
+from flagmega.targets.core.base import HardwareModelTarget
 from flagmega.targets.ftt.options import FttTargetOptions
 
 
-class FttTarget(ABC):
+class FttTarget(HardwareModelTarget, ABC):
     """Shared FTT policy facade parameterized by a concrete target machine."""
 
     name: str

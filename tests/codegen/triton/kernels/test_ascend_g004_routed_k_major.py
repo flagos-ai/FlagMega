@@ -87,11 +87,11 @@ def test_routed_bank_uses_full_vector_grid(routed_cases, part, rows):
 
 def test_numpy_fp16_code_encoding():
     np = pytest.importorskip("numpy")
-    from flagmega.ir.ops.tensors.encode_u8_as_f16 import EncodeU8AsF16
+    from flagmega.ir.ops.tensors.transform_weight_storage import TransformWeightStorage
 
     values = np.arange(256, dtype=np.uint8).reshape(16, 16).T
-    actual = EncodeU8AsF16.materialize_numpy(
-        SimpleNamespace(attrs={}), (values,), SimpleNamespace(numpy=np))
+    actual = TransformWeightStorage.materialize_numpy(
+        SimpleNamespace(attrs={"transform": "u8_as_f16"}), (values,), SimpleNamespace(numpy=np))
     expected = values.astype(np.float16) + np.float16(256)
     assert np.array_equal(actual.view(np.uint16), expected.view(np.uint16))
 

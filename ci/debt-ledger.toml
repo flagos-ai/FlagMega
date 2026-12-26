@@ -8,36 +8,25 @@ target_zero_wave = "Wave-6"
 
 [budgets]
 max_op_definitions = 234
-max_nn_op_definitions = 141
+max_nn_op_definitions = 140
 max_stages = 55
 max_target_methods = 51
 max_jinja_templates = 644
 
 [exemptions."arch/abi-and-core-purity"]
 files = [
-  "src/flagmega/abi/diagnostics/trace_schema.py",
   "src/flagmega/abi/formats/iq4_xs_q8_1/contract.py",
-  "src/flagmega/abi/formats/iq4_xs_q8_1/warp_per_row.py",
   "src/flagmega/abi/formats/q8_0/schedule.py",
   "src/flagmega/abi/memory/pool_abi.py",
   "src/flagmega/abi/memory/residency_contracts.py",
-  "src/flagmega/abi/native/config.py",
   "src/flagmega/abi/native/cpu_policy.py",
   "src/flagmega/abi/native/ggml.py",
   "src/flagmega/abi/native/program_validation.py",
   "src/flagmega/abi/package/launch_attestation.py",
   "src/flagmega/abi/package/runtime_binding.py",
-  "src/flagmega/abi/platforms/ascend/__init__.py",
-  "src/flagmega/abi/platforms/ascend/geometry.py",
-  "src/flagmega/abi/platforms/nvidia/__init__.py",
-  "src/flagmega/abi/platforms/nvidia/gqa_decode_config.py",
-  "src/flagmega/abi/platforms/nvidia/sm120/__init__.py",
-  "src/flagmega/abi/platforms/nvidia/sm120/projection.py",
   "src/flagmega/abi/programs/composition.py",
   "src/flagmega/abi/programs/contracts.py",
-  "src/flagmega/abi/programs/g32_decode.py",
   "src/flagmega/abi/programs/kernel_materialization.py",
-  "src/flagmega/abi/programs/prefill_projection.py",
   "src/flagmega/abi/programs/validation.py",
   "src/flagmega/abi/states/dsa_indexer.py",
   "src/flagmega/abi/states/gdn.py",
@@ -51,7 +40,6 @@ files = [
   "src/flagmega/ir/schemas/host_staging.py",
   "src/flagmega/ir/schemas/states/gdn.py",
   "src/flagmega/ir/schemas/states/ple.py",
-  "src/flagmega/ir/schemas/states/speculative_verify.py",
   "src/flagmega/passes/core/shape_bucket.py",
   "src/flagmega/passes/distributed/cost/operation_cost.py",
   "src/flagmega/passes/distributed/search/independent_task_domain.py",
@@ -65,30 +53,19 @@ files = [
 
 # Preserve only the existing occurrences within each exempt file.
 [exemptions."arch/abi-and-core-purity".occurrences]
-"src/flagmega/abi/diagnostics/trace_schema.py" = { "Core or ABI vocabulary: nvidia" = 3, "Core or ABI vocabulary: sm120" = 1, "Core or ABI vocabulary: sm90" = 2 }
 "src/flagmega/abi/formats/iq4_xs_q8_1/contract.py" = { "Core or ABI vocabulary: sm120" = 6 }
-"src/flagmega/abi/formats/iq4_xs_q8_1/warp_per_row.py" = { "Core or ABI vocabulary: sm120" = 1 }
 "src/flagmega/abi/formats/q8_0/schedule.py" = { "Core or ABI vocabulary: sm120" = 1 }
 "src/flagmega/abi/memory/pool_abi.py" = { "Core or ABI vocabulary: amd" = 4 }
 "src/flagmega/abi/memory/residency_contracts.py" = { "Core or ABI vocabulary: sm120" = 3 }
-"src/flagmega/abi/native/config.py" = { "Core or ABI vocabulary: nvidia" = 2, "Core or ABI vocabulary: sm120" = 1, "Core or ABI vocabulary: sm89" = 1, "Core or ABI vocabulary: sm90" = 1 }
 "src/flagmega/abi/native/cpu_policy.py" = { "Core or ABI vocabulary: aarch64" = 3, "Core or ABI vocabulary: cpu" = 65, "Core or ABI vocabulary: cpu_worker" = 7 }
 "src/flagmega/abi/native/ggml.py" = { "Core or ABI vocabulary: cpu" = 1 }
 "src/flagmega/abi/native/program_validation.py" = { "Core or ABI vocabulary: amd" = 12 }
 "src/flagmega/abi/package/launch_attestation.py" = { "Core or ABI vocabulary: hexagon" = 1 }
 "src/flagmega/abi/package/runtime_binding.py" = { "Core or ABI vocabulary: sm90" = 2 }
-"src/flagmega/abi/platforms/ascend/__init__.py" = { "Core or ABI vocabulary: ascend" = 1 }
-"src/flagmega/abi/platforms/ascend/geometry.py" = { "Core or ABI vocabulary: ascend" = 15 }
-"src/flagmega/abi/platforms/nvidia/__init__.py" = { "Core or ABI vocabulary: nvidia" = 1 }
-"src/flagmega/abi/platforms/nvidia/gqa_decode_config.py" = { "Core or ABI vocabulary: nvidia" = 1 }
-"src/flagmega/abi/platforms/nvidia/sm120/__init__.py" = { "Core or ABI vocabulary: nvidia" = 1, "Core or ABI vocabulary: sm120" = 1 }
-"src/flagmega/abi/platforms/nvidia/sm120/projection.py" = { "Core or ABI vocabulary: nvidia" = 1, "Core or ABI vocabulary: sm120" = 1 }
-"src/flagmega/abi/programs/composition.py" = { "Core or ABI vocabulary: ascend" = 10 }
-"src/flagmega/abi/programs/contracts.py" = { "Core or ABI vocabulary: ascend" = 10 }
-"src/flagmega/abi/programs/g32_decode.py" = { "Core or ABI vocabulary: g32_" = 1, "Core or ABI vocabulary: qwen" = 2 }
+"src/flagmega/abi/programs/composition.py" = { "Core or ABI vocabulary: ascend" = 2 }
+"src/flagmega/abi/programs/contracts.py" = { "Core or ABI vocabulary: ascend" = 3 }
 "src/flagmega/abi/programs/kernel_materialization.py" = { "Core or ABI vocabulary: sm120" = 2 }
-"src/flagmega/abi/programs/prefill_projection.py" = { "Core or ABI vocabulary: sm120" = 1 }
-"src/flagmega/abi/programs/validation.py" = { "Core or ABI vocabulary: amd" = 1, "Core or ABI vocabulary: ascend" = 11, "Core or ABI vocabulary: cpu" = 1, "Core or ABI vocabulary: hexagon" = 1, "Core or ABI vocabulary: iluvatar" = 1, "Core or ABI vocabulary: nvidia" = 8, "Core or ABI vocabulary: sm120" = 71 }
+"src/flagmega/abi/programs/validation.py" = { "Core or ABI vocabulary: amd" = 1, "Core or ABI vocabulary: ascend" = 3, "Core or ABI vocabulary: cpu" = 1, "Core or ABI vocabulary: hexagon" = 1, "Core or ABI vocabulary: iluvatar" = 1, "Core or ABI vocabulary: nvidia" = 4, "Core or ABI vocabulary: sm120" = 6 }
 "src/flagmega/abi/states/dsa_indexer.py" = { "Core or ABI vocabulary: cpu" = 1 }
 "src/flagmega/abi/states/gdn.py" = { "Core or ABI vocabulary: cpu" = 1 }
 "src/flagmega/abi/states/kda.py" = { "Core or ABI vocabulary: cpu" = 1 }
@@ -101,7 +78,6 @@ files = [
 "src/flagmega/ir/schemas/host_staging.py" = { "Core or ABI vocabulary: cpu" = 1 }
 "src/flagmega/ir/schemas/states/gdn.py" = { "Core or ABI vocabulary: qwen" = 1 }
 "src/flagmega/ir/schemas/states/ple.py" = { "Core or ABI vocabulary: qwen" = 1 }
-"src/flagmega/ir/schemas/states/speculative_verify.py" = { "Core or ABI vocabulary: dflash" = 1 }
 "src/flagmega/passes/core/shape_bucket.py" = { "Core or ABI vocabulary: dflash" = 2, "Core or ABI vocabulary: sm120" = 2 }
 "src/flagmega/passes/distributed/cost/operation_cost.py" = { "Core or ABI vocabulary: cpu" = 1 }
 "src/flagmega/passes/distributed/search/independent_task_domain.py" = { "Core or ABI vocabulary: amd" = 6, "Core or ABI vocabulary: gfx1151" = 1, "Core or ABI vocabulary: sm120" = 1 }
@@ -227,13 +203,9 @@ files = [
 
 [exemptions."budget/file-and-dir-size"]
 "src/flagmega/abi/package/call_abi.py" = 951
-"src/flagmega/abi/package/runtime_binding.py" = 729
-"src/flagmega/abi/programs/kernel_materialization.py" = 502
-"src/flagmega/abi/programs/validation.py" = 1208
 "src/flagmega/analyze/facts.py" = 512
 "src/flagmega/analyze/ttgir.py" = 622
 "src/flagmega/cli.py" = 1431
-"src/flagmega/codegen/cpp/build.py" = 863
 "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon" = 28434
 "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/attention_decode_hmx.h" = 780
 "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/attention_prefill_hmx.h" = 2579
@@ -254,10 +226,8 @@ files = [
 "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/q8_kernels.h" = 1071
 "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/recurrent.h" = 1299
 "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/thread_pool.h" = 886
-"src/flagmega/codegen/triton/candidates/matmul/dense_matmul.py" = 1280
 "src/flagmega/codegen/triton/cost_model.py" = 657
 "src/flagmega/codegen/triton/entrypoints/call_graph.py.jinja" = 495
-"src/flagmega/codegen/triton/implementation.py" = 1111
 "src/flagmega/codegen/triton/kernels/_shared/ggml/_iq4_xs_dp4a_v2.py.jinja" = 610
 "src/flagmega/codegen/triton/kernels/_shared/ggml/_q5_k_dp4a_v4.py.jinja" = 329
 "src/flagmega/codegen/triton/kernels/attention/dsa_paged_attention/platforms/iluvatar/mr100/qsa_prefill.cu.jinja" = 638
@@ -303,11 +273,9 @@ files = [
 "src/flagmega/codegen/triton/layout/physical_access.py" = 619
 "src/flagmega/codegen/triton/lowering.py" = 862
 "src/flagmega/codegen/triton/microkernels/quantized/platforms/nvidia/sm120/verify_dense_m8.py" = 1247
-"src/flagmega/codegen/triton/programs/kernel_programs.py" = 2382
 "src/flagmega/codegen/triton/programs/pipeline_schedule_builder.py" = 1190
 "src/flagmega/codegen/triton/programs/pipeline_transfer_emit.py" = 1045
 "src/flagmega/codegen/triton/programs/structured_programs.py" = 1199
-"src/flagmega/codegen/triton/programs/trace_config.py" = 708
 "src/flagmega/codegen/triton/programs/verify_projections.py" = 528
 "src/flagmega/codegen/triton/renderers/attention/dsa.py" = 662
 "src/flagmega/codegen/triton/renderers/common.py" = 1415
@@ -321,8 +289,6 @@ files = [
 "src/flagmega/diagnostics/dump.py" = 521
 "src/flagmega/dialects/ftt/rules/promote_packing.py" = 1148
 "src/flagmega/dialects/hardware/spacemit/k3/ops/pack_panel.py" = 551
-"src/flagmega/evaluator/backends/torch_backend.py" = 531
-"src/flagmega/evaluator/providers/nn/attention.py" = 981
 "src/flagmega/evaluator/providers/nn/recurrent.py" = 637
 "src/flagmega/importer/core/checkpoint.py" = 530
 "src/flagmega/importer/ggml_decoder.py" = 547
@@ -336,19 +302,12 @@ files = [
 "src/flagmega/importer/models/qwen4_moe/importer.py" = 1344
 "src/flagmega/importer/qwen4_exp.py" = 901
 "src/flagmega/io/checkpoint_storage.py" = 1027
-"src/flagmega/ir/__init__.py" = 557
 "src/flagmega/ir/bufferization/access_analysis.py" = 875
 "src/flagmega/ir/bufferization/verify.py" = 1044
-"src/flagmega/ir/core/model.py" = 1223
 "src/flagmega/ir/core/verify.py" = 545
 "src/flagmega/ir/ops/core.py" = 1163
 "src/flagmega/ir/ops/nn/attention/qkv_rope_with_cache.py" = 614
 "src/flagmega/ir/ops/nn/residual/hc_pre.py" = 664
-"src/flagmega/ir/serde/printer.py" = 753
-"src/flagmega/ir/serde/python_ir.py" = 1297
-"src/flagmega/ir/types/dim_expr.py" = 908
-"src/flagmega/ir/types/distributed_type.py" = 1283
-"src/flagmega/ir/types/local_shard.py" = 681
 "src/flagmega/optimize/artifacts.py" = 601
 "src/flagmega/optimize/cli.py" = 2064
 "src/flagmega/optimize/figures.py" = 2070
@@ -377,5 +336,4 @@ files = [
 "src/flagmega/passes/tir/lowering/lower_transfer_pipeline_regions.py" = 919
 "src/flagmega/passes/tir/lowering/materialize_execution_functions.py" = 526
 "src/flagmega/stages.py" = 829
-"src/flagmega/targets/core/execution_programs.py" = 645
 "src/flagmega/targets/nvidia/verifier.py" = 504

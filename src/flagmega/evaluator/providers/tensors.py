@@ -4,8 +4,18 @@
 
 from __future__ import annotations
 
+from flagmega.evaluator.providers.math import evaluate_pack_int8_projection_weight
+from flagmega.evaluator.providers.nn.quantized import (
+    evaluate_pack_int8_weight,
+    evaluate_pack_nvfp4_weight,
+    evaluate_pack_q4_0x8_weight,
+    evaluate_pack_q6_k_weight,
+    evaluate_requantize_block_scaled_fp8,
+)
+from flagmega.evaluator.providers.quantized_tensor import QuantizedValue, reference_quantize
 from flagmega.ir.ops.tensors.broadcast_to import _input_physical_shape
 from flagmega.ir.ops.tensors.pack import _pack_axes
+from flagmega.ir.ops.tensors.transform_weight_storage import swap_nibbles, unswizzle_block_scale
 from flagmega.ir.ops.tensors.unpack import _unpack_axes
 from flagmega.ir.types import DType, VectorType
 from flagmega.ir.types.axis import normalize_axis
@@ -61,8 +71,26 @@ def evaluate_concat(cls, node, arguments, context):
     return context.torch.cat(tuple(arguments), dim=axis).contiguous()
 
 
-def evaluate_encode_u8_as_f16(cls, node, arguments, context):
-    return cls.value.read(arguments).to(context.torch_dtype(DType.FLOAT16)).add_(256)
+_WEIGHT_TRANSFORMS = {
+    "int8": evaluate_pack_int8_weight,
+    "nvfp4": evaluate_pack_nvfp4_weight,
+    "q4_0x8": evaluate_pack_q4_0x8_weight,
+    "q6_k": evaluate_pack_q6_k_weight,
+    "int8_projection": evaluate_pack_int8_projection_weight,
+    "fp8_pow2": evaluate_requantize_block_scaled_fp8,
+}
+
+
+def evaluate_transform_weight_storage(cls, node, arguments, context):
+    transform = node.attrs["transform"]
+    if transform == "swap_nibbles":
+        return swap_nibbles(arguments[0])
+    if transform == "unswizzle_block_scale":
+        value = arguments[0].contiguous().view(context.torch.uint8)
+        return unswizzle_block_scale(value, **node.attrs["options"]).contiguous()
+    if transform == "u8_as_f16":
+        return arguments[0].to(context.torch_dtype(DType.FLOAT16)).add_(256)
+    return _WEIGHT_TRANSFORMS[transform](cls, node, arguments, context)
 
 
 def evaluate_gather(cls, node, arguments, context):
@@ -162,12 +190,34 @@ def evaluate_unpack(cls, node, arguments, context):
     return unpack_physical(value, input_type.rank, input_type.dtype.lanes, axes)
 
 
+def evaluate_quantize(cls, node, arguments, context):
+    return reference_quantize(context.torch, arguments[0], node.type)
+
+
+def evaluate_dequantize(cls, node, arguments, context):
+    return arguments[0].data.to(context.torch_dtype(node.type.dtype))
+
+
+def evaluate_repack(cls, node, arguments, context):
+    value = arguments[0]
+    if isinstance(value, QuantizedValue):
+        return QuantizedValue(value.data, node.type)
+    if node.type.layout.storage.kind == "col_major" and value.ndim >= 2:
+        order = tuple(reversed(range(node.type.rank))) + tuple(range(node.type.rank, value.ndim))
+        inverse = tuple(order.index(i) for i in range(value.ndim))
+        return value.permute(order).contiguous().permute(inverse)
+    return value.contiguous()
+
+
 HANDLERS = {
+    "tensors.quantize": evaluate_quantize,
+    "tensors.dequantize": evaluate_dequantize,
+    "tensors.repack": evaluate_repack,
     "tensors.bitcast": evaluate_bitcast,
     "tensors.broadcast_to": evaluate_broadcast_to,
     "tensors.cast": evaluate_cast,
     "tensors.concat": evaluate_concat,
-    "tensors.encode_u8_as_f16": evaluate_encode_u8_as_f16,
+    "tensors.transform_weight_storage": evaluate_transform_weight_storage,
     "tensors.gather": evaluate_gather,
     "tensors.pack": evaluate_pack,
     "tensors.pad": evaluate_pad,

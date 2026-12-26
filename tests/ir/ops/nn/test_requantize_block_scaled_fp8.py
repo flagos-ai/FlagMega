@@ -11,7 +11,7 @@ import torch
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator, materialize_constant_assets
-from flagmega.ir.ops.nn.quantized.requantize_block_scaled_fp8 import RequantizeBlockScaledFP8
+from flagmega.ir.ops.tensors.transform_weight_storage import TransformWeightStorage
 from flagmega.passes import freeze_constant_islands
 
 
@@ -37,8 +37,10 @@ class Requantized(fm.Module):
             if self.casts and name == "scale":
                 value = fm.F.tensors.cast(value, "float32", name="scale_identity")
             values.append(value)
-        pair = fm.F.nn.requantize_block_scaled_fp8(*values, block_n=bn, block_k=bk, scale_division=self.scale_division,
-                                                   name="requantized")
+        pair = fm.F.tensors.transform_weight_storage(
+            *values, transform="fp8_pow2",
+            options={"block_n": bn, "block_k": bk, "scale_division": self.scale_division}, name="requantized",
+        )
         outputs = fm.F.tensors.get_items(pair, 0, 1, name_prefix="field")
         parameters = tuple(values) if self.runtime else ()
         if self.project:
@@ -128,16 +130,18 @@ def test_block_row_chunks_keep_independent_scales_and_both_tail_axes():
 def test_rejects_invalid_scalar_storage_and_scale_geometry(weight_type, scale_type):
     inputs = (SimpleNamespace(type=weight_type), SimpleNamespace(type=scale_type))
     with pytest.raises(IRSchemaError):
-        RequantizeBlockScaledFP8.infer_type(inputs, {"block_n": 128, "block_k": 128})
+        TransformWeightStorage.infer_type(
+            inputs, {"transform": "fp8_pow2", "options": {"block_n": 128, "block_k": 128}},
+        )
 
 
 def test_offline_cost_counts_both_tuple_fields_and_preserves_purity():
     module = Requantized().build()
     node = module.node_map["requantized"]
-    cost = RequantizeBlockScaledFP8.cost(node)
+    cost = TransformWeightStorage.cost(node)
     assert cost.bytes_read == cost.bytes_written == 128 * 128 + 4
     assert node.effect.is_pure
-    assert RequantizeBlockScaledFP8.inplace_output_parameters == ()
+    assert TransformWeightStorage.inplace_output_parameters == ()
 
 
 def test_reciprocal_scale_arithmetic_changes_native_power_of_two_and_subnormal_boundaries():
@@ -162,7 +166,7 @@ def test_reciprocal_scale_arithmetic_changes_native_power_of_two_and_subnormal_b
                           {"minimum_amax": 10**1000}, {"scale_division": "bad"}, {"scale_division": []}])
 def test_rejects_invalid_requantization_parameters(attrs):
     with pytest.raises(IRSchemaError):
-        RequantizeBlockScaledFP8.normalize_attrs({"block_n": 128, "block_k": 128, **attrs})
+        TransformWeightStorage.normalize_attrs({"transform": "fp8_pow2", "options": {"block_n": 128, "block_k": 128, **attrs}})
 
 
 def test_rejects_runtime_quantization_before_lowering():
@@ -191,7 +195,7 @@ def test_rejects_distributed_requantization_even_when_resumed_from_raw_ir():
 @pytest.mark.parametrize("mode", ["rn", "reciprocal_multiply"])
 def test_freeze_materialization_and_fresh_process_round_trip(tmp_path, mode):
     module = Requantized(casts=True, scale_division=mode).build()
-    attrs = module.node_map["requantized"].attrs
+    attrs = module.node_map["requantized"].attrs["options"]
     assert attrs.get("scale_division", "rn") == mode
     assert ("scale_division" in attrs) == (mode != "rn")
     path = fm.emit_module(module, tmp_path / "requantized.py")
@@ -203,7 +207,7 @@ def test_freeze_materialization_and_fresh_process_round_trip(tmp_path, mode):
         str(path), module.semantic_hash
     ], check=True)
     frozen = freeze_constant_islands(module)
-    assert all(node.op != "nn.requantize_block_scaled_fp8" for node in frozen.nodes)
+    assert all(node.op != "tensors.transform_weight_storage" for node in frozen.nodes)
     assert len(frozen.constant_recipes) == 1
     frozen_path = fm.emit_module(frozen, tmp_path / "requantized-frozen.py")
     assert fm.load_module(frozen_path).semantic_hash == frozen.semantic_hash
@@ -215,3 +219,17 @@ def test_freeze_materialization_and_fresh_process_round_trip(tmp_path, mode):
     actual = TorchEvaluator(resolver).run(frozen, {})
     torch.testing.assert_close(actual[0].float(), expected[0].float(), rtol=0, atol=0)
     torch.testing.assert_close(actual[1], expected[1], rtol=0, atol=0)
+
+
+def test_legacy_constructor_uses_canonical_storage_transform():
+    class LegacyWeightPack(fm.Module):
+        def forward(self):
+            weight = self.weight("weight", fm.tensor_type("bfloat16", (2, 16)), source="memory", key="weight")
+            packed = fm.F.nn.pack_nvfp4_weight(weight, name="packed")
+            self.function("main", (), (packed,))
+
+    module = fm.verify_module(LegacyWeightPack(dialect="high_level", stage="imported", entry="main").build())
+    packed = module.node_map["packed"]
+    assert packed.op == "tensors.transform_weight_storage"
+    assert packed.attrs == {"transform": "nvfp4"}
+    assert packed.type == fm.TupleType((fm.tensor_type("uint8", (2, 8)), fm.tensor_type("uint8", (2, 1))))

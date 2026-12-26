@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""The SM120 warp-row schedule, launch geometry and candidate contract."""
+"""The warp-row schedule, launch geometry and candidate contract."""
 
 from dataclasses import dataclass, replace
 
@@ -79,7 +79,7 @@ class MultirowConfig:
                     Q_EVICT_LAST=self.q_evict_last, UNROLL=self.unroll, STREAM_STORE=self.stream_store)
 
 
-# Selected by the 336-launch M=6 graph sweep on SM120. The MTP shape is timed separately.
+# Selected by the 336-launch M=6 graph sweep. The MTP shape is timed separately.
 MULTIROW_PROJECTION_CONFIGS = {
     (10240, 5120, 0): MultirowConfig('dp4a', 2, 128, 4, rows_per_warp=2, unroll=1),
     (6144, 5120, 0): MultirowConfig("dp4a", 2, 128, 4, rows_per_warp=2, pipelined=True, unroll=1,

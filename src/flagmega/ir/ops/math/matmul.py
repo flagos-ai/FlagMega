@@ -17,7 +17,8 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.math.matmul_cost import projection_cost_factors
-from flagmega.ir.types import DType, VectorType
+from flagmega.ir.ops.tensors.quantize import quantized_tensor
+from flagmega.ir.types import DType, QuantizedTensorType, VectorType
 from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, split_policy, tensor_of
 from flagmega.ir.types.distributed_type import SBPSplit
 from flagmega.ir.types.type_pattern import is_tensor
@@ -28,8 +29,8 @@ SPLIT_K4_REDUCTION_ORDER = "split_k4_k32_mma_k16_pairtree"
 @op_definition("math.matmul", namespace="math", functional_name="matmul", display_name="Math.MatMul")
 class MatMul(OpDefinition):
     const_evaluable = True
-    lhs = input_parameter(is_tensor())
-    rhs = input_parameter(is_tensor())
+    lhs = input_parameter(is_tensor() | quantized_tensor)
+    rhs = input_parameter(is_tensor() | quantized_tensor)
     transpose_a = attribute_parameter(default=False)
     transpose_b = attribute_parameter(default=False)
     output_data_type = attribute_parameter(default=None)
@@ -55,11 +56,17 @@ class MatMul(OpDefinition):
     def infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> IRType:
         lhs_type = cls.lhs.type_of(inputs)
         rhs_type = cls.rhs.type_of(inputs)
-        lhs = tensor_of(lhs_type)
-        rhs = tensor_of(rhs_type)
+        lhs = _logical_tensor(lhs_type)
+        rhs = _logical_tensor(rhs_type)
+        quantized = any(isinstance(value, QuantizedTensorType) for value in (lhs_type, rhs_type))
         rounded = attrs.get("round_product", False)
         floats = {DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32}
         compatible = lhs.dtype == rhs.dtype or (rounded and lhs.dtype == DType.FLOAT32 and rhs.dtype in floats)
+        if quantized:
+            if rounded or attrs.get("reduction_order") not in (None, "relaxed"):
+                raise IRSchemaError("Quantized matmul requires the default reduction contract.")
+            quantized_floats = floats | {DType.FLOAT8_E4M3FN}
+            compatible = lhs.dtype in quantized_floats and rhs.dtype in quantized_floats
         if lhs.rank != 2 or rhs.rank != 2 or not compatible or isinstance(lhs.dtype, VectorType):
             raise IRSchemaError("F.math.matmul requires compatible rank-2 scalar tensors.")
         if rounded and (lhs.dtype not in floats or not lhs.shape[0].is_fixed or lhs.shape[0].fixed_value != 1):
@@ -125,6 +132,8 @@ class MatMul(OpDefinition):
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
+        if any(isinstance(value.type, QuantizedTensorType) for value in inputs):
+            return None
         return projection_cost_factors(
             inputs, return_type, k_axis=0 if attrs.get("transpose_a") else 1,
             is_fp32_strict=tensor_of(inputs[0].type).dtype == DType.FLOAT32,
@@ -135,6 +144,12 @@ class MatMul(OpDefinition):
         assert isinstance(node.type, TensorType)
         size = tensor_nbytes(node.type)
         return OpCost(flops=None, bytes_read=None, bytes_written=size, notes=("matmul",))
+
+
+def _logical_tensor(value):
+    if isinstance(value, QuantizedTensorType):
+        return tensor_type(value.logical_dtype, value.shape)
+    return tensor_of(value)
 
 
 def normalize_output_data_type(attrs):
@@ -173,7 +188,7 @@ def validate_reduction_order(attrs, lhs_type, k_axis):
         raise IRSchemaError("An ordered MMA reduction cannot reassociate independently accumulated K shards.")
     if order == SPLIT_K4_REDUCTION_ORDER:
         # Four F32 carries consume K=128*q+32*b+j, b=0..3, j=0..31.
-        # Each carry takes its two K16 updates in order for every ascending q;
+        # Each carry takes its two K16 updates in order for each q in increasing order;
         # only the final (P0+P1)+(P2+P3) tree precedes output conversion.
         # Callers with packed axes must supply the scalar logical tensor type.
         k = tensor_of(lhs_type).shape[k_axis]

@@ -111,11 +111,13 @@ def lower_sm120_nvfp4(module, target):
                         store_multiplier=True)
             activations[x.id] = tuple(add("builtin.get_item", (quant,), f"{quant.id}.{i}", index=i)
                                       for i in range(3))
-        packed = add("tensors.swap_nibbles", (weight,), f"{weight.id}.native_nibbles")
+        packed = add("tensors.transform_weight_storage", (weight,), f"{weight.id}.native_nibbles",
+                     transform="swap_nibbles")
         bucket = nvfp4_tile_bucket(m, n, k)
         swizzled = node.attrs["swizzled"] and bucket in SM120_PROJECTION_TILES["swizzled_scales"]
         if node.attrs["swizzled"] and not swizzled:
-            scales = add("tensors.unswizzle_block_scale", (scale,), f"{scale.id}.linear_scales", rows=n, groups=k // 16)
+            scales = add("tensors.transform_weight_storage", (scale,), f"{scale.id}.linear_scales",
+                         transform="unswizzle_block_scale", options={"rows": n, "groups": k // 16})
         else:
             scales = add("tensors.bitcast", (scale,), f"{scale.id}.scale_bytes", dtype=DType.UINT8)
         # The resident CUDA loader stores reciprocal FP32 scales. CUTLASS

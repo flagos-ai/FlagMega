@@ -8,11 +8,9 @@ from flagmega.errors import CodegenError
 
 TRITON_TRACE_SCHEMA = 'flagmega.triton-trace/v1'
 
-def validate_triton_trace_option(config, *, target, codegen_backend='triton', emit_executable=True):
+def validate_triton_trace_schema(config):
     if config is None:
         return
-    if target != 'nvidia-sm90' or codegen_backend != 'triton' or not emit_executable:
-        raise CodegenError('Typed diagnostic tracing requires an explicit NVIDIA SM90 Triton executable.')
     if isinstance(config, Mapping) and config.get('schema') == CENSUS_SCHEMA:
         _validate_census_option(config)
         return
@@ -88,10 +86,10 @@ MODE_V3 = 'cta-globaltimer-v3'
 
 MODES = (MODE, MODE_V2, MODE_V3)
 
-def validate_cpp_operator_profile_option(mode, *, target, codegen_backend='cpp', emit_executable=True):
+def validate_cpp_operator_profile_mode(mode):
     if mode is None:
         return
-    if mode not in MODES or target != 'nvidia-sm120' or codegen_backend != 'cpp' or not emit_executable:
+    if mode not in MODES:
         raise ValueError(
             "CPP operator profiling requires a supported mode matching its target and executable C++ output."
         )

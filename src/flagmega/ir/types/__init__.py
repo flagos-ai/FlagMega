@@ -15,8 +15,22 @@ from flagmega.ir.types.data_type import (
     vector_type,
 )
 from flagmega.ir.types.dim_expr import dim_lower_bound, dim_upper_bound, is_bounded_rows
+from flagmega.ir.types.quantized_type import (
+    QuantEncoding,
+    QuantizedTensorType,
+    StorageLayout,
+    quant_encoding,
+    quantized_tensor_type,
+    registered_quant_encodings,
+)
 
 __all__ = [
+    "QuantEncoding",
+    "QuantizedTensorType",
+    "StorageLayout",
+    "quant_encoding",
+    "quantized_tensor_type",
+    "registered_quant_encodings",
     "DType",
     "DataType",
     "MaskVectorStyle",

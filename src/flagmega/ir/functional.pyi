@@ -31,6 +31,16 @@ class _builtin:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def fused_region(
+        *operands: Node,
+        region: Any,
+        pattern: Any = ...,
+        schedule_hint: Any = ...,
+        rounding_contract: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def none(*, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def parameter_bank(
@@ -539,14 +549,6 @@ class _math:
     ) -> Node: ...
     @staticmethod
     def mul(lhs: Node, rhs: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
-    @staticmethod
-    def pack_int8_projection_weight(
-        weight: Node,
-        scale: Node,
-        *,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
     @staticmethod
     def packed_block_scaled_matmul(
         value: Node,
@@ -1158,6 +1160,17 @@ class _nn:
     @staticmethod
     def greedy_sample(logits: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
+    def grouped_matmul(
+        value: Node,
+        weights: Node,
+        expert_indices: Node,
+        *,
+        transpose_weight: Any = ...,
+        dtype: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def hc8_pre_mix(
         streams: Node,
         residual: Node,
@@ -1519,6 +1532,21 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def moe_combine(values: Node, weights: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
+    def moe_route(
+        logits: Node,
+        *,
+        topk: Any,
+        group_count: Any = ...,
+        topk_group: Any = ...,
+        score_fn: Any = ...,
+        normalize: Any = ...,
+        weight_scale: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def norm_apply(
         input: Node,
         stats: Node,
@@ -1608,29 +1636,6 @@ class _nn:
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
-    @staticmethod
-    def pack_int8_weight(
-        weight: Node,
-        *,
-        block_k: Any,
-        scale_dtype: Any = ...,
-        bit_planes: Any = ...,
-        rounding: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def pack_nvfp4_weight(
-        weight: Node,
-        *,
-        scale_policy: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def pack_q4_0x8_weight(weight: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
-    @staticmethod
-    def pack_q6_k_weight(weight: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def packed_dense_matmul_glu(
         value: Node,
@@ -2011,18 +2016,6 @@ class _nn:
         mix_product_cast_dtype: Any,
         collapsed_dtype: Any,
         injection_scale: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def requantize_block_scaled_fp8(
-        weight: Node,
-        scale: Node,
-        *,
-        block_n: Any,
-        block_k: Any,
-        minimum_amax: Any = ...,
-        scale_division: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -2467,6 +2460,15 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def sparse_index_select(
+        query: Node,
+        block_keys: Node,
+        *query_start_loc: Node,
+        topk: Any,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def spatial_upsample(
         value: Node,
         *,
@@ -2675,7 +2677,7 @@ class _tensors:
     @staticmethod
     def concat(*values: Node, axis: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
-    def encode_u8_as_f16(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    def dequantize(value: Node, *, dtype: Any = ..., name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def gather(
         value: Node,
@@ -2716,6 +2718,10 @@ class _tensors:
     @staticmethod
     def permute(value: Node, axes: Any, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
+    def quantize(value: Node, *, encoding: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
+    def repack(value: Node, *, layout: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
     def reshape(value: Node, shape: Any, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def slice(
@@ -2731,8 +2737,6 @@ class _tensors:
     @staticmethod
     def slice_to_shape(value: Node, shape: Any, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
-    def swap_nibbles(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
-    @staticmethod
     def top_k(
         value: Node,
         *,
@@ -2745,20 +2749,19 @@ class _tensors:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def transform_weight_storage(
+        *operands: Node,
+        transform: Any,
+        options: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def unpack(
         value: Node,
         *,
         axes: Any = ...,
         axis: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def unswizzle_block_scale(
-        value: Node,
-        *,
-        rows: Any,
-        groups: Any,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...

@@ -15,13 +15,13 @@ from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime
 def test_nvfp4_pack_known_codes(attrs):
     from types import SimpleNamespace
 
-    from flagmega.ir.ops.nn.quantized.pack_nvfp4_weight import PackNvfp4Weight
+    from flagmega.ir.ops.tensors.transform_weight_storage import TransformWeightStorage
 
     # The FP8 block scale is exactly 1 with the format's implicit 2**-10
     # tensor scale. Low nibbles contain the even K coordinates.
     weight = (torch.tensor([[0, .5, 1, 1.5, 2, 3, 4, 6, 0, -.5, -1, -1.5, -2, -3, -4, -6]])
               * 2**-10).bfloat16()
-    codes, scales = PackNvfp4Weight.evaluate(SimpleNamespace(attrs=attrs), (weight,), SimpleNamespace(torch=torch))
+    codes, scales = TransformWeightStorage.evaluate(SimpleNamespace(attrs={"transform": "nvfp4", "options": attrs}), (weight,), SimpleNamespace(torch=torch))
     assert codes.tolist() == [[0x10, 0x32, 0x54, 0x76, 0x90, 0xBA, 0xDC, 0xFE]]
     assert scales.tolist() == [[0x38]]
 
@@ -30,13 +30,13 @@ def test_nvfp4_mse_scale_improves_block_reconstruction():
     from types import SimpleNamespace
 
     from flagmega.dialects.quantized.nvfp4.ops.ops import decode_operands
-    from flagmega.ir.ops.nn.quantized.pack_nvfp4_weight import PackNvfp4Weight
+    from flagmega.ir.ops.tensors.transform_weight_storage import TransformWeightStorage
 
     weight = torch.randn((48, 512), generator=torch.Generator().manual_seed(42)).bfloat16()
 
     def error(policy):
-        codes, scales = PackNvfp4Weight.evaluate(
-            SimpleNamespace(attrs={"scale_policy": policy}), (weight,), SimpleNamespace(torch=torch),
+        codes, scales = TransformWeightStorage.evaluate(
+            SimpleNamespace(attrs={"transform": "nvfp4", "options": {"scale_policy": policy}}), (weight,), SimpleNamespace(torch=torch),
         )
         return (weight.float() - decode_operands(codes, scales) * 2**-10).square().mean()
 

@@ -7,7 +7,7 @@ from contextlib import ExitStack
 
 from flagmega.errors import RuntimeContractError
 from flagmega.ir.schemas.states.speculative_verify import (
-    DFLASH_TAP_WINDOW,
+    MAX_SPECULATIVE_TAP_WINDOW,
 )
 from flagmega.runtime.entries.tensor_abi import _torch
 
@@ -106,7 +106,7 @@ class HostBucketPrefill:
                 raise RuntimeContractError("Host prefill exceeds artifact cache capacity.")
             self._require_committed(state)
             self._flush_verify_gdn(state)
-            tail_rows = min(tokens.numel(), DFLASH_TAP_WINDOW)
+            tail_rows = min(tokens.numel(), MAX_SPECULATIVE_TAP_WINDOW)
             if dflash_taps_out is not None:
                 self._validate_taps(dflash_taps_out, tail_rows)
             limit = int(os.environ.get("FLAGMEGA_VERIFY_PREFILL_MAX_TOKENS", VERIFY_PREFILL_MAX_TOKENS))

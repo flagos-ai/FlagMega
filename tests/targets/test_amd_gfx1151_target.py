@@ -89,7 +89,7 @@ def test_q5_0_and_q4_0x8_block_traits_and_decode():
         assert decoded[0, j].item() == pytest.approx(0.5 * lo_code, abs=1e-6)
         assert decoded[0, j + 16].item() == pytest.approx(0.5 * hi_code, abs=1e-6)
 
-    # Q4_0 -> nn.pack_q4_0x8_weight -> decode_native_rows("Q4_0X8") round-trip.
+    # Q4_0 -> tensors.transform_weight_storage -> decode_native_rows("Q4_0X8") round-trip.
     q4_0_blocks = bytearray()
     for g in range(8):
         scale = 0.25 * (g + 1)
@@ -101,7 +101,7 @@ def test_q5_0_and_q4_0x8_block_traits_and_decode():
     class PackGraph(fm.Module):
         def forward(self):
             w = self.weight("w", fm.tensor_type("uint8", (1, 8 * 18)), source="test", key="w")
-            packed = fm.F.nn.pack_q4_0x8_weight(w, name="packed")
+            packed = fm.F.tensors.transform_weight_storage(w, transform="q4_0x8", name="packed")
             self.function("main", (), (packed,))
 
     pack_mod = PackGraph(dialect="high_level", stage="imported", entry="main").build()
