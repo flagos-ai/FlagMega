@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <ftt/ftt_v2.h>
+#include <ftt/kernels/matmul_partition.h>
+#include <ftt/kernels/norm_partition.h>
 #include <cassert>
 
 using namespace ftt;
@@ -53,6 +55,19 @@ static void test_affine_normalization() {
     Policy::apply<2>(x, scale, bias, output, layer.mean, 0.5f);
     near(output[0], 1.0f);
     near(output[1], 6.0f);
+}
+
+static void test_partition_folds() {
+    const norm_partial partials[]{{4.0f, -2.0f}, {9.0f, 3.0f}, {16.0f, 4.0f}};
+    const auto read_partial = [&](dim_t i) { return partials[i]; };
+    const auto layer = norm_gather<true>(3, read_partial);
+    near(layer.square, 29.0f);
+    near(layer.sum, 5.0f);
+    near(norm_gather<false>(3, read_partial).sum, 0.0f);
+
+    near(stream_projection<2>(4, [](dim_t k, float &accumulator) {
+        accumulator += float(k + 1);
+    }), 10.0f);
 }
 
 struct test_cache_geometry {
@@ -425,6 +440,7 @@ static void test_indexed_transform() {
 
 extern "C" int main() {
     test_affine_normalization();
+    test_partition_folds();
     test_buffered_attention();
     test_argmax_partitions();
     test_causal_conv1d_step();

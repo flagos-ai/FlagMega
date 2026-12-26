@@ -1,9 +1,10 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("matmul_glu_hexagon_simt") == "matmul_glu_hexagon_simt" %}
 // flagmega-kernel: matmul_glu/simt platform=hexagon
 #include <ftt/quantized_ops.h>
 #include <ftt/arch/hexagon/ukernels_projection.h>
 #include <ftt/arch/hexagon/memory.h>
 #include <ftt/kernels/ggml_rows.h>
-{% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% for call in render_calls | default(()) if call.family == "matmul_glu" and call.variant == "simt" %}
 {% set ftt_format = "i16_block32" if (call.activation_quantization | default(none)) == "int16_block32" else
     ("fp16" if (call.activation_quantization | default(none)) == "fp16_hmx" else "fp32") %}
@@ -37,3 +38,203 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
         ftt::hexagon::row_scratch(0, {{ rows * call.local_n_capacity }}LL){% endif %});
 }
 {% endfor %}
+{% elif cpp_section == "rotary_embedding_hexagon" %}
+{% for call in render_calls %}
+{% if call.family == "rotary_embedding" and call.variant == "decode" %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+    auto *const ftt_sequence_lengths = {{ call.sequence_lengths | cppexpr }};
+    const float rotary_position =
+        static_cast<float>(ftt_sequence_lengths[0]);
+    const ftt::dim_t rotary_base_position = ftt_sequence_lengths[0];
+    auto *const ftt_cosine = {{ call.cosine | cppexpr }};
+    auto *const ftt_sine = {{ call.sine | cppexpr }};
+{% if not call.cache_table %}
+    // The inverse frequency of each frequency dimension once (the per-element
+    // expression), then the elements over the worker pool.
+    float ftt_inverse_frequency[{{ call.head_dim }} / 2];
+    for (ftt::dim_t rotary_frequency_dimension = 0; rotary_frequency_dimension < {{ call.head_dim }}LL / 2LL; ++rotary_frequency_dimension)
+        ftt_inverse_frequency[rotary_frequency_dimension] = ftt::exp(
+            (-2.0f * static_cast<float>(rotary_frequency_dimension)
+             / {{ call.head_dim }}.0f) * ftt::log({{ call.theta }}f));
+{% endif %}
+{% if not call.cache_table and call.local_capacity % call.head_dim == 0 %}
+    {
+        // A dense [token][head_dim] table (checked once): each (token, frequency) once, stored at d and
+        // d + head_dim / 2 (the same frequency, angle, cosine and sine).
+
+        static int ftt_dense;  // 0 unchecked, 1 dense, -1 not
+        if (!ftt_dense) {
+            bool ok = true;
+            for (ftt::dim_t rotary_offsets = 0; ok && rotary_offsets < {{ call.local_capacity }}LL; ++rotary_offsets)
+                ok = ({{ call.active | cppexpr }}) && ({{ call.cosine_writer_active | cppexpr }})
+                    && ({{ call.sine_writer_active | cppexpr }})
+                    && static_cast<ftt::dim_t>({{ call.dimension_coordinate | cppexpr }}) == rotary_offsets % {{ call.head_dim }}LL
+                    && static_cast<ftt::dim_t>({{ call.token_coordinate | cppexpr }}) == rotary_offsets / {{ call.head_dim }}LL
+                    && static_cast<ftt::dim_t>({{ call.cosine_offset | cppexpr }}) == rotary_offsets
+                    && static_cast<ftt::dim_t>({{ call.sine_offset | cppexpr }}) == rotary_offsets;
+            ftt_dense = ok ? 1 : -1;
+        }
+
+        if (ftt_dense > 0) {
+            constexpr ftt::dim_t ftt_half = {{ call.head_dim }}LL / 2LL;
+            ftt::hexagon::parallel_for({{ call.local_capacity // call.head_dim }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
+                for (ftt::dim_t ftt_token = ftt_begin; ftt_token < ftt_end; ++ftt_token)
+                    for (ftt::dim_t rotary_frequency_dimension = 0; rotary_frequency_dimension < ftt_half; ++rotary_frequency_dimension) {
+                        const float rotary_inverse_frequency = ftt_inverse_frequency[rotary_frequency_dimension];
+                        const float rotary_token_position = rotary_position + static_cast<float>(ftt_token);
+                        const float rotary_angle = rotary_token_position * rotary_inverse_frequency;
+                        const auto ftt_c = ftt::store_as(ftt_cosine, __cosf(rotary_angle) * {{ call.attention_scaling }}f);
+                        const auto ftt_s = ftt::store_as(ftt_sine, __sinf(rotary_angle) * {{ call.attention_scaling }}f);
+                        const ftt::dim_t ftt_at = ftt_token * {{ call.head_dim }}LL + rotary_frequency_dimension;
+                        ftt_cosine[ftt_at] = ftt_c;
+                        ftt_cosine[ftt_at + ftt_half] = ftt_c;
+                        ftt_sine[ftt_at] = ftt_s;
+                        ftt_sine[ftt_at + ftt_half] = ftt_s;
+                    }
+            });
+            return;
+        }
+    }
+{% endif %}
+{{ entry.parallel_loop("rotary_offsets", call.local_capacity) }} {
+        if (!({{ call.active | cppexpr }})) {
+            continue;
+        }
+        const ftt::dim_t rotary_dimension = {{ call.dimension_coordinate | cppexpr }};
+{% if call.cache_table %}
+        auto *const ftt_cache = {{ call.cache_table | cppexpr }};
+        if ({{ call.cosine_writer_active | cppexpr }})
+            ftt_cosine[{{ call.cosine_offset | cppexpr }}] = ftt_cache[{{ call.cache_offsets[0] | cppexpr }}];
+        if ({{ call.sine_writer_active | cppexpr }})
+            ftt_sine[{{ call.sine_offset | cppexpr }}] = ftt_cache[{{ call.cache_offsets[1] | cppexpr }}];
+{% else %}
+        const ftt::dim_t rotary_frequency_dimension =
+            rotary_dimension % ({{ call.head_dim }}LL / 2LL);
+        const float rotary_inverse_frequency = ftt_inverse_frequency[rotary_frequency_dimension];
+        const float rotary_token_position =
+            rotary_position
+            + static_cast<float>({{ call.token_coordinate | cppexpr }});
+        const float rotary_angle =
+            rotary_token_position * rotary_inverse_frequency;
+{# The Triton form uses `libdevice.fast_cosf`/`fast_sinf`. These are the
+   COREX equivalents; the reduced-accuracy variants are what the reference
+   schedule was measured against, so do not substitute the exact ones. #}
+        if ({{ call.cosine_writer_active | cppexpr }})
+            ftt_cosine[{{ call.cosine_offset | cppexpr }}] = ftt::store_as(
+                ftt_cosine, __cosf(rotary_angle) * {{ call.attention_scaling }}f);
+        if ({{ call.sine_writer_active | cppexpr }})
+            ftt_sine[{{ call.sine_offset | cppexpr }}] = ftt::store_as(
+                ftt_sine, __sinf(rotary_angle) * {{ call.attention_scaling }}f);
+{% endif %}
+    }
+{{ entry.parallel_loop_end() }}
+}
+
+{% endif %}
+{% endfor %}
+{% elif cpp_section == "rotary_embedding" %}
+{% for call in render_calls if call.family == "rotary_embedding" and call.variant == "decode" %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates(worker=worker | default(false)) }}
+{% if worker | default(false) %}
+{{ entry.worker_identity() }}
+{% else %}
+{{ entry.thread_identity() }}
+{% endif %}
+    auto *const ftt_sequence_lengths = {{ call.sequence_lengths | cppexpr }};
+    const float rotary_position =
+        static_cast<float>(ftt_sequence_lengths[0]);
+{% if not worker | default(false) %}
+    [[maybe_unused]] const ftt::dim_t rotary_base_position = ftt_sequence_lengths[0];
+{% endif %}
+    auto *const ftt_cosine = {{ call.cosine | cppexpr }};
+    auto *const ftt_sine = {{ call.sine | cppexpr }};
+{{ entry.strided_loop("rotary_offsets", call.local_capacity if worker | default(false) else call.active_elements | default(call.local_capacity)) }} {
+        if (!({{ call.active | cppexpr }})) {
+            continue;
+        }
+        const ftt::dim_t rotary_dimension = {{ call.dimension_coordinate | cppexpr }};
+{% if call.cache_table %}
+        auto *const ftt_cache = {{ call.cache_table | cppexpr }};
+        if ({{ call.cosine_writer_active | cppexpr }})
+            ftt_cosine[{{ call.cosine_offset | cppexpr }}] = ftt_cache[{{ call.cache_offsets[0] | cppexpr }}];
+        if ({{ call.sine_writer_active | cppexpr }})
+            ftt_sine[{{ call.sine_offset | cppexpr }}] = ftt_cache[{{ call.cache_offsets[1] | cppexpr }}];
+{% else %}
+        const ftt::dim_t rotary_frequency_dimension =
+            rotary_dimension % ({{ call.head_dim }}LL / 2LL);
+        const float rotary_inverse_frequency =
+{% if call.math_mode == "fast" %}
+            ftt::fast_rotary_inverse_frequency(
+                {{ call.theta }}f,
+                2.0f * static_cast<float>(rotary_frequency_dimension)
+                    / {{ call.head_dim }}.0f);
+{% else %}
+            ftt::exp(
+                (-2.0f * static_cast<float>(rotary_frequency_dimension)
+                 / {{ call.head_dim }}.0f) * ftt::log({{ call.theta }}f));
+{% endif %}
+        const float rotary_token_position =
+            rotary_position
+            + static_cast<float>({{ call.token_coordinate | cppexpr }});
+        const float rotary_angle =
+            rotary_token_position * rotary_inverse_frequency;
+{# The Triton form uses `libdevice.fast_cosf`/`fast_sinf`. These are the
+   COREX equivalents; the reduced-accuracy variants are what the reference
+   schedule was measured against, so do not substitute the exact ones. #}
+        if ({{ call.cosine_writer_active | cppexpr }})
+            ftt_cosine[{{ call.cosine_offset | cppexpr }}] = ftt::store_as(
+                ftt_cosine, __cosf(rotary_angle) * {{ call.attention_scaling }}f);
+        if ({{ call.sine_writer_active | cppexpr }})
+            ftt_sine[{{ call.sine_offset | cppexpr }}] = ftt::store_as(
+                ftt_sine, __sinf(rotary_angle) * {{ call.attention_scaling }}f);
+{% endif %}
+    }
+}
+
+{% endfor %}
+{% elif cpp_section == "qkv_rope_with_cache_hexagon_update_cache" %}
+                    // Batch L2 prefetch 8 contiguous rows (4 KB) at once when linear (8x fewer l2fetch ops).
+                    const bool batch_fetch = linear && (in_step == ftt_dim);
+                    auto ftt_fetch_batch = [&](ftt::dim_t first) {
+                        if (first >= ftt_outer_end) return;
+                        const uint64_t bytes = uint64_t((ftt_outer_end - first < 8 ? ftt_outer_end - first : 8) * ftt_dim * 4);
+                        if (bytes <= 0xffff)
+                            Q6_l2fetch_AP(const_cast<float *>(reinterpret_cast<const float *>(ftt_{{ prefix }}_input) + in0 + first * ftt_dim),
+                                          (bytes << 32) | (bytes << 16) | 1u);
+                    };
+                    auto ftt_fetch = [&](ftt::dim_t row) {
+                        if (row < ftt_outer_end)
+                            Q6_l2fetch_AP(const_cast<float *>(reinterpret_cast<const float *>(ftt_{{ prefix }}_input) + ftt_in[row]),
+                                          (uint64_t(ftt_dim * 4) << 32) | (uint64_t(ftt_dim * 4) << 16) | 1u);
+                    };
+                    if (batch_fetch) ftt_fetch_batch(ftt_outer_begin);
+                    else for (ftt::dim_t k = 0; k < 4; ++k) ftt_fetch(ftt_outer_begin + k);
+                    ftt::dim_t cos_cur = linear ? (cos0 + (ftt_outer_begin / cos_rep) * cos_step) : 0;
+                    ftt::dim_t cos_rem = linear ? (cos_rep - (ftt_outer_begin % cos_rep)) : 0;
+                    for (ftt::dim_t {{ prefix }}_outer_index = ftt_outer_begin; {{ prefix }}_outer_index < ftt_outer_end; ++{{ prefix }}_outer_index) {
+                        const ftt::dim_t row = {{ prefix }}_outer_index;
+                        if (batch_fetch) {
+                            if (((row - ftt_outer_begin) & 7) == 0) ftt_fetch_batch(row + 8);
+                        } else {
+                            ftt_fetch(row + 4);
+                        }
+                        const ftt::dim_t sq_idx = linear ? (sq0 + row * sq_step) : ftt_sq[row];
+                        const ftt::dim_t in_idx = linear ? (in0 + row * in_step) : ftt_in[row];
+                        const ftt::dim_t cos_idx = linear ? cos_cur : ftt_cos[row];
+                        if (linear && --cos_rem == 0) { cos_rem = cos_rep; cos_cur += cos_step; }
+{% if head.use_mean %}
+                        const float mean = ftt::to_float(ftt_{{ prefix }}_stats[ftt_sm[row]]) / {{ head.normalization_size }}.0f;
+{% else %}
+                        const float mean = 0.0f;
+{% endif %}
+                        const float variance = ftt::to_float(ftt_{{ prefix }}_stats[sq_idx]) / {{ head.normalization_size }}.0f - mean * mean;
+                        const float inverse = ftt::rsqrt(ftt::max(variance, 0.0f) + {{ head.epsilon }}f);
+                        const float *const x = reinterpret_cast<const float *>(ftt_{{ prefix }}_input) + in_idx;
+                        const float *const cs = reinterpret_cast<const float *>(ftt_{{ prefix }}_cosine) + cos_idx;
+                        const float *const sn = reinterpret_cast<const float *>(ftt_{{ prefix }}_sine) + cos_idx;
+                        HVX_Vector n[ftt_dim / 32];
+                        ftt_rotate.template apply<{{ "true" if head.use_mean else "false" }}>(x, cs, sn, mean, inverse, n);
+{% endif %}

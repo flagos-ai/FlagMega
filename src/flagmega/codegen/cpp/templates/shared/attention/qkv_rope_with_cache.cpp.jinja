@@ -1,3 +1,15 @@
+#include <ftt/kernels/norm.h>
+#include <ftt/kernels/norm_partition.h>
+#include <ftt/kernels/rotary_embedding.h>
+{% macro merged_input(prefix, partial) -%}
+[&] {
+    const auto *part = {{ partial.storage | cppexpr }};
+    float merged = 0.0f;
+    for (ftt::dim_t {{ partial.member }} = 0; {{ partial.member }} < {{ partial.member_count }}LL; ++{{ partial.member }})
+        merged += ftt::to_float(part[({{ partial.owner | cppexpr }}) * {{ partial.owner_stride }}LL + ({{ partial.offset | cppexpr }})]);
+    return ftt::to_float(ftt::store_as(ftt_{{ prefix }}_input, merged));
+}()
+{%- endmacro %}
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% for call in render_calls %}
 {% set qkv_rope_family = qkv_rope_family | default("qkv_rope_with_cache") %}
@@ -102,7 +114,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
                 static_cast<ftt::dim_t>(
                     ftt_block_table[qkv_k_cache_logical_block]);
 {% endif %}
-{% include "kernels/attention/qkv_rope_with_cache/_rotate_heads.cpp.jinja" %}
+{% with cpp_section = "qkv_rope_with_cache_rotate_heads" %}{% include "kernels/elementwise/reduce_sum/platforms/hexagon/local.cpp.jinja" %}{% endwith %}
 {% if loop.first %}
                 if (({{ head.output_active | cppexpr }})
                     && ({{ head.writer_active | cppexpr }})) {
@@ -221,7 +233,6 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     }
 {% endif %}
 }
-
 
 {% endif %}
 {% endfor %}

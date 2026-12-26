@@ -122,7 +122,7 @@ def test_fuse_routed_tail_records_fp16_rounding_in_ir_and_matches_reference():
         fn = Function(name="main", parameters=tuple(p.id for p in params), outputs=(out.id,))
         return verify_module(IRModule(
             dialect="high_level",
-            stage="canonical",
+            stage="canonicalize",
             nodes=(*params, down, reshaped, summed, spread, gated_shared, merged, out),
             functions=(fn,),
             entry="main",

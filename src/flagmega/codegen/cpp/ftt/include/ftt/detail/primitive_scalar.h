@@ -356,4 +356,24 @@ FTT_DEVICE_INLINE long long llrint(float value) {
     return static_cast<long long>(__builtin_rintf(value));
 }
 
+namespace kernels {
+
+// Round both products before folding the adjacent pair, matching BFDOT RNO.
+template <class Active, class Weight, class Source>
+FTT_DEVICE_INLINE float scalar_bf16_pairs(dim_t begin, dim_t end, float accumulator,
+                                          Active active, Weight weight, Source source) {
+    for (dim_t base = begin; base < end; base += 2) {
+        float products[2];
+        int count = 0;
+        for (dim_t k = base; k < base + 2 && k < end; ++k) {
+            if (active(k)) products[count++] = cpu_bf16_mul_rno(weight(k), source(k));
+        }
+        if (count == 2) accumulator = cpu_bf16_dot_pair_rno(accumulator, products[0], products[1]);
+        else if (count == 1) accumulator = cpu_bf16_add_rno(accumulator, products[0]);
+    }
+    return accumulator;
+}
+
+} // namespace kernels
+
 } // namespace ftt

@@ -135,3 +135,12 @@ int main() {
                     "-Wall", "-Wextra", "-Werror", "-I", str(FTT_INCLUDE_DIR),
                     str(source_file), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
+
+
+def test_builtin_template_budget():
+    root = CppTemplateRegistry().root
+    templates = sorted(root.rglob("*.jinja"))
+
+    assert len(templates) <= 45
+    assert all(path.name.endswith(".cpp.jinja") for path in templates)
+    assert all(len(path.read_text().splitlines()) <= 250 for path in templates)

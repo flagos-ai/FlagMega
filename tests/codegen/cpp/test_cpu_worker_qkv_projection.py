@@ -44,7 +44,7 @@ def _packed_gemv(k, n, workers=None, implementation=None):
         execution_policy="cpu-worker/v1" if workers is not None else None,
         worker_count=workers,
     ))
-    proposed = compiler.compile(Graph().build(), stop_after="propose-tir").module
+    proposed = compiler.compile(Graph().build(), stop_after="fuse-regions").module
     point = next(
         point for point in proposed.selection_points
         if point.id == "tir.projection.vectorized.compute"
@@ -191,7 +191,7 @@ def _packed_glu(workers=None):
         execution_policy="cpu-worker/v1" if workers is not None else None,
         worker_count=workers,
     ))
-    proposed = compiler.compile(Graph().build(), stop_after="propose-tir").module
+    proposed = compiler.compile(Graph().build(), stop_after="fuse-regions").module
     implementation = "tir.dense_matmul_glu.packed_k_major_gemv_tn16"
     point = next(
         point for point in proposed.selection_points
@@ -298,8 +298,8 @@ def _qkv(workers=None):
         worker_count=workers,
     ))
     distribution = compiler.compile(
-        Graph(dialect="nn", stage="decomposed", entry="main").build(),
-        stop_after="propose-distribution",
+        Graph(dialect="high_level", stage="imported", entry="main").build(),
+        stop_after="distribute",
     ).module
     point = next(
         (point for point in distribution.selection_points
@@ -320,7 +320,7 @@ def _qkv(workers=None):
         result, policy=compiler.target.distribution_policy.identity
     )
     distributed = compiler.run_stage(
-        distribution, "auto-distributed",
+        distribution, "distribute",
         plan=override_plan(
             distribution,
             tuple((record.point_id, record.candidate_id) for record in records),

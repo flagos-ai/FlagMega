@@ -366,22 +366,7 @@ def test_k3_loop1_kernel_suite(tmp_path, monkeypatch):
 
     repo = Path(__file__).resolve().parents[3]
     benchmark = repo / "examples/04-qwen4-35b-a3b/spacemit-k3-q4_k_m/benchmark/kernels"
-    script = tmp_path / "bench_k3_kernels.py"
-    shutil.copyfile(benchmark / script.name, script)
-    # The checked-in benchmark lives outside the C++ package. Compile its
-    # existing fixtures and numerical oracles against the current FTT API.
-    source = (benchmark / "k3_kernels.cc").read_text()
-    source = source.replace("#include <ftt/arch/spacemit/kernels.h>",
-                            "#include <ftt/ftt_v2.h>\n#include <ftt/arch/spacemit/host_api.h>")
-    for header in ("attention.h", "recurrent.h"):
-        source = source.replace(f"#include <ftt/arch/spacemit/{header}>\n", "")
-    source = source.replace("using namespace ftt::k3;", "using namespace ftt::kernels::strided;")
-    source = source.replace(
-        "int main(int argc, char **argv) {",
-        "int main(int argc, char **argv) {\n"
-        "    const ftt::arch::spacemit::binding dispatch(ftt::arch::spacemit::host_policy);",
-    )
-    (tmp_path / "k3_kernels.cc").write_text(source)
+    script = benchmark / "bench_k3_kernels.py"
     revision = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
     command = [sys.executable, str(script), "--cxx", compiler, "--include", str(FTT_INCLUDE_DIR),
                "--revision", revision]

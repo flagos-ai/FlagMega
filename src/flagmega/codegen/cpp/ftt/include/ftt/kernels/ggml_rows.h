@@ -29,4 +29,26 @@ bool ggml_rows_pair(Source source, Gate gate, Up up, Active active, dim_t column
            ggml_rows<Arch, Encoding, Width, Rows, Activation>(source, up, active, columns, out_up);
 }
 
+
+template <class Arch, quantized::encoding Codec, int K, int Tokens, class Source, class B, class A>
+bool gdn_project_gates(Source input, B b, A a, dim_t heads, float *out_b, float *out_a) {
+    const auto active = [heads](dim_t head) { return head < heads; };
+    if constexpr (Tokens > 1)
+        if (ggml_rows_pair<Arch, Codec, K, Tokens, activation_format::fp16>(
+                input, b, a, active, heads, out_b, out_a)) return true;
+    constexpr int batch = 64;
+    for (int first = 0; first + batch <= Tokens; first += batch) {
+        if (!ggml_rows_pair<Arch, Codec, K, batch, activation_format::i16_block32>(
+                [&](dim_t row) { return input(first + row); }, b, a, active, heads,
+                out_b + first * heads, out_a + first * heads)) return false;
+    }
+    if constexpr (Tokens % batch != 0) {
+        constexpr int first = Tokens / batch * batch;
+        return ggml_rows_pair<Arch, Codec, K, Tokens % batch, activation_format::i16_block32>(
+            [&](dim_t row) { return input(first + row); }, b, a, active, heads,
+            out_b + first * heads, out_a + first * heads);
+    }
+    return true;
+}
+
 } // namespace ftt::kernels

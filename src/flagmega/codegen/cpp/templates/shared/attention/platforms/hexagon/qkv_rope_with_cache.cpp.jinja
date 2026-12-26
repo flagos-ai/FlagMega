@@ -1,6 +1,7 @@
-#include <ftt/arch/hexagon/runtime.h>
-#include <ftt/arch/hexagon/vector_ops.h>
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("qkv_rope_with_cache_hexagon") == "qkv_rope_with_cache_hexagon" %}
+#include <ftt/arch/hexagon/runtime.h>
+#include <ftt/arch/hexagon/ukernels_attention.h>
 {% for call in render_calls %}
 {% if call.family == "qkv_rope_with_cache" and call.variant == "decode" %}
 {# Q/K normalization + RoPE + KV cache write, fused.
@@ -30,7 +31,7 @@
 {% macro v_cache_offset() -%}
 (((((qkv_v_cache_physical_block * {{ call.num_layers }}LL + ({{ call.layer_id | cppexpr }})) * 2LL + 1LL) * {{ call.num_kv_heads }}LL + ({{ call.v_cache_head | cppexpr }})) * {{ call.block_size }}LL + qkv_v_cache_block_offset) * {{ call.v_head_dim }}LL + ({{ call.v_cache_dim | cppexpr }}))
 {%- endmacro %}
-{% include "kernels/attention/qkv_rope_with_cache/platforms/hexagon/_rotate_decode_rows.cpp.jinja" %}
+{% with cpp_section = "rotate_decode_rows_hexagon" %}{% include "shared/attention/platforms/hexagon/qkv_rope_with_cache.cpp.jinja" %}{% endwith %}
 {% for head in (call.q, call.k) %}
 {% set query_head = loop.first %}
 {% set prefix = "qkv_q" if loop.first else "qkv_k" %}
@@ -62,13 +63,11 @@
 {% if not loop.first %}
             // The cache rows on HVX too when each is contiguous and FP16 (checked once).
             static bool ftt_cache_rows;
-            static bool ftt_k_cache_lin;
 {% endif %}
             if (!ftt_dense) {
 {% if not loop.first %}
                 ftt_cache_rows = ftt::dim_t(ftt_dim % 64) == 0
                     && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_kv_cache)>>, _Float16>;
-                ftt_k_cache_lin = ftt_cache_rows;
 {% endif %}
                 bool ok = std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_{{ prefix }}_input)>>, float>
                     && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_{{ prefix }}_scale)>>, float>
@@ -87,12 +86,6 @@
                 for (ftt::dim_t {{ prefix }}_outer_index = 0; ok && {{ prefix }}_outer_index < {{ head.outer_capacity }}LL; ++{{ prefix }}_outer_index) {
                     ok = ({{ head.compute_active | cppexpr }}) && ({{ head.stats_active | cppexpr }});
                     ftt_sq[{{ prefix }}_outer_index] = {{ head.stats_square_sum_offset | cppexpr }};
-{% if not loop.first %}
-                    if (ftt_k_cache_lin) {
-                        ftt_k_cache_lin = (({{ head.cache_token | cppexpr }}) == ({{ prefix }}_outer_index / {{ call.num_kv_heads }}LL))
-                            && (({{ call.k_cache_head | cppexpr }}) == ({{ prefix }}_outer_index % {{ call.num_kv_heads }}LL));
-                    }
-{% endif %}
 {% if head.use_mean %}
                     ftt_sm[{{ prefix }}_outer_index] = {{ head.stats_sum_offset | cppexpr }};
 {% endif %}
@@ -174,38 +167,21 @@
                 const ftt::dim_t sq0 = ftt_sq0, sq_step = ftt_sq_step;
                 const ftt::dim_t dst0 = ftt_dst0, dst_step = ftt_dst_step;
                 const ftt::dim_t cos0 = ftt_cos0, cos_rep = ftt_cos_rep, cos_step = ftt_cos_step;
-{% include "kernels/attention/qkv_rope_with_cache/platforms/hexagon/_stage_rotary_cache.cpp.jinja" %}
                 if (!ftt_{{ prefix }}_done) ftt::hexagon::parallel_for({{ head.outer_capacity }}LL, [&](ftt::dim_t ftt_outer_begin, ftt::dim_t ftt_outer_end) {
-                    // Hoist small per-head scale/bias vectors out of the row loop (loaded once per thread).
-                    HVX_Vector scale_v[ftt_dim / 32], bias_v[ftt_dim / 32];
-                    for (ftt::dim_t i = 0; i < ftt_dim / 32; ++i) {
-                        scale_v[i] = *reinterpret_cast<const HVX_UVector *>(reinterpret_cast<const float *>(ftt_{{ prefix }}_scale) + 32 * i);
-                        if (has_bias) bias_v[i] = *reinterpret_cast<const HVX_UVector *>(reinterpret_cast<const float *>(ftt_{{ prefix }}_bias) + 32 * i);
-                    }
-                    const HVX_Vector sign_mask = Q6_V_vsplat_R(static_cast<int>(0x80000000u));
+                    ftt::hexagon::affine_rotary<ftt_dim, ftt_rot> ftt_rotate(
+                        reinterpret_cast<const float *>(ftt_{{ prefix }}_scale),
+                        reinterpret_cast<const float *>(ftt_{{ prefix }}_bias), has_bias);
 {% if loop.first %}
                     const bool ftt_q_nt = linear && (dst_step == ftt_dim)
                         && (({{ head.outer_capacity }}LL * ftt_dim * 4LL) > 2LL * 1024LL * 1024LL)
                         && !((reinterpret_cast<uintptr_t>(reinterpret_cast<const float *>(ftt_{{ prefix }}_output) + dst0) | (ftt_dim * 4)) & 127);
-                    const HVX_VectorPred ftt_q_all = ftt::hexagon::hvx_pred_all_true();
 {% endif %}
-{% include "kernels/attention/qkv_rope_with_cache/platforms/hexagon/_update_cache.cpp.jinja" %}
+{% with cpp_section = "qkv_rope_with_cache_hexagon_update_cache" %}{% include "kernels/quantized/matmul_glu/platforms/hexagon/simt.cpp.jinja" %}{% endwith %}
 {% if loop.first %}
                         float *const out = reinterpret_cast<float *>(ftt_{{ prefix }}_output) + (linear ? (dst0 + row * dst_step) : ftt_dst[row]);
-                        for (ftt::dim_t i = 0; i < ftt_dim / 32; ++i) {
-                            HVX_Vector r = n[i];
-                            if (i < ftt_rot / 32) {
-                                const ftt::dim_t half = ftt_rot / 64;
-                                const HVX_Vector rotated = i < half ? Q6_V_vxor_VV(n[i + half], sign_mask) : n[i - half];
-                                r = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vadd_Vqf32Vqf32(
-                                    Q6_Vqf32_vmpy_VsfVsf(n[i], *reinterpret_cast<const HVX_UVector *>(cs + 32 * i)),
-                                    Q6_Vqf32_vmpy_VsfVsf(rotated, *reinterpret_cast<const HVX_UVector *>(sn + 32 * i))));
-                            }
-                            if (ftt_q_nt) ftt::hexagon::hvx_store_nt_aligned(out + 32 * i, r, ftt_q_all);
-                            else *reinterpret_cast<HVX_UVector *>(out + 32 * i) = r;
-                        }
+                        ftt_rotate.store(out, n, ftt_q_nt);
 {% else %}
-{% include "kernels/attention/qkv_rope_with_cache/platforms/hexagon/_bind_rotary_inputs.cpp.jinja" %}
+{% with cpp_section = "bind_rotary_inputs_hexagon" %}{% include "shared/attention/paged_attention_combine.cpp.jinja" %}{% endwith %}
 {% endif %}
                     }
                 });
@@ -213,7 +189,7 @@
             }
         }
 {% endif %}
-{% include "kernels/attention/qkv_rope_with_cache/platforms/hexagon/_append_value_cache.cpp.jinja" %}
+{% with cpp_section = "append_value_cache_hexagon" %}{% include "kernels/tensor/concat/local.cpp.jinja" %}{% endwith %}
 {# RoPE multiplies in fp32 after the normalization store boundary. #}
                 const float {{ prefix }}_result =
                     {{ prefix }}_rotary
@@ -244,6 +220,24 @@
         });
     }
 {% endfor %}
-{% include "kernels/attention/qkv_rope_with_cache/platforms/hexagon/_rotate_query_key.cpp.jinja" %}
+{% with cpp_section = "rotate_query_key_hexagon" %}{% include "kernels/tensor/concat/local.cpp.jinja" %}{% endwith %}
 {% endif %}
 {% endfor %}
+{% elif cpp_section == "rotate_decode_rows_hexagon" %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+    auto *const ftt_sequence_lengths = {{ call.sequence_lengths | cppexpr }};
+    auto *const ftt_block_table = {{ call.block_table | cppexpr }};
+    auto *const ftt_kv_cache = {{ call.kv_cache | cppexpr }};
+    const ftt::dim_t qkv_cache_position =
+        static_cast<ftt::dim_t>(ftt_sequence_lengths[0]);
+    const ftt::dim_t qkv_cache_logical_block =
+        qkv_cache_position / {{ call.block_size }}LL;
+    const ftt::dim_t qkv_cache_block_offset =
+        qkv_cache_position % {{ call.block_size }}LL;
+    const ftt::dim_t qkv_cache_physical_block =
+        static_cast<ftt::dim_t>(ftt_block_table[qkv_cache_logical_block]);
+    (void)qkv_cache_block_offset;
+    (void)qkv_cache_physical_block;
+{% endif %}

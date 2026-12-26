@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Deterministic Jinja template lookup for C++ kernel implementations.
 
-The resolution rules match ``codegen/triton/templates.py`` exactly -- same
-``kernel/variant`` identity, same platform/architecture specialization
-fallback -- so a kernel implemented for both backends is named the same way in
-both trees. Only the file extension and template root differ.
+The public kernel identity and platform fallback match the Triton registry.
+Built-in identities select a section of a C++ family template. Custom roots
+can provide their own per-kernel source files.
 """
 
 from __future__ import annotations
@@ -29,6 +28,7 @@ from jinja2 import (
 from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
 from flagmega.codegen.cpp.expressions import cpp_scalar_type, translate
 from flagmega.codegen.cpp.fusion import elementwise_program, ordered_casts
+from flagmega.codegen.cpp.template_data.sections import TEMPLATE_SECTIONS
 from flagmega.codegen.cpp.template_index import TEMPLATE_ALIASES
 from flagmega.errors import CodegenError
 
@@ -64,7 +64,7 @@ class CppTemplateRegistry:
         self._is_custom_root = self.root.resolve() != self._default_root
         loader = FileSystemLoader(str(self.root))
         if not self._is_custom_root:
-            loader = ChoiceLoader([loader, FunctionLoader(self._alias_source)])
+            loader = ChoiceLoader([loader, FunctionLoader(self._builtin_source)])
         self.environment = Environment(
             loader=loader,
             undefined=StrictUndefined,
@@ -107,12 +107,22 @@ class CppTemplateRegistry:
         return tuple(f"{base}/{prefix}{spec.variant}.cpp.jinja" for prefix in prefixes for base in bases)
 
     @staticmethod
-    def _alias_source(name: str) -> str | None:
+    def _builtin_source(name: str) -> str | None:
         alias = TEMPLATE_ALIASES.get(name)
-        return alias.source() if alias is not None else None
+        if alias is not None:
+            return alias.source()
+        if name == "entrypoints/call_graph_profile.cpp.jinja":
+            return '{% set cpp_profile = true %}{% include "entrypoints/call_graph.cpp.jinja" %}'
+        section = TEMPLATE_SECTIONS.get(name)
+        if section is None:
+            return None
+        template, component = section
+        return f'{{% set cpp_section = "{component}" %}}\n{{% include "{template}" %}}\n'
 
     def _exists(self, relative: str) -> bool:
-        return (self.root / relative).is_file() or not self._is_custom_root and relative in TEMPLATE_ALIASES
+        if (self.root / relative).is_file():
+            return True
+        return not self._is_custom_root and (relative in TEMPLATE_ALIASES or relative in TEMPLATE_SECTIONS)
 
     def available(self, spec: CppKernelTemplateSpec) -> bool:
         return any(self._exists(relative) for relative in self.candidates(spec))

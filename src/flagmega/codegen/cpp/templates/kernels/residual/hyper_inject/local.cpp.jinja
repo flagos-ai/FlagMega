@@ -1,7 +1,7 @@
-// flagmega-kernel: hyper_inject/local platform=generic
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
-{% for call in render_calls %}
-{% if call.family == "hyper_inject" and call.variant == "local" %}
+{% if cpp_section | default("hyper_inject_local") == "hyper_inject_local" %}
+// flagmega-kernel: hyper_inject/local platform=generic
+{% for call in render_calls if call.family == "hyper_inject" and call.variant == "local" %}
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     auto *const ftt_streams = {{ call.streams | cppexpr }};
     auto *const ftt_delta = {{ call.value | cppexpr }};
@@ -30,5 +30,215 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
         }
     }
 }
+{% endfor %}
+{% elif cpp_section == "elementwise" %}
+#include <ftt/kernels/elementwise_transform.h>
+{% if hexagon | default(false) %}
+#include <ftt/arch/hexagon/ukernels_elementwise.h>
+{% endif %}
+{% macro elementwise_value(call) -%}
+{% if call.fusion_lines | default(()) %}
+{% set program = call | cppfusion %}
+{% for line in program.lines %}
+        {{ line }}
+{% endfor %}
+        const float ftt_value = {{ program.value }};
+{% elif esp32p4_elu | default(false) %}
+        const float ftt_value = lhs_value < 0.0f ? __builtin_expf(lhs_value) - 1.0f : lhs_value;
+{% else %}
+{% set op = call.variant %}
+{% set rhs = "rhs_value" if op in ("add", "mul", "div") else "0.0f" %}
+{% if op == "scale" %}
+{% set rhs = "float(" ~ ("%.9g" | format(call.scale)) ~ ")" %}
+{% elif op == "ple_gate_arm" %}
+{% set rhs = call.floor_epsilon | default(1e-6) | cppfloat %}
+{% elif op == "silu" and worker | default(false) %}
+{% set op = "silu_worker" %}
+{% elif op == "silu" and call.math_mode | default("fast") == "accurate" %}
+{% set op = "silu_accurate" %}
+{% endif %}
+        const float ftt_value = ftt::kernels::elementwise_value<ftt::kernels::elementwise_op::{{ op }}>(lhs_value, {{ rhs }});
+{% endif %}
+{%- endmacro %}
+{% for call in render_calls if call.family == "elementwise" and call.variant == elementwise_variant %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates(worker=worker | default(false)) }}
+{% if worker | default(false) %}
+{{ entry.worker_identity() }}
+{% else %}
+{{ entry.thread_identity() }}
+{% endif %}
+{% if hexagon | default(false) %}
+{% set ftt_binary = call.variant in ("add", "mul", "div") %}
+    {
+        // Every element active and every operand at base + index (checked
+        // once): the loop reads and writes through plain pointers.
+        auto ftt_lhs_at = [&](ftt::dim_t local_offsets) -> ftt::dim_t { return {{ call.lhs_offset | cppexpr }}; };
+{% if ftt_binary %}
+        auto ftt_rhs_at = [&](ftt::dim_t local_offsets) -> ftt::dim_t { return {{ call.rhs_offset | cppexpr }}; };
+{% endif %}
+        auto ftt_out_at = [&](ftt::dim_t local_offsets) -> ftt::dim_t { return {{ call.result_offset | cppexpr }}; };
+{% with cpp_section = "elementwise_hexagon_apply_vectors" %}{% include "kernels/residual/hyper_inject/local.cpp.jinja" %}{% endwith %}
+{% endif %}
+{% if worker | default(false) %}
+{{ entry.strided_loop("local_offsets", call.local_capacity) }} {
+{% else %}
+{{ entry.parallel_loop("local_offsets", call.local_capacity if hexagon | default(false) else call.active_elements | default(call.local_capacity)) }} {
+{% endif %}
+        if (!({{ call.active | cppexpr }})) {
+            continue;
+        }
+        const float lhs_value = ({{ call.lhs_read_active | default('True') | cppexpr }})
+            ? ftt::to_float(({{ call.lhs | cppexpr }})[{{ call.lhs_offset | cppexpr }}])
+            : ftt::to_float(ftt::store_as({{ call.lhs | cppexpr }}, {{ call.lhs_other | default(0.0) }}));
+{% if call.variant in ("add", "mul", "div") %}
+        const float rhs_value = ({{ call.rhs_read_active | default('True') | cppexpr }})
+            ? ftt::to_float(({{ call.rhs | cppexpr }})[{{ call.rhs_offset | cppexpr }}])
+            : ftt::to_float(ftt::store_as({{ call.rhs | cppexpr }}, {{ call.rhs_other | default(0.0) }}));
+{% endif %}
+{{ elementwise_value(call) }}
+        auto *const ftt_result = {{ call.result | cppexpr }};
+        ftt_result[{{ call.result_offset | cppexpr }}] =
+            ftt::store_as(ftt_result, ftt_value);
+{% if not worker | default(false) and not hexagon | default(false) and cpu_attention_diagnostic and call.call == cpu_attention_diagnostic.after_attention_call %}
+        if (_ftt_attention_diagnostic_active) {
+            _ftt_after_attention_diagnostic[{{ call.result_offset | cppexpr }}] =
+                ftt_result[{{ call.result_offset | cppexpr }}];
+        }
+{% endif %}
+    }
+{% if not worker | default(false) %}
+{{ entry.parallel_loop_end() }}
+{% endif %}
+}
+
+{% endfor %}
+{% elif cpp_section == "elementwise_espressif_esp32p4_elu" %}
+// flagmega-kernel: elementwise/elu platform=espressif/esp32p4
+{% macro scalar_elu(call) %}
+{% with render_calls = [call], elementwise_variant = "elu", esp32p4_elu = true %}
+{% with cpp_section = "elementwise" %}{% include "kernels/residual/hyper_inject/local.cpp.jinja" %}{% endwith %}
+{% endwith %}
+{% endmacro %}
+{% for call in render_calls if call.family == "elementwise" and call.variant == "elu" %}
+{% if block_threads == 1 and not (call.fusion_lines | default(()))
+      and call.lhs_scalar_type is none and call.inputs | length == 1
+      and call.inputs[0].buffers[0].abi.scalar_dtype == "float32" and call.output_type == "tl.float32"
+      and call.local_capacity <= (2 ** 31 - 1) // 4
+      and call.active | cppexpr == "true" and call.lhs_read_active | default('True') | cppexpr == "true"
+      and call.lhs_offset | cppexpr == "local_offsets" and call.result_offset | cppexpr == "local_offsets" %}
+#if defined(__riscv_flen) && (__riscv_flen >= 32)
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+    auto *const ftt_lhs = {{ call.lhs | cppexpr }};
+    auto *const ftt_result = {{ call.result | cppexpr }};
+    ftt::arch::elu_f32_contiguous(ftt_lhs, ftt_result, {{ call.local_capacity }});
+}
+#else
+{{ scalar_elu(call) }}
+#endif
+{% elif not (call.fusion_lines | default(())) %}
+#if defined(__riscv_flen) && (__riscv_flen >= 32)
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+{{ entry.strided_loop("local_offsets", call.local_capacity) }} {
+        if (!({{ call.active | cppexpr }})) {
+            continue;
+        }
+        const float lhs_value = ({{ call.lhs_read_active | default('True') | cppexpr }})
+            ? ftt::to_float(({{ call.lhs | cppexpr }})[{{ call.lhs_offset | cppexpr }}])
+            : ftt::to_float(ftt::store_as({{ call.lhs | cppexpr }}, {{ call.lhs_other | default(0.0) }}));
+        auto *const ftt_result = {{ call.result | cppexpr }};
+        ftt_result[{{ call.result_offset | cppexpr }}] =
+            ftt::store_as(ftt_result, ftt::arch::elu_f32(lhs_value));
+    }
+}
+#else
+{{ scalar_elu(call) }}
+#endif
+{% else %}
+{{ scalar_elu(call) }}
 {% endif %}
 {% endfor %}
+{% elif cpp_section == "elementwise_hexagon_apply_vectors" %}
+        static int ftt_dense;  // 0 unchecked, 1 dense, -1 not
+        if (!ftt_dense) {
+            bool ok = true;
+            for (ftt::dim_t local_offsets = 0; ok && local_offsets < {{ call.local_capacity }}LL; ++local_offsets)
+                ok = ({{ call.active | cppexpr }}) && ({{ call.lhs_read_active | default('True') | cppexpr }})
+{% if ftt_binary %}
+                    && ({{ call.rhs_read_active | default('True') | cppexpr }}) && ftt_rhs_at(local_offsets) == ftt_rhs_at(0) + local_offsets
+{% endif %}
+                    && ftt_lhs_at(local_offsets) == ftt_lhs_at(0) + local_offsets
+                    && ftt_out_at(local_offsets) == ftt_out_at(0) + local_offsets;
+            ftt_dense = ok ? 1 : -1;
+        }
+
+        if (ftt_dense > 0) {
+            const ftt::dim_t local_offsets = 0;
+            (void)local_offsets;
+            const auto *const ftt_lhs = ({{ call.lhs | cppexpr }}) + ftt_lhs_at(0);
+{% if ftt_binary %}
+            const auto *const ftt_rhs = ({{ call.rhs | cppexpr }}) + ftt_rhs_at(0);
+{% endif %}
+            auto *const ftt_result = ({{ call.result | cppexpr }}) + ftt_out_at(0);
+{% set ftt_lines = call.fusion_lines | default(()) | list %}
+{% set ftt_hvx_gate = call.variant == "mul" and ftt_lines == ["pre_rhs_0 = (tl.sigmoid((rhs_value).to(tl.float32))).to(tl.float32)", "base_result = ((lhs_value * pre_rhs_0)).to(tl.float32)"] and call.fusion_value == "base_result" %}
+{% set vector_op = "sigmoid_gate" if ftt_hvx_gate else (call.variant if not ftt_lines else none) %}
+{% if vector_op in ("add", "mul", "sigmoid", "silu", "scale", "sigmoid_gate") and call.local_capacity % 32 == 0 %}
+            if (ftt::hexagon::try_elementwise_vectors<ftt::hexagon::elementwise_vector_op::{{ vector_op }}>(
+                ftt_lhs, {{ "ftt_rhs" if ftt_binary else "static_cast<const float *>(nullptr)" }}, ftt_result, {{ call.local_capacity }}LL,
+                {{ call.scale | cppfloat if vector_op == "scale" else "0.0f" }})) return;
+{% endif %}
+            ftt::hexagon::parallel_for({{ call.local_capacity }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
+                for (ftt::dim_t ftt_index = ftt_begin; ftt_index < ftt_end; ++ftt_index) {
+                    const float lhs_value = ftt::to_float(ftt_lhs[ftt_index]);
+{% if ftt_binary %}
+                    const float rhs_value = ftt::to_float(ftt_rhs[ftt_index]);
+{% endif %}
+{{ elementwise_value(call) | indent(12) }}
+                    ftt_result[ftt_index] = ftt::store_as(ftt_result, ftt_value);
+                }
+            });
+            return;
+        }
+    }
+{% elif cpp_section == "hyper_inject_amd_routed_rows" %}
+// flagmega-kernel: hyper_inject/routed_rows platform=amd
+#include <ftt/kernels/hc_rows.h>
+{% for call in render_calls if call.family == "hyper_inject" and call.variant == "routed_rows" %}
+// {{ call.call }}: {{ call.routes }} routed rows and the gated shared expert of each token, injected into its 4 streams; one CTA per token.
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+    auto *const ftt_streams = {{ call.streams | cppexpr }};
+    auto *const ftt_routes = {{ call.rows | cppexpr }};
+    auto *const ftt_expert = {{ call.shared | cppexpr }};
+    auto *const ftt_expert_gate = {{ call.shared_gate | cppexpr }};
+    auto *const ftt_gates = {{ call.injection | cppexpr }};
+    auto *const ftt_updated = {{ call.result | cppexpr }};
+// ftt-shared-body
+    const long long ftt_token = (long long)ftt::arch::block_id();
+    if (ftt_token >= {{ call.tokens }}LL) return;
+    ftt::hc_rows::inject_routes<{{ call.width }}, {{ call.routes }}>(
+        ftt_streams + ftt_token * {{ 4 * call.width }},
+        ftt_routes + ftt_token * {{ call.routes * call.width }},
+        ftt_expert + ftt_token * {{ call.width }}, ftt_expert_gate[ftt_token], ftt_gates + ftt_token * 4,
+        ftt_updated + ftt_token * {{ 4 * call.width }});
+}
+{% endfor %}
+{% elif cpp_section == "hyper_inject_amd_gate_dot" %}
+// flagmega-kernel: hyper_inject/gate_dot platform=amd
+#include <ftt/kernels/token_rows.h>
+{% for call in render_calls if call.family == "hyper_inject" and call.variant == "gate_dot" %}
+// {{ call.call }}: sigmoid of the product of {{ call.tokens }} rows with one weight row; one warp per token.
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+    auto *const ftt_value = {{ call.value | cppexpr }};
+    auto *const ftt_weight = {{ call.weight | cppexpr }};
+    auto *const ftt_result = {{ call.result | cppexpr }};
+// ftt-shared-body
+    const long long ftt_token = (long long)ftt::arch::block_id() * {{ call.tokens_per_cta }} + threadIdx.x / 32;
+    if (ftt_token >= {{ call.tokens }}LL) return;
+    ftt::token_rows::gate_dot<{{ call.width }}>(ftt_value + ftt_token * {{ call.width }}, ftt_weight, ftt_result + ftt_token);
+}
+{% endfor %}
+{% endif %}

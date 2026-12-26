@@ -1,10 +1,11 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("dense_matmul_hexagon_gemv") == "dense_matmul_hexagon_gemv" %}
 // flagmega-kernel: dense_matmul/gemv platform=hexagon
 {# Hexagon v73/v81 HVX FP32 GEMV (e.g. Qwen4 output_hc_down 256x8192 and output_hc_up 8192x256).
    When M=1, N%32==0, FP32 operands, and weight is in panel-32 layout [(n/32)*K*32 + k*32 + (n%32)],
    streams 32-float HVX panels across all pool workers with exact 23-bit qf32 accumulation. #}
 #include <ftt/arch/hexagon/vector_ops.h>
 #include <ftt/arch/hexagon/runtime.h>
-{% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% if render_calls is defined %}
 {% for call in render_calls %}
 {% if call.family == "dense_matmul" and call.variant == "gemv" %}
@@ -153,6 +154,92 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     }
 {% endif %}
 }
+{% endif %}
+{% endfor %}
+{% endif %}
+{% elif cpp_section == "sme_batches" %}
+    {
+        float ftt_sme_sums[] = { {{ sme_accumulators | join(", ") }} };
+        ftt::kernels::staged_matmul<{{ sme_batch }}, {{ sme_projections }},
+            {{ sme_partial_streams | default(0) }}, {{ chunk }}, {{ sme_groups }},
+            {{ sme_concurrency }}, {{ sme_lane }}, {{ "false" if platform == "cpu" else "true" }}>(
+            {{ sme_act }}, ftt_sme_sums,
+            [](const ftt::bfloat16_t *p) { return ftt::{{ run_load }}<{{ chunk }}>(p); },
+{% if platform == "cpu" %}
+            [&](ftt::dim_t group, int, int i, int p) {
+                const ftt::bfloat16_t *weights[] = {
+{% for source in sme_sources %}
+                    static_cast<const ftt::bfloat16_t *>(ftt::arch::sme_source_ptr({{ source }})),
+{% endfor %}
+                };
+                return ftt::{{ run_load }}<{{ chunk }}>(weights[p] + (group + {{ sme_goff }}
+                    + i * {{ sme_concurrency }}LL) * {{ sme_stride }} + {{ sme_run }});
+            },
+            [](ftt::dim_t, int) {}, [](bool = false) {}, [] {});
+{% else %}
+            [&](ftt::dim_t, int slot, int i, [[maybe_unused]] int p) {
+                return ftt::load_run<{{ chunk }}>(
+                    &{{ sme_buffer }}[{{ sme_warp }}][slot + i]{% if sme_projections == 2 %}[p]{% endif %}[{{ sme_run }}]);
+            },
+            [&](ftt::dim_t group, int slot) {
+                if ({{ sme_issuer_lane }} != 0) return;
+{% for projection in range(sme_projections) %}
+{% for i in range(sme_batch) %}
+                {{ sme_group_copy | default("ftt::arch::sme_copy_block_from", true) }}(
+                    &{{ sme_buffer }}[{{ sme_warp }}][slot + {{ i }}]{% if sme_projections == 2 %}[{{ projection }}]{% endif %}[0],
+                    {{ sme_sources[projection] }},
+                    (group + {{ sme_goff }} + {{ i * sme_concurrency }}LL){% if not sme_group_copy | default(false) %} * {{ sme_stride }} * 2LL{% endif %});
+{% endfor %}
+{% endfor %}
+            },
+            [](bool flush = false) {
+                if (flush) ftt::arch::sme_wait_pending<0>();
+                else ftt::arch::sme_wait_pending<{{ sme_batch * sme_projections }}>();
+            },
+            [] { ftt::arch::sme_read_drain(); });
+{% endif %}
+{% for sum in sme_accumulators %}
+        {{ sum }} = ftt_sme_sums[{{ loop.index0 }}];
+{% endfor %}
+    }
+{% elif cpp_section == "dense_matmul_espressif_esp32p4_gemv" %}
+// flagmega-kernel: dense_matmul/gemv platform=espressif/esp32p4
+{% macro scalar_gemv(call) %}
+{% with render_calls = [call], dense_matmul_variant = "gemv" %}
+{% with cpp_section = "dense_matmul" %}{% include "kernels/residual/hc_pre_norm/local.cpp.jinja" %}{% endwith %}
+{% endwith %}
+{% endmacro %}
+{% for call in render_calls if call.family == "dense_matmul" and call.variant == "gemv" %}
+{% set n = call.local_n_capacity %}
+{% set k = call.local_k_capacity %}
+{% set max_f32_elements = (2 ** 31 - 1) // 4 %}
+{# Only bypass the scalar address and mask expressions for a full row-major slice. #}
+{% if call.local_m_capacity == 1 and block_threads == 1 and call.packed_layout is none
+      and call.semantic_attrs.get("transpose_b", False) and not call.semantic_attrs.get("transpose_a", False)
+      and call.weight_k_contiguity == 1 and call.weight_itemsize == 4 and call.output_type == "tl.float32"
+      and k == call.global_k_size and n == call.global_n_size and n * k <= max_f32_elements
+      and call.inputs | length == 2
+      and call.inputs[0].buffers[0].abi.scalar_dtype == "float32"
+      and call.inputs[1].buffers[0].abi.scalar_dtype == "float32"
+      and call.global_k | cppexpr == "dense_local_k_offsets" and call.global_n | cppexpr == "dense_local_n_offsets"
+      and call.source_offset | cppexpr == "((0LL * " ~ k ~ "LL) + (dense_local_k_offsets * 1LL))"
+      and call.weight_offset | cppexpr == "((dense_global_n * " ~ k ~ "LL) + (dense_global_k * 1LL))"
+      and call.result_offset | cppexpr == "((0LL * " ~ n ~ "LL) + (dense_local_n_offsets * 1LL))"
+      and call.source_active | cppexpr == "((0LL < 1LL) && (dense_local_k_offsets < " ~ k ~ "LL))"
+      and call.result_active | cppexpr == "((0LL < 1LL) && (dense_local_n_offsets < " ~ n ~ "LL))" %}
+#if defined(__riscv_flen) && (__riscv_flen >= 32)
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+    auto *const ftt_source = {{ call.source | cppexpr }};
+    auto *const ftt_weight = {{ call.weight | cppexpr }};
+    auto *const ftt_result = {{ call.result | cppexpr }};
+    ftt::arch::gemv_f32_nt<{{ n }}, {{ k }}>(ftt_source, ftt_weight, ftt_result);
+}
+#else
+{{ scalar_gemv(call) }}
+#endif
+{% else %}
+{{ scalar_gemv(call) }}
 {% endif %}
 {% endfor %}
 {% endif %}

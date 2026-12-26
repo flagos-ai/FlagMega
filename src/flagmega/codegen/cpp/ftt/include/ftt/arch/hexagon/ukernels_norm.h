@@ -72,3 +72,49 @@ template <> struct u_affine_norm_row<arch::hexagon_v73> {
     }
 };
 } // namespace ftt::ukernels
+
+#if defined(__hexagon__) && defined(__HVX__)
+namespace ftt::hexagon {
+
+struct norm_rows {
+    struct statistics_result { float square, sum; };
+
+    template <class Fn>
+    static void for_ranges(dim_t rows, Fn fn) { parallel_for(rows, fn); }
+
+    static void prefetch_rows(const float *source, dim_t width, dim_t stride, dim_t rows) {
+        const uint64_t bytes = uint64_t(width) * 4;
+        if (bytes <= 0xffff && stride * 4 <= 0xffff)
+            Q6_l2fetch_AP(const_cast<float *>(source),
+                          (uint64_t(stride * 4) << 32) | (bytes << 16) | uint64_t(rows));
+    }
+
+    template <bool Mean>
+    static statistics_result statistics(const float *source, dim_t count) {
+        HVX_Vector square0 = Q6_V_vzero(), square1 = Q6_V_vzero();
+        HVX_Vector sum0 = Q6_V_vzero(), sum1 = Q6_V_vzero();
+        dim_t i = 0;
+        for (; i + 64 <= count; i += 64) {
+            const auto v0 = *reinterpret_cast<const HVX_UVector *>(source + i);
+            const auto v1 = *reinterpret_cast<const HVX_UVector *>(source + i + 32);
+            square0 = Q6_Vqf32_vadd_Vqf32Vqf32(square0, Q6_Vqf32_vmpy_VsfVsf(v0, v0));
+            square1 = Q6_Vqf32_vadd_Vqf32Vqf32(square1, Q6_Vqf32_vmpy_VsfVsf(v1, v1));
+            if constexpr (Mean) {
+                sum0 = Q6_Vqf32_vadd_Vqf32Vsf(sum0, v0);
+                sum1 = Q6_Vqf32_vadd_Vqf32Vsf(sum1, v1);
+            }
+        }
+        if (i < count) {
+            const auto v0 = *reinterpret_cast<const HVX_UVector *>(source + i);
+            square0 = Q6_Vqf32_vadd_Vqf32Vqf32(square0, Q6_Vqf32_vmpy_VsfVsf(v0, v0));
+            if constexpr (Mean) sum0 = Q6_Vqf32_vadd_Vqf32Vsf(sum0, v0);
+        }
+        const auto squares = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vadd_Vqf32Vqf32(square0, square1));
+        float sum = 0.0f;
+        if constexpr (Mean) sum = hvx_sum_sf(Q6_Vsf_equals_Vqf32(Q6_Vqf32_vadd_Vqf32Vqf32(sum0, sum1)));
+        return {hvx_sum_sf(squares), sum};
+    }
+};
+
+} // namespace ftt::hexagon
+#endif

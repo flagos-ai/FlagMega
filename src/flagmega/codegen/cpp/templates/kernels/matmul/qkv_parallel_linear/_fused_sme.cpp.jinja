@@ -1,4 +1,5 @@
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("qkv_parallel_linear_fused_sme") == "qkv_parallel_linear_fused_sme" %}
 {% macro consume(kv) %}
         FTT_UNROLL
         for(int u=0;u<4;u++){
@@ -85,3 +86,162 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     ftt::arch::cta_sync();
 {% endif %}
 }
+{% elif cpp_section == "qkv_parallel_linear_accumulate_packed_groups" %}
+        {
+    auto *const qkv_sme_buf =
+        reinterpret_cast<ftt::bfloat16_t (*)[{{ sme_slots }}][512 + {{ sme_pad }}]>(
+            _ftt_sme_arena);
+    const ftt::dim_t qkv_sme_warp = ftt_thread / {{ warp_size }}LL;
+    const ftt::dim_t qkv_sme_lane = ftt_thread % {{ warp_size }}LL;
+    const ftt::dim_t qkv_sme_goff = qkv_sme_warp / {{ qkv_tiles }}LL;
+    const ftt::dim_t qkv_sme_tile = qkv_sme_warp % {{ qkv_tiles }}LL;
+{# Base of this warp's tile: the call's own address formula at (n, k) = the
+   tile's first element, group 0. The owner term must be included or every CTA
+   reads shard 0. #}
+    const ftt::dim_t qkv_sme_base =
+        shard_index * {{ call.weight_owner_stride }}LL
+        + ({{ output.weight_group_start }}LL
+           + (qkv_sme_tile * 512LL / {{ call.k_lane }}LL) / {{ call.n_lane }}LL)
+            * {{ call.weight_n_group_stride }}LL;
+    const auto qkv_sme_source = ftt::arch::sme_source_for(
+        &ftt_weight[qkv_sme_base], 64);
+    const ftt::dim_t qkv_sme_run = qkv_sme_lane * {{ chunk }}LL;
+    const ftt::dim_t qkv_sme_elem = qkv_sme_tile * 512LL + qkv_sme_run;
+    const ftt::dim_t qkv_sme_n = qkv_sme_elem / {{ call.k_lane }}LL;
+    const ftt::dim_t qkv_sme_k_in = qkv_sme_elem % {{ call.k_lane }}LL;
+    float qkv_sme_acc = 0.0f;
+    const ftt::bfloat16_t *qkv_sme_act;
+    {
+        const ftt::dim_t qkv_local_k_offsets =
+            qkv_sme_goff * {{ call.k_lane }}LL + qkv_sme_k_in;
+        qkv_sme_act = &ftt_source[{{ call.source_offset | cppexpr }}];
+    }
+{% with sme_issuer_lane="qkv_sme_lane", sme_buffer="qkv_sme_buf", sme_warp="qkv_sme_warp",
+        sme_goff="qkv_sme_goff", sme_groups=groups, sme_concurrency=qkv_gconc, sme_lane=call.k_lane,
+        sme_stride=(call.weight_k_group_stride|string) + "LL", sme_act="qkv_sme_act",
+        sme_run="qkv_sme_run", sme_projections=1,
+        sme_sources=["qkv_sme_source"], sme_accumulators=["qkv_sme_acc"] %}
+{% with cpp_section = "sme_batches" %}{% include "kernels/matmul/dense_matmul/platforms/hexagon/gemv.cpp.jinja" %}{% endwith %}
+{% endwith %}
+{# Fold the `k_lane / chunk` lanes sharing an N inside the warp, then the
+   `qkv_gconc` warps holding the other concurrent groups of that N. #}
+    qkv_sme_acc = ftt::arch::lane_group_reduce_sum<
+        {{ call.k_lane // chunk }}>(qkv_sme_acc);
+{# Weights are dead; reuse the first slot per warp for reduction partials. #}
+    if (qkv_sme_k_in == 0) {
+        reinterpret_cast<float *>(&qkv_sme_buf[qkv_sme_warp][0][0])[qkv_sme_run / {{ call.k_lane }}LL] =
+            qkv_sme_acc;
+    }
+    ftt::arch::cta_sync();
+    for (ftt::dim_t qkv_out = ftt_thread;
+         qkv_out < {{ output.local_n_capacity }}LL; qkv_out += ftt_threads) {
+        const ftt::dim_t qkv_local_n_offsets = qkv_out;
+        if (!({{ output.active | cppexpr }})) {
+            continue;
+        }
+        float qkv_accumulator = 0.0f;
+        FTT_UNROLL
+        for (int qkv_gi = 0; qkv_gi < {{ qkv_gconc }}; ++qkv_gi) {
+            const ftt::dim_t qkv_w = qkv_gi * {{ qkv_tiles }}LL
+                + (qkv_out * {{ call.k_lane }}LL) / 512LL;
+            qkv_accumulator += reinterpret_cast<float *>(&qkv_sme_buf[qkv_w][0][0])[
+                (qkv_out * {{ call.k_lane }}LL % 512LL) / {{ call.k_lane }}LL];
+        }
+{% elif cpp_section == "dense_matmul_amd_gemv" %}
+// flagmega-kernel: dense_matmul/gemv platform=amd
+{% for call in render_calls if call.family == "dense_matmul" and call.variant == "gemv" %}
+{% set rows = call.local_n_capacity %}
+{% set row_warps = [1, warps // rows] | max %}
+{% set slots = warps // row_warps %}
+// Rows are spread over warps, {{ row_warps }} warp(s) per row, so every thread streams K.
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+    auto *const ftt_source = {{ call.source | cppexpr }};
+    auto *const ftt_weight = {{ call.weight | cppexpr }};
+    auto *const ftt_result = {{ call.result | cppexpr }};
+// ftt-shared-body
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+    using weight_type = std::remove_cv_t<std::remove_pointer_t<decltype(ftt_weight)>>;
+    using source_type = std::remove_cv_t<std::remove_pointer_t<decltype(ftt_source)>>;
+    struct alignas(4 * sizeof(weight_type)) weight_run { weight_type at[4]; };
+    struct alignas(4 * sizeof(source_type)) source_run { source_type at[4]; };
+    const int ftt_lane = (int)ftt_thread & 31, ftt_warp = (int)ftt_thread >> 5;
+{% if row_warps > 1 %}
+    __shared__ float ftt_partial[{{ (rows + slots - 1) // slots }}][{{ warps }}];
+{% endif %}
+    for (ftt::dim_t dense_local_n_offsets = ftt_warp / {{ row_warps }}; dense_local_n_offsets < {{ rows }}LL; dense_local_n_offsets += {{ slots }}) {
+        const ftt::dim_t dense_global_n = {{ call.global_n | cppexpr }};
+        const ftt::dim_t dense_global_k = 0;
+        if (!({{ call.result_active | cppexpr }})) continue;
+        const weight_run *const ftt_row = reinterpret_cast<const weight_run *>(ftt_weight + ({{ call.weight_offset | cppexpr }}));
+        const source_run *const ftt_values = reinterpret_cast<const source_run *>(ftt_source);
+        float ftt_sum = 0.0f;
+        FTT_UNROLL
+        for (int step = 0; step < {{ call.local_k_capacity // (128 * row_warps) }}; ++step) {
+            const int index = (step * {{ row_warps }} + ftt_warp % {{ row_warps }}) * 32 + ftt_lane;
+            const weight_run weights = ftt_row[index];
+            const source_run values = ftt_values[index];
+            FTT_UNROLL
+            for (int part = 0; part < 4; ++part) ftt_sum += ftt::to_float(weights.at[part]) * ftt::to_float(values.at[part]);
+        }
+        ftt_sum = ftt::arch::warp_reduce_sum(ftt_sum);
+        if (ftt_lane == 0)
+{% if row_warps > 1 %}
+            ftt_partial[dense_local_n_offsets / {{ slots }}][ftt_warp] = ftt_sum;
+    }
+    ftt::arch::cta_sync();
+    if (ftt_lane == 0 && ftt_warp % {{ row_warps }} == 0) {
+        for (ftt::dim_t dense_local_n_offsets = ftt_warp / {{ row_warps }}; dense_local_n_offsets < {{ rows }}LL; dense_local_n_offsets += {{ slots }}) {
+            if (!({{ call.result_active | cppexpr }})) continue;
+            float ftt_sum = 0.0f;
+            FTT_UNROLL
+            for (int part = 0; part < {{ row_warps }}; ++part) ftt_sum += ftt_partial[dense_local_n_offsets / {{ slots }}][ftt_warp + part];
+            ftt_result[{{ call.result_offset | cppexpr }}] = ftt::store_as(ftt_result, ftt_sum);
+        }
+    }
+{% else %}
+            ftt_result[{{ call.result_offset | cppexpr }}] = ftt::store_as(ftt_result, ftt_sum);
+    }
+{% endif %}
+}
+{% endfor %}
+{% elif cpp_section == "dense_matmul_scalar_payload" %}
+{% set payload_batch = 4 %}
+{% set scalar_batched = platform | default("") == "cpu" and lane > 1
+       and (warps | default(1)) * (warp_size | default(64)) % lane == 0
+       and payload_batch * kg_streams <= 32 %}
+{% set thread = "ftt_thread - " ~ (scalar_thread_base | default(0)) ~ "LL" %}
+{% if sme_payload %}
+{% set thread = thread ~ " + " ~ (sme_full_n * lane) ~ "LL" %}
+{% endif %}
+{% if scalar_batched %}
+    ftt::kernels::packed_projection_batch<{{ lane }}, {{ kg_streams }}, {{ payload_batch }}>(
+{% else %}
+    ftt::kernels::packed_projection<{{ lane }}, 1, {{ kg_streams }}>(
+{% endif %}
+        {{ thread }}, ftt_threads, {{ call.local_n_capacity * lane }}LL, {{ groups }}LL,
+        [&](ftt::dim_t dense_local_n_offsets) {
+            [[maybe_unused]] const ftt::dim_t dense_global_n = {{ call.global_n | cppexpr }};
+            return {{ call.result_active | cppexpr }};
+        },
+        [&](ftt::dim_t dense_local_n_offsets, ftt::dim_t dense_local_k_offsets, float &sum) {
+            [[maybe_unused]] const ftt::dim_t dense_global_n = {{ call.global_n | cppexpr }};
+            [[maybe_unused]] const ftt::dim_t dense_global_k = {{ call.global_k | cppexpr }};
+{% if not call.k_predicate_redundant %}
+            if (!({{ call.source_active | cppexpr }})) return;
+{% endif %}
+            sum += ftt::to_float(ftt_weight[{{ call.weight_offset | cppexpr }}])
+                * ftt::to_float(ftt_source[{{ call.source_offset | cppexpr }}]);
+        },
+{% if scalar_batched %}
+        [](float (&sums)[{{ payload_batch }}]) {
+            ftt::arch::lane_group_reduce_sum_v<{{ lane }}, {{ payload_batch }}>(sums);
+        },
+{% else %}
+        [](float sum) { return ftt::arch::lane_group_reduce_sum<{{ lane }}>(sum); },
+{% endif %}
+        [&](ftt::dim_t dense_local_n_offsets, float sum) {
+            [[maybe_unused]] const ftt::dim_t dense_global_n = {{ call.global_n | cppexpr }};
+            ftt_result[{{ call.result_offset | cppexpr }}] = ftt::store_as(ftt_result, sum);
+        });
+{% endif %}

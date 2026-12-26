@@ -1,3 +1,5 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("dense_matmul_packed_k_major_gemv_norm_stats") == "dense_matmul_packed_k_major_gemv_norm_stats" %}
 // flagmega-kernel: dense_matmul/packed_k_major_gemv_norm_stats platform=generic
 {# Packed GEMV fused with the residual add and the next layer's RMS statistic.
 
@@ -11,10 +13,10 @@
 
    The statistic is a reduction over the whole N axis, which the threads split,
    so it finishes through shared memory the way norm_stats/local does. #}
-{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+#include <ftt/kernels/staged_matmul.h>
+#include <ftt/kernels/matmul_partition.h>
 {% if render_calls is defined %}
-{% for call in render_calls %}
-{% if call.family == "dense_matmul" and call.variant == "packed_k_major_gemv_norm_stats" %}
+{% for call in render_calls if call.family == "dense_matmul" and call.variant == "packed_k_major_gemv_norm_stats" %}
 {% set sme_slots = call.sme_slots | default(sme_slots) %}
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {{ entry.mesh_coordinates() }}
@@ -85,20 +87,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {# SME weight staging, in the per-warp software-pipelined form GLU uses: a warp
    stages the tile it will itself consume, so there is no `cta_sync` to publish
    it (warp specialization needs one per stage, measured at 0.193 us x groups x
-   layers -- more than the bandwidth it buys).
-
-   The geometry differs from GLU and that is the whole point. One k-group here
-   is `local_n_capacity * lane` = 2048 elements = 4 tiles, fewer than the 16
-   warps, so a one-tile-per-warp mapping would leave 12 warps idle at 25%
-   staging residency -- the reason this site was left on the vector path. Give
-   each warp a tile from a *different* k-group instead: `warps // tiles` groups
-   are staged concurrently, every warp owns exactly one 512-element tile, and a
-   warp of 64 lanes at `chunk` 8 consumes exactly 512 elements, a 1:1 match.
-   The partial sums over the concurrent groups are different K at the same N,
-   so folding them is a plain add.
-
-   An off-device oracle checked the mapping covers all 786432 (n, k) pairs
-   exactly once with no duplicates at 100% residency. #}
+   layers -- more than the bandwidth it buys). #}
 {% set sme_gsize = call.local_n_capacity * lane %}
 {% set sme_tiles = (sme_gsize // 512) if sme_gsize % 512 == 0 else 0 %}
 {% set sme_gconc = (warps // sme_tiles) if sme_tiles else 0 %}
@@ -118,7 +107,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     auto *const dense_sme_buf =
         reinterpret_cast<ftt::bfloat16_t (*)[{{ sme_slots }}][512 + {{ sme_pad }}]>(
             _ftt_sme_arena);
-{% include "kernels/matmul/dense_matmul/_reduce_norm_stats.cpp.jinja" %}
+{% with cpp_section = "dense_matmul_reduce_norm_stats" %}{% include "kernels/residual/hc_gate_scale/local.cpp.jinja" %}{% endwith %}
         float dense_accumulator = 0.0f;
         FTT_UNROLL
         for (int dense_gi = 0; dense_gi < {{ sme_gconc }}; ++dense_gi) {
@@ -136,7 +125,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
    Only `coop_id == 0` stores and contributes to the statistic, so each output
    element is still counted exactly once. #}
     for (ftt::dim_t dense_element_base = 0;
-{% include "kernels/matmul/dense_matmul/_packed_accumulation.cpp.jinja" %}
+{% with cpp_section = "dense_matmul_packed_accumulation" %}{% include "kernels/residual/hc_pre_norm/local.cpp.jinja" %}{% endwith %}
         }
 {% elif lane > 1 %}
 {# Physical-order payload walk; see the note in
@@ -157,33 +146,16 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
         }
 {% set groups = (call.local_k_capacity // lane) %}
 {% set kg_streams = streams if groups % streams == 0 else 1 %}
-        float dense_partial[{{ kg_streams }}] = {};
-        for (ftt::dim_t dense_group_base = 0;
-             dense_group_base < {{ groups }}LL;
-             dense_group_base += {{ kg_streams }}LL) {
-            FTT_UNROLL
-            for (ftt::dim_t dense_stream = 0;
-                 dense_stream < {{ kg_streams }}LL; ++dense_stream) {
-                const ftt::dim_t dense_local_k_offsets =
-                    (dense_group_base + dense_stream) * {{ lane }}LL
-                    + dense_k_in_lane;
-                const ftt::dim_t dense_global_k = {{ call.global_k | cppexpr }};
-                (void)dense_global_k;
+        float dense_accumulator = ftt::kernels::stream_projection<{{ kg_streams }}, float, true>(
+            {{ groups }}LL, [&](ftt::dim_t group, float &sum) {
+                const ftt::dim_t dense_local_k_offsets = group * {{ lane }}LL + dense_k_in_lane;
+                [[maybe_unused]] const ftt::dim_t dense_global_k = {{ call.global_k | cppexpr }};
 {% if not call.k_predicate_redundant %}
-                if (!({{ call.source_active | cppexpr }})) {
-                    continue;
-                }
+                if (!({{ call.source_active | cppexpr }})) return;
 {% endif %}
-                dense_partial[(int)dense_stream] +=
-                    ftt::to_float(ftt_weight[{{ call.weight_offset | cppexpr }}])
+                sum += ftt::to_float(ftt_weight[{{ call.weight_offset | cppexpr }}])
                     * ftt::to_float(ftt_source[{{ call.source_offset | cppexpr }}]);
-            }
-        }
-        float dense_accumulator = 0.0f;
-        FTT_UNROLL
-        for (int dense_stream = 0; dense_stream < {{ kg_streams }};
-             ++dense_stream)
-            dense_accumulator += dense_partial[dense_stream];
+            });
         dense_accumulator =
             ftt::arch::lane_group_reduce_sum<{{ coop }}>(dense_accumulator);
         if (dense_k_in_lane != 0) {
@@ -196,49 +168,79 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
         if (!({{ call.result_active | cppexpr }})) {
             continue;
         }
-{% if streams > 1 %}
-        float dense_partial[{{ streams }}] = {};
-        for (ftt::dim_t dense_pipeline_base = 0;
-             dense_pipeline_base < {{ call.local_k_capacity }}LL;
-             dense_pipeline_base += {{ streams }}LL) {
-            FTT_UNROLL
-            for (ftt::dim_t dense_stream = 0; dense_stream < {{ streams }}LL;
-                 ++dense_stream) {
-                const ftt::dim_t dense_local_k_offsets =
-                    dense_pipeline_base + dense_stream;
-                const ftt::dim_t dense_global_k = {{ call.global_k | cppexpr }};
-                (void)dense_global_k;
-{% if not call.k_predicate_redundant %}
-                if (!({{ call.source_active | cppexpr }})) {
-                    continue;
-                }
+        const float dense_accumulator = ftt::kernels::stream_projection<{{ streams }}>(
+            {{ call.local_k_capacity }}LL, [&](ftt::dim_t dense_local_k_offsets, float &sum) {
+                [[maybe_unused]] const ftt::dim_t dense_global_k = {{ call.global_k | cppexpr }};
+{% if streams == 1 or not call.k_predicate_redundant %}
+                if (!({{ call.source_active | cppexpr }})) return;
 {% endif %}
-                dense_partial[(int)dense_stream] +=
-                    ftt::to_float(ftt_weight[{{ call.weight_offset | cppexpr }}])
+                sum += ftt::to_float(ftt_weight[{{ call.weight_offset | cppexpr }}])
                     * ftt::to_float(ftt_source[{{ call.source_offset | cppexpr }}]);
-            }
-        }
-        float dense_accumulator = 0.0f;
-        FTT_UNROLL
-        for (int dense_stream = 0; dense_stream < {{ streams }}; ++dense_stream)
-            dense_accumulator += dense_partial[dense_stream];
-{% else %}
-        float dense_accumulator = 0.0f;
-        for (ftt::dim_t dense_local_k_offsets = 0;
-             dense_local_k_offsets < {{ call.local_k_capacity }}LL;
-             ++dense_local_k_offsets) {
-            const ftt::dim_t dense_global_k = {{ call.global_k | cppexpr }};
-            (void)dense_global_k;
-            if (!({{ call.source_active | cppexpr }})) {
-                continue;
-            }
-            dense_accumulator +=
-                ftt::to_float(ftt_weight[{{ call.weight_offset | cppexpr }}])
-                * ftt::to_float(ftt_source[{{ call.source_offset | cppexpr }}]);
-        }
+            });
 {% endif %}
-{% endif %}
-{% include "kernels/matmul/dense_matmul/_finish_packed_rows.cpp.jinja" %}
-{% endif %}
+{% with cpp_section = "dense_matmul_finish_packed_rows" %}{% include "kernels/matmul/dense_matmul/platforms/cpu_worker/packed_k_major_gemv.cpp.jinja" %}{% endwith %}
 {% endfor %}
+{% endif %}
+{% elif cpp_section == "dense_matmul_sme_payload" %}
+{# A warp owns a contiguous 512-element N tile and streams its K groups.
+   Full tiles are staged; the remainder stays in the bounded payload loop.
+   Origin is evaluated from the call's actual address algebra, including both
+   N and K shard coordinates, rather than inferred from a layout name. #}
+    auto *const dense_payload_buf =
+        reinterpret_cast<ftt::bfloat16_t (*)[{{ sme_slots }}][512 + {{ sme_pad }}]>(
+            _ftt_sme_arena);
+    const ftt::dim_t dense_payload_warp = ftt_thread / {{ warp_size }}LL;
+    const ftt::dim_t dense_payload_lane = ftt_thread % {{ warp_size }}LL;
+    for (ftt::dim_t dense_n_start = 0; dense_n_start < {{ sme_full_n }}LL;
+         dense_n_start += {{ warps * sme_tile_n }}LL) {
+        const ftt::dim_t dense_tile_n =
+            dense_n_start + dense_payload_warp * {{ sme_tile_n }}LL;
+        if (dense_tile_n < {{ sme_full_n }}LL) {
+            ftt::dim_t dense_weight_base;
+            {
+                const ftt::dim_t dense_local_n_offsets = dense_tile_n;
+                const ftt::dim_t dense_local_k_offsets = 0;
+                const ftt::dim_t dense_global_n = {{ call.global_n | cppexpr }};
+                const ftt::dim_t dense_global_k = {{ call.global_k | cppexpr }};
+                dense_weight_base = {{ call.weight_offset | cppexpr }};
+            }
+            const auto dense_payload_source = ftt::arch::sme_source_for(
+                &ftt_weight[dense_weight_base], 64);
+            const ftt::dim_t dense_payload_run = dense_payload_lane * {{ chunk }}LL;
+            const ftt::dim_t dense_k_in_lane = dense_payload_run % {{ lane }}LL;
+            const ftt::dim_t dense_local_n_offsets =
+                dense_tile_n + dense_payload_run / {{ lane }}LL;
+            const ftt::bfloat16_t *dense_payload_act;
+            {
+                const ftt::dim_t dense_local_k_offsets = dense_k_in_lane;
+                dense_payload_act = &ftt_source[{{ call.source_offset | cppexpr }}];
+            }
+            float dense_payload_acc = 0.0f;
+{% with sme_issuer_lane="dense_payload_lane", sme_buffer="dense_payload_buf",
+        sme_warp="dense_payload_warp", sme_goff="0LL", sme_groups=groups,
+        sme_concurrency=1, sme_lane=lane,
+        sme_stride=(call.weight_group_stride|string) + "LL",
+        sme_act="dense_payload_act", sme_run="dense_payload_run", sme_projections=1,
+        sme_sources=["dense_payload_source"], sme_accumulators=["dense_payload_acc"],
+        sme_partial_streams=sme_keep_streams %}
+{% with cpp_section = "sme_batches" %}{% include "kernels/matmul/dense_matmul/platforms/hexagon/gemv.cpp.jinja" %}{% endwith %}
+{% endwith %}
+            dense_payload_acc = ftt::arch::lane_group_reduce_sum<{{ lane // chunk }}>(
+                dense_payload_acc);
+            if (dense_k_in_lane == 0 && ({{ call.result_active | cppexpr }})) {
+                ftt_result[{{ call.result_offset | cppexpr }}] =
+                    ftt::store_as(ftt_result, dense_payload_acc);
+            }
+        }
+{% if tail_overlap | default(false) %}
+{# The last SME round leaves whole warps idle. Assign the canonical scalar
+   tail to those warps, preserving each N's lane group and K reduction order.
+   Its global reads and disjoint output stores do not reuse the SME arena. #}
+        else if (dense_n_start == {{ tail_last_round }}LL) {
+{% with scalar_thread_base=tail_first_warp * warp_size %}
+{% with cpp_section = "dense_matmul_scalar_payload" %}{% include "kernels/matmul/qkv_parallel_linear/_fused_sme.cpp.jinja" %}{% endwith %}
+{% endwith %}
+        }
+{% endif %}
+    }
 {% endif %}

@@ -53,6 +53,26 @@ FTT_DEVICE_INLINE float shuffle(float value, int src_lane) {
     return value;
 #endif
 }
+struct rank_selection_group {
+    static FTT_DEVICE_INLINE int thread_id() { return arch::thread_id(); }
+    static FTT_DEVICE_INLINE void sync() { cta_sync(); }
+    static FTT_DEVICE_INLINE void atomic_add(unsigned int *address, unsigned int value) {
+#if defined(FTT_DEVICE_PASS)
+        atomicAdd(address, value);
+#else
+        *address += value;
+#endif
+    }
+    static FTT_DEVICE_INLINE unsigned int shuffle_up(unsigned int value, int offset, int width) {
+#if defined(FTT_DEVICE_PASS)
+        return __shfl_up(value, offset, width);
+#else
+        (void)offset;
+        (void)width;
+        return value;
+#endif
+    }
+};
 template <int Width>
 FTT_DEVICE_INLINE float lane_group_reduce_sum(float value) {
     static_assert(Width > 0 && (Width & (Width - 1)) == 0 && Width <= amd_rdna::warp_size,
