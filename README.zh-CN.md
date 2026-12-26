@@ -193,7 +193,7 @@ Qwen3.8 27B IQ4_XS，单张 **RTX 5060 Ti 16 GB**，默认频率，greedy 采样
 | 理解编译器 | [架构与设计哲学](docs/design/00-architecture.zh-CN.md) → [流水线](docs/design/02-pipeline-and-selection.zh-CN.md) → [IR](docs/design/01-ir-and-dialects.zh-CN.md) → [目标](docs/design/03-targets-and-codegen.zh-CN.md) | ~50 分钟 |
 | 改编译决策 | [编辑与继续](docs/guides/edit-and-resume.zh-CN.md) → [Artifact](docs/guides/artifacts.zh-CN.md) | ~20 分钟 |
 | 用 agent 驱动 | [Agent 指南](docs/agents/README.zh-CN.md) → [提示词](docs/agents/prompts.zh-CN.md) → [Skill](docs/agents/skill.zh-CN.md) | ~15 分钟 |
-| 查命令 | [CLI 参考](docs/reference/cli.zh-CN.md) → [阶段表](docs/reference/stages.zh-CN.md) | — |
+| 查命令与特性 | [特性支持矩阵](docs/reference/features.zh-CN.md) → [CLI 参考](docs/reference/cli.zh-CN.md) → [阶段表](docs/reference/stages.zh-CN.md) | — |
 
 查看[模型与产物目录](https://flagos-ai.github.io/FlagMega/models/)和[硬件接入指南](docs/vendors/index.zh-CN.md)。
 [`llms.txt`](llms.txt) 是给模型的紧凑索引。

@@ -4,7 +4,9 @@
 
 Start with a target for one architecture and one executable model. The
 [live target and extension matrix](matrix.md) shows the built-in targets, registration
-sites, source locations, placement rules, and recipes for this checkout.
+sites, source locations, placement rules, and recipes for this checkout, and the
+[feature & backend support matrix](../reference/features.md) compares capability
+dependencies and feature coverage across all built-in backends.
 
 ## Shared compiler and runtime boundaries
 

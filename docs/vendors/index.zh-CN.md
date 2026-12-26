@@ -3,7 +3,7 @@
 > English: [`index.md`](index.md)
 
 建议先从单一架构的 target 和一个可执行模型起步。[实时目标与扩展矩阵](matrix.md)列出了当前
-代码仓库中的全部内置 target、注册入口、源码位置、placement 规则与扩展配方。
+代码仓库中的全部内置 target、注册入口、源码位置、placement 规则与扩展配方；[特性与后端支持矩阵](../reference/features.zh-CN.md)则逐项对比了各特性的硬件能力依赖与全后端支持现状。
 
 ## 共享的编译器与运行时边界
 

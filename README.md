@@ -223,7 +223,7 @@ Start with the path that matches what you are doing:
 | Review a design change | [Design Review Hub](docs/design/index.md) → [Code Atlas](https://flagos-ai.github.io/FlagMega/atlas/) → [Review Radar](https://flagos-ai.github.io/FlagMega/atlas/radar/) | ~10 min to get oriented |
 | Change decisions | [Edit and resume](docs/guides/edit-and-resume.md) → [Artifacts](docs/guides/artifacts.md) | ~20 min |
 | Drive it with an agent | [Agent guide](docs/agents/README.md) → [Prompts](docs/agents/prompts.md) → [Skill](docs/agents/skill.md) | ~15 min |
-| Look up a command | [CLI reference](docs/reference/cli.md) → [Stages](docs/reference/stages.md) | — |
+| Look up features & commands | [Feature matrix](docs/reference/features.md) → [CLI reference](docs/reference/cli.md) → [Stages](docs/reference/stages.md) | — |
 
 The [model and artifact catalog](https://flagos-ai.github.io/FlagMega/models/) lists runnable
 configurations and published downloads. The [vendor guide](docs/vendors/index.md) covers
