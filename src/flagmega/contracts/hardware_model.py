@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from flagmega.contracts.fusion_policy import FusionProfile
+
 if TYPE_CHECKING:
     from flagmega.contracts.schedule_tuning import ScheduleTuningRule
 
@@ -115,6 +117,7 @@ class HardwareModel:
     reference_device: str = ""
     sources: tuple[str, ...] = ()
     disabled_graph_rewrites: frozenset[str] = frozenset()
+    fusion: FusionProfile = FusionProfile()
     schedule_rules: tuple[ScheduleTuningRule, ...] = ()
     # The active renderer may require a typed, vendor-specific ABI descriptor.
     # It travels with the configured hardware, outside the board reference data.

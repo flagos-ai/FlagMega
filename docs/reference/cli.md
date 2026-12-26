@@ -341,6 +341,7 @@ Run from a FlagMega source checkout on CPU (stdlib only). Add `--json` after any
 | `query kernel NAME [--artifact DIR]` | Trace a kernel/hotspot/op to compiler definitions, passes, policies, codegen, templates, tests, and benchmarks. |
 | `query target [NAME]` | List built-in targets or inspect one target's hardware TOML profile (`compute`, `calibration`, `schedule_rules`), policies, catalogs, passes, HAL, kernels/assets, and tests. |
 | `query schedule [--target TARGET] [--variant VARIANT] [--op-kind OP] [--weight-encoding ENC]` | Inspect bundled target TOML hardware limits, calibration, and `[[schedule_rules]]` (plus `FLAGMEGA_SCHEDULE_TUNING_FILE` external overrides). |
+| `query fusion [--target TARGET] [--pattern PATTERN] [--action ACTION]` | Inspect bundled target TOML `[fusion]` policies, `disabled_graph_rewrites`, and `[[fusion_rules]]` (plus `FLAGMEGA_FUSION_TUNING_FILE` external overrides). |
 | `query stage [NAME]` | Ordered pipeline stages, or details for one stage/alias (states, dialects, selections, pass refs). |
 | `query ext [PROTOCOL]` | Extension protocols, signatures, concrete/structural implementations, and built-in registrations. |
 | `query where --role ROLE [--platform VENDOR/ARCH] [--category CATEGORY] [--dtype FORMAT]` | Canonical directory, naming convention, layer, allowed imports, and verification commands. |
@@ -355,6 +356,7 @@ Run from a FlagMega source checkout on CPU (stdlib only). Add `--json` after any
 flagmega query op nn.rms_norm --json
 flagmega query target nvidia-sm120 --json
 flagmega query schedule --target nvidia-sm120 --variant nvfp4_gemv --json
+flagmega query fusion --target amd-gfx1151 --json
 flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
 flagmega query deps targets.nvidia.sm120 --json
 flagmega query symbols src/flagmega/targets/nvidia/sm120/target.py --json
@@ -402,7 +404,7 @@ flagmega opt wait --work-dir DIR --any --with-brief
 | `verify-measurement --id I --status S` | Promote or dispute a measurement (allowed while blocked). |
 | `figures collect\|render\|publish [--clean\|--no-clean] [--output DIR]` | Derive, render, or publish self-contained SVG figures and dashboard. |
 | `artifact publish [--artifact D] [--subdir S] [--stage-checkpoint STAGE=PATH] [--supersedes-artifact-sha256 SHA256]` | Export reviewable IR/TIR and `generated_kernels.py` (no `.bin`) pinned in `published.json`. |
-| `tuning validate --file PATH [--target TARGET]`, `tuning export --target TARGET --tile-m M --tile-n N --tile-k K --rationale R [--output PATH \| --append-target-toml]` | Validate or export resource-checked declarative `[[schedule_rules]]` (JSON/TOML or `targets/<vendor>/<arch>.toml`). |
+| `tuning validate --file PATH [--target TARGET]`, `tuning export ...`, `tuning export-fusion --target TARGET --pattern PATTERN --action A --rationale R [--output PATH \| --append-target-toml]` | Validate or export resource-checked declarative `[[schedule_rules]]` and `[[fusion_rules]]` (JSON/TOML or `targets/<vendor>/<arch>.toml`). |
 | `finish --reason R`, `report --file F` | End run at user request; record final report, refresh figures, and verify `figures/*.svg` links. |
 | `check --action A` | Dry-run an action and list any missing prerequisites with recording commands. |
 

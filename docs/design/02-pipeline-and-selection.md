@@ -144,6 +144,16 @@ group alignment, `max_threads_per_block`, `max_warps_per_block`, `max_blocks_per
 register file, and local memory) both at compile time and by `flagmega lint`
 (`arch/schedule-config-purity`) and `flagmega opt tuning validate`.
 
+### Analytical region fusion and declarative fusion policies
+
+Region fusion (`FusionPolicy` / `fuse_regions`) follows the same three-tier declarative
+architecture: external `FLAGMEGA_FUSION_TUNING_FILE` (`flagmega.fusion-tuning/v1`)
+overrides > bundled `[fusion]` and `[[fusion_rules]]` in
+`src/flagmega/targets/<vendor>/<arch>.toml` > hardware-agnostic analytical scoring
+(`FusionPolicy.evaluate`, combining elided DRAM traffic and calibrated launch savings
+minus register-pressure penalty, bounded by `max_region_ops`, `max_live_intermediates`,
+and on-chip SRAM `max_sram_fraction`). Inspect active policies with `flagmega query fusion`.
+
 ```sh
 flagmega lint --rule arch/layer-dag --rule arch/schedule-config-purity --rule taxonomy/transform-verb-prefix --json
 flagmega query stage --json

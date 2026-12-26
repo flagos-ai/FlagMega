@@ -55,6 +55,12 @@ def add_query_subparser(subparsers) -> None:
     schedule.add_argument("--variant", help="Filter by rule variant (exact or substring)")
     schedule.add_argument("--op-kind", help="Filter by schedule problem op_kind (e.g. matmul, grouped_matmul)")
     schedule.add_argument("--weight-encoding", help="Filter by quantization encoding (e.g. q6_k, nvfp4, q4_0, q8_0)")
+    fusion = queries.add_parser(
+        "fusion", help="Inspect target TOML [fusion] policies, disabled rewrites, and [[fusion_rules]]"
+    )
+    fusion.add_argument("--target", help="Filter by target name (e.g. nvidia-sm120)")
+    fusion.add_argument("--pattern", help="Filter by fusion pattern (e.g. matmul_epilogue, norm_quant, norm_rope)")
+    fusion.add_argument("--action", choices=("allow", "forbid", "prefer"), help="Filter by rule action")
     for command in queries.choices.values():
         command.add_argument("--json", action="store_true", dest="json_output", help="Emit the stable JSON envelope")
 
@@ -76,6 +82,8 @@ def _result(args: argparse.Namespace) -> dict:
             op_kind=args.op_kind,
             weight_encoding=args.weight_encoding,
         )
+    if command == "fusion":
+        return domain.query_fusion(root, target=args.target, pattern=args.pattern, action=args.action)
     graph = build_codebase_graph(root)
     if command == "radar":
         return domain.query_radar(graph, args.top)

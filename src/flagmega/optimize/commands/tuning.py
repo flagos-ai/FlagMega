@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Commands to validate and export declarative schedule tuning rules."""
+"""Commands to validate and export declarative schedule and fusion tuning rules."""
 
 from __future__ import annotations
 
@@ -9,6 +9,14 @@ import json
 from pathlib import Path
 from typing import Any
 
+from flagmega.contracts.fusion_policy import (
+    ALL_FUSION_PATTERNS,
+    FUSION_ACTIONS,
+    FUSION_TUNING_SCHEMA,
+    FusionRule,
+    FusionTuningTable,
+    validate_fusion_rule,
+)
 from flagmega.contracts.schedule_solver import ScheduleCandidate, validate_schedule_rule
 from flagmega.contracts.schedule_tuning import ScheduleTuningRule, ScheduleTuningTable
 from flagmega.optimize.errors import TaskError
@@ -66,59 +74,98 @@ def _target_toml_path(target_name: str) -> Path:
     return path
 
 
-def _load_rules_for_validation(path: Path) -> tuple[str | None, tuple[ScheduleTuningRule, ...]]:
-    if not path.is_file():
-        raise TaskError(f"Tuning file {path} does not exist")
+def _read_raw_doc(path: Path) -> dict[str, Any]:
+    text = path.read_text(encoding="utf-8")
     if path.suffix.lower() == ".toml":
         try:
             import tomllib
         except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
             import tomli as tomllib
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-        if "target_name" in data and "compute" in data:
-            model = load_hardware_model(path)
-            return model.target_name, model.schedule_rules
-    table = ScheduleTuningTable.load(path)
-    return None, table.rules
+        return tomllib.loads(text)
+    if path.suffix.lower() == ".json":
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("Tuning document must be a JSON object.")
+        return data
+    raise ValueError(f"Unsupported tuning extension {path.suffix!r}; use .toml or .json.")
+
+
+def _load_rules_for_validation(
+    path: Path,
+) -> tuple[str | None, tuple[ScheduleTuningRule, ...], tuple[FusionRule, ...]]:
+    if not path.is_file():
+        raise TaskError(f"Tuning file {path} does not exist")
+    raw = _read_raw_doc(path)
+    if path.suffix.lower() == ".toml" and "target_name" in raw and "compute" in raw:
+        model = load_hardware_model(path)
+        return model.target_name, model.schedule_rules, model.fusion.rules
+    if raw.get("schema") == FUSION_TUNING_SCHEMA:
+        return None, (), FusionTuningTable.from_data(raw).rules
+    return None, ScheduleTuningTable.from_data(raw).rules, ()
 
 
 def _validate_file(path: Path, target_override: str | None) -> tuple[dict[str, Any], list[str]]:
     try:
-        profile_target, rules = _load_rules_for_validation(path)
+        profile_target, schedule_rules, fusion_rules = _load_rules_for_validation(path)
     except (OSError, ValueError) as error:
         raise TaskError(f"Failed to parse tuning file {path}: {error}") from error
 
     errors: list[dict[str, Any]] = []
-    for index, rule in enumerate(rules):
+    for index, rule in enumerate(schedule_rules):
         target_name = target_override or rule.target or profile_target
         if target_name is None:
             continue
         try:
             hardware = load_hardware_model(target_name)
         except ValueError as error:
-            errors.append({"index": index, "target": target_name, "error": str(error)})
+            errors.append({"kind": "schedule", "index": index, "target": target_name, "error": str(error)})
             continue
         reason = validate_schedule_rule(hardware, rule)
         if reason is not None:
             errors.append({
+                "kind": "schedule",
                 "index": index,
                 "target": target_name,
                 "variant": rule.variant,
                 "op_kind": rule.op_kind,
                 "error": reason,
             })
+    for index, rule in enumerate(fusion_rules):
+        target_name = target_override or rule.target or profile_target
+        if target_name is None:
+            continue
+        try:
+            hardware = load_hardware_model(target_name)
+        except ValueError as error:
+            errors.append({"kind": "fusion", "index": index, "target": target_name, "error": str(error)})
+            continue
+        reason = validate_fusion_rule(hardware, rule)
+        if reason is not None:
+            errors.append({
+                "kind": "fusion",
+                "index": index,
+                "target": target_name,
+                "pattern": rule.pattern,
+                "action": rule.action,
+                "error": reason,
+            })
+
+    total = len(schedule_rules) + len(fusion_rules)
     passed = not errors
     data = {
         "file": str(path.resolve()),
-        "checked": len(rules),
+        "checked": total,
+        "checked_schedule": len(schedule_rules),
+        "checked_fusion": len(fusion_rules),
         "pass": passed,
         "errors": errors,
     }
     lines = [
-        f"tuning validate {path}: {'pass' if passed else 'fail'} ({len(rules)} rule(s), {len(errors)} error(s))"
+        f"tuning validate {path}: {'pass' if passed else 'fail'} "
+        f"({len(schedule_rules)} schedule, {len(fusion_rules)} fusion rule(s), {len(errors)} error(s))"
     ]
     for item in errors:
-        lines.append(f"  rule[{item['index']}] ({item['target']}): {item['error']}")
+        lines.append(f"  {item['kind']}[{item['index']}] ({item['target']}): {item['error']}")
     return data, lines
 
 
@@ -189,10 +236,82 @@ def _export_rule(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         "written": written,
         "toml": block_text,
     }
-    if written:
-        lines = [f"exported schedule rule for {hardware.target_name} to {written}"]
-    else:
-        lines = block_text.rstrip("\n").splitlines()
+    lines = (
+        [f"exported schedule rule for {hardware.target_name} to {written}"]
+        if written
+        else block_text.rstrip("\n").splitlines()
+    )
+    return data, lines
+
+
+def _export_fusion_rule(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
+    try:
+        hardware = load_hardware_model(args.target)
+    except ValueError as error:
+        raise TaskError(str(error)) from error
+    if args.pattern not in ALL_FUSION_PATTERNS:
+        raise TaskError(f"Unknown fusion pattern {args.pattern!r}; expected one of {sorted(ALL_FUSION_PATTERNS)}")
+    if args.action not in FUSION_ACTIONS:
+        raise TaskError(f"Unknown fusion action {args.action!r}; expected one of {sorted(FUSION_ACTIONS)}")
+    rationale = args.rationale.strip()
+    if not rationale:
+        raise TaskError("--rationale must be a nonempty measured justification")
+    try:
+        rule = FusionRule(
+            pattern=args.pattern,
+            action=args.action,
+            target=hardware.target_name,
+            dtype=args.dtype,
+            weight_encoding=args.weight_encoding,
+            m_range=_parse_range_arg(args.m_range, "--m-range"),
+            n_range=_parse_range_arg(args.n_range, "--n-range"),
+            ops_range=_parse_range_arg(args.ops_range, "--ops-range"),
+            min_savings_bytes=args.min_savings_bytes,
+            min_benefit_us=args.min_benefit_us,
+            max_region_ops=args.max_region_ops,
+            max_live_intermediates=args.max_live_intermediates,
+            rationale=rationale,
+        )
+    except ValueError as error:
+        raise TaskError(str(error)) from error
+    reason = validate_fusion_rule(hardware, rule)
+    if reason is not None:
+        raise TaskError(f"Fusion rule is invalid on {hardware.target_name}: {reason}")
+
+    written: str | None = None
+    if args.append_target_toml:
+        target_path = _target_toml_path(hardware.target_name)
+        block = rule.to_toml_block(table_name="fusion_rules", omit_target=True)
+        existing = target_path.read_text(encoding="utf-8")
+        sep = "\n" if existing.endswith("\n") else "\n\n"
+        target_path.write_text(existing + sep + block, encoding="utf-8")
+        written = str(target_path)
+    elif args.output:
+        output_path = Path(args.output).expanduser().resolve()
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        existing_rules = FusionTuningTable.load(output_path).rules if output_path.is_file() else ()
+        table = FusionTuningTable(rules=(*existing_rules, rule))
+        if output_path.suffix.lower() == ".json":
+            output_path.write_text(json.dumps(table.to_data(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        elif output_path.suffix.lower() == ".toml":
+            output_path.write_text(table.to_toml(), encoding="utf-8")
+        else:
+            raise TaskError(f"Unsupported tuning output extension {output_path.suffix!r}; use .toml or .json")
+        written = str(output_path)
+
+    block_text = rule.to_toml_block(table_name="fusion_rules" if args.append_target_toml else "rules",
+                                    omit_target=args.append_target_toml)
+    data = {
+        "target": hardware.target_name,
+        "rule": rule.to_data(),
+        "written": written,
+        "toml": block_text,
+    }
+    lines = (
+        [f"exported fusion rule for {hardware.target_name} to {written}"]
+        if written
+        else block_text.rstrip("\n").splitlines()
+    )
     return data, lines
 
 
@@ -201,4 +320,6 @@ def _cmd_tuning(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         return _validate_file(Path(args.file).expanduser(), args.target)
     if args.tuning_command == "export":
         return _export_rule(args)
+    if args.tuning_command == "export-fusion":
+        return _export_fusion_rule(args)
     raise TaskError(f"unknown tuning command {args.tuning_command!r}")

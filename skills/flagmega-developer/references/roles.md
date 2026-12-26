@@ -45,7 +45,8 @@ or `flagmega opt validate --kind result --file result.json`. Specify
 `--work-dir` when the job is outside the owning run directory.
 
 Experts and executors start source investigation with `flagmega query kernel NAME
---artifact DIR --json`, `flagmega query schedule --target TARGET --json`, and
+--artifact DIR --json`, `flagmega query schedule --target TARGET --json`,
+`flagmega query fusion --target TARGET --json`, and
 `flagmega query artifact DIR --kernel NAME --section source`.
 Use `--section ir` for matching checkpoint calls. Inspect resources and
 instruction widths with `flagmega analyze cubin --artifact DIR --cache-dir DIR

@@ -101,3 +101,45 @@ def test_opt_tuning_rejects_infeasible_rule_on_export_and_validate(tmp_path, cap
     assert validated["pass"] is False
     assert len(validated["errors"]) == 1
     assert "Unsupported quantization encoding" in validated["errors"][0]["error"]
+
+
+def test_opt_tuning_export_fusion_and_validate_roundtrip(tmp_path, capsys):
+    from flagmega.contracts.fusion_policy import FUSION_TUNING_SCHEMA, FusionTuningTable
+
+    out_toml = tmp_path / "fusion.toml"
+    rc = main([
+        "opt", "tuning", "export-fusion",
+        "--target", "nvidia-sm120",
+        "--pattern", "norm_quant",
+        "--action", "prefer",
+        "--weight-encoding", "q8_0",
+        "--m-range", "1,8",
+        "--max-region-ops", "4",
+        "--rationale", "measured decode win on RTX 5060 Ti",
+        "--output", str(out_toml),
+        "--json",
+    ])
+    exported = json.loads(capsys.readouterr().out)
+    assert rc == 0, exported
+    assert exported["ok"] is True
+
+    table = FusionTuningTable.load(out_toml)
+    assert table.schema == FUSION_TUNING_SCHEMA and len(table.rules) == 1
+    assert table.rules[0].pattern == "norm_quant" and table.rules[0].action == "prefer"
+
+    rc = main(["opt", "tuning", "validate", "--file", str(out_toml), "--json"])
+    validated = json.loads(capsys.readouterr().out)
+    assert rc == 0 and validated["pass"] is True and validated["checked_fusion"] == 1
+
+    # Unsupported quant encoding on sm90 is rejected at export time.
+    rc = main([
+        "opt", "tuning", "export-fusion",
+        "--target", "nvidia-sm90",
+        "--pattern", "norm_quant",
+        "--action", "prefer",
+        "--weight-encoding", "nvfp4",
+        "--rationale", "invalid encoding",
+        "--json",
+    ])
+    rejected = json.loads(capsys.readouterr().out)
+    assert rc != 0 and rejected["ok"] is False and "Unsupported quantization encoding" in rejected["error"]["message"]

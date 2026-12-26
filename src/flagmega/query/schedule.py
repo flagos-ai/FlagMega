@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Stdlib-only hardware TOML and schedule-rule inspection for `flagmega query`."""
+"""Stdlib-only hardware TOML, schedule-rule, and fusion-policy inspection for `flagmega query`."""
 
 from __future__ import annotations
 
@@ -69,7 +69,8 @@ def load_target_toml(root: Path, path: Path) -> dict:
     data = _loads_toml(path.read_text(encoding="utf-8"))
     relative = path.relative_to(root).as_posix()
     target_name = str(data.get("target_name", ""))
-    rules = [{"source": relative, "target": target_name, **rule} for rule in data.get("schedule_rules", ())]
+    schedule_rules = [{"source": relative, "target": target_name, **rule} for rule in data.get("schedule_rules", ())]
+    fusion_rules = [{"source": relative, "target": target_name, **rule} for rule in data.get("fusion_rules", ())]
     profile = {
         "path": relative,
         "target_name": target_name,
@@ -77,11 +78,13 @@ def load_target_toml(root: Path, path: Path) -> dict:
         "execution_model": data.get("execution_model", ""),
         "features": list(data.get("features", ())),
         "quant_encodings": list(data.get("quant_encodings", ())),
+        "disabled_graph_rewrites": list(data.get("disabled_graph_rewrites", ())),
         "compute": data.get("compute", {}),
         "memory": list(data.get("memory", ())),
         "calibration": data.get("calibration", {}),
+        "fusion": data.get("fusion", {}),
     }
-    return {"profile": profile, "schedule_rules": rules}
+    return {"profile": profile, "schedule_rules": schedule_rules, "fusion_rules": fusion_rules}
 
 
 def hardware_profile_for(root: Path, vendor: str, arch: str) -> dict | None:
@@ -90,8 +93,8 @@ def hardware_profile_for(root: Path, vendor: str, arch: str) -> dict | None:
     return load_target_toml(root, path) if path.is_file() else None
 
 
-def _external_schedule_rules() -> tuple[str | None, list[dict]]:
-    configured = os.environ.get("FLAGMEGA_SCHEDULE_TUNING_FILE", "").strip()
+def _external_rules(env_var: str) -> tuple[str | None, list[dict]]:
+    configured = os.environ.get(env_var, "").strip()
     if not configured:
         return None, []
     file = Path(configured).expanduser()
@@ -125,7 +128,7 @@ def query_schedule(
 
     profiles = []
     all_rules: list[dict] = []
-    ext_file, ext_rules = _external_schedule_rules()
+    ext_file, ext_rules = _external_rules("FLAGMEGA_SCHEDULE_TUNING_FILE")
     all_rules.extend(ext_rules)
     for item in loaded:
         profile = item["profile"]
@@ -167,6 +170,57 @@ def query_schedule(
         for key, value in (
             ("target", target), ("variant", variant), ("op_kind", op_kind), ("weight_encoding", weight_encoding),
         )
+        if value is not None
+    }
+    return {
+        "filters": filters,
+        "external_tuning_file": ext_file,
+        "profiles": profiles,
+        "rules": matched,
+    }
+
+
+def query_fusion(
+    repo_root: Path | str,
+    *,
+    target: str | None = None,
+    pattern: str | None = None,
+    action: str | None = None,
+) -> dict:
+    """Inspect bundled target TOML fusion profiles, disabled rewrites, and fusion rules."""
+    root = Path(repo_root)
+    targets_root = root / SOURCE_DIRECTORY / "targets"
+    loaded = [load_target_toml(root, path) for path in sorted(targets_root.glob("*/*.toml"))]
+    known_targets = {item["profile"]["target_name"] for item in loaded}
+    if target is not None and target not in known_targets:
+        raise ValueError(f"Unknown target {target!r}; available: {', '.join(sorted(known_targets))}.")
+
+    profiles = []
+    all_rules: list[dict] = []
+    ext_file, ext_rules = _external_rules("FLAGMEGA_FUSION_TUNING_FILE")
+    all_rules.extend(ext_rules)
+    for item in loaded:
+        profile = item["profile"]
+        if target is not None and profile["target_name"] != target:
+            continue
+        profiles.append({
+            "target": profile["target_name"],
+            "path": profile["path"],
+            "disabled_graph_rewrites": profile["disabled_graph_rewrites"],
+            "fusion": profile["fusion"],
+            "fusion_rules_count": len(item["fusion_rules"]),
+        })
+        all_rules.extend(item["fusion_rules"])
+
+    matched = [
+        rule for rule in all_rules
+        if (target is None or rule.get("target") in (None, target))
+        and (pattern is None or rule.get("pattern") == pattern)
+        and (action is None or rule.get("action") == action)
+    ]
+    filters = {
+        key: value
+        for key, value in (("target", target), ("pattern", pattern), ("action", action))
         if value is not None
     }
     return {

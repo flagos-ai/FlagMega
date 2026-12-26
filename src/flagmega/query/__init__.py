@@ -7,6 +7,7 @@ from flagmega.query.atlas import render_atlas_pages
 from flagmega.query.domain import (
     query_deps,
     query_ext,
+    query_fusion,
     query_op,
     query_radar,
     query_recipe,
@@ -26,6 +27,7 @@ __all__ = [
     "query_artifact",
     "query_deps",
     "query_ext",
+    "query_fusion",
     "query_kernel",
     "query_op",
     "query_radar",

@@ -52,13 +52,13 @@ or kernel attempts must use targeted tests only.
 Follow the [L0–L6 placement rules](references/workflow.md#source-placement-and-verification).
 Refresh changed op stubs with `python scripts/generate_op_stubs.py --write`
 and run `flagmega lint --json` before full builds and handoff.
-Promote winning tile/launch schedules into `targets/<vendor>/<arch>.toml`
-(`[[schedule_rules]]`) via `flagmega opt tuning export` and check them with
-`flagmega opt tuning validate`. Use `flagmega opt job summary`, `flagmega opt
-context-pack`, `flagmega opt schema`, `flagmega opt validate`, and `flagmega opt
-eval` for role handoffs and checks; start source lookup with `flagmega query
-kernel`, `flagmega query artifact`, `flagmega analyze cubin`, and `flagmega
-analyze diff`. [Role handoffs and examples](references/roles.md#compact-job-handoffs)
+Promote winning tile/fusion rules into `targets/<vendor>/<arch>.toml` via
+`flagmega opt tuning export` / `flagmega opt tuning export-fusion`, and verify
+with `flagmega opt tuning validate`. Use `flagmega opt job summary`, `flagmega
+opt context-pack`, `flagmega opt schema`, `flagmega opt validate`, and `flagmega
+opt eval` for handoffs; start with `flagmega query kernel`, `flagmega query
+schedule`, `flagmega query fusion`, `flagmega analyze cubin`, and `flagmega
+analyze diff`. [Role handoffs](references/roles.md#compact-job-handoffs)
 
 ## Before the first number
 

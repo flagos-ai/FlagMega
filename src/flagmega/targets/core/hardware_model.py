@@ -12,6 +12,8 @@ try:
 except ModuleNotFoundError:
     import tomli as tomllib
 
+from flagmega.contracts.fusion_policy import FusionProfile as FusionProfile
+from flagmega.contracts.fusion_policy import FusionRule as FusionRule
 from flagmega.contracts.hardware_model import (
     ComputeUnitSpec as ComputeUnitSpec,
 )
@@ -55,15 +57,23 @@ def _load(path: Path) -> HardwareModel:
         data = tomllib.load(source)
     try:
         raw_rules = data.pop("schedule_rules", ())
+        raw_fusion_rules = data.pop("fusion_rules", ())
+        raw_fusion = dict(data.pop("fusion", {}))
         target_name = data["target_name"]
         schedule_rules = tuple(
             ScheduleTuningRule.from_data({"target": target_name, **rule})
             for rule in raw_rules
         )
+        fusion_rules = tuple(
+            FusionRule.from_data({"target": target_name, **rule})
+            for rule in raw_fusion_rules
+        )
+        fusion = FusionProfile(**raw_fusion, rules=fusion_rules)
         return HardwareModel(
             compute=ComputeUnitSpec(**data.pop("compute")),
             memory_hierarchy=tuple(MemoryTierSpec(**({"bandwidth_gbps": None} | tier)) for tier in data.pop("memory")),
             calibration=CostCalibration(**data.pop("calibration", {})),
+            fusion=fusion,
             schedule_rules=schedule_rules,
             **data,
         )

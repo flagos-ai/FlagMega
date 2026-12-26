@@ -37,6 +37,14 @@ supports_async_dma = false
 [calibration]
 launch_overhead_us = 1.0
 
+[fusion]
+enabled_patterns = ["matmul_epilogue", "norm_quant", "elementwise_chain"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.2
+max_region_ops = 4
+max_live_intermediates = 3
+max_sram_fraction = 0.60
+
 [[schedule_rules]]
 op_kind = "matmul"
 variant = "q8_0_gemv"

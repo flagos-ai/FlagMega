@@ -121,6 +121,10 @@ def findings(root, *rules, **options):
      'def pick(vendor):\n    return 64 if vendor == "nvidia" else 32\n',
      "contracts/schedule_heuristics.py",
      "def pick(compute):\n    return compute.warp_or_lane_width\n"),
+    (SCHEDULE_PURITY, "passes/graph/tensor/fuse_regions.py",
+     'def allow(target):\n    return target != "amd"\n',
+     "passes/graph/tensor/fuse_regions.py",
+     "def allow(profile):\n    return 'norm_rope' in profile.enabled_patterns\n"),
 ])
 def test_architecture_rules(tmp_path, rule, path, source, allowed_path, allowed_source):
     write(tmp_path, SOURCE + allowed_path, allowed_source)
@@ -321,3 +325,11 @@ def test_schedule_config_purity_rejects_infeasible_toml_rule(tmp_path):
     write(tmp_path, SOURCE + "targets/demo/chip.toml", bad)
     result = findings(tmp_path, SCHEDULE_PURITY)
     assert len(result) == 1 and "warp cap" in result[0]["message"]
+
+    bad_fusion = (
+        valid
+        + '\n[[fusion_rules]]\npattern = "norm_quant"\naction = "prefer"\nweight_encoding = "nvfp4"\n'
+    )
+    write(tmp_path, SOURCE + "targets/demo/chip.toml", bad_fusion)
+    result = findings(tmp_path, SCHEDULE_PURITY)
+    assert len(result) == 1 and "Unsupported quantization encoding" in result[0]["message"]

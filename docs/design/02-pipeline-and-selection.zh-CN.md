@@ -92,6 +92,11 @@ Tile 与启动调度（`ScheduleSolver` / `TritonScheduler`）按三层确定性
 
 每条声明式规则都会依据目标 `HardwareModel` 做资源合法性校验（量化分组对齐、`max_threads_per_block`、`max_warps_per_block`、`max_blocks_per_unit`、寄存器与片上内存），并同时受 `flagmega lint`（`arch/schedule-config-purity`）与 `flagmega opt tuning validate` 门禁保护。
 
+<a id="analytical-region-fusion-and-declarative-fusion-policies"></a>
+### 解析区域融合与声明式融合策略
+
+区域融合（`FusionPolicy` / `fuse_regions`）遵循相同的三层声明式架构：外部 `FLAGMEGA_FUSION_TUNING_FILE`（`flagmega.fusion-tuning/v1`）覆写 > `src/flagmega/targets/<vendor>/<arch>.toml` 内置的 `[fusion]` 与 `[[fusion_rules]]` > 硬件无关解析收益模型（`FusionPolicy.evaluate`，综合省去的片外流量与标定 launch 开销、扣除高扇入寄存器压力惩罚，并受 `max_region_ops`、`max_live_intermediates` 与片上 SRAM 占比 `max_sram_fraction` 约束）。可用 `flagmega query fusion` 直接检索当前配置。
+
 ```sh
 flagmega lint --rule arch/layer-dag --rule arch/schedule-config-purity --rule taxonomy/transform-verb-prefix --json
 flagmega query stage --json

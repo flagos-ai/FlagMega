@@ -16,6 +16,7 @@ from flagmega.lint.sources import SOURCE_DIRECTORY
 from flagmega.lint.taxonomy import _ALLOWED_VENDORS, _NATIVE_SUFFIXES
 from flagmega.query.graph import CodebaseGraph, ModuleInfo, module_bindings
 from flagmega.query.schedule import hardware_profile_for as _hardware_profile_for
+from flagmega.query.schedule import query_fusion as query_fusion
 from flagmega.query.schedule import query_schedule as query_schedule
 
 _STAGE_MODULE = "flagmega.stages"
@@ -135,6 +136,7 @@ def query_target(graph: CodebaseGraph, repo_root: Path | str, name: str | None =
                 **entry,
                 "hardware_profile": hw["profile"]["path"] if hw is not None else None,
                 "schedule_rules_count": len(hw["schedule_rules"]) if hw is not None else 0,
+                "fusion_rules_count": len(hw["fusion_rules"]) if hw is not None else 0,
             })
         return {"targets": summaries}
     if name not in targets:
@@ -155,6 +157,7 @@ def query_target(graph: CodebaseGraph, repo_root: Path | str, name: str | None =
         **target,
         "hardware_profile": hw["profile"] if hw is not None else None,
         "schedule_rules": hw["schedule_rules"] if hw is not None else [],
+        "fusion_rules": hw["fusion_rules"] if hw is not None else [],
         "target_modules": [m.path for m in modules],
         "machines": _symbols(modules, r"Machine$", other_arches),
         "capabilities": _symbols(modules, r"Capability$", other_arches),

@@ -43,3 +43,18 @@ supports_async_dma = true
 [calibration]
 launch_overhead_us = 1.6
 dependent_launch_overhead_us = 0.8
+
+[fusion]
+enabled_patterns = ["matmul_epilogue", "norm_quant", "elementwise_chain"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.5
+max_region_ops = 6
+max_live_intermediates = 6
+max_sram_fraction = 0.75
+
+[[fusion_rules]]
+pattern = "norm_quant"
+action = "prefer"
+weight_encoding = "q8_0"
+m_range = [1, 8]
+rationale = "Decode RMSNorm+Q8_0 quantization saves launch and HBM round-trip on SM90"

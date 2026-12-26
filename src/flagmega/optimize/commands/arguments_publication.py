@@ -127,3 +127,32 @@ def _register_publication_arguments(subparsers):
         help="Append the validated [[schedule_rules]] block directly to targets/<vendor>/<arch>.toml",
     )
     _json_option(tuning_export)
+
+    tuning_export_fusion = tuning_subparsers.add_parser(
+        "export-fusion", help="Validate and export a declarative fusion rule to JSON/TOML or a target hardware profile"
+    )
+    tuning_export_fusion.add_argument("--target", required=True, help="Target name (e.g. nvidia-sm120)")
+    tuning_export_fusion.add_argument(
+        "--pattern", required=True,
+        help="Fusion pattern (matmul_epilogue, norm_quant, elementwise_chain, norm_rope, residual_norm)",
+    )
+    tuning_export_fusion.add_argument(
+        "--action", default="prefer", choices=("allow", "forbid", "prefer"),
+        help="Rule action (default: prefer)",
+    )
+    tuning_export_fusion.add_argument("--dtype", help="Activation dtype filter")
+    tuning_export_fusion.add_argument("--weight-encoding", help="Quantization encoding filter (e.g. q8_0, nvfp4)")
+    tuning_export_fusion.add_argument("--m-range", help="M dimension filter as INT or MIN,MAX")
+    tuning_export_fusion.add_argument("--n-range", help="N dimension filter as INT or MIN,MAX")
+    tuning_export_fusion.add_argument("--ops-range", help="Chain op count filter as INT or MIN,MAX")
+    tuning_export_fusion.add_argument("--min-savings-bytes", type=int, help="Minimum elided intermediate bytes")
+    tuning_export_fusion.add_argument("--min-benefit-us", type=float, help="Minimum net benefit in microseconds")
+    tuning_export_fusion.add_argument("--max-region-ops", type=int, help="Maximum ops in fused region")
+    tuning_export_fusion.add_argument("--max-live-intermediates", type=int, help="Maximum live external captures")
+    tuning_export_fusion.add_argument("--rationale", required=True, help="Measured evidence rationale for this rule")
+    tuning_export_fusion.add_argument("--output", help="Output .toml or .json fusion tuning table path")
+    tuning_export_fusion.add_argument(
+        "--append-target-toml", action="store_true",
+        help="Append the validated [[fusion_rules]] block directly to targets/<vendor>/<arch>.toml",
+    )
+    _json_option(tuning_export_fusion)

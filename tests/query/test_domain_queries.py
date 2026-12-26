@@ -10,6 +10,7 @@ from flagmega.query import (
     build_codebase_graph,
     query_deps,
     query_ext,
+    query_fusion,
     query_op,
     query_recipe,
     query_schedule,
@@ -93,6 +94,26 @@ def test_query_schedule_filters_builtin_and_external_rules(tmp_path, monkeypatch
 
     with pytest.raises(ValueError, match="Unknown target"):
         query_schedule(ROOT, target="unknown-chip")
+
+
+def test_query_fusion_filters_builtin_and_external_rules(tmp_path, monkeypatch):
+    all_fusion = query_fusion(ROOT)
+    assert len(all_fusion["profiles"]) == 15
+    assert all(profile["fusion"] for profile in all_fusion["profiles"])
+
+    gfx = query_fusion(ROOT, target="amd-gfx1151", action="forbid")
+    assert len(gfx["rules"]) == 1 and gfx["rules"][0]["pattern"] == "norm_rope"
+
+    ext = tmp_path / "ext_fusion.json"
+    ext.write_text(
+        '{"schema": "flagmega.fusion-tuning/v1", "rules": ['
+        '{"target": "nvidia-sm90", "pattern": "residual_norm", "action": "forbid", "rationale": "ext"}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FLAGMEGA_FUSION_TUNING_FILE", str(ext))
+    filtered = query_fusion(ROOT, target="nvidia-sm90", pattern="residual_norm")
+    assert filtered["external_tuning_file"] == str(ext)
+    assert len(filtered["rules"]) == 1 and filtered["rules"][0]["action"] == "forbid"
 
 
 def test_stage_pipeline_and_dialects(graph):

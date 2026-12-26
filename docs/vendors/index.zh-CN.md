@@ -82,8 +82,9 @@ flagmega compile --model "$CHECKPOINT" --full-model --bucket decode \
 ## 注册并验证接入
 
 1. 在 `src/flagmega/targets/<vendor>/<arch>.toml` 新增量化硬件档案，声明 `[compute]`
-   （含 `max_blocks_per_unit` 及可选 `max_warps_per_block`）、`[[memory]]`、`[calibration]`
-   及实测 `[[schedule_rules]]`，并用 `flagmega opt tuning validate --file src/flagmega/targets/<vendor>/<arch>.toml` 校验。
+   （含 `max_blocks_per_unit` 及可选 `max_warps_per_block`）、`[[memory]]`、`[calibration]`、
+   `[fusion]` 及实测 `[[schedule_rules]]` / `[[fusion_rules]]`，并用
+   `flagmega opt tuning validate --file src/flagmega/targets/<vendor>/<arch>.toml` 校验。
 2. 实现硬件机器与能力模型，并连同其策略版本号一起注册 target。可参考内置 target 的资源契约
    与阶段 hook 实现。
 3. 注册后端目录以及每一项受支持的实现。使用 `flagmega query where` 查询各角色（含 HAL 及

@@ -23,9 +23,11 @@ _PORTABLE_SCHEDULE_FILES = frozenset({
     Path("codegen/triton/cost_model.py"),
     Path("codegen/triton/scheduler.py"),
     Path("codegen/triton/families/legacy_cost_estimates.py"),
+    Path("contracts/fusion_policy.py"),
     Path("contracts/schedule_solver.py"),
     Path("contracts/schedule_heuristics.py"),
     Path("contracts/schedule_tuning.py"),
+    Path("passes/graph/tensor/fuse_regions.py"),
 })
 _SCHEDULE_PLATFORM_ATTRS = frozenset({"codegen_platform", "compute_capability"})
 _SCHEDULE_PLATFORM_LITERALS = frozenset({
@@ -190,7 +192,8 @@ def check_portable_template_purity(source_root: Path, paths: Iterable[Path]) -> 
 def check_schedule_config_purity(
     source_root: Path, paths: Iterable[Path], sources: Iterable[PythonSource],
 ) -> Iterator[Finding]:
-    """Validate target hardware TOML schedule rules and keep portable schedulers vendor-free."""
+    """Validate target hardware TOML schedule/fusion rules and keep portable schedulers vendor-free."""
+    from flagmega.contracts.fusion_policy import validate_fusion_profile
     from flagmega.contracts.schedule_solver import validate_schedule_rule
     from flagmega.targets.core.hardware_model import _load as load_hardware_toml
 
@@ -215,6 +218,8 @@ def check_schedule_config_purity(
                     SCHEDULE_CONFIG_PURITY, relative, 1,
                     f"Infeasible schedule_rules[{index}] ({rule.variant or rule.op_kind or 'rule'}): {reason}",
                 )
+        for error in validate_fusion_profile(model):
+            yield Finding(SCHEDULE_CONFIG_PURITY, relative, 1, f"Invalid {error}")
 
     for source in sources:
         if source.path not in _PORTABLE_SCHEDULE_FILES:

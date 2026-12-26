@@ -190,12 +190,13 @@ See [kernel traces](kernel-trace-method.md).
 | L6 | Host composition in `hosting/`. Application entry points and gates in `compiler.py`, `cli.py`, `optimize/`, and `lint/`. |
 
 Keep hardware and backend dispatch out of core operators, generic stages, and
-portable cost/schedule modules (`arch/schedule-config-purity`). Declare hardware
-limits (`max_blocks_per_unit`, `max_warps_per_block`), `[calibration]`, and
-measured tile/launch overrides (`[[schedule_rules]]`) in
-`targets/<vendor>/<arch>.toml` via `flagmega opt tuning export` and check them
-with `flagmega opt tuning validate` instead of adding static Python tile tables
-or vendor branches in `cost_model.py`.
+portable cost/schedule/fusion modules (`arch/schedule-config-purity`). Declare
+hardware limits (`max_blocks_per_unit`, `max_warps_per_block`), `[calibration]`,
+`[fusion]`, and measured overrides (`[[schedule_rules]]`, `[[fusion_rules]]`) in
+`targets/<vendor>/<arch>.toml` via `flagmega opt tuning export` /
+`flagmega opt tuning export-fusion` and check them with
+`flagmega opt tuning validate` instead of adding static Python tile tables or
+vendor branches in `cost_model.py` or `fuse_regions.py`.
 Follow the 5-axis taxonomy (`Layer × Role × Platform × OpCategory × DataType/Format`):
 no deprecated `corex`/`ascend_910` paths, no redundant role/platform affixes, verb-first
 pass/rule filenames, and at most 20 direct `.py` files per non-op-enum directory.
@@ -249,4 +250,5 @@ flagmega opt verify-measurement --id <id> --status verified|disputed [--note ...
 flagmega opt dispatch ... | wait [--any] [--timeout s] | devices
 flagmega opt job record|finish|cancel ... | figures collect|render|publish | artifact publish | finish | report
 flagmega opt tuning validate --file <path> [--target <target>] | tuning export --target <target> --tile-m 1 --tile-n 16 --tile-k 64 --rationale "<why>" [--output <path>]
+flagmega opt tuning export-fusion --target <target> --pattern norm_quant --action prefer --rationale "<why>" [--output <path>]
 ```

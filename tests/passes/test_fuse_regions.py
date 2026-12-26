@@ -135,3 +135,53 @@ def test_hardware_policy_uses_declared_quantization_support():
     hardware = load_hardware_model("nvidia-sm120")
     assert fuse_regions(module, hardware) is not module
     assert fuse_regions(module, replace(hardware, quant_encodings=frozenset())) is module
+
+
+def test_declarative_fusion_rules_and_sram_budget(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from flagmega.contracts.fusion_policy import (
+        FUSION_TUNING_FILE_ENV,
+        FUSION_TUNING_SCHEMA,
+        FusionRule,
+        FusionTuningTable,
+    )
+    from flagmega.contracts.hardware_model import MemoryTierSpec
+    from flagmega.targets.core.hardware_model import load_hardware_model
+
+    module = _graph("norm_quant")
+    hardware = load_hardware_model("nvidia-sm120")
+    assert hardware.fusion.max_region_ops == 6
+    assert any(rule.pattern == "norm_quant" and rule.action == "prefer" for rule in hardware.fusion.rules)
+
+    # External tuning override can forbid a pattern without touching compiler code.
+    forbid_toml = tmp_path / "fusion_forbid.toml"
+    forbid_table = FusionTuningTable(rules=(
+        FusionRule(pattern="norm_quant", action="forbid", target="nvidia-sm120", rationale="forbid test"),
+    ))
+    forbid_toml.write_text(forbid_table.to_toml(), encoding="utf-8")
+    assert FusionTuningTable.load(forbid_toml) == forbid_table
+    assert fuse_regions(module, hardware, tuning=forbid_table) is module
+
+    monkeypatch.setenv(FUSION_TUNING_FILE_ENV, str(forbid_toml))
+    assert fuse_regions(module, hardware) is module
+    monkeypatch.delenv(FUSION_TUNING_FILE_ENV)
+
+    # Tight on-chip SRAM budget rejects a norm fusion whose row working set overflows local memory.
+    tiny_sram = replace(
+        hardware,
+        memory_hierarchy=(
+            hardware.memory_hierarchy[0],
+            MemoryTierSpec("smem", 1024, None, 16, supports_async_dma=True),
+        ),
+        fusion=replace(hardware.fusion, rules=()),
+    )
+    assert fuse_regions(module, tiny_sram) is module
+
+    # JSON round-trip preserves schema and rules.
+    json_path = tmp_path / "fusion.json"
+    import json
+
+    json_path.write_text(json.dumps({"schema": FUSION_TUNING_SCHEMA, "rules": [forbid_table.rules[0].to_data()]}),
+                         encoding="utf-8")
+    assert FusionTuningTable.load(json_path) == forbid_table

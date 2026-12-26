@@ -35,3 +35,11 @@ supports_async_dma = true
 
 [calibration]
 launch_overhead_us = 2.0
+
+[fusion]
+enabled_patterns = ["matmul_epilogue", "norm_quant", "elementwise_chain"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.5
+max_region_ops = 5
+max_live_intermediates = 4
+max_sram_fraction = 0.75

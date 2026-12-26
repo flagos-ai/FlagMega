@@ -93,8 +93,9 @@ collectives. Use the matrix or `flagmega query target --json` to find registered
 
 1. Add a quantitative hardware profile at `src/flagmega/targets/<vendor>/<arch>.toml`
    declaring `[compute]` (`max_blocks_per_unit`, optional `max_warps_per_block`),
-   `[[memory]]`, `[calibration]`, and any measured `[[schedule_rules]]`. Validate it
-   with `flagmega opt tuning validate --file src/flagmega/targets/<vendor>/<arch>.toml`.
+   `[[memory]]`, `[calibration]`, `[fusion]`, and any measured `[[schedule_rules]]` /
+   `[[fusion_rules]]`. Validate it with
+   `flagmega opt tuning validate --file src/flagmega/targets/<vendor>/<arch>.toml`.
 2. Implement the machine and capability and register a target with its policy version.
    Use the built-in targets as a reference for resource contracts and stage hooks.
 3. Register the backend catalog and each supported implementation. Use the placement query

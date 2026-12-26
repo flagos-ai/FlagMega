@@ -344,6 +344,7 @@ flagmega lint [--changed-only] [--pack arch|taxonomy|static|style|budget|ratchet
 | `query kernel NAME [--artifact DIR]` | 将 kernel/热点/算子追踪至编译器定义、pass、策略、codegen、模板、测试与基准。 |
 | `query target [NAME]` | 列出内置目标或查看单目标硬件 TOML 档案（`compute`、`calibration`、`schedule_rules`）、策略、catalog、pass、HAL、平台 kernel/资产与测试。 |
 | `query schedule [--target TARGET] [--variant VARIANT] [--op-kind OP] [--weight-encoding ENC]` | 按目标/变体/算子/量化格式查询各目标 TOML 硬件上限、标定参数及 `[[schedule_rules]]`（含 `FLAGMEGA_SCHEDULE_TUNING_FILE` 外部覆写规则）。 |
+| `query fusion [--target TARGET] [--pattern PATTERN] [--action ACTION]` | 按目标/模式/动作查询各目标 TOML `[fusion]` 策略、`disabled_graph_rewrites` 及 `[[fusion_rules]]`（含 `FLAGMEGA_FUSION_TUNING_FILE` 外部覆写规则）。 |
 | `query stage [NAME]` | 按序展示管线阶段，或查看单阶段/别名详情（状态、方言、决策标志、pass 引用）。 |
 | `query ext [PROTOCOL]` | 扩展协议、方法签名、具体/结构化实现与内置注册项。 |
 | `query where --role ROLE [--platform VENDOR/ARCH] [--category CATEGORY] [--dtype FORMAT]` | 规范目录、命名约定、层级、允许导入层与验证命令。 |
@@ -358,6 +359,7 @@ flagmega lint [--changed-only] [--pack arch|taxonomy|static|style|budget|ratchet
 flagmega query op nn.rms_norm --json
 flagmega query target nvidia-sm120 --json
 flagmega query schedule --target nvidia-sm120 --variant nvfp4_gemv --json
+flagmega query fusion --target amd-gfx1151 --json
 flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
 flagmega query deps targets.nvidia.sm120 --json
 flagmega query symbols src/flagmega/targets/nvidia/sm120/target.py --json
@@ -405,7 +407,7 @@ flagmega opt wait --work-dir DIR --any --with-brief
 | `verify-measurement --id I --status S` | 提升或质疑测量结果（阻塞状态下亦可执行）。 |
 | `figures collect\|render\|publish [--clean\|--no-clean] [--output DIR]` | 派生、渲染或发布自包含 SVG 图表与仪表盘。 |
 | `artifact publish [--artifact D] [--subdir S] [--stage-checkpoint STAGE=PATH] [--supersedes-artifact-sha256 SHA256]` | 导出可审阅的 IR/TIR 与 `generated_kernels.py`（不含 `.bin`）并在 `published.json` 中固定哈希。 |
-| `tuning validate --file PATH [--target TARGET]`、`tuning export --target TARGET --tile-m M --tile-n N --tile-k K --rationale R [--output PATH \| --append-target-toml]` | 校验或导出经资源检查的声明式 `[[schedule_rules]]`（JSON/TOML 或 `targets/<vendor>/<arch>.toml`）。 |
+| `tuning validate --file PATH [--target TARGET]`、`tuning export ...`、`tuning export-fusion --target TARGET --pattern PATTERN --action A --rationale R [--output PATH \| --append-target-toml]` | 校验或导出经资源检查的声明式 `[[schedule_rules]]` 与 `[[fusion_rules]]`（JSON/TOML 或 `targets/<vendor>/<arch>.toml`）。 |
 | `finish --reason R`、`report --file F` | 应用户要求结束运行；记录最终报告、刷新图表并校验 `figures/*.svg` 链接。 |
 | `check --action A` | 空跑检查某项操作并列出缺失前置条件及对应记录命令。 |
 
