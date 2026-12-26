@@ -363,7 +363,6 @@ files = [
 "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/q8_kernels.h" = 1323
 "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/recurrent.h" = 1299
 "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/thread_pool.h" = 886
-"src/flagmega/codegen/cpp/ftt/include/ftt/primitive_ops.h" = 1092
 "src/flagmega/codegen/cpp/ftt/include/ftt/quantized_ops.h" = 2139
 "src/flagmega/codegen/cpp/hexagon_fusion.py" = 1408
 "src/flagmega/codegen/cpp/hexagon_kernel_plan.py" = 650
