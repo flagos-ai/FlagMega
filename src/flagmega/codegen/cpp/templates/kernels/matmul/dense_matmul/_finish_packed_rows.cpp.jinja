@@ -1,0 +1,40 @@
+        const float dense_residual_loaded =
+            ftt::to_float(ftt_residual[{{ call.residual_offset | cppexpr }}]);
+{# Projection and addend each retain their own typed round-trip sequence. #}
+        const float dense_residual = {{ 'dense_residual_loaded' | cppcasts(call.addend_cast_types | default(())) }};
+        const float dense_projection = {{ 'dense_accumulator' | cppcasts((call.projection_type | default('tl.bfloat16'),)) }};
+        const auto dense_value =
+            ftt::store_as(ftt_result, dense_projection + dense_residual);
+        if ({{ call.result_writer_active | cppexpr }}) {
+            ftt_result[{{ call.result_offset | cppexpr }}] = dense_value;
+        }
+        const float dense_value_fp32 = ftt::to_float(dense_value);
+        dense_stats_square_sum += dense_value_fp32 * dense_value_fp32;
+    }
+{# Two-stage tree reduction; see shared/norm/norm_stats.cpp.jinja for the
+   measurement. Thread 0 walking all `ftt_threads` shared slots serially is
+   1023 dependent shared reads per statistic; folding inside each warp first
+   leaves only `ftt_threads / warp_size` slots to merge. #}
+    dense_stats_square_sum =
+        ftt::arch::warp_reduce_sum(dense_stats_square_sum);
+    if ((ftt_thread % {{ warp_size }}LL) == 0) {
+        ftt_dense_stats_partial[ftt_thread / {{ warp_size }}LL] = dense_stats_square_sum;
+    }
+    ftt::arch::cta_sync();
+    if (ftt_thread == 0) {
+        for (ftt::dim_t warp_index = 1;
+             warp_index < (ftt_threads / {{ warp_size }}LL); ++warp_index) {
+            dense_stats_square_sum += ftt_dense_stats_partial[warp_index];
+        }
+        if ({{ call.stats_writer_active | cppexpr }}) {
+            auto *const ftt_stats = {{ call.stats | cppexpr }};
+            ftt_stats[{{ call.stats_offset | cppexpr }}] =
+                ftt::store_as(ftt_stats, dense_stats_square_sum);
+        }
+    }
+{% if not call.cpp_shared_exit_barrier_in_schedule | default(false) %}
+    ftt::arch::cta_sync();
+{% endif %}
+}
+
+

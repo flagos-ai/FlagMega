@@ -7,6 +7,45 @@
 #include "../ukernels/u_reduce_norm.h"
 
 namespace ftt::kernels {
+// Statistics ABI used by separately scheduled stats and apply kernels.
+struct norm_row_statistics {
+    float mean;
+    float variance;
+};
+
+template <bool UseMean>
+FTT_HOST_DEVICE norm_row_statistics norm_from_sums(float sum, float square_sum, float count) {
+    const float mean = UseMean ? sum / count : 0.0f;
+    float variance = square_sum / count;
+    if constexpr (UseMean) {
+        variance -= mean * mean;
+    }
+    return {mean, ftt::max(variance, 0.0f)};
+}
+
+template <bool RoundBeforeScale, class Round, class Post = identity_post_op>
+FTT_HOST_DEVICE float affine_normalization(float value, float scale, float bias, float mean,
+                                           float inverse_std, Round round, Post post = {}) {
+    float normalized = (value - mean) * inverse_std;
+    if constexpr (RoundBeforeScale) {
+        normalized = round(normalized);
+    }
+    return post(normalized * scale + bias);
+}
+
+template <class Arch, dim_t Width, class Src, class Scale, class Bias, class Res,
+          class StatisticsAt, class InverseStd, class Dispatch>
+FTT_HOST_DEVICE void affine_normalization_rows(dim_t rows, const Src *source, const Scale *scale,
+                                                const Bias *bias, Res *result,
+                                                StatisticsAt statistics, InverseStd inverse_std,
+                                                Dispatch dispatch) {
+    dispatch(rows, [&](dim_t row) {
+        const auto stats = statistics(row);
+        ukernels::u_affine_norm_row<Arch>::template apply<Width>(
+            source + row * Width, scale, bias, result + row * Width, stats.mean, inverse_std(stats.variance));
+    });
+}
+
 enum class norm_kind { rms, layer, l2 };
 
 template <norm_kind Kind, class Arch, class In, class Out, class Scale, class Bias, class Post = identity_post_op>

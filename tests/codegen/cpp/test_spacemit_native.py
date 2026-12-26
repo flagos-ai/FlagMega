@@ -103,7 +103,7 @@ def test_k3_native_quantized_blocks_match_reference(tmp_path):
         """
 #include <cstdio>
 #include <cstdlib>
-#include <ftt/arch/spacemit/panels.h>
+#include <ftt/arch/spacemit/quant_codec_panels.h>
 static_assert(sizeof(ftt::k3::Q4PanelV2) * 100 <= 105 * 144 * ftt::k3::q4_panel_n);
 using namespace ftt::quantized;
 template <GGML E> void decode() {
@@ -215,8 +215,9 @@ def test_k3_ple_grouped_gate_matches_prefill_rounding(tmp_path):
     source = tmp_path / "ple.cc"
     binary = tmp_path / "ple"
     source.write_text("""
-#include <ftt/arch/spacemit/recurrent.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     constexpr int width = 2048, groups = 4, count = width * groups;
@@ -283,8 +284,9 @@ def test_k3_q8_projection_uses_fp32_scale_and_round_to_even(tmp_path):
     source = tmp_path / "q8.cc"
     binary = tmp_path / "q8"
     source.write_text("""
-#include <ftt/arch/spacemit/kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     alignas(64) float input[32] = {127, 0.5, 1.5, -2.5};
@@ -326,8 +328,9 @@ def test_k3_q4_activations_keep_per_group_half_scales(tmp_path):
     source = tmp_path / "q4.cc"
     binary = tmp_path / "q4"
     source.write_text("""
-#include <ftt/arch/spacemit/kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     alignas(64) float input[512] = {};
@@ -359,8 +362,29 @@ def test_k3_loop1_kernel_suite(tmp_path, monkeypatch):
     compiler = shutil.which("clang++") or shutil.which("c++")
     if compiler is None:
         pytest.skip("C++20 compiler unavailable")
-    script = (Path(__file__).resolve().parents[3] / "examples/04-qwen4-35b-a3b/spacemit-k3-q4_k_m"
-              / "benchmark/kernels/bench_k3_kernels.py")
+    from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
+
+    repo = Path(__file__).resolve().parents[3]
+    benchmark = repo / "examples/04-qwen4-35b-a3b/spacemit-k3-q4_k_m/benchmark/kernels"
+    script = tmp_path / "bench_k3_kernels.py"
+    shutil.copyfile(benchmark / script.name, script)
+    # The checked-in benchmark lives outside the C++ package. Compile its
+    # existing fixtures and numerical oracles against the current FTT API.
+    source = (benchmark / "k3_kernels.cc").read_text()
+    source = source.replace("#include <ftt/arch/spacemit/kernels.h>",
+                            "#include <ftt/ftt_v2.h>\n#include <ftt/arch/spacemit/host_api.h>")
+    for header in ("attention.h", "recurrent.h"):
+        source = source.replace(f"#include <ftt/arch/spacemit/{header}>\n", "")
+    source = source.replace("using namespace ftt::k3;", "using namespace ftt::kernels::strided;")
+    source = source.replace(
+        "int main(int argc, char **argv) {",
+        "int main(int argc, char **argv) {\n"
+        "    const ftt::arch::spacemit::binding dispatch(ftt::arch::spacemit::host_policy);",
+    )
+    (tmp_path / "k3_kernels.cc").write_text(source)
+    revision = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    command = [sys.executable, str(script), "--cxx", compiler, "--include", str(FTT_INCLUDE_DIR),
+               "--revision", revision]
     monkeypatch.setenv("FLAGMEGA_K3_THREADS", "4")
     # Run M=1/16/512 on the four fast kernel suites and M=1/16 (covering decode,
     # multi-token prefill, and all 15 scan_parity checks) on k3_gdn_qsa_seq to
@@ -368,12 +392,12 @@ def test_k3_loop1_kernel_suite(tmp_path, monkeypatch):
     main_out = tmp_path / "main"
     seq_out = tmp_path / "seq"
     subprocess.run([
-        sys.executable, str(script), "--cxx", compiler, "--output", str(main_out),
+        *command, "--output", str(main_out),
         "--unit", "k3_q4k_moe", "--unit", "k3_q8_0_linear",
         "--unit", "k3_bf16_f32_linear", "--unit", "k3_norms_hc_fusion",
     ], check=True, capture_output=True, text=True)
     subprocess.run([
-        sys.executable, str(script), "--cxx", compiler, "--output", str(seq_out),
+        *command, "--output", str(seq_out),
         "--unit", "k3_gdn_qsa_seq", "--tokens", "1", "--tokens", "16",
     ], check=True, capture_output=True, text=True)
     cases = json.loads((main_out / "suite.json").read_text()) + json.loads((seq_out / "suite.json").read_text())
@@ -591,7 +615,7 @@ def test_k3_python_panel_packers_match_cpp_bit_exact(tmp_path):
 #include <fstream>
 #include <string>
 #include <vector>
-#include <ftt/arch/spacemit/panels.h>
+#include <ftt/arch/spacemit/quant_codec_panels.h>
 
 using namespace ftt::k3;
 
@@ -803,8 +827,9 @@ def test_k3_projection_modes_use_packed_panels(tmp_path):
     source.write_text("""
 #include <cassert>
 #include <cstdio>
-#include <ftt/arch/spacemit/kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 template <std::size_t N>
 void check(const char *name, const std::array<float, N> &actual, const std::array<float, N> &expected) {
@@ -975,10 +1000,11 @@ def test_k3_q8_tcm_decode_handles_uneven_tiles_and_tails(tmp_path, monkeypatch):
     source = tmp_path / "q8_tcm.cc"
     binary = tmp_path / "q8_tcm"
     source.write_text("""
-#include <ftt/arch/spacemit/q8_kernels.h>
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
 #include <vector>
 
-using namespace ftt::k3;
+using namespace ftt::kernels::strided;
 
 int main() {
     auto *stream = ftt::arch::a100_stream();
@@ -1131,7 +1157,7 @@ def test_k3_hybrid_pool_visits_every_task_and_recovers_after_exception(tmp_path)
 
     source = tmp_path / "hybrid_pool.cc"
     source.write_text("""
-#include <ftt/arch/spacemit/thread_pool.h>
+#include <ftt/arch/spacemit/primitive_ops_threads.h>
 
 int main() {
     std::array<std::atomic<int>, 33> counts{};
@@ -1166,8 +1192,9 @@ def test_k3_reduce_sum_supports_output_aliasing_first_row(tmp_path):
 
     source = tmp_path / "reduce_alias.cc"
     source.write_text("""
-#include <ftt/arch/spacemit/kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     std::array<float, 4 * 2048> x{};
@@ -1276,9 +1303,10 @@ struct Stream {
     }, CPP_RENDERER_VERSION)
     source.write_text(launcher + r"""
 #include <cassert>
-#include <ftt/arch/spacemit/kernels.h>
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
 using namespace ftt::arch;
-using namespace ftt::k3;
+using namespace ftt::kernels::strided;
 
 int main() {
     unsetenv("FLAGMEGA_K3_A100_TEAM");
@@ -1389,8 +1417,9 @@ def test_k3_q4_hp_quantizer_dense_matches_strided_scalar_bit_for_bit(tmp_path):
     source.write_text(r"""
 #include <cassert>
 #include <cfenv>
-#include <ftt/arch/spacemit/kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     std::fesetround(FE_TONEAREST);
@@ -1530,7 +1559,7 @@ int main() {{
         for (int i = 0; i < m * k; ++i) x[i] = float((i * 3 + i / k) % 17 - 8) / 32;
         const Tensor a(reinterpret_cast<Byte *>(x.data()), Type::f32, {{m, k}}, {{k, 1}});
         const Tensor y(reinterpret_cast<Byte *>(actual.data()), Type::f32, {{m, n}}, {{n, 1}});
-        matmul({{a, w}}, {{y}}, false, true);
+        ftt::kernels::strided::matmul({{a, w}}, {{y}}, false, true);
         for (int r = 0; r < m; ++r)
             for (int col = 0; col < n; ++col)
                 for (int j = 0; j < k; ++j)
@@ -1539,8 +1568,8 @@ int main() {{
             assert(std::isfinite(actual[i]) && std::abs(actual[i] - expected[i]) < (m == 1 ? .05f : 1e-5f));
         if (m == 1) {{
             assert(actual != expected);
-            const auto act = quantize(a, false, "q8_0_rne_f32");
-            q8_matmul(nullptr, q8, 0, act.data(), m, n, blocks, expected.data(), [](auto, auto, auto) {{}});
+            const auto act = ftt::kernels::strided::quantize(a, false, "q8_0_rne_f32");
+            ftt::kernels::strided::q8_matmul(nullptr, q8, 0, act.data(), m, n, blocks, expected.data(), [](auto, auto, auto) {{}});
             assert(actual == expected);
         }}
     }}
@@ -1568,8 +1597,9 @@ def test_k3_mlp_hc_prepare_eight_matches_four(tmp_path, monkeypatch, k3_native_f
     source.write_text(r"""
 #include <cassert>
 #include <fstream>
-#include <ftt/arch/spacemit/fused_kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main(int argc, char **argv) {
     assert(argc == 2);
@@ -1686,8 +1716,9 @@ def test_k3_bf16_outer_panels_decode_and_prefill(tmp_path, monkeypatch, k3_nativ
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
-#include <ftt/arch/spacemit/kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     for (auto [k, n, lanes] : {std::tuple{256, 8192, 32}, std::tuple{8192, 260, 32},
@@ -1742,13 +1773,13 @@ int main() {
         float input_inverse = 0.f;
         auto direct_dot = [&](int id, int, spert::Context *) {
             assert(id == 0);
-            input_inverse = dense::bf16_ime2_pack_input(input, x.data(), k);
+            input_inverse = ftt::k3::bf16_ime2_pack_input(input, x.data(), k, dense::ime2_activation_scale(x.data(), k, 1, 0, k));
             assert(std::all_of(input + k, input + k + padding, [](_Float16 v) { return v == 0; }));
             std::vector<float> actual(lanes);
             const int half = k / 2;
             const auto dot = [&]<int Width> {
-                dense::bf16_ime2_decode_dot<Width>(input, ime2.data, actual.data(), half, inverse * input_inverse);
-                dense::bf16_ime2_decode_dot<Width>(input + half, ime2.data + half * Width, actual.data(),
+                ftt::k3::bf16_ime2_decode_dot<Width>(input, ime2.data, actual.data(), half, inverse * input_inverse);
+                ftt::k3::bf16_ime2_decode_dot<Width>(input + half, ime2.data + half * Width, actual.data(),
                                                    half, inverse * input_inverse, true);
             };
             if (lanes == 16) dot.template operator()<16>();
@@ -1845,6 +1876,7 @@ int main() {
     };
     const auto key = prepare(raw_key, packed_key, 128), query = prepare(index_query, packed_query, 512);
     const auto *k_tag = dense::tag_bf16_ime2(&key), *q_tag = dense::tag_bf16_ime2(&query);
+    const ftt::arch::spacemit::binding policy(ftt::arch::spacemit::host_policy);
     std::vector<float> key_out(128), query_out(512), key_ref(128), query_ref(512);
     assert(dense::bf16_decode_pair_rows(raw_key.data(), k_tag, Type::bf16, 128, key_out.data(),
         index_query.data(), q_tag, Type::bf16, 512, query_out.data(), input.data(), pair_k));
@@ -1901,8 +1933,9 @@ def test_k3_q8_quantizer_and_tail_columns(tmp_path, k3_native_flags):
     source, binary = tmp_path / "q8_tail.cc", tmp_path / "q8_tail"
     source.write_text(r"""
 #include <cassert>
-#include <ftt/arch/spacemit/q8_kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 int main() {
     alignas(64) float x[32];
     constexpr int blocks = q8_hc_down_blocks, cols = 260, stride = blocks * q8_block_bytes;
@@ -1984,8 +2017,9 @@ def test_k3_decode_prepare_parity(tmp_path, monkeypatch, k3_native_flags):
     source.write_text(r"""
 #include <cassert>
 #include <numeric>
-#include <ftt/arch/spacemit/kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 void check_q8_tail_extremes() {
     Q8PanelV2 weights{};
@@ -2047,22 +2081,23 @@ void check_q8() {
 #if defined(FTT_SPACEMIT_IME2) && defined(FTT_SPACEMIT_SPERT) && defined(FTT_RVV)
     auto *stream = ftt::arch::a100_stream();
     assert(stream);
+    const ftt::arch::spacemit::binding policy(ftt::arch::spacemit::host_policy);
     const auto activate = [](const float *g, const float *u, ActivationBlock &dst) {
         float hidden[q8_panel_n];
         q4_scalar_gate_activation(g, u, hidden);
-        quantize_q8_rvv(hidden, dst, q8_panel_n);
+        q8_quantize_f32_block(hidden, dst);
     };
     std::array<float, 2048> shared_actual{}, shared_expected{};
-    assert(q8_shared_mlp_row(*stream, weights.data(), weights.data(), weights.data(),
+    assert(q8_shared_mlp_row(weights.data(), weights.data(), weights.data(),
                              reference.data(), shared_expected.data(), activate));
     a = {};
-    assert(q8_shared_mlp_row(*stream, weights.data(), weights.data(), weights.data(),
+    assert(q8_shared_mlp_row(weights.data(), weights.data(), weights.data(),
                              a.data(), shared_actual.data(), activate, prepare));
     assert(prepared == 2 && shared_actual == shared_expected);
 
     std::array<int, 8> calls{};
     shared_actual.fill(0.f);
-    assert(q8_shared_mlp_row(*stream, weights.data(), weights.data(), weights.data(),
+    assert(q8_shared_mlp_row(weights.data(), weights.data(), weights.data(),
                              a.data(), nullptr, activate, nullptr,
                              [&](int first, int count, const float *tile) {
         assert(first % 256 == 0 && count == 256);
@@ -2089,7 +2124,7 @@ void check_q8() {
         std::copy(original.begin(), original.end(), streams.begin());
         auto *out = uniform ? streams.data() : mix.data();
         a = {};
-        assert(q8_hc_up_pre_mix_row(*stream, weights.data(), a.data(), streams.data(), scales,
+        assert(q8_hc_up_pre_mix_row(weights.data(), a.data(), streams.data(), scales,
                                     uniform, 0.5f, out, sigmoid, prepare));
         for (int col = 0; col < width; ++col) {
             float sum = 0;
@@ -2102,7 +2137,8 @@ void check_q8() {
     assert(prepared == 5);
     shared_actual.fill(0.f);
     assert(ftt::arch::run_in_a100_team(stream, [&] {
-        assert(q8_shared_mlp_row(*stream, weights.data(), weights.data(), weights.data(),
+        const ftt::arch::spacemit::binding policy(ftt::arch::spacemit::host_policy);
+        assert(q8_shared_mlp_row(weights.data(), weights.data(), weights.data(),
                                  reference.data(), shared_actual.data(), activate));
     }));
     assert(shared_actual == shared_expected);
@@ -2145,11 +2181,11 @@ void check_q4() {
     const auto check_prepacked = [&](std::int64_t first, std::int64_t, spert::Context *ctx) {
         constexpr int blocks = 8;
         const auto shared = ctx->shared_buffer();
-        constexpr auto packed_bytes = blocks * 8 * sizeof(PackedQ4Act);
+        constexpr auto packed_bytes = blocks * 8 * sizeof(ftt::k3::PackedQ4Act);
         constexpr auto weight_bytes = blocks * sizeof(Q4PanelV2);
         static_assert(packed_bytes % alignof(Q4PanelV2) == 0);
         assert(shared.data && shared.size >= packed_bytes + weight_bytes);
-        auto *prepacked = static_cast<PackedQ4Act *>(shared.data);
+        auto *prepacked = static_cast<ftt::k3::PackedQ4Act *>(shared.data);
         auto *staged = reinterpret_cast<Q4PanelV2 *>(static_cast<std::byte *>(shared.data) + packed_bytes);
         std::array<ActivationBlock, blocks * 8> input;
         for (int i = 0; i < blocks * 8; ++i) {
@@ -2158,12 +2194,12 @@ void check_q4() {
             input[i].sum = std::accumulate(std::begin(input[i].qs), std::end(input[i].qs), 0);
             input[i].scale *= float(i + 1) / 53;
         }
-        pack_q4_act_tcm(input.data(), prepacked, input.size());
+        ftt::k3::pack_q4_act_tcm(input.data(), prepacked, input.size());
         for (int tile = int(first); tile < int(down.size() / blocks); tile += 8) {
             float want[q4_panel_n], got[q4_panel_n];
-            memcpy_tcm_u4(staged, down.data() + tile * blocks, weight_bytes);
-            q4_ime2_dot_tcm(staged, input.data(), blocks, want);
-            q4_ime2_dot_tcm_prepacked(staged, prepacked, blocks, got);
+            ftt::k3::memcpy_tcm_u4(staged, down.data() + tile * blocks, weight_bytes);
+            ftt::k3::q4_ime2_dot_tcm(staged, input.data(), blocks, want);
+            ftt::k3::q4_ime2_dot_tcm_prepacked(staged, prepacked, blocks, got);
             assert(std::memcmp(want, got, sizeof(want)) == 0);
         }
     };
@@ -2171,7 +2207,7 @@ void check_q4() {
     assert(work.sync() == spert::Status::Ok);
 #endif
     std::array<float, columns> actual{}, expected{};
-    q4_routed_moe_decode(g, u, d, reference.data(), gate_blocks, experts, route_weights, expected.data());
+    q4_routed_moe_decode(g, u, d, reference.data(), gate_blocks, {experts.data(), experts.size()}, {route_weights.data(), route_weights.size()}, expected.data());
     const auto main_thread = std::this_thread::get_id();
     int prepared = 0;
     std::atomic<int> batches{0};
@@ -2181,14 +2217,14 @@ void check_q4() {
         for (int i = 0; i < count; i += q4_panel_n) q4_scalar_gate_activation(gate + i, up + i, hidden + i);
     };
     try {
-        q4_routed_moe_decode(g, u, d, a.data(), gate_blocks, experts, route_weights, actual.data(), activate,
+        q4_routed_moe_decode(g, u, d, a.data(), gate_blocks, {experts.data(), experts.size()}, {route_weights.data(), route_weights.size()}, actual.data(), activate,
                              [] { throw std::runtime_error("q4 prepare"); });
         std::abort();
     } catch (const std::runtime_error &error) {
         assert(std::string_view(error.what()) == "q4 prepare");
     }
     assert(batches == 0);
-    q4_routed_moe_decode(g, u, d, a.data(), gate_blocks, experts, route_weights, actual.data(), activate, [&] {
+    q4_routed_moe_decode(g, u, d, a.data(), gate_blocks, {experts.data(), experts.size()}, {route_weights.data(), route_weights.size()}, actual.data(), activate, [&] {
         assert(std::this_thread::get_id() == main_thread);
         ++prepared;
         const auto values = quantize(input, true, "q8_1_rne_hp");
@@ -2229,8 +2265,9 @@ def test_k3_q8_f32_a100_quant_matches_prequantized_projection(tmp_path, monkeypa
     source, binary = tmp_path / "q8_quant.cc", tmp_path / "q8_quant"
     source.write_text(r"""
 #include <cassert>
-#include <ftt/arch/spacemit/kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     for (int blocks : {64, 128}) {
@@ -2286,10 +2323,12 @@ def test_k3_super_worker_projection_interfaces(tmp_path, k3_native_flags):
     source, binary = tmp_path / "super_worker_projections.cc", tmp_path / "super_worker_projections"
     source.write_text(r"""
 #include <cassert>
-#include <ftt/arch/spacemit/kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
+    const ftt::arch::spacemit::binding policy(ftt::arch::spacemit::host_policy);
     static_assert(dense_f32_type == Type::f32 && dense_bf16_type == Type::bf16);
     constexpr int k = 2048, n0 = 128, n1 = 512;
     std::vector<float> x(k), f32(4 * k);
@@ -2379,8 +2418,9 @@ def test_k3_gdn_decode_convolution_and_fp16_step(tmp_path, monkeypatch, k3_nativ
     source, binary = tmp_path / "gdn_decode.cc", tmp_path / "gdn_decode"
     source.write_text(r"""
 #include <cassert>
-#include <ftt/arch/spacemit/recurrent.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     constexpr Index width = 8192;
@@ -2443,7 +2483,7 @@ int main() {
             for (Index i = 0; i < dim * dim; ++i)
                 state[i] = _Float16(float((i * 31 + i / dim * seed) % 251 - 125) / 149);
             const auto original = state;
-            gdn_step_fp16(state.data(), q, k, v, beta, decay, out);
+            ftt::arch::spacemit::gdn_step_fp16(state.data(), q, k, v, beta, decay, out);
             for (Index j = 0; j < dim; ++j) {
                 float projection = 0.f, expected = 0.f;
                 for (Index i = 0; i < dim; ++i)
@@ -2489,8 +2529,9 @@ def test_k3_gdn_conv_recurrent_out_matches_separate_ops(tmp_path, monkeypatch, k
     source, binary = tmp_path / "gdn_super_worker.cc", tmp_path / "gdn_super_worker"
     source.write_text(r"""
 #include <cassert>
-#include <ftt/arch/spacemit/recurrent.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 using Data = std::vector<float>;
 
 int main() {
@@ -2606,8 +2647,9 @@ def test_k3_fp16_attention_weights_and_key_packing(tmp_path, monkeypatch, k3_nat
     source, binary = tmp_path / "fp16_attention.cc", tmp_path / "fp16_attention"
     source.write_text(r"""
 #include <cassert>
-#include <ftt/arch/spacemit/attention.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 using namespace group8_attention;
 
 int main(int argc, char **argv) {
@@ -2633,16 +2675,20 @@ int main(int argc, char **argv) {
     auto *stream = ftt::arch::a100_stream();
     assert(stream);
     const auto compute = [&](Index, Index, spert::Context *) {
-        pack_ime2_keys(work, &cache[0][0], positions);
+        const ftt::arch::spacemit::binding binding(ftt::arch::spacemit::host_policy);
+        alignas(64) _Float16 packed[score_tile * width];
+        pack_half_tile(packed, score_tile, width, [&](Index row, Index col) {
+            return (&cache[0][0])[positions[row] + col];
+        });
         for (Index t = 0; t < score_tile; ++t)
             for (Index j = 0; j < width; ++j)
-                assert(work.ime_key[j / ime_depth * score_tile * ime_depth + t * ime_depth + j % ime_depth]
+                assert(packed[j / 8 * score_tile * 8 + t * 8 + j % 8]
                        == cache[tokens - 1 - t][j]);
         std::fill_n(work.partial.maximum, group, -std::numeric_limits<float>::infinity());
         std::fill_n(work.partial.sum, group, 0.f);
         for (auto &row : work.partial.value)
             std::fill_n(row, width, std::numeric_limits<float>::quiet_NaN());
-        accumulate_tile_f16(work, &cache[0][0], width, positions, tokens, scale, true);
+        accumulate_tile_f16(work, &cache[0][0], width, positions, tokens, scale);
     };
     auto job = ftt::arch::launch_a100(*stream, 0, 1, compute, ftt::arch::resident_dispatch);
     assert(job.sync() == spert::Status::Ok);
@@ -2705,9 +2751,10 @@ def test_k3_dense_matmul_transposed_f32_decode_matches_reference(tmp_path):
 #include <cassert>
 #include <cmath>
 #include <vector>
-#include <ftt/arch/spacemit/kernels.h>
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
 
-using namespace ftt::k3;
+using namespace ftt::kernels::strided;
 
 int main() {
     for (Index rows : {Index(1), Index(2), Index(4)}) {

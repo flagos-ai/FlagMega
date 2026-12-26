@@ -1,0 +1,158 @@
+{% if kslice > 1 %}
+{# The K slice is the fastest axis so the `kslice` partners of one payload
+   chunk are adjacent lanes. All `ntile` items of this thread share it. #}
+        const ftt::dim_t dense_glu_k_slice = dense_glu_item % {{ kslice }}LL;
+{% endif %}
+        const ftt::dim_t dense_glu_k_in_lane =
+            ((dense_glu_item / {{ kslice }}LL) * {{ chunk }}LL) % {{ lane }}LL;
+{# One N position per tile slot. The stride is a whole multiple of `kslice`
+   and of `lane / chunk`, so these differ only in N. #}
+        ftt::dim_t dense_glu_tile_n[{{ ntile }}];
+        bool dense_glu_tile_live[{{ ntile }}];
+        FTT_UNROLL
+        for (int dense_glu_slot = 0; dense_glu_slot < {{ ntile }};
+             ++dense_glu_slot) {
+            const ftt::dim_t dense_glu_chunk =
+                (dense_glu_item + dense_glu_slot * ftt_threads)
+                / {{ kslice }}LL;
+            dense_glu_tile_n[dense_glu_slot] =
+                (dense_glu_chunk * {{ chunk }}LL) / {{ lane }}LL;
+            const ftt::dim_t dense_glu_local_n_offsets =
+                dense_glu_tile_n[dense_glu_slot];
+            const ftt::dim_t dense_glu_global_n = {{ call.global_n | cppexpr }};
+            (void)dense_glu_global_n;
+            dense_glu_tile_live[dense_glu_slot] =
+                (dense_glu_item + dense_glu_slot * ftt_threads
+                     < {{ chunks * kslice }}LL)
+                && ({{ call.result_active | cppexpr }});
+        }
+        float dense_glu_gate_partial[{{ ntile }}] = {};
+        float dense_glu_up_partial[{{ ntile }}] = {};
+{# Issue-then-consume over the K groups, with the activation run loaded ONCE
+   per group and reused across the N tile.
+
+   This kernel is issue-bound rather than latency-bound: with the K-split in
+   place GLU reaches 394 GB/s against the ~373 GB/s ceiling for 128-bit loads
+   on this device, i.e. it already sits at the one-load-per-cycle-per-MP
+   limit. So the lever is fewer load instructions for the same work, not more
+   loads in flight -- two forms of deeper pipelining measured neutral
+   (12.247 -> 12.226 for phase-split, 10.374 -> 10.352 for full double
+   buffering) precisely because there is no idle latency left to hide.
+
+   The activation was a third of the loads and was being re-read once per N
+   item. Two earlier attempts at that redundancy failed for reasons this form
+   avoids: staging it in shared memory swapped a global load for a shared one
+   (still an issue slot) and added `cta_sync` plus bank conflicts (30.69 vs
+   19.91 ms/token), and an N register tile had nothing to tile when the
+   payload walk gave 0.75 chunks per thread. The K-split changed that
+   geometry to `ntile` items per thread, which is what makes the reuse
+   available without shared memory or a barrier. #}
+        for (ftt::dim_t dense_glu_group_base = 0;
+             dense_glu_group_base < {{ groups // kslice }}LL;
+             dense_glu_group_base += {{ tdepth }}LL) {
+            ftt::bf16_run_t<{{ chunk }}> dense_glu_source_run[{{ tdepth }}];
+            ftt::bf16_run_t<{{ chunk }}>
+                dense_glu_weight_run[{{ ntile * tdepth * 2 }}];
+            FTT_UNROLL
+            for (int dense_glu_stream = 0;
+                 dense_glu_stream < {{ tdepth }}; ++dense_glu_stream) {
+                const ftt::dim_t dense_glu_local_k_offsets =
+{% if kslice > 1 %}
+{# Interleave the slices so the concurrently active K window stays narrow and
+   the activation vector is served from L2. #}
+                    (((dense_glu_group_base + dense_glu_stream)
+                      * {{ kslice }}LL + dense_glu_k_slice) * {{ lane }}LL)
+                    + dense_glu_k_in_lane;
+{% else %}
+                    (dense_glu_group_base + dense_glu_stream) * {{ lane }}LL
+                    + dense_glu_k_in_lane;
+{% endif %}
+                dense_glu_source_run[dense_glu_stream] =
+                    ftt::{{ run_load }}<{{ chunk }}>(
+                        &ftt_source[{{ call.source_offset | cppexpr }}]);
+            }
+            FTT_UNROLL
+            for (int dense_glu_slot = 0; dense_glu_slot < {{ ntile }};
+                 ++dense_glu_slot) {
+                const ftt::dim_t dense_glu_local_n_offsets =
+                    dense_glu_tile_n[dense_glu_slot];
+                const ftt::dim_t dense_glu_global_n = {{ call.global_n | cppexpr }};
+                (void)dense_glu_global_n;
+                FTT_UNROLL
+                for (int dense_glu_stream = 0;
+                     dense_glu_stream < {{ tdepth }}; ++dense_glu_stream) {
+                    const ftt::dim_t dense_glu_local_k_offsets =
+{% if kslice > 1 %}
+                        (((dense_glu_group_base + dense_glu_stream)
+                          * {{ kslice }}LL + dense_glu_k_slice) * {{ lane }}LL)
+                        + dense_glu_k_in_lane;
+{% else %}
+                        (dense_glu_group_base + dense_glu_stream)
+                            * {{ lane }}LL + dense_glu_k_in_lane;
+{% endif %}
+                    const ftt::dim_t dense_glu_global_k = {{ call.global_k | cppexpr }};
+                    (void)dense_glu_global_k;
+                    dense_glu_weight_run[dense_glu_slot * {{ tdepth * 2 }}
+                                         + dense_glu_stream * 2] =
+                        ftt::{{ run_load }}<{{ chunk }}>(
+                            &ftt_gate_weight[{{ call.gate_weight_offset | cppexpr }}]);
+                    dense_glu_weight_run[dense_glu_slot * {{ tdepth * 2 }}
+                                         + dense_glu_stream * 2 + 1] =
+                        ftt::{{ run_load }}<{{ chunk }}>(
+                            &ftt_up_weight[{{ call.up_weight_offset | cppexpr }}]);
+                }
+            }
+            FTT_UNROLL
+            for (int dense_glu_slot = 0; dense_glu_slot < {{ ntile }};
+                 ++dense_glu_slot) {
+                float dense_glu_gate_step = 0.0f;
+                float dense_glu_up_step = 0.0f;
+                FTT_UNROLL
+                for (int dense_glu_stream = 0;
+                     dense_glu_stream < {{ tdepth }}; ++dense_glu_stream) {
+{# One whole-run dot each; see `dot_run` in ftt/primitive_ops.h. #}
+                    dense_glu_gate_step = ftt::dot_run(
+                        dense_glu_weight_run[dense_glu_slot
+                                                 * {{ tdepth * 2 }}
+                                             + dense_glu_stream * 2],
+                        dense_glu_source_run[dense_glu_stream],
+                        dense_glu_gate_step);
+                    dense_glu_up_step = ftt::dot_run(
+                        dense_glu_weight_run[dense_glu_slot
+                                                 * {{ tdepth * 2 }}
+                                             + dense_glu_stream * 2 + 1],
+                        dense_glu_source_run[dense_glu_stream],
+                        dense_glu_up_step);
+                }
+                dense_glu_gate_partial[dense_glu_slot] += dense_glu_gate_step;
+                dense_glu_up_partial[dense_glu_slot] += dense_glu_up_step;
+            }
+        }
+{# One epilogue per tile slot. The fold spans the cooperating lane group, so
+   every slot folds before any of them stores. #}
+        FTT_UNROLL
+        for (int dense_glu_slot = 0; dense_glu_slot < {{ ntile }};
+             ++dense_glu_slot) {
+            float dense_glu_gate_sum = dense_glu_gate_partial[dense_glu_slot];
+            float dense_glu_up_sum = dense_glu_up_partial[dense_glu_slot];
+{% if coop_width > 1 %}
+{# Fold the cooperating threads before the activation: the rounding boundary
+   below applies to the complete projection, not a partial one.
+   The group spans both the payload halves and the K slices, and the loop
+   indexing puts all of them in one contiguous run of lanes, so a single lane
+   group fold covers the whole set. #}
+            dense_glu_gate_sum =
+                ftt::arch::lane_group_reduce_sum<{{ coop_width }}>(
+                    dense_glu_gate_sum);
+            dense_glu_up_sum =
+                ftt::arch::lane_group_reduce_sum<{{ coop_width }}>(
+                    dense_glu_up_sum);
+{% endif %}
+            if (!dense_glu_tile_live[dense_glu_slot]) {
+                continue;
+            }
+{% if coop_width > 1 %}
+            if (dense_glu_k_in_lane != 0{% if kslice > 1 %} || dense_glu_k_slice != 0{% endif %}) {
+                continue;
+            }
+{% endif %}

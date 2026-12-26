@@ -2,8 +2,8 @@
 {# Hexagon v73/v81 HVX FP32 GEMV (e.g. Qwen4 output_hc_down 256x8192 and output_hc_up 8192x256).
    When M=1, N%32==0, FP32 operands, and weight is in panel-32 layout [(n/32)*K*32 + k*32 + (n%32)],
    streams 32-float HVX panels across all pool workers with exact 23-bit qf32 accumulation. #}
-#include <ftt/arch/hexagon/pool.h>
-#include <ftt/arch/hexagon/q8_0_hvx.h>
+#include <ftt/arch/hexagon/vector_ops.h>
+#include <ftt/arch/hexagon/runtime.h>
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% if render_calls is defined %}
 {% for call in render_calls %}

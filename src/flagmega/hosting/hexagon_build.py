@@ -320,7 +320,7 @@ def load_program_ir_module(program_dir: Path):
 def split_weights(spec: ModelSpec, gguf, out: Path, prefill: list[int],
                   parts: list[int] | None = None) -> tuple[list[Path], list[Path]]:
     """``(chunked C++ sources in program order, chunk list of each part)``."""
-    from flagmega.codegen.cpp.hexagon_chunks import chunks_of
+    from flagmega.codegen.cpp.platforms.hexagon.chunks import chunks_of
     from flagmega.codegen.cpp.renderer import render_hexagon_chunked_source
     from flagmega.export.ggml_provider import coalesce_declared, declared_names, rdata_entries
 

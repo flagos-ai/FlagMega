@@ -1,0 +1,107 @@
+    {
+        auto *const ftt_v_input = {{ call.v.input | cppexpr }};
+        bool ftt_v_done = false;
+{% if call.v.capacity % 64 == 0 %}
+        if constexpr (std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_v_input)>>, float>
+                      && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_kv_cache)>>, _Float16>) {
+            // Every element active and written, input and cache contiguous over
+            // each 64-element segment (checked once): the segments on HVX.
+
+            static int ftt_v_dense;  // 0 unchecked, 1 dense, -1 not
+            static bool ftt_v_linear;
+            static ftt::dim_t ftt_v_in0;
+            if (!ftt_v_dense) {
+                bool ok = true;
+                bool vlin = true;
+                ftt::dim_t in0 = 0, out0 = 0;
+                constexpr ftt::dim_t ftt_v_tok_elems = {{ call.num_kv_heads }}LL * {{ call.v_head_dim }}LL;
+                for (ftt::dim_t qkv_v_offsets = 0; ok && qkv_v_offsets < {{ call.v.capacity }}LL; ++qkv_v_offsets) {
+                    ok = ({{ call.v.active | cppexpr }}) && ({{ call.v.compute_active | cppexpr }}) && ({{ call.v.writer_active | cppexpr }});
+                    if (!ok) break;
+{{ cache_position("qkv_v", call.v.cache_token) }}
+#if !defined(FTT_HEXAGON_KV_TOKEN_MAJOR)
+                    const ftt::dim_t in = {{ call.v.input_offset | cppexpr }}, out = {{ v_cache_offset() }};
+#else
+                    const ftt::dim_t in = {{ call.v.input_offset | cppexpr }}, out = {{ call.v.cache_offset | cppexpr }};
+#endif
+                    if (qkv_v_offsets == 0) ftt_v_in0 = in;
+                    if (vlin) {
+                        vlin = (in == ftt_v_in0 + qkv_v_offsets)
+                            && (({{ call.v.cache_token | cppexpr }}) == (qkv_v_offsets / ftt_v_tok_elems))
+                            && (({{ call.v_cache_head | cppexpr }}) == ((qkv_v_offsets / {{ call.v_head_dim }}LL) % {{ call.num_kv_heads }}LL))
+                            && (({{ call.v_cache_dim | cppexpr }}) == (qkv_v_offsets % {{ call.v_head_dim }}LL));
+                    }
+                    const ftt::dim_t e = qkv_v_offsets % 64;
+                    if (e == 0) { in0 = in; out0 = out; }
+                    else ok = in == in0 + e && out == out0 + e;
+                }
+                ftt_v_dense = ok ? 1 : -1;
+                ftt_v_linear = ok && vlin && ({{ call.v.capacity }}LL % ftt_v_tok_elems == 0);
+            }
+
+            if (ftt_v_dense > 0) {
+                if (!ftt_v_done) ftt::hexagon::parallel_for({{ call.v.capacity // 64 }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
+                    auto ftt_vfetch = [&](ftt::dim_t seg) {
+                        if (seg >= ftt_end) return;
+                        const ftt::dim_t qkv_v_offsets = 64 * seg;
+                        const uint64_t segs = uint64_t(ftt_end - seg < 8 ? ftt_end - seg : 8);
+                        const uint64_t bytes = segs * 64 * 4;
+                        Q6_l2fetch_AP(const_cast<float *>(ftt_v_input + ({{ call.v.input_offset | cppexpr }})),
+                                      (bytes << 32) | (bytes << 16) | 1u);
+                    };
+                    ftt_vfetch(ftt_begin);
+                    for (ftt::dim_t ftt_segment = ftt_begin; ftt_segment < ftt_end; ++ftt_segment) {
+                        if (((ftt_segment - ftt_begin) & 7) == 0) ftt_vfetch(ftt_segment + 8);
+                        const ftt::dim_t qkv_v_offsets = 64 * ftt_segment;
+{{ cache_position("qkv_v", call.v.cache_token) }}
+#if !defined(FTT_HEXAGON_KV_TOKEN_MAJOR)
+                        ftt::hexagon::hvx_store_f16(ftt_v_input + ({{ call.v.input_offset | cppexpr }}),
+                                                    ftt_kv_cache + {{ v_cache_offset() }}, 64);
+#else
+                        ftt::hexagon::hvx_store_f16(ftt_v_input + ({{ call.v.input_offset | cppexpr }}),
+                                                    ftt_kv_cache + ({{ call.v.cache_offset | cppexpr }}), 64);
+#endif
+                    }
+                });
+                ftt_v_done = true;
+            }
+        }
+{% endif %}
+        if (!ftt_v_done)
+{{ entry.parallel_loop("qkv_v_offsets", call.v.capacity) }} {
+            if (!(({{ call.v.active | cppexpr }})
+                  && ({{ call.v.compute_active | cppexpr }}))) {
+                continue;
+            }
+            if ({{ call.v.writer_active | cppexpr }}) {
+{{ cache_position("qkv_v", call.v.cache_token) }}
+#if !defined(FTT_HEXAGON_KV_TOKEN_MAJOR)
+                ftt_kv_cache[{{ v_cache_offset() }}] =
+#else
+                ftt_kv_cache[{{ call.v.cache_offset | cppexpr }}] =
+#endif
+                    ftt::store_as(
+                        ftt_kv_cache,
+                        ftt::to_float(
+                            ftt_v_input[{{ call.v.input_offset | cppexpr }}]));
+            }
+        }
+{{ entry.parallel_loop_end() }}
+    }
+{# One owner publishes the cache position (the call's first token), and
+   advances the sequence length by the call's tokens only after the final
+   layer -- see the slot_mapping note in paged_attention_partial. A prefill
+   call's padded rows (valid_rows) are not tokens of the sequence: their K/V
+   rows after it are overwritten by the next call before any query reads them. #}
+    if (shard_index == 0 && ftt_thread == 0) {
+        auto *const ftt_slot_mapping = {{ call.slot_mapping | cppexpr }};
+        ftt_slot_mapping[0] =
+            ftt::store_index(ftt_slot_mapping, qkv_cache_position);
+        if ({{ call.advance_sequence | cppexpr }}) {
+            ftt_sequence_lengths[0] =
+                ftt::store_index(ftt_sequence_lengths, qkv_cache_position + ftt::hexagon::valid_rows({{ call.num_tokens }}LL));
+        }
+    }
+}
+
+

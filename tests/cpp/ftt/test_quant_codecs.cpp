@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <ftt/ftt_v2.h>
+#include <ftt/quant/packed_blocks.h>
 #include <cassert>
 
 using namespace ftt;
@@ -160,6 +161,20 @@ template <class Q8> static void roundtrip() {
     }
 }
 
+static void packed_signed_products() {
+    uint8_t weight[q8_0::block_bytes] = {0x00, 0x38};
+    uint8_t activation[q8_1::block_bytes] = {0x00, 0x40, 0x11, 0x22};
+    int expected = 0;
+    for (unsigned lane = 0; lane < q8_0::block_elements; ++lane) {
+        const int w = lane % 2 ? -128 : 127;
+        const int a = int(lane) - 16;
+        weight[2 + lane] = uint8_t(w);
+        activation[4 + lane] = uint8_t(a);
+        expected += w * a;
+    }
+    close(q8_packed_codec<q8_0, generic_arch>::dot_aligned<q8_1>(weight, activation), float(expected));
+}
+
 static void float_formats() {
     for (unsigned bits = 0; bits < 65536; ++bits) {
         const auto half = uint16_t(bits);
@@ -178,11 +193,35 @@ static void float_formats() {
     assert(__builtin_signbit(fp4_e2m1_to_f32(8)));
 }
 
+static void test_prepacked_q8() {
+    using Panel = ftt::quant::q8_split_panel<ftt::f16, 4, 2>;
+    Panel panel[1]{};
+    float weights[3 * 32]{};
+    weights[0] = 127.0f;
+    weights[2 * 32 + 16] = -254.0f;
+    weights[2 * 32 + 17] = -5.0f;
+    assert(ftt::quant::pack_dense_q8_tile(panel, weights, 32, 3));
+    assert(float(panel[0].scale[2]) == 2.0f);
+    assert(panel[0].qs[1][1][0][0] == -127);
+    assert(panel[0].qs[1][1][0][1] == -2);
+    assert(panel[0].scale[3].bits == 0);
+    uint8_t bytes[3 * 34];
+    ftt::quant::pack_dense_q8_tail(bytes, panel, 3, 1);
+    Panel restored{};
+    ftt::quant::pack_q8(restored, bytes, 34, 3);
+    assert(restored.scale[0].bits == panel[0].scale[0].bits);
+    assert(restored.scale[2].bits == panel[0].scale[2].bits);
+    assert(restored.qs[1][1][0][0] == panel[0].qs[1][1][0][0]);
+    assert(restored.qs[1][1][0][1] == panel[0].qs[1][1][0][1]);
+}
+
 extern "C" int main() {
+    test_prepacked_q8();
     ggml_blocks();
     portable_blocks();
     roundtrip<q8_0>();
     roundtrip<q8_1>();
+    packed_signed_products();
     float_formats();
     return 0;
 }

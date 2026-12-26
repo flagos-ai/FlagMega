@@ -1,0 +1,127 @@
+
+        static int ftt_dense;  // 0 unchecked, 1 dense, -1 not
+        if (!ftt_dense) {
+            bool ok = true;
+            for (ftt::dim_t local_offsets = 0; ok && local_offsets < {{ call.local_capacity }}LL; ++local_offsets)
+                ok = ({{ call.active | cppexpr }}) && ({{ call.lhs_read_active | default('True') | cppexpr }})
+{% if ftt_binary %}
+                    && ({{ call.rhs_read_active | default('True') | cppexpr }}) && ftt_rhs_at(local_offsets) == ftt_rhs_at(0) + local_offsets
+{% endif %}
+                    && ftt_lhs_at(local_offsets) == ftt_lhs_at(0) + local_offsets
+                    && ftt_out_at(local_offsets) == ftt_out_at(0) + local_offsets;
+            ftt_dense = ok ? 1 : -1;
+        }
+
+        if (ftt_dense > 0) {
+            const ftt::dim_t local_offsets = 0;
+            (void)local_offsets;
+            const auto *const ftt_lhs = ({{ call.lhs | cppexpr }}) + ftt_lhs_at(0);
+{% if ftt_binary %}
+            const auto *const ftt_rhs = ({{ call.rhs | cppexpr }}) + ftt_rhs_at(0);
+{% endif %}
+            auto *const ftt_result = ({{ call.result | cppexpr }}) + ftt_out_at(0);
+{% set ftt_lines = call.fusion_lines | default(()) | list %}
+{% set ftt_hvx_add = call.variant == "add" and not ftt_lines %}
+{% set ftt_hvx_mul = call.variant == "mul" and not ftt_lines %}
+{% set ftt_hvx_sigmoid = call.variant == "sigmoid" and not ftt_lines %}
+{% set ftt_hvx_silu = call.variant == "silu" and not ftt_lines %}
+{% set ftt_hvx_scale = call.variant == "scale" and not ftt_lines %}
+{% set ftt_hvx_gate = call.variant == "mul" and ftt_lines == ["pre_rhs_0 = (tl.sigmoid((rhs_value).to(tl.float32))).to(tl.float32)", "base_result = ((lhs_value * pre_rhs_0)).to(tl.float32)"] and call.fusion_value == "base_result" %}
+{% set ftt_hvx_any = ftt_hvx_add or ftt_hvx_mul or ftt_hvx_sigmoid or ftt_hvx_silu or ftt_hvx_scale or ftt_hvx_gate %}
+{% if ftt_hvx_any and call.local_capacity % 32 == 0 %}
+            if constexpr (std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_lhs)>>, float>
+{% if ftt_binary %}
+                          && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_rhs)>>, float>
+{% endif %}
+                          && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_result)>>, float>) {
+
+                // HVX, 32 lanes at a time.
+                ftt::hexagon::parallel_for({{ call.local_capacity // 32 }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
+                    // Operands into L2 ahead: 32 vectors (4 KB) per fetch, 64 vectors ahead.
+                    auto ftt_fetch = [&](ftt::dim_t from, ftt::dim_t end) {
+                        if (from >= end) return;
+                        const uint64_t bytes = uint64_t((end - from < 32 ? end - from : 32) * 128);
+                        Q6_l2fetch_AP(const_cast<float *>(ftt_lhs + 32 * from), (bytes << 32) | (bytes << 16) | 1u);
+{% if ftt_binary %}
+                        Q6_l2fetch_AP(const_cast<float *>(ftt_rhs + 32 * from), (bytes << 32) | (bytes << 16) | 1u);
+{% endif %}
+                    };
+                    ftt_fetch(ftt_begin, ftt_end);
+                    ftt_fetch(ftt_begin + 32, ftt_end);
+{% if ftt_hvx_add %}
+                    for (ftt::dim_t ftt_vector = ftt_begin; ftt_vector < ftt_end; ++ftt_vector) {
+                        if (((ftt_vector - ftt_begin) & 31) == 0) ftt_fetch(ftt_vector + 64, ftt_end);
+                        const HVX_Vector lhs = *reinterpret_cast<const HVX_UVector *>(ftt_lhs + 32 * ftt_vector);
+                        const HVX_Vector rhs = *reinterpret_cast<const HVX_UVector *>(ftt_rhs + 32 * ftt_vector);
+                        *reinterpret_cast<HVX_UVector *>(ftt_result + 32 * ftt_vector) = Q6_Vsf_vadd_VsfVsf(lhs, rhs);
+                    }
+{% elif ftt_hvx_mul %}
+                    for (ftt::dim_t ftt_vector = ftt_begin; ftt_vector < ftt_end; ++ftt_vector) {
+                        if (((ftt_vector - ftt_begin) & 31) == 0) ftt_fetch(ftt_vector + 64, ftt_end);
+                        const HVX_Vector lhs = *reinterpret_cast<const HVX_UVector *>(ftt_lhs + 32 * ftt_vector);
+                        const HVX_Vector rhs = *reinterpret_cast<const HVX_UVector *>(ftt_rhs + 32 * ftt_vector);
+                        *reinterpret_cast<HVX_UVector *>(ftt_result + 32 * ftt_vector) = Q6_Vsf_vmpy_VsfVsf(lhs, rhs);
+                    }
+{% elif ftt_hvx_scale %}
+                    const HVX_Vector ftt_sc = ftt::hexagon::hvx_f32(float({{ "%.9g" | format(call.scale) }}));
+                    for (ftt::dim_t ftt_vector = ftt_begin; ftt_vector < ftt_end; ++ftt_vector) {
+                        if (((ftt_vector - ftt_begin) & 31) == 0) ftt_fetch(ftt_vector + 64, ftt_end);
+                        const HVX_Vector lhs = *reinterpret_cast<const HVX_UVector *>(ftt_lhs + 32 * ftt_vector);
+                        *reinterpret_cast<HVX_UVector *>(ftt_result + 32 * ftt_vector) = Q6_Vsf_vmpy_VsfVsf(lhs, ftt_sc);
+                    }
+{% elif ftt_hvx_sigmoid %}
+                    for (ftt::dim_t ftt_vector = ftt_begin; ftt_vector < ftt_end; ftt_vector += 4) {
+                        if (((ftt_vector - ftt_begin) & 31) == 0) ftt_fetch(ftt_vector + 64, ftt_end);
+                        const int ftt_count = ftt_end - ftt_vector < 4 ? int(ftt_end - ftt_vector) : 4;
+                        HVX_Vector val[4];
+                        for (int i = 0; i < 4; ++i)
+                            val[i] = *reinterpret_cast<const HVX_UVector *>(ftt_lhs + 32 * (ftt_vector + (i < ftt_count ? i : 0)));
+                        ftt::hexagon::hvx_sigmoid_n(val);
+                        for (int i = 0; i < ftt_count; ++i)
+                            *reinterpret_cast<HVX_UVector *>(ftt_result + 32 * (ftt_vector + i)) = val[i];
+                    }
+{% elif ftt_hvx_silu %}
+                    for (ftt::dim_t ftt_vector = ftt_begin; ftt_vector < ftt_end; ftt_vector += 4) {
+                        if (((ftt_vector - ftt_begin) & 31) == 0) ftt_fetch(ftt_vector + 64, ftt_end);
+                        const int ftt_count = ftt_end - ftt_vector < 4 ? int(ftt_end - ftt_vector) : 4;
+                        HVX_Vector lhs[4], value[4];
+                        for (int i = 0; i < 4; ++i)
+                            lhs[i] = *reinterpret_cast<const HVX_UVector *>(ftt_lhs + 32 * (ftt_vector + (i < ftt_count ? i : 0)));
+                        ftt::hexagon::hvx_sigmoid_gate_n(value, lhs, lhs);
+                        for (int i = 0; i < ftt_count; ++i)
+                            *reinterpret_cast<HVX_UVector *>(ftt_result + 32 * (ftt_vector + i)) = value[i];
+                    }
+{% else %}
+                    // Four vectors at a time (independent chains; per lane hvx_silu's arithmetic).
+                    for (ftt::dim_t ftt_vector = ftt_begin; ftt_vector < ftt_end; ftt_vector += 4) {
+                        if (((ftt_vector - ftt_begin) & 31) == 0) ftt_fetch(ftt_vector + 64, ftt_end);
+                        const int ftt_count = ftt_end - ftt_vector < 4 ? int(ftt_end - ftt_vector) : 4;
+                        HVX_Vector lhs[4], rhs[4], value[4];
+                        for (int i = 0; i < 4; ++i) {
+                            const ftt::dim_t at = 32 * (ftt_vector + (i < ftt_count ? i : 0));
+                            lhs[i] = *reinterpret_cast<const HVX_UVector *>(ftt_lhs + at);
+                            rhs[i] = *reinterpret_cast<const HVX_UVector *>(ftt_rhs + at);
+                        }
+                        ftt::hexagon::hvx_sigmoid_gate_n(value, lhs, rhs);
+                        for (int i = 0; i < ftt_count; ++i)
+                            *reinterpret_cast<HVX_UVector *>(ftt_result + 32 * (ftt_vector + i)) = value[i];
+                    }
+{% endif %}
+                });
+                return;
+
+            }
+{% endif %}
+            ftt::hexagon::parallel_for({{ call.local_capacity }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
+                for (ftt::dim_t ftt_index = ftt_begin; ftt_index < ftt_end; ++ftt_index) {
+                    const float lhs_value = ftt::to_float(ftt_lhs[ftt_index]);
+{% if ftt_binary %}
+                    const float rhs_value = ftt::to_float(ftt_rhs[ftt_index]);
+{% endif %}
+{{ elementwise_value(call) | indent(12) }}
+                    ftt_result[ftt_index] = ftt::store_as(ftt_result, ftt_value);
+                }
+            });
+            return;
+        }
+    }

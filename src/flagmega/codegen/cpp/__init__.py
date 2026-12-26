@@ -19,7 +19,6 @@ from flagmega.codegen.cpp.build import (
 from flagmega.codegen.cpp.expressions import cpp_scalar_type, translate
 from flagmega.codegen.cpp.package import render_cpp_package_artifact
 from flagmega.codegen.cpp.renderer import (
-    CPP_BLOCK_THREADS,
     CPP_PACKAGE_DESCRIPTOR_SCHEMA,
     CPP_RENDERER_VERSION,
     CppCodegenConfig,
@@ -33,7 +32,6 @@ from flagmega.codegen.cpp.templates import (
 )
 
 __all__ = [
-    "CPP_BLOCK_THREADS",
     "CPP_PACKAGE_DESCRIPTOR_SCHEMA",
     "CPP_RENDERER_VERSION",
     "CppCodegenConfig",

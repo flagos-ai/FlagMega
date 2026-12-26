@@ -1,0 +1,60 @@
+        {
+    auto *const qkv_sme_buf =
+        reinterpret_cast<ftt::bfloat16_t (*)[{{ sme_slots }}][512 + {{ sme_pad }}]>(
+            _ftt_sme_arena);
+    const ftt::dim_t qkv_sme_warp = ftt_thread / {{ warp_size }}LL;
+    const ftt::dim_t qkv_sme_lane = ftt_thread % {{ warp_size }}LL;
+    const ftt::dim_t qkv_sme_goff = qkv_sme_warp / {{ qkv_tiles }}LL;
+    const ftt::dim_t qkv_sme_tile = qkv_sme_warp % {{ qkv_tiles }}LL;
+{# Base of this warp's tile: the call's own address formula at (n, k) = the
+   tile's first element, group 0. The owner term must be included or every CTA
+   reads shard 0. #}
+    const ftt::dim_t qkv_sme_base =
+        shard_index * {{ call.weight_owner_stride }}LL
+        + ({{ output.weight_group_start }}LL
+           + (qkv_sme_tile * 512LL / {{ call.k_lane }}LL) / {{ call.n_lane }}LL)
+            * {{ call.weight_n_group_stride }}LL;
+    const auto qkv_sme_source = ftt::arch::sme_source_for(
+        &ftt_weight[qkv_sme_base], 64);
+    const ftt::dim_t qkv_sme_run = qkv_sme_lane * {{ chunk }}LL;
+    const ftt::dim_t qkv_sme_elem = qkv_sme_tile * 512LL + qkv_sme_run;
+    const ftt::dim_t qkv_sme_n = qkv_sme_elem / {{ call.k_lane }}LL;
+    const ftt::dim_t qkv_sme_k_in = qkv_sme_elem % {{ call.k_lane }}LL;
+    float qkv_sme_acc = 0.0f;
+    const ftt::bfloat16_t *qkv_sme_act;
+    {
+        const ftt::dim_t qkv_local_k_offsets =
+            qkv_sme_goff * {{ call.k_lane }}LL + qkv_sme_k_in;
+        qkv_sme_act = &ftt_source[{{ call.source_offset | cppexpr }}];
+    }
+{% with sme_issuer_lane="qkv_sme_lane", sme_buffer="qkv_sme_buf", sme_warp="qkv_sme_warp",
+        sme_goff="qkv_sme_goff", sme_groups=groups, sme_concurrency=qkv_gconc, sme_lane=call.k_lane,
+        sme_stride=(call.weight_k_group_stride|string) + "LL", sme_act="qkv_sme_act",
+        sme_run="qkv_sme_run", sme_projections=1,
+        sme_sources=["qkv_sme_source"], sme_accumulators=["qkv_sme_acc"] %}
+{% include "kernels/_shared/_sme_batches.cpp.jinja" %}
+{% endwith %}
+{# Fold the `k_lane / chunk` lanes sharing an N inside the warp, then the
+   `qkv_gconc` warps holding the other concurrent groups of that N. #}
+    qkv_sme_acc = ftt::arch::lane_group_reduce_sum<
+        {{ call.k_lane // chunk }}>(qkv_sme_acc);
+{# Weights are dead; reuse the first slot per warp for reduction partials. #}
+    if (qkv_sme_k_in == 0) {
+        reinterpret_cast<float *>(&qkv_sme_buf[qkv_sme_warp][0][0])[qkv_sme_run / {{ call.k_lane }}LL] =
+            qkv_sme_acc;
+    }
+    ftt::arch::cta_sync();
+    for (ftt::dim_t qkv_out = ftt_thread;
+         qkv_out < {{ output.local_n_capacity }}LL; qkv_out += ftt_threads) {
+        const ftt::dim_t qkv_local_n_offsets = qkv_out;
+        if (!({{ output.active | cppexpr }})) {
+            continue;
+        }
+        float qkv_accumulator = 0.0f;
+        FTT_UNROLL
+        for (int qkv_gi = 0; qkv_gi < {{ qkv_gconc }}; ++qkv_gi) {
+            const ftt::dim_t qkv_w = qkv_gi * {{ qkv_tiles }}LL
+                + (qkv_out * {{ call.k_lane }}LL) / 512LL;
+            qkv_accumulator += reinterpret_cast<float *>(&qkv_sme_buf[qkv_w][0][0])[
+                (qkv_out * {{ call.k_lane }}LL % 512LL) / {{ call.k_lane }}LL];
+        }

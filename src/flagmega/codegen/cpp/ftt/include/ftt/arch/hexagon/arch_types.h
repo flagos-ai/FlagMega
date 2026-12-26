@@ -20,8 +20,10 @@
 #include <math.h>
 #define __shared__
 #define __device__
+#if defined(__hexagon__)
 static inline float __sinf(float x) { return sinf(x); }
 static inline float __cosf(float x) { return cosf(x); }
+#endif
 
 namespace ftt {
 namespace arch {

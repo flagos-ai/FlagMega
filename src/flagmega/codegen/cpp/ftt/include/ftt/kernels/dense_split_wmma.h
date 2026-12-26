@@ -7,13 +7,14 @@
 #pragma once
 
 #include "../ftt.h"
+#include "../arch/amd/ukernels.h"
 #include <hip/hip_fp16.h>
 
 namespace ftt::dense_split_wmma {
 
 typedef int v4i __attribute__((ext_vector_type(4)));
-typedef _Float16 half16 __attribute__((ext_vector_type(16)));
-typedef float float8 __attribute__((ext_vector_type(8)));
+using arch::rdna::half16;
+using arch::rdna::float8;
 constexpr int kRows = 64, kColumns = 32, kDepth = 64, kStride = kDepth + 8;
 
 struct Shared {
@@ -21,18 +22,10 @@ struct Shared {
     alignas(16) _Float16 weight[kColumns][kStride];
 };
 
-FTT_DEVICE_INLINE float8 wmma(half16 a, half16 b, float8 c) {
-#if defined(__HIP_DEVICE_COMPILE__)
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) \
-    || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__)
-    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
-#else
-#error "ftt::dense_split_wmma requires an AMD gfx11 (RDNA 3 / 3.5) target with WMMA support"
+#if defined(FTT_DEVICE_PASS) && !defined(FTT_AMD_RDNA3_WMMA)
+#error "This kernel needs an AMD gfx11 target with wave32 WMMA support."
 #endif
-#else
-    return c;
-#endif
-}
+using arch::rdna::wmma_f16;
 
 template <class T>
 FTT_DEVICE_INLINE v4i load_eight_f16(const T *src) {
@@ -84,7 +77,7 @@ FTT_DEVICE void tile(const In *__restrict__ A, long long lda, const Weight *__re
         for (int kk = 0; kk < kDepth; kk += 16) {
             const half16 x = *reinterpret_cast<const half16 *>(&shared.input[rows + r][kk]);
             const half16 y = *reinterpret_cast<const half16 *>(&shared.weight[columns + r][kk]);
-            acc = wmma(x, y, acc);
+            acc = wmma_f16(x, y, acc);
         }
         if (k + kDepth < K) __syncthreads();
     }

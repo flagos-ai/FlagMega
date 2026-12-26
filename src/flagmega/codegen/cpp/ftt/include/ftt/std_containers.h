@@ -4,6 +4,7 @@
 #pragma once
 #include "compiler_defs.h"
 #include <stddef.h>
+#include <type_traits>
 
 namespace ftt {
 
@@ -39,6 +40,8 @@ inline constexpr size_t dynamic_extent = size_t(-1);
 template <class T, size_t Extent = dynamic_extent> class span {
   public:
     using element_type = T;
+    FTT_HOST_DEVICE constexpr T &front() const noexcept { return data_[0]; }
+    FTT_HOST_DEVICE constexpr bool empty() const noexcept { return size() == 0; }
     FTT_HOST_DEVICE constexpr span() noexcept {}
     FTT_HOST_DEVICE constexpr explicit span(T *data) noexcept : data_(data) {}
     FTT_HOST_DEVICE constexpr span(T *data, size_t size) noexcept : data_(data) {
@@ -58,8 +61,19 @@ template <class T, size_t Extent = dynamic_extent> class span {
 template <class T> class span<T, dynamic_extent> {
   public:
     using element_type = T;
+    FTT_HOST_DEVICE constexpr T &front() const noexcept { return data_[0]; }
+    FTT_HOST_DEVICE constexpr bool empty() const noexcept { return size() == 0; }
     FTT_HOST_DEVICE constexpr span() noexcept {}
     FTT_HOST_DEVICE constexpr span(T *data, size_t size) noexcept : data_(data), size_(size) {}
+    template<class U, size_t Extent, std::enable_if_t<std::is_convertible_v<U (*)[], T (*)[]>, int> = 0>
+    FTT_HOST_DEVICE constexpr span(span<U, Extent> other) noexcept : span(other.data(), other.size()) {}
+    FTT_HOST_DEVICE constexpr span first(size_t count) const noexcept { return subspan(0, count); }
+    FTT_HOST_DEVICE constexpr span subspan(size_t offset, size_t count = dynamic_extent) const noexcept {
+        detail::require(offset <= size_);
+        if (count == dynamic_extent) count = size_ - offset;
+        detail::require(count <= size_ - offset);
+        return {offset == 0 ? data_ : data_ + offset, count};
+    }
     FTT_HOST_DEVICE constexpr T *data() const noexcept { return data_; }
     FTT_HOST_DEVICE constexpr size_t size() const noexcept { return size_; }
     FTT_HOST_DEVICE constexpr size_t size_bytes() const noexcept { return size_ * sizeof(T); }

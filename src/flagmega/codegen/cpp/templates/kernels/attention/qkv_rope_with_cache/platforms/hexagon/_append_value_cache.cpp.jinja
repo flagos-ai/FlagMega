@@ -1,0 +1,90 @@
+        // Hexagon (when the dense path did not run): the (token, head) rows over the worker pool.
+        if (!ftt_{{ prefix }}_done) ftt::hexagon::parallel_for({{ head.outer_capacity }}LL, [&](ftt::dim_t ftt_outer_begin, ftt::dim_t ftt_outer_end) {
+        for (ftt::dim_t {{ prefix }}_outer_index = ftt_outer_begin;
+             {{ prefix }}_outer_index < ftt_outer_end;
+             ++{{ prefix }}_outer_index) {
+            if (!(({{ head.compute_active | cppexpr }})
+                  && ({{ head.stats_active | cppexpr }}))) {
+                continue;
+            }
+{% if head.use_mean %}
+            const float {{ prefix }}_mean_sum = ftt::to_float(
+                ftt_{{ prefix }}_stats[{{ head.stats_sum_offset | cppexpr }}]);
+{% endif %}
+            const float {{ prefix }}_square_sum = ftt::to_float(
+                ftt_{{ prefix }}_stats[
+                    {{ head.stats_square_sum_offset | cppexpr }}]);
+{% if head.use_mean %}
+            const float {{ prefix }}_mean =
+                {{ prefix }}_mean_sum / {{ head.normalization_size }}.0f;
+            const float {{ prefix }}_variance =
+                {{ prefix }}_square_sum / {{ head.normalization_size }}.0f
+                - {{ prefix }}_mean * {{ prefix }}_mean;
+{% else %}
+            const float {{ prefix }}_mean = 0.0f;
+            const float {{ prefix }}_variance =
+                {{ prefix }}_square_sum / {{ head.normalization_size }}.0f;
+{% endif %}
+            const float {{ prefix }}_inverse = ftt::rsqrt(
+                ftt::max({{ prefix }}_variance, 0.0f) + {{ head.epsilon }}f);
+{{ entry.strided_loop(prefix ~ "_element_offsets", head.apply_capacity) }} {
+                if (!(({{ head.apply_active | cppexpr }})
+                      && ({{ head.compute_active | cppexpr }}))) {
+                    continue;
+                }
+                const float {{ prefix }}_value = ftt::to_float(
+                    ftt_{{ prefix }}_input[{{ head.input_offset | cppexpr }}]);
+                const float {{ prefix }}_partner = ftt::to_float(
+                    ftt_{{ prefix }}_input[{{ head.partner_offset | cppexpr }}]);
+                const float {{ prefix }}_scale_value = ftt::to_float(
+                    ftt_{{ prefix }}_scale[{{ head.scale_offset | cppexpr }}]);
+                const float {{ prefix }}_bias_value = ftt::to_float(
+                    ftt_{{ prefix }}_bias[{{ head.bias_offset | cppexpr }}]);
+                const float {{ prefix }}_partner_scale = ftt::to_float(
+                    ftt_{{ prefix }}_scale[
+                        {{ head.partner_scale_offset | cppexpr }}]);
+                const float {{ prefix }}_partner_bias = ftt::to_float(
+                    ftt_{{ prefix }}_bias[
+                        {{ head.partner_bias_offset | cppexpr }}]);
+                float {{ prefix }}_unit =
+                    ({{ prefix }}_value - {{ prefix }}_mean)
+                    * {{ prefix }}_inverse;
+                float {{ prefix }}_partner_unit =
+                    ({{ prefix }}_partner - {{ prefix }}_mean)
+                    * {{ prefix }}_inverse;
+{% if head.round_before_scale %}
+                {{ prefix }}_unit = ftt::to_float(ftt::store_as(
+                    ftt_{{ prefix }}_input, {{ prefix }}_unit));
+                {{ prefix }}_partner_unit = ftt::to_float(ftt::store_as(
+                    ftt_{{ prefix }}_input, {{ prefix }}_partner_unit));
+{% endif %}
+                const float {{ prefix }}_normalized =
+                    ftt::to_float(ftt::store_as(
+                        ftt_{{ prefix }}_input,
+                        {{ prefix }}_unit * {{ prefix }}_scale_value
+                            + {{ prefix }}_bias_value));
+                const float {{ prefix }}_partner_normalized =
+                    ftt::to_float(ftt::store_as(
+                        ftt_{{ prefix }}_input,
+                        {{ prefix }}_partner_unit * {{ prefix }}_partner_scale
+                            + {{ prefix }}_partner_bias));
+                const ftt::dim_t {{ prefix }}_dimension =
+                    {{ head.dimension | cppexpr }};
+                const bool {{ prefix }}_rotary =
+                    {{ prefix }}_dimension
+                    < {{ head.rotary_dim | default(head.head_dim) }}LL;
+                const float {{ prefix }}_rotated =
+                    ({{ prefix }}_dimension
+                     < {{ head.rotary_dim | default(head.head_dim) }}LL / 2LL)
+                        ? -{{ prefix }}_partner_normalized
+                        : {{ prefix }}_partner_normalized;
+                const float {{ prefix }}_cosine_value =
+                    {{ prefix }}_rotary
+                        ? ftt::to_float(ftt_{{ prefix }}_cosine[
+                              {{ head.cosine_offset | cppexpr }}])
+                        : 0.0f;
+                const float {{ prefix }}_sine_value =
+                    {{ prefix }}_rotary
+                        ? ftt::to_float(ftt_{{ prefix }}_sine[
+                              {{ head.sine_offset | cppexpr }}])
+                        : 0.0f;

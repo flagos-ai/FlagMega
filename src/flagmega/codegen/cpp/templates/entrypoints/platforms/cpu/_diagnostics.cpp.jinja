@@ -1,0 +1,34 @@
+{% if cpu_attention_diagnostic %}
+extern "C" void *flagmega_attention_diagnostic_data() {
+    return _ftt_attention_diagnostic;
+}
+
+extern "C" unsigned long long flagmega_attention_diagnostic_size() {
+    return {{ cpu_attention_diagnostic.capacity }}ULL;
+}
+
+extern "C" void *flagmega_after_attention_diagnostic_data() {
+    return _ftt_after_attention_diagnostic;
+}
+
+extern "C" unsigned long long flagmega_after_attention_diagnostic_size() {
+    return {{ cpu_attention_diagnostic.capacity }}ULL;
+}
+
+extern "C" void *flagmega_post_norm_diagnostic_data() {
+    return _ftt_post_norm_diagnostic;
+}
+
+extern "C" unsigned long long flagmega_post_norm_diagnostic_size() {
+    return {{ cpu_attention_diagnostic.capacity }}ULL;
+}
+
+extern "C" void *flagmega_gate_up_diagnostic_data() {
+    return _ftt_gate_up_diagnostic;
+}
+
+extern "C" unsigned long long flagmega_gate_up_diagnostic_size() {
+    return {{ cpu_attention_diagnostic.gate_up_capacity }}ULL;
+}
+{% endif %}
+

@@ -23,13 +23,10 @@ from flagmega.codegen.cpp.platforms.amd.package import (
 from flagmega.codegen.cpp.platforms.amd.package import (
     configure_amd_entry as configure_amd_entry,
 )
-from flagmega.codegen.cpp.platforms.amd.package import (
-    configure_amd_package as configure_amd_package,
-)
-from flagmega.codegen.cpp.platforms.amd.package import (
+from flagmega.codegen.cpp.platforms.amd.source import (
     fold_layer_calls as fold_layer_calls,
 )
-from flagmega.codegen.cpp.platforms.amd.package import (
+from flagmega.codegen.cpp.platforms.amd.source import (
     share_kernel_bodies as share_kernel_bodies,
 )
 
@@ -41,7 +38,6 @@ __all__ = [
     "SPLIT_QUANTIZATION_ROWS",
     "amd_compute_capability",
     "configure_amd_entry",
-    "configure_amd_package",
     "fold_layer_calls",
     "share_kernel_bodies",
 ]

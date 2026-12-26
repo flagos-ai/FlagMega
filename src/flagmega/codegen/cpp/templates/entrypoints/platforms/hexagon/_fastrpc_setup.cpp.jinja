@@ -1,0 +1,81 @@
+// Hexagon: the entry runs on the calling DSP thread; there is no stream.
+extern "C" int flagmega_launch(void **arguments, void *stream) {
+    (void)stream;
+    if (arguments == nullptr) {
+        return -1;
+    }
+{% if grid[0] * grid[1] * grid[2] != 1 %}
+#error "The Hexagon entry runs one participant; the plan asked for a larger grid."
+{% endif %}
+    {{ symbol }}(
+{% for argument in signature_arguments %}
+        reinterpret_cast<{{ argument_types[argument].type }} *>(arguments[{{ loop.index0 }}]){{ "," if not loop.last }}
+{% endfor %}
+    );
+    return 0;
+}
+
+#if defined(FTT_HEXAGON_FASTRPC)
+// FastRPC entry used by the device runtime (hexagon_buffer_runner transport).
+// Request: u32 count, then count x {i32 dmabuf fd, u32 0, u64 byte offset}; a
+// negative fd is a null argument. Every fd is mapped into this session by the
+// AP side (fastrpc_mmap) and resolved here with HAP_mmap_get. Reply: i32
+// flagmega_launch status, u32 0, u64 entry microseconds.
+#include "HAP_mem.h"
+#include "HAP_perf.h"
+#include "qurt_memory.h"
+#include <ftt/arch/hexagon/host_api.h>
+#include "HAP_power.h"
+#if defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
+#include "HAP_dcvs.h"
+#endif
+// Decode streams the weights once per token: run the DSP core and its bus at
+// their maximum corners with sleep disabled for the life of the session (as
+// the bandwidth measurements did), voted once on the first launch.
+#if defined(FTT_HEXAGON_LIBRARY_POWER_VOTE)
+// One power client for the whole DSP library (the op library: ~150 programs).
+// A client per program made the cDSP refuse the apptype request of every
+// program after about the 90th (HAP_power_set fails: launch status 93).
+extern "C" __attribute__((weak)) unsigned ftt_hexagon_power_client = 0;
+extern "C" __attribute__((weak)) int ftt_hexagon_power_voted = 0;
+#endif
+static int _ftt_hexagon_power_vote() {
+#if defined(FTT_HEXAGON_LIBRARY_POWER_VOTE)
+    unsigned &client = ftt_hexagon_power_client;
+    int &voted = ftt_hexagon_power_voted;
+#else
+    static unsigned client;
+    static int voted;
+#endif
+    if (voted) return 0;
+    HAP_power_request_t request;
+    __builtin_memset(&request, 0, sizeof(request));
+    request.type = HAP_power_set_apptype;
+    request.apptype = HAP_POWER_COMPUTE_CLIENT_CLASS;
+    if (HAP_power_set(&client, &request)) return 93;
+    __builtin_memset(&request, 0, sizeof(request));
+    request.type = HAP_power_set_DCVS_v3;
+    request.dcvs_v3.set_dcvs_enable = TRUE;
+    request.dcvs_v3.dcvs_enable = FALSE;
+    request.dcvs_v3.set_bus_params = TRUE;
+    request.dcvs_v3.bus_params.min_corner = HAP_DCVS_VCORNER_MAX;
+    request.dcvs_v3.bus_params.max_corner = HAP_DCVS_VCORNER_MAX;
+    request.dcvs_v3.bus_params.target_corner = HAP_DCVS_VCORNER_MAX;
+    request.dcvs_v3.set_core_params = TRUE;
+    request.dcvs_v3.core_params.min_corner = HAP_DCVS_VCORNER_MAX;
+    request.dcvs_v3.core_params.max_corner = HAP_DCVS_VCORNER_MAX;
+    request.dcvs_v3.core_params.target_corner = HAP_DCVS_VCORNER_MAX;
+    request.dcvs_v3.set_sleep_disable = TRUE;
+    request.dcvs_v3.sleep_disable = TRUE;
+#if defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
+    HAP_set_dcvs_v3_protected_bus_corners(&request, 1);
+    HAP_set_ddr_perf_mode(&request, 1);
+#endif
+    if (HAP_power_set(&client, &request)) return 94;
+    __builtin_memset(&request, 0, sizeof(request));
+    request.type = HAP_power_set_HVX;
+    request.hvx.power_up = TRUE;
+    HAP_power_set(&client, &request);
+    voted = 1;
+    return 0;
+}

@@ -5,6 +5,17 @@
 #include "../tensor_ops.h"
 
 namespace ftt::ukernels {
+template <class Arch> struct u_affine_norm_row {
+    template <dim_t Width, class Src, class Scale, class Bias, class Res>
+    FTT_HOST_DEVICE static void apply(const Src *source, const Scale *scale, const Bias *bias,
+                                      Res *result, float mean, float inverse_std) {
+        for (dim_t col = 0; col < Width; ++col) {
+            const float normalized = (float(source[col]) - mean) * inverse_std;
+            result[col] = static_cast<Res>(normalized * float(scale[col]) + float(bias[col]));
+        }
+    }
+};
+
 template <class In, class T, class Combine>
 FTT_HOST_DEVICE constexpr T u_reduce(const In &input, T seed, Combine &&combine) {
     apply(input.shape(), [&](const auto &i) { seed = combine(seed, input(i)); });

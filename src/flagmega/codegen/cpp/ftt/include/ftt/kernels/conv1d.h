@@ -6,6 +6,36 @@
 #include "../post_ops.h"
 
 namespace ftt::kernels {
+// One channel's causal step. Strides allow the same update for a
+// channel-major history and for a history interleaved across channels.
+template <dim_t History, dim_t Taps, dim_t Dilation, bool CurrentFirst, bool RoundProducts,
+          class State, class Weight, class Read, class WriteState, class Round>
+FTT_HOST_DEVICE float causal_conv1d_step(float sample, State *history, dim_t history_stride,
+                                       const Weight *weight, dim_t weight_stride,
+                                       Read read, WriteState write_state, Round round) {
+    static_assert(Taps > 0 && History >= 0 && Dilation > 0);
+    static_assert(Taps == 1 || (Taps - 2) * Dilation < History);
+    auto accumulate = [&](float value, float coefficient, float sum) {
+        if constexpr (RoundProducts) return sum + round(value * coefficient);
+        else return __builtin_fmaf(value, coefficient, sum);
+    };
+    const float last = read(weight[(Taps - 1) * weight_stride]);
+    float sum = 0.0f;
+    if constexpr (CurrentFirst) {
+        sum = sample * last;
+        if constexpr (RoundProducts) sum = round(sum);
+    }
+    for (dim_t tap = 0; tap < Taps - 1; ++tap) {
+        sum = accumulate(read(history[tap * Dilation * history_stride]), read(weight[tap * weight_stride]), sum);
+    }
+    for (dim_t slot = 1; slot < History; ++slot) {
+        history[(slot - 1) * history_stride] = history[slot * history_stride];
+    }
+    if constexpr (History > 0) history[(History - 1) * history_stride] = write_state(sample);
+    if constexpr (!CurrentFirst) sum = accumulate(sample, last, sum);
+    return sum;
+}
+
 // Depthwise causal convolution. Taps are oldest to newest. History consists
 // of the previous K-1 samples per channel, also in chronological order.
 template <class Arch, class In, class Weight, class State, class Out, class Post = identity_post_op>

@@ -1,7 +1,10 @@
-// flagmega-kernel: greedy_sample/distributed_argmax platform=generic
 {# Greedy token selection: each owner's argmax over its vocabulary shard, then
    a merge across owners. Two phases split by a grid barrier, because the
    merge reads every owner's partial. #}
+{% if hexagon | default(false) %}
+#include <ftt/kernels/reduce_softmax.h>
+#include <ftt/arch/hexagon/ukernels_hvx.h>
+{% endif %}
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% if render_calls is defined %}
 {% for call in render_calls %}
@@ -30,6 +33,20 @@ static FTT_DEVICE void {{ call.symbol }}__partials({{ entry.device_signature(cal
          batch_local < {{ call.batch_capacity }}LL; ++batch_local) {
         float greedy_best = -__builtin_inff();
         ftt::dim_t greedy_index = {{ call.vocab_size }}LL;
+{% if hexagon | default(false) %}
+        // Hexagon: one dense FP32 row on HVX (the same argmax_combine result).
+        static ftt::kernels::dense_argmax_layout ftt_layout;
+        const bool ftt_hvx_argmax = ftt::kernels::try_argmax_dense<ftt::arch::current, {{ call.local_capacity }}, ftt::hexagon::pool_parts>(
+            [&](ftt::dim_t vocab_offsets) -> bool { return {{ call.active | cppexpr }}; },
+            [&](ftt::dim_t vocab_offsets) { return &ftt_logits[{{ call.logits_offset | cppexpr }}]; },
+            [&](ftt::dim_t vocab_offsets) { return {{ call.logical_index | cppexpr }}; },
+            greedy_best, greedy_index, [&](auto dispatch) {
+                ftt::hexagon::parallel_parts([](void *job, unsigned part, unsigned) {
+                    (*static_cast<decltype(dispatch) *>(job))(static_cast<int>(part));
+                }, &dispatch);
+            }, ftt_layout);
+        if (!ftt_hvx_argmax)
+{% endif %}
 {{ entry.strided_loop("vocab_offsets", call.local_capacity) }} {
             if (!({{ call.active | cppexpr }})) {
                 continue;

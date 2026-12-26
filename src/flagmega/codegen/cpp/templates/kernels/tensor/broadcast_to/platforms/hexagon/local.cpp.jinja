@@ -1,7 +1,6 @@
 // flagmega-kernel: broadcast_to/local platform=hexagon
-#include <ftt/arch/hexagon/pool.h>
-#include <ftt/arch/hexagon/math_hvx.h>
-#include <ftt/arch/hexagon/hc_fusion.h>
+#include <ftt/arch/hexagon/runtime.h>
+#include <ftt/arch/hexagon/vector_ops.h>
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% if render_calls is defined %}
 {% for call in render_calls %}
@@ -16,13 +15,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     if constexpr (std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_source)>>, float>
                   && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_result)>>, float>) {
         constexpr ftt::dim_t ftt_N = {{ call.capacity }}LL;
-{% if call.hexagon_layout | default(none) %}
-        // Planned (hexagon_kernel_plan.py): 1 block-splat, 2 tile-repeat.
-        constexpr int ftt_bmode = {{ call.hexagon_layout.mode }};
-        constexpr ftt::dim_t ftt_src_base = {{ call.hexagon_layout.source }}LL, ftt_dst_base = {{ call.hexagon_layout.result }}LL;
-        constexpr ftt::dim_t ftt_width = {{ call.hexagon_layout.width }}LL, ftt_rep = {{ call.hexagon_layout.repeats }}LL;
-        constexpr ftt::dim_t ftt_src_stride = {{ call.hexagon_layout.stride }}LL;
-{% else %}
+
         static int ftt_bmode;  // 0 unchecked, 1 block-splat, 2 tile-repeat, -1 fallback
         static ftt::dim_t ftt_src_base, ftt_dst_base, ftt_width, ftt_rep, ftt_src_stride;
         if (!ftt_bmode) {
@@ -80,18 +73,12 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
             }
             ftt_bmode = mode;
         }
-{% endif %}
+
         if (ftt_bmode == 1) {
             const float *const src = ftt_source + ftt_src_base;
             float *const dst = ftt_result + ftt_dst_base;
             const ftt::dim_t S = ftt_width, nb = ftt_N / S, nv = S / 32LL;
-{% if call.hc_defer_inj_m1 | default(false) %}
-            if (nb <= ftt::hexagon::hc_max_inj_vals) {
-                memcpy(ftt::hexagon::g_hc_inj_vals, src, size_t(nb) * sizeof(float));
-                ftt::hexagon::g_hc_m1 = {dst, nb, S, ftt_N};
-                return;
-            }
-{% endif %}
+
             ftt::hexagon::parallel_for(nb, [&](ftt::dim_t b0, ftt::dim_t b1) {
                 for (ftt::dim_t b = b0; b < b1; ++b) {
                     const HVX_Vector sv = ftt::hexagon::hvx_f32(src[b]);
@@ -100,27 +87,14 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
                         *reinterpret_cast<HVX_UVector *>(out + v * 32LL) = sv;
                 }
             });
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-            ftt::hexagon::hmx_w8a8::ddr_bypass_drop_overlap(dst, uint64_t(ftt_N) * sizeof(float));
-#endif
             return;
         }
         if (ftt_bmode == 2) {
             const float *const src = ftt_source + ftt_src_base;
             float *const dst = ftt_result + ftt_dst_base;
             const ftt::dim_t W = ftt_width, nb = ftt_N / W, nv = W / 32LL, R = ftt_rep, st = ftt_src_stride;
-{% if call.hc_defer_to_mul | default(false) %}
-            if (st == 0LL) {
-                ftt::hexagon::g_hc_bcast_mul = {dst, src, W, ftt_N};
-                return;
-            }
-{% endif %}
-{% if call.hc_defer_inj_m2 | default(false) %}
-            if (st == W || ftt_N == R * W) {
-                ftt::hexagon::g_hc_m2 = {dst, src, W, R, st, ftt_N};
-                return;
-            }
-{% endif %}
+
+
             ftt::hexagon::parallel_for(nb, [&](ftt::dim_t b0, ftt::dim_t b1) {
                 const uint64_t w_bytes = uint64_t(W) * 4ull;
                 for (ftt::dim_t b = b0; b < b1; ++b) {
@@ -141,9 +115,6 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
                         *reinterpret_cast<HVX_UVector *>(out + v * 32LL) = *reinterpret_cast<const HVX_UVector *>(in + v * 32LL);
                 }
             });
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-            ftt::hexagon::hmx_w8a8::ddr_bypass_drop_overlap(dst, uint64_t(ftt_N) * sizeof(float));
-#endif
             return;
         }
     }
@@ -161,9 +132,6 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
         ftt_result[{{ call.result_offset | cppexpr }}] = ftt::store_as(ftt_result, ftt_value);
     }
 {{ entry.parallel_loop_end() }}
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-    ftt::hexagon::hmx_w8a8::ddr_bypass_drop_overlap(ftt_result, uint64_t({{ call.capacity }}LL) * sizeof(*ftt_result));
-#endif
 }
 {% endif %}
 {% endfor %}

@@ -7,8 +7,8 @@
 // (code - 8) * scale (one FP16 rounding), and products accumulate in FP32
 // (activation_quantization = fp16_operands).
 #pragma once
-
 #include "../ftt.h"
+#include "../arch/amd/ukernels.h"
 #include <hip/hip_fp16.h>
 
 #if defined(__HIP_DEVICE_COMPILE__)
@@ -23,8 +23,8 @@
 namespace ftt::q4_0x8_wmma {
 
 typedef int v4i __attribute__((ext_vector_type(4)));
-typedef _Float16 half16 __attribute__((ext_vector_type(16)));
-typedef float float8 __attribute__((ext_vector_type(8)));
+using arch::rdna::half16;
+using arch::rdna::float8;
 
 constexpr int kBlockM = 128, kBlockN = 128, kBlockK = 64, kThreads = 256;
 constexpr int kStride = kBlockK + 8;  // 144 B rows: 16 B aligned, no bank conflict on the half16 reads
@@ -229,8 +229,8 @@ FTT_DEVICE_INLINE void dense_tile(const In *__restrict__ A, long long lda, const
             FTT_UNROLL
             for (int j = 0; j < TN; ++j) {
                 const half16 b = *reinterpret_cast<const half16 *>(sB + (wx * WN + j * 16 + lane_r) * kStride + kk);
-                acc[0][j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a0, b, acc[0][j]);
-                acc[1][j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a1, b, acc[1][j]);
+                acc[0][j] = arch::rdna::wmma_f16(a0, b, acc[0][j]);
+                acc[1][j] = arch::rdna::wmma_f16(a1, b, acc[1][j]);
             }
         }
         if (kt + 1 < k_tiles) __syncthreads();
@@ -311,11 +311,11 @@ FTT_DEVICE_INLINE void narrow_tile(const In *__restrict__ A, long long lda, cons
             FTT_UNROLL
             for (int j = 0; j < 4; ++j) {
                 const half16 b = *reinterpret_cast<const half16 *>(sB + (wx * 64 + j * 16 + lane_r) * kStride + kk);
-                acc[j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, acc[j]);
+                acc[j] = arch::rdna::wmma_f16(a, b, acc[j]);
             }
             if (wx == 0) {
                 const half16 b = *reinterpret_cast<const half16 *>(sB + (256 + lane_r) * kStride + kk);
-                acc_extra = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, acc_extra);
+                acc_extra = arch::rdna::wmma_f16(a, b, acc_extra);
             }
         }
         if (kt + 1 < k_tiles) __syncthreads();
@@ -389,8 +389,8 @@ FTT_DEVICE void up_collapse_tile(const Head *__restrict__ head, int rank, const 
             for (int j = 0; j < 2; ++j) {
                 const half16 b0 = *reinterpret_cast<const half16 *>(sB0 + (wx * 32 + j * 16 + lane_r) * kStride + kk);
                 const half16 b1 = *reinterpret_cast<const half16 *>(sB1 + (wx * 32 + j * 16 + lane_r) * kStride + kk);
-                acc[0][j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b0, acc[0][j]);
-                acc[1][j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b1, acc[1][j]);
+                acc[0][j] = arch::rdna::wmma_f16(a, b0, acc[0][j]);
+                acc[1][j] = arch::rdna::wmma_f16(a, b1, acc[1][j]);
             }
         }
         __syncthreads();
@@ -407,8 +407,8 @@ FTT_DEVICE void up_collapse_tile(const Head *__restrict__ head, int rank, const 
             for (int j = 0; j < 2; ++j) {
                 const half16 b0 = *reinterpret_cast<const half16 *>(sB0 + (wx * 32 + j * 16 + lane_r) * kStride + kk);
                 const half16 b1 = *reinterpret_cast<const half16 *>(sB1 + (wx * 32 + j * 16 + lane_r) * kStride + kk);
-                acc[2][j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b0, acc[2][j]);
-                acc[3][j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b1, acc[3][j]);
+                acc[2][j] = arch::rdna::wmma_f16(a, b0, acc[2][j]);
+                acc[3][j] = arch::rdna::wmma_f16(a, b1, acc[3][j]);
             }
         }
         if (kt + 1 < k_tiles) __syncthreads();
@@ -545,7 +545,7 @@ FTT_DEVICE_INLINE void routed_tile(int K, int found, _Float16 *shared, Activatio
                         sA + (half * 64 + wy * 32 + i * 16 + lane_r) * kStride + kk);
                     FTT_UNROLL
                     for (int j = 0; j < 2; ++j)
-                        acc[half * 2 + i][j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b[j], acc[half * 2 + i][j]);
+                        acc[half * 2 + i][j] = arch::rdna::wmma_f16(a, b[j], acc[half * 2 + i][j]);
                 }
             }
         }

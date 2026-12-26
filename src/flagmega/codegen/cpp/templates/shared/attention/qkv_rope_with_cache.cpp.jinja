@@ -1,0 +1,227 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% for call in render_calls %}
+{% set qkv_rope_family = qkv_rope_family | default("qkv_rope_with_cache") %}
+{% if call.family == qkv_rope_family and call.variant == "decode" %}
+{# Q/K normalization + RoPE + KV cache write, fused.
+
+   Q and K share the whole body and differ only in their destination: Q writes
+   the attention input, K writes the cache line. V is copied straight through.
+
+   The rounding sequence is the numerical contract and is reproduced exactly:
+   the normalized unit is rounded to the intermediate dtype (when
+   `round_before_scale` is set), the scaled value is rounded again, and only
+   then does RoPE multiply in fp32. Collapsing any of these changes results.
+
+   The rotation pairs `x[i]` with its partner at `partner_offset`, which the
+   renderer computes -- it is Qwen3's half-split convention, where the partner
+   of lane i is lane i + rotary_dim/2, not the adjacent lane. The sign flip
+   applies to the first half only.
+
+   The `gather_reduce_qkv_rope_with_cache` family reuses this body through
+   the `qkv_rope_family` include parameter: its distributed form reads
+   owner-strided fp32 partials instead of the fused projection's direct
+   output, and reduces the row statistic inline (see the partial branches
+   below). #}
+{# Each token writes its own cache slot: chunk base position + its sequence
+   coordinate, as the Triton kernel's cache.position macro. #}
+{% macro cache_position(prefix, token) %}
+                    const ftt::dim_t {{ prefix }}_cache_token_position =
+                        qkv_cache_position + ({{ token | cppexpr }});
+                    const ftt::dim_t {{ prefix }}_cache_block_offset =
+                        {{ prefix }}_cache_token_position % {{ call.block_size }}LL;
+                    const ftt::dim_t {{ prefix }}_cache_physical_block = static_cast<ftt::dim_t>(
+                        ftt_block_table[{{ prefix }}_cache_token_position / {{ call.block_size }}LL]);
+{% endmacro %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{% if qkv_rope_worker | default(false) %}
+{{ entry.mesh_coordinates(worker=true) }}
+{{ entry.worker_identity() }}
+{% else %}
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+{% endif %}
+    auto *const ftt_kv_cache = {{ call.kv_cache | cppexpr }};
+{% if call.ragged_cache | default(false) %}
+    auto *const ftt_slot_mapping = {{ call.slot_mapping | cppexpr }};
+    const ftt::dim_t qkv_cache_position = static_cast<ftt::dim_t>(ftt_slot_mapping[0]);
+    const ftt::dim_t qkv_cache_block_offset = qkv_cache_position % {{ call.block_size }}LL;
+    const ftt::dim_t qkv_cache_physical_block = qkv_cache_position / {{ call.block_size }}LL;
+{% else %}
+    auto *const ftt_sequence_lengths = {{ call.sequence_lengths | cppexpr }};
+    auto *const ftt_block_table = {{ call.block_table | cppexpr }};
+    const ftt::dim_t qkv_cache_position =
+        static_cast<ftt::dim_t>(ftt_sequence_lengths[0]);
+    const ftt::dim_t qkv_cache_logical_block =
+        qkv_cache_position / {{ call.block_size }}LL;
+    const ftt::dim_t qkv_cache_block_offset =
+        qkv_cache_position % {{ call.block_size }}LL;
+    const ftt::dim_t qkv_cache_physical_block =
+        static_cast<ftt::dim_t>(ftt_block_table[qkv_cache_logical_block]);
+{% endif %}
+    (void)qkv_cache_block_offset;
+    (void)qkv_cache_physical_block;
+{# The plain form has no cross-thread exchange before its first loop: the row
+   statistics it reads are published by the previous event's barrier. #}
+{% if (qkv_rope_worker | default(false)) and qkv_rope_family != "qkv_rope_with_cache" %}
+{{ entry.team_barrier() }}
+{% endif %}
+{% for head in (call.q, call.k) %}
+{% set prefix = "qkv_q" if loop.first else "qkv_k" %}
+    {
+        auto *const ftt_{{ prefix }}_input = {{ head.input | cppexpr }};
+{% if head.stats is defined %}
+        auto *const ftt_{{ prefix }}_stats = {{ head.stats | cppexpr }};
+{% endif %}
+        auto *const ftt_{{ prefix }}_scale = {{ head.scale | cppexpr }};
+        auto *const ftt_{{ prefix }}_bias = {{ head.bias | cppexpr }};
+        auto *const ftt_{{ prefix }}_cosine = {{ head.cosine | cppexpr }};
+        auto *const ftt_{{ prefix }}_sine = {{ head.sine | cppexpr }};
+{% if loop.first %}
+        auto *const ftt_{{ prefix }}_output = {{ head.output | cppexpr }};
+{% endif %}
+        for (ftt::dim_t {{ prefix }}_outer_index = 0;
+             {{ prefix }}_outer_index < {{ head.outer_capacity }}LL;
+             ++{{ prefix }}_outer_index) {
+            if (!(({{ head.compute_active | cppexpr }})
+                  && ({{ head.stats_active | cppexpr }}))) {
+                continue;
+            }
+{# `cache_offset` names the per-prefix position chain, derived from this
+   loop's own token coordinate (a multi-token chunk writes each token's K/V
+   to a distinct cache slot). Declared after the guard because the Triton
+   form masks the block-table load to active iterations. The shared
+   `qkv_cache_*` block above serves the slot-mapping bookkeeping only. #}
+{% if not loop.first %}
+            const ftt::dim_t qkv_k_cache_token_position =
+                qkv_cache_position + ({{ head.cache_token | cppexpr }});
+            const ftt::dim_t qkv_k_cache_logical_block =
+                qkv_k_cache_token_position / {{ call.block_size }}LL;
+            const ftt::dim_t qkv_k_cache_block_offset =
+                qkv_k_cache_token_position % {{ call.block_size }}LL;
+            const ftt::dim_t qkv_k_cache_physical_block =
+                static_cast<ftt::dim_t>(
+                    ftt_block_table[qkv_k_cache_logical_block]);
+{% endif %}
+{% include "kernels/attention/qkv_rope_with_cache/_rotate_heads.cpp.jinja" %}
+{% if loop.first %}
+                if (({{ head.output_active | cppexpr }})
+                    && ({{ head.writer_active | cppexpr }})) {
+                    ftt_{{ prefix }}_output[{{ head.output_offset | cppexpr }}] =
+                        ftt::store_as(ftt_{{ prefix }}_output,
+                                      {{ prefix }}_result);
+                }
+{% else %}
+                if ({{ head.writer_active | cppexpr }}) {
+{% if call.ragged_cache | default(false) %}
+                    if (qkv_cache_position >= 0) ftt_kv_cache[{{ head.cache_offset | cppexpr }}] =
+{% else %}
+{{ cache_position(prefix, head.cache_token) }}
+                    ftt_kv_cache[{{ head.cache_offset | cppexpr }}] =
+{% endif %}
+                        ftt::store_as(ftt_kv_cache, {{ prefix }}_result);
+                }
+{% endif %}
+            }
+        }
+    }
+{% endfor %}
+    {
+        auto *const ftt_v_input = {{ call.v.input | cppexpr }};
+{% if call.v.partial_input is defined %}
+        auto *const ftt_v_partial_storage =
+            {{ call.v.partial_input.storage | cppexpr }};
+{% endif %}
+{# Same per-prefix position chain as the K branch, scoped to the strided loop
+   where the V token coordinate lives. #}
+{{ entry.strided_loop("qkv_v_offsets", call.v.capacity) }} {
+            if (!(({{ call.v.active | cppexpr }})
+                  && ({{ call.v.compute_active | cppexpr }}))) {
+                continue;
+            }
+{# Same per-prefix position chain as the K branch, scoped to the strided
+   loop where the V token coordinate lives, after the active guard. #}
+            const ftt::dim_t qkv_v_cache_token_position =
+                qkv_cache_position + ({{ call.v.cache_token | cppexpr }});
+            const ftt::dim_t qkv_v_cache_logical_block =
+                qkv_v_cache_token_position / {{ call.block_size }}LL;
+            const ftt::dim_t qkv_v_cache_block_offset =
+                qkv_v_cache_token_position % {{ call.block_size }}LL;
+            const ftt::dim_t qkv_v_cache_physical_block =
+                static_cast<ftt::dim_t>(
+                    ftt_block_table[qkv_v_cache_logical_block]);
+{% if call.v.partial_input is defined %}
+{# The distributed variant: V is a member-sum over owner-strided fp32
+   partials, rounded through the materialized dtype (the input pointer
+   carries it) before the cache store. #}
+            float qkv_v_value = 0.0f;
+            for (ftt::dim_t {{ call.v.partial_input.member }} = 0;
+                 {{ call.v.partial_input.member }}
+                     < {{ call.v.partial_input.member_count }}LL;
+                 ++{{ call.v.partial_input.member }}) {
+                qkv_v_value += ftt::to_float(ftt_v_partial_storage[
+                    ({{ call.v.partial_input.owner | cppexpr }})
+                        * {{ call.v.partial_input.owner_stride }}LL
+                    + ({{ call.v.partial_input.offset | cppexpr }})]);
+            }
+            qkv_v_value = ftt::to_float(
+                ftt::store_as(ftt_v_input, qkv_v_value));
+{% else %}
+            const float qkv_v_value =
+                ftt::to_float(ftt_v_input[{{ call.v.input_offset | cppexpr }}]);
+{% endif %}
+            if ({{ call.v.writer_active | cppexpr }}) {
+{% if call.ragged_cache | default(false) %}
+                if (qkv_cache_position >= 0) ftt_kv_cache[{{ call.v.cache_offset | cppexpr }}] =
+{% else %}
+{{ cache_position("qkv_v", call.v.cache_token) }}
+                ftt_kv_cache[{{ call.v.cache_offset | cppexpr }}] =
+{% endif %}
+                    ftt::store_as(ftt_kv_cache, qkv_v_value);
+            }
+        }
+    }
+{# One owner publishes the cache position (the call's first token), and
+   advances the sequence length by the call's tokens only after the final
+   layer -- see the slot_mapping note in paged_attention_partial. #}
+{% if qkv_rope_worker | default(false) %}
+{# A worker team member reads the sequence length at entry; a teammate that is
+   still before that read must not see the owner's advanced value. #}
+{{ entry.team_barrier() }}
+{% endif %}
+{% if not call.ragged_cache | default(false) %}
+    if (shard_index == 0 && ftt_thread == 0) {
+        auto *const ftt_slot_mapping = {{ call.slot_mapping | cppexpr }};
+        auto *const ftt_query_start_loc = {{ call.query_start_loc | cppexpr }};
+{%- if platform == "cpu" and not (qkv_rope_worker | default(false)) %}
+        {# On the device every CTA reads the sequence length at kernel entry
+           and the single writer needs a full kernel of work to get here, which
+           fair CTA scheduling guarantees is later.  Host OpenMP has no such
+           fairness, so park the metadata stores and publish them at the next
+           grid barrier's completion point instead. #}
+        ftt::arch::cpu_deferred_store_index(
+            ftt_slot_mapping, 0, qkv_cache_position);
+        ftt::arch::cpu_deferred_store_index(ftt_query_start_loc, 0, 0);
+        ftt::arch::cpu_deferred_store_index(
+            ftt_query_start_loc, 1, {{ call.num_tokens }});
+        if ({{ call.advance_sequence | cppexpr }}) {
+            ftt::arch::cpu_deferred_store_index(
+                ftt_sequence_lengths, 0,
+                qkv_cache_position + {{ call.num_tokens }});
+        }
+{%- else %}
+        ftt_slot_mapping[0] =
+            ftt::store_index(ftt_slot_mapping, qkv_cache_position);
+        ftt_query_start_loc[0] = 0;
+        ftt_query_start_loc[1] = {{ call.num_tokens }};
+        if ({{ call.advance_sequence | cppexpr }}) {
+            ftt_sequence_lengths[0] =
+                ftt::store_index(ftt_sequence_lengths, qkv_cache_position + {{ call.num_tokens }});
+        }
+{%- endif %}
+    }
+{% endif %}
+}
+
+
+{% endif %}
+{% endfor %}

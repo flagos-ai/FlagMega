@@ -11,7 +11,7 @@ max_op_definitions = 231
 max_nn_op_definitions = 137
 max_stages = 12
 max_target_methods = 8
-max_jinja_templates = 665
+max_jinja_templates = 623
 
 [exemptions."arch/abi-and-core-purity"]
 files = [
@@ -57,42 +57,7 @@ files = [
 "src/flagmega/abi/states/ple.py" = { "Core or ABI vocabulary: cpu" = 1 }
 
 [exemptions."arch/ftt-arch-boundary"]
-files = [
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/cpu/packed_dot.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/cpu/packed_int8_dot.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/argmax_hvx.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/attention_decode_hmx.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/attention_hvx.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/attention_prefill_hmx.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/attention_prefill_hmx_v73.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/gdn_chunk_hmx.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/gdn_conv_hvx.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/gdn_hvx.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/gdn_spec_hvx.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/hc_decode.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/hc_fusion.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/hmx_q8_0.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/hmx_w8a8.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/kquant_hvx.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/map_window.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/math_hvx.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/moe_hvx.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/norm_hvx.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/pool.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/q8_0_hvx.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/attention.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/bf16_kernels.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/fused_kernels.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/kernels.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/launch.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/panels.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/q4_kernels.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/q8_kernels.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/recurrent.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/scratch.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/tcm_copy.h",
-  "src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/thread_pool.h",
-]
+files = []
 
 [exemptions."arch/no-cross-backend-templates"]
 files = [
@@ -170,11 +135,6 @@ files = [
 
 [exemptions."arch/no-post-codegen-fusion"]
 files = [
-  "src/flagmega/codegen/cpp/hexagon_fusion.py",
-  "src/flagmega/codegen/cpp/hexagon_kernel_plan.py",
-  "src/flagmega/codegen/cpp/platforms/amd/package.py",
-  "src/flagmega/codegen/cpp/platforms/spacemit/k3/fusions.py",
-  "src/flagmega/codegen/cpp/renderer.py",
   "src/flagmega/codegen/triton/programs/structured_programs.py",
   "src/flagmega/codegen/triton/renderers/quantized/iq4_xs_q8_1/continuous_stream.py",
 ]
@@ -187,58 +147,6 @@ files = [
 [exemptions."budget/file-and-dir-size"]
 "src/flagmega/analyze/facts.py" = 512
 "src/flagmega/analyze/ttgir.py" = 622
-"src/flagmega/codegen/cpp/expressions.py" = 593
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/cpu/primitive_ops.h" = 1222
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon" = 30491
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/attention_decode_hmx.h" = 780
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/attention_prefill_hmx.h" = 2579
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/gdn_chunk_hmx.h" = 2781
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/gdn_conv_hvx.h" = 968
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/gdn_hvx.h" = 1777
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/hc_fusion.h" = 1710
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/hmx_q8_0.h" = 2052
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/hmx_w8a8.h" = 6399
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/kquant_hvx.h" = 1787
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/moe_hvx.h" = 5184
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/q8_0_hvx.h" = 1673
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit" = 12563
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/attention.h" = 1238
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/bf16_kernels.h" = 1913
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/fused_kernels.h" = 1356
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/kernels.h" = 1727
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/q4_kernels.h" = 1395
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/q8_kernels.h" = 1323
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/recurrent.h" = 1299
-"src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/thread_pool.h" = 886
-"src/flagmega/codegen/cpp/ftt/include/ftt/quantized_ops.h" = 2139
-"src/flagmega/codegen/cpp/hexagon_fusion.py" = 1408
-"src/flagmega/codegen/cpp/hexagon_kernel_plan.py" = 650
-"src/flagmega/codegen/cpp/platforms/amd/package.py" = 1024
-"src/flagmega/codegen/cpp/platforms/spacemit/k3/fusions.py" = 1183
-"src/flagmega/codegen/cpp/renderer.py" = 1779
-"src/flagmega/codegen/cpp/templates/entrypoints/_common.cpp.jinja" = 471
-"src/flagmega/codegen/cpp/templates/entrypoints/call_graph.cpp.jinja" = 609
-"src/flagmega/codegen/cpp/templates/entrypoints/platforms/spacemit/k3/launch.cpp.jinja" = 266
-"src/flagmega/codegen/cpp/templates/kernels/attention/paged_attention_combine/platforms/hexagon/_function.cpp.jinja" = 329
-"src/flagmega/codegen/cpp/templates/kernels/attention/paged_attention_partial/_function.cpp.jinja" = 347
-"src/flagmega/codegen/cpp/templates/kernels/attention/paged_attention_partial/platforms/hexagon/_function.cpp.jinja" = 448
-"src/flagmega/codegen/cpp/templates/kernels/attention/qkv_rope_with_cache/_function.cpp.jinja" = 444
-"src/flagmega/codegen/cpp/templates/kernels/attention/qkv_rope_with_cache/platforms/hexagon/_function.cpp.jinja" = 883
-"src/flagmega/codegen/cpp/templates/kernels/attention/qsa_indexer/platforms/amd/decode.cpp.jinja" = 549
-"src/flagmega/codegen/cpp/templates/kernels/elementwise/elementwise/platforms/hexagon/_function.cpp.jinja" = 456
-"src/flagmega/codegen/cpp/templates/kernels/matmul/dense_matmul/_function.cpp.jinja" = 276
-"src/flagmega/codegen/cpp/templates/kernels/matmul/dense_matmul/packed_k_major_gemv_norm_stats.cpp.jinja" = 410
-"src/flagmega/codegen/cpp/templates/kernels/matmul/dense_matmul_glu/_function.cpp.jinja" = 677
-"src/flagmega/codegen/cpp/templates/kernels/matmul/qkv_parallel_linear/packed_fused_gemv.cpp.jinja" = 631
-"src/flagmega/codegen/cpp/templates/kernels/moe/quantized_moe_decode/platforms/cpu_worker/gemv.cpp.jinja" = 1319
-"src/flagmega/codegen/cpp/templates/kernels/norm/norm_apply/platforms/hexagon/_function.cpp.jinja" = 302
-"src/flagmega/codegen/cpp/templates/kernels/norm/norm_stats/platforms/hexagon/_function.cpp.jinja" = 310
-"src/flagmega/codegen/cpp/templates/kernels/quantized/block_fp8/platforms/amd/simt.cpp.jinja" = 531
-"src/flagmega/codegen/cpp/templates/kernels/quantized/block_fp8/platforms/cpu_worker/simt.cpp.jinja" = 348
-"src/flagmega/codegen/cpp/templates/kernels/recurrent/gdn_recurrent/platforms/amd/persistent.cpp.jinja" = 261
-"src/flagmega/codegen/cpp/templates/kernels/recurrent/gdn_recurrent/platforms/cpu_worker/persistent.cpp.jinja" = 358
-"src/flagmega/codegen/cpp/templates/kernels/recurrent/gdn_recurrent/platforms/hexagon/persistent.cpp.jinja" = 744
-"src/flagmega/codegen/source_package.py" = 1337
 "src/flagmega/codegen/triton/cost_model.py" = 657
 "src/flagmega/codegen/triton/entrypoints/call_graph.py.jinja" = 495
 "src/flagmega/codegen/triton/kernels/_shared/ggml/_iq4_xs_dp4a_v2.py.jinja" = 610

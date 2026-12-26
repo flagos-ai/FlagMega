@@ -9,8 +9,8 @@ import json
 import sys
 from pathlib import Path
 
-from flagmega.codegen.cpp.hexagon_chunks import TABLE_MAGIC as CHUNK_TABLE_MAGIC
-from flagmega.codegen.cpp.hexagon_chunks import chunks_of
+from flagmega.codegen.cpp.platforms.hexagon.chunks import TABLE_MAGIC as CHUNK_TABLE_MAGIC
+from flagmega.codegen.cpp.platforms.hexagon.chunks import chunks_of
 from flagmega.export.ggml_weights import (
     GgufFile,
     coalesce_declared,
@@ -228,7 +228,7 @@ def export_part(gguf, build, libdir, part, sizes, kv_layout, library_path=None, 
         print(f"{decode}: rdata index without source programs (v3): naming its entries by their bytes", file=sys.stderr)
         names = name_entries(gguf, entries, image)
         named = [(o, n, name) for (o, n), name in zip(entries, names, strict=True)]
-    # The chunks are compiled into the library (flagmega.codegen.cpp.hexagon_chunks):
+    # The chunks are compiled into the library (flagmega.codegen.cpp.platforms.hexagon.chunks):
     # the table it carries is authoritative (the runtime refuses a manifest with other chunks), then the list it was
     # built with, chunks.txt beside it (libraries chunked before the table). Computing it again here only matches
     # when the weights are named exactly as hexagon_chunks named them.

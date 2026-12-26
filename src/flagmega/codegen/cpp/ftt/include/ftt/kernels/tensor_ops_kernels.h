@@ -2,10 +2,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #pragma once
+#include "../parallel/dispatch.h"
+#include "../post_ops.h"
 #include "../ukernels/u_elementwise.h"
 #include "../ukernels/u_layout_rope.h"
 
 namespace ftt::kernels {
+// Use the execution ABI's physical address and mask callbacks for layouts
+// whose ragged bounds or ownership are expressed per output element.
+template <class Arch, class Active, class Load, class Store, class Post = identity_post_op>
+FTT_HOST_DEVICE constexpr void transform_indexed(const exec_context<Arch> &ctx, dim_t start, dim_t end,
+                                                 Active active, Load load, Store store, Post post = {}) {
+    parallel_for_1d(ctx, end > start ? end - start : 0, [&](dim_t relative) {
+        const auto index = start + relative;
+        if (active(index)) {
+            store(index, post_ops::invoke(post, load(index), index));
+        }
+    });
+}
+
 template <class F, class Out, class... In>
 FTT_HOST_DEVICE constexpr void elementwise(F &&fn, Out &&output, const In &...input) {
     ukernels::u_elementwise(output, static_cast<F &&>(fn), input.broadcast_to(output.shape())...);

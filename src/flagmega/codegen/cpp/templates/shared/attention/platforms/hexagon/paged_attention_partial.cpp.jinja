@@ -1,0 +1,116 @@
+#include <ftt/arch/hexagon/ukernels_attention.h>
+#include <ftt/arch/hexagon/ukernels_projection.h>
+#include <ftt/kernels/online_attention.h>
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{# One local head: its pointers and context range (both paths). #}
+{% macro head_setup(call) -%}
+        const ftt::dim_t attention_head = {{ call.head | cppexpr }};
+        if (!({{ call.active | cppexpr }})
+            || attention_head >= {{ call.num_query_heads }}LL) {
+            continue;
+        }
+        auto *const ftt_query = {{ call.query | cppexpr }};
+        auto *const ftt_kv_cache = {{ call.kv_cache | cppexpr }};
+        auto *const ftt_slot_mapping = {{ call.slot_mapping | cppexpr }};
+        auto *const ftt_block_table = {{ call.block_table | cppexpr }};
+        auto *const ftt_partial_max = {{ call.partial_max | cppexpr }};
+        auto *const ftt_partial_sum = {{ call.partial_sum | cppexpr }};
+        auto *const ftt_partial_accumulator = {{ call.partial_accumulator | cppexpr }};
+{# slot_mapping publishes the current chunk base; sequence_lengths only
+   advances after the final layer, so it cannot describe the token just
+   written for every reusable decode-layer invocation. #}
+        const ftt::dim_t context_length =
+            static_cast<ftt::dim_t>(ftt_slot_mapping[0])
+            + ({{ call.query_token | cppexpr }}) + 1;
+        const ftt::dim_t token_begin =
+            (context_length * attention_context_shard)
+            / {{ call.context_shards }}LL;
+        const ftt::dim_t token_end =
+            (context_length * (attention_context_shard + 1))
+            / {{ call.context_shards }}LL;
+        const ftt::dim_t kv_head =
+            attention_head
+            / ({{ call.num_query_heads }}LL / {{ call.num_kv_heads }}LL);
+{%- endmacro %}
+{% for call in render_calls %}
+{% if call.family == "paged_attention_partial" and call.variant == paged_attention_partial_variant %}
+{# Per-context-shard online-softmax state.
+
+   This is the one kernel whose thread mapping cannot follow the pattern used
+   elsewhere. The other templates walk a flat output index because each output
+   element is independent. Here the two reductions run along different axes of
+   the same tile: the score is a dot product along head_dim, and the softmax
+   accumulator is a weighted sum along the token axis. Assigning one thread per
+   output element would make every score a cross-thread reduction.
+
+   So the mapping is: one thread per head_dim element. A thread holds its own
+   accumulator lane for the whole token loop, which keeps the accumulator
+   update thread-local; only the score and the probability sum cross threads,
+   through shared memory once per token.
+
+   Everything numerically load-bearing is preserved from the Triton form: the
+   running max/sum rescaling by exp(previous_max - updated_max), the
+   `context_length` derived from slot_mapping rather than sequence_lengths, and
+   the physical_block clamp -- a stale block_table tail entry would otherwise
+   compute an out-of-bounds address and fault the device (dmesg "XID: 24 mmu
+   page fault"), which a grid barrier then turns into a permanent hang. #}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+{% if call.cpp_attention_staging | default(false) %}
+{% include "kernels/attention/paged_attention_partial/_staged.cpp.jinja" %}
+{% else %}
+{% set score_group = warp_size %}
+{% set value_width = [call.head_dim, block_threads] | min %}
+{% set value_groups = [call.token_tile, block_threads // value_width] | min %}
+{% if shared_arena_reuse | default(false) %}
+    auto *const ftt_attention_score = reinterpret_cast<float *>(_ftt_sme_arena);
+    auto *const ftt_attention_probability = ftt_attention_score + {{ call.token_tile }};
+    auto *const ftt_attention_reduce = ftt_attention_probability + {{ call.token_tile }};
+    auto *const ftt_attention_value_partial = ftt_attention_reduce + 4;
+{% else %}
+    __shared__ float ftt_attention_score[{{ call.token_tile }}];
+    __shared__ float ftt_attention_probability[{{ call.token_tile }}];
+    __shared__ float ftt_attention_reduce[4];
+    __shared__ float ftt_attention_value_partial[{{ value_groups * value_width }}];
+{% endif %}
+    const ftt::dim_t attention_context_shard = {{ call.context_shard | cppexpr }};
+    const ftt::dim_t attention_layer_id = {{ call.layer_id | cppexpr }};
+{# The query and partial-state pointers are rebased per local head, so they
+   depend on this loop's variable and cannot be hoisted out of it. #}
+{% set ftt_rows = call.local_capacity // call.num_query_heads %}
+{% set ftt_steps = (call.context_shards == 1 and 1 < call.local_capacity // call.num_query_heads <= 4) %}
+{% set ftt_online_fp16 = (call.probability_rounding | default("normalized")) == "online_fp16" %}
+{% if ftt_online_fp16 %}
+    ftt::arch::hexagon::policy::for_ranges({{ call.local_capacity }}LL, [&](ftt::dim_t first, ftt::dim_t end) {
+        for (ftt::dim_t attention_state_offsets = first; attention_state_offsets < end; ++attention_state_offsets) {
+{{ head_setup(call) }}
+            using geometry = ftt::hexagon::attention_geometry<{{ call.head_dim }}, {{ call.block_size }},
+                {{ call.num_kv_heads }}, {{ call.num_layers }}, {{ call.num_blocks }}, {{ call.num_blocks * call.block_size }}>;
+            float ftt_max, ftt_sum;
+            ftt::kernels::online_attention<ftt::arch::hexagon::policy, {{ call.head_dim }},
+                {{ call.softmax_block_size | default(256) }}, true>(
+                [&](ftt::dim_t d) { return ftt::to_float(ftt_query[d / {{ call.query_lanes }}LL * {{ call.query_dim_stride }}LL + d % {{ call.query_lanes }}LL]); },
+                [&](ftt::dim_t token) { return geometry::key(reinterpret_cast<const _Float16 *>(ftt_kv_cache),
+                    reinterpret_cast<const int *>(ftt_block_table), attention_layer_id, kv_head, token); },
+                token_begin, token_end, geometry::value_offset, {{ call.scale | cppfloat }},
+                ftt_max, ftt_sum, [&](ftt::dim_t d, float v) {
+                    ftt_partial_accumulator[d * {{ call.accumulator_dim_stride }}LL] = ftt::store_as(ftt_partial_accumulator, v);
+                });
+            *ftt_partial_max = ftt::store_as(ftt_partial_max, ftt_max);
+            *ftt_partial_sum = ftt::store_as(ftt_partial_sum, ftt_sum);
+        }
+    });
+{% else %}
+{% if ftt_steps %}
+    for (ftt::dim_t ftt_row = 0; ftt_row < {{ ftt_rows }}LL; ++ftt_row) {
+    const ftt::dim_t ftt_state0 = ftt_row * {{ call.num_query_heads }}LL;
+{% endif %}
+    {
+{% include "kernels/attention/paged_attention_partial/platforms/hexagon/_dense_attention.cpp.jinja" %}
+{% endif %}
+{% endif %}
+}
+
+{% endif %}
+{% endfor %}

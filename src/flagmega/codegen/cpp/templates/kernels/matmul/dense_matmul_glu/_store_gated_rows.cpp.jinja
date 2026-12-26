@@ -1,0 +1,60 @@
+{% if streams > 1 %}
+{# Software-pipelined K reduction over both projections; see the note in
+   dense_matmul/_function.cpp.jinja for the measurement that motivates it.
+   Gate and up share the K loop, so this keeps 2 x `streams` loads in flight. #}
+        float dense_glu_gate_partial[{{ streams }}] = {};
+        float dense_glu_up_partial[{{ streams }}] = {};
+        for (ftt::dim_t dense_glu_pipeline_base = 0;
+             dense_glu_pipeline_base < {{ call.local_k_capacity }}LL;
+             dense_glu_pipeline_base += {{ streams }}LL) {
+            FTT_UNROLL
+            for (ftt::dim_t dense_glu_stream = 0;
+                 dense_glu_stream < {{ streams }}LL; ++dense_glu_stream) {
+                const ftt::dim_t dense_glu_local_k_offsets =
+                    dense_glu_pipeline_base + dense_glu_stream;
+                const ftt::dim_t dense_glu_global_k = {{ call.global_k | cppexpr }};
+                (void)dense_glu_global_k;
+{% if not call.k_predicate_redundant %}
+                if (!({{ call.source_active | cppexpr }})) {
+                    continue;
+                }
+{% endif %}
+                const float dense_glu_source_value =
+                    ftt::to_float(ftt_source[{{ call.source_offset | cppexpr }}]);
+                dense_glu_gate_partial[(int)dense_glu_stream] +=
+                    ftt::to_float(ftt_gate_weight[{{ call.gate_weight_offset | cppexpr }}])
+                    * dense_glu_source_value;
+                dense_glu_up_partial[(int)dense_glu_stream] +=
+                    ftt::to_float(ftt_up_weight[{{ call.up_weight_offset | cppexpr }}])
+                    * dense_glu_source_value;
+            }
+        }
+        float dense_glu_gate_sum = 0.0f;
+        float dense_glu_up_sum = 0.0f;
+        FTT_UNROLL
+        for (int dense_glu_stream = 0; dense_glu_stream < {{ streams }};
+             ++dense_glu_stream) {
+            dense_glu_gate_sum += dense_glu_gate_partial[dense_glu_stream];
+            dense_glu_up_sum += dense_glu_up_partial[dense_glu_stream];
+        }
+{% else %}
+        float dense_glu_gate_sum = 0.0f;
+        float dense_glu_up_sum = 0.0f;
+        for (ftt::dim_t dense_glu_local_k_offsets = 0;
+             dense_glu_local_k_offsets < {{ call.local_k_capacity }}LL;
+             ++dense_glu_local_k_offsets) {
+            const ftt::dim_t dense_glu_global_k = {{ call.global_k | cppexpr }};
+            (void)dense_glu_global_k;
+            if (!({{ call.source_active | cppexpr }})) {
+                continue;
+            }
+            const float dense_glu_source_value =
+                ftt::to_float(ftt_source[{{ call.source_offset | cppexpr }}]);
+            dense_glu_gate_sum +=
+                ftt::to_float(ftt_gate_weight[{{ call.gate_weight_offset | cppexpr }}])
+                * dense_glu_source_value;
+            dense_glu_up_sum +=
+                ftt::to_float(ftt_up_weight[{{ call.up_weight_offset | cppexpr }}])
+                * dense_glu_source_value;
+        }
+{% endif %}
