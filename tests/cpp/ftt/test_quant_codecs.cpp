@@ -160,6 +160,20 @@ template <class Q8> static void roundtrip() {
     }
 }
 
+static void packed_signed_products() {
+    uint8_t weight[q8_0::block_bytes] = {0x00, 0x38};
+    uint8_t activation[q8_1::block_bytes] = {0x00, 0x40, 0x11, 0x22};
+    int expected = 0;
+    for (unsigned lane = 0; lane < q8_0::block_elements; ++lane) {
+        const int w = lane % 2 ? -128 : 127;
+        const int a = int(lane) - 16;
+        weight[2 + lane] = uint8_t(w);
+        activation[4 + lane] = uint8_t(a);
+        expected += w * a;
+    }
+    close(q8_packed_codec<q8_0, generic_arch>::dot_aligned<q8_1>(weight, activation), float(expected));
+}
+
 static void float_formats() {
     for (unsigned bits = 0; bits < 65536; ++bits) {
         const auto half = uint16_t(bits);
@@ -183,6 +197,7 @@ extern "C" int main() {
     portable_blocks();
     roundtrip<q8_0>();
     roundtrip<q8_1>();
+    packed_signed_products();
     float_formats();
     return 0;
 }

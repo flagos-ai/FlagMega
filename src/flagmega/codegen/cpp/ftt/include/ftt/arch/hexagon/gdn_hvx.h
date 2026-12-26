@@ -17,8 +17,8 @@
 #include <hexagon_types.h>
 #include <hvx_hexagon_protos.h>
 #include <hexagon_protos.h>
-#include <ftt/arch/hexagon/pool.h>
-#include <ftt/arch/hexagon/math_hvx.h>
+#include <ftt/arch/hexagon/runtime.h>
+#include <ftt/arch/hexagon/vector_ops.h>
 #include <ftt/arch/hexagon/hmx_q8_0.h>
 #include <math.h>
 #include <type_traits>

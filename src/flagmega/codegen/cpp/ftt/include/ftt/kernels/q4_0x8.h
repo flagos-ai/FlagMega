@@ -3,6 +3,9 @@
  */
 #pragma once
 #include "../ftt.h"
+#if defined(FTT_ARCH_AMD)
+#include "../arch/amd/ukernels.h"
+#endif
 
 // Q4_0X8: eight GGML Q4_0 blocks packed as one 144-byte block of 256 elements,
 // 8 FP16 scales followed by 128 code bytes. Segment p (32 bytes) holds group
@@ -18,12 +21,7 @@ constexpr int block_bytes = 144;
 typedef int vec4i __attribute__((ext_vector_type(4)));
 
 FTT_DEVICE_INLINE int dot4(int codes, int values, int accumulator) {
-#if defined(FTT_DEVICE_PASS)
-    return __builtin_amdgcn_sudot4(true, codes, true, values, accumulator, false);
-#else
-    (void)codes; (void)values;
-    return accumulator;
-#endif
+    return ukernels::u_packed_s8_dot<arch::amd_rdna>::apply(codes, values, accumulator);
 }
 
 FTT_DEVICE_INLINE float half_bits(unsigned int bits) {

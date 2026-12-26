@@ -14,9 +14,9 @@
 #include <functional>
 
 #include "../../ftt.h"
-#include "launch.h"
+#include "host_api.h"
 #include "thread_pool.h"
-#include "scratch.h"
+#include "memory.h"
 #include "panels.h"
 #include "bf16_kernels.h"
 #include "q4_kernels.h"

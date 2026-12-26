@@ -49,8 +49,7 @@
 #endif
 #if defined(FTT_ARCH_CPU)
 #include "primitive_ops.h"
-#include "arch/cpu/packed_dot.h"
-#include "arch/cpu/packed_int8_dot.h"
+#include "arch/cpu/ukernels.h"
 #endif
 
 // Opt in from existing codegen, or include <ftt/ftt_v2.h> directly.

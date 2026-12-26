@@ -39,8 +39,8 @@
 // the life of its rdata buffer.
 #include <hexagon_types.h>
 #include <hvx_hexagon_protos.h>
-#include <ftt/arch/hexagon/pool.h>
-#include <ftt/arch/hexagon/math_hvx.h>
+#include <ftt/arch/hexagon/runtime.h>
+#include <ftt/arch/hexagon/vector_ops.h>
 #include "HAP_compute_res.h"
 #include <stdint.h>
 #include <stdlib.h>

@@ -8,7 +8,7 @@
 // form may fuse the final multiply-add, so results can differ by one ulp.
 #include <hexagon_types.h>
 #include <hvx_hexagon_protos.h>
-#include <ftt/arch/hexagon/math_hvx.h>
+#include <ftt/arch/hexagon/vector_ops.h>
 #include <stdint.h>
 #include <string.h>
 #include <type_traits>

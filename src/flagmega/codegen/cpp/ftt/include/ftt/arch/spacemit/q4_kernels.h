@@ -18,8 +18,7 @@
 #include "bf16_kernels.h"
 #include "panels.h"
 #include "q8_kernels.h"
-#include "scratch.h"
-#include "tcm_copy.h"
+#include "memory.h"
 
 namespace ftt::k3 {
 inline constexpr int q4_tile_m = 8;

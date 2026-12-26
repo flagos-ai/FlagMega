@@ -1,0 +1,71 @@
+                    // Batch L2 prefetch 8 contiguous rows (4 KB) at once when linear (8x fewer l2fetch ops).
+                    const bool batch_fetch = linear && (in_step == ftt_dim);
+                    auto ftt_fetch_batch = [&](ftt::dim_t first) {
+                        if (first >= ftt_outer_end) return;
+                        const uint64_t bytes = uint64_t((ftt_outer_end - first < 8 ? ftt_outer_end - first : 8) * ftt_dim * 4);
+                        if (bytes <= 0xffff)
+                            Q6_l2fetch_AP(const_cast<float *>(reinterpret_cast<const float *>(ftt_{{ prefix }}_input) + in0 + first * ftt_dim),
+                                          (bytes << 32) | (bytes << 16) | 1u);
+                    };
+                    auto ftt_fetch = [&](ftt::dim_t row) {
+                        if (row < ftt_outer_end)
+                            Q6_l2fetch_AP(const_cast<float *>(reinterpret_cast<const float *>(ftt_{{ prefix }}_input) + ftt_in[row]),
+                                          (uint64_t(ftt_dim * 4) << 32) | (uint64_t(ftt_dim * 4) << 16) | 1u);
+                    };
+                    if (batch_fetch) ftt_fetch_batch(ftt_outer_begin);
+                    else for (ftt::dim_t k = 0; k < 4; ++k) ftt_fetch(ftt_outer_begin + k);
+                    ftt::dim_t cos_cur = linear ? (cos0 + (ftt_outer_begin / cos_rep) * cos_step) : 0;
+                    ftt::dim_t cos_rem = linear ? (cos_rep - (ftt_outer_begin % cos_rep)) : 0;
+                    for (ftt::dim_t {{ prefix }}_outer_index = ftt_outer_begin; {{ prefix }}_outer_index < ftt_outer_end; ++{{ prefix }}_outer_index) {
+                        const ftt::dim_t row = {{ prefix }}_outer_index;
+                        if (batch_fetch) {
+                            if (((row - ftt_outer_begin) & 7) == 0) ftt_fetch_batch(row + 8);
+                        } else {
+                            ftt_fetch(row + 4);
+                        }
+                        const ftt::dim_t sq_idx = linear ? (sq0 + row * sq_step) : ftt_sq[row];
+                        const ftt::dim_t in_idx = linear ? (in0 + row * in_step) : ftt_in[row];
+                        const ftt::dim_t cos_idx = linear ? cos_cur : ftt_cos[row];
+                        if (linear && --cos_rem == 0) { cos_rem = cos_rep; cos_cur += cos_step; }
+{% if head.use_mean %}
+                        const float mean = ftt::to_float(ftt_{{ prefix }}_stats[ftt_sm[row]]) / {{ head.normalization_size }}.0f;
+                        const float variance = ftt::to_float(ftt_{{ prefix }}_stats[sq_idx]) / {{ head.normalization_size }}.0f - mean * mean;
+                        const HVX_Vector vmean = ftt::hexagon::hvx_f32(mean);
+                        const float inv_f = ftt::rsqrt(ftt::max(variance, 0.0f) + {{ head.epsilon }}f);
+                        const HVX_Vector inv = ftt::hexagon::hvx_f32(inv_f);
+                        const float *const x = reinterpret_cast<const float *>(ftt_{{ prefix }}_input) + in_idx;
+                        HVX_Vector n[ftt_dim / 32];
+                        for (ftt::dim_t i = 0; i < ftt_dim / 32; ++i) {
+                            const HVX_Vector v = *reinterpret_cast<const HVX_UVector *>(x + 32 * i);
+                            const HVX_Vector unit = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vmpy_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(v, vmean)), inv));
+                            const HVX_Vector scaled = Q6_Vqf32_vmpy_VsfVsf(unit, scale_v[i]);
+                            n[i] = Q6_Vsf_equals_Vqf32(has_bias ? Q6_Vqf32_vadd_Vqf32Vsf(scaled, bias_v[i]) : scaled);
+                        }
+{% else %}
+                        const float *const x = reinterpret_cast<const float *>(ftt_{{ prefix }}_input) + in_idx;
+                        HVX_Vector xv[ftt_dim / 32];
+                        float sq_val;
+                        if (ftt_inline_sq) {
+                            HVX_Vector sq_acc = Q6_V_vzero();
+                            for (ftt::dim_t i = 0; i < ftt_dim / 32; ++i) {
+                                xv[i] = *reinterpret_cast<const HVX_UVector *>(x + 32 * i);
+                                sq_acc = Q6_Vqf32_vadd_Vqf32Vqf32(sq_acc, Q6_Vqf32_vmpy_VsfVsf(xv[i], xv[i]));
+                            }
+                            sq_val = ftt::hexagon::hmx_hsum_sf(Q6_Vsf_equals_Vqf32(sq_acc));
+                        } else {
+                            for (ftt::dim_t i = 0; i < ftt_dim / 32; ++i)
+                                xv[i] = *reinterpret_cast<const HVX_UVector *>(x + 32 * i);
+                            sq_val = ftt::to_float(ftt_{{ prefix }}_stats[sq_idx]);
+                        }
+                        const float variance = sq_val / {{ head.normalization_size }}.0f;
+                        const float inv_f = ftt::rsqrt(ftt::max(variance, 0.0f) + {{ head.epsilon }}f);
+                        const HVX_Vector inv = ftt::hexagon::hvx_f32(inv_f);
+                        HVX_Vector n[ftt_dim / 32];
+                        for (ftt::dim_t i = 0; i < ftt_dim / 32; ++i) {
+                            const HVX_Vector unit = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vmpy_VsfVsf(xv[i], inv));
+                            const HVX_Vector scaled = Q6_Vqf32_vmpy_VsfVsf(unit, scale_v[i]);
+                            n[i] = Q6_Vsf_equals_Vqf32(has_bias ? Q6_Vqf32_vadd_Vqf32Vsf(scaled, bias_v[i]) : scaled);
+                        }
+{% endif %}
+                        const float *const cs = reinterpret_cast<const float *>(ftt_{{ prefix }}_cosine) + cos_idx;
+                        const float *const sn = reinterpret_cast<const float *>(ftt_{{ prefix }}_sine) + cos_idx;

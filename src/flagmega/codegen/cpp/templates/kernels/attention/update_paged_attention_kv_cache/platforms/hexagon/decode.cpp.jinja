@@ -1,6 +1,6 @@
 // flagmega-kernel: update_paged_attention_kv_cache/decode platform=hexagon
-#include <ftt/arch/hexagon/pool.h>
-#include <ftt/arch/hexagon/math_hvx.h>
+#include <ftt/arch/hexagon/runtime.h>
+#include <ftt/arch/hexagon/vector_ops.h>
 #if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
 #include <ftt/arch/hexagon/hmx_w8a8.h>
 #endif

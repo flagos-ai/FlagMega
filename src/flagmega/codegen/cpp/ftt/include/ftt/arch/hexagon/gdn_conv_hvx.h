@@ -9,8 +9,8 @@
 // [c / 8][h][c % 8]; 32 channels (four groups of 8) are gathered per vector.
 // Products, bf16 roundings and sums follow the scalar order (bit-identical);
 // silu uses the HVX exp (a few ulp from libm).
-#include <ftt/arch/hexagon/math_hvx.h>
-#include <ftt/arch/hexagon/pool.h>
+#include <ftt/arch/hexagon/vector_ops.h>
+#include <ftt/arch/hexagon/runtime.h>
 #include <ftt/arch/hexagon/hmx_q8_0.h>
 #include <ftt/arch/hexagon/gdn_spec_hvx.h>
 #if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)

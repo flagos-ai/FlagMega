@@ -2,7 +2,7 @@
 {# Greedy token selection: each owner's argmax over its vocabulary shard, then
    a merge across owners. Two phases split by a grid barrier, because the
    merge reads every owner's partial. #}
-#include <ftt/arch/hexagon/argmax_hvx.h>
+#include <ftt/arch/hexagon/ukernels_hvx.h>
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% if render_calls is defined %}
 {% for call in render_calls %}

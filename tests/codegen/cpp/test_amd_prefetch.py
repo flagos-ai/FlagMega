@@ -56,7 +56,7 @@ def test_collapse_projection_reads_every_stream():
     assert prefetch["bytes"] * 4 <= amd.PREFETCH_BYTES and prefetch["bytes"] % 128 == 0
 
 
-def test_configure_amd_entry_and_package_record_attested_plan():
+def test_configure_amd_entry_records_attested_plan():
     descriptor = {
         "warps": 8,
         "grid_total_blocks": 64,
@@ -77,59 +77,6 @@ def test_configure_amd_entry_and_package_record_attested_plan():
         "weight_prefetch_sites": 0,
         "scratch_regions": [],
     }
-    pkg = {
-        "native_program_contexts": [
-            {
-                "entry_id": 0,
-                "symbol": "p0",
-                "render_calls": [
-                    {
-                        "family": "routed_bank_gate_up",
-                        "variant": "q4_wmma",
-                        "outputs": [{"buffers": [{"abi": {
-                            "storage": "workspace", "pool_byte_offset": 0,
-                            "scalar_itemsize": 4, "scalar_lane_count": 1, "logical_shape": [8, 512],
-                        }}]}],
-                    }
-                ],
-            },
-            {
-                "entry_id": 1,
-                "symbol": "p1",
-                "render_calls": [
-                    {
-                        "family": "routed_bank_down",
-                        "variant": "q4_wmma",
-                        "activation_quantization": "fp16_operands",
-                        "routes_per_token": 1,
-                        "routes": 8,
-                        "expert_rows": 2048,
-                        "inputs": [{"buffers": [{"abi": {
-                            "storage": "workspace", "pool_byte_offset": 0,
-                            "scalar_itemsize": 4, "scalar_lane_count": 1, "logical_shape": [8, 512],
-                        }}]}],
-                        "outputs": [{"buffers": [{"abi": {
-                            "storage": "workspace", "pool_byte_offset": 65536,
-                            "scalar_itemsize": 4, "scalar_lane_count": 1, "logical_shape": [8, 2048],
-                        }}]}],
-                    }
-                ],
-            },
-        ],
-        "cpp_programs": {"invocations": [{"entry_id": 0}, {"entry_id": 1}]},
-    }
-    plan = amd.configure_amd_package(pkg)
-    assert plan == {"fp16_mid_pairs": [[0, 1]]}
-    assert pkg["native_program_contexts"][0]["render_calls"][0]["cpp_fp16_mid"] is True
-    assert pkg["native_program_contexts"][1]["render_calls"][0]["cpp_fp16_mid"] is True
-    # Packages with non-program execution steps must bail out instead of falling back to invocations.
-    pkg["native_program_contexts"][0]["render_calls"][0].pop("cpp_fp16_mid", None)
-    pkg["native_program_contexts"][1]["render_calls"][0].pop("cpp_fp16_mid", None)
-    pkg["cpp_programs"]["program_execution"] = {
-        "functions": [{"steps": [{"kind": "program", "symbol": "p0"}, {"kind": "host", "symbol": "h"}]}]
-    }
-    assert amd.configure_amd_package(pkg) == {}
-    assert "cpp_fp16_mid" not in pkg["native_program_contexts"][0]["render_calls"][0]
 
 
 def test_fuse_routed_tail_records_fp16_rounding_in_ir_and_matches_reference():

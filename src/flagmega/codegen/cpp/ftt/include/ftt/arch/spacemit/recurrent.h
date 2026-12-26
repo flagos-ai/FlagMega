@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "kernels.h"
-#include "tcm_copy.h"
+#include "memory.h"
 
 namespace ftt::k3 {
 inline constexpr Index k3_prefill_tokens = 64;

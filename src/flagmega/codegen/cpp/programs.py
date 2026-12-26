@@ -141,11 +141,6 @@ def describe_cpp_programs(module, descriptor, describe_entry):
         'launch_admission': 'cuda-program-resources/v3', 'cpp_programs': manifest,
         'native_program_contexts': contexts, 'block_threads': contexts[0]['block_threads'],
         'argument_types': root_types, 'kernel_templates': (), 'entry_template': '', 'launch_scratch': None}
-    if descriptor.get('platform') == 'amd':
-        from flagmega.codegen.cpp.platforms.amd import configure_amd_package
-        amd_package_plan = configure_amd_package(package)
-        if amd_package_plan:
-            manifest['amd_package_plan'] = amd_package_plan
     manifest['plan_sha256'] = identity(manifest)
     if 'counter_epoch_plan' in module.metadata:
         package = configure_counter_epoch_descriptor(package, module.metadata['counter_epoch_plan'])
@@ -380,7 +375,10 @@ def _render_device_programs(descriptor):
         body = '\n'.join(kernels)
         amd = descriptor['platform'] == 'amd'
         body += '\n' if amd else ''
-        parts.append(share_kernel_bodies(body) if amd and context.get('launch_scratch') is not None else body)
+        if amd and context.get('launch_scratch') is not None:
+            kernel_symbols = frozenset(call['symbol'] for call in context.get('render_calls', ()))
+            body = share_kernel_bodies(body, kernel_symbols)
+        parts.append(body)
         parts.append(registry.render('entrypoints/call_graph.cpp.jinja', context))
         parts.append('}')
     return includes, parts

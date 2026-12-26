@@ -9,7 +9,6 @@ from math import prod
 from flagmega.abi.native.program_abi import CPP_PACKAGE_DESCRIPTOR_SCHEMA, runtime_dimension_formal
 from flagmega.abi.package.runtime_binding import runtime_dimension_arguments
 from flagmega.codegen.cpp.expressions import cpp_scalar_type, translate
-from flagmega.codegen.cpp.platforms.spacemit.k3.fusions import fuse_calls
 from flagmega.errors import CodegenError
 from flagmega.ir import verify_buffer_plan
 from flagmega.ir.schemas.shape_bucket import BINDING_KEY
@@ -94,7 +93,7 @@ def _dense_strides(shape):
 
 
 def _normalize_packed_call(call):
-    """Map spacemit_k3.packed_* calls to their canonical op + logical weight ABI for fusion."""
+    """Map spacemit_k3.packed_* calls to their canonical op + logical weight ABI."""
     op = call["semantic_op"]
     mapping = _PACKED_OP_CANONICAL.get(op)
     if mapping is None:
@@ -150,22 +149,6 @@ def runner_layout(module, descriptor, plan):
     }
 
 
-def _uniform_splats(module, plan):
-    """Map readonly physical buffer IDs whose recipe is a pure scalar splat to its float expression."""
-    recipes = {out: recipe for recipe in module.constant_recipes for out in recipe.outputs}
-    splats = {}
-    for buffer in plan.buffers:
-        if buffer.storage != "rdata" or buffer.weight_key not in recipes:
-            continue
-        recipe = recipes[buffer.weight_key]
-        node = recipe.node_map[buffer.weight_key]
-        while len(node.inputs) == 1 and node.op in {"distributed.sharded_view", "tensors.reshape", "tensors.cast"}:
-            node = recipe.node_map[node.inputs[0]]
-        if node.op == "builtin.splat_const":
-            splats[buffer.physical_id] = f"float({float(node.attrs['value'])!r})"
-    return splats
-
-
 def describe(module, abi, config):
     launch = abi.package_plan["launch"]
     if abi.cooperative_grid or tuple(launch["grid"]) != (1, 1, 1) or config.block_threads not in (None, 1):
@@ -180,11 +163,10 @@ def describe(module, abi, config):
     _operators(bindings, abi.entry, (), operators)
     plan = verify_buffer_plan(module)
     referenced_buffers = {plan.buffer_map[value["buffer"]].physical_id for value in root["values"]}
-    readonly_splats = _uniform_splats(module, plan)
     names = (*abi.reachable_functions, abi.entry)
     token_range = module.metadata.get(BINDING_KEY, {}).get("ranges", {}).get("tokens", (1, 1))
     functions = [
-        _function(name, bindings, dimensions, referenced_buffers, readonly_splats,
+        _function(name, bindings, dimensions, referenced_buffers,
                   admits_decode=token_range[0] <= 1 <= token_range[1])
         for name in names
     ]
@@ -232,39 +214,21 @@ def _operators(bindings, name, path, result):
 
 # Decode kernels with collective dispatch and synchronized serial phases.
 # Nested frames inherit the eligibility of every callee.
-_A100_TEAM_KERNELS = {
-    "add", "attention", "attn_hc_pre_block", "broadcast", "cache_update", "concat", "embedding", "empty_operator",
-    "gdn_convolution", "gdn_conv_recurrent_out", "gdn_recurrent", "greedy", "hc_post_inject_add",
-    "hc_post_inject_rms_norm", "hc_pre_mix_reduce",
-    "hc_pre_mix_reduce_staged", "hc_projection", "hc_up_pre_mix_bf16", "hc_up_pre_mix_q8",
-    "matmul", "mlp_hc_pre_block", "moe_super_block", "mul", "norm_apply", "norm_rope",
-    "norm_stats", "ple_gate", "ple_gated_norm", "ple_grouped_gate", "ple_short_conv", "qsa", "qsa_bf16_pair_cached",
-    "quantized_matmul", "quantized_matmul_gate_up_silu", "quantized_matmul_pair", "shared_moe_mlp",
-    "quantized_matmul_pair_finish", "quantized_matmul_pair_staged", "reduce_sum", "rms_norm_mul",
-    "rms_norm_mul_q8_hc_down",
-    "rotary", "routed_down", "routed_gate_up", "routed_moe_mlp", "router_logits_top_k", "routing",
-    "shared_moe_mlp_add_gate", "shared_moe_mlp_add_inject", "sigmoid",
-    "sigmoid_scale_add", "sigmoid_scale_add_dot", "silu", "silu_mul", "slice", "slice_scale_silu",
-}
+_A100_TEAM_KERNELS = frozenset({
+    "add", "attention", "broadcast", "cache_update", "concat", "embedding", "gdn_convolution", "gdn_recurrent",
+    "greedy", "matmul", "mul", "norm_apply", "norm_rope", "norm_stats", "ple_gate", "ple_gated_norm",
+    "ple_grouped_gate", "ple_short_conv", "qsa", "quantized_matmul", "reduce_sum", "rotary",
+    "routed_down", "routed_gate_up", "routing", "sigmoid", "silu", "slice",
+})
 
 
-def _rms_affine_start(kernel, attributes):
-    if kernel in {"attn_hc_pre_block", "mlp_hc_pre_block"}:
-        # A mix scale is an optional leading operand before the norm inputs.
-        return (5 if kernel == "attn_hc_pre_block" else 9) + (attributes[1] == "true")
-    return {"rms_norm_mul": 2, "hc_post_inject_rms_norm": 6, "rms_norm_mul_q8_hc_down": 3}.get(kernel)
-
-
-def _function(name, bindings, dimensions, referenced_buffers=None, readonly_splats=None, *,
-              admits_decode=True, compact_buffers=(), compact_formals=()):
+def _function(name, bindings, dimensions, referenced_buffers=None, *, admits_decode=True):
     binding = bindings[name]
     abi = binding["call_abi"]
     calls = {call["call"]: _normalize_packed_call(call) for call in abi["kernel_calls"]}
     statements = []
     slots = {}
     events = abi["events"]
-    fused = fuse_calls(events, calls, binding, _kernel,
-                       compact_buffers=compact_buffers, compact_formals=compact_formals)
     for event in events:
         if event.get("loop_carries") or event.get("loop"):
             raise CodegenError("SpacemiT K3 does not support loop-carried call frames.")
@@ -272,25 +236,12 @@ def _function(name, bindings, dimensions, referenced_buffers=None, readonly_spla
             nested = _nested(event, bindings[event["callee"]], binding, referenced_buffers, slots)
             statements.append({"nested": True, **nested})
         elif event["kind"] == "kernel_call":
-            call = event["call"]
-            statement = fused[call] if call in fused else _kernel(calls[call])
-            if statement["kernel"] == "empty_operator":
-                if statements and statements[-1].get("empty_count"):
-                    statements[-1]["empty_count"] += 1
-                else:
-                    statements.append({"kernel": "empty_operator", "empty_count": 1, "nested": False})
-                continue
-            # Render only the final operands so dropped inputs and absorbed calls add no references.
+            statement = _kernel(calls[event["call"]])
             values = ["{" + ", ".join(_tensor(edge, binding, referenced_buffers, slots) for edge in group) + "}"
                       for group in statement["operands"]]
-            attributes = statement["attributes"]
-            affine_start = _rms_affine_start(statement["kernel"], attributes)
-            if affine_start is not None and readonly_splats:
-                affine = statement["operands"][0][affine_start:]
-                facts = [_readonly_splat(edge, binding, readonly_splats, value)
-                         for edge, value in zip(affine, ("float(1.0)", "float(0.0)"), strict=False)]
-                attributes = [*attributes, *facts]
-            statements.append({"nested": False, "kernel": statement["kernel"], "values": values + attributes})
+            statements.append({
+                "nested": False, "kernel": statement["kernel"], "values": values + statement["attributes"],
+            })
         else:
             raise CodegenError(f"Unsupported SpacemiT K3 event {event['kind']!r}.")
     scalar = {arg["name"]: arg["scalar_dtype"] for arg in binding["arguments"] if "scalar_dtype" in arg}
@@ -302,14 +253,6 @@ def _function(name, bindings, dimensions, referenced_buffers=None, readonly_spla
             "dimensions": dimensions, "statements": statements, "team_safe": team_safe,
             "binding_slots": [expression for expression, _ in slots],
             "dynamic_bindings": any(dynamic for _, dynamic in slots) or any(s.get("dynamic_frame") for s in statements)}
-
-
-def _readonly_splat(edge, binding, splats, expression):
-    abi = edge["abi"]
-    return "true" if (abi["storage"] == "rdata" and abi["scalar_dtype"] == "float32"
-                      and splats.get(abi["physical_buffer"]) == expression
-                      and any(pool["name"] == edge["runtime_argument"] and pool["storage"] == "rdata"
-                              for pool in binding["pools"])) else "false"
 
 
 def _offset(abi, binding):

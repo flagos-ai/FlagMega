@@ -9,7 +9,7 @@
 // projection is the int16_block32 matrix-vector product of the dense K-quant path (kquant_hvx.h: the panel
 // layout, kq_unit_dot): the selected experts' 32-row panels form one gathered list split over the pool, each
 // panel's units streamed through the part's VTCM slot. silu(g) * u on HVX (math_hvx.h); sums in FP32.
-#include <ftt/arch/hexagon/pool.h>
+#include <ftt/arch/hexagon/runtime.h>
 #include <ftt/arch/hexagon/hmx_q8_0.h>
 #include <ftt/arch/hexagon/gdn_hvx.h>
 #include <math.h>

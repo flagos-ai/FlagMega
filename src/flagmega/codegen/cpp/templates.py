@@ -16,11 +16,20 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader, StrictUndefined, TemplateError, pass_context
+from jinja2 import (
+    ChoiceLoader,
+    Environment,
+    FileSystemLoader,
+    FunctionLoader,
+    StrictUndefined,
+    TemplateError,
+    pass_context,
+)
 
 from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
 from flagmega.codegen.cpp.expressions import cpp_scalar_type, translate
 from flagmega.codegen.cpp.fusion import elementwise_program, ordered_casts
+from flagmega.codegen.cpp.template_index import TEMPLATE_ALIASES
 from flagmega.errors import CodegenError
 
 _SNAKE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -53,8 +62,11 @@ class CppTemplateRegistry:
         self._default_root = (Path(__file__).parent / "templates").resolve()
         self.root = Path(root) if root is not None else self._default_root
         self._is_custom_root = self.root.resolve() != self._default_root
+        loader = FileSystemLoader(str(self.root))
+        if not self._is_custom_root:
+            loader = ChoiceLoader([loader, FunctionLoader(self._alias_source)])
         self.environment = Environment(
-            loader=FileSystemLoader(str(self.root)),
+            loader=loader,
             undefined=StrictUndefined,
             extensions=("jinja2.ext.do",),
             trim_blocks=True,
@@ -94,15 +106,21 @@ class CppTemplateRegistry:
         prefixes.append("")
         return tuple(f"{base}/{prefix}{spec.variant}.cpp.jinja" for prefix in prefixes for base in bases)
 
+    @staticmethod
+    def _alias_source(name: str) -> str | None:
+        alias = TEMPLATE_ALIASES.get(name)
+        return alias.source() if alias is not None else None
+
+    def _exists(self, relative: str) -> bool:
+        return (self.root / relative).is_file() or not self._is_custom_root and relative in TEMPLATE_ALIASES
+
     def available(self, spec: CppKernelTemplateSpec) -> bool:
-        return any(
-            (self.root / relative).is_file() for relative in self.candidates(spec)
-        )
+        return any(self._exists(relative) for relative in self.candidates(spec))
 
     def resolve(self, spec: CppKernelTemplateSpec) -> str:
         candidates = self.candidates(spec)
         for relative in candidates:
-            if (self.root / relative).is_file():
+            if self._exists(relative):
                 return relative
         raise CodegenError(
             f"No C++ template implements {spec.kernel}/{spec.variant}; "

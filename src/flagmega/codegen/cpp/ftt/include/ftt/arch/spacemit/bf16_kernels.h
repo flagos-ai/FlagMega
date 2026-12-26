@@ -3,8 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "panels.h"
-#include "scratch.h"
-#include "tcm_copy.h"
+#include "memory.h"
 
 #include <array>
 #include <atomic>

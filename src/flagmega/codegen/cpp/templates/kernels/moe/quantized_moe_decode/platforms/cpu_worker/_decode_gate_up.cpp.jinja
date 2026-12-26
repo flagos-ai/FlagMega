@@ -1,0 +1,81 @@
+    // (Untailed slot-local workers already produced their slots' partials in
+    // Phase C; the tailed form computed them just above, behind the section
+    // barrier that publishes the stolen C-tail rows.)
+    for (ftt::dim_t ftt_moe_slot = 0; !ftt_moe_dynamic && !ftt_moe_slot_local && ftt_moe_slot < {{ call.top_k }}LL;
+         ++ftt_moe_slot) {
+        const ftt::dim_t ftt_moe_expert = ftt_moe_slots[ftt_moe_slot];
+        const float ftt_moe_score = ftt_moe_scores[ftt_moe_slot];
+        const auto ftt_moe_slot_prepared = ftt::quantized::prepare<ftt::quantized::encoding::{{ call.down_weight_encoding.lower() }}>(
+            ftt_moe_activated[ftt_moe_slot], {{ call.intermediate }}LL);
+{{ entry.static_loop("local_hidden_group", call.hidden_groups) }}
+        ftt::quantized::prefetch_bytes(ftt_moe_down_row(ftt_moe_expert, local_hidden_group * 4)  + ftt::quantized::prefetch_distance());
+        float ftt_moe_downs[4];
+        ftt::quantized::dot_rows<ftt::quantized::encoding::{{ call.down_weight_encoding.lower() }}>(
+            ftt_moe_slot_prepared, ftt_moe_down_row(ftt_moe_expert, local_hidden_group * 4),
+            {{ call.down_row_bytes }}LL, {{ call.intermediate }}LL, ftt_moe_downs);
+        for (int ftt_moe_i = 0; ftt_moe_i < 4; ++ftt_moe_i)
+            ftt_moe_partial[ftt_moe_slot][local_hidden_group * 4 + ftt_moe_i] =
+                ftt_moe_score * ftt_moe_downs[ftt_moe_i];
+    }
+    }
+{% if call.shared | default(false) %}
+    // The shared expert's down projection as the last slot, rounded to BF16
+    // as the unfused down projection published it (dynamic form: above).
+    if (!ftt_moe_dynamic) {
+        const auto ftt_shared_down_prepared = ftt::quantized::prepare<ftt::quantized::encoding::{{ call.shared_down_weight_encoding.lower() }}>(
+            ftt_moe_shared_activated, {{ call.shared_intermediate }}LL);
+{{ entry.balanced_loop("local_shared_hidden_group", call.hidden_groups) }}
+        ftt::quantized::prefetch_bytes(
+            ftt_shared_down + local_shared_hidden_group * 4 * {{ call.shared_down_row_bytes }}LL  + ftt::quantized::prefetch_distance());
+        float ftt_shared_downs[4];
+        ftt::quantized::dot_rows<ftt::quantized::encoding::{{ call.shared_down_weight_encoding.lower() }}>(
+            ftt_shared_down_prepared,
+            ftt_shared_down + local_shared_hidden_group * 4 * {{ call.shared_down_row_bytes }}LL,
+            {{ call.shared_down_row_bytes }}LL, {{ call.shared_intermediate }}LL, ftt_shared_downs);
+        for (int ftt_shared_i = 0; ftt_shared_i < 4; ++ftt_shared_i)
+            ftt_moe_shared_out[local_shared_hidden_group * 4 + ftt_shared_i] =
+                ftt::to_float(ftt::to_bfloat16(ftt_shared_downs[ftt_shared_i]));
+    }
+    }
+{% endif %}
+    FTT_MOE_WORK_DONE(3)
+{{ entry.team_barrier() }}
+    FTT_MOE_PHASE_MARK(3)
+{{ entry.strided_loop("local_hidden", call.hidden) }} {
+        float ftt_moe_output = 0.0f;
+        for (ftt::dim_t ftt_moe_slot = 0; ftt_moe_slot < {{ call.top_k }}LL; ++ftt_moe_slot) {
+            ftt_moe_output += ftt_moe_partial[ftt_moe_slot][local_hidden];
+        }
+{% if call.shared | default(false) %}
+        // routed (BF16) + shared (BF16), rounded once more: the unfused add.
+        ftt_moe_output = ftt::to_float(ftt::to_bfloat16(ftt_moe_output)) + ftt_moe_shared_out[local_hidden];
+{% endif %}
+        ftt_result[{{ call.destination_offset | cppexpr }} + local_hidden] = ftt::store_as(ftt_result, ftt_moe_output);
+    }
+    FTT_MOE_WORK_DONE(4)
+    FTT_MOE_PHASE_MARK(4)
+    if (ftt_phase_any_on && ftt_phase_trace_launches > 0 && ftt_thread < 32) {
+        int &ftt_phase_worker_launch = ftt_phase_worker_launches[ftt_thread];
+        std::fprintf(stderr, "[ftt-moe-w] %s launch=%d w=%lld cpu=%d A=%.3f B=%.3f C=%.3f D=%.3f M=%.3f "
+                     "busyA=%.3f busyB=%.3f busyC=%.3f busyD=%.3f busyM=%.3f\n",
+                     "{{ call.symbol }}", ftt_phase_worker_launch, ftt_thread, FTT_MOE_TRACE_CPU(),
+                     ftt_phase_worker_seconds[ftt_thread][0] * 1e3,
+                     ftt_phase_worker_seconds[ftt_thread][1] * 1e3,
+                     ftt_phase_worker_seconds[ftt_thread][2] * 1e3,
+                     ftt_phase_worker_seconds[ftt_thread][3] * 1e3,
+                     ftt_phase_worker_seconds[ftt_thread][4] * 1e3,
+                     ftt_phase_worker_busy[ftt_thread][0] * 1e3,
+                     ftt_phase_worker_busy[ftt_thread][1] * 1e3,
+                     ftt_phase_worker_busy[ftt_thread][2] * 1e3,
+                     ftt_phase_worker_busy[ftt_thread][3] * 1e3,
+                     ftt_phase_worker_busy[ftt_thread][4] * 1e3);
+        for (int ftt_phase_p = 0; ftt_phase_p < 5; ++ftt_phase_p) {
+            ftt_phase_worker_seconds[ftt_thread][ftt_phase_p] = 0.0;
+            ftt_phase_worker_busy[ftt_thread][ftt_phase_p] = 0.0;
+        }
+        ++ftt_phase_worker_launch;
+    }
+    }  // token rows
+#undef FTT_MOE_WORK_DONE
+#undef FTT_MOE_PHASE_MARK
+}

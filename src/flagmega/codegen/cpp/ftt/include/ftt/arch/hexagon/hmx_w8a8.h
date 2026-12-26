@@ -7,7 +7,7 @@
 // 64 rows x 64 cols x 32 K = 131,072 INT8 MACs = 262,144 OPS per tile step, 4x FP16-HMX peak throughput),
 // UDMA weight streaming into VTCM, v81 fast FP32->FP16->UINT8 activation quantization, and lossless 2x8-bit readout.
 #include <ftt/arch/hexagon/hmx_q8_0.h>
-#include <ftt/arch/hexagon/math_hvx.h>
+#include <ftt/arch/hexagon/vector_ops.h>
 
 extern "C" __attribute__((weak)) unsigned char *ftt_hexagon_w8a8_arena_alloc(size_t bytes, size_t align);
 extern "C" __attribute__((weak)) unsigned char *ftt_hexagon_w8a8_arena_alloc_off(size_t bytes, size_t align,

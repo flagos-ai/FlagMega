@@ -1,0 +1,48 @@
+{# Dispatch a selected kernel variant to its shared body. #}
+{% if alias_body == "kernels/attention/paged_attention_combine/_function.cpp.jinja" %}
+{% include "kernels/attention/paged_attention_combine/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/attention/paged_attention_combine/platforms/hexagon/_function.cpp.jinja" %}
+{% include "kernels/attention/paged_attention_combine/platforms/hexagon/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/attention/paged_attention_partial/_function.cpp.jinja" %}
+{% include "kernels/attention/paged_attention_partial/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/attention/paged_attention_partial/platforms/hexagon/_function.cpp.jinja" %}
+{% include "kernels/attention/paged_attention_partial/platforms/hexagon/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/attention/qkv_rope_with_cache/_function.cpp.jinja" %}
+{% include "kernels/attention/qkv_rope_with_cache/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/attention/qkv_rope_with_cache/platforms/hexagon/_function.cpp.jinja" %}
+{% include "kernels/attention/qkv_rope_with_cache/platforms/hexagon/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/attention/rotary_embedding/_function.cpp.jinja" %}
+{% include "kernels/attention/rotary_embedding/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/attention/rotary_embedding/platforms/hexagon/_function.cpp.jinja" %}
+{% include "kernels/attention/rotary_embedding/platforms/hexagon/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/attention/update_paged_attention_kv_cache/_function.cpp.jinja" %}
+{% include "kernels/attention/update_paged_attention_kv_cache/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/distributed/distributed_boxing/_function.cpp.jinja" %}
+{% include "kernels/distributed/distributed_boxing/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/elementwise/elementwise/_function.cpp.jinja" %}
+{% include "kernels/elementwise/elementwise/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/elementwise/elementwise/platforms/hexagon/_function.cpp.jinja" %}
+{% include "kernels/elementwise/elementwise/platforms/hexagon/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/elementwise/reduce_sum/_function.cpp.jinja" %}
+{% include "kernels/elementwise/reduce_sum/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/embedding/embedding/_function.cpp.jinja" %}
+{% include "kernels/embedding/embedding/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/embedding/embedding/platforms/hexagon/_function.cpp.jinja" %}
+{% include "kernels/embedding/embedding/platforms/hexagon/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/matmul/dense_matmul/_function.cpp.jinja" %}
+{% include "kernels/matmul/dense_matmul/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/matmul/dense_matmul_glu/_function.cpp.jinja" %}
+{% include "kernels/matmul/dense_matmul_glu/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/norm/norm_apply/_function.cpp.jinja" %}
+{% include "kernels/norm/norm_apply/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/norm/norm_apply/platforms/hexagon/_function.cpp.jinja" %}
+{% include "kernels/norm/norm_apply/platforms/hexagon/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/norm/norm_stats/_function.cpp.jinja" %}
+{% include "kernels/norm/norm_stats/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/norm/norm_stats/platforms/hexagon/_function.cpp.jinja" %}
+{% include "kernels/norm/norm_stats/platforms/hexagon/_function.cpp.jinja" %}
+{% elif alias_body == "kernels/tensor/broadcast_to/local.cpp.jinja" %}
+{% include "kernels/tensor/broadcast_to/local.cpp.jinja" %}
+{% elif alias_body == "kernels/tensor/tensor_transform/_function.cpp.jinja" %}
+{% include "kernels/tensor/tensor_transform/_function.cpp.jinja" %}
+{% endif %}

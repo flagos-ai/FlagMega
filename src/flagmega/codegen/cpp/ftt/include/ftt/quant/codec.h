@@ -5,6 +5,7 @@
 #include "../dtype.h"
 #include "../parallel/context.h"
 #include "../std_containers.h"
+#include "../ukernels/u_packed_dot.h"
 #include "encoding.h"
 #include <type_traits>
 
@@ -12,6 +13,12 @@ namespace ftt::quant {
 using q8_block = quant_block<q8_1>;
 
 namespace detail {
+// Legacy GGML formats retained for native artifacts that use these blocks.
+struct q4_1 { static constexpr size_t block_elements = 32, block_bytes = 20; };
+struct q5_0 { static constexpr size_t block_elements = 32, block_bytes = 22; };
+struct iq4_nl { static constexpr size_t block_elements = 32, block_bytes = 18; };
+
+
 FTT_HOST_DEVICE constexpr uint16_t read_u16(const uint8_t *data) noexcept {
     return uint16_t(data[0]) | (uint16_t(data[1]) << 8);
 }
@@ -30,10 +37,21 @@ FTT_HOST_DEVICE constexpr int nibble(uint8_t packed, size_t high) noexcept {
     return (packed >> (4 * high)) & 15;
 }
 
+FTT_HOST_DEVICE constexpr int iq4_level(unsigned index) noexcept {
+    constexpr int levels[16] = {-127, -104, -83, -65, -49, -35, -22, -10,
+                                   1,   13,  25,  38,  53,  69,  89, 113};
+    return levels[index];
+}
+
 template <class Encoding>
 FTT_HOST_DEVICE inline float decode(const uint8_t *b, size_t i) noexcept {
     if constexpr (std::is_same_v<Encoding, q4_0>) {
         return read_f16(b) * (nibble(b[2 + i % 16], i / 16) - 8);
+    } else if constexpr (std::is_same_v<Encoding, q4_1>) {
+        return read_f16(b) * nibble(b[4 + i % 16], i / 16) + read_f16(b + 2);
+    } else if constexpr (std::is_same_v<Encoding, q5_0>) {
+        const int high = ((b[2 + i / 8] >> (i % 8)) & 1) << 4;
+        return read_f16(b) * ((nibble(b[6 + i % 16], i / 16) | high) - 16);
     } else if constexpr (std::is_same_v<Encoding, q4_k> || std::is_same_v<Encoding, q5_k>) {
         const auto group = i / 32;
         const auto lane = i % 32;
@@ -58,14 +76,14 @@ FTT_HOST_DEVICE inline float decode(const uint8_t *b, size_t i) noexcept {
         const int high = (b[128 + half * 32 + lane] >> (2 * part)) & 3;
         return (read_f16(b + 208) * signed_code(b[192 + i / 16], 128)) * ((low | (high << 4)) - 32);
     } else if constexpr (std::is_same_v<Encoding, iq4_xs>) {
-        constexpr int table[16] = {-127, -104, -83, -65, -49, -35, -22, -10,
-                                    1,   13,  25,  38,  53,  69,  89, 113};
         const auto group = i / 32;
         const auto lane = i % 32;
         const auto high = (read_u16(b + 2) >> (2 * group)) & 3;
         const auto low = nibble(b[4 + group / 2], group % 2);
         const auto index = nibble(b[8 + group * 16 + lane % 16], lane / 16);
-        return (read_f16(b) * ((low | (high << 4)) - 32)) * table[index];
+        return (read_f16(b) * ((low | (high << 4)) - 32)) * iq4_level(index);
+    } else if constexpr (std::is_same_v<Encoding, iq4_nl>) {
+        return read_f16(b) * iq4_level(nibble(b[2 + i % 16], i / 16));
     } else if constexpr (std::is_same_v<Encoding, q8_0> || std::is_same_v<Encoding, q8_1>) {
         return read_f16(b) * signed_code(b[(std::is_same_v<Encoding, q8_0> ? 2 : 4) + i], 128);
     } else if constexpr (std::is_same_v<Encoding, nvfp4>) {
@@ -80,8 +98,37 @@ FTT_HOST_DEVICE inline float decode(const uint8_t *b, size_t i) noexcept {
 } // namespace detail
 
 // Specialize on (Encoding, Arch) for a hardware decoder or fused dot product.
+// Q8 formats share their signed-byte payload. Select the packed microkernel
+// independently of the two wire headers and keep the scalar offset contract.
+template <class Encoding, class Arch>
+struct q8_packed_codec {
+    static_assert(std::is_same_v<Encoding, q8_0> || std::is_same_v<Encoding, q8_1>,
+                  "Expected one signed Q8 weight block");
+
+    template <class Q8>
+    FTT_HOST_DEVICE static float dot_aligned(const uint8_t *weight, const uint8_t *activation) noexcept {
+        static_assert(std::is_same_v<Q8, q8_0> || std::is_same_v<Q8, q8_1>,
+                      "Expected one signed Q8 activation block");
+        constexpr size_t weight_header = Encoding::block_bytes - Encoding::block_elements;
+        constexpr size_t activation_header = Q8::block_bytes - Q8::block_elements;
+        int acc = 0;
+        for (size_t lane = 0; lane < Encoding::block_elements; lane += 4) {
+            const auto *w = weight + weight_header + lane;
+            const auto *a = activation + activation_header + lane;
+            const unsigned wc = unsigned(detail::read_u16(w)) | (unsigned(detail::read_u16(w + 2)) << 16);
+            const unsigned ac = unsigned(detail::read_u16(a)) | (unsigned(detail::read_u16(a + 2)) << 16);
+            acc = ukernels::u_packed_s8_dot<Arch>::apply(wc, ac, acc);
+        }
+        return (detail::read_f16(weight) * detail::read_f16(activation)) * float(acc);
+    }
+};
+
 template <class Encoding, class Arch = generic_arch> struct quant_codec {
     static constexpr size_t block_elements = Encoding::block_elements;
+
+    FTT_HOST_DEVICE static float decode_element(const uint8_t *block, size_t index) noexcept {
+        return detail::decode<Encoding>(block, index);
+    }
 
     FTT_HOST_DEVICE static void dequant_block(const uint8_t *block, float *output) noexcept {
         for (size_t i = 0; i < block_elements; ++i) {

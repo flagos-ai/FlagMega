@@ -19,7 +19,7 @@
 //   1. Shifts each layer's conv_state by exactly `accepted` steps using x[0..accepted-1].
 //   2. Updates each layer's S from S_0 -> S_{accepted} via gdn_chunk_rule<128>
 //      with core=nullptr (zero weight reads, bit-exact to valid_rows=accepted).
-#include <ftt/arch/hexagon/pool.h>
+#include <ftt/arch/hexagon/runtime.h>
 #include <hexagon_types.h>
 #include <stdint.h>
 #include <stdlib.h>

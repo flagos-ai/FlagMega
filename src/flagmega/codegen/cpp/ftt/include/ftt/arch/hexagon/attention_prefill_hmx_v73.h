@@ -31,7 +31,7 @@
 // Tiles are 32 x 32 FP16 (2048 bytes); element (pair p, column c, parity r) at
 // half (p * 32 + c) * 2 + r; an activation tile holds rows 2 p + r, columns c.
 #include <ftt/arch/hexagon/hmx_q8_0.h>
-#include <ftt/arch/hexagon/math_hvx.h>
+#include <ftt/arch/hexagon/vector_ops.h>
 #include <ftt/arch/hexagon/gdn_chunk_hmx.h>
 
 namespace ftt {

@@ -28,7 +28,7 @@
 // index 2p + r and output column c. So a row-major X with pairs of rows
 // interleaved is X as an activation and X as a weight.
 #include <ftt/arch/hexagon/hmx_q8_0.h>
-#include <ftt/arch/hexagon/math_hvx.h>
+#include <ftt/arch/hexagon/vector_ops.h>
 #include <ftt/arch/hexagon/gdn_hvx.h>
 #include <ftt/arch/hexagon/gdn_spec_hvx.h>
 #if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)

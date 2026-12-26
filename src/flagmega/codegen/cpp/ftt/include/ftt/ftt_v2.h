@@ -31,3 +31,25 @@
 #include "kernels/ragged_attention.h"
 #include "kernels/moe_route.h"
 #include "kernels/tensor_ops_kernels.h"
+
+#if defined(FTT_ARCH_AMD)
+#include "arch/amd/ukernels.h"
+#include "arch/amd/quant_codec.h"
+#include "arch/amd/memory.h"
+#elif defined(FTT_ARCH_NVIDIA)
+#include "arch/nvidia/ukernels.h"
+#include "arch/nvidia/quant_codec.h"
+#include "arch/nvidia/memory.h"
+#elif defined(FTT_ARCH_ILUVATAR)
+#include "arch/iluvatar/ukernels.h"
+#include "arch/iluvatar/quant_codec.h"
+#include "arch/iluvatar/memory.h"
+#elif defined(FTT_ARCH_SPACEMIT_K3)
+#include "arch/spacemit/ukernels_ime.h"
+#include "arch/spacemit/quant_codec.h"
+#include "arch/spacemit/memory.h"
+#elif defined(FTT_ARCH_ESPRESSIF_ESP32P4)
+#include "arch/espressif/ukernels.h"
+#include "arch/espressif/quant_codec.h"
+#include "arch/espressif/memory.h"
+#endif

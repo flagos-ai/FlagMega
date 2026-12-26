@@ -1,0 +1,88 @@
+    // token rows: a prefill chunk runs the decode body once per row (each row routes independently)
+    for (ftt::dim_t ftt_moe_row = 0; ftt_moe_row < {{ call.rows | default(1) }}LL; ++ftt_moe_row) {
+    auto *const ftt_source = {{ call.value | cppexpr }} + ftt_moe_row * {{ call.hidden }}LL;
+    const float *const ftt_router = {{ call.router_weight | cppexpr }};
+    // Expert row addressing.  Separate GGUF banks keep each expert's gate, up
+    // and down blocks in three tensors ~150 MB apart; the packed bank stores
+    // one expert as [I rows of (gate_i | up_i)][H down rows], so a worker that
+    // owns a slot streams one contiguous block for gate/up and then down.
+{% if call.packed | default(false) %}
+    const auto *const ftt_bank = reinterpret_cast<const unsigned char *>({{ call.expert_bank | cppexpr }});
+    constexpr ftt::dim_t ftt_moe_gateup_stride = 2LL * {{ call.gate_row_bytes }}LL;
+    auto ftt_moe_gate_row = [&](ftt::dim_t ftt_e, ftt::dim_t ftt_r) {
+        return ftt_bank + ftt_e * {{ call.expert_bytes }}LL + ftt_r * ftt_moe_gateup_stride;
+    };
+    auto ftt_moe_up_row = [&](ftt::dim_t ftt_e, ftt::dim_t ftt_r) {
+        return ftt_moe_gate_row(ftt_e, ftt_r) + {{ call.gate_row_bytes }}LL;
+    };
+    auto ftt_moe_down_row = [&](ftt::dim_t ftt_e, ftt::dim_t ftt_h) {
+        return ftt_bank + ftt_e * {{ call.expert_bytes }}LL + {{ call.down_offset }}LL
+            + ftt_h * {{ call.down_row_bytes }}LL;
+    };
+{% else %}
+    const auto *const ftt_gate = reinterpret_cast<const unsigned char *>({{ call.gate_weight | cppexpr }});
+    const auto *const ftt_up = reinterpret_cast<const unsigned char *>({{ call.up_weight | cppexpr }});
+    const auto *const ftt_down = reinterpret_cast<const unsigned char *>({{ call.down_weight | cppexpr }});
+    constexpr ftt::dim_t ftt_moe_gateup_stride = {{ call.gate_row_bytes }}LL;
+    auto ftt_moe_gate_row = [&](ftt::dim_t ftt_e, ftt::dim_t ftt_r) {
+        return ftt_gate + (ftt_e * {{ call.intermediate }}LL + ftt_r) * {{ call.gate_row_bytes }}LL;
+    };
+    auto ftt_moe_up_row = [&](ftt::dim_t ftt_e, ftt::dim_t ftt_r) {
+        return ftt_up + (ftt_e * {{ call.intermediate }}LL + ftt_r) * {{ call.gate_row_bytes }}LL;
+    };
+    auto ftt_moe_down_row = [&](ftt::dim_t ftt_e, ftt::dim_t ftt_h) {
+        return ftt_down + (ftt_e * {{ call.hidden }}LL + ftt_h) * {{ call.down_row_bytes }}LL;
+    };
+{% endif %}
+    auto *const ftt_result = {{ call.result | cppexpr }} + ftt_moe_row * {{ call.hidden }}LL;
+    // One decode stream serializes whole launches (the launch mutex), so
+    // function-scope scratch is a safe cross-worker handoff surface.
+    static float ftt_moe_logits[{{ call.experts }}];
+    static float ftt_moe_scores[{{ call.top_k }}];
+    static ftt::dim_t ftt_moe_slots[{{ call.top_k }}];
+    static float ftt_moe_activated[{{ call.top_k }}][{{ call.intermediate }}];
+    static float ftt_moe_partial[{{ call.top_k }}][{{ call.hidden }}];
+{% if call.shared | default(false) %}
+    // Shared expert: always active, gated by bf16(sigmoid(bf16(x . s))).  It
+    // runs as one extra slot of phases A/C/D, so it adds no kernel events.
+    const auto *const ftt_shared_gate = reinterpret_cast<const unsigned char *>({{ call.shared_gate_weight | cppexpr }});
+    const auto *const ftt_shared_up = reinterpret_cast<const unsigned char *>({{ call.shared_up_weight | cppexpr }});
+    const auto *const ftt_shared_down = reinterpret_cast<const unsigned char *>({{ call.shared_down_weight | cppexpr }});
+    auto *const ftt_shared_row = {{ call.shared_gate_row | cppexpr }};
+    static float ftt_moe_shared_scale;
+    static float ftt_moe_shared_activated[{{ call.shared_intermediate }}];
+    static float ftt_moe_shared_out[{{ call.hidden }}];
+{% endif %}
+    // Work schedule, read once per process (FTT_MOE_SCHEDULE):
+    //   dynamic  (default) workers claim row chunks from shared atomic
+    //            counters, so fast cores take more chunks and the barrier
+    //            waits only for the last chunk, not for the slowest worker's
+    //            whole share (§5.11: per-call worker spread ~23%);
+    //   slot     slot-local C->D when top_k % workers == 0, else costream;
+    //   costream static partitions with the team co-streaming each slot.
+    // FTT_MOE_TAIL (percent, slot form only) moves the last percent of every
+    //            expert's gate/up and down rows out of the owner's contiguous
+    //            head stream into one cross-slot pool claimed by whichever
+    //            workers finish their heads first, so the fast cores drain the
+    //            slow core's tail instead of waiting at the section barrier.
+    //            The routed down rows move behind the shared expert's section
+    //            barrier: a down row needs its slot's whole activated vector,
+    //            which a stolen tail row may still be computing. Same bitwise
+    //            guarantee: only who computes a row changes.
+    // Chunk rows (FTT_MOE_CHUNK_C for gate/up rows, FTT_MOE_CHUNK_D for down
+    // rows) must be multiples of 4 dividing the row count; others fall back
+    // to 4.  Every schedule changes only which worker computes a row, never a
+    // row's arithmetic or the slot-major merge order: results are bitwise equal.
+    static const int ftt_moe_schedule = [] {
+        const char *value = std::getenv("FTT_MOE_SCHEDULE");
+        if (value != nullptr && std::string_view(value) == "slot") return 1;
+        if (value != nullptr && std::string_view(value) == "costream") return 2;
+        return 0;
+    }();
+    static const ftt::dim_t ftt_moe_chunk_c = [] {
+        const char *value = std::getenv("FTT_MOE_CHUNK_C");
+        const ftt::dim_t rows = value != nullptr ? std::atoll(value) : 32;
+        const bool valid = rows >= 4 && rows % 4 == 0 && {{ call.intermediate }}LL % rows == 0
+{% if call.shared | default(false) %}
+            && {{ call.shared_intermediate }}LL % rows == 0
+{% endif %}

@@ -317,6 +317,21 @@ static void test_routing_and_layout() {
     near(gathered(0, 1), 8);
 }
 
+static void test_indexed_transform() {
+    int data[]{10, 11, 12, 13, 14, 15, 16, 17};
+    for (dim_t lane = 0; lane < 2; ++lane) {
+        transform_indexed(exec_context<>{0, 1, lane, 2}, 2, 7,
+            [](dim_t i) { return i != 4; },
+            [&](dim_t i) { return data[i]; },
+            [&](dim_t i, int value) { data[i] = value; },
+            [](int value, dim_t i) { return value * 2 + int(i); });
+    }
+    constexpr int expected[]{10, 11, 26, 29, 14, 35, 38, 17};
+    for (dim_t i = 0; i < 8; ++i) {
+        assert(data[i] == expected[i]);
+    }
+}
+
 extern "C" int main() {
     test_pipeline();
     test_matmul();
@@ -325,5 +340,6 @@ extern "C" int main() {
     test_recurrence();
     test_cache_attention();
     test_routing_and_layout();
+    test_indexed_transform();
     return 0;
 }

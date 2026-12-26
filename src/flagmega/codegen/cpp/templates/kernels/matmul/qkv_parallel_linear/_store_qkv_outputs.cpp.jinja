@@ -1,0 +1,80 @@
+        for (ftt::dim_t qkv_step = 0;
+             qkv_step < {{ (output.local_n_capacity * call.k_lane) // pair }}LL
+                 / ftt_threads;
+             qkv_step += {{ qkv_pair_batch }}LL) {
+            ftt::dim_t qkv_batch_item[{{ qkv_pair_batch }}];
+            bool qkv_batch_live[{{ qkv_pair_batch }}] = {};
+            for (int qkv_v = 0; qkv_v < {{ qkv_pair_batch }}; ++qkv_v) {
+                qkv_batch_item[qkv_v] =
+                    ftt_thread + (qkv_step + qkv_v) * ftt_threads;
+                const ftt::dim_t qkv_payload =
+                    qkv_batch_item[qkv_v] * {{ pair }}LL;
+                const ftt::dim_t qkv_local_n_offsets =
+                    qkv_payload / {{ call.k_lane }}LL;
+                qkv_batch_live[qkv_v] =
+                    (qkv_batch_item[qkv_v]
+                         < {{ (output.local_n_capacity * call.k_lane) // pair }}LL)
+                    && ({{ output.active | cppexpr }});
+            }
+            float qkv_partial[{{ qkv_pair_batch }}][{{ kg }}] = {};
+            for (int qkv_v = 0; qkv_v < {{ qkv_pair_batch }}; ++qkv_v) {
+                if (!qkv_batch_live[qkv_v]) {
+                    continue;
+                }
+                const ftt::dim_t qkv_n =
+                    (qkv_batch_item[qkv_v] * {{ pair }}LL) / {{ call.k_lane }}LL;
+                for (ftt::dim_t qkv_group_base = 0;
+                     qkv_group_base < {{ groups }}LL;
+                     qkv_group_base += {{ kg }}LL) {
+                    FTT_UNROLL
+                    for (ftt::dim_t qkv_stream = 0; qkv_stream < {{ kg }}LL;
+                         ++qkv_stream) {
+                        const ftt::dim_t qkv_local_k_offsets =
+                            (qkv_group_base + qkv_stream) * {{ call.k_lane }}LL
+                            + qkv_k_in_lane;
+                        const ftt::dim_t qkv_weight_offsets =
+                            shard_index * {{ call.weight_owner_stride }}LL
+                            + (qkv_local_k_offsets / {{ call.k_lane }}LL)
+                                * {{ call.weight_k_group_stride }}LL
+                            + ({{ output.weight_group_start }}LL
+                               + qkv_n / {{ call.n_lane }}LL)
+                                * {{ call.weight_n_group_stride }}LL
+                            + (qkv_n % {{ call.n_lane }}LL) * {{ call.k_lane }}LL
+                            + qkv_local_k_offsets % {{ call.k_lane }}LL;
+{# One 4-byte load per operand and one packed dot, replacing two 2-byte loads,
+   two converts and two FMAs. Products and accumulation stay in fp32, so the
+   rounding contract is the one `test_bf16_product_precision` asserts. #}
+                        qkv_partial[qkv_v][(int)qkv_stream] = ftt::pair_dot_step(
+                            ftt::load_pair(&ftt_weight[qkv_weight_offsets]),
+                            ftt::load_pair(
+                                &ftt_source[{{ call.source_offset | cppexpr }}]),
+                            qkv_partial[qkv_v][(int)qkv_stream]);
+                    }
+                }
+            }
+            float qkv_batch_sum[{{ qkv_pair_batch }}] = {};
+            FTT_UNROLL
+            for (int qkv_v = 0; qkv_v < {{ qkv_pair_batch }}; ++qkv_v) {
+                FTT_UNROLL
+                for (int qkv_stream = 0; qkv_stream < {{ kg }}; ++qkv_stream)
+                    qkv_batch_sum[qkv_v] +=
+                        qkv_partial[qkv_v][qkv_stream];
+            }
+{# `pair` adjacent K elements are now reduced inside one thread, so the
+   cooperating group that folds them is `pair` times smaller. #}
+{% if (coop // pair) > 1 %}
+            ftt::arch::lane_group_reduce_sum_v<
+                {{ coop // pair }}, {{ qkv_pair_batch }}>(qkv_batch_sum);
+{% endif %}
+            if (qkv_k_in_lane == 0) {
+                for (int qkv_v = 0; qkv_v < {{ qkv_pair_batch }}; ++qkv_v) {
+                    if (!qkv_batch_live[qkv_v]) {
+                        continue;
+                    }
+                    const ftt::dim_t qkv_local_n_offsets =
+                        (qkv_batch_item[qkv_v] * {{ pair }}LL)
+                        / {{ call.k_lane }}LL;
+                    ftt_result[{{ output.result_offset | cppexpr }}] =
+                        ftt::store_as(ftt_result, qkv_batch_sum[qkv_v]);
+                }
+            }

@@ -8,29 +8,22 @@
 #pragma once
 
 #include "../ftt.h"
+#include "../arch/amd/ukernels.h"
 
 namespace ftt::dense_attention_wmma {
 
-typedef _Float16 half16 __attribute__((ext_vector_type(16)));
-typedef float float8 __attribute__((ext_vector_type(8)));
+using arch::rdna::half16;
+using arch::rdna::float8;
 
 struct Shared {
     float score[4][8][2][32];  // [side][key / 2][tile][lane]
     alignas(32) _Float16 value[256][20];
 };
 
-FTT_DEVICE_INLINE float8 wmma(half16 a, half16 b, float8 c) {
-#if defined(__HIP_DEVICE_COMPILE__)
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) \
-    || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__)
-    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
-#else
-#error "ftt::dense_attention_wmma requires an AMD gfx11 (RDNA 3 / 3.5) target with WMMA support"
+#if defined(FTT_DEVICE_PASS) && !defined(FTT_AMD_RDNA3_WMMA)
+#error "This kernel needs an AMD gfx11 target with wave32 WMMA support."
 #endif
-#else
-    return c;
-#endif
-}
+using arch::rdna::wmma_f16;
 
 struct alignas(16) half8 { _Float16 at[8]; };
 
@@ -163,7 +156,7 @@ FTT_UNROLL
         const half16 *const key = reinterpret_cast<const half16 *>(cache + tok_off + side * 64);
 FTT_UNROLL
         for (int c = 0; c < 4; ++c) {
-            parts[c >> 1] = wmma(key[c], high[c], parts[c >> 1]);
+            parts[c >> 1] = wmma_f16(key[c], high[c], parts[c >> 1]);
         }
         const float8 score = parts[0] + parts[1];
 FTT_UNROLL
@@ -200,7 +193,7 @@ FTT_UNROLL
 FTT_UNROLL
         for (int c = 0; c < 4; ++c) {
             const half16 v = *reinterpret_cast<const half16 *>(shared.value[side * 64 + c * 16 + column]);
-            total[c] = total[c] * keep + wmma(v, weight_high, (float8)(0.0f));
+            total[c] = total[c] * keep + wmma_f16(v, weight_high, (float8)(0.0f));
         }
         __syncthreads();
     }

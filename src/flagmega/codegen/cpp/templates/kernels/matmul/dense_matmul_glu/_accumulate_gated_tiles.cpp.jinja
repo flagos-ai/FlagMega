@@ -1,0 +1,100 @@
+    const ftt::dim_t dense_glu_k_in_lane = ftt_thread % {{ lane }}LL;
+    for (ftt::dim_t dense_glu_step = 0;
+         dense_glu_step < dense_glu_payload_steps;
+         dense_glu_step += {{ glu_batch }}LL) {
+        ftt::dim_t dense_glu_batch_payload[{{ glu_batch }}];
+        bool dense_glu_batch_live[{{ glu_batch }}] = {};
+        for (int dense_glu_v = 0; dense_glu_v < {{ glu_batch }};
+             ++dense_glu_v) {
+            dense_glu_batch_payload[dense_glu_v] =
+                ftt_thread + (dense_glu_step + dense_glu_v) * ftt_threads;
+            const ftt::dim_t dense_glu_local_n_offsets =
+                dense_glu_batch_payload[dense_glu_v] / {{ lane }}LL;
+            const ftt::dim_t dense_glu_global_n = {{ call.global_n | cppexpr }};
+            (void)dense_glu_global_n;
+            dense_glu_batch_live[dense_glu_v] =
+                dense_glu_batch_payload[dense_glu_v]
+                    < {{ call.local_n_capacity }}LL * {{ lane }}LL
+                && ({{ call.result_active | cppexpr }});
+        }
+        float dense_glu_gate_partial[{{ glu_batch }}][{{ kg }}] = {};
+        float dense_glu_up_partial[{{ glu_batch }}][{{ kg }}] = {};
+        for (int dense_glu_v = 0; dense_glu_v < {{ glu_batch }};
+             ++dense_glu_v) {
+            if (!dense_glu_batch_live[dense_glu_v]) {
+                continue;
+            }
+            const ftt::dim_t dense_glu_k_in_lane_v =
+                dense_glu_batch_payload[dense_glu_v] % {{ lane }}LL;
+            const ftt::dim_t dense_glu_local_n_offsets =
+                dense_glu_batch_payload[dense_glu_v] / {{ lane }}LL;
+            const ftt::dim_t dense_glu_global_n = {{ call.global_n | cppexpr }};
+            (void)dense_glu_global_n;
+            for (ftt::dim_t dense_glu_group_base = 0;
+                 dense_glu_group_base < {{ groups }}LL;
+                 dense_glu_group_base += {{ kg }}LL) {
+                FTT_UNROLL
+                for (ftt::dim_t dense_glu_stream = 0;
+                     dense_glu_stream < {{ kg }}LL; ++dense_glu_stream) {
+                    const ftt::dim_t dense_glu_local_k_offsets =
+                        (dense_glu_group_base + dense_glu_stream) * {{ lane }}LL
+                        + dense_glu_k_in_lane_v;
+                    const ftt::dim_t dense_glu_global_k = {{ call.global_k | cppexpr }};
+                    (void)dense_glu_global_k;
+{% if not call.k_predicate_redundant %}
+                    if (!({{ call.source_active | cppexpr }})) {
+                        continue;
+                    }
+{% endif %}
+                    const float dense_glu_source_value =
+                        ftt::to_float(ftt_source[{{ call.source_offset | cppexpr }}]);
+                    dense_glu_gate_partial[dense_glu_v][(int)dense_glu_stream] +=
+                        ftt::to_float(ftt_gate_weight[{{ call.gate_weight_offset | cppexpr }}])
+                        * dense_glu_source_value;
+                    dense_glu_up_partial[dense_glu_v][(int)dense_glu_stream] +=
+                        ftt::to_float(ftt_up_weight[{{ call.up_weight_offset | cppexpr }}])
+                        * dense_glu_source_value;
+                }
+            }
+        }
+        float dense_glu_batch_sum[{{ 2 * glu_batch }}] = {};
+        FTT_UNROLL
+        for (int dense_glu_v = 0; dense_glu_v < {{ glu_batch }};
+             ++dense_glu_v) {
+            FTT_UNROLL
+            for (int dense_glu_stream = 0; dense_glu_stream < {{ kg }};
+                 ++dense_glu_stream) {
+                dense_glu_batch_sum[2 * dense_glu_v] +=
+                    dense_glu_gate_partial[dense_glu_v][dense_glu_stream];
+                dense_glu_batch_sum[2 * dense_glu_v + 1] +=
+                    dense_glu_up_partial[dense_glu_v][dense_glu_stream];
+            }
+        }
+        ftt::arch::lane_group_reduce_sum_v<{{ lane }}, {{ 2 * glu_batch }}>(
+            dense_glu_batch_sum);
+        if (dense_glu_k_in_lane == 0) {
+            for (int dense_glu_v = 0; dense_glu_v < {{ glu_batch }};
+                 ++dense_glu_v) {
+                if (!dense_glu_batch_live[dense_glu_v]) {
+                    continue;
+                }
+                const ftt::dim_t dense_glu_local_n_offsets =
+                    dense_glu_batch_payload[dense_glu_v] / {{ lane }}LL;
+                const ftt::dim_t dense_glu_global_n = {{ call.global_n | cppexpr }};
+                (void)dense_glu_global_n;
+                const float dense_glu_gate =
+                    ftt::to_float(ftt::store_as(ftt_result,
+                        dense_glu_batch_sum[2 * dense_glu_v]));
+                const float dense_glu_up =
+                    ftt::to_float(ftt::store_as(ftt_result,
+                        dense_glu_batch_sum[2 * dense_glu_v + 1]));
+                float dense_glu_activated =
+                    dense_glu_gate * ftt::sigmoid(dense_glu_gate);
+{% if call.round_activation | default(true) %}
+                dense_glu_activated =
+                    ftt::to_float(ftt::store_as(ftt_result, dense_glu_activated));
+{% endif %}
+                ftt_result[{{ call.result_offset | cppexpr }}] =
+                    ftt::store_as(ftt_result, dense_glu_activated * dense_glu_up);
+            }
+        }
