@@ -617,7 +617,13 @@ class _math:
     @staticmethod
     def sigmoid(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
-    def signed_root_sigmoid(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    def signed_root_sigmoid(
+        value: Node,
+        *,
+        floor_epsilon: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
     @staticmethod
     def silu(value: Node, *, math_mode: Any = ..., name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
@@ -724,8 +730,6 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def channels_first_image(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
-    @staticmethod
     def delta_rule_block_update(
         query: Node,
         key: Node,
@@ -826,15 +830,6 @@ class _nn:
         gate_clamp_max: Any = ...,
         up_clamp: Any = ...,
         reduction_order: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def dense_projection(
-        value: Node,
-        weight: Node,
-        *,
-        apply_silu: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1473,16 +1468,6 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def matmul_residual(
-        value: Node,
-        weight: Node,
-        residual: Node,
-        *,
-        prefetch_residual: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def mhc_post(
         value: Node,
         residual: Node,
@@ -1744,14 +1729,6 @@ class _nn:
     @staticmethod
     def ple_gate(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
-    def ple_gate_arm(
-        value: Node,
-        *,
-        floor_epsilon: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def ple_gated_norm(
         gate: Node,
         value: Node,
@@ -1799,8 +1776,6 @@ class _nn:
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
-    @staticmethod
-    def ple_state_slice(state: Node, layer_id: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def pointwise_activation(value: Node, *, mode: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
@@ -1957,32 +1932,6 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def rms_dense_matmul_glu(
-        value: Node,
-        norm_weight: Node,
-        gate_weight: Node,
-        up_weight: Node,
-        *,
-        epsilon: Any,
-        weight_bias: Any = ...,
-        round_activation: Any = ...,
-        gate_clamp_max: Any = ...,
-        up_clamp: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def rms_lm_head_argmax(
-        value: Node,
-        norm_weight: Node,
-        weight: Node,
-        *,
-        epsilon: Any,
-        weight_bias: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def rms_norm(
         value: Node,
         weight: Node,
@@ -2016,44 +1965,12 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def rms_qkv_proj(
-        hidden: Node,
-        norm_weight: Node,
-        q_weight: Node,
-        k_weight: Node,
-        v_weight: Node,
-        cosine: Node,
-        sine: Node,
-        state: Node,
-        layer_id: Node,
-        *,
-        epsilon: Any = ...,
-        round_before_scale: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def rope(
         input: Node,
         cos: Node,
         sin: Node,
         *,
         rotary_dim: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def rope_kv_cache_gqa_decode(
-        query: Node,
-        key: Node,
-        value: Node,
-        cosine: Node,
-        sine: Node,
-        state: Node,
-        layer_id: Node,
-        advance_sequence: Node,
-        *,
-        scale: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...

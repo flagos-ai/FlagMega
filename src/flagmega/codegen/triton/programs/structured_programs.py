@@ -23,7 +23,6 @@ from flagmega.codegen.triton.programs.structured.native_phases import (
     _bind_corex_recurrent_scan as _bind_corex_recurrent_scan,
 )
 from flagmega.codegen.triton.programs.structured.native_phases import _native_phase_geometry as _native_phase_geometry
-from flagmega.codegen.triton.programs.structured.pdl import StructuredPdlBindings as StructuredPdlBindings
 from flagmega.codegen.triton.programs.structured.pdl import enable_bounded_pdl as enable_bounded_pdl
 from flagmega.codegen.triton.programs.synchronization import corex_single_owner
 from flagmega.errors import CodegenError
@@ -37,7 +36,7 @@ from flagmega.ir.schemas.program_execution import (
 
 
 class _StructuredPrograms(
-    StructuredDefinitions, StructuredArguments, StructuredLaunches, StructuredNativePhases, StructuredPdlBindings,
+    StructuredDefinitions, StructuredArguments, StructuredLaunches, StructuredNativePhases,
 ):
     def __init__(self, module, descriptor):
         self.module, self.descriptor = module, descriptor
@@ -50,7 +49,6 @@ class _StructuredPrograms(
         self.templates, self.variants, self.utilities = {}, {}, {}
         self.norm_entries = {}
         self.native_entries = {}
-        self.pdl_projection_entries = set()
         self.symbols = {p['symbol'] for p in module.metadata['kernel_program_partition']}
         self.controls, self.program_controls, self.trailing_controls = {}, {}, {}
         self.loops = {name: {v.call_id: v for v in _walk(module.execution_function_map[name].body)
@@ -123,9 +121,6 @@ def describe_structured_programs(module, plan, descriptor):
         and any(spec["requires_grid_wide_sync"] for spec in builder.launches)
     ):
         raise CodegenError("CoreX single-owner execution cannot launch a kernel with grid or device waits.")
-    if module.metadata.get("sm90_pdl_ordinary_decode"):
-        builder.route_norm_sum_sq()
-        builder.specialize_sm90_pdl_final_residual()
     return {'kernel_program_schema': KERNEL_PROGRAM_STRUCTURED_SCHEMA,
             'program_execution': plain_package_value(module.metadata['kernel_program_execution']),
             'kernels': builder.launches, 'programs': builder.programs}

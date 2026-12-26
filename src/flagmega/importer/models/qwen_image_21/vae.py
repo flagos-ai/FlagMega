@@ -213,8 +213,8 @@ class Decoder(_Component):
                 x = F.math.add(x, skip)
         x = self.conv(F.math.silu(self.norm(x, "decoder.head.0")), "decoder.head.2")
         x = F.nn.pointwise_activation(x, mode="clamp_unit")
-        channels = _extent(x)[-1]
+        height, width, channels = _extent(x)
         if channels != 4:
             raise ImporterError("The Qwen Image 2.1 decoder must produce four RGBA channels.")
-        x = F.nn.channels_first_image(x, name="rgba")
+        x = F.tensors.reshape(F.tensors.permute(x, axes=(2, 0, 1)), shape=(1, channels, height, width), name="rgba")
         self.function("main", (latent,), (x,))

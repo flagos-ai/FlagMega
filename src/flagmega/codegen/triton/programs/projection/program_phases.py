@@ -7,11 +7,13 @@ from collections import Counter
 from flagmega.abi.formats.q8_0.schedule import q8_k256_tile as q8_k256_tile
 from flagmega.abi.programs.contracts import KERNEL_PROGRAM_DAG_SCHEMA as KERNEL_PROGRAM_DAG_SCHEMA
 from flagmega.abi.programs.launch import target_kernel_programs as target_kernel_programs
-from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import (
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
     int8_gemv_task_geometry as int8_gemv_task_geometry,
 )
-from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import nvfp4_gemv_schedule as nvfp4_gemv_schedule
-from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import (
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
+    nvfp4_gemv_schedule as nvfp4_gemv_schedule,
+)
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
     nvfp4_gemv_task_geometry as nvfp4_gemv_task_geometry,
 )
 from flagmega.errors import CodegenError
@@ -33,9 +35,6 @@ def _expand_phased_programs(programs, streams, module, launches, architecture):
         _expand_qsa_phases,
         _expand_whole_head_phases,
     )
-    from flagmega.codegen.triton.renderers.matmul.platforms.nvidia.sm90.pdl_gemv import (
-        expand_rms_lm_head_argmax_phases,
-    )
 
     cache_layout = (module.metadata.get("expert_bank", {}).get("nvfp4")
                     if streams is None and "kernel_program_execution" in module.metadata
@@ -46,7 +45,7 @@ def _expand_phased_programs(programs, streams, module, launches, architecture):
             call.get("phased_whole_head") or call.get("phased_qsa") or call.get("corex_dsa_phased")
             or call.get("int8_plane_screen") or call.get("pooled_prefill") or call.get("pooled_decode")
             or call.get("ascend_split_k_vocab") or call.get("routed_partials") or call.get("grouped_phases")
-            or call.get("swiglu_split_k") or call.get("gdn_split_v") or call.get("family") == "sm90_pdl_gemv"
+            or call.get("swiglu_split_k") or call.get("gdn_split_v")
             for call in program["render_calls"])
            or cache_layout is not None and any(
                "nvfp4_cache_top_k" in call for call in program["render_calls"])
@@ -62,7 +61,7 @@ def _expand_phased_programs(programs, streams, module, launches, architecture):
         from flagmega.codegen.triton.renderers.moe.routed_grouped import expand_grouped
 
         expanded = [
-            phase
+            (grouped_program, grouped_launch)
             for program, launch in zip(programs, launches, strict=True)
             for head_program, head_launch in _expand_whole_head_phases(program, launch)
             for qsa_program, qsa_launch in _expand_qsa_phases(head_program, head_launch)
@@ -80,7 +79,6 @@ def _expand_phased_programs(programs, streams, module, launches, architecture):
                 overlap_hits, module.metadata.get("nvfp4_dynamic_slots"), "nvfp4_cache_victims" in module.metadata,
                 module.metadata.get("sm120_decode_tuning"))
             for grouped_program, grouped_launch in expand_grouped(cache_program, cache_launch)
-            for phase in expand_rms_lm_head_argmax_phases(grouped_program, grouped_launch)
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
     if any(call.get("prefill_cache_update") for program in programs for call in program["render_calls"]):

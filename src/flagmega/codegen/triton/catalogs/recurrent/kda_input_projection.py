@@ -5,7 +5,7 @@
 from dataclasses import replace
 
 from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.dialects.hardware.nvidia.sm90.ops.shared_layout import align_shared_workspaces
+from flagmega.contracts.shared_workspace import align_shared_workspaces
 from flagmega.ir import tensor_type
 from flagmega.ir.tir.memory.shared_workspace_descriptor import TIRSharedWorkspaceDescriptor
 from flagmega.ir.tir.pipeline.transfer_pipeline_channel import TIRTransferPipelineChannel

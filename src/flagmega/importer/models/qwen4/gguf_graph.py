@@ -132,7 +132,7 @@ class _Graph(Module):
                                 name=name + '_sum')
         dot = F.math.mul(dot, self.runtime_splat(dot.type, e ** -0.5, name=name + '_scale'),
                          name=name + '_scale')
-        gate = F.nn.ple_gate_arm(dot, floor_epsilon=1e-6, name=name + '_gate')
+        gate = F.math.signed_root_sigmoid(dot, name=name + '_gate')
         value = self.project(ple_emb, weights, infos, 'ple_value.weight', name=name + '_value')
         value_b = F.tensors.broadcast_to(F.tensors.reshape(value, (tokens, 1, e)), shape=(tokens, hc, e),
                                          name=name + '_value_b')
@@ -393,8 +393,9 @@ class _Graph(Module):
                 shapes = importer.ple_weight_shapes()
                 ple_infos = {key: importer.info(prefix + key, shape) for key, shape in shapes.items()}
                 ple_weights = {key: self.weight_at(prefix + key, shapes[key]) for key in shapes}
-                view = F.nn.ple_state_slice(ple, F.builtin.scalar_const(tensor_type('int32', ()), ple_local),
-                                            name=f'layer_{layer}_ple_state_view')
+                view = F.nn.gated_delta_net_state_slice(
+                    ple, F.builtin.scalar_const(tensor_type('int32', ()), ple_local),
+                    name=f'layer_{layer}_ple_state_view')
                 streams, _ = self.ple_module(streams, ple_emb, view, ple_weights, ple_infos,
                                              name=f'layer_{layer}_ple')
                 ple_local += 1

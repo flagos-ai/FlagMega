@@ -220,13 +220,10 @@ def {{ symbol }}(
 {% if wrap_pdl %}
 {% import "entrypoints/platforms/nvidia/_pdl.py.jinja" as pdl %}
 {{ pdl.wait() }}
-{% if pdl_release_before_events | default(false) %}
-{{ pdl.launch_dependents() }}
-{% endif %}
 {% endif %}
 {{ entry.mesh_coordinates() }}
 {{ pipeline_role_events(entry_events) }}
-{% if wrap_pdl and not (pdl_release_before_events | default(false)) %}
+{% if wrap_pdl %}
 {{ pdl.launch_dependents() }}
 {% endif %}
 {% endif %}

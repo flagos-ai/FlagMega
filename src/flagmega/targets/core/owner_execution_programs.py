@@ -158,7 +158,7 @@ def _plan_one_owner_kernels(
             tasks[node.id] = cut
             phased |= (implementation.facts.get('phased_whole_head') is True
                        or implementation.facts.get('phased_qsa') is True
-                       or cut.symbol_kind in ('greedy_sample', 'ascend_greedy_sample', 'sm90_pdl_gemv'))
+                       or cut.symbol_kind in ('greedy_sample', 'ascend_greedy_sample'))
             if q8_vectorized:
                 vectorized.add(node.id)
     return phased

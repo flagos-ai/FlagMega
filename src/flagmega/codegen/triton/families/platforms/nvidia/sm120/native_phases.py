@@ -1,6 +1,11 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Fused residual RMSNorm and Q8_1 activation preparation."""
+"""SM120 program entry points and isolation contracts."""
+
+CONVOLUTION = "sm120_conv_l2"
+RECURRENT = "sm120_v4_split"
+VARIANTS = (CONVOLUTION, RECURRENT)
+
 
 ENTRY_SYMBOLS = {
     ("dual_rms_norm_q8", "sm120_fused"): "flagmega_dual_rms_norm_q8_sm120",
@@ -14,3 +19,7 @@ ENTRY_SYMBOLS = {
 
 def native_norm_entry(parameters):
     return ENTRY_SYMBOLS.get((parameters.get("family"), parameters.get("variant")))
+
+
+def uses_native_phase(parameters):
+    return parameters.get("variant") in VARIANTS or native_norm_entry(parameters) is not None

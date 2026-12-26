@@ -164,7 +164,7 @@ TEMPLATE_ALIASES = {
     ),
     **_variants(
         "elementwise/elementwise", "shared/elementwise/elementwise.cpp.jinja",
-        "add cast div mul ple_gate_arm scale sigmoid signed_root_sigmoid silu",
+        "add cast div mul scale sigmoid signed_root_sigmoid silu",
         variant_option="elementwise_variant",
     ),
     **_variants(
@@ -255,7 +255,7 @@ TEMPLATE_ALIASES = {
     ),
     **_variants(
         "elementwise/elementwise/platforms/cpu_worker", "shared/elementwise/elementwise.cpp.jinja",
-        "add mul ple_gate_arm sigmoid silu",
+        "add mul signed_root_sigmoid sigmoid silu",
         variant_option="elementwise_variant",
         options=(("worker", "true"),),
         guarded=False,

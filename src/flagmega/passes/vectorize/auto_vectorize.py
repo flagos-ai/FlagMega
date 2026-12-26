@@ -29,6 +29,7 @@ class AutoVectorizePass:
             node.id: tuple(candidate for rule in registry.rules for candidate in rule.candidates(node, module))
             for node in module.nodes
         }, _default_candidate)
+        prefer_scalar = getattr(target, "prefer_scalar_vectorization", None)
         for node in module.nodes:
             alternatives = alternatives_by_node[node.id]
             if not alternatives:
@@ -41,7 +42,8 @@ class AutoVectorizePass:
                 {"strategy": "scalar"},
                 {"egraph_original": True},
             ), *(_to_ir_candidate(value) for value in alternatives))
-            default = defaults[node.id]
+            default = ("vectorization.scalar" if prefer_scalar is not None and prefer_scalar(node, module)
+                       else defaults[node.id])
             points.append(SelectionPoint(point_id, "vectorization", candidates, default, owner=node.id))
             selections.append(SelectionRecord(
                 point_id,

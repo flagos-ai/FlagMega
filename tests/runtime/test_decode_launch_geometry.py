@@ -11,7 +11,7 @@ from flagmega.ir import DType, tensor_type
 
 
 def test_sm120_int8_gemv_geometry_and_q6k_row4_contract():
-    from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import int8_gemv_task_geometry
+    from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import int8_gemv_task_geometry
     from flagmega.codegen.triton.catalogs.quantized.block_fp8 import Q6_K_DP4A_Q8, Q6_K_DP4A_Q8_ROW4
 
     # Block-32 hc8 down projection (260x8192) uses 1-row tasks (grid=260, warps=4);

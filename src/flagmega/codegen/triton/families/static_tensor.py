@@ -53,7 +53,7 @@ def task_count(family, shape, *extra_shapes, params=None):
         return _ceil(q, params["bm"]) * heads * _ceil(width, params["bd_out"])
     if family == "row_normalize":
         return _ceil(prod(shape[:-1]), params.get("rows_per_cta", 1))
-    if family in ("block_scaled_fp4_matmul", "dense_projection"):
+    if family == "block_scaled_fp4_matmul":
         m, n = shape
         return _ceil(m, 16) * _ceil(n, 32)
     if family == "causal_conv_frame":

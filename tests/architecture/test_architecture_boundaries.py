@@ -500,8 +500,6 @@ def test_op_categorized_directory_taxonomy():
             rms_packed_dense_matmul_glu sparse_experts split_k_dense_glu vectorized_add_norm_stats
             vectorized_cast vectorized_rope
         """,
-        "hardware/nvidia/sm90": "dense_projection quantization shared_layout pdl_backend pdl_frontend",
-        "hardware/nvidia/sm120": "gdn_programs norm_q8_symbols",
         "quantized/iq4_xs_q8_1": """
             add_rms_norm_q8_prepare common dual_rms_norm_q8_prepare gdn_fused_q8 glu
             interleaved_projection matmul norm_apply_q8_prepare norm_q8_types q8_1_prepare
@@ -511,6 +509,8 @@ def test_op_categorized_directory_taxonomy():
     }
     for dialect, modules in dialect_ops.items():
         assert contents(f"dialects/{dialect}/ops") == (set(), {"__init__.py", *(f"{name}.py" for name in modules.split())})
+    for dialect in ("nvidia/sm90", "nvidia/sm120", "ascend/c220"):
+        assert not _has_live_files(SOURCE / "dialects/hardware" / dialect)
     dirs, files = contents("targets/nvidia")
     assert dirs == {"sm89", "sm90", "sm120"}
     assert files == {
@@ -519,10 +519,10 @@ def test_op_categorized_directory_taxonomy():
     }
     assert not _has_live_files(SOURCE / "targets/nvidia/ops")
     assert contents("targets/nvidia/sm89") == (set(), {"__init__.py", "target.py"})
-    assert contents("targets/nvidia/sm90") == ({"passes"}, {"__init__.py", "target.py", "pdl_policy.py"})
+    assert contents("targets/nvidia/sm90") == ({"passes"}, {"__init__.py", "target.py"})
     assert contents("targets/nvidia/sm120") == ({"passes"}, {"__init__.py", "target.py", "decode_policy.py"})
     assert contents("targets/nvidia/sm90/passes") == (set(), {
-        "__init__.py", "form_pdl_frontend.py", "form_pdl_backend.py", "fuse_distributed.py", "split_k_dense_glu.py",
+        "__init__.py", "fuse_distributed.py", "split_k_dense_glu.py",
     })
     assert contents("targets/nvidia/sm120/passes") == (set(), {
         "__init__.py", "fuse_gdn_q8.py", "fuse_gqa_decode.py", "fuse_norm_q8.py",

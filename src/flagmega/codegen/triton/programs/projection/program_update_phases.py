@@ -10,11 +10,13 @@ from flagmega.abi.programs.contracts import (
     vector_core_launch_options as ascend_launch_options,
 )
 from flagmega.abi.programs.launch import target_kernel_programs as target_kernel_programs
-from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import (
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
     int8_gemv_task_geometry as int8_gemv_task_geometry,
 )
-from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import nvfp4_gemv_schedule as nvfp4_gemv_schedule
-from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import (
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
+    nvfp4_gemv_schedule as nvfp4_gemv_schedule,
+)
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
     nvfp4_gemv_task_geometry as nvfp4_gemv_task_geometry,
 )
 from flagmega.errors import CodegenError

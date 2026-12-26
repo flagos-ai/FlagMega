@@ -70,7 +70,7 @@ _register_launch_recipe_bootstrapper(_bootstrap_builtin_launch_recipes)
 
 def _bootstrap_builtin_dialect_ops() -> None:
     from flagmega.dialects import register_builtin_dialect_ops
-    from flagmega.dialects.hardware.nvidia.sm90.ops.quantization import sm90_bf16_quantize
+    from flagmega.evaluator.math_ref.fp_emulation.platforms.nvidia.sm90.quantization import sm90_bf16_quantize
     from flagmega.ir.ops.core import register_evaluation_helper
 
     register_builtin_dialect_ops()

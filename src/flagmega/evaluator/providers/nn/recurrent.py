@@ -42,7 +42,6 @@ from flagmega.evaluator.providers.nn.ple import evaluate_ple_gated_norm as evalu
 from flagmega.evaluator.providers.nn.ple import evaluate_ple_gated_short_conv as evaluate_ple_gated_short_conv
 from flagmega.evaluator.providers.nn.ple import evaluate_ple_grouped_gate as evaluate_ple_grouped_gate
 from flagmega.evaluator.providers.nn.ple import evaluate_ple_short_conv as evaluate_ple_short_conv
-from flagmega.evaluator.providers.nn.ple import evaluate_ple_state_slice as evaluate_ple_state_slice
 from flagmega.evaluator.providers.nn.ple import ple_convolution as ple_convolution
 
 HANDLERS = {
@@ -62,7 +61,6 @@ HANDLERS = {
     "nn.ple_grouped_gate": evaluate_ple_grouped_gate,
     "nn.ple_gated_norm": evaluate_ple_gated_norm,
     "nn.ple_convolution": evaluate_ple_convolution,
-    "nn.ple_state_slice": evaluate_ple_state_slice,
     "nn.ple_gated_short_conv": evaluate_ple_gated_short_conv,
     "nn.delta_rule_gates": evaluate_delta_rule_gates,
     "nn.delta_rule_log_prefix": evaluate_delta_rule_log_prefix,

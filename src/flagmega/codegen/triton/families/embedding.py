@@ -190,11 +190,6 @@ class EmbeddingCandidateProvider:
         from flagmega.codegen.triton.candidates.core import _default_proposal
 
         implementations = context.implementations("embedding", mode="decode")
-        wide = next((value for value in implementations if value.id == "tir.embedding.decode_sm90_pdl"), None)
-        if wide is not None and context.module.metadata.get("sm90_pdl_ordinary_decode") is True:
-            implementations = (wide,)
-        else:
-            implementations = tuple(value for value in implementations if value is not wide)
         candidates = tuple(
             context.configure_implementation(implementation)
             for implementation in implementations

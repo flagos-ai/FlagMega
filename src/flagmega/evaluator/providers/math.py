@@ -278,7 +278,7 @@ def evaluate_scale(cls, node, arguments, context):
 def evaluate_signed_root_sigmoid(cls, node, arguments, context):
     value = cls.value.read(arguments)
     wide = value.float()
-    signed_root = wide.sign() * wide.abs().clamp_min(1e-6).sqrt()
+    signed_root = wide.sign() * wide.abs().clamp_min(node.attrs.get("floor_epsilon", 1e-6)).sqrt()
     return signed_root.sigmoid().to(value.dtype)
 
 

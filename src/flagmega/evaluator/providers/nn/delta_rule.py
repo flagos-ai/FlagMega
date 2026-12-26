@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from types import SimpleNamespace
 
 from flagmega.abi.states.gdn import GatedDeltaNetState, GatedDeltaNetUpdates
+from flagmega.abi.states.ple import PleState
 from flagmega.errors import EvaluationError
 from flagmega.evaluator.providers.nn.gated_delta_core import gated_delta_net_recurrent_core
 from flagmega.evaluator.providers.tensor_helpers import reference_torch
@@ -255,8 +256,8 @@ def evaluate_gdn_recurrent_core(cls, node, arguments, context):
 
 def evaluate_gdn_state_slice(cls, node, arguments, context):
     state = cls.state.read(arguments)
-    if not isinstance(state, (GatedDeltaNetState, GatedDeltaNetUpdates)):
-        raise EvaluationError("GatedDeltaNetStateSlice requires GatedDeltaNetState or GatedDeltaNetUpdates backing.")
+    if not isinstance(state, (GatedDeltaNetState, GatedDeltaNetUpdates, PleState)):
+        raise EvaluationError("State slice requires recurrent state backing.")
     layer_id = int(cls.layer_id.read(arguments).item())
     return state.__flagmega_ref_slice__(layer_id)
 

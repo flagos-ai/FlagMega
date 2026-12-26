@@ -127,18 +127,6 @@ def evaluate_spatial_upsample(cls, node, arguments, context):
     return x[:, :, :, -1].permute(0, 3, 1, 4, 2).reshape(h * f, w * f, out)
 
 
-def evaluate_dense_projection(cls, node, arguments, context):
-    functional = context.torch.nn.functional
-    projected = functional.linear(*arguments)
-    if node.attrs.get("apply_silu"):
-        return functional.silu(projected.bfloat16())
-    return projected
-
-
-def evaluate_channels_first_image(cls, node, arguments, context):
-    return arguments[0].permute(2, 0, 1).unsqueeze(0).contiguous()
-
-
 def evaluate_row_norm_scale(cls, node, arguments, context):
     value, scale = arguments
     norm = _layer_or_rms(value.float(), node.attrs["mode"], node.attrs["epsilon"])
@@ -198,8 +186,6 @@ HANDLERS = {
     "nn.timestep_features": evaluate_timestep_features,
     "nn.causal_conv_frame": evaluate_causal_conv_frame,
     "nn.spatial_upsample": evaluate_spatial_upsample,
-    "nn.dense_projection": evaluate_dense_projection,
-    "nn.channels_first_image": evaluate_channels_first_image,
     "nn.row_norm_scale": evaluate_row_norm_scale,
     "nn.qk_rms_norm_rope": evaluate_qkrms_norm_ro_pe,
     "nn.gated_residual_norm_scale": evaluate_gated_residual_norm_scale,

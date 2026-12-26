@@ -8,8 +8,6 @@ SM120_PROJECTION_TILES = {
     "nvfp4_wide": (128, 256, 128, 8, 3, 8),
     "nvfp4_long_k": (128, 128, 128, 4, 3, 1),
     "nvfp4_small": (64, 64, 128, 4, 1, 1),
-    "dense": (32, 64, 32, 4, 1, 1),
-    "dense_small": (16, 64, 32, 4, 1, 1),
     "quantize": {"num_warps": 4, "groups_per_cta": 64, "max_ctas": 0},
     "swizzled_scales": frozenset({"nvfp4", "nvfp4_wide", "nvfp4_long_k", "nvfp4_small"}),
 }

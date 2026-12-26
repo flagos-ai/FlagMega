@@ -50,7 +50,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% set rhs = "rhs_value" if op in ("add", "mul", "div") else "0.0f" %}
 {% if op == "scale" %}
 {% set rhs = "float(" ~ ("%.9g" | format(call.scale)) ~ ")" %}
-{% elif op == "ple_gate_arm" %}
+{% elif op == "signed_root_sigmoid" %}
 {% set rhs = call.floor_epsilon | default(1e-6) | cppfloat %}
 {% elif op == "silu" and worker | default(false) %}
 {% set op = "silu_worker" %}

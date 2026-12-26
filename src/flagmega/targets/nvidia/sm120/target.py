@@ -228,6 +228,12 @@ class NvidiaSm120Target(ConfiguredTarget):
 
 
     def prepare_pre_vectorize(self, module):
+        module = replace(module, nodes=tuple(
+            replace(node, metadata={**node.metadata, "kernel_program_kind": "ordinary"})
+            if self.prefer_scalar_vectorization(node, module)
+            and node.metadata.get("kernel_program_kind") is None else node
+            for node in module.nodes
+        ))
         if self.codegen_backend == "triton":
             from flagmega.targets.nvidia.sm120.passes.prepare_int8_projection_weights import prepare_int8_weights
 
@@ -238,6 +244,16 @@ class NvidiaSm120Target(ConfiguredTarget):
 
             return prepare_image_primitives(module)
         return module
+
+    def prefer_scalar_vectorization(self, node, module):
+        catalog = self.implementation_catalog()
+        return (
+            node.op == "math.matmul"
+            and self.codegen_backend in (None, "triton")
+            and catalog is not None
+            and catalog.implementation("tir.dense_matmul.sm120_contiguous") is not None
+            and default_tir_backend().launch_geometries("contiguous-matmul", node, module) is not None
+        )
 
     def prepare_constant_cse(self, module):
         from flagmega.targets.nvidia.sm120.passes.lower_nvfp4 import lower_sm120_nvfp4

@@ -44,7 +44,7 @@ def _active_tensor_task_fields(family, inputs, output):
     if not dynamic_rows:
         return fields
     fields["size"] = _active_prefix_size(abi, None)
-    if family in ("block_scaled_fp4_matmul", "dense_projection"):
+    if family == "block_scaled_fp4_matmul":
         rows = emit_active_extent(abi, 0)
         columns = _ceil(shape[-1].fixed_value, 32)
         fields.update(m=rows, active_tasks=f"((({rows}) + 15) // 16) * {columns}")
@@ -81,14 +81,11 @@ def static_tensor_call(raw):
         "source": pointers[0], "result": output, "size": prod(out), "tasks": task_count(family, out, params=params),
         "writer": writer,
     }
-    if family in ("block_scaled_fp4_matmul", "dense_projection"):
+    if family == "block_scaled_fp4_matmul":
         m, n = out
         fields.update(m=m, n=n, k=shapes[0][1], tiles_n=_ceil(n, 32), weight=pointers[1])
-        if family == "block_scaled_fp4_matmul":
-            fields.update(scale=pointers[2], tensor_scale=pointers[3], scale_groups=shapes[2][1],
-                          swizzled=attrs["swizzled"])
-        else:
-            fields["apply_silu"] = attrs.get("apply_silu", False)
+        fields.update(scale=pointers[2], tensor_scale=pointers[3], scale_groups=shapes[2][1],
+                      swizzled=attrs["swizzled"])
     elif family == "row_normalize":
         width = out[-1]
         fields.update(width=width, tile=_pow2(width), rows=prod(out[:-1]),
@@ -138,9 +135,6 @@ def static_tensor_call(raw):
                       residual=pointers[3] if len(pointers) == 4 else None)
         if "bm" in params:
             fields.update({key: params[key] for key in ("bm", "bn", "bk", "stages", "group_m", "wm", "wn")})
-    elif family == "channels_first_image":
-        h, w, channels = shapes[0]
-        fields.update(pixels=h * w, channels=channels)
     elif family == "spatial_upsample":
         _, w, c = shapes[0]
         oh, ow, oc = out
@@ -158,7 +152,7 @@ def static_tensor_call(raw):
             subpixel=attrs["channels"] is not None,
             repeats=oc * temporal * factor**2 // c,
         )
-    if family in ("block_scaled_fp4_matmul", "dense_projection", "causal_conv_frame"):
+    if family in ("block_scaled_fp4_matmul", "causal_conv_frame"):
         tile_elements = params.get("bm", 16) * params.get("bn", 32)
     elif family in ("row_normalize", "sequence_attention", "timestep_features"):
         tile_elements = (params["bm"] * params["bd_out"] if "bd_out" in params

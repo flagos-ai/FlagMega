@@ -32,7 +32,7 @@ TASK_TILE = 4096
 class TensorTransformCandidateProvider:
     op_names = frozenset({
         "tensors.pad", "tensors.slice", "tensors.slice_to_shape", "tensors.pack", "tensors.unpack", "tensors.concat",
-        "tensors.broadcast_to", "tensors.gather"
+        "tensors.broadcast_to", "tensors.gather", "tensors.permute",
     })
 
     def propose(self, node, context):
@@ -76,7 +76,7 @@ class TensorTransformCandidateProvider:
             elements = prod(dim.fixed_value for dim in result.shape) * getattr(result.dtype, "lane_count", 1)
             fixed = {**fixed, "task_mapping": TaskLaunchRecipe(elements, TASK_TILE, "ordinary").to_data()}
         fixed_tasks = (not is_amd and tiled and rows.is_fixed and scalar_elements.fixed_value >= 2048
-                       and family in {"slice", "concat", "broadcast_to", "pad"})
+                       and family in {"slice", "concat", "broadcast_to", "pad", "permute"})
         corex_work = _corex_tensor_work(family, node, context)
         corex_slice = (
             family == "slice"
@@ -161,17 +161,60 @@ def tensor_transform_call(raw):
     result_type = _tensor_type(output_abi)
     input_tensor, output_tensor = tensor_of(source_type), tensor_of(result_type)
     if input_tensor.dtype != output_tensor.dtype or input_tensor.rank != output_tensor.rank:
-        raise CodegenError("Pad/Slice require matching scalar/vector dtype and rank.")
+        raise CodegenError("Tensor transforms require matching scalar/vector dtype and rank.")
     domain = _scalar_local_domain(output_abi, "offsets", bounded=True)
     coordinates = list(domain["local_coordinates"])
     attrs = raw["semantic_attrs"]
+    if raw["semantic_op"] == "tensors.permute":
+        definition = get_definition("tensors.permute")
+        expected = definition.infer_type((Node("value", "builtin.var", (), source_type),), attrs)
+        if expected != result_type:
+            raise CodegenError("Permute call ABI disagrees with its inferred axis mapping.")
+        axes = attrs["axes"]
+        coordinates = [coordinates[axes.index(axis)] for axis in range(input_tensor.rank)]
+        masks = []
+    else:
+        coordinates, masks = _slice_coordinates(raw["semantic_op"], attrs, coordinates, input_abi, output_abi,
+                                                source_type, result_type)
+    from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_tensor_partition
+
+    fixed_tile = raw["parameters"].get("fixed_tensor_tile")
+    tile = int(raw["parameters"]["elements_per_program"])
+    corex_fields = (
+        _validate_corex_slice_tiles(raw, source_type, result_type, input_abi, output_abi, tile, fixed_tile)
+        if raw["parameters"].get("corex_tensor_tiles") is True
+        else {}
+    )
+    return {
+        **({"tile_task": True} if "task_mapping" in raw["parameters"] else {}),
+        **corex_fields,
+        **({"task_partition": fixed_tensor_partition(domain["capacity"], fixed_tile)} if fixed_tile else {}),
+        "source": _pointer(source),
+        "result": _pointer(result),
+        "capacity": domain["capacity"],
+        **({"active_elements": _active_prefix_size(output_abi, None, scale=output_abi["scalar_lane_count"])}
+           if output_abi.get("active_shape_data") else {}),
+        "active": domain["active"],
+        "input_active": " & ".join(masks) or "True",
+        "source_offset": emit_local_scalar_offset(
+            input_abi, coordinates, lane_coordinate=domain["lane_coordinate"], bounded_vars=domain.get("bounded_vars")),
+        "result_offset": emit_local_scalar_offset(
+            output_abi, domain["local_coordinates"], lane_coordinate=domain["lane_coordinate"],
+            bounded_vars=domain.get("bounded_vars")),
+        "pad_value": _transform_fill(input_abi, attrs.get("pad_value", 0)),
+        "tile": fixed_tile or raw["parameters"].get("task_mapping", {}).get("tile_size", tile),
+    }
+
+
+def _slice_coordinates(op, attrs, coordinates, input_abi, output_abi, source_type, result_type):
+    input_tensor, output_tensor = tensor_of(source_type), tensor_of(result_type)
     starts, steps = [0] * input_tensor.rank, [1] * input_tensor.rank
-    if raw["semantic_op"] == "tensors.slice":
+    if op == "tensors.slice":
         for axis, indices in Slice.ranges(input_tensor, attrs):
             starts[axis], steps[axis] = indices.start, indices.step
         for axis in Slice.dynamic_last_axes(input_tensor, attrs):
             starts[axis] = f"({emit_active_extent(input_abi, axis)} - 1)"
-    forward_slice = (raw["semantic_op"] in {"tensors.slice", "tensors.slice_to_shape"}
+    forward_slice = (op in {"tensors.slice", "tensors.slice_to_shape"}
                      and all(step >= 1 for step in steps))
     masks = []
     for axis, (start, step) in enumerate(zip(starts, steps, strict=True)):
@@ -195,43 +238,7 @@ def tensor_transform_call(raw):
             mask = f"(({coordinate}) >= 0) & (({coordinate}) < {bound})"
             masks.append(f"({mask})")
             coordinates[axis] = f"tl.where({mask}, {coordinate}, 0)"
-    from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_tensor_partition
-
-    fixed_tile = raw["parameters"].get("fixed_tensor_tile")
-    tile = int(raw["parameters"]["elements_per_program"])
-    corex_fields = (
-        _validate_corex_slice_tiles(raw, source_type, result_type, input_abi, output_abi, tile, fixed_tile)
-        if raw["parameters"].get("corex_tensor_tiles") is True
-        else {}
-    )
-    return {
-        **({"tile_task": True} if "task_mapping" in raw["parameters"] else {}),
-        **corex_fields,
-        **({"task_partition": fixed_tensor_partition(domain["capacity"], fixed_tile)} if fixed_tile else {}),
-
-        "source":
-        _pointer(source),
-        "result":
-        _pointer(result),
-        "capacity":
-        domain["capacity"],
-        **({"active_elements": _active_prefix_size(output_abi, None, scale=output_abi["scalar_lane_count"])}
-           if output_abi.get("active_shape_data") else {}),
-        "active":
-        domain["active"],
-        "input_active":
-        " & ".join(masks) or "True",
-        "source_offset":
-        emit_local_scalar_offset(input_abi, coordinates, lane_coordinate=domain["lane_coordinate"],
-                                 bounded_vars=domain.get("bounded_vars")),
-        "result_offset":
-        emit_local_scalar_offset(output_abi, domain["local_coordinates"], lane_coordinate=domain["lane_coordinate"],
-                                 bounded_vars=domain.get("bounded_vars")),
-        "pad_value":
-        _transform_fill(input_abi, attrs.get("pad_value", 0)),
-        "tile":
-        fixed_tile or raw["parameters"].get("task_mapping", {}).get("tile_size", tile),
-    }
+    return coordinates, masks
 
 
 def _validate_corex_slice_tiles(raw, source_type, result_type, input_abi, output_abi, tile, fixed_tile):

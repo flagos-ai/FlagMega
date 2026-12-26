@@ -7,7 +7,9 @@ from math import prod
 from flagmega.codegen.triton.families.static_tensor import NVFP4_FAMILIES, _ceil
 from flagmega.dialects.quantized.nvfp4.ops.layout import SM120_PROJECTION_TILES, nvfp4_tile_bucket
 from flagmega.dialects.quantized.nvfp4.ops.ops import AMAX_TILE
-from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir import DistributedType, DType, TensorLayout
+from flagmega.ir.schemas.execution_mesh import ExecutionMeshKind, effective_execution_mesh
+from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
 
 
 def mma_warps(bm, bn, warps):
@@ -24,14 +26,43 @@ def mma_warps(bm, bn, warps):
 def implementations():
     from flagmega.codegen.triton.implementation import TritonImplementation
 
-    return tuple(TritonImplementation(
+    quantized = tuple(TritonImplementation(
         f"tir.{family}.sm120_mma", family, "sm120_mma", {}, {"indexing": "local"},
         facts={"compact_tensor_tasks": True, "sm120_projection": True, "required_codegen_backend": "triton"},
-    ) for family in (*NVFP4_FAMILIES, "dense_projection"))
+    ) for family in NVFP4_FAMILIES)
+    dense = TritonImplementation(
+        "tir.dense_matmul.sm120_contiguous", "dense_matmul", "sm120_contiguous", {"tile_n": 64},
+        {"input_kind": "contiguous", "epilogue": "none", "vectorization_kind": "scalar"},
+        facts={"sm120_projection": True, "required_codegen_backend": "triton"},
+    )
+    return (*quantized, dense)
 
 
 def _shape(value_type):
     return tuple(dim.fixed_value for dim in tensor_of(value_type).shape)
+
+
+def contiguous_dense_parameters(node, module):
+    if (node.op != "math.matmul" or node.attrs.get("transpose_a") or not node.attrs.get("transpose_b")
+            or node.attrs.get("round_product") or node.attrs.get("reduction_order", "relaxed") != "relaxed"):
+        return None
+    mesh = effective_execution_mesh(module, node)
+    if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
+        return None
+    types = tuple(module.node_map[value].type for value in node.inputs) + (node.type,)
+    for value_type in types:
+        value = tensor_of(value_type)
+        if (value.dtype != DType.BFLOAT16 or value.layout != TensorLayout()
+                or not all(dim.is_fixed for dim in value.shape)):
+            return None
+        if isinstance(value_type, DistributedType) and not all_broadcast(value_type):
+            return None
+    m, n = _shape(node.type)
+    _, k = _shape(types[0])
+    if m <= 1 or n % 8 or k % 16:
+        return None
+    bm, bn, bk = (16 if m <= 16 else 32), 64, 32
+    return dict(tile_m=bm, tile_n=bn, tile_k=bk, num_warps=4, mma_warps=mma_warps(bm, bn, 4))
 
 
 def candidate_parameters(family, node, module):
@@ -42,16 +73,8 @@ def candidate_parameters(family, node, module):
         return dict(SM120_PROJECTION_TILES["quantize"])
     m, n = _shape(node.type)
     _, width = _shape(module.node_map[node.inputs[0]].type)
-    if family == "dense_projection":
-        if m == 1:
-            return dict(tile_m=1, tile_n=4, tile_k=256, num_warps=4, stages=1)
-        if n % 8 or width % 16:
-            return None
-        bm, bn, bk, warps, stages, group_m = SM120_PROJECTION_TILES["dense_small" if m <= 16 else "dense"]
-    else:
-        k = width * 2
-        bucket = nvfp4_tile_bucket(m, n, k)
-        bm, bn, bk, warps, stages, group_m = SM120_PROJECTION_TILES[bucket]
+    bucket = nvfp4_tile_bucket(m, n, width * 2)
+    bm, bn, bk, warps, stages, group_m = SM120_PROJECTION_TILES[bucket]
     return dict(tile_m=bm, tile_n=bn, tile_k=bk, num_warps=warps, stages=stages,
                 group_m=group_m, mma_warps=mma_warps(bm, bn, warps))
 

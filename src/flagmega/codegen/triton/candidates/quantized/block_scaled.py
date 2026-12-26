@@ -14,7 +14,7 @@ from flagmega.codegen.triton.candidates.core import (
     _default_proposal,
     _proposal,
 )
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import ascend_planar_q4_parameters
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import ascend_planar_q4_parameters
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, Node, TupleType, VectorType
 from flagmega.ir.formats.block_scaled import (

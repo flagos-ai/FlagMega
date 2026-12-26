@@ -23,7 +23,6 @@ from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache import (
 )
 from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache_pair import UpdatePagedAttentionKVCachePair
 from flagmega.ir.ops.nn.elementwise.elu import Elu
-from flagmega.ir.ops.nn.elementwise.ple_gate_arm import PleGateArm
 from flagmega.ir.ops.nn.elementwise.softmax import Softmax
 from flagmega.ir.ops.nn.embedding.token_embedding import Embedding
 from flagmega.ir.ops.nn.matmul.dense_matmul_glu import DenseMatMulGlu
@@ -90,7 +89,6 @@ from flagmega.ir.ops.nn.recurrent.ple import PleGate as PleGate
 from flagmega.ir.ops.nn.recurrent.ple import PleGatedNorm, PleGroupedGate
 from flagmega.ir.ops.nn.recurrent.ple import PleShortConv as PleShortConv
 from flagmega.ir.ops.nn.recurrent.ple_convolution import PleConvolution
-from flagmega.ir.ops.nn.recurrent.ple_state_slice import PleStateSlice
 from flagmega.ir.ops.nn.residual import mhc_contiguous_projection as mhc_contiguous_projection
 from flagmega.ir.ops.nn.residual import mhc_ordered_projection as mhc_ordered_projection
 from flagmega.ir.ops.nn.residual.gated_residual_inject import GatedResidualInject
@@ -154,9 +152,6 @@ from .attention import (
 )
 from .elementwise import (
     elu as elu,
-)
-from .elementwise import (
-    ple_gate_arm as ple_gate_arm,
 )
 from .elementwise import (
     softmax as softmax,
@@ -293,9 +288,6 @@ from .recurrent import (
 from .recurrent import (
     ple_convolution as ple_convolution,
 )
-from .recurrent import (
-    ple_state_slice as ple_state_slice,
-)
 from .residual import (
     gated_residual_inject as gated_residual_inject,
 )
@@ -360,8 +352,6 @@ __all__ = [
     "PagedAttention",
     "PleConvolution",
     "HcGateScale",
-    "PleGateArm",
-    "PleStateSlice",
     "RoPE",
     "RotaryEmbedding",
     "UpdatePagedAttentionKVCache",

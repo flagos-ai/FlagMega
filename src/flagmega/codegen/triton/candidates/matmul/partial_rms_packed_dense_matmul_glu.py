@@ -5,10 +5,10 @@ from dataclasses import replace
 from math import copysign
 
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
-from flagmega.dialects.ftt.ops.rms_packed_dense_matmul_glu import composition_nodes
-from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
+from flagmega.contracts.dense_projection import (
     supports_rms_partial_placement,
 )
+from flagmega.dialects.ftt.ops.rms_packed_dense_matmul_glu import composition_nodes
 from flagmega.ir.fusion.norm_consumer import _constant_splat_value
 from flagmega.ir.types.distributed_inference import tensor_of
 

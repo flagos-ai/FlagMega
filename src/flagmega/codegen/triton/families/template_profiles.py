@@ -42,7 +42,6 @@ ROUTED_JIT_BINDINGS = frozenset(
 
 _SHARED_TEMPLATES = {
     ("block_scaled_fp4_matmul", "local", None, None): "kernels/_shared/static_projection.py.jinja",
-    ("dense_projection", "local", None, None): "kernels/_shared/static_projection.py.jinja",
     (
         "gather_reduce_qkv_rope_with_cache",
         "decode_local",
@@ -51,6 +50,7 @@ _SHARED_TEMPLATES = {
     ): "kernels/attention/gather_reduce_qkv_rope_with_cache/decode.py.jinja",
     ("pack", "local", None, None): "kernels/tensor/tensor_transform/local.py.jinja",
     ("pad", "local", None, None): "kernels/tensor/tensor_transform/local.py.jinja",
+    ("permute", "local", None, None): "kernels/tensor/tensor_transform/local.py.jinja",
     ("qkv_rope_with_cache", "decode_local", None, None): "kernels/attention/qkv_rope_with_cache/decode.py.jinja",
     ("qsa_indexer", "bi_v150_prefill", "iluvatar", "bi_v150"): "kernels/attention/qsa_indexer/decode.py.jinja",
     ("qsa_indexer", "decode_phased", None, None): "kernels/attention/qsa_indexer/decode.py.jinja",
@@ -65,7 +65,7 @@ _SHARED_TEMPLATES = {
     ): "kernels/attention/rotary_embedding/decode.py.jinja",
     ("rotary_embedding", "sm120_prefill", "nvidia", "sm120"): "kernels/attention/rotary_embedding/decode.py.jinja",
     ("slice", "local", None, None): "kernels/tensor/tensor_transform/local.py.jinja",
-    ("spatial_upsample", "vectorized", "nvidia", "sm120"): "kernels/tensor/spatial_upsample/local.py.jinja",
+    ("spatial_upsample", "sm120_vectorized", "nvidia", "sm120"): "kernels/tensor/spatial_upsample/local.py.jinja",
     ("unpack", "local", None, None): "kernels/tensor/tensor_transform/local.py.jinja",
     (
         "update_paged_attention_kv_cache",

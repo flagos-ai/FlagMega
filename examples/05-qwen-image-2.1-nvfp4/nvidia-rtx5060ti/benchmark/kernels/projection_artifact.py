@@ -15,6 +15,7 @@ INSTRUCTIONS = {
     "nvfp4_quantize_activation": (*QUANT_PTX, "ld.global.v4"),
     "nvfp4_dot_scaled_matmul": (GEMM_MMA,),
     "dense_projection": (DENSE_MMA,),
+    "dense_matmul": (DENSE_MMA,),
 }
 
 

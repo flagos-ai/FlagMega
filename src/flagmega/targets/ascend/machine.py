@@ -5,13 +5,6 @@
 from dataclasses import replace
 
 from flagmega.contracts.tir_backend import default_tir_backend
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
-    ascend_inline_f16_projection_geometry,
-    ascend_split_k_vocab_geometry,
-)
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
-    ascend_planar_q4_parameters as ascend_planar_q4_parameters,
-)
 from flagmega.errors import IRVerificationError
 from flagmega.ir import tensor_type
 from flagmega.ir.types.distributed_inference import tensor_of
@@ -168,7 +161,9 @@ class Ascend910Machine:
                         params.update(f16)
                         n = tensor_of(node.type).shape[1].fixed_value
                         k = tensor_of(value_type).shape[1].fixed_value
-                        geometry = None if gates else ascend_inline_f16_projection_geometry(n, k, cores)
+                        geometry = None if gates else default_tir_backend().launch_geometries(
+                            "ascend-inline-f16-projection", n, k, cores,
+                        )
                         if geometry is not None:
                             tile, splits = geometry
                             params.update(
@@ -214,7 +209,9 @@ class Ascend910Machine:
                 n = tensor_of(node.type).shape[1].fixed_value
                 tile = candidate.parameters["tile_n"]
                 cores = self.capability.vector_core_num
-                _, tail, splits = ascend_split_k_vocab_geometry(n, k, tile, cores)
+                _, tail, splits = default_tir_backend().launch_geometries(
+                    "ascend-split-k-vocab", n, k, tile, cores,
+                )
                 shapes = {"activation_coefficients": (k + k // 32,)}
                 if tail:
                     shapes["tail_partials"] = (tail, splits, tile)

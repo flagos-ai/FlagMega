@@ -11,13 +11,8 @@ from flagmega.ir import tensor_type
 
 @lru_cache(maxsize=2)
 def _sm90_implementation_model(*, hopper_decode=True):
-    from flagmega.codegen.triton.candidates.attention.platforms.nvidia.sm90.pdl_frontend import (
-        SM90_PDL_RMS_QKV_IMPLEMENTATION,
-        SM90_PDL_ROPE_KV_GQA_IMPLEMENTATION,
-    )
     from flagmega.codegen.triton.candidates.moe.routed_bank_gate_up import SM90_IMPLEMENTATIONS as ROUTED_GATE_UP
     from flagmega.codegen.triton.catalogs.attention.dsa_paged_attention import SM90_DSA_GQA_SPLIT_KV, SM90_RMS_NORM_ROPE
-    from flagmega.codegen.triton.catalogs.matmul.platforms.nvidia.sm90.pdl_gemv import sm90_pdl_gemv_implementations
     from flagmega.codegen.triton.catalogs.matmul.split_k_dense_glu import split_k_dense_glu_implementations
     from flagmega.codegen.triton.catalogs.matmul.split_n_gemv import (
         split_n_fp32_gemv_implementations,
@@ -57,11 +52,6 @@ def _sm90_implementation_model(*, hopper_decode=True):
     )
     from flagmega.codegen.triton.implementation import TritonImplementation
     base = _ordinary_portable_model()
-    pdl_gemv = sm90_pdl_gemv_implementations() if hopper_decode else ()
-    pdl_embedding = (replace(
-        base.implementation("tir.embedding.decode"), id="tir.embedding.decode_sm90_pdl",
-        parameters={"elements_per_program": 2048},
-    ),) if hopper_decode else ()
     # These GEMV tiles fit an eight-warp consumer. Requiring sixteen warps
     # enlarges every consumer in a persistent pipeline, where fixed device
     # calls prevent register redistribution to its state-heavy stages.
@@ -145,9 +135,6 @@ def _sm90_implementation_model(*, hopper_decode=True):
         value.id for value in base.find("staged_routing", indexing="local")))
     preferences = {
         **base.preferences,
-        "rms_qkv_proj": (SM90_PDL_RMS_QKV_IMPLEMENTATION.id,),
-        "rope_kv_cache_gqa_decode": (SM90_PDL_ROPE_KV_GQA_IMPLEMENTATION.id,),
-        **({"sm90_pdl_gemv": tuple(value.id for value in pdl_gemv)} if pdl_gemv else {}),
         "dsa_paged_attention": (SM90_DSA_GQA_SPLIT_KV.id, *base.preferences["dsa_paged_attention"]),
         "rms_norm_rope": (SM90_RMS_NORM_ROPE.id,),
         "qkv_parallel_linear": (*(value.id for value in reversed(qkv_pipeline)),
@@ -211,12 +198,11 @@ def _sm90_implementation_model(*, hopper_decode=True):
         for impl in implementations
     )
     return replace(base, name="nvidia-sm90-ordered/v1", implementations=(
-        *implementations, *pdl_gemv, *pdl_embedding, *cache_front, *qkv_pipeline, *norm_stats_variants,
+        *implementations, *cache_front, *qkv_pipeline, *norm_stats_variants,
         *ordered, *projection_argmax, *glu, *recurrent,
         *experts, *split_glu, *split_n, *routing,
         Q6_K_Q8_PREPARE, *row_tasks,
         *SM90_WHOLE_HEAD_IMPLEMENTATIONS, *ROUTED_GATE_UP, *ROUTED_BANK_DOWN,
         *SWIGLU_IMPLEMENTATIONS, *INJECT_IMPLEMENTATIONS, PRECOMPUTED_IMPLEMENTATION,
         SM90_DSA_GQA_SPLIT_KV, SM90_RMS_NORM_ROPE,
-        SM90_PDL_RMS_QKV_IMPLEMENTATION, SM90_PDL_ROPE_KV_GQA_IMPLEMENTATION,
     ), preferences=preferences, _cost_model_preferences=None)

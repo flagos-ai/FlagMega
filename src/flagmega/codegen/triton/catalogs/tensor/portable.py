@@ -18,7 +18,7 @@ def portable_tensor_transform_implementations() -> tuple[TritonImplementation, .
             {"elements_per_program": 128},
             {"indexing": "local"},
             facts={"portable_triton": True},
-        ) for family in ("pad", "slice", "pack", "unpack", "broadcast_to"))
+        ) for family in ("pad", "permute", "slice", "pack", "unpack", "broadcast_to"))
     concat = tuple(
         TritonImplementation(
             f"tir.concat.local{tile}",

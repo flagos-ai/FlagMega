@@ -8,12 +8,12 @@ import torch
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.ir.ops.nn.elementwise.ple_gate_arm import PleGateArm
+from flagmega.ir.ops.math.signed_root_sigmoid import SignedRootSigmoid
 from tests.ir.ops.primitive_helpers import primitive_module
 
 
 def _module(dtype="float32", shape=(6, 4), **attrs):
-    return primitive_module(PleGateArm, (fm.tensor_type(dtype, shape), ), **attrs)
+    return primitive_module(SignedRootSigmoid, (fm.tensor_type(dtype, shape), ), **attrs)
 
 
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
