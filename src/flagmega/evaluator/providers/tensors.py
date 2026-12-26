@@ -88,6 +88,12 @@ def evaluate_transform_weight_storage(cls, node, arguments, context):
     if transform == "unswizzle_block_scale":
         value = arguments[0].contiguous().view(context.torch.uint8)
         return unswizzle_block_scale(value, **node.attrs["options"]).contiguous()
+    if transform == "dequantize_nvfp4":
+        from flagmega.evaluator.providers.tensor_helpers import dequantize_e2m1
+
+        options = node.attrs["options"]
+        return dequantize_e2m1(*arguments, swizzled=options["swizzled"],
+                               dtype=context.torch_dtype(DType(options["dtype"])))
     if transform == "u8_as_f16":
         return arguments[0].to(context.torch_dtype(DType.FLOAT16)).add_(256)
     return _WEIGHT_TRANSFORMS[transform](cls, node, arguments, context)

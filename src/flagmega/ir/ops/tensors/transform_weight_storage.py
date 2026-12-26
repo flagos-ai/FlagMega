@@ -212,6 +212,19 @@ def _q6_k_type(weight, attrs):
     return q6_k_weight_type(weight)
 
 
+def _dequantize_nvfp4_type(weight, scale, global_scale, attrs):
+    if weight.dtype != DType.UINT8 or weight.rank != 2 or not all(dim.is_fixed for dim in weight.shape):
+        raise IRSchemaError("NVFP4 decoding requires a fixed matrix of packed UINT8 weights.")
+    rows, byte_width = (dim.fixed_value for dim in weight.shape)
+    groups = byte_width // 8
+    shape = ((rows + 127) // 128 * 128, (groups + 3) // 4 * 4) if attrs["swizzled"] else (rows, groups)
+    if byte_width % 8 or scale.shape != tensor_type(scale.dtype, shape).shape:
+        raise IRSchemaError("NVFP4 block scales do not match the packed weight.")
+    if global_scale.rank > 1 or global_scale.rank == 1 and global_scale.shape[0].fixed_value != 1:
+        raise IRSchemaError("NVFP4 tensor scale must contain one value.")
+    return tensor_type(attrs["dtype"], (rows, byte_width * 2))
+
+
 # Each transform has a fixed arity and a closed set of format options.
 _TYPES = {
     "int8": (1, _int8_type),
@@ -221,6 +234,7 @@ _TYPES = {
     "int8_projection": (2, _int8_projection_type),
     "fp8_pow2": (2, _fp8_type),
     "swap_nibbles": (1, _swap_nibbles_type),
+    "dequantize_nvfp4": (3, _dequantize_nvfp4_type),
     "unswizzle_block_scale": (1, _unswizzle_block_scale_type),
     "u8_as_f16": (1, _u8_as_f16_type),
 }
@@ -229,9 +243,10 @@ _OPTIONS = {
     "nvfp4": (set(), {"scale_policy": "amax"}, _nvfp4_options),
     "fp8_pow2": ({"block_n", "block_k"}, {"minimum_amax": 1e-4, "scale_division": "rn"}, _fp8_options),
     "unswizzle_block_scale": ({"rows", "groups"}, {}, dict),
+    "dequantize_nvfp4": ({"dtype"}, {"swizzled": False}, dict),
 }
 _DIRECT_WEIGHTS = frozenset({"int8", "nvfp4", "q6_k", "q4_0x8"})
-_BROADCAST_TRANSFORMS = frozenset({"int8_projection", "swap_nibbles", "unswizzle_block_scale"})
+_BROADCAST_TRANSFORMS = frozenset({"int8_projection", "swap_nibbles", "unswizzle_block_scale", "dequantize_nvfp4"})
 
 
 @op_definition("tensors.transform_weight_storage", namespace="tensors", functional_name="transform_weight_storage")

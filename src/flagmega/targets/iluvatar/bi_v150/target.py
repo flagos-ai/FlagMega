@@ -96,22 +96,7 @@ class IluvatarBiV150Target(_IluvatarTargetConfiguration, ConfiguredTarget):
                 )
 
             return replace(module, nodes=tuple(map(decode_qsa, module.nodes)))
-        if not catalog.find("ple_gate", mode="prefill"):
-            return module
-
-        # The tiled prefill gate uses a CHIP-local tensor and an independent
-        # 1-D grid. Cut its data domain before distribution on a multi-CTA mesh.
-        def prefill_gate(node):
-            if (node.op != "nn.ple_gate" or effective_execution_mesh(module, node) is not None
-                    or node.metadata.get("kernel_program_kind") not in (None, "ordinary")):
-                return node
-            rows, width = node.type.shape
-            if rows.minimum is None or rows.minimum < 2 or rows.maximum is None or not width.is_fixed:
-                return node
-            return replace(node, metadata={**node.metadata, "execution_mesh": ExecutionMesh.dynamic().to_data(),
-                                           "kernel_program_kind": "ordinary"})
-
-        return replace(module, nodes=tuple(map(prefill_gate, module.nodes)))
+        return module
 
     @property
     def single_cta_diagnostic(self) -> bool:

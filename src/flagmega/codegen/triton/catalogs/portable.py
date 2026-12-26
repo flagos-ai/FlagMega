@@ -14,12 +14,6 @@ from flagmega.codegen.triton.catalogs.moe.portable import (
 from flagmega.codegen.triton.catalogs.moe.portable import (
     portable_staged_routing_implementations as portable_staged_routing_implementations,
 )
-from flagmega.codegen.triton.catalogs.recurrent.portable import (
-    portable_kda_implementations as portable_kda_implementations,
-)
-from flagmega.codegen.triton.catalogs.residual.portable import (
-    portable_mhc_implementations as portable_mhc_implementations,
-)
 from flagmega.codegen.triton.catalogs.tensor.portable import (
     portable_axis_reduction_implementations as portable_axis_reduction_implementations,
 )
@@ -39,8 +33,6 @@ __all__ = [
     "portable_tensor_transform_implementations",
     "portable_gather_implementations",
     "portable_staged_routing_implementations",
-    "portable_kda_implementations",
-    "portable_mhc_implementations",
     "portable_router_elementwise_implementations",
     "portable_attention_implementations",
     "portable_attention_preferences",

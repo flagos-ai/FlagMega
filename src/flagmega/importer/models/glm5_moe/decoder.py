@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """GLM-5.3-Flash decoder construction: nope MLA, noaux_tc routing, clamped SwiGLU MoE."""
 
+from flagmega.importer.blocks.norm import wide_rms_norm
 from flagmega.ir import F, tensor_type
 
 
@@ -26,51 +27,65 @@ def projection(value, weights, key, config, *, prefix, output_dtype=None):
 
 
 def rms_norm(value, weight, epsilon, *, name, output_dtype="bfloat16"):
-    # GLM applies the plain weight (no Gemma-style +1) in FP32.
-    wide_weight = F.tensors.cast(weight, "float32")
-    zero = F.builtin.splat_const(wide_weight.type, 0.0)
-    stats = F.nn.norm_stats(value, axis=-1, use_mean=False)
-    return F.nn.norm_apply(value, stats, wide_weight, zero, axis=-1, epsilon=epsilon, use_mean=False,
-                           round_before_scale=False, output_dtype=output_dtype, name=name)
-
-
-def gated_rms_norm(value, gate, weight, epsilon, *, name, activation="sigmoid",
-                   output_dtype="bfloat16"):
-    """``FusedRMSNormGated``: one FP32 interior, one rounding at ``output_dtype``.
-
-    The gate enters raw. Splitting this into norm_apply/sigmoid/mul would round
-    twice against the reference: the normalized value to the input dtype, and
-    the activation to the gate dtype.
-    """
-    wide_weight = F.tensors.cast(weight, "float32")
-    zero = F.builtin.splat_const(wide_weight.type, 0.0)
-    stats = F.nn.norm_stats(value, axis=-1, use_mean=False)
-    return F.nn.gated_norm_apply(value, stats, wide_weight, zero, gate, axis=-1, epsilon=epsilon,
-                                 use_mean=False, activation=activation, round_before_scale=False,
-                                 output_dtype=output_dtype, name=name)
+    return wide_rms_norm(value, weight, epsilon, name=name, output_dtype=output_dtype, add_one=False)
 
 
 def build_hyper_connection(streams, weights, config, *, stage, prefix):
-    """Build one GLM-5 mHC projection and collapse its input streams.
+    """Project the stream coefficients and apply the Sinkhorn normalization."""
+    rows, count, width = (dim.fixed_value for dim in streams.type.shape)
+    total = count * width
+    name = f"{prefix}_{stage}"
+    wide = F.tensors.cast(streams, "float32")
+    flat = F.tensors.reshape(wide, (rows, total))
+    unit = F.builtin.splat_const(tensor_type("float32", (total,)), 1.0)
+    normalized = F.nn.rms_norm(flat, unit, epsilon=config.epsilon, weight_bias=0)
+    projection = F.tensors.cast(weights[f"hc_{stage}_fn"], "float32")
+    mixed = F.math.matmul(normalized, projection, transpose_b=True)
+    base = F.tensors.cast(weights[f"hc_{stage}_base"], "float32")
+    scale = F.tensors.cast(weights[f"hc_{stage}_scale"], "float32")
 
-    The reference implementation computes the coefficients from all streams,
-    then consumes only the collapsed value in the attention/MLP block.  One
-    ``nn.mhc_pre`` carries the whole stage: the RMS-normalized projection, the
-    three coefficient groups, the Sinkhorn normalization, and the collapse.
-    Expanding it as graph algebra costs one node per Sinkhorn iteration and
-    direction, and pins every intermediate to memory.
-    """
-    stage_result = F.nn.mhc_pre(
-        streams, weights[f"hc_{stage}_fn"], weights[f"hc_{stage}_base"],
-        weights[f"hc_{stage}_scale"], epsilon=config.epsilon,
-        sinkhorn_iterations=config.hc_sinkhorn_iters, sinkhorn_epsilon=config.hc_eps,
-        name=f"{prefix}_{stage}_hyper_connection")
-    return F.tensors.get_items(stage_result, 0, 1, 2, name_prefix=f"{prefix}_{stage}")
+    def coefficients(index, start, end):
+        matrix = F.tensors.slice(mixed, starts=(start,), ends=(end,), axes=(-1,))
+        bias = F.tensors.slice(base, starts=(start,), ends=(end,), axes=(-1,))
+        factor = F.tensors.slice(scale, starts=(index,), ends=(index + 1,), axes=(-1,))
+        shape = (rows, end - start)
+        factor = F.tensors.broadcast_to(F.tensors.reshape(factor, (1, 1)), shape=shape)
+        bias = F.tensors.broadcast_to(F.tensors.reshape(bias, (1, end - start)), shape=shape)
+        return F.math.add(F.math.mul(matrix, factor), bias)
+
+    eps2 = F.builtin.splat_const(tensor_type("float32", (rows, count)), config.hc_eps)
+    eps3 = F.builtin.splat_const(tensor_type("float32", (rows, count, count)), config.hc_eps)
+    pre = F.math.add(F.math.sigmoid(coefficients(0, 0, count)), eps2)
+    post = F.math.scale(F.math.sigmoid(coefficients(1, count, 2 * count)), scale=2, name=f"{name}_post")
+    comb = F.tensors.reshape(coefficients(2, 2 * count, count * (count + 2)), (rows, count, count))
+
+    def normalize(matrix, axis):
+        sums = F.math.reduce_sum(matrix, axes=(axis,), keep_dims=True)
+        eps = F.builtin.splat_const(sums.type, config.hc_eps)
+        return F.math.div(matrix, F.tensors.broadcast_to(F.math.add(sums, eps), shape=matrix.type.shape))
+
+    comb = normalize(F.math.add(F.nn.softmax(comb), eps3), -2)
+    for _ in range(config.hc_sinkhorn_iters - 1):
+        comb = normalize(normalize(comb, -1), -2)
+    pre = F.tensors.broadcast_to(F.tensors.reshape(pre, (rows, count, 1)), shape=wide.type.shape)
+    collapsed = F.math.reduce_sum(F.math.mul(pre, wide), axes=(1,), keep_dims=False)
+    return post, comb, F.tensors.cast(collapsed, streams.type.dtype, name=f"{name}_collapsed")
 
 
 def apply_hyper_connection(value, residual, post, comb, config, *, stage, prefix):
-    """Expand a block result and add the doubly-stochastic residual mix."""
-    return F.nn.mhc_post(value, residual, post, comb, name=f"{prefix}_{stage}_output")
+    """Expand a block result and add the doubly stochastic residual mix."""
+    rows, count, width = (dim.fixed_value for dim in residual.type.shape)
+    wide = F.tensors.cast(residual, "float32")
+    expanded = F.tensors.reshape(F.tensors.cast(value, "float32"), (rows, 1, width))
+    post = F.tensors.broadcast_to(F.tensors.reshape(post, (rows, count, 1)), shape=wide.type.shape)
+    injected = F.math.mul(post, F.tensors.broadcast_to(expanded, shape=wide.type.shape))
+    sources = F.tensors.reshape(wide, (rows, count, 1, width))
+    coefficients = F.tensors.reshape(comb, (rows, count, count, 1))
+    shape = (rows, count, count, width)
+    sources = F.tensors.broadcast_to(sources, shape=shape)
+    coefficients = F.tensors.broadcast_to(coefficients, shape=shape)
+    mixed = F.math.reduce_sum(F.math.mul(sources, coefficients), axes=(1,), keep_dims=False)
+    return F.tensors.cast(F.math.add(mixed, injected), residual.type.dtype, name=f"{prefix}_{stage}_output")
 
 
 def build_mla_attention(value, state, layer_id, advance, weights, config, *, prefix,
@@ -177,56 +192,31 @@ def build_kda_attention(value, conv_state, recurrent_state, weights, config, *, 
     heads = c.kda_num_heads
     dim = c.kda_head_dim
 
-    # The six independent BF16 projections share one input, but retain their
-    # numerical boundaries and separate results. Head-major immutable weight
-    # views expose legal head ownership without concatenating or packing them.
-    reduction = c.hidden_size
-    input_projection = F.nn.kda_input_projection(
-        value,
-        *(F.tensors.reshape(w(f"{part}_proj.weight"), (heads, dim, reduction),
-                            name=f"{prefix}_{part}_weight_heads") for part in ("q", "k", "v")),
-        w("b_proj.weight"), w("f_a_proj.weight"), w("g_a_proj.weight"),
-        name=f"{prefix}_input_projection")
-    projections = tuple(F.tensors.get_item(input_projection, index, name=f"{prefix}_{part}_proj_heads")
-                        for index, part in enumerate(("q", "k", "v")))
-    beta_logits, gate_a, out_gate_a = tuple(
-        F.tensors.get_item(input_projection, index, name=f"{prefix}_self_attn_{part}_proj_weight_apply")
-        for index, part in ((3, "b"), (4, "f_a"), (5, "g_a")))
-    convolved_tuple = F.nn.kda_convolution(*projections, conv_state, w("conv1d.weight"),
-                                           kernel_size=c.kda_conv_kernel_size, name=f"{prefix}_conv")
-    q, k, v, conv_state_out = F.tensors.get_items(convolved_tuple, 0, 1, 2, 3,
-                                                  name_prefix=f"{prefix}_conv")
-
-    # Per-channel forget gate off the RAW hidden states, exactly the published
-    # Glm5NextTextForgetGate: f_a → f_b low-rank, then the FP32 log-decay
-    # ``lower_bound * sigmoid(exp(A_log)·(g + dt_bias))`` per channel, which
-    # kda_recurrent_core consumes as ``h *= exp(g)``. ``dt_bias_map`` and
-    # ``decay_rate_map`` arrive as ready weight transforms from main's
-    # constant island (exp/broadcast of A_log and dt_bias), so the runtime
-    # dataflow has no weight-side broadcasts to vectorize.
-    gate_raw = projection(gate_a, weights, "self_attn.f_b_proj.weight", c, prefix=prefix)
-    gate_heads = F.tensors.reshape(gate_raw, (tokens, heads, dim), name=f"{prefix}_gate_heads")
-    # The raw ``b_proj`` logits, not a pre-sigmoided beta: the recurrent kernel
-    # widens and sigmoids them, which is both the published
-    # ``torch.sigmoid(self.b_proj(hidden_states))`` order and upstream's
-    # ``use_beta_sigmoid_in_kernel=True``.
-
-    # fused_recurrent_kda scales q by 1/sqrt(head_dim) after L2 normalization;
-    # normalization does not replace the model's attention readout scale.
-    recurrent = F.nn.kda_gated_recurrent_core(
-        q, k, v, gate_heads, w("decay_rate_map"), w("dt_bias_map"), beta_logits, recurrent_state,
-        lower_bound=c.kda_gate_lower_bound, epsilon=1e-6, l2norm_in_kernel=True,
-        query_scale=dim ** -0.5,
-        name=f"{prefix}_recurrent")
-    core_out, recurrent_state_out = F.tensors.get_items(recurrent, 0, 1, name_prefix=f"{prefix}_recurrent")
-    # The published module is FusedRMSNormGated(o_norm)(core_out, g), whose
-    # interior is entirely FP32: the gate's sigmoid and the multiply never round.
-    out_gate = F.tensors.reshape(
-        projection(out_gate_a, weights, "self_attn.g_b_proj.weight", c, prefix=prefix),
-        (tokens, heads, dim), name=f"{prefix}_out_gate_heads")
-    gated = gated_rms_norm(core_out, out_gate, w("o_norm.weight"), c.epsilon,
-                           activation="sigmoid", output_dtype="bfloat16",
-                           name=f"{prefix}_o_norm_gated")
+    parts = tuple(projection(value, weights, f"self_attn.{role}_proj.weight", c, prefix=prefix)
+                  for role in ("q", "k", "v"))
+    qkv = F.tensors.concat(*parts, axis=-1)
+    channels = 3 * heads * dim
+    kernel = c.kda_conv_kernel_size
+    history = F.tensors.reshape(conv_state, (channels, kernel - 1))
+    weight = F.tensors.reshape(w("conv1d.weight"), (channels, 1, kernel))
+    convolution = F.nn.gated_delta_net_convolution(
+        qkv, history, weight, conv_kernel_size=kernel, round_products=False,
+        round_before_activation=False, accumulation_order="chronological", name=f"{prefix}_conv",
+    )
+    convolved, history = F.tensors.get_items(convolution, 0, 1, name_prefix=f"{prefix}_conv")
+    conv_state_out = F.tensors.reshape(history, conv_state.type.shape)
+    beta = projection(value, weights, "self_attn.b_proj.weight", c, prefix=prefix)
+    forget = projection(value, weights, "self_attn.f_a_proj.weight", c, prefix=prefix)
+    output_gate = projection(value, weights, "self_attn.g_a_proj.weight", c, prefix=prefix)
+    output_gate = projection(output_gate, weights, "self_attn.g_b_proj.weight", c, prefix=prefix)
+    recurrent = F.nn.gated_delta_net(
+        recurrent_state, convolved, output_gate, forget, beta, w("f_b_proj.weight"),
+        w("decay_rate_map"), w("dt_bias_map"), w("o_norm.weight"), variant="kda",
+        lower_bound=c.kda_gate_lower_bound, num_key_heads=heads, num_value_heads=heads,
+        key_head_dim=dim, value_head_dim=dim, qk_norm_epsilon=1e-6, epsilon=c.epsilon,
+        name=f"{prefix}_recurrent",
+    )
+    gated, recurrent_state_out = F.tensors.get_items(recurrent, 0, 1, name_prefix=f"{prefix}_recurrent")
     output = projection(F.tensors.reshape(gated, (tokens, heads * dim), name=f"{prefix}_out_flat"),
                         weights, "self_attn.o_proj.weight", c, prefix=prefix)
     return output, conv_state_out, recurrent_state_out

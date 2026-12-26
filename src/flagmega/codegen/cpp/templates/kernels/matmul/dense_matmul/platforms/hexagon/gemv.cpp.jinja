@@ -206,7 +206,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 // flagmega-kernel: dense_matmul/gemv platform=espressif/esp32p4
 {% macro scalar_gemv(call) %}
 {% with render_calls = [call], dense_matmul_variant = "gemv" %}
-{% with cpp_section = "dense_matmul" %}{% include "kernels/residual/hc_pre_norm/local.cpp.jinja" %}{% endwith %}
+{% with cpp_section = "dense_matmul" %}{% include "shared/matmul/dense_matmul.cpp.jinja" %}{% endwith %}
 {% endwith %}
 {% endmacro %}
 {% for call in render_calls if call.family == "dense_matmul" and call.variant == "gemv" %}

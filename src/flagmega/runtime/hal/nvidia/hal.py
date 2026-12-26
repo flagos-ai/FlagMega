@@ -238,7 +238,7 @@ class NvidiaDeviceHal(BaseDeviceHal):
     def _is_whole_head_gdn(self, module, target, spec):
         for call in spec.get("calls", ()):
             node = module.node_map.get(call)
-            if getattr(node, "metadata", {}).get("lowered_from") != "nn.gdn_recurrent_core":
+            if getattr(node, "metadata", {}).get("lowered_from") != "nn.gated_delta_net":
                 continue
             if spec.get("task_owner_partition"):
                 return True

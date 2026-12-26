@@ -42,12 +42,6 @@ from flagmega.passes.distributed.providers.moe import (
 from flagmega.passes.distributed.providers.moe import (
     SparseExpertsGateUpCandidateProvider as SparseExpertsGateUpCandidateProvider,
 )
-from flagmega.passes.distributed.providers.norm import BindNormStatsCandidateProvider as BindNormStatsCandidateProvider
-from flagmega.passes.distributed.providers.norm import (
-    GatedNormApplyCandidateProvider as GatedNormApplyCandidateProvider,
-)
-from flagmega.passes.distributed.providers.norm import NormApplyCandidateProvider as NormApplyCandidateProvider
-from flagmega.passes.distributed.providers.norm import NormStatsCandidateProvider as NormStatsCandidateProvider
 from flagmega.passes.distributed.providers.recurrent import (
     GdnConvolutionCandidateProvider as GdnConvolutionCandidateProvider,
 )

@@ -29,7 +29,7 @@ class ViewAliases:
             if isinstance(logical_type(self.module.node_map[input_id].type), RefType)
         ]
         gdn = self._semantic_op(node) in {
-            "nn.gdn_convolution", "nn.gdn_recurrent_core",
+            "nn.gdn_convolution", "nn.gated_delta_net",
         }
         if gdn and self._token_states(node):
             candidates = candidates[:1]

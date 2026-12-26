@@ -13,8 +13,6 @@ from flagmega.selection import apply_plan, override_plan
 from flagmega.options import CompileOptions
 from tests.codegen.triton.kernels.block_fp8.test_hc_epilogue_fusion import _hc_graph
 from tests.codegen.triton.kernels.block_fp8.test_iq4_xs_dp4a import _projection as gated_projection
-from tests.codegen.triton.kernels.gdn_recurrent.test_whole_head_sm90 import ATTRS, CONFIG, SPECS
-from tests.codegen.triton.kernels.gdn_recurrent.recurrent_helpers import recurrent_module
 from tests.codegen.triton.kernels.block_fp8.test_q6_k_dp4a_q8 import projection
 from tests.compiler.test_routed_bank_down import _module as routed_down
 from tests.passes.test_execution_domain_generalization import _projection as row_projection
@@ -28,51 +26,6 @@ def _with_argmax(module):
                     sample.result_type, sample.effect, sample.attrs)
     function = replace(module.functions[0], outputs=(result.id, token.id))
     return replace(module, nodes=(*module.nodes, token), functions=(function,))
-
-
-def test_sm90_out_of_the_box_selects_dp4a_whole_head_and_tuned_launch(tmp_path):
-    compiler = Compiler()
-    source = _with_argmax(projection(k=2048, n=248320))
-    source = replace(source, nodes=tuple(
-        replace(node, metadata={}) if node.id == "projection" else node for node in source.nodes
-    ))
-    result = compiler.compile(source).module
-    assert result.selection_map["tir.projection"].candidate_id == "tir.block_fp8.q6_k_dp4a_q8"
-    assert result.selection_map["launch.projection"].candidate_id == "tir.block_fp8.q6_k_dp4a_q8.warps-2-maxnreg-64"
-    assert result.selection_map["tir.next_token"].candidate_id == "tir.greedy_sample.local_argmax"
-    kernels = render_triton_package(result, tmp_path)["kernels"]
-    assert all(kernel["program_kind"] == "ordinary" and not kernel["requires_grid_wide_sync"] for kernel in kernels)
-    assert len([kernel for kernel in kernels if kernel["calls"] == ["next_token"]]) == 2
-
-    qkvz = compiler.compile(row_projection(12288, 2048, encoding="Q5_K"), stop_after="fuse-regions").module
-    assert qkvz.selection_map["tir.projection"].candidate_id == "tir.block_fp8.q5_k_dp4a_v4_t32w16"
-    assert qkvz.selection_map["launch.projection"].candidate_id.endswith(".maxnreg-40")
-
-
-def test_sm90_whole_head_and_hc_epilogues_need_no_overrides(tmp_path):
-    types = {"state": CONFIG.ref_type, **{name: ir.tensor_type(*spec) for name, spec in SPECS.items()}}
-    source = replace(recurrent_module(types, ATTRS), metadata={"qwen4_decode_abi": 1, "tokens_per_call": 1})
-    compiler = Compiler(CompileOptions(placement=ir.Placement((1,), "b", "b"), codegen_backend="triton"))
-    recurrent = compiler.compile(source).module
-    candidate = "tir.gdn_recurrent.head_cta_sm90_phased_v5"
-    assert recurrent.selection_map["tir.recurrent"].candidate_id == candidate
-    assert recurrent.selection_map["launch.recurrent"].candidate_id == f"{candidate}.maxnreg-32"
-    kernels = render_triton_package(recurrent, tmp_path / "recurrent")["kernels"]
-    assert len(kernels) == 3
-    assert all(kernel["program_kind"] == "ordinary" and not kernel["requires_grid_wide_sync"] for kernel in kernels)
-
-    compiler = Compiler()
-    attention = compiler.compile(gated_projection(4096), stop_after="fuse-regions").module
-    assert (attention.selection_map["tir.projection"].candidate_id
-            == "tir.gated_block_fp8.iq4_xs_int8_dp4a_t16w16_rni")
-    hc = compiler.compile(_hc_graph("IQ4_XS", True)).module
-    for name in ("reduce_streams", "expand_streams"):
-        dispatch = ir.kernel_dispatch_for_call(hc, hc.node_map[name])
-        assert dispatch.microkernel.parameters["iq4_schedule"] == "fp32_simt"
-        assert dispatch.microkernel.parameters["hc_epilogue_fusion"]
-    kernels = render_triton_package(hc, tmp_path / "hc")["kernels"]
-    assert all(not kernel["requires_grid_wide_sync"] for kernel in kernels)
-    assert sum(len(kernel["calls"]) > 1 for kernel in kernels) >= 2
 
 
 @pytest.mark.parametrize("encoding,safe,explicit", [

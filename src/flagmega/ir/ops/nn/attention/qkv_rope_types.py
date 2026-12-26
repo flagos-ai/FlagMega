@@ -4,17 +4,14 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import DistributedType, IRType, Node, TensorType
 from flagmega.ir.ops.nn.attention.rope import RoPE
-from flagmega.ir.ops.nn.norm.norm_apply import NormApply
-from flagmega.ir.ops.nn.norm.norm_common import normalize_axis
+from flagmega.ir.ops.nn.norm.norm_common import normalize_axis, stats_tensor_type
 from flagmega.ir.ops.tensors.pack import Pack
 from flagmega.ir.ops.tensors.unpack import Unpack
 from flagmega.ir.types import VectorType
-from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def _infer_norm_apply(
@@ -29,27 +26,14 @@ def _infer_norm_apply(
     prefix: str,
     compute_profile: str = "default",
 ) -> Node:
-    norm_attrs = {"axis": axis, "epsilon": epsilon, "use_mean": use_mean}
-    if compute_profile != "default":
-        norm_attrs["compute_profile"] = compute_profile
-    if isinstance(value.type, DistributedType):
-        suffix = value.type.axis_policies[normalize_axis(axis, value.type.tensor.rank):]
-        # Replicated parameters contain both the local and rotary partner slice.
-        # Validate the local apply using its read-only suffix view.
-        parameters = []
-        for parameter in (scale, bias):
-            if isinstance(parameter.type, DistributedType) and all_broadcast(parameter.type):
-                parameter = replace(parameter, type=replace(parameter.type, axis_policies=suffix))
-            parameters.append(parameter)
-        scale, bias = parameters
-    norm_type = NormApply.infer_type((value, stats, scale, bias), norm_attrs)
-    return Node(
-        f"__qkv_{prefix}_norm",
-        "nn.norm_apply",
-        (value.id, stats.id, scale.id, bias.id),
-        norm_type,
-        attrs=norm_attrs,
-    )
+    del epsilon, compute_profile
+    tensor = tensor_of(value.type)
+    axis = normalize_axis(axis, tensor.rank)
+    if tensor_of(stats.type) != stats_tensor_type(tensor, axis, use_mean):
+        raise IRSchemaError(f"QKVRoPEWithCache {prefix} statistics do not match the input.")
+    if any(tensor_of(parameter.type).shape != tensor.shape[axis:] for parameter in (scale, bias)):
+        raise IRSchemaError(f"QKVRoPEWithCache {prefix} affine parameters do not match the normalized suffix.")
+    return value
 
 
 def _infer_rope(value: Node, cos: Node, sin: Node, prefix: str, rotary_dim=None) -> Node:

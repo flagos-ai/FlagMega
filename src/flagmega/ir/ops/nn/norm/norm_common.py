@@ -116,18 +116,7 @@ def norm_apply_value(
     ).to(dtype=value.dtype)
 
 
-def gate_activation_value(gate, activation: str):
-    """Apply a KDA-style output gate in FP32, matching ``FusedRMSNormGated``."""
-    wide = gate.float()
-    if activation == "sigmoid":
-        return wide.sigmoid()
-    if activation in ("swish", "silu"):
-        return wide * wide.sigmoid()
-    raise IRSchemaError(f"Unsupported gate activation {activation!r}.")
-
-
 __all__ = [
-    "gate_activation_value",
     "is_float_dtype",
     "norm_apply_value",
     "norm_apply_wide",

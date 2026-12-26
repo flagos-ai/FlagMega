@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import TYPE_CHECKING
 
-from flagmega.importer.blocks.recurrent import gdn_convolution
+from flagmega.importer.blocks.recurrent import gated_delta_net, gdn_convolution
 from flagmega.ir import F, Module, TupleType, effect, tensor_type
 
 if TYPE_CHECKING:
@@ -80,7 +80,7 @@ class _GgmlDecoderGraph(Module):
         }
         if self.numerics.gate_quantization is not None and len(encodings) == 2:
             encodings['projection_activation_quantization'] = self.numerics.gate_quantization
-        recurrent = F.nn.gated_delta_net_recurrent_core(
+        recurrent = gated_delta_net(
             updated, convolved, proj('in_proj_z'), value, weights['linear_attn.in_proj_b.weight'],
             weights['linear_attn.in_proj_a.weight'], weights['linear_attn.A_log'],
             weights['linear_attn.dt_bias'], weights['linear_attn.norm.weight'], num_key_heads=c.num_key_heads,

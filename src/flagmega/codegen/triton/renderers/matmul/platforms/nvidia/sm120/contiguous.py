@@ -2,10 +2,29 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compact operand encoding for SM120 tensor-core projections."""
 
-from flagmega.codegen.triton.families.static_tensor import _ceil
+from math import prod
+
 from flagmega.codegen.triton.renderers.common import _flattened_buffers
 from flagmega.codegen.triton.renderers.distributed.boxing import _tensor_output_writer_active
-from flagmega.codegen.triton.renderers.tensor.static_tensor import compact_tensor
+from flagmega.errors import CodegenError
+
+
+def compact_tensor(binding):
+    from flagmega.codegen.triton.renderers.common import _logical_dimensions, _pointer, _static_shape
+
+    abi = binding["abi"]
+    dimensions = _logical_dimensions(abi)
+    shape = tuple(dimension.maximum for dimension in dimensions)
+    strides = _static_shape(abi, "scalar_storage_strides")
+    if (shape != _static_shape(abi, "local_capacity_shape")
+            or any(d > 1 and stride != prod(shape[i + 1:])
+                   for i, (d, stride) in enumerate(zip(shape, strides, strict=True)))):
+        raise CodegenError("Contiguous matmul require contiguous, fully replicated tensors.")
+    return shape, _pointer(binding)
+
+
+def _ceil(value, divisor):
+    return (value + divisor - 1) // divisor
 
 
 def contiguous_matmul_call(raw):

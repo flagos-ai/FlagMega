@@ -106,7 +106,7 @@ def supports_ordinary_dense_decode(module, target):
     if catalog is None:
         return False
     capability = target.capability
-    blocked_ops = {"math.block_scaled_matmul", "nn.gdn_recurrent_core", "nn.kda_recurrent_core",
+    blocked_ops = {"math.block_scaled_matmul", "nn.gated_delta_net",
                    "nn.gated_delta_state_step", "nn.dsa_paged_attention", "nn.dsa_paged_attention_gated"}
     local = {
         op: tuple(impl for impl in catalog.find(family)

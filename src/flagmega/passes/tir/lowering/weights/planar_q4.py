@@ -43,7 +43,6 @@ from flagmega.ir.core.graph_walk import callee_first_functions
 from flagmega.ir.formats.quantized import BLOCK_BYTES
 from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
 from flagmega.ir.ops.nn.quantized.swiglu_block_scaled_matmul import SwigluBlockScaledMatMul
-from flagmega.ir.ops.nn.residual.gated_residual_inject import GatedResidualInject
 from flagmega.ir.tir.kernels.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
 from flagmega.passes.core.constants import ConstantPhase, constant_phase, freeze_constant_islands, thaw_constant_islands
 
@@ -52,7 +51,6 @@ _SHARED_WEIGHTS = {
     SwigluBlockScaledMatMul.op_name: (
         SwigluBlockScaledMatMul.gate_weight.input_index, SwigluBlockScaledMatMul.up_weight.input_index,
     ),
-    GatedResidualInject.op_name: (GatedResidualInject.down_projection.input_index,),
 }
 def _shared_planar_layout(function, dispatch, indices, legacy_matrix, stage):
     parameters = dispatch.microkernel.parameters

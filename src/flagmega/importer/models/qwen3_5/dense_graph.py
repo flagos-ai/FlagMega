@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from flagmega.importer.blocks.recurrent import gdn_convolution
+from flagmega.importer.blocks.recurrent import gated_delta_net, gdn_convolution
 from flagmega.ir import DType, F, Module, TupleType, VectorType, effect, tensor_type
 
 
@@ -55,7 +55,7 @@ class _Qwen35DenseGraph(Module):
             for part in ('b', 'a')
             if infos['linear_attn.in_proj_' + part + '.weight'].quant_type is not None
         }
-        recurrent = F.nn.gated_delta_net_recurrent_core(
+        recurrent = gated_delta_net(
             updated,
             convolved,
             p("in_proj_z"),

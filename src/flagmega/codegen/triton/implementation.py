@@ -133,7 +133,7 @@ class TritonImplementation:
         from flagmega.ir.types.dim_expr import is_bounded_rows
         from flagmega.ir.types.distributed_inference import tensor_of
 
-        gdn = self.family in ("gdn_convolution", "gdn_recurrent")
+        gdn = self.family in ("gdn_convolution", )
         first = module.node_map[node.inputs[int(self.family == "gdn_recurrent")]].type
         tokens = tensor_of(first).shape[0]
         minimum = 1 if is_transactional_verify(module.metadata) else 2
@@ -160,15 +160,7 @@ class TritonImplementation:
 
             shape = scalar_tensor(node.type).shape
             return shape[0].value == 1 and all(dim.is_fixed for dim in shape)
-        if node.op != "nn.gdn_recurrent_core":
-            return False
-        if self.facts.get("packed_head_projection") is True:
-            from flagmega.codegen.triton.catalogs.recurrent.gdn import matches_sm90_direct_kernel
-
-            return matches_sm90_direct_kernel(node, module, self)
-        from flagmega.codegen.triton.candidates.recurrent.gdn_head_cta import matches_task_domain
-
-        return matches_task_domain(node, module)
+        return False
 
     def plan_task_launch(
         self,

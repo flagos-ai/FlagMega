@@ -109,8 +109,6 @@ def _select_row_tasks(
 
 
 _QSA_EPILOGUES = ELEMENTWISE_OP_NAMES | {
-    "nn.norm_stats",
-    "nn.norm_apply",
     "nn.rope",
     "tensors.reshape",
     "tensors.cast",

@@ -144,7 +144,7 @@ class BaseDeviceHal:
             contract, target, floating_point_contract=module.metadata.get("floating_point_contract"),
         )
         if spec.get("task_owner_partition") and any(
-                getattr(module.node_map.get(call), "metadata", {}).get("lowered_from") == "nn.gdn_recurrent_core"
+                getattr(module.node_map.get(call), "metadata", {}).get("lowered_from") == "nn.gated_delta_net"
                 for call in spec.get("calls", ())):
             options["enable_fp_fusion"] = False
         if "maxnreg" in spec:

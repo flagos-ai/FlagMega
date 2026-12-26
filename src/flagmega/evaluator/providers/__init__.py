@@ -74,14 +74,12 @@ def register_builtin_providers(registry: EvaluateProviderRegistry) -> None:
         norm,
         quantized,
         recurrent,
-        residual,
         sampling,
-        tensor,
     )
 
     for module in (
         builtin, distributed, math, shapes, tensors, tir,
-        attention, elementwise, embedding, matmul, moe, norm, quantized, recurrent, residual, sampling, tensor,
+        attention, elementwise, embedding, matmul, moe, norm, quantized, recurrent, sampling,
     ):
         for op_name, handler in module.HANDLERS.items():
             registry.register(_FunctionProvider(op_name, handler))
@@ -92,9 +90,7 @@ def register_builtin_providers(registry: EvaluateProviderRegistry) -> None:
         tensor_helpers.norm_stats_value,
         tensor_helpers.scaled_projection,
         attention.paged_attention_scalar_value,
-        recurrent.delta_rule_log_prefix,
         recurrent.gated_delta_net_convolution,
-        recurrent.gated_delta_net_recurrent_core,
     ):
         register_evaluation_helper(helper.__name__, helper)
 

@@ -108,16 +108,6 @@ def _expand_phased_programs(programs, streams, module, launches, architecture):
             for phase in _expand_sm120_wy(program, launch)
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
-    if any(call.get("hc8_pre_mix_rows") for program in programs for call in program["render_calls"]):
-        if streams is not None:
-            raise CodegenError("SM120 HC8 pre-mix requires ordered program launches.")
-        from flagmega.codegen.triton.renderers.residual.hc_pre import expand_hc8_pre_mix
-
-        expanded = [
-            phase for program, launch in zip(programs, launches, strict=True)
-            for phase in expand_hc8_pre_mix(program, launch)
-        ]
-        programs, launches = (list(values) for values in zip(*expanded, strict=True))
     if any(call.get("prefill_recipe")
            for program in programs for call in program["render_calls"]):
         if streams is not None:

@@ -15,12 +15,4 @@ def tile_implementations():
             {"tile_channels": 128},
             requires=cooperative,
         ),
-        _implementation(
-            "tir.gdn_recurrent.persistent",
-            "gdn_recurrent",
-            "persistent",
-            {"tile_state": (128, 4), "projection_tile": 128},
-            requires=("cooperative_grid", "grid_sync"),
-            facts={"internal_grid_barriers": 1},
-        ),
     )

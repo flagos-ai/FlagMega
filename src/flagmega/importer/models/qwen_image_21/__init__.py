@@ -45,6 +45,74 @@ def _matrix_chunks(value, count):
     return tuple(_slice(value, i * width, (i + 1) * width) for i in range(count))
 
 
+def sequence_attention(query, key, value, *prefix, causal=False, name=None):
+    rows, heads, width = _extent(query)
+    kv_heads = _extent(key)[1]
+    if prefix:
+        key, value = (F.tensors.concat(cache, current, axis=0)
+                      for cache, current in zip(prefix, (key, value), strict=True))
+    keys = _extent(key)[0]
+
+    def head(source, index, length):
+        plane = F.tensors.reshape(_slice(source, index, index + 1, 1), (length, width))
+        return F.tensors.cast(plane, "float32")
+
+    contexts = []
+    for index in range(heads):
+        kv_index = index // (heads // kv_heads)
+        scores = F.math.matmul(head(query, index, rows), head(key, kv_index, keys), transpose_b=True)
+        weights = F.nn.softmax(F.math.scale(scores, scale=width ** -0.5), causal=causal)
+        context = F.math.matmul(weights, head(value, kv_index, keys), output_data_type=query.type.dtype.value)
+        contexts.append(F.tensors.reshape(context, (rows, 1, width)))
+    if len(contexts) == 1:
+        return F.tensors.reshape(contexts[0], (rows, heads, width), name=name)
+    return F.tensors.concat(*contexts, axis=1, name=name)
+
+
+def apply_rotary(value, table, *, interleaved, round_products=False):
+    rows, heads, width = _extent(value)
+    half = width // 2
+    dtype = value.type.dtype
+    if interleaved:
+        pairs = F.tensors.reshape(value, (rows, heads, half, 2))
+        a, b = (F.tensors.reshape(_slice(pairs, index, index + 1), (rows, heads, half)) for index in range(2))
+    else:
+        a, b = _matrix_chunks(value, 2)
+    work_dtype = dtype if round_products else table.type.dtype
+    a, b = (F.tensors.cast(part, work_dtype) for part in (a, b))
+    cosine, sine = (_broadcast(F.tensors.cast(_slice(table, index, index + 1, 1), work_dtype), a)
+                    for index in range(2))
+    real = F.math.add(F.math.mul(a, cosine), F.math.scale(F.math.mul(b, sine), scale=-1.0))
+    imag = F.math.add(F.math.mul(b, cosine), F.math.mul(a, sine))
+    if interleaved:
+        real, imag = (F.tensors.reshape(part, (rows, heads, half, 1)) for part in (real, imag))
+    return F.tensors.cast(F.tensors.reshape(F.tensors.concat(real, imag, axis=-1), (rows, heads, width)), dtype)
+
+
+def tanh(value):
+    x = F.tensors.cast(value, "float32")
+    result = F.math.add(F.math.scale(F.math.sigmoid(F.math.scale(x, scale=2.0)), scale=2.0),
+                        _broadcast(_splat((1,) * x.type.rank, -1.0, "float32"), x))
+    return F.tensors.cast(result, value.type.dtype)
+
+
+def gelu_tanh(value):
+    x = F.tensors.cast(value, "float32")
+    cube = F.math.mul(x, F.math.mul(x, x))
+    argument = F.math.scale(F.math.add(x, F.math.scale(cube, scale=0.044715)), scale=(2 / 3.141592653589793) ** 0.5)
+    return F.tensors.cast(F.math.mul(x, F.math.sigmoid(F.math.scale(argument, scale=2.0))), value.type.dtype)
+
+
+def timestep_features(sigma, width):
+    rounded = F.tensors.cast(F.math.scale(sigma, scale=1000.0), "bfloat16")
+    rounded = F.math.div(rounded, _splat((1,), 1000.0))
+    positions = F.math.scale(F.tensors.cast(rounded, "float32"), scale=1000.0)
+    table = F.nn.rotary_embedding(positions=positions, head_dim=width, theta=10000.0,
+                                  output_dtype="bfloat16", math_mode="accurate")
+    cosine, sine = F.tensors.get_items(table, 0, 1)
+    return F.tensors.concat(_slice(cosine, 0, width // 2), _slice(sine, 0, width // 2), axis=-1)
+
+
 class _Component(ir.Module):
     def __init__(self, source, kind, rows, revision, *, entry="main", **metadata):
         super().__init__(dialect="high_level", stage="imported", entry=entry, metadata={
@@ -76,13 +144,19 @@ class _Component(ir.Module):
             layout = nvfp4_layout(self.source, key)
             if layout is None:
                 raise ImporterError(f"Expected a Comfy NVFP4 matrix for {key}.")
-            return F.nn.block_scaled_fp4_matmul(
-                value, weight, self.parameter(layout.block_scale), self.parameter(layout.tensor_scale),
-                swizzled=layout.swizzled)
+            weight = F.tensors.transform_weight_storage(
+                weight, self.parameter(layout.block_scale), self.parameter(layout.tensor_scale),
+                transform="dequantize_nvfp4", options={"swizzled": layout.swizzled, "dtype": value.type.dtype.value},
+            )
         return F.math.matmul(value, weight, transpose_b=True)
 
-    def rms(self, value, path, epsilon, **attrs):
-        return F.nn.row_normalize(value, self.parameter(path + ".weight"), mode="rms", epsilon=epsilon, **attrs)
+    def rms(self, value, path, epsilon, *, round_before_weight=False, weight_offset=0.0):
+        weight = self.parameter(path + ".weight")
+        if round_before_weight:
+            return F.nn.rms_norm(value, weight, epsilon=epsilon, weight_bias=weight_offset)
+        wide = F.nn.rms_norm(F.tensors.cast(value, "float32"), F.tensors.cast(weight, "float32"),
+                             epsilon=epsilon, weight_bias=weight_offset)
+        return F.tensors.cast(wide, value.type.dtype)
 
     def import_module(self):
         self._parameters.clear()
@@ -117,9 +191,9 @@ class _Text(_Component):
                 value = F.tensors.reshape(value, (self.rows, heads, self.head_width))
                 if role != "v":
                     value = self.rms(value, f"{attn}.{role}_norm", self.epsilon, round_before_weight=True)
-                    value = F.nn.rotary_pairs(value, rotary, interleaved=False, round_products=True)
+                    value = apply_rotary(value, rotary, interleaved=False, round_products=True)
                 projected.append(value)
-            attention = F.nn.sequence_attention(*projected, causal=True)
+            attention = sequence_attention(*projected, causal=True)
             attention = F.tensors.reshape(attention, (self.rows, self.heads * self.head_width))
             x = F.math.add(x, self.linear(attention, attn + ".o_proj", quantized=True))
             norm = self.rms(x, prefix + ".post_attention_layernorm", self.epsilon, round_before_weight=True)
@@ -172,7 +246,7 @@ class _DiT(_Component):
             sigma = _splat((1,), 0., "float32")
             x = self.rms(context, "txt_in.text_norm", self.epsilon, weight_offset=1.)
             x = self.linear(x, "txt_in.in_layer")
-            x = self.linear(F.nn.pointwise_activation(x, mode="gelu_tanh"), "txt_in.out_layer")
+            x = self.linear(gelu_tanh(x), "txt_in.out_layer")
         else:
             latent = self.input("noisy_latent_tokens", (rows, self.channels))
             sigma = self.input("sigma", (1,), "float32")
@@ -186,16 +260,21 @@ class _DiT(_Component):
 
         ts = "time_text_embed.timestep_embedder"
         time_width = self.source.tensor_info(ts + ".linear_1.weight").shape[1]
-        time = F.nn.timestep_features(sigma, width=time_width)
+        time = timestep_features(sigma, time_width)
         temb = self.linear(F.math.silu(self.linear(time, ts + ".linear_1")), ts + ".linear_2")
         modulation = F.math.silu(temb)
         s1, g1, s2, g2 = _matrix_chunks(self.linear(modulation, "modulation.1"), 4)
         one = _splat((1, self.width), 1.)
         s1, s2 = F.math.add(s1, one), F.math.add(s2, one)
-        g1, g2 = (F.nn.pointwise_activation(g, mode="tanh") for g in (g1, g2))
+        g1, g2 = (tanh(g) for g in (g1, g2))
 
         def modulate(value, scale):
-            normalized = F.nn.row_normalize(value, mode="layer", epsilon=self.epsilon)
+            wide = F.tensors.cast(value, "float32")
+            mean = F.math.scale(F.math.reduce_sum(wide, axes=(-1,), keep_dims=True), scale=-1.0 / self.width)
+            centered = F.math.add(wide, _broadcast(mean, wide))
+            normalized = F.nn.rms_norm(centered, _splat((self.width,), 1.0, "float32"),
+                                       epsilon=self.epsilon, weight_bias=0.0)
+            normalized = F.tensors.cast(normalized, value.type.dtype)
             return F.math.mul(normalized, _broadcast(scale, normalized))
 
         keys, values = [], []
@@ -209,7 +288,7 @@ class _DiT(_Component):
                 value = F.tensors.reshape(value, (rows, self.heads, self.dim))
                 if role != "v":
                     value = self.rms(value, f"{attn}.norm_{role}", self.epsilon, round_before_weight=True)
-                    value = F.nn.rotary_pairs(value, rotary, interleaved=True)
+                    value = apply_rotary(value, rotary, interleaved=True)
                 return value
 
             k, v = project("k"), project("v")
@@ -223,7 +302,7 @@ class _DiT(_Component):
                     return F.tensors.reshape(_slice(cache, layer, layer + 1, 1),
                                              (prefix_rows, self.heads, self.dim))
             prefix_kv = () if conditioning else (layer_cache(cond_k), layer_cache(cond_v))
-            attended = F.nn.sequence_attention(project("q"), k, v, *prefix_kv, causal=conditioning)
+            attended = sequence_attention(project("q"), k, v, *prefix_kv, causal=conditioning)
             attn_out = self.linear(F.tensors.reshape(attended, (rows, self.width)), attn + ".to_out.0",
                                    quantized=True)
             x = F.math.add(x, F.math.mul(attn_out, _broadcast(g1, attn_out)))

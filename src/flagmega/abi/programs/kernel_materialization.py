@@ -95,7 +95,7 @@ def _native_formal_alignment(node, name):
             or name == "value" and parameters.get("verify_q8_input_k")):
         return 16
     if parameters.get("q8_1_epilogue") and (op, name) in {
-        ("nn.hc_pre_collapse", "result_1"), ("nn.gdn_recurrent_core", "result_0"),
+         ("nn.gated_delta_net", "result_0"),
     }:
         return 16
     if op == "nn.swiglu_block_scaled_matmul":
@@ -103,8 +103,6 @@ def _native_formal_alignment(node, name):
     if (node.attrs.get("parameters", {}).get("variant") in {"q4_0_persistent", "q4_0_planar"}
             and op in {"nn.routed_bank_gate_up", "nn.routed_bank_down"}):
         return 2 if name in {"gate_weight", "up_weight", "down_weight"} else None
-    if op == "nn.gated_residual_inject":
-        return 4
     if op == Fp32RouterLogits.op_name:
         return 4 if name == "result" else INPUT_ALIGNMENT
     from flagmega.ir.ops.nn.moe.routed_experts import ROUTED_STAGES
@@ -125,7 +123,7 @@ def _kernel_definition(
     parameter_infos = tuple(_parameter_info(definition.input_parameters, index) for index in range(len(node.inputs)))
     parameter_names = _unique_parameter_names(parameter_infos)
     has_state_out = "state_out" in parameter_names and definition.op_name in {
-        "nn.gdn_convolution", "nn.gdn_recurrent_core",
+        "nn.gdn_convolution", "nn.gated_delta_net",
     }
 
     def operand_effect(parameter, name, input_id):

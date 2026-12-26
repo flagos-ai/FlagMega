@@ -6,7 +6,7 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.core.memory_effect import MemoryEffect
 from flagmega.ir.core.model import DType, tensor_type
 from flagmega.ir.ops.core import OpDefinition, PythonCall, attribute_parameter, input_parameter, op_definition
-from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_ir_type, placement_of, tensor_of
 from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
@@ -55,7 +55,6 @@ class GroupRoutes(OpDefinition):
 
     @classmethod
     def infer_type(cls, inputs, attrs):
-        from flagmega.ir.ops.nn.residual.hc_pre import _broadcast_result
 
         ids = tensor_of(inputs[0].type)
         experts, rows = int(attrs["experts"]), int(attrs["rows"])
@@ -65,4 +64,10 @@ class GroupRoutes(OpDefinition):
                 or ids.shape[1].fixed_value % rows):
             raise IRSchemaError("Grouped routes need one row of whole tiles of route IDs and at most 256 experts.")
         length = group_layout(ids.shape[1].fixed_value, experts, rows)[2]
-        return _broadcast_result(inputs, tensor_type("int32", (1, length)))
+        result = tensor_type("int32", (1, length))
+        placement = placement_of(inputs[0].type)
+        if placement is None:
+            return result
+        if not all_broadcast(inputs[0].type):
+            raise IRSchemaError("Grouped routes require replicated route IDs.")
+        return broadcast_ir_type(result, placement)

@@ -200,41 +200,6 @@ def test_ascend_routing_matches_reference(tmp_path):
 
 
 @pytest.mark.gpu
-def test_ascend_gdn_recurrence_matches_reference(tmp_path):
-    from dataclasses import replace
-
-    import torch
-
-    from flagmega import ir
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-    from flagmega.runtime.states.gdn import create_gdn_state
-    from tests.codegen.triton.kernels.gdn_recurrent.recurrent_helpers import recurrent_case
-
-    config, attrs, _, fixture = recurrent_case(tokens=1, dimension=64, qk_norm_mode="add", round_beta=False)
-    config = replace(config, activation_dtype=ir.DType.FLOAT32)
-    state = create_gdn_state(config)
-    state.recurrent.copy_(fixture["state"].recurrent)
-    values = {name: state if name == "state" else value.float() for name, value in fixture.items()}
-    types = {name: config.ref_type if name == "state" else ir.tensor_type("float32", value.shape)
-             for name, value in values.items()}
-
-    class Recurrent(ir.Module):
-        def forward(self):
-            inputs = {name: self.input(name, value_type, id=name) for name, value_type in types.items()}
-            result = ir.F.nn.gated_delta_net_recurrent_core(**inputs, **attrs, name="recurrent")
-            self.function("main", tuple(inputs.values()), (ir.F.tensors.get_item(result, 0),))
-
-    graph = Recurrent(dialect="high_level", stage="imported", entry="main").build()
-    reference_state = create_gdn_state(config)
-    reference_state.recurrent.copy_(state.recurrent)
-    expected = TorchEvaluator(DictWeightResolver({})).run(graph, {**values, "state": reference_state})
-    operands = (state.convolution, state.recurrent, *(value for key, value in values.items() if key != "state"))
-    device_inputs = _run_ascend_package(tmp_path, graph, operands, expected)
-    state.recurrent.copy_(device_inputs[1].cpu())
-    torch.testing.assert_close(state.recurrent_layer(), reference_state.recurrent_layer(), rtol=2e-5, atol=2e-4)
-
-
-@pytest.mark.gpu
 @pytest.mark.parametrize(("head_dim", "width", "rounding"), [(32, 7, "normalized"), (48, 7, "normalized"), (256, 7, "normalized"),
                                                                (256, 2051, "normalized"), (32, 131, "online_bf16")])
 def test_ascend_dsa_attention_matches_reference(tmp_path, head_dim, width, rounding):

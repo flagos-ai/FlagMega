@@ -30,7 +30,6 @@ from flagmega.codegen.triton.layout.native_views import _native_view_bounds as _
 from flagmega.codegen.triton.layout.native_views import _native_view_layer_slice as _native_view_layer_slice
 from flagmega.codegen.triton.layout.native_views import _native_view_linear_offset as _native_view_linear_offset
 from flagmega.codegen.triton.layout.native_views import _native_views_overlap as _native_views_overlap
-from flagmega.codegen.triton.layout.norm_stats_bindings import _norm_apply_stats_offsets as _norm_apply_stats_offsets
 from flagmega.codegen.triton.layout.operand_bindings import _active_prefix_size as _active_prefix_size
 from flagmega.codegen.triton.layout.operand_bindings import _bounded_vector_tile as _bounded_vector_tile
 from flagmega.codegen.triton.layout.operand_bindings import _buffer as _buffer

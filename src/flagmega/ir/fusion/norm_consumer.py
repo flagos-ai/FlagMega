@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from flagmega.ir import IRModule, Node, TensorType, VectorType, logical_type
+from flagmega.ir import IRModule, Node, TensorType, logical_type
 
 
 @dataclass(frozen=True)
@@ -89,68 +89,4 @@ def _rms_contract(norm: Node, module: IRModule) -> dict[str, object] | None:
             "weight_bias": float(norm.attrs["weight_bias"]),
             "stats": None,
         }
-    if (
-        norm.op != "nn.norm_apply"
-        or len(norm.inputs) != 4
-        or bool(norm.attrs["use_mean"])
-        or _constant_splat_value(module.node_map[norm.inputs[3]], module) != 0.0
-    ):
-        return None
-    input_dtype = norm.attrs.get("input_dtype")
-    source_dtype = logical_type(module.node_map[norm.inputs[0]].type).dtype
-    if isinstance(source_dtype, VectorType):
-        source_dtype = source_dtype.elem_type
-    if input_dtype is not None and input_dtype != source_dtype.value:
-        # This staged-consumer contract normalizes the physical input dtype;
-        # it cannot claim a distinct converted numerator with external stats.
-        return None
-    return {
-        "weight": norm.inputs[2],
-        "epsilon": float(norm.attrs["epsilon"]),
-        "weight_bias": 0.0,
-        "stats": norm.inputs[1],
-    }
-
-
-def _constant_splat_value(node: Node, module: IRModule) -> float | None:
-    def view(value, nodes):
-        if value.op in _TRANSPARENT_ADAPTERS and len(value.inputs) == 1:
-            return True
-        if value.op not in {'tensors.bitcast', 'tensors.pack', 'tensors.unpack'} or len(value.inputs) != 1:
-            return False
-        source = logical_type(nodes[value.inputs[0]].type).dtype
-        result = logical_type(value.type).dtype
-        source = source.elem_type if isinstance(source, VectorType) else source
-        result = result.elem_type if isinstance(result, VectorType) else result
-        return source == result
-
-    while view(node, module.node_map):
-        node = module.node_map[node.inputs[0]]
-    if node.op == "builtin.splat_const":
-        return float(node.attrs["value"])
-    if node.op != "builtin.const_asset":
-        return None
-    recipe = next(
-        (value for value in module.constant_recipes if value.id == str(node.attrs["recipe"])),
-        None,
-    )
-    if recipe is None:
-        return None
-    nodes = {value.id: value for value in recipe.nodes}
-    source = nodes.get(str(node.attrs["output"]))
-    observed: set[str] = set()
-    while (
-        source is not None
-        and view(source, nodes)
-        and source.id not in observed
-    ):
-        observed.add(source.id)
-        source = nodes.get(source.inputs[0])
-    return (
-        float(source.attrs["value"])
-        if source is not None and source.op == "builtin.splat_const"
-        else None
-    )
-
-
-__all__ = ["NormConsumerMatch", "find_norm_consumer_matches"]
+    return None

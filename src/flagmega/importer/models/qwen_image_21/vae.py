@@ -5,7 +5,16 @@
 from math import isfinite
 
 from flagmega.errors import ImporterError
-from flagmega.importer.models.qwen_image_21 import VAE, F, _broadcast, _Component, _extent, _splat
+from flagmega.importer.models.qwen_image_21 import (
+    VAE,
+    F,
+    _broadcast,
+    _Component,
+    _extent,
+    _slice,
+    _splat,
+    sequence_attention,
+)
 
 # Published Qwen/Qwen-Image-2.1 vae/config.json. Comfy files have no config.
 _LATENTS_MEAN = (
@@ -142,6 +151,32 @@ _LATENTS_STD = (
 )
 
 
+def spatial_upsample(value, *, factor=2, temporal_factor=1, channels=None):
+    height, width, source_channels = _extent(value)
+    if channels is None:
+        shape = (height, factor, width, factor, source_channels)
+        expanded = F.tensors.broadcast_to(F.tensors.reshape(value, (height, 1, width, 1, source_channels)),
+                                          shape=shape)
+        return F.tensors.reshape(expanded, (height * factor, width * factor, source_channels))
+    repeats = channels * temporal_factor * factor * factor // source_channels
+    rows = F.tensors.broadcast_to(F.tensors.reshape(value, (height, width, source_channels, 1)),
+                                 shape=(height, width, source_channels, repeats))
+    rows = F.tensors.reshape(rows, (height, width, channels, temporal_factor, factor, factor))
+    rows = _slice(rows, temporal_factor - 1, temporal_factor, 3)
+    rows = F.tensors.permute(rows, axes=(0, 4, 1, 5, 2, 3))
+    return F.tensors.reshape(rows, (height * factor, width * factor, channels))
+
+
+def clamp_unit(value):
+    shape = (*_extent(value), 1)
+    bound = _splat(shape, -1.0, value.type.dtype)
+    column = F.tensors.reshape(value, shape)
+    lower = F.tensors.get_item(F.tensors.top_k(F.tensors.concat(column, bound, axis=-1), k=1, axis=-1), 0)
+    upper = F.tensors.get_item(
+        F.tensors.top_k(F.tensors.concat(F.math.scale(lower, scale=-1.0), bound, axis=-1), k=1, axis=-1), 0)
+    return F.tensors.reshape(F.math.scale(upper, scale=-1.0), _extent(value))
+
+
 class Decoder(_Component):
     def __init__(self, source, revision):
         cfg = source.config
@@ -163,12 +198,40 @@ class Decoder(_Component):
                          spatial_scale=2 ** (self.blocks - 1))
 
     def conv(self, x, key):
-        return F.nn.causal_conv_frame(x, self.parameter(key + ".weight"), self.parameter(key + ".bias"))
+        weight = self.parameter(key + ".weight")
+        bias = self.parameter(key + ".bias")
+        out, channels, *kernel = _extent(weight)
+        if len(kernel) == 3:
+            weight = F.tensors.reshape(_slice(weight, kernel[0] - 1, kernel[0], 2), (out, channels, *kernel[1:]))
+        kh, kw = kernel[-2:]
+        height, width, _ = _extent(x)
+        pad_y, pad_x = kh // 2, kw // 2
+        wide = F.tensors.cast(x, "float32")
+        if pad_y:
+            wide = F.tensors.concat(_splat((pad_y, width, channels), 0, "float32"), wide, axis=0)
+        if pad_x:
+            wide = F.tensors.concat(_splat((height + pad_y, pad_x, channels), 0, "float32"), wide, axis=1)
+        wide = F.tensors.pad(wide, (pad_y, pad_x, 0))
+        result_height, result_width = height + 2 * pad_y - kh + 1, width + 2 * pad_x - kw + 1
+        rows = result_height * result_width
+        result = None
+        for y in range(kh):
+            for z in range(kw):
+                tile = _slice(_slice(wide, y, y + result_height, 0), z, z + result_width, 1)
+                tap = _slice(_slice(weight, y, y + 1, 2), z, z + 1, 3)
+                product = F.math.matmul(F.tensors.reshape(tile, (rows, channels)),
+                                        F.tensors.cast(F.tensors.reshape(tap, (out, channels)), "float32"),
+                                        transpose_b=True)
+                result = product if result is None else F.math.add(result, product)
+        bias = F.tensors.reshape(F.tensors.cast(bias, "float32"), (1, out))
+        result = F.math.add(result, _broadcast(bias, result))
+        return F.tensors.cast(F.tensors.reshape(result, (result_height, result_width, out)), x.type.dtype)
 
     def norm(self, x, key):
-        gamma = self.parameter(key + ".gamma")
-        gamma = F.tensors.reshape(gamma, (_extent(x)[-1],))
-        return F.nn.row_normalize(x, gamma, mode="l2_scaled", epsilon=1e-12)
+        channels = _extent(x)[-1]
+        gamma = _broadcast(F.tensors.reshape(self.parameter(key + ".gamma"), (1, 1, channels)), x)
+        normalized = F.nn.l2_normalization(x, epsilon=1e-24)
+        return F.math.mul(F.math.scale(normalized, scale=channels ** 0.5), gamma)
 
     def residual(self, x, key):
         a = self.conv(F.math.silu(self.norm(x, key + ".residual.0")), key + ".residual.2")
@@ -182,7 +245,7 @@ class Decoder(_Component):
         qkv = self.conv(self.norm(x, key + ".norm"), key + ".to_qkv")
         parts = tuple(F.tensors.reshape(F.tensors.slice(qkv, starts=(i * c,), ends=((i + 1) * c,), axes=(2,)),
                                         (h * w, 1, c)) for i in range(3))
-        attended = F.tensors.reshape(F.nn.sequence_attention(*parts), (h, w, c))
+        attended = F.tensors.reshape(sequence_attention(*parts), (h, w, c))
         return F.math.add(x, self.conv(attended, key + ".proj"))
 
     def forward(self):
@@ -207,12 +270,12 @@ class Decoder(_Component):
             if block < self.blocks - 1:
                 # For the first (and only) image frame, the temporal
                 # convolution is skipped and the shortcut retains its last subframe.
-                x = self.conv(F.nn.spatial_upsample(x), f"{key}.{self.resnets}.resample.1")
-                skip = F.nn.spatial_upsample(skip, temporal_factor=2 if self.temporal[block] else 1,
+                x = self.conv(spatial_upsample(x), f"{key}.{self.resnets}.resample.1")
+                skip = spatial_upsample(skip, temporal_factor=2 if self.temporal[block] else 1,
                                              channels=_extent(x)[-1])
                 x = F.math.add(x, skip)
         x = self.conv(F.math.silu(self.norm(x, "decoder.head.0")), "decoder.head.2")
-        x = F.nn.pointwise_activation(x, mode="clamp_unit")
+        x = clamp_unit(x)
         height, width, channels = _extent(x)
         if channels != 4:
             raise ImporterError("The Qwen Image 2.1 decoder must produce four RGBA channels.")

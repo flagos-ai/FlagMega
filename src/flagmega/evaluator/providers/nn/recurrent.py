@@ -1,69 +1,166 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Reference evaluation for recurrent operators."""
+"""Evaluate convolution, gates, and scan steps for delta-rule recurrence."""
 
 from __future__ import annotations
 
-from flagmega.evaluator.providers.nn.delta_rule import delta_rule_log_prefix as delta_rule_log_prefix
-from flagmega.evaluator.providers.nn.delta_rule import (
-    evaluate_delta_rule_block_update as evaluate_delta_rule_block_update,
-)
-from flagmega.evaluator.providers.nn.delta_rule import (
-    evaluate_delta_rule_chunk_fixup as evaluate_delta_rule_chunk_fixup,
-)
-from flagmega.evaluator.providers.nn.delta_rule import (
-    evaluate_delta_rule_chunk_transfer as evaluate_delta_rule_chunk_transfer,
-)
-from flagmega.evaluator.providers.nn.delta_rule import (
-    evaluate_delta_rule_chunked_block_update as evaluate_delta_rule_chunked_block_update,
-)
-from flagmega.evaluator.providers.nn.delta_rule import (
-    evaluate_delta_rule_coefficients as evaluate_delta_rule_coefficients,
-)
-from flagmega.evaluator.providers.nn.delta_rule import evaluate_delta_rule_gates as evaluate_delta_rule_gates
-from flagmega.evaluator.providers.nn.delta_rule import evaluate_delta_rule_log_prefix as evaluate_delta_rule_log_prefix
-from flagmega.evaluator.providers.nn.delta_rule import evaluate_gated_delta_net as evaluate_gated_delta_net
-from flagmega.evaluator.providers.nn.delta_rule import evaluate_gdn_convolution as evaluate_gdn_convolution
-from flagmega.evaluator.providers.nn.delta_rule import evaluate_gdn_recurrent_core as evaluate_gdn_recurrent_core
-from flagmega.evaluator.providers.nn.delta_rule import evaluate_gdn_state_slice as evaluate_gdn_state_slice
-from flagmega.evaluator.providers.nn.delta_rule import gated_delta_net_convolution as gated_delta_net_convolution
-from flagmega.evaluator.providers.nn.gated_delta_core import (
-    gated_delta_net_recurrent_core as gated_delta_net_recurrent_core,
-)
-from flagmega.evaluator.providers.nn.kda import evaluate_kda_convolution as evaluate_kda_convolution
-from flagmega.evaluator.providers.nn.kda import evaluate_kda_gated_recurrent_core as evaluate_kda_gated_recurrent_core
-from flagmega.evaluator.providers.nn.kda import evaluate_kda_gated_step as evaluate_kda_gated_step
-from flagmega.evaluator.providers.nn.kda import evaluate_kda_input_projection as evaluate_kda_input_projection
-from flagmega.evaluator.providers.nn.kda import evaluate_kda_recurrent_core as evaluate_kda_recurrent_core
-from flagmega.evaluator.providers.nn.ple import evaluate_ple_convolution as evaluate_ple_convolution
-from flagmega.evaluator.providers.nn.ple import evaluate_ple_gate as evaluate_ple_gate
-from flagmega.evaluator.providers.nn.ple import evaluate_ple_gated_norm as evaluate_ple_gated_norm
-from flagmega.evaluator.providers.nn.ple import evaluate_ple_gated_short_conv as evaluate_ple_gated_short_conv
-from flagmega.evaluator.providers.nn.ple import evaluate_ple_grouped_gate as evaluate_ple_grouped_gate
-from flagmega.evaluator.providers.nn.ple import evaluate_ple_short_conv as evaluate_ple_short_conv
-from flagmega.evaluator.providers.nn.ple import ple_convolution as ple_convolution
+from flagmega.abi.states.gdn import GatedDeltaNetState, GatedDeltaNetUpdates
+from flagmega.abi.states.ple import PleState
+from flagmega.errors import EvaluationError
+from flagmega.evaluator.providers.nn.gated_delta_core import gated_delta_net_recurrent_core
+from flagmega.evaluator.providers.tensor_helpers import reference_torch
+
+
+def evaluate_gdn_convolution(cls, node, arguments, context):
+    outputs = cls.state_out.read(arguments)
+    return gated_delta_net_convolution(
+        qkv=cls.qkv.read(arguments),
+        state=cls.state.read(arguments),
+        conv_weight=cls.conv_weight.read(arguments),
+        conv_kernel_size=int(node.attrs["conv_kernel_size"]),
+        dilation=node.attrs.get("dilation", 1),
+        round_products=bool(node.attrs.get("round_products", True)),
+        round_before_activation=bool(node.attrs.get("round_before_activation", True)),
+        accumulation_order=str(node.attrs.get("accumulation_order", "current_first")),
+        torch=context.torch,
+        state_out=None if node.attrs.get("token_states") else (outputs[0] if outputs else None),
+        token_states=outputs if node.attrs.get("token_states") else (),
+    )
+
+
+def gated_delta_net_convolution(
+    *,
+    qkv,
+    state,
+    conv_weight,
+    conv_kernel_size: int,
+    dilation: int = 1,
+    round_products: bool = True,
+    round_before_activation: bool = True,
+    accumulation_order: str = "current_first",
+    torch=None,
+    state_out=None,
+    token_states=(),
+):
+    torch = torch or reference_torch("Gated delta net evaluation requires PyTorch.")
+    history_size = (conv_kernel_size - 1) * dilation
+    channels = qkv.shape[-1]
+    if isinstance(state, GatedDeltaNetState) and state.config.is_ragged:
+        target = state if state_out is None else state_out
+        outputs = [
+            gated_delta_net_convolution(
+                qkv=qkv[begin:end], state=state.slot_view(slot), conv_weight=conv_weight,
+                conv_kernel_size=conv_kernel_size, dilation=dilation, round_products=round_products,
+                round_before_activation=round_before_activation, accumulation_order=accumulation_order,
+                torch=torch, state_out=target.slot_view(slot),
+            )[0]
+            for slot, (begin, end) in state.sequence_ranges(qkv.shape[0])
+        ]
+        return torch.cat(outputs), target
+    if isinstance(state, GatedDeltaNetState):
+        conv_state = state.convolution_layer(0)
+    elif isinstance(state, PleState):
+        conv_state = state.history_layer(0).transpose(0, 1)
+    elif isinstance(state, torch.Tensor):
+        conv_state = state
+    else:
+        raise EvaluationError("Convolution requires recurrent or tensor history.")
+    if conv_state.shape != (channels, history_size):
+        raise EvaluationError("Convolution history shape does not match the operation.")
+    weight = conv_weight.reshape(channels, conv_kernel_size)
+    outputs = []
+    for token in range(qkv.shape[0]):
+        current = qkv[token].reshape(channels, 1)
+        history = torch.cat((conv_state, current), dim=1)
+        conv_state = history[:, 1:].to(conv_state.dtype)
+        order = range(conv_kernel_size)
+        if accumulation_order == "current_first":
+            order = (conv_kernel_size - 1, *range(conv_kernel_size - 1))
+        value = torch.zeros(channels, device=qkv.device, dtype=torch.float32)
+        for index in order:
+            if round_products:
+                value = value + (history[:, index * dilation] * weight[:, index].to(qkv.dtype)).float()
+            else:
+                value = torch.addcmul(value, history[:, index * dilation].float(), weight[:, index].float())
+        if round_before_activation:
+            value = value.to(qkv.dtype).float()
+        if value.is_cuda and torch.version.hip is None:
+            from flagmega.evaluator.math_ref.fp_emulation.activation import fast_silu
+            activated = fast_silu(value)
+        else:
+            activated = torch.nn.functional.silu(value)
+        outputs.append(activated.to(dtype=qkv.dtype))
+        if token < len(token_states):
+            token_states[token].update_convolution_layer(conv_state, 0)
+    state_out = state if state_out is None else state_out
+    if isinstance(state_out, GatedDeltaNetState):
+        state_out.update_convolution_layer(conv_state, 0)
+    elif isinstance(state_out, PleState):
+        state_out.update_history_layer(conv_state.transpose(0, 1).contiguous(), 0)
+    else:
+        state_out = conv_state.contiguous()
+    return torch.stack(outputs), state_out
+
+
+def evaluate_gated_delta_net(cls, node, arguments, context):
+    if node.attrs.get("variant") == "kda":
+        return evaluate_kda(cls, node, arguments, context)
+    outputs = cls.state_out.read(arguments)
+    return gated_delta_net_recurrent_core(
+        state=cls.state.read(arguments),
+        qkv=cls.qkv.read(arguments),
+        z=cls.z.read(arguments),
+        projection_input=cls.projection_input.read(arguments),
+        b_weight=cls.b_weight.read(arguments),
+        a_weight=cls.a_weight.read(arguments),
+        a_log=cls.a_log.read(arguments),
+        dt_bias=cls.dt_bias.read(arguments),
+        norm_weight=cls.norm_weight.read(arguments),
+        attrs=node.attrs,
+        torch=context.torch,
+        state_out=None if node.attrs.get("deferred_updates") else (outputs[0] if outputs else None),
+        updates=outputs[0] if node.attrs.get("deferred_updates") else None,
+    )
+
+
+def evaluate_kda(cls, node, arguments, context):
+    torch = context.torch
+    heads, width = (node.attrs[name] for name in ("num_value_heads", "key_head_dim"))
+    state = cls.state.read(arguments).float()
+    state_shape = state.shape
+    state = state.reshape(heads, width, width)
+    qkv = cls.qkv.read(arguments).float()
+    query, key, value = (part.reshape(-1, heads, width) for part in qkv.chunk(3, dim=-1))
+    epsilon = node.attrs["qk_norm_epsilon"]
+    query = query * (query.square().sum(-1, keepdim=True) + epsilon).rsqrt() * width ** -0.5
+    key = key * (key.square().sum(-1, keepdim=True) + epsilon).rsqrt()
+    forget = torch.nn.functional.linear(cls.projection_input.read(arguments), cls.a_weight.read(arguments))
+    forget = forget.float().reshape(-1, heads, width) + cls.dt_bias.read(arguments).float()
+    decay = (node.attrs["lower_bound"] * (forget * cls.a_log.read(arguments).float()).sigmoid()).exp()
+    beta = cls.b_weight.read(arguments).float().sigmoid().reshape(-1, heads, 1)
+    readouts = []
+    for q, k, v, d, b in zip(query, key, value, decay, beta, strict=True):
+        state = state * d.unsqueeze(-1)
+        delta = (v - (state * k.unsqueeze(-1)).sum(-2)) * b
+        state = state + k.unsqueeze(-1) * delta.unsqueeze(-2)
+        readouts.append((state * q.unsqueeze(-1)).sum(-2))
+    gate = cls.z.read(arguments)
+    output = torch.stack(readouts).to(gate.dtype).float()
+    output = output * (output.square().mean(-1, keepdim=True) + node.attrs["epsilon"]).rsqrt()
+    output = output * cls.norm_weight.read(arguments).float() * gate.reshape(-1, heads, width).float().sigmoid()
+    return output.reshape_as(gate).to(gate.dtype), state.reshape(state_shape)
+
+
+def evaluate_gdn_state_slice(cls, node, arguments, context):
+    state = cls.state.read(arguments)
+    if not isinstance(state, (GatedDeltaNetState, GatedDeltaNetUpdates, PleState)):
+        raise EvaluationError("State slice requires recurrent state backing.")
+    layer_id = int(cls.layer_id.read(arguments).item())
+    return state.__flagmega_ref_slice__(layer_id)
+
 
 HANDLERS = {
-    "nn.delta_rule_block_update": evaluate_delta_rule_block_update,
-    "nn.delta_rule_chunk_transfer": evaluate_delta_rule_chunk_transfer,
-    "nn.delta_rule_chunk_fixup": evaluate_delta_rule_chunk_fixup,
-    "nn.delta_rule_chunked_block_update": evaluate_delta_rule_chunked_block_update,
-    "nn.delta_rule_coefficients": evaluate_delta_rule_coefficients,
     "nn.gated_delta_net": evaluate_gated_delta_net,
-    "nn.kda_convolution": evaluate_kda_convolution,
-    "nn.kda_recurrent_core": evaluate_kda_recurrent_core,
-    "nn.kda_gated_recurrent_core": evaluate_kda_gated_recurrent_core,
-    "nn.kda_gated_step": evaluate_kda_gated_step,
-    "nn.kda_input_projection": evaluate_kda_input_projection,
-    "nn.ple_gate": evaluate_ple_gate,
-    "nn.ple_short_conv": evaluate_ple_short_conv,
-    "nn.ple_grouped_gate": evaluate_ple_grouped_gate,
-    "nn.ple_gated_norm": evaluate_ple_gated_norm,
-    "nn.ple_convolution": evaluate_ple_convolution,
-    "nn.ple_gated_short_conv": evaluate_ple_gated_short_conv,
-    "nn.delta_rule_gates": evaluate_delta_rule_gates,
-    "nn.delta_rule_log_prefix": evaluate_delta_rule_log_prefix,
     "nn.gdn_convolution": evaluate_gdn_convolution,
-    "nn.gdn_recurrent_core": evaluate_gdn_recurrent_core,
     "nn.gdn_state_slice": evaluate_gdn_state_slice,
 }

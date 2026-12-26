@@ -176,14 +176,6 @@ def gfx1151_catalog():
             facts={"internal_grid_barriers": 0, "portable_triton": False},
         ),
         # Prefill GDN: one ordinary CTA per value head walks the chunk's tokens in order.
-        TritonImplementation(
-            "tir.gdn_recurrent.amd_sequence",
-            "gdn_recurrent",
-            "sequence",
-            {"tile_state": (128, 128), "num_warps": 4, "projection_tile": 32},
-            {"tokens_min": 16},
-            facts={"internal_grid_barriers": 0, "sequence_head_cta": True},
-        ),
         # Prefill rows: FP16 WMMA over 128x128 output tiles, one ordinary CTA per tile.
         TritonImplementation(
             "tir.block_fp8.amd_q4_0x8_wmma_128x128",
@@ -203,23 +195,7 @@ def gfx1151_catalog():
             facts={"internal_grid_barriers": 0},
         ),
         # HC injection and norm: one CTA per (token, stream), projection input in FP16.
-        TritonImplementation(
-            "tir.hc_pre_norm.amd_inject_norm_rows",
-            "hc_pre_norm",
-            "inject_norm_rows",
-            {"elements_per_program": 2048, "compute_num_warps": 8},
-            {},
-            facts={"internal_grid_barriers": 0, "portable_triton": False},
-        ),
         # MoE tail: route sum, gated shared expert and injection, one CTA per token.
-        TritonImplementation(
-            "tir.hyper_inject.amd_routed_rows",
-            "hyper_inject",
-            "routed_rows",
-            {"elements_per_program": 2048, "compute_num_warps": 8},
-            {},
-            facts={"internal_grid_barriers": 0, "portable_triton": False},
-        ),
         # Per-token steps between projections: query norm and rotation, attention gate, shared-expert gate.
         *(
             TritonImplementation(
@@ -233,18 +209,9 @@ def gfx1151_catalog():
             for family, variant, tokens in (
                 ("rms_norm_rope", "query_norm_rope", 1),
                 ("paged_attention_gated_combine", "gated_attention", 1),
-                ("hyper_inject", "gate_dot", 8),
             )
         ),
         # HC up projection, its gate and the collapse over 64 x 64 result tiles.
-        TritonImplementation(
-            "tir.hc_pre_collapse.amd_q4_0x8_wmma_64x64",
-            "hc_pre_collapse",
-            "q4_wmma",
-            {"elements_per_program": 64, "tile_m": 64, "tile_n": 64, "compute_num_warps": 8},
-            {"weight_encoding": "Q4_0X8"},
-            facts={"internal_grid_barriers": 0, "portable_triton": False},
-        ),
         *(
             TritonImplementation(
                 f"tir.{family}.amd_chip_local",
@@ -258,17 +225,13 @@ def gfx1151_catalog():
                     "internal_grid_barriers": 0,
                 },
             )
-            for family in ("hc_pre_norm", "hc_pre_down_gate", "hc_pre_collapse")
+            for family in (  )
         ),
     )
     preferences = {
         **model.preferences,
-        "hc_pre_norm": ("tir.hc_pre_norm.amd_chip_local", *model.preferences.get("hc_pre_norm", ())),
-        "hc_pre_down_gate": ("tir.hc_pre_down_gate.amd_chip_local", *model.preferences.get("hc_pre_down_gate", ())),
-        "hc_pre_collapse": ("tir.hc_pre_collapse.amd_chip_local", *model.preferences.get("hc_pre_collapse", ())),
         "greedy_sample": ("tir.greedy_sample.local_argmax", *model.preferences.get("greedy_sample", ())),
         "gdn_convolution": ("tir.gdn_convolution.amd_prefill_tiles", *model.preferences.get("gdn_convolution", ())),
-        "gdn_recurrent": ("tir.gdn_recurrent.amd_sequence", *model.preferences.get("gdn_recurrent", ())),
         "dense_matmul": (
             *model.preferences.get("dense_matmul", ()),
             "tir.dense_matmul.scalar_split_k_gemv",

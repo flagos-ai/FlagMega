@@ -29,16 +29,6 @@ def _sm90_implementation_model(*, hopper_decode=True):
         iq4_xs_row_task_implementations,
     )
     from flagmega.codegen.triton.catalogs.quantized.swiglu_block_scaled_matmul import SWIGLU_IMPLEMENTATIONS
-    from flagmega.codegen.triton.catalogs.recurrent.delta_rule import resident_delta_rule_implementations
-    from flagmega.codegen.triton.catalogs.recurrent.gdn import (
-        SM90_DIRECT_IMPLEMENTATIONS,
-        SM90_PHASED_IMPLEMENTATIONS,
-        SM90_WHOLE_HEAD_IMPLEMENTATIONS,
-    )
-    from flagmega.codegen.triton.catalogs.residual.gated_residual_inject import (
-        INJECT_IMPLEMENTATIONS,
-        PRECOMPUTED_IMPLEMENTATION,
-    )
     from flagmega.codegen.triton.families.matmul import (
         ordered_mma_glu_implementations,
     )
@@ -63,7 +53,6 @@ def _sm90_implementation_model(*, hopper_decode=True):
         for value in base.implementations
     )
     glu = ordered_mma_glu_implementations()
-    recurrent = resident_delta_rule_implementations()
     experts = ordered_sparse_experts_implementations()
     split_n = split_n_fp32_gemv_implementations()
     routing = staged_routing_warp_implementations()
@@ -81,8 +70,6 @@ def _sm90_implementation_model(*, hopper_decode=True):
                          "tir.dense_matmul.packed_k_major_mma"),
         "staged_routing": (*(value.id for value in routing), *local_routing),
         "dense_matmul_glu": (*base.preferences["dense_matmul_glu"], *(value.id for value in glu)),
-        "gdn_recurrent": (*(impl.id for impl in reversed(SM90_PHASED_IMPLEMENTATIONS)),
-                          *(impl.id for impl in SM90_DIRECT_IMPLEMENTATIONS), *base.preferences["gdn_recurrent"]),
         "block_fp8": ("tir.block_fp8.mma", Q6_K_DP4A.id, *(impl.id for impl in Q5_K_DP4A_V4),
                       *(impl.id for impl in iq4_xs_row_task_implementations() if impl.family == "block_fp8"),
                       "tir.block_fp8.gguf_simt", "tir.block_fp8.simt"),
@@ -99,16 +86,9 @@ def _sm90_implementation_model(*, hopper_decode=True):
                                                not impl.parameters.get("pre_load"),
                                                impl.parameters.get("weight_cache") != 1))),
         "swiglu_block_scaled_matmul": tuple(impl.id for impl in reversed(SWIGLU_IMPLEMENTATIONS)),
-        "gated_residual_inject": tuple(impl.id for impl in reversed(INJECT_IMPLEMENTATIONS)),
-        "kda_input_projection": ("tir.kda_input_projection.wgmma_local",
-                                 *tuple(value for value in base.preferences.get("kda_input_projection", ())
-                                        if value != "tir.kda_input_projection.wgmma_local")),
         "partitioned_linear": ("tir.partitioned_linear.wgmma_local",
                                *tuple(value for value in base.preferences.get("partitioned_linear", ())
                                       if value != "tir.partitioned_linear.wgmma_local")),
-        "hc_pre_collapse": ("tir.hc_pre_collapse.local_t256", "tir.hc_pre_collapse.local",
-                            "tir.hc_pre_collapse.local_t1024"),
-        **{value.family: (value.id, *base.preferences[value.family]) for value in recurrent},
         **{value.family: (*base.preferences.get(value.family, tuple(
             item.id for item in base.implementations if item.family == value.family)), value.id)
            for value in experts},
@@ -126,8 +106,8 @@ def _sm90_implementation_model(*, hopper_decode=True):
         for impl in implementations
     )
     return replace(base, name="nvidia-sm90-ordered/v1", implementations=(
-        *implementations, *glu, *recurrent, *experts, *split_n, *routing, *row_tasks, Q6_K_DP4A,
-        *SM90_WHOLE_HEAD_IMPLEMENTATIONS, *ROUTED_GATE_UP, *ROUTED_BANK_DOWN,
-        *SWIGLU_IMPLEMENTATIONS, *INJECT_IMPLEMENTATIONS, PRECOMPUTED_IMPLEMENTATION,
+        *implementations, *glu, *experts, *split_n, *routing, *row_tasks, Q6_K_DP4A,
+         *ROUTED_GATE_UP, *ROUTED_BANK_DOWN,
+        *SWIGLU_IMPLEMENTATIONS,
         SM90_DSA_GQA_SPLIT_KV, SM90_RMS_NORM_ROPE,
     ), preferences=preferences, _cost_model_preferences=None)

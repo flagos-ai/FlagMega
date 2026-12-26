@@ -63,12 +63,7 @@ class Qwen4GgufImporter:
         # program's gather and decode of a row are unchanged and results stay bitwise those of the
         # rdata-resident table.
         self.ple_table_input = bool(ple_table_input)
-        # fused_hc_norm (model+chip opt-in, default off): the hyper-connection escapee
-        # chains collapse into single kernels -- hc_norm becomes one norm_apply whose
-        # (hc, e) gamma is an end-aligned broadcast scale, and hc_combine's sigmoid ->
-        # doubling -> broadcast-materialization -> multiply chain becomes one
-        # nn.hc_gate_scale. Only the qwen4 importer emits these forms, and only builds
-        # that pass the flag enable them.
+        # Select the checkpoint profile with a rounded normalization intermediate.
         self.fused_hc_norm = bool(fused_hc_norm)
         self.checkpoint = checkpoint_from_path(checkpoint) if isinstance(checkpoint, (str, Path)) else checkpoint
         self.fused_shared_expert = bool(fused_shared_expert)

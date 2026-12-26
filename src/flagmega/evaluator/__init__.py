@@ -23,14 +23,13 @@ from flagmega.evaluator.core.cost import CostCoverage, CostCoverageEntry, inspec
 from flagmega.evaluator.core.result import EvaluationResult
 from flagmega.evaluator.core.support import EvaluationHandlerGap, EvaluationSupport, inspect_evaluation_support
 from flagmega.evaluator.providers import default_evaluate_registry
+from flagmega.evaluator.providers.nn.gated_delta_core import gated_delta_net_recurrent_core
 from flagmega.evaluator.providers.nn.recurrent import gated_delta_net_convolution
 from flagmega.evaluator.providers.quantized_tensor import QuantizedValue
 from flagmega.ir.formats.block_scaled import block_scaled_linear, dynamic_block_quant_dequant
 from flagmega.ir.ops.core import set_evaluate_dispatcher
 from flagmega.ir.ops.nn.embedding.token_embedding import embedding
 from flagmega.ir.ops.nn.norm.rms_norm import rms_norm
-from flagmega.ir.ops.nn.recurrent.gated_delta_net import gated_delta_net
-from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
 from flagmega.ir.schemas.states.gdn import (
     GatedDeltaNetStateConfig,
     GatedDeltaNetStateDimKind,
@@ -73,7 +72,6 @@ __all__ = [
     "create_ple_state",
     "dynamic_block_quant_dequant",
     "embedding",
-    "gated_delta_net",
     "gated_delta_net_convolution",
     "gated_delta_net_recurrent_core",
     "gdn_state_config",

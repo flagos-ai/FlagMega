@@ -9,7 +9,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.passes.distributed import PyFttDistributedReshardRealizationPolicy
 from flagmega.passes.functions import propagate_post_auto_distributed_function_boundary_layouts
-from flagmega.passes.graph.norm.form_norm_stats import finalize_norm_stats_bindings
+from flagmega.passes.functions.analysis.equivalent_variants import merge_equivalent_function_variants
 
 
 def _module(*, partial_variant=False, variant_op="silu", special=True):
@@ -52,11 +52,11 @@ def _module(*, partial_variant=False, variant_op="silu", special=True):
 def test_finalization_merges_variants_when_post_distribution_layouts_converge():
     original = _module(partial_variant=True)
     # ABI mismatch must prevent premature merging.
-    assert len(finalize_norm_stats_bindings(original).functions) == 3
+    assert len(merge_equivalent_function_variants(original).functions) == 3
     propagated = propagate_post_auto_distributed_function_boundary_layouts(original,
                                                                            PyFttDistributedReshardRealizationPolicy())
     assert propagated.node_map["parameter"].type == propagated.node_map["other_parameter"].type
-    result = finalize_norm_stats_bindings(propagated)
+    result = merge_equivalent_function_variants(propagated)
 
     assert tuple(f.name for f in result.functions) == ("main", "layer")
     assert result.node_map["other_call"].attrs["callee"] == "layer"
@@ -64,7 +64,7 @@ def test_finalization_merges_variants_when_post_distribution_layouts_converge():
     assert "other_output" not in result.node_map
     assert "other_parameter" not in result.node_map
     fm.verify_module(result)
-    assert finalize_norm_stats_bindings(result) is result
+    assert merge_equivalent_function_variants(result) is result
 
 
 def test_merges_copied_selection_points_without_leaving_dangling_records():
@@ -74,7 +74,7 @@ def test_merges_copied_selection_points_without_leaving_dangling_records():
         fm.SelectionPoint(f"choice.{owner}", "unit", candidates, "small", owner=owner)
         for owner in ("output", "other_output"))
     records = tuple(fm.SelectionRecord(p.id, "small", "agent", "unit") for p in points)
-    result = finalize_norm_stats_bindings(replace(module, selection_points=points, selections=records))
+    result = merge_equivalent_function_variants(replace(module, selection_points=points, selections=records))
 
     assert len(result.functions) == 2
     assert result.selection_points == points[:1]
@@ -105,7 +105,7 @@ def test_keeps_variants_with_different_compilation_contracts(difference):
                 fm.SelectionRecord(points[0].id, "small", "agent", "unit"),
                 fm.SelectionRecord(points[1].id, "large", "agent", "unit"),
             ))
-    result = finalize_norm_stats_bindings(module)
+    result = merge_equivalent_function_variants(module)
     assert len(result.functions) == 3
     assert result.node_map["other_call"].attrs["callee"] == "variant"
 
@@ -113,7 +113,7 @@ def test_keeps_variants_with_different_compilation_contracts(difference):
 def test_preserves_unrelated_editable_functions():
     module = _module()
     unused = fm.Function("editable", ("other_value", ), ("other_value", ))
-    result = finalize_norm_stats_bindings(replace(module, functions=(*module.functions, unused)))
+    result = merge_equivalent_function_variants(replace(module, functions=(*module.functions, unused)))
     assert "editable" in result.function_map
     assert result.function_map["editable"] == unused
     assert "variant" not in result.function_map
@@ -132,7 +132,7 @@ def test_different_call_effect_resources_prevent_merging():
             fm.Function("helper", (helper_parameter.id, ), (helper_parameter.id, )),
         ))
     fm.verify_module(module)
-    assert "variant" in finalize_norm_stats_bindings(module).function_map
+    assert "variant" in merge_equivalent_function_variants(module).function_map
 
 
 def test_free_variables_with_same_name_and_type_are_not_alpha_renamed():
@@ -141,7 +141,7 @@ def test_free_variables_with_same_name_and_type_are_not_alpha_renamed():
                      functions=tuple(replace(f, parameters=()) if f.name != "main" else f for f in module.functions),
                      nodes=tuple(replace(n, inputs=()) if n.op == "builtin.call" else n for n in module.nodes))
     fm.verify_module(module)
-    assert "variant" in finalize_norm_stats_bindings(module).function_map
+    assert "variant" in merge_equivalent_function_variants(module).function_map
 
 
 def test_positional_parameters_cannot_be_permuted_even_when_types_agree():
@@ -158,4 +158,4 @@ def test_positional_parameters_cannot_be_permuted_even_when_types_agree():
                                    for n in module.nodes))
     module = replace(module, nodes=nodes, functions=functions)
     fm.verify_module(module)
-    assert "variant" in finalize_norm_stats_bindings(module).function_map
+    assert "variant" in merge_equivalent_function_variants(module).function_map

@@ -7,7 +7,11 @@ from __future__ import annotations
 
 def evaluate_softmax(cls, node, arguments, context):
     value = cls.value.read(arguments)
-    return value.float().softmax(dim=node.attrs["axis"]).to(value.dtype)
+    wide = value.float()
+    if node.attrs.get("causal"):
+        mask = context.torch.ones_like(wide, dtype=context.torch.bool).triu(1)
+        wide = wide.masked_fill(mask, -float("inf"))
+    return wide.softmax(dim=node.attrs["axis"]).to(value.dtype)
 
 
 def evaluate_elu(cls, node, arguments, context):

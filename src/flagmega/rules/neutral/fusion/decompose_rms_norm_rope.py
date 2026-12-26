@@ -78,28 +78,24 @@ def decompose_rms_norm_rope_rule() -> RewriteRule:
             value = cast(value, DType(attrs["input_round_dtype"]), "input")
         scale = cast(weight, DType.FLOAT32, "weight")
         affine_type = tensor_type("float32", scale.type.shape)
+        unit = emit("builtin.splat_const", "unit", (), {"result_type": affine_type, "value": 1.0})
+        wide = cast(value, DType.FLOAT32, "wide")
+        profile = attrs.get("compute_profile", "default")
+        norm = emit("nn.rms_norm", "norm", (wide, unit),
+                    {"epsilon": attrs["epsilon"], "weight_bias": 0.0, "compute_profile": profile})
+        if attrs.get("round_before_scale"):
+            norm = cast(cast(norm, value.type.dtype, "round_norm"), DType.FLOAT32, "wide_norm")
         if attrs.get("weight_bias", 0.0):
             offset = emit("builtin.splat_const", "scale_offset", (),
-                          {"result_type": affine_type, "value": float(attrs["weight_bias"])})
+                          {"result_type": affine_type, "value": attrs["weight_bias"]})
             scale = emit("math.add", "scale", (scale, offset), {})
-        offset = (cast(bias[0], DType.FLOAT32, "affine_bias") if bias else
-                  emit("builtin.splat_const", "bias", (), {"result_type": affine_type, "value": 0.0}))
-        profile = (
-            {"compute_profile": attrs["compute_profile"]}
-            if attrs.get("compute_profile", "default") != "default"
-            else {}
-        )
-        math_mode = {"math_mode": attrs["math_mode"]} if attrs.get("math_mode") == "accurate" else {}
-        input_dtype = (
-            {"input_dtype": "float32"}
-            if rope_dtype == DType.FLOAT32 and value.type.dtype != DType.FLOAT32 and not profile
-            else {}
-        )
-        stats = emit("nn.norm_stats", "stats", (value,), {"axis": -1, "use_mean": False, **profile})
-        norm = emit("nn.norm_apply", "norm", (value, stats, scale, offset),
-                    {"axis": -1, "epsilon": float(attrs["epsilon"]), "use_mean": False,
-                     "round_before_scale": attrs.get("round_before_scale", False),
-                     "output_dtype": rope_dtype.value, **input_dtype, **math_mode, **profile})
+        scale = emit("tensors.broadcast_to", "broadcast_scale", (scale,), {"shape": norm.type.shape})
+        norm = emit("math.mul", "scaled", (norm, scale), {})
+        if bias:
+            affine = cast(bias[0], DType.FLOAT32, "bias")
+            affine = emit("tensors.broadcast_to", "broadcast_bias", (affine,), {"shape": norm.type.shape})
+            norm = emit("math.add", "biased", (norm, affine), {})
+        norm = cast(norm, rope_dtype, "rope_input")
         stages = [("nn.rope", "rope", (cos, sin), {"rotary_dim": attrs.get("rotary_dim")})]
         if rope_dtype != result_dtype:
             stages.append(("tensors.cast", "cast", (), {"dtype": result_dtype.value}))

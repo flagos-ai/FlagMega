@@ -75,24 +75,11 @@ class Ascend910Target(ConfiguredTarget):
     def register_post_decompose_passes(self, registry) -> None:
         if getattr(self, "codegen_backend", None) not in (None, "triton"):
             return
-        registry.add("FormHyperInject", self.graph_rewrite("form-hyper-inject"))
         registry.add("FormDsaAttention", self.graph_rewrite("form-dsa-attention"))
         registry.add("FormInterleavedProjection", self.graph_rewrite("form-interleaved-projection"))
         registry.add("FormDenseLinear", self.graph_rewrite("form-dense-linear"))
         registry.add("FuseRoutedExpertBanks", self.graph_rewrite("fuse-routed-expert-banks"))
-        registry.add("FormHcPre", self.graph_rewrite("form-hc-pre"))
-        registry.add("FuseSharedExpertAndInject", self.graph_rewrite("fuse-shared-expert-and-inject"))
 
-
-    def fuse_shared_expert_and_inject(self, module):
-        from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
-        from flagmega.passes.tir.lowering.canonicalize_weights import is_planar_q4_weight_candidate
-
-        if self.implementation_catalog() is None:
-            return module
-        return fuse_shared_expert_and_inject(
-            module, encoding="Q4_0", readonly=lambda value: is_planar_q4_weight_candidate(module, value),
-        )
 
     def canonicalize_tir_weights(self, module, *, final=False):
         from flagmega.passes.tir.lowering.canonicalize_weights import canonicalize_planar_weights

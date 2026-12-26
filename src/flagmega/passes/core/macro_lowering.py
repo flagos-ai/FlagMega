@@ -13,14 +13,9 @@ from flagmega.passes.distributed.policy import lower_vectorization_contracts
 from flagmega.passes.functions import (
     lift_constant_parameter_expressions,
     propagate_post_auto_distributed_function_boundary_layouts,
-    sink_norm_stats_boxing_across_function_boundaries,
 )
+from flagmega.passes.functions.analysis.equivalent_variants import merge_equivalent_function_variants
 from flagmega.passes.functions.canonicalize_reduction_rounding import fuse_materialized_reduction_rounding
-from flagmega.passes.graph.norm.form_norm_stats import (
-    finalize_norm_stats_bindings,
-    fuse_norm_stats_apply,
-)
-from flagmega.passes.graph.residual.form_hyper_inject import hoist_gated_projection_gates
 from flagmega.passes.graph.tensor.fuse_regions import fuse_regions as form_regions
 from flagmega.passes.tir.fusion.fuse_bank_qkv_weights import fuse_bank_qkv_weights
 from flagmega.passes.tir.lowering.lower_tensor_subspans import lower_tensor_subspans
@@ -32,13 +27,10 @@ from flagmega.passes.tir.lowering.plan_storage_alignments import plan_storage_al
 
 def finalize_distributed_layouts(module, target):
     module = thaw_distribution(module)
-    module = sink_norm_stats_boxing_across_function_boundaries(module)
     module = propagate_post_auto_distributed_function_boundary_layouts(
         module, target.distributed_reshard_realization_policy(),
     )
-    module = finalize_norm_stats_bindings(module)
-    module = sink_norm_stats_boxing_across_function_boundaries(module)
-    return lower_vectorization_contracts(module)
+    return lower_vectorization_contracts(merge_equivalent_function_variants(module))
 
 
 def fuse_regions(module, target, hooks, *, preserve_sharded_views=False, require_adapter_free=False):
@@ -50,7 +42,6 @@ def fuse_regions(module, target, hooks, *, preserve_sharded_views=False, require
     ).run(module)
     if require_adapter_free:
         check_g3_adapters(module, checkpoint="03_AutoDistributedPass/After")
-    module = fuse_norm_stats_apply(module)
     module = ConstantCSEPass().run(hooks.run("prepare_constant_cse", module))
     module = lift_constant_parameter_expressions(module)
     module = FreezeConstantIslandsPass().run(module, preserve_sharded_views=preserve_sharded_views)
@@ -59,7 +50,7 @@ def fuse_regions(module, target, hooks, *, preserve_sharded_views=False, require
         module = form_regions(module, target.hardware, policy=policy)
         module = hooks.require("lower_fused_regions")(module)
     module = hooks.run("prepare_pre_tir_proposal", lower_tuple_boxing(module))
-    return hooks.require("tir_selection").propose(hoist_gated_projection_gates(module), target)
+    return hooks.require("tir_selection").propose(module, target)
 
 
 def lower_tir(module, target, hooks):

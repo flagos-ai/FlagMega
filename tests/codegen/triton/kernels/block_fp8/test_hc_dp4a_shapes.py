@@ -258,53 +258,6 @@ def _semantic_package(path, kind, extra, *, dynamic=False, width=2048, output_dt
     return graph, kernel, path / package["source"]
 
 
-@pytest.mark.nvidia
-@pytest.mark.parametrize("kind,extra", SEMANTIC_CASES)
-def test_hc_semantic_ops_lower_to_ordinary_kernels(tmp_path, kind, extra):
-    graph, kernel, path = _semantic_package(tmp_path, kind, extra)
-    type_codes = {ir.DType.FLOAT32: "*fp32", ir.DType.BFLOAT16: "*bf16"}
-    fn, = graph.functions
-    signature = tuple(type_codes[graph.node_map[node].type.dtype] for node in (*fn.parameters, *fn.outputs))
-    compiled = _compile_entry(path, kernel, signature)
-    ttgir = compiled.asm["ttgir"]
-    (tmp_path / f"{kind}.ttgir").write_text(ttgir)
-    assert_no_layout_changes(ttgir)
-
-
-@pytest.mark.gpu
-@pytest.mark.parametrize("kind,extra", SEMANTIC_CASES)
-def test_hc_semantic_ops_gpu_parity(tmp_path, kind, extra):
-    _require_sm90()
-    _check_semantic_gpu_parity(tmp_path, kind, extra, atol=1e-5)
-
-
-@pytest.mark.gpu
-@pytest.mark.parametrize("width", (512, 1536, 2048, 4096))
-@pytest.mark.parametrize("kind,extra,output_dtype", [
-    ("norm", False, "float32"), ("norm", True, "float32"),
-    ("norm", False, "bfloat16"), ("norm", True, "bfloat16"), ("collapse", False, "float32"),
-])
-def test_hc_dynamic_semantic_ops_gpu_parity(tmp_path, width, kind, extra, output_dtype):
-    _require_sm90()
-    _check_semantic_gpu_parity(tmp_path, kind, extra, atol=1e-6, dynamic=True,
-                               width=width, output_dtype=output_dtype)
-
-
-@pytest.mark.gpu
-@pytest.mark.parametrize("kind", ("norm", "collapse"))
-def test_hc_dynamic_multiple_tokens_and_partial_tile(tmp_path, kind):
-    _require_sm90()
-    _check_semantic_gpu_parity(tmp_path, kind, False, atol=1e-6, dynamic=True,
-                               width=640, tokens=3, weight_scale=0.25)
-
-
-@pytest.mark.gpu
-def test_hc_dynamic_wide_norm_uses_chunked_fallback(tmp_path):
-    _require_sm90()
-    _check_semantic_gpu_parity(tmp_path, "norm", True, atol=1e-6, dynamic=True,
-                               width=8192, weight_scale=0.25)
-
-
 def _check_semantic_gpu_parity(tmp_path, kind, extra, *, atol, weight_scale=1.0, **options):
     graph, kernel, path = _semantic_package(tmp_path, kind, extra, **options)
     fn, = graph.functions

@@ -10,7 +10,7 @@ from flagmega.errors import IRSchemaError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.abi.states.ple import create_ple_state
 from flagmega.ir.schemas.states.ple import PleStateConfig
-from flagmega.ir.ops.nn.recurrent.ple_convolution import PleConvolution
+from flagmega.ir.ops.nn.recurrent.gdn_convolution import GatedDeltaNetConvolution
 from tests.ir.ops.primitive_helpers import primitive_module
 
 
@@ -20,7 +20,9 @@ def _module(tokens=5, channels=16, kernel=4, dilation=3, weight_rank=3, history=
     weight_shape = (channels, 1, kernel) if weight_rank == 3 else (channels, kernel)
     types = (fm.tensor_type("bfloat16", (tokens, channels)), config.ref_type,
              fm.tensor_type("bfloat16", weight_shape))
-    return primitive_module(PleConvolution, types, conv_kernel_size=kernel, dilation=dilation), config
+    return primitive_module(GatedDeltaNetConvolution, types, conv_kernel_size=kernel, dilation=dilation,
+                            round_products=False, round_before_activation=False,
+                            accumulation_order="chronological"), config
 
 
 @pytest.mark.parametrize("kernel,dilation", [(2, 1), (4, 1), (4, 3), (3, 2)])
@@ -43,7 +45,7 @@ def test_dilated_taps_shift_and_silu_match_explicit_oracle(kernel, dilation):
             value = (value.double() + (row * weight[:, 0, k].float()).double()).float()
         expected.append(torch.nn.functional.silu(value).bfloat16())
     (actual, returned_state), = TorchEvaluator(DictWeightResolver({})).run(
-        module, {"normalized": normalized, "state": state, "conv_weight": weight})
+        module, {"qkv": normalized, "state": state, "conv_weight": weight})
     torch.testing.assert_close(actual, torch.stack(expected), rtol=0, atol=2e-6)
     torch.testing.assert_close(state.history_layer(), history, rtol=0, atol=0)
     assert returned_state is state
@@ -55,7 +57,7 @@ def test_zero_history_shifts_in_normalized_rows():
     weight = torch.zeros((config.channels, 1, 4), dtype=torch.bfloat16)
     state = create_ple_state(config)
     (_, returned), = TorchEvaluator(DictWeightResolver({})).run(
-        module, {"normalized": normalized, "state": state, "conv_weight": weight})
+        module, {"qkv": normalized, "state": state, "conv_weight": weight})
     expected = torch.cat((torch.zeros((config.history - 5, config.channels)), normalized.float()), dim=0)
     torch.testing.assert_close(state.history_layer(), expected, rtol=0, atol=0)
     assert returned is state
@@ -71,7 +73,7 @@ def test_checkpoint_rank3_and_rank2_weights_agree():
         module, config = _module(tokens=3, kernel=4, dilation=3, weight_rank=rank)
         state = create_ple_state(config)
         (actual, _), = TorchEvaluator(DictWeightResolver({})).run(
-            module, {"normalized": normalized, "state": state, "conv_weight": weight})
+            module, {"qkv": normalized, "state": state, "conv_weight": weight})
         outputs.append(actual)
     torch.testing.assert_close(outputs[0], outputs[1], rtol=0, atol=0)
 
@@ -87,7 +89,7 @@ def test_channel_mismatch_is_rejected():
     config = PleStateConfig(1, 16, 9)
     types = (fm.tensor_type("bfloat16", (3, 8)), config.ref_type, fm.tensor_type("bfloat16", (16, 1, 4)))
     with pytest.raises(IRSchemaError, match="channels"):
-        primitive_module(PleConvolution, types, conv_kernel_size=4, dilation=3)
+        primitive_module(GatedDeltaNetConvolution, types, conv_kernel_size=4, dilation=3)
 
 
 @pytest.mark.parametrize("history,layers", [(8, 1), (10, 1), (9, 2)])

@@ -20,7 +20,7 @@ def test_importer_uses_metadata_only_and_reuses_each_decoder_kind():
     assert Counter(node.attrs["callee"]
                    for node in module.nodes
                    if node.op == "builtin.call") == {"decode_linear": 2, "decode_attention": 2}
-    assert sum(node.op == "nn.gdn_recurrent_core" for node in module.nodes) == 1
+    assert sum(node.op == "nn.gated_delta_net" for node in module.nodes) == 1
     assert sum(node.op == "nn.paged_attention" for node in module.nodes) == 1
     assert sum(node.op == "nn.sparse_experts" for node in module.nodes) == 4
     assert not any("fp8" in node.op or "block_scaled" in node.op for node in module.nodes)

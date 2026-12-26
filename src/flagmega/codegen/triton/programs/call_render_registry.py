@@ -4,7 +4,6 @@
 
 
 from flagmega.abi.package.call_encoding import call_metadata, encoder_arguments
-from flagmega.codegen.triton.families.conv1d import _ple_convolution_call
 from flagmega.codegen.triton.families.elementwise import (
     _elementwise_call,
 )
@@ -12,7 +11,6 @@ from flagmega.codegen.triton.families.embedding import _embedding_call
 from flagmega.codegen.triton.families.layout import gather_rows_call
 from flagmega.codegen.triton.families.moe_route import group_routes_call
 from flagmega.codegen.triton.families.reduce import reduce_sum_call, softmax_call, top_k_call
-from flagmega.codegen.triton.families.static_tensor import FAMILIES
 from flagmega.codegen.triton.renderers.attention.attention import (
     _cache_update_call,
     _dsa_indexer_call,
@@ -152,13 +150,7 @@ from flagmega.codegen.triton.renderers.moe import (
 from flagmega.codegen.triton.renderers.moe.native_routed_experts import routed_experts_call
 from flagmega.codegen.triton.renderers.moe.quantized_decode import _quantized_moe_decode_call
 from flagmega.codegen.triton.renderers.norm.l2_normalization import l2_normalization_call
-from flagmega.codegen.triton.renderers.norm.norm import (
-    _canonical_norm_stats_execution_active,
-    _gated_norm_apply_call,
-    _norm_apply_call,
-    _norm_stats_call,
-    _rms_norm_call,
-)
+from flagmega.codegen.triton.renderers.norm.norm import _rms_norm_call
 from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
     _block_fp8_call,
     _gated_block_fp8_call,
@@ -181,35 +173,10 @@ from flagmega.codegen.triton.renderers.quantized.block_fp8.swiglu import (
 )
 from flagmega.codegen.triton.renderers.recurrent import (
     _gdn_convolution_call,
-    _gdn_recurrent_call,
-    _ple_gate_call,
-    _ple_gated_norm_call,
-    _ple_grouped_gate_call,
-    _ple_short_conv_call,
-    delta_rule_block_update_call,
-    delta_rule_chunk_fixup_call,
-    delta_rule_chunk_transfer_call,
-    delta_rule_coefficients_call,
-    delta_rule_gates_call,
-    delta_rule_log_prefix_call,
-    kda_convolution_call,
-    kda_gated_recurrent_call,
-    kda_input_projection_call,
-    kda_recurrent_call,
 )
-from flagmega.codegen.triton.renderers.recurrent.hc_gate_scale import _hc_gate_scale_call
-from flagmega.codegen.triton.renderers.recurrent.ragged import ragged_gdn_convolution_call, ragged_gdn_recurrent_call
-from flagmega.codegen.triton.renderers.residual import (
-    TOKEN_ROWS_VARIANTS,
-    gated_residual_inject_call,
-    hc_pre_collapse_call,
-    hc_pre_down_gate_call,
-    hc_pre_norm_call,
-    hyper_inject_call,
-    mhc_post_call,
-    mhc_pre_call,
-    token_rows_call,
-)
+from flagmega.codegen.triton.renderers.recurrent.depthwise_convolution import depthwise_state_convolution_call
+from flagmega.codegen.triton.renderers.recurrent.gated_delta_net import gated_delta_net_call
+from flagmega.codegen.triton.renderers.recurrent.ragged import ragged_gdn_convolution_call
 from flagmega.codegen.triton.renderers.sampling import _greedy_sample_call
 from flagmega.codegen.triton.renderers.tensor import (
     broadcast_to_call,
@@ -218,25 +185,9 @@ from flagmega.codegen.triton.renderers.tensor import (
     tensor_transform_call,
     vector_relayout_call,
 )
-from flagmega.codegen.triton.renderers.tensor.static_tensor import static_tensor_call
 from flagmega.errors import CodegenError
 
-_FAMILY_ENCODERS.update(dict.fromkeys(FAMILIES, static_tensor_call))
-
-
-def _with_token_rows(renderer):
-    """The family's renderer, except for its joined prefill rows."""
-    return lambda raw: token_rows_call(raw) if raw["variant"] in TOKEN_ROWS_VARIANTS else renderer(raw)
-
-
 _FAMILY_ENCODERS.update({
-    "delta_rule_coefficients": delta_rule_coefficients_call,
-    "delta_rule_log_prefix": delta_rule_log_prefix_call,
-    "delta_rule_block_update": delta_rule_block_update_call,
-    "delta_rule_chunked_block_update": delta_rule_block_update_call,
-    "delta_rule_chunk_transfer": delta_rule_chunk_transfer_call,
-    "delta_rule_chunk_fixup": delta_rule_chunk_fixup_call,
-    "delta_rule_gates": delta_rule_gates_call,
     "l2_normalization": l2_normalization_call,
     "pack": vector_relayout_call,
     "concat": concat_call,
@@ -249,11 +200,6 @@ _FAMILY_ENCODERS.update({
     "routed_experts": routed_experts_call,
     "top_k": top_k_call,
     "staged_routing": lambda raw: group_routes_call(raw) if raw["variant"] == "group_routes" else routing_call(raw),
-    "kda_convolution": kda_convolution_call,
-    "kda_recurrent_core": kda_recurrent_call,
-    "kda_gated_recurrent_core": kda_gated_recurrent_call,
-    "mhc_pre": mhc_pre_call,
-    "mhc_post": mhc_post_call,
     "sparse_experts_gate_up": sparse_experts_gate_up_call,
     "sparse_experts_down": sparse_experts_down_call,
     "partitioned_sparse_experts_down": sparse_experts_down_call,
@@ -268,30 +214,20 @@ _FAMILY_ENCODERS.update({
     "rms_norm": _rms_norm_call,
     "block_fp8": _block_fp8_call,
     "gated_block_fp8": _gated_block_fp8_call,
-    "hc_pre_norm": hc_pre_norm_call,
-    "hc_pre_down_gate": hc_pre_down_gate_call,
-    "hc_pre_collapse": hc_pre_collapse_call,
-    "hyper_inject": _with_token_rows(hyper_inject_call),
     "swiglu_block_scaled_matmul": swiglu_block_scaled_matmul_call,
-    "gated_residual_inject": gated_residual_inject_call,
     "interleaved_projection": interleaved_projection_call,
     "distributed_boxing": _boxing_call,
     "rotary_positions": rotary_positions_call,
     "ragged_kv_update": ragged_kv_update_call,
     "ragged_paged_attention": ragged_paged_attention_call,
     "ragged_gdn_convolution": ragged_gdn_convolution_call,
-    "ragged_gdn_recurrent": ragged_gdn_recurrent_call,
     "gather_rows": gather_rows_call,
     "gdn_convolution": _gdn_convolution_call,
-    "ple_convolution": _ple_convolution_call,
-    "hc_gate_scale": _hc_gate_scale_call,
-    "gdn_recurrent": _gdn_recurrent_call,
-    "norm_apply": _norm_apply_call,
-    "gated_norm_apply": _gated_norm_apply_call,
+    "gated_delta_net": gated_delta_net_call,
+    "depthwise_state_convolution": depthwise_state_convolution_call,
     "matmul_glu": _matmul_glu_call,
     "quantized_moe_decode": _quantized_moe_decode_call,
     "elementwise": _elementwise_call,
-    "norm_stats": _norm_stats_call,
     "dense_matmul": _dense_matmul_call,
     "dense_matmul_glu": _dense_matmul_glu_call,
     "qkv_rope_with_cache": _qkv_rope_with_cache_call,
@@ -303,17 +239,12 @@ _FAMILY_ENCODERS.update({
     "paged_attention_split": _ordinary_paged_attention_call,
     "paged_attention_partial": _paged_attention_partial_call,
     "paged_attention_combine": _paged_attention_combine_call,
-    "paged_attention_gated_combine": _with_token_rows(_paged_attention_gated_combine_call),
+    "paged_attention_gated_combine": _paged_attention_gated_combine_call,
     "qsa_indexer": _qsa_indexer_call,
-    "ple_gate": _ple_gate_call,
-    "ple_short_conv": _ple_short_conv_call,
-    "ple_grouped_gate": _ple_grouped_gate_call,
-    "ple_gated_norm": _ple_gated_norm_call,
     "dsa_indexer": _dsa_indexer_call,
     "dsa_paged_attention": _dsa_paged_attention_call,
-    "rms_norm_rope": _with_token_rows(_rms_norm_rope_call),
+    "rms_norm_rope": _rms_norm_rope_call,
     "mla_projection": mla_projection_call,
-    "kda_input_projection": kda_input_projection_call,
     "partitioned_linear": partitioned_linear_call,
     "partitioned_block_scaled_linear": partitioned_block_scaled_linear_call,
     "greedy_sample": _greedy_sample_call,
@@ -371,8 +302,8 @@ def prepare_kernel_calls(
             encoder_raw = {**encoder_raw, "platform": platform}
         if platform == "iluvatar" and (
             family in {
-                "dense_matmul", "elementwise", "reduce_sum", "gdn_convolution", "gdn_recurrent", "slice",
-                "norm_stats", "norm_apply", "staged_routing",
+                "dense_matmul", "elementwise", "reduce_sum", "gdn_convolution",  "slice",
+                  "staged_routing",
             }
             and "task_mapping" in raw["parameters"]
         ):
@@ -384,15 +315,6 @@ def prepare_kernel_calls(
         call.update(encoder(encoder_raw))
         _bind_explicit_task_recipe(call, raw)
         call["participation_active"] = _exclusive_participation_active(raw)
-        norm_owner = (_canonical_norm_stats_execution_active(raw, call)
-                      if encoder is _norm_stats_call else None)
-        if norm_owner is not None:
-            participation = call["participation_active"]
-            call["participation_active"] = (
-                norm_owner if participation == "True" else participation
-                if norm_owner in {"True", participation}
-                else f"({participation}) & ({norm_owner})"
-            )
         _bind_rendered_operands(call, raw, family)
         calls.append(call)
     return calls

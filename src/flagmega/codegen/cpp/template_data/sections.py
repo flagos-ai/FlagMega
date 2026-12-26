@@ -113,49 +113,6 @@ TEMPLATE_SECTIONS = {
         block_fp8_amd_quantized_activation kernels/quantized/block_fp8/platforms/amd/_quantized_activation
         matmul_glu_cpu_worker_simt kernels/quantized/matmul_glu/platforms/cpu_worker/simt
     """),
-    **_sections("kernels/recurrent/gdn_recurrent/platforms/hexagon/_recurrent_chunk", """
-        gdn_convolution_amd_prefill_tiles kernels/recurrent/gdn_convolution/platforms/amd/prefill_tiles
-    """),
-    **_sections("kernels/recurrent/gdn_recurrent/platforms/hexagon/persistent", """
-        gdn_recurrent_hexagon_recurrent_normalize kernels/recurrent/gdn_recurrent/platforms/hexagon/_recurrent_normalize
-    """),
-    **_sections("kernels/recurrent/ple_gated_norm/decode", """
-        causal_conv1d shared/recurrent/causal_conv1d
-        gdn_recurrent_cpu_worker_persistent kernels/recurrent/gdn_recurrent/platforms/cpu_worker/persistent
-    """),
-    **_sections("kernels/recurrent/ple_grouped_gate/decode", """
-        gdn_recurrent_amd_persistent kernels/recurrent/gdn_recurrent/platforms/amd/persistent
-        gdn_recurrent_persistent kernels/recurrent/gdn_recurrent/persistent
-    """),
-    **_sections("kernels/recurrent/ple_short_conv/decode", """
-        gdn_recurrent_amd_sequence kernels/recurrent/gdn_recurrent/platforms/amd/sequence
-        gdn_recurrent_hexagon_recurrent_decode kernels/recurrent/gdn_recurrent/platforms/hexagon/_recurrent_decode
-    """),
-    **_sections("kernels/residual/hc_gate_scale/local", """
-        dense_matmul_accumulate_rows kernels/matmul/dense_matmul/_accumulate_rows
-        dense_matmul_amd_split_wmma kernels/matmul/dense_matmul/platforms/amd/split_wmma
-        dense_matmul_reduce_norm_stats kernels/matmul/dense_matmul/_reduce_norm_stats
-    """),
-    **_sections("kernels/residual/hc_pre_collapse/local", """
-        dense_matmul_glu shared/matmul/dense_matmul_glu
-        hc_pre_collapse_amd_q4_wmma kernels/residual/hc_pre_collapse/platforms/amd/q4_wmma
-    """),
-    **_sections("kernels/residual/hc_pre_down_gate/local", """
-        norm_apply shared/norm/norm_apply
-    """),
-    **_sections("kernels/residual/hc_pre_norm/local", """
-        dense_matmul shared/matmul/dense_matmul
-        dense_matmul_cpu_packed_k_major_gemv kernels/matmul/dense_matmul/platforms/cpu/packed_k_major_gemv
-        dense_matmul_packed_accumulation kernels/matmul/dense_matmul/_packed_accumulation
-        hc_pre_norm_amd_inject_norm_rows kernels/residual/hc_pre_norm/platforms/amd/inject_norm_rows
-    """),
-    **_sections("kernels/residual/hyper_inject/local", """
-        elementwise shared/elementwise/elementwise
-        elementwise_espressif_esp32p4_elu kernels/elementwise/elementwise/platforms/espressif/esp32p4/elu
-        elementwise_hexagon_apply_vectors kernels/elementwise/elementwise/platforms/hexagon/_apply_vectors
-        hyper_inject_amd_gate_dot kernels/residual/hyper_inject/platforms/amd/gate_dot
-        hyper_inject_amd_routed_rows kernels/residual/hyper_inject/platforms/amd/routed_rows
-    """),
     **_sections("kernels/sampling/greedy_sample/distributed_argmax", """
         embedding shared/embedding/embedding
     """),

@@ -130,11 +130,8 @@ def _grouped_norm(value, weight, count, hidden, epsilon, *, name):
     tokens = value.type.shape[0]
     groups = (tokens, count, hidden)
     value = F.tensors.reshape(value, groups)
-    stats = F.nn.norm_stats(value, axis=-1, use_mean=False)
-    suffix = tensor_type("float32", (hidden,))
-    normalized = F.nn.norm_apply(value, stats, F.builtin.splat_const(suffix, 1.0),
-                                 F.builtin.splat_const(suffix, 0.0), axis=-1, epsilon=epsilon,
-                                 use_mean=False, round_before_scale=False, output_dtype="float32")
+    ones = F.builtin.splat_const(tensor_type("float32", (hidden,)), 1.0)
+    normalized = F.nn.rms_norm(F.tensors.cast(value, "float32"), ones, epsilon=epsilon, weight_bias=0)
     affine = F.tensors.cast(F.tensors.reshape(weight, (1, count, hidden)), "float32")
     scale = F.math.add(affine, F.builtin.splat_const(affine.type, 1.0))
     if tokens.value != 1:
@@ -191,17 +188,21 @@ def ple(streams, embedding, history, weights, config, *, prefix, kept_rows=None,
     query = grouped_norm(streams, w("norm_query"), config, name=f"{prefix}_query")
     value = linear(embedding, w("value_proj"), name=f"{prefix}_value", output_dtype=output_dtype)
     dot = F.math.reduce_sum(F.tensors.cast(F.math.mul(key, query), "float32"), axes=(-1,), keep_dims=False)
-    gate = F.nn.ple_gate(scaled(F.tensors.cast(dot, streams.type.dtype), config.hidden_size**-0.5))
+    gate = F.math.signed_root_sigmoid(scaled(F.tensors.cast(dot, streams.type.dtype), config.hidden_size**-0.5))
     shape = (tokens, config.hc_count, config.hidden_size)
     gate = F.tensors.broadcast_to(F.tensors.reshape(gate, (tokens, config.hc_count, 1)), shape=shape)
     value = F.tensors.reshape(F.tensors.concat(*((value,) * config.hc_count), axis=-1), shape)
     raw = F.tensors.reshape(F.math.mul(gate, value), (tokens, config.hc_width))
     normalized = grouped_norm(raw, w("norm_conv"), config, name=f"{prefix}_conv_norm")
     normalized = F.tensors.reshape(normalized, (tokens, config.hc_width))
-    convolution = F.nn.ple_short_conv(normalized, history, F.tensors.cast(w("conv1d"), streams.type.dtype),
-                                     dilation=config.ngram_size,
-                                     name=f"{prefix}_short_conv")
+    convolution = F.nn.gated_delta_net_convolution(
+        normalized, F.tensors.permute(history, axes=(1, 0)),
+        F.tensors.reshape(w("conv1d"), (config.hc_width, 1, config.ple_conv_kernel_size)),
+        conv_kernel_size=config.ple_conv_kernel_size, dilation=config.ngram_size, round_products=False,
+        accumulation_order="chronological", name=f"{prefix}_short_conv",
+    )
     convolved, updated = F.tensors.get_items(convolution, 0, 1, name_prefix=f"{prefix}_conv")
+    updated = F.tensors.permute(updated, axes=(1, 0))
     injected = F.math.add(streams, F.math.add(raw, convolved), name=f"{prefix}_injected")
     if kept_rows is not None:
         rows, last = history.type.shape[0].fixed_value, kept_rows.type.shape[0].fixed_value

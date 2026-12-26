@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from flagmega.importer.blocks.recurrent import gated_delta_net
 from flagmega.importer.models.qwen3_5.decoder import rms_norm
 from flagmega.ir import DType, F, tensor_type
 
@@ -90,7 +91,7 @@ def linear_attention(value, state, layer_id, weights, config, *, prefix, value_h
         a_log, dt_bias, norm_weight = (
             F.tensors.cast(item, DType.FLOAT32) for item in (a_log, dt_bias, norm_weight)
         )
-    recurrent = F.nn.gated_delta_net_recurrent_core(
+    recurrent = gated_delta_net(
         view, convolved, z, value, b_gate, a_gate,
         a_log, dt_bias, norm_weight,
         state_out=None if updates is None else F.nn.gated_delta_net_state_slice(

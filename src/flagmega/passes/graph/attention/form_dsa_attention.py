@@ -22,17 +22,7 @@ def _rms_chain(source, nodes, uses):
         return None
     if source.op == "nn.rms_norm":
         return source.inputs, source.attrs, {source.id}
-    if (source.op != "nn.norm_apply" or source.attrs["use_mean"] or source.attrs["axis"] != -1
-            or source.attrs.get("round_before_scale") or source.attrs.get("input_dtype")):
-        return None
-    value, stats_id, scale, bias = source.inputs
-    stats = nodes[stats_id]
-    if (stats.op != "nn.norm_stats" or stats.inputs != (value,) or stats.attrs["use_mean"]
-            or stats.attrs["axis"] != -1 or uses[stats_id] != 1
-            or stats.attrs.get("reduction_order", "unspecified") != "unspecified"
-            or stats.attrs.get("compute_profile", "default") != "default"):
-        return None
-    return (value, scale, bias), {"epsilon": source.attrs["epsilon"]}, {source.id, stats_id}
+    return None
 
 
 def _head_window(value, nodes, uses, *, private_uses=1):

@@ -44,8 +44,6 @@ _VECTORIZABLE_SEMANTIC_OPS = frozenset({
     "math.vectorized_binary",
     "math.vectorized_unary",
     "nn.rms_norm",
-    "nn.norm_apply",
-    "nn.gated_norm_apply",
     "tensors.cast"})
 
 
@@ -55,7 +53,6 @@ def _apply_corex_task_launch(module, node, target, placement_data, parameters, l
         and placement_data is not None
         and placement_from_data(placement_data) == Placement((1,), "x", "b")
     )
-    corex_ple_gate = node.op == "nn.ple_gate" and parameters.get("variant") == "prefill" and corex_owner
     corex_expert = node.op in (COREX_EXPERT_OPS | COREX_ROUTE_OPS) and "task_mapping" in parameters
     corex_projection = (
         getattr(target, "single_cta_diagnostic", False)
@@ -65,22 +62,20 @@ def _apply_corex_task_launch(module, node, target, placement_data, parameters, l
         and "task_mapping" in parameters
     )
     corex_hc = node.op == "math.reduce_sum" and parameters.get("corex_hc_tiles") is True
-    corex_gdn = (node.op in ("nn.gdn_convolution", "nn.gdn_recurrent_core")
+    corex_gdn = (node.op == "nn.gdn_convolution"
                  and parameters.get("corex_gdn_tiles") is True)
     corex_dsa = node.op == "nn.dsa_paged_attention" and parameters.get("corex_decode_heads") is True
     corex_tensor = (node.op in ("tensors.broadcast_to", "tensors.concat", "tensors.slice")
                     and parameters.get("corex_tensor_tiles") is True)
     corex_elementwise = (node.op in COREX_ELEMENTWISE_IR_OPS
                          and parameters.get("corex_elementwise_tiles") is True)
-    corex_norm_stats = node.op == "nn.norm_stats" and parameters.get("corex_norm_stats_tiles") is True
-    corex_norm_apply = node.op == "nn.norm_apply" and parameters.get("corex_norm_apply_tiles") is True
     corex_staged_routing = (
         node.op == "nn.staged_routing" and parameters.get("corex_staged_routing_tiles") is True
     )
     if not (
-        corex_ple_gate or corex_expert or corex_projection or corex_hc
+        corex_expert or corex_projection or corex_hc
         or corex_gdn or corex_dsa or corex_tensor or corex_elementwise
-        or corex_norm_stats or corex_norm_apply or corex_staged_routing
+        or corex_staged_routing
     ):
         return
     mesh = effective_execution_mesh(module, node)

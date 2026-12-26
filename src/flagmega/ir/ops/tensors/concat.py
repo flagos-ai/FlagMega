@@ -58,9 +58,7 @@ class Concat(OpDefinition):
             for index, (lhs, rhs) in enumerate(zip(reference.shape, value.shape, strict=True)):
                 if index != axis and lhs != rhs:
                     raise IRSchemaError("F.tensors.concat non-concatenated dimensions must match.")
-            if not value.shape[axis].is_fixed:
-                raise IRSchemaError("F.tensors.concat currently requires a static concatenated dimension.")
-            extent += value.shape[axis].fixed_value
+            extent += value.shape[axis]
         shape = list(reference.shape)
         shape[axis] = extent
         output = tensor_type(reference.dtype, shape, layout=reference.layout)

@@ -373,137 +373,6 @@ class _math:
 
 class _nn:
     @staticmethod
-    def is_bind_norm_stats(
-        input: PatternInput = ...,
-        stats: PatternInput = ...,
-        *,
-        axis: Any = ...,
-        use_mean: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_block_scaled_fp4_matmul(
-        value: PatternInput = ...,
-        weight: PatternInput = ...,
-        block_scale: PatternInput = ...,
-        tensor_scale: PatternInput = ...,
-        *,
-        swizzled: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_causal_conv_frame(
-        value: PatternInput = ...,
-        weight: PatternInput = ...,
-        bias: PatternInput = ...,
-        *residual: PatternInput,
-        weight_layout: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_delta_rule_block_update(
-        query: PatternInput = ...,
-        key: PatternInput = ...,
-        value: PatternInput = ...,
-        coefficients: PatternInput = ...,
-        log_prefix: PatternInput = ...,
-        state: PatternInput = ...,
-        *,
-        scale: Any = ...,
-        state_field: Any = ...,
-        state_layout: Any = ...,
-        state_vector_axes: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_delta_rule_chunk_fixup(
-        transfer: PatternInput = ...,
-        local_state: PatternInput = ...,
-        state: PatternInput = ...,
-        *,
-        state_field: Any = ...,
-        state_layout: Any = ...,
-        state_vector_axes: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_delta_rule_chunk_transfer(
-        key: PatternInput = ...,
-        value: PatternInput = ...,
-        coefficients: PatternInput = ...,
-        log_prefix: PatternInput = ...,
-        *,
-        matrix_kind: Any = ...,
-        chunk_size: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_delta_rule_chunked_block_update(
-        query: PatternInput = ...,
-        key: PatternInput = ...,
-        value: PatternInput = ...,
-        coefficients: PatternInput = ...,
-        log_prefix: PatternInput = ...,
-        state: PatternInput = ...,
-        fixed_state: PatternInput = ...,
-        *,
-        scale: Any = ...,
-        state_field: Any = ...,
-        state_layout: Any = ...,
-        state_vector_axes: Any = ...,
-        chunk_size: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_delta_rule_coefficients(
-        key: PatternInput = ...,
-        beta: PatternInput = ...,
-        *,
-        block_size: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_delta_rule_gates(
-        a: PatternInput = ...,
-        b: PatternInput = ...,
-        a_log: PatternInput = ...,
-        dt_bias: PatternInput = ...,
-        *,
-        softplus_threshold: Any = ...,
-        alpha_exp_mode: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_delta_rule_log_prefix(
-        alpha: PatternInput = ...,
-        *,
-        block_size: Any = ...,
-        scan_group_size: Any = ...,
-        epsilon: Any = ...,
-        log2_mode: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_dense_matmul_glu(
         value: PatternInput = ...,
         gate_weight: PatternInput = ...,
@@ -628,56 +497,6 @@ class _nn:
     ) -> CallPattern: ...
     @staticmethod
     def is_gated_delta_net(
-        value: PatternInput = ...,
-        state: PatternInput = ...,
-        qkv_weight: PatternInput = ...,
-        qkv_scale: PatternInput = ...,
-        z_weight: PatternInput = ...,
-        z_scale: PatternInput = ...,
-        b_weight: PatternInput = ...,
-        a_weight: PatternInput = ...,
-        conv_weight: PatternInput = ...,
-        a_log: PatternInput = ...,
-        dt_bias: PatternInput = ...,
-        norm_weight: PatternInput = ...,
-        output_weight: PatternInput = ...,
-        output_scale: PatternInput = ...,
-        *,
-        num_key_heads: Any = ...,
-        num_value_heads: Any = ...,
-        key_head_dim: Any = ...,
-        value_head_dim: Any = ...,
-        conv_kernel_size: Any = ...,
-        epsilon: Any = ...,
-        weight_block_n: Any = ...,
-        weight_block_k: Any = ...,
-        qkv_weight_encoding: Any = ...,
-        z_weight_encoding: Any = ...,
-        output_weight_encoding: Any = ...,
-        b_weight_encoding: Any = ...,
-        a_weight_encoding: Any = ...,
-        value_head_order: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_gated_delta_net_convolution(
-        qkv: PatternInput = ...,
-        state: PatternInput = ...,
-        conv_weight: PatternInput = ...,
-        *state_out: PatternInput,
-        conv_kernel_size: Any = ...,
-        round_products: Any = ...,
-        round_before_activation: Any = ...,
-        accumulation_order: Any = ...,
-        token_states: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_gated_delta_net_recurrent_core(
         state: PatternInput = ...,
         qkv: PatternInput = ...,
         z: PatternInput = ...,
@@ -688,6 +507,8 @@ class _nn:
         dt_bias: PatternInput = ...,
         norm_weight: PatternInput = ...,
         *state_out: PatternInput,
+        variant: Any = ...,
+        lower_bound: Any = ...,
         num_key_heads: Any = ...,
         num_value_heads: Any = ...,
         key_head_dim: Any = ...,
@@ -714,59 +535,26 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
+    def is_gated_delta_net_convolution(
+        qkv: PatternInput = ...,
+        state: PatternInput = ...,
+        conv_weight: PatternInput = ...,
+        *state_out: PatternInput,
+        conv_kernel_size: Any = ...,
+        dilation: Any = ...,
+        round_products: Any = ...,
+        round_before_activation: Any = ...,
+        accumulation_order: Any = ...,
+        token_states: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_gated_delta_net_state_slice(
         state: PatternInput = ...,
         layer_id: PatternInput = ...,
         *,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_gated_norm_apply(
-        input: PatternInput = ...,
-        stats: PatternInput = ...,
-        scale: PatternInput = ...,
-        bias: PatternInput = ...,
-        gate: PatternInput = ...,
-        *,
-        axis: Any = ...,
-        epsilon: Any = ...,
-        use_mean: Any = ...,
-        activation: Any = ...,
-        round_before_scale: Any = ...,
-        output_dtype: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_gated_residual_add(
-        residual_in: PatternInput = ...,
-        update: PatternInput = ...,
-        gate: PatternInput = ...,
-        *,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_gated_residual_inject(
-        streams: PatternInput = ...,
-        activation: PatternInput = ...,
-        gate_weight: PatternInput = ...,
-        shared_down: PatternInput = ...,
-        routed_out: PatternInput = ...,
-        inject_gate: PatternInput = ...,
-        *down_projection: PatternInput,
-        down_activation_quantization: Any = ...,
-        inject_offset: Any = ...,
-        apply_inject_scale: Any = ...,
-        inject_pre_scale: Any = ...,
-        inject_post_scale: Any = ...,
-        gate_reduction: Any = ...,
-        round_output_bf16: Any = ...,
-        preweighted_parts: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -812,104 +600,6 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_hc8_pre_mix(
-        streams: PatternInput = ...,
-        residual: PatternInput = ...,
-        injection: PatternInput = ...,
-        norm_weight: PatternInput = ...,
-        down_weight: PatternInput = ...,
-        down_scale: PatternInput = ...,
-        up_weight: PatternInput = ...,
-        up_scale: PatternInput = ...,
-        *,
-        epsilon: Any = ...,
-        weight_bias: Any = ...,
-        stream_scale: Any = ...,
-        capture_tap: Any = ...,
-        round_residual_product: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_hc8_up_collapse(
-        norm_x: PatternInput = ...,
-        head: PatternInput = ...,
-        up_weight: PatternInput = ...,
-        up_scale: PatternInput = ...,
-        *reconstruction: PatternInput,
-        hc_count: Any = ...,
-        stream_scale: Any = ...,
-        capture_tap: Any = ...,
-        tap_window: Any = ...,
-        output_dtype: Any = ...,
-        weight_bias: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_hc_gate_scale(
-        inject: PatternInput = ...,
-        value: PatternInput = ...,
-        *,
-        gate_multiplier: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_hc_pre_collapse(
-        norm_x: PatternInput = ...,
-        up: PatternInput = ...,
-        *,
-        hc_count: Any = ...,
-        stream_scale: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_hc_pre_down_gate(
-        down: PatternInput = ...,
-        *,
-        up_rank: Any = ...,
-        down_scale: Any = ...,
-        inject_in_scale: Any = ...,
-        inject_out_scale: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_hc_pre_norm(
-        streams: PatternInput = ...,
-        residual: PatternInput = ...,
-        norm_weight: PatternInput = ...,
-        *injection: PatternInput,
-        hc_count: Any = ...,
-        epsilon: Any = ...,
-        weight_bias: Any = ...,
-        output_dtype: Any = ...,
-        round_residual_product: Any = ...,
-        round_output_bf16: Any = ...,
-        emit_inv_rms: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_hyper_inject(
-        streams: PatternInput = ...,
-        value: PatternInput = ...,
-        injection: PatternInput = ...,
-        *,
-        round_output_bf16: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_interleaved_projection(
         value: PatternInput = ...,
         weight: PatternInput = ...,
@@ -923,96 +613,6 @@ class _nn:
         output_lanes: Any = ...,
         activation_quantization: Any = ...,
         output_data_type: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_kda_convolution(
-        query: PatternInput = ...,
-        key: PatternInput = ...,
-        value: PatternInput = ...,
-        conv_state: PatternInput = ...,
-        conv_weight: PatternInput = ...,
-        *,
-        kernel_size: Any = ...,
-        activation: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_kda_gated_recurrent_core(
-        query: PatternInput = ...,
-        key: PatternInput = ...,
-        value: PatternInput = ...,
-        gate: PatternInput = ...,
-        decay_rate: PatternInput = ...,
-        gate_bias: PatternInput = ...,
-        beta_logits: PatternInput = ...,
-        state: PatternInput = ...,
-        *,
-        lower_bound: Any = ...,
-        epsilon: Any = ...,
-        l2norm_in_kernel: Any = ...,
-        query_scale: Any = ...,
-        output_lanes: Any = ...,
-        arithmetic: Any = ...,
-        decay_input: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_kda_gated_step(
-        query: PatternInput = ...,
-        key: PatternInput = ...,
-        value: PatternInput = ...,
-        gate: PatternInput = ...,
-        decay_rate: PatternInput = ...,
-        gate_bias: PatternInput = ...,
-        beta_logits: PatternInput = ...,
-        state: PatternInput = ...,
-        prefill: PatternInput = ...,
-        *,
-        lower_bound: Any = ...,
-        epsilon: Any = ...,
-        l2norm_in_kernel: Any = ...,
-        query_scale: Any = ...,
-        output_lanes: Any = ...,
-        decay_input: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_kda_input_projection(
-        value: PatternInput = ...,
-        query_weight: PatternInput = ...,
-        key_weight: PatternInput = ...,
-        value_weight: PatternInput = ...,
-        beta_weight: PatternInput = ...,
-        forget_weight: PatternInput = ...,
-        output_weight: PatternInput = ...,
-        *,
-        output_lanes: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_kda_recurrent_core(
-        query: PatternInput = ...,
-        key: PatternInput = ...,
-        value: PatternInput = ...,
-        decay: PatternInput = ...,
-        beta: PatternInput = ...,
-        state: PatternInput = ...,
-        *,
-        epsilon: Any = ...,
-        l2norm_in_kernel: Any = ...,
-        query_scale: Any = ...,
-        output_lanes: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -1067,41 +667,6 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_mhc_post(
-        value: PatternInput = ...,
-        residual: PatternInput = ...,
-        post: PatternInput = ...,
-        comb: PatternInput = ...,
-        *,
-        output_dtype: Any = ...,
-        residual_input_dtype: Any = ...,
-        accumulation_mode: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_mhc_pre(
-        streams: PatternInput = ...,
-        projection: PatternInput = ...,
-        base: PatternInput = ...,
-        scale: PatternInput = ...,
-        *,
-        epsilon: Any = ...,
-        sinkhorn_iterations: Any = ...,
-        sinkhorn_epsilon: Any = ...,
-        post_multiplier: Any = ...,
-        output_lanes: Any = ...,
-        collapsed_dtype: Any = ...,
-        collapse_input_dtype: Any = ...,
-        collapse_reduction: Any = ...,
-        projection_reduction: Any = ...,
-        projection_splits: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_mla_projection(
         value: PatternInput = ...,
         weight: PatternInput = ...,
@@ -1137,43 +702,6 @@ class _nn:
         score_fn: Any = ...,
         normalize: Any = ...,
         weight_scale: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_norm_apply(
-        input: PatternInput = ...,
-        stats: PatternInput = ...,
-        scale: PatternInput = ...,
-        bias: PatternInput = ...,
-        *,
-        axis: Any = ...,
-        epsilon: Any = ...,
-        use_mean: Any = ...,
-        round_before_scale: Any = ...,
-        wider_parameters: Any = ...,
-        output_dtype: Any = ...,
-        input_dtype: Any = ...,
-        math_mode: Any = ...,
-        compute_profile: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_norm_stats(
-        input: PatternInput = ...,
-        *,
-        axis: Any = ...,
-        use_mean: Any = ...,
-        reduction_group_size: Any = ...,
-        reduction_order: Any = ...,
-        reduction_block_size: Any = ...,
-        reduction_block_traversal: Any = ...,
-        reduction_tree_group_size: Any = ...,
-        reduction_group_seed_index: Any = ...,
-        compute_profile: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -1274,104 +802,6 @@ class _nn:
         activation_quantization: Any = ...,
         round_projection: Any = ...,
         output_lanes: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_ple_convolution(
-        normalized: PatternInput = ...,
-        state: PatternInput = ...,
-        conv_weight: PatternInput = ...,
-        *,
-        conv_kernel_size: Any = ...,
-        dilation: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_ple_gate(
-        value: PatternInput = ...,
-        *,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_ple_gated_norm(
-        gate: PatternInput = ...,
-        value: PatternInput = ...,
-        conv_scale: PatternInput = ...,
-        *,
-        epsilon: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_ple_gated_short_conv(
-        value: PatternInput = ...,
-        history: PatternInput = ...,
-        weight: PatternInput = ...,
-        gate: PatternInput = ...,
-        conv_scale: PatternInput = ...,
-        residual: PatternInput = ...,
-        *,
-        dilation: Any = ...,
-        epsilon: Any = ...,
-        output_dtype: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_ple_grouped_gate(
-        key: PatternInput = ...,
-        query: PatternInput = ...,
-        key_scale: PatternInput = ...,
-        query_scale: PatternInput = ...,
-        *,
-        key_epsilon: Any = ...,
-        query_epsilon: Any = ...,
-        dot_scale: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_ple_short_conv(
-        value: PatternInput = ...,
-        history: PatternInput = ...,
-        weight: PatternInput = ...,
-        *residuals: PatternInput,
-        dilation: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_pointwise_activation(
-        value: PatternInput = ...,
-        *,
-        mode: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_qk_rms_norm_rope(
-        query: PatternInput = ...,
-        key: PatternInput = ...,
-        q_weight: PatternInput = ...,
-        k_weight: PatternInput = ...,
-        table: PatternInput = ...,
-        *,
-        epsilon: Any = ...,
-        round_before_weight: Any = ...,
-        weight_offset: Any = ...,
-        interleaved: Any = ...,
-        round_products: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -1595,17 +1025,6 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_rotary_pairs(
-        value: PatternInput = ...,
-        table: PatternInput = ...,
-        *,
-        interleaved: Any = ...,
-        round_products: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_routed_bank_down(
         value: PatternInput = ...,
         router_expert_ids: PatternInput = ...,
@@ -1741,34 +1160,11 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_row_normalize(
-        value: PatternInput = ...,
-        *weight: PatternInput,
-        mode: Any = ...,
-        epsilon: Any = ...,
-        weight_offset: Any = ...,
-        round_before_weight: Any = ...,
-        apply_silu: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_sequence_attention(
-        query: PatternInput = ...,
-        key: PatternInput = ...,
-        value: PatternInput = ...,
-        *prefix_kv: PatternInput,
-        causal: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_softmax(
         value: PatternInput = ...,
         *,
         axis: Any = ...,
+        causal: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -1890,17 +1286,6 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_spatial_upsample(
-        value: PatternInput = ...,
-        *,
-        factor: Any = ...,
-        temporal_factor: Any = ...,
-        channels: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_staged_routing(
         value: PatternInput = ...,
         bias: PatternInput = ...,
@@ -1935,17 +1320,6 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_timestep_features(
-        sigma: PatternInput = ...,
-        *,
-        width: Any = ...,
-        max_period: Any = ...,
-        timestep_scale: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_update_paged_attention_kv_cache(
         slots: PatternInput = ...,
         state: PatternInput = ...,
@@ -1967,20 +1341,6 @@ class _nn:
         *,
         layout: Any = ...,
         shared_kv: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_vectorized_rms_norm(
-        value: PatternInput = ...,
-        weight: PatternInput = ...,
-        *,
-        value_axes: Any = ...,
-        weight_axes: Any = ...,
-        logical_extent: Any = ...,
-        epsilon: Any = ...,
-        weight_bias: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,

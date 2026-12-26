@@ -268,6 +268,8 @@ def softmax_call(raw):
                                     dynamic_rows=raw.get("corex_dynamic", False))
     return {
         **softmax_program(raw),
+        "causal": attrs.get("causal", False),
+        "query_index": domain["coordinates"][0],
         **domain,
         "source": _pointer(source),
         "source_offset": emit_local_scalar_offset(source["abi"], domain["coordinates"]),

@@ -4,41 +4,6 @@
 
 from typing import TYPE_CHECKING
 
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_hc8_m8 import (
-    _hc8_down_quads as _hc8_down_quads,
-)
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_hc8_m8 import (
-    _hc8_dp4a_chunk as _hc8_dp4a_chunk,
-)
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_hc8_m8 import (
-    _hc8_quantize as _hc8_quantize,
-)
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_hc8_m8 import (
-    _hc8_reduce_exact as _hc8_reduce_exact,
-)
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_hc8_m8 import (
-    _hc8_sum_partials as _hc8_sum_partials,
-)
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_hc8_m8 import (
-    _hc8_up_dot as _hc8_up_dot,
-)
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_hc8_m8 import (
-    _hc8_up_vectors as _hc8_up_vectors,
-)
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_hc8_m8 import _split4 as _split4
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_hc8_m8 import _split8 as _split8
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_hc8_m8 import (
-    hc8_down_inject_m8 as hc8_down_inject_m8,
-)
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_hc8_m8 import (
-    hc8_inject_norm_q8_m8 as hc8_inject_norm_q8_m8,
-)
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_hc8_m8 import (
-    hc8_up_collapse_m8 as hc8_up_collapse_m8,
-)
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_hc8_m8 import (
-    hc8_up_tc_m8 as hc8_up_tc_m8,
-)
 from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_head_refine_m8 import (
     _HEAD_REFINE_CTAS as _HEAD_REFINE_CTAS,
 )

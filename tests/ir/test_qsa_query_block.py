@@ -154,11 +154,11 @@ def test_gdn_deferred_updates_memory_effect_and_op_verifier_guards():
     from flagmega.ir.core.memory_effect import MemoryEffect
     from flagmega.ir.core.model import RefType, tensor_type
     from flagmega.ir.ops.nn.moe.routed_bank_down import RoutedBankDown
-    from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import GatedDeltaNetRecurrentCore
+    from flagmega.ir.ops.nn.recurrent.gated_delta_net import GatedDeltaNet
     from flagmega.ir.schemas.states.gdn import GDN_UPDATES_REF
 
     updates_ref = RefType(GDN_UPDATES_REF, (("recurrent", tensor_type("float32", (1, 4, 32, 260))),))
-    eff = GatedDeltaNetRecurrentCore.input_memory_effect(GatedDeltaNetRecurrentCore.state_out, updates_ref)
+    eff = GatedDeltaNet.input_memory_effect(GatedDeltaNet.state_out, updates_ref)
     assert eff == MemoryEffect.for_fields(recurrent=MemoryEffect.READ_WRITE)
 
     with pytest.raises(IRSchemaError, match="group_rows"):

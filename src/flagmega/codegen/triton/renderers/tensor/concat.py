@@ -4,7 +4,7 @@
 
 from math import prod
 
-from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
+from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.codegen.triton.renderers.common import _tensor_type
 from flagmega.errors import CodegenError
 from flagmega.ir import Node
@@ -29,11 +29,10 @@ def concat_call(raw):
         "tile_size", int(raw["parameters"]["elements_per_program"]),
     )
     entries = []
-    output_start = 0
+    output_start = "0"
     running_tiles = 0
-    for source, value_type in zip(sources, input_types, strict=True):
+    for source in sources:
         abi = source["abi"]
-        extent = tensor_of(value_type).shape[axis].fixed_value
         if prod(abi["local_capacity_shape"]):
             domain = _scalar_local_domain(abi, "_fm_offsets", bounded=True)
             output_coordinates = list(domain["local_coordinates"])
@@ -56,7 +55,7 @@ def concat_call(raw):
                                          bounded_vars=domain.get("bounded_vars")),
             })
             running_tiles = tile_end
-        output_start += extent
+        output_start = f"({output_start} + ({emit_active_extent(abi, axis)}))"
     return {
         **({"tile_task": True} if "task_mapping" in raw["parameters"] else {}),
         **({"requires_task_launch": True} if raw["parameters"].get("corex_tensor_tiles") is True else {}),

@@ -22,7 +22,6 @@ from flagmega.evaluator import (
 from flagmega.importer import DirectoryCheckpoint, MemoryCheckpoint, Qwen35Layer0Importer, TensorInfo
 from flagmega.ir import DType, verify_buffer_plan
 from flagmega.options import CompileOptions
-from flagmega.passes import decompose_gated_delta_net
 from flagmega.runtime import (
     GeneratedTirGatedDeltaNetModule,
     create_tir_runtime,
@@ -207,27 +206,6 @@ def test_qwen_layer0_evaluator_updates_explicit_state_and_is_finite():
     assert returned_state1 is state
     assert not torch.equal(convolution0, state.convolution)
     assert not torch.equal(recurrent0, state.recurrent)
-
-
-def test_gdn_decomposition_preserves_two_state_effect_boundaries_and_values():
-    checkpoint = _memory_checkpoint()
-    importer = Qwen35Layer0Importer(checkpoint)
-    imported = importer.import_module()
-    decomposed = decompose_gated_delta_net(replace(imported, stage="extracted"))
-    evaluator = TorchEvaluator(CheckpointWeightResolver(checkpoint))
-    input_ids = torch.tensor([17], dtype=torch.int32)
-    imported_state = create_gdn_state(importer.config)
-    decomposed_state = imported_state.clone()
-
-    imported_output, _ = evaluator.run(imported, {"input_ids": input_ids, "gated_delta_net_state": imported_state})
-    decomposed_output, _ = evaluator.run(decomposed,
-                                         {"input_ids": input_ids, "gated_delta_net_state": decomposed_state})
-
-    assert len([node for node in decomposed.nodes if node.op == "nn.gdn_convolution"]) == 1
-    assert len([node for node in decomposed.nodes if node.op == "nn.gdn_recurrent_core"]) == 1
-    torch.testing.assert_close(decomposed_output, imported_output)
-    torch.testing.assert_close(decomposed_state.convolution, imported_state.convolution)
-    torch.testing.assert_close(decomposed_state.recurrent, imported_state.recurrent)
 
 
 def test_qwen_layer_compiles_to_single_entry_bufferized_tir_without_agent():

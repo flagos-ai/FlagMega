@@ -12,27 +12,10 @@ from flagmega.codegen.triton.layout.physical_access import (
 from flagmega.codegen.triton.renderers.common import _active_prefix_size, _buffer, _pointer, _static_shape, _tensor_type
 from flagmega.codegen.triton.renderers.distributed.boxing import _distributed_unique_writer_active
 from flagmega.codegen.triton.renderers.recurrent.gdn_bindings import _corex_gdn_tiles as _corex_gdn_tiles
-from flagmega.codegen.triton.renderers.recurrent.gdn_bindings import _gdn_sm120_views as _gdn_sm120_views
+from flagmega.codegen.triton.renderers.recurrent.gdn_bindings import _gdn_sm120_views
 from flagmega.codegen.triton.renderers.recurrent.gdn_bindings import _gdn_state_pointer as _gdn_state_pointer
-from flagmega.codegen.triton.renderers.recurrent.gdn_bindings import _gdn_updates as _gdn_updates
 from flagmega.codegen.triton.renderers.recurrent.gdn_bindings import _has_corex_gdn_tiles as _has_corex_gdn_tiles
 from flagmega.codegen.triton.renderers.recurrent.gdn_bindings import _token_state_pointers as _token_state_pointers
-from flagmega.codegen.triton.renderers.recurrent.gdn_decode import _gdn_prefill_call as _gdn_prefill_call
-from flagmega.codegen.triton.renderers.recurrent.gdn_decode import _gdn_recurrent_call as _gdn_recurrent_call
-from flagmega.codegen.triton.renderers.recurrent.gdn_decode import (
-    _gdn_recurrent_decode_call as _gdn_recurrent_decode_call,
-)
-from flagmega.codegen.triton.renderers.recurrent.gdn_decode import _gdn_sequence_call as _gdn_sequence_call
-from flagmega.codegen.triton.renderers.recurrent.gdn_decode import _gdn_sm120_split_call as _gdn_sm120_split_call
-from flagmega.codegen.triton.renderers.recurrent.gdn_state_views import (
-    _bind_contiguous_gdn_state as _bind_contiguous_gdn_state,
-)
-from flagmega.codegen.triton.renderers.recurrent.gdn_state_views import _bind_gdn_head_cta as _bind_gdn_head_cta
-from flagmega.codegen.triton.renderers.recurrent.gdn_state_views import (
-    _bind_gdn_whole_head_sm90 as _bind_gdn_whole_head_sm90,
-)
-from flagmega.codegen.triton.renderers.recurrent.gdn_state_views import _corex_recurrent_tiles as _corex_recurrent_tiles
-from flagmega.codegen.triton.renderers.recurrent.gdn_state_views import _gdn_view_alignment as _gdn_view_alignment
 from flagmega.errors import CodegenError
 from flagmega.ir import DType
 

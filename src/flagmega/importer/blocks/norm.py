@@ -18,9 +18,8 @@ def wide_rms_norm(value, weight, epsilon, *, name, output_dtype="bfloat16", add_
     scale = F.tensors.cast(weight, "float32")
     if add_one:
         scale = F.math.add(scale, F.builtin.splat_const(scale.type, 1.0))
-    stats = F.nn.norm_stats(wide, axis=-1, use_mean=False)
-    bias = F.builtin.splat_const(scale.type, 0.0) if zero_bias is None else zero_bias
-    return F.nn.norm_apply(
-        value, stats, scale, bias, axis=-1, epsilon=epsilon, use_mean=False,
-        round_before_scale=False, output_dtype=output_dtype, name=name,
-    )
+    result = F.nn.rms_norm(wide, scale, epsilon=epsilon, weight_bias=0)
+    if zero_bias is not None:
+        bias = F.tensors.broadcast_to(F.tensors.cast(zero_bias, "float32"), shape=result.type.shape)
+        result = F.math.add(result, bias)
+    return F.tensors.cast(result, output_dtype, name=name)

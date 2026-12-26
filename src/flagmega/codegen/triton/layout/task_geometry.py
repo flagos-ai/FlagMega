@@ -44,19 +44,6 @@ def _plan_sm120_projection(self, request):
     return geometry, kind
 
 
-def _plan_compact_tensor(self, request):
-    result_type = request.result_type
-    params = request.params
-
-    from flagmega.codegen.triton.families.static_tensor import FUSED_TENSOR_FAMILIES, plan_task_geometry
-
-    geometry = plan_task_geometry(self.family, result_type, params["num_warps"], parameters=params)
-    if geometry[0] <= 1 and self.family not in FUSED_TENSOR_FAMILIES:
-        return None
-    kind = "tensor"
-    return geometry, kind
-
-
 def _plan_fixed_tensor(self, request):
     result_type = request.result_type
     params = request.params
@@ -127,30 +114,6 @@ def _plan_amd_split_wmma(self, request):
     return (-(-rows // params["tile_m"]) * (width // params["tile_n"]), params["compute_num_warps"]), "wmma_tiles"
 
 
-def _plan_hc_inject_norm_rows(self, request):
-    from flagmega.ir import DistributedType, local_tensor_type
-
-    inverse = request.result_type.fields[-1]
-    inverse = local_tensor_type(inverse) if isinstance(inverse, DistributedType) else inverse
-    return (prod(dim.fixed_value for dim in inverse.shape), request.params["compute_num_warps"]), "rows"
-
-
-def _plan_hyper_inject_routed_rows(self, request):
-    from flagmega.ir import DistributedType, local_tensor_type
-
-    streams = request.input_types[0]
-    streams = local_tensor_type(streams) if isinstance(streams, DistributedType) else streams
-    return (streams.shape[0].fixed_value, request.params["compute_num_warps"]), "rows"
-
-
-def _plan_token_rows(self, request):
-    from flagmega.ir import DistributedType, local_tensor_type
-
-    first = request.input_types[0]
-    rows = local_tensor_type(first) if isinstance(first, DistributedType) else first
-    return (rows.shape[0].fixed_value // request.params["tokens_per_cta"], request.params["compute_num_warps"]), "rows"
-
-
 def _plan_gdn_prefill_tiles(self, request):
     from flagmega.ir import DistributedType, local_tensor_type
 
@@ -160,20 +123,6 @@ def _plan_gdn_prefill_tiles(self, request):
     rows, channels = (dim.fixed_value for dim in value.shape)
     tasks = -(-rows // params["tile_tokens"]) * (channels // params["tile_channels"])
     return (tasks // params["warps_per_cta"], params["warps_per_cta"]), "tensor"
-
-
-def _plan_gdn_whole_head(self, request):
-    semantic_attrs = request.semantic_attrs
-    params = request.params
-
-    tasks = self.facts.get("tasks_per_owner", semantic_attrs.get("num_value_heads"))
-    if self.facts.get("packed_head_projection"):
-        tasks *= semantic_attrs["value_head_dim"] // params["tile_state"][1]
-    if not tasks:
-        return None
-    geometry = tasks, params["num_warps"]
-    kind = "recurrent"
-    return geometry, kind
 
 
 def _plan_dense_warp_gemv(self, request):
