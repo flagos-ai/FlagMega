@@ -38,7 +38,7 @@ def test_chunks_are_reported_behind_their_last_reader():
         ],
     }
     attached = attach_hexagon_rdata_chunks(descriptor, chunks, emit_table=True, report_chunks=True)
-    assert attached["entry_events"][0].get("hexagon_finished_chunks") is None
-    assert attached["entry_events"][1]["hexagon_finished_chunks"] == [0]
-    assert attached["entry_events"][2].get("hexagon_finished_chunks") is None
-    assert attached["hexagon_rdata_chunk_table_words"][1] == len(chunks)
+    assert attached["entry_events"][0].get("finished_rdata_chunks") is None
+    assert attached["entry_events"][1]["finished_rdata_chunks"] == [0]
+    assert attached["entry_events"][2].get("finished_rdata_chunks") is None
+    assert attached["rdata_chunk_table_words"][1] == len(chunks)

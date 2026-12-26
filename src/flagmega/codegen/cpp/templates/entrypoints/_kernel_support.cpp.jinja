@@ -6,10 +6,10 @@
     ftt::arch::grid_barrier(
         ftt_grid_barrier + {{ grid_barrier_group_bases[group.key][0] }}
             + FTT_BARRIER_GROUP_{{ group.key }}_SLOT,
-        {{ group.shape | join(" * ") }}{% if platform == "cpu" %},
+        {{ group.shape | join(" * ") }}{% if cpp_emulate_workgroups | default(false) %},
         {{ grid_barrier_group_bases[group.key][0] }} + FTT_BARRIER_GROUP_{{ group.key }}_SLOT{% endif %});
 {%- else %}
-    ftt::arch::grid_barrier(ftt_grid_barrier, {{ grid_total_blocks }}{% if platform == "cpu" %}, 0{% endif %});
+    ftt::arch::grid_barrier(ftt_grid_barrier, {{ grid_total_blocks }}{% if cpp_emulate_workgroups | default(false) %}, 0{% endif %});
 {%- endif %}
 {%- endmacro %}
 
@@ -19,13 +19,13 @@
    has explicit buffer ABI storage, which is what makes the split legal. #}
 {% macro phase_schedule(call, phases) -%}
 static FTT_DEVICE void {{ call.symbol }}({{ device_signature(call) }}) {
-{% if distributed_entry and platform | default("") not in ("nvidia", "amd") %}
+{% if distributed_entry and not (cpp_grid_barrier_arg | default(false)) %}
     unsigned int *const ftt_grid_barrier = _ftt_grid_barrier_counters;
 {% endif %}
 {{ mesh_coordinates() }}
 {{ barrier_group_slots() }}
 {% for phase in phases %}
-    {{ call.symbol }}__{{ phase }}({{ call.arguments | join(", ") }}{% if platform | default("") in ("nvidia", "amd") and (barrier_abi | default(distributed_entry)) %}{{ ", " if call.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}, ftt_program_trace{% endif %});
+    {{ call.symbol }}__{{ phase }}({{ call.arguments | join(", ") }}{% if (cpp_grid_barrier_arg | default(false)) and (barrier_abi | default(distributed_entry)) %}{{ ", " if call.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}, ftt_program_trace{% endif %});
 {% if not loop.last %}
 {{ stage_barrier() }}
 {% endif %}

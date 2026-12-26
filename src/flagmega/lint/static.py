@@ -30,6 +30,10 @@ _DYNAMIC_LOADS = {
     ("triton/kernels/quantized/matmul_glu/_function.py.jinja", "native_gguf_activation_prologue"),
     ("cpp/templates/module.cpp.jinja", "kernel_template"),
     ("cpp/templates/module.cpp.jinja", "entry_template"),
+    ("cpp/templates/entrypoints/call_graph.cpp.jinja", "host_launch_template"),
+    ("cpp/templates/shared/elementwise/elementwise.cpp.jinja", "elementwise_vector_template"),
+    ("cpp/templates/shared/matmul/dense_gemv_payload.cpp.jinja", "sme_batches_template"),
+    ("cpp/templates/shared/recurrent/causal_conv1d.cpp.jinja", "convolution_vector_template"),
 }
 
 

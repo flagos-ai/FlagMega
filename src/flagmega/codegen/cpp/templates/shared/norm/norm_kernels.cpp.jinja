@@ -1,6 +1,6 @@
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
-{% if cpp_section == "norm_stats_cpu_worker_local" %}
-// flagmega-kernel: norm_stats/local platform=cpu_worker
+{% if cpp_section == "norm_stats_worker_local" %}
+// flagmega-kernel: norm_stats/local{{ cpp_kernel_header_suffix | default("") }}
 #include <ftt/kernels/norm_partition.h>
 {% for call in render_calls if call.family == "norm_stats" and call.variant == "local" %}
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
@@ -103,20 +103,19 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% endfor %}
 {% elif cpp_section == "norm_stats" %}
 #include <ftt/kernels/norm_partition.h>
-{% if hexagon | default(false) %}
-#include <ftt/arch/hexagon/ukernels_norm.h>
+{% if norm_ukernel_header | default(none) %}
+#include <{{ norm_ukernel_header }}>
 {% endif %}
 {% for call in render_calls if call.family == "norm_stats" and call.variant == "local" %}
 {% set mean = "true" if call.use_mean else "false" %}
-{% set hexagon = hexagon | default(false) %}
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {{ entry.mesh_coordinates() }}
 {{ entry.thread_identity() }}
-{% if hexagon and call.reduction_capacity % 32 == 0 %}
+{% if norm_vector_row_runner | default(none) and call.reduction_capacity % 32 == 0 %}
     const ftt::dim_t norm_outer_index = 0;
     auto *const ftt_result = {{ call.result | cppexpr }};
     if (ftt::kernels::try_dense_norm_stats<{{ mean }}, {{ call.outer_capacity }}, {{ call.reduction_capacity }},
-                                         ftt::hexagon::norm_rows>(
+                                         {{ norm_vector_row_runner }}>(
         {{ call.source | cppexpr }},
         [&](ftt::dim_t norm_outer_index) { return {{ call.source | cppexpr }}; },
         [&](ftt::dim_t norm_outer_index) { return ({{ call.outer_active | cppexpr }}) && ({{ call.writer_active | cppexpr }}); },
@@ -140,7 +139,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% endif %}
 {% if shared_arena_reuse | default(false) %}
     auto *const ftt_norm_partial = reinterpret_cast<float *>(_ftt_sme_arena);
-{% elif platform == "cpu" %}
+{% elif (cpp_emulate_workgroups | default(false)) %}
     auto *const ftt_norm_partial = ftt::arch::cpu_shared<float, {{ warps }}>();
 {% else %}
     __shared__ float ftt_norm_partial[{{ warps }}];
@@ -148,7 +147,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% if call.use_mean %}
 {% if shared_arena_reuse | default(false) %}
     auto *const ftt_norm_mean_partial = reinterpret_cast<float *>(_ftt_sme_arena) + {{ warps }};
-{% elif platform == "cpu" %}
+{% elif (cpp_emulate_workgroups | default(false)) %}
     auto *const ftt_norm_mean_partial = ftt::arch::cpu_shared<float, {{ warps }}>() + {{ warps }};
 {% else %}
     __shared__ float ftt_norm_mean_partial[{{ warps }}];
@@ -163,7 +162,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
          norm_outer_index += {{ warps }}LL) {
 {% else %}
     for (ftt::dim_t norm_outer_index = 0;
-         norm_outer_index < {{ call.active_outer | cppexpr if not hexagon and call.active_outer is defined else call.outer_capacity ~ "LL" }};
+         norm_outer_index < {{ call.active_outer | cppexpr if not (use_full_outer_capacity_loop | default(false)) and call.active_outer is defined else call.outer_capacity ~ "LL" }};
          ++norm_outer_index) {
 {% endif %}
         auto *const ftt_source = {{ call.source | cppexpr }};
@@ -181,7 +180,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
             ftt_result[{{ call.result_offsets[0] | cppexpr }}] = ftt::store_as(ftt_result, stats.square);
 {% endif %}
         };
-{% if not task and platform == "cpu" and not call.use_mean %}
+{% if not task and (cpp_emulate_workgroups | default(false)) and not call.use_mean %}
         if (ftt_thread == 0) {
             store({ftt::cpu_cascade_sum_squares({{ call.reduction_capacity }}LL,
                 [&](ftt::dim_t offset) { return active(offset) ? read(offset) : 0.0f; }), 0.0f});

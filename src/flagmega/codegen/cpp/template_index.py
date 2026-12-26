@@ -95,7 +95,13 @@ TEMPLATE_ALIASES = {
     **_variants(
         "elementwise/elementwise/platforms/hexagon", "shared/elementwise/elementwise.cpp.jinja",
         "add cast div mul scale sigmoid signed_root_sigmoid silu",
-        variant_option="elementwise_variant", options=(("hexagon", "true"),),
+        variant_option="elementwise_variant", options=(
+            ("elementwise_ukernel_header", '"ftt/arch/hexagon/ukernels_elementwise.h"'),
+            ("elementwise_vector_template",
+             '"kernels/elementwise/elementwise/platforms/hexagon/apply_vectors.cpp.jinja"'),
+            ("use_full_capacity_loop", "true"),
+            ("emit_cpu_attention_diagnostic", "false"),
+        ),
     ),
     **_variants(
         "elementwise/reduce_sum", "shared/elementwise/reduce_sum.cpp.jinja",
@@ -165,12 +171,18 @@ TEMPLATE_ALIASES = {
     ),
     **_variants(
         "sampling/greedy_sample/platforms/hexagon", "kernels/sampling/greedy_sample/distributed_argmax.cpp.jinja",
-        "distributed_argmax", options=(("hexagon", "true"),), guarded=False,
+        "distributed_argmax", options=(("argmax_ukernel_header", '"ftt/arch/hexagon/ukernels_hvx.h"'),),
+        guarded=False,
     ),
 
     **_variants(
-        "recurrent/gdn_convolution/platforms/hexagon", "shared/recurrent/causal_conv1d.cpp.jinja",
-        "persistent", options=(("convolution_family", '"gdn_convolution"'), ("hexagon", "true")),
+        "recurrent/gdn_convolution/platforms/hexagon",
+        "kernels/recurrent/gdn_convolution/platforms/hexagon/local.cpp.jinja",
+        "persistent", options=(
+            ("convolution_family", '"gdn_convolution"'),
+            ("convolution_vector_template", '"kernels/recurrent/gdn_convolution/platforms/hexagon/local.cpp.jinja"'),
+            ("convolution_vector_headers", '("ftt/kernels/recurrent_rows.h", "ftt/arch/hexagon/host_api.h")'),
+        ),
     ),
     **{
         path: alias

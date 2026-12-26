@@ -28,6 +28,7 @@ from jinja2 import (
 from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
 from flagmega.codegen.cpp.expressions import cpp_scalar_type, translate
 from flagmega.codegen.cpp.fusion import elementwise_program, ordered_casts
+from flagmega.codegen.cpp.template_data.context import template_context
 from flagmega.codegen.cpp.template_data.sections import TEMPLATE_SECTIONS
 from flagmega.codegen.cpp.template_index import TEMPLATE_ALIASES
 from flagmega.errors import CodegenError
@@ -117,7 +118,16 @@ class CppTemplateRegistry:
         if section is None:
             return None
         template, component = section
-        return f'{{% set cpp_section = "{component}" %}}\n{{% include "{template}" %}}\n'
+        suffix = {
+            "dense_matmul_warp_rows": " platform=amd",
+            "gated_attention": " platform=amd",
+            "norm_stats_worker_local": " platform=cpu_worker",
+        }.get(component, "")
+        return (
+            f'{{% set cpp_section = "{component}" %}}\n'
+            f'{{% set cpp_kernel_header_suffix = "{suffix}" %}}\n'
+            f'{{% include "{template}" %}}\n'
+        )
 
     def _exists(self, relative: str) -> bool:
         if (self.root / relative).is_file():
@@ -140,6 +150,8 @@ class CppTemplateRegistry:
 
     def render(self, template_name: str, context: Mapping[str, object]) -> str:
         try:
+            if not self._is_custom_root:
+                context = template_context(context)
             return self.environment.get_template(template_name).render(**context)
         except TemplateError as error:
             raise CodegenError(
@@ -157,7 +169,7 @@ def _expression(context, value: object) -> str:
     return translate(
         value,
         scalar_types=_scalar_types(context),
-        rdata_chunks=context.get("hexagon_rdata_chunks"),
+        rdata_chunks=context.get("rdata_chunks"),
     )
 
 
@@ -185,7 +197,7 @@ def _argument_list(context, value: object) -> str:
             start = index + 1
     arguments.append(text[start:])
     scalar_types = _scalar_types(context)
-    rdata_chunks = context.get("hexagon_rdata_chunks")
+    rdata_chunks = context.get("rdata_chunks")
     return ", ".join(
         translate(
             argument,

@@ -10,8 +10,9 @@
 // its range with argmax_combine.
 #include <hexagon_types.h>
 #include <hvx_hexagon_protos.h>
-#include "../../ukernels/u_argmax.h"
+#include "../../kernels/reduce_softmax.h"
 #include "arch_types.h"
+#include "runtime.h"
 
 namespace ftt::ukernels {
 
@@ -56,3 +57,16 @@ template <> struct u_argmax<arch::hexagon_v73> {
     }
 };
 } // namespace ftt::ukernels
+
+namespace ftt::arch {
+template <dim_t Count, class Active, class At, class Logical, class Index>
+inline bool try_argmax_dense(Active active, At at, Logical logical, float &value, Index &index,
+                             kernels::dense_argmax_layout &layout) {
+    return kernels::try_argmax_dense<current, Count, ::ftt::hexagon::pool_parts>(
+        active, at, logical, value, index, [](auto dispatch) {
+            ::ftt::hexagon::parallel_parts([](void *job, unsigned part, unsigned) {
+                (*static_cast<decltype(dispatch) *>(job))(static_cast<int>(part));
+            }, &dispatch);
+        }, layout);
+}
+} // namespace ftt::arch

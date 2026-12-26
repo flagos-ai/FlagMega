@@ -73,14 +73,11 @@
 #endif
 {%- endmacro %}
 
-{# The strided walk described above.  `induction` is the Triton name the
-   renderer's expressions use for this loop's index. #}
-{# A loop whose iterations are independent: on Hexagon (one participant) it
-   runs over the worker pool, close it with parallel_loop_end(); elsewhere it
-   is the strided loop. #}
+{# Independent iterations can use a host worker pool or a strided loop.
+   Close the loop with parallel_loop_end(). #}
 {% macro parallel_loop(induction, capacity, prologue="") -%}
-{% if (platform | default("")) == "hexagon" and not (cpp_task_loop | default(false)) %}
-    ftt::hexagon::parallel_for({{ capacity }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
+{% if (cpp_use_host_parallel_for | default(false)) and not (cpp_task_loop | default(false)) %}
+    {{ cpp_parallel_for_fn }}({{ capacity }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
 {% if prologue %}
     {{ prologue }}
 {% endif %}
@@ -93,7 +90,7 @@
 {%- endif %}
 {%- endmacro %}
 {% macro parallel_loop_end() -%}
-{% if (platform | default("")) == "hexagon" and not (cpp_task_loop | default(false)) %}
+{% if (cpp_use_host_parallel_for | default(false)) and not (cpp_task_loop | default(false)) %}
     });
 {% endif %}
 {%- endmacro %}
@@ -173,11 +170,12 @@
 {%- endmacro %}
 
 {% macro device_signature(call) -%}
+{% set grid_abi = (cpp_grid_barrier_arg | default(false)) and (barrier_abi | default(distributed_entry)) %}
 {% if call.arguments %}
 {%- for name in call.arguments %}{{ parameter(name) }}{{ ", " if not loop.last }}{% endfor %}
-{%- else %}{% if not (platform | default("") in ("nvidia", "amd") and (barrier_abi | default(distributed_entry))) and not (program_trace | default(false)) %}void{% endif %}{% endif %}
-{% if platform | default("") in ("nvidia", "amd") and (barrier_abi | default(distributed_entry)) %}{{ ", " if call.arguments }}unsigned int *ftt_grid_barrier{% endif %}
-{% if program_trace | default(false) %}{{ ", " if call.arguments or (platform in ("nvidia", "amd") and (barrier_abi | default(distributed_entry))) }}FlagmegaProgramTrace ftt_program_trace{% endif %}
+{%- else %}{% if not grid_abi and not (program_trace | default(false)) %}void{% endif %}{% endif %}
+{% if grid_abi %}{{ ", " if call.arguments }}unsigned int *ftt_grid_barrier{% endif %}
+{% if program_trace | default(false) %}{{ ", " if call.arguments or grid_abi }}FlagmegaProgramTrace ftt_program_trace{% endif %}
 {%- endmacro %}
 
 {# Grid-wide rendezvous.
@@ -228,6 +226,6 @@ const ftt::quantized::int16_block32_activation<{{ k }}> {{ name }}_rounded({% if
 const auto *const {{ name }} = {{ source }};
 {%- endif %}
 {%- endmacro %}
-{% macro native_dot(encoding, quantization, source, row, k) -%}
-ftt::quantized::{{ "dot_int16_block32" if quantization == "int16_block32" else ("dot_fp16_hmx" if quantization == "fp16_hmx" else "dot") }}<{{ native_encoding(encoding) }}>({{ source }}, {{ row }}, {{ k }})
+{% macro native_dot(encoding, operation, source, row, k) -%}
+ftt::quantized::{{ operation }}<{{ native_encoding(encoding) }}>({{ source }}, {{ row }}, {{ k }})
 {%- endmacro %}

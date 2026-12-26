@@ -41,6 +41,7 @@ from flagmega.codegen.cpp.platforms.hexagon.chunk_projection import (
     attach_hexagon_rdata_chunks as attach_hexagon_rdata_chunks,
 )
 from flagmega.codegen.cpp.platforms.hexagon.launch import require_vector_kernels
+from flagmega.codegen.cpp.template_data.context import annotate_quantized_dot
 from flagmega.codegen.cpp.templates import CppKernelTemplateSpec, CppTemplateRegistry
 from flagmega.codegen.cpp.worker import (
     _attention_capture_diagnostic,
@@ -282,6 +283,7 @@ def _describe_cpp_entry(module, descriptor, *, config: CppCodegenConfig, capabil
     from flagmega.codegen.gdn_head_gates import validate_call as validate_head_gates
     for call in descriptor.get("render_calls", ()):
         validate_head_gates(call, descriptor)
+        annotate_quantized_dot(call)
     if use_sme and descriptor["sme_arena_elems"]:
         descriptor["shared_arena_reuse"] = True
         _select_attention_staging(descriptor, capability)

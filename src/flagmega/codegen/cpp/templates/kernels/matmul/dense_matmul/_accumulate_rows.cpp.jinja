@@ -26,7 +26,7 @@
        and warps * sme_slots * (512 + sme_pad) * 2 <= 114688 %}
 {% if sme_payload %}
 {% set sme_keep_streams = kg_streams %}
-{% include "shared/matmul/_sme_payload.cpp.jinja" %}
+{% with cpp_section = "dense_matmul_sme_payload" %}{% include "shared/matmul/dense_gemv_payload.cpp.jinja" %}{% endwith %}
 {% else %}
 
     ftt::kernels::packed_projection<{{ lane }}, {{ chunk }}, {{ kg_streams }}>(
@@ -80,7 +80,7 @@
 {% endif %}
 {% if sme_payload %}
 {% set sme_keep_streams = 0 %}
-{% include "shared/matmul/_sme_payload.cpp.jinja" %}
+{% with cpp_section = "dense_matmul_sme_payload" %}{% include "shared/matmul/dense_gemv_payload.cpp.jinja" %}{% endwith %}
 {% endif %}
 
 {% if not tail_overlap %}
