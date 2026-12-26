@@ -12,7 +12,7 @@ import pytest
 gguf = pytest.importorskip("gguf")
 
 from flagmega.hosting import hexagon_build  # noqa: E402
-from tests.importer.test_qwen4_exp import qwen4_gguf  # noqa: E402, F401
+from tests.importer.test_qwen4_partition import qwen4_gguf  # noqa: E402, F401
 
 V81_EXAMPLE = (
     Path(__file__).resolve().parents[2]

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Editable decoder construction; no model-specific behavior in codegen."""
 
+from flagmega.importer.blocks.ffn import top_k_routes
 from flagmega.ir import DType, F, tensor_type
 from flagmega.ir.formats.quantized import block_elements
 
@@ -123,18 +124,12 @@ def build_full_attention(value, state, layer_id, advance, cosine, sine, weights,
 
 def build_moe(value, weights, config, *, prefix, build_shared_expert=None, router_output_dtype="float32"):
     c = config
-    tokens = value.type.shape[0]
     router_logits = linear(
         value, weights["mlp.gate.weight"], output_dtype=router_output_dtype, name=f"{prefix}_router_logits"
     )
     if router_output_dtype != "float32":
         router_logits = F.tensors.cast(router_logits, "float32")
-    probabilities = F.nn.softmax(router_logits, axis=-1, name=f"{prefix}_router_softmax")
-    top = F.tensors.top_k(probabilities, k=c.num_experts_per_tok, name=f"{prefix}_router_top_k")
-    scores, ids = F.tensors.get_items(top, 0, 1, name_prefix=f"{prefix}_router")
-    total = F.math.reduce_sum(scores, axes=(-1, ), keep_dims=True)
-    scores = F.math.div(scores, F.tensors.broadcast_to(total, shape=(tokens, c.num_experts_per_tok)),
-                        name=f"{prefix}_router_weights")
+    scores, ids = top_k_routes(router_logits, c.num_experts_per_tok, prefix=f"{prefix}_router")
     ones = F.builtin.splat_const(tensor_type("float32", (c.num_experts, 1)), 1.0)
     routed = F.nn.sparse_experts(value, ids, scores, ones, weights["mlp.experts.gate_proj"], ones, ones,
                                  weights["mlp.experts.down_proj"], ones, ones, weights["mlp.experts.up_proj"], ones,

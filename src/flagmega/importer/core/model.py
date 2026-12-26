@@ -46,13 +46,13 @@ def _import_ggml_decoder_model(source: Checkpoint, revision: str | None) -> IRMo
 
 
 def _import_qwen4_exp_layer(source: Checkpoint, layer: int, revision: str | None) -> IRModule:
-    from flagmega.importer.qwen4_exp import Qwen4ExpImporter
+    from flagmega.importer.models.qwen4.partition import Qwen4ExpImporter
 
     return Qwen4ExpImporter(source, layers=(layer,), revision=revision or "qwen4exp-gguf").import_module()
 
 
 def _import_qwen4_exp_model(source: Checkpoint, revision: str | None) -> IRModule:
-    from flagmega.importer.qwen4_exp import Qwen4ExpImporter
+    from flagmega.importer.models.qwen4.partition import Qwen4ExpImporter
 
     return Qwen4ExpImporter(source, revision=revision or "qwen4exp-gguf").import_module()
 

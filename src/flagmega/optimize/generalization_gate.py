@@ -29,7 +29,6 @@ FROZEN_VARIANT_TEMPLATE_PATHS = frozenset({
     "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/_r047_multiwarp.py.jinja",
     "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/q8_r003_v2.py.jinja",
     "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/q8_r006_consumer_barrier_v3.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_persistent_v1.py.jinja",
     "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_transport_t1.py.jinja",
     "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_transport_t2.py.jinja",
     "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_transport_t3.py.jinja",

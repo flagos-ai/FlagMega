@@ -12,7 +12,6 @@ from mmap import PAGESIZE
 from pathlib import Path
 import sys
 from types import SimpleNamespace
-import weakref
 
 import numpy as np
 import pytest
@@ -224,7 +223,6 @@ def simulated_cuda_loader(tmp_path, monkeypatch):
                                   dict(offset=70, nbytes=4, zero=True)]])
     layouts = dict(a=layout, b=[(40, [29], [])], physical=[(0, [4], [])])
     monkeypatch.setattr(fm, 'verify_buffer_plan', lambda _: SimpleNamespace(buffer_map={k: k for k in layouts}))
-    monkeypatch.setattr(loader, 'component_layouts', lambda name, _: iter(layouts[name]))
     monkeypatch.setattr(source_rdata_gather, 'component_layouts', lambda name, _: iter(layouts[name]))
     opened = []
 
@@ -240,12 +238,11 @@ def simulated_cuda_loader(tmp_path, monkeypatch):
 
     fake = TorchFacade(device=lambda _: _Device(), Tensor=_CPUPool, uint8=torch.uint8, int64=torch.int64,
                        uint64=torch.uint64, from_file=from_file,
-                       zeros=lambda n, **kwargs: _CPUPool(torch.zeros(n, dtype=kwargs['dtype'])),
+                       zeros=lambda n, **kwargs: (torch.zeros(n, dtype=kwargs['dtype']) if kwargs['device'] == 'cpu'
+                                                 else _CPUPool(torch.zeros(n, dtype=kwargs['dtype']))),
                        tensor=lambda data, **kwargs: torch.tensor(data, dtype=kwargs['dtype']),
                        cuda=SimpleNamespace(device=lambda _: nullcontext(), synchronize=lambda _: None))
     monkeypatch.setitem(sys.modules, 'torch', fake)
-    monkeypatch.setitem(sys.modules, 'flagmega.runtime.memory.source_rdata_kernel',
-                        SimpleNamespace(gather_source_bytes=object()))
 
     def unavailable(*args, **kwargs):
         raise ArtifactError('GPU cannot register readonly source pages: driver status 801.')
@@ -299,16 +296,16 @@ def test_selected_fresh_pool_and_distinct_source(simulated_cuda_loader):
     assert torch.equal(result, expected) and 'source.bin' not in opened and opened.count('second.bin') == 1
 
 
-def test_generic_registration_error_is_not_caught(simulated_cuda_loader):
+def test_transformed_source_copies_without_runtime_kernel(simulated_cuda_loader):
     root, index, _, opened = simulated_cuda_loader
     index['programs'][1]['transforms'] = [dict(shape=[29], source_strides=[1])]
-    with pytest.raises(ArtifactError, match='driver status 801'):
-        loader.load_source_rdata(root, index, object(), chip=0, device='cuda')
-    assert opened.count('source.bin') == 1  # First direct output preceded generic failure.
+    actual = loader.load_source_rdata(root, index, object(), chip=0, device='cuda').value
+    assert actual[40:69].tolist() == list(range(13, 42))
+    assert opened.count('source.bin') == 1
 
 
 @pytest.mark.parametrize('selected', [None, ['b']])
-def test_permuted_source_stages_when_readonly_registration_is_unsupported(
+def test_permuted_source_copies_in_bounded_chunks(
         simulated_cuda_loader, monkeypatch, selected):
     root, index, layouts, opened = simulated_cuda_loader
     path = root / 'source.bin'
@@ -319,49 +316,9 @@ def test_permuted_source_stages_when_readonly_registration_is_unsupported(
                    transforms=[dict(shape=[3, 2, 4], source_strides=[4, 12, 1])])
     program['operands'][0]['extent'] = 2
     index['programs'][1] = program
-    fake_torch = sys.modules['torch']
-    staged_ref = None
-    pending = None
+    from flagmega.runtime.memory import source_rdata_kernel
 
-    def unsupported(source_path, offset, count):
-        assert (source_path, offset, count) == (path, PAGESIZE, 64)
-        raise loader._ReadonlyRegistrationUnsupportedError('GPU cannot register readonly source pages: driver status 801.')
-
-    def empty(length, *, dtype, device):
-        nonlocal staged_ref
-        assert length == 64 and dtype == torch.uint8 and device == _Device()
-        staged = torch.empty(length, dtype=dtype)
-        staged_ref = weakref.ref(staged)
-        return staged
-
-    class Gather:
-
-        def __getitem__(self, grid):
-            assert grid == (1, 1)
-            return self.launch
-
-        def launch(self, pool, addresses, prefix, offsets, parameters, start, count, **geometry):
-            nonlocal pending
-
-            def read():
-                staged = staged_ref()
-                assert staged is not None
-                _, relative, _ = loader.byte_addresses(program, geometry['SHAPE'], [], start, count)
-                base = int(addresses[0, 0].item()) - staged.data_ptr()
-                assert base == 13
-                pool.value[offsets[0] + start:offsets[0] + start + count] = staged[base + relative]
-
-            pending = read
-
-    def synchronize(device):
-        assert device == _Device()
-        pending()
-
-    monkeypatch.setattr(source_bank_storage, '_RegisteredFile', unsupported)
-    monkeypatch.setattr(fake_torch, 'empty', empty)
-    monkeypatch.setattr(fake_torch.cuda, 'synchronize', synchronize)
-    kernel = sys.modules['flagmega.runtime.memory.source_rdata_kernel']
-    monkeypatch.setattr(kernel, 'gather_source_bytes', Gather())
+    monkeypatch.setattr(source_rdata_kernel, '_GATHER_CHUNK_BYTES', 7)
     actual = loader.load_source_rdata(root, index, object(), chip=0, device='cuda', buffer_ids=selected).value
     expected = torch.zeros(80, dtype=torch.uint8)
     if selected is None:

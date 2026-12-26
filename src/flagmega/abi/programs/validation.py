@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from flagmega.abi.native.config import CppCodegenConfig
 from flagmega.abi.package.call_abi import dynamic_grid_expressions
 from flagmega.abi.package.package_plan import plain_package_value, verify_program_mesh
+from flagmega.abi.package.provider import launch_policy, layout_flag, persistent_vector_core_partition, phase_role
 from flagmega.abi.programs.contracts import (
     KERNEL_PROGRAM_DAG_COMPLETION_SCHEMA,
     KERNEL_PROGRAM_DAG_SCHEMA,
@@ -29,30 +30,14 @@ from flagmega.ir.schemas.program_execution import CallInvocation, LoopInvocation
 from flagmega.ir.schemas.program_order import program_stream_indices
 from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
 
-# Wire tags for launches emitted by legacy providers.
-CHUNKED_WY = "sm120_chunked_wy"
-TOKEN_SCAN = "sm120_token_scan"
-PAGED_FLASH = "sm120_paged_flash"
-PREPARED_PREFILL = "sm120_prefill"
-PHASED_MMA = "sm120_mma"
-LEGACY_PREFILL_ARCH = "sm120"
-PERSISTENT_VECTOR_CORE = "persistent_ascend"
-VECTOR_CORE_PLATFORM = "ascend"
-VECTOR_CORE_STAGE_COUNT = "ascend_num_stages"
-_STRUCTURED_GPU_PLATFORM = "nvidia"
-
 
 def _verify_cpp_root_threads(codegen, abi):
     config = CppCodegenConfig.from_data(codegen["cpp_codegen_config"]) if "cpp_codegen_config" in codegen else None
     planned = abi.package_plan["launch"]["num_warps"]
     warp_size = abi.capability_snapshot.get("warp_size", codegen.get("warp_size"))
-    expected = config.block_threads if config and config.block_threads is not None else (
-        1024 if abi.target_platform == "iluvatar"
-        else warp_size if abi.target_platform == "cpu"
-        else 1 if abi.target_platform == "hexagon"
-        else max(planned * warp_size, 256) if abi.target_platform == "amd"
-        else planned * warp_size
-    )
+    policy = launch_policy(abi.target_platform)
+    expected = (config.block_threads if config and config.block_threads is not None
+                else policy.threads(planned, warp_size))
     if type(codegen.get("block_threads")) is not int or codegen["block_threads"] != expected:
         raise ArtifactError("Executable block_threads differs from the typed TIR package plan.")
 
@@ -311,8 +296,8 @@ def _program_options(spec, request, selected, platform, allowed, *, structured=F
         extras.add("compile_options")
     prefill_stages = {
         _prefill_stage_count(spec["entry_symbol"], request["symbol"], params)
-        for call in request["calls"] if (params := selected.get(call, {})).get("variant")
-        in (CHUNKED_WY, TOKEN_SCAN, PAGED_FLASH) and "num_stages" in params
+        for call in request["calls"] if phase_role(params := selected.get(call, {}))
+        in ("chunked_wy", "token_scan", "paged_flash") and "num_stages" in params
     }
     if prefill_stages:
         (stages,) = prefill_stages
@@ -322,7 +307,7 @@ def _program_options(spec, request, selected, platform, allowed, *, structured=F
 
 
 def _prefill_stage_count(symbol, parent, params):
-    if params["variant"] != PAGED_FLASH:
+    if phase_role(params) != "paged_flash":
         return params["num_stages"]
     if params.get("prefill_quad_cap") == 1024 and symbol == f"{parent}_prefill_query":
         return 1
@@ -338,20 +323,22 @@ def _verify_task_owner(spec, request, abi, *, grid_override=None, check_grid=Tru
     partition = spec.get("task_owner_partition")
     grid = (list(request.get("grid", abi.package_plan["launch"]["grid"]))
             if grid_override is None else grid_override)
+    fields = launch_policy(abi.target_platform).vector_core
     if tasks > 1:
         if not isinstance(partition, Mapping) or type(partition.get("tasks_per_owner")) is not int:
             raise ArtifactError("Missing typed program task ownership.")
         if partition["tasks_per_owner"] != tasks:
             raise ArtifactError("Kernel program task ownership differs from its typed callee write partition.")
-        if partition.get(PERSISTENT_VECTOR_CORE):
+        persistent = persistent_vector_core_partition(partition)
+        if persistent:
             cores = abi.capability_snapshot.get("vector_core_num")
-            if abi.target_platform != VECTOR_CORE_PLATFORM or type(cores) is not int or cores < 1:
+            if fields is None or type(cores) is not int or cores < 1:
                 raise ArtifactError("Invalid persistent vector-core task ownership.")
             grid = [min(cores, tasks), 1, 1]
         owner_count = partition.get("owner_count")
         if owner_count is not None and (
                 type(owner_count) is not int or owner_count < 1
-                or (grid_override is None and not partition.get(PERSISTENT_VECTOR_CORE)
+                or (grid_override is None and not persistent
                     and grid[0] != owner_count * tasks)):
             raise ArtifactError("Kernel program grid differs from its task owner count.")
     elif partition is not None:
@@ -398,12 +385,13 @@ def _verify_shared_expert_launches(module, raw, runtime_binding):
 
 
 def _verify_bounded_pdl(module, abi, raw):
-    if module.metadata.get("nvidia_pdl") is not True:
+    if not layout_flag(module.metadata, "bounded_programmatic_launch"):
         return set()
-    if (abi.target_platform != "nvidia" or not is_bounded_pdl_bucket(module.metadata)
+    minimum_major = launch_policy(abi.target_platform).programmatic_launch_minimum_major
+    if (minimum_major is None or not is_bounded_pdl_bucket(module.metadata)
             or abi.capability_snapshot.get("supports_pdl") is not True
-            or abi.capability_snapshot.get("compute_capability", (0,))[0] < 9):
-        raise ArtifactError("Bounded programmatic launch requires a compatible NVIDIA verify bucket.")
+            or abi.capability_snapshot.get("compute_capability", (0,))[0] < minimum_major):
+        raise ArtifactError("Bounded programmatic launch requires a compatible verify bucket.")
     entries = {spec["entry_symbol"] for spec in raw if spec.get("launch_pdl") is True}
     if not entries <= pdl_ordered_entries(raw):
         raise ArtifactError("Programmatic launch crosses a stream or synchronization boundary.")
@@ -426,8 +414,9 @@ def _verify_structured_launch(spec, request, abi, selected, phase_count, message
         return
     tasks = spec.get("task_owner_partition", {})
     grid_override = None
-    if (abi.target_platform == VECTOR_CORE_PLATFORM and request.get("tasks_per_owner", 1) > 1
-            and tasks.get(VECTOR_CORE_STAGE_COUNT) is not None):
+    fields = launch_policy(abi.target_platform).vector_core
+    if (fields and request.get("tasks_per_owner", 1) > 1
+            and tasks.get(fields.selection_fields["num_stages"]) is not None):
         cores = abi.capability_snapshot.get("vector_core_num")
         if type(cores) is int and cores > 0:
             grid_override = [min(cores, request["tasks_per_owner"]), 1, 1]

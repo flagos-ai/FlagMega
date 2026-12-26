@@ -9,6 +9,7 @@ import json
 import re
 from dataclasses import replace
 
+from flagmega.abi.package.provider import layout_flag, phase_role
 from flagmega.errors import IRVerificationError
 from flagmega.ir.core.memory_effect import MemoryAccessMode, MemoryEffect
 from flagmega.ir.core.model import IRModule, Node, RefType, TupleType, logical_type
@@ -234,7 +235,7 @@ def _kernel_definition(
         state_type = module.node_map[definition.state.read(node.inputs)].type
         tokens = logical_type(node.type).shape[0].maximum
         rank = definition.rank_workspace(state_type, node.attrs["semantic_attrs"], tokens)
-        if module.metadata.get("sm120_prefill_expert_norm_fused") and tokens > 1:
+        if layout_flag(module.metadata, "reused_expert_rank_workspace") and tokens > 1:
             # QSA runs after the previous layer's routed parts have been reduced.
             rank = tuple(replace(workspace, memory_space="workspace") for workspace in rank)
         workspaces += rank
@@ -262,7 +263,7 @@ def _kernel_definition(
         "effect_kind": node.effect.kind.value,
         "effect_resource": node.effect.resource,
     }
-    if (definition.op_name == "nn.gdn_convolution" and kernel_parameters.get("variant") == "sm120_prefill"
+    if (definition.op_name == "nn.gdn_convolution" and phase_role(kernel_parameters) == "prepared_prefill"
             and kernel_parameters.get("conv_inplace")):
         # This launch gives one CTA exclusive ownership of each channel tile.
         common_dispatch["inplace_alias_candidates"] += (

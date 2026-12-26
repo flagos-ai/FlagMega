@@ -14,47 +14,9 @@ max_target_methods = 8
 max_jinja_templates = 407
 
 [exemptions."arch/abi-and-core-purity"]
-files = [
-  "src/flagmega/abi/formats/iq4_xs_q8_1/contract.py",
-  "src/flagmega/abi/formats/q8_0/schedule.py",
-  "src/flagmega/abi/memory/pool_abi.py",
-  "src/flagmega/abi/memory/residency_contracts.py",
-  "src/flagmega/abi/native/cpu_policy.py",
-  "src/flagmega/abi/native/ggml.py",
-  "src/flagmega/abi/native/program_validation.py",
-  "src/flagmega/abi/package/launch_attestation.py",
-  "src/flagmega/abi/package/runtime_binding.py",
-  "src/flagmega/abi/programs/composition.py",
-  "src/flagmega/abi/programs/contracts.py",
-  "src/flagmega/abi/programs/kernel_materialization.py",
-  "src/flagmega/abi/programs/validation.py",
-  "src/flagmega/abi/states/dsa_indexer.py",
-  "src/flagmega/abi/states/gdn.py",
-  "src/flagmega/abi/states/kda.py",
-  "src/flagmega/abi/states/paged_attention.py",
-  "src/flagmega/abi/states/ple.py",
-]
+files = []
 
-# Preserve only the existing occurrences within each exempt file.
 [exemptions."arch/abi-and-core-purity".occurrences]
-"src/flagmega/abi/formats/iq4_xs_q8_1/contract.py" = { "Core or ABI vocabulary: sm120" = 6 }
-"src/flagmega/abi/formats/q8_0/schedule.py" = { "Core or ABI vocabulary: sm120" = 1 }
-"src/flagmega/abi/memory/pool_abi.py" = { "Core or ABI vocabulary: amd" = 4 }
-"src/flagmega/abi/memory/residency_contracts.py" = { "Core or ABI vocabulary: sm120" = 3 }
-"src/flagmega/abi/native/cpu_policy.py" = { "Core or ABI vocabulary: aarch64" = 3, "Core or ABI vocabulary: cpu" = 65, "Core or ABI vocabulary: cpu_worker" = 7 }
-"src/flagmega/abi/native/ggml.py" = { "Core or ABI vocabulary: cpu" = 1 }
-"src/flagmega/abi/native/program_validation.py" = { "Core or ABI vocabulary: amd" = 12 }
-"src/flagmega/abi/package/launch_attestation.py" = { "Core or ABI vocabulary: hexagon" = 1 }
-"src/flagmega/abi/package/runtime_binding.py" = { "Core or ABI vocabulary: sm90" = 2 }
-"src/flagmega/abi/programs/composition.py" = { "Core or ABI vocabulary: ascend" = 2 }
-"src/flagmega/abi/programs/contracts.py" = { "Core or ABI vocabulary: ascend" = 3 }
-"src/flagmega/abi/programs/kernel_materialization.py" = { "Core or ABI vocabulary: sm120" = 2 }
-"src/flagmega/abi/programs/validation.py" = { "Core or ABI vocabulary: amd" = 1, "Core or ABI vocabulary: ascend" = 3, "Core or ABI vocabulary: cpu" = 1, "Core or ABI vocabulary: hexagon" = 1, "Core or ABI vocabulary: iluvatar" = 1, "Core or ABI vocabulary: nvidia" = 4, "Core or ABI vocabulary: sm120" = 6 }
-"src/flagmega/abi/states/dsa_indexer.py" = { "Core or ABI vocabulary: cpu" = 1 }
-"src/flagmega/abi/states/gdn.py" = { "Core or ABI vocabulary: cpu" = 1 }
-"src/flagmega/abi/states/kda.py" = { "Core or ABI vocabulary: cpu" = 1 }
-"src/flagmega/abi/states/paged_attention.py" = { "Core or ABI vocabulary: cpu" = 1 }
-"src/flagmega/abi/states/ple.py" = { "Core or ABI vocabulary: cpu" = 1 }
 
 [exemptions."arch/ftt-arch-boundary"]
 files = []
@@ -63,8 +25,7 @@ files = []
 files = []
 
 [exemptions."arch/no-hardcoded-model-magic"]
-files = [
-]
+files = []
 
 [exemptions."arch/no-opaque-adapters-or-run-artifacts"]
 files = []
@@ -73,36 +34,8 @@ files = []
 files = []
 
 [exemptions."arch/no-runtime-kernels"]
-files = [
-  "src/flagmega/runtime/memory/source_rdata_kernel.py",
-]
+files = []
 
 [exemptions."budget/file-and-dir-size"]
-"src/flagmega/analyze/facts.py" = 512
-"src/flagmega/analyze/ttgir.py" = 622
-"src/flagmega/diagnostics/dump.py" = 521
 "src/flagmega/dialects/ftt/rules/promote_packing.py" = 1148
 "src/flagmega/dialects/hardware/spacemit/k3/ops/pack_panel.py" = 551
-"src/flagmega/importer/core/checkpoint.py" = 530
-"src/flagmega/importer/ggml_decoder.py" = 547
-"src/flagmega/importer/models/glm5_moe/config.py" = 565
-"src/flagmega/importer/models/glm5_moe/importer.py" = 838
-"src/flagmega/importer/models/llama3/importer.py" = 736
-"src/flagmega/importer/models/qwen3/importer.py" = 1259
-"src/flagmega/importer/models/qwen3_5/dense.py" = 556
-"src/flagmega/importer/models/qwen4/gguf.py" = 790
-"src/flagmega/importer/models/qwen4_moe/decoder.py" = 621
-"src/flagmega/importer/models/qwen4_moe/importer.py" = 1344
-"src/flagmega/importer/qwen4_exp.py" = 901
-"src/flagmega/io/checkpoint_storage.py" = 1027
-"src/flagmega/optimize/artifacts.py" = 601
-"src/flagmega/optimize/cli.py" = 2064
-"src/flagmega/optimize/figures.py" = 2070
-"src/flagmega/optimize/gates.py" = 1124
-"src/flagmega/optimize/hook.py" = 696
-"src/flagmega/optimize/jobs.py" = 1334
-"src/flagmega/optimize/kernel_trace.py" = 631
-"src/flagmega/optimize/profile.py" = 1387
-"src/flagmega/optimize/render/workspace.py" = 850
-"src/flagmega/optimize/state.py" = 2476
-"src/flagmega/optimize/task.py" = 594

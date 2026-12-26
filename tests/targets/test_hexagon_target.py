@@ -143,7 +143,7 @@ def test_skip_head_guards_both_logits_and_sampler_on_real_abi(tmp_path, target):
     from flagmega.artifacts import load_artifact, write_artifact
     from flagmega.compiler import Compiler
     from flagmega.importer import InPlaceGGUFCheckpoint, Qwen4ExpImporter
-    from tests.importer.test_qwen4_exp import qwen4_gguf
+    from tests.importer.test_qwen4_partition import qwen4_gguf
 
     gguf_path = qwen4_gguf.__wrapped__(tmp_path)
     ckpt = InPlaceGGUFCheckpoint(gguf_path)
@@ -183,7 +183,7 @@ def test_skip_head_guards_both_logits_and_sampler_on_real_abi(tmp_path, target):
 def test_cli_import_and_compile_in_place_gguf_qwen4(tmp_path):
     pytest.importorskip("gguf")
     pytest.importorskip("torch")
-    from tests.importer.test_qwen4_exp import qwen4_gguf
+    from tests.importer.test_qwen4_partition import qwen4_gguf
 
     gguf_path = qwen4_gguf.__wrapped__(tmp_path)
     imported_ir = tmp_path / "qwen4_imported.py"

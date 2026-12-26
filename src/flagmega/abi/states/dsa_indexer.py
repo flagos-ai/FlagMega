@@ -111,8 +111,12 @@ class DsaIndexerState:
         return self.packed_states[self._index(layer_id), :length]
 
 
-def create_dsa_indexer_state(config: DsaIndexerStateConfig, *, device="cpu"):
+def create_dsa_indexer_state(config: DsaIndexerStateConfig, *, device="host"):
     import torch
+
+    from flagmega.abi.package.provider import tensor_device
+
+    device = tensor_device(device)
     state = DsaIndexerState(
         torch.zeros(config.storage_shape, dtype=torch.bfloat16, device=device),
         None if config.paged else torch.zeros((1,), dtype=torch.int32, device=device), config)

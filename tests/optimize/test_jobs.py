@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from flagmega.optimize import jobs
+from flagmega.optimize.workers import wait as wait_worker
 from flagmega.optimize import resources
 from flagmega.optimize import state as state_mod
 from flagmega.optimize.errors import StateError
@@ -404,7 +405,7 @@ def test_reconcile_keeps_a_receipt_published_after_the_liveness_check(harness, m
         )
         return "worker exited without recording a result"
 
-    monkeypatch.setattr(jobs, "_worker_gone", gone)
+    monkeypatch.setattr(wait_worker, "_worker_gone", gone)
     assert jobs.reconcile(h.work) == [job_id]
     assert jobs.read_done(h.work, job_id)["status"] == "succeeded"
     assert state_mod.load_state(h.work)["jobs"][job_id]["status"] == "succeeded"
@@ -556,8 +557,8 @@ def test_cancel_checks_worker_identity_and_retains_its_receipt(harness, monkeypa
     h.apply({"type": "job_launched", "job_id": job_id, "pid": 32, "start_ticks": 123})
     jobs.child_pid_path(h.work, job_id).write_text("33\n")
     checked = []
-    monkeypatch.setattr(jobs, "alive", lambda pid, ticks=None: checked.append((pid, ticks)) or False)
-    monkeypatch.setattr(jobs, "_kill_group", lambda *args, **kwargs: pytest.fail("signalled a stale PID"))
+    monkeypatch.setattr(wait_worker, "alive", lambda pid, ticks=None: checked.append((pid, ticks)) or False)
+    monkeypatch.setattr(wait_worker, "_kill_group", lambda *args, **kwargs: pytest.fail("signalled a stale PID"))
     assert jobs.cancel(h.work, job_id, reason="stop")["status"] == "cancelled"
     assert checked == [(32, 123)]
     assert jobs.exec_job(h.work, job_id)["error"] == "stop"
@@ -585,7 +586,7 @@ def test_wait_follows_state_across_the_gap_between_jobs(harness, monkeypatch, ch
             state_mod.apply_event(work, {"type": "job_finished", "job_id": "new", "status": "succeeded"})
         return ended
 
-    monkeypatch.setattr(jobs, "reconcile", reconcile)
+    monkeypatch.setattr(wait_worker, "reconcile", reconcile)
     with ThreadPoolExecutor() as executor:
         options = {"since_revision": base} if change == "revision" else {"follow_state": True}
         future = executor.submit(jobs.wait, h.work, any_=True, timeout=5, interval=0.01, **options)

@@ -10,7 +10,6 @@ from pathlib import Path
 
 from flagmega.abi.formats.q8_0.schedule import verify_q8_schedule
 from flagmega.abi.memory.readonly_layout import validate_layout_section
-from flagmega.abi.native.cpu_policy import verify_cpp_codegen_content
 from flagmega.abi.native.program_validation import verify_native_programs
 from flagmega.abi.package.launch_attestation import (
     DIGEST_FIELD,
@@ -22,6 +21,7 @@ from flagmega.abi.package.launch_attestation import (
 )
 from flagmega.abi.package.package_descriptor import ExecutionPackageDescriptor, describe_execution_package
 from flagmega.abi.package.package_plan import plain_package_value
+from flagmega.abi.package.provider import verify_native_build
 from flagmega.abi.programs.validation import verify_launch_resources, verify_triton_programs
 from flagmega.artifacts.manifest import (
     module_abi,
@@ -140,7 +140,7 @@ def _verify_executable_abi(artifact, manifest, module, backend_name, sections, r
         return None
     try:
         if backend_name == "cpp":
-            verify_cpp_codegen_content(codegen, target=str(manifest.get("target", "")))
+            verify_native_build(codegen, target=str(manifest.get("target", "")))
         if section.kind != "abi.package/v1":
             raise ArtifactError("Invalid execution package ABI section kind.")
         raw_data = strict_json_loads(resolve_artifact_path(artifact, section.path).read_bytes())

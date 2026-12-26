@@ -11,17 +11,24 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import tempfile
 from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
-from enum import IntFlag
 from pathlib import Path, PurePath
 from typing import IO
 
+from flagmega.diagnostics.dump_flags import _FLAG_NAMES
+from flagmega.diagnostics.dump_flags import DumpFlags as DumpFlags
+from flagmega.diagnostics.dump_flags import dump_flags_text as dump_flags_text
+from flagmega.diagnostics.dump_flags import parse_dump_flags as parse_dump_flags
+from flagmega.diagnostics.dump_records import ArtifactRecord as ArtifactRecord
+from flagmega.diagnostics.dump_records import DumpRecord as DumpRecord
+from flagmega.diagnostics.dump_records import FunctionDump as FunctionDump
+from flagmega.diagnostics.dump_records import ModuleDump as ModuleDump
+from flagmega.diagnostics.dump_records import _RenderedFunctionDump
 from flagmega.diagnostics.paths import encode_file_component
 from flagmega.ir import (
     FunctionDumpInfo,
@@ -32,175 +39,6 @@ from flagmega.ir import (
     text_source,
 )
 from flagmega.ir.serde.print_weights import WeightPrintAnalysis
-
-
-class DumpFlags(IntFlag):
-    """Categories compatible with the nncase dump flag model."""
-
-    NONE = 0
-    IMPORT_OPS = 1 << 1
-    PASS_IR = 1 << 2
-    EGRAPH_COST = 1 << 3
-    REWRITE = 1 << 4
-    CALIBRATION = 1 << 5
-    EVALUATOR = 1 << 6
-    COMPILE = 1 << 7
-    TILING = 1 << 8
-    SCHEDULE = 1 << 9
-    CODEGEN = 1 << 10
-
-    # Familiar spellings for code ported from Nncase.Diagnostics.DumpFlags.
-    Nothing = NONE
-    ImportOps = IMPORT_OPS
-    PassIR = PASS_IR
-    EGraphCost = EGRAPH_COST
-    Rewrite = REWRITE
-    Calibration = CALIBRATION
-    Evaluator = EVALUATOR
-    Compile = COMPILE
-    Tiling = TILING
-    Schedule = SCHEDULE
-    CodeGen = CODEGEN
-
-
-_FLAG_NAMES = {
-    "none": DumpFlags.NONE,
-    "nothing": DumpFlags.NONE,
-    "import-ops": DumpFlags.IMPORT_OPS,
-    "pass-ir": DumpFlags.PASS_IR,
-    "egraph-cost": DumpFlags.EGRAPH_COST,
-    "rewrite": DumpFlags.REWRITE,
-    "calibration": DumpFlags.CALIBRATION,
-    "evaluator": DumpFlags.EVALUATOR,
-    "compile": DumpFlags.COMPILE,
-    "tiling": DumpFlags.TILING,
-    "schedule": DumpFlags.SCHEDULE,
-    "codegen": DumpFlags.CODEGEN,
-}
-
-_FLAG_ALIASES = {
-    "importops": "import-ops",
-    "passir": "pass-ir",
-    "egraphcost": "egraph-cost",
-}
-
-
-def parse_dump_flags(value: str | DumpFlags | int | None) -> DumpFlags:
-    """Parse a comma/pipe separated CLI spelling into :class:`DumpFlags`."""
-
-    if value is None:
-        return DumpFlags.NONE
-    if isinstance(value, DumpFlags):
-        return value
-    if isinstance(value, int):
-        return DumpFlags(value)
-    result = DumpFlags.NONE
-    names = [item.strip().lower().replace("_", "-") for item in re.split(r"[,|+]", value)]
-    for name in names:
-        name = _FLAG_ALIASES.get(name, name)
-        if not name:
-            continue
-        if name == "all":
-            for flag in _FLAG_NAMES.values():
-                result |= flag
-            continue
-        try:
-            result |= _FLAG_NAMES[name]
-        except KeyError as error:
-            available = ", ".join(sorted((*_FLAG_NAMES, "all")))
-            raise ValueError(f"Unknown dump flag {name!r}; available: {available}.") from error
-    return result
-
-
-def dump_flags_text(flags: DumpFlags) -> str:
-    if flags == DumpFlags.NONE:
-        return "none"
-    return ",".join(name for name, flag in _FLAG_NAMES.items() if name != "nothing" and flag and flags & flag)
-
-
-@dataclass(frozen=True)
-class DumpRecord:
-    category: str
-    function: str
-    relative_path: str
-    companion_path: str
-    dialect: str
-    stage: str
-    semantic_hash: str
-    module_semantic_hash: str
-
-    def to_data(self) -> dict[str, str]:
-        return {
-            "category": self.category,
-            "function": self.function,
-            "relative_path": self.relative_path,
-            "companion_path": self.companion_path,
-            "dialect": self.dialect,
-            "stage": self.stage,
-            "semantic_hash": self.semantic_hash,
-            "module_semantic_hash": self.module_semantic_hash,
-        }
-
-
-@dataclass(frozen=True)
-class ArtifactRecord:
-    """Indexed non-IR diagnostic output (dot/cost/value/schedule/codegen)."""
-
-    category: str
-    kind: str
-    producer: str
-    relative_path: str
-    size: int
-    sha256: str
-    source_semantic_hash: str | None = None
-
-    def to_data(self) -> dict[str, object]:
-        return {
-            "category": self.category,
-            "kind": self.kind,
-            "producer": self.producer,
-            "relative_path": self.relative_path,
-            "size": self.size,
-            "sha256": self.sha256,
-            "source_semantic_hash": self.source_semantic_hash,
-        }
-
-
-@dataclass(frozen=True)
-class FunctionDump:
-    function: str
-    checkpoint: Path
-    text_dump: Path
-    semantic_hash: str
-
-    def to_data(self) -> dict[str, str]:
-        return {
-            "function": self.function,
-            "checkpoint": str(self.checkpoint),
-            "text_dump": str(self.text_dump),
-            "semantic_hash": self.semantic_hash,
-        }
-
-
-@dataclass(frozen=True)
-class ModuleDump:
-    directory: Path
-    functions: tuple[FunctionDump, ...]
-
-    def function(self, name: str) -> FunctionDump:
-        try:
-            return next(item for item in self.functions if item.function == name)
-        except StopIteration as error:
-            raise KeyError(name) from error
-
-
-@dataclass(frozen=True)
-class _RenderedFunctionDump:
-    owner: IRModule
-    source: str
-    companion: str
-    suffix: str
-    semantic_hash: str
 
 
 class DumpManager:

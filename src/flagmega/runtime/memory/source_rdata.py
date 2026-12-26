@@ -5,10 +5,9 @@
 from __future__ import annotations
 
 import ctypes as ctypes
-from math import prod
 from pathlib import Path
 
-from flagmega.artifacts.source_layout import component_layouts, source_file
+from flagmega.artifacts.source_layout import source_file
 from flagmega.errors import ArtifactError
 from flagmega.runtime.memory.source_bank_storage import BANK_STREAM_CHUNK_BYTES as BANK_STREAM_CHUNK_BYTES
 from flagmega.runtime.memory.source_bank_storage import SOURCE_COPY_CHUNK_BYTES as SOURCE_COPY_CHUNK_BYTES
@@ -25,10 +24,6 @@ from flagmega.runtime.memory.source_expert_bank import _adjust_victims_for_resid
 from flagmega.runtime.memory.source_expert_bank import _maybe_repack_for_kv_borrowing as _maybe_repack_for_kv_borrowing
 from flagmega.runtime.memory.source_expert_bank import load_expert_bank as load_expert_bank
 
-PINNED_SOURCE_LIMIT = 1024 * 1024 * 1024
-
-
-
 CUDA_ERROR_NOT_SUPPORTED = 801
 
 def load_source_rdata(root, index, module, *, chip, device, pool=None, buffer_ids=None):
@@ -37,11 +32,10 @@ def load_source_rdata(root, index, module, *, chip, device, pool=None, buffer_id
     The caller verifies payloads before invoking this loader. CPU is an
     explicitly selected reference target, never a CUDA failure fallback.
     """
-    import numpy as np
     import torch
 
     from flagmega.ir import verify_buffer_plan
-    from flagmega.runtime.memory.source_rdata_gather import _copy_packed_source_chunks, _materialize_device_sources
+    from flagmega.runtime.memory.source_rdata_gather import _copy_packed_source_chunks, materialize_source_programs
     root = Path(root)
     target = torch.device(device)
     size = int(index["segment_nbytes"])
@@ -60,25 +54,7 @@ def load_source_rdata(root, index, module, *, chip, device, pool=None, buffer_id
     programs = [p for p in index["programs"] if p["buffer"] in selected]
     host = torch.from_file(str(root / index["image"]), shared=False, size=index["nbytes"], dtype=torch.uint8)
     _copy_packed_source_chunks(shared, buffer_ids, index, selected, buffers, chip, pool, host, size)
-    if target.type == "cpu":
-        sources = [np.memmap(source_file(root, source), dtype=np.uint8, mode="r") for source in index["sources"]]
-        try:
-            output = pool.numpy()
-            for program in programs:
-                for offset, shape, maps in component_layouts(buffers[program["buffer"]], chip):
-                    for start in range(0, prod(shape), 1024 * 1024):
-                        count = min(1024 * 1024, prod(shape) - start)
-                        child, addresses, valid = byte_addresses(program, shape, maps, start, count)
-                        piece = np.zeros(count, dtype=np.uint8)
-                        for i, operand in enumerate(program["operands"]):
-                            selected = valid & (child == i)
-                            piece[selected] = sources[operand["source"]][operand["offset"] + addresses[selected]]
-                        output[offset + start:offset + start + count] = piece
-            return pool
-        finally:
-            for mm in sources:
-                mm._mmap.close()
-    if target.type != "cuda":
+    if target.type not in {"cpu", "cuda"}:
         raise ArtifactError(f"Source-composed rdata does not support device {target}.")
     source_views = {}
 
@@ -90,5 +66,5 @@ def load_source_rdata(root, index, module, *, chip, device, pool=None, buffer_id
                 size=descriptor["nbytes"], dtype=torch.uint8)
         return source_views[source]
 
-    _materialize_device_sources(torch, target, programs, buffers, chip, index, size, pool, source_view, np, root)
+    materialize_source_programs(programs, buffers, chip, index, size, pool, source_view)
     return pool

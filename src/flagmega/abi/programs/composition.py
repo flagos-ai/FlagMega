@@ -4,6 +4,7 @@
 
 from functools import cache
 
+from flagmega.abi.package.provider import launch_policy
 from flagmega.abi.programs.contracts import vector_core_program_options
 from flagmega.ir import DistributedType, local_tensor_type
 
@@ -71,7 +72,11 @@ def _vector_core_accesses(module, node, function):
             return None
         size += nbytes
     parameters = dispatch.resolved_parameters
-    if parameters.get("persistent_ascend") or "ascend_npu_options" in parameters:
+    platform = (module.metadata.get("codegen_template_target") or {}).get("platform")
+    if platform is None:
+        platform = str(module.metadata.get("target", "")).partition("-")[0]
+    fields = launch_policy(platform).vector_core
+    if fields is None or parameters.get(fields.persistent_field) or fields.options_field in parameters:
         return None
     tasks = 1
     if (kernel.family, kernel.variant) == ("dense_matmul", "warp_gemv"):
@@ -79,7 +84,7 @@ def _vector_core_accesses(module, node, function):
         tasks, tail = divmod(result.shape[-1].fixed_value, parameters["tile_n"])
         if not tasks or tail:
             return None
-    options = vector_core_program_options("ascend", ({"parameters": parameters},))
+    options = vector_core_program_options(platform, ({"parameters": parameters},))
     return set().union(*reads), set().union(*writes), size, tasks, options
 
 def independent_vector_core_tasks(module, calls, function):
