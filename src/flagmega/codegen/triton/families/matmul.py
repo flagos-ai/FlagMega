@@ -18,6 +18,7 @@ from flagmega.contracts.dense_projection import (
 from flagmega.ir import (
     DType,
     Node,
+    QuantizedTensorType,
     TensorType,
     logical_type,
 )
@@ -55,6 +56,11 @@ class DenseMatmulCandidateProvider:
             _configure_dense_implementation,
             _scalar_dtype,
         )
+
+        if isinstance(context.module.node_map[node.inputs[1]].type, QuantizedTensorType):
+            from flagmega.codegen.triton.families.quantized_matmul import propose_quantized_matmul
+
+            return propose_quantized_matmul(node, context)
 
         tiles = [item for item in context.implementations("dense_matmul") if item.variant == "split_wmma"]
         if tiles and (shape := split_wmma_shape(node, context.module)) is not None:

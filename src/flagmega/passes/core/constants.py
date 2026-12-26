@@ -14,6 +14,7 @@ from flagmega.ir.core.model import (
     DistributedType,
     IRModule,
     Node,
+    QuantizedTensorType,
     TensorType,
     TupleType,
     _canonical_json,
@@ -158,6 +159,7 @@ def freeze_constant_islands(module: IRModule, *, preserve_sharded_views: bool = 
             if node.op == "distributed.sharded_view" and all(user not in const_ids for user in users[node.id]):
                 const_ids.discard(node.id)
     function_outputs = {value for function in module.functions for value in function.outputs}
+    _retain_quantized_storage_bindings(module, const_ids, users, function_outputs)
     boundaries = {
         node_id
         for node_id in const_ids
@@ -246,6 +248,16 @@ def freeze_constant_islands(module: IRModule, *, preserve_sharded_views: bool = 
         selection_points=selection_points,
         selections=selections,
     ))
+
+
+def _retain_quantized_storage_bindings(module, constants, users, outputs):
+    # A logical encoding wrapper has no standalone buffer image.
+    # Freeze its backing storage when the wrapper escapes the recipe.
+    for node in reversed(module.nodes):
+        if isinstance(node.type, QuantizedTensorType) and (
+            node.id in outputs or any(user not in constants for user in users[node.id])
+        ):
+            constants.discard(node.id)
 
 
 def _emit_constant_recipes(components, boundaries, order, component_nodes, recipes, node_map, asset_by_output):

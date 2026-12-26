@@ -19,7 +19,7 @@ from flagmega.ir.ops.core import (
 from flagmega.ir.ops.math.matmul_cost import projection_cost_factors
 from flagmega.ir.ops.tensors.quantize import quantized_tensor
 from flagmega.ir.types import DType, QuantizedTensorType, VectorType
-from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, split_policy, tensor_of
+from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_type, placement_of, split_policy, tensor_of
 from flagmega.ir.types.distributed_type import SBPSplit
 from flagmega.ir.types.type_pattern import is_tensor
 
@@ -79,11 +79,7 @@ class MatMul(OpDefinition):
         compatible = lhs.dtype == rhs.dtype or (rounded and lhs.dtype == DType.FLOAT32 and rhs.dtype in floats)
         if attrs.get("activation_quantization") and not isinstance(rhs_type, QuantizedTensorType):
             raise IRSchemaError("Activation quantization requires quantized weights.")
-        if attrs.get("activation_quantization") == "q8_1_rne":
-            if rhs_type.encoding.name != "iq4_xs":
-                raise IRSchemaError("q8_1_rne activation quantization requires native IQ4_XS weights.")
-            if lhs.dtype != DType.BFLOAT16 or isinstance(lhs_type, QuantizedTensorType):
-                raise IRSchemaError("q8_1_rne activation quantization requires scalar BF16 activations.")
+        _verify_activation_type(attrs, lhs_type, rhs_type, lhs)
         if quantized:
             if rounded or attrs.get("reduction_order") not in (None, "relaxed"):
                 raise IRSchemaError("Quantized matmul requires the default reduction contract.")
@@ -105,6 +101,8 @@ class MatMul(OpDefinition):
         output_dtype = DType(attrs.get("output_data_type") or lhs.dtype)
         logical_output = tensor_type(output_dtype, (lm, rn), layout=lhs.layout)
         placement = placement_of(lhs_type, rhs_type)
+        if quantized:
+            return _replicated_quantized_output(lhs_type, rhs_type, logical_output, placement)
         if placement is None:
             return logical_output
         if not isinstance(lhs_type, DistributedType) or not isinstance(rhs_type, DistributedType):
@@ -166,6 +164,23 @@ class MatMul(OpDefinition):
         assert isinstance(node.type, TensorType)
         size = tensor_nbytes(node.type)
         return OpCost(flops=None, bytes_read=None, bytes_written=size, notes=("matmul",))
+
+
+def _verify_activation_type(attrs, lhs_type, rhs_type, lhs):
+    if attrs.get("activation_quantization") != "q8_1_rne":
+        return
+    if rhs_type.encoding.name != "iq4_xs":
+        raise IRSchemaError("q8_1_rne activation quantization requires native IQ4_XS weights.")
+    if lhs.dtype != DType.BFLOAT16 or isinstance(lhs_type, QuantizedTensorType):
+        raise IRSchemaError("q8_1_rne activation quantization requires scalar BF16 activations.")
+
+
+def _replicated_quantized_output(lhs, rhs, output, placement):
+    if placement is None:
+        return output
+    if not all(all_broadcast(value) or isinstance(value, QuantizedTensorType) for value in (lhs, rhs)):
+        raise IRSchemaError("Quantized MatMul requires complete, replicated operands.")
+    return broadcast_type(output, placement)
 
 
 def _logical_tensor(value):

@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Owner-local routing, expert projection, and weighted reduction."""
 
+from flagmega.codegen.triton.families.quantized_matmul import quantized_weight_parameters, weight_load
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.layout.operand_bindings import _buffer, _next_power_of_two, _pointer, _static_shape
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
-from flagmega.codegen.triton.traits.quant_dequant import quant_dequant_trait
 from flagmega.errors import CodegenError
 from flagmega.ir import QuantizedTensorType
 from flagmega.ir.types.distributed_inference import tensor_of
@@ -33,11 +33,7 @@ class MoeCandidateProvider:
             if isinstance(weights, QuantizedTensorType):
                 if weights.layout.kind != "row_major" or not node.attrs["transpose_weight"]:
                     raise CodegenError("Grouped quantized matmul requires a row-major [E, N, K] weight bank.")
-                try:
-                    quant_dequant_trait(weights.encoding.name)
-                except KeyError as error:
-                    raise CodegenError(f"No Triton expert weight codec for {weights.encoding.name!r}.") from error
-                params["encoding"] = weights.encoding.name
+                params.update(quantized_weight_parameters(context.module.node_map[node.inputs[1]]))
                 params["experts"] = weights.shape[0].fixed_value
         elif family == "moe_combine":
             width = tensor_of(node.type).shape[1].fixed_value
@@ -120,10 +116,7 @@ def grouped_matmul_call(raw):
         helper = ""
     else:
         experts = raw["parameters"]["experts"]
-        trait = quant_dequant_trait(encoding)
-        row = f"(_fm_expert * {width} + _fm_col[:, None])"
-        load = trait.load(_pointer(weights), row, "_fm_k[None, :]", "_fm_live", k)
-        helper = "\n".join((*trait.imports, trait.definition()))
+        load, helper = weight_load(raw, "weights", width, k, expert="_fm_expert")
     return {
         "experts": experts, "width": width, "k": k, "routes": routes, "k_tile": min(128, _next_power_of_two(k)),
         "tile": tile, "tiles": -(-width // tile), "expert_index": _access(indices, "_fm_token", "_fm_route"),

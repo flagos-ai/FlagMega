@@ -27,6 +27,7 @@ from flagmega.codegen.triton.families.elementwise import tile_implementations as
 from flagmega.codegen.triton.families.embedding import tile_implementations as embedding_tile_implementations
 from flagmega.codegen.triton.families.moe import tile_implementations as moe_tile_implementations
 from flagmega.codegen.triton.families.norm import tile_implementations as norm_tile_implementations
+from flagmega.codegen.triton.families.quantized_matmul import implementation as quantized_matmul
 from flagmega.codegen.triton.implementation import (
     TritonImplementation as TritonImplementation,
 )
@@ -53,6 +54,7 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         *elementwise_tile_implementations(),
         *embedding_tile_implementations(),
         *moe_tile_implementations(),
+        quantized_matmul(),
         *sampling_tile_implementations(),
         *norm_tile_implementations(),
         *recurrent_tile_implementations(),

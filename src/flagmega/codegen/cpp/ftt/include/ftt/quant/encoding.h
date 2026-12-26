@@ -17,6 +17,36 @@ struct q4_0 {
     static constexpr bool has_zero_point = false;
 };
 
+struct q4_1 {
+    static constexpr size_t block_elements = 32;
+    static constexpr size_t block_bytes = 20;
+    static constexpr size_t bits_per_elem = 4;
+    inline static constexpr char scale_dtype[] = "f16";
+    inline static constexpr char scheme[] = "linear_affine";
+    static constexpr bool symmetric = false;
+    static constexpr bool has_zero_point = true;
+};
+
+struct q5_0 {
+    static constexpr size_t block_elements = 32;
+    static constexpr size_t block_bytes = 22;
+    static constexpr size_t bits_per_elem = 5;
+    inline static constexpr char scale_dtype[] = "f16";
+    inline static constexpr char scheme[] = "linear";
+    static constexpr bool symmetric = true;
+    static constexpr bool has_zero_point = false;
+};
+
+struct iq4_nl {
+    static constexpr size_t block_elements = 32;
+    static constexpr size_t block_bytes = 18;
+    static constexpr size_t bits_per_elem = 4;
+    inline static constexpr char scale_dtype[] = "f16";
+    inline static constexpr char scheme[] = "group_lookup";
+    static constexpr bool symmetric = false;
+    static constexpr bool has_zero_point = false;
+};
+
 struct q4_k {
     static constexpr size_t block_elements = 256;
     static constexpr size_t block_bytes = 144;

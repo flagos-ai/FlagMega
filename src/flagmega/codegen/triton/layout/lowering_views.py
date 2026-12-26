@@ -11,6 +11,14 @@ from flagmega.ir import IRModule, Node
 
 
 def _lower_structural_node(node, nodes, inputs, module, distribution_adapters):
+    if node.op == "tensors.quantize" and "logical_width" in node.attrs:
+        from flagmega.ir import TupleType
+
+        # Pre-encoded operands bind existing byte and scale buffers.
+        # Their logical quantization contract travels on the consumer.
+        types = tuple(module.node_map[value].type for value in node.inputs)
+        nodes.append(replace(node, op="builtin.tuple", inputs=inputs, type=TupleType(types), attrs={}))
+        return True
     if node.op in {"nn.gdn_state_slice", "tir.ref_slice"}:
         from flagmega.ir.schemas.states.gdn import is_ragged_gdn_type
 

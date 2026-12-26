@@ -214,7 +214,9 @@ def test_dense_gguf_imports_mixed_q4_0_q8_0_weights(checkpoint, tmp_path):
 
     graph = import_model(GGUFCheckpoint(path))
     assert graph.node_map["token_embedding"].attrs["weight_encoding"] == "Q4_0"
-    assert graph.node_map["decode_linear_0_in_proj_qkv"].attrs["weight_encoding"] == "Q8_0"
+    projection = graph.node_map["decode_linear_0_in_proj_qkv"]
+    assert projection.op == "math.matmul"
+    assert graph.node_map[projection.inputs[1]].attrs["native_encoding"] == "Q8_0"
 
 
 def test_mtp_kv_sync_imports_only_the_shifted_attention_path(tmp_path):

@@ -114,6 +114,7 @@ class FttDistributionPolicy:
             "nn.moe_route",
             "nn.grouped_matmul",
             "nn.moe_combine",
+            "tensors.quantize",
         })))
 
     def reshard_realization_policy(self) -> DistributedReshardRealizationPolicy:

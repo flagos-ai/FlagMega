@@ -43,6 +43,7 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "ragged_gdn_convolution": "recurrent",
 
     "dense_matmul": "matmul",
+    "quantized_matmul": "matmul",
     "dense_matmul_glu": "matmul",
     "interleaved_projection": "matmul",
     "partitioned_linear": "matmul",

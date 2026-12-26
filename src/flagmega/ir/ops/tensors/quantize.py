@@ -14,6 +14,7 @@ from flagmega.ir.ops.core import (
     variadic_input_parameter,
 )
 from flagmega.ir.types.data_type import DType, data_type
+from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.types.quantized_type import QuantEncoding, QuantizedTensorType, quant_encoding
 from flagmega.ir.types.type_pattern import is_type
 
@@ -77,7 +78,7 @@ class Quantize(OpDefinition):
 
     @classmethod
     def infer_type(cls, inputs, attrs):
-        source = cls.value.type_of(inputs)
+        source = tensor_of(cls.value.type_of(inputs))
         encoding = QuantEncoding.from_data(attrs["encoding"])
         if "logical_width" not in attrs:
             if len(inputs) != 1:
@@ -96,13 +97,13 @@ class Quantize(OpDefinition):
         else:
             block_n, block_k = attrs["scale_block"]
             row_count = source.shape[-2].value
-            scales = inputs[1].type
+            scales = tensor_of(inputs[1].type)
             expected = tensor_type(scales.dtype, (*source.shape[:-2], -(-row_count // block_n), -(-width // block_k)))
             code_width = width // 2 if encoding.name == "nvfp4" else width
             if source.shape[-1].value != code_width or scales.shape != expected.shape:
                 raise IRSchemaError("External quantization scales must match the weight block grid.")
             if len(inputs) == 3 and (
-                encoding.name != "nvfp4" or inputs[2].type.shape != tensor_type(
+                encoding.name != "nvfp4" or tensor_of(inputs[2].type).shape != tensor_type(
                     DType.FLOAT32, (*source.shape[:-2], 1, 1),
                 ).shape
             ):
