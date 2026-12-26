@@ -985,6 +985,13 @@ def anthropic_stop_reason(done_reason: str, has_tool_calls: bool) -> str:
     return "end_turn"
 
 
+def anthropic_usage(input_tokens: int, output_tokens: int, cached_tokens: int = 0) -> dict[str, int]:
+    usage = {"input_tokens": int(input_tokens - cached_tokens), "output_tokens": int(output_tokens)}
+    if cached_tokens:
+        usage["cache_read_input_tokens"] = int(cached_tokens)
+    return usage
+
+
 def anthropic_message_response(
     msg_id: str,
     model: str,
@@ -993,6 +1000,7 @@ def anthropic_message_response(
     done_reason: str,
     input_tokens: int,
     output_tokens: int,
+    cached_tokens: int = 0,
 ) -> dict[str, Any]:
     """Build a complete Anthropic Messages API non-streaming response."""
     blocks: list[dict[str, Any]] = []
@@ -1010,10 +1018,7 @@ def anthropic_message_response(
         "content": blocks,
         "stop_reason": anthropic_stop_reason(done_reason, bool(parsed.tool_calls)),
         "stop_sequence": None,
-        "usage": {
-            "input_tokens": int(input_tokens),
-            "output_tokens": int(output_tokens),
-        },
+        "usage": anthropic_usage(input_tokens, output_tokens, cached_tokens),
     }
 
 
