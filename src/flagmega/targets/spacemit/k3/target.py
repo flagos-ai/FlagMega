@@ -4,11 +4,11 @@
 
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import CodegenError
-from flagmega.targets.ftt.pyftt import PyFttTarget
+from flagmega.targets.core.plugin import ConfiguredTarget
 from flagmega.targets.spacemit.k3.machine import SpacemitK3Machine
 
 
-class SpacemitK3Target(PyFttTarget):
+class SpacemitK3Target(ConfiguredTarget):
     name = "spacemit-k3"
     policy_version = "spacemit-k3-ftt/v1"
     specializes_buckets_before_fusion = True

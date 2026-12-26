@@ -8,11 +8,11 @@ from dataclasses import replace
 
 from flagmega.ir import Placement
 from flagmega.targets.amd.machine import AmdGfx1151Machine
-from flagmega.targets.ftt.options import FttTargetOptions
-from flagmega.targets.ftt.pyftt import PyFttTarget
+from flagmega.targets.core.options import FttTargetOptions
+from flagmega.targets.core.plugin import ConfiguredTarget
 
 
-class AmdGfx1151Target(PyFttTarget):
+class AmdGfx1151Target(ConfiguredTarget):
     name = "amd-gfx1151"
     policy_version = "pyftt-amd-gfx1151/v0"
     codegen_platform = "amd"
@@ -48,10 +48,10 @@ class AmdGfx1151Target(PyFttTarget):
 
     def register_post_decompose_passes(self, registry) -> None:
         super().register_post_decompose_passes(registry)
-        registry.add("FormHyperInject", "form-hyper-inject")
-        registry.add("FormDenseLinear", "form-dense-linear")
-        registry.add("FuseRoutedExpertBanks", "fuse-routed-expert-banks")
-        registry.add("FormHcPre", "form-hc-pre")
+        registry.add("FormHyperInject", self.graph_rewrite("form-hyper-inject"))
+        registry.add("FormDenseLinear", self.graph_rewrite("form-dense-linear"))
+        registry.add("FuseRoutedExpertBanks", self.graph_rewrite("fuse-routed-expert-banks"))
+        registry.add("FormHcPre", self.graph_rewrite("form-hc-pre"))
 
     def with_placement(self, placement: Placement) -> AmdGfx1151Target:
         """Return the same RDNA policy with one explicit block placement."""

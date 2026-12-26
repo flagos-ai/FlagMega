@@ -54,7 +54,7 @@ def distributed_state_graph(*, view_results=False):
             }
             self.function("main", (ids, conv, state, paged), (logits, token, conv_out, state_out, paged))
 
-    return Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    return Graph(dialect="distributed", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": mesh.to_data()}}).build(), mesh
 
 

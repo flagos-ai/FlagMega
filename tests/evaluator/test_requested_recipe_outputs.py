@@ -17,7 +17,7 @@ from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 
 def mixed_recipe_module():
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     large = builder.weight("large", fm.tensor_type("float32", (4, 8)), source="checkpoint", key="large", id="large")
     packed = builder.call("tensors.pack", (large, ), fm.tensor_type(fm.vector_type("float32", 2), (4, 4)),
                           attrs={"lanes": (2, ), "axes": (1, )}, id="packed")

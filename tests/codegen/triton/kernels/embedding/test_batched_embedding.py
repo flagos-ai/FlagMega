@@ -31,7 +31,7 @@ def test_batched_embedding_preserves_token_and_lane_coordinates(tmp_path, rows, 
             output = fm.F.nn.embedding(indices, weight, padding_idx=0)
             self.function("main", (indices, weight), (output, ))
 
-    module = Embedding(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Embedding(dialect="distributed", stage="distribute", entry="main",
                        metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
     compiled = Compiler().compile(module).module
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)

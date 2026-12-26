@@ -37,7 +37,7 @@ def test_structural_projection_does_not_query_whole_tuple_reshards(monkeypatch):
 
     monkeypatch.setitem(namespace, "_reshard_plans", plans)
     build_search_graph(
-        Graph(dialect="high_level", stage="packed", entry="main").build(), fm.Placement((2, 4), "yx", "bb"),
+        Graph(dialect="high_level", stage="plan-layout", entry="main").build(), fm.Placement((2, 4), "yx", "bb"),
         DistributedCandidateProviderRegistry(), FttDistributedReshardRealizationPolicy())
     assert not queries
 
@@ -96,7 +96,7 @@ def test_tuple_field_consumers_request_the_collective_destination_before_reshape
             target = wanted[int(context.source_call.id.removeprefix("consume"))]
             return (DistributedCandidate("consumer", target, (target, ), 0, "test-fixed-consumer"), )
 
-    module = Graph(dialect="high_level", stage="packed", entry="main").build()
+    module = Graph(dialect="high_level", stage="plan-layout", entry="main").build()
     registry = DistributedCandidateProviderRegistry()
     registry.add(Source())
     registry.add(Consumer())
@@ -151,7 +151,7 @@ def test_unavailable_tuple_destination_reshards_only_the_projected_field():
         def _enumerate_candidates(self, context):
             return (DistributedCandidate("consume", target, (target, ), 0, "fixed-consumer-layout"), )
 
-    module = Graph(dialect="high_level", stage="packed", entry="main").build()
+    module = Graph(dialect="high_level", stage="plan-layout", entry="main").build()
     registry = DistributedCandidateProviderRegistry()
     registry.add(Source())
     registry.add(Consumer())

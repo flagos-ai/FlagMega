@@ -54,7 +54,7 @@ def _embedding_module(*, feature_axes):
 
     return Embedding(
         dialect="distributed",
-        stage="frozen_constants",
+        stage="distribute",
         entry="main",
         metadata={
             "auto_distribution": {"placement": PLACEMENT.to_data()},

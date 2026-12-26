@@ -24,7 +24,7 @@ def test_pack_crosses_partial_rope_and_retains_shared_scalar_user(head, rotary, 
             packed = fm.F.tensors.pack(rope, (8, ), axes=(2, ), name="packed")
             self.function("main", (value, cos, sin), (packed, rope) if shared else (packed, ))
 
-    original = Graph(dialect="high_level", stage="vectorized", entry="main").build()
+    original = Graph(dialect="high_level", stage="plan-layout", entry="main").build()
     result = DataflowPass("RoPEPropagation", rope_propagation_rules()).run(original)
     fm.verify_module(result)
     packed = result.node_map["packed"]
@@ -57,6 +57,6 @@ def test_unaligned_rotary_pairs_do_not_satisfy_vector_table_contract():
             packed = fm.F.tensors.pack(rope, 8, axis=-1, name="packed")
             self.function("main", (value, table), (packed, ))
 
-    module = Graph(dialect="high_level", stage="vectorized", entry="main").build()
+    module = Graph(dialect="high_level", stage="plan-layout", entry="main").build()
     result = DataflowPass("RoPEPropagation", rope_propagation_rules()).run(module)
     assert result.node_map["packed"].op == "tensors.pack"

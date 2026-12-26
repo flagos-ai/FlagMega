@@ -121,7 +121,7 @@ def build_artifacts(directory):
             "--stop-after", "selected_tir_variants", "--dump-stages", "none", *compile_args)
     candidates = proposal / "ir" / "final.py"
     command(directory / "verify-proposals.json", "flagmega", "verify", candidates,
-            "--expect-stage", "selected_tir_variants", "--expect-dialect", "high_level", "--json")
+            "--expect-stage", "fuse-regions", "--expect-dialect", "high_level", "--json")
     for tile, stages, suffix in SWEEP:
         name = f"v{tile}-s{stages}"
         path = directory / name
@@ -134,7 +134,7 @@ def build_artifacts(directory):
         command(path / "lower.json", "flagmega", "stage", "lower-tir", "--input", candidates, "--decisions",
                 decisions, "--output", selected, *compile_args)
         command(path / "verify-lowered.json", "flagmega", "verify", selected,
-                "--expect-stage", "selected_tir", "--expect-dialect", "semantic_tir", "--json")
+                "--expect-stage", "lower-tir", "--expect-dialect", "semantic_tir", "--json")
         command(path / "compile.json", "flagmega", "resume", "--input", selected, "--output", artifact,
                 "--emit-executable", "--dump-stages", "none", *compile_args)
         command(path / "verify-artifact.json", "flagmega", "artifact", "verify", artifact, "--json")

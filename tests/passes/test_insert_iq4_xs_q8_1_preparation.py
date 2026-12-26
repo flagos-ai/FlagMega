@@ -9,7 +9,7 @@ from flagmega.passes.graph.quantized.insert_iq4_xs_q8_1_preparation import inser
 def test_existing_fp32_q8_iq4_boundary_is_preserved():
     builder = ir.IRBuilder(
         dialect="high_level",
-        stage="decomposed",
+        stage="rewrite-graph",
         metadata={"tokens_per_call": 1},
     )
     value = builder.var("value", ir.tensor_type("float32", (1, 256)))

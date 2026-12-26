@@ -108,7 +108,7 @@ def test_published_manifest_and_bufferized_tir_selections() -> None:
 
 def test_local_publication_and_text_ir_checkpoints(published_bundle: Path) -> None:
     assert verify_published(published_bundle, expected_best_sha256=PUBLISHED_BEST_SHA256) == []
-    for stage in ("distribution_candidates", "distributed"):
+    for stage in ("distribute", "distributed"):
         checkpoint = published_bundle / "ir" / stage / "final.py"
         companion = checkpoint.with_suffix(".il")
         module = fm.load_module(checkpoint, expected_stage=stage, expected_dialect="high_level")

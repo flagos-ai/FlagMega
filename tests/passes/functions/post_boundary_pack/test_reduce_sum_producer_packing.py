@@ -28,7 +28,7 @@ def graph(lanes, *, scalar_user=False, output_lanes=()):
                 outputs.append(reduction)
             self.function("main", (value, ), tuple(outputs))
 
-    return Graph(dialect="high_level", stage="packed", entry="main").build()
+    return Graph(dialect="high_level", stage="plan-layout", entry="main").build()
 
 
 @pytest.mark.parametrize("lanes", [(8, ), (2, 4)])

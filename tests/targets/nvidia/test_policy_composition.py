@@ -10,10 +10,10 @@ from flagmega.passes.tir.bufferize import FttBufferizationPolicy
 from flagmega.dialects.ftt.rules.promote_packing import FttPackingPolicy
 from flagmega.dialects.ftt.rules.vectorize.policy import FttVectorizationPolicy
 from flagmega.targets import (
-    FttTarget,
+    ConfiguredTarget,
     NvidiaSm90Machine,
     NvidiaSm90Target,
-    PyFttTarget,
+    ConfiguredTarget,
 )
 from flagmega.targets.core.selection import CapabilitySelectionPolicy
 
@@ -21,8 +21,8 @@ from flagmega.targets.core.selection import CapabilitySelectionPolicy
 def test_pyftt_backend_is_a_policy_facade_over_a_machine():
     target = NvidiaSm90Target()
 
-    assert isinstance(target, FttTarget)
-    assert isinstance(target, PyFttTarget)
+    assert isinstance(target, ConfiguredTarget)
+    assert isinstance(target, ConfiguredTarget)
     assert isinstance(target.machine, NvidiaSm90Machine)
     assert isinstance(target.vectorization_policy, FttVectorizationPolicy)
     assert isinstance(target.distribution_policy, FttDistributionPolicy)

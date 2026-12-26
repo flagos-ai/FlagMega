@@ -14,7 +14,7 @@ def _module(input_type, output_dtype):
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             value = self.input("value", input_type, id="value")

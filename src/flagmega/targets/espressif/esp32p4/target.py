@@ -3,11 +3,11 @@
 """ESP32-P4 baseline target and graph policy."""
 
 from flagmega.errors import CodegenError
+from flagmega.targets.core.plugin import ConfiguredTarget
 from flagmega.targets.espressif.esp32p4.machine import EspressifEsp32p4Machine
-from flagmega.targets.ftt.pyftt import PyFttTarget
 
 
-class EspressifEsp32p4Target(PyFttTarget):
+class EspressifEsp32p4Target(ConfiguredTarget):
     name = "espressif-esp32p4"
     policy_version = "espressif-esp32p4-ftt/v1"
 

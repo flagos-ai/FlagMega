@@ -59,7 +59,7 @@ def indexer_module(config, layer, *, state_layer_ids=None, placement=None, reusa
 
     return Graph(
         dialect="distributed" if placement is not None else "high_level",
-        stage="frozen_constants" if placement is not None else "imported", entry="main",
+        stage="distribute" if placement is not None else "imported", entry="main",
         metadata=({"auto_distribution": {"placement": placement.to_data()}} if placement is not None else {})).build()
 
 

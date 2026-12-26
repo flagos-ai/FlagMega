@@ -393,7 +393,7 @@ def test_speculative_prefill_reuses_one_mlp_with_indexed_layers(
 
         output = tmp_path / f"spec-{bucket}"
         cli("compile", "--input", checkpoint, "--bucket", bucket, "--target", "nvidia-sm120",
-            "--placement", "x=1/b", "--stop-after", "fuse-shared-expert-and-inject", "--output", output)
+            "--placement", "x=1/b", "--stop-after", "rewrite-graph", "--output", output)
         boundary = output / "ir" / "final.py"
         cli("verify", boundary, "--expect-stage", "shared_expert_and_inject_fused", "--expect-dialect", "high_level")
         fused = load_module(boundary)

@@ -102,7 +102,7 @@ def _projection(family, heads, width):
 
 def _select(module, candidate, cap=None):
     compiler = Compiler()
-    proposed = compiler.compile(module, stop_after="propose-tir").module
+    proposed = compiler.compile(module, stop_after="fuse-regions").module
     choices = [("tir.projection", candidate)]
     if cap is not None:
         choices.append(("launch.projection", f"{candidate}.maxnreg-{cap}"))

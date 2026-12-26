@@ -157,7 +157,7 @@ def stage_graph(
 
     return Graph(
         dialect="distributed" if placement else "nn",
-        stage="frozen_constants",
+        stage="distribute",
         entry="main",
         metadata={"auto_distribution": {"placement": placement.to_data()}} if placement else {},
     ).build()

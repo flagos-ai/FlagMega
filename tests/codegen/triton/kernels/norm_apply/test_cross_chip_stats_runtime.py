@@ -53,7 +53,7 @@ def cross_chip_norm_module(*, lanes=1, use_mean=False, split_axes=(0, 2), gather
             self.function("main", (source, scale, bias), (result, ))
 
     return Compiler().compile(
-        Graph(dialect="distributed", stage="frozen_constants", entry="main",
+        Graph(dialect="distributed", stage="distribute", entry="main",
               metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()).module
 
 

@@ -18,7 +18,7 @@ def test_pack_moves_before_row_major_split_reshape():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="vectorized", entry="main")
+            super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (1024, )), id="value")
@@ -45,7 +45,7 @@ def test_reshape_moves_before_unpack_when_scalar_stride_maps():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="vectorized", entry="main")
+            super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
         def forward(self):
             value_type = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (8, 16))
@@ -73,7 +73,7 @@ def test_middle_stride_vector_axis_is_conservatively_rejected():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="vectorized", entry="main")
+            super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (1024, )), id="value")

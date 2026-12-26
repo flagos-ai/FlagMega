@@ -5,7 +5,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.targets.cpu.aarch64.target import CpuAarch64Target
-from flagmega.targets.ftt.pyftt import (
+from flagmega.dialects.ftt.rules.decompose_paged_attention import (
     PagedAttentionWork,
     paged_attention_split_plan,
 )

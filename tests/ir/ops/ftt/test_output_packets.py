@@ -21,7 +21,7 @@ def test_packed_projection_widens_into_two_f32_packets(dtype, tmp_path):
             result = fm.F.ftt.packed_matmul(lhs, rhs, none, none, output_data_type="float32", name="result")
             self.function("main", (lhs, rhs), (result, ))
 
-    module = Graph(dialect="ftt", stage="packed", entry="main").build()
+    module = Graph(dialect="ftt", stage="plan-layout", entry="main").build()
     assert module.node_map["result"].type == fm.tensor_type(fm.vector_type("float32", (2, 4)), (1, 2))
     assert fm.load_module(fm.emit_module(module, tmp_path / "packed.py")) == module
     generator = torch.Generator().manual_seed(11)
@@ -50,7 +50,7 @@ def test_vectorized_cast_changes_packet_rank_without_changing_outer_split_units(
             y = fm.F.ftt.vectorized_cast(x, fm.vector_type("float32", (2, 4)), (1, ), name="y")
             self.function("main", (x, ), (y, ))
 
-    module = Graph(dialect="ftt", stage="packed", entry="main").build()
+    module = Graph(dialect="ftt", stage="plan-layout", entry="main").build()
     y = module.node_map["y"].type
     if distributed:
         assert y.axis_policies == value_type.axis_policies

@@ -11,7 +11,7 @@ from flagmega.ir.ops.nn.moe.sparse_experts_down import SparseExpertsDown
 from flagmega.ir.ops.nn.moe.sparse_experts_combine import SparseExpertsCombine
 from flagmega.passes.distributed import DistributedCandidateContext, DistributedCandidateProviderRegistry
 from flagmega.passes.distributed.policy import FttDistributionPolicy
-from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
+from flagmega.targets.core.split_candidates import PyFttDistributedSplitCandidateProvider
 from tests.codegen.triton.kernels.sparse_experts.helpers import build_module, operand_types
 
 

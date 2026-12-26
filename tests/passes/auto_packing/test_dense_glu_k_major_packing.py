@@ -45,7 +45,7 @@ def _dense_glu_module():
 
 
 def test_auto_packing_builds_editable_k_major_constant_graphs_for_dense_glu():
-    packed = Compiler().compile(_dense_glu_module(), stop_after="apply-packing").module
+    packed = Compiler().compile(_dense_glu_module(), stop_after="plan-layout", expose_candidates=False).module
     glu = packed.node_map["glu"]
 
     assert glu.op == "nn.packed_dense_matmul_glu"
@@ -64,7 +64,7 @@ def test_auto_packing_builds_editable_k_major_constant_graphs_for_dense_glu():
 
 def test_k_major_dense_glu_pack_round_trips_and_preserves_evaluation():
     original = _dense_glu_module()
-    packed = Compiler().compile(original, stop_after="apply-packing").module
+    packed = Compiler().compile(original, stop_after="plan-layout", expose_candidates=False).module
     generator = torch.Generator().manual_seed(20260901)
     value = torch.randn((1, 128), generator=generator).to(torch.bfloat16)
     gate = torch.randn((64, 128), generator=generator).to(torch.bfloat16)
@@ -90,7 +90,7 @@ def test_k_major_dense_glu_pack_round_trips_and_preserves_evaluation():
 
 
 def test_dense_glu_k_major_pack_is_shape_derived_without_model_special_cases():
-    packed = Compiler().compile(_dense_glu_module(), stop_after="apply-packing").module
+    packed = Compiler().compile(_dense_glu_module(), stop_after="plan-layout", expose_candidates=False).module
     source = fm.module_source(packed)
 
     assert "qwen" not in source.lower()
@@ -110,7 +110,7 @@ def test_dense_glu_k_major_pack_is_shape_derived_without_model_special_cases():
 
 
 def test_auto_distribution_treats_offline_pack_graph_as_constant_storage():
-    distributed = Compiler().compile(_dense_glu_module(), stop_after="auto-distributed").module
+    distributed = Compiler().compile(_dense_glu_module(), stop_after="distribute", expose_candidates=False).module
     selection = distributed.selection_map["distribution.glu"]
     point = next(point for point in distributed.selection_points if point.id == selection.point_id)
     candidate = next(candidate for candidate in point.candidates if candidate.id == selection.candidate_id)

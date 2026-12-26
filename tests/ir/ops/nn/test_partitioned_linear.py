@@ -34,7 +34,7 @@ def graph(*, k=2048, n=80, parts=4, lanes=(), input_lanes=(), placement=None, k_
             self.function("main", (x, w), (result, ))
 
     return Graph(dialect="distributed" if placement else "high_level",
-                 stage="frozen_constants" if placement else "imported", entry="main",
+                 stage="distribute" if placement else "imported", entry="main",
                  metadata={"auto_distribution": {"placement": placement.to_data()}} if placement else {}).build()
 
 

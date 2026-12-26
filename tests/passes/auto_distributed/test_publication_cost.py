@@ -16,7 +16,7 @@ def _fanout_graph(*, separate=False, reshape=False, boxing=False, invocations=1,
     placement = fm.Placement((4, ), "x", "b")
     tensor = fm.tensor_type("float32", (1, 32))
     broad = fm.DistributedType(tensor, (fm.SBP.broadcast(), fm.SBP.broadcast()), placement)
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value = (builder.weight("value", broad, source="memory", key="value", id="value") if constant else builder.var(
         "value", broad, id="value"))
     first = builder.call("math.silu", (value, ), broad, id="producer0")
@@ -123,7 +123,7 @@ def test_tuple_value_publication_and_stats_reduce_share_source_completion():
             norm = fm.F.nn.norm_apply(value, stats, scale, bias, axis=1, epsilon=1e-6, use_mean=False, name="norm")
             self.function("main", (x, residual, scale, bias), (norm, ))
 
-    module = StatsFanout(dialect="ftt", stage="stats_combined", entry="main").build()
+    module = StatsFanout(dialect="ftt", stage="plan-layout", entry="main").build()
     target = NvidiaSm90Target()
     registry = DistributedCandidateProviderRegistry()
     target.register_auto_distributed_candidate_providers(registry)
@@ -207,7 +207,7 @@ def test_three_qkv_fields_publish_once_through_getitem_and_reshape():
     class QKVFanout(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="packed", entry="main")
+            super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (1, 32)))

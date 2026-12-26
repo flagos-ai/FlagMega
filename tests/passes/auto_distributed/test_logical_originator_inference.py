@@ -15,7 +15,7 @@ from flagmega.passes.distributed.providers.core import TypeInferenceCandidatePro
 
 
 def cast_chain():
-    b = fm.IRBuilder(dialect="ftt", stage="packed")
+    b = fm.IRBuilder(dialect="ftt", stage="plan-layout")
     wide = fm.tensor_type(fm.vector_type("float32", 4), (1, 512))
     narrow = fm.tensor_type(fm.vector_type("bfloat16", 8), (1, 256))
     value = b.var("value", wide, id="value")

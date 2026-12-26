@@ -110,9 +110,9 @@ def compile_graph(**options):
     return compiler.compile(graph(**options)).module
 
 
-@pytest.mark.parametrize('boundary', ['propose-distribution', 'distributed'])
-def test_mesh_chain_consumes_operand_pack_inside_vector_arithmetic(boundary):
-    module = Compiler().compile(graph(), stop_after=boundary).module
+@pytest.mark.parametrize('expose_candidates', [True, False])
+def test_mesh_chain_consumes_operand_pack_inside_vector_arithmetic(expose_candidates):
+    module = Compiler().compile(graph(), stop_after="distribute", expose_candidates=expose_candidates).module
     forbidden = {
         'tensors.pack', 'tensors.slice', 'tensors.slice_to_shape', 'tensors.cast', 'ftt.vectorized_cast',
         'tensors.concat', 'tensors.unpack'
@@ -125,9 +125,9 @@ def test_mesh_chain_consumes_operand_pack_inside_vector_arithmetic(boundary):
         for n in compute)
 
 
-@pytest.mark.parametrize('boundary', ['propose-distribution', 'distributed'])
-def test_ragged_mesh_chain_owns_its_load_and_store_tail_contracts(boundary):
-    module = Compiler().compile(graph(work_size=4103), stop_after=boundary).module
+@pytest.mark.parametrize('expose_candidates', [True, False])
+def test_ragged_mesh_chain_owns_its_load_and_store_tail_contracts(expose_candidates):
+    module = Compiler().compile(graph(work_size=4103), stop_after="distribute", expose_candidates=expose_candidates).module
     forbidden = {
         'tensors.pack', 'tensors.pad', 'tensors.slice', 'tensors.slice_to_shape', 'tensors.cast', 'ftt.vectorized_cast',
         'tensors.concat', 'tensors.unpack'
@@ -141,7 +141,7 @@ def test_ragged_mesh_chain_owns_its_load_and_store_tail_contracts(boundary):
 def test_agent_edits_a_uniform_search_ir_then_reproposes_and_resumes(tmp_path):
     from flagmega.passes.distributed.pass_driver import AutoDistributedPass
     compiler = Compiler()
-    proposal = compiler.compile(graph(annotate=False), stop_after='propose-distribution').module
+    proposal = compiler.compile(graph(annotate=False), stop_after='distribute').module
     assert not any(fm.node_execution_mesh(n) for n in proposal.nodes)
     replacements = {}
     for node in proposal.nodes:

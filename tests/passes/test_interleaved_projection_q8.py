@@ -55,7 +55,7 @@ def test_folds_q8_projection_before_vectorization():
     imported = projection_graph()
     assert imported.node_map["projection"].op == "math.block_scaled_matmul"
     assert interleaved_projection.form_interleaved_projection(imported) is imported
-    decomposed = replace(imported, stage="decomposed")
+    decomposed = replace(imported, stage="rewrite-graph")
     formed = interleaved_projection.form_interleaved_projection(decomposed, allow_q8_fp32=True)
     assert formed.node_map["projection"].op == "nn.interleaved_projection"
     assert not any(node.op == "tensors.slice" for node in formed.nodes)
@@ -70,8 +70,8 @@ def test_folds_q8_projection_before_vectorization():
 
 @pytest.mark.parametrize("heads,width,k", [(7, 11, 768), (17, 128, 2304)])
 def test_interleaved_projection_stage_fuses_without_model_metadata(heads, width, k):
-    decomposed = replace(projection_graph(k, heads, width), stage="decomposed", metadata={})
-    formed = Compiler().run_stage(decomposed, "form-interleaved-projection").module
+    decomposed = replace(projection_graph(k, heads, width), stage="rewrite-graph", metadata={})
+    formed = Compiler().target.graph_rewrite("form-interleaved-projection")(decomposed)
     assert formed.node_map["projection"].op == "nn.interleaved_projection"
     assert not any(node.op == "tensors.slice" for node in formed.nodes)
     inputs = projection_inputs(k, heads * 2 * width)

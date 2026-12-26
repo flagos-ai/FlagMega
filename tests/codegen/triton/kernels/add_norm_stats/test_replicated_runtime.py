@@ -90,7 +90,7 @@ def test_replicated_add_norm_stats_four_ranks(tmp_path, variant, elements, hiera
     module = compiler.compile(
         Graph(
             dialect="distributed",
-            stage="frozen_constants",
+            stage="distribute",
             entry="main",
             metadata={"auto_distribution": {"placement": placement.to_data()}},
         ).build()).module

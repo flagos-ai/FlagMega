@@ -14,7 +14,7 @@ from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 
 def _module(shape=(4, 6, 16), owners=2, *, typed=False, split_axes=None, placement=None, cyclic=False, external=False):
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     dtype = fm.VectorType(fm.DType.BFLOAT16, (8, 2, 8)) if typed else "bfloat16"
     tensor = fm.tensor_type(dtype, shape)
     weight = (builder.var("w", tensor, id="w")
@@ -70,7 +70,7 @@ def _glu_selection_case(*, typed=False, owners=16, external_up=False):
         tensor,
         tuple(fm.SBP.split_contiguous((0, )) if axis == 1 else fm.SBP.broadcast() for axis in range(len(shape))),
         placement)
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     gate = builder.weight("gate", tensor, source="checkpoint", key="gate", id="gate")
     up = (builder.var("up", tensor, id="up")
           if external_up else builder.weight("up", tensor, source="checkpoint", key="up", id="up"))

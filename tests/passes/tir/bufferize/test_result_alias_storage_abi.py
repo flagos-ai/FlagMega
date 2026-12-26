@@ -14,7 +14,7 @@ def test_repeated_function_calls_share_canonical_view_result_abi(axis):
     policies = [fm.SBP.broadcast()] * 2
     policies[axis] = fm.SBP.split_contiguous((0, 1), tensor.shape[axis].fixed_value // 4)
     split = fm.DistributedType(tensor, tuple(policies), placement)
-    b = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    b = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     p = b.var("p", split, id="p")
     temporary = b.call("math.silu", (p, ), split, id="temporary")
     view = b.call("tir.buffer_view", (temporary, ), split, id="view", attrs={"alias_kind": "reshape"})

@@ -33,7 +33,7 @@ def _graph(*, extra_stats_user=False, reduce_op=fm.ReduceOp.SUM, zero_bias=False
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="frozen_constants", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             partial = self.input("partial", partial_type, id="partial")

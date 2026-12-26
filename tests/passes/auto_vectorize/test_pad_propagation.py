@@ -18,7 +18,7 @@ def test_pack_moves_before_lane_aligned_end_pad():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="vectorized", entry="main")
+            super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (2, 8)), id="value")
@@ -44,7 +44,7 @@ def test_pad_moves_before_unpack_when_padding_is_lane_aligned():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="vectorized", entry="main")
+            super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
         def forward(self):
             value_type = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (2, 1))
@@ -71,7 +71,7 @@ def test_non_lane_aligned_pad_is_not_rewritten():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="vectorized", entry="main")
+            super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (2, 15)), id="value")

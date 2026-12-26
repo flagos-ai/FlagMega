@@ -176,7 +176,7 @@ Writes `FILE.py` and its readable companion.
 ## stage
 
 ```sh
-flagmega stage STAGE --input FILE.py --output FILE.py \
+flagmega stage STAGE --input PATH --output PATH \
   [--decisions PLAN.json] [--codegen-backend {triton,cpp}] [compiler options]
 ```
 
@@ -186,6 +186,11 @@ output state. Omitting `--codegen-backend` leaves `codegen_backend` unset (`None
 preserves the target's stage defaults, which may include backend-specific rewrites.
 For example, `nvidia-sm90` can form DSA attention with the backend unset. An explicit
 `--codegen-backend cpp` skips that rewrite on this target.
+
+Most stages read and write Python IR. For `emit-code`, pass a synchronized
+checkpoint and an output directory. Pass `--checkpoint PATH` if readonly weights
+must be packed. For `package`, pass the emitted artifact directory as input.
+Reusing the input directory as output verifies it in place.
 
 ## compile
 
@@ -207,7 +212,7 @@ flagmega compile (--model PATH | --input FILE.py) --output DIR \
 | `--model PATH` | Import and compile in one step. |
 | `--input FILE.py` | Compile an existing checkpoint. |
 | `--checkpoint PATH` | Source weights for materializing rdata when compiling edited IR. |
-| `--stop-after BOUNDARY` | A stage name, group name, or output state. Validated before running. |
+| `--stop-after BOUNDARY` | A macro-stage name or its checkpoint state. Validated before running. |
 | `--emit-executable` | Emit generated kernels; otherwise the artifact is `compiler_ir`. |
 | `--dump-stages all\|none\|STAGE,...` | In an `opt` job, keep all stage boundaries, choose stage names or output states, or disable capture. |
 | `--revision REV` | Passed to the importer. |
@@ -633,8 +638,7 @@ shapes for both SM90 and SM120 on CPU. A generalization failure returns exit cod
 10. The recorded generalization check is unwaivable in both optimization phases.
 
 Executable builds made with `compile`, `resume`, or `replay` in a dispatched job save the
-reached distribution proposal (`distribution_candidates`), auto-distribution output
-(`distributed`), and final `bufferized_tir` IR to `$FLAGMEGA_JOB_DIR/ir/`. These paths use
+reached layout, distribution, fusion and synchronized TIR checkpoints to `$FLAGMEGA_JOB_DIR/ir/`. These paths use
 the [compiler output states](stages.md). The manifest records the artifact digest and each
 boundary's stage, dialect, semantic hash, and relative filenames for `final.py` and its
 `.il` or `.script` companion. Later captures in the same job get their own `ir-*` directory.
@@ -642,7 +646,7 @@ Both `opt loop artifact` and `opt analyze` report the matching manifest when ava
 Capture writes only IR and the evidence manifest.
 
 Use `--dump-stages all` on the build command to include its input and every boundary it
-reaches. Use `--dump-stages auto-distributed,bufferized_tir` to require those two
+reaches. Use `--dump-stages distribute,bufferized_tir` to require those two
 boundaries, or `--dump-stages none` to disable capture. A resumed build can capture its
 starting checkpoint and the stages it runs from there.
 
@@ -697,10 +701,10 @@ flagmega verify imported.py --expect-stage imported --json
 
 # Stop before distribution commits
 flagmega compile --model "$CHECKPOINT" --full-model --bucket decode \
-  --target nvidia-sm120 --stop-after propose-distribution --output "$WORK/candidates"
+  --target nvidia-sm120 --stop-after distribute --output "$WORK/candidates"
 
 # Apply a selection and continue
-flagmega stage auto-distributed --input "$WORK/candidates/ir/final.py" \
+flagmega stage distribute --input "$WORK/candidates/ir/final.py" \
   --target nvidia-sm120 --decisions "$WORK/selection.json" --output "$WORK/distributed.py"
 flagmega resume --input "$WORK/distributed.py" --checkpoint "$CHECKPOINT" \
   --target nvidia-sm120 --emit-executable --output "$WORK/artifact"

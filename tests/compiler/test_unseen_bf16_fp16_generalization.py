@@ -97,9 +97,9 @@ def _decode(dtype, width, *, norm_rope=False, fp32_attention=False):
 def test_sm90_ordinary_rms_norm_rope_reaches_microkernel_selection(tmp_path):
     source = _decode(ir.DType.BFLOAT16, 896, norm_rope=True)
     compiler = Compiler()
-    proposed = compiler.compile(source, stop_after="propose-microkernels").module
+    proposed = compiler.compile(source, stop_after="schedule-kernels").module
     ir.verify_module(proposed)
-    assert proposed.stage == "microkernel_candidates"
+    assert proposed.stage == "schedule-kernels"
     assert proposed.metadata["single_gpu_ordinary_decode"]
     assert any("rms_norm_rope" in candidate.id
                for point in proposed.selection_points for candidate in point.candidates)
@@ -141,7 +141,7 @@ def test_sm90_split_kv_rejects_incompatible_geometry(query_shape):
     source = Decode(dialect="high_level", stage="imported", entry="main",
                     metadata={"scope": "text-decoder", "mode": "decode-1", "tokens_per_call": 1}).build()
     compiler = compiler_for_target(NvidiaSm90Target().with_placement(ir.Placement((1,), "x", "b")))
-    proposed = compiler.compile(source, stop_after="propose-vectorization").module
+    proposed = compiler.compile(source, stop_after="plan-layout").module
     ir.verify_module(proposed)
     assert not proposed.metadata.get("single_gpu_ordinary_decode")
 

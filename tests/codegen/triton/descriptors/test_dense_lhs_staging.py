@@ -67,7 +67,7 @@ def make_module(implementation=STAGED, *, k=6144):
     from flagmega.passes.distributed import solve_search_graph
     from flagmega.passes.distributed.materialize.materializer import distribution_selection_state
 
-    distribution = compiler.compile(ProducedRow().build(), stop_after="propose-distribution").module
+    distribution = compiler.compile(ProducedRow().build(), stop_after="distribute").module
     graph = AutoDistributedPass._build_graph(distribution, compiler.target)
     projection = next(bucket for bucket in graph.buckets
                       if distribution.node_map[bucket.node_id].op == "ftt.packed_matmul")
@@ -77,9 +77,9 @@ def make_module(implementation=STAGED, *, k=6144):
     result = solve_search_graph(graph, fixed_selections={projection.node_id: full_row.id})
     _, records = distribution_selection_state(result, policy=compiler.target.distribution_policy.identity)
     distributed = compiler.run_stage(
-        distribution, "auto-distributed",
+        distribution, "distribute",
         plan=override_plan(distribution, tuple((record.point_id, record.candidate_id) for record in records))).module
-    proposed = compiler.compile(distributed, stop_after="propose-tir").module
+    proposed = compiler.compile(distributed, stop_after="fuse-regions").module
     point = next(point for point in proposed.selection_points if point.id == "tir.projection.vectorized.compute")
     assert implementation in {candidate.id for candidate in point.candidates}
     selected = compiler.run_stage(proposed, "lower-tir", plan=override_plan(proposed,
@@ -216,13 +216,13 @@ def direct_norm_stats_staged_module():
     module = fm.verify_module(
         replace(
             module,
-            stage="tuple_boxing_lowered",
+            stage="distribute",
             nodes=nodes,
             functions=(fm.Function("main", ("lhs", "rhs", "addend"), ("result", )), ),
             metadata={"auto_distribution": {"placement": nodes[0].type.placement.to_data()}},
         ))
     compiler = Compiler()
-    proposed = compiler.run_stage(module, "propose-tir").module
+    proposed = compiler.run_stage(module, "fuse-regions").module
     selected = compiler.run_stage(proposed, "lower-tir", plan=override_plan(proposed, (("tir.result", DONOR), ))).module
     return compiler.compile(selected).module
 

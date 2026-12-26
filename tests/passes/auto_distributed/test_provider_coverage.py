@@ -23,7 +23,7 @@ def _registry(target):
 
 
 def _silu_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value_type = fm.tensor_type("bfloat16", (1, 128))
     value = builder.var("value", value_type, id="value")
     output = builder.call("math.silu", (value, ), value_type, id="output")

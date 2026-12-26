@@ -76,7 +76,7 @@ def _selected_module(*, source_alignment=16):
         shared_workspace_buffers=materialize_shared_workspace_buffers(function, selection),
     )
     function = replace(function, body=fm.T.sequential((dispatch, )))
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_microkernels")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     source = builder.var("source", input_type, id="source")
     weight = builder.weight(
         "fused_weight",

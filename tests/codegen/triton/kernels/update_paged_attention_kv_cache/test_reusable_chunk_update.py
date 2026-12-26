@@ -56,7 +56,7 @@ def test_reusable_chunk_worker_advances_after_all_owner_reads(tmp_path, dag):
                                        effect=fm.effect("read_write", config.ref_type.name), name="second")
             self.function("main", (values, cache, first_layer, second_layer, increment), (fm.F.builtin.tuple(second), ))
 
-    module = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     fm.emit_module(module, tmp_path / "input.py")
 

@@ -4,6 +4,7 @@
 import torch
 
 from flagmega import ir as fm
+from flagmega.passes import AutoVectorizePass
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.passes import DataflowPass
 from flagmega.passes.distributed.policy import lower_vectorization_contracts
@@ -16,7 +17,7 @@ def _module(*, head_dim: int = 16, pack_axis: int = 2):
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="vectorized", entry="main")
+            super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (1, 8, head_dim)), id="value")
@@ -79,7 +80,7 @@ def test_rope_propagation_requires_rotary_extent_divisible_by_pair_times_lane():
 def test_auto_vectorize_registers_rope_rule_and_retains_native_vector_semantics():
     original = _module()
     target = NvidiaSm90Target()
-    vectorized = target.apply_vectorization(original)
+    vectorized = AutoVectorizePass.run(original, target)
     assert vectorized.node_map["output"].op == "ftt.vectorized_rope"
 
     normalized = fm.verify_module(lower_vectorization_contracts(vectorized))

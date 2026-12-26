@@ -11,7 +11,7 @@ from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_fu
 
 
 def _bufferized_schedule_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))
     source = builder.var("source", value_type, id="source")
     output = builder.call(

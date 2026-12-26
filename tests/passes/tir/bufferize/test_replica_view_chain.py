@@ -22,7 +22,7 @@ def test_reshaped_replica_keeps_private_backing_when_block_owners_change(lanes, 
                                            (1, ), 16)), mesh)
     final_type = replace(reshaped_type,
                          axis_policies=(fm.SBP.broadcast(), fm.SBP.broadcast(), fm.SBP.split_contiguous((1, 2), 1)))
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     value = builder.var("value", broadcast, id="value")
     produced = builder.call("tir.kernel", (value, ), broadcast, id="produced")
     first = builder.call("tir.buffer_view", (produced, ), first_type, id="first", attrs={"alias_kind": "sharded_view"})

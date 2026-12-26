@@ -29,7 +29,7 @@ def _fp8_module():
 
 def test_auto_packing_inserts_an_explicit_pack_and_preserves_fp8_semantics(tmp_path):
     module = _fp8_module()
-    packed = Compiler().compile(module, stop_after="apply-packing").module
+    packed = Compiler().compile(module, stop_after="plan-layout", expose_candidates=False).module
     output = packed.node_map["output"]
     packed_weight = packed.node_map[output.inputs[1]]
     assert output.op == "math.packed_block_scaled_matmul"

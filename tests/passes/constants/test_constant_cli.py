@@ -20,7 +20,7 @@ def _frozen_module(op: str):
         constant = builder.call(op, (weight, weight), value_type, id="constant")
     output = builder.call("math.add", (runtime, constant), value_type, id="output")
     builder.function("main", (runtime, ), (output, ))
-    return replace(freeze_constant_islands(builder.build(entry="main")), stage="frozen_constants")
+    return replace(freeze_constant_islands(builder.build(entry="main")), stage="distribute")
 
 
 def test_cli_inspect_and_diff_report_constant_recipes(tmp_path, capsys):

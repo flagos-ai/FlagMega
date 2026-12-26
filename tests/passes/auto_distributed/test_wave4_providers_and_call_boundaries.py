@@ -270,7 +270,7 @@ def _call(builder, op, name, *inputs, **attrs):
 
 
 def _layer_calls(mesh, count, *, tuple_result=False):
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     # Feature-major activations let both projections preserve the token shard.
     tensor = _tensor((4096, 128))
     param = builder.var("activation", tensor, id="activation")
@@ -326,7 +326,7 @@ def test_single_unannotated_call_keeps_single_chip_broadcast():
 
 
 def test_repeated_calls_with_one_tuple_valued_output_have_bounded_abis():
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     tensor = _tensor((128,))
     parameters = tuple(builder.var(f"parameter{i}", tensor) for i in range(7))
     pair = _call(builder, "builtin.tuple", "pair", *parameters[:2])
@@ -348,7 +348,7 @@ def test_repeated_calls_with_one_tuple_valued_output_have_bounded_abis():
 
 
 def test_repeated_call_reshards_a_captured_weight_as_argument_and_return():
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     tensor = _tensor((128,))
     captured = builder.weight("captured", tensor, source="memory", key="captured", id="captured")
     parameter = builder.var("parameter", tensor)

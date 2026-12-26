@@ -41,7 +41,7 @@ def _shared_unary_module():
         fm.T.sequential((dispatch, )),
         fm.T.return_((fm.T.return_binding(fm.T.value_ref("output", value_type), "output"), )),
     )
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_microkernels")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     weight = builder.weight("weight", value_type, source="weights", key="weight", id="weight")
     builder.prim_function(kernel)
     first = builder.call(

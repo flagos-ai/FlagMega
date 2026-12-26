@@ -10,6 +10,7 @@ from dataclasses import replace
 import pytest
 import torch
 from flagmega import ir as fm
+from tests.compiler_host import packing_candidates
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.importer import DirectoryCheckpoint
@@ -24,7 +25,7 @@ from tests.devices import is_nvidia_sm90
 
 
 def compile_packed_projection(compiler, module):
-    proposed = compiler.compile(module, stop_after="propose-packing").module
+    proposed = packing_candidates(compiler, module)
     choices = [(point.id, candidate.id) for point in proposed.selection_points if point.kind == "packing"
                for candidate in point.candidates if candidate.id == "packing.k_major_n8_k16"]
     assert len(choices) == 1

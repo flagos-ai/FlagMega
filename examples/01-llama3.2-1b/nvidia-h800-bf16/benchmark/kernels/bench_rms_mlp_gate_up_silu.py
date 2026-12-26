@@ -88,9 +88,9 @@ def compile_kernel(out_dir, geometry):
     cli("verify", source, "--expect-stage", "constant_parameters_lifted", "--expect-dialect", "high_level")
     if geometry:
         proposal = out_dir / "standalone-proposal"
-        cli("compile", "--input", source, *target, "--stop-after", "propose-tir", "--output", proposal)
+        cli("compile", "--input", source, *target, "--stop-after", "fuse-regions", "--output", proposal)
         selected = proposal / "ir/final.py"
-        cli("verify", selected, "--expect-stage", "selected_tir_variants", "--expect-dialect", "high_level")
+        cli("verify", selected, "--expect-stage", "fuse-regions", "--expect-dialect", "high_level")
         point, = [
             point for point in cli("candidates", selected)["selection_points"] if point["owner"] == "silu_out"
         ]
@@ -101,7 +101,7 @@ def compile_kernel(out_dir, geometry):
         cli("select", selected, "--point", point["id"], "--candidate", candidate,
             "--rationale", "Measure this pipeline geometry against the other verified candidates.", "--output", decision)
         cli("stage", "lower-tir", "--input", selected, "--decisions", decision, *target, "--output", lowered)
-        cli("verify", lowered, "--expect-stage", "selected_tir", "--expect-dialect", "semantic_tir")
+        cli("verify", lowered, "--expect-stage", "lower-tir", "--expect-dialect", "semantic_tir")
         source = lowered
     cli("compile", "--input", source, "--checkpoint", CHECKPOINT, *target, "--emit-executable", "--output", artifact)
     verification = cli("artifact", "verify", artifact)

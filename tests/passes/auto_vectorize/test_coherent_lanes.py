@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from flagmega import ir as fm
+from tests.compiler_host import vectorized_graph
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.selection import override_plan
@@ -34,11 +35,11 @@ def _module():
 def test_default_uses_producer_lanes_through_residual_and_norm(tmp_path):
     original = _module()
     compiler = Compiler()
-    proposal = compiler.compile(original, stop_after="propose-vectorization").module
+    proposal = compiler.compile(original, stop_after="plan-layout").module
     assert proposal.selection_map["vectorization.value"].candidate_id == "vectorization.last_axis.lanes_2_4"
     # Both the default and agent alternatives survive Python edit/resume.
     proposal = fm.load_module(fm.emit_module(proposal, tmp_path / "proposal.py"))
-    vectorized = compiler.compile(proposal, stop_after="apply-vectorization").module
+    vectorized = vectorized_graph(compiler, proposal)
     projection = vectorized.node_map["projection.vectorized.compute"]
     residual = vectorized.node_map["value.vectorized.compute"]
     assert residual.inputs[1] == projection.id
@@ -63,8 +64,8 @@ def test_default_uses_producer_lanes_through_residual_and_norm(tmp_path):
 @pytest.mark.parametrize("candidate", ["vectorization.last_axis", "vectorization.scalar"])
 def test_explicit_agent_choice_remains_authoritative(candidate):
     compiler = Compiler()
-    proposal = compiler.compile(_module(), stop_after="propose-vectorization").module
-    selected = compiler.run_stage(proposal, "apply-vectorization",
+    proposal = compiler.compile(_module(), stop_after="plan-layout").module
+    selected = compiler.run_stage(proposal, "plan-layout",
                                   plan=override_plan(proposal, (("vectorization.value", candidate), ))).module
     assert selected.selection_map["vectorization.value"].candidate_id == candidate
 
@@ -90,5 +91,5 @@ def test_tuple_call_result_and_later_consumer_share_producer_packet_layout():
             self.function("main", (x, w, r), (stats, ))
 
     module = Graph(dialect="high_level", stage="imported", entry="main").build()
-    proposal = Compiler().compile(module, stop_after="propose-vectorization").module
+    proposal = Compiler().compile(module, stop_after="plan-layout").module
     assert proposal.selection_map["vectorization.final_stats"].candidate_id.endswith(".lanes_2_4")

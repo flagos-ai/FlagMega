@@ -48,7 +48,7 @@ def test_frozen_recipes_are_inside_the_function_weights_section(render):
 
 @pytest.mark.parametrize("render", (il_source, script_source))
 def test_distributed_constant_transforms_separate_from_runtime_boxing(render):
-    builder = fm.IRBuilder(dialect="high_level", stage="distributed")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     tensor = fm.tensor_type("float32", (4, ))
     dist = fm.DistributedType(tensor, (fm.SBP.split_contiguous((0, )), ), fm.Placement((2, ), "x", "b"))
     weight = builder.weight("w", tensor, source="missing", key="w", id="w")

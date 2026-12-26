@@ -49,15 +49,13 @@ def test_symbolic_midend(tmp_path, enabled):
     checkpoint = ir.emit_module(source, tmp_path / "imported.py")
     output = tmp_path / "compile"
     _cli("compile", "--input", checkpoint, "--target", "nvidia-sm90", "--output", output,
-         "--work-dir", tmp_path / "stages", "--emit-every-stage", "--stop-after", "lower-transfer-pipeline-regions")
+         "--work-dir", tmp_path / "stages", "--emit-every-stage", "--stop-after", "schedule-sync")
     report = json.loads((tmp_path / "stages" / "stages.json").read_text())
     passes = [entry["name"] for group in report["stages"] for entry in group["passes"]]
-    required = [
-        "AutoVectorize", "AutoPacking", "AutoDistributed", "ProposeTIRCandidates", "LowerSelectedTIR",
-        "Bufferize", "MaterializeExecutionFunctions", "PlanMemorySynchronization", "LowerTransferPipelineRegions",
+    assert passes == [
+        "canonicalize", "refine-buckets", "rewrite-graph", "plan-layout", "distribute",
+        "fuse-regions", "lower-tir", "schedule-kernels", "bufferize", "schedule-sync",
     ]
-    positions = [passes.index(name) for name in required]
-    assert positions == sorted(positions)
     for group in report["stages"]:
         if group["after_checkpoint"] is not None:
             stage = ir.load_module(f'{group["after_checkpoint"]}/main.py')

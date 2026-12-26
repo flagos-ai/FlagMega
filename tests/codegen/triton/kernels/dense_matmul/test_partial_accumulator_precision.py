@@ -38,7 +38,7 @@ def matmul_module(wide):
             result = fm.F.tensors.cast(dense, "bfloat16", name="round") if wide else dense
             self.function("main", (lhs, rhs), (result, ))
 
-    return Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    return Graph(dialect="distributed", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
 
 
@@ -46,7 +46,7 @@ def matmul_module(wide):
 @pytest.mark.parametrize("wide", [False, True])
 @pytest.mark.gpu
 def test_partition_rounding_does_not_erase_cancellation_residue(tmp_path, wide):
-    proposed = Compiler().compile(matmul_module(wide), stop_after="propose-tir").module
+    proposed = Compiler().compile(matmul_module(wide), stop_after="fuse-regions").module
     selected = Compiler().run_stage(
         proposed, "lower-tir",
         plan=override_plan(proposed, (("tir.dot", "tir.dense_matmul.split_k_n_packed_k_major_gemv"), ))).module

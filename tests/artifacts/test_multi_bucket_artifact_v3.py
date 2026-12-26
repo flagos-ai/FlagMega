@@ -173,7 +173,7 @@ def test_bucket_subset_keeps_declaration_order_and_early_boundary():
         source, buckets=(2, "decode"), stop_after="packed",
     )
     assert [bucket.spec.id for bucket in result.buckets] == ["decode", "medium"]
-    assert all(bucket.module.stage == "packed" for bucket in result.buckets)
+    assert all(bucket.module.stage == "plan-layout" for bucket in result.buckets)
     assert result.locked_constant_chip_sbps is None
     assert result.pinned_readonly_plan is None
 

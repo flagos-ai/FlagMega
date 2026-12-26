@@ -32,15 +32,15 @@ def _injection_module():
             result = hyper_inject(streams, value, gate, SimpleNamespace(hc_count=4, hidden_size=2048))
             self.function("main", (streams, value, gate), (result,))
 
-    return Injection(dialect="high_level", stage="dense_routing_formed", entry="main").build()
+    return Injection(dialect="high_level", stage="refine-buckets", entry="main").build()
 
 
 def test_ascend_forms_hyper_inject(tmp_path):
     source = ir.emit_module(_injection_module(), tmp_path / "source.py")
     formed = tmp_path / "formed.py"
-    _cli("verify", source, "--expect-stage", "dense_routing_formed", "--expect-dialect", "high_level")
-    _cli("stage", "form-hyper-inject", "--target", TARGET, "--input", source, "--output", formed)
-    _cli("verify", formed, "--expect-stage", "hyper_inject_formed", "--expect-dialect", "high_level")
+    _cli("verify", source, "--expect-stage", "refine-buckets", "--expect-dialect", "high_level")
+    _cli("stage", "rewrite-graph", "--target", TARGET, "--input", source, "--output", formed)
+    _cli("verify", formed, "--expect-stage", "rewrite-graph", "--expect-dialect", "high_level")
     ops = {node.op for node in ir.load_module(formed).nodes}
     assert "nn.hyper_inject" in ops
     assert not {"tensors.concat", "math.mul", "math.add"} & ops
@@ -103,10 +103,10 @@ def test_c220_hyper_connection_device_parity(tmp_path, tokens, count, width):
             result = f.nn.hyper_inject(streams, value, gate)
             self.function("main", (streams, weight, down, up), (norm, head, gate, value, result))
 
-    module = HyperConnection(dialect="high_level", stage="hc_pre_formed", entry="main").build()
+    module = HyperConnection(dialect="high_level", stage="rewrite-graph", entry="main").build()
     source = ir.emit_module(module, tmp_path / "source.py")
     artifact = tmp_path / "artifact"
-    _cli("verify", source, "--expect-stage", "hc_pre_formed", "--expect-dialect", "high_level")
+    _cli("verify", source, "--expect-stage", "rewrite-graph", "--expect-dialect", "high_level")
     _cli("resume", "--target", TARGET, "--topology", TOPOLOGY, "--input", source, "--emit-executable", "--output", artifact,
          "--dump-stages", "none")
     _cli("verify", artifact / "ir/final.py", "--expect-stage", "bufferized_tir", "--expect-dialect", "bufferized_tir")

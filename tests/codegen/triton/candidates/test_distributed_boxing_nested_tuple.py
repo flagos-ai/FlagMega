@@ -22,12 +22,12 @@ def test_nested_tuple_proposal_has_one_transition_per_tensor_leaf(identity_subtr
     nested = fm.TupleType((tensor, tensor)) if identity_subtree else fm.TupleType((local, local))
     source_type = fm.TupleType((local, nested))
     target_type = fm.TupleType((tensor, fm.TupleType((tensor, tensor))))
-    builder = fm.IRBuilder(dialect="high_level", stage="frozen_constants")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     source = builder.var("source", source_type, id="source")
     result = builder.call("distributed.boxing", (source, ), target_type, id="output", attrs={"new_type": target_type})
     builder.function("main", (source, ), (result, ))
     module = fm.verify_module(builder.build(entry="main"))
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(point for point in proposed.selection_points if point.id == "tir.output")
     candidate = point.candidates[0]
     assert candidate.id == "tir.distributed_boxing.tensor_store"

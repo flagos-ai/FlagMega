@@ -59,7 +59,7 @@ def _checkpoint(num_layers: int) -> MemoryCheckpoint:
 def _tir_candidates():
     return Compiler(CompileOptions(shape_bucket_segment=0)).compile(
         import_qwen3_model(_checkpoint(2)),
-        stop_after="propose-tir",
+        stop_after="fuse-regions",
     ).module
 
 
@@ -68,7 +68,7 @@ def test_packed_dense_projection_is_a_direct_residual_norm_producer():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             lhs = self.input("lhs", fm.tensor_type("bfloat16", (1, 512)), id="lhs")

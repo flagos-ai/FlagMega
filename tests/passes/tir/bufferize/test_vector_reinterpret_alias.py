@@ -8,7 +8,7 @@ from flagmega.ir.bufferization import AliasKind
 def test_vector_reinterpret_view_preserves_the_exact_memspan():
     packed_type = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (2, 4))
     unpacked_type = fm.tensor_type("bfloat16", (2, 32))
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     value = builder.var("value", packed_type, id="value")
     view = builder.call(
         "tir.buffer_view",
@@ -41,7 +41,7 @@ def test_reshape_of_coarser_shard_backing_preserves_bytes():
     output = fm.DistributedType(fm.tensor_type(fm.vector_type('bfloat16', 8), (1, 4, 8)),
                                 (fm.SBP.broadcast(), fm.SBP.split_contiguous((0, )), fm.SBP.split_contiguous(
                                     (1, ))), mesh)
-    builder = fm.IRBuilder(dialect='semantic_tir', stage='packaged_tir')
+    builder = fm.IRBuilder(dialect='semantic_tir', stage='schedule-kernels')
     value = builder.var('value', parent, id='value')
     produced = builder.call('math.silu', (value, ), parent, id='produced')
     view = builder.call('distributed.sharded_view', (produced, ), narrow, id='view', attrs={'new_type': narrow})

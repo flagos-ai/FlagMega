@@ -23,7 +23,7 @@ def _binary_module():
 
 
 def test_auto_packing_does_not_erase_an_unrelated_typed_vector_expression():
-    module = Compiler().compile(_binary_module(), stop_after="apply-packing").module
+    module = Compiler().compile(_binary_module(), stop_after="plan-layout", expose_candidates=False).module
 
     compute = module.node_map["output.vectorized.compute"]
     assert compute.op == "math.vectorized_binary"
@@ -32,7 +32,7 @@ def test_auto_packing_does_not_erase_an_unrelated_typed_vector_expression():
 
 
 def test_auto_distribution_preserves_vector_type_until_explicit_lowering_pass():
-    distributed = Compiler().compile(_binary_module(), stop_after="auto-distributed").module
+    distributed = Compiler().compile(_binary_module(), stop_after="distribute", expose_candidates=False).module
 
     compute = distributed.node_map["output.vectorized.compute"]
     assert compute.op == "math.vectorized_binary"
@@ -40,7 +40,7 @@ def test_auto_distribution_preserves_vector_type_until_explicit_lowering_pass():
     assert compute.type.tensor.dtype == fm.vector_type("bfloat16", (8, ))
     assert isinstance(distributed.node_map["output"].type, fm.DistributedType)
 
-    lowered = Compiler().compile(_binary_module(), stop_after="lower-vectorization-contracts").module
+    lowered = Compiler().compile(_binary_module(), stop_after="fuse-regions").module
     output = lowered.node_map["output"]
     # the reference post-boundary UnpackToBitcast canonicalization keeps the
     # physical vector producer and exposes its scalar result as a storage

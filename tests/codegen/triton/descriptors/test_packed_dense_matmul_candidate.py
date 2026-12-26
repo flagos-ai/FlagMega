@@ -26,7 +26,7 @@ def _packed_projection() -> fm.IRModule:
     )
     return fm.IRModule(
         dialect="distributed",
-        stage="distributed",
+        stage="distribute",
         nodes=(lhs, rhs, result),
         functions=(),
         entry="main",
@@ -76,7 +76,7 @@ def _hybrid_split_packed_projection() -> fm.IRModule:
     )
     return fm.IRModule(
         dialect="distributed",
-        stage="distributed",
+        stage="distribute",
         nodes=(lhs, rhs, result),
         functions=(),
         entry="main",
@@ -84,7 +84,7 @@ def _hybrid_split_packed_projection() -> fm.IRModule:
 
 
 def test_packed_descriptor_pipeline_is_default_for_its_proven_local_contract():
-    proposed = NvidiaSm90Target().propose_tir(_packed_projection())
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_packed_projection(), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert point.default_candidate == ("tir.dense_matmul.packed_tensor_descriptor_smem_pipeline_gemv")
@@ -102,7 +102,7 @@ def test_packed_descriptor_pipeline_is_default_for_its_proven_local_contract():
 
 
 def test_packed_descriptor_pipeline_supports_disjoint_output_and_k_splits():
-    proposed = NvidiaSm90Target().propose_tir(_hybrid_split_packed_projection())
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_hybrid_split_packed_projection(), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert point.default_candidate == ("tir.dense_matmul.split_k_n_packed_tensor_descriptor_smem_pipeline_gemv")
@@ -127,7 +127,7 @@ def test_packed_descriptor_pipeline_supports_disjoint_output_and_k_splits():
 
 
 def test_packed_descriptor_table_pipeline_is_an_explicit_hybrid_candidate():
-    proposed = NvidiaSm90Target().propose_tir(_hybrid_split_packed_projection())
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_hybrid_split_packed_projection(), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
     implementation = ("tir.dense_matmul."
                       "split_k_n_packed_tensor_descriptor_table_smem_pipeline_gemv")
@@ -174,7 +174,7 @@ def test_packed_descriptor_pipeline_requires_complete_n_and_k_tiles():
         entry="main",
     )
 
-    proposed = NvidiaSm90Target().propose_tir(incompatible)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(incompatible, NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert "tir.dense_matmul.packed_tensor_descriptor_smem_pipeline_gemv" not in {
@@ -235,7 +235,7 @@ def test_packed_descriptor_pipeline_rejects_block_cyclic_local_tiles():
         entry="main",
     )
 
-    proposed = NvidiaSm90Target().propose_tir(distributed)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(distributed, NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert point.default_candidate == "tir.dense_matmul.packed_k_major_gemv_tn64_bk256"
@@ -290,7 +290,7 @@ def _chip_split_packed_projection() -> fm.IRModule:
     )
     return fm.IRModule(
         dialect="distributed",
-        stage="distributed",
+        stage="distribute",
         nodes=(lhs, rhs, result),
         functions=(),
         entry="main",
@@ -305,7 +305,7 @@ def test_chip_split_weight_excludes_the_replicating_single_descriptor():
     single form is not applicable and must not be proposed at all.
     """
 
-    proposed = NvidiaSm90Target().propose_tir(_chip_split_packed_projection())
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_chip_split_packed_projection(), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
     descriptor_ids = {
         value.id
@@ -326,7 +326,7 @@ def test_block_only_split_keeps_the_single_descriptor_default():
     extra and stays the default.
     """
 
-    proposed = NvidiaSm90Target().propose_tir(_hybrid_split_packed_projection())
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_hybrid_split_packed_projection(), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert point.default_candidate == ("tir.dense_matmul.split_k_n_packed_tensor_descriptor_smem_pipeline_gemv")

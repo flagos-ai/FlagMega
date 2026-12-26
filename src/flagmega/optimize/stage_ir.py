@@ -20,7 +20,7 @@ from flagmega.ir import IRModule, companion_suffix, emit_module
 from flagmega.stages import get_stage, stage_names
 
 SCHEMA = "flagmega.optimize.stage-ir/v1"
-DEFAULT_STATES = frozenset({"distribution_candidates", "distributed", "bufferized_tir"})
+DEFAULT_STATES = frozenset({"plan-layout", "distribute", "fuse-regions", "bufferized_tir"})
 
 
 class StageEvidence:

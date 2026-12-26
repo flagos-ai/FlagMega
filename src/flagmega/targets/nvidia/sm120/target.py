@@ -9,13 +9,13 @@ from flagmega.abi.formats.iq4_xs_q8_1.contract import FUSED_NORM_OPS as FUSED_OP
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.dialects.quantized.nvfp4.ops.layout import SM120_PROJECTION_TILES as SM120_PROJECTION_TILES
 from flagmega.ir import Placement
+from flagmega.targets.core.plugin import ConfiguredTarget
 from flagmega.targets.core.topology import (
     RTX_5060TI_36SM,
     DeviceTopologyProfile,
     _reconfigure_topology_target,
     resolve_device_topology,
 )
-from flagmega.targets.ftt.pyftt import PyFttTarget
 from flagmega.targets.nvidia.capability import Sm90Capability
 from flagmega.targets.nvidia.machine import NvidiaSm90Machine
 
@@ -63,7 +63,7 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
         return default_tir_backend().catalog("nvidia-sm120", base, self.capability)
 
 
-class NvidiaSm120Target(PyFttTarget):
+class NvidiaSm120Target(ConfiguredTarget):
     name = "nvidia-sm120"
     policy_version = "pyftt-nvidia-sm120/v1"
     codegen_platform = "nvidia"
@@ -153,20 +153,20 @@ class NvidiaSm120Target(PyFttTarget):
     def register_post_decompose_passes(self, registry) -> None:
         super().register_post_decompose_passes(registry)
         if self.enable_iq4_q8_preparation:
-            registry.add("InsertIQ4Q8Preparation", "insert-iq4-q8-preparation")
+            registry.add("InsertIQ4Q8Preparation", self.graph_rewrite("insert-iq4-q8-preparation"))
 
         if self.fp32_residual_fusions:
-            registry.add("FormHyperInject", "form-hyper-inject")
-            registry.add("FormDsaAttention", "form-dsa-attention")
-            registry.add("FormHcPre", "form-hc-pre")
-            registry.add("FuseSharedExpertAndInject", "fuse-shared-expert-and-inject")
+            registry.add("FormHyperInject", self.graph_rewrite("form-hyper-inject"))
+            registry.add("FormDsaAttention", self.graph_rewrite("form-dsa-attention"))
+            registry.add("FormHcPre", self.graph_rewrite("form-hc-pre"))
+            registry.add("FuseSharedExpertAndInject", self.graph_rewrite("fuse-shared-expert-and-inject"))
 
     def form_dsa_attention(self, module):
         from flagmega.passes.graph.attention.form_dsa_attention import form_dsa_attention_blocks
 
         return form_dsa_attention_blocks(module, batched_query=True) if self.fp32_residual_fusions else module
 
-    def lower_to_tir(self, module):
+    def prepare_tir_lowering(self, module):
         if module.metadata.get("sm120_bf16_residual_rounding") and not self.symbolic_prefill:
             from flagmega.ir import verify_module
 
@@ -185,7 +185,7 @@ class NvidiaSm120Target(PyFttTarget):
             )
 
             module = schedule_routed_experts_before_shared(module)
-        return super().lower_to_tir(module)
+        return module
 
     def fuse_shared_expert_and_inject(self, module):
         from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
@@ -225,15 +225,7 @@ class NvidiaSm120Target(PyFttTarget):
             module = bound_prefill_taps(module, MAX_SPECULATIVE_TAP_WINDOW)
         return module
 
-    def register_pre_vectorize_passes(self, registry) -> None:
-        super().register_pre_vectorize_passes(registry)
-        if self.codegen_backend == "triton":
-            registry.add("AutoVectorize", "propose-vectorization")
 
-    def register_post_auto_distributed_passes(self, registry) -> None:
-        super().register_post_auto_distributed_passes(registry)
-        if self.implementation_catalog() is not None:
-            registry.add("ConstantCSE", "constant-cse")
 
     def prepare_pre_vectorize(self, module):
         if self.codegen_backend == "triton":

@@ -29,7 +29,7 @@ def _routing_graph(projection, normalize, *, expose=None, largest=True, rows=1, 
             extras = {"logits": logits, "softmax": softmax, "scores": scores, "sum": total, "top": top}
             self.function("main", (act, weight), (values, indices, *((extras[expose],) if expose else ())))
 
-    return Graph(dialect="high_level", stage="decomposed", entry="main").build()
+    return Graph(dialect="high_level", stage="rewrite-graph", entry="main").build()
 
 
 @pytest.mark.parametrize("projection,expected", [("matmul", "math.matmul"), ("recover", "math.matmul"), ("cast", "tensors.reshape")])

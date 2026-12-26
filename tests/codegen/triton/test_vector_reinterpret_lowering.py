@@ -20,7 +20,7 @@ class _ViewLoweringTarget(NvidiaSm90Target):
 
 
 def _unpack_module(*, axis):
-    builder = fm.IRBuilder(dialect="high_level", stage="selected_tir_variants")
+    builder = fm.IRBuilder(dialect="high_level", stage="fuse-regions")
     packed_type = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (2, 4))
     value = builder.var("value", packed_type, id="value")
     unpacked_type = fm.tensor_type("bfloat16", (2, 32)) if axis == 1 else (fm.tensor_type("bfloat16", (16, 4)))
@@ -42,7 +42,7 @@ def _bitcast_module():
         def __init__(self):
             super().__init__(
                 dialect="high_level",
-                stage="selected_tir_variants",
+                stage="fuse-regions",
                 entry="main",
             )
 

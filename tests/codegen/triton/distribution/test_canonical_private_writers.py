@@ -74,7 +74,7 @@ def test_canonical_private_copies_are_read_by_each_physical_owner(tmp_path):
             result = fm.F.distributed.force_boxing(second, kind)
             self.function("main", (x, ), (result, ))
 
-    source = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    source = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
     compiler = Compiler(CompileOptions(placement=mesh))
     base = compiler.target

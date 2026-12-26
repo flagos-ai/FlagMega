@@ -7,12 +7,12 @@ from dataclasses import replace
 from flagmega.ir import ExecutionMesh, Placement
 from flagmega.ir.schemas.execution_mesh import node_execution_mesh
 from flagmega.targets.ascend import Ascend910Capability, Ascend910Machine
+from flagmega.targets.core.options import FttTargetOptions
+from flagmega.targets.core.plugin import ConfiguredTarget
 from flagmega.targets.core.topology import DeviceTopologyProfile, _reconfigure_topology_target
-from flagmega.targets.ftt.options import FttTargetOptions
-from flagmega.targets.ftt.pyftt import PyFttTarget
 
 
-class Ascend910Target(PyFttTarget):
+class Ascend910Target(ConfiguredTarget):
     name = "ascend-910"
     policy_version = "pyftt-ascend-910/v1"
     codegen_platform = "ascend"
@@ -52,11 +52,7 @@ class Ascend910Target(PyFttTarget):
         )
         return replace(module, nodes=nodes)
 
-    def propose_distribution(self, module, **options):
-        return super().propose_distribution(self._ordinary_domains(module), **options)
-
-    def auto_distribute(self, module, **options):
-        return super().auto_distribute(self._ordinary_domains(module), **options)
+    prepare_distribution_search = _ordinary_domains
 
     def form_dsa_attention(self, module):
         from flagmega.passes.graph.attention.form_dsa_attention import form_dsa_attention_blocks
@@ -79,13 +75,13 @@ class Ascend910Target(PyFttTarget):
     def register_post_decompose_passes(self, registry) -> None:
         if getattr(self, "codegen_backend", None) not in (None, "triton"):
             return
-        registry.add("FormHyperInject", "form-hyper-inject")
-        registry.add("FormDsaAttention", "form-dsa-attention")
-        registry.add("FormInterleavedProjection", "form-interleaved-projection")
-        registry.add("FormDenseLinear", "form-dense-linear")
-        registry.add("FuseRoutedExpertBanks", "fuse-routed-expert-banks")
-        registry.add("FormHcPre", "form-hc-pre")
-        registry.add("FuseSharedExpertAndInject", "fuse-shared-expert-and-inject")
+        registry.add("FormHyperInject", self.graph_rewrite("form-hyper-inject"))
+        registry.add("FormDsaAttention", self.graph_rewrite("form-dsa-attention"))
+        registry.add("FormInterleavedProjection", self.graph_rewrite("form-interleaved-projection"))
+        registry.add("FormDenseLinear", self.graph_rewrite("form-dense-linear"))
+        registry.add("FuseRoutedExpertBanks", self.graph_rewrite("fuse-routed-expert-banks"))
+        registry.add("FormHcPre", self.graph_rewrite("form-hc-pre"))
+        registry.add("FuseSharedExpertAndInject", self.graph_rewrite("fuse-shared-expert-and-inject"))
 
 
     def fuse_shared_expert_and_inject(self, module):

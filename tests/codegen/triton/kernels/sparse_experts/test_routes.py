@@ -36,7 +36,7 @@ def route_module(*, mesh=(2, 2, 2), cyclic=True, exported=False):
             result = fm.F.distributed.boxing(result, result.type.tensor, name="result")
             self.function("main", inputs, (result, ))
 
-    module = Graph(dialect="nn", stage="frozen_constants", entry="main",
+    module = Graph(dialect="nn", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     module = decompose_complex_ops(module)
     if exported:
@@ -92,7 +92,7 @@ def test_standalone_route_stages_with_cyclic_owners(tmp_path, definition, packed
             result = fm.F.distributed.boxing(result, result.type.tensor)
             self.function("main", inputs, (result, ))
 
-    module = Graph(dialect="nn", stage="frozen_constants", entry="main",
+    module = Graph(dialect="nn", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     output, expected, _ = execute_and_reference(module, tmp_path, torch)
     torch.testing.assert_close(output, expected, rtol=0, atol=0)

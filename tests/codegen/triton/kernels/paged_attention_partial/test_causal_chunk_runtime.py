@@ -39,7 +39,7 @@ def chunk_attention(config, tokens, layout, token_split, local_input, *, query_h
             result = fm.F.builtin.tuple(fm.F.distributed.force_boxing(output, tensor))
             self.function("main", (value, state), (result, ))
 
-    return Attention(dialect="distributed", stage="frozen_constants", entry="main",
+    return Attention(dialect="distributed", stage="distribute", entry="main",
                      metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
 
 

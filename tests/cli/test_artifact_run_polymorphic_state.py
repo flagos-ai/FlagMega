@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from flagmega.hosting.commands import artifacts as commands
 from flagmega import cli
 from flagmega.runtime.memory.host_staging import GeneratedHostStagedDecodeModule
 from flagmega.runtime.core.module import (
@@ -30,7 +31,7 @@ def test_cli_delegates_stateful_steps(monkeypatch, tmp_path, capsys, values, ste
         run_cli_steps=run_cli_steps, ir_module=SimpleNamespace(semantic_hash="test"),
         prepare_count=1, resource_report={}, close=lambda **kw: closed.append(kw),
     )
-    monkeypatch.setattr(cli, "load_runtime", lambda *a, **kw: runtime)
+    monkeypatch.setattr(commands, "load_runtime", lambda *a, **kw: runtime)
     output = tmp_path / "output.pt"
     args = ["artifact", "run", "stub", "--output", str(output), "--device", "cpu", "--steps", str(steps), "--json"]
     for index, value in enumerate(values):
@@ -54,7 +55,7 @@ def test_cli_rejects_stateful_runtime_without_cli_steps(monkeypatch, tmp_path, c
     source = tmp_path / "input.pt"
     torch.save(torch.tensor(4), source)
     runtime = SimpleNamespace(create_state=lambda: None, close=lambda **kw: None)
-    monkeypatch.setattr(cli, "load_runtime", lambda *a, **kw: runtime)
+    monkeypatch.setattr(commands, "load_runtime", lambda *a, **kw: runtime)
     args = ["artifact", "run", "stub", "--input", str(source), "--output",
             str(tmp_path / "output.pt"), "--device", "cpu", "--json"]
 

@@ -4,6 +4,7 @@
 import pytest
 
 from flagmega import ir as fm
+from tests.compiler_host import memory_placed_tir
 from flagmega.compiler import Compiler
 from flagmega.errors import IRVerificationError, StageError
 from flagmega.ir.serde.printer import script_source
@@ -52,7 +53,7 @@ def test_fast_compilation_never_invokes_sat_allocator(monkeypatch):
 
 @pytest.mark.parametrize("level", ["fast", "optimized"])
 def test_level_roundtrip_and_resume_requires_pre_bufferize_boundary(tmp_path, level):
-    original = Compiler().compile(graph(), stop_after="plan-function-memory").module
+    original = memory_placed_tir(Compiler(), graph())
     result = Compiler(CompileOptions(bufferize_opt_level=level)).compile(original).module
     plan = fm.verify_buffer_plan(result)
     assert plan.optimization_level == level

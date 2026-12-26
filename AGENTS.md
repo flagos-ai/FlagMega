@@ -68,11 +68,11 @@ flagmega artifact run "$WORK/artifact" --input input.pt --device cuda:0 --output
 
 # Stop, decide, resume
 flagmega compile --model "$CHECKPOINT" --full-model --bucket decode \
-  --target "$TARGET" --stop-after propose-distribution --output "$WORK/candidates"
+  --target "$TARGET" --stop-after distribute --output "$WORK/candidates"
 flagmega candidates "$WORK/candidates/ir/final.py"
 flagmega select "$WORK/candidates/ir/final.py" --point "$POINT" --candidate "$CAND" \
   --rationale "<measured reason>" --output "$WORK/selection.json"
-flagmega stage auto-distributed --input "$WORK/candidates/ir/final.py" \
+flagmega stage distribute --input "$WORK/candidates/ir/final.py" \
   --target "$TARGET" --decisions "$WORK/selection.json" --output "$WORK/distributed.py"
 flagmega resume --input "$WORK/distributed.py" --checkpoint "$CHECKPOINT" \
   --target "$TARGET" --emit-executable --output "$WORK/artifact"

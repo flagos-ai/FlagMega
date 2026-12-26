@@ -40,10 +40,10 @@ def _vectorized_reusable_matmul() -> fm.IRModule:
     builder.function("main", (value, weight), (result, ))
 
     compiler = Compiler()
-    proposed = compiler.compile(builder.build(entry="main"), stop_after="propose-vectorization").module
+    proposed = compiler.compile(builder.build(entry="main"), stop_after="plan-layout").module
     return compiler.run_stage(
         proposed,
-        "apply-vectorization",
+        "plan-layout",
         plan=override_plan(
             proposed,
             (("vectorization.projection", "vectorization.matmul.n"), ),

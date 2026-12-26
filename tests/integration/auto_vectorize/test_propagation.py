@@ -4,6 +4,7 @@
 import torch
 
 from flagmega import ir as fm
+from tests.compiler_host import vectorized_graph
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 
@@ -23,7 +24,7 @@ def test_pack_unpack_boundaries_are_eliminated_between_vectorized_ops():
             self.function("main", (lhs, rhs), (output, ))
 
     module = Graph().build()
-    vectorized = Compiler().compile(module, stop_after="apply-vectorization").module
+    vectorized = vectorized_graph(Compiler(), module)
     assert sum(node.op == "tensors.pack" for node in vectorized.nodes) == 0
     assert sum(node.op == "tensors.unpack" for node in vectorized.nodes) == 1
     assert {node.op for node in vectorized.nodes}.issuperset({"math.vectorized_binary", "math.vectorized_unary"})

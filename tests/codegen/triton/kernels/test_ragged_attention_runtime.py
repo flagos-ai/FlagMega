@@ -131,11 +131,11 @@ def test_singleton_constant_gather_folds(tmp_path):
     source = SingletonGather(dialect="high_level", stage="imported", entry="main").build()
     checkpoint = ir.emit_module(source, tmp_path / "imported.py")
     cli("verify", checkpoint, "--expect-stage", "imported", "--expect-dialect", "high_level")
-    decomposed = tmp_path / "decomposed"
+    decomposed = tmp_path / "rewrite-graph"
     cli("compile", "--input", checkpoint, "--target", "nvidia-sm120",
-        "--stop-after", "decompose-gdn", "--output", decomposed)
+        "--stop-after", "rewrite-graph", "--output", decomposed)
     final = decomposed / "ir" / "final.py"
-    cli("verify", final, "--expect-stage", "decomposed", "--expect-dialect", "high_level")
+    cli("verify", final, "--expect-stage", "rewrite-graph", "--expect-dialect", "high_level")
     module = ir.load_module(final)
     assert not any(node.op == "tensors.gather" for node in module.nodes)
     function = module.function_map[module.entry]

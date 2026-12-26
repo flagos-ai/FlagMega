@@ -27,7 +27,7 @@ def test_explicit_empty_tir_alias_contract_never_queries_semantic_registry():
         body=fm.Sequential((dispatch, )),
         results=fm.Return((fm.ReturnBinding(fm.ValueRef("result", tensor), "result"), )),
     )
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     input_value = builder.var("input", tensor, id="input")
     result = builder.call(
         "tir.call",

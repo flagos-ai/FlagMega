@@ -8,6 +8,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
+from flagmega.passes.core.macro_lowering import finalize_distributed_layouts
 
 
 def _module(*, return_stats=False, bind_stats=False):
@@ -22,7 +23,7 @@ def _module(*, return_stats=False, bind_stats=False):
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="nn", stage="qkv_combine_lowered", entry="main")
+            super().__init__(dialect="nn", stage="distribute", entry="main")
 
         def forward(self):
             producer_input = self.input("producer_input", producer_type, id="producer_input")
@@ -73,7 +74,7 @@ def _module(*, return_stats=False, bind_stats=False):
 @pytest.mark.parametrize("bind_stats", [False, True])
 def test_new_boundary_boxing_is_sunk_before_tir_lowering(bind_stats):
     module, partial, _ = _module(bind_stats=bind_stats)
-    result = Compiler().compile(module, stop_after="lower-vectorization-contracts").module
+    result = finalize_distributed_layouts(module, Compiler().target)
 
     layer = result.function_map[str(result.node_map["first"].attrs["callee"])]
     assert result.node_map[layer.parameters[1]].type == partial
@@ -87,6 +88,6 @@ def test_new_boundary_boxing_is_sunk_before_tir_lowering(bind_stats):
 
 def test_stats_return_is_an_additional_use_and_keeps_materialized_abi():
     module, _, materialized = _module(return_stats=True)
-    result = Compiler().compile(module, stop_after="lower-vectorization-contracts").module
+    result = finalize_distributed_layouts(module, Compiler().target)
     layer = result.function_map[str(result.node_map["first"].attrs["callee"])]
     assert result.node_map[layer.parameters[1]].type == materialized

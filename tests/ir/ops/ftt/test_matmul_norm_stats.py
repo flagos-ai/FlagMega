@@ -56,7 +56,7 @@ def test_inference_materializes_distributed_matmul_partial_before_stats():
 class _Module(fm.Module):
 
     def __init__(self):
-        super().__init__(dialect="ftt", stage="distributed", entry="main")
+        super().__init__(dialect="ftt", stage="distribute", entry="main")
 
     def forward(self):
         lhs = self.input("lhs", fm.tensor_type("float32", (2, 8)), id="lhs")
@@ -91,7 +91,7 @@ def test_evaluator_returns_matmul_residual_and_stats_without_side_channel():
 class _PackedModule(fm.Module):
 
     def __init__(self, *, wide=False):
-        super().__init__(dialect="ftt", stage="distributed", entry="main")
+        super().__init__(dialect="ftt", stage="distribute", entry="main")
         self.wide = wide
 
     def forward(self):

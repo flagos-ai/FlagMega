@@ -101,7 +101,7 @@ def test_form_token_rows_pass_fuses_valid_gate_dot_and_rejects_unaligned():
                 gate = fm.F.math.sigmoid(total, name="gate")
                 self.function("main", (x, w, q_w, q_s), (proj, gate))
 
-        return M(dialect="high_level", stage="decomposed", entry="main").build()
+        return M(dialect="high_level", stage="rewrite-graph", entry="main").build()
 
     fused = form_token_rows(_build_gate_dot(256))
     assert any(node.op == "nn.gate_dot_rows" for node in fused.nodes)
@@ -121,7 +121,7 @@ def test_form_token_rows_pass_fuses_valid_gate_dot_and_rejects_unaligned():
             gate = fm.F.math.sigmoid(total, name="gate")
             self.function("main", (x, w), (gate,))
 
-    unaligned = form_token_rows(UnalignedWidth(dialect="high_level", stage="decomposed", entry="main").build())
+    unaligned = form_token_rows(UnalignedWidth(dialect="high_level", stage="rewrite-graph", entry="main").build())
     assert not any(node.op == "nn.gate_dot_rows" for node in unaligned.nodes)
 
 

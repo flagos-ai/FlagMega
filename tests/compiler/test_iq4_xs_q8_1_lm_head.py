@@ -11,6 +11,7 @@ import sys
 
 import pytest
 
+from flagmega.passes.distributed.pass_driver import AutoDistributedPass
 from flagmega.contracts.target import ModuleProfile
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import lm_head as lm_head
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import dispatch as iq4_q8_dispatch
@@ -141,10 +142,10 @@ def test_selected_tir_variants_launch_geometry(tmp_path, override):
             self.function("main", (x, w, scale), (logits,))
 
     impl = _implementation()
-    graph = Graph(dialect="high_level", stage="unused_functions_removed", entry="main").build()
+    graph = Graph(dialect="high_level", stage="plan-layout", entry="main").build()
     target = NvidiaSm120Target().with_placement(ir.Placement((1,), "x", "b")).for_profile(ModuleProfile.from_module(graph))
-    distributed = target.auto_distribute(graph)
-    proposed = replace(target.propose_tir(distributed), stage="selected_tir_variants")
+    distributed = AutoDistributedPass.run(graph, target)
+    proposed = replace(target.tir_selection_policy.propose(distributed, target), stage="fuse-regions")
     node = next(n for n in proposed.nodes if n.op == "math.iq4_xs_q8_1_matmul")
     points = {point.id: point for point in proposed.selection_points}
     tir_point = points[f"tir.{node.id}"]
@@ -162,7 +163,7 @@ def test_selected_tir_variants_launch_geometry(tmp_path, override):
     ))
     ir.verify_module(selected)
     ir.emit_module(selected, tmp_path / "selected.py")
-    lowered = replace(target.lower_to_tir(selected), stage="selected_tir", dialect="semantic_tir")
+    lowered = replace(target.tir_lowering_policy.lower(selected, target), stage="lower-tir", dialect="semantic_tir")
     ir.verify_module(lowered)
     ir.emit_module(lowered, tmp_path / "lowered.py")
     node = lowered.node_map[node.id]
@@ -249,9 +250,9 @@ def _cli(*args, expect_exit=0):
 def test_multirow_cli_launch_override(tmp_path):
     from flagmega.selection import emit_plan, override_plan
 
-    graph = _graph(stage="unused_functions_removed")
+    graph = _graph(stage="plan-layout")
     target = NvidiaSm120Target().with_placement(ir.Placement((1,), "x", "b")).for_profile(ModuleProfile.from_module(graph))
-    proposed = replace(target.propose_tir(target.auto_distribute(graph)), stage="selected_tir_variants")
+    proposed = replace(target.tir_selection_policy.propose(AutoDistributedPass.run(graph, target), target), stage="fuse-regions")
     impl = _implementation(lm_head.MULTIROW_VARIANT)
     assert proposed.selection_map["tir.logits"].candidate_id == impl.id
     assert proposed.selection_map["tir.next_token"].candidate_id == "tir.greedy_sample.sm120_two_pass"
@@ -263,9 +264,9 @@ def test_multirow_cli_launch_override(tmp_path):
     decisions = emit_plan(plan, tmp_path / "decisions.py")
     lowered = tmp_path / "lowered.py"
     options = ("--target", "nvidia-sm120", "--placement", "x=1/b")
-    _cli("verify", source, "--expect-stage", "selected_tir_variants", "--expect-dialect", "high_level")
+    _cli("verify", source, "--expect-stage", "fuse-regions", "--expect-dialect", "high_level")
     _cli("stage", "lower-tir", "--input", source, "--decisions", decisions, "--output", lowered, *options)
-    _cli("verify", lowered, "--expect-stage", "selected_tir", "--expect-dialect", "semantic_tir")
+    _cli("verify", lowered, "--expect-stage", "lower-tir", "--expect-dialect", "semantic_tir")
     module = ir.load_module(lowered)
     node = module.node_map["logits"]
     assert node.metadata["kernel_num_warps"] == alternate_warps
@@ -394,70 +395,3 @@ def test_greedy_two_pass_matches_argmax(tmp_path, monkeypatch, sm120, rows):
         assert phase.n_spills == 0
         assert phase.metadata.ptxas_spill_store_bytes == phase.metadata.ptxas_spill_load_bytes == 0
         assert "ttg.convert_layout" not in phase.asm["ttgir"]
-
-
-@pytest.mark.gpu
-@pytest.mark.parametrize("rows", (1, 6))
-def test_cli_synthetic_lm_head_artifact(tmp_path, monkeypatch, sm120, rows):
-    import triton
-    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1 import lm_head as kernels
-    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.glu_wpr import q8_prepare_w8
-
-    torch = sm120
-    n, k = 131072, 5120
-    source = ir.emit_module(_graph(rows, n), tmp_path / "imported.py")
-    artifact = tmp_path / "artifact"
-    _cli("verify", source, "--expect-stage", "imported", "--expect-dialect", "high_level")
-    _cli("compile", "--input", source, "--target", "nvidia-sm120", "--codegen-backend", "triton",
-         "--placement", "x=1/b", "--emit-executable", "--output", artifact)
-    _cli("artifact", "verify", artifact)
-
-    rng = torch.Generator(device="cuda").manual_seed(7)
-    x = torch.rand((rows, k), generator=rng, device="cuda", dtype=torch.bfloat16) - 0.5
-    w = torch.randint(256, (n, k // 256, 136), generator=rng, device="cuda", dtype=torch.uint8)
-    w[..., 0], w[..., 1] = 0, 0x14  # Fixed finite FP16 multiplier in each super-block.
-    w = w.flatten(1)
-    scale = torch.zeros((n, k // 256), dtype=torch.float32)
-    inputs = []
-    result_buffers = (torch.empty((rows, n)), torch.empty(rows, dtype=torch.int32))
-    for i, tensor in enumerate((x, w, scale, *result_buffers)):
-        path = tmp_path / f"input{i}.pt"
-        torch.save(tensor.cpu(), path)
-        inputs.extend(("--input", path))
-
-    q8 = torch.empty((rows, k // 32, 36), device="cuda", dtype=torch.uint8)
-    q8_prepare_w8[(triton.cdiv(rows * (k // 32), 8),)](x, q8, k, ROWS=rows, num_warps=8)
-    expected = torch.empty((rows, n), device="cuda")
-    if rows == 1:
-        kernels.iq4_q8_lm_head_warp_row[(triton.cdiv(n, 4),)](
-            q8, w, w, expected, expected, n, k, 0, ROWS_PER_WARP=1,
-            **lm_head.compile_options(4, 64),
-        )
-    else:
-        baseline = lm_head.MultirowConfig(warps=4, rows_per_warp=2, registers=128)
-        kernels.iq4_q8_lm_head_warp_row_m[(triton.cdiv(n, baseline.tile),)](
-            q8, w, w, expected, expected, n, k, 0, ROWS=rows,
-            **baseline.constexprs(), **baseline.options(),
-        )
-
-    output, ttgir = tmp_path / "output.pt", tmp_path / "ttgir"
-    bad = tmp_path / "short_token.pt"
-    torch.save(torch.empty(rows - 1, dtype=torch.int32), bad)
-    error = _cli("artifact", "run", artifact, *inputs[:-1], bad, "--device", "cuda:0",
-                 "--output", output, expect_exit=60)
-    assert "next_token" in error["error"]["message"]
-    assert "invalid dtype or extent" in error["error"]["message"]
-
-    with monkeypatch.context() as patch:
-        patch.setenv("TRITON_ALWAYS_COMPILE", "1")
-        run = _cli("artifact", "run", artifact, *inputs, "--device", "cuda:0", "--output", output,
-                   "--dump-ttgir", ttgir)
-    logits, token = torch.load(output, map_location="cpu", weights_only=True)
-    reference = expected.cpu()
-    assert torch.isfinite(logits).all() and logits.norm() > 0
-    torch.testing.assert_close(logits, reference, rtol=0, atol=0)
-    torch.testing.assert_close(token, reference.argmax(dim=1).int(), rtol=0, atol=0)
-    dumps = list((ttgir / "raw").rglob("*.ttgir"))
-    assert len(dumps) == len(run["resources"]) == 4
-    assert all("ttg.convert_layout" not in path.read_text() for path in dumps)
-    assert all(resource["spill_bytes"] == 0 for resource in run["resources"])

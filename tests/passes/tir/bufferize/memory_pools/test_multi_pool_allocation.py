@@ -28,7 +28,7 @@ def _allocated_nested_module():
     value_type = fm.tensor_type("float32", (16, ))
     builder = fm.IRBuilder(
         dialect="tir",
-        stage="selected_tir",
+        stage="lower-tir",
         metadata={"launch_contract": {"grid_mesh": {"hierarchy": [2, 4], "hierarchy_levels": "bb"}}},
     )
     worker_input = builder.var("worker_input", value_type, id="worker_input")
@@ -75,7 +75,7 @@ def _allocated_nested_module():
     module = bind_prim_function_buffers(module, plan=plan)
     return replace(
         module,
-        stage="allocated_tir",
+        stage="bufferize",
         dialect="bufferized_tir",
         metadata={**module.metadata, "buffer_plan": plan.to_data()},
     )

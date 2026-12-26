@@ -35,9 +35,9 @@ def test_compute_tiles_are_independent_of_packing_atoms_and_support_tail_masks(n
             "selected_vectorization": "vectorization.matmul.n", "selected_vector_axes": (1, ), "selected_vector_lanes":
             (8, )
         })
-    module = fm.IRModule(dialect="distributed", stage="distributed", nodes=(lhs, rhs, result), functions=(),
+    module = fm.IRModule(dialect="distributed", stage="distribute", nodes=(lhs, rhs, result), functions=(),
                          entry="main")
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point, = proposed.selection_points
     candidates = {candidate.id: candidate for candidate in point.candidates}
     for tile_n, block_k in ((16, 128), (32, 128), (64, 256)):

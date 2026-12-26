@@ -74,9 +74,9 @@ def compile_artifacts(evidence):
     cli("verify-imported", "verify", checkpoint, "--expect-stage", "imported", "--expect-dialect", "high_level")
     proposals = evidence / "proposals"
     cli("propose", "compile", "--input", checkpoint, *TARGET_ARGS,
-        "--stop-after", "propose-tir", "--output", proposals)
+        "--stop-after", "fuse-regions", "--output", proposals)
     proposed = proposals / "ir/final.py"
-    cli("verify-proposals", "verify", proposed, "--expect-stage", "selected_tir_variants",
+    cli("verify-proposals", "verify", proposed, "--expect-stage", "fuse-regions",
         "--expect-dialect", "high_level")
     points = cli("candidates", "candidates", proposed)["selection_points"]
     point, = (point["id"] for point in points if any(c["id"] == BASELINE for c in point["alternatives"]))
@@ -90,7 +90,7 @@ def compile_artifacts(evidence):
         cli(f"stage-{label}", "stage", "lower-tir", "--input", proposed, *TARGET_ARGS,
             "--decisions", plan, "--output", selected)
         cli(f"verify-selected-{label}", "verify", selected,
-            "--expect-stage", "selected_tir", "--expect-dialect", "semantic_tir")
+            "--expect-stage", "lower-tir", "--expect-dialect", "semantic_tir")
         cli(f"compile-{label}", "resume", "--input", selected, *TARGET_ARGS, "--emit-executable",
             "--dump-stages", "none", "--output", artifact)
         manifest = cli(f"verify-{label}", "artifact", "verify", artifact)["artifact"]

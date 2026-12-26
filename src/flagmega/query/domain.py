@@ -16,8 +16,6 @@ from flagmega.query.graph import ClassInfo, CodebaseGraph, ModuleInfo, module_bi
 from flagmega.query.placement import query_where as query_where
 from flagmega.query.recipes import query_recipe as query_recipe
 from flagmega.query.registries import (
-    _pipeline_calls,
-    _target_stage_registrations,
     _targets,
     declaration,
     literal,
@@ -33,14 +31,13 @@ _EXTENSION_BASES = {
     "flagmega.hosting.runtime_host.RuntimeHost",
     "flagmega.runtime.hal.base.DeviceHal",
     "flagmega.contracts.codegen.CodegenBackend",
-    "flagmega.passes.core.pipeline.TargetPipelineExtension",
     "flagmega.runtime.programs.call_graph_runtime.BaseCallGraphRuntime",
 }
 _EXTENSION_REGISTRIES = {
     "flagmega.contracts.codegen.CodegenBackend": ("flagmega.hosting.compiler_host", "register_codegen_backend"),
     "flagmega.runtime.hal.base.DeviceHal": ("flagmega.runtime.hal", "builtin_device_hals"),
 }
-_TARGET_BASES = ("flagmega.targets.ftt.ftt.FttTarget", "flagmega.targets.ftt.pyftt.PyFttTarget")
+_TARGET_BASES = ("flagmega.targets.core.plugin.ConfiguredTarget",)
 _HOST_FACTORIES = {
     "flagmega.hosting.compiler_host.CompilerHost": "default_compiler_host",
     "flagmega.hosting.runtime_host.RuntimeHost": "default_runtime_host",
@@ -199,19 +196,6 @@ def _target_registrations(graph: CodebaseGraph, root: Path) -> list[dict]:
     } for target in _targets(graph, root).values()]
 
 
-def _pipeline_registrations(graph: CodebaseGraph, root: Path, module: ModuleInfo) -> list[dict]:
-    declarations = []
-    for call in _pipeline_calls(graph, root):
-        if _identifier(call.func) == "TargetPipelineExtension":
-            name, registrar = map(literal, call.args[:2])
-            if isinstance(name, str) and isinstance(registrar, str):
-                declarations.append({**_symbol_location(module, name, call.lineno), "registrar": registrar})
-    hooks = {row["registrar"] for row in declarations}
-    registrations = _target_stage_registrations(graph, root)
-    return [*declarations, *({**row, "stage": stage} for stage, rows in registrations.items()
-                             for row in rows if row["registrar"] in hooks)]
-
-
 def _provider_registrations(graph: CodebaseGraph, root: Path) -> list[dict]:
     providers = []
     for module in graph.modules.values():
@@ -318,10 +302,8 @@ def _extension_registrations(graph: CodebaseGraph, root: Path, qualified: str, c
     module, cls = classes[qualified]
     if qualified in _HOST_FACTORIES:
         return _host_registrations(module, cls, _HOST_FACTORIES[qualified])
-    if qualified == "flagmega.contracts.target.Target":
+    if qualified == "flagmega.contracts.target.TargetPlugin":
         return _target_registrations(graph, root)
-    if qualified == "flagmega.passes.core.pipeline.TargetPipelineExtension":
-        return _pipeline_registrations(graph, root, module)
     if qualified == "flagmega.contracts.evaluator.EvaluateProvider":
         return _provider_registrations(graph, root)
     return _registered_extensions(graph, root, qualified, classes)
@@ -329,7 +311,7 @@ def _extension_registrations(graph: CodebaseGraph, root: Path, qualified: str, c
 
 def _extension_implementations(graph: CodebaseGraph, qualified: str, classes: dict, members,
                                registrations: list[dict]) -> list[dict]:
-    if qualified == "flagmega.contracts.target.Target":
+    if qualified == "flagmega.contracts.target.TargetPlugin":
         bases = [_symbol_location(module, cls.name, cls.line) for name in _TARGET_BASES if name in classes
                  for module, cls in (classes[name],)]
         return [*bases, *({k: row[k] for k in ("name", "module", "path", "line")} for row in registrations)]
@@ -354,6 +336,8 @@ def _extension_entry(graph: CodebaseGraph, root: Path, name: str, classes: dict,
 
 def query_ext(graph: CodebaseGraph, repo_root: Path | str, protocol: str | None = None) -> dict:
     """Find extension contracts, subclasses, structural implementations, and registration sites."""
+    if protocol in {"Target", "contracts.target.Target", "flagmega.contracts.target.Target"}:
+        protocol = "TargetPlugin"
     root = Path(repo_root)
     classes = {f"{module.module}.{cls.name}": (module, cls)
                for module in graph.modules.values() for cls in module.classes}

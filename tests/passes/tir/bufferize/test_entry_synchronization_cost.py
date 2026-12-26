@@ -13,7 +13,7 @@ from flagmega.passes.tir.bufferize.allocators.reuse_preferences import dominates
 
 
 def _call_module(edges, *, entry="main"):
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     tensor = fm.tensor_type("float32", (16, ))
     for name, callees in edges.items():
         parameter = builder.var(name, tensor, id=f"{name}_input")
@@ -26,7 +26,7 @@ def _call_module(edges, *, entry="main"):
 
 
 def _loop_module(*, lower=0, upper=3, step=1, body_calls=0, inner_upper=None):
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     tensor = fm.tensor_type("float32", (16, ))
     index_type = fm.tensor_type("int64", ())
     if body_calls:

@@ -11,7 +11,7 @@ from flagmega.ir.ops.distributed.boxing import chip_local_bytes
 from flagmega.dialects.ftt.ops.packed_matmul import PackedMatMul
 from flagmega.passes.distributed import DistributedCandidateContext, DistributedCandidateProviderRegistry
 from flagmega.passes.distributed.policy import FttDistributionPolicy
-from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
+from flagmega.targets.core.split_candidates import PyFttDistributedSplitCandidateProvider
 
 
 def _context(*, fused_reduce=False, addend=False, rows=16):
@@ -29,7 +29,7 @@ def _context(*, fused_reduce=False, addend=False, rows=16):
                                             name="result")
             self.function("main", (lhs, rhs, residual), (result, ))
 
-    module = Module(dialect="ftt", stage="packed", entry="main").build()
+    module = Module(dialect="ftt", stage="plan-layout", entry="main").build()
     node = module.node_map["result"]
     return DistributedCandidateContext(module, node, fm.Placement((8, 16), "yx", "bb"),
                                        tuple((module.node_map[i].type, ) for i in node.inputs),

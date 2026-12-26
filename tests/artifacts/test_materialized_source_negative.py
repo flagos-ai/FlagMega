@@ -134,7 +134,7 @@ def test_multiple_chips_rejected(example):
 
 @pytest.mark.parametrize('shape,axes', [((2, 2), (1, 0)), ((2, 8), (1, 0))])
 def test_same_multiset_transpose_or_lane_permutation_rejected(shape, axes):
-    b = fm.IRBuilder(dialect='tir', stage='selected_tir')
+    b = fm.IRBuilder(dialect='tir', stage='lower-tir')
     w = b.weight('w', fm.tensor_type('float32', shape), source='checkpoint', key='w', id='w')
     p = b.call('tensors.permute', (w, ), fm.tensor_type('float32', tuple(shape[i] for i in axes)), attrs={'axes': axes},
                id='permuted')

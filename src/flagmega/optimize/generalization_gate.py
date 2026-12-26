@@ -280,9 +280,11 @@ def verify_heterogeneous_topology_compilation() -> dict[str, Any]:
                         or compiler.target.options.placements != target.options.placements
                         or type(compiler.target.capability) is not type(target.capability)):
                     raise IRVerificationError("The compiler did not select the expected ISA and device topology.")
-                module = compiler.compile(_projection_module(shape), stop_after="packaged_tir").module
-                verify_module(module, expected_stage="packaged_tir", expected_dialect="semantic_tir")
-                compiler.target.verify(module)
+                module = compiler.compile(
+                    _projection_module(shape), stop_after="schedule-kernels", expose_candidates=False,
+                ).module
+                verify_module(module, expected_stage="schedule-kernels", expected_dialect="semantic_tir")
+                compiler.target.verify_ir(module)
                 case.update(ok=True, stage=module.stage, dialect=module.dialect)
             except FlagMegaError as error:
                 case.update(ok=False, error=str(error))

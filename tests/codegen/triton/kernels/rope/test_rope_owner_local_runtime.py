@@ -48,7 +48,7 @@ def test_rope_preserves_head_dim_shards_without_cross_owner_reads(tmp_path, lane
             assert output.type == distributed
             self.function("main", (value, cos, sin), (fm.F.distributed.boxing(output, value_type), ))
 
-    module = Graph(dialect="high_level", stage="distributed", entry="main",
+    module = Graph(dialect="high_level", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
     compiled = Compiler().compile(module).module
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)

@@ -28,16 +28,16 @@ def test_standalone_run_and_unbroken_compiler_pipeline_build_once(monkeypatch):
     builds = _count_builds(monkeypatch)
     AutoDistributedPass.run(packed_matmul_module(), NvidiaSm90Target())
     assert len(builds) == 1
-    module = replace(packed_matmul_module(), stage="unused_functions_removed")
-    Compiler().compile(module, stop_after="auto-distributed")
+    module = replace(packed_matmul_module(), stage="plan-layout")
+    Compiler().compile(module, stop_after="distribute", expose_candidates=False)
     assert len(builds) == 2
 
 
 def test_pause_resume_starts_fresh_analysis(monkeypatch):
     builds = _count_builds(monkeypatch)
-    module = replace(packed_matmul_module(), stage="unused_functions_removed")
-    proposal = Compiler().compile(module, stop_after="propose-distribution").module
-    Compiler().compile(proposal, stop_after="auto-distributed")
+    module = replace(packed_matmul_module(), stage="plan-layout")
+    proposal = Compiler().compile(module, stop_after="distribute").module
+    Compiler().compile(proposal, stop_after="distribute", expose_candidates=False)
     assert len(builds) == 2
 
 

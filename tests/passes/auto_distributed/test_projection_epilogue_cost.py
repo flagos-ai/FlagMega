@@ -13,7 +13,7 @@ from flagmega.targets import NvidiaSm90Target
 class ProjectionNorm(fm.Module):
 
     def __init__(self, *, shared=False, width=2048, reduction=4096):
-        super().__init__(dialect="ftt", stage="stats_combined", entry="main")
+        super().__init__(dialect="ftt", stage="plan-layout", entry="main")
         self.shared, self.width, self.reduction = shared, width, reduction
 
     def forward(self):

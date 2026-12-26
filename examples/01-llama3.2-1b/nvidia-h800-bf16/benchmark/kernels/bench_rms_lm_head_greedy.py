@@ -83,7 +83,7 @@ def compile_kernel(out_dir, geometry):
     cli("verify", source, "--expect-stage", "tuple_boxing_lowered", "--expect-dialect", "high_level")
     proposal = out_dir / "standalone-proposal.py"
     cli("stage", "propose-tir", "--input", source, *target, "--output", proposal)
-    cli("verify", proposal, "--expect-stage", "selected_tir_variants", "--expect-dialect", "high_level")
+    cli("verify", proposal, "--expect-stage", "fuse-regions", "--expect-dialect", "high_level")
     point, = [point for point in cli("candidates", proposal)["selection_points"] if point["owner"] == "projection"]
     lower_args = []
     if geometry:
@@ -99,7 +99,7 @@ def compile_kernel(out_dir, geometry):
         raise RuntimeError(f"Expected a fused candidate, selected {candidate!r}")
     lowered = out_dir / "standalone-lowered.py"
     cli("stage", "lower-tir", "--input", proposal, *lower_args, *target, "--output", lowered)
-    cli("verify", lowered, "--expect-stage", "selected_tir", "--expect-dialect", "semantic_tir")
+    cli("verify", lowered, "--expect-stage", "lower-tir", "--expect-dialect", "semantic_tir")
     cli("compile", "--input", lowered, *target, "--emit-executable", "--output", artifact)
     verification = cli("artifact", "verify", artifact)
     generated = (artifact / "generated_kernels.py").read_text()

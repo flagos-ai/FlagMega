@@ -13,7 +13,7 @@ from flagmega.ir.serde.printer import script_source
 
 
 def _selected_workspace_kernels(lifetime="invocation") -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))
     lhs = builder.var("lhs", value_type, id="lhs")
     attributes = {
@@ -54,7 +54,7 @@ def _bufferized_module(lifetime="invocation"):
 
 
 def _attention_workspace_plan():
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     hidden_type = fm.tensor_type("bfloat16", (1, 2048))
     source = builder.var("source", hidden_type, id="source")
     workspaces = tuple({
@@ -90,7 +90,7 @@ def _attention_workspace_plan():
 
 
 def _retained_workspace_plan():
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 128))
     source = builder.var("source", value_type, id="source")
     first = builder.call(

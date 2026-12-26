@@ -60,9 +60,9 @@ def test_every_ordinary_packing_candidate_can_resume(tmp_path, dtype):
     # A one-block decode forces ordinary launches for this small test graph.
     target = ("--target", "nvidia-sm90", "--placement", "x=1/b")
     proposed = tmp_path / "proposed"
-    _cli("compile", "--input", source, *target, "--stop-after", "propose-packing", "--output", proposed)
+    _cli("compile", "--input", source, *target, "--stop-after", "plan-layout", "--output", proposed)
     proposal = proposed / "ir" / "final.py"
-    _cli("verify", proposal, "--expect-stage", "packing_candidates", "--expect-dialect", "high_level")
+    _cli("verify", proposal, "--expect-stage", "plan-layout", "--expect-dialect", "high_level")
     points = [point for point in _cli("candidates", proposal)["selection_points"]
               if point["kind"] == "packing" and point["owner"] in {"projection", "glu"}]
     assert {point["owner"] for point in points} == {"projection", "glu"}
@@ -73,8 +73,8 @@ def test_every_ordinary_packing_candidate_can_resume(tmp_path, dtype):
             selected = tmp_path / f"{index}-{candidate}.py"
             _cli("select", proposal, "--point", point["id"], "--candidate", candidate,
                  "--rationale", "Check that this advertised layout lowers", "--output", plan)
-            _cli("stage", "apply-packing", "--input", proposal, *target, "--decisions", plan, "--output", selected)
-            _cli("verify", selected, "--expect-stage", "packed", "--expect-dialect", "high_level")
+            _cli("stage", "plan-layout", "--input", proposal, *target, "--decisions", plan, "--output", selected)
+            _cli("verify", selected, "--expect-stage", "plan-layout", "--expect-dialect", "high_level")
             artifact = tmp_path / f"{index}-{candidate}"
             _cli("resume", "--input", selected, *target, "--checkpoint", checkpoint,
                  "--emit-executable", "--output", artifact)
@@ -165,7 +165,7 @@ def test_reusable_decode_charges_hopper_for_losing_bf16_tma(target_type, dtype, 
     target = target_type()
     compiler = compiler_for_target((target.with_placement(ir.Placement((1,), "x", "b")) if one_block else target), compiler.options)
     source = _reusable_decode(dtype, weight_backing=weight_backing)
-    module = compiler.compile(source, stop_after="propose-vectorization").module
+    module = compiler.compile(source, stop_after="plan-layout").module
     ir.verify_module(module)
     assert bool(module.metadata.get("single_gpu_ordinary_decode")) is ordinary
 
@@ -186,7 +186,7 @@ def test_sm90_paged_attention_keeps_explicit_domain(tmp_path, domain, resume):
     if resume:
         original = ir.emit_module(source, tmp_path / "original.py")
         proposed = tmp_path / "proposed"
-        _cli("compile", "--input", original, *target, "--stop-after", "propose-vectorization", "--output", proposed)
+        _cli("compile", "--input", original, *target, "--stop-after", "plan-layout", "--output", proposed)
         source = ir.load_module(proposed / "ir" / "final.py")
         assert source.metadata["single_gpu_ordinary_decode"]
 

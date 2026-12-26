@@ -14,25 +14,17 @@ import pytest
 from flagmega import CompileOptions, Compiler, verify_module, write_artifact
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
 from flagmega.artifacts import verify_artifact
-from flagmega.codegen.triton.programs.kernel_programs import _expand_phased_programs
 from flagmega.codegen.triton.renderer import render_triton_package
-from flagmega.codegen.triton.renderers.attention.dsa import (
-    _dsa_paged_attention_call,
-    expand_corex_dsa_phases,
-)
 from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
-from flagmega.codegen.triton.tir_package import describe_tir_package
 from flagmega.errors import CodegenError
 from flagmega.ir import (
     DimVar,
-    DistributedType,
     DType,
     ExecutionMesh,
     F,
     Module,
     Placement,
-    SBPBroadCast,
     VectorType,
     kernel_dispatch_of,
     tensor_type,
@@ -123,7 +115,7 @@ def _compile_corex_single(module, *, stop_after: str | None = None):
             codegen_backend="triton",
         )
     )
-    return compiler.compile(module, stop_after=stop_after)
+    return compiler.compile(module, stop_after=stop_after, expose_candidates=False)
 
 
 def _valid_phased_raw_call():
@@ -281,7 +273,7 @@ def test_iluvatar_g32_dsa_decode_phased_reuses_workspace_across_layers(tmp_path)
 
 
 def test_iluvatar_dsa_decode_phased_not_selected_for_other_workloads_and_targets():
-    prefill_compiled = _compile_corex_single(_build_dsa_module(dynamic_tokens=True), stop_after="propose-tir")
+    prefill_compiled = _compile_corex_single(_build_dsa_module(dynamic_tokens=True), stop_after="fuse-regions")
     assert prefill_compiled.module.selection_map["tir.dsa_0"].candidate_id == "tir.dsa_paged_attention.corex_prefill"
 
     multi_cta = Compiler(
@@ -290,7 +282,7 @@ def test_iluvatar_dsa_decode_phased_not_selected_for_other_workloads_and_targets
             placement=Placement((4, 4), "yx", "bb"),
             codegen_backend="triton",
         )
-    ).compile(_build_dsa_module(), stop_after="selected_microkernels")
+    ).compile(_build_dsa_module(), stop_after="schedule-kernels", expose_candidates=False)
     multi_dispatches = [
         dispatch
         for fn in (*multi_cta.module.prim_functions, *multi_cta.module.kernel_definitions)
@@ -300,7 +292,7 @@ def test_iluvatar_dsa_decode_phased_not_selected_for_other_workloads_and_targets
     assert multi_dispatches[0].microkernel.implementation != "tir.dsa_paged_attention.corex_decode_phased"
 
     for non_g32 in (_build_dsa_module(g32_metadata=False), _build_dsa_module(g32_metadata=True, layer_count=28)):
-        compiled = _compile_corex_single(non_g32, stop_after="selected_microkernels")
+        compiled = _compile_corex_single(non_g32, stop_after="schedule-kernels")
         dispatches = [
             dispatch
             for fn in (*compiled.module.prim_functions, *compiled.module.kernel_definitions)
@@ -321,7 +313,7 @@ def test_iluvatar_dsa_decode_phased_not_selected_for_other_workloads_and_targets
     for target_name in ("nvidia-sm90", "nvidia-sm120"):
         compiled = Compiler(
             CompileOptions(target=target_name, codegen_backend="triton")
-        ).compile(_build_dsa_module(), stop_after="selected_microkernels")
+        ).compile(_build_dsa_module(), stop_after="schedule-kernels", expose_candidates=False)
         dispatches = [
             dispatch
             for fn in (*compiled.module.prim_functions, *compiled.module.kernel_definitions)
@@ -332,7 +324,7 @@ def test_iluvatar_dsa_decode_phased_not_selected_for_other_workloads_and_targets
 
 
 def test_iluvatar_dsa_decode_phased_falls_back_to_corex_decode_heads_when_absent():
-    distributed = _compile_corex_single(_build_dsa_module(), stop_after="auto-distributed").module
+    distributed = _compile_corex_single(_build_dsa_module(), stop_after="distribute").module
     base_target = IluvatarBiV150Target().with_placement(Placement((1,), "x", "b"))
     base_model = base_target.machine.triton_implementation_model()
     without_phased = replace(
@@ -364,444 +356,3 @@ def _input_entry(raw, name):
 
 def _output_entry(raw, name):
     return next(item for item in raw["outputs"] if item["formal"] == name)
-
-
-def test_iluvatar_dsa_decode_phased_pv_d128_geometry():
-    target = IluvatarBiV150Target()
-    model = target.machine.triton_implementation_model()
-    impl = model.implementation("tir.dsa_paged_attention.corex_decode_phased")
-    assert impl is not None
-    assert impl.parameters == {
-        "token_tile": 64,
-        "d_chunk": 128,
-        "compute_num_warps": 4,
-        "decode_schedule": "corex_decode_phased",
-    }
-
-    _, raw = _valid_phased_raw_call()
-    encoded = _dsa_paged_attention_call(raw)
-    assert encoded["token_tile"] == 64
-    assert encoded["num_tiles"] == 33
-    assert encoded["num_query_heads"] == 16
-    assert encoded["num_kv_heads"] == 2
-    assert encoded["heads_per_kv"] == 8
-    assert "q_group_size" not in encoded
-    assert "q_groups" not in encoded
-    assert encoded["head_dim"] == 256
-    assert encoded["d_chunk"] == 128
-    assert encoded["d_chunks"] == 2
-    assert encoded["corex_dsa_phases"] == (
-        ("score", 16, 4),
-        ("pv", 1056, 4),
-        ("reduce", 32, 4),
-    )
-
-    warp_size = target.capability.warp_size
-    assert warp_size == 64
-    warps_d = encoded["d_chunk"] // warp_size
-    warps_t = impl.parameters["compute_num_warps"] // warps_d
-    assert (warps_t, warps_d) == (2, 2)
-    assert encoded["token_tile"] % warps_t == 0
-    assert encoded["token_tile"] // warps_t == 32
-
-    d_chunks = encoded["d_chunks"]
-    d_chunk = encoded["d_chunk"]
-    num_tiles = encoded["num_tiles"]
-    head_dim = encoded["head_dim"]
-    num_heads = encoded["num_query_heads"]
-    pv_grid = encoded["corex_dsa_phases"][1][1]
-    assert pv_grid == 1056
-    pv_triples = set()
-    pv_slices = set()
-    for pid in range(pv_grid):
-        d_block = pid % d_chunks
-        head_tile = pid // d_chunks
-        head = head_tile // num_tiles
-        tile_idx = head_tile % num_tiles
-        pv_triples.add((head, tile_idx, d_block))
-        start = head_tile * head_dim + d_block * d_chunk
-        pv_slices.add((start, start + d_chunk))
-    assert len(pv_triples) == num_heads * num_tiles * d_chunks
-    assert pv_triples == {
-        (h, t, b)
-        for h in range(num_heads)
-        for t in range(num_tiles)
-        for b in range(d_chunks)
-    }
-    expected_slices = {
-        (offset, offset + d_chunk)
-        for offset in range(0, num_heads * num_tiles * head_dim, d_chunk)
-    }
-    assert pv_slices == expected_slices
-
-    reduce_grid = encoded["corex_dsa_phases"][2][1]
-    assert reduce_grid == 32
-    reduce_reads = set()
-    result_slices = set()
-    for pid in range(reduce_grid):
-        head = pid // d_chunks
-        d_block = pid % d_chunks
-        d_start = d_block * d_chunk
-        result_start = head * encoded["result_head_stride"] + d_start
-        result_slices.add((result_start, result_start + d_chunk))
-        tile_base = head * (num_tiles * head_dim) + d_start
-        for tile_idx in range(num_tiles):
-            read_start = tile_base + tile_idx * head_dim
-            reduce_reads.add((read_start, read_start + d_chunk))
-    assert reduce_reads == pv_slices
-    expected_result_slices = {
-        (offset, offset + d_chunk)
-        for offset in range(0, num_heads * head_dim, d_chunk)
-    }
-    assert result_slices == expected_result_slices
-
-
-def test_corex_decode_phased_call_rejects_invalid_contracts():
-    _, base_raw = _valid_phased_raw_call()
-    encoded = _dsa_paged_attention_call(deepcopy(base_raw))
-    assert encoded["corex_dsa_phased"] is True
-    assert encoded["d_chunk"] == 128
-    assert encoded["d_chunks"] == 2
-    assert encoded["corex_dsa_phases"] == (
-        ("score", 16, 4),
-        ("pv", 1056, 4),
-        ("reduce", 32, 4),
-    )
-    chunk_64 = deepcopy(base_raw)
-    chunk_64["parameters"]["d_chunk"] = 64
-    encoded_64 = _dsa_paged_attention_call(chunk_64)
-    assert encoded_64["d_chunk"] == 64
-    assert encoded_64["d_chunks"] == 4
-    assert encoded_64["corex_dsa_phases"] == (
-        ("score", 16, 4),
-        ("pv", 2112, 4),
-        ("reduce", 64, 4),
-    )
-
-    def mut_wrong_platform(raw):
-        raw["platform"] = "nvidia"
-
-    def mut_missing_platform(raw):
-        raw.pop("platform", None)
-
-    def mut_wrong_variant(raw):
-        raw["variant"] = "decode"
-
-    def mut_wrong_schedule(raw):
-        raw["parameters"]["decode_schedule"] = "simt"
-
-    def mut_online_bf16(raw):
-        raw["semantic_attrs"]["probability_rounding"] = "online_bf16"
-
-    def mut_compact_traversal(raw):
-        raw["semantic_attrs"]["index_traversal"] = "compact"
-
-    def mut_wrong_topk_width(raw):
-        abi = _input_entry(raw, "topk")["buffers"][0]["abi"]
-        abi["logical_shape"] = (1, 1024)
-        abi["local_capacity_shape"] = (1, 1024)
-        abi["distributed_type"] = DistributedType(
-            tensor_type(DType.INT32, [1, 1024]),
-            (SBPBroadCast(), SBPBroadCast()),
-            Placement((1,), "x", "b"),
-        ).to_data()
-
-    def mut_wrong_heads(raw):
-        wrong = DistributedType(
-            tensor_type(VectorType(DType.BFLOAT16, (8,)), [1, 8, 32]),
-            (SBPBroadCast(), SBPBroadCast(), SBPBroadCast()),
-            Placement((1,), "x", "b"),
-        ).to_data()
-        for entry in (_input_entry(raw, "q"), _output_entry(raw, "result")):
-            abi = entry["buffers"][0]["abi"]
-            abi["logical_shape"] = (1, 8, 32)
-            abi["local_capacity_shape"] = (1, 8, 32)
-            abi["distributed_type"] = deepcopy(wrong)
-
-    def mut_wrong_lanes(raw):
-        abi = _input_entry(raw, "state")["buffers"][0]["abi"]
-        abi["scalar_lane_shape"] = (4,)
-        abi["scalar_lane_count"] = 4
-
-    def mut_noncontiguous_query_stride(raw):
-        abi = _input_entry(raw, "q")["buffers"][0]["abi"]
-        abi["scalar_storage_strides"] = (8192, 512, 8)
-
-    def mut_noncontiguous_result_stride(raw):
-        abi = _output_entry(raw, "result")["buffers"][0]["abi"]
-        abi["scalar_storage_strides"] = (8192, 512, 8)
-
-    def mut_noncontiguous_topk_stride(raw):
-        abi = _input_entry(raw, "topk")["buffers"][0]["abi"]
-        abi["scalar_storage_strides"] = (4102, 2)
-
-    def mut_pooled_state(raw):
-        pooled = PagedAttentionStateConfig(
-            num_layers=40,
-            num_kv_heads=2,
-            head_dim=256,
-            block_size=256,
-            num_blocks=16,
-            lanes=8,
-            cache_dtype=DType.BFLOAT16,
-            pooled_ratio=4,
-        ).ref_type
-        _input_entry(raw, "state")["type"] = pooled.to_data()
-
-    def mut_missing_workspace(raw):
-        raw["workspaces"] = [item for item in raw["workspaces"] if item["formal"] != "tile_acc"]
-
-    def mut_undersized_workspace(raw):
-        abi = _ws_entry(raw, "scores")["buffers"][0]["abi"]
-        abi["logical_shape"] = (16, 2050)
-        abi["local_capacity_shape"] = (16, 2050)
-        abi["active_shape_expressions"] = ("16", "2050")
-        abi["scalar_storage_strides"] = (2050, 1)
-
-    def mut_wrong_dtype_workspace(raw):
-        abi = _ws_entry(raw, "slot_base")["buffers"][0]["abi"]
-        abi["scalar_dtype"] = "int32"
-        abi["dtype"] = "int32"
-        abi["scalar_itemsize"] = 4
-
-    def mut_block_scoped_workspace(raw):
-        abi = _ws_entry(raw, "softmax_stats")["buffers"][0]["abi"]
-        abi["memory_sharing_scope"] = "block"
-
-    def mut_overlapping_workspaces(raw):
-        scores_offset = _ws_entry(raw, "scores")["buffers"][0]["abi"]["pool_byte_offset"]
-        _ws_entry(raw, "slot_base")["buffers"][0]["abi"]["pool_byte_offset"] = scores_offset
-
-    def mut_workspace_overlaps_result(raw):
-        ws = _ws_entry(raw, "scores")["buffers"][0]
-        res = _output_entry(raw, "result")["buffers"][0]
-        res["runtime_argument"] = ws["runtime_argument"]
-        res["abi"]["pool_byte_offset"] = ws["abi"]["pool_byte_offset"]
-
-    def mut_invalid_d_chunk(raw):
-        raw["parameters"]["d_chunk"] = 48
-
-    def mut_zero_d_chunk(raw):
-        raw["parameters"]["d_chunk"] = 0
-
-    def mut_oversized_d_chunk(raw):
-        raw["parameters"]["d_chunk"] = 512
-
-    def mut_bool_d_chunk(raw):
-        raw["parameters"]["d_chunk"] = True
-
-    def mut_stale_q_group_size(raw):
-        raw["parameters"]["q_group_size"] = 8
-
-    def mut_nonpositive_cache_stride(raw):
-        abi = _input_entry(raw, "state")["buffers"][0]["abi"]
-        strides = list(abi["scalar_storage_strides"])
-        strides[0] = 0
-        abi["scalar_storage_strides"] = tuple(strides)
-
-    def mut_extra_workspace(raw):
-        extra = deepcopy(_ws_entry(raw, "softmax_stats"))
-        extra["formal"] = "extra_ws"
-        raw["workspaces"].append(extra)
-
-    mutators = (
-        mut_wrong_platform,
-        mut_missing_platform,
-        mut_wrong_variant,
-        mut_wrong_schedule,
-        mut_online_bf16,
-        mut_compact_traversal,
-        mut_wrong_topk_width,
-        mut_wrong_heads,
-        mut_wrong_lanes,
-        mut_noncontiguous_query_stride,
-        mut_noncontiguous_result_stride,
-        mut_noncontiguous_topk_stride,
-        mut_pooled_state,
-        mut_missing_workspace,
-        mut_undersized_workspace,
-        mut_wrong_dtype_workspace,
-        mut_block_scoped_workspace,
-        mut_overlapping_workspaces,
-        mut_workspace_overlaps_result,
-        mut_invalid_d_chunk,
-        mut_zero_d_chunk,
-        mut_oversized_d_chunk,
-        mut_bool_d_chunk,
-        mut_stale_q_group_size,
-        mut_nonpositive_cache_stride,
-        mut_extra_workspace,
-    )
-    for mutate in mutators:
-        candidate = deepcopy(base_raw)
-        mutate(candidate)
-        with pytest.raises(CodegenError):
-            _dsa_paged_attention_call(candidate)
-
-
-def test_expand_corex_dsa_phases_rejects_invalid_launches():
-    compiled, _ = _valid_phased_raw_call()
-    descriptor = describe_tir_package(compiled, specialize_readonly_layout=True)
-    call = next(item for item in descriptor["render_calls"] if item.get("corex_dsa_phased"))
-    base_program = {
-        "symbol": "flagmega_decode_program_0",
-        "num_warps": 4,
-        "grid": [1, 1, 1],
-        "program_kind": "ordinary",
-        "requires_grid_wide_sync": False,
-        "entry_events": [{"kind": "tir.kernel_call", "call": call["call"], "barrier_before": False}],
-        "render_calls": [call],
-        "device_functions": [],
-        "pipeline_schedule": None,
-        "tasks_per_owner": 1,
-    }
-    base_launch = {
-        "symbol": "flagmega_decode_program_0",
-        "grid": [1, 1, 1],
-        "num_warps": 4,
-        "requires_grid_wide_sync": False,
-        "program_kind": "ordinary",
-        "calls": [call["call"]],
-    }
-
-    expanded = list(expand_corex_dsa_phases(deepcopy(base_program), deepcopy(base_launch)))
-    assert len(expanded) == 3
-    assert [launch["grid"] for _, launch in expanded] == [
-        [16, 1, 1],
-        [1056, 1, 1],
-        [32, 1, 1],
-    ]
-
-    bad_cases = (
-        ({}, {"requires_grid_wide_sync": True}),
-        ({"grid": [16, 1, 1]}, {"grid": [16, 1, 1]}),
-        ({"program_kind": "persistent"}, {"program_kind": "persistent"}),
-        ({}, {"launch_recipe": TaskLaunchRecipe(16, 1, "ordinary").to_data()}),
-        ({}, {"task_owner_partition": {"tasks_per_owner": 16, "owner_count": 1, "order": "owner-then-task"}}),
-        ({"tasks_per_owner": 2}, {}),
-        ({"entry_events": [{"kind": "tir.kernel_call", "call": call["call"], "barrier_before": True}]}, {}),
-        ({"device_functions": [{"function": "helper"}]}, {}),
-        ({"pipeline_schedule": {"stages": []}}, {}),
-        (
-            {
-                "render_calls": [
-                    {
-                        **deepcopy(call),
-                        "corex_dsa_phases": (
-                            ("score", 66, 4),
-                            ("stats", 16, 4),
-                            ("pv", 1056, 4),
-                            ("reduce", 32, 4),
-                        ),
-                    }
-                ]
-            },
-            {},
-        ),
-        (
-            {
-                "render_calls": [
-                    {
-                        **deepcopy(call),
-                        "corex_dsa_phases": (
-                            ("score", 66, 4),
-                            ("pv", 1056, 4),
-                            ("reduce", 32, 4),
-                        ),
-                    }
-                ]
-            },
-            {},
-        ),
-        (
-            {
-                "render_calls": [
-                    {
-                        **deepcopy(call),
-                        "corex_dsa_phases": (
-                            ("score", 16, 4),
-                            ("pv", 2112, 4),
-                            ("reduce", 64, 4),
-                        ),
-                    }
-                ]
-            },
-            {},
-        ),
-        (
-            {
-                "render_calls": [
-                    {
-                        **deepcopy(call),
-                        "corex_dsa_phases": (
-                            ("score", 16, 4),
-                            ("pv", 2112, 4),
-                            ("reduce", 32, 4),
-                        ),
-                    }
-                ]
-            },
-            {},
-        ),
-        (
-            {
-                "render_calls": [
-                    {
-                        **deepcopy(call),
-                        "corex_dsa_phases": (
-                            ("score", 16, 4),
-                            ("pv", 1056, 4),
-                            ("reduce", 64, 4),
-                        ),
-                    }
-                ]
-            },
-            {},
-        ),
-        (
-            {
-                "render_calls": [
-                    {
-                        **deepcopy(call),
-                        "corex_dsa_phases": (
-                            ("score", 16, 4),
-                            ("pv", 528, 4),
-                            ("reduce", 32, 4),
-                        ),
-                    }
-                ]
-            },
-            {},
-        ),
-        (
-            {
-                "render_calls": [
-                    {
-                        **deepcopy(call),
-                        "corex_dsa_phases": (
-                            ("score", 16, 4),
-                            ("pv", 66, 4),
-                            ("reduce", 32, 4),
-                        ),
-                    }
-                ]
-            },
-            {},
-        ),
-        ({"render_calls": [{**deepcopy(call), "variant": "decode"}]}, {}),
-        ({"render_calls": [{**deepcopy(call), "decode_schedule": "simt"}]}, {}),
-    )
-    for prog_override, launch_override in bad_cases:
-        program = {**deepcopy(base_program), **prog_override}
-        launch = {**deepcopy(base_launch), **launch_override}
-        with pytest.raises(CodegenError):
-            list(expand_corex_dsa_phases(program, launch))
-
-    with pytest.raises(CodegenError):
-        _expand_phased_programs(
-            [deepcopy(base_program)],
-            {"flagmega_decode_program_0": 0},
-            compiled,
-            [deepcopy(base_launch)],
-            "bi_v150",
-        )

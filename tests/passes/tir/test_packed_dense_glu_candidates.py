@@ -35,7 +35,7 @@ def _packed_glu_module():
 
 
 def test_sm90_selects_a_real_packed_consumer_when_pipeline_tiles_do_not_fit():
-    selected = Compiler().compile(_packed_glu_module(), stop_after="propose-tir").module
+    selected = Compiler().compile(_packed_glu_module(), stop_after="fuse-regions").module
     point = next(value for value in selected.selection_points if value.id == "tir.output")
 
     assert selected.node_map["output"].op == "nn.packed_dense_matmul_glu"

@@ -6,14 +6,14 @@ import pytest
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.stages import next_stage
-from flagmega.passes.functions import function_nodes
+from flagmega.passes.functions import function_nodes, lift_constant_parameter_expressions
 from .helpers import module
 
 
 @pytest.mark.parametrize("nested", [False, True])
 def test_freeze_compiles_unannotated_weight_expressions_offline(nested):
     source = module(nested=nested)
-    result = Compiler().compile(source, stop_after="freeze-constants").module
+    result = Compiler().compile(source, stop_after="fuse-regions").module
     assert not any(n.op == "tensors.cast" for n in function_nodes(result, result.function_map["worker"]))
     assert result.node_map["output"].op == "math.add"
     assert len([f for f in result.functions if f.name == "worker"]) == 1
@@ -21,20 +21,19 @@ def test_freeze_compiles_unannotated_weight_expressions_offline(nested):
 
 
 def test_dynamic_call_cannot_be_silently_specialized_as_a_constant():
-    result = Compiler().compile(module(dynamic=True), stop_after="freeze-constants").module
+    result = lift_constant_parameter_expressions(module(dynamic=True))
     assert result.node_map["cast"].inputs == ("p", )
     assert result.function_map["worker"].parameters == ("p", "x")
 
 
-@pytest.mark.parametrize("boundary", ["lift-constant-parameters", "constant_parameters_lifted"])
-def test_resume_stops_at_new_boundary_and_does_not_freeze_or_reapply(tmp_path, boundary):
+def test_resume_stops_at_new_boundary_and_does_not_freeze_or_reapply(tmp_path):
     compiler = Compiler()
-    result = compiler.compile(module(), stop_after=boundary).module
-    assert result.stage == "constant_parameters_lifted"
+    result = lift_constant_parameter_expressions(module())
+    assert result.stage == "distribute"
     assert not result.constant_recipes
     assert result.metadata.get("constant_phase", "open") == "open"
     restored = fm.load_module(fm.emit_module(result, tmp_path / "lifted.py"))
-    assert compiler.compile(restored, stop_after=boundary).module == result
-    assert next_stage(result.stage).name == "freeze-constants"
-    frozen = compiler.compile(restored, stop_after="freeze-constants").module
+    assert compiler.compile(restored, stop_after="distribute").module == result
+    assert next_stage(result.stage).name == "fuse-regions"
+    frozen = compiler.compile(restored, stop_after="fuse-regions").module
     assert frozen.metadata["constant_phase"] == "frozen"

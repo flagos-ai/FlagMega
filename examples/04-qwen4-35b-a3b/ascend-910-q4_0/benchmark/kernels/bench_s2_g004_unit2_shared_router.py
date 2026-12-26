@@ -121,7 +121,7 @@ def source(path, hidden, width, *, legacy_router=False):
             self.function("main", (x, streams, gate_weight, routed, gates),
                           (shared, injected, *f.tensors.get_items(routes, 0, 1)))
 
-    module = Layer(dialect="high_level", stage="dense_routing_formed", entry="main").build()
+    module = Layer(dialect="high_level", stage="refine-buckets", entry="main").build()
     if legacy_router:
         module = replace(module, metadata={**module.metadata, "router_topk_fusion": True})
     ir.emit_module(module, path)
@@ -131,7 +131,7 @@ def build(evidence, label, *, hidden=HIDDEN, width=WIDTH, verify_boundaries=True
     checkpoint = evidence / f"{label}.py"
     source(checkpoint, hidden, width, legacy_router=legacy_router)
     cli(evidence, f"{label}-input", "verify", checkpoint,
-        "--expect-stage", "dense_routing_formed", "--expect-dialect", "high_level")
+        "--expect-stage", "refine-buckets", "--expect-dialect", "high_level")
     artifact = evidence / label
     report = cli(evidence, f"{label}-compile", "compile", "--input", checkpoint,
                  "--checkpoint", evidence / "fixture.gguf", "--target", TARGET, "--topology", TOPOLOGY,

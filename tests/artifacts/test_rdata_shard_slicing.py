@@ -24,7 +24,7 @@ from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 
 def _sharded_module(placement, tensor, policies):
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     distributed = fm.DistributedType(tensor, policies, placement)
     weight = builder.weight("weight", distributed, source="memory", key="weight", id="weight")
     builder.function("main", (), (weight, ))

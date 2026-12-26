@@ -14,7 +14,7 @@ from flagmega.ir import (
 
 
 def _linear_module():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     value_type = tensor_type(DType.BFLOAT16, [1, 128])
     source = builder.var("source", value_type, id="source")
     first = builder.call("test.unary", [source], value_type, id="first")
@@ -52,7 +52,7 @@ def test_workspace_keeps_an_input_distinct_from_its_consuming_output():
 
 
 def test_workspace_applies_a_named_inplace_parameter_after_its_last_use():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     value_type = tensor_type(DType.BFLOAT16, [1, 128])
     source = builder.var("source", value_type, id="source")
     lhs = builder.call("test.unary", [source], value_type, id="lhs")
@@ -77,7 +77,7 @@ def test_workspace_applies_a_named_inplace_parameter_after_its_last_use():
 
 
 def test_workspace_rejects_inplace_reuse_while_the_parameter_has_a_future_use():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     value_type = tensor_type(DType.BFLOAT16, [1, 128])
     source = builder.var("source", value_type, id="source")
     lhs = builder.call("test.unary", [source], value_type, id="lhs")
@@ -95,7 +95,7 @@ def test_workspace_rejects_inplace_reuse_while_the_parameter_has_a_future_use():
 
 
 def test_tuple_field_lifetime_follows_get_item_consumers():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     value_type = tensor_type(DType.BFLOAT16, [1, 128])
     source = builder.var("source", value_type, id="source")
     pair = builder.call(
@@ -122,7 +122,7 @@ def test_tuple_field_lifetime_follows_get_item_consumers():
 
 
 def test_workspace_extends_a_terminal_free_span_instead_of_leaving_a_hole():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     small_type = tensor_type(DType.BFLOAT16, [1, 128])
     large_type = tensor_type(DType.BFLOAT16, [1, 256])
     source = builder.var("source", small_type, id="source")

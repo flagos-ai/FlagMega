@@ -15,8 +15,8 @@ from typing import Protocol
 
 from flagmega.contracts.target import TargetMachine
 from flagmega.ir import IRModule
+from flagmega.targets.core.options import FttTargetOptions
 from flagmega.targets.core.topology import DeviceTopologyProfile
-from flagmega.targets.ftt.options import FttTargetOptions
 
 
 class FttTargetMachine(TargetMachine, Protocol):

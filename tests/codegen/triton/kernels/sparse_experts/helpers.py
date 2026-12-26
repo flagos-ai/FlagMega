@@ -149,7 +149,7 @@ def stage_module(definition, *, dtype="bfloat16", packed=False, distribution=Non
                 result = fm.F.distributed.boxing(result, result.type.tensor)
             self.function("main", inputs, (result, ))
 
-    return Graph(dialect="nn", stage="frozen_constants", entry="main", metadata=metadata).build()
+    return Graph(dialect="nn", stage="distribute", entry="main", metadata=metadata).build()
 
 
 def execute_and_reference(module, tmp_path, torch, *, checkpoint=None, overrides=None):

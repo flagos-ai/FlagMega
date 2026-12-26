@@ -102,7 +102,7 @@ def test_selected_native_qkv_and_gate_execute_exact_binary_fraction_inputs(tmp_p
             gate = fm.F.math.matmul(x, weights[3], name="gate_result")
             self.function("main", (x, ), (*fm.F.tensors.get_items(qkv, 0, 1, 2), gate))
 
-    compiled = Compiler().compile(Graph(dialect="nn", stage="decomposed", entry="main").build()).module
+    compiled = Compiler().compile(Graph(dialect="nn", stage="rewrite-graph", entry="main").build()).module
     implementations = [
         k.dispatch.microkernel.implementation
         for k in compiled.kernel_definitions

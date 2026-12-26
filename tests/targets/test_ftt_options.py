@@ -94,7 +94,7 @@ def test_pyftt_split_policy_is_editable_and_round_trips_with_target_options():
 def test_nondefault_target_options_change_generic_dense_packing_geometry():
     target = NvidiaSm90Target(options=_options())
 
-    proposed = target.propose_packing(_dense_module())
+    proposed = target.packing_policy.propose(_dense_module(), target)
     point = next(value for value in proposed.selection_points if value.id == "packing.output")
     packed = next(value for value in point.candidates if value.id == "packing.k_major_n16_k64")
 
@@ -124,4 +124,4 @@ def test_selected_tir_records_options_and_rejects_different_active_options():
 
     assert snapshot == NvidiaSm90Target().options
     with pytest.raises(IRVerificationError, match="target-options snapshot differs"):
-        NvidiaSm90Target(options=_options()).verify(selected)
+        NvidiaSm90Target(options=_options()).verify_ir(selected)

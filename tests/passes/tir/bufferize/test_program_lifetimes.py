@@ -37,15 +37,15 @@ def repeated_private_frame_graph():
             ]
             self.function("main", (x0, x1, a, b), tuple(calls))
 
-    return Graph(dialect="nn", stage="frozen_constants", entry="main").build()
+    return Graph(dialect="nn", stage="distribute", entry="main").build()
 
 
 def compile_private_frames(*, ordered=True):
 
     class Target(NvidiaSm90Target):
 
-        def propose_tir(self, module):
-            proposed = super().propose_tir(module)
+        def prepare_pre_tir_proposal(self, module):
+            proposed = super().prepare_pre_tir_proposal(module)
             return replace(
                 proposed, metadata={
                     **proposed.metadata, "kernel_program_partition":

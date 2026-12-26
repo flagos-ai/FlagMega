@@ -49,7 +49,7 @@ def compile_projection_handoff(local_k, *, kind='ordinary'):
                 }) if i.id == 'tir.partitioned_block_scaled_linear.local' else i for i in model.implementations))
     compiler = compiler_for_target(target, compiler.options)
     proposal = compiler.compile(
-        Graph(dialect='high_level', stage='imported', entry='main').build(), stop_after='propose-distribution').module
+        Graph(dialect='high_level', stage='imported', entry='main').build(), stop_after='distribute').module
     search = AutoDistributedPass._build_graph(proposal, target)
     bucket, = (b for b in search.buckets if b.node_id == 'projection')
     split, = (c for c in bucket.candidates if c.return_type.axis_policies[0] == fm.SBP.split_contiguous((0, )))

@@ -53,7 +53,7 @@ def write_projection_ir(path):
     placement = ir.Placement(MESH, "yx", "bb")
     builder = ir.IRBuilder(
         dialect="distributed",
-        stage="add_norm_stats_lowered",
+        stage="distribute",
         metadata={"auto_distribution": {"placement": placement.to_data()}},
     )
     broadcast = ir.SBP.broadcast()
@@ -101,7 +101,7 @@ def projection_artifact(out_dir, artifact):
         path = out_dir / "projection.py"
         write_projection_ir(path)
         cli(out_dir, "verify_projection_ir", "verify", path,
-            "--expect-stage", "add_norm_stats_lowered", "--expect-dialect", "distributed")
+            "--expect-stage", "distribute", "--expect-dialect", "distributed")
         artifact = out_dir / "projection_artifact"
         cli(out_dir, "compile_projection", "compile", "--input", path, "--target", TARGET,
             "--codegen-backend", "triton", "--emit-executable", "--output", artifact)

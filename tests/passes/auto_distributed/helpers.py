@@ -10,7 +10,7 @@ from flagmega.options import CompileOptions
 
 
 def packed_matmul_module(*, size: int = 1024) -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="packed", metadata={"unit": "auto-distributed"})
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout", metadata={"unit": "distribute"})
     value_type = fm.tensor_type("bfloat16", [1, size])
     weight_type = fm.tensor_type(fm.vector_type("float8_e4m3fn", (2, 16)), [size, size // 32])
     scale_type = fm.tensor_type("float32", [size // 128, size // 128])
@@ -96,13 +96,5 @@ def qwen3_packed_module(*, reusable: bool = True) -> fm.IRModule:
                 ) for function in module.functions),
         )
     compiler = Compiler(CompileOptions(shape_bucket_segment=0))
-    for stage in (
-            "bind-shape-buckets",
-            "decompose-gdn",
-            "propose-vectorization",
-            "apply-vectorization",
-            "propose-packing",
-            "apply-packing",
-    ):
-        module = compiler.run_stage(module, stage).module
+    module = compiler.compile(module, stop_after="plan-layout", expose_candidates=False).module
     return module

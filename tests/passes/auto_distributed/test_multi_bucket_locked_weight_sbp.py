@@ -57,7 +57,7 @@ def test_chip_split_lock_and_pinned_plan(chips):
                     {"id": "range", "ranges": {"tokens": [2, 64]}}],
     }
     compiler = Compiler(CompileOptions(target="nvidia-sm120", placement=mesh))
-    builder = ir.IRBuilder(dialect="high_level", stage="packed", metadata={"shape_bucket": declaration})
+    builder = ir.IRBuilder(dialect="high_level", stage="plan-layout", metadata={"shape_bucket": declaration})
     weight = builder.weight("weight", weight_type, source="checkpoint", key="w", id="weight")
     ids = builder.var("ids", ir.tensor_type("int32", (ir.DimVar("tokens", 1, 64),)), id="ids")
     builder.function("main", (ids,), (ids, weight))
@@ -83,7 +83,7 @@ def test_chip_split_lock_and_pinned_plan(chips):
         view_type = ir.DistributedType(tensor, policies, mesh)
         assert chip_sharding_signature(view_type) == locks["weight"]
         node = ir.Node("view", "distributed.sharded_view", ("weight",), view_type, {"new_type": view_type})
-        return replace(module, stage="selected_tir", dialect="tir", nodes=(*module.nodes, node),
+        return replace(module, stage="lower-tir", dialect="tir", nodes=(*module.nodes, node),
                        functions=(replace(module.functions[0], outputs=("ids", "view")),),
                        metadata={**module.metadata, "launch_contract": {"grid_mesh": mesh.to_data()}})
 

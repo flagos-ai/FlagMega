@@ -46,7 +46,7 @@ def test_sparse_experts_is_decomposed_by_the_real_target_independent_pipeline():
     assert module.node_map["experts.gate_up"].op == "nn.sparse_experts_gate_up"
 
 
-@pytest.mark.parametrize("decomposed", [False, True])
+@pytest.mark.parametrize("rewrite-graph", [False, True])
 def test_sparse_experts_edit_resume_preserves_vector_dtypes_and_rounding(tmp_path, decomposed):
     module = build_module(attrs={
         "intermediate_dtype": fm.vector_type("bfloat16", (2,

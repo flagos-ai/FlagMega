@@ -8,10 +8,10 @@ from flagmega.ir import Placement
 from flagmega.passes.distributed.cost.operation_cost import DistributedOperationCostModel
 from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
 from flagmega.passes.tir.bufferize.plan_builder import BufferizationOptions
+from flagmega.targets.core.options import FttTargetOptions
 from flagmega.targets.core.package import plan_call_graph_package
 from flagmega.targets.core.selection import CapabilitySelectionPolicy
 from flagmega.targets.espressif.esp32p4.capability import EspressifEsp32p4Capability
-from flagmega.targets.ftt.options import FttTargetOptions
 
 
 class EspressifEsp32p4Machine:

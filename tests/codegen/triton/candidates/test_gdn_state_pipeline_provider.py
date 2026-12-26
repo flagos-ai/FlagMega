@@ -27,7 +27,7 @@ def _graph(*, key_dim=128, dtype_input=None, tokens=1, replicated=False):
         "dt_bias": (4, ),
         "norm_weight": (16, ),
     }
-    builder = fm.IRBuilder(dialect="distributed", stage="frozen_constants")
+    builder = fm.IRBuilder(dialect="distributed", stage="distribute")
     state = builder.var("state", config.ref_type, id="state")
     inputs = [state]
     for name, shape in specs.items():

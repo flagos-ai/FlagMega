@@ -142,11 +142,11 @@ def test_sequence_attention_artifact(tmp_path, capsys, monkeypatch, target, leng
 def test_fused_prefix_attention_matches_torch_evaluator(tmp_path, capsys):
     source_module = _attention(9, 4, 2, 16, 5, False)
     source = ir.emit_module(source_module, tmp_path / "imported.py")
-    output = tmp_path / "decomposed"
+    output = tmp_path / "rewrite-graph"
     _cli(capsys, "compile", "--input", source, "--output", output, "--target", "nvidia-sm120",
-         "--stop-after", "decompose-gdn")
+         "--stop-after", "rewrite-graph")
     final_path = output / "ir/final.py"
-    _cli(capsys, "verify", final_path, "--expect-stage", "decomposed", "--expect-dialect", "high_level")
+    _cli(capsys, "verify", final_path, "--expect-stage", "rewrite-graph", "--expect-dialect", "high_level")
     fused = ir.load_module(final_path)
     assert not any(node.op == "tensors.concat" for node in fused.nodes)
     attention, = (node for node in fused.nodes if node.op == "nn.sequence_attention")
@@ -163,11 +163,11 @@ def test_fused_prefix_attention_matches_torch_evaluator(tmp_path, capsys):
 def test_prefix_concat_can_remain_a_function_output(tmp_path, capsys):
     module = _attention(9, 4, 2, 16, 5, False, export_key=True)
     source = ir.emit_module(module, tmp_path / "imported.py")
-    output = tmp_path / "decomposed"
+    output = tmp_path / "rewrite-graph"
     _cli(capsys, "compile", "--input", source, "--output", output, "--target", "nvidia-sm120",
-         "--stop-after", "decompose-gdn")
+         "--stop-after", "rewrite-graph")
     final_path = output / "ir/final.py"
-    _cli(capsys, "verify", final_path, "--expect-stage", "decomposed", "--expect-dialect", "high_level")
+    _cli(capsys, "verify", final_path, "--expect-stage", "rewrite-graph", "--expect-dialect", "high_level")
     final = ir.load_module(final_path)
     assert final.node_map[final.functions[0].outputs[1]].op == "tensors.concat"
 

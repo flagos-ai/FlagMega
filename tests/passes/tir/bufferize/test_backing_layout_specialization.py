@@ -18,7 +18,7 @@ def test_binding_specializes_distinct_parent_backings_before_formal_buffers():
         "input", own, fm.T.PrimParameterRole.INPUT), fm.T.prim_parameter("output", own, fm.T.PrimParameterRole.OUTPUT)),
                                 fm.T.sequential((dispatch, )),
                                 fm.T.return_((fm.T.return_binding(fm.T.value_ref("output", own), "output"), )))
-    b = fm.IRBuilder(dialect="semantic_tir", stage="selected_microkernels")
+    b = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     b.prim_function(kernel)
     x = b.var("x", own, id="x")
     y = b.var("y", parent, id="y")

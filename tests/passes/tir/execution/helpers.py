@@ -20,7 +20,7 @@ def kernel_attrs(candidate: str):
 
 
 def nested_allocated_module():
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))
 
     worker_input = builder.var("worker_input", value_type, id="worker_input")
@@ -74,7 +74,7 @@ def nested_allocated_module():
     bound = bind_prim_function_buffers(selected, plan=plan)
     return replace(
         bound,
-        stage="allocated_tir",
+        stage="bufferize",
         dialect="bufferized_tir",
         metadata={**bound.metadata, "buffer_plan": plan.to_data()},
     )

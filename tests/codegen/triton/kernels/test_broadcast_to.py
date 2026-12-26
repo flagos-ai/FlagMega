@@ -40,7 +40,7 @@ def test_broadcast_to_local_kernel_preserves_shape_lanes_and_owners(tmp_path, sh
                                         placement)
         metadata = {"auto_distribution": {"placement": placement.to_data()}}
     module = replace(primitive_module(fm.get_definition("tensors.broadcast_to"), (value_type, ), shape=output_shape),
-                     stage="frozen_constants", metadata=metadata)
+                     stage="distribute", metadata=metadata)
     compiled = Compiler().compile(module).module
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact, device="cuda:0")

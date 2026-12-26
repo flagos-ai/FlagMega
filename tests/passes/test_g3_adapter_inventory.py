@@ -24,20 +24,21 @@ def adapter_graph(family, *, constant=False):
             value_type = fm.tensor_type("float32", (4, 4))
             value = (fm.F.builtin.splat_const(value_type, 1., name="source") if constant else self.input(
                 "source", value_type))
-            if family == "Pack":
+            if family == "Unpack":
+                packed = self.input("packed", fm.tensor_type(fm.vector_type("float32", (2,)), (4, 2)))
+                result = fm.F.tensors.unpack(packed, axes=(0, ), name="adapter")
+            elif family == "Pack":
                 result = fm.F.tensors.pack(value, (2, ), axes=(1, ), name="adapter")
-            elif family == "Unpack":
-                packed = fm.F.tensors.pack(value, (2, ), axes=(1, ), name="packed")
-                result = fm.F.tensors.unpack(packed, axes=(1, ), name="adapter")
             elif family == "Cast":
                 result = fm.F.tensors.cast(value, "bfloat16", name="adapter")
             elif family == "Slice":
                 result = fm.F.tensors.slice(value, starts=(0, ), ends=(2, ), axes=(0, ), name="adapter")
             else:
                 result = fm.F.tensors.concat(value, value, axis=0, name="adapter")
-            self.function("main", () if constant else (value, ), (result, ))
+            inputs = (packed,) if family == "Unpack" else () if constant else (value,)
+            self.function("main", inputs, (result, ))
 
-    return Graph(dialect="high_level", stage="stats_combined", entry="main").build()
+    return Graph(dialect="high_level", stage="plan-layout", entry="main").build()
 
 
 @pytest.mark.parametrize("family", ("Pack", "Slice", "Cast", "Concat", "Unpack"))
@@ -45,8 +46,8 @@ def test_optional_gates_reject_runtime_boundaries_and_report_uses(family):
     source = adapter_graph(family)
     inventory = g3_adapter_inventory.g3_adapter_inventory(source, checkpoint="02_AutoPackingPass/After")
     assert inventory["runtime_counts"][family] == 1
-    stage = get_stage("remove-unused-functions")
-    assert stage.run(source, NvidiaSm90Target()).node_map["adapter"].op == source.node_map["adapter"].op
+    stage = get_stage("distribute")
+    assert stage.run(source, NvidiaSm90Target(), pause=True).node_map["adapter"].op == source.node_map["adapter"].op
     with pytest.raises(IRVerificationError, match="G3.*producers=.*consumers="):
         Compiler(CompileOptions(require_adapter_free=True)).run_stage(source, stage.name)
     with pytest.raises(IRVerificationError, match="G3.*03_AutoDistributedPass/After"):
@@ -64,7 +65,7 @@ def test_constant_island_uses_real_partition_proof_without_mutation():
 
 
 def test_loop_body_and_repeated_callee_are_not_hidden_by_entry_calls(tmp_path):
-    builder = fm.IRBuilder(dialect="high_level", stage="stats_combined")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     tensor, index = fm.tensor_type("float32", (4, )), fm.tensor_type("int64", ())
     iv, carried = builder.var("iv", index), builder.var("carried", tensor)
     with construction_scope(builder):
@@ -89,7 +90,7 @@ def test_loop_body_and_repeated_callee_are_not_hidden_by_entry_calls(tmp_path):
 
 
 def _view_graph(*, strided=False):
-    builder = fm.IRBuilder(dialect="high_level", stage="stats_combined")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     source = builder.var("source", fm.tensor_type("float32", (4, 4)))
     with construction_scope(builder):
         view = fm.F.tensors.slice(

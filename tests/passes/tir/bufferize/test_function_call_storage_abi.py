@@ -22,7 +22,7 @@ def test_chip_boundary_view_keeps_canonical_storage_in_the_callee(materialize):
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="tir", stage="selected_tir", entry="main")
+            super().__init__(dialect="tir", stage="lower-tir", entry="main")
 
         def forward(self):
             parameter = self.input("parameter", split, id="parameter")
@@ -68,7 +68,7 @@ def test_canonical_call_requirement_does_not_promote_an_unrelated_tuple_field(pa
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="tir", stage="selected_tir", entry="main")
+            super().__init__(dialect="tir", stage="lower-tir", entry="main")
 
         def forward(self):
             parameter = self.input("parameter", pair_type, id="parameter")
@@ -108,7 +108,7 @@ def test_all_call_sites_agree_before_either_function_is_allocated(view_first):
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="tir", stage="selected_tir", entry="main")
+            super().__init__(dialect="tir", stage="lower-tir", entry="main")
 
         def forward(self):
             parameter = self.input("parameter", split, id="parameter")
@@ -146,7 +146,7 @@ def test_loop_backedge_retains_the_canonical_carried_coordinate_contract():
         (fm.SBP.split_contiguous((0, )), fm.SBP.broadcast()),
         placement,
     )
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     iv = builder.var("iv", index_type, id="iv")
     carry = builder.var("carry", split, id="carry")
     next_value = builder.call("tir.kernel", (carry, ), split, id="next_value")
@@ -187,7 +187,7 @@ def test_materialized_function_argument_uses_callee_canonical_storage_abi():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="tir", stage="selected_tir", entry="main")
+            super().__init__(dialect="tir", stage="lower-tir", entry="main")
 
         def forward(self):
             parameter = self.input("parameter", split, id="parameter")
@@ -242,7 +242,7 @@ def test_chip_boundary_promotes_when_callee_view_changes_block_owners():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="tir", stage="selected_tir", entry="main")
+            super().__init__(dialect="tir", stage="lower-tir", entry="main")
 
         def forward(self):
             parameter = self.input("parameter", chip_split, id="parameter")
@@ -280,7 +280,7 @@ def test_tuple_projected_function_argument_propagates_canonical_storage_to_field
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="tir", stage="selected_tir", entry="main")
+            super().__init__(dialect="tir", stage="lower-tir", entry="main")
 
         def forward(self):
             producer_parameter = self.input("producer_parameter", split, id="producer_parameter")
@@ -341,7 +341,7 @@ def test_tuple_assembly_propagates_function_argument_abi_to_each_operand():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="tir", stage="selected_tir", entry="main")
+            super().__init__(dialect="tir", stage="lower-tir", entry="main")
 
         def forward(self):
             pair_parameter = self.input("pair_parameter", pair_type, id="pair_parameter")

@@ -37,7 +37,7 @@ def _module(*, canonical_up=False, gate_limit=None, up_limit=None):
             output = fm.F.distributed.force_boxing(result, fm.logical_type(result.type))
             self.function("main", (x, gate, up, scales), (output, ))
 
-    return Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    return Graph(dialect="distributed", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
 
 
@@ -51,7 +51,7 @@ def test_output_shards_use_compact_fp8_weight_rows(tmp_path, variant, canonical_
         pytest.skip("SM90 CUDA is required")
     compiler = Compiler()
     proposed = compiler.compile(_module(canonical_up=canonical_up, gate_limit=limits[0], up_limit=limits[1]),
-                                stop_after="propose-tir").module
+                                stop_after="fuse-regions").module
     choices = [(point.id, variant) for point in proposed.selection_points if any(candidate.id == variant
                                                                                  for candidate in point.candidates)]
     assert len(choices) == 1

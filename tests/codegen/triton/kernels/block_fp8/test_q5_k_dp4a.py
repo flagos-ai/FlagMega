@@ -35,7 +35,7 @@ def _projection(k=2048, precision="ggml_q8_1_ds4"):
 @pytest.mark.parametrize(("candidate", "grid"), [(CANDIDATE, 4), (CANDIDATE + "_row4", 8)])
 def test_q5_k_dp4a_selection_and_lowering(tmp_path, candidate, grid):
     compiler = Compiler()
-    proposed = compiler.compile(_projection(), stop_after="propose-tir").module
+    proposed = compiler.compile(_projection(), stop_after="fuse-regions").module
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
     assert point.default_candidate.startswith("tir.block_fp8.q5_k_dp4a_v4")
     assert "tir.block_fp8.simt" in {candidate.id for candidate in point.candidates}
@@ -53,7 +53,7 @@ def test_q5_k_dp4a_selection_and_lowering(tmp_path, candidate, grid):
 
 
 def test_q5_k_dp4a_requires_ds4():
-    proposed = Compiler().compile(_projection(precision="ggml_q8_1_fp32"), stop_after="propose-tir").module
+    proposed = Compiler().compile(_projection(precision="ggml_q8_1_fp32"), stop_after="fuse-regions").module
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
     assert not any(candidate.id.startswith(CANDIDATE) for candidate in point.candidates)
 

@@ -23,7 +23,7 @@ def _attrs(candidate: str) -> dict[str, object]:
 
 
 def _module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("float32", (16, ))
     lhs = builder.var("lhs", value_type, id="lhs")
     rhs = builder.weight(
@@ -76,7 +76,7 @@ def _module() -> fm.IRModule:
 
 
 def _nested_rdata_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("float32", (16, ))
     weight = builder.weight(
         "rhs",

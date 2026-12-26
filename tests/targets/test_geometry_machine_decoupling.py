@@ -70,7 +70,9 @@ def test_cpu_inherits_the_geometry_members_verbatim():
         "annotate_workspaces", "distributed_reshard_cost_model",
     ):
         assert getattr(CpuAarch64Machine, member) is getattr(FttGeometryMachine, member)
-    assert CpuAarch64Machine.forms_interleaved_projection is True
+    from flagmega.targets import get_target
+
+    assert "interleaved_projection" not in get_target("cpu-aarch64").hardware.disabled_graph_rewrites
 
 
 def test_cpu_bufferization_matches_the_pre_refactor_snapshot():

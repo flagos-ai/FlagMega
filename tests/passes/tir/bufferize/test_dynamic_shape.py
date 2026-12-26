@@ -8,7 +8,7 @@ from flagmega.ir import DType, IRBuilder, dim, make_buffer_plan, tensor_type
 
 
 def test_bufferization_uses_a_symbolic_dimension_upper_bound():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     value_type = tensor_type(DType.FLOAT32, [dim("tokens", 1, 32), 64])
     source = builder.var("source", value_type, id="source")
     output = builder.call("test.unary", [source], value_type, id="output")
@@ -20,7 +20,7 @@ def test_bufferization_uses_a_symbolic_dimension_upper_bound():
 
 
 def test_bufferization_rejects_only_an_unbounded_dynamic_dimension():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     value_type = tensor_type(DType.FLOAT32, [dim("tokens", 1, None), 64])
     source = builder.var("source", value_type, id="source")
     builder.function("main", [source], [source])

@@ -36,7 +36,7 @@ def test_pair_consumes_native_packed_projection_without_slice_or_pack_restoratio
                                                                   layout=('seq', 'head', 'dim'))
             self.function('main', (value, state), (result, ))
 
-    before = Graph(dialect='high_level', stage='packed', entry='main').build()
+    before = Graph(dialect='high_level', stage='plan-layout', entry='main').build()
     after = post_function_boundary_pack_propagation(before, NvidiaSm90Target())
     assert len([node for node in after.nodes if node.op == 'math.packed_block_scaled_matmul']) == 1
     assert not [node for node in after.nodes if node.op == 'tensors.pack']

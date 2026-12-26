@@ -2,4 +2,4 @@
 # SPDX-License-Identifier: Apache-2.0
 """Interfaces implemented by FlagMega engine packages."""
 
-from flagmega.contracts.target_plugin import TargetPlugin as TargetPlugin
+from flagmega.contracts.target import TargetPlugin as TargetPlugin

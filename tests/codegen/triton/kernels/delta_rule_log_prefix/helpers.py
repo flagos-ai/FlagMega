@@ -23,7 +23,7 @@ def execute_log_prefix(tmp_path, alpha, *, head_policy=None, local_input=False, 
             output = fm.F.distributed.force_boxing(prefix, prefix.type.tensor)
             self.function("main", (source, ), (output, ))
 
-    module = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     namespace = {}
     exec(fm.module_source(module), namespace)

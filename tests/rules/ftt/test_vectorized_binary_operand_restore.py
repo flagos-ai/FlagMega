@@ -79,7 +79,7 @@ def test_qwen3_residual_adds_form_norm_stats_combines(target):
     # vLLM profile's custom-compute statistics unfused on purpose.
     module = apply_numerical_profile(import_qwen3_model(full_checkpoint(num_hidden_layers=2)), "nncase")
     options = CompileOptions(target=target)
-    packed = Compiler(options).compile(module, stop_after="AutoPackingPass").module
+    packed = Compiler(options).compile(module, stop_after="plan-layout", expose_candidates=False).module
     # Both residual adds of the reusable decode layer combine with the next norm's statistics.
     assert sum(node.op == "ftt.add_norm_stats" for node in packed.nodes) == 2
     assert not any(node.op == "nn.norm_stats" and packed.node_map[node.inputs[0]].op == "math.vectorized_binary"

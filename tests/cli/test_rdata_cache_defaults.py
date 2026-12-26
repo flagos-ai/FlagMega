@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from flagmega.hosting.commands import compile as commands
 from flagmega import cli
 from flagmega.importer import DirectoryCheckpoint
 
@@ -85,11 +86,11 @@ def test_cli_attaches_integrity_report_before_writing_artifact(monkeypatch):
         assert attached == ["audit.json"]
         raise RuntimeError("artifact writer reached")
 
-    monkeypatch.setattr(cli, "load_module", lambda _: module)
-    monkeypatch.setattr(cli.Compiler, "compile", lambda *args, **kwargs: SimpleNamespace(module=module, diagnostics=SimpleNamespace(dumper=None)))
-    monkeypatch.setattr(cli, "checkpoint_from_path", lambda _: checkpoint)
+    monkeypatch.setattr(commands, "load_module", lambda _: module)
+    monkeypatch.setattr(commands.Compiler, "compile", lambda *args, **kwargs: SimpleNamespace(module=module, diagnostics=SimpleNamespace(dumper=None)))
+    monkeypatch.setattr(commands, "checkpoint_from_path", lambda _: checkpoint)
     monkeypatch.setattr(DirectoryCheckpoint, "attach_integrity_report", lambda _, path: attached.append(path))
-    monkeypatch.setattr(cli, "write_artifact", write_artifact)
+    monkeypatch.setattr(commands, "write_artifact", write_artifact)
     with pytest.raises(RuntimeError, match="artifact writer reached"):
         cli._run(_args("--checkpoint-integrity-report", "audit.json"))
 

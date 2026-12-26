@@ -18,7 +18,7 @@ from flagmega.dialects.ftt.rules.decompose_paged_attention import decompose_page
 class _Graph(fm.Module):
 
     def __init__(self, *, sequence=1):
-        super().__init__(dialect="high_level", stage="packed", entry="main")
+        super().__init__(dialect="high_level", stage="plan-layout", entry="main")
         self.sequence = sequence
 
     def forward(self):

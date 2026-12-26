@@ -38,7 +38,7 @@ def test_top_k_local_kernel_stable_ties_and_exact_integer_values(tmp_path, shape
     index_dtype = "int64" if largest else "int32"
     module = replace(
         primitive_module(fm.get_definition("tensors.top_k"), (value_type, ), k=k, axis=axis, largest=largest,
-                         sorted=largest, index_dtype=index_dtype), stage="frozen_constants", metadata=metadata)
+                         sorted=largest, index_dtype=index_dtype), stage="distribute", metadata=metadata)
     compiled = Compiler().compile(module).module
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact, device="cuda:0")

@@ -8,7 +8,7 @@ from tests.passes.target_independent.test_form_qkv_rope_with_cache import QKVRoP
 
 def test_qkv_normalization_reductions_are_explicit_before_distribution():
     original = QKVRoPERegion().build()
-    result = Compiler().compile(original, stop_after="decompose-gdn").module
+    result = Compiler().compile(original, stop_after="rewrite-graph").module
     stats = [node for node in result.nodes if node.op == "nn.norm_stats"]
     assert len(stats) == 2
     apply, = (node for node in result.nodes if node.op == "nn.qkv_rope_with_cache")

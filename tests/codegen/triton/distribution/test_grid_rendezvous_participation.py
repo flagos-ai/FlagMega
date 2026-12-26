@@ -114,7 +114,7 @@ def _run_cache_pipeline(directory, schedule):
 
     source = Graph(
         dialect="distributed",
-        stage="frozen_constants",
+        stage="distribute",
         entry="main",
         metadata={"auto_distribution": {"placement": mesh.to_data()}},
     ).build()

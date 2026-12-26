@@ -12,7 +12,7 @@ from flagmega.dialects.ftt.rules.vectorize import VectorizeNormStats
 class _StatsModule(fm.Module):
 
     def __init__(self, extent=16):
-        super().__init__(dialect="nn", stage="decomposed", entry="main")
+        super().__init__(dialect="nn", stage="rewrite-graph", entry="main")
         self.extent = extent
 
     def forward(self):

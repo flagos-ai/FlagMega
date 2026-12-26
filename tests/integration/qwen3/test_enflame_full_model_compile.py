@@ -21,9 +21,9 @@ def test_qwen3_bf16_reaches_propose_tir_on_enflame():
     module = import_qwen3_model(full_checkpoint(num_hidden_layers=2))
 
     result = Compiler(CompileOptions(target=ENFLAME_TARGET)).compile(
-        module, stop_after="propose-tir").module
+        module, stop_after="fuse-regions").module
 
-    assert result.stage == "selected_tir_variants"
+    assert result.stage == "fuse-regions"
 
     points = list(result.selection_points)
     assert points

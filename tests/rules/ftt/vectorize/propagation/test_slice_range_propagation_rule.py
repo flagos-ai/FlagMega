@@ -28,7 +28,7 @@ def graph(start, end, step=1, lanes=(2, 4), old_lanes=(), unpack=False, split=Fa
             result = sliced if unpack else fm.F.tensors.pack(sliced, lanes, axes=(-1, ) * len(lanes), name="packed")
             self.function("main", (value, ), (result, operand))
 
-    return Graph(dialect="ftt", stage="packed", entry="main").build()
+    return Graph(dialect="ftt", stage="plan-layout", entry="main").build()
 
 
 @pytest.mark.parametrize("start,end", [(0, 16), (16, None), (-32, -8), (None, 999)])
@@ -63,7 +63,7 @@ def test_slice_preserves_dynamic_unsliced_axis_and_other_axis_stride():
             result = fm.F.tensors.pack(sliced, (4, ), axes=(-1, ), name="result")
             self.function("main", (value, ), (result, ))
 
-    original = Graph(dialect="ftt", stage="packed", entry="main").build()
+    original = Graph(dialect="ftt", stage="plan-layout", entry="main").build()
     rewritten = DataflowRewriter(propagation_rules()).rewrite(original)
     result = rewritten.node_map["result"]
     assert result.op == "tensors.slice" and result.type == original.node_map["result"].type

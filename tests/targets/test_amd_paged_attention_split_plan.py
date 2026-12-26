@@ -4,6 +4,7 @@
 import pytest
 
 from flagmega import ir as fm
+from tests.compiler_host import layout_before_distribution
 from flagmega.compiler import Compiler
 from flagmega.importer import import_qwen3_model
 from flagmega.options import CompileOptions
@@ -43,7 +44,7 @@ def _partial_split(target, num_attention_heads, num_key_value_heads=4):
     )
     module = import_qwen3_model(checkpoint)
     options = CompileOptions(target=target, shape_bucket_segment=0)
-    module = Compiler(options).compile(module, stop_after="decompose-paged-attention").module
+    module = layout_before_distribution(Compiler(options), module)
     partials = [node for node in module.nodes if node.op == "ftt.paged_attention_partial"]
     assert partials
     return {(node.attrs["split_hierarchy_axis"], node.attrs["split_count"]) for node in partials}

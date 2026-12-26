@@ -27,7 +27,7 @@ def graph(*, extra=None, norm_attrs=None, vector=True):
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect='high_level', stage='vector_contracts_lowered', entry='main')
+            super().__init__(dialect='high_level', stage='distribute', entry='main')
 
         def forward(self):
             x = self.input('x', raw_type, id='x')
@@ -163,6 +163,6 @@ def test_encoder_rejects_invalid_explicit_rms_abi(compiled_fused, mutation):
 def test_explicit_variant_is_never_offered_to_the_ordinary_three_input_glu():
     from flagmega.compiler import Compiler
     compiler = compiler_for_target(explicit_target())
-    proposed = compiler.compile(graph(extra='norm'), stop_after='propose-tir').module
+    proposed = compiler.compile(graph(extra='norm'), stop_after='fuse-regions').module
     point = next(p for p in proposed.selection_points if p.owner == 'glu')
     assert 'tir.dense_matmul_glu.test_explicit_rms' not in {c.id for c in point.candidates}

@@ -30,7 +30,7 @@ class Attention(fm.Module):
     ):
         super().__init__(
             dialect="high_level",
-            stage="distributed",
+            stage="distribute",
             entry="main",
             metadata={"auto_distribution": {"placement": mesh.to_data()}},
         )

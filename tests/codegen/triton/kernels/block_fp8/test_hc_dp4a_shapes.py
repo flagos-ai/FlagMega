@@ -38,7 +38,7 @@ FP32_CASES = [
 
 def _candidate(graph, encoding, tile):
     compiler = Compiler()
-    proposed = compiler.compile(graph, stop_after="propose-tir").module
+    proposed = compiler.compile(graph, stop_after="fuse-regions").module
     point = next(p for p in proposed.selection_points if p.id == "tir.projection")
     key = "iq4_xs_dp4a" if encoding == "IQ4_XS" else "q5_k_dp4a_v4"
     return compiler, proposed, next((c for c in point.candidates if c.parameters.get(key)
@@ -125,7 +125,7 @@ def _iq4_candidate(schedule, tile, warps):
 def test_hc_fp32_projection_ttgir(tmp_path, n, k, tile, warps):
     graph = _projection(n, k, metadata={"execution_mesh": (1,)})
     compiler = Compiler()
-    proposed = compiler.compile(graph, stop_after="propose-tir").module
+    proposed = compiler.compile(graph, stop_after="fuse-regions").module
     point = next(p for p in proposed.selection_points if p.id == "tir.projection")
     candidate = next((c for c in point.candidates if c.id == _iq4_candidate("fp32_simt", tile, warps)), None)
     assert candidate is not None
@@ -184,7 +184,7 @@ def test_hc_fp32_projection_gpu_parity(tmp_path, n, k, tile, warps):
 @pytest.mark.parametrize("n,k,tile,warps", [(8192, 256, 8, 8), (260, 8192, 8, 8)])
 def test_hc_fp32_unsupported_geometry(n, k, tile, warps):
     graph = _projection(n, k, metadata={"execution_mesh": (1,)})
-    proposed = Compiler().compile(graph, stop_after="propose-tir").module
+    proposed = Compiler().compile(graph, stop_after="fuse-regions").module
     point = next(p for p in proposed.selection_points if p.id == "tir.projection")
     assert all(c.id != _iq4_candidate("fp32_simt", tile, warps) for c in point.candidates)
 
@@ -237,7 +237,7 @@ def _semantic_case(kind, extra, count=4, width=2048, *, dynamic=False, output_dt
             outputs = f.tensors.get_items(result, 0, 1) if extra else (result,)
             self.function("main", tuple(inputs), outputs)
 
-    return Semantic(dialect="high_level", stage="decomposed", entry="main").build()
+    return Semantic(dialect="high_level", stage="rewrite-graph", entry="main").build()
 
 
 def _semantic_package(path, kind, extra, *, dynamic=False, width=2048, output_dtype="float32", tokens=1):

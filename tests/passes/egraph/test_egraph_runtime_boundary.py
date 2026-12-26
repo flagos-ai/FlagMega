@@ -14,7 +14,7 @@ from flagmega.passes.functions import function_nodes
 
 
 def _module(mark: bool) -> fm.IRModule:
-    b = fm.IRBuilder(dialect="high_level", stage="decomposed")
+    b = fm.IRBuilder(dialect="high_level", stage="rewrite-graph")
     value_type = fm.tensor_type("float32", (4, 2))
     unit_type = fm.tensor_type("float32", (1, 1))
     x = b.var("x", value_type, id="x")

@@ -158,7 +158,7 @@ def test_candidates_require_matching_tensor_core_operand_precision(dtype, quanti
     from flagmega.compiler import Compiler
 
     module = DequantizedProjection(dtype=dtype, quantization=quantization, weight_dtype=weight_dtype).build()
-    proposed = Compiler().compile(module, stop_after="propose-tir").module
+    proposed = Compiler().compile(module, stop_after="fuse-regions").module
     points = [
         point for point in proposed.selection_points if any(
             candidate.id.startswith("tir.block_fp8.") for candidate in point.candidates)

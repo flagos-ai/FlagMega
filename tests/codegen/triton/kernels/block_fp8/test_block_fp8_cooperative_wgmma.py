@@ -88,7 +88,7 @@ def projection_graph(
 
     return Graph(
         dialect="distributed" if placement else "nn",
-        stage="frozen_constants",
+        stage="distribute",
         entry="main",
         metadata={"auto_distribution": {"placement": placement.to_data()}} if placement else {},
     ).build()
@@ -366,7 +366,7 @@ def test_projection_keeps_combined_scale_fma_cancellation(tmp_path):
                                                    activation_quantization="dynamic_fp8_sm90")
             self.function("main", (x, w, s), (output, ))
 
-    module = compile_projection(Cancellation(dialect="nn", stage="frozen_constants", entry="main").build())
+    module = compile_projection(Cancellation(dialect="nn", stage="distribute", entry="main").build())
     path = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     weights = torch.ones((16, 256))
     weights[:, 128:] = -1

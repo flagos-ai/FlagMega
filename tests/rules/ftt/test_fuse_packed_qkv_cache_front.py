@@ -10,7 +10,7 @@ from flagmega.passes.tir.fusion.fuse_distributed_ops import fuse_distributed_ops
 
 class CacheFront(ir.Module):
     def __init__(self, *, observe_key=False, expose_partial=False, advance_key=False):
-        super().__init__(dialect="high_level", stage="frozen_constants", entry="main")
+        super().__init__(dialect="high_level", stage="distribute", entry="main")
         self.observe_key = observe_key
         self.expose_partial = expose_partial
         self.advance_key = advance_key

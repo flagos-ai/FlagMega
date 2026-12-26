@@ -35,7 +35,7 @@ def test_reused_workspace_waits_for_all_previous_readers(scope, expected, level)
 
 
 def workspace_then_output(*, retained=False):
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     tensor = fm.tensor_type("float32", (32, ))
     source = builder.var("source", tensor, id="source")
     attrs = {

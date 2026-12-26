@@ -50,7 +50,7 @@ def function_frame_module(reduction: bool, depth: int):
     return Compiler().compile(
         Graph(
             dialect="distributed",
-            stage="frozen_constants",
+            stage="distribute",
             entry="main",
             metadata={"auto_distribution": {"placement": placement.to_data()}},
         ).build()).module

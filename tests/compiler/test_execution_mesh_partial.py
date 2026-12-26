@@ -36,7 +36,7 @@ def partial_mesh_graph(dtype='float32', lanes=()):
                                                    metadata={'execution_mesh': (8, 16)})
             self.function('main', (x, ), (result, ))
 
-    return Graph(dialect='distributed', stage='frozen_constants', entry='main', metadata={
+    return Graph(dialect='distributed', stage='distribute', entry='main', metadata={
         'auto_distribution': {'placement': source_place.to_data()},
     }).build()
 
@@ -107,7 +107,7 @@ def test_cross_mesh_partial_alias_requires_a_real_complete_chip_shared_component
     source_type = fm.DistributedType(tensor, (fm.SBP.broadcast(), policy), source_place, partial=fm.SBP.partial((0, )))
     target_type = replace(source_type, placement=target_place,
                           axis_policies=(fm.SBP.broadcast(), fm.SBP.split_contiguous((1, 2))))
-    builder = fm.IRBuilder(dialect='semantic_tir', stage='packaged_tir')
+    builder = fm.IRBuilder(dialect='semantic_tir', stage='schedule-kernels')
     lhs = builder.var('lhs', source_type)
     rhs = builder.var('rhs', source_type)
     produced = builder.call('math.add', (lhs, rhs), source_type, id='produced')

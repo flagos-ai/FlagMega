@@ -68,7 +68,7 @@ def _build_collective(values, partial_axes, use_mean, output_dtype):
 
     built = Graph(
         dialect="distributed",
-        stage="frozen_constants",
+        stage="distribute",
         entry="main",
         metadata={"auto_distribution": {"placement": placement.to_data()}},
     ).build()

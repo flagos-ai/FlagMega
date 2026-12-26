@@ -19,7 +19,7 @@ def graph(*, lanes=1, shared=False, swapped=False, distributed=False, dimension=
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="frozen_constants", entry="main")
+            super().__init__(dialect="high_level", stage="distribute", entry="main")
 
         def forward(self):
             dtype = "bfloat16" if lanes == 1 else fm.vector_type("bfloat16", (lanes, ))
@@ -138,20 +138,23 @@ def test_formation_invalidates_only_replaced_and_removed_selections():
 
 @pytest.mark.parametrize("lanes", [1, 8])
 @pytest.mark.parametrize("swapped", [False, True])
-@pytest.mark.parametrize("stop", ["AutoDistributedPass", "freeze-constants"])
-def test_standard_post_distribution_pipeline_fuses_before_local_passes(lanes, swapped, stop):
-    original = replace(graph(lanes=lanes, swapped=swapped, distributed=True), stage="distributed")
-    result = Compiler().compile(original, stop_after=stop).module
+def test_standard_post_distribution_pipeline_fuses_before_local_passes(lanes, swapped):
+    original = replace(graph(lanes=lanes, swapped=swapped, distributed=True), stage="distribute")
+    result = Compiler().compile(original, stop_after="fuse-regions").module
     assert result.node_map["result"].op == "ftt.paged_attention_gated_combine"
     assert result.node_map["result"].type == original.node_map["result"].type
     assert not any(node.op == "ftt.paged_attention_combine" for node in result.nodes)
 
 
-@pytest.mark.parametrize("stage", ["vector_contracts_lowered", "frozen_constants"])
+@pytest.mark.parametrize("frozen", [False, True])
 @pytest.mark.parametrize("shared", [False, True])
-def test_old_checkpoints_resume_attention_gate_fusion(stage, shared):
-    original = replace(graph(lanes=8, distributed=True, shared=shared), stage=stage)
-    result = Compiler().compile(original, stop_after="fuse-distributed-ops").module
+def test_distribution_checkpoints_resume_attention_gate_fusion(frozen, shared):
+    from flagmega.passes import freeze_constant_islands
+
+    original = graph(lanes=8, distributed=True, shared=shared)
+    if frozen:
+        original = freeze_constant_islands(original)
+    result = Compiler().compile(original, stop_after="fuse-regions").module
     assert any(node.op == "ftt.paged_attention_gated_combine" for node in result.nodes) != shared
     if shared:
         assert result.node_map["combined"].type == original.node_map["combined"].type
@@ -159,14 +162,14 @@ def test_old_checkpoints_resume_attention_gate_fusion(stage, shared):
 
 @pytest.mark.parametrize("use_output_stage", [False, True])
 def test_post_distribution_fusion_checkpoint_is_resumable(tmp_path, use_output_stage):
-    original = replace(graph(lanes=8, distributed=True), stage="distributed")
+    original = replace(graph(lanes=8, distributed=True), stage="distribute")
     compiler = Compiler()
-    checkpoint = compiler.compile(original, stop_after="AutoDistributedPass").module
+    checkpoint = compiler.compile(original, stop_after="fuse-regions").module
     assert checkpoint.node_map["result"].op == "ftt.paged_attention_gated_combine"
     source = fm.load_module(fm.emit_module(checkpoint, tmp_path / "input.py"))
-    result = compiler.compile(source, stop_after=source.stage if use_output_stage else "AutoDistributedPass")
+    result = compiler.compile(source, stop_after=source.stage if use_output_stage else "fuse-regions")
     assert result.module == source
     assert result.reports == ()
-    resumed = compiler.compile(source, stop_after="fuse-distributed-ops").module
-    uninterrupted = compiler.compile(original, stop_after="fuse-distributed-ops").module
+    resumed = compiler.compile(source, stop_after="fuse-regions").module
+    uninterrupted = compiler.compile(original, stop_after="fuse-regions").module
     assert resumed.semantic_hash == uninterrupted.semantic_hash

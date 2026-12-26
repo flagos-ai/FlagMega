@@ -108,9 +108,13 @@ class HardwareModel:
     quant_encodings: frozenset[str] = frozenset()
     reference_device: str = ""
     sources: tuple[str, ...] = ()
+    disabled_graph_rewrites: frozenset[str] = frozenset()
+    # The active renderer may require a typed, vendor-specific ABI descriptor.
+    # It travels with the configured hardware, outside the board reference data.
+    backend_capability: object | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
-        for name in ("features", "supported_backends", "quant_encodings"):
+        for name in ("features", "supported_backends", "quant_encodings", "disabled_graph_rewrites"):
             object.__setattr__(self, name, frozenset(getattr(self, name)))
         object.__setattr__(self, "sources", tuple(self.sources))
         object.__setattr__(self, "memory_hierarchy", tuple(self.memory_hierarchy))

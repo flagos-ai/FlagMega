@@ -51,7 +51,7 @@ FUSED = "tir.gdn_fused_q8.sm120_2launch_q8"
 
 def _graph(*, rows=1, distributed=False, slice_state=False, intervening_write=False, out_of_place=False):
     builder = fm.IRBuilder(dialect="distributed" if distributed else "high_level",
-                           stage="frozen_constants" if distributed else "unused_functions_removed")
+                           stage="distribute" if distributed else "unused_functions_removed")
     config = GatedDeltaNetStateConfig(1, 16, 48, 128, 128, 4, 5120)
     state = builder.var("state", config.ref_type, id="state")
 
@@ -133,7 +133,7 @@ def test_fuse_gdn_region_checks_effects_and_proposes(rows):
 
     distributed = fuse_sm120_gdn_q8(_graph(rows=rows, distributed=True))
     target = NvidiaSm120Target().with_placement(PLACEMENT).for_profile(ModuleProfile.from_module(distributed))
-    proposed = target.propose_tir(distributed)
+    proposed = target.tir_selection_policy.propose(distributed, target)
     points = {point.id: point for point in proposed.selection_points}
     assert points["tir.recurrent.fused_q8"].default_candidate == (FUSED if rows == 1 else FUSED + "_m6")
 
@@ -228,11 +228,11 @@ def test_fused_gdn_cli_artifact(tmp_path, monkeypatch, rows, out_of_place):
     artifact = tmp_path / "artifact"
     target = ("--target", "nvidia-sm120", "--placement", "x=1/b")
     fm.emit_module(fuse_sm120_gdn_q8(_graph(rows=rows, distributed=True, out_of_place=out_of_place)), graph)
-    cli("verify", graph, "--expect-stage", "frozen_constants", "--expect-dialect", "distributed")
-    cli("stage", "propose-tir", "--input", graph, "--output", proposed, *target)
-    cli("verify", proposed, "--expect-stage", "selected_tir_variants", "--expect-dialect", "distributed")
+    cli("verify", graph, "--expect-stage", "distribute", "--expect-dialect", "distributed")
+    cli("stage", "fuse-regions", "--input", graph, "--output", proposed, *target)
+    cli("verify", proposed, "--expect-stage", "fuse-regions", "--expect-dialect", "distributed")
     cli("stage", "lower-tir", "--input", proposed, "--output", lowered, *target)
-    cli("verify", lowered, "--expect-stage", "selected_tir", "--expect-dialect", "semantic_tir")
+    cli("verify", lowered, "--expect-stage", "lower-tir", "--expect-dialect", "semantic_tir")
     cli("resume", "--input", lowered, "--output", artifact, "--emit-executable", *target)
     cli("artifact", "verify", artifact)
     artifact = tmp_path / "compiled"

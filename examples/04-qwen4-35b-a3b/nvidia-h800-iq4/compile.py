@@ -69,7 +69,7 @@ def main() -> int:
             "--target", "nvidia-sm90",
             "--codegen-backend", "triton",
             *placement,
-            "--stop-after", "propose-tir",
+            "--stop-after", "fuse-regions",
             "--dump-stages", "none",
             "--output", str(proposal),
         ])
@@ -78,7 +78,7 @@ def main() -> int:
         proposal_ir = proposal / "ir" / "final.py"
         rc = _run([
             *flagmega, "verify", str(proposal_ir),
-            "--expect-stage", "selected_tir_variants",
+            "--expect-stage", "fuse-regions",
             "--expect-dialect", "high_level",
         ])
         if rc:
@@ -96,7 +96,7 @@ def main() -> int:
             return rc
         rc = _run([
             *flagmega, "verify", str(selected_ir),
-            "--expect-stage", "selected_tir",
+            "--expect-stage", "lower-tir",
             "--expect-dialect", "semantic_tir",
         ])
         if rc:

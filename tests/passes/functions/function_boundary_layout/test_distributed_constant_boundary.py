@@ -35,7 +35,7 @@ def _constant_weight_module():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             parameter = self.input("weight", broadcast, id="layer_weight")
@@ -102,7 +102,7 @@ def test_mixed_parameter_uses_get_an_explicit_logical_restore():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             parameter = self.input("value", broadcast, id="layer_value")

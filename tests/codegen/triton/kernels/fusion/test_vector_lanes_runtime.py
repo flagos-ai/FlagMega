@@ -40,7 +40,7 @@ def test_fused_cast_activation_reuses_real_vector_coordinate_mapping(tmp_path, a
             y = fm.F.math.vectorized_unary(wide, unary_op="sigmoid")
             self.function("main", (x, ), (y, ))
 
-    module = Graph(dialect="high_level", stage="frozen_constants", entry="main", metadata=metadata).build()
+    module = Graph(dialect="high_level", stage="distribute", entry="main", metadata=metadata).build()
     compiled = Compiler().compile(module).module
     assert len([node for node in compiled.nodes if node.op == "tir.call"]) == 1
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)

@@ -102,7 +102,7 @@ def nested_phase_module():
                 for value in fm.F.tensors.get_items(result, 0, 1))
             self.function("main", values, outputs)
 
-    return Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    return Graph(dialect="distributed", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
 
 

@@ -93,7 +93,7 @@ def test_propose_tir_starts_from_explicit_ir_and_propagates_review_required(monk
     [command] = commands
     assert command[0] == "compile"
     assert command[command.index("--input") + 1] == str(ir)
-    assert command[command.index("--stop-after") + 1] == "propose-tir"
+    assert command[command.index("--stop-after") + 1] == "fuse-regions"
     assert "--model" not in command
     assert "--checkpoint" not in command
     assert "--placement" not in command

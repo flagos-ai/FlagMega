@@ -42,12 +42,12 @@ def test_normal_split_k4_async_norm_stats_preserves_projection_boundary(tmp_path
         (lhs, rhs, addend), {**nodes["result"].attrs, "reduction_order": order, "output_data_type": "bfloat16"})
     result = replace(nodes["result"], attrs=prepared.attrs, type=prepared.result_type, effect=prepared.effect)
     module = fm.verify_module(
-        replace(module, stage="tuple_boxing_lowered", nodes=(value, lhs, rhs, addend, result),
+        replace(module, stage="distribute", nodes=(value, lhs, rhs, addend, result),
                 functions=(fm.Function("main", ("value", "rhs", "addend"), ("result", )), ),
                 metadata={"auto_distribution": {"placement": lhs.type.placement.to_data()}}))
 
     compiler = compiler_for_target(target)
-    proposed = compiler.run_stage(module, "propose-tir").module
+    proposed = compiler.run_stage(module, "fuse-regions").module
     point = next(p for p in proposed.selection_points if p.id == "tir.result")
     assert [c.id for c in point.candidates] == [name]
     selected = compiler.run_stage(proposed, "lower-tir", plan=override_plan(proposed, ((point.id, name), ))).module

@@ -29,7 +29,7 @@ def fixture(tmp_path, rows=4, cols=6):
     save_file(values, root / "model.safetensors")
     checkpoint = DirectoryCheckpoint(root)
     placement = fm.Placement((2, 2), "cx", "cb")
-    b = fm.IRBuilder(dialect="tir", stage="selected_tir",
+    b = fm.IRBuilder(dialect="tir", stage="lower-tir",
                      metadata={"launch_contract": {"grid_mesh": placement.to_data()}})
     args = [
         b.weight(key, fm.tensor_type("float32", values[key].shape), source="checkpoint", key=key, id=key)

@@ -87,7 +87,7 @@ def graph():
 
     return Graph(
         dialect="distributed",
-        stage="frozen_constants",
+        stage="distribute",
         entry="main",
         metadata={"auto_distribution": {"placement": mesh.to_data()}},
     ).build(), mesh

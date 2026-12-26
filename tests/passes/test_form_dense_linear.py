@@ -36,7 +36,7 @@ def test_forms_non_routing_decode_linear_without_widening_weight(axis, weight_dt
     from flagmega.passes.graph.matmul.form_dense_linear import form_dense_linear
 
     module = form_dense_linear(replace(dense_decode(width=20, axis=axis, weight_dtype=weight_dtype),
-                                       stage="decomposed"))
+                                       stage="rewrite-graph"))
     linear = module.node_map["linear"]
     assert linear.inputs == ("x", "weight")
     assert linear.metadata["formed_by"] == "FormDenseLinear"
@@ -49,14 +49,14 @@ def test_excludes_routing_and_unsupported_extents(rows, width, consumer):
     from dataclasses import replace
     from flagmega.passes.graph.matmul.form_dense_linear import form_dense_linear
 
-    module = replace(dense_decode(rows, width, consumer=consumer), stage="decomposed")
+    module = replace(dense_decode(rows, width, consumer=consumer), stage="rewrite-graph")
     assert form_dense_linear(module) is module
 
 
 @pytest.mark.parametrize("topology", [RTX_5060TI_36SM, H800_SXM_132SM, RTX_5090_170SM])
 def test_dense_decode_compilation_across_topologies(tmp_path, topology):
     compiler = compiler_for_target(NvidiaSm90Target(topology=topology))
-    selected = compiler.compile(dense_decode(), stop_after="propose-tir").module
+    selected = compiler.compile(dense_decode(), stop_after="fuse-regions").module
     point = next(point for point in selected.selection_points if point.id == "tir.linear")
     assert point.default_candidate == "tir.dense_matmul.warp_gemv"
     checkpoint = tmp_path / "projection.py"

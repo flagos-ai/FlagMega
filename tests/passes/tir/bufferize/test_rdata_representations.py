@@ -15,7 +15,7 @@ from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 
 def _sliced_weights(*, indices=(0, 1), prefix="", starts=(0, 2)):
-    builder = fm.IRBuilder(dialect="high_level", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="high_level", stage="lower-tir")
     outputs = []
     for index in indices:
         weight = builder.weight(
@@ -82,7 +82,7 @@ def test_representation_identity_ignores_layer_keys_node_names_and_recipe_output
 
 
 def test_output_group_can_group_ungrouped_sources_by_operand_position():
-    builder = fm.IRBuilder(dialect="high_level", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="high_level", stage="lower-tir")
     outputs = []
     for index in range(2):
         sources = tuple(

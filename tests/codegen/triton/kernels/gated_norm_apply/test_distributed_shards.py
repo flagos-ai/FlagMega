@@ -44,7 +44,7 @@ def _module():
             local = fm.F.distributed.force_boxing(output, output.type.tensor)
             self.function("main", (value, gate, scale, bias), (local, ))
 
-    return Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    return Graph(dialect="distributed", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
 
 

@@ -20,7 +20,7 @@ from flagmega.dialects.ftt.rules.vectorize import VectorizeQKVRoPEWithCache
 class _FusedModule(fm.Module):
 
     def __init__(self, *, head_dim: int = 16, trig_dtype: str = "float32", round_qk: bool = True):
-        super().__init__(dialect="nn", stage="decomposed", entry="main")
+        super().__init__(dialect="nn", stage="rewrite-graph", entry="main")
         self.head_dim = head_dim
         self.trig_dtype = trig_dtype
         self.round_qk = round_qk

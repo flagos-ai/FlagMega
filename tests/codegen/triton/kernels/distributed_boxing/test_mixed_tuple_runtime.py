@@ -32,7 +32,7 @@ def mixed_boxing_module():
             output_c = fm.F.tensors.get_item(nested, 1)
             self.function("main", (a, b, c), (output_a, output_b, output_c))
 
-    module = Transfer(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Transfer(dialect="distributed", stage="distribute", entry="main",
                       metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     return Compiler().compile(module).module
 

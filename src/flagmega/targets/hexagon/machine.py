@@ -17,8 +17,8 @@ from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, Placement
 from flagmega.passes.distributed.cost.operation_cost import DistributedOperationCostModel
 from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.targets.core.options import FttTargetOptions
 from flagmega.targets.core.selection import CapabilitySelectionPolicy
-from flagmega.targets.ftt.options import FttTargetOptions
 from flagmega.targets.hexagon.capability import HexagonCapability
 from flagmega.targets.nvidia.launch import sm90_launch_parameters
 from flagmega.targets.nvidia.memory import sm90_bufferization_options
@@ -31,6 +31,7 @@ from flagmega.targets.nvidia.workspaces import attach_workspace_requirements
 # allocates the exact peak, about 96 MiB for a 512-token chunk of a four-stream model.
 _BLOCK_LOCAL_DATA_BYTES = 512 << 20
 _PLANNED_STAGES = frozenset({
+    "lower-tir", "schedule-kernels", "bufferize",
     "selected_tir", "canonicalized_tir", "microkernel_candidates", "selected_microkernels", "packaged_tir",
     "memory_placed_tir", "allocated_tir", "scheduled_tir", "synchronized_tir", "bufferized_tir",
 })
@@ -59,7 +60,6 @@ class HexagonMachine:
 
     codegen_platform = "hexagon"
     # The elementwise, norm and reduction kernels render the PLE graph; there is no fused PLE kernel.
-    forms_parallel_ple = False
 
     def __init__(self, capability: HexagonCapability, *, implementation_model=None) -> None:
         self.capability = capability

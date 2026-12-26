@@ -20,7 +20,7 @@ def test_escaping_shard_view_recomputes_backing_after_result_promotion():
     tensor = fm.tensor_type("bfloat16", (3, 128))
     broadcast = fm.DistributedType(tensor, (fm.SBP.broadcast(), fm.SBP.broadcast()), placement)
     split = fm.DistributedType(tensor, (fm.SBP.broadcast(), fm.SBP.split_contiguous((0, 1))), placement)
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     value = builder.var("value", broadcast, id="value")
     produced = builder.call("math.add", (value, value), broadcast, id="produced")
     view = builder.call("distributed.sharded_view", (produced, ), split, id="view", attrs={"new_type": split})

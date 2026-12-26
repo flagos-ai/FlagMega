@@ -23,7 +23,7 @@ def test_chip_image_preserves_each_chip_and_block_partition(tmp_path):
     tensor = fm.tensor_type("float32", (8, 4))
     distributed = fm.DistributedType(tensor, (fm.SBP.split_contiguous((0, )), fm.SBP.split_contiguous((1, ))),
                                      placement)
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     weight = builder.weight("weight", distributed, source="memory", key="weight", id="weight")
     builder.function("main", (), (weight, ))
     module = builder.build(entry="main")
@@ -53,7 +53,7 @@ def test_chip_local_broadcast_blocks_use_one_component(tmp_path):
         (fm.SBP.split_contiguous((0, )), fm.SBP.broadcast(), fm.SBP.broadcast()),
         placement,
     )
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     weight = builder.weight("weight", distributed, source="memory", key="weight", id="weight")
     builder.function("main", (), (weight, ))
     module = builder.build(entry="main")
@@ -94,7 +94,7 @@ def test_chip_image_read_addresses_match_block_partition(tmp_path, split_blocks,
             for axis in range(3)),
         placement,
     )
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     weight = builder.weight("weight", distributed, source="memory", key="weight", id="weight")
     builder.function("main", (), (weight, ))
     module = replace(builder.build(entry="main"), metadata={"launch_contract": {"grid_mesh": placement.to_data()}})

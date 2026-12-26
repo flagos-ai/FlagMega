@@ -56,7 +56,7 @@ def test_ragged_cyclic_state_and_output_match_logical_reference(tmp_path, family
                                                                 epsilon=1e-6, name='gdn')
             self.function('main', (*values.values(), state), (fm.F.tensors.get_item(result, 0), state))
 
-    module = Graph(dialect='distributed', stage='frozen_constants', entry='main',
+    module = Graph(dialect='distributed', stage='distribute', entry='main',
                    metadata={'auto_distribution': {'placement': mesh.to_data()}}).build()
     fm.verify_module(module)
     compiled = Compiler(CompileOptions(target=target)).compile(module).module

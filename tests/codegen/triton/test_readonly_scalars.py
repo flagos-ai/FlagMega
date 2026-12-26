@@ -24,7 +24,7 @@ def case(transform=lambda value: value, *, value=1.0, dtype="float32", weight=Fa
             result = transform(literal)
             self.function("main", (), (result, ))
 
-    module = Graph(dialect="nn", stage="frozen_constants", entry="main").build()
+    module = Graph(dialect="nn", stage="distribute", entry="main").build()
     frozen = freeze_constant_islands(module)
     plan = fm.make_buffer_plan(frozen)
     output = frozen.function_map["main"].outputs[0]

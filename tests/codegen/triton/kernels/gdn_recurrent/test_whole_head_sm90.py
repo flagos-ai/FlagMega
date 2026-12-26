@@ -30,7 +30,7 @@ def test_qwen4_one_owner_distribution():
     from dataclasses import replace
 
     from flagmega.ir.schemas.execution_mesh import node_execution_mesh
-    from flagmega.stages import _prepare_distribution
+    from flagmega.passes.core.macro_graph import prepare_distribution as _prepare_distribution
     from flagmega.targets import NvidiaSm90Target
 
     types = {"state": CONFIG.ref_type, **{name: fm.tensor_type(*spec) for name, spec in SPECS.items()}}
@@ -165,7 +165,7 @@ def test_sm90_phased_implementation(version, prep_grid, grid, warps, maxnreg):
     compiler = Compiler(CompileOptions(
         target="nvidia-sm90", codegen_backend="triton", placement=fm.Placement((1,), "b", "b"),
     ))
-    proposal = compiler.compile(imported, stop_after="propose-tir").module
+    proposal = compiler.compile(imported, stop_after="fuse-regions").module
     plan = override_plan(proposal, (
         ("tir.recurrent", implementation.id),
         ("launch.recurrent", f"{implementation.id}.maxnreg-{maxnreg}"),

@@ -11,7 +11,7 @@ from flagmega.passes.tir.bufferize import BufferizationOptions
 
 
 def _offsets(shapes, leading):
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     weights = tuple(builder.weight(name, fm.tensor_type("float32", (size,)), source="memory", key=name, id=name)
                     for name, size in shapes.items())
     builder.function("main", (), weights)

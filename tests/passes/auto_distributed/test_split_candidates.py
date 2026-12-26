@@ -3,7 +3,7 @@
 
 from flagmega import ir as fm
 from flagmega.passes.distributed import DistributedCandidateContext
-from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
+from flagmega.targets.core.split_candidates import PyFttDistributedSplitCandidateProvider
 
 from .helpers import packed_matmul_module
 

@@ -6,7 +6,7 @@ from flagmega import ir as fm
 
 def test_tuple_and_get_item_forward_existing_physical_buffer_identities():
     tensor = fm.tensor_type("bfloat16", (1, 8))
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     lhs = builder.var("lhs", tensor, id="lhs")
     rhs = builder.var("rhs", tensor, id="rhs")
     first = builder.call("math.add", (lhs, rhs), tensor, id="first")
@@ -32,7 +32,7 @@ def test_tuple_and_get_item_forward_existing_physical_buffer_identities():
 def test_tuple_of_vector_reinterpret_views_preserves_each_source_memspan():
     packed = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (1, 1))
     unpacked = fm.tensor_type("bfloat16", (1, 8))
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     lhs = builder.var("lhs", packed, id="lhs")
     rhs = builder.var("rhs", packed, id="rhs")
     lhs_view = builder.call(

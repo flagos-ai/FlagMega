@@ -37,7 +37,6 @@ from flagmega.errors import CodegenError
 from flagmega.evaluator import PagedAttentionStateConfig
 from flagmega.ir.serde.python_ir import emit_module
 from flagmega.options import CompileOptions
-from flagmega.stages import get_stage
 
 HEAD_DIM = 128
 LANES = 8
@@ -58,7 +57,7 @@ class _PackedDecodeAttention(fm.Module):
     """
 
     def __init__(self, *, query_heads: int, kv_heads: int, head_dim: int):
-        super().__init__(dialect="high_level", stage="stats_threaded", entry="main")
+        super().__init__(dialect="high_level", stage="plan-layout", entry="main")
         self.query_heads = query_heads
         self.head_dim = head_dim
         self.cache = PagedAttentionStateConfig(28, kv_heads, head_dim, block_size=256, num_blocks=32)
@@ -92,8 +91,7 @@ def _selected_partial(tmp_path, *, query_heads, kv_heads, hierarchy, head_dim=HE
         target="nvidia-sm90",
         placement=fm.Placement(hierarchy, "yx", "bb"),
     ))
-    module = get_stage("decompose-paged-attention").run(module, compiler.target)
-    selected = compiler.compile(module, stop_after="select-microkernels").module
+    selected = compiler.compile(module, stop_after="schedule-kernels", expose_candidates=False).module
     emitted = pathlib.Path(tmp_path) / "selected.py"
     emit_module(selected, emitted)
     found = set(re.findall(

@@ -6,7 +6,7 @@ from flagmega.passes import ConstnessAnalysis
 
 
 def _mixed_module():
-    builder = fm.IRBuilder(dialect="high_level", stage="selected_tir_variants")
+    builder = fm.IRBuilder(dialect="high_level", stage="fuse-regions")
     value_type = fm.tensor_type("float32", (2, 8))
     runtime = builder.var("runtime", value_type, id="runtime")
     lhs = builder.weight("lhs", value_type, source="memory", key="lhs", id="lhs")

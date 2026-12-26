@@ -9,7 +9,7 @@ from flagmega.targets import NvidiaSm90Target, Sm90Capability
 
 
 def _block_fp8_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="distributed")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     activation = fm.tensor_type("bfloat16", (1, 128))
     weight = fm.tensor_type("float8_e4m3fn", (128, 128))
     scale = fm.tensor_type("float32", (1, 1))
@@ -65,13 +65,13 @@ def test_tir_proposal_filters_unsupported_candidates_and_repairs_default():
         supports_async_copy=False,
     ))
 
-    proposed = target.propose_tir(_block_fp8_module())
+    proposed = target.tir_selection_policy.propose(_block_fp8_module(), target)
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert tuple(value.id for value in point.candidates) == ("tir.block_fp8.simt", )
     assert point.default_candidate == "tir.block_fp8.simt"
     assert proposed.selection_map[point.id].candidate_id == "tir.block_fp8.simt"
-    target.verify(proposed)
+    target.verify_ir(proposed)
 
 
 def test_verifier_rejects_agent_inserted_unsupported_candidate():
@@ -90,7 +90,7 @@ def test_verifier_rejects_agent_inserted_unsupported_candidate():
     )
     module = fm.IRModule(
         "high_level",
-        "selected_tir_variants",
+        "fuse-regions",
         (),
         (),
         "main",
@@ -98,4 +98,4 @@ def test_verifier_rejects_agent_inserted_unsupported_candidate():
     )
 
     with pytest.raises(IRVerificationError, match="unavailable features.*tma"):
-        target.verify(module)
+        target.verify_ir(module)

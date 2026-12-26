@@ -8,7 +8,7 @@ from flagmega.targets import NvidiaSm90Target
 class _Graph(fm.Module):
 
     def __init__(self, *, use_mean=False):
-        super().__init__(dialect="ftt", stage="frozen_constants", entry="main")
+        super().__init__(dialect="ftt", stage="distribute", entry="main")
         self.use_mean = use_mean
 
     def forward(self):

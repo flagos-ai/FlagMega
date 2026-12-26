@@ -28,7 +28,7 @@ def _run_rotary(tmp_path, tokens, past, lanes, output_dtype="float32"):
                                             output_lanes=lanes, output_dtype=output_dtype)
             self.function("main", (reference, state), (pair, ))
 
-    module = Rotary(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Rotary(dialect="distributed", stage="distribute", entry="main",
                     metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     fm.emit_module(module, tmp_path / "input.py")
     module = Compiler().compile(fm.load_module(tmp_path / "input.py")).module

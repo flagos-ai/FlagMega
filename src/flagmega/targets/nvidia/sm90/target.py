@@ -9,19 +9,19 @@ from types import SimpleNamespace
 
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.ir import DType, Placement, tensor_type
+from flagmega.targets.core.options import FttTargetOptions
+from flagmega.targets.core.plugin import ConfiguredTarget
 from flagmega.targets.core.topology import (
     DeviceTopologyProfile,
     _rebind_tir_selection_policy,
     _reconfigure_topology_target,
 )
-from flagmega.targets.ftt.options import FttTargetOptions
-from flagmega.targets.ftt.pyftt import PyFttTarget
 from flagmega.targets.nvidia import Sm90Capability
 from flagmega.targets.nvidia.machine import NvidiaSm90Machine
 
 
-class NvidiaSm90Target(PyFttTarget):
-    """Legacy target spelling; graph policies are owned by :class:`PyFttTarget`."""
+class NvidiaSm90Target(ConfiguredTarget):
+    """Legacy target spelling; graph policies are owned by :class:`ConfiguredTarget`."""
 
     name = "nvidia-sm90"
     policy_version = "pyftt-nvidia-sm90/v31"
@@ -105,10 +105,6 @@ class NvidiaSm90Target(PyFttTarget):
 
         return Sm90PdlExecutionDomainPolicy(self)
 
-    def register_pre_vectorize_passes(self, registry) -> None:
-        super().register_pre_vectorize_passes(registry)
-        if self.sm90_pdl_ordinary_decode:
-            registry.add("AutoVectorize", "propose-vectorization")
 
     def fuse_target_distributed_ops(self, module):
         if self.implementation_catalog() is None:
@@ -198,15 +194,15 @@ class NvidiaSm90Target(PyFttTarget):
         super().register_post_decompose_passes(registry)
         candidates = getattr(self.tir_selection_policy, "registry", None)
         if candidates is not None and candidates.provider_for("math.q8_1_prepare") is not None:
-            registry.add("InsertIQ4Q8Preparation", "insert-iq4-q8-preparation")
-        registry.add("FormHyperInject", "form-hyper-inject")
-        registry.add("FormDsaAttention", "form-dsa-attention")
-        registry.add("FormInterleavedProjection", "form-interleaved-projection")
+            registry.add("InsertIQ4Q8Preparation", self.graph_rewrite("insert-iq4-q8-preparation"))
+        registry.add("FormHyperInject", self.graph_rewrite("form-hyper-inject"))
+        registry.add("FormDsaAttention", self.graph_rewrite("form-dsa-attention"))
+        registry.add("FormInterleavedProjection", self.graph_rewrite("form-interleaved-projection"))
         if getattr(self, "codegen_backend", None) in (None, "triton"):
-            registry.add("FormDenseLinear", "form-dense-linear")
-            registry.add("FuseRoutedExpertBanks", "fuse-routed-expert-banks")
-            registry.add("FormHcPre", "form-hc-pre")
-            registry.add("FuseSharedExpertAndInject", "fuse-shared-expert-and-inject")
+            registry.add("FormDenseLinear", self.graph_rewrite("form-dense-linear"))
+            registry.add("FuseRoutedExpertBanks", self.graph_rewrite("fuse-routed-expert-banks"))
+            registry.add("FormHcPre", self.graph_rewrite("form-hc-pre"))
+            registry.add("FuseSharedExpertAndInject", self.graph_rewrite("fuse-shared-expert-and-inject"))
 
     def with_placement(self, placement: Placement) -> NvidiaSm90Target:
         """Return the same SM90 policy with one explicit physical placement.

@@ -11,7 +11,7 @@ from flagmega.passes.tir import materialize_kernel_prim_functions
 @pytest.mark.parametrize("result_effect", [fm.MemoryEffect.WRITE, fm.MemoryEffect.CHIP_WRITE])
 def test_typed_dispatch_effects_are_editable_python_ir(tmp_path, monkeypatch, result_effect):
     monkeypatch.setattr(fm.get_definition("math.add"), "result_memory_effects", (result_effect, ))
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))
     lhs = builder.var("lhs", value_type, id="lhs")
     rhs = builder.var("rhs", value_type, id="rhs")
@@ -52,7 +52,7 @@ def test_declared_result_effect_arity_is_verified_before_materialization(monkeyp
         fm.MemoryEffect.WRITE,
         fm.MemoryEffect.WRITE,
     ))
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("float32", (1, ))
     lhs = builder.var("lhs", value_type)
     rhs = builder.var("rhs", value_type)
@@ -78,7 +78,7 @@ def test_qkv_effect_schema_keeps_apply_owner_local_and_cache_partitioned():
 
 
 def test_none_effect_tensor_is_a_metadata_only_prim_function_parameter():
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     placement = fm.Placement((2, 4), "yx", "bb")
     reference_type = fm.DistributedType(
         fm.tensor_type("bfloat16", (1, 16)),

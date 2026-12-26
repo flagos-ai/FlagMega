@@ -7,7 +7,7 @@ from flagmega.passes.tir.bufferize import plan_memory_synchronization
 
 
 def _two_cache_updates(*, second_layer: int) -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     slots_type = fm.tensor_type("bfloat16", (1, 2, 8))
     scalar_i32 = fm.tensor_type("int32", ())
     scalar_bool = fm.tensor_type("bool", ())

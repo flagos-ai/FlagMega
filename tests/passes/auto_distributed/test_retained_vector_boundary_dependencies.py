@@ -29,7 +29,7 @@ def test_scalar_slice_bitcast_remains_a_boundary_before_packed_matmul():
             output = fm.F.ftt.packed_matmul(scalar, rhs, none, none, name="projection")
             self.function("main", (value, rhs), (output, ))
 
-    original = Graph(dialect="ftt", stage="distributed", entry="main").build()
+    original = Graph(dialect="ftt", stage="distribute", entry="main").build()
     result = fm.verify_module(lower_vectorization_contracts(original))
     assert result.node_map["slice"].op == "tensors.bitcast"
     assert result.node_map["slice.physical"] == original.node_map["slice.physical"]
@@ -63,7 +63,7 @@ def test_retained_result_boundary_keeps_its_physical_slice_dependency():
                 })
             self.function("main", (value, ), (output, ))
 
-    original = Graph(dialect="ftt", stage="distributed", entry="main").build()
+    original = Graph(dialect="ftt", stage="distribute", entry="main").build()
     result = fm.verify_module(lower_vectorization_contracts(original))
     assert result.node_map["slice"] == original.node_map["slice"]
     assert result.node_map["concat"].inputs == ("compute", "slice")
@@ -99,7 +99,7 @@ def test_native_consumer_retains_authoritative_vector_reshape_bitcast_chain():
             stats = fm.F.nn.norm_stats(flat, axis=1, use_mean=False, name="stats")
             self.function("main", (x, ), (stats, ))
 
-    original = Graph(dialect="ftt", stage="distributed", entry="main").build()
+    original = Graph(dialect="ftt", stage="distribute", entry="main").build()
     result = fm.verify_module(lower_vectorization_contracts(original))
     assert result.node_map["flatten"].op == "tensors.bitcast"
     assert result.node_map["flatten.physical"] == original.node_map["flatten.physical"]
@@ -153,7 +153,7 @@ def test_unannotated_native_consumer_keeps_concat_reshape_across_boxing():
             output = fm.F.nn.norm_stats(boxed, axis=2, use_mean=False, name="stats")
             self.function("main", (x, ), (output, ))
 
-    original = Graph(dialect="ftt", stage="distributed", entry="main").build()
+    original = Graph(dialect="ftt", stage="distribute", entry="main").build()
     result = fm.verify_module(lower_vectorization_contracts(original))
     assert result.node_map["pair.physical"].type == original.node_map["pair.physical"].type
     assert result.node_map["heads.physical"].type == original.node_map["heads.physical"].type
@@ -183,7 +183,7 @@ def test_native_consumer_retains_vector_reshape_through_propagated_broadcast():
             stats = fm.F.nn.norm_stats(broadcast, axis=-1, use_mean=False, name="stats")
             self.function("main", (value,), (stats,))
 
-    source = Graph(dialect="ftt", stage="distributed", entry="main").build()
+    source = Graph(dialect="ftt", stage="distribute", entry="main").build()
     lowered = fm.verify_module(lower_vectorization_contracts(source))
     assert lowered.node_map["reshape.physical"] == source.node_map["reshape.physical"]
     assert lowered.node_map["broadcast"].inputs == ("reshape.physical",)

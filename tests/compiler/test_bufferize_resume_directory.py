@@ -36,7 +36,7 @@ def test_change_level_resumes_complete_before_directory(tmp_path, monkeypatch, i
     original = Compiler(CompileOptions(bufferize_opt_level=initial, work_dir=dumps,
                                        dump_flags=DumpFlags.PASS_IR)).compile(reusable_graph()).module
     assert fm.verify_buffer_plan(original).optimization_level == initial
-    before_directories = tuple(dumps.glob("**/*_Bufferize/Before"))
+    before_directories = tuple(dumps.glob("*_bufferize/Before"))
     assert len(before_directories) == 1
     before_directory, = before_directories
     before = fm.load_module(before_directory)

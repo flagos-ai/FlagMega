@@ -33,7 +33,7 @@ def execute_convolution(tmp_path, torch, inputs, weight, history, *, tokens_per_
                                                        **attrs)
             self.function("main", (qkv, coefficients, state), (fm.F.tensors.get_item(conv, 0), state))
 
-    module = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     # Attributes and the state reference survive a real Python edit/resume.
     namespace = {}

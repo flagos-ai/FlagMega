@@ -92,7 +92,7 @@ def compile_phase(module, ir_dir, name, placement):
     flagmega("compile", "--input", source, "--target", TARGET, "--codegen-backend", "triton",
              *placement_args, "--stop-after", "bufferize", "--output", boundary)
     allocated = boundary / "ir/final.py"
-    flagmega("verify", allocated, "--expect-stage", "allocated_tir", "--expect-dialect", "bufferized_tir")
+    flagmega("verify", allocated, "--expect-stage", "bufferize", "--expect-dialect", "bufferized_tir")
     # This revision has scheduling and synchronization stages after Bufferize.
     finished = ir_dir / f"{name}.bufferized.py"
     flagmega("resume", "--input", allocated, "--target", TARGET, "--codegen-backend", "triton",

@@ -24,7 +24,7 @@ def _module(*, partial_variant=False, variant_op="silu", special=True):
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             parameter = self.input("value", value_type, id="parameter")

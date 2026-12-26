@@ -279,7 +279,7 @@ def test_verify_vectorized_q8_artifact_rejects_tampering(tmp_path, capsys, tampe
         dialect="high_level", stage="imported", entry="main",
         metadata={
             "tokens_per_call": 1,
-            "q8_schedule": {"requested": "vectorized"},
+            "q8_schedule": {"requested": "plan-layout"},
             "kernel_program_partition": [{
                 "symbol": "decode",
                 "calls": ["activation.vectorized.compute", "projection.packed", "output.vectorized.compute"],
@@ -322,7 +322,7 @@ def test_verify_vectorized_q8_artifact_rejects_tampering(tmp_path, capsys, tampe
     verify_q8_schedule_export(manifest, final_module, records)
     assert manifest["status"] == "executable"
     schedule = codegen["q8_schedule"]
-    assert schedule["resolved"] == "vectorized"
+    assert schedule["resolved"] == "plan-layout"
     [launch] = [kernel for kernel in codegen["kernels"] if kernel["calls"] == schedule["vectorized_calls"]]
     current_import = b"from flagmega.codegen.triton.kernels._shared.jit.portable.ggml_dequant import "
     [program] = [record for record in codegen["program_sources"] if record["symbol"] == launch["symbol"]]

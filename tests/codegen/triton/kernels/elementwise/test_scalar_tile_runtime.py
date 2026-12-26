@@ -39,7 +39,7 @@ def test_unpacked_tensor_tiles_execute_exact_stores(tmp_path, shape, variant, dt
             self.function("main", inputs, (output, ))
 
     # Resume after vectorization, preserving the scalar IR representation.
-    module = Graph(dialect="nn", stage="frozen_constants", entry="main").build()
+    module = Graph(dialect="nn", stage="distribute", entry="main").build()
     final = Compiler().compile(module).module
     artifact = write_artifact(final, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact, device="cuda:0")

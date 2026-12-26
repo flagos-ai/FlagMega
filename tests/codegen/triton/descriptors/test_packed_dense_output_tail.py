@@ -30,12 +30,12 @@ def _projection(n, *, k=2048, cyclic=False):
                                "selected_vector_axes": (1, ),
                                "selected_vector_lanes": (8, ),
                            })
-    return fm.IRModule(dialect="distributed", stage="distributed", nodes=(lhs, rhs, result), functions=(), entry="main")
+    return fm.IRModule(dialect="distributed", stage="distribute", nodes=(lhs, rhs, result), functions=(), entry="main")
 
 
 @pytest.mark.parametrize("n,cyclic", [(576, False), (2048, False), (576, True), (1096, True), (2048, True)])
 def test_affine_output_tail_has_a_typed_pipeline_candidate(n, cyclic):
-    proposed = NvidiaSm90Target().propose_tir(_projection(n, cyclic=cyclic))
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_projection(n, cyclic=cyclic), NvidiaSm90Target())
     point = next(point for point in proposed.selection_points if point.owner == "result")
     assert IMPLEMENTATION in {candidate.id for candidate in point.candidates}
     if n != 2048:
@@ -43,7 +43,7 @@ def test_affine_output_tail_has_a_typed_pipeline_candidate(n, cyclic):
 
 
 def test_partial_k_tile_is_not_silently_accepted_by_output_tail_contract():
-    proposed = NvidiaSm90Target().propose_tir(_projection(1096, k=528, cyclic=True))
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_projection(1096, k=528, cyclic=True), NvidiaSm90Target())
     point = next(point for point in proposed.selection_points if point.owner == "result")
     assert IMPLEMENTATION not in {candidate.id for candidate in point.candidates}
 
@@ -51,6 +51,6 @@ def test_partial_k_tile_is_not_silently_accepted_by_output_tail_contract():
 def test_owner_table_candidate_requires_a_distributed_rhs_abi():
     module = _projection(576)
     module = replace(module, nodes=tuple(replace(node, type=node.type.tensor) for node in module.nodes))
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(point for point in proposed.selection_points if point.owner == "result")
     assert IMPLEMENTATION not in {candidate.id for candidate in point.candidates}

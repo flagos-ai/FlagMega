@@ -4,6 +4,7 @@
 
 import torch
 from flagmega import ir as fm
+from tests.compiler_host import packing_candidates
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator, materialize_constant_assets
 from flagmega.passes.core.constants import freeze_constant_islands
@@ -32,7 +33,7 @@ class PartitionedProjection(fm.Module):
 
 def test_sliced_weight_packs_offline_and_lifts_both_representations():
     source = PartitionedProjection(dialect='high_level', stage='imported', entry='main').build()
-    packed = Compiler().compile(source, stop_after='apply-packing').module
+    packed = Compiler().compile(source, stop_after='plan-layout', expose_candidates=False).module
     worker = packed.function_map['worker']
     assert sum(n.op == 'ftt.packed_matmul' for n in function_nodes(packed, worker)) == 2
     assert not any(n.op == 'tensors.pack' for n in function_nodes(packed, worker))
@@ -62,5 +63,5 @@ def test_slice_of_runtime_tensor_does_not_acquire_offline_weight_provenance():
             self.function('main', (value, weight), (output, ))
 
     source = RuntimeProjection(dialect='high_level', stage='imported', entry='main').build()
-    proposed = Compiler().compile(source, stop_after='propose-packing').module
+    proposed = packing_candidates(Compiler(), source)
     assert not any(p.id == 'packing.projection' for p in proposed.selection_points)

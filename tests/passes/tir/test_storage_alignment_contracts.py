@@ -60,11 +60,11 @@ def test_unsupported_interfaces_do_not_inflate_the_alignment_contract():
 def test_selection_only_consumes_the_declared_contract():
     target = _target()
     planned = _with_weight_alignment(target.plan_storage_alignments(semantic_packed_qkv_module()), 16)
-    proposed = target.propose_microkernels(planned)
+    proposed = target.microkernel_selection_policy.propose(planned, target)
     assert proposed.prim_functions == planned.prim_functions
     [point] = proposed.selection_points
     assert tuple(candidate.id for candidate in point.candidates) == ("test.qkv.scalar", )
-    selected = target.select_microkernels(proposed)
+    selected = target.microkernel_selection_policy.apply(proposed, target)
     assert selected.nodes == planned.nodes
     assert selected.prim_function_map["packed_qkv"].parameter_map["fused_weight"].alignment_bytes == 16
 
@@ -72,7 +72,7 @@ def test_selection_only_consumes_the_declared_contract():
 def test_selecting_a_weaker_implementation_does_not_weaken_storage():
     target = _target(prefer_strict=False)
     planned = target.plan_storage_alignments(semantic_packed_qkv_module())
-    selected = target.select_microkernels(target.propose_microkernels(planned))
+    selected = target.microkernel_selection_policy.apply(target.microkernel_selection_policy.propose(planned, target), target)
     assert selected.nodes == planned.nodes
     dispatch = fm.kernel_dispatch_of(selected.prim_function_map["packed_qkv"])
     assert dispatch.microkernel.implementation == "test.qkv.scalar"
@@ -85,7 +85,7 @@ def test_edited_selection_cannot_strengthen_a_storage_contract():
     proposed = target.propose_microkernels(target.plan_storage_alignments(semantic_packed_qkv_module()))
     incompatible = _with_weight_alignment(proposed, 16)
     with pytest.raises(IRVerificationError, match="exceeding.*storage contract"):
-        target.select_microkernels(incompatible)
+        target.microkernel_selection_policy.apply(incompatible, target)
 
 
 def test_ir_verifier_rejects_an_implementation_that_exceeds_its_contract():

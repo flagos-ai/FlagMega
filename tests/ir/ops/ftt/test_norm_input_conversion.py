@@ -41,7 +41,7 @@ def graph(family, use_mean, round_before_scale, output_dtype):
                                       round_before_scale=round_before_scale, output_dtype=output_dtype, name="norm")
             self.function("main", (partial, x, scale, bias), (value, norm) if family == "add" else (norm, ))
 
-    return Graph(dialect="ftt", stage="frozen_constants", entry="main").build()
+    return Graph(dialect="ftt", stage="distribute", entry="main").build()
 
 
 @pytest.mark.parametrize("family", ["stats", "add"])

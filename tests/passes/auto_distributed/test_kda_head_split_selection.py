@@ -23,7 +23,7 @@ def distributed():
     imported = Glm5MoeImporter(checkpoint(scale, kind="kda"), layer=4).import_module()
     options = CompileOptions(target="nvidia-sm90", placement=PLACEMENT, bufferize_opt_level="fast")
     compiler = Compiler(options)
-    proposal = compiler.compile(imported, stop_after="propose-distribution").module
+    proposal = compiler.compile(imported, stop_after="distribute").module
     graph = AutoDistributedPass._build_graph(proposal, compiler.target)
     # The reduced graph has no full-model device memory budget. Select the
     # chip-local head layout and solve its coupled operand/consumer choices.
@@ -40,7 +40,7 @@ def distributed():
     result = solve_search_graph(graph, fixed_selections=fixed)
     _, records = distribution_selection_state(result, policy=compiler.target.distribution_policy.identity)
     plan = override_plan(proposal, tuple((record.point_id, record.candidate_id) for record in records))
-    return compiler.run_stage(proposal, "auto-distributed", plan=plan).module
+    return compiler.run_stage(proposal, "distribute", plan=plan).module
 
 
 def _kda_nodes(module):

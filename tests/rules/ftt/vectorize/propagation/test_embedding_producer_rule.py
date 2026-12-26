@@ -27,7 +27,7 @@ def graph(indices_shape, old_lanes, axes, distributed=False):
             packed = fm.F.tensors.pack(value, (2, 4), axes=axes, name="packed")
             self.function("main", (indices, weight), (value, packed))
 
-    return Graph(dialect="ftt", stage="packed", entry="main").build()
+    return Graph(dialect="ftt", stage="plan-layout", entry="main").build()
 
 
 @pytest.mark.parametrize("shape", [(), (4, ), (2, 4)])

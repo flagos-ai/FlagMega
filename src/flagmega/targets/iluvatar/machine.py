@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from flagmega.ir import Placement
 from flagmega.targets.core.geometry import FttGeometryMachine
-from flagmega.targets.ftt.options import FttTargetOptions
+from flagmega.targets.core.options import FttTargetOptions
 from flagmega.targets.iluvatar.capability import IluvatarBiV150Capability
 
 

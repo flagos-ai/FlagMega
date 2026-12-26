@@ -57,7 +57,7 @@ def _layer_module(*, with_logits=False):
 
 def test_routed_gate_up_fuses_before_vectorization():
     source = _layer_module()
-    fused = Compiler().compile(source, stop_after="hoist-call-invariants").module
+    fused = Compiler().compile(source, stop_after="rewrite-graph").module
     route, = (node for node in fused.nodes if node.op == "nn.routed_bank_gate_up")
     assert not any(node.op in {"nn.embedding", "math.block_scaled_matmul"} for node in fused.nodes)
     assert len([node for node in fused.nodes if node.op == "tensors.slice" and node.inputs == (route.id,)]) == 2
@@ -86,7 +86,7 @@ def test_routed_gate_up_and_logits_keep_independent_launches(tmp_path):
     from flagmega.selection import apply_plan, override_plan
 
     compiler = Compiler()
-    proposed = compiler.compile(_layer_module(with_logits=True), stop_after="propose-tir").module
+    proposed = compiler.compile(_layer_module(with_logits=True), stop_after="fuse-regions").module
     selected = apply_plan(proposed, override_plan(proposed, (("tir.logits", "tir.block_fp8.q6_k_dp4a"),)))
     module = compiler.compile(selected).module
     plan = module.metadata["kernel_program_partition"]
@@ -116,7 +116,7 @@ def test_routed_gate_up_accepts_variant_launch_geometry(tile, warps):
     from flagmega.selection import apply_plan, override_plan
 
     compiler = Compiler()
-    proposed = compiler.compile(_layer_module(), stop_after="propose-tir").module
+    proposed = compiler.compile(_layer_module(), stop_after="fuse-regions").module
     point, = (p for p in proposed.selection_points if p.id.endswith(".routed_bank_gate_up")
               and p.id.startswith("tir."))
     candidate = f"tir.routed_bank_gate_up.dp4a_iq4_xs_t{tile}w{warps}"
@@ -136,7 +136,7 @@ def test_routed_gate_up_v3_accepts_one_wave_geometry(tmp_path):
     from flagmega.selection import apply_plan, override_plan
 
     compiler = Compiler()
-    proposed = compiler.compile(_layer_module(), stop_after="propose-tir").module
+    proposed = compiler.compile(_layer_module(), stop_after="fuse-regions").module
     point, = (p for p in proposed.selection_points if p.id.startswith("tir.")
               and p.id.endswith(".routed_bank_gate_up"))
     candidate = "tir.routed_bank_gate_up.dp4a_iq4_xs_v3_t32w8"
@@ -299,7 +299,7 @@ def test_routed_gate_up_v4_renders_selected_arithmetic(tmp_path, arithmetic, war
     from flagmega.selection import apply_plan, override_plan
 
     compiler = Compiler()
-    proposed = compiler.compile(_layer_module(), stop_after="propose-tir").module
+    proposed = compiler.compile(_layer_module(), stop_after="fuse-regions").module
     point, = (p for p in proposed.selection_points if p.id.startswith("tir.")
               and p.id.endswith(".routed_bank_gate_up"))
     candidate = f"tir.routed_bank_gate_up.{arithmetic}_iq4_xs_v4_t16w{warps}"
@@ -331,7 +331,7 @@ def test_routed_gate_up_renders_pipelined_schedule(tmp_path, tile, warps, cache,
     from flagmega.selection import apply_plan, override_plan
 
     compiler = Compiler()
-    proposed = compiler.compile(_layer_module(), stop_after="propose-tir").module
+    proposed = compiler.compile(_layer_module(), stop_after="fuse-regions").module
     point, = (p for p in proposed.selection_points if p.id.startswith("tir.")
               and p.id.endswith(".routed_bank_gate_up"))
     variant = f"dp4a_iq4_xs_v4_t{tile}w{warps}"

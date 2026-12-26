@@ -30,7 +30,7 @@ def _projection(rows, reduction):
         transpose_b=True,
         output_data_type="float32",
     )
-    return replace(graph, stage="decomposed")
+    return replace(graph, stage="rewrite-graph")
 
 
 @pytest.mark.gpu
@@ -77,7 +77,7 @@ def test_fp32_projection_selects_ordinary_split_n():
 
 @pytest.mark.parametrize("reduction,blocks", [(263, (256, 512)), (2048, (256, 512, 1024, 2048))])
 def test_fp32_projection_offers_only_legal_split_n_tiles(reduction, blocks):
-    module = Compiler().compile(_projection(256, reduction), stop_after="propose-tir").module
+    module = Compiler().compile(_projection(256, reduction), stop_after="fuse-regions").module
     candidates = [candidate for point in module.selection_points for candidate in point.candidates
                   if candidate.id.startswith("tir.dense_matmul.split_n_gemv_")]
     assert {candidate.parameters["block_k"] for candidate in candidates} == set(blocks)
@@ -97,7 +97,7 @@ def _routing(extent, *, bias=False, **attrs):
             inputs = (logits, correction) if bias else (logits,)
             self.function("main", inputs, ir.F.tensors.get_items(routing, 0, 1))
 
-    return Graph(dialect="high_level", stage="decomposed", entry="main").build()
+    return Graph(dialect="high_level", stage="rewrite-graph", entry="main").build()
 
 
 @pytest.mark.parametrize("extent,tile", [(17, 128), (103, 128), (200, 256), (256, 256), (512, 512), (1024, 1024)])
@@ -135,7 +135,7 @@ def test_staged_routing_reuses_unbiased_score(platform, has_bias, reuse):
 def _runtime(tmp_path, graph, candidate=None):
     compiler = Compiler()
     if candidate:
-        proposed = compiler.compile(graph, stop_after="propose-tir").module
+        proposed = compiler.compile(graph, stop_after="fuse-regions").module
         point, = (point for point in proposed.selection_points if any(c.id == candidate for c in point.candidates))
         graph = apply_plan(proposed, override_plan(proposed, [(point.id, candidate)]))
     module = compiler.compile(graph).module

@@ -9,8 +9,8 @@ from dataclasses import replace
 
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.ir import Placement
+from flagmega.targets.core.options import FttTargetOptions
 from flagmega.targets.enflame.capability import EnflameGcu400Capability
-from flagmega.targets.ftt.options import FttTargetOptions
 from flagmega.targets.nvidia.machine import NvidiaSm90Machine
 
 # GCU400 software cap. The hardware reports a larger per-block thread limit,

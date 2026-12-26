@@ -24,7 +24,7 @@ class MhcConsumers(fm.Module):
 
     def __init__(self, lanes=(8, ), *, scalar_users=False, mixed_users=False, output_lanes=(), demand_field=2, axis=-1,
                  large=False, collapsed_dtype=None, collapse_input_dtype=None, collapse_reduction="sum"):
-        super().__init__(dialect="high_level", stage="packed", entry="main")
+        super().__init__(dialect="high_level", stage="plan-layout", entry="main")
         self.lanes, self.scalar_users, self.mixed_users = lanes, scalar_users, mixed_users
         self.output_lanes, self.demand_field, self.axis = output_lanes, demand_field, axis
         self.large = large
@@ -179,7 +179,7 @@ def test_callee_normalization_demand_reaches_mhc_and_both_reusable_calls(collaps
             second = fm.F.builtin.call(added, callee="stats", result_type=stats.type)
             self.function("main", operands, (first, second))
 
-    original = Graph(dialect="high_level", stage="packed", entry="main").build()
+    original = Graph(dialect="high_level", stage="plan-layout", entry="main").build()
     rewritten = post_function_boundary_pack_propagation(original, NvidiaSm90Target())
     pre, = (node for node in rewritten.nodes if node.op == "nn.mhc_pre")
     assert pre.attrs.get("output_lanes") == (8, )

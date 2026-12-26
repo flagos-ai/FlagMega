@@ -8,7 +8,7 @@ from flagmega.targets import NvidiaSm90Target
 def _proposed_tir(*, reduction: int = 128, output: int = 128) -> fm.IRModule:
     # Host descriptors read logical affine weight tiles. Already-packed
     # VectorizedMatMul operands exercise a different candidate path.
-    builder = fm.IRBuilder(dialect="high_level", stage="distributed")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     lhs = builder.var("lhs", fm.tensor_type("bfloat16", (1, reduction)), id="lhs")
     rhs = builder.var("rhs", fm.tensor_type("bfloat16", (reduction, output)), id="rhs")
     result = builder.call(
@@ -23,7 +23,7 @@ def _proposed_tir(*, reduction: int = 128, output: int = 128) -> fm.IRModule:
         },
     )
     builder.function("main", (lhs, rhs), (result, ))
-    return NvidiaSm90Target().propose_tir(builder.build(entry="main"))
+    return NvidiaSm90Target().tir_selection_policy.propose(builder.build(entry="main"), NvidiaSm90Target())
 
 
 def test_descriptor_variant_is_real_but_not_the_unmeasured_default():

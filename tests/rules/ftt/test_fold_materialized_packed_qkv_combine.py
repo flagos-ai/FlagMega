@@ -18,7 +18,7 @@ def _materialized_module():
                 (fm.SBP.broadcast(), fm.SBP.split_block_cyclic((1, ), 8)),
                 placement,
             ) for extent in (256, 128, 128)))
-    builder = fm.IRBuilder(dialect="ftt", stage="distributed")
+    builder = fm.IRBuilder(dialect="ftt", stage="distribute")
     value = builder.var("qkv", result_type, id="qkv")
     combine = builder.call(
         "ftt.packed_qkv_parallel_linear_combine",

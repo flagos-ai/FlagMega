@@ -46,7 +46,7 @@ def test_cooperative_grid_protocol_matches_lowered_cta_barriers(monkeypatch, tmp
     )
     if hasattr(compiled, "result"):
         compiled = compiled.result()
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     value = builder.var("value", fm.tensor_type("float32", (1, )), id="value")
     builder.function("main", (value, ), (value, ))
     module = replace(builder.build(entry="main"), metadata={

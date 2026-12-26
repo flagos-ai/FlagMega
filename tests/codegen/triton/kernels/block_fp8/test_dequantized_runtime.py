@@ -34,7 +34,7 @@ def _artifact(tmp_path, module, variant, *, options=None, checkpoint=None, dequa
                 replace(value, parameters={**value.parameters, "dequant_mma_splits": dequant_mma_splits}) if value.id ==
                 "tir.block_fp8.mma" else value for value in base.implementations))
         compiler = compiler_for_target(NvidiaSm90Target(triton_implementation_model=catalog), compiler.options)
-    proposed = compiler.compile(module, stop_after="propose-tir").module
+    proposed = compiler.compile(module, stop_after="fuse-regions").module
     assert not any(node.op == "tensors.pack" for node in proposed.nodes)
     choices = [(point.id, variant) for point in proposed.selection_points if any(candidate.id == variant
                                                                                  for candidate in point.candidates)]
@@ -222,7 +222,7 @@ def test_dequantization_uses_global_scale_coordinates_for_distributed_owners(tmp
             result = fm.F.distributed.boxing(result, result.type.tensor)
             self.function("main", (value, weight, scale), (result, ))
 
-    module = Graph(dialect="high_level", stage="frozen_constants", entry="main",
+    module = Graph(dialect="high_level", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     local_weight = fm.local_shape(module.node_map["weight"].type)
     assert local_weight[0].fixed_value == (32 if axis == "n" else 64)
@@ -274,7 +274,7 @@ def test_readonly_weight_artifact_keeps_fp8_bytes_and_rounds_only_in_the_consume
         for name, value in weights.items()
     }
     checkpoint = MemoryCheckpoint({}, infos, weights)
-    frozen = Compiler().compile(DequantizedProjection(constants=True).build(), stop_after="freeze-constants").module
+    frozen = Compiler().compile(DequantizedProjection(constants=True).build(), stop_after="fuse-regions").module
     assets = [node for node in frozen.nodes if node.op == "builtin.const_asset"]
     codes = [
         node for node in assets if getattr(tensor_of(node.type).dtype, "elem_type",

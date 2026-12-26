@@ -93,7 +93,7 @@ def qkv_statistics_graph(*, shared_stats=False, narrowing=False, use_mean=False,
             self.function("main", (source, scale, bias, cos, sin, state), (result, stats[0]) if shared_stats else
                           (result, ))
 
-    return Graph(dialect="high_level", stage="distributed", entry="main",
+    return Graph(dialect="high_level", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": mesh.to_data()}}).build(), config
 
 

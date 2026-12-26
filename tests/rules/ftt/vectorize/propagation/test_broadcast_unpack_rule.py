@@ -29,7 +29,7 @@ def test_broadcast_moves_before_unpack_with_independent_element_broadcast(axes, 
             result = fm.F.tensors.broadcast_to(unpacked, shape=target, output_lanes=result_lanes, name="result")
             self.function("main", (value, ), (result, unpacked))
 
-    original = Graph(dialect="ftt", stage="packed", entry="main").build()
+    original = Graph(dialect="ftt", stage="plan-layout", entry="main").build()
     rewritten = DataflowRewriter(propagation_rules()).rewrite(original)
     assert rewritten.node_map["result"].op == "tensors.unpack"
     assert not any(n.op == "tensors.pack" for n in rewritten.nodes)

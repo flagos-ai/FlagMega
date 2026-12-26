@@ -88,7 +88,7 @@ def test_pack_restores_a_partially_unpacked_vector_without_copy(view_lanes, axis
             packed = fm.F.tensors.pack(view, (4, ) if axis != 0 else (2, ), axes=(axis, ))
             self.function("main", (value, ), (packed, ))
 
-    original = Graph(dialect="ftt", stage="packed", entry="main").build()
+    original = Graph(dialect="ftt", stage="plan-layout", entry="main").build()
     rewritten = DataflowRewriter((fold_pack_bitcast_rule(), )).rewrite(original)
     if axis != 0:
         assert rewritten.functions[0].outputs == rewritten.functions[0].parameters

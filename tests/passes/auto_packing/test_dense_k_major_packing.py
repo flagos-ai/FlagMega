@@ -4,6 +4,7 @@
 from flagmega import ir as fm
 import torch
 
+from tests.compiler_host import packing_candidates
 from flagmega.compiler import Compiler
 from flagmega.evaluator import (
     DictWeightResolver,
@@ -42,7 +43,7 @@ def _dense_projection_module(*, n: int, k: int = 2048, with_logits: bool = False
 
 
 def test_large_output_dense_projection_gets_shape_driven_k_major_candidate_after_vectorization():
-    proposed = Compiler().compile(_dense_projection_module(n=151936), stop_after="propose-packing").module
+    proposed = packing_candidates(Compiler(), _dense_projection_module(n=151936))
 
     point = next(point for point in proposed.selection_points if point.id == "packing.projection")
     projection = proposed.node_map[point.owner]
@@ -58,7 +59,7 @@ def test_large_output_dense_projection_gets_shape_driven_k_major_candidate_after
 
 
 def test_small_output_dense_projection_keeps_pyftt_k_major_default():
-    proposed = Compiler().compile(_dense_projection_module(n=2048), stop_after="propose-packing").module
+    proposed = packing_candidates(Compiler(), _dense_projection_module(n=2048))
     point = next(point for point in proposed.selection_points if point.id == "packing.projection")
 
     assert point.default_candidate == "packing.k_major_n8_k16"
@@ -67,7 +68,7 @@ def test_small_output_dense_projection_keeps_pyftt_k_major_default():
 
 def test_dense_projection_pack_is_an_editable_constant_graph_and_round_trips():
     original = _dense_projection_module(n=8192, k=128)
-    packed = Compiler().compile(original, stop_after="apply-packing").module
+    packed = Compiler().compile(original, stop_after="plan-layout", expose_candidates=False).module
     point = next(point for point in packed.selection_points if point.id == "packing.projection")
     projection = packed.node_map[point.owner]
 
@@ -117,7 +118,7 @@ def test_dense_projection_pack_is_an_editable_constant_graph_and_round_trips():
 def test_dense_projection_and_sampling_keep_vocab_output_sharded():
     distributed = Compiler().compile(
         _dense_projection_module(n=151936, k=2048, with_logits=True),
-        stop_after="auto-distributed",
+        stop_after="distribute", expose_candidates=False,
     ).module
     projection = next(node for node in distributed.nodes
                       if node.op == "ftt.packed_matmul" and node.metadata.get("vectorization_root") == "projection")

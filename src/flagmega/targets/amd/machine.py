@@ -32,9 +32,9 @@ from flagmega.targets.amd.capability import (
     gfx1151_capability,
     gfx1201_capability,
 )
+from flagmega.targets.core.options import FttTargetOptions
 from flagmega.targets.core.selection import CapabilitySelectionPolicy
 from flagmega.targets.core.topology import DeviceTopologyProfile, bound_transfer_pipeline_to_shared_memory
-from flagmega.targets.ftt.options import FttTargetOptions
 from flagmega.targets.nvidia.launch import (
     sm90_launch_parameters as _placeholder_launch_parameters,
 )
@@ -55,7 +55,6 @@ class _AmdRdnaMachine:
     codegen_platform = "amd"
     # Keep native IQ4 query/gate projections in the block-scaled MatMul family
     # so they use the RDNA GEMV instead of the generic interleaved kernel.
-    forms_interleaved_projection = False
 
     def __init__(self, capability: AmdCapability, *, implementation_model=None) -> None:
         self.capability = capability
@@ -242,7 +241,7 @@ class _AmdRdnaMachine:
         implementation_model,
     ) -> None:
         if module.stage in {
-            "selected_tir",
+            "lower-tir", "schedule-kernels", "bufferize", "selected_tir",
             "canonicalized_tir",
             "microkernel_candidates",
             "selected_microkernels",
@@ -298,7 +297,6 @@ class _Gfx1151SplitCandidateProvider:
 
 class AmdGfx1151Machine(_AmdRdnaMachine):
     # There is no gfx1151 C++ kernel for the fused whole-head RMSNorm + RoPE.
-    supports_rms_norm_rope = False
 
     def __init__(self, capability: AmdCapability | None = None, *, implementation_model=None) -> None:
         super().__init__(capability or gfx1151_capability(), implementation_model=implementation_model)

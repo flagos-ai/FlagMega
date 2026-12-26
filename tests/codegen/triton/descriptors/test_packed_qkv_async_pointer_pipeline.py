@@ -82,14 +82,14 @@ def pointer_qkv_module():
             self.function("main", (x, ), fm.F.tensors.get_items(y, 0, 1, 2, name_prefix="qkv"))
 
     compiler = Compiler(CompileOptions(target="iluvatar-bi-v150"))
-    graph = compiler.compile(QKV().build(), stop_after="propose-microkernels").module
+    graph = compiler.compile(QKV().build(), stop_after="schedule-kernels").module
     candidate = "tir.qkv_parallel_linear.packed_gemv_async_smem_pipeline"
     points = [p for p in graph.selection_points if any(c.id == candidate for c in p.candidates)]
     assert len(points) == 1, [(p.id, [c.id
                                       for c in p.candidates])
                               for p in graph.selection_points
                               if p.kind == 'microkernel']
-    selected = compiler.run_stage(graph, "select-microkernels",
+    selected = compiler.run_stage(graph, "schedule-kernels",
                                   plan=override_plan(graph, ((points[0].id, candidate), ))).module
     return compiler.compile(selected).module
 

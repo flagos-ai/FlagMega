@@ -69,7 +69,7 @@ def reusable_graph(*, single_result=False, packed=False, effectful=False):
             ]
             self.function("main", (x0, x1, *args), tuple(calls))
 
-    return Graph(dialect="nn", stage="frozen_constants", entry="main").build()
+    return Graph(dialect="nn", stage="distribute", entry="main").build()
 
 
 @pytest.mark.parametrize("single_result,packed", [(False, False), (True, False), (False, True)])

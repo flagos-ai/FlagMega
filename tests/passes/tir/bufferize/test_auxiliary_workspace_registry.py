@@ -1,3 +1,6 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
 from dataclasses import replace
 
 import pytest
@@ -23,7 +26,7 @@ def test_registered_auxiliary_workspace_is_planned():
     with pytest.raises(IRSchemaError, match="different contract"):
         register_auxiliary_workspace_memory_space(replace(space, granularity=512))
 
-    builder = ir.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = ir.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = ir.tensor_type("bfloat16", (1, 16))
     x = builder.var("x", value_type, id="x")
     value = builder.call("tir.kernel", (x,), value_type, id="kernel", attrs={

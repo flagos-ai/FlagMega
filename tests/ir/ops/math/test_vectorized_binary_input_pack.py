@@ -95,7 +95,7 @@ def test_nested_pack_access_is_composed_without_standalone_adapters():
             self.function('main', (x, ), (y, ))
 
     source = Graph(dialect='high_level', stage='imported', entry='main').build()
-    module = Compiler().compile(source, stop_after='propose-distribution').module
+    module = Compiler().compile(source, stop_after='distribute').module
     assert not any(n.op == 'tensors.pack' for n in module.nodes)
     x = torch.arange(48).float().reshape(4, 12)
     evaluator = TorchEvaluator(DictWeightResolver({}))

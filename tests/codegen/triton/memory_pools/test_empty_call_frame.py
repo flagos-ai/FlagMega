@@ -49,7 +49,7 @@ def empty_chain(*, nested, distributed=False):
                 outputs.append(output)
             self.function("main", inputs, outputs)
 
-    return Graph(dialect="nn", stage="frozen_constants", entry="main", metadata=metadata).build()
+    return Graph(dialect="nn", stage="distribute", entry="main", metadata=metadata).build()
 
 
 @pytest.mark.parametrize("level", ["fast", "optimized"])

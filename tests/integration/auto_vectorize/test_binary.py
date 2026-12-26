@@ -4,6 +4,7 @@
 import torch
 
 from flagmega import ir as fm
+from tests.compiler_host import vectorized_graph
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 
@@ -20,7 +21,7 @@ def _add_module(shape):
 
 def test_exact_binary_materializes_specialized_vector_op_and_lowers_one_kernel():
     module = _add_module((1, 16))
-    vectorized = Compiler().compile(module, stop_after="apply-vectorization").module
+    vectorized = vectorized_graph(Compiler(), module)
     assert [node.op for node in vectorized.nodes[-2:]] == ["math.vectorized_binary", "tensors.unpack"]
     assert not any(node.op == 'tensors.pack' for node in vectorized.nodes)
     assert vectorized.node_map['output.vectorized.compute'].attrs['lhs_pack']['lanes'] == (8, )
@@ -53,7 +54,7 @@ def test_exact_binary_materializes_specialized_vector_op_and_lowers_one_kernel()
 
 def test_non_divisible_binary_owns_its_exact_load_and_store_tail():
     module = _add_module((3, 10))
-    vectorized = Compiler().compile(module, stop_after="apply-vectorization").module
+    vectorized = vectorized_graph(Compiler(), module)
     ops = tuple(node.op for node in vectorized.nodes)
     assert ops.count("tensors.pad") == 0
     assert ops.count("tensors.pack") == 0

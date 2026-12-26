@@ -7,7 +7,7 @@ hide:
 # FlagMega
 
 A white-box staged model compiler and runtime for FlagTree with typed Python IR, Triton/TLE
-and C++/FTT backends, 46 shared stop/edit/resume stages, and numerical and architecture checks.
+and C++/FTT backends, 12 semantic compiler stages, and numerical and architecture checks.
 
 <div class="grid cards portal-cards" markdown>
 
@@ -34,7 +34,7 @@ and C++/FTT backends, 46 shared stop/edit/resume stages, and numerical and archi
 
 ## How FlagMega optimizes models
 
-FlagMega pairs a **46-stage white-box Python IR compiler** (stop, edit, verify, and resume at any stage) with a **dual-loop optimization harness** (`flagmega opt`): an outer whole-graph loop plans global fusion and static memory pools while an inner per-operator loop iterates in parallel on leased GPUs under four unwaivable gates.
+FlagMega pairs a **12-stage white-box Python IR compiler** (stop, edit, verify, and resume at any stage) with a **dual-loop optimization harness** (`flagmega opt`): an outer whole-graph loop plans global fusion and static memory pools while an inner per-operator loop iterates in parallel on leased GPUs under four unwaivable gates.
 
 <figure class="review-figure" markdown>
 

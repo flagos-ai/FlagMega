@@ -22,7 +22,7 @@ CONVOLUTION = "tir.gdn_convolution.sm120_conv_l2"
 def _graph():
     config = GatedDeltaNetStateConfig(1, 16, 48, 128, 128, 4, 5120)
     placement = fm.Placement((1,), "x", "b")
-    builder = fm.IRBuilder(dialect="distributed", stage="frozen_constants")
+    builder = fm.IRBuilder(dialect="distributed", stage="distribute")
     state = builder.var("state", config.ref_type, id="state")
 
     def var(name, dtype, shape):
@@ -58,7 +58,7 @@ def _graph():
 
 def test_sm120_gdn_candidates_and_launch_geometry():
     target = NvidiaSm120Target()
-    module = target.propose_tir(_graph())
+    module = target.tir_selection_policy.propose(_graph(), target)
     points = {point.id: point for point in module.selection_points}
     for node, implementation in (("conv", CONVOLUTION), ("recurrent", RECURRENT)):
         selected = points[f"tir.{node}"]
@@ -87,7 +87,7 @@ def test_sm120_gdn_compiler_numerics(tmp_path):
     plan, artifact = tmp_path / "selection.py", tmp_path / "artifact"
     target = ("--target", "nvidia-sm120", "--placement", "x=1/b")
     fm.emit_module(_graph(), graph)
-    cli("stage", "propose-tir", "--input", graph, "--output", proposed, *target)
+    cli("stage", "fuse-regions", "--input", graph, "--output", proposed, *target)
     selections = []
     for point, candidate in (("tir.conv", CONVOLUTION), ("tir.recurrent", RECURRENT),
                              ("launch.recurrent", RECURRENT + ".warps-8")):

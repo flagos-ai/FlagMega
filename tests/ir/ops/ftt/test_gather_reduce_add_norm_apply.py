@@ -83,7 +83,7 @@ def test_evaluator_preserves_rounded_residual_and_applies_private_stats(use_mean
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             partial = self.input("partial", partial_type, id="partial")

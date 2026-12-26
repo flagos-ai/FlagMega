@@ -99,7 +99,7 @@ def test_sm90_quantization_survives_normal_compilation(family, packed):
         expected = torch.nn.functional.silu(expected) * expected
     actual, = TorchEvaluator(DictWeightResolver({})).run(module, operands(family=family, packed=packed))
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
-    proposed = Compiler().compile(module, stop_after="propose-tir").module
+    proposed = Compiler().compile(module, stop_after="fuse-regions").module
     assert not any(node.op == "tensors.pack" for node in proposed.nodes)
     calls = [node for node in proposed.nodes if "activation_quantization" in node.attrs]
     assert calls and all(node.attrs["activation_quantization"] == "dynamic_fp8_sm90" for node in calls)

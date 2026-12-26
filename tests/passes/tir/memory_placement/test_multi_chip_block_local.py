@@ -32,7 +32,7 @@ def _chain(mesh, *, narrow=False, full_replica=False):
         rows,
         fm.SBP.split_contiguous(blocks, 4) if narrow else fm.SBP.broadcast(),
     ), mesh)
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     value = builder.var("value", source_type, id="value")
     produced = builder.call("tir.kernel", (value, ), source_type, id="producer", attrs=_kernel_attrs())
     viewed = (builder.call("distributed.sharded_view", (produced, ), target_type, id="view",
@@ -139,7 +139,7 @@ def private_view_stage(world, layout, full_replica):
             result = fm.F.distributed.force_boxing(doubled, stats.type.tensor)
             self.function("main", (source, ), (result, ))
 
-    source = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    source = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
     module = Compiler(CompileOptions(placement=mesh)).compile(source).module
     plan = fm.verify_buffer_plan(module)

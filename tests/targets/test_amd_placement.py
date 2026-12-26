@@ -4,6 +4,7 @@
 import pytest
 
 from flagmega import ir as fm
+from tests.compiler_host import layout_before_distribution
 from flagmega.compiler import Compiler
 from flagmega.importer import import_qwen3_model
 from flagmega.options import CompileOptions, parse_placement
@@ -62,7 +63,7 @@ def test_rdna_split_plan_on_the_wide_mesh_keeps_heads_sharded():
         vocab=64,
     )
     options = CompileOptions(target="amd-gfx1100", placement=parse_placement("yx=8x24/bb"), shape_bucket_segment=0)
-    module = Compiler(options).compile(import_qwen3_model(checkpoint), stop_after="decompose-paged-attention").module
+    module = layout_before_distribution(Compiler(options), import_qwen3_model(checkpoint))
     partials = [node for node in module.nodes if node.op == "ftt.paged_attention_partial"]
     assert partials
     # 24 heads divide the x extent 24, so the default y context split already keeps them sharded.

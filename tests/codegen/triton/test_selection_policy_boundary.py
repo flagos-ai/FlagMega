@@ -7,7 +7,7 @@ from flagmega.targets import NvidiaSm90Target
 
 
 def _block_fp8_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="distributed")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     activation = fm.tensor_type("bfloat16", (1, 128))
     weight = fm.tensor_type("float8_e4m3fn", (128, 128))
     scale = fm.tensor_type("float32", (1, 1))
@@ -33,6 +33,6 @@ def test_triton_selector_receives_target_workspace_policy_by_injection():
         return candidates
 
     target = NvidiaSm90Target(tir_selection_policy=TritonTirSelectionPolicy(annotate))
-    target.propose_tir(_block_fp8_module())
+    target.tir_selection_policy.propose(_block_fp8_module(), target)
 
     assert calls == [("result", (8, 16))]

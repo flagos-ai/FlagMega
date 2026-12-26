@@ -56,7 +56,7 @@ def test_prefill_partial_combine_retains_each_row_statistics(tmp_path, rows):
     module = Compiler().compile(
         Graph(
             dialect="distributed",
-            stage="frozen_constants",
+            stage="distribute",
             entry="main",
             metadata={"auto_distribution": {"placement": placement.to_data()}},
         ).build()).module

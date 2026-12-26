@@ -152,7 +152,7 @@ def test_dataflow_and_egraph_see_normal_ops_before_freeze_and_reject_after_it():
 
 
 def test_frozen_python_ir_is_editable_and_recomputes_recipe_fingerprint(tmp_path):
-    frozen = replace(freeze_constant_islands(_shared_island_module()), stage="frozen_constants")
+    frozen = replace(freeze_constant_islands(_shared_island_module()), stage="distribute")
     path = fm.emit_module(frozen, tmp_path / "frozen.py")
     source = path.read_text(encoding="utf-8")
 

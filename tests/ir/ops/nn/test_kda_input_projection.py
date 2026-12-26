@@ -36,7 +36,7 @@ def graph(*, lanes=((), ) * 6, input_lanes=(), k=512, heads=8, width=16, rank_f=
             self.function("main", inputs, fm.F.tensors.get_items(result, *range(6)))
 
     return Graph(dialect="distributed" if placement else "high_level",
-                 stage="frozen_constants" if placement else "imported", entry="main",
+                 stage="distribute" if placement else "imported", entry="main",
                  metadata={"auto_distribution": {"placement": placement.to_data()}} if placement else {}).build()
 
 

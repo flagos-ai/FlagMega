@@ -9,7 +9,9 @@ from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.options import CompileOptions
 from flagmega.passes.distributed import AutoDistributedPass
-from flagmega.stages import get_stage
+from flagmega.passes.core.macro_graph import finish_boundary_layouts
+from flagmega.passes.core.pipeline import TargetHooks
+from flagmega.passes.distributed.pass_driver import AutoDistributedPass
 from flagmega.targets import NvidiaSm90Target
 
 from .helpers import qwen3_packed_module
@@ -18,19 +20,11 @@ from .helpers import qwen3_packed_module
 @pytest.fixture(scope="module")
 def distributed_module():
     target = NvidiaSm90Target()
-    return target.auto_distribute(_run_post_packing(qwen3_packed_module(), target))
+    return AutoDistributedPass.run(_run_post_packing(qwen3_packed_module(), target), target)
 
 
 def _run_post_packing(module, target):
-    for stage_name in (
-            "propagate-function-boundary-layouts",
-            "post-function-boundary-pack-propagation",
-            "thread-norm-stats",
-            "decompose-paged-attention",
-            "form-add-norm-stats",
-    ):
-        module = get_stage(stage_name).run(module, target)
-    return module
+    return finish_boundary_layouts(module, target, TargetHooks(target))
 
 
 def test_qwen3_h800_uses_reference_two_dimensional_block_mesh(distributed_module):
@@ -70,7 +64,7 @@ def test_post_attention_norm_replication_avoids_internal_widening_view():
 
     module = Norm(dialect="high_level", stage="imported", entry="main").build()
     compiler = Compiler(CompileOptions(placement=fm.Placement((2, 2), "yx", "bb")))
-    proposed = compiler.compile(module, stop_after="propose-distribution").module
+    proposed = compiler.compile(module, stop_after="distribute").module
     points = tuple(point for point in proposed.selection_points if point.kind == "distribution" if point.owner in {
         "post_attention_norm.vectorized.compute",
         "post_attention_norm",

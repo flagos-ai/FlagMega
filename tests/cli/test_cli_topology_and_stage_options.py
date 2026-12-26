@@ -25,7 +25,7 @@ def _parse(command, *flags):
     return _parser().parse_args([*command.split(), "--input", "in.py", "--output", "out", *flags])
 
 
-@pytest.mark.parametrize("command", ["compile", "resume", "replay", "stage propose-tir"])
+@pytest.mark.parametrize("command", ["compile", "resume", "replay", "stage fuse-regions"])
 @pytest.mark.parametrize("topology", ["auto", "nvidia-h20-sxm"])
 def test_cli_topology_option(command, topology):
     options = _options(_parse(command, "--topology", topology))
@@ -159,7 +159,7 @@ def test_topology_option_validation(value):
 @pytest.mark.parametrize("backend", [None, "triton", "cpp"])
 def test_stage_codegen_backend(backend):
     flags = () if backend is None else ("--codegen-backend", backend)
-    options = _options(_parse("stage propose-tir", "--target", "nvidia-sm90", *flags))
+    options = _options(_parse("stage fuse-regions", "--target", "nvidia-sm90", *flags))
     assert options.codegen_backend == backend
     target = Compiler(options).target
     assert getattr(target, "codegen_backend", None) == backend
@@ -181,5 +181,5 @@ def test_stage_codegen_backend_help_describes_target_defaults(capsys):
 ])
 def test_stage_rejects_executable_only_options(option, value):
     with pytest.raises(SystemExit) as error:
-        _parse("stage propose-tir", option, value)
+        _parse("stage fuse-regions", option, value)
     assert error.value.code == 2

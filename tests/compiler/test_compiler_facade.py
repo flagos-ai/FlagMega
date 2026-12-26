@@ -63,27 +63,24 @@ def test_compiler_completes_without_agent_and_records_defaults(tmp_path):
     assert result.module.stage == "bufferized_tir"
     assert result.module.dialect == "bufferized_tir"
     assert [report.stage for report in result.reports] == [
-        "TargetIndependentPass",
-        "AutoVectorizePass",
-        "AutoPackingPass",
-        "AutoDistributedPass",
-        "TIRPass",
+        "canonicalize", "refine-buckets", "rewrite-graph", "plan-layout", "distribute",
+        "fuse-regions", "lower-tir", "schedule-kernels", "bufferize", "schedule-sync",
     ]
     assert {record.origin for record in result.module.selections} == {"default-policy", "ortools-cp-sat"}
     assert {point.kind for point in result.module.selection_points} == {"distribution", "packing", "tir"}
     assert (tmp_path / "final.py").is_file()
     assert (tmp_path / "final.script").is_file()
-    assert (tmp_path / "Compile" / "00_TargetIndependentPass" / "Before" / "main.il").is_file()
-    assert (tmp_path / "Compile" / "04_TIRPass" / "After" / "main.script").is_file()
-    before = tmp_path / "00_TargetIndependentPass" / "00_DecomposeComplexOps" / "Before"
-    after = tmp_path / "00_TargetIndependentPass" / "00_DecomposeComplexOps" / "After"
+    assert (tmp_path / "Compile" / "00_canonicalize" / "Before" / "main.il").is_file()
+    assert (tmp_path / "Compile" / "09_schedule-sync" / "After" / "main.script").is_file()
+    before = tmp_path / "00_canonicalize" / "00_canonicalize" / "Before"
+    after = tmp_path / "00_canonicalize" / "00_canonicalize" / "After"
     assert (before / "main.py").is_file()
     assert (before / "main.il").is_file()
     assert (after / "main.py").is_file()
-    assert (tmp_path / "00_TargetIndependentPass" / "Before" / "main.py").is_file()
-    assert (tmp_path / "00_TargetIndependentPass" / "After" / "main.py").is_file()
+    assert (tmp_path / "00_canonicalize" / "Before" / "main.py").is_file()
+    assert (tmp_path / "00_canonicalize" / "After" / "main.py").is_file()
     first_pass = result.reports[0].pass_executions[0]
-    assert first_pass.name == "DecomposeComplexOps"
+    assert first_pass.name == "canonicalize"
     assert first_pass.before_dump is not None
     assert first_pass.before_functions[0].function == "main"
     assert first_pass.after_functions[0].text_dump.suffix == ".il"
@@ -92,7 +89,7 @@ def test_compiler_completes_without_agent_and_records_defaults(tmp_path):
 def test_compiler_can_stop_after_sat_bufferize_and_resume_synchronization():
     allocated = Compiler().compile(make_fp8_module(), stop_after="bufferize").module
 
-    assert allocated.stage == "allocated_tir"
+    assert allocated.stage == "bufferize"
     assert allocated.metadata["buffer_plan"]["schema"] == "flagmega.buffer-plan/v6"
     assert "physical_buffers" in allocated.metadata["buffer_plan"]
     assert all("mem_span" in buffer and "physical_id" not in buffer and "byte_offset" not in buffer
@@ -107,10 +104,10 @@ def test_compiler_can_stop_after_sat_bufferize_and_resume_synchronization():
 def test_emit_every_stage_remains_compile_dump_alias(tmp_path):
     result = Compiler(CompileOptions(work_dir=tmp_path, emit_every_stage=True)).compile(make_fp8_module())
 
-    assert (tmp_path / "Compile" / "00_TargetIndependentPass" / "Before" / "main.py").is_file()
-    assert (tmp_path / "Compile" / "00_TargetIndependentPass" / "After" / "main.py").is_file()
-    assert result.reports[0].checkpoint == str(tmp_path / "Compile" / "00_TargetIndependentPass" / "After")
-    assert result.reports[0].before_checkpoint == str(tmp_path / "Compile" / "00_TargetIndependentPass" / "Before")
+    assert (tmp_path / "Compile" / "00_canonicalize" / "Before" / "main.py").is_file()
+    assert (tmp_path / "Compile" / "00_canonicalize" / "After" / "main.py").is_file()
+    assert result.reports[0].checkpoint == str(tmp_path / "Compile" / "00_canonicalize" / "After")
+    assert result.reports[0].before_checkpoint == str(tmp_path / "Compile" / "00_canonicalize" / "Before")
     assert result.reports[0].pass_executions[0].before_dump is None
 
 
@@ -140,57 +137,38 @@ def test_whole_compile_matches_explicit_stage_replay():
     while current.stage != "bufferized_tir":
         stage = next_stage(current.stage)
         assert stage is not None
-        current = compiler.run_stage(current, stage.name).module
+        current = compiler.run_stage(current, stage.name, pause=False).module
 
     assert current.semantic_hash == whole.semantic_hash
 
 
-def test_grouped_pipeline_can_stop_after_one_small_pass(tmp_path):
-    result = Compiler(CompileOptions(work_dir=tmp_path,
-                                     dump_flags=DumpFlags.PASS_IR)).compile(make_fp8_module(),
-                                                                            stop_after="propose-packing")
+def test_layout_stage_stops_at_a_reviewable_checkpoint(tmp_path):
+    compiler = Compiler(CompileOptions(work_dir=tmp_path, dump_flags=DumpFlags.PASS_IR))
+    result = compiler.compile(make_fp8_module(), stop_after="plan-layout")
 
-    assert result.module.stage == "packing_candidates"
+    assert result.module.stage == "plan-layout"
     assert [report.stage for report in result.reports] == [
-        "TargetIndependentPass",
-        "AutoVectorizePass",
-        "AutoPackingPass",
+        "canonicalize", "refine-buckets", "rewrite-graph", "plan-layout",
     ]
-    assert [item.name for item in result.reports[-1].pass_executions] == ["AutoPacking"]
-    assert (tmp_path / "02_AutoPackingPass" / "00_AutoPacking" / "After" / "main.il").is_file()
+    assert [item.name for item in result.reports[-1].pass_executions] == ["plan-layout"]
+    assert (tmp_path / "03_plan-layout" / "00_plan-layout" / "After" / "main.il").is_file()
 
 
-def test_grouped_pipeline_require_review_stops_inside_manager(tmp_path):
-    compiler = Compiler(CompileOptions(
-        work_dir=tmp_path,
-        dump_flags=DumpFlags.PASS_IR,
-        require_review=True,
-    ))
+def test_require_review_preserves_the_layout_checkpoint(tmp_path):
+    compiler = Compiler(CompileOptions(work_dir=tmp_path, dump_flags=DumpFlags.PASS_IR, require_review=True))
 
-    with pytest.raises(ReviewRequired, match="AutoVectorizePass") as raised:
+    with pytest.raises(ReviewRequired, match="plan-layout") as raised:
         compiler.compile(make_fp8_module())
 
-    assert raised.value.stage == "vectorization_candidates"
-    assert (tmp_path / "01_AutoVectorizePass" / "00_AutoVectorize" / "After" / "main.il").is_file()
-    assert not (tmp_path / "01_AutoVectorizePass" / "01_ApplyVectorization").exists()
+    assert raised.value.stage == "plan-layout"
+    assert (tmp_path / "03_plan-layout" / "00_plan-layout" / "After" / "main.il").is_file()
+    assert fm.load_module(tmp_path / "final.py").stage == "plan-layout"
+    assert not (tmp_path / "04_distribute").exists()
 
 
 def test_agent_override_is_hash_bound_and_replaces_default():
     compiler = Compiler()
-    current = make_fp8_module()
-    for stage_name in (
-            "decompose-gdn",
-            "propose-vectorization",
-            "apply-vectorization",
-            "propose-packing",
-            "apply-packing",
-            "propagate-function-boundary-layouts",
-            "post-function-boundary-pack-propagation",
-            "thread-norm-stats",
-            "form-add-norm-stats",
-            "auto-distributed",
-    ):
-        current = compiler.run_stage(current, stage_name).module
+    current = compiler.compile(make_fp8_module(), stop_after="distribute").module
     point = next(point for point in current.selection_points if point.kind == "distribution")
     plan = override_plan(current, ((point.id, point.default_candidate), ), rationale="unit override")
 
@@ -247,28 +225,15 @@ def test_cli_dump_flags_create_hierarchical_pass_and_compile_dumps(tmp_path, cap
     result = json.loads(capsys.readouterr().out)
 
     assert result["dump_flags"] == "pass-ir,compile"
-    assert (work / "00_TargetIndependentPass" / "Before" / "main.il").is_file()
-    assert (work / "00_TargetIndependentPass" / "After" / "main.il").is_file()
-    assert (work / "Compile" / "04_TIRPass" / "Before" / "main.il").is_file()
-    assert (work / "Compile" / "04_TIRPass" / "After" / "main.script").is_file()
+    assert (work / "00_canonicalize" / "Before" / "main.il").is_file()
+    assert (work / "00_canonicalize" / "After" / "main.il").is_file()
+    assert (work / "Compile" / "09_schedule-sync" / "Before" / "main.script").is_file()
+    assert (work / "Compile" / "09_schedule-sync" / "After" / "main.script").is_file()
 
 
 def test_cli_can_write_selection_override(tmp_path, capsys):
     compiler = Compiler()
-    current = make_fp8_module()
-    for stage_name in (
-            "decompose-gdn",
-            "propose-vectorization",
-            "apply-vectorization",
-            "propose-packing",
-            "apply-packing",
-            "propagate-function-boundary-layouts",
-            "post-function-boundary-pack-propagation",
-            "thread-norm-stats",
-            "form-add-norm-stats",
-            "auto-distributed",
-    ):
-        current = compiler.run_stage(current, stage_name).module
+    current = compiler.compile(make_fp8_module(), stop_after="distribute").module
     point = next(point for point in current.selection_points if point.kind == "distribution")
     checkpoint = fm.emit_module(current, tmp_path / "candidates.py")
     plan = tmp_path / "distribution.py"

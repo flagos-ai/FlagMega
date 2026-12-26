@@ -31,7 +31,7 @@ def _projection_boundary(*, extra_projection_user: bool = False, public_logits: 
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="distributed", entry="main")
+            super().__init__(dialect="high_level", stage="distribute", entry="main")
 
         def forward(self):
             # The selected SM90 pipeline consumes complete BLOCK_K tiles; use
@@ -57,7 +57,7 @@ def _packed_projection_boundary():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="distributed", entry="main")
+            super().__init__(dialect="high_level", stage="distribute", entry="main")
 
         def forward(self):
             lhs = self.input("lhs", fm.tensor_type("bfloat16", (1, 512)), id="lhs")
@@ -75,7 +75,7 @@ def _mesh_interleaved_packed_projection_boundary():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="distributed", entry="main")
+            super().__init__(dialect="high_level", stage="distribute", entry="main")
 
         def forward(self):
             lhs = self.input("lhs", fm.tensor_type("bfloat16", (1, 512)), id="lhs")
@@ -106,7 +106,7 @@ def test_projection_logits_argmax_match_does_not_fabricate_an_unimplemented_epil
     assert match.sampler == "token"
     assert match.adapters == ()
 
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
     selected = proposed.selection_map[point.id]
     implementation = next(candidate for candidate in point.candidates if candidate.id == selected.candidate_id)
@@ -129,7 +129,7 @@ def test_scalar_agent_choice_on_cast_disables_vector_fused_epilogue():
         nodes=tuple(replace(node, metadata={}) if node.id == "logits" else node for node in module.nodes),
     )
 
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
     assert all(candidate.parameters.get("epilogue") != "cast_logits_argmax" for candidate in point.candidates)
 
@@ -139,7 +139,7 @@ def test_packed_large_n_projection_separates_compute_tiles_from_packing():
     match = find_projection_logits_argmax_matches(module)["projection"]
     assert match.logits == "logits"
 
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
     selected = proposed.selection_map[point.id]
     implementation = next(candidate for candidate in point.candidates if candidate.id == selected.candidate_id)
@@ -154,14 +154,14 @@ def test_packed_large_n_projection_separates_compute_tiles_from_packing():
 def test_mesh_interleaved_projection_fails_instead_of_selecting_a_fake_kernel():
     module = _mesh_interleaved_packed_projection_boundary()
     target = NvidiaSm90Target()
-    proposed = target.propose_tir(module)
+    proposed = target.tir_selection_policy.propose(module, target)
 
     assert "tir.projection" not in {point.id for point in proposed.selection_points}
     with pytest.raises(
             IRVerificationError,
             match="No reviewed Triton TIR candidate.*math.packed_dense_matmul",
     ):
-        target.lower_to_tir(proposed)
+        target.tir_lowering_policy.lower(proposed, target)
 
 
 def test_cast_folded_projection_matches_public_bitcast_logits():
@@ -175,7 +175,7 @@ def test_cast_folded_projection_matches_public_bitcast_logits():
             token = fm.F.nn.greedy_sample(logits, name="token")
             self.function("main", (lhs, weight), (logits, token))
 
-    match = find_projection_logits_argmax_matches(Graph(dialect="high_level", stage="distributed", entry="main").build())["projection"]
+    match = find_projection_logits_argmax_matches(Graph(dialect="high_level", stage="distribute", entry="main").build())["projection"]
     assert (match.logits, match.sampler, match.adapters) == ("logits", "token", ("logits",))
 
 
@@ -218,18 +218,18 @@ def test_packed_projection_candidate_stages_normalization_and_publishes_both_res
             self.function("main", (lhs, scale, rhs, *((stats,) if partial else ())), (public_logits, token))
 
     module = _selected_output_vectorization(Graph(
-        dialect="high_level", stage="distributed", entry="main",
+        dialect="high_level", stage="distribute", entry="main",
         metadata={"auto_distribution": {"placement": placement.to_data()}},
     ).build())
     match = find_projection_logits_argmax_matches(module)["projection"]
     assert match.public_logits == "public_logits"
     target = NvidiaSm90Target()
-    proposed = target.propose_tir(module)
+    proposed = target.tir_selection_policy.propose(module, target)
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
     fused = [candidate for candidate in point.candidates if candidate.parameters.get("epilogue") == "cast_logits_argmax"]
     assert len(fused) == 3
     assert all(candidate.parameters["lhs_norm"] == "norm" for candidate in fused)
-    lowered = target.lower_to_tir(proposed)
+    lowered = target.tir_lowering_policy.lower(proposed, target)
     call = lowered.node_map["projection" if explicit_cast else "projection.argmax"]
     dispatch = kernel_dispatch_of(lowered.kernel_callable_map[call.attrs["callee"]])
     assert dispatch.semantic_attrs["norm"]["kind"] == ("partial" if partial else "direct")

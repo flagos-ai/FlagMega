@@ -50,7 +50,7 @@ def _workspace_options(scope: MemorySharingScope) -> BufferizationOptions:
 
 
 def test_memory_synchronization_is_derived_from_concrete_raw_ranges():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     value_type = tensor_type(DType.BFLOAT16, [1, 128])
     source = builder.var("source", value_type, id="source")
     produced = builder.call("tir.kernel", [source], value_type, id="produced")
@@ -69,7 +69,7 @@ def test_memory_synchronization_is_derived_from_concrete_raw_ranges():
 
 
 def test_memory_synchronization_does_not_serialize_independent_ranges():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     value_type = tensor_type(DType.BFLOAT16, [1, 128])
     lhs = builder.var("lhs", value_type, id="lhs")
     rhs = builder.var("rhs", value_type, id="rhs")
@@ -83,7 +83,7 @@ def test_memory_synchronization_does_not_serialize_independent_ranges():
 
 
 def test_same_distributed_owner_map_uses_block_scope():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     tensor = tensor_type(DType.BFLOAT16, [1, 128])
     distributed = fm.DistributedType(
         tensor,
@@ -106,7 +106,7 @@ def test_same_distributed_owner_map_uses_block_scope():
 
 
 def test_collective_access_keeps_chip_scope():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     tensor = tensor_type(DType.BFLOAT16, [1, 128])
     distributed = fm.DistributedType(
         tensor,
@@ -138,7 +138,7 @@ def test_collective_access_keeps_chip_scope():
 
 
 def test_collective_result_in_replicated_block_storage_needs_only_block_barrier():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     value_type = tensor_type(DType.BFLOAT16, [1, 128])
     source = builder.var("source", value_type, id="source")
     collective = builder.call(
@@ -165,7 +165,7 @@ def test_collective_result_in_replicated_block_storage_needs_only_block_barrier(
 
 
 def test_materialized_collective_dispatch_keeps_chip_scope():
-    builder = IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = IRBuilder(dialect="semantic_tir", stage="lower-tir")
     tensor = tensor_type(DType.BFLOAT16, [1, 128])
     source = builder.var("source", tensor, id="source")
     produced = builder.call(
@@ -213,7 +213,7 @@ def test_materialized_collective_dispatch_keeps_chip_scope():
 
 
 def test_reference_effect_keeps_chip_scope():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     state_type = fm.RefType("state", (("cache", tensor_type(DType.BFLOAT16, [2, 8])), ))
     state = builder.var("state", state_type, id="state")
     first = builder.call(

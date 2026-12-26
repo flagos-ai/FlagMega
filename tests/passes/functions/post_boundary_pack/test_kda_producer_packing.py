@@ -16,7 +16,7 @@ from tests.ir.ops.nn.test_kda_gated_recurrent_core import _inputs, _operand_type
 class KdaConsumers(fm.Module):
 
     def __init__(self, lanes=(2, 2), *, scalar_users=True, output_lanes=(), gated=True):
-        super().__init__(dialect="high_level", stage="packed", entry="main")
+        super().__init__(dialect="high_level", stage="plan-layout", entry="main")
         self.lanes, self.scalar_users, self.output_lanes = lanes, scalar_users, output_lanes
         self.gated = gated
 

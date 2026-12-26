@@ -24,7 +24,7 @@ def _access(*, cyclic=False):
         MemorySpace("external", "external", 1, 4096, AllocationStrategy.EXTERNAL,
                     allocation_scope=MemoryAllocationScope.EXTERNAL, sharing_scope=MemorySharingScope.CHIP),
     ))
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", distributed, id="source")
     produced = builder.call("tir.kernel", (source, ), distributed, id="produced")
     output = builder.call("tir.kernel", (produced, ), distributed, id="output")
@@ -83,7 +83,7 @@ def test_canonical_exclusive_read_uses_consumers_execution_owners(same_owner):
         generic, memory_spaces=tuple(
             replace(s, sharing_scope=MemorySharingScope.CHIP) if s.name == "workspace" else s
             for s in generic.memory_spaces))
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", exclusive, id="source")
     producer = builder.call("tir.kernel", (source, ), exclusive, id="producer")
     consumer = builder.call("tir.kernel", (producer, ), exclusive if same_owner else ordinary, id="consumer")

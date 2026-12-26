@@ -55,4 +55,4 @@ def test_generalization_gate_compiles_ascend_topologies():
     cases = [case for case in result["heterogeneous_compile"]["cases"] if case["target"] == "ascend-910"]
     assert len(cases) == 4
     assert {case["topology"] for case in cases} == {"ascend-910c-24aic", "ascend-910b-20aic"}
-    assert all(case["ok"] and case["stage"] == "packaged_tir" for case in cases)
+    assert all(case["ok"] and case["stage"] == "schedule-kernels" for case in cases)

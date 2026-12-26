@@ -24,7 +24,7 @@ def test_narrow_barrier_does_not_forget_a_pending_cross_owner_write(intermediate
     all_split = distributed((0, 1))
     intermediate = distributed(intermediate_axes)
     broadcast = distributed(())
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", all_split, id="source")
     produced = builder.call("tir.kernel", (source, ), all_split, id="produced")
     first_input = produced if intermediate == all_split else builder.call(

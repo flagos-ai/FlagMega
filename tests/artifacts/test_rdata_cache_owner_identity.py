@@ -20,7 +20,7 @@ def cache_data(view_count):
                               (fm.SBP.broadcast(), fm.SBP.split_contiguous((0, ), 128)),
                               fm.Placement((4, 8, 16), 'cyx', 'cbb'))
     local_kind = replace(kind, placement=fm.Placement((4, 1, 1), 'cyx', 'cbb'))
-    builder = fm.IRBuilder(dialect='tir', stage='selected_tir')
+    builder = fm.IRBuilder(dialect='tir', stage='lower-tir')
     value = builder.weight('weight', kind, source='fixture.safetensors', key='weight', id='weight')
     for index in range(view_count):
         value = builder.call('distributed.sharded_view', (value, ), local_kind, id=f'view{index}',

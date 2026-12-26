@@ -94,7 +94,7 @@ def test_partial_reduce_into_block_local_result_then_local_consumer(tmp_path, pa
     module = Compiler().compile(
         Graph(
             dialect="distributed",
-            stage="frozen_constants",
+            stage="distribute",
             entry="main",
             metadata={"auto_distribution": {"placement": placement.to_data()}},
         ).build()).module
@@ -147,7 +147,7 @@ def test_packed_split_k_projection_reduces_vector_packets_into_private_broadcast
             self.function("main", (value, weight), (fm.F.distributed.force_boxing(output, output.type.tensor), ))
 
     module = Compiler().compile(
-        Graph(dialect="distributed", stage="frozen_constants", entry="main",
+        Graph(dialect="distributed", stage="distribute", entry="main",
               metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()).module
     runtime = load(write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),
                    device="cuda:0")
@@ -206,7 +206,7 @@ def test_qkv_collective_routes_flat_partials_to_head_aligned_results(tmp_path, l
     module = Compiler().compile(
         Graph(
             dialect="distributed",
-            stage="distributed",
+            stage="distribute",
             entry="main",
             metadata={"auto_distribution": {"placement": mesh.to_data()}},
         ).build()).module

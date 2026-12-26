@@ -34,7 +34,7 @@ def test_caller_output_demand_moves_reshard_into_callee_and_restores_raw_use():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             layer_input = self.input("layer_input", source, id="layer_input")
@@ -90,7 +90,7 @@ def test_tuple_caller_output_demand_retypes_only_selected_port():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             layer_input = self.input("layer_input", source, id="layer_input")

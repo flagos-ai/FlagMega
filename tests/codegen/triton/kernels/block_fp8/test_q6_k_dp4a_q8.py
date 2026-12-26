@@ -36,7 +36,7 @@ def projection(k=512, n=32, *, paired=False):
 @pytest.mark.parametrize("warps,cap", [(4, 48), (4, 56), (4, 64), (2, 64), (2, 56), (8, 48)])
 def test_prepared_q6_k_geometry(tmp_path, warps, cap):
     compiler = Compiler()
-    proposed = compiler.compile(projection(), stop_after="propose-tir").module
+    proposed = compiler.compile(projection(), stop_after="fuse-regions").module
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
     assert point.default_candidate == "tir.block_fp8.q6_k_dp4a_q8"
     assert "tir.block_fp8.simt" in {candidate.id for candidate in point.candidates}

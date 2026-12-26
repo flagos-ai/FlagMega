@@ -18,7 +18,7 @@ def cache_update_module(config, packed, layout, split_heads, advance, tokens=1, 
     class Update(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="distributed", entry="main",
+            super().__init__(dialect="high_level", stage="distribute", entry="main",
                              metadata={"auto_distribution": {"placement": placement.to_data()}})
 
         def forward(self):

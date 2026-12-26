@@ -41,7 +41,7 @@ def test_private_concat_reshape_repartition_publishes_exact_bytes(tmp_path, lane
             output = fm.F.distributed.force_boxing(final, final.type.tensor)
             self.function("main", (value, ), (output, ))
 
-    graph = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    graph = Graph(dialect="distributed", stage="distribute", entry="main",
                   metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
     module = Compiler().compile(graph).module
     source = fm.verify_buffer_plan(module).buffer_map["pair"]

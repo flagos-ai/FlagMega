@@ -29,7 +29,7 @@ def test_unchanged_nodes_keep_local_type_proofs_across_stage_snapshots(monkeypat
         return original(value, stage, node_id)
 
     monkeypatch.setattr(verifier, "_verify_type", measure)
-    for stage in ("imported", "decomposed", "packed"):
+    for stage in ("imported", "rewrite-graph", "packed"):
         fm.verify_module(replace(module, stage=stage))
     assert calls == ["x", "y"]
 
@@ -45,7 +45,7 @@ def test_unchanged_node_sequence_reuses_its_local_proof_without_dispatch(monkeyp
 
     monkeypatch.setattr(verifier, "_verify_local_node", record)
     first = fm.verify_module(module)
-    second = fm.verify_module(replace(first, stage="packed"))
+    second = fm.verify_module(replace(first, stage="plan-layout"))
     assert calls == ["x", "y"]
     assert second.node_map is first.node_map
 
@@ -76,7 +76,7 @@ def test_changed_verifier_and_ambient_verifiers_are_not_cached(monkeypatch):
         return original(node, view)
 
     monkeypatch.setattr(Silu, "verify", classmethod(verify))
-    fm.verify_module(replace(module, stage="packed"))
+    fm.verify_module(replace(module, stage="plan-layout"))
     with pytest.raises(IRVerificationError, match="ambient check"):
         fm.verify_module(replace(module, stage="invalid"))
 
@@ -85,7 +85,7 @@ def test_changed_inference_cannot_inherit_an_earlier_local_proof(monkeypatch):
     module = fm.verify_module(_module())
     monkeypatch.setattr(Silu, "infer_type", classmethod(lambda cls, inputs, attrs: fm.tensor_type("float32", (16, ))))
     with pytest.raises(IRVerificationError):
-        fm.verify_module(replace(module, stage="packed"))
+        fm.verify_module(replace(module, stage="plan-layout"))
 
 
 def test_local_proofs_do_not_retain_nodes():

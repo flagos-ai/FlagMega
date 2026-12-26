@@ -39,7 +39,7 @@ def _kernel(name, value_type, input_effect, result_type=None):
 
 def completed_read_graph(*, completion_scope="device", tail_read=False, nested=False, read_scope="device",
                          write_scope="inferred", prior_caller_read=False, second_call=False):
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     placement = fm.Placement((2, 4), "cx", "cb")
     value_type = fm.DistributedType(
         fm.tensor_type("float32", (1, 64)),
@@ -128,7 +128,7 @@ def test_summary_is_independent_of_function_declaration_order():
 @pytest.mark.parametrize("index", (0, 1, 2, None))
 @pytest.mark.parametrize("tail_read", (False, True))
 def test_call_exit_preserves_reference_slice_ranges(index, tail_read):
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     tensor = fm.tensor_type("float32", (1, 64))
     state_type = fm.RefType("state", (("cache", fm.tensor_type("float32", (3, 64))), ))
     view_type = fm.RefType("state", (("cache", tensor), ))
@@ -171,7 +171,7 @@ def test_call_exit_preserves_reference_slice_ranges(index, tail_read):
 
 @pytest.mark.parametrize("alias_arguments", (False, True))
 def test_tail_effect_is_instantiated_for_each_actual_alias(alias_arguments):
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     tensor = fm.tensor_type("float32", (1, 64))
     remote = _kernel("remote_alias", tensor, fm.MemoryEffect(fm.MemoryAccessMode.READ, fm.MemoryAccessScope.DEVICE))
     writer = _kernel("writer_alias", tensor, fm.MemoryEffect.WRITE)

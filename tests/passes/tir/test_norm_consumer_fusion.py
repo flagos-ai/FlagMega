@@ -10,7 +10,7 @@ def _norm_glu_boundary(*, extra_user: bool = False):
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="packed", entry="main")
+            super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (1, 128)), id="value")
@@ -46,7 +46,7 @@ def test_norm_consumer_match_accepts_explicit_external_rms_statistics():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="packed", entry="main")
+            super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (1, 128)), id="value")

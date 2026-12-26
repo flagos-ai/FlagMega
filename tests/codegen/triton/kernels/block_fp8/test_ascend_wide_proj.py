@@ -54,7 +54,7 @@ def test_ascend_wide_projection_package(tmp_path, width, k, encoding, tile, topo
 
 def test_ascend_projection_above_width_limit_excludes_wide_proj():
     compiler = Compiler(CompileOptions(target="ascend-910"))
-    proposed = compiler.compile(projection(65536, 32), stop_after="propose-tir").module
+    proposed = compiler.compile(projection(65536, 32), stop_after="fuse-regions").module
     candidates = {candidate.id for point in proposed.selection_points for candidate in point.candidates}
     assert "tir.block_fp8.ascend_wide_proj" not in candidates
 

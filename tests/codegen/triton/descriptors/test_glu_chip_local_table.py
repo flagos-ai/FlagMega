@@ -34,7 +34,7 @@ class _PackedGlu(fm.Module):
     def __init__(self, feature_axes):
         super().__init__(
             dialect="ftt",
-            stage="frozen_constants",
+            stage="distribute",
             entry="main",
             # `auto_distribution` is needed for SM90 package planning.  No
             # `launch_contract`: the pipeline installs that only in
@@ -77,7 +77,7 @@ def _descriptor_candidates(feature_axes):
     """Descriptor candidate ids proposed for the GLU node, by kind."""
 
     module = _PackedGlu(feature_axes).build()
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(point for point in proposed.selection_points if point.owner == "glu")
     single, table = set(), set()
     for candidate in point.candidates:

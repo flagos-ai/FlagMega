@@ -11,7 +11,7 @@ from flagmega.targets import get_target
 
 class _ResidualNorm(fm.Module):
     def __init__(self, shared_cast=False):
-        super().__init__(dialect="nn", stage="decomposed", entry="main")
+        super().__init__(dialect="nn", stage="rewrite-graph", entry="main")
         self.shared_cast = shared_cast
 
     def forward(self):
@@ -58,5 +58,5 @@ def test_norm_stats_with_explicit_f32_profile_keeps_the_cast():
             stats = fm.F.nn.norm_stats(widened, axis=-1, use_mean=False, compute_profile="ggml_f32_v1")
             self.function("main", (value,), (stats,))
 
-    module = ExplicitStats(dialect="nn", stage="decomposed", entry="main").build()
+    module = ExplicitStats(dialect="nn", stage="rewrite-graph", entry="main").build()
     assert fold_widening_norm_stats_casts(module) is module

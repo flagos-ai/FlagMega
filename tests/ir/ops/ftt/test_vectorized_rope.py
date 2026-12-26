@@ -13,7 +13,7 @@ from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 class _VectorizedRoPEGraph(fm.Module):
 
     def __init__(self):
-        super().__init__(dialect="high_level", stage="vectorized", entry="main")
+        super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
     def forward(self):
         value = self.input(

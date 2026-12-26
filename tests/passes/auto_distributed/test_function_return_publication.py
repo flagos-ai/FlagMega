@@ -64,7 +64,7 @@ def residual_callee():
             self.function("layer", (x, residual), (value, stats), attrs={"reusable": True, "noinline": True})
             self.function("main", (first, second), (call, ))
 
-    return Graph(dialect="ftt", stage="stats_combined", entry="main").build()
+    return Graph(dialect="ftt", stage="plan-layout", entry="main").build()
 
 
 def test_default_search_does_not_force_add_stats_broadcast_at_a_callee_return():

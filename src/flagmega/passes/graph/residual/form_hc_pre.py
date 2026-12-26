@@ -19,11 +19,7 @@ from flagmega.rules.neutral.helpers.utility import make_node
 
 
 def form_hc_pre(module, *, cofusion=False, prefill_row_fusions=False, verify_m8=False, narrow_query_norm=False):
-    if module.stage not in {
-        "decomposed", "dense_routing_formed", "iq4_q8_prepared", "hyper_inject_formed",
-        "dsa_attention_formed", "interleaved_projection_formed", "dense_linear_formed",
-        "routed_expert_banks_fused",
-    }:
+    if module.dialect != "high_level":
         return module
     nodes = module.node_map
     uses = defaultdict(list)

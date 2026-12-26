@@ -33,7 +33,7 @@ def test_shared_partitioned_projection_reconciles_input_and_output_lanes(large):
                 outputs.append(padding)
             self.function("main", (x, w, scales), outputs)
 
-    original = Graph(dialect="high_level", stage="packed", entry="main").build()
+    original = Graph(dialect="high_level", stage="plan-layout", entry="main").build()
     target = NvidiaSm90Target()
     result = post_function_boundary_pack_propagation(original, target)
     producer, = (node for node in result.nodes if node.op == "nn.partitioned_block_scaled_linear")

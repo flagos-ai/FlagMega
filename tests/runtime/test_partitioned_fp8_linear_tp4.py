@@ -92,7 +92,7 @@ def test_partition_scale_coordinates_and_rounded_local_add(tmp_path, ownership, 
     runtime = reference_runtime = None
     try:
         module = Compiler().compile(
-            Graph(dialect="distributed", stage="frozen_constants", entry="main",
+            Graph(dialect="distributed", stage="distribute", entry="main",
                   metadata={"auto_distribution": {"placement": placement.to_data()}}).build()).module
         x_cpu = torch.empty((tokens, reduction), dtype=torch.bfloat16)
         row, column = torch.arange(hidden)[:, None], torch.arange(reduction)[None, :]
@@ -131,7 +131,7 @@ def test_partition_scale_coordinates_and_rounded_local_add(tmp_path, ownership, 
         reference_graph = Reference(
             tokens=tokens, n=hidden, k=reduction, explicit=True, input_lanes=lanes, output_lanes=lanes,
             kinds=tuple(fm.DistributedType(root, (b, ) * root.rank, placement) for root in roots[:3])).build()
-        reference_graph = replace(reference_graph, dialect="distributed", stage="frozen_constants",
+        reference_graph = replace(reference_graph, dialect="distributed", stage="distribute",
                                   metadata={"auto_distribution": {"placement": placement.to_data()}})
         reference_compiler = Compiler(CompileOptions(placement=placement))
         reference_compiler.target = projection_target(cooperative=False, warps=8)

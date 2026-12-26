@@ -168,34 +168,8 @@ def _stage_calls(tree: ast.Module):
                 yield stage
 
 
-def _pipeline_calls(graph: CodebaseGraph, root: Path) -> list[ast.Call]:
-    pipeline = graph.modules.get("flagmega.passes.core.pipeline")
-    if pipeline is None:
-        return []
-    calls = (node for node in ast.walk(read_tree(root, pipeline.path))
-             if isinstance(node, ast.Call) and len(node.args) >= 2)
-    return sorted(calls, key=lambda node: node.lineno)
-
-
-def _pipeline_order(stages: dict[str, dict], root: Path, graph: CodebaseGraph) -> list[str]:
-    by_registrar = defaultdict(list)
-    for name, stage in stages.items():
-        for registration in stage["target_registrations"]:
-            by_registrar[registration["registrar"]].append(name)
-    preferred = {}
-    for node in _pipeline_calls(graph, root):
-        handler = _call_name(node.func)
-        argument = literal(node.args[1])
-        if handler == "PipelinePass" and argument in stages:
-            preferred[argument] = None
-        elif handler == "TargetPipelineExtension":
-            preferred.update(dict.fromkeys(by_registrar[argument]))
-    return list(preferred)
-
-
-def _stage_order(stages: dict[str, dict], root: Path, graph: CodebaseGraph) -> list[str]:
-    preferred = _pipeline_order(stages, root, graph)
-    order = {name: i for i, name in enumerate((*preferred, *[name for name in stages if name not in preferred]))}
+def _stage_order(stages: dict[str, dict]) -> list[str]:
+    order = {name: i for i, name in enumerate(stages)}
     producers = defaultdict(list)
     for name, stage in stages.items():
         if stage["input_stage"] != stage["output_stage"]:
@@ -271,18 +245,26 @@ def _target_stage_registrations(graph: CodebaseGraph, root: Path) -> dict[str, l
             continue
         for registrar in ast.walk(read_tree(root, module.path)):
             if isinstance(registrar, ast.FunctionDef) and registrar.name.startswith("register_"):
-                for stage, name, line in _registered_passes(registrar):
-                    result[stage].append({"name": name, "path": module.path, "line": line,
-                                          "registrar": registrar.name})
+                phases = {
+                    "register_post_decompose_passes": "rewrite-graph",
+                    "register_post_auto_packing_passes": "distribute",
+                    "register_fusion_policies": "fuse-regions",
+                    "register_schedule_rules": "schedule-kernels",
+                }
+                stage = phases.get(registrar.name)
+                if stage is not None:
+                    for name, line in _registered_passes(registrar):
+                        result[stage].append({"name": name, "path": module.path, "line": line,
+                                              "registrar": registrar.name})
     return result
 
 
 def _registered_passes(registrar: ast.FunctionDef):
     for node in ast.walk(registrar):
         if isinstance(node, ast.Call) and _call_name(node.func) == "add" and len(node.args) == 2:
-            name, stage = map(literal, node.args)
-            if isinstance(name, str) and isinstance(stage, str):
-                yield stage, name, node.lineno
+            name = literal(node.args[0])
+            if isinstance(name, str):
+                yield name, node.lineno
 
 
 def _target_hooks(graph: CodebaseGraph) -> dict[str, list[dict]]:
@@ -305,11 +287,13 @@ def _stage_records(tree: ast.Module, graph: CodebaseGraph, root: Path, path: str
     for call in _stage_calls(tree):
         name, input_stage, output_stage = map(literal, call.args[:3])
         options = {kw.arg: kw.value for kw in call.keywords}
-        transforms = [call.args[3]]
-        if "backend_transform" in options:
-            transforms.append(options["backend_transform"])
-        names, hooks = _stage_symbols(transforms, local)
+        transform = call.args[3]
+        names, hooks = _stage_symbols([transform], local)
         references = {bindings.get(symbol, f"{_STAGE_MODULE}.{symbol}") for symbol in names}
+        if isinstance(transform, ast.Attribute) and isinstance(transform.value, ast.Name):
+            module = bindings.get(transform.value.id)
+            if module is not None:
+                references.add(f"{module}.{transform.attr}")
         passes = [entry for ref in sorted(references) if (entry := _definition(ref, graph, root)) is not None]
         passes.extend(entry for hook in sorted(hooks) for entry in target_hooks.get(hook, ()))
         compatible = options.get("compatible_input_stages")
@@ -327,26 +311,25 @@ def _stage_records(tree: ast.Module, graph: CodebaseGraph, root: Path, path: str
 
 
 def query_stage(graph: CodebaseGraph, repo_root: Path | str, name: str | None = None) -> dict:
-    """Read stage registrations in pipeline order, with aliases and source locations."""
+    """Read macro-stage registrations in pipeline order with source locations."""
     root = Path(repo_root)
     if _STAGE_MODULE not in graph.modules:
         raise ValueError("No stage registry in this checkout.")
     path = graph.modules[_STAGE_MODULE].path
     tree = read_tree(root, path)
-    aliases = literal(declaration(tree.body, "_STAGE_ALIASES"), {})
     records = _stage_records(tree, graph, root, path)
     output_dialects = {"imported": "high_level"}
     ordered = []
-    for index, key in enumerate(_stage_order(records, root, graph), 1):
+    for index, key in enumerate(_stage_order(records), 1):
         item = records[key]
         input_dialect = output_dialects.get(item["input_stage"], "high_level")
         output_dialect = item["output_dialect"] or input_dialect
         output_dialects[item["output_stage"]] = output_dialect
         item.update(order=index, input_dialect=input_dialect, output_dialect=output_dialect,
-                    aliases=sorted(alias for alias, stage in aliases.items() if stage == key))
+                    aliases=[])
         ordered.append(item)
     if name is None:
-        return {"stages": ordered, "aliases": aliases}
-    if (key := aliases.get(name, name)) not in records:
+        return {"stages": ordered, "aliases": {}}
+    if name not in records:
         raise ValueError(f"Unknown stage {name!r}; available: {', '.join(records)}.")
-    return records[key]
+    return records[name]

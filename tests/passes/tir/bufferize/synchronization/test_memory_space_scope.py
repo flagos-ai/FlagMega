@@ -50,7 +50,7 @@ def _options(scope: MemorySharingScope) -> BufferizationOptions:
 
 
 def _module():
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     value_type = fm.tensor_type("float32", (16, ))
     source = builder.var("source", value_type, id="source")
     produced = builder.call("tir.kernel", (source, ), value_type, id="produced")

@@ -42,7 +42,7 @@ def test_peer_gather_implementation_obeys_its_semantic_contract(case):
         (1, )))) if case == "split_target" else tensor if case == "plain" else broadcast)
     target = NvidiaSm90Target()
     target = NvidiaSm90Target(triton_implementation_model=cooperative_gather_model(target.triton_implementation_model))
-    proposed = target.propose_tir(_boxing_module(source, target_type))
+    proposed = target.tir_selection_policy.propose(_boxing_module(source, target_type), target)
     point = next(point for point in proposed.selection_points if point.id == "tir.output")
     wanted = case in {"peer", "plain", "packed"}
     assert any(candidate.id.endswith(".cooperative_peer_gather") for candidate in point.candidates) == wanted
