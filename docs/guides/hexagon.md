@@ -6,7 +6,7 @@ DMA. The result is one library that llama.cpp runs through the
 add a chip or a model.
 
 The examples document the environment, build, and inference for the earlier Hexagon model pipeline.
-The 2.0 C++ backend renders supported typed subgraphs, including packed GGUF projections.
+The current C++ backend renders supported typed subgraphs, including packed GGUF projections.
 The full decoder recipes still require native lowering for operations such as gated-delta recurrence,
 expert routing, and the Hexagon prefill attention profile. The model build CLI requires a guaranteed
 vector kernel for each selected call by default.

@@ -469,7 +469,7 @@ package size, source extensions, and Jinja partial references.
 
 The budget pack checks file and FTT vendor directory sizes, operator and stage
 counts, target methods and properties, and codegen templates.
-FlagMega 2.0 uses the permanent ceilings and runs all source rules without
+FlagMega uses the permanent ceilings and runs all source rules without
 exemptions. The ratchet also validates historical debt ledgers against Git HEAD
 locally and against the pull request base in CI.
 
