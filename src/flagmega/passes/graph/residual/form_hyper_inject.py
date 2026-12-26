@@ -119,10 +119,7 @@ def _iq4_projection(node):
 
 
 def form_hyper_inject(module):
-    if module.stage not in {
-        "decomposed", "dense_routing_formed", "iq4_q8_prepared",
-        "dense_linear_formed", "routed_expert_banks_fused",
-    }:
+    if module.dialect != "high_level" or module.stage == "imported":
         return module
     nodes = module.node_map
     users = defaultdict(list)

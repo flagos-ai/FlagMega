@@ -8,7 +8,7 @@ from flagmega import ir
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, node_execution_mesh
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
-from flagmega.stages import _prepare_distribution
+from flagmega.passes.core.macro_graph import prepare_distribution as _prepare_distribution
 from flagmega.targets import H800_SXM_132SM, NvidiaSm90Target
 from tests.passes.test_execution_domain_generalization import TOPOLOGIES, _projection
 
@@ -28,7 +28,7 @@ def test_bf16_injection_and_fused_norm_preserve_rounding_boundary():
             reference = f.nn.hc_pre_norm(injected, None, weight, hc_count=2, epsilon=1e-6)
             self.function("main", (streams, delta, gate, weight), (injected, updated, norm, reference))
 
-    module = Residual(dialect="high_level", stage="decomposed", entry="main").build()
+    module = Residual(dialect="high_level", stage="rewrite-graph", entry="main").build()
     generator = torch.Generator().manual_seed(841)
     values = dict(
         streams=torch.randn((2, 8), generator=generator).bfloat16(),
@@ -64,7 +64,7 @@ def test_hc_inverse_rms_reconstructs_bf16_norm_without_residual():
             )
             self.function("main", (streams, affine, head, up, scale), (inverse, dense, rebuilt))
 
-    module = Residual(dialect="high_level", stage="decomposed", entry="main").build()
+    module = Residual(dialect="high_level", stage="rewrite-graph", entry="main").build()
     rng = torch.Generator().manual_seed(146)
     inverse, dense, rebuilt = TorchEvaluator(DictWeightResolver({})).run(module, {
         "streams": torch.randn(2, 2, 4, generator=rng).bfloat16(),
@@ -144,7 +144,7 @@ def hc_graph(count, width, rank, encoding, residual, dtype, bias, *, raw_inject=
                 outputs.append(streams)
             self.function("main", tuple(inputs), tuple(outputs))
 
-    return HyperMix(dialect="high_level", stage="decomposed", entry="main", metadata={}).build()
+    return HyperMix(dialect="high_level", stage="refine-buckets", entry="main", metadata={}).build()
 
 
 @pytest.mark.parametrize("shared_gate", ["matmul", "sum"])
@@ -152,7 +152,7 @@ def test_hc_pre_and_shared_expert_reuse_scaled_inject_gate(shared_gate):
     from flagmega.compiler import Compiler
 
     graph = hc_graph(4, 2048, 260, "IQ4_XS", False, "float32", 0, shared_gate=shared_gate)
-    fused = Compiler().compile(graph, stop_after="fuse-shared-expert-and-inject").module
+    fused = Compiler().compile(graph, stop_after="rewrite-graph").module
     output = fused.node_map[fused.function_map["main"].outputs[1]]
     assert output.op == "nn.gated_residual_inject"
     assert output.attrs["gate_reduction"] == shared_gate
@@ -227,7 +227,7 @@ def test_hc_pre_task_launch_recipes(count, width):
     from flagmega.compiler import Compiler
 
     graph = hc_graph(count, width, 256, "IQ4_XS", True, "bfloat16", 1)
-    proposed = Compiler().compile(graph, stop_after="propose-tir").module
+    proposed = Compiler().compile(graph, stop_after="fuse-regions").module
     points = {point.owner: point for point in proposed.selection_points if point.kind == "tir"}
     hc_ops = {"nn.hc_pre_norm", "nn.hc_pre_collapse", "nn.hc_pre_down_gate"}
     assert hc_ops <= {node.op for node in proposed.nodes}
@@ -265,6 +265,6 @@ def test_adjacency_does_not_select_unsupported_packed_projection():
             )
             self.function("main", (norm, up, weight, scales), (packed,))
 
-    graph = PackedProjection(dialect="high_level", stage="decomposed", entry="main").build()
+    graph = PackedProjection(dialect="high_level", stage="rewrite-graph", entry="main").build()
     prepared = _prepare_distribution(graph, NvidiaSm90Target(topology=H800_SXM_132SM))
     assert node_execution_mesh(prepared.node_map["packed"]) is None

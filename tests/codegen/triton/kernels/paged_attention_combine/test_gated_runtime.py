@@ -52,7 +52,7 @@ def graph(config, lanes, exported, block_cyclic=False):
                 outputs.append(fm.F.distributed.boxing(combined, tensor))
             self.function("main", (query, gate, state), (fm.F.builtin.tuple(*outputs), ))
 
-    return Graph(dialect="high_level", stage="distributed", entry="main",
+    return Graph(dialect="high_level", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
 
 

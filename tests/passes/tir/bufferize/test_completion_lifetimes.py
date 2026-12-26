@@ -13,7 +13,7 @@ from .test_call_exit_synchronization import _kernel
 
 
 def completion_graph(*, completion_scope="device"):
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     tensor = fm.tensor_type("float32", (1, 64))
     small = fm.tensor_type("float32", (1, ))
     produce = _kernel("produce", tensor, fm.MemoryEffect.READ)

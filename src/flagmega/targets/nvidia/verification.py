@@ -45,7 +45,7 @@ def _verify_sm90_selected_launches(module):
 
 
 def _verify_sm90_bufferized_runtime(module):
-    if module.stage in {"allocated_tir", "scheduled_tir", "synchronized_tir", "bufferized_tir"}:
+    if module.stage in {"bufferize", "allocated_tir", "scheduled_tir", "synchronized_tir", "bufferized_tir"}:
         plan = verify_buffer_plan(module)
         if module.stage in {"synchronized_tir", "bufferized_tir"}:
             data = module.metadata.get("memory_synchronization")

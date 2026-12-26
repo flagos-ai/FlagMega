@@ -7,6 +7,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 from flagmega.diagnostics import DiagnosticSession, DumpFlags, StageReport
@@ -30,23 +31,22 @@ from flagmega.passes import (
     PassManager,
 )
 from flagmega.passes.core.bucket_readonly import share_bucket_readonly
+from flagmega.passes.core.macro_graph import PENDING
 from flagmega.passes.core.shape_bucket import (
     bind_shape_buckets,
-    module_dimension_symbols,
     refine_shape_bucket,
     shape_bucket_declaration,
     shape_bucket_segments,
     shape_bucket_specs,
 )
 from flagmega.passes.distributed.pass_driver import extract_constant_chip_sbps
-from flagmega.passes.distributed.search.proposal_analysis import PROPOSAL_ANALYSIS
 from flagmega.rules import DataflowRewriter
 from flagmega.rules.neutral.algebraic.fold_singleton_gather import fold_singleton_gather_rule
 from flagmega.selection import SelectionPlan, apply_plan
 
 
 def _compile_entry(module: IRModule) -> IRModule:
-    if not module.metadata.get("model_entries") or module.stage not in {"imported", "canonical"}:
+    if not module.metadata.get("model_entries") or module.stage not in {"imported", "canonicalize"}:
         return module
     functions = reachable_functions(module)
     required = {node.id for function in functions for node in function_nodes(module, function)}
@@ -56,7 +56,7 @@ def _compile_entry(module: IRModule) -> IRModule:
 def _profile_entry(module: IRModule) -> IRModule:
     declaration = shape_bucket_declaration(module)
     if (declaration is not None and declaration["enable"] and declaration["schema"] == DECLARATION_SCHEMA_V2
-            and BINDING_KEY not in module.metadata and module.stage in {"imported", "canonical"}):
+            and BINDING_KEY not in module.metadata and module.stage in {"imported", "canonicalize"}):
         return refine_shape_bucket(module)
     return module
 
@@ -120,6 +120,7 @@ class Compiler:
         *,
         plan: SelectionPlan | None = None,
         output: str | Path | None = None,
+        pause: bool = True,
     ) -> CompileResult:
         verify_module(module)
         self._verify_bufferize_level(module)
@@ -141,6 +142,8 @@ class Compiler:
                 lambda value: stage.run(
                     value, session.target, require_adapter_free=self.options.require_adapter_free,
                     codegen_backend=session.codegen_backend,
+                    pause=pause and (value.stage != stage.output_stage
+                                     or value.metadata.get(PENDING) == "vectorization"),
                 )))
         pass_result = pass_manager.run(module)
         result = pass_result.module
@@ -187,13 +190,17 @@ class Compiler:
                 stage=module.stage)
         selector_key = "bucket" if is_v2 else "segment"
         selected = {**module.metadata[DECLARATION_KEY], selector_key: index}
-        return replace(module, metadata={**module.metadata, DECLARATION_KEY: selected})
+        result = replace(module, metadata={**module.metadata, DECLARATION_KEY: selected})
+        if module.stage == "plan-layout" and PENDING not in module.metadata:
+            return verify_module(bind_shape_buckets(result))
+        return result
 
     def compile(
         self, module: IRModule, *, stop_after: str | None = None,
-        on_boundary: Callable[[IRModule], None] | None = None,
+        on_boundary: Callable[[IRModule], None] | None = None, expose_candidates: bool = True,
     ) -> CompileResult:
-        return self._compile(module, stop_after=stop_after, on_boundary=on_boundary)
+        return self._compile(module, stop_after=stop_after, on_boundary=on_boundary,
+                             expose_candidates=expose_candidates)
 
     def compile_buckets(
         self, module: IRModule, *, buckets: Sequence[int | str] | None = None,
@@ -231,7 +238,7 @@ class Compiler:
 
         specs = self._requested_buckets(module, shape_bucket_specs(declaration), buckets)
         if len(specs) > 1 and (
-            BINDING_KEY in module.metadata or module.stage not in {"imported", "canonical", "shape_buckets_bound"}
+            BINDING_KEY in module.metadata or module.stage not in {"imported", "canonicalize"}
         ):
             raise StageError(
                 "Multi-bucket fan-out requires a symbolic checkpoint before bucket-specific decomposition.",
@@ -262,7 +269,9 @@ class Compiler:
             symbolic = replace(module, metadata={
                 **module.metadata, DECLARATION_KEY: {**declaration, "enable": False}, "pinned_readonly": True,
             })
-            packed = self._compile(symbolic, stop_after="packed", on_boundary=on_boundary).module
+            packed = self._compile(
+                symbolic, stop_after="plan-layout", on_boundary=on_boundary, expose_candidates=False,
+            ).module
         compiled = {}
         locks = pinned = None
         for spec in (anchor, *(spec for spec in specs if spec != anchor)):
@@ -281,7 +290,7 @@ class Compiler:
                 nonlocal constants
                 if observe and on_boundary is not None:
                     on_boundary(boundary)
-                if share_readonly and boundary.stage == "distributed":
+                if share_readonly and boundary.stage == "distribute" and PENDING not in boundary.metadata:
                     constants = extract_constant_chip_sbps(boundary)
 
             result = compiler._compile(
@@ -317,8 +326,10 @@ class Compiler:
                               shape_bucket_segment=None)
             compiler = type(self)(options, host=self.host)
             observe = on_boundary if spec == anchor else None
-            result = compiler._compile(refined, stop_after="memory_placed_tir", on_boundary=observe,
-                                       preserve_sharded_views=True)
+            result = compiler._compile(
+                refined, stop_after="schedule-kernels", on_boundary=observe, expose_candidates=False,
+                preserve_sharded_views=True,
+            )
             stages.append((spec, compiler, observe, result))
         shared = share_bucket_readonly(tuple(result.module for _, _, _, result in stages))
         buckets = []
@@ -349,135 +360,74 @@ class Compiler:
 
     def _compile(
         self, module, *, stop_after, on_boundary, locked_constant_chip_sbps=None, pinned_readonly_plan=None,
-        preserve_sharded_views=False,
+        preserve_sharded_views=False, expose_candidates=True,
     ) -> CompileResult:
-        stage_options = {}
-        if preserve_sharded_views:
-            stage_options["freeze-constants"] = {"preserve_sharded_views": True}
-        if locked_constant_chip_sbps is not None:
-            distribution = {"locked_constant_chip_sbps": locked_constant_chip_sbps}
-            stage_options.update({"propose-distribution": distribution, "auto-distributed": distribution})
-        if pinned_readonly_plan is not None:
-            stage_options["bufferize"] = {"pinned_readonly_plan": pinned_readonly_plan}
         verify_module(module)
         self._verify_bufferize_level(module)
         module = self._select_shape_bucket_segment(_compile_entry(module))
         session = self.host.create_session(self.options, module=_profile_entry(module))
-        pipeline_groups = session.host.pipeline_groups
-        if module.stage == "packed" and self.options.shape_bucket_segment is not None:
-            # This entry point has already passed the early specialization
-            # stage. Bind the requested bucket before using the packed types.
-            module = verify_module(bind_shape_buckets(module))
-        if stop_after is not None:
-            # An agent's misspelled boundary must not run the remaining
-            # pipeline and freeze decisions it intended to edit.
-            groups = {group.name: group.output_stage for group in pipeline_groups}
-            stop_after = groups.get(stop_after, stop_after)
-            names = session.host.stages.names()
-            valid = {module.stage, *names, *(session.resolve_stage(name).output_stage for name in names)}
-            if stop_after not in valid:
-                raise StageError(f"Unknown compiler stop boundary {stop_after!r}.", stage=module.stage)
+        stages = tuple(stage for stage in session.host.stages.stages if stage.output_dialect != "artifact")
+        valid = {module.stage, *(stage.name for stage in stages), *(stage.output_stage for stage in stages)}
+        if stop_after is not None and stop_after not in valid:
+            raise StageError(f"Unknown compiler stop boundary {stop_after!r}.", stage=module.stage)
         session.diagnostics.dumper.create_sub_dumper("Import").dump_module(
-            module,
-            "IRImport",
-            category=DumpFlags.IMPORT_OPS,
+            module, "IRImport", category=DumpFlags.IMPORT_OPS,
         )
+        stage_options = {
+            "distribute": {"locked_constant_chip_sbps": locked_constant_chip_sbps},
+            "fuse-regions": {"preserve_sharded_views": preserve_sharded_views},
+            "bufferize": {"pinned_readonly_plan": pinned_readonly_plan},
+        }
         reports: list[StageReport] = []
         current = module
         if on_boundary is not None:
             on_boundary(current)
-        # A trusted checkpoint may already be at the requested boundary.
-        # Checking only after scheduling another pass consumes later stages
-        # (including decisions/freeze) before an agent can edit the proposal.
-        stop_stages = {stop_after}
-        if stop_after in session.host.stages.names():
-            stop_stages.add(session.resolve_stage(stop_after).output_stage)
-        stopped = current.stage in stop_stages
-        for group in pipeline_groups:
-            if stopped:
+        for stage in stages:
+            completing = (not expose_candidates and PENDING in current.metadata
+                          and stage.resumable_selection and stage.output_stage == current.stage
+                          and stop_after in {stage.name, stage.output_stage})
+            if stop_after == current.stage and not completing:
+                if not expose_candidates and PENDING in current.metadata:
+                    continue
                 break
-            if current.stage not in group.active_stages:
+            if not (stage.accepts(current.stage) or completing):
                 continue
-            members = session.expand_group(group)
-            # The static import path keeps its exact pass inventory: a module
-            # that neither declares a bucket nor carries a symbolic dimension
-            # has nothing to bind, so the specialization pass is not even
-            # entered (and its dumps do not renumber existing passes).
-            if (shape_bucket_declaration(current) is None
-                    and not module_dimension_symbols(current)
-                    and "bind-shape-buckets" not in stop_stages
-                    and "shape_buckets_bound" not in stop_stages):
-                members = tuple(
-                    member for member in members
-                    if member.stage != "bind-shape-buckets"
-                )
-            manager_name = f"{len(reports):02d}_{group.name}"
-            pass_manager = PassManager(
-                manager_name,
-                dumper=session.diagnostics.create_pass_manager_dumper(manager_name),
-            )
-            stopped, review_stage = self._schedule_pipeline_members(
-                members, session, pass_manager, stop_stages, current.stage, stage_options,
-            )
             source = current
             started = time.perf_counter()
-            pass_result = pass_manager.run(current, after_pass=on_boundary)
+            manager_name = f"{len(reports):02d}_{stage.name}"
+            manager = PassManager(manager_name, dumper=session.diagnostics.create_pass_manager_dumper(manager_name))
+            stopping = stop_after in {stage.name, stage.output_stage}
+            review = stage.selection_point and self.options.require_review
+            manager.add(FunctionalPass(stage.name, partial(
+                stage.run, target=session.target, require_adapter_free=self.options.require_adapter_free,
+                codegen_backend=session.codegen_backend, transform_options=stage_options.get(stage.name),
+                pause=review or stopping and expose_candidates,
+            )))
+            pass_result = manager.run(current, after_pass=on_boundary)
             current = pass_result.module
-            if not stopped and review_stage is None and current.stage != group.output_stage:
-                raise StageError(
-                    f"Pass manager {group.name!r} expected output stage {group.output_stage!r}, "
-                    f"got {current.stage!r}.",
+            reports.append(session.diagnostics.record(
+                stage.name, source, current, started, dump_name=manager_name,
+                pass_executions=pass_result.executions,
+            ))
+            if review:
+                if self.options.work_dir is not None:
+                    emit_module(current, self.options.work_dir / "final.py")
+                raise ReviewRequired(
+                    f"Stage {stage.name!r} produced a selection point and review is required.",
                     stage=current.stage,
                 )
-            report = session.diagnostics.record(
-                group.name,
-                source,
-                current,
-                started,
-                dump_name=manager_name,
-                pass_executions=pass_result.executions,
-            )
-            reports.append(report)
-            if review_stage is not None:
-                raise ReviewRequired(
-                    f"Pass manager {group.name!r} produced selection stage {review_stage!r} and review is required.",
-                    stage=review_stage,
-                )
-            if stopped:
+            if stopping:
                 break
-        final_stage = pipeline_groups[-1].output_stage if pipeline_groups else None
-        if not stopped and current.stage != final_stage:
-            raise StageError(f"No nncase-shaped pipeline group accepts stage {current.stage!r}.")
+        if stop_after is None and (not stages or current.stage != stages[-1].output_stage):
+            raise StageError(f"No compiler stage accepts {current.stage!r}.", stage=current.stage)
+        if stop_after is not None and not any(
+            stage.output_stage == current.stage and stage.name == stop_after for stage in stages
+        ) and stop_after != current.stage:
+            raise StageError(f"Cannot reach {stop_after!r} from {module.stage!r}.", stage=current.stage)
         checkpoint = None
         if self.options.work_dir is not None:
             checkpoint = emit_module(current, self.options.work_dir / "final.py")
         return CompileResult(current, tuple(reports), checkpoint, session.diagnostics)
-
-    def _schedule_pipeline_members(self, members, session, pass_manager, stop_stages, simulated_stage, stage_options):
-        for member in members:
-            stage = session.resolve_stage(member.stage)
-            if not stage.accepts(simulated_stage):
-                continue
-            pass_manager.add(
-                FunctionalPass(
-                    member.name,
-                    lambda value, selected_stage=stage: selected_stage.run(
-                        value, session.target, require_adapter_free=self.options.require_adapter_free,
-                        codegen_backend=session.codegen_backend,
-                        transform_options=stage_options.get(selected_stage.name),
-                    ),
-                    # Only the proposal annotation pass preserves this graph.
-                    # An intervening agent pass invalidates it by default;
-                    # another compile/resume owns a fresh AnalysisManager.
-                    preserves=frozenset({PROPOSAL_ANALYSIS})
-                    if stage.name == "propose-distribution" else frozenset(),
-                ))
-            simulated_stage = stage.output_stage
-            if stage.output_stage in stop_stages:
-                return True, None
-            if stage.selection_point and self.options.require_review:
-                return False, stage.output_stage
-        return False, None
 
     def compile_checkpoint(
         self,

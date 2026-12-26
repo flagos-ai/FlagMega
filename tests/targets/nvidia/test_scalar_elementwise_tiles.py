@@ -27,7 +27,7 @@ def test_unpacked_cast_keeps_scalar_ir_but_emits_parallel_tile(tmp_path):
             result = fm.F.tensors.cast(value, fm.DType.FLOAT32, name="cast")
             self.function("main", (value, ), (result, ))
 
-    module = Graph(dialect="nn", stage="frozen_constants", entry="main").build()
+    module = Graph(dialect="nn", stage="distribute", entry="main").build()
     lowered = Compiler().compile(module).module
     package = render_triton_package(lowered, tmp_path / "generated")
     call = next(value for value in package["runtime_binding"]["call_abi"]["kernel_calls"]

@@ -4,6 +4,7 @@
 import torch
 
 from flagmega import ir as fm
+from tests.compiler_host import vectorized_graph
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 
@@ -22,7 +23,7 @@ def test_matmul_n_candidate_pads_and_vectorizes_output_axis():
             self.function("main", (lhs, rhs), (output, ))
 
     module = Graph().build()
-    vectorized = Compiler().compile(module, stop_after="apply-vectorization").module
+    vectorized = vectorized_graph(Compiler(), module)
     assert vectorized.selection_map["vectorization.output"].candidate_id == "vectorization.matmul.n"
     assert any(node.op == "math.vectorized_matmul" for node in vectorized.nodes)
     assert vectorized.node_map["output"].op == "tensors.slice_to_shape"

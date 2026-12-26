@@ -16,7 +16,7 @@ from flagmega.targets import NvidiaSm90Target
 class _PackedLayerCalledWithScalarUnary(fm.Module):
 
     def __init__(self):
-        super().__init__(dialect="ftt", stage="packed", entry="main")
+        super().__init__(dialect="ftt", stage="plan-layout", entry="main")
 
     def forward(self):
         tensor_type = fm.tensor_type("float32", (4, 16))

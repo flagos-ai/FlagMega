@@ -54,7 +54,7 @@ def _distributed_matmul(
     )
     return fm.IRModule(
         dialect="distributed",
-        stage="distributed",
+        stage="distribute",
         nodes=(lhs, rhs, result),
         functions=(),
         entry="main",
@@ -167,7 +167,7 @@ def test_dense_matmul_contract_rejects_unimplemented_partial_forms(updates, mess
 def test_tir_provider_only_exposes_executable_split_k_implementation_for_partial():
     module, _ = _distributed_matmul()
 
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert point.default_candidate == "tir.dense_matmul.split_k_gemv"
@@ -221,13 +221,13 @@ def test_packed_dense_provider_exposes_disjoint_output_and_reduction_split():
     )
     module = fm.IRModule(
         dialect="distributed",
-        stage="distributed",
+        stage="distribute",
         nodes=(lhs, weight, result),
         functions=(),
         entry="main",
     )
 
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     candidate = next(value for value in point.candidates if value.id == point.default_candidate)
@@ -262,13 +262,13 @@ def test_non_distributed_matmul_excludes_split_k_implementation():
     )
     module = fm.IRModule(
         dialect="distributed",
-        stage="distributed",
+        stage="distribute",
         nodes=(lhs, rhs, result),
         functions=(),
         entry="main",
     )
 
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert "tir.dense_matmul.split_k_gemv" not in {value.id for value in point.candidates}

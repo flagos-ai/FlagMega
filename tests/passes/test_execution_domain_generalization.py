@@ -6,7 +6,7 @@ import pytest
 from flagmega import ir
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, node_execution_mesh
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-from flagmega.stages import _prepare_distribution
+from flagmega.passes.core.macro_graph import prepare_distribution as _prepare_distribution
 from flagmega.targets import H800_SXM_132SM, RTX_5060TI_36SM, RTX_5090_170SM, NvidiaSm90Target
 from tests.codegen.triton.kernels.gdn_recurrent.recurrent_helpers import recurrent_module
 
@@ -31,7 +31,7 @@ def _projection(n, k, *, encoding="IQ4_XS", tokens=1, metadata=None):
             )
             self.function("main", (x, w, s), (y,))
 
-    return Projection(dialect="high_level", stage="decomposed", entry="main", metadata={}).build()
+    return Projection(dialect="high_level", stage="rewrite-graph", entry="main", metadata={}).build()
 
 
 @pytest.mark.parametrize("topology", TOPOLOGIES)

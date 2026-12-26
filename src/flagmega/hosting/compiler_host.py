@@ -19,11 +19,10 @@ from flagmega.hosting.session import CompileSession
 from flagmega.importer.core.registry import ModelImporterRegistry, ModelImporterSpec
 from flagmega.ir import IRModule
 from flagmega.options import CompileOptions
-from flagmega.passes.core.pipeline import PIPELINE_GROUPS, PipelineGroup
 from flagmega.stages import Stage, StageRegistry, builtin_stages
 from flagmega.targets import get_target, target_names
 from flagmega.targets.core import topology as device_topology
-from flagmega.targets.ftt.pyftt import PyFttTarget
+from flagmega.targets.core.plugin import ConfiguredTarget
 
 
 @dataclass(frozen=True)
@@ -33,8 +32,7 @@ class TargetRegistration:
 
 
 class CompilerHost:
-    def __init__(self, *, pipeline_groups: tuple[PipelineGroup, ...] = PIPELINE_GROUPS) -> None:
-        self.pipeline_groups = pipeline_groups
+    def __init__(self) -> None:
         self.dialects: dict[str, DialectSpec] = {}
         self.importers = ModelImporterRegistry()
         self.stages = StageRegistry()
@@ -167,7 +165,7 @@ def _build_registered_target(context: TargetBuildContext) -> Target:
         parameters["topology"] = topology
     if hasattr(base, "for_profile"):
         parameters["module_profile"] = context.module_profile
-    elif not isinstance(base, PyFttTarget):
+    elif not isinstance(base, ConfiguredTarget):
         return base
     if context.catalog_provider is not None:
         catalog = context.catalog_provider(context.target_name, context.codegen_backend or "triton")

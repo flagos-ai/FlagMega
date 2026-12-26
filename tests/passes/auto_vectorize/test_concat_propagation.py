@@ -18,7 +18,7 @@ def test_pack_is_distributed_to_every_concat_input():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="vectorized", entry="main")
+            super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
         def forward(self):
             value_type = fm.tensor_type("bfloat16", (2, 8))
@@ -52,7 +52,7 @@ def test_concat_moves_before_unpack_and_packs_scalar_siblings():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="vectorized", entry="main")
+            super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
         def forward(self):
             vector_type = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (2, 1))

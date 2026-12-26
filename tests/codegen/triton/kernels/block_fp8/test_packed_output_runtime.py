@@ -41,7 +41,7 @@ def linear_module(*, dtype="bfloat16", output_lanes=(), consumer_lanes=(), packe
 
 def artifact(tmp_path, name, module, variant, *, placement=None):
     compiler = Compiler(CompileOptions(placement=placement))
-    proposals = compiler.compile(module, stop_after="propose-tir").module
+    proposals = compiler.compile(module, stop_after="fuse-regions").module
     choices = [(point.id, variant) for point in proposals.selection_points if any(candidate.id == variant
                                                                                   for candidate in point.candidates)]
     assert choices, "the requested device implementation must actually be tested"
@@ -143,7 +143,7 @@ def test_fp8_packed_output_preserves_k_partial_and_scale_owner(tmp_path, variant
             result = fm.F.distributed.boxing(partial, partial.type.tensor)
             self.function("main", (value, weight, scale), (result, ))
 
-    module = Graph(dialect="high_level", stage="frozen_constants", entry="main",
+    module = Graph(dialect="high_level", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     generator = torch.Generator().manual_seed(41)
     values = {

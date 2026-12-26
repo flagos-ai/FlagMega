@@ -63,7 +63,7 @@ def compile_tp4_dynamic_projection(*, kind='ordinary', max_ctas=None):
     compiler = compiler_for_target(NvidiaSm90Target().with_placement(fm.Placement((4, 8, 16), 'cyx', 'cbb')))
     proposal = compiler.compile(
         dynamic_projection_graph(kind=kind, max_ctas=max_ctas, k=8192, n=4096, parts=4, lanes=(2, 4),
-                                 input_lanes=(2, 4)), stop_after='propose-distribution').module
+                                 input_lanes=(2, 4)), stop_after='distribute').module
     search = AutoDistributedPass._build_graph(proposal, compiler.target)
     bucket, = (b for b in search.buckets if b.node_id == 'projection')
     partial, = (c for c in bucket.candidates if c.return_type.partial == fm.SBP.partial((0, )))

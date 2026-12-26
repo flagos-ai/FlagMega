@@ -9,7 +9,7 @@ from flagmega.passes.tir.bufferize.analysis.readonly_groups import ReadonlyGroup
 
 
 def _recipe(*, op="math.add", reverse_inputs=False, literal=1.0, other_key=None):
-    builder = fm.IRBuilder(dialect="high_level", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="high_level", stage="lower-tir")
     tensor = fm.tensor_type("float32", (2, 4))
     group = {"name": "layers.weight", "index": 0, "count": 1}
     source = builder.weight("weight", tensor, source="memory", key="weight", id="weight",

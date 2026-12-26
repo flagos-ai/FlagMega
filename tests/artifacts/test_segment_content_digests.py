@@ -38,7 +38,7 @@ def _cached_fixture(*, cyclic=False):
     policy = fm.SBP.split_block_cyclic((0, ), 1) if cyclic else fm.SBP.split_contiguous((0, ))
     value_type = fm.DistributedType(fm.tensor_type("float32", (16, 4)), (policy, fm.SBP.split_contiguous((1, ))),
                                     placement)
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     weight = builder.weight("weight", value_type, source="memory", key="weight", id="weight")
     builder.function("main", (), (weight, ))
     module = FttBufferizationPolicy(replace(
@@ -102,7 +102,7 @@ def test_packing_hashes_each_payload_byte_once(tmp_path, monkeypatch):
     placement = fm.Placement((4, 2), "cx", "cb")
     value_type = fm.DistributedType(fm.tensor_type("float32", (128, 128)), (fm.SBP.split_contiguous(
         (0, )), fm.SBP.split_contiguous((1, ))), placement)
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     weight = builder.weight("weight", value_type, source="memory", key="weight", id="weight")
     builder.function("main", (), (weight, ))
     module = FttBufferizationPolicy(replace(

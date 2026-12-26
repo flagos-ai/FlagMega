@@ -38,7 +38,7 @@ def test_stage_evidence_is_kept_with_the_job(tmp_path, imported, capsys, monkeyp
     manifest = job / "ir" / "manifest.json"
     assert default["stage_evidence"] == str(manifest)
     assert [entry["stage"] for entry in json.loads(manifest.read_text())["stages"]] == [
-        "distribution_candidates", "distributed", "bufferized_tir",
+        "distribute", "distributed", "bufferized_tir",
     ]
 
     requested = run_cli(capsys, *build, "--dump-stages", "auto-distributed,bufferized_tir")
@@ -77,7 +77,7 @@ def test_full_stage_evidence_starts_at_the_resume_input(tmp_path, imported, caps
     job.mkdir(parents=True)
     monkeypatch.setenv("FLAGMEGA_JOB_DIR", str(job))
     stopped = tmp_path / "stopped"
-    run_cli(capsys, "compile", "--input", imported, "--stop-after", "auto-distributed", "--output", stopped)
+    run_cli(capsys, "compile", "--input", imported, "--stop-after", "distribute", "--output", stopped)
     resumed = run_cli(capsys, "resume", "--input", stopped / "ir" / "final.py", "--output", tmp_path / "resumed",
                       "--dump-stages", "all")
     stages = json.loads(Path(resumed["stage_evidence"]).read_text())["stages"]

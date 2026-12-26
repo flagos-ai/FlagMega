@@ -18,6 +18,7 @@ from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
 from flagmega.passes.distributed.materialize.realization import SameChipParameterViewReshardRealizationPolicy
 from flagmega.targets.ascend.capability import Ascend910Capability
+from flagmega.targets.core.options import FttTargetOptions
 from flagmega.targets.core.selection import CapabilitySelectionPolicy
 from flagmega.targets.core.topology import (
     ASCEND_910C_24AIC,
@@ -25,7 +26,6 @@ from flagmega.targets.core.topology import (
     default_cooperative_placement,
     resolve_device_topology,
 )
-from flagmega.targets.ftt.options import FttTargetOptions
 from flagmega.targets.nvidia.memory import sm90_bufferization_options
 from flagmega.targets.nvidia.package import sm90_codegen_package_plan
 from flagmega.targets.nvidia.shared_layout import verify_shared_workspaces
@@ -93,7 +93,6 @@ class Ascend910Machine:
     policy_version = "ascend-910-machine/v1"
     codegen_platform = "ascend"
     codegen_architecture = "c220"
-    forms_interleaved_projection = True
 
     def __init__(self, capability=None, *, topology=None, implementation_model=None) -> None:
         self.topology = resolve_device_topology(topology, default=ASCEND_910C_24AIC, expected_platform="ascend")
@@ -251,6 +250,7 @@ class Ascend910Machine:
 
     def verify(self, module, *, target_name, target_backend, policy_version, target_options, implementation_model):
         if module.stage in {
+            "lower-tir", "schedule-kernels", "bufferize",
             "selected_tir", "canonicalized_tir", "microkernel_candidates", "selected_microkernels",
             "packaged_tir", "memory_placed_tir", "allocated_tir", "scheduled_tir", "synchronized_tir", "bufferized_tir",
         }:

@@ -57,7 +57,7 @@ def write_projection_ir(path):
     placement = ir.Placement(MESH, "yx", "bb")
     builder = ir.IRBuilder(
         dialect="distributed",
-        stage="add_norm_stats_lowered",
+        stage="distribute",
         metadata={"auto_distribution": {"placement": placement.to_data()}},
     )
     broadcast = ir.SBP.broadcast()
@@ -113,7 +113,7 @@ def compile_projection(out_dir, lhs):
     save_file({f"lhs_{i}": lhs[i] for i in range(LAYERS)}, inputs / "model.safetensors")
     write_projection_ir(module)
     cli(out_dir, "verify_projection_ir", "verify", module,
-        "--expect-stage", "add_norm_stats_lowered", "--expect-dialect", "distributed")
+        "--expect-stage", "distribute", "--expect-dialect", "distributed")
     cli(out_dir, "compile_projection", "compile", "--input", module, "--target", TARGET,
         "--placement", "yx=8x16/bb", "--codegen-backend", "triton", "--checkpoint", inputs,
         "--emit-executable", "--output", artifact)

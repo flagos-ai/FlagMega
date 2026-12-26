@@ -15,14 +15,6 @@ from flagmega.passes.core.constants import (
 from flagmega.passes.core.context import RunPassContext, current_pass_context
 from flagmega.passes.core.function_pass import FunctionalFunctionPass, FunctionPass, FunctionTraversalOrder
 from flagmega.passes.core.manager import FunctionalPass, ModulePass, PassExecution, PassManager, PassResult
-from flagmega.passes.core.pipeline import (
-    PIPELINE_GROUPS,
-    PipelineGroup,
-    PipelinePass,
-    PipelinePassRegistry,
-    TargetPipelineExtension,
-    expand_pipeline_passes,
-)
 from flagmega.passes.core.prim_function_pass import FunctionalPrimFunctionPass, PrimFuncPass, PrimFunctionPass
 from flagmega.passes.core.rewriter import DataflowPass, EGraphConstructPass, EGraphExtractPass, EGraphRulesPass
 from flagmega.passes.core.shape_bucket import (
@@ -76,12 +68,6 @@ __all__ = [
     "PassManager",
     "PassResult",
     "RunPassContext",
-    "PIPELINE_GROUPS",
-    "PipelineGroup",
-    "PipelinePass",
-    "PipelinePassRegistry",
-    "TargetPipelineExtension",
-    "expand_pipeline_passes",
     "constant_phase",
     "decompose_gated_delta_net",
     "freeze_constant_islands",

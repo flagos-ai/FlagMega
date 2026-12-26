@@ -32,7 +32,7 @@ def _fixture(tmp_path, *, axis=0, cyclic=False, reshape=False):
     save_file(values, root / "model.safetensors")
     checkpoint = DirectoryCheckpoint(root)
     placement = fm.Placement((2, 2), "cx", "cb")
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir",
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir",
                            metadata={"launch_contract": {"grid_mesh": placement.to_data()}})
     weights = [
         builder.weight(key, fm.tensor_type("float32", value.shape), source="checkpoint", key=key, id=key)
@@ -231,7 +231,7 @@ def test_permuted_vector_packing_transfers_without_cpu_reordering(tmp_path, devi
             output = fm.F.tensors.pack(permuted, lanes=(2, ), axes=(0, ))
             self.function("main", (), (output, ))
 
-    module = freeze_constant_islands(Graph(dialect="tir", stage="selected_tir", entry="main").build())
+    module = freeze_constant_islands(Graph(dialect="tir", stage="lower-tir", entry="main").build())
     module = FttBufferizationPolicy(BufferizationOptions.generic(alignment=4)).bufferize(module)
     module = replace(module, stage="bufferized_tir", dialect="tir")
     expected = pack_physical(torch.from_numpy(value), 2, lanes, axes).permute(1, 0, 2, 3).contiguous()

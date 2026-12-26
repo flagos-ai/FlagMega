@@ -30,7 +30,7 @@ def graph(op, attrs, *, vector=False, split=False):
                                         fm.Placement((2, 2), "xy", "bb"))
     metadata = {"auto_distribution": {"placement": value_type.placement.to_data()}} if split else {}
     return replace(primitive_module(fm.get_definition(f"tensors.{op}"), (value_type, ), **attrs),
-                   stage="frozen_constants", metadata=metadata)
+                   stage="distribute", metadata=metadata)
 
 
 @pytest.mark.parametrize("op,attrs", CASES)

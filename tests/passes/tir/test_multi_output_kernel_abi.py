@@ -7,7 +7,7 @@ from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_fu
 
 
 def _tuple_kernel() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     tensor = fm.tensor_type("bfloat16", (1, 16))
     state = fm.RefType("state", (("cache", tensor), ))
     scalar_i32 = fm.tensor_type("int32", ())

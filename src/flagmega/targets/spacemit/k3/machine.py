@@ -8,9 +8,9 @@ from flagmega.ir import Placement
 from flagmega.passes.distributed.cost.operation_cost import DistributedOperationCostModel
 from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
 from flagmega.passes.tir.bufferize.plan_builder import BufferizationOptions
+from flagmega.targets.core.options import FttTargetOptions
 from flagmega.targets.core.package import plan_call_graph_package
 from flagmega.targets.core.selection import CapabilitySelectionPolicy
-from flagmega.targets.ftt.options import FttTargetOptions
 from flagmega.targets.spacemit.k3.capability import SpacemitK3Capability
 
 

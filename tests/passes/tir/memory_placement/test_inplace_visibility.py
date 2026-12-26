@@ -33,7 +33,7 @@ def _case(*, widening, source_scope=fm.MemorySharingScope.BLOCK):
         placement,
     )
     broadcast = fm.DistributedType(split.tensor, (fm.SBP.broadcast(), fm.SBP.broadcast()), placement)
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     source = builder.var("source", split, id="source")
     rhs = builder.var("rhs", split, id="rhs")
 

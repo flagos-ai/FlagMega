@@ -50,7 +50,7 @@ def expert_module(family, packed=False, *, quantization="dynamic_fp8_ue8m0", blo
             result = definition.construct(*values, **attrs, name="projection")
             self.function("main", values, (result, ))
 
-    return Graph(dialect="nn", stage="frozen_constants", entry="main").build()
+    return Graph(dialect="nn", stage="distribute", entry="main").build()
 
 
 @pytest.mark.parametrize("family", ["sparse_experts_gate_up", "partitioned_sparse_experts_down"])
@@ -62,7 +62,7 @@ def expert_module(family, packed=False, *, quantization="dynamic_fp8_ue8m0", blo
 ])
 def test_wgmma_candidate_requires_its_block_quantization_contract(family, mode, block, k, supported):
     module = expert_module(family, quantization=mode, block=block, reduction=k)
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(p for p in proposed.selection_points if p.owner == "projection")
     assert (f"tir.{family}.wgmma" in {c.id for c in point.candidates}) is supported
 

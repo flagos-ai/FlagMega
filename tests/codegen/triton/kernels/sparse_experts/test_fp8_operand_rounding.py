@@ -58,7 +58,7 @@ def test_block_scaled_down_rounds_weight_operand_before_product(tmp_path, monkey
     activation.flatten()[0] = 1.5078125
     weight = torch.zeros(weight_shape)
     weight[..., 0] = 7.
-    module = Projection(dialect="nn", stage="frozen_constants", entry="main").build()
+    module = Projection(dialect="nn", stage="distribute", entry="main").build()
     actual, expected, runtime = execute_and_reference(
         module, tmp_path, torch, overrides={
             "activations": activation,

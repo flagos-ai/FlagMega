@@ -38,7 +38,7 @@ def _module(definition, block, split_k, cyclic=False):
             result = fm.F.distributed.boxing(result, result.type.tensor)
             self.function("main", tuple(inputs), (result, ))
 
-    return Graph(dialect="nn", stage="frozen_constants", entry="main",
+    return Graph(dialect="nn", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
 
 

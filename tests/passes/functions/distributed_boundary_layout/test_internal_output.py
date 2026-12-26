@@ -29,7 +29,7 @@ def test_internal_output_reshard_moves_to_each_caller_compatibility_view():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             parameter = self.input("parameter", source, id="parameter")

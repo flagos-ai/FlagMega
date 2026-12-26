@@ -33,7 +33,7 @@ def _chip_sharded_module():
         (fm.SBP.split_contiguous((0, )), fm.SBP.split_contiguous((1, ))),
         placement,
     )
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     weight = builder.weight("weight", distributed, source="memory", key="weight", id="weight")
     builder.function("main", (), (weight, ))
     module = replace(
@@ -153,7 +153,7 @@ def test_every_segment_digest_is_published_and_matches_its_bytes(tmp_path):
 
 
 def test_a_single_chip_image_publishes_its_whole_image_digest(tmp_path):
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     value_type = fm.tensor_type("float32", (8, ))
     weight = builder.weight("weight", value_type, source="memory", key="weight", id="weight")
     builder.function("main", (), (weight, ))

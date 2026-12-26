@@ -68,7 +68,7 @@ def _module(encoding, direct, *, gate_up=False, routes=8, experts=12, width=512,
 @pytest.mark.parametrize("direct", [True, False])
 def test_routed_bank_down_fusion(encoding, direct):
     source = _module(encoding, direct)
-    fused = Compiler().compile(source, stop_after="hoist-call-invariants").module
+    fused = Compiler().compile(source, stop_after="rewrite-graph").module
     down, = (node for node in fused.nodes if node.op == "nn.routed_bank_down")
     values = source.function_map["layer"].parameters[3:]
     if direct:
@@ -100,7 +100,7 @@ def test_routed_bank_down_fusion(encoding, direct):
 @pytest.mark.parametrize("encoding", ["IQ4_XS", "Q5_K"])
 def test_routed_gate_up_feeds_down_without_slices_or_concat(encoding):
     source = _module(encoding, False, gate_up=True)
-    fused = Compiler().compile(source, stop_after="hoist-call-invariants").module
+    fused = Compiler().compile(source, stop_after="rewrite-graph").module
     ops = {node.op for node in fused.nodes}
     assert {"nn.routed_bank_gate_up", "nn.routed_bank_down"} <= ops
     assert ops.isdisjoint({"nn.embedding", "tensors.slice", "tensors.concat"}), [
@@ -227,7 +227,7 @@ def test_routed_bank_down_structured_program(encoding, variant, tile, cap, cache
     from flagmega.codegen.triton import render_triton_package
 
     compiler = Compiler()
-    proposed = compiler.compile(_module(encoding, False), stop_after="propose-tir").module
+    proposed = compiler.compile(_module(encoding, False), stop_after="fuse-regions").module
     if cap is not None:
         geometry = f".tile-n-{tile}" if tile != 4 else ""
         if variant.endswith("_v4"):
@@ -385,5 +385,5 @@ def test_routed_bank_down_fuses_four_routes_without_metadata(direct):
 
 def test_compiler_preserves_unrolled_down_without_a_legal_kernel():
     source = _module("IQ4_XS", True, routes=4, experts=64, width=256, metadata={})
-    staged = Compiler().run_stage(replace(source, stage="decomposed"), "fuse-routed-expert-banks").module
+    staged = Compiler().run_stage(replace(source, stage="refine-buckets"), "rewrite-graph").module
     assert staged.nodes == source.nodes

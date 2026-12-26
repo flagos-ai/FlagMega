@@ -10,7 +10,7 @@ from flagmega.passes.core.constants import freeze_constant_islands
 
 
 def _packed_qkv_graph() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="ftt", stage="frozen_constants")
+    builder = fm.IRBuilder(dialect="ftt", stage="distribute")
     value_type = fm.tensor_type("bfloat16", (2, 32))
     packed_dtype = fm.VectorType(fm.DType.BFLOAT16, (8, 2, 8))
     q_weight_type = fm.tensor_type(packed_dtype, (2, 8))
@@ -72,9 +72,9 @@ def test_packed_qkv_proposal_is_semantic_and_has_no_target_variant():
 def test_tir_proposal_and_lowering_preserve_an_unselected_semantic_dispatch():
     target = NvidiaSm90Target()
     graph = _packed_qkv_graph()
-    proposed = target.propose_tir(graph)
+    proposed = target.tir_selection_policy.propose(graph, target)
     point = next(value for value in proposed.selection_points if value.id == "tir.qkv")
-    lowered = target.lower_to_tir(proposed)
+    lowered = target.tir_lowering_policy.lower(proposed, target)
     dispatch = fm.kernel_dispatch_for_call(lowered, lowered.node_map["qkv"])
 
     assert point.kind == "semantic_tir"

@@ -22,7 +22,7 @@ def test_canonical_copy_result_has_one_writer_per_broadcast_owner_group(tmp_path
         value_type = fm.DistributedType(fm.tensor_type("float32", (8, 1)), (fm.SBP.split_block_cyclic(
             (0, ), 2), fm.SBP.broadcast()), placement)
         module = primitive_module(fm.get_definition("tensors.broadcast_to"), (value_type, ), shape=(8, 7))
-    module = replace(module, stage="frozen_constants",
+    module = replace(module, stage="distribute",
                      metadata={"auto_distribution": {"placement": placement.to_data()}})
     package = render_triton_package(Compiler().compile(module).module, tmp_path / "package")
     calls = prepare_kernel_calls(package["runtime_binding"]["call_abi"]["kernel_calls"], function_name="main")

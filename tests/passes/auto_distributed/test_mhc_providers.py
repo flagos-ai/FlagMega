@@ -36,7 +36,7 @@ def _registry(target):
 def _mhc_module() -> fm.IRModule:
     """One pre stage feeding one post stage, as the decoder emits them."""
 
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     streams = builder.var("streams", fm.tensor_type("bfloat16", (TOKENS, HC, HIDDEN)), id="streams")
     projection = builder.var("projection", fm.tensor_type("float32", (COEFFICIENTS, HC * HIDDEN)), id="projection")
     base = builder.var("base", fm.tensor_type("float32", (COEFFICIENTS, )), id="base")

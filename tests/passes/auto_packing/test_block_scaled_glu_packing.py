@@ -10,7 +10,7 @@ from flagmega.targets import NvidiaSm90Target
 
 
 def _module(*, k: int = 128) -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="vectorized")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value_type = fm.tensor_type("bfloat16", (2, k))
     weight_type = fm.tensor_type("float8_e4m3fn", (64, k))
     scale_type = fm.tensor_type("float32", (1, 1))

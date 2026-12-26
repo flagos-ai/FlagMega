@@ -41,7 +41,7 @@ def test_shared_projection_packing_preserves_scalar_results_and_fixed_point(larg
                 outputs.append(padding)
             self.function("main", (x, w), outputs)
 
-    source = Graph(dialect="high_level", stage="packed", entry="main").build()
+    source = Graph(dialect="high_level", stage="plan-layout", entry="main").build()
     if large:
         assert len(source.nodes) > 20_000
     result = post_function_boundary_pack_propagation(source, NvidiaSm90Target())

@@ -10,17 +10,17 @@ is architecture-agnostic across Hopper / Ada / RDNA."""
 from __future__ import annotations
 
 from flagmega.ir import Placement
+from flagmega.targets.core.options import FttTargetOptions
+from flagmega.targets.core.plugin import ConfiguredTarget
 from flagmega.targets.core.topology import (
     DeviceTopologyProfile,
     _reconfigure_topology_target,
 )
-from flagmega.targets.ftt.options import FttTargetOptions
-from flagmega.targets.ftt.pyftt import PyFttTarget
 from flagmega.targets.nvidia import Sm89Capability
 from flagmega.targets.nvidia.machine import NvidiaSm89Machine
 
 
-class NvidiaSm89Target(PyFttTarget):
+class NvidiaSm89Target(ConfiguredTarget):
     name = "nvidia-sm89"
     policy_version = "pyftt-nvidia-sm89/v31"
     codegen_platform = "nvidia"

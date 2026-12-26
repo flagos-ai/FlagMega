@@ -45,7 +45,7 @@ def reference_view_graph(*, single_effect=False):
 
 def outlined_reference_view_module(*, single_effect=False):
     source = reference_view_graph(single_effect=single_effect)
-    source = Compiler().compile(source, stop_after="auto-distributed").module
+    source = Compiler().compile(source, stop_after="distribute", expose_candidates=False).module
     function = source.function_map["worker"]
     foreign = {n.id for f in source.functions if f.name != "worker" for n in function_nodes(source, f)}
     owned = [n.id for n in function_nodes(source, function) if n.id not in set(function.parameters) | foreign]

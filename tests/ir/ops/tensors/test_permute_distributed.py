@@ -15,7 +15,7 @@ def test_permute_distributed_axes(partial):
     policies = (broadcast, broadcast, broadcast) if partial else (split, broadcast, broadcast)
     placement = ir.Placement((2,), "x", "b")
     source_type = ir.DistributedType(ir.tensor_type("uint8", (16, 8, 4)), policies, placement, partial)
-    value = ir.IRBuilder(dialect="distributed", stage="distributed").var("value", source_type)
+    value = ir.IRBuilder(dialect="distributed", stage="distribute").var("value", source_type)
     if partial:
         with pytest.raises(IRSchemaError, match="partial"):
             Permute.prepare((value,), {"axes": (1, 2, 0)})

@@ -11,7 +11,6 @@ from flagmega import ir
 from flagmega.contracts import TargetPlugin
 from flagmega.targets import get_target, target_names
 from flagmega.targets.core.hardware_model import ComputeUnitSpec, HardwareModel, MemoryTierSpec, load_hardware_model
-from flagmega.targets.core.plugin import BaseTargetPlugin
 
 _SPEC_ROOT = Path(flagmega.targets.__file__).parent
 _SPEC_FILES = sorted(_SPEC_ROOT.glob("*/*.toml"))
@@ -50,12 +49,11 @@ def test_all_targets_expose_hardware_and_plugin_contract():
     assert len(models) == len(_SPEC_FILES) == 15
     assert models == set(target_names())
     for name in models:
-        legacy_target = get_target(name)
-        model = legacy_target.hardware_model
-        assert model is load_hardware_model(name)
-        plugin = BaseTargetPlugin(model, legacy_target=legacy_target)
+        plugin = get_target(name)
+        model = load_hardware_model(name)
         assert isinstance(plugin, TargetPlugin)
-        assert plugin.hardware is model
+        assert plugin.hardware == model
+        assert plugin.hardware.backend_capability is plugin.capability
         assert plugin.cost_calibration() == model.calibration
         assert plugin.supported_quant_encodings() <= set(ir.registered_quant_encodings())
         layout = plugin.preferred_weight_layout("q8_0", "matmul", (32, 128))

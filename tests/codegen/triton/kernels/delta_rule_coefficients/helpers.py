@@ -28,7 +28,7 @@ def execute_coefficients(tmp_path, key, beta, *, block_size=64, split_axes=(), l
             output = fm.F.distributed.force_boxing(value, value.type.tensor)
             self.function("main", params, (output, ))
 
-    module = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     namespace = {}
     exec(fm.module_source(module), namespace)
@@ -37,7 +37,7 @@ def execute_coefficients(tmp_path, key, beta, *, block_size=64, split_axes=(), l
     if num_warps is not None:
         from dataclasses import replace
         from flagmega.passes.functions import function_nodes
-        source = compiler.compile(source, stop_after="select-microkernels").module
+        source = compiler.compile(source, stop_after="schedule-kernels", expose_candidates=False).module
         calls = tuple(n.id
                       for n in function_nodes(source, source.function_map[source.entry])
                       if n.op in {"tir.call", "builtin.call", "tir.kernel"})

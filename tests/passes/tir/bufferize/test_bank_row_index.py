@@ -9,7 +9,7 @@ from flagmega.passes.tir.bufferize import plan_buffers
 
 
 def bank_read(index):
-    b = fm.IRBuilder(dialect="semantic_tir", stage="canonicalized_tir")
+    b = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     ty = fm.tensor_type("float32", (1, 16))
     schema = fm.ParameterBankSchema("rows", (fm.BankField("value", ty, "checkpoint"), ))
     bank = b.node(op="tir.parameter_bank", type=schema.type, id="bank",

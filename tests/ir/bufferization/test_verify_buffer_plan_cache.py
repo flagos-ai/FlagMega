@@ -13,7 +13,7 @@ from flagmega.errors import IRVerificationError
 
 
 def _bufferized_module():
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 128))
     source = builder.var("source", value_type, id="source")
     output = builder.call("test.unary", (source, ), value_type, id="output")

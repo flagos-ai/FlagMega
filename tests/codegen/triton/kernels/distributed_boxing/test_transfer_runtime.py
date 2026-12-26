@@ -34,7 +34,7 @@ def test_tensor_boundary_transfer_preserves_scalar_and_vector_tails(tmp_path, ex
     compiler = Compiler()
     source = Transfer(
         dialect="distributed",
-        stage="frozen_constants",
+        stage="distribute",
         entry="main",
         metadata={"auto_distribution": {"placement": placement.to_data()}},
     ).build()

@@ -65,10 +65,10 @@ def test_chunk_transfers_and_output_match_native(tmp_path, tokens):
                 fm.F.distributed.force_boxing(value, value.type.tensor) for value in (transfer, local, fixed, output))
             self.function("main", params, (*results, fm.F.tensors.get_item(update, 1)))
 
-    source = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    source = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
     compiler = Compiler()
-    selected = compiler.compile(source, stop_after="select-microkernels").module
+    selected = compiler.compile(source, stop_after="schedule-kernels", expose_candidates=False).module
     calls = [
         n.id
         for n in function_nodes(selected, selected.function_map[selected.entry])

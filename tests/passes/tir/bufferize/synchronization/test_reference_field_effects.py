@@ -27,7 +27,7 @@ def gdn_state_calls(*, repeated_recurrent=False, distributed=False):
                                                                      (fm.SBP.broadcast(), ) * value.rank), placement))
             for name, value in types.items()
         }
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     inputs = {name: builder.var(name, value, id=name) for name, value in types.items()}
     weight_type = fm.tensor_type("bfloat16", (config.conv_dim, 1, 4))
     if distributed:
@@ -81,7 +81,7 @@ def test_field_effects_survive_python_ir_resume():
 def _scheduled(module):
     plan = fm.make_buffer_plan(module, options=NvidiaSm90Machine().bufferization_options())
     bound = bind_prim_function_buffers(module, plan=plan)
-    allocated = replace(bound, stage="allocated_tir", dialect="bufferized_tir",
+    allocated = replace(bound, stage="bufferize", dialect="bufferized_tir",
                         metadata={**bound.metadata, "buffer_plan": plan.to_data()})
     return materialize_execution_functions(allocated), plan
 

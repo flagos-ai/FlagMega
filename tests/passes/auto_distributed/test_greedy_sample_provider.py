@@ -12,7 +12,7 @@ from flagmega.passes.distributed.policy import FttDistributionPolicy
 
 
 def make_context(placement):
-    builder = fm.IRBuilder(dialect="nn", stage="packed")
+    builder = fm.IRBuilder(dialect="nn", stage="plan-layout")
     value = builder.var("logits", fm.tensor_type("float32", [1, 128]), id="logits")
     result = builder.call("nn.greedy_sample", (value, ), fm.tensor_type("int32", [1]), id="sample")
     builder.function("main", (value, ), (result, ))

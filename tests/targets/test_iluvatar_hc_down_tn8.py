@@ -126,7 +126,7 @@ def test_corex_single_owner_hc_down_decode_selects_tn8_bk256_33_ctas(tmp_path):
     target = IluvatarBiV150Target().with_placement(fm.Placement((1,), "x", "b"))
     module = _packed_projection_module(tokens=1, k=8192, n=264)
 
-    proposed = compiler_for_target(target).compile(module, stop_after="propose-tir").module
+    proposed = compiler_for_target(target).compile(module, stop_after="fuse-regions").module
     point = _packed_matmul_tir_point(proposed)
     assert point.owner == "projection.vectorized.compute"
     assert point.default_candidate == _TN8_ID
@@ -138,7 +138,7 @@ def test_corex_single_owner_hc_down_decode_selects_tn8_bk256_33_ctas(tmp_path):
     assert tn8_candidate.parameters["task_mapping"] == TaskLaunchRecipe(33, 1, "ordinary").to_data()
 
     compiled = compiler_for_target(target).compile(module).module
-    target.verify(compiled)
+    target.verify_ir(compiled)
 
     dispatches = _packed_matmul_dispatches(compiled)
     assert len(dispatches) == 1
@@ -258,7 +258,7 @@ def test_corex_hc_down_tn8_preserves_final_hc_prefill_other_shapes_and_placement
             n=264,
             metadata=_g32_metadata(kernel_program_kind="persistent"),
         ),
-        stop_after="propose-tir",
+        stop_after="fuse-regions",
     ).module
     persistent_point = _packed_matmul_tir_point(persistent_proposed)
     assert persistent_point.owner == "projection.vectorized.compute"
@@ -278,7 +278,7 @@ def test_corex_hc_down_tn8_fails_closed_on_invalid_toggle_and_tampered_abi(monke
     with monkeypatch.context() as scoped:
         scoped.setattr(dense_matmul_candidates, "_COREX_HC_DOWN_DECODE_TN8", 1)
         with pytest.raises(CodegenError, match="must be a bool"):
-            compiler_for_target(single_1d).compile(module, stop_after="propose-tir")
+            compiler_for_target(single_1d).compile(module, stop_after="fuse-regions")
 
     base_model = single_1d.triton_implementation_model
     tampered_impls = tuple(
@@ -292,7 +292,7 @@ def test_corex_hc_down_tn8_fails_closed_on_invalid_toggle_and_tampered_abi(monke
         triton_implementation_model=tampered_model,
     ).with_placement(fm.Placement((1,), "x", "b"))
     with pytest.raises(CodegenError, match="33-CTA ordinary recipe"):
-        compiler_for_target(tampered_target).compile(module, stop_after="propose-tir")
+        compiler_for_target(tampered_target).compile(module, stop_after="fuse-regions")
 
     compiled = compiler_for_target(single_1d).compile(module).module
     bad_recipe = TaskLaunchRecipe(5, 1, "ordinary").to_data()

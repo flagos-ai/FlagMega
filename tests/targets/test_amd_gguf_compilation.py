@@ -78,7 +78,7 @@ def projection(family, encoding):
 ])
 def test_gguf_uses_portable_simt(tmp_path, family, encoding):
     compiler = Compiler(CompileOptions(target=AMD))
-    proposed = compiler.compile(projection(family, encoding), stop_after="propose-tir").module
+    proposed = compiler.compile(projection(family, encoding), stop_after="fuse-regions").module
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
     suffix = "gguf_simt" if family in ("block_fp8", "matmul_glu") else "simt"
     identity = f"tir.{family}.{suffix}"
@@ -96,9 +96,9 @@ def test_gguf_uses_portable_simt(tmp_path, family, encoding):
 def test_native_fp8_still_requires_hardware_capability(family):
     module = projection(family, None)
     with pytest.raises(IRVerificationError, match="fp8"):
-        Compiler(CompileOptions(target=AMD)).compile(module, stop_after="propose-tir")
+        Compiler(CompileOptions(target=AMD)).compile(module, stop_after="fuse-regions")
     for target in ("amd-gfx1201", "nvidia-sm90"):
-        proposed = Compiler(CompileOptions(target=target)).compile(module, stop_after="propose-tir").module
+        proposed = Compiler(CompileOptions(target=target)).compile(module, stop_after="fuse-regions").module
         point = next(point for point in proposed.selection_points if point.id == "tir.projection")
         assert any(candidate.id == f"tir.{family}.simt" and "fp8" in candidate.facts["requires"]
                    for candidate in point.candidates)
@@ -124,14 +124,14 @@ def partitioned_bf16_experts(mode):
 def test_partitioned_bf16_experts_require_fp8_for_dynamic_activations():
     module = partitioned_bf16_experts("dynamic_fp8")
     with pytest.raises(IRVerificationError, match="fp8"):
-        Compiler(CompileOptions(target=AMD)).compile(module, stop_after="propose-tir")
+        Compiler(CompileOptions(target=AMD)).compile(module, stop_after="fuse-regions")
 
 
 @pytest.mark.parametrize("target", ("amd-gfx1201", "nvidia-sm90"))
 def test_partitioned_bf16_experts_render_dynamic_fp8_activations(tmp_path, target):
     module = partitioned_bf16_experts("dynamic_fp8")
     compiler = Compiler(CompileOptions(target=target))
-    proposed = compiler.compile(module, stop_after="propose-tir").module
+    proposed = compiler.compile(module, stop_after="fuse-regions").module
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
     candidate = next(candidate for candidate in point.candidates
                      if candidate.id == "tir.partitioned_sparse_experts_down.simt")
@@ -146,7 +146,7 @@ def test_partitioned_bf16_experts_render_dynamic_fp8_activations(tmp_path, targe
 def test_partitioned_bf16_experts_require_no_fp8(tmp_path):
     module = partitioned_bf16_experts("none")
     compiler = Compiler(CompileOptions(target=AMD))
-    proposed = compiler.compile(module, stop_after="propose-tir").module
+    proposed = compiler.compile(module, stop_after="fuse-regions").module
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
     candidate, = point.candidates
     assert candidate.id == "tir.partitioned_sparse_experts_down.simt"

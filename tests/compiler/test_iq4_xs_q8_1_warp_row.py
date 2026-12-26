@@ -13,7 +13,7 @@ from flagmega.rules.neutral.helpers.utility import make_node
 
 def projection_layer(*, second_function=False, smoke=False, rows=1, k=5120, n=1024,
                      interleaved=True, feature_shape=(24, 256)):
-    builder = ir.IRBuilder(dialect="high_level", stage="decomposed",
+    builder = ir.IRBuilder(dialect="high_level", stage="rewrite-graph",
                            metadata={"tokens_per_call": rows, **({"iq4_q8_share_same_source": True} if smoke else {})})
     x = builder.var("x", ir.tensor_type("bfloat16", (rows, k)), id="x")
     outputs = []

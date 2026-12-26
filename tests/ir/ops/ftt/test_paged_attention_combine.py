@@ -146,7 +146,7 @@ def test_combine_rejects_wrong_partial_operator_or_mismatched_policies():
 class _CombineGraph(fm.Module):
 
     def __init__(self):
-        super().__init__(dialect="ftt", stage="packed", entry="main")
+        super().__init__(dialect="ftt", stage="plan-layout", entry="main")
 
     def forward(self):
         stats = fm.tensor_type("float32", (1, 2, 1))

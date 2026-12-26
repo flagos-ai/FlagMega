@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from flagmega import ir as fm
+from tests.compiler_host import packing_candidates, vectorized_graph
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 
@@ -32,7 +33,7 @@ def _module(output_data_type=None):
 
 
 def test_auto_packing_matches_vectorized_owner_and_keeps_stable_root_selection_id():
-    proposed = Compiler().compile(_module(), stop_after="propose-packing").module
+    proposed = packing_candidates(Compiler(), _module())
     compute = proposed.node_map["output.vectorized.compute"]
     point = next(point for point in proposed.selection_points if point.id == "packing.output")
 
@@ -46,8 +47,8 @@ def test_auto_packing_matches_vectorized_owner_and_keeps_stable_root_selection_i
 @pytest.mark.parametrize("output_data_type", [None, "float32"])
 def test_k_major_rule_rewrites_exact_reference_recipe_and_preserves_vector_result(output_data_type):
     original = _module(output_data_type)
-    vectorized = Compiler().compile(original, stop_after="apply-vectorization").module
-    packed = Compiler().compile(original, stop_after="apply-packing").module
+    vectorized = vectorized_graph(Compiler(), original)
+    packed = Compiler().compile(original, stop_after="plan-layout", expose_candidates=False).module
     compute = packed.node_map["output.vectorized.compute"]
 
     assert compute.op == "ftt.packed_matmul"

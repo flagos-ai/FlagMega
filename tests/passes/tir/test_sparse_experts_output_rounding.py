@@ -134,7 +134,7 @@ def test_device_complete_route_sum_rounds_once_and_preserves_guards(tmp_path, la
         nodes=(*module.nodes, published),
         functions=(replace(module.functions[0], outputs=(published.id, )), ),
         dialect="nn",
-        stage="frozen_constants",
+        stage="distribute",
         metadata={"auto_distribution": {"placement": placement.to_data()}},
     )
     compiled = Compiler().compile(module).module

@@ -23,7 +23,7 @@ def _exposed_reuse_pair():
         value = fm.tensor_type("float32", (size, ))
         return fm.DistributedType(value, (fm.SBP.broadcast(), ), mesh, fm.SBP.partial((0, 1))) if partial else value
 
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
 
     def kernel(name, inputs, size, partial=False):
         # Opaque selected kernels declare their result and ordinary read/write

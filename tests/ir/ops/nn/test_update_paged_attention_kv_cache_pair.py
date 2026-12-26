@@ -25,7 +25,7 @@ class PairModule(fm.Module):
 
     def __init__(self, config, *, lanes=(), tokens=3, layout=('seq', 'head', 'dim'), legacy=False, branch_pack=False,
                  advance=True, negative=None, placement=None, split_axis=None, block_cyclic=False, reusable=False):
-        super().__init__(dialect='high_level', stage='distributed' if placement else 'imported', entry='main',
+        super().__init__(dialect='high_level', stage='distribute' if placement else 'imported', entry='main',
                          metadata={'auto_distribution': {'placement': placement.to_data()}} if placement else {})
         self.config, self.lanes, self.tokens, self.layout = config, lanes, tokens, layout
         self.legacy, self.branch_pack, self.advance, self.negative = legacy, branch_pack, advance, negative

@@ -4,6 +4,7 @@
 import torch
 
 from flagmega import ir as fm
+from tests.compiler_host import vectorized_graph
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 
@@ -26,7 +27,7 @@ def _build_rms_norm(width: int):
 
 def test_explicit_norm_does_not_pad_a_non_divisible_reduction_axis():
     module = _build_rms_norm(10)
-    vectorized = Compiler().compile(module, stop_after="apply-vectorization").module
+    vectorized = vectorized_graph(Compiler(), module)
     assert "vectorization.output.decomposed.stats" not in vectorized.selection_map
     assert "vectorization.output" not in vectorized.selection_map
     assert vectorized.node_map["output.decomposed.stats"].op == "nn.norm_stats"
@@ -43,7 +44,7 @@ def test_explicit_norm_does_not_pad_a_non_divisible_reduction_axis():
 
 def test_explicit_norm_vectorizes_stats_and_apply_on_a_divisible_reduction_axis():
     module = _build_rms_norm(16)
-    vectorized = Compiler().compile(module, stop_after="apply-vectorization").module
+    vectorized = vectorized_graph(Compiler(), module)
 
     assert vectorized.selection_map[
         "vectorization.output.decomposed.stats"].candidate_id == "vectorization.norm_stats.reduction_axis"
@@ -87,7 +88,7 @@ def _build_wider_parameter_norm():
 
 def test_wider_parameter_norm_vectorizes_and_matches_reference():
     module = _build_wider_parameter_norm()
-    vectorized = Compiler().compile(module, stop_after="apply-vectorization").module
+    vectorized = vectorized_graph(Compiler(), module)
 
     assert vectorized.selection_map[
         "vectorization.output"].candidate_id == "vectorization.norm_apply.reduction_axis"

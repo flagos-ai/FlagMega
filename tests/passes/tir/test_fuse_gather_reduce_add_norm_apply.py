@@ -27,7 +27,7 @@ def _graph(*, export_stats=False, second_stats_projection=False):
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="frozen_constants", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             partial = self.input("partial", partial_type, id="partial")
@@ -96,7 +96,7 @@ def _sharded_value_graph(*, export_adapted_value=False, reversible_addend_view=F
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="frozen_constants", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             partial = self.input("partial", partial_type, id="partial")

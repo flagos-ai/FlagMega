@@ -44,7 +44,7 @@ def test_sm90_out_of_the_box_selects_dp4a_whole_head_and_tuned_launch(tmp_path):
     assert all(kernel["program_kind"] == "ordinary" and not kernel["requires_grid_wide_sync"] for kernel in kernels)
     assert len([kernel for kernel in kernels if kernel["calls"] == ["next_token"]]) == 2
 
-    qkvz = compiler.compile(row_projection(12288, 2048, encoding="Q5_K"), stop_after="propose-tir").module
+    qkvz = compiler.compile(row_projection(12288, 2048, encoding="Q5_K"), stop_after="fuse-regions").module
     assert qkvz.selection_map["tir.projection"].candidate_id == "tir.block_fp8.q5_k_dp4a_v4_t32w16"
     assert qkvz.selection_map["launch.projection"].candidate_id.endswith(".maxnreg-40")
 
@@ -62,7 +62,7 @@ def test_sm90_whole_head_and_hc_epilogues_need_no_overrides(tmp_path):
     assert all(kernel["program_kind"] == "ordinary" and not kernel["requires_grid_wide_sync"] for kernel in kernels)
 
     compiler = Compiler()
-    attention = compiler.compile(gated_projection(4096), stop_after="propose-tir").module
+    attention = compiler.compile(gated_projection(4096), stop_after="fuse-regions").module
     assert (attention.selection_map["tir.projection"].candidate_id
             == "tir.gated_block_fp8.iq4_xs_int8_dp4a_t16w16_rni")
     hc = compiler.compile(_hc_graph("IQ4_XS", True)).module
@@ -81,7 +81,7 @@ def test_sm90_whole_head_and_hc_epilogues_need_no_overrides(tmp_path):
 ])
 def test_routed_bank_down_numerical_safety_guard(encoding, safe, explicit):
     compiler = Compiler()
-    proposed = compiler.compile(routed_down(encoding, False), stop_after="propose-tir").module
+    proposed = compiler.compile(routed_down(encoding, False), stop_after="fuse-regions").module
     point = next(point for point in proposed.selection_points if point.id == "tir.acc7")
     assert point.default_candidate.startswith(f"tir.routed_bank_down.{safe}.")
     alternative = f"tir.routed_bank_down.{explicit}"
@@ -107,7 +107,7 @@ def test_scalar_projection_fallback_remains_an_explicit_override(tmp_path, encod
     source = (projection(k=512, n=32) if encoding == "Q6_K" else
               row_projection(32, 512, encoding=encoding, metadata={"execution_mesh": (1,)}))
     proposed = compiler.compile(source,
-                                stop_after="propose-tir").module
+                                stop_after="fuse-regions").module
     edited = apply_plan(proposed, override_plan(proposed, (("tir.projection", "tir.block_fp8.simt"),)))
     final = compiler.compile(edited).module
     assert final.selection_map["tir.projection"].candidate_id == "tir.block_fp8.simt"

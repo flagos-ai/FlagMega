@@ -9,7 +9,7 @@ from flagmega import ir
 from flagmega.compiler import Compiler
 from flagmega.evaluator import PagedAttentionStateConfig
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, node_execution_mesh
-from flagmega.stages import _prepare_distribution
+from flagmega.passes.core.macro_graph import prepare_distribution as _prepare_distribution
 from flagmega.targets import H800_SXM_132SM, RTX_5060TI_36SM, RTX_5090_170SM, NvidiaSm90Target
 
 
@@ -60,7 +60,7 @@ def attention_graph(*, heads=12, kv_heads=2, dim=128, width=512, split_norm=True
             inputs = (q, weight, bias, cos, sin, topk, state, gate)
             self.function("main", inputs + ((key,) if unrelated else ()), tuple(outputs))
 
-    return Graph(dialect="high_level", stage="decomposed", entry="main", metadata={}).build(), config
+    return Graph(dialect="high_level", stage="refine-buckets", entry="main", metadata={}).build(), config
 
 
 @pytest.mark.parametrize("split_norm", [False, True])

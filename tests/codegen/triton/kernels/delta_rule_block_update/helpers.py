@@ -58,7 +58,7 @@ def execute_block_update(tmp_path, torch, values, state_type, state_values, *, h
             else:
                 self.function("main", parameters, outputs)
 
-    module = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     namespace = {}
     exec(fm.module_source(module), namespace)

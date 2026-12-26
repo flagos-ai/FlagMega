@@ -55,7 +55,7 @@ def _direct_module(*, additional_consumer=False, second_axes=(0, 1)):
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="nn", stage="distributed", entry="main")
+            super().__init__(dialect="nn", stage="distribute", entry="main")
 
         def forward(self):
             layer_input = self.input("layer_input", input_type, id="layer_input")
@@ -169,7 +169,7 @@ def test_converts_initial_materialized_seed_from_callee_local_sharded_view():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="nn", stage="distributed", entry="main")
+            super().__init__(dialect="nn", stage="distribute", entry="main")
 
         def forward(self):
             layer_input = self.input("layer_input", input_type, id="layer_input")

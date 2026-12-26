@@ -31,7 +31,7 @@ class StatefulTables(fm.Module):
 
 
 def test_tuple_packing_replaces_each_state_read_in_place_across_sequence_update():
-    module = StatefulTables(dialect="ftt", stage="packed", entry="main").build()
+    module = StatefulTables(dialect="ftt", stage="plan-layout", entry="main").build()
     rewritten = DataflowRewriter((rotary_embedding_producer_rule(), )).rewrite(module)
     assert [(n.op, n.effect) for n in rewritten.nodes if not n.effect.is_pure] == [(n.op, n.effect)
                                                                                    for n in module.nodes

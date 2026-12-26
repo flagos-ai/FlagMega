@@ -63,7 +63,7 @@ def _module(*, output_lanes=(), consumer_lanes=(), heads=HEADS, dim=DIM, gated=T
                 output = fm.F.tensors.pack(output, consumer_lanes, axes=(-1, ) * len(consumer_lanes))
             self.function("main", operands, (output, new_state))
 
-    return Graph(dialect="high_level", stage="frozen_constants" if placement else "imported", entry="main",
+    return Graph(dialect="high_level", stage="distribute" if placement else "imported", entry="main",
                  metadata={"auto_distribution": {"placement": placement.to_data()}} if placement else {}).build()
 
 

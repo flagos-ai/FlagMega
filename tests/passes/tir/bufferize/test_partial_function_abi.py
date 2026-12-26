@@ -24,7 +24,7 @@ def test_partial_statistics_preserve_owner_components_across_function_abi(hierar
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="tir", stage="selected_tir", entry="main")
+            super().__init__(dialect="tir", stage="lower-tir", entry="main")
 
         def forward(self):
             parameter = self.input("parameter", split, id="parameter")

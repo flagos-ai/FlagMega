@@ -187,7 +187,7 @@ def test_sm90_quantization_preserves_distributed_group_coordinates(tmp_path, var
             result = fm.F.distributed.boxing(result, result.type.tensor)
             self.function("main", (value, weight, scale), (result, ))
 
-    module = Graph(dialect="high_level", stage="frozen_constants", entry="main",
+    module = Graph(dialect="high_level", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     value = torch.zeros((1, 256), dtype=torch.bfloat16)
     value[0, 0], value[0, 1] = .050537109375, .134765625

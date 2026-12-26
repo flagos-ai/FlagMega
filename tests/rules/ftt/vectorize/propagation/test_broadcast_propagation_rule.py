@@ -31,7 +31,7 @@ def test_pack_broadcast_emits_vector_broadcast_and_only_packs_nonbroadcast_sourc
             result = fm.F.tensors.pack(expanded, lanes, axes=axes, name="result")
             self.function("main", (value, ), (result, expanded))
 
-    original = Graph(dialect="ftt", stage="packed", entry="main").build()
+    original = Graph(dialect="ftt", stage="plan-layout", entry="main").build()
     rewritten = DataflowRewriter(propagation_rules()).rewrite(original)
     result = rewritten.node_map["result"]
     assert result.op == "tensors.broadcast_to"

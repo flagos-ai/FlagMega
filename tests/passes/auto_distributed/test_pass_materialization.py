@@ -59,7 +59,7 @@ def test_proposal_is_editable_before_any_distributed_node_is_materialized():
 def test_apply_preserves_agent_selection_provenance_after_materialization(legacy_proposal, tmp_path):
     target = NvidiaSm90Target()
     proposed = AutoDistributedPass.propose(packed_matmul_module(), target)
-    proposed = replace(proposed, stage="distribution_candidates")
+    proposed = replace(proposed, stage="distribute")
     point = next(point for point in proposed.selection_points if point.id == "distribution.output")
     if legacy_proposal:
         proposal_metadata = dict(proposed.metadata["auto_distribution_proposal"])
@@ -128,7 +128,7 @@ def test_apply_rejects_mismatched_paused_proposal_candidate_layout(field):
         stale_candidate if item.id == candidate.id else item for item in point.candidates
     ))
     paused = fm.verify_module(replace(
-        proposed, stage="distribution_candidates",
+        proposed, stage="distribute",
         selection_points=tuple(stale_point if item.id == point.id else item for item in proposed.selection_points),
     ))
 
@@ -141,7 +141,7 @@ def test_apply_checks_paused_proposal_catalog_identity(field):
     target = NvidiaSm90Target()
     proposed = AutoDistributedPass.propose(packed_matmul_module(), target)
     proposal_metadata = proposed.metadata["auto_distribution_proposal"]
-    paused = replace(proposed, stage="distribution_candidates", metadata={
+    paused = replace(proposed, stage="distribute", metadata={
         **proposed.metadata, "auto_distribution_proposal": {**proposal_metadata, field: "outdated/v1"},
     })
 
@@ -182,7 +182,7 @@ def test_distribution_selection_cannot_diverge_from_materialized_ir():
 
 
 def test_reusable_function_output_and_call_share_one_distributed_abi():
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value_type = fm.tensor_type("float32", (16, ))
     layer_arg = builder.var("layer_arg", value_type, id="layer_arg")
     layer_result = builder.call("math.silu", (layer_arg, ), value_type, id="layer_result")
@@ -210,7 +210,7 @@ def test_reusable_function_output_and_call_share_one_distributed_abi():
 
 
 def test_reusable_function_attribute_scalars_stay_in_the_immediate_abi():
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     slots_type = fm.tensor_type("bfloat16", (1, 1, 8))
     state_type = PagedAttentionStateConfig(1, 1, 8, block_size=4, num_blocks=2, lanes=1).ref_type
     layer_type = fm.tensor_type("int32", ())

@@ -77,7 +77,9 @@ def fake_load_runtime(path, device=None):
     )
 
 
-cli.load_runtime = fake_load_runtime
+from flagmega.hosting.commands import artifacts
+
+artifacts.load_runtime = fake_load_runtime
 try:
     status = cli.main(sys.argv[2:])
 finally:

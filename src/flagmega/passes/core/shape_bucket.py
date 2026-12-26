@@ -26,6 +26,7 @@ from flagmega.ir import (
 )
 from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout
 from flagmega.ir.core.graph_walk import function_nodes
+from flagmega.ir.fusion.model import Fusion
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.schemas.shape_bucket import (
     BINDING_KEY,
@@ -111,6 +112,10 @@ def _bind_attribute(value: object, bindings: Mapping[str, int | Dimension]) -> o
         return value.substitute(bindings)
     if isinstance(value, IRType):
         return _bind_value_type(value, bindings)
+    if isinstance(value, Fusion):
+        nodes = tuple(replace(node, type=_bind_value_type(node.type, bindings),
+                              attrs=_bind_attribute(node.attrs, bindings)) for node in value.nodes)
+        return replace(value, nodes=nodes)
     if isinstance(value, Mapping):
         return {name: _bind_attribute(item, bindings) for name, item in value.items()}
     if isinstance(value, tuple):

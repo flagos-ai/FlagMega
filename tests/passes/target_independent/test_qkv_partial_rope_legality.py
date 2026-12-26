@@ -24,7 +24,7 @@ def test_qkv_head_match_retains_rotary_contract(rotary_dim, matched):
             rope = fm.F.nn.rope(norm, table, table, rotary_dim=rotary_dim, name="rope")
             self.function("main", (value, scale, bias, table), (rope, ))
 
-    module = Graph(dialect="high_level", stage="normalization_decomposed", entry="main").build()
+    module = Graph(dialect="high_level", stage="refine-buckets", entry="main").build()
     match = try_match_root(module.node_map["rope"], qkv_head_pattern("q"), module)
     result = None if match is None else qkv_head_from_match(match, "q")
     assert (result is not None) == matched

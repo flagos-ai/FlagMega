@@ -57,7 +57,7 @@ def test_independent_recipes_materialize_concurrently(tmp_path, monkeypatch):
     placement = fm.Placement((2, 2), "cx", "cb")
     value_type = fm.DistributedType(fm.tensor_type("float32", (8, 4)), (fm.SBP.split_contiguous(
         (0, )), fm.SBP.split_contiguous((1, ))), placement)
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir",
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir",
                            metadata={"launch_contract": {"grid_mesh": placement.to_data()}})
     weights = tuple(builder.weight(key, value_type, source="memory", key=key, id=key) for key in ("w0", "w1"))
     builder.function("main", (), weights)

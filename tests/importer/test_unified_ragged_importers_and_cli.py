@@ -115,10 +115,10 @@ def test_import_refines_geometry_without_staticizing_intervals(family, tmp_path,
     assert module.node_map["logits_indices"].type.shape == (DimVar("logits_rows", 1, 4),)
     for bucket, axis in (("decode", DimConst(1)), ("2-16", DimVar("tokens", 2, 16))):
         refined = tmp_path / f"{bucket}.py"
-        status = main(["stage", "bind-shape-buckets", "--input", str(path), "--target", "nvidia-sm120",
+        status = main(["stage", "refine-buckets", "--input", str(path), "--target", "nvidia-sm120",
                        "--bucket", bucket, "--output", str(refined), "--json"])
         assert status == 0, capsys.readouterr()
-        assert main(["verify", str(refined), "--expect-stage", "shape_buckets_bound",
+        assert main(["verify", str(refined), "--expect-stage", "refine-buckets",
                      "--expect-dialect", "high_level"]) == 0
         module = load_module(refined)
         assert module.node_map["input_ids"].type.shape == (axis,)

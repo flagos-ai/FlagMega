@@ -43,7 +43,7 @@ def test_explicit_op_preserves_rounding_for_float_types_and_axis_orders(dtype, l
                             if lanes else fm.F.math.mul(attention, sigmoid))
             self.function("main", (maximum, total, acc, gate), (fused, separate))
 
-    module = Graph(dialect="ftt", stage="packed", entry="main").build()
+    module = Graph(dialect="ftt", stage="plan-layout", entry="main").build()
     torch.manual_seed(72)
     values = {
         "maximum": torch.zeros(stats_shape), "total": torch.full(stats_shape, 2.), "acc":

@@ -35,7 +35,7 @@ def test_ordered_mma_glu_preserves_rows(tmp_path, rows, packed):
             result = fm.F.distributed.force_boxing(result, result.type.tensor)
             self.function("main", (x, g, u), (result, ))
 
-    source = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    source = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
     compiled = Compiler().compile(source).module
     assert compiled.selection_map["tir.glu"].candidate_id == "tir.dense_matmul_glu.ordered_mma_" + ("packed" if packed

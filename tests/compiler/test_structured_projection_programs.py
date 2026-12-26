@@ -55,13 +55,13 @@ def compile_structured_projection_loop(**options):
     from flagmega.passes.distributed.materialize.materializer import distribution_selection_state
     from flagmega.selection import override_plan
     compiler = compiler_for_target(NvidiaSm90Target().with_placement(fm.Placement((4, 8, 16), 'cyx', 'cbb')))
-    proposal = compiler.compile(structured_projection_loop(**options), stop_after='propose-distribution').module
+    proposal = compiler.compile(structured_projection_loop(**options), stop_after='distribute').module
     search = AutoDistributedPass._build_graph(proposal, compiler.target)
     bucket, = (b for b in search.buckets if b.node_id == 'projection')
     partial, = (c for c in bucket.candidates if c.return_type.partial == fm.SBPPartial((0, )))
     result = solve_search_graph(search, fixed_selections={bucket.node_id: partial.id})
     _, records = distribution_selection_state(result, policy=compiler.target.distribution_policy.identity)
-    selected = compiler.run_stage(proposal, 'auto-distributed',
+    selected = compiler.run_stage(proposal, 'distribute',
                                   plan=override_plan(proposal, tuple(
                                       (r.point_id, r.candidate_id) for r in records))).module
     return compiler.compile(selected).module

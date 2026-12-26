@@ -17,7 +17,7 @@ class _ViewLoweringTarget(NvidiaSm90Target):
 
 
 def test_dense_static_reshape_lowers_to_explicit_zero_copy_tir_view():
-    builder = fm.IRBuilder(dialect="high_level", stage="selected_tir_variants")
+    builder = fm.IRBuilder(dialect="high_level", stage="fuse-regions")
     source_type = fm.tensor_type("bfloat16", (1, 16))
     result_type = fm.tensor_type("bfloat16", (1, 2, 8))
     source = builder.var("source", source_type, id="source")

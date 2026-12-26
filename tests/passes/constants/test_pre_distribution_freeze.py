@@ -15,7 +15,10 @@ from flagmega.evaluator import (
 from flagmega.importer import MemoryCheckpoint, TensorInfo
 from flagmega.passes.distributed import AutoDistributedPass
 from flagmega.passes.core.constants import ConstnessAnalysis, freeze_constant_islands, thaw_constant_islands
+from flagmega.passes.core.macro_graph import freeze_for_distribution, prepare_distribution
+from flagmega.passes.core.pipeline import TargetHooks
 from flagmega.stages import next_stage
+from tests.compiler_host import layout_before_distribution
 from flagmega.targets import NvidiaSm90Target
 from tests.devices import is_nvidia_sm90
 
@@ -36,22 +39,22 @@ def _islands(*, depth=4, weight=True):
             output = fm.F.math.add(x, c, name="output")
             self.function("main", (x, ), (output, ))
 
-    return Graph(dialect="ftt", stage="unused_functions_removed", entry="main").build()
+    return Graph(dialect="ftt", stage="plan-layout", entry="main").build()
 
 
 @pytest.mark.parametrize("weight", [False, True])
 def test_pre_distribution_freeze_is_default_and_resumable(tmp_path, weight):
     compiler = Compiler()
     source = _islands(weight=weight)
-    frozen = compiler.compile(source, stop_after="pre-distribution-freeze").module
-    assert frozen.stage == "distribution_constants_frozen"
+    frozen = compiler.compile(source, stop_after="distribute").module
+    assert frozen.stage == "distribute"
     assert frozen.metadata["constant_phase"] == "frozen"
     assert len(frozen.nodes) == 3
     assert frozen.node_map["concat3"].op == "builtin.const_asset"
-    assert next_stage(frozen.stage).name == "propose-distribution"
+    assert next_stage(frozen.stage).name == "fuse-regions"
     restored = fm.load_module(fm.emit_module(frozen, tmp_path / "frozen.py"))
-    assert compiler.compile(restored, stop_after="pre-distribution-freeze").module == frozen
-    proposed = compiler.compile(restored, stop_after="propose-distribution").module
+    assert compiler.compile(restored, stop_after="distribute").module == frozen
+    proposed = restored
     assert len(proposed.nodes) == 3
     assert all("concat" not in p.id for p in proposed.selection_points)
 
@@ -60,7 +63,7 @@ def test_search_graph_does_not_scale_with_offline_slice_concat_depth():
     target = NvidiaSm90Target()
     counts = []
     for depth in (1, 6):
-        module = Compiler().run_stage(_islands(depth=depth), "pre-distribution-freeze").module
+        module = prepare_distribution(_islands(depth=depth), target)
         graph = AutoDistributedPass._build_graph(module, target)
         counts.append((len(graph.buckets), sum(len(b.candidates) for b in graph.buckets), len(graph.reshard_sites)))
         assert not any(graph.module.node_map[b.node_id].op in {"tensors.slice", "tensors.concat"}
@@ -72,17 +75,17 @@ def test_search_graph_does_not_scale_with_offline_slice_concat_depth():
 def test_distribution_reopens_recipes_and_final_freeze_absorbs_adapters(direct):
     compiler = Compiler()
     source = _islands(depth=1)
-    result = (compiler.run_stage(source, "auto-distributed") if direct else compiler.compile(
-        source, stop_after="auto-distributed")).module
+    result = (compiler.run_stage(source, "distribute", pause=False) if direct else compiler.compile(
+        source, stop_after="distribute", expose_candidates=False)).module
     assert result.constant_recipes
-    opened = compiler.compile(result, stop_after="post-distribution-thaw").module
-    assert opened.stage == "distribution_constants_open"
+    opened = thaw_constant_islands(result)
+    assert opened.stage == "distribute"
     assert opened.metadata["constant_phase"] == "open"
     assert not opened.constant_recipes
     for node in result.nodes:
         if node.op != "builtin.const_asset":
             assert opened.node_map[node.id] == node
-    final = compiler.compile(opened, stop_after="freeze-constants").module
+    final = compiler.compile(opened, stop_after="fuse-regions").module
     constants = ConstnessAnalysis.analyze(final).constants
     assert all(n.op == "builtin.const_asset" for n in final.nodes if n.id in constants)
     assert not any(n.op in {"tensors.slice", "tensors.concat"} for n in final.nodes)
@@ -128,7 +131,7 @@ def test_thaw_does_not_collide_with_main_graph_ids():
 
 
 def test_thaw_shared_outputs_preserves_internal_types_and_sharing():
-    builder = fm.IRBuilder(dialect="ftt", stage="unused_functions_removed")
+    builder = fm.IRBuilder(dialect="ftt", stage="plan-layout")
     tensor = fm.tensor_type("float32", (8, ))
     weight = builder.weight("w", tensor, source="memory", key="w", id="w")
     square = builder.call("math.mul", (weight, weight), tensor, id="square")
@@ -151,8 +154,8 @@ def test_post_distribution_constants_still_receive_cse_and_parameter_lifting():
 
     from tests.passes.functions.constant_parameters.helpers import module
 
-    source = replace(module(nested=True), stage="unused_functions_removed")
-    final = Compiler().compile(source, stop_after="freeze-constants").module
+    source = replace(module(nested=True), stage="plan-layout")
+    final = Compiler().compile(source, stop_after="fuse-regions").module
     assert not any(n.op == "tensors.cast" for n in function_nodes(final, final.function_map["worker"]))
     for index in range(2):
         actual = final.node_map[final.node_map[f"call{index}"].inputs[-1]]
@@ -166,7 +169,7 @@ def test_pre_distribution_freeze_keeps_dynamic_expressions_in_search():
         source,
         nodes=tuple(replace(n, op="builtin.var", attrs={"name": "c"}) if n.id == "c" else n for n in source.nodes),
         functions=(replace(source.functions[0], parameters=("x", "c")), ))
-    frozen = Compiler().run_stage(source, "pre-distribution-freeze").module
+    frozen = prepare_distribution(source, NvidiaSm90Target())
     assert frozen.nodes == source.nodes
     assert not frozen.constant_recipes
     graph = AutoDistributedPass._build_graph(frozen, NvidiaSm90Target())
@@ -201,7 +204,7 @@ def test_vector_contract_lowering_preserves_offline_physical_expressions():
             output = fm.F.tensors.unpack(concat, axes=(1, ), name="logical")
             self.function("main", (), (output, ))
 
-    source = Graph(dialect="ftt", stage="add_norm_stats_lowered", entry="main").build()
+    source = Graph(dialect="ftt", stage="distribute", entry="main").build()
     restored = thaw_constant_islands(freeze_constant_islands(source))
     lowered = fm.verify_module(lower_vectorization_contracts(restored))
     assert lowered.nodes == source.nodes
@@ -217,8 +220,8 @@ def test_qwen35_mixed_decoder_pre_freeze_preserves_all_live_edges():
 
     source = Qwen35MoeImporter(checkpoint(with_values=False), fused_qkvg_projection=False).import_module()
     compiler = Compiler()
-    packed = compiler.compile(source, stop_after="remove-unused-functions").module
-    frozen = compiler.compile(packed, stop_after="pre-distribution-freeze").module
+    packed = layout_before_distribution(compiler, source)
+    frozen = freeze_for_distribution(packed, TargetHooks(compiler.target))
     assert len(frozen.nodes) < len(packed.nodes)
     constants = ConstnessAnalysis.analyze(packed).constants
     assert all(frozen.node_map[n.id] == n for n in packed.nodes if n.id not in constants)
@@ -254,7 +257,7 @@ def test_canonical_consumer_preserves_external_input_and_elects_output_writers(t
     from tests.codegen.triton.distribution.test_rank_generic_mesh import _writers_per_shard
 
     compiler = Compiler()
-    proposed = compiler.compile(_islands(depth=1), stop_after="propose-distribution").module
+    proposed = compiler.compile(_islands(depth=1), stop_after="distribute").module
     point = next(point for point in proposed.selection_points if point.owner == "output")
     candidate = next(candidate for candidate in point.candidates
                      if candidate.parameters["return_type"].endswith(";B,S(C(1)@[1]))"))

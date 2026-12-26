@@ -26,7 +26,7 @@ BENCHMARK = (Path(__file__).resolve().parents[4] / "examples/03-qwen3.8-27b/nvid
 
 
 class NormGraph(ir.Module):
-    def __init__(self, *, packed=True, dual=True, bias=0.0, width=D, rows=1, stage="frozen_constants",
+    def __init__(self, *, packed=True, dual=True, bias=0.0, width=D, rows=1, stage="distribute",
                  residual_kind="ftt", standalone=False):
         super().__init__(dialect="high_level", stage=stage, entry="main",
                          metadata={**METADATA, "tokens_per_call": rows})
@@ -42,7 +42,7 @@ class NormGraph(ir.Module):
         fp32 = ir.VectorType(ir.DType.FLOAT32, (8,)) if self.packed else ir.DType.FLOAT32
         activation = ir.tensor_type(bf16, (self.rows, self.width // lanes))
         scale = ir.tensor_type(fp32, (self.width // lanes,))
-        if self.stage == "frozen_constants":
+        if self.stage == "distribute":
             placement = ir.Placement((1,), "x", "b")
             activation, scale = (broadcast_type(t, placement) for t in (activation, scale))
 
@@ -57,7 +57,7 @@ class NormGraph(ir.Module):
         bias = F.builtin.splat_const(scale, self.bias, name="bias")
 
         def stats(lhs, rhs, name):
-            if self.residual_kind == "vectorized":
+            if self.residual_kind == "plan-layout":
                 scalar_lhs = F.tensors.bitcast(lhs, dtype="bfloat16")
                 scalar_rhs = F.tensors.bitcast(rhs, dtype="bfloat16")
                 pack = {"lanes": (8,), "axis": -1}
@@ -109,13 +109,13 @@ def test_fusion_keeps_residual_and_live_norm_output(packed, dual, rows, width):
         original.node_map[key].type for key in original.function_map["main"].outputs]
 
 
-@pytest.mark.parametrize("residual_kind", ["ftt", "vectorized"])
+@pytest.mark.parametrize("residual_kind", ["ftt", "plan-layout"])
 def test_multirow_residual_fusion_from_ftt_and_absorbed_packs(residual_kind):
     original = NormGraph(rows=6, residual_kind=residual_kind).build()
     module = fuse_sm120_norm_q8(original)
     fused = module.node_map["post_q8.norm_q8"]
     assert fused.op == "nn.add_rms_norm_q8_prepare"
-    if residual_kind == "vectorized":
+    if residual_kind == "plan-layout":
         assert all(module.node_map[key].op == "tensors.bitcast" for key in fused.inputs[:2])
         assert all(node.op != "math.vectorized_binary" for node in module.nodes)
         assert module.node_map["layer_add_value.norm_stats_combine"].op == "ftt.add_norm_stats"
@@ -171,11 +171,11 @@ class EmbeddingNorm(ir.Module):
 def test_embedding_norm_stats_fuses_into_producer(tmp_path, capsys, monkeypatch):
     source = tmp_path / "frozen.py"
     artifact = tmp_path / "artifact"
-    module = EmbeddingNorm(dialect="high_level", stage="frozen_constants", entry="main",
+    module = EmbeddingNorm(dialect="high_level", stage="distribute", entry="main",
                            metadata={**METADATA, "tokens_per_call": 6}).build()
     ir.emit_module(module, source)
     monkeypatch.delenv("FLAGMEGA_JOB_DIR", raising=False)
-    _cli(capsys, "verify", source, "--expect-stage", "frozen_constants", "--expect-dialect", "high_level")
+    _cli(capsys, "verify", source, "--expect-stage", "distribute", "--expect-dialect", "high_level")
     _cli(capsys, "compile", "--input", source, "--output", artifact, "--emit-executable", *OPTIONS)
     _cli(capsys, "artifact", "verify", artifact)
     analysis = _cli(capsys, "analyze", "--artifact", artifact)["analysis"]
@@ -214,7 +214,7 @@ def test_dual_rms_norm_fuses_mixed_activation_types(tmp_path, capsys, monkeypatc
                                      source_dtype="bfloat16", source_version_key="nextn", name="q8")
             self.function("main", operands, (q8,))
 
-    original = freeze_constant_islands(DualNorm(dialect="high_level", stage="frozen_constants", entry="main",
+    original = freeze_constant_islands(DualNorm(dialect="high_level", stage="distribute", entry="main",
                                                 metadata={**METADATA, "tokens_per_call": 6}).build())
     fused = fuse_sm120_norm_q8(original)
     node = fused.node_map["q8"]
@@ -226,7 +226,7 @@ def test_dual_rms_norm_fuses_mixed_activation_types(tmp_path, capsys, monkeypatc
     artifact = tmp_path / "artifact"
     ir.emit_module(fused, source)
     monkeypatch.delenv("FLAGMEGA_JOB_DIR", raising=False)
-    _cli(capsys, "verify", source, "--expect-stage", "frozen_constants", "--expect-dialect", "high_level")
+    _cli(capsys, "verify", source, "--expect-stage", "distribute", "--expect-dialect", "high_level")
     _cli(capsys, "compile", "--input", source, "--output", artifact, "--emit-executable", *OPTIONS)
     manifest = _cli(capsys, "artifact", "verify", artifact)["artifact"]
     kernel, = manifest["codegen"]["kernels"]
@@ -286,9 +286,9 @@ def test_sm120_iq4_embedding_all_codes_and_padding(tmp_path, capsys, gpu):
 
     source = tmp_path / "embedding.py"
     artifact = tmp_path / "artifact"
-    ir.emit_module(EmbeddingNorm(dialect="high_level", stage="frozen_constants", entry="main",
+    ir.emit_module(EmbeddingNorm(dialect="high_level", stage="distribute", entry="main",
                                  metadata={**METADATA, "tokens_per_call": 6}).build(), source)
-    _cli(capsys, "verify", source, "--expect-stage", "frozen_constants", "--expect-dialect", "high_level")
+    _cli(capsys, "verify", source, "--expect-stage", "distribute", "--expect-dialect", "high_level")
     _cli(capsys, "compile", "--input", source, "--output", artifact, "--emit-executable", *OPTIONS)
     _cli(capsys, "artifact", "verify", artifact)
     runtime = load(artifact, device="cuda:0")
@@ -329,11 +329,11 @@ def test_tiny_sm120_artifact(tmp_path, capsys, gpu, rows):
     source = tmp_path / "frozen.py"
     fused = tmp_path / "fused.py"
     artifact = tmp_path / "artifact"
-    module = NormGraph(rows=rows, standalone=rows == 6, residual_kind="vectorized" if rows == 6 else "ftt").build()
+    module = NormGraph(rows=rows, standalone=rows == 6, residual_kind="plan-layout" if rows == 6 else "ftt").build()
     ir.emit_module(freeze_constant_islands(module), source)
-    _cli(capsys, "verify", source, "--expect-stage", "frozen_constants", "--expect-dialect", "high_level")
-    _cli(capsys, "stage", "fuse-distributed-ops", "--input", source, "--output", fused, *OPTIONS)
-    _cli(capsys, "verify", fused, "--expect-stage", "distributed_ops_fused", "--expect-dialect", "high_level")
+    _cli(capsys, "verify", source, "--expect-stage", "distribute", "--expect-dialect", "high_level")
+    _cli(capsys, "stage", "fuse-regions", "--input", source, "--output", fused, *OPTIONS)
+    _cli(capsys, "verify", fused, "--expect-stage", "fuse-regions", "--expect-dialect", "high_level")
     _cli(capsys, "resume", "--input", fused, "--output", artifact, "--emit-executable", *OPTIONS)
     manifest = _cli(capsys, "artifact", "verify", artifact)["artifact"]
     analysis = _cli(capsys, "analyze", "--artifact", artifact)

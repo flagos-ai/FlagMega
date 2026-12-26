@@ -38,7 +38,7 @@ def test_threading_preserves_complete_tree_contract_on_seed_and_output(attrs):
 class _RepeatedLayer(fm.Module):
 
     def __init__(self):
-        super().__init__(dialect="nn", stage="packed", entry="main")
+        super().__init__(dialect="nn", stage="plan-layout", entry="main")
 
     def forward(self):
         value_type = fm.tensor_type("float32", (2, 8))
@@ -134,7 +134,7 @@ def test_does_not_thread_when_state_output_is_ambiguous():
     class Ambiguous(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="nn", stage="packed", entry="main")
+            super().__init__(dialect="nn", stage="plan-layout", entry="main")
 
         def forward(self):
             value_type = fm.tensor_type("float32", (2, 8))

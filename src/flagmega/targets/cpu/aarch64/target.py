@@ -25,8 +25,8 @@ from flagmega.abi.native.cpu_policy import (
 from flagmega.errors import CodegenError, IRSchemaError, IRVerificationError
 from flagmega.ir import Placement
 from flagmega.targets.core.geometry import FttGeometryMachine
-from flagmega.targets.ftt.options import FttTargetOptions
-from flagmega.targets.ftt.pyftt import PyFttTarget
+from flagmega.targets.core.options import FttTargetOptions
+from flagmega.targets.core.plugin import ConfiguredTarget
 from flagmega.targets.iluvatar.machine import bi_v150_cost_model
 from flagmega.weight_quantization import (
     INT8_WEIGHT_QUANTIZATION,
@@ -256,7 +256,7 @@ class CpuAarch64Machine(FttGeometryMachine):
         return None
 
 
-class CpuAarch64Target(PyFttTarget):
+class CpuAarch64Target(ConfiguredTarget):
     """FlagMega PyFTT target selecting portable kernels for a host C++ build.
 
     The default policy is `cpu-worker/v1` with one worker per host core.
@@ -351,8 +351,8 @@ class CpuAarch64Target(PyFttTarget):
             **({"weight_quantization": INT8_WEIGHT_QUANTIZATION} if self.weight_quantization else {}),
         }
 
-    def verify(self, module) -> None:
-        super().verify(module)
+    def verify_ir(self, module) -> None:
+        super().verify_ir(module)
         if "target" not in module.metadata:
             return
         if self.weight_quantization and (

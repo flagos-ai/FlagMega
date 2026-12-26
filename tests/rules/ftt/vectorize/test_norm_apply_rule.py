@@ -13,7 +13,7 @@ from flagmega.dialects.ftt.rules.vectorize import VectorizeNormApply
 class _ApplyModule(fm.Module):
 
     def __init__(self, extent=16, dtypes=("bfloat16", "bfloat16", "bfloat16"), output_dtype=None):
-        super().__init__(dialect="nn", stage="decomposed", entry="main")
+        super().__init__(dialect="nn", stage="rewrite-graph", entry="main")
         self.extent = extent
         self.dtypes = dtypes
         self.output_dtype = output_dtype

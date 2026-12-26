@@ -45,7 +45,7 @@ def graph(lanes, value_dtype, residual_dtype, output_dtype, mode, tokens, hc, hi
 
     return Graph(
         dialect="distributed",
-        stage="frozen_constants",
+        stage="distribute",
         entry="main",
         metadata={"auto_distribution": {"placement": mesh.to_data()}},
     ).build()

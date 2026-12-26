@@ -38,7 +38,7 @@ def graph(mode, *, shared=False):
     if shared:
         outputs.append(base.id if mode.startswith('broadcast') else 'narrow')
     return fm.verify_module(
-        fm.IRModule('distributed', 'frozen_constants', tuple(nodes), (fm.Function('main', ('x', ), tuple(outputs)), ),
+        fm.IRModule('distributed', 'distribute', tuple(nodes), (fm.Function('main', ('x', ), tuple(outputs)), ),
                     'main', metadata={'auto_distribution': {'placement': mesh.to_data()}}))
 
 
@@ -99,7 +99,7 @@ def test_packed_binary_keeps_lane_regrouping_in_a_separate_cast():
                     {'binary_op': 'mul', 'lhs_pack': packing, 'rhs_pack': packing}, {})
     wide = make_node('ftt.vectorized_cast', 'wide', (mul,),
                      {'new_type': fm.vector_type('float32', (2, 4)), 'vectorize_axes': (2, 2)}, {})
-    source = fm.verify_module(fm.IRModule('distributed', 'frozen_constants', (lhs, rhs, mul, wide),
+    source = fm.verify_module(fm.IRModule('distributed', 'distribute', (lhs, rhs, mul, wide),
                                           (fm.Function('main', ('lhs', 'rhs'), ('wide',)),), 'main'))
     result = fm.verify_module(DataflowPass('Fuse', fusion_rules()).run(source))
     assert result.node_map['wide'].op == 'ftt.vectorized_cast'

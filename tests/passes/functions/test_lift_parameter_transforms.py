@@ -13,7 +13,7 @@ from flagmega.passes.functions import lift_parameter_constant_transforms
 
 
 def _module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="packing_candidates")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     logical = fm.tensor_type("bfloat16", (4, 4))
     physical = fm.tensor_type("bfloat16", (2, 2, 2, 2))
     first = builder.weight(
@@ -136,7 +136,7 @@ def test_shared_parameter_can_supply_multiple_offline_representations(retain_raw
 
 
 def _multi_source_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="packing_candidates")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value_type = fm.tensor_type("bfloat16", (2, 2))
     weights = {}
     for layer in range(2):

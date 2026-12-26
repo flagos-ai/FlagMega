@@ -49,7 +49,7 @@ def test_scalar_immediate_shared_by_callee_and_caller_has_one_binding():
     )
     module = fm.IRModule(
         dialect="semantic_tir",
-        stage="packaged_tir",
+        stage="schedule-kernels",
         nodes=(
             shared,
             shared_view,

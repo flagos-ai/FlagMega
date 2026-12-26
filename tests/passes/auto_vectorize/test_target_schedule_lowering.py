@@ -18,12 +18,12 @@ def _module():
 
 
 def _compile_scalar_selection():
-    proposed = Compiler().compile(_module(), stop_after="propose-vectorization").module
+    proposed = Compiler().compile(_module(), stop_after="plan-layout").module
     plan = override_plan(
         proposed,
         (("vectorization.output", "vectorization.scalar"), ),
     )
-    scalar = Compiler().run_stage(proposed, "apply-vectorization", plan=plan).module
+    scalar = Compiler().run_stage(proposed, "plan-layout", plan=plan).module
     return Compiler().compile(scalar).module
 
 

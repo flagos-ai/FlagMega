@@ -9,7 +9,7 @@ from flagmega.compiler import Compiler
 from flagmega.options import CompileOptions
 
 
-@pytest.mark.parametrize("stop", ["decompose-gdn", "propose-distribution"])
+@pytest.mark.parametrize("stop", ["rewrite-graph", "distribute"])
 @pytest.mark.parametrize("use_output_stage", [False, True])
 def test_resume_at_existing_boundary_is_identity_and_emits_checkpoint(tmp_path, stop, use_output_stage):
 
@@ -37,13 +37,27 @@ def test_resume_before_vector_contract_lowering_does_not_skip_into_tir(monkeypat
             value = self.input("value", fm.tensor_type("bfloat16", (1, 16)))
             self.function("main", (value, ), (fm.F.math.silu(value), ))
 
-    original = Graph(dialect="ftt", stage="add_norm_stats_lowered", entry="main").build()
+    original = Graph(dialect="ftt", stage="distribute", entry="main").build()
 
-    def unexpected_tir(*args, **kwargs):
-        pytest.fail("Resume skipped LowerVectorizationContracts and entered TIR selection")
+    from flagmega.passes.core import macro_lowering
 
-    monkeypatch.setattr("flagmega.codegen.triton.selection.TritonTirSelectionPolicy.propose", unexpected_tir)
-    result = Compiler().compile(original, stop_after="lower-vectorization-contracts")
-    assert result.module.stage == "vector_contracts_lowered"
-    assert len(result.reports) == 1
-    assert result.reports[0].stage == "AutoDistributedPass"
+    visited = []
+    original_lower = macro_lowering.lower_vectorization_contracts
+    from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
+
+    original_propose = TritonTirSelectionPolicy.propose
+
+    def lower(module):
+        visited.append("vector contracts")
+        return original_lower(module)
+
+    def propose(self, module, target):
+        visited.append("TIR variants")
+        return original_propose(self, module, target)
+
+    monkeypatch.setattr(macro_lowering, "lower_vectorization_contracts", lower)
+    monkeypatch.setattr(TritonTirSelectionPolicy, "propose", propose)
+    result = Compiler().compile(original, stop_after="fuse-regions")
+    assert result.module.stage == "fuse-regions"
+    assert visited == ["vector contracts", "TIR variants"]
+    assert [report.stage for report in result.reports] == ["fuse-regions"]

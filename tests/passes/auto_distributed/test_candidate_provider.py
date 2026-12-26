@@ -8,7 +8,7 @@ from flagmega.passes.distributed.providers.registry import (
     GdnRecurrentCandidateProvider,
     MatMulCandidateProvider,
 )
-from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
+from flagmega.targets.core.split_candidates import PyFttDistributedSplitCandidateProvider
 
 from .helpers import packed_matmul_module
 
@@ -75,7 +75,7 @@ def test_matmul_provider_uses_exact_two_dimensional_mesh_axes_and_divisor():
 
 
 def test_dense_matmul_provider_offers_disjoint_2d_output_and_reduction_split():
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value = builder.var("value", fm.tensor_type("bfloat16", [1, 4096]), id="value")
     weight = builder.weight(
         "weight",
@@ -157,7 +157,7 @@ def test_provider_does_not_offer_illegal_k_split_for_packed_physical_extent():
 
 
 def test_dense_matmul_provider_uses_original_rhs_axes_for_transpose_b():
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value = builder.var("value", fm.tensor_type("bfloat16", [1, 6144]), id="value")
     weight = builder.weight("weight", fm.tensor_type("bfloat16", [2048, 6144]), source="unit.safetensors", key="weight",
                             id="weight")
@@ -179,7 +179,7 @@ def test_dense_matmul_provider_uses_original_rhs_axes_for_transpose_b():
 
 
 def test_packed_dense_block_cyclic_unit_comes_from_injected_target_policy():
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value = builder.var("value", fm.tensor_type("bfloat16", [1, 2048]), id="value")
     weight = builder.weight(
         "weight",
@@ -304,7 +304,7 @@ def _provider_module(op: str, input_types, output_type):
     call = fm.Node("call", op, tuple(node.id for node in leaves), output_type)
     module = fm.IRModule(
         dialect="high_level",
-        stage="packed",
+        stage="plan-layout",
         nodes=(*leaves, call),
         functions=(fm.Function("main", (), (call.id, )), ),
         entry="main",

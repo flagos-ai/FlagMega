@@ -36,7 +36,7 @@ def test_local_vector_relayout_preserves_lane_order_and_owner_coordinates(tmp_pa
                                                                   attrs)
         attrs = {"axes": axes}
     module = replace(primitive_module(fm.get_definition(f"tensors.{op}"), (value_type, ), **attrs),
-                     stage="frozen_constants", metadata=metadata)
+                     stage="distribute", metadata=metadata)
     tensor = value_type.tensor if isinstance(value_type, fm.DistributedType) else value_type
     shape = (*[extent.fixed_value for extent in tensor.shape], *getattr(tensor.dtype, "lanes", ()))
     values = torch.arange(prod(shape), device="cuda").reshape(shape).remainder(197).bfloat16()

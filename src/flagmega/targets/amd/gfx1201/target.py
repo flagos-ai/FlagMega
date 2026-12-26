@@ -8,11 +8,11 @@ from dataclasses import replace
 
 from flagmega.ir import Placement
 from flagmega.targets.amd.machine import AmdGfx1201Machine
-from flagmega.targets.ftt.options import FttTargetOptions
-from flagmega.targets.ftt.pyftt import PyFttTarget
+from flagmega.targets.core.options import FttTargetOptions
+from flagmega.targets.core.plugin import ConfiguredTarget
 
 
-class AmdGfx1201Target(PyFttTarget):
+class AmdGfx1201Target(ConfiguredTarget):
     name = "amd-gfx1201"
     policy_version = "pyftt-amd-gfx1201/v0"
     codegen_platform = "amd"

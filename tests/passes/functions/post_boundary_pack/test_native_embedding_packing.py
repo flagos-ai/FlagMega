@@ -27,7 +27,7 @@ def graph(encoding, lanes, *, shared=False, mixed=False, large=False):
             if shared: outputs.append(embedding)
             self.function('main', (ids, weight), tuple(outputs))
 
-    m = Graph(dialect='high_level', stage='packed', entry='main').build()
+    m = Graph(dialect='high_level', stage='plan-layout', entry='main').build()
     if large:
         m = replace(
             m, nodes=(*tuple(

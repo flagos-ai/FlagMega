@@ -10,7 +10,7 @@ from flagmega.targets import NvidiaSm90Target
 class _CacheUpdatingQKVRoPE(fm.Module):
 
     def __init__(self):
-        super().__init__(dialect="nn", stage="decomposed", entry="main")
+        super().__init__(dialect="nn", stage="rewrite-graph", entry="main")
         self.config = PagedAttentionStateConfig(1, 1, 16, block_size=4, num_blocks=2, lanes=8)
 
     def forward(self):

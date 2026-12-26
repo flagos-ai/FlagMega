@@ -66,7 +66,7 @@ def norm_graph(*, explicit, lanes=(), use_mean=False, round_before_scale=False, 
                         output) if material is not None else (output, ))
             self.function("main", roots, outputs)
 
-    return Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    return Graph(dialect="distributed", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
 
 

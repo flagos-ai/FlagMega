@@ -35,7 +35,7 @@ def test_rank_zero_arithmetic_reads_by_value_parameters(tile, variant):
         replace(value, parameters={"elements_per_program": tile}) if value.id ==
         f"tir.elementwise.{variant}.scalar" else value for value in model.implementations)
     compiler = compiler_for_target(NvidiaSm90Target(triton_implementation_model=replace(model, implementations=implementations)))
-    final = compiler.compile(Graph(dialect="nn", stage="frozen_constants", entry="main").build()).module
+    final = compiler.compile(Graph(dialect="nn", stage="distribute", entry="main").build()).module
     package = describe_tir_package(final)
     call, = (value for value in package["render_calls"] if value["family"] == "elementwise")
     assert call["lhs"] == "value"

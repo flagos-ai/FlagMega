@@ -41,20 +41,16 @@ def _attention(dtype):
 def _propose_vectorization(source, tmp_path, target=TARGET):
     imported = ir.emit_module(source, tmp_path / "imported.py")
     proposed = tmp_path / "vectorization"
-    _cli("compile", "--input", imported, *target, "--stop-after", "propose-vectorization", "--output", proposed)
+    _cli("compile", "--input", imported, *target, "--stop-after", "plan-layout", "--output", proposed)
     path = proposed / "ir" / "final.py"
-    _cli("verify", path, "--expect-stage", "vectorization_candidates", "--expect-dialect", "high_level")
+    _cli("verify", path, "--expect-stage", "plan-layout", "--expect-dialect", "high_level")
     return path
 
 
 def _decompose(path, tmp_path, target=TARGET):
-    threaded = tmp_path / "threaded"
-    _cli("resume", "--input", path, *target, "--stop-after", "thread-norm-stats", "--output", threaded)
-    stage_input = threaded / "ir" / "final.py"
-    _cli("verify", stage_input, "--expect-stage", "stats_threaded", "--expect-dialect", "high_level")
-    output = tmp_path / "decomposed.py"
-    _cli("stage", "decompose-paged-attention", "--input", stage_input, *target, "--output", output)
-    return output
+    output = tmp_path / "distributed"
+    _cli("resume", "--input", path, *target, "--stop-after", "distribute", "--output", output)
+    return output / "ir" / "final.py"
 
 
 def _resume(path, tmp_path, *options):
@@ -71,7 +67,7 @@ def test_ordinary_attention_boundary_round_trips_through_python_ir(tmp_path):
     source, _ = _attention(ir.DType.BFLOAT16)
     proposed = _propose_vectorization(source, tmp_path)
     decomposed = _decompose(proposed, tmp_path)
-    _cli("verify", decomposed, "--expect-stage", "attention_decomposed", "--expect-dialect", "high_level")
+    _cli("verify", decomposed, "--expect-stage", "distribute", "--expect-dialect", "high_level")
     module = ir.load_module(decomposed)
     attention = module.node_map["attention"]
     assert attention.op == "ftt.paged_attention_split"
@@ -92,10 +88,10 @@ def test_editing_attention_rounding_after_vectorization_uses_partial_combine(tmp
         if node.op == "nn.paged_attention" else node for node in proposed.nodes
     ))
     checkpoint = ir.emit_module(edited, tmp_path / "edited.py")
-    _cli("verify", checkpoint, "--expect-stage", "vectorization_candidates", "--expect-dialect", "high_level")
+    _cli("verify", checkpoint, "--expect-stage", "plan-layout", "--expect-dialect", "high_level")
     decomposed = _decompose(checkpoint, tmp_path)
     assert "F.ftt.paged_attention_partial(" in decomposed.read_text()
-    _cli("verify", decomposed, "--expect-stage", "attention_decomposed", "--expect-dialect", "high_level")
+    _cli("verify", decomposed, "--expect-stage", "distribute", "--expect-dialect", "high_level")
     result = ir.load_module(decomposed)
     assert not result.metadata.get("single_gpu_ordinary_decode")
     partial = result.node_map["attention.partial"]
@@ -226,12 +222,17 @@ def test_symbolic_runtime_qkv_bias_reaches_triton_codegen(tmp_path, dtype, devic
     source = _qkv(dtype, rows, biases=True, output_dtype=dtype)
     imported = ir.emit_module(source, tmp_path / "imported.py")
     proposed = tmp_path / "packing"
-    _cli("compile", "--input", imported, *TARGET, "--stop-after", "propose-packing", "--output", proposed)
+    _cli("compile", "--input", imported, *TARGET, "--stop-after", "plan-layout", "--output", proposed)
     proposal = proposed / "ir" / "final.py"
-    _cli("verify", proposal, "--expect-stage", "packing_candidates", "--expect-dialect", "high_level")
-    packed = tmp_path / "packed.py"
-    _cli("stage", "apply-packing", "--input", proposal, *TARGET, "--output", packed)
-    _cli("verify", packed, "--expect-stage", "packed", "--expect-dialect", "high_level")
+    _cli("verify", proposal, "--expect-stage", "plan-layout", "--expect-dialect", "high_level")
+    packed = proposal
+    for index in range(2):
+        if "pending_macro_selection" not in ir.load_module(packed).metadata:
+            break
+        next_checkpoint = tmp_path / f"packed-{index}.py"
+        _cli("stage", "plan-layout", "--input", packed, *TARGET, "--output", next_checkpoint)
+        packed = next_checkpoint
+    _cli("verify", packed, "--expect-stage", "plan-layout", "--expect-dialect", "high_level")
     module = ir.load_module(packed)
     assert "packing.qkv" not in module.selection_map
     for role in "qkv":
@@ -246,7 +247,7 @@ def test_symbolic_runtime_qkv_bias_reaches_triton_codegen(tmp_path, dtype, devic
     # the same edited, symbolically packed graph using its declared bucket.
     declared = replace(module, metadata={**module.metadata, "shape_bucket": {"range_info": {"M": (1, 8)}}})
     checkpoint = ir.emit_module(declared, tmp_path / "bucket.py")
-    _cli("verify", checkpoint, "--expect-stage", "packed", "--expect-dialect", "high_level")
+    _cli("verify", checkpoint, "--expect-stage", "plan-layout", "--expect-dialect", "high_level")
     artifact = _resume(checkpoint, tmp_path, "--shape-bucket-segment", "1")
     if device == "cuda:0":
         for actual, result in zip(_run_artifact(artifact, inputs, expected), expected, strict=True):

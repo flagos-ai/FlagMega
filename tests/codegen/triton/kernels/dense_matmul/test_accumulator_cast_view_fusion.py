@@ -42,7 +42,7 @@ def _projection_graph(mesh, axes):
             copied = fm.F.distributed.force_boxing(fm.F.math.add(local, local), sentinel.type)
             self.function('main', (x, w, sentinel), (projection, copied))
 
-    return Graph(dialect='distributed', stage='frozen_constants', entry='main',
+    return Graph(dialect='distributed', stage='distribute', entry='main',
                  metadata={'auto_distribution': {'placement': mesh.to_data()}}).build()
 
 

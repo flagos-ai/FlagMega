@@ -19,7 +19,7 @@ def test_chip_mesh_view_has_no_redundant_identity_backing(dtype, identity_chain)
     policies = (fm.SBP.broadcast(), fm.SBP.split_contiguous((0, ), 128))
     source_type = fm.DistributedType(tensor, policies, fm.Placement((4, 8, 16), 'cyx', 'cbb'))
     target_type = replace(source_type, placement=fm.Placement((4, 1, 1), 'cyx', 'cbb'))
-    builder = fm.IRBuilder(dialect='tir', stage='selected_tir')
+    builder = fm.IRBuilder(dialect='tir', stage='lower-tir')
     weight = builder.weight('weight', source_type, source='fixture.safetensors', key='weight', id='weight')
     view = builder.call('distributed.sharded_view', (weight, ), target_type, id='view', attrs={'new_type': target_type})
     if identity_chain:

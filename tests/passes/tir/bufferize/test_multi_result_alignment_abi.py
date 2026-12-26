@@ -42,7 +42,7 @@ def _n_split(dtype, shape):
 def _module(*, value_alignment=16):
     """Two layers chained through a (value, statistics) kernel result."""
 
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     lhs_type = _broadcast("bfloat16", (1, 16))
     rhs_type = _n_split("bfloat16", (16, 16))
     value_type = _n_split("bfloat16", (1, 16))

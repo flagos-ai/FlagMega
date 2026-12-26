@@ -12,7 +12,7 @@ from flagmega.passes.distributed.providers.registry import PackedQKVParallelLine
 class QKVCombineModule(fm.Module):
 
     def __init__(self):
-        super().__init__(dialect="ftt", stage="packed", entry="main")
+        super().__init__(dialect="ftt", stage="plan-layout", entry="main")
 
     def forward(self):
         packed = fm.TupleType((

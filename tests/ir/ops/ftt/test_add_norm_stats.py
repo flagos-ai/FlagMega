@@ -120,7 +120,7 @@ def test_non_sum_or_incompatible_nonpartial_reshard_is_rejected():
 class _CombineModule(fm.Module):
 
     def __init__(self, use_mean):
-        super().__init__(dialect="ftt", stage="packed", entry="main")
+        super().__init__(dialect="ftt", stage="plan-layout", entry="main")
         self.use_mean = use_mean
 
     def forward(self):
@@ -158,7 +158,7 @@ def test_evaluator_reduces_vector_lanes_as_part_of_the_logical_axis(use_mean):
     class VectorCombine(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="packed", entry="main")
+            super().__init__(dialect="ftt", stage="plan-layout", entry="main")
 
         def forward(self):
             value_type = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (1, 2))

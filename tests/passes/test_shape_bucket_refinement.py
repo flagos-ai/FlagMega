@@ -377,9 +377,9 @@ def test_compile_cli_selects_v2_interval_by_index(declaration, tmp_path):
     checkpoint = ir.emit_module(source, tmp_path / "imported.py")
     output = tmp_path / "compile"
     _cli("compile", "--input", checkpoint, "--target", "nvidia-sm90", "--shape-bucket-segment", "1",
-         "--stop-after", "bind-shape-buckets", "--output", output)
+         "--stop-after", "refine-buckets", "--output", output)
     path = output / "ir" / "final.py"
-    _cli("verify", path, "--expect-stage", "shape_buckets_bound", "--expect-dialect", "high_level")
+    _cli("verify", path, "--expect-stage", "refine-buckets", "--expect-dialect", "high_level")
     compiled = ir.load_module(path)
     assert compiled.node_map["rows"].type.shape[0] == ir.DimVar("tokens", 2, 16)
     assert compiled.metadata["shape_bucket_binding"]["bucket_id"] == "small"

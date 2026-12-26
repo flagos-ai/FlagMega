@@ -19,7 +19,7 @@ def fixture(*, shared_value=False, exported=False):
     b, s = fm.SBP.broadcast(), fm.SBP.split_contiguous((0, 1), granularity=2)
     weight_type = fm.DistributedType(fm.tensor_type(fm.vector_type('bfloat16', (4, )), (16, 8)), (b, s), mesh)
     config = PagedAttentionStateConfig(1, 2, 8, block_size=4, num_blocks=2)
-    builder = fm.IRBuilder(dialect='high_level', stage='frozen_constants')
+    builder = fm.IRBuilder(dialect='high_level', stage='distribute')
     ids = builder.var('ids', fm.DistributedType(fm.tensor_type('int32', (1, )), (b, ), mesh), id='ids')
     weight = builder.var('weight', weight_type, id='weight')
     state = builder.var('state', config.ref_type, id='state')

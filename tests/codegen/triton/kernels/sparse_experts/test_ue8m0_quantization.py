@@ -124,7 +124,7 @@ def test_ue8m0_preserves_sharded_weight_scale_coordinates(tmp_path, definition, 
             node = replace(node, attrs=prepared.attrs)
         nodes.append(node)
     module = replace(module, nodes=tuple(nodes))
-    proposed = Compiler().compile(module, stop_after="propose-tir").module
+    proposed = Compiler().compile(module, stop_after="fuse-regions").module
     assert not any(node.op == "tensors.pack" for node in proposed.nodes)
     actual, expected, runtime = execute_and_reference(module, tmp_path, torch)
     try:

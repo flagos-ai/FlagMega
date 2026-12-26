@@ -8,7 +8,7 @@ from flagmega import ir as fm
 
 def _view_result_module():
     tensor = fm.tensor_type("bfloat16", (1, 16))
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     lhs = builder.var("lhs", tensor, id="lhs")
     rhs = builder.var("rhs", tensor, id="rhs")
     source = builder.call("math.add", (lhs, rhs), tensor, id="source")

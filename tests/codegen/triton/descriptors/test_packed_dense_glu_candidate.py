@@ -41,7 +41,7 @@ def _packed_glu_projection(*, n=256) -> fm.IRModule:
     )
     return fm.IRModule(
         dialect="distributed",
-        stage="distributed",
+        stage="distribute",
         nodes=tuple(
             replace(
                 value, type=fm.DistributedType(value.type, (fm.SBP.broadcast(), ) *
@@ -63,7 +63,7 @@ def _with_node(module: fm.IRModule, replacement: fm.Node) -> fm.IRModule:
 
 
 def test_packed_glu_complete_lhs_pipeline_is_available_but_paired_table_is_default():
-    proposed = NvidiaSm90Target().propose_tir(_packed_glu_projection())
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_packed_glu_projection(), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     # On H800 the complete-LHS variant reduces registers but its extra copy
@@ -91,7 +91,7 @@ def test_packed_glu_complete_lhs_pipeline_is_available_but_paired_table_is_defau
 
 
 def test_packed_glu_inline_consumer_remains_an_explicit_candidate():
-    proposed = NvidiaSm90Target().propose_tir(_packed_glu_projection())
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_packed_glu_projection(), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert point.default_candidate == _PAIRED_TABLE_INLINE_IMPLEMENTATION
@@ -105,7 +105,7 @@ def test_packed_glu_inline_consumer_remains_an_explicit_candidate():
 
 
 def test_packed_glu_paired_weight_pipeline_is_a_typed_candidate():
-    proposed = NvidiaSm90Target().propose_tir(_packed_glu_projection())
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_packed_glu_projection(), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert point.default_candidate == _PAIRED_TABLE_INLINE_IMPLEMENTATION
@@ -126,7 +126,7 @@ def test_packed_glu_paired_weight_pipeline_is_a_typed_candidate():
 
 
 def test_packed_glu_owner_descriptor_table_is_an_explicit_candidate():
-    proposed = NvidiaSm90Target().propose_tir(_packed_glu_projection())
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_packed_glu_projection(), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
     candidate = next(value for value in point.candidates if value.id == _PAIRED_TABLE_INLINE_IMPLEMENTATION)
 
@@ -141,7 +141,7 @@ def test_packed_glu_owner_descriptor_table_is_an_explicit_candidate():
 
 
 def test_packed_glu_paired_full_lhs_matches_the_typed_reference_geometry():
-    proposed = NvidiaSm90Target().propose_tir(_packed_glu_projection())
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_packed_glu_projection(), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     candidate = next(value for value in point.candidates if value.id == _PAIRED_FULL_LHS_IMPLEMENTATION)
@@ -158,7 +158,7 @@ def test_packed_glu_paired_full_lhs_matches_the_typed_reference_geometry():
 
 
 def test_packed_glu_full_lhs_inline_pipeline_is_an_explicit_candidate():
-    proposed = NvidiaSm90Target().propose_tir(_packed_glu_projection())
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_packed_glu_projection(), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     candidate = next(value for value in point.candidates if value.id == _FULL_LHS_INLINE_IMPLEMENTATION)
@@ -176,7 +176,7 @@ def test_packed_glu_full_lhs_inline_pipeline_is_an_explicit_candidate():
 def test_packed_glu_descriptor_pipeline_accepts_a_valid_output_tail():
     # Both RHS tensors and the result describe the same logical tail. The old
     # fixture changed only the result, which made its logical shape invalid.
-    proposed = NvidiaSm90Target().propose_tir(_packed_glu_projection(n=248))
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_packed_glu_projection(n=248), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert _IMPLEMENTATION in {value.id for value in point.candidates}
@@ -204,7 +204,7 @@ def test_packed_glu_descriptor_pipeline_rejects_one_block_cyclic_weight():
             ),
         ))
 
-    proposed = NvidiaSm90Target().propose_tir(incompatible)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(incompatible, NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert _IMPLEMENTATION not in {value.id for value in point.candidates}

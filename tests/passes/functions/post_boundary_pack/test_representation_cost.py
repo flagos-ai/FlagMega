@@ -54,7 +54,7 @@ def test_existing_reshape_propagation_wins_at_extraction_without_an_extra_normal
             output = fm.F.tensors.pack(heads, 8, axis=-1)
             self.function('main', (value, ), (output, ))
 
-    before = Graph(dialect='high_level', stage='packed', entry='main').build()
+    before = Graph(dialect='high_level', stage='plan-layout', entry='main').build()
     session = EGraphSession()
     session.construct(before)
     session.apply_rules('FoldPackReshape', (fold_pack_reshape_rule(), ), cost=_representation_cost,

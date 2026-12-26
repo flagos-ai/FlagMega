@@ -61,7 +61,7 @@ def graph(*, n=4096, k=512, parts=1, experts=16, rounded=False, lanes=(2, 4), sh
 
     return Graph(
         dialect="distributed",
-        stage="frozen_constants",
+        stage="distribute",
         entry="main",
         metadata={"auto_distribution": {"placement": mesh.to_data()}},
     ).build()

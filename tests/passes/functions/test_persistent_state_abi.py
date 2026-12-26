@@ -13,7 +13,7 @@ from flagmega.passes.functions.bind_persistent_state_abi import specialize_persi
 
 
 def state_module(*, observer=False, exported=False, mismatched=False, packed=False):
-    b = fm.IRBuilder(dialect="distributed", stage="distributed")
+    b = fm.IRBuilder(dialect="distributed", stage="distribute")
     mesh = fm.Placement((2, 2, 4), "cyx", "cbb")
     dtype = fm.VectorType(fm.DType.FLOAT32, (2, )) if packed else fm.DType.FLOAT32
     logical = fm.tensor_type(dtype, (1, 8, 4))
@@ -139,7 +139,7 @@ def test_selected_input_cannot_feed_two_operands_of_the_same_call():
 
 def test_materialized_distribution_keeps_the_incoming_high_level_dialect():
     source, pairs = state_module()
-    source = fm.verify_module(replace(source, dialect="high_level", stage="distribution_candidates"))
+    source = fm.verify_module(replace(source, dialect="high_level", stage="distribute"))
     result = specialize_persistent_state_abi(source, pairs)
     assert all(
         isinstance(result.node_map[parameter].type, fm.DistributedType)

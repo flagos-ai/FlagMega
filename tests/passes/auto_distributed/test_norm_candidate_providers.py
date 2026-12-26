@@ -11,7 +11,7 @@ from flagmega.passes.distributed import (
 
 class _Module(fm.Module):
 
-    def __init__(self, stage="packed"):
+    def __init__(self, stage="plan-layout"):
         super().__init__(dialect="nn", stage=stage, entry="main")
 
     def forward(self):

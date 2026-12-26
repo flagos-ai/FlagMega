@@ -113,7 +113,7 @@ def _module(
     )
     return fm.IRModule(
         dialect="distributed",
-        stage="add_norm_stats_lowered",
+        stage="distribute",
         nodes=(lhs, rhs, addend, residual_add, norm_consumer, result),
         functions=(),
         entry="main",
@@ -121,7 +121,7 @@ def _module(
 
 
 def _candidate_ids(module: fm.IRModule) -> set[str]:
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(
         (value for value in proposed.selection_points if value.id == "tir.result"),
         None,
@@ -130,7 +130,7 @@ def _candidate_ids(module: fm.IRModule) -> set[str]:
 
 
 def test_packed_norm_stats_short_owner_table_is_the_default_for_full_mesh_n_tiles():
-    proposed = NvidiaSm90Target().propose_tir(_module())
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_module(), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert point.default_candidate == _SHORT_IMPLEMENTATION
@@ -147,7 +147,7 @@ def test_packed_norm_stats_short_owner_table_is_the_default_for_full_mesh_n_tile
 
 
 def test_long_reduction_prefers_three_slot_owner_descriptor_table():
-    proposed = NvidiaSm90Target().propose_tir(_module(reduction_extent=8192))
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_module(reduction_extent=8192), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert point.default_candidate == _TABLE_IMPLEMENTATION + "_three_stage"
@@ -163,7 +163,7 @@ def test_long_reduction_prefers_async_staging_for_an_internal_lhs():
     lhs = replace(module.node_map["lhs"], op="builtin.weight",
                   attrs={"name": "lhs", "source": "memory", "key": "lhs"})
     module = replace(module, nodes=(lhs, *module.nodes[1:]))
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert point.default_candidate == _TABLE_IMPLEMENTATION + "_three_stage_async"
@@ -174,7 +174,7 @@ def test_long_reduction_prefers_async_staging_for_an_internal_lhs():
 
 
 def test_packed_norm_stats_owner_descriptor_table_is_a_typed_candidate():
-    proposed = NvidiaSm90Target().propose_tir(_module())
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_module(), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
     candidate = next(value for value in point.candidates if value.id == _TABLE_IMPLEMENTATION)
 
@@ -207,7 +207,8 @@ def test_packed_norm_stats_pipeline_requires_every_placement_owner_to_own_n():
 
 
 def test_packed_norm_stats_has_portable_local_shard_candidate_for_broadcast_output():
-    proposed = NvidiaSm90Target().propose_tir(_module(output_mesh_axes=()))
+    target = NvidiaSm90Target()
+    proposed = target.tir_selection_policy.propose(_module(output_mesh_axes=()), target)
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert point.default_candidate == _PORTABLE_IMPLEMENTATION
@@ -223,7 +224,7 @@ def test_packed_norm_stats_pipeline_rejects_multiple_outer_rows():
 
 @pytest.mark.parametrize("reduction_extent", [1024, 2048, 4096, 6144, 8192])
 def test_packed_norm_stats_lhs_staging_is_capacity_bounded_not_shape_specific(reduction_extent):
-    proposed = NvidiaSm90Target().propose_tir(_module(reduction_extent=reduction_extent))
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_module(reduction_extent=reduction_extent), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
     candidate = next((value for value in point.candidates if value.id == _STAGED_IMPLEMENTATION), None)
     assert candidate is not None
@@ -245,7 +246,7 @@ def test_packed_norm_stats_lhs_staging_rejects_unsupported_capacity_or_transfer_
 
 @pytest.mark.parametrize("reduction_extent", [512, 2048, 8192])
 def test_sm90_prefers_bounded_short_reduction_pipeline(reduction_extent):
-    proposed = NvidiaSm90Target().propose_tir(_module(reduction_extent=reduction_extent))
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_module(reduction_extent=reduction_extent), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
     if reduction_extent <= 2048:
         assert point.default_candidate == _SHORT_IMPLEMENTATION
@@ -275,7 +276,7 @@ def test_internal_bf16_row_uses_one_vectorized_async_copy(extent):
     )
     result = replace(nodes["result"], attrs=prepared.attrs, type=prepared.result_type, effect=prepared.effect)
     module = fm.verify_module(replace(
-        module, stage="tuple_boxing_lowered", nodes=(source, lhs, rhs, addend, result),
+        module, stage="distribute", nodes=(source, lhs, rhs, addend, result),
         functions=(fm.Function("main", ("source", "rhs", "addend"), ("result",)),),
         metadata={"auto_distribution": {"placement": lhs.type.placement.to_data()}},
     ))

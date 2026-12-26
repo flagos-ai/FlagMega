@@ -39,7 +39,7 @@ def _module(*, use_mean=False):
 
 
 def test_replicated_rms_stats_and_apply_use_portable_local_families():
-    proposed = NvidiaSm90Target().propose_tir(_module())
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_module(), NvidiaSm90Target())
     points = {point.id: point for point in proposed.selection_points}
 
     assert points["tir.stats"].default_candidate == "tir.norm_stats.local"
@@ -58,7 +58,7 @@ def test_replicated_rms_stats_and_apply_use_portable_local_families():
 
 
 def test_catalog_does_not_fabricate_unimplemented_layer_norm_tir():
-    proposed = NvidiaSm90Target().propose_tir(_module(use_mean=True))
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_module(use_mean=True), NvidiaSm90Target())
     points = {point.id: point for point in proposed.selection_points}
 
     assert points["tir.stats"].default_candidate == "tir.norm_stats.local"

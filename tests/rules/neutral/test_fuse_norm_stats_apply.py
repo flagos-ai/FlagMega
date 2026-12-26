@@ -14,7 +14,7 @@ from flagmega.rules.neutral import decompose_rms_norm_rule
 class _Module(fm.Module):
 
     def __init__(self):
-        super().__init__(dialect="nn", stage="distributed", entry="main")
+        super().__init__(dialect="nn", stage="distribute", entry="main")
 
     def forward(self):
         value = self.input("value", fm.tensor_type("bfloat16", [2, 16]))
@@ -46,7 +46,7 @@ def test_fuse_norm_stats_apply_keeps_layer_norm_mean_semantics_explicit():
     class _LayerNorm(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="nn", stage="distributed", entry="main")
+            super().__init__(dialect="nn", stage="distribute", entry="main")
 
         def forward(self):
             value = self.input("value", fm.tensor_type("float32", [1, 8]))

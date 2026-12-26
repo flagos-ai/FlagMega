@@ -60,7 +60,7 @@ def graph(direction="absorb_query", lanes=(), *, input_lanes=(), fp8=False, toke
 
     return Graph(
         dialect="distributed" if placement is not None else "high_level",
-        stage="frozen_constants" if placement is not None else "imported",
+        stage="distribute" if placement is not None else "imported",
         entry="main",
         metadata={} if placement is None else {"auto_distribution": {"placement": placement.to_data()}},
     ).build()

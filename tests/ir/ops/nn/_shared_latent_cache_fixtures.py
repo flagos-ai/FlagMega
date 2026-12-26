@@ -24,7 +24,7 @@ class SharedModule(fm.Module):
     ):
         super().__init__(
             dialect="high_level",
-            stage="distributed" if placement else "imported",
+            stage="distribute" if placement else "imported",
             entry="main",
             metadata={"auto_distribution": {"placement": placement.to_data()}} if placement else {},
         )

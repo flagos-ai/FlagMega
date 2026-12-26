@@ -42,7 +42,7 @@ class _ChipSplitProjectionNormStats(fm.Module):
         # only in `_finalize_tir_package`, long after candidates are proposed.
         # A fixture that declares it would let the rule read a chip count the
         # pipeline cannot see, and pass while production stays broken.
-        super().__init__(dialect="ftt", stage="frozen_constants", entry="main")
+        super().__init__(dialect="ftt", stage="distribute", entry="main")
 
     def forward(self):
         broadcast = fm.SBP.broadcast()

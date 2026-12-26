@@ -11,8 +11,8 @@ from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.ir import Placement, RefType, logical_type
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type, paged_attention_state_config_from_type
-from flagmega.targets.ftt.options import FttTargetOptions
-from flagmega.targets.ftt.pyftt import PyFttTarget
+from flagmega.targets.core.options import FttTargetOptions
+from flagmega.targets.core.plugin import ConfiguredTarget
 from flagmega.targets.iluvatar.capability import IluvatarBiV150Capability
 from flagmega.targets.iluvatar.machine import IluvatarBiV150Machine, IluvatarTargetConfig
 
@@ -58,7 +58,7 @@ class _IluvatarTargetConfiguration:
         return self.with_config(config) if config != self.machine.config else self
 
 
-class IluvatarBiV150Target(_IluvatarTargetConfiguration, PyFttTarget):
+class IluvatarBiV150Target(_IluvatarTargetConfiguration, ConfiguredTarget):
     """FlagMega PyFTT target selecting COREX-compatible Triton kernels."""
 
     machine_type = IluvatarBiV150Machine

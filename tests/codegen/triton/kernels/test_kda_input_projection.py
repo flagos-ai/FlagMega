@@ -113,7 +113,7 @@ def test_reusable_projection_rebinds_six_weights_and_intermediate_activation(tmp
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     placement = fm.Placement((8, 16), "yx", "bb")
-    builder = fm.IRBuilder(dialect="distributed", stage="frozen_constants",
+    builder = fm.IRBuilder(dialect="distributed", stage="distribute",
                            metadata={"auto_distribution": {"placement": placement.to_data()}})
     types = (fm.tensor_type(fm.vector_type("bfloat16", (8, )), (1, 64)), *(fm.tensor_type("bfloat16",
                                                                                           (4, 16, 512)), ) * 3,

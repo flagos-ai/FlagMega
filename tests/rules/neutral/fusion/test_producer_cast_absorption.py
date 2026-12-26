@@ -41,7 +41,7 @@ def embedding_graph(*, shared=None):
                 outputs.append(fm.F.math.add(view, view))
             self.function('main', (ids, weight, state), tuple(outputs))
 
-    return Graph(dialect='ftt', stage='frozen_constants', entry='main',
+    return Graph(dialect='ftt', stage='distribute', entry='main',
                  metadata={'auto_distribution': {'placement': mesh.to_data()}}).build(), state_config
 
 
@@ -69,7 +69,7 @@ def dense_graph(*, shared=False, partial=False, k=32, n=32):
             wide = fm.F.tensors.cast(view, fm.vector_type('float32', (8, )) if partial else 'float32', name='wide')
             self.function('main', (x, weight), (wide, view) if shared else (wide, ))
 
-    return Graph(dialect='ftt', stage='frozen_constants', entry='main').build()
+    return Graph(dialect='ftt', stage='distribute', entry='main').build()
 
 
 def rotary_graph(*, mixed=False, exported=False, cached=False, axes=(2, ), mixed_layout=False):
@@ -93,7 +93,7 @@ def rotary_graph(*, mixed=False, exported=False, cached=False, axes=(2, ), mixed
             self.function('main', (x, state, *cache),
                           tuple(narrow + ([fields[0]] if mixed else []) + ([pair] if exported else [])))
 
-    return Graph(dialect='high_level', stage='packed', entry='main').build(), config
+    return Graph(dialect='high_level', stage='plan-layout', entry='main').build(), config
 
 
 def test_embedding_shape_only_shared_view_absorbs_widening(tmp_path):

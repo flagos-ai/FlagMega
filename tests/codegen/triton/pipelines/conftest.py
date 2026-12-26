@@ -30,7 +30,7 @@ def _compile_pipeline_module(
     # Author the supported logical DenseMatMul schedule at its typed resume
     # boundary. AutoPacking now changes RHS storage to an N-major vector
     # layout, which is a different descriptor contract from this fixture.
-    builder = fm.IRBuilder(dialect="high_level", stage="vector_contracts_lowered")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     value_type = fm.tensor_type("bfloat16", (1, 128))
     weight_type = fm.tensor_type("bfloat16", (128, 128))
 
@@ -144,7 +144,7 @@ def _compile_pipeline_module(
         tir_points = ("tir.projection", )
 
     compiler = Compiler()
-    proposed_tir = compiler.compile(builder.build(entry="main"), stop_after="propose-tir").module
+    proposed_tir = compiler.compile(builder.build(entry="main"), stop_after="fuse-regions").module
     selected_tir = Compiler().run_stage(
         proposed_tir,
         "lower-tir",
@@ -157,7 +157,7 @@ def _compile_pipeline_module(
         from flagmega.passes import FunctionalPass, PassManager
         from flagmega.passes.functions import function_nodes
 
-        selected_tir = Compiler().compile(selected_tir, stop_after="select-microkernels").module
+        selected_tir = Compiler().compile(selected_tir, stop_after="schedule-kernels", expose_candidates=False).module
         calls = [
             n.id
             for n in function_nodes(selected_tir, selected_tir.function_map[selected_tir.entry])

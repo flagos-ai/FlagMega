@@ -35,7 +35,7 @@ def partial_sum_module(values=1, partial_axes=(0, 1), *, use_mean=False):
 
     module = PartialSum(
         dialect="distributed",
-        stage="frozen_constants",
+        stage="distribute",
         entry="main",
         metadata={"auto_distribution": {"placement": placement.to_data()}},
     ).build()

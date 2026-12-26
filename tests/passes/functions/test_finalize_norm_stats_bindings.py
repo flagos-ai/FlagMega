@@ -12,7 +12,7 @@ def _module():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="nn", stage="distributed", entry="main")
+            super().__init__(dialect="nn", stage="distribute", entry="main")
 
         def forward(self):
             value = self.input("value", fm.tensor_type("float32", (2, 8)), id="value")

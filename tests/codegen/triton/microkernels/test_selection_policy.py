@@ -9,7 +9,8 @@ from flagmega.codegen.triton.microkernels import (
     default_triton_microkernel_registry,
 )
 from flagmega.ir import kernel_dispatch_of
-from flagmega.stages import get_stage, next_stage
+from flagmega.passes.tir.lowering.canonicalize_weights import canonicalize_packed_qkv_weights
+from flagmega.stages import next_stage
 
 from .helpers import StubTarget, semantic_packed_qkv_module
 
@@ -62,16 +63,14 @@ def test_selected_microkernel_survives_editable_python_checkpoint(tmp_path):
 
 def test_default_stage_order_places_microkernel_selection_after_canonicalization():
     target = StubTarget()
-    module = replace(semantic_packed_qkv_module(), stage="selected_tir")
+    module = replace(semantic_packed_qkv_module(), stage="lower-tir")
 
-    canonical_stage = next_stage(module.stage)
-    assert canonical_stage.name == "canonicalize-packed-qkv-weights"
-    canonical = canonical_stage.run(module, target)
-    proposed = get_stage("propose-microkernels").run(canonical, target)
-    selected = get_stage("select-microkernels").run(proposed, target)
+    assert next_stage(module.stage).name == "schedule-kernels"
+    canonical = canonicalize_packed_qkv_weights(module)
+    aligned = target.plan_storage_alignments(canonical)
+    proposed = _policy().propose(aligned, target)
+    selected = _policy().apply(proposed, target)
     dispatch = kernel_dispatch_of(selected.prim_function_map["packed_qkv"])
 
-    assert canonical.stage == "canonicalized_tir"
-    assert proposed.stage == "microkernel_candidates"
-    assert selected.stage == "selected_microkernels"
+    assert canonical.stage == "lower-tir"
     assert dispatch.microkernel.implementation == "test.qkv.pipeline"

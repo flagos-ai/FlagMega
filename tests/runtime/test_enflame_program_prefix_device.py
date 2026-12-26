@@ -101,7 +101,7 @@ def _compile_prefix_fork_join(capability):
     target = EnflameForkJoinTarget(capability)
     compiler = compiler_for_target(target, CompileOptions(target=ENFLAME_TARGET))
     return compiler.compile(
-        PrefixForkJoin(dialect="nn", stage="frozen_constants", entry="main").build()
+        PrefixForkJoin(dialect="nn", stage="distribute", entry="main").build()
     ).module
 
 

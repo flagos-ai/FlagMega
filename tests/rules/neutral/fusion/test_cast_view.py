@@ -36,7 +36,7 @@ def graph(kind, *, exported=False):
                 })
             self.function("main", (x, other), (output, wide) if exported else (output, ))
 
-    return Graph(dialect="ftt", stage="frozen_constants", entry="main",
+    return Graph(dialect="ftt", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
 
 
@@ -72,7 +72,7 @@ def test_numeric_bit_reinterpretation_is_not_commuted():
             bits = fm.F.tensors.bitcast(wide, "int32", name="bits")
             self.function("main", (x, ), (bits, ))
 
-    source = Graph(dialect="nn", stage="frozen_constants", entry="main").build()
+    source = Graph(dialect="nn", stage="distribute", entry="main").build()
     assert DataflowPass("Commute", commute_cast_view_rules(), rewrite_constants=False).run(source) == source
 
 
@@ -93,7 +93,7 @@ def test_cast_with_shared_uses_or_nontrailing_lane_axes_is_not_commuted(kind):
             else:
                 self.function("main", (x, ), (view, ))
 
-    source = Graph(dialect="ftt", stage="frozen_constants", entry="main").build()
+    source = Graph(dialect="ftt", stage="distribute", entry="main").build()
     assert DataflowPass("Commute", commute_cast_view_rules(), rewrite_constants=False).run(source) == source
 
 
@@ -109,7 +109,7 @@ def test_scalar_numeric_cast_commutes_with_lane_grouping_exactly(source_dtype, t
             view = fm.F.tensors.bitcast(cast, fm.vector_type(target_dtype, (4, )), name="view")
             self.function("main", (x, ), (view, ))
 
-    source = Graph(dialect="ftt", stage="frozen_constants", entry="main").build()
+    source = Graph(dialect="ftt", stage="distribute", entry="main").build()
     result = DataflowPass("Commute", commute_cast_view_rules(), rewrite_constants=False).run(source)
     assert result.node_map["view"].op == "ftt.vectorized_cast"
     values = {"x": torch.linspace(-7, 7, 16).to(getattr(torch, source_dtype))}

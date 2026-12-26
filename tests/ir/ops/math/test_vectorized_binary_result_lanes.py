@@ -100,7 +100,7 @@ def test_shared_vector_output_survives_the_result_lane_rewrite():
             self.function('main', (x, ), (vector, exact))
 
     source = Graph(dialect='high_level', stage='imported', entry='main').build()
-    module = Compiler().compile(source, stop_after='propose-distribution').module
+    module = Compiler().compile(source, stop_after='distribute').module
     assert not any(n.op == 'tensors.slice_to_shape' for n in module.nodes)
     assert module.node_map['vector'].type.dtype == fm.vector_type('float32', (4, ))
     assert module.node_map['exact'].op == 'math.vectorized_binary'

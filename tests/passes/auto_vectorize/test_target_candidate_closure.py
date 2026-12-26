@@ -41,7 +41,7 @@ def _matmul_module() -> fm.IRModule:
 
 @pytest.mark.parametrize("op", ["math.add", "math.mul", "math.silu"])
 def test_ftt_target_publishes_rank_parameterized_elementwise_layouts(op):
-    proposed = Compiler().compile(_elementwise_module(op), stop_after="propose-vectorization").module
+    proposed = Compiler().compile(_elementwise_module(op), stop_after="plan-layout").module
     point = next(value for value in proposed.selection_points if value.id == "vectorization.output")
     assert {candidate.id
             for candidate in point.candidates} == {
@@ -52,7 +52,7 @@ def test_ftt_target_publishes_rank_parameterized_elementwise_layouts(op):
 
 
 def test_current_triton_target_matches_reference_rank_one_matmul_registration():
-    proposed = Compiler().compile(_matmul_module(), stop_after="propose-vectorization").module
+    proposed = Compiler().compile(_matmul_module(), stop_after="plan-layout").module
     point = next(value for value in proposed.selection_points if value.id == "vectorization.output")
     assert {candidate.id
             for candidate in point.candidates} == {
@@ -64,9 +64,9 @@ def test_current_triton_target_matches_reference_rank_one_matmul_registration():
 @pytest.mark.parametrize("candidate_id", ["vectorization.scalar", "vectorization.matmul.n"])
 def test_every_published_matmul_layout_reaches_executable_tir(candidate_id):
     compiler = Compiler()
-    proposed = compiler.compile(_matmul_module(), stop_after="propose-vectorization").module
+    proposed = compiler.compile(_matmul_module(), stop_after="plan-layout").module
     selected = override_plan(proposed, (("vectorization.output", candidate_id), ))
-    applied = compiler.run_stage(proposed, "apply-vectorization", plan=selected).module
+    applied = compiler.run_stage(proposed, "plan-layout", plan=selected).module
     lowered = compiler.compile(applied).module
     dispatch, = (dispatch for node in lowered.nodes
                  if (dispatch := fm.kernel_dispatch_for_call(lowered, node)) is not None

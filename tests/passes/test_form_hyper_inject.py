@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from flagmega import ir as fm
+from tests.compiler_host import vectorized_graph
 from flagmega.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
@@ -53,7 +54,7 @@ def _example(rows=1):
 def test_fuses_projection_injection_and_repeated_concat():
     imported = _example()
     assert form_hyper_inject(imported) is imported
-    decomposed = replace(imported, stage="decomposed")
+    decomposed = replace(imported, stage="rewrite-graph")
     formed = form_hyper_inject(decomposed)
     assert formed.node_map["projection"].op == "nn.gated_block_scaled_matmul"
     assert sum(node.op == "nn.hyper_inject" for node in formed.nodes) == 1
@@ -118,7 +119,7 @@ def test_hoists_attention_output_gate_before_qkvz_and_recurrent():
             extra = fm.F.math.mul(extra, factor)
             self.function("main", tuple(parameters), (fm.F.tensors.concat(*products, axis=-1), extra))
 
-    module = Graph(dialect="high_level", stage="decomposed", entry="main",
+    module = Graph(dialect="high_level", stage="rewrite-graph", entry="main",
                    metadata={}).build()
     formed = form_hyper_inject(module)
     projection = formed.node_map["attention_output"]
@@ -132,8 +133,7 @@ def test_hoists_attention_output_gate_before_qkvz_and_recurrent():
     assert order.index("gate") < order.index("qkvz") < order.index("recurrent")
 
     compiler = Compiler()
-    proposed = compiler.run_stage(replace(formed, stage="call_invariants_hoisted"), "propose-vectorization").module
-    vectorized = compiler.run_stage(proposed, "apply-vectorization").module
+    vectorized = vectorized_graph(compiler, formed)
     order = [node.id for node in vectorized.nodes]
     gate = vectorized.node_map["attention_output"].inputs[-1]
     assert order.index("attn_hc_down") < order.index(gate) < order.index("qkvz") < order.index("recurrent")
@@ -179,7 +179,7 @@ def test_hyper_inject_and_repeated_concat_follow_gate_shape(tokens, gates, width
                                              (tokens, gates, width))
             self.function("main", (value, gate, stream), (injected, repeated))
 
-    source = Graph(dialect="high_level", stage="decomposed", entry="main", metadata={}).build()
+    source = Graph(dialect="high_level", stage="rewrite-graph", entry="main", metadata={}).build()
     formed = form_hyper_inject(source)
     assert sum(node.op == "nn.hyper_inject" for node in formed.nodes) == 1
     assert sum(node.op == "tensors.broadcast_to" for node in formed.nodes) == 1
@@ -195,7 +195,7 @@ def test_hyper_inject_and_repeated_concat_follow_gate_shape(tokens, gates, width
 
 @pytest.mark.parametrize("rows", [8, fm.DimVar("small_t", 1, 16), fm.DimVar("prefill", 2, 2048)])
 def test_forms_hyper_inject_for_batched_rows(rows):
-    formed = form_hyper_inject(replace(_example(rows), stage="decomposed"))
+    formed = form_hyper_inject(replace(_example(rows), stage="rewrite-graph"))
     assert formed.node_map["projection"].op == "math.block_scaled_matmul"
     assert sum(node.op == "nn.hyper_inject" for node in formed.nodes) == 2
     assert all(node.op != "tensors.concat" for node in formed.nodes)

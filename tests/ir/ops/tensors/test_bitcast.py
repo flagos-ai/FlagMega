@@ -13,7 +13,7 @@ from flagmega.ir.ops.tensors.bitcast import Bitcast
 class _BitcastModule(fm.Module):
 
     def __init__(self, source_type, target_dtype):
-        super().__init__(dialect="ftt", stage="packed", entry="main")
+        super().__init__(dialect="ftt", stage="plan-layout", entry="main")
         self.source_type = source_type
         self.target_dtype = target_dtype
 

@@ -14,7 +14,7 @@ def test_pack_propagation_reaches_fixpoint_across_two_devectorized_operands():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="vectorized", entry="main")
+            super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
         def forward(self):
             value_type = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (2, 2))
@@ -50,7 +50,7 @@ def test_pack_propagation_folds_inverse_boundary_and_updates_function_output():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="vectorized", entry="main")
+            super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
         def forward(self):
             source = self.input("source", fm.tensor_type("bfloat16", (2, 16)), id="source")

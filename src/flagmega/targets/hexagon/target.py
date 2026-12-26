@@ -5,13 +5,13 @@
 from __future__ import annotations
 
 from flagmega.errors import CodegenError
-from flagmega.targets.ftt.options import FttTargetOptions
-from flagmega.targets.ftt.pyftt import PyFttTarget
+from flagmega.targets.core.options import FttTargetOptions
+from flagmega.targets.core.plugin import ConfiguredTarget
 from flagmega.targets.hexagon.capability import HexagonCapability
 from flagmega.targets.hexagon.machine import HexagonMachine, HexagonPackingPolicy
 
 
-class HexagonTarget(PyFttTarget):
+class HexagonTarget(ConfiguredTarget):
     """Subclasses name one ``HexagonCapability`` as ``default_capability``."""
 
     default_capability: HexagonCapability

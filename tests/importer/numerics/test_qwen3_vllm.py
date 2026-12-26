@@ -111,9 +111,9 @@ def test_profile_is_idempotent_but_rejects_later_ir(model):
     specialized = apply_qwen3_vllm_profile(model)
     assert apply_numerical_profile(specialized, VLLM_INDUCTOR_LEVEL3) == specialized
     with pytest.raises(IRSchemaError, match="requires imported"):
-        apply_qwen3_vllm_profile(replace(model, stage="distributed"))
+        apply_qwen3_vllm_profile(replace(model, stage="distribute"))
     with pytest.raises(ImporterError, match="require imported"):
-        apply_numerical_profile(replace(model, stage="distributed"), VLLM_INDUCTOR_LEVEL3)
+        apply_numerical_profile(replace(model, stage="distribute"), VLLM_INDUCTOR_LEVEL3)
     with pytest.raises(ImporterError, match="Cannot change"):
         apply_numerical_profile(specialized, "default")
 

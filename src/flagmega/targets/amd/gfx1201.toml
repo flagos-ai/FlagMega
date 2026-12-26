@@ -9,6 +9,7 @@ reference_device = "Radeon AI PRO R9700"
 sources = ["https://rocm.docs.amd.com/en/latest/reference/gpu-specs.html", "https://www.amd.com/en/products/graphics/workstations/radeon-ai-pro/ai-9000-series/amd-radeon-ai-pro-r9700.html"]
 features = ["bf16_mma", "fp8_mma", "dp4a"]
 quant_encodings = ["q4_0", "q6_k", "iq4_xs", "q8_0", "q8_1", "block_fp8"]
+disabled_graph_rewrites = ["interleaved_projection"]
 
 [compute]
 name = "cu"

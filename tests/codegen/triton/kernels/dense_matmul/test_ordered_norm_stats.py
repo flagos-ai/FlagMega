@@ -44,7 +44,7 @@ def test_ordered_norm_stats_preserves_each_row(tmp_path, rows, split_rows, resid
             stats = fm.F.distributed.force_boxing(stats, stats.type.tensor)
             self.function("main", (x, w, r), (value, stats))
 
-    source = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    source = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     compiled = Compiler().compile(source).module
     selection = compiled.selection_map["tir.projection"]

@@ -9,7 +9,7 @@ from flagmega.evaluator import inspect_cost_coverage
 
 
 def _operands(rhs_n_policy, *, exclusive=None):
-    builder = fm.IRBuilder(dialect="distributed", stage="distributed")
+    builder = fm.IRBuilder(dialect="distributed", stage="distribute")
     placement = fm.Placement((2,), "x", "b")
     broadcast = fm.SBP.broadcast()
     lhs_type = fm.DistributedType(fm.tensor_type("bfloat16", (1, 16)), (broadcast, broadcast), placement)

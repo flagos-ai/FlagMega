@@ -70,7 +70,7 @@ def test_packed_matmul_rejects_an_unknown_output_data_type():
 
 @pytest.mark.parametrize("target", TARGETS)
 def test_packing_forwards_output_data_type(target):
-    packed = Compiler(CompileOptions(target=target)).compile(projection(), stop_after="AutoPackingPass").module
+    packed = Compiler(CompileOptions(target=target)).compile(projection(), stop_after="plan-layout", expose_candidates=False).module
     nodes = [node for node in packed.nodes if node.op == "math.packed_block_scaled_matmul"]
     assert nodes, "the FP8 projection must be packed"
     for node in nodes:

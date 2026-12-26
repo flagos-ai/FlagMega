@@ -8,7 +8,7 @@ from tests.ir.fusion.test_pre_post_ops import make_graph
 
 def test_edit_fusion_python_and_resume_before_tir(tmp_path):
     from dataclasses import replace
-    source = replace(make_graph(), stage="frozen_constants")
+    source = replace(make_graph(), stage="distribute")
     path = fm.emit_module(source, tmp_path / "before.py")
     edited = path.read_text().replace("F.nn.softmax,", "F.math.sigmoid,").replace("axis=-1,", "")
     path.write_text(edited)

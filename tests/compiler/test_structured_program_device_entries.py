@@ -38,7 +38,7 @@ def mixed_pipeline_calls_module():
 def compile_mixed_pipeline_calls():
     from flagmega.selection import override_plan
     compiler = Compiler()
-    proposal = compiler.compile(mixed_pipeline_calls_module(), stop_after='propose-tir').module
+    proposal = compiler.compile(mixed_pipeline_calls_module(), stop_after='fuse-regions').module
     point = next(p for p in proposal.selection_points if p.id == 'tir.projection.vectorized.compute')
     candidate = 'tir.dense_matmul.packed_tensor_descriptor_smem_pipeline_gemv'
     assert candidate in {c.id for c in point.candidates}

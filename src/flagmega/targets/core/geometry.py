@@ -21,8 +21,8 @@ from __future__ import annotations
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule
 from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.targets.core.options import FttTargetOptions
 from flagmega.targets.core.selection import CapabilitySelectionPolicy
-from flagmega.targets.ftt.options import FttTargetOptions
 
 
 class FttGeometryMachine:
@@ -39,7 +39,6 @@ class FttGeometryMachine:
     declares none.
     """
 
-    forms_interleaved_projection = True
 
     def bufferization_options(self):
         from flagmega.targets.nvidia.memory import sm90_bufferization_options
@@ -96,7 +95,7 @@ class FttGeometryMachine:
     ) -> None:
         from flagmega.targets.nvidia.verifier import verify_sm90_module
         if module.stage in {
-            "selected_tir",
+            "lower-tir", "schedule-kernels", "bufferize", "selected_tir",
             "canonicalized_tir",
             "microkernel_candidates",
             "selected_microkernels",

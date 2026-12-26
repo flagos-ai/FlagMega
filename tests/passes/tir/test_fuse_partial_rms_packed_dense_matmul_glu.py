@@ -26,7 +26,7 @@ def graph(*, extra=None, norm_attrs=None, vector=True, raw_dtype='float32', stat
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect='high_level', stage='vector_contracts_lowered', entry='main')
+            super().__init__(dialect='high_level', stage='distribute', entry='main')
 
         def forward(self):
             x = self.input('x', raw_type, id='x')
@@ -149,7 +149,7 @@ def test_encoder_rejects_invalid_partial_backing(compiled_partial, field, value)
 def test_partial_variant_not_offered_to_three_input_glu():
     from flagmega.compiler import Compiler
     compiler = compiler_for_target(explicit_target())
-    proposed = compiler.compile(graph(extra='norm'), stop_after='propose-tir').module
+    proposed = compiler.compile(graph(extra='norm'), stop_after='fuse-regions').module
     point = next(p for p in proposed.selection_points if p.owner == 'glu')
     assert 'tir.dense_matmul_glu.test_explicit_partial_rms' not in {c.id for c in point.candidates}
 
@@ -160,7 +160,7 @@ def test_sm90_fuses_bf16_rms_with_rounding_before_scale():
 
     compiler = compiler_for_target(NvidiaSm90Target())
     source = graph(raw_dtype='bfloat16', norm_attrs={'round_before_scale': True})
-    fused = compiler.compile(source, stop_after='fuse-distributed-ops').module
+    fused = compiler.compile(source, stop_after='fuse-regions').module
     glu = fused.node_map['glu']
     assert glu.op == 'ftt.partial_rms_packed_dense_matmul_glu'
     assert glu.attrs['round_before_scale'] is True

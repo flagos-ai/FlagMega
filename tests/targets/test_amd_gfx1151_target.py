@@ -228,9 +228,9 @@ def test_amd_gfx1151_cpu_compile_and_gfx1100_isolation():
     # gfx1100 / gfx1201 must remain isolated from gfx1151-specific machine overrides.
     for other in ("amd-gfx1100", "amd-gfx1201"):
         t = get_target(other)
-        assert getattr(t.machine, "supports_rms_norm_rope", True) is True
+        assert "rms_norm_rope" not in t.hardware.disabled_graph_rewrites
         assert t.machine.bufferization_options().rdata_leading_bytes == 0
         assert not getattr(t.machine, "distributed_split_candidate_provider", None)
     t1151 = get_target("amd-gfx1151")
-    assert t1151.machine.supports_rms_norm_rope is False
+    assert "rms_norm_rope" in t1151.hardware.disabled_graph_rewrites
     assert t1151.machine.bufferization_options().rdata_leading_bytes == 64 << 20

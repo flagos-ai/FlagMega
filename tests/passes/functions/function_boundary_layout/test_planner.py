@@ -13,7 +13,7 @@ from flagmega.passes.functions import propagate_function_boundary_layouts
 class _PackUnpackLayer(fm.Module):
 
     def __init__(self):
-        super().__init__(dialect="ftt", stage="packed", entry="main")
+        super().__init__(dialect="ftt", stage="plan-layout", entry="main")
 
     def forward(self):
         tensor_type = fm.tensor_type("float32", (4, 16))

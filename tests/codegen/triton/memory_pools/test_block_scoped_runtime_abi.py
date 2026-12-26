@@ -21,7 +21,7 @@ def _attrs(candidate: str) -> dict[str, object]:
 
 
 def _block_scoped_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("float32", (16, ))
     lhs = builder.var("lhs", value_type, id="lhs")
     temporary = builder.call(

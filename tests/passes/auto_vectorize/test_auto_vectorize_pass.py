@@ -22,7 +22,7 @@ def _module():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="decomposed", entry="main")
+            super().__init__(dialect="high_level", stage="rewrite-graph", entry="main")
 
         def forward(self):
             value_type = fm.tensor_type("bfloat16", (2, 16))
@@ -58,7 +58,7 @@ def test_scalar_selection_keeps_original_graph():
     )
     result = AutoVectorizePass.run(selected, target)
     assert result.node_map["root"].op == "math.add"
-    assert all("vectorized" not in node.op for node in result.nodes)
+    assert all("plan-layout" not in node.op for node in result.nodes)
 
 
 def test_selected_candidate_is_extracted_as_multi_node_egraph_alternative():
@@ -128,7 +128,7 @@ def test_normalization_recovers_semantics_after_cast_boundary_propagation():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="decomposed", entry="main")
+            super().__init__(dialect="high_level", stage="rewrite-graph", entry="main")
 
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (32, )), id="value")
@@ -162,7 +162,7 @@ def test_normalization_uses_egraph_canonical_operand_instead_of_stale_provenance
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="decomposed", entry="main")
+            super().__init__(dialect="high_level", stage="rewrite-graph", entry="main")
 
         def forward(self):
             value_type = fm.tensor_type("bfloat16", (2, 16))

@@ -104,7 +104,7 @@ def test_consumer_output_demand_propagates_through_multiple_pointwise_producers(
         def _enumerate_candidates(self, context):
             return (DistributedCandidate("consumer", head, (head, ), 1, "test-exact-consumer-contract"), )
 
-    module = Graph(dialect="high_level", stage="packed", entry="main").build()
+    module = Graph(dialect="high_level", stage="plan-layout", entry="main").build()
     registry = DistributedCandidateProviderRegistry()
     registry.add(TypeInferenceCandidateProvider(frozenset({"math.sigmoid", "math.silu"})))
     registry.add(Consumer())

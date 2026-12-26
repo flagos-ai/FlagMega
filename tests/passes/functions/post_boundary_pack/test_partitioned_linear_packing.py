@@ -34,7 +34,7 @@ def test_shared_projection_uses_packed_input_and_result_without_duplication(larg
                 outputs.append(padding)
             self.function("main", (x, w), outputs)
 
-    original = Graph(dialect="high_level", stage="packed", entry="main").build()
+    original = Graph(dialect="high_level", stage="plan-layout", entry="main").build()
     result = post_function_boundary_pack_propagation(original, NvidiaSm90Target())
     projection, = (node for node in result.nodes if node.op == "nn.partitioned_linear")
     assert projection.attrs.get("accumulation_splits", 1) == accumulation_splits

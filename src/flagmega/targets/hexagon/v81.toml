@@ -9,6 +9,7 @@ reference_device = "Hexagon V81 on Snapdragon 8 Elite"
 sources = ["src/flagmega/targets/hexagon/capability.py", "https://docs.qualcomm.com/doc/87-83196-1/87-83196-1_REV_B_Snapdragon_8_Elite_Mobile_Platform_Product_Brief.pdf"]
 features = ["hvx", "hmx_w8a8", "udma_2d"]
 quant_encodings = ["int4_gs32", "q4_0", "q8_0"]
+disabled_graph_rewrites = ["parallel_ple"]
 
 [compute]
 name = "hvx"

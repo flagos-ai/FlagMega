@@ -1,6 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.compiler_host import vectorized_graph
 from flagmega.compiler import Compiler
 from flagmega.artifacts import write_artifact
 from flagmega.codegen.triton import describe_tir_package
@@ -45,9 +46,9 @@ def test_vectorization_optimizes_the_reusable_decode_body_once():
     module = import_qwen3_model(full_checkpoint(num_hidden_layers=3))
 
     compiler = Compiler()
-    decomposed = compiler.run_stage(module, "decompose-gdn").module
-    candidates = compiler.run_stage(decomposed, "propose-vectorization").module
-    vectorized = compiler.run_stage(candidates, "apply-vectorization").module
+    decomposed = compiler.run_stage(module, "rewrite-graph").module
+    candidates = compiler.run_stage(decomposed, "plan-layout").module
+    vectorized = vectorized_graph(compiler, candidates)
 
     compute = vectorized.node_map["decode_layer_after_attention.vectorized.compute"]
     assert compute.metadata["vectorization_inputs"] == (
@@ -61,11 +62,11 @@ def test_qkv_offline_transpose_and_pack_are_lifted_to_each_call_actual():
     compiler = Compiler()
     current = import_qwen3_model(full_checkpoint(num_hidden_layers=2))
     for stage in (
-            "decompose-gdn",
-            "propose-vectorization",
-            "apply-vectorization",
-            "propose-packing",
-            "apply-packing",
+            "rewrite-graph",
+            "plan-layout",
+            "plan-layout",
+            "plan-layout",
+            "plan-layout",
     ):
         current = compiler.run_stage(current, stage).module
 

@@ -51,7 +51,7 @@ def test_imported_moe_router_keeps_the_unpadded_expert_extent():
     import torch
 
     module, _ = imported_moe(torch, tokens=3, shared_width=12)
-    lowered = Compiler().compile(module, stop_after="lower-vectorization-contracts").module
+    lowered = Compiler().compile(module, stop_after="fuse-regions").module
     routing = lowered.node_map["moe_router_top_k"]
     logits = fm.logical_type(lowered.node_map[routing.inputs[0]].type)
     assert logits.shape[-1].fixed_value == 4

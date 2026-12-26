@@ -160,7 +160,7 @@ def _selected_module(*, independent_q_use=False, repeat_decode_call=False):
     )
     module = fm.IRModule(
         dialect="semantic_tir",
-        stage="selected_tir",
+        stage="lower-tir",
         nodes=(
             decode_value,
             decode_q,

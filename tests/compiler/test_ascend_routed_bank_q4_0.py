@@ -26,8 +26,8 @@ GRAPH = runpy.run_path(str(BENCHMARK))
 def test_ascend_fuses_q4_0_routed_bank(part, shapes):
     module = GRAPH["build_graph"](part, shapes[part == "down"])
     compiler = Compiler(CompileOptions(target="ascend-910", codegen_backend="triton"))
-    fused = compiler.compile(module, stop_after="hoist-call-invariants").module
-    ir.verify_module(fused, expected_stage="call_invariants_hoisted", expected_dialect="high_level")
+    fused = compiler.compile(module, stop_after="rewrite-graph").module
+    ir.verify_module(fused, expected_stage="rewrite-graph", expected_dialect="high_level")
     routed, = (node for node in fused.nodes if node.op == f"nn.routed_bank_{part}")
     assert routed.attrs["weight_encoding"] == "Q4_0"
     assert routed.attrs["activation_quantization"] == "none"
@@ -58,7 +58,7 @@ def test_ascend_routed_bank_grid_uses_vector_cores(topology, cores, part):
 def test_unsupported_target_preserves_q4_0_expert_lookups():
     module = GRAPH["build_graph"]("down", GRAPH["PERTURBED"][1])
     fused = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="triton")).compile(
-        module, stop_after="hoist-call-invariants").module
+        module, stop_after="rewrite-graph").module
     assert any(node.op == "nn.embedding" for node in fused.nodes)
     assert all(node.op != "nn.routed_bank_down" for node in fused.nodes)
 
@@ -69,8 +69,8 @@ def test_ascend_packs_only_selected_constant_routed_banks(part):
     source = GRAPH["build_graph"](part, shape, checkpoint_weights=True)
     compiler = Compiler(CompileOptions(target="ascend-910", codegen_backend="triton"))
     selected = compiler.compile(source, stop_after="lower-tir").module
-    canonicalized = compiler.compile(source, stop_after="canonicalize-packed-qkv-weights").module
-    ir.verify_module(canonicalized, expected_stage="canonicalized_tir", expected_dialect="semantic_tir")
+    canonicalized = compiler.compile(selected, stop_after="schedule-kernels", expose_candidates=False).module
+    ir.verify_module(canonicalized, expected_stage="schedule-kernels", expected_dialect="semantic_tir")
     old_fingerprints = {recipe.fingerprint for recipe in selected.constant_recipes}
     call, = (node for node in canonicalized.nodes
              if (dispatch := kernel_dispatch_for_call(canonicalized, node)) is not None
@@ -126,8 +126,8 @@ def test_ascend_packs_each_caller_of_an_outlined_routed_bank(part):
     outlined = replace(source, nodes=tuple(nodes), functions=(layer, entry), entry="main")
 
     compiler = Compiler(CompileOptions(target="ascend-910", codegen_backend="triton"))
-    module = compiler.compile(outlined, stop_after="canonicalize-packed-qkv-weights").module
-    ir.verify_module(module, expected_stage="canonicalized_tir", expected_dialect="semantic_tir")
+    module = compiler.compile(outlined, stop_after="schedule-kernels", expose_candidates=False).module
+    ir.verify_module(module, expected_stage="schedule-kernels", expected_dialect="semantic_tir")
     dispatch, = (dispatch for node in module.nodes
                  if (dispatch := kernel_dispatch_for_call(module, node)) is not None
                  and dispatch.semantic_op == f"nn.routed_bank_{part}")

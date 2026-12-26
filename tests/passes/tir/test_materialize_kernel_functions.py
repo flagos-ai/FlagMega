@@ -7,7 +7,7 @@ from flagmega.passes.tir import materialize_kernel_prim_functions
 
 
 def _two_add_kernels(*, second_candidate: str = "tir.add.vector") -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))
     lhs = builder.var("lhs", value_type, id="lhs")
     rhs = builder.var("rhs", value_type, id="rhs")
@@ -88,7 +88,7 @@ def test_boxing_sites_do_not_share_a_prim_function_before_buffer_layout_binding(
         (fm.SBP.broadcast(), fm.SBP.broadcast()),
         placement,
     )
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     first_input = builder.var("first_input", split, id="first_input")
     second_input = builder.var("second_input", split, id="second_input")
     attrs = {
@@ -113,7 +113,7 @@ def test_boxing_sites_do_not_share_a_prim_function_before_buffer_layout_binding(
 
 
 def test_semantic_tir_candidate_materializes_without_a_target_microkernel():
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))
     lhs = builder.var("lhs", value_type, id="lhs")
     rhs = builder.var("rhs", value_type, id="rhs")
@@ -160,7 +160,7 @@ def test_materialized_kernel_python_checkpoint_round_trips(tmp_path):
 
 
 def test_tuple_result_alias_contract_uses_named_kernel_abi():
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     matrix = fm.tensor_type("bfloat16", (1, 16))
     stats = fm.tensor_type("float32", (1, 1, 1))
     lhs = builder.var("lhs", matrix, id="lhs")
@@ -194,7 +194,7 @@ def test_tuple_result_alias_contract_uses_named_kernel_abi():
 
 
 def test_read_write_parameter_becomes_explicit_inout_abi():
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))
     scalar_i32 = fm.tensor_type("int32", ())
     scalar_bool = fm.tensor_type("bool", ())

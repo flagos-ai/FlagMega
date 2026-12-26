@@ -118,13 +118,13 @@ def test_early_fused_casts_keep_normal_distribution_relations():
     from flagmega.compiler import Compiler
     from flagmega.options import CompileOptions
     fused = post_function_boundary_pack_propagation(residual_graph(), NvidiaSm90Target())
-    source = replace(fused, stage="unused_functions_removed")
+    source = replace(fused, stage="plan-layout")
     compiler = Compiler(CompileOptions(codegen_backend="triton"))
-    proposed = compiler.compile(source, stop_after="propose-distribution").module
+    proposed = compiler.compile(source, stop_after="distribute").module
     assert proposed.metadata["auto_distribution_proposal"]["status"] == "OPTIMAL"
     # Single-candidate buckets intentionally have no editable SelectionPoint.
     # Normal application proves the selected storage relation is materializable.
-    materialized = compiler.run_stage(proposed, "auto-distributed").module
+    materialized = compiler.run_stage(proposed, "distribute").module
     assert isinstance(materialized.node_map["sum"].type, fm.DistributedType)
 
 

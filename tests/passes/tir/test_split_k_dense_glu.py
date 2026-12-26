@@ -43,7 +43,7 @@ def packed_graph(calls=2, *, mutable_weight=False):
                                         if mutable_weight and n.op == 'builtin.var' and n.id.startswith(('gate', 'up')))
             self.function('main', params, tuple(outputs))
 
-    return Graph(dialect='nn', stage='unused_functions_removed', entry='main').build()
+    return Graph(dialect='nn', stage='plan-layout', entry='main').build()
 
 
 @pytest.mark.parametrize('calls', [2, 28])

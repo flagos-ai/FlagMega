@@ -21,9 +21,9 @@ class _TupleProjection(fm.Module):
 
 
 def test_auto_packing_dataflow_registers_neutral_tuple_fold():
-    module = _TupleProjection("vectorized").build()
+    module = _TupleProjection("rewrite-graph").build()
 
-    packed = Compiler().compile(module, stop_after="apply-packing").module
+    packed = Compiler().compile(module, stop_after="plan-layout", expose_candidates=False).module
 
     assert packed.function_map["main"].outputs == ("second", )
     assert not any(node.op in {"builtin.tuple", "builtin.get_item"} for node in packed.nodes)

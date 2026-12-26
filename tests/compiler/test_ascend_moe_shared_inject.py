@@ -21,14 +21,14 @@ BENCH = run_path(str(BENCHMARK))
 
 @pytest.mark.parametrize("formed", [False, True])
 def test_ascend_shared_expert_patterns(tmp_path, formed):
-    graph = replace(BENCH["build_graph"](formed=formed), stage="routed_expert_banks_fused")
+    graph = replace(BENCH["build_graph"](formed=formed), stage="refine-buckets")
     source = ir.emit_module(graph, tmp_path / "input.py")
     output = tmp_path / "fused.py"
     command = BENCH["command"]
     cli = [sys.executable, "-m", "flagmega"]
-    command([*cli, "stage", "fuse-shared-expert-and-inject", "--input", source,
+    command([*cli, "stage", "rewrite-graph", "--input", source,
              "--output", output, "--target", "ascend-910", "--json"], tmp_path / "stage.json")
-    command([*cli, "verify", output, "--expect-stage", "shared_expert_and_inject_fused",
+    command([*cli, "verify", output, "--expect-stage", "rewrite-graph",
              "--expect-dialect", "high_level", "--json"], tmp_path / "verify.json")
     fused = ir.load_module(output)
     assert {node.op for node in fused.nodes} >= {

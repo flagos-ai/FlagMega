@@ -35,7 +35,7 @@ def test_pipeline_group_name_is_an_explicit_resume_boundary():
             self.function("main", (value, ), (fm.F.math.silu(value), ))
 
     module = Graph(dialect="high_level", stage="imported", entry="main").build()
-    result = Compiler().compile(module, stop_after="TargetIndependentPass")
-    assert result.module.stage == "call_invariants_hoisted"
-    resumed = Compiler().compile(result.module, stop_after="TargetIndependentPass")
+    result = Compiler().compile(module, stop_after="rewrite-graph")
+    assert result.module.stage == "rewrite-graph"
+    resumed = Compiler().compile(result.module, stop_after="rewrite-graph")
     assert resumed.module == result.module and resumed.reports == ()

@@ -76,7 +76,7 @@ def graph(
     return fm.verify_module(
         fm.IRModule(
             "distributed",
-            "frozen_constants",
+            "distribute",
             tuple(nodes),
             (fm.Function("main", ("x", ), tuple(outputs)), ),
             "main",

@@ -49,7 +49,7 @@ def test_independent_pre_preserves_complete_outputs(tmp_path, ctas, tokens, hc, 
     g = replace(
         g,
         dialect="distributed",
-        stage="frozen_constants",
+        stage="distribute",
         metadata={**g.metadata, "auto_distribution": {"placement": mesh.to_data()}},
         nodes=tuple(
             replace(

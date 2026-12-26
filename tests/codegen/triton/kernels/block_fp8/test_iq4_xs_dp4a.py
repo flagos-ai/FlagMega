@@ -67,7 +67,7 @@ def _values(k):
 @lru_cache(maxsize=2)
 def _proposed_4096(gated):
     compiler = Compiler()
-    return compiler, compiler.compile(_projection(4096, gated=gated), stop_after="propose-tir").module
+    return compiler, compiler.compile(_projection(4096, gated=gated), stop_after="fuse-regions").module
 
 
 @pytest.mark.parametrize(("variant", "tile"), VARIANTS)
@@ -238,7 +238,7 @@ def test_iq4_v2_gpu_matches_simt_and_evaluator(tmp_path, gated, variant, unalign
 def test_gated_iq4_magic_float_row_tasks(tmp_path):
     variant = "tir.gated_block_fp8.iq4_xs_magic_t16w16"
     compiler = Compiler()
-    proposed = compiler.compile(_projection(4096), stop_after="propose-tir").module
+    proposed = compiler.compile(_projection(4096), stop_after="fuse-regions").module
     selected = apply_plan(proposed, override_plan(proposed, (
         ("tir.projection", variant), ("launch.projection", f"{variant}.maxnreg-48"),
     )))
@@ -260,7 +260,7 @@ def test_gated_iq4_int8_selection(tmp_path, suffix, tile, warps, rounding):
     rounding_suffix = "_rni" if rounding == "even" else ""
     variant = f"tir.gated_block_fp8.{family}{suffix}{rounding_suffix}"
     compiler = Compiler()
-    proposed = compiler.compile(_projection(4096), stop_after="propose-tir").module
+    proposed = compiler.compile(_projection(4096), stop_after="fuse-regions").module
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
     candidate = next((candidate for candidate in point.candidates if candidate.id == variant), None)
     assert candidate is not None, variant

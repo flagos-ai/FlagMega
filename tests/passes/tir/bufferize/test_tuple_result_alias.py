@@ -7,7 +7,7 @@ from flagmega.passes.tir import materialize_kernel_prim_functions
 
 
 def _module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     lhs_type = fm.tensor_type("bfloat16", (1, 4))
     rhs_type = fm.tensor_type("bfloat16", (4, 4))
     value_type = fm.tensor_type("bfloat16", (1, 4))

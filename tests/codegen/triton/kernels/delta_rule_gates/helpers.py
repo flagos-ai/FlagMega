@@ -44,7 +44,7 @@ def execute_gates(tmp_path, torch, values, *, token_policy=None, head_policy=Non
                     outputs[index] = fm.F.distributed.force_boxing(outputs[index], outputs[index].type.tensor)
             self.function("main", tuple(parameters.values()), outputs)
 
-    module = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     namespace = {}
     exec(fm.module_source(module), namespace)

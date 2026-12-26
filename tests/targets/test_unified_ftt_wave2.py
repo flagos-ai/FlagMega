@@ -11,7 +11,8 @@ from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import warp_row as 
 from flagmega.compiler import Compiler
 from flagmega.passes.distributed.cost.fusion_cost import candidate_fusions
 from flagmega.passes.distributed.providers.matmul import PackedMatMulCandidateProvider
-from flagmega.passes.core.pipeline import PipelinePass, PipelinePassRegistry
+from flagmega.passes.core.pipeline import RewriteRegistry
+from flagmega.passes import AutoVectorizePass
 from flagmega.dialects.ftt.rules.decompose_paged_attention import decompose_paged_attention_rule
 from flagmega.dialects.ftt.rules.fuse_gather_reduce_add_norm_apply import fuse_gather_reduce_add_norm_apply_rule
 from flagmega.dialects.ftt.rules.fuse_gather_reduce_norm_apply import fuse_gather_reduce_norm_apply_rule
@@ -20,7 +21,7 @@ from flagmega.dialects.ftt.rules.vectorize import VectorizeNormApply, VectorizeN
 from flagmega.dialects.ftt.rules.vectorize.propagation.block_scaled_matmul import block_scaled_matmul_producer_rule
 from flagmega.dialects.ftt.rules.vectorize.propagation.embedding import embedding_producer_rule
 from flagmega.rules.neutral.helpers.utility import make_node
-from flagmega.targets import FttTarget, NvidiaSm120Target, PyFttTarget
+from flagmega.targets import ConfiguredTarget, NvidiaSm120Target
 from tests.passes.auto_distributed.test_projection_epilogue_cost import projection_search
 from tests.passes.tir.bufferize.test_program_lifetimes import repeated_private_frame_graph
 from tests.rules.ftt.packing.test_pack_qkv_parallel_linear import QKVModule
@@ -32,7 +33,7 @@ from tests.rules.ftt.vectorize.test_qkv_rope_with_cache_rule import _FusedModule
 
 
 def test_nvidia_sm120_target_inherits_pyftt_and_preserves_iq4_and_launch_geometry():
-    assert issubclass(NvidiaSm120Target, PyFttTarget)
+    assert issubclass(NvidiaSm120Target, ConfiguredTarget)
     assert NvidiaSm120Target.policy_version == "pyftt-nvidia-sm120/v1"
 
     module = _StatsModule().build()
@@ -43,9 +44,9 @@ def test_nvidia_sm120_target_inherits_pyftt_and_preserves_iq4_and_launch_geometr
     target = NvidiaSm120Target().with_placement(fm.Placement((1,), "x", "b")).for_profile(ModuleProfile.from_module(module))
     assert target.ordinary_decode
     assert target.enable_iq4_q8_preparation is True
-    registry = PipelinePassRegistry()
+    registry = RewriteRegistry()
     target.register_post_decompose_passes(registry)
-    assert registry.passes == (PipelinePass("InsertIQ4Q8Preparation", "insert-iq4-q8-preparation"),)
+    assert registry.names == ("InsertIQ4Q8Preparation",)
 
     family = "q8_1_prepare"
     parameters = warp_row.parameters(family, {"logical_k": 5120, "group_count": 160})
@@ -55,7 +56,7 @@ def test_nvidia_sm120_target_inherits_pyftt_and_preserves_iq4_and_launch_geometr
         {"launch_geometry": {"num_warps": (16,)}},
     )
     args = (module, module.node_map["stats"], (candidate,), candidate.id)
-    inherited = FttTarget.launch_geometry_candidates(target, *args)
+    inherited = ConfiguredTarget.launch_geometry_candidates(target, *args)
     warp_row_geometries = warp_row.launch_geometries(candidate)
     assert inherited and warp_row_geometries
     assert target.launch_geometry_candidates(*args) == (*inherited, *warp_row_geometries)
@@ -77,7 +78,7 @@ def test_ftt_rules_preserve_compute_profile_and_iq4_vector_packing_merges():
     assert fuse_gather_reduce_add_norm_apply_rule().apply_match(norm_match, norm_apply) is exact_norm
     assert fuse_gather_reduce_norm_apply_rule().apply_match(norm_match, norm_apply) is exact_norm
 
-    builder = fm.IRBuilder(dialect="nn", stage="decomposed")
+    builder = fm.IRBuilder(dialect="nn", stage="rewrite-graph")
     value = builder.var("value", fm.tensor_type("bfloat16", (2, 16)), id="value")
     weight = builder.var("weight", fm.tensor_type("bfloat16", (16,)), id="weight")
     rms = make_node("nn.rms_norm", "rms", (value, weight), {"epsilon": 1e-6}, {})
@@ -117,7 +118,8 @@ def test_ftt_rules_preserve_compute_profile_and_iq4_vector_packing_merges():
     assert policy._can_pack_dense_matmul(dense, transposed)
     assert not policy._can_pack_dense_matmul(replace(dense, attrs={**dense.attrs, "round_product": True}), transposed)
 
-    vectorized = Compiler().compile(module, stop_after="apply-vectorization").module
+    target = Compiler().target
+    vectorized = AutoVectorizePass.run(AutoVectorizePass.propose(module, target), target)
     vector_matmul = next(node for node in vectorized.nodes if node.op == "math.vectorized_matmul")
     assert policy._can_pack_vectorized_matmul(vector_matmul, vectorized)
     offline = replace(vectorized, nodes=tuple(
@@ -137,7 +139,7 @@ def test_ftt_rules_preserve_compute_profile_and_iq4_vector_packing_merges():
         encoded = replace(qkv, attrs={**qkv.attrs, f"{role}_weight_encoding": "iq4_xs"})
         assert policy._qkv_k_major_parameters(encoded, qkv_module) is None
 
-    builder = fm.IRBuilder(dialect="nn", stage="decomposed")
+    builder = fm.IRBuilder(dialect="nn", stage="rewrite-graph")
     indices = builder.var("indices", fm.tensor_type("int32", (2,)), id="indices")
     weight = builder.var("weight", fm.tensor_type("bfloat16", (32, 16)), id="weight")
     embedding = make_node("nn.embedding", "embedding", (indices, weight), {}, {})

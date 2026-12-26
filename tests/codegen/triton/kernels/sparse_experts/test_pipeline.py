@@ -92,7 +92,7 @@ def distributed_stage(definition, dtype, partition):
             result = fm.F.distributed.boxing(value, value.type.tensor)
             self.function("main", inputs, (result, ))
 
-    return Graph(dialect="nn", stage="frozen_constants", entry="main",
+    return Graph(dialect="nn", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
 
 
@@ -169,7 +169,7 @@ def test_pipeline_reads_router_ids_written_in_the_same_invocation(definition, vi
             result = definition.construct(*operands, name="expert_stage")
             self.function("main", (logits, *inputs), (fm.F.distributed.boxing(result, result.type.tensor), ))
 
-    graph = Graph(dialect="nn", stage="frozen_constants", entry="main",
+    graph = Graph(dialect="nn", stage="distribute", entry="main",
                   metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
     compiler = compiler_for_target(pipeline_target())
     compiled = compiler.compile(graph).module

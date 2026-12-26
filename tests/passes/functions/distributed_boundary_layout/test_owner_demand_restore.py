@@ -28,7 +28,7 @@ def _module(*, extra_raw_use=False, extra_cast_use=False, output_cast=False, out
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             parameter = self.input("parameter", full, id="parameter")

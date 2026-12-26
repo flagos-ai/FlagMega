@@ -56,7 +56,7 @@ def test_hybrid_partial_combine_reads_private_broadcast_residual_and_publishes_c
     module = Compiler().compile(
         Graph(
             dialect="distributed",
-            stage="frozen_constants",
+            stage="distribute",
             entry="main",
             metadata={"auto_distribution": {"placement": placement.to_data()}},
         ).build()).module

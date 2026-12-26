@@ -11,7 +11,7 @@ from flagmega.targets import NvidiaSm90Target
 
 
 def _unary_module(op: str) -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="distributed")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     value_type = fm.tensor_type("float32", (16, ))
     value = builder.var("value", value_type, id="value")
     if op == "tensors.cast":
@@ -27,7 +27,7 @@ def _unary_module(op: str) -> fm.IRModule:
     ("tensors.cast", "cast"),
 ])
 def test_portable_elementwise_candidates_have_real_generic_templates(op, variant):
-    proposed = NvidiaSm90Target().propose_tir(_unary_module(op))
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_unary_module(op), NvidiaSm90Target())
     point = next(point for point in proposed.selection_points if point.id == "tir.result")
     candidate = point.candidates[0]
 
@@ -39,7 +39,7 @@ def test_portable_elementwise_candidates_have_real_generic_templates(op, variant
 
 
 def test_lowering_rejects_unreviewed_op_instead_of_fabricating_generic_kernel():
-    builder = fm.IRBuilder(dialect="high_level", stage="frozen_constants")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     value_type = fm.tensor_type("float32", (16, ))
     lhs = builder.var("lhs", value_type, id="lhs")
     rhs = builder.var("rhs", value_type, id="rhs")
@@ -59,7 +59,7 @@ def test_packed_dense_shape_without_a_real_template_is_not_advertised():
         def __init__(self):
             super().__init__(
                 dialect="high_level",
-                stage="frozen_constants",
+                stage="distribute",
                 entry="main",
             )
 

@@ -47,7 +47,7 @@ def _tir_default(target_name, rows):
     )
     builder.function("main", (value, ), (projection, ))
     module = Compiler(CompileOptions(target=target_name)).compile(builder.build(entry="main"),
-                                                                  stop_after="propose-tir").module
+                                                                  stop_after="fuse-regions").module
     point = next(p for p in module.selection_points if p.id.startswith("tir.projection"))
     return point.default_candidate
 

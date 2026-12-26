@@ -29,7 +29,7 @@ def graph(*, shared=False, vector=False, split=False):
             y = fm.F.math.mul(sigmoid, wide, name="y")
             self.function("main", (x, ), (y, sigmoid) if shared else (y, ))
 
-    return Graph(dialect="high_level", stage="frozen_constants", entry="main").build()
+    return Graph(dialect="high_level", stage="distribute", entry="main").build()
 
 
 @pytest.mark.parametrize("vector", [False, True])

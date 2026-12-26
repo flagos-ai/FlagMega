@@ -17,7 +17,7 @@ from flagmega.targets import get_target, target_names
 TARGET_NAME = "enflame-gcu400"
 
 # propose-tir emits the selected_tir_variants stage.
-_PROPOSE_TIR_STAGE = "selected_tir_variants"
+_PROPOSE_TIR_STAGE = "fuse-regions"
 
 
 def _bf16_matmul_module() -> fm.IRModule:
@@ -71,7 +71,7 @@ def test_enflame_capability_roundtrip_and_limits():
 
 def test_enflame_bf16_matmul_reaches_propose_tir():
     module = Compiler(CompileOptions(target=TARGET_NAME)).compile(
-        _bf16_matmul_module(), stop_after="propose-tir"
+        _bf16_matmul_module(), stop_after="fuse-regions"
     ).module
 
     assert module.stage == _PROPOSE_TIR_STAGE

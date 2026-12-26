@@ -43,7 +43,7 @@ def graph(*, tokens=1, hc=4, hidden=4096, splits=64, lanes=(8, ), grid=True, col
                 parameters.append(sentinel)
             self.function("main", parameters, outputs)
 
-    return Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    return Graph(dialect="distributed", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": placement.to_data()}}).build(), placement
 
 

@@ -41,7 +41,7 @@ def test_vector_element_broadcast_uses_source_lane_coordinates(tmp_path, shape, 
         metadata = {"auto_distribution": {"placement": placement.to_data()}}
     module = replace(
         primitive_module(fm.get_definition("tensors.broadcast_to"), (typ, ), shape=target, output_lanes=output_lanes),
-        stage="frozen_constants", metadata=metadata)
+        stage="distribute", metadata=metadata)
     compiled = Compiler().compile(module).module
     runtime = load(write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),
                    device="cuda:0")

@@ -18,7 +18,7 @@ import pytest
 
 
 def _block_fp8_module():
-    builder = fm.IRBuilder(dialect="high_level", stage="frozen_constants")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     lhs = builder.var("lhs", fm.tensor_type("bfloat16", (1, 128)), id="lhs")
     weight = builder.weight(
         "weight",
@@ -59,7 +59,7 @@ def test_target_injected_model_owns_variant_availability_geometry_and_default():
     )
     target = NvidiaSm90Target(triton_implementation_model=model)
 
-    proposed = target.propose_tir(_block_fp8_module())
+    proposed = target.tir_selection_policy.propose(_block_fp8_module(), target)
     point = next(value for value in proposed.selection_points if value.id == "tir.output")
 
     assert tuple(value.id for value in point.candidates) == ("tir.block_fp8.simt", )
@@ -79,11 +79,13 @@ def test_selected_tir_records_and_revalidates_the_concrete_implementation_model(
         name="same-machine-new-implementation-table",
     )
     with pytest.raises(IRVerificationError, match="implementation-model snapshot differs"):
-        NvidiaSm90Target(triton_implementation_model=changed).verify(selected)
+        NvidiaSm90Target(triton_implementation_model=changed).verify_ir(selected)
 
 
 def test_selected_tir_records_and_revalidates_target_owned_package_plan():
-    selected = Compiler().compile(_block_fp8_module(), stop_after="lower-tir").module
+    selected = Compiler().compile(
+        _block_fp8_module(), stop_after="schedule-kernels", expose_candidates=False,
+    ).module
     package_plan = dict(selected.metadata["codegen_package_plan"])
 
     assert package_plan["schema"] == "flagmega.triton-package-plan/v1"
@@ -104,7 +106,7 @@ def test_selected_tir_records_and_revalidates_target_owned_package_plan():
         },
     )
     with pytest.raises(IRVerificationError, match="package plan differs"):
-        NvidiaSm90Target().verify(tampered)
+        NvidiaSm90Target().verify_ir(tampered)
 
 
 def test_sm90_package_grid_excludes_chip_and_node_axes():
@@ -143,7 +145,7 @@ def test_sm90_package_grid_excludes_chip_and_node_axes():
 
 
 def test_generic_provider_enumerates_target_contract_without_knowing_candidate_id():
-    builder = fm.IRBuilder(dialect="high_level", stage="frozen_constants")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     lhs = builder.var("lhs", fm.tensor_type("bfloat16", (1, 128)), id="lhs")
     rhs = builder.weight(
         "rhs",
@@ -178,7 +180,8 @@ def test_generic_provider_enumerates_target_contract_without_knowing_candidate_i
         name="unit-renamed-catalog",
     )
 
-    proposed = NvidiaSm90Target(triton_implementation_model=model).propose_tir(module)
+    target = NvidiaSm90Target(triton_implementation_model=model)
+    proposed = target.tir_selection_policy.propose(module, target)
     point = next(value for value in proposed.selection_points if value.id == "tir.output")
 
     assert tuple(candidate.id for candidate in point.candidates) == ("machine.linear.alpha", )

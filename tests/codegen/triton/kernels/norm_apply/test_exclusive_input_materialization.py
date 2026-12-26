@@ -67,7 +67,7 @@ def exclusive_norm_module(lanes):
             self.function("main", (x, w, scale, bias), (result, ))
 
     return Compiler().compile(
-        Graph(dialect="distributed", stage="frozen_constants", entry="main",
+        Graph(dialect="distributed", stage="distribute", entry="main",
               metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()).module
 
 

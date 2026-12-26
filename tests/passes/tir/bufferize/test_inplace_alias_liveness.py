@@ -8,7 +8,7 @@ from flagmega.dialects.ftt.ops.add_norm_stats import AddNormStats
 
 def _module_with_live_root_behind_a_dead_view():
     tensor = fm.tensor_type("bfloat16", (1, 16))
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     lhs = builder.var("lhs", tensor, id="lhs")
     rhs = builder.var("rhs", tensor, id="rhs")
     increment = builder.var("increment", tensor, id="increment")
@@ -52,7 +52,7 @@ def test_sat_allocator_keeps_live_root_and_destructive_candidate_disjoint():
 
 def _module_with_live_forwarded_tuple_field():
     tensor = fm.tensor_type("bfloat16", (1, 16))
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     lhs = builder.var("lhs", tensor, id="lhs")
     rhs = builder.var("rhs", tensor, id="rhs")
     projection = builder.var("projection", tensor, id="projection")

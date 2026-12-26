@@ -88,7 +88,7 @@ def _graph(lanes, use_mean, rotary, swap, external_stats, independent_v, *, toke
             query = fm.F.distributed.boxing(query, query.type.tensor)
             self.function("main", tuple(inputs), (query, fm.F.tensors.get_item(result, 1)))
 
-    return Graph(dialect="high_level", stage="distributed", entry="main",
+    return Graph(dialect="high_level", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": mesh.to_data()}}).build(), config
 
 

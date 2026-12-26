@@ -29,7 +29,7 @@ def test_offline_requantized_weights_reach_real_gpu_consumer(tmp_path, variant, 
     }
     checkpoint = MemoryCheckpoint({}, infos, weights)
     compiler = Compiler()
-    proposed = compiler.compile(Requantized(project=True, scale_division=mode).build(), stop_after="propose-tir").module
+    proposed = compiler.compile(Requantized(project=True, scale_division=mode).build(), stop_after="fuse-regions").module
     assert not any(node.op in {"tensors.transform_weight_storage", "tensors.pack"} for node in proposed.nodes)
     assert any(node.op == "tensors.transform_weight_storage"
                for recipe in proposed.constant_recipes

@@ -20,12 +20,12 @@ def _projection(n, k):
         transpose_b=True,
         output_data_type="float32",
     )
-    return replace(graph, stage="decomposed")
+    return replace(graph, stage="rewrite-graph")
 
 
 def test_ascend_split_n_candidates_and_default():
     compiler = Compiler(CompileOptions(target="ascend-910"))
-    proposed = compiler.compile(_projection(256, 2048), stop_after="propose-tir").module
+    proposed = compiler.compile(_projection(256, 2048), stop_after="fuse-regions").module
     point, = proposed.selection_points
     tiles = set(product((4, 8, 16), (256, 512)))
     assert {candidate.id for candidate in point.candidates} == {
@@ -45,7 +45,7 @@ def test_ascend_split_n_candidates_and_default():
 def test_ascend_split_n_renders_vector_offsets_and_tails(tmp_path, block):
     n, k, tile = 23, 263, 8
     compiler = Compiler(CompileOptions(target="ascend-910"))
-    proposed = compiler.compile(_projection(n, k), stop_after="propose-tir").module
+    proposed = compiler.compile(_projection(n, k), stop_after="fuse-regions").module
     point, = proposed.selection_points
     candidate = f"tir.dense_matmul.ascend_split_n_gemv_tn{tile}_bk{block}"
     module = compiler.compile(apply_plan(proposed, override_plan(proposed, [(point.id, candidate)]))).module

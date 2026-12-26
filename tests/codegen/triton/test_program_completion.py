@@ -48,7 +48,7 @@ def compile_peer_programs(mesh=None):
 
     compiler = compiler_for_target(Target(), CompileOptions(placement=mesh))
     return compiler.compile(
-        Graph(dialect="distributed", stage="frozen_constants", entry="main",
+        Graph(dialect="distributed", stage="distribute", entry="main",
               metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()).module
 
 

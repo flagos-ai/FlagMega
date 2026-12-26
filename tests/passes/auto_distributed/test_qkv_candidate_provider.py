@@ -6,7 +6,7 @@ from dataclasses import replace
 from flagmega import ir as fm
 from flagmega.passes.distributed import DistributedCandidateContext
 from flagmega.passes.distributed.providers.registry import PackedQKVParallelLinearCandidateProvider
-from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
+from flagmega.targets.core.split_candidates import PyFttDistributedSplitCandidateProvider
 
 
 def _compute_cost_model():
@@ -24,7 +24,7 @@ def _compute_cost_model():
 class PackedQKVModule(fm.Module):
 
     def __init__(self):
-        super().__init__(dialect="high_level", stage="packed", entry="main")
+        super().__init__(dialect="high_level", stage="plan-layout", entry="main")
 
     def forward(self):
         value = self.input("value", fm.tensor_type("bfloat16", (1, 2048)))

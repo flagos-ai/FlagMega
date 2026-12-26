@@ -16,7 +16,7 @@ class QKVRoPERegion(fm.Module):
     def __init__(self, *, extra_query_user: bool = False, wide: bool = False, rotary_dim=None):
         super().__init__(
             dialect="high_level",
-            stage="normalization_decomposed",
+            stage="refine-buckets",
             entry="main",
         )
         self.extra_query_user = extra_query_user

@@ -17,7 +17,7 @@ def attention_module(config):
     class Attention(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="distributed", entry="main",
+            super().__init__(dialect="high_level", stage="distribute", entry="main",
                              metadata={"auto_distribution": {"placement": fm.Placement((8, 16), "yx", "bb").to_data()}})
 
         def forward(self):

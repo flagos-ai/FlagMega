@@ -9,7 +9,7 @@ from flagmega import ir as fm
 
 @pytest.mark.parametrize("source,target", [("float32", "bfloat16"), ("bfloat16", "float32"), ("float32", "float32")])
 def test_reusable_function_norm_result_alias_requires_compatible_dtype(source, target):
-    b = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    b = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     value_type = fm.tensor_type(source, (1, 64))
     x = b.var("x", value_type, id="x")
     stats = b.var("stats", fm.tensor_type("float32", (1, 1, 1)), id="stats")

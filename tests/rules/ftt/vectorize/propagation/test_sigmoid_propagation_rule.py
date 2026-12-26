@@ -28,7 +28,7 @@ def test_sigmoid_propagates_without_changing_fp32_compute_and_output_rounding(dt
             result = sigmoid if unpack else fm.F.tensors.pack(sigmoid, (8, ), axes=(1, ))
             self.function("main", (value, ), (result, ))
 
-    original = Graph(dialect="ftt", stage="packed", entry="main").build()
+    original = Graph(dialect="ftt", stage="plan-layout", entry="main").build()
     rewritten = DataflowRewriter(propagation_rules()).rewrite(original)
     assert any(n.op == "math.vectorized_unary" and n.attrs["unary_op"] == "sigmoid" for n in rewritten.nodes)
     value = torch.linspace(-30, 30, 64).to(getattr(torch, dtype)).reshape((2, 4, 8) if unpack else (2, 32))

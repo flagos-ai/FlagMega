@@ -99,7 +99,7 @@ def test_private_reduction_then_narrow_consumer_publishes_only_current_values(tm
             self.function("main", (x, ), (result, ))
 
     module = Compiler().compile(
-        Graph(dialect="distributed", stage="frozen_constants", entry="main",
+        Graph(dialect="distributed", stage="distribute", entry="main",
               metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()).module
     assert fm.verify_buffer_plan(module).buffer_map["allreduce"].storage == "block_local_data"
     runtime = load(write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),

@@ -176,7 +176,7 @@ def test_preactivated_nvfp4_uses_multirow_tiles(family, inputs, output, expected
     from flagmega.abi.programs.routed_experts import routed_launch as _launch
 
     inputs = {**inputs, "ids": (1, 8), "expert_offsets": (40, 256, 2), "stage_base": (8 * 1736704,)}
-    grid, constants = _launch(family, {"layer_id": 0, "preactivated": True}, inputs, output, {"vectorized": True})
+    grid, constants = _launch(family, {"layer_id": 0, "preactivated": True}, inputs, output, {"plan-layout": True})
     assert grid == expected
     assert constants["BLOCK_K"] == block_k
 

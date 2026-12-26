@@ -168,7 +168,7 @@ def _cooperative_graph(family, result_name):
             sentinel = self.input("sentinel", fm.tensor_type("float32", (128, )), id="sentinel")
             self.function("main", (value, *operands, sentinel), (output, fm.F.math.add(sentinel, sentinel)))
 
-    return Graph(dialect="nn", stage="frozen_constants", entry="main").build()
+    return Graph(dialect="nn", stage="distribute", entry="main").build()
 
 
 @pytest.mark.parametrize("family", ["block_fp8", "matmul_glu"])

@@ -5,7 +5,7 @@ from flagmega.ir import DType, IRBuilder, make_buffer_plan, tensor_type
 
 
 def _two_call_module():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     value_type = tensor_type(DType.BFLOAT16, [1, 128])
 
     parameter = builder.var("parameter", value_type, id="callee_parameter")
@@ -43,7 +43,7 @@ def test_function_buffer_abi_maps_formals_results_and_sat_call_frames():
 
 
 def test_optional_callee_alias_preserves_a_nonwritable_entry_input():
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     value_type = tensor_type(DType.BFLOAT16, [1, 128])
     parameter = builder.var("parameter", value_type, id="callee_parameter")
     result = builder.call("math.add", [parameter, parameter], value_type, id="callee_result")

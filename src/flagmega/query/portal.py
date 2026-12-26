@@ -23,7 +23,7 @@ _RELEASE_SCHEMA = "flagmega.flagrelease-index/v1"
 _STATUS = {"source_only": "Build from Source", "available": "FlagRelease Prebuilt"}
 _VENDOR_ROLES = ("target", "target-pass", "microkernel", "template", "hal", "runtime-kernel", "cuda-asset")
 _EXTENSION_NAMES = {
-    "Target", "CodegenBackend", "DeviceHal", "TargetPipelineExtension", "CompilerHost", "RuntimeHost",
+    "TargetPlugin", "CodegenBackend", "DeviceHal", "TargetExtensionRegistry", "CompilerHost", "RuntimeHost",
     "BaseCallGraphRuntime",
 }
 _ID = re.compile(r"[a-z0-9][a-z0-9._-]*")

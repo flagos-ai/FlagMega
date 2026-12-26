@@ -74,7 +74,7 @@ def graph(*, export_mid=True, packed=False):
                 out = fm.F.math.matmul(mid, b, transpose_b=True, name="second")
             self.function("main", (x, a, b), (mid, out) if export_mid else (out, ))
 
-    return Graph(dialect="nn", stage="frozen_constants", entry="main").build()
+    return Graph(dialect="nn", stage="distribute", entry="main").build()
 
 
 def compile_programs(*, export_mid=True, packed=False, dependencies=None, launch_pdl=None):

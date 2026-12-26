@@ -36,7 +36,7 @@ class Projection(fm.Module):
     ):
         super().__init__(
             dialect="high_level",
-            stage="distributed" if mesh else "imported",
+            stage="distribute" if mesh else "imported",
             entry="main",
             metadata={"auto_distribution": {"placement": mesh.to_data()}} if mesh else {},
         )

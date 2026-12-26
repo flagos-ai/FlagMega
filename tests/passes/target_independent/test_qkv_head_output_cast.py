@@ -26,6 +26,6 @@ def test_head_match_preserves_normalization_output_rounding(source, target):
             rope = fm.F.nn.rope(norm, cos, sin, name="rope")
             self.function("main", (x, scale, bias, cos, sin), (rope, ))
 
-    module = Graph(dialect="high_level", stage="decomposed", entry="main").build()
+    module = Graph(dialect="high_level", stage="rewrite-graph", entry="main").build()
     match = try_match_root(module.node_map["rope"], qkv_head_pattern("q"), module)
     assert match is None or qkv_head_from_match(match, "q") is None

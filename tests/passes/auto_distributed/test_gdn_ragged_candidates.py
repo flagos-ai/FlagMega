@@ -10,7 +10,7 @@ from flagmega.passes.distributed.providers.registry import (
     GdnConvolutionCandidateProvider,
     GdnRecurrentCandidateProvider,
 )
-from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
+from flagmega.targets.core.split_candidates import PyFttDistributedSplitCandidateProvider
 from .test_candidate_provider import _provider_module
 
 

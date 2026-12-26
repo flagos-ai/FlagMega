@@ -16,7 +16,7 @@ class Fp8Consumers(fm.Module):
 
     def __init__(self, *, packed_weights=True, lanes=(8, ), output_lanes=(), scalar_users=False, mixed_users=False,
                  large=False, n=40, k=128, dtype="bfloat16", quantization="dynamic_fp8", weight_dtype=None):
-        super().__init__(dialect="high_level", stage="packed", entry="main")
+        super().__init__(dialect="high_level", stage="plan-layout", entry="main")
         self.packed_weights, self.lanes, self.output_lanes = packed_weights, lanes, output_lanes
         self.scalar_users, self.mixed_users, self.large = scalar_users, mixed_users, large
         self.n, self.k, self.dtype = n, k, dtype

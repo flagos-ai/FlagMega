@@ -35,9 +35,9 @@ def test_packed_projection_only_accepts_its_declared_contract(source, output, pa
                 })
             self.function("main", (x, w), (y, ))
 
-    module = Graph(dialect="ftt", stage="frozen_constants", entry="main",
+    module = Graph(dialect="ftt", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(p for p in proposed.selection_points if p.owner == "projection")
     identities = {c.id for c in point.candidates}
     assert ("tir.dense_matmul.packed_k_major_mma" in identities) == (source == output == "bfloat16" and not partitioned)

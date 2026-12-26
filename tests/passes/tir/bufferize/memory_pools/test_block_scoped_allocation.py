@@ -13,7 +13,7 @@ def test_block_scoped_workspace_allocates_one_compact_local_component_per_scope(
         (fm.SBP.broadcast(), fm.SBP.split_contiguous((0, ), 8)),
         placement,
     )
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", value_type, id="source")
     temporary = builder.call("test.unary", (source, ), value_type, id="temporary")
     output = builder.call("test.unary", (temporary, ), value_type, id="output")
@@ -39,7 +39,7 @@ def test_workspace_pool_identity_is_target_declared_not_hard_coded():
         replace(space, name="data") if space.name == "workspace" else space for space in generic.memory_spaces)
     options = BufferizationOptions(spaces, workspace="data")
     value_type = fm.tensor_type("float32", (16, ))
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", value_type, id="source")
     temporary = builder.call("test.unary", (source, ), value_type, id="temporary")
     output = builder.call("test.unary", (temporary, ), value_type, id="output")
@@ -50,7 +50,7 @@ def test_workspace_pool_identity_is_target_declared_not_hard_coded():
     descriptor = plan.buffer_map["temporary"]
     buffered = replace(
         module,
-        stage="allocated_tir",
+        stage="bufferize",
         dialect="bufferized_tir",
         metadata={**module.metadata, "buffer_plan": plan.to_data()},
     )

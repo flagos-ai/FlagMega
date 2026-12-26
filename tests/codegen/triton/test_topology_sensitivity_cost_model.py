@@ -21,7 +21,7 @@ TOPOLOGIES = (RTX_5060TI_36SM, H20_SXM_78SM, H800_SXM_132SM)
 @pytest.mark.parametrize("topology", TOPOLOGIES)
 def test_l2_residency_changes_large_projection_cost(topology):
     compiler = compiler_for_target(NvidiaSm90Target(topology=topology))
-    module = compiler.compile(_projection(4352, 2304), stop_after="propose-tir").module
+    module = compiler.compile(_projection(4352, 2304), stop_after="fuse-regions").module
     point = next(point for point in module.selection_points if point.id == "tir.projection")
     context = CostContext(module, compiler.target, module.node_map[point.owner], point.candidates)
     implementation = context.target.triton_implementation_model.implementation("tir.block_fp8.simt")
@@ -40,7 +40,7 @@ def test_topology_changes_tile_costs_and_attention_coverage():
     for topology in TOPOLOGIES:
         compiler = compiler_for_target(NvidiaSm90Target(topology=topology))
         module = compiler.compile(_projection(2048, 4096, metadata={"execution_mesh": (1,)}),
-                                  stop_after="propose-tir").module
+                                  stop_after="fuse-regions").module
         point = next(point for point in module.selection_points if point.id == "tir.projection")
         context = CostContext(module, compiler.target, module.node_map[point.owner], point.candidates)
         model = context.target.triton_implementation_model

@@ -79,7 +79,7 @@ def compile_fork_join(*, common_prefix=False):
             )
 
     compiler = compiler_for_target(Target())
-    return compiler.compile(Graph(dialect="nn", stage="frozen_constants", entry="main").build()).module
+    return compiler.compile(Graph(dialect="nn", stage="distribute", entry="main").build()).module
 
 
 def test_fork_join_replans_storage_of_serially_dead_branch_temporaries(tmp_path):

@@ -36,7 +36,7 @@ def consumers(large=False):
                 outputs.append(padding)
             self.function("main", (x, *weights), outputs)
 
-    return Graph(dialect="high_level", stage="packed", entry="main").build()
+    return Graph(dialect="high_level", stage="plan-layout", entry="main").build()
 
 
 @pytest.mark.parametrize("large", [False, True])

@@ -147,7 +147,7 @@ def test_user_tensor_names_cannot_shadow_runtime_handles(tmp_path, names):
             self.function('main', (x, y), (result, ))
 
     module = Compiler().compile(
-        Graph(dialect='distributed', stage='frozen_constants', entry='main',
+        Graph(dialect='distributed', stage='distribute', entry='main',
               metadata={'auto_distribution': {'placement': mesh.to_data()}}).build()).module
     package = render_triton_package(module, tmp_path)
     signature = package['signature_arguments']

@@ -9,8 +9,8 @@ target_zero_wave = "Wave-6"
 [budgets]
 max_op_definitions = 231
 max_nn_op_definitions = 137
-max_stages = 55
-max_target_methods = 51
+max_stages = 12
+max_target_methods = 8
 max_jinja_templates = 665
 
 [exemptions."arch/abi-and-core-purity"]
@@ -187,7 +187,6 @@ files = [
 [exemptions."budget/file-and-dir-size"]
 "src/flagmega/analyze/facts.py" = 512
 "src/flagmega/analyze/ttgir.py" = 622
-"src/flagmega/cli.py" = 1431
 "src/flagmega/codegen/cpp/expressions.py" = 593
 "src/flagmega/codegen/cpp/ftt/include/ftt/arch/cpu/primitive_ops.h" = 1222
 "src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon" = 30491
@@ -326,4 +325,3 @@ files = [
 "src/flagmega/optimize/render/workspace.py" = 850
 "src/flagmega/optimize/state.py" = 2476
 "src/flagmega/optimize/task.py" = 594
-"src/flagmega/stages.py" = 829

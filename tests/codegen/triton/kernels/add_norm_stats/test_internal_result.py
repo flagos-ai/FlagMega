@@ -64,7 +64,7 @@ def test_stats_publishes_internal_results(tmp_path, private_residual, dtype, var
     module = compiler.compile(
         Graph(
             dialect="distributed",
-            stage="frozen_constants",
+            stage="distribute",
             entry="main",
             metadata={"auto_distribution": {"placement": placement.to_data()}},
         ).build()).module

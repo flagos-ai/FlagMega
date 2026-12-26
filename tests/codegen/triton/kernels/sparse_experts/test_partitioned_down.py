@@ -142,7 +142,7 @@ def test_partition_and_hidden_owners_index_global_scale_tables(tmp_path, packed,
             result = fm.F.distributed.boxing(result, result.type.tensor)
             self.function("main", tuple(inputs.values()), (result, ))
 
-    module = DistributedProjection(dialect="nn", stage="frozen_constants", entry="main",
+    module = DistributedProjection(dialect="nn", stage="distribute", entry="main",
                                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     values = operands(graph)
     values["router_expert_ids"] = torch.tensor(((0, 1), (2, 0)), dtype=torch.int32)

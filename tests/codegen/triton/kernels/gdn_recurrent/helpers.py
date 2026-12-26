@@ -45,7 +45,7 @@ def execute_recurrent(tmp_path, torch, config, attrs, types, values, *, local_z=
                 output = fm.F.distributed.force_boxing(output, output.type.tensor)
             self.function("main", parameters, (output, inputs["state"]))
 
-    module = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     namespace = {}
     exec(fm.module_source(module), namespace)

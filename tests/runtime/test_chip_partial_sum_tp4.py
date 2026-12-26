@@ -53,7 +53,7 @@ def test_partial_sum_publishes_each_device_before_collective(tmp_path, dtype, la
 
     try:
         module = Compiler().compile(
-            Graph(dialect="distributed", stage="frozen_constants", entry="main",
+            Graph(dialect="distributed", stage="distribute", entry="main",
                   metadata={"auto_distribution": {"placement": placement.to_data()}}).build()).module
         buffer = fm.verify_buffer_plan(module).buffer_map["partial"]
         assert buffer.distributed_storage_kind == fm.DistributedBufferStorageKind.COMPACT_PER_CHIP

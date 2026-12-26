@@ -10,7 +10,7 @@ from flagmega.abi.programs.kernel_dispatch import selected_kernel_nodes
 from flagmega.contracts.target import ImplementationCatalog
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir import IRModule, ProducerConsumerRegion, kernel_dispatch_of
-from flagmega.targets.ftt.options import FttTargetOptions
+from flagmega.targets.core.options import FttTargetOptions
 from flagmega.targets.nvidia.package import sm90_codegen_package_plan
 from flagmega.targets.nvidia.verification import (
     _implementation_mismatches,
@@ -63,6 +63,9 @@ def verify_sm90_module(
             )
 
     tir_stages = {
+        "lower-tir",
+        "schedule-kernels",
+        "bufferize",
         "selected_tir",
         "canonicalized_tir",
         "aligned_tir",
@@ -102,6 +105,10 @@ def verify_sm90_module(
         package_is_required = module.stage in {
             "packaged_tir", "memory_placed_tir", "allocated_tir", "scheduled_tir", "synchronized_tir", "bufferized_tir"
         }
+        schedule_final = (
+            module.stage == "schedule-kernels" and "pending_macro_selection" not in module.metadata
+        )
+        package_is_required |= schedule_final or module.stage == "bufferize"
         package_is_legacy_available = (
             module.stage == "selected_tir"
             and all(dispatch.microkernel is not None for dispatch in dispatches)
@@ -160,7 +167,7 @@ def verify_sm90_module(
                 )
         _verify_sm90_primitive_contracts(module, implementation_model, capability)
 
-        if module.stage == "allocated_tir" and module.execution_functions:
+        if module.stage in {"allocated_tir", "bufferize"} and module.execution_functions:
             raise IRVerificationError(
                 "Execution functions were materialized before their TIR pass.",
                 stage=module.stage,
@@ -240,6 +247,9 @@ def _verify_sm90_primitive_contracts(module, implementation_model, capability):
             "synchronized_tir",
             "bufferized_tir",
         }
+        require_microkernel |= module.stage == "bufferize" or (
+            module.stage == "schedule-kernels" and "pending_macro_selection" not in module.metadata
+        )
         if dispatch.microkernel is None and not require_microkernel:
             continue
         if dispatch.microkernel is None:

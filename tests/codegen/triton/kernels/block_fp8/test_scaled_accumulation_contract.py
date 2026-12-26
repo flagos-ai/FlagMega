@@ -54,7 +54,7 @@ def _compile(tmp_path, glu, mode):
             identity else value for value in base.implementations),
     )
     compiler = compiler_for_target(NvidiaSm90Target(triton_implementation_model=catalog), compiler.options)
-    proposed = compiler.compile(Projection(glu).build(), stop_after="propose-tir").module
+    proposed = compiler.compile(Projection(glu).build(), stop_after="fuse-regions").module
     choices = [(point.id, identity) for point in proposed.selection_points if any(candidate.id == identity
                                                                                   for candidate in point.candidates)]
     assert choices

@@ -98,9 +98,7 @@ def compile_mesh_fork():
 
     class Target(NvidiaSm90Target):
 
-        def select_microkernels(self, module):
-            module = super().select_microkernels(module)
-            kernels = selected_kernel_nodes(module)
+        def plan_execution_programs(self, module, kernels):
             module = replace(
                 module, metadata={
                     **module.metadata, 'launch_contract':

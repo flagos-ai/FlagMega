@@ -10,7 +10,7 @@ from flagmega.targets import NvidiaSm90Target
 
 
 def test_distinct_weight_transforms_share_type_analysis_not_graph_identity(monkeypatch):
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     tensor = fm.tensor_type("bfloat16", (256, 256))
     outputs = []
     for name in ("first", "second"):

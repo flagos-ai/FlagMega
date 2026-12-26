@@ -13,7 +13,7 @@ from .test_memory_synchronization import _workspace_options
 
 
 def call_graph(*, collective, nested=False, unrelated=False):
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     tensor = fm.tensor_type("float32", (1, 64))
     distributed = fm.DistributedType(tensor, (fm.SBP.broadcast(), fm.SBP.split_contiguous((0, 1))),
                                      fm.Placement((2, 4), "yx", "bb"))

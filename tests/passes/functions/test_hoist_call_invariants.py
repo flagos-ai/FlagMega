@@ -13,7 +13,7 @@ from flagmega.passes.functions import function_nodes
 
 
 def module(*, same=True, calls=2, export_source=False):
-    b = fm.IRBuilder(dialect="high_level", stage="decomposed")
+    b = fm.IRBuilder(dialect="high_level", stage="rewrite-graph")
     f32 = fm.tensor_type("float32", (8, ))
     bf16 = fm.tensor_type("bfloat16", (8, ))
     a = b.var("a", f32, id="a")

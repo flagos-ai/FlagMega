@@ -36,7 +36,7 @@ def compile_alias_results(*, program_dag, view_first):
     compiler = compiler_for_target(Target())
     return compiler.compile(result_alias_graph(
         dialect="ftt",
-        stage="frozen_constants",
+        stage="distribute",
         view_first=view_first,
     )).module
 

@@ -5,7 +5,7 @@ from flagmega import ir as fm
 
 
 def _chained_ref_update_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     cache_type = fm.tensor_type("bfloat16", (2, 8))
     length_type = fm.tensor_type("int32", (1, ))
     state_type = fm.RefType(

@@ -12,7 +12,7 @@ def module(*, export_source=False, dynamic=False, distributed=False, nested=Fals
         placement = fm.Placement((2, 2), "yx", "bb")
         narrow = fm.DistributedType(narrow, (fm.SBP.split_contiguous((0, 1)), ), placement)
         wide = fm.DistributedType(wide, (fm.SBP.split_contiguous((0, 1)), ), placement)
-    builder = fm.IRBuilder(dialect="nn", stage="fused_norm")
+    builder = fm.IRBuilder(dialect="nn", stage="distribute")
     weights = [
         builder.weight(f"weight{i}", narrow, source="memory", key=f"weight{i}", id=f"weight{i}",
                        metadata={"rdata_group": {"name": "unit.weights", "index": i, "count": 2}}) for i in range(2)

@@ -30,7 +30,7 @@ def _select_fp16_codes(bench, directory, source):
                   "--stop-after", "lower-tir", "--json")
     lowered = directory / "lowered/ir/final.py"
     bench.command(directory / "verify-lowered.json", *cli, "verify", lowered,
-                  "--expect-stage", "selected_tir", "--expect-dialect", "semantic_tir", "--json")
+                  "--expect-stage", "lower-tir", "--expect-dialect", "semantic_tir", "--json")
     module = ir.load_module(lowered)
     ops = {"nn.swiglu_block_scaled_matmul", "nn.gated_residual_inject"}
     functions = (
@@ -57,8 +57,8 @@ def test_shared_expert_planar_layout_and_npugraph(tmp_path, bench, n, d, layout)
     if layout == "tiled_transposed_f16_codes":
         source = _select_fp16_codes(bench, tmp_path, source)
         bench.command(tmp_path / "verify-fp16.json", *cli, "verify", source,
-                      "--expect-stage", "selected_tir", "--expect-dialect", "semantic_tir", "--json")
-        artifact = bench.compile_artifact(build, cli, source, checkpoint, stage="selected_tir")
+                      "--expect-stage", "lower-tir", "--expect-dialect", "semantic_tir", "--json")
+        artifact = bench.compile_artifact(build, cli, source, checkpoint, stage="lower-tir")
     else:
         artifact = bench.compile_artifact(build, cli, source, checkpoint)
     module = ir.load_module(artifact / "ir/final.py")

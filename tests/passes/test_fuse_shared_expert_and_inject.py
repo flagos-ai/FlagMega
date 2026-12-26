@@ -13,7 +13,7 @@ from flagmega.ir.schemas.execution_mesh import ExecutionMesh, node_execution_mes
 from flagmega.passes.distributed.search.independent_task_domain import apply_independent_task_domains
 from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
 from flagmega.selection import apply_plan, override_plan
-from flagmega.stages import _prepare_distribution
+from flagmega.passes.core.macro_graph import prepare_distribution as _prepare_distribution
 from flagmega.targets import NvidiaSm90Target
 from tests.codegen.triton.kernels.block_fp8.test_dequantized_runtime import _require_sm90, _run
 
@@ -81,7 +81,7 @@ def _layer(encoding, *, scaled=False, matmul=False, expanded_silu=False, router=
             self.function("main", tuple(inputs), (output,))
 
     metadata = {"shape_bucket_binding": {"role": "speculative_verify"}, "speculative_state_abi": 1} if verify else {}
-    return Layer(dialect="high_level", stage="decomposed", entry="main", metadata=metadata).build()
+    return Layer(dialect="high_level", stage="rewrite-graph", entry="main", metadata=metadata).build()
 
 
 def test_verify_fuses_batched_residual_without_reassociating_gate_projection():
@@ -152,8 +152,8 @@ def test_verify_emits_one_gated_residual_launch(tmp_path):
         if fuse:
             boundary = tmp_path / "fused_boundary"
             cli("compile", "--input", checkpoint, "--bucket", "verify", "--target", "nvidia-sm120",
-                "--placement", "x=1/b", "--stop-after", "fuse-shared-expert-and-inject", "--output", boundary)
-            cli("verify", boundary / "ir" / "final.py", "--expect-stage", "shared_expert_and_inject_fused",
+                "--placement", "x=1/b", "--stop-after", "rewrite-graph", "--output", boundary)
+            cli("verify", boundary / "ir" / "final.py", "--expect-stage", "rewrite-graph",
                 "--expect-dialect", "high_level")
         manifest = json.loads((artifact / "artifact.json").read_text())
         emitted.append(manifest["codegen"]["kernels"])
@@ -260,7 +260,7 @@ def test_generated_layer_matches_unfused_evaluator(tmp_path, encoding):
     values = _values(graph, encoding)
     expected, = TorchEvaluator(DictWeightResolver({})).run(graph, values)
     compiler = Compiler()
-    proposed = compiler.compile(fuse_shared_expert_and_inject(graph), stop_after="propose-tir").module
+    proposed = compiler.compile(fuse_shared_expert_and_inject(graph), stop_after="fuse-regions").module
     down = ("tir.block_fp8.iq4_xs_dp4a_pipelined_cs_t8w8" if encoding == "IQ4_XS"
             else "tir.block_fp8.q5_k_dp4a_v4_t8w4")
     selected = apply_plan(proposed, override_plan(proposed, (("tir.down", down),)))

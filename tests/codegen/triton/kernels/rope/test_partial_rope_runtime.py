@@ -45,7 +45,7 @@ def test_native_partial_rope_matches_prefix_math_and_copies_tail_bits(tmp_path, 
             output = op(value, cosine, sine, rotary_dim=rotary, name="output")
             self.function("main", (value, cosine, sine), (output, ))
 
-    module = Graph(dialect="ftt", stage="frozen_constants", entry="main", metadata=metadata).build()
+    module = Graph(dialect="ftt", stage="distribute", entry="main", metadata=metadata).build()
     compiled = Compiler().compile(module).module
     runtime = load(write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),
                    device="cuda:0")

@@ -33,7 +33,7 @@ def _graph(mode, exported=False):
                 root = fm.F.ftt.vectorized_cast(producer, fm.vector_type("float32", (2, 4)), (1, ), name="root")
             self.function("main", (x, ), (root, producer) if exported else (root, ))
 
-    module = Graph(dialect="high_level", stage="frozen_constants", entry="main").build()
+    module = Graph(dialect="high_level", stage="distribute", entry="main").build()
     points, records, nodes = [], [], []
     for node in module.nodes:
         candidate = f"distribution.{node.id}.materialized"

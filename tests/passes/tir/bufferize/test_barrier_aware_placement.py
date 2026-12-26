@@ -35,7 +35,7 @@ def _case(scope=MemorySharingScope.CHIP, intrinsic=False):
     placement = fm.Placement((2, 4), "yx", "bb")
     typ = fm.tensor_type("float32", (16, ))
     distributed = fm.DistributedType(typ, (fm.SBP.broadcast(), ), placement, fm.SBP.partial((0, 1)))
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", distributed, id="source")
     other = builder.var("other", typ, id="other")
     # This earlier non-overlapping working set fixes a 4096-byte minimum peak.

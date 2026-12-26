@@ -39,7 +39,7 @@ def _chip_local_weight_abi():
         ),
         _PLACEMENT,
     )
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     weight = builder.weight("weight", distributed, source="memory", key="weight", id="weight")
     builder.function("main", (), (weight, ))
     module = builder.build(entry="main")

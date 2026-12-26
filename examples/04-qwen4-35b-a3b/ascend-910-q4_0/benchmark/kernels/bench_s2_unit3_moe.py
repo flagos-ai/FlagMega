@@ -163,7 +163,7 @@ def compile_block(directory, *, baseline=False, dump_stages=False):
         verify_ir(source, "shared_expert_and_inject_fused", "high_level", directory)
         proposed = directory / "proposed"
         command([*cli, "resume", "--input", source, "--output", proposed,
-                 "--stop-after", "propose-tir", "--dump-stages", "none", *common], directory / "propose.json")
+                 "--stop-after", "fuse-regions", "--dump-stages", "none", *common], directory / "propose.json")
         candidates = proposed / "ir" / "final.py"
         verify_ir(candidates, "selected_tir_variants", "high_level", directory)
         command([*cli, "candidates", candidates, "--json"], directory / "candidates.json")

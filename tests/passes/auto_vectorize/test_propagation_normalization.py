@@ -35,7 +35,7 @@ def test_permute_propagation_normalizes_to_original_semantic_graph():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="decomposed", entry="main")
+            super().__init__(dialect="high_level", stage="rewrite-graph", entry="main")
 
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (2, 16)), id="value")
@@ -53,7 +53,7 @@ def test_pad_and_slice_propagation_normalize_to_original_semantic_graph():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="decomposed", entry="main")
+            super().__init__(dialect="high_level", stage="rewrite-graph", entry="main")
 
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (2, 16)), id="value")
@@ -70,7 +70,7 @@ def test_reshape_propagation_normalizes_to_original_semantic_graph():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="decomposed", entry="main")
+            super().__init__(dialect="high_level", stage="rewrite-graph", entry="main")
 
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (8, 128)), id="value")
@@ -86,7 +86,7 @@ def test_concat_propagation_normalizes_both_vectorized_inputs():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="decomposed", entry="main")
+            super().__init__(dialect="high_level", stage="rewrite-graph", entry="main")
 
         def forward(self):
             value_type = fm.tensor_type("bfloat16", (2, 16))

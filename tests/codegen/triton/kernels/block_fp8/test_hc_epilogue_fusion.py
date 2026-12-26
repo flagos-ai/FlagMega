@@ -91,7 +91,7 @@ def _hc_graph(encoding, inject, *, extra_reader=False, reuse_result=False):
             result_fields = f.tensors.get_items(invoke, *range(len(outputs))) if len(outputs) > 1 else (invoke,)
             self.function("main", operands, result_fields)
 
-    return HcBlock(dialect="high_level", stage="decomposed", entry="main").build()
+    return HcBlock(dialect="high_level", stage="rewrite-graph", entry="main").build()
 
 
 def _compile(encoding, inject, *, extra_reader=False, reuse_result=False, reuse_rows=False):
@@ -100,7 +100,7 @@ def _compile(encoding, inject, *, extra_reader=False, reuse_result=False, reuse_
         if encoding == "INT8" else None
     )
     compiler = Compiler(options)
-    proposed = compiler.compile(_hc_graph(encoding, inject, extra_reader=extra_reader, reuse_result=reuse_result), stop_after="propose-tir").module
+    proposed = compiler.compile(_hc_graph(encoding, inject, extra_reader=extra_reader, reuse_result=reuse_result), stop_after="fuse-regions").module
     if encoding == "INT8":
         candidate = "tir.block_fp8.sm120_int8_reuse" if reuse_rows else "tir.block_fp8.sm120_int8"
         choices = [(name, candidate) for name in ("tir.expand_streams", "tir.reduce_streams")]

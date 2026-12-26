@@ -299,9 +299,9 @@ def test_qwen4_cli_stops_and_resumes_with_host_staging(split_checkpoint, tmp_pat
         return report
 
     report = command("compile", "--model", shards[0], "--full-model",
-                     "--target", target, "--stop-after", "propose-distribution", "--output", stopped)
+                     "--target", target, "--stop-after", "distribute", "--output", stopped)
     boundary = report["module"]
-    assert boundary["stage"] == "distribution_candidates"
+    assert boundary["stage"] == "distribute"
     assert command("artifact", "verify", stopped)["artifact"]["rdata"] is None
     with stopped_ir.open("a", encoding="utf-8") as stream:
         stream.write("\n# Reviewed distribution candidates.\n")

@@ -59,7 +59,7 @@ def test_output_cast_preserves_input_rounding_and_uses_distinct_storage(tmp_path
             self.function("main", (x, scale, bias) if collective else (x, scale, bias, external_stats), (result, ))
 
     module = Compiler().compile(
-        Graph(dialect="distributed", stage="frozen_constants", entry="main",
+        Graph(dialect="distributed", stage="distribute", entry="main",
               metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()).module
     artifact = write_artifact(module, tmp_path / "norm", target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact, device="cuda:0")

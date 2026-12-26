@@ -115,7 +115,7 @@ def test_semantic_module_and_selected_dispatch_roundtrip_keep_distinct_order(tmp
             out = fm.F.ftt.packed_matmul(lhs, rhs, none, none, reduction_order=ORDER, output_data_type="bfloat16")
             self.function("main", (lhs, rhs), (out, ))
 
-    module = Module(dialect="ftt", stage="packed", entry="main").build()
+    module = Module(dialect="ftt", stage="plan-layout", entry="main").build()
     restored = fm.load_module(fm.emit_module(module, tmp_path / "split.py"))
     assert restored.semantic_hash == module.semantic_hash
     semantic = next(n for n in restored.nodes if n.op == "ftt.packed_matmul")
@@ -186,7 +186,7 @@ def _logical_weight_module():
     return Module(dialect="high_level", stage="imported", entry="main").build()
 
 
-@pytest.mark.parametrize("vectorized", [False, True])
+@pytest.mark.parametrize("plan-layout", [False, True])
 def test_normal_packing_preserves_order_on_both_scalar_and_vectorized_routes(tmp_path, vectorized):
     from flagmega.compiler import Compiler
     from flagmega.dialects.ftt.rules.promote_packing import FttPackingPolicy
@@ -194,7 +194,7 @@ def test_normal_packing_preserves_order_on_both_scalar_and_vectorized_routes(tmp
     module = _logical_weight_module()
     if vectorized:
         # CPU IR passes only; no executable/native compiler is invoked.
-        packed = Compiler().compile(module, stop_after="apply-packing").module
+        packed = Compiler().compile(module, stop_after="plan-layout", expose_candidates=False).module
         expected = "ftt.packed_matmul"
     else:
         target = NvidiaSm90Target()
@@ -211,14 +211,14 @@ def test_actual_distribution_provider_keeps_complete_k(packed):
     from flagmega.passes.distributed import DistributedCandidateContext
     from flagmega.passes.distributed.providers.registry import MatMulCandidateProvider
     from flagmega.passes.distributed.providers.matmul import PackedMatMulCandidateProvider
-    from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
+    from flagmega.targets.core.split_candidates import PyFttDistributedSplitCandidateProvider
     args = operands(packed=packed)
     definition = PackedMatMul if packed else MatMul
     prepared = definition.prepare(args, {"reduction_order": ORDER, **({} if packed else {"transpose_b": True})})
     compute = fm.Node("result", definition.op_name, tuple(n.id for n in args), prepared.result_type, prepared.effect,
                       prepared.attrs)
     nodes = tuple({n.id: n for n in (*args, compute)}.values())
-    module = fm.IRModule(dialect="ftt", stage="packed", nodes=nodes,
+    module = fm.IRModule(dialect="ftt", stage="plan-layout", nodes=nodes,
                          functions=(fm.Function("main", ("lhs", "rhs"), ("result", )), ), entry="main")
     context = DistributedCandidateContext(module, compute, fm.Placement((2, 2), "yx", "bb"),
                                           tuple((arg.type, ) for arg in args),

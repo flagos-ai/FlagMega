@@ -35,13 +35,13 @@ def test_qwen4_h800_tir_decisions_match_published_ir(tmp_path):
         "--input", str(published_ir),
         "--target", "nvidia-sm90",
         "--codegen-backend", "triton",
-        "--stop-after", "propose-tir",
+        "--stop-after", "fuse-regions",
         "--dump-stages", "none",
         "--output", str(proposal),
     )
     _flagmega(
         "verify", str(proposal_ir),
-        "--expect-stage", "selected_tir_variants",
+        "--expect-stage", "fuse-regions",
         "--expect-dialect", "high_level",
     )
     _flagmega(
@@ -53,6 +53,6 @@ def test_qwen4_h800_tir_decisions_match_published_ir(tmp_path):
     )
     _flagmega(
         "verify", str(selected_ir),
-        "--expect-stage", "selected_tir",
+        "--expect-stage", "lower-tir",
         "--expect-dialect", "semantic_tir",
     )

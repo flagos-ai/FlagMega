@@ -21,7 +21,7 @@ def _kernel_attrs(candidate: str) -> dict[str, object]:
 
 
 def _bufferized_nested_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))
 
     worker_input = builder.var("worker_input", value_type, id="worker_input")

@@ -64,7 +64,7 @@ class Checkpoint:
 
 
 def module(*, current=False, weight='w', literal=1.0, zero=0.0):
-    b = fm.IRBuilder(dialect='tir', stage='selected_tir')
+    b = fm.IRBuilder(dialect='tir', stage='lower-tir')
     prefix = 'new_' if current else 'old_'
     t = fm.tensor_type('float32', (16, ))
     v4 = fm.tensor_type(fm.VectorType(fm.DType.FLOAT32, (4, )), (4, ))
@@ -101,7 +101,7 @@ def module(*, current=False, weight='w', literal=1.0, zero=0.0):
 
 
 def _uint8_module():
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     tensor = fm.tensor_type("uint8", (16,))
     weight = builder.weight("weight", tensor, source="checkpoint", key="w", id="weight")
     literal = builder.call("builtin.splat_const", (), tensor, attrs={"value": 7}, id="literal")

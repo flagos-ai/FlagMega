@@ -69,31 +69,31 @@ def test_target_platform_resolution(graph, name, architecture):
 def test_stage_pipeline_and_dialects(graph):
     result = query_stage(graph, ROOT)
     stages = result["stages"]
-    assert len(stages) >= 46
-    assert stages[0]["name"] == "bind-shape-buckets"
+    assert len(stages) == 12
+    assert stages[0]["name"] == "canonicalize"
     assert [stage["order"] for stage in stages] == list(range(1, len(stages) + 1))
-    proposal = query_stage(graph, ROOT, "select-tir-variants")
-    assert proposal["name"] == "propose-tir" and proposal["selection_point"]
+    proposal = query_stage(graph, ROOT, "fuse-regions")
+    assert proposal["name"] == "fuse-regions" and proposal["selection_point"]
     assert proposal["passes"]
     lowered = query_stage(graph, ROOT, "lower-tir")
     assert (lowered["input_dialect"], lowered["output_dialect"]) == ("high_level", "semantic_tir")
     buffered = query_stage(graph, ROOT, "bufferize")
     assert (buffered["input_dialect"], buffered["output_dialect"]) == ("semantic_tir", "bufferized_tir")
     assert proposal["order"] < lowered["order"] < buffered["order"]
-    extension = query_stage(graph, ROOT, "form-dsa-attention")
+    extension = query_stage(graph, ROOT, "rewrite-graph")
     assert extension["target_registrations"] and extension["order"] < proposal["order"]
-    assert any(item["name"].endswith(".bufferize") for item in buffered["passes"])
+    assert any(item["name"] == "bufferize" for item in buffered["passes"])
 
 
 def test_stage_passes_exclude_annotations(graph):
     lowered = query_stage(graph, ROOT, "lower-tir")
-    assert any(item["name"].endswith(".lower_to_tir") for item in lowered["passes"])
+    assert any(item["name"] == "lower_tir" for item in lowered["passes"])
     schema_classes = {(module.path, cls.line) for module in graph.modules.values()
                       if module.domain in {"contracts", "ir", "errors"} for cls in module.classes}
     for stage in [lowered, *query_stage(graph, ROOT)["stages"]]:
         assert not [item for item in stage["passes"] if (item["path"], item["line"]) in schema_classes], stage["name"]
-    frozen = query_stage(graph, ROOT, "pre-distribution-freeze")
-    assert any(item["name"] == "verify_module" for item in frozen["passes"])
+    distribution = query_stage(graph, ROOT, "distribute")
+    assert any(item["name"] == "distribute" for item in distribution["passes"])
 
 
 def test_stage_helper_expansion_walks_executable_bodies():
@@ -112,7 +112,7 @@ async def helper(value: Argument = default) -> Result:
 def test_extension_base_classes_and_registrations(graph):
     entries = query_ext(graph, ROOT)["extensions"]
     assert {"CompilerHost", "RuntimeHost", "DeviceHal", "CodegenBackend",
-            "TargetPipelineExtension", "BaseCallGraphRuntime"}.issubset({entry["name"] for entry in entries})
+            "TargetExtensionRegistry", "BaseCallGraphRuntime"}.issubset({entry["name"] for entry in entries})
     backend = query_ext(graph, ROOT, "CodegenBackend")
     assert backend["is_protocol"]
     assert {row["name"] for row in backend["registrations"]} == {"CppCodegenBackend", "TritonCodegenBackend"}
@@ -127,11 +127,11 @@ def test_extension_base_classes_and_registrations(graph):
 
 def test_primary_extension_implementations_and_registrations(graph):
     entries = {item["name"]: item for item in query_ext(graph, ROOT)["extensions"]}
-    targets = entries["Target"]
+    targets = entries["TargetPlugin"]
     assert {row["name"] for row in targets["registrations"]} == {
         row["class"] for row in query_target(graph, ROOT)["targets"]
     }
-    assert {row["name"] for row in targets["implementations"]} >= {"FttTarget", "PyFttTarget"}
+    assert {row["name"] for row in targets["implementations"]} >= {"ConfiguredTarget"}
     expected = {
         "TargetMachine": {"NvidiaSm120Machine", "AmdGfx1201Machine"},
         "TargetCapability": {"Sm120Capability", "AmdCapability"},
@@ -148,10 +148,8 @@ def test_primary_extension_implementations_and_registrations(graph):
     assert {row["name"] for row in entries["TirSelectionPolicy"]["implementations"]} == {"TritonTirSelectionPolicy"}
     assert {row["name"] for row in entries["StageRegistryProtocol"]["implementations"]} == {"StageRegistry"}
     assert any(row["path"].endswith("providers/nn/norm.py") for row in entries["EvaluateProvider"]["registrations"])
-    pipeline = entries["TargetPipelineExtension"]["registrations"]
-    assert any(row["name"] == "PreTIRProposalPasses" for row in pipeline)
-    stage = query_stage(graph, ROOT, "form-dsa-attention")
-    assert any({**row, "stage": stage["name"]} in pipeline for row in stage["target_registrations"])
+    stage = query_stage(graph, ROOT, "rewrite-graph")
+    assert any(row["name"] == "FormDsaAttention" for row in stage["target_registrations"])
     for host, factory in (("CompilerHost", "default_compiler_host"), ("RuntimeHost", "default_runtime_host")):
         assert {row["name"] for row in entries[host]["registrations"]} == {f"{host}.create_default", factory}
 

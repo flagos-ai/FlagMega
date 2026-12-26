@@ -9,6 +9,7 @@ reference_device = "Snapdragon X Elite Hexagon"
 sources = ["https://www.qualcomm.com/content/dam/qcomm-martech/dm-assets/documents/Product-Brief-Snapdragon-X-Elite.pdf", "https://docs.ailia.ai/en/soc/"]
 features = ["hvx", "hmx_w8a8"]
 quant_encodings = ["int4_gs32", "q4_0", "q8_0"]
+disabled_graph_rewrites = ["parallel_ple"]
 
 [compute]
 name = "hvx"

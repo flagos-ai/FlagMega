@@ -122,7 +122,7 @@ def test_partial_owner_raw_uses_only_its_mesh_axis_group():
     )
     producer = _kernel("producer", partial, fm.MemoryEffect.READ)
     consumer = _kernel("consumer", partial, fm.MemoryEffect.READ.across_partial_owners())
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", partial, id="source")
     produced = builder.call(
         "tir.call",
@@ -166,7 +166,7 @@ def test_partial_owner_visibility_follows_the_reduction_group(axes, scope):
     )
     producer = _kernel("producer", partial, fm.MemoryEffect.READ)
     consumer = _kernel("consumer", partial, fm.MemoryEffect.READ.across_partial_owners())
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", partial, id="source")
     produced = builder.call("tir.call", (source, ), partial, id="produced", attrs={"callee": producer.name})
     consumed = builder.call("tir.call", (produced, ), partial, id="consumed", attrs={"callee": consumer.name})
@@ -194,7 +194,7 @@ def test_chip_barrier_retains_a_writer_needed_by_a_later_peer_read(producer_scop
                        output_effect=fm.MemoryEffect(fm.MemoryAccessMode.WRITE, producer_scope))
     local = _kernel("local", value_type, fm.MemoryEffect(fm.MemoryAccessMode.READ, fm.MemoryAccessScope.CHIP))
     remote = _kernel("remote", value_type, fm.MemoryEffect(fm.MemoryAccessMode.READ, fm.MemoryAccessScope.DEVICE))
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", value_type, id="source")
     produced = builder.call("tir.call", (source, ), value_type, id="produced", attrs={"callee": producer.name})
     local_result = builder.call("tir.call", (produced, ), value_type, id="local_result", attrs={"callee": local.name})
@@ -227,7 +227,7 @@ def test_synchronized_local_kernel_does_not_widen_partial_owner_hazard():
         fm.MemoryEffect.READ.across_partial_owners(),
         requires=("cooperative_grid", "grid_sync"),
     )
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", partial, id="source")
     produced = builder.call(
         "tir.call",
@@ -273,7 +273,7 @@ def test_sat_reuse_keeps_both_war_and_waw_pending_after_a_block_barrier():
         placement,
     )
     scalar_type = fm.tensor_type("float32", ())
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", reader_type, id="source")
     resident = builder.call("tir.kernel", (source, ), reader_type, id="resident")
     observed = builder.call("tir.kernel", (resident, ), scalar_type, id="observed")
@@ -315,7 +315,7 @@ def test_vector_reinterpret_prefix_coarsening_uses_removed_axis_group():
     )
     producer = _typed_kernel("vector_producer", fine, fine)
     consumer = _typed_kernel("coarse_consumer", coarse, coarse)
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", fine, id="source")
     produced = builder.call("tir.call", (source, ), fine, id="produced", attrs={"callee": producer.name})
     unpacked = builder.call(
@@ -371,7 +371,7 @@ def test_vector_reinterpret_equivalent_split_does_not_widen_axis_group():
     )
     producer = _typed_kernel("vector_split_producer", vector_split, vector_split)
     consumer = _typed_kernel("scalar_split_consumer", scalar_split, scalar_split)
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", vector_split, id="source")
     produced = builder.call("tir.call", (source, ), vector_split, id="produced", attrs={"callee": producer.name})
     unpacked = builder.call(
@@ -416,7 +416,7 @@ def test_full_physical_axis_group_is_canonicalized_to_full_grid():
         partial,
         fm.MemoryEffect.READ.across_partial_owners(),
     )
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", partial, id="source")
     produced = builder.call(
         "tir.call",

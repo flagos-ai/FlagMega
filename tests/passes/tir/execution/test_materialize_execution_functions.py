@@ -132,7 +132,7 @@ def test_verifier_rejects_agent_schedule_that_moves_consumer_before_producer():
 
 
 def test_materialization_preserves_effect_resource_order_without_data_edge():
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))
     source = builder.var("source", value_type, id="source")
     writer = builder.call(
@@ -157,7 +157,7 @@ def test_materialization_preserves_effect_resource_order_without_data_edge():
     bound = bind_prim_function_buffers(selected, plan=plan)
     allocated = replace(
         bound,
-        stage="allocated_tir",
+        stage="bufferize",
         dialect="bufferized_tir",
         metadata={**bound.metadata, "buffer_plan": plan.to_data()},
     )
@@ -194,7 +194,7 @@ def _as_legacy_v5_buffer_plan(data):
 
 
 def _scheduled_nested_module_with_a_nonempty_callee_pool():
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))
     worker_input = builder.var("worker_input", value_type, id="worker_input")
     temporary = builder.call(
@@ -231,7 +231,7 @@ def _scheduled_nested_module_with_a_nonempty_callee_pool():
     bound = bind_prim_function_buffers(selected, plan=plan)
     allocated = replace(
         bound,
-        stage="allocated_tir",
+        stage="bufferize",
         dialect="bufferized_tir",
         metadata={**bound.metadata, "buffer_plan": plan.to_data()},
     )

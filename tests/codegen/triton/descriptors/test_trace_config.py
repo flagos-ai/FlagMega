@@ -185,7 +185,7 @@ def test_site_hash_collision_is_an_error(monkeypatch):
 
 def test_refresh_cannot_silently_drop_diagnostic_configuration(monkeypatch, tmp_path):
     import importlib
-    artifact = importlib.import_module('flagmega.artifacts.module')
+    artifact = importlib.import_module('flagmega.artifacts.metadata.refresh')
     from flagmega.errors import ArtifactError
     manifest = {
         'status': 'executable', 'codegen_backend': 'triton', 'flagmega_artifact_version': artifact.ARTIFACT_VERSION,

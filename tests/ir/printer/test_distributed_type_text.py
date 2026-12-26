@@ -6,7 +6,7 @@ from flagmega.ir.serde.printer import il_source
 
 
 def _sharded_view_module(tensor_type: fm.TensorType, distributed_type: fm.DistributedType):
-    builder = fm.IRBuilder(dialect="high_level", stage="distributed")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     value = builder.var("value", tensor_type, id="value")
     shard = builder.call(
         "distributed.sharded_view",

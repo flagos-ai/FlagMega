@@ -36,7 +36,7 @@ def qkv_module(*, escaped=False, shared=False):
                 outputs.append(qkv)
             self.function("main", (x, *w), outputs)
 
-    return Graph(dialect="high_level", stage="distributed", entry="main").build()
+    return Graph(dialect="high_level", stage="distribute", entry="main").build()
 
 
 def test_private_qkv_tuple_promotes_all_partial_fields_and_preserves_result_abi(tmp_path):

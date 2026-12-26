@@ -61,7 +61,7 @@ def distributed_module(*, tokens, hc, hidden, splits, output_lanes, placement, *
             outputs.append(fm.F.distributed.force_boxing(fm.F.math.add(local, local), sentinel_type))
             self.function("main", (*inputs, sentinel), outputs)
 
-    return Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    return Graph(dialect="distributed", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
 
 
@@ -134,7 +134,7 @@ def test_cooperative_complete_stage_matches_the_original_bitwise(tmp_path, token
     # Test the selected kernel at an explicit physical topology. The general
     # high-level attention-decomposition stage requires a nontrivial block
     # axis even when this graph contains no attention operation.
-    graph = replace(graph, dialect="distributed", stage="frozen_constants",
+    graph = replace(graph, dialect="distributed", stage="distribute",
                     metadata={**graph.metadata, "auto_distribution": {"placement": placement.to_data()}})
     baseline_compiler = Compiler(CompileOptions(placement=placement))
     target = baseline_compiler.target

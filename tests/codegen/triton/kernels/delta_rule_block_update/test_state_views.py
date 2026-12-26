@@ -59,7 +59,7 @@ def _reusable_state_graph(head_axes, private_result=False):
                                        effect=fm.effect("read_write", "delta_rule_state"), name="second")
             self.function("main", entry, (second, entry[5]))
 
-    return Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    return Graph(dialect="distributed", stage="distribute", entry="main",
                  metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
 
 

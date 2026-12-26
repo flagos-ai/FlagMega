@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 
+from tests.compiler_host import align_tir
 from flagmega.codegen.triton.microkernels import (
     PagedAttentionSplitMicroKernelProvider,
     default_triton_microkernel_registry,
@@ -41,7 +42,7 @@ def test_gated_tile_follows_fixed_scalar_capacity_without_changing_sbp(capacity,
     from flagmega.codegen.triton.microkernels.core import TIRMicroKernelContext
     compiler = Compiler()
     original = fuse_attention_gate(graph(distributed=True, lanes=lanes, dimension=capacity))
-    module = compiler.compile(original, stop_after="plan-tir-alignments").module
+    module = align_tir(compiler, original)
     function = next(function for function in module.kernel_definitions
                     if function.dispatch.semantic_op == "ftt.paged_attention_gated_combine")
     context = TIRMicroKernelContext(module, function, function.dispatch, compiler.target.triton_implementation_model)

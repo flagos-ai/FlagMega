@@ -17,7 +17,7 @@ def _distributed_view_module():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="distributed", entry="main")
+            super().__init__(dialect="high_level", stage="distribute", entry="main")
 
         def forward(self):
             source = self.input("source", tensor, id="source")

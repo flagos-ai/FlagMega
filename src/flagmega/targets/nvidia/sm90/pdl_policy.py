@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from flagmega.ir.schemas.decode_geometry import is_exact_single_token
 from flagmega.passes.distributed.search.independent_task_domain import lower_ordinary_decode
-from flagmega.targets.ftt.triton_policies import FttExecutionDomainPolicy
+from flagmega.targets.core.graph_policies import FttExecutionDomainPolicy
 
 
 def supports_sm90_pdl_ordinary_decode(module, target) -> bool:

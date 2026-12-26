@@ -38,7 +38,7 @@ def _projection(k, precision="ggml_q8_1_ds4"):
 @pytest.mark.parametrize(("suffix", "tile", "warps"), GEOMETRIES)
 def test_q5_k_warp_geometry(tmp_path, k, suffix, tile, warps):
     compiler = Compiler()
-    proposed = compiler.compile(_projection(k), stop_after="propose-tir").module
+    proposed = compiler.compile(_projection(k), stop_after="fuse-regions").module
     candidate = CANDIDATE + suffix
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
     assert point.default_candidate.startswith("tir.block_fp8.q5_k_dp4a_v4")
@@ -58,7 +58,7 @@ def test_q5_k_warp_geometry(tmp_path, k, suffix, tile, warps):
 
 @pytest.mark.parametrize(("k", "precision"), [(256, "ggml_q8_1_ds4"), (512, "ggml_q8_1_fp32")])
 def test_q5_k_warp_requires_k512_ds4(k, precision):
-    proposed = Compiler().compile(_projection(k, precision), stop_after="propose-tir").module
+    proposed = Compiler().compile(_projection(k, precision), stop_after="fuse-regions").module
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
     assert not any(choice.id.startswith(CANDIDATE) for choice in point.candidates)
 

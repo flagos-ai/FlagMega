@@ -48,7 +48,7 @@ def test_argmax_partition_tail_ties_infinities_and_nan(tmp_path, hierarchy, poli
     module = Compiler().compile(
         Graph(
             dialect="distributed",
-            stage="frozen_constants",
+            stage="distribute",
             entry="main",
             metadata={"auto_distribution": {"placement": placement.to_data()}},
         ).build()).module

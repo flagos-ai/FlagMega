@@ -21,7 +21,7 @@ def _walk(statement):
 @pytest.mark.parametrize('trips', [0, 1, 3])
 def test_mixed_loop_has_a_scoped_program_plan_before_allocation(trips, kind, tmp_path):
     source = mixed_loop(trips, kind)
-    module = Compiler().compile(source, stop_after='finalize-tir-package').module
+    module = Compiler().compile(source, stop_after='schedule-kernels', expose_candidates=False).module
     execution = module.metadata['kernel_program_execution']
     assert execution['schema'] == 'flagmega.structured-program-execution/v1'
     functions = {f['function']: f['steps'] for f in execution['functions']}
@@ -39,7 +39,7 @@ def test_mixed_loop_has_a_scoped_program_plan_before_allocation(trips, kind, tmp
 
 
 def test_two_loops_share_program_definitions_and_keep_their_own_invocations():
-    module = Compiler().compile(mixed_loop(1, second_stop=2), stop_after='finalize-tir-package').module
+    module = Compiler().compile(mixed_loop(1, second_stop=2), stop_after='schedule-kernels', expose_candidates=False).module
     functions = {f['function']: f['steps'] for f in module.metadata['kernel_program_execution']['functions']}
     assert [s['call'] for s in functions['main']] == ['loop', 'other_loop']
     assert [s['stop'] for s in functions['main']] == [1, 2]
@@ -51,7 +51,7 @@ def test_two_loops_share_program_definitions_and_keep_their_own_invocations():
 @pytest.mark.parametrize('case', ['loop', 'calls'])
 def test_module_mesh_is_an_inherited_starting_point_for_mixed_loop_edits(case):
     source = replace(mixed_loop(1) if case == 'loop' else mixed_calls_module(), metadata={'execution_mesh': (8, 16)})
-    module = Compiler().compile(source, stop_after='finalize-tir-package').module
+    module = Compiler().compile(source, stop_after='schedule-kernels', expose_candidates=False).module
     assert module.metadata['kernel_program_execution']['functions'][0]['steps'][0]['kind'] == ('loop' if case == 'loop'
                                                                                                else 'call')
 
@@ -185,7 +185,7 @@ def test_dynamic_module_default_remains_dynamic_and_never_fuses():
         second = fm.F.math.add(first, y, name='second')
     b.function('main', (x, y), (second, ))
     source = replace(b.build(entry='main'), metadata={'execution_mesh': '*'})
-    module = Compiler().compile(source, stop_after='finalize-tir-package').module
+    module = Compiler().compile(source, stop_after='schedule-kernels', expose_candidates=False).module
     programs = module.metadata['kernel_program_partition']
     assert len(programs) == 2
     assert all(p['execution_mesh']['kind'] == 'dynamic' and len(p['calls']) == 1 and 'launch_recipe' in p
@@ -198,7 +198,7 @@ def test_scoped_dynamic_program_keeps_its_own_warp_and_register_request():
         source, nodes=tuple(
             replace(n, metadata={**n.metadata, 'kernel_num_warps': 2, 'kernel_maxnreg': 64}) if n.id == 'dynamic' else n
             for n in source.nodes))
-    module = Compiler().compile(source, stop_after='finalize-tir-package').module
+    module = Compiler().compile(source, stop_after='schedule-kernels', expose_candidates=False).module
     dynamic, = (p for p in module.metadata['kernel_program_partition'] if p['execution_mesh']['kind'] == 'dynamic')
     assert dynamic['num_warps'] == 2 and dynamic['maxnreg'] == 64
     assert dynamic['function'] == 'body' and len(dynamic['calls']) == 1
@@ -207,7 +207,7 @@ def test_scoped_dynamic_program_keeps_its_own_warp_and_register_request():
 @pytest.mark.parametrize('corrupt', ['bounds', 'order', 'scope', 'omission'])
 def test_scoped_execution_plan_rejects_an_edit_that_disagrees_with_typed_ir(corrupt):
     from flagmega.errors import IRVerificationError
-    module = Compiler().compile(mixed_loop(1, second_stop=2), stop_after='finalize-tir-package').module
+    module = Compiler().compile(mixed_loop(1, second_stop=2), stop_after='schedule-kernels', expose_candidates=False).module
     from flagmega.abi.package.package_plan import plain_package_value
     execution = plain_package_value(module.metadata['kernel_program_execution'])
     programs = plain_package_value(module.metadata['kernel_program_partition'])

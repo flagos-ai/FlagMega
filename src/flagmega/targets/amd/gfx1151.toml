@@ -9,6 +9,7 @@ reference_device = "Ryzen AI Max+ 395 Radeon 8060S"
 sources = ["https://rocm.docs.amd.com/en/latest/reference/gpu-specs.html", "https://www.amd.com/es/products/processors/laptop/ryzen/ai-300-series/amd-ryzen-ai-max-plus-395.html"]
 features = ["bf16_mma", "dp4a"]
 quant_encodings = ["q4_0", "q6_k", "iq4_xs", "q8_0", "q8_1", "block_fp8"]
+disabled_graph_rewrites = ["interleaved_projection", "rms_norm_rope"]
 
 [compute]
 name = "cu"

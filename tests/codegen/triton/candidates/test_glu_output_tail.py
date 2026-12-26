@@ -31,12 +31,12 @@ def _projection(local_n, k=2048, *, cyclic=False, plain=False):
             "selected_vector_axes": (1, ),
             "selected_vector_lanes": (8, ),
         })
-    return fm.IRModule(dialect="distributed", stage="distributed", nodes=(lhs, gate, up, result), functions=(),
+    return fm.IRModule(dialect="distributed", stage="distribute", nodes=(lhs, gate, up, result), functions=(),
                        entry="main")
 
 
 def _candidates(module, model=None):
-    proposed = NvidiaSm90Target(triton_implementation_model=model).propose_tir(module)
+    proposed = NvidiaSm90Target(triton_implementation_model=model).tir_selection_policy.propose(module, NvidiaSm90Target(triton_implementation_model=model))
     return {value.id for point in proposed.selection_points if point.owner == "result" for value in point.candidates}
 
 
