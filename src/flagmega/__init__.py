@@ -5,6 +5,17 @@
 from flagmega._version import __version__
 
 
+def _bootstrap_builtin_package_conventions() -> None:
+    """Preserve the native backend's pre-split import during its migration."""
+    import sys
+
+    from flagmega.codegen import host_policy
+    from flagmega.codegen.legacy_package import register_builtin_package_conventions
+
+    sys.modules["flagmega.abi.native.cpu_policy"] = host_policy
+    register_builtin_package_conventions()
+
+
 def _load_source_package_services():
     from flagmega.codegen.triton.programs.source_services import builtin_source_services
 
@@ -200,3 +211,6 @@ def _lower_native_program(module, function, request):
 from flagmega.contracts.codegen import register_native_program_lowerer as _register_native_program_lowerer
 
 _register_native_program_lowerer(_lower_native_program)
+
+
+_bootstrap_builtin_package_conventions()

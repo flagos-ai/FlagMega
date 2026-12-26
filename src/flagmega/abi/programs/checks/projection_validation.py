@@ -5,6 +5,7 @@
 from math import prod
 
 from flagmega.abi.package.package_plan import plain_package_value
+from flagmega.abi.package.provider import launch_policy, phase_role
 from flagmega.abi.programs.prefill_projection import (
     HC8_TILE,
     HC8_VERIFY_SPLITS,
@@ -23,13 +24,6 @@ from flagmega.abi.programs.prefill_projection import (
     q6_k_prefill_tile,
     q6_k_unpack_tasks,
 )
-from flagmega.abi.programs.validation import (
-    _STRUCTURED_GPU_PLATFORM,
-    CHUNKED_WY,
-    PAGED_FLASH,
-    PHASED_MMA,
-    PREPARED_PREFILL,
-)
 from flagmega.errors import ArtifactError
 from flagmega.ir import ceil_div
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
@@ -40,20 +34,20 @@ from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def _is_prefill_cache_update(request, selected, platform):
-    if platform != _STRUCTURED_GPU_PLATFORM or len(request["calls"]) != 1:
+    if not launch_policy(platform).projected_phases or len(request["calls"]) != 1:
         return False
     params = selected.get(request["calls"][0], {})
     return (
-        params.get("variant") == PREPARED_PREFILL
+        phase_role(params) == "prepared_prefill"
         and params.get("family") in ("update_paged_attention_kv_cache", "update_paged_attention_kv_cache_pair")
     )
 
 
 def _block_unpack_geometry(request, selected, platform):
-    if platform != _STRUCTURED_GPU_PLATFORM or len(request["calls"]) != 1:
+    if not launch_policy(platform).projected_phases or len(request["calls"]) != 1:
         return None
     params = selected.get(request["calls"][0], {})
-    warps = {"prefill_mma": 8, PHASED_MMA: 8, "hc8_mma": 4}.get(params.get("variant"))
+    warps = {"prefill_mma": 8, "phased_mma": 8, "hc8_mma": 4}.get(phase_role(params) or params.get("variant"))
     if params.get("family") == "block_fp8" and warps is not None and params.get("unpack_tasks"):
         return params, warps
     return None
@@ -75,7 +69,7 @@ def _verify_phased_projection(raw, index, request, phase_count, module, params, 
 
     call, = request["calls"]
     node = module.node_map[call]
-    q6 = params["variant"] in ("prefill_mma", PHASED_MMA)
+    q6 = params["variant"] == "prefill_mma" or phase_role(params) == "phased_mma"
     legacy_tasks = params["unpack_tasks"]
     dispatch = kernel_dispatch_for_call(module, node)
     value = tensor_of(module.node_map[node.inputs[0]].type)
@@ -271,10 +265,10 @@ def _verify_hc8_pre_mix(
 
 
 def _wy_parameters(request, selected, platform):
-    if platform != _STRUCTURED_GPU_PLATFORM or len(request["calls"]) != 1:
+    if not launch_policy(platform).projected_phases or len(request["calls"]) != 1:
         return None
     params = selected.get(request["calls"][0], {})
-    return params if params.get("variant") == CHUNKED_WY and params.get("wy_chunk_recipe") else None
+    return params if phase_role(params) == "chunked_wy" and params.get("wy_chunk_recipe") else None
 
 
 def _verify_chunked_wy(raw, index, request, phase_count, params, verified_end):
@@ -351,10 +345,10 @@ def _verify_prefill_cache_update(raw, index, request, phase_count, module=None):
 
 
 def _is_paged_flash_union(request, selected, platform, module):
-    if platform != _STRUCTURED_GPU_PLATFORM or len(request["calls"]) != 1:
+    if not launch_policy(platform).projected_phases or len(request["calls"]) != 1:
         return False
     params = selected.get(request["calls"][0], {})
-    if params.get("family") != "dsa_paged_attention" or params.get("variant") != PAGED_FLASH:
+    if params.get("family") != "dsa_paged_attention" or phase_role(params) != "paged_flash":
         return False
     from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 

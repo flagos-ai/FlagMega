@@ -751,7 +751,7 @@ def test_an_executable_artifact_without_codegen_is_not_accepted(
 def test_multi_bucket_v3_verify_artifact_requires_codegen_per_bucket(tmp_path, monkeypatch) -> None:
     import types
 
-    from flagmega.optimize import cli as opt_cli
+    from flagmega.optimize.commands import common
 
     def fake_run(payload):
         return lambda *args, **kwargs: types.SimpleNamespace(
@@ -759,7 +759,7 @@ def test_multi_bucket_v3_verify_artifact_requires_codegen_per_bucket(tmp_path, m
         )
 
     monkeypatch.setattr(
-        opt_cli.subprocess,
+        common.subprocess,
         "run",
         fake_run({
             "ok": True,
@@ -771,11 +771,11 @@ def test_multi_bucket_v3_verify_artifact_requires_codegen_per_bucket(tmp_path, m
             },
         }),
     )
-    receipt = opt_cli._verify_artifact(tmp_path, 30.0)
+    receipt = common._verify_artifact(tmp_path, 30.0)
     assert receipt["ok"] is True and receipt["codegen"] is True
 
     monkeypatch.setattr(
-        opt_cli.subprocess,
+        common.subprocess,
         "run",
         fake_run({
             "ok": True,
@@ -787,7 +787,7 @@ def test_multi_bucket_v3_verify_artifact_requires_codegen_per_bucket(tmp_path, m
             },
         }),
     )
-    receipt = opt_cli._verify_artifact(tmp_path, 30.0)
+    receipt = common._verify_artifact(tmp_path, 30.0)
     assert receipt["ok"] is True and receipt["codegen"] is False
 
 

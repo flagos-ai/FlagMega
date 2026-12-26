@@ -69,7 +69,7 @@ def _copy_source_bytes(pool, source, source_offset, destination, count):
             source.narrow(0, source_offset + begin, size), non_blocking=False)
 
 def byte_addresses(program, shape, maps, start, count):
-    """Bounded CPU reference for the same byte-address map used on CUDA."""
+    """Resolve source operands and byte offsets for a bounded output interval."""
     import numpy as np
     local = np.arange(start, start + count, dtype=np.int64)
     flat = np.zeros(count, dtype=np.int64)

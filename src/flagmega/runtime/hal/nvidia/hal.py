@@ -88,8 +88,9 @@ class NvidiaDeviceHal(BaseDeviceHal):
         from flagmega.abi.formats.iq4_xs_q8_1 import warp_row
         warp_row_calls = {call["call"]: call for call in planned_calls
                           if call.get("variant") in warp_row.VARIANTS}
-        from flagmega.abi.memory.residency_contracts import MLP_DOWN_ALL_VARIANTS
-        down_calls = {call["call"] for call in planned_calls if call.get("variant") in MLP_DOWN_ALL_VARIANTS}
+        from flagmega.abi.formats.iq4_xs_q8_1.contract import projection_pipeline_variants
+        down_variants = projection_pipeline_variants()
+        down_calls = {call["call"] for call in planned_calls if call.get("variant") in down_variants}
         return v2_calls, wpr_calls, warp_row_calls, down_calls
 
     def _program_residency(self, module, target, spec, grid, contract, context):

@@ -5,6 +5,7 @@
 from collections import Counter
 
 from flagmega.abi.package.package_plan import plain_package_value
+from flagmega.abi.package.provider import fixed_projection_geometry, launch_policy, phase_role
 from flagmega.abi.programs.prefill_projection import (
     pooled_prefill_split_score,
     pooled_verify_rank_geometry,
@@ -23,12 +24,6 @@ from flagmega.abi.programs.routed_experts import (
     compact_grouped_grids,
     compact_grouped_streams,
     compact_register_limit,
-)
-from flagmega.abi.programs.validation import (
-    _STRUCTURED_GPU_PLATFORM,
-    LEGACY_PREFILL_ARCH,
-    PAGED_FLASH,
-    PREPARED_PREFILL,
 )
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.ir import ceil_div
@@ -96,7 +91,7 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
             params = selected.get(calls[0], {})
             hc8_m8 = params.get("hc8_verify_m8")
             if phase_count == 1:
-                if hc8_m8 or (params.get("verify_query_rows") and params.get("variant") == PAGED_FLASH):
+                if hc8_m8 or (params.get("verify_query_rows") and phase_role(params) == "paged_flash"):
                     request = {**request, "num_warps": 8}
                 elif params.get("verify_q8_input_k"):
                     request = {**request, "num_warps": 8 if params.get("verify_q8_output") is not None else 4}
@@ -127,7 +122,7 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
                 )
             else:
                 request = matches[0]
-                if (codegen.get("target_architecture") == LEGACY_PREFILL_ARCH and len(calls) == 1
+                if (fixed_projection_geometry(codegen.get("target_architecture")) and len(calls) == 1
                         and selected.get(calls[0], {}).get("family") == "slice" and phase_count == 1):
                     tuned = prefill_slice_recipe(request.get("launch_recipe"))
                     if tuned and plain_package_value(spec.get("launch_recipe")) == tuned.to_data():
@@ -195,7 +190,7 @@ def _verify_compact_grouped(raw, index, request, phase_count, parameters, *, ret
 
 
 def _is_pooled_qsa_indexer(request, selected, platform, module):
-    if platform != _STRUCTURED_GPU_PLATFORM or len(request["calls"]) != 1:
+    if not launch_policy(platform).projected_phases or len(request["calls"]) != 1:
         return False
     params = selected.get(request["calls"][0], {})
     if params.get("family") != "qsa_indexer":
@@ -232,7 +227,7 @@ def _verify_pooled_qsa_indexer(raw, index, request, phase_count, module, selecte
     node = module.node_map[call]
     config = paged_attention_state_config_from_type(module.node_map[node.inputs[1]].type)
     parent = request["symbol"]
-    if params.get("variant") == PREPARED_PREFILL:
+    if phase_role(params) == "prepared_prefill":
         tokens = tensor_of(module.node_map[node.inputs[0]].type).shape[0]
         max_tokens = tokens.maximum
         strip = min(max_tokens, 512)

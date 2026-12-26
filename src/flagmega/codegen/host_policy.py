@@ -1,25 +1,25 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""CPU execution-policy contract shared by the target, codegen and runtime.
-
-The cpu-worker/v1 team size and the int8 weight contract are part of the native
-ABI, not a codegen backend detail: the target declares them, the renderer bakes
-them into the artifact manifest, and the runtime validates them at load. They
-live here so all three layers can depend on one definition.
-"""
+"""Read the versioned native host manifest and its build provenance."""
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 from collections.abc import Mapping
 
-from flagmega.weight_quantization import INT8_WEIGHT_QUANTIZATION
+from flagmega.abi.native.host_worker_policy import (
+    HOST_EXECUTION_POLICY,
+    HOST_WORKER_EXECUTION_POLICY,
+    default_host_worker_count,
+    validate_host_execution_policy,
+)
+from flagmega.abi.native.host_worker_policy import codegen_content_sha256 as codegen_content_sha256
+from flagmega.abi.native.host_worker_policy import (
+    validate_weight_quantization_contract as _validate_weight_quantization_contract,
+)
 
-CPU_EXECUTION_POLICY = "emulated-grid/v1"
+CPU_EXECUTION_POLICY = HOST_EXECUTION_POLICY
 CPU_WORKER_EXECUTION_POLICY = "cpu-worker/v1"
-CPU_MAX_WORKER_COUNT = 1024
 
 # The compiler family, contraction flag and BF16 dot path are part of the
 # numerical contract baked into the artifact, so the verification lives here
@@ -56,60 +56,20 @@ def default_cpu_worker_count() -> int:
         count = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
         count = os.cpu_count() or 1
-    return max(1, min(count, CPU_MAX_WORKER_COUNT))
+    return default_host_worker_count(count)
 
 
-def validate_cpu_execution_policy(
-    policy: str, worker_count: int | None
-) -> tuple[str, int]:
+def validate_cpu_execution_policy(policy, worker_count):
+    normalized = HOST_WORKER_EXECUTION_POLICY if policy == CPU_WORKER_EXECUTION_POLICY else policy
     if policy not in {CPU_EXECUTION_POLICY, CPU_WORKER_EXECUTION_POLICY}:
         raise ValueError(f"Unsupported CPU execution policy {policy!r}.")
-    if policy == CPU_EXECUTION_POLICY:
-        if worker_count not in (None, 0):
-            raise ValueError("worker_count requires execution_policy='cpu-worker/v1'.")
-        return policy, 0
-    if worker_count is None:
-        worker_count = 1
-    if type(worker_count) is not int or not 1 <= worker_count <= CPU_MAX_WORKER_COUNT:
-        raise ValueError(
-            f"worker_count must be an integer between 1 and {CPU_MAX_WORKER_COUNT}."
-        )
-    return policy, worker_count
+    _, count = validate_host_execution_policy(normalized, worker_count)
+    return policy, count
 
 
-def validate_weight_quantization_contract(
-    quantization: object, policy: str
-) -> str | None:
-    """Return the declared weight quantization, checked against the policy."""
-
-    if quantization in (None, "bf16"):
-        return None
-    if quantization != INT8_WEIGHT_QUANTIZATION:
-        raise ValueError(f"Unsupported weight quantization {quantization!r}.")
-    if policy != CPU_WORKER_EXECUTION_POLICY:
-        raise ValueError("int8 weights require the cpu-worker/v1 execution policy.")
-    return INT8_WEIGHT_QUANTIZATION
-
-
-def codegen_content_sha256(codegen: Mapping[str, object]) -> str:
-    stable = {
-        key: value for key, value in codegen.items()
-        if key != "codegen_content_sha256"
-    }
-    provenance = codegen.get("build_provenance")
-    if isinstance(provenance, Mapping):
-        stable["build_provenance"] = {
-            key: value for key, value in provenance.items()
-            if key not in {
-                "started_UTC", "completed_UTC", "stdout", "stderr",
-                "actual_exit_code",
-            }
-        }
-    encoded = json.dumps(
-        stable, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-        allow_nan=False,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+def validate_weight_quantization_contract(quantization, policy):
+    normalized = HOST_WORKER_EXECUTION_POLICY if policy == CPU_WORKER_EXECUTION_POLICY else policy
+    return _validate_weight_quantization_contract(quantization, normalized)
 
 
 def verify_cpp_codegen_content(codegen: Mapping[str, object], *, target: str) -> None:

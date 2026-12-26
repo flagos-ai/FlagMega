@@ -297,9 +297,9 @@ _RESERVED_ARGUMENT_PATTERN = re.compile(r"shard_coord[0-9]+|ftt_[a-z0-9_]*")
 
 
 def _reserved_argument_name(value: str) -> bool:
-    from flagmega.abi.package.runtime_binding import _WHOLE_HEAD_VARIANTS
+    from flagmega.abi.package.provider import provider_reserved_arguments
 
-    return (value in _RESERVED_ARGUMENT_NAMES or value in _WHOLE_HEAD_VARIANTS
+    return (value in _RESERVED_ARGUMENT_NAMES or value in provider_reserved_arguments()
             or _RESERVED_ARGUMENT_PATTERN.fullmatch(value) is not None)
 
 

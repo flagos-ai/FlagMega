@@ -7,7 +7,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from flagmega.abi.native.cpu_policy import CPU_EXECUTION_POLICY, CPU_WORKER_EXECUTION_POLICY
+from flagmega.codegen.host_policy import CPU_EXECUTION_POLICY, CPU_WORKER_EXECUTION_POLICY
 from flagmega.hosting.commands.options import (
     _bucket_options,
     _codegen_option,

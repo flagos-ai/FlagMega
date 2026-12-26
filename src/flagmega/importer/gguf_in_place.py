@@ -24,7 +24,6 @@ _RAW_SCALAR = {"F32": 4, "F16": 2, "I32": 4, "I64": 8}
 # These GGUFs store the norm weights their graph uses; the other hybrid models store weight + 1.
 _PLAIN_NORM_MODELS = frozenset({"qwen3", "minicpm5_moe", "qwen4_moe"})
 
-
 class InPlaceGGUFCheckpoint(GGUFCheckpoint):
     """A GGUF referenced by absolute path, byte range and SHA-256 instead of copied."""
 

@@ -13,14 +13,15 @@ headers and the `platform == "cpu"` branch of the call-graph entry template).
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from flagmega.abi.native.cpu_policy import (
-    CPU_WORKER_EXECUTION_POLICY,
-    DEFAULT_CPU_EXECUTION_POLICY,
-    default_cpu_worker_count,
-    validate_cpu_execution_policy,
+from flagmega.abi.native.host_worker_policy import (
+    HOST_EXECUTION_POLICY,
+    HOST_WORKER_EXECUTION_POLICY,
+    default_host_worker_count,
+    validate_host_execution_policy,
 )
 from flagmega.errors import CodegenError, IRSchemaError, IRVerificationError
 from flagmega.ir import Placement
@@ -32,6 +33,25 @@ from flagmega.weight_quantization import (
     INT8_WEIGHT_QUANTIZATION,
     validate_weight_quantization,
 )
+
+CPU_WORKER_EXECUTION_POLICY = "cpu-worker/v1"
+DEFAULT_CPU_EXECUTION_POLICY = CPU_WORKER_EXECUTION_POLICY
+
+
+def default_cpu_worker_count():
+    try:
+        count = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        count = os.cpu_count() or 1
+    return default_host_worker_count(count)
+
+
+def validate_cpu_execution_policy(policy, worker_count):
+    if policy not in (CPU_WORKER_EXECUTION_POLICY, HOST_EXECUTION_POLICY):
+        raise ValueError(f"Unsupported CPU execution policy {policy!r}.")
+    domain = HOST_WORKER_EXECUTION_POLICY if policy == CPU_WORKER_EXECUTION_POLICY else policy
+    _, count = validate_host_execution_policy(domain, worker_count)
+    return policy, count
 
 
 def cpu_triton_implementation_model():

@@ -181,7 +181,10 @@ def materialize_gdn_updates(recurrent, updates: GatedDeltaNetUpdates) -> None:
     updates.keep(0)
 
 
-def create_gdn_state(config, *, device: str = "cpu", activation_dtype=None) -> GatedDeltaNetState:
+def create_gdn_state(config, *, device: str = "host", activation_dtype=None) -> GatedDeltaNetState:
+    from flagmega.abi.package.provider import tensor_device
+
+    device = tensor_device(device)
     torch = _torch()
     state_config = config if isinstance(config, GatedDeltaNetStateConfig) else gdn_state_config(config)
     activation_dtype = activation_dtype or getattr(torch, state_config.activation_dtype.value)

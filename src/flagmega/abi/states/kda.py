@@ -99,8 +99,11 @@ class KdaState(RecurrentStatePool):
 def create_kda_state(
     config: KdaStateConfig,
     *,
-    device: str = "cpu",
+    device: str = "host",
 ) -> KdaState:
+    from flagmega.abi.package.provider import tensor_device
+
+    device = tensor_device(device)
     torch = _torch()
     return KdaState(
         torch.zeros(

@@ -3,13 +3,13 @@
 """Checked SM120 down-projection and Q8 preparation variants."""
 from pathlib import Path
 
-from flagmega.abi.memory.residency_contracts import MLP_DOWN as _MLP_DOWN
-from flagmega.abi.memory.residency_contracts import MLP_DOWN_ALL_VARIANTS as _MLP_DOWN_ALL_VARIANTS
-from flagmega.abi.memory.residency_contracts import MLP_DOWN_MULTIROW as _MLP_DOWN_MULTIROW
-from flagmega.abi.memory.residency_contracts import MLP_DOWN_MULTIROW_VARIANTS as MULTIROW_VARIANTS
-from flagmega.abi.memory.residency_contracts import MLP_DOWN_PREPARE as _MLP_DOWN_PREPARE
-from flagmega.abi.memory.residency_contracts import MLP_DOWN_PREPARE_MULTIROW as _MLP_DOWN_PREPARE_MULTIROW
-from flagmega.abi.memory.residency_contracts import MLP_DOWN_VARIANTS as VARIANTS
+from flagmega.codegen.legacy_package import MLP_DOWN as _MLP_DOWN
+from flagmega.codegen.legacy_package import MLP_DOWN_ALL_VARIANTS as _MLP_DOWN_ALL_VARIANTS
+from flagmega.codegen.legacy_package import MLP_DOWN_MULTIROW as _MLP_DOWN_MULTIROW
+from flagmega.codegen.legacy_package import MLP_DOWN_MULTIROW_VARIANTS as MULTIROW_VARIANTS
+from flagmega.codegen.legacy_package import MLP_DOWN_PREPARE as _MLP_DOWN_PREPARE
+from flagmega.codegen.legacy_package import MLP_DOWN_PREPARE_MULTIROW as _MLP_DOWN_PREPARE_MULTIROW
+from flagmega.codegen.legacy_package import MLP_DOWN_VARIANTS as VARIANTS
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.kernels._shared.jit.source_digest import jit_source_digest
 

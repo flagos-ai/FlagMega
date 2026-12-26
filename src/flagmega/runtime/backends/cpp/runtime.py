@@ -35,14 +35,17 @@ def _validate_cpu_execution_contract(codegen) -> None:
         raise RuntimeContractError(
             "CPU Artifact has no execution/ISA contract; rebuild it with the current backend."
         )
-    from flagmega.abi.native.cpu_policy import (
-        CPU_WORKER_EXECUTION_POLICY,
-        validate_cpu_execution_policy,
+    from flagmega.abi.native.host_worker_policy import (
+        HOST_WORKER_EXECUTION_POLICY,
+        validate_host_execution_policy,
         validate_weight_quantization_contract,
     )
-    policy = contract.get("execution_policy")
+    wire_policy = contract.get("execution_policy")
+    if wire_policy not in ("cpu-worker/v1", "emulated-grid/v1"):
+        raise RuntimeContractError(f"Unsupported CPU execution policy {wire_policy!r}.")
+    policy = HOST_WORKER_EXECUTION_POLICY if wire_policy == "cpu-worker/v1" else wire_policy
     try:
-        _, worker_count = validate_cpu_execution_policy(policy, contract.get("worker_count"))
+        _, worker_count = validate_host_execution_policy(policy, contract.get("worker_count"))
     except (TypeError, ValueError) as error:
         raise RuntimeContractError(str(error)) from error
     try:
@@ -57,7 +60,7 @@ def _validate_cpu_execution_contract(codegen) -> None:
         raise RuntimeContractError(
             "CPU Artifact worker_count is inconsistent with its execution policy."
         )
-    if policy == CPU_WORKER_EXECUTION_POLICY and contract.get("worker_count") != worker_count:
+    if policy == HOST_WORKER_EXECUTION_POLICY and contract.get("worker_count") != worker_count:
         raise RuntimeContractError("CPU worker Artifact requires an explicit worker_count.")
     if contract.get("target_architecture") != "aarch64":
         raise RuntimeContractError("CPU Artifact target architecture must be aarch64.")

@@ -42,7 +42,7 @@ Paths are relative to `src/flagmega/` unless they start with `examples/` or `tes
 | `codegen/cpp/hexagon_fusion.py` | Fusion of neighbouring kernel calls in the generated C++ |
 | `codegen/cpp/templates/kernels/**/platforms/hexagon/` | Kernel templates |
 | `codegen/cpp/ftt/include/ftt/arch/hexagon/` | HVX, HMX and DMA kernels |
-| `importer/ggml_decoder.py`, `importer/qwen4_exp.py` | Model graphs |
+| `importer/ggml_decoder.py`, `importer/models/qwen4/partition.py` | Model graphs |
 | `importer/gguf_in_place.py` | Reads GGUF tensors without changing their bytes |
 | `importer/numerics/dense_decode.py` | Numerical profiles `hexagon-decode`, `hexagon-prefill*` |
 | `codegen/cpp/hexagon_chunks.py` | Native chunked rdata layout table and chunk-lifetime planning |
@@ -114,7 +114,7 @@ How to choose the split:
   matches no size is padded into a chunk or run token by token.
 
 A **new architecture** needs an importer class. `importer/ggml_decoder.py` is the place for a model that differs in
-configuration only. Copy the structure of `importer/qwen4_exp.py` for one with its own layer types. Then:
+configuration only. Copy the structure of `importer/models/qwen4/partition.py` for one with its own layer types. Then:
 
 1. Map GGUF tensor names and metadata in `importer/gguf_in_place.py`.
 2. Build the graph from existing operations. A new operation needs an IR definition and a kernel template for the
@@ -160,7 +160,7 @@ The target chooses the defaults. These variables override them for experiments:
 
 ```sh
 python -m pytest tests/targets/test_hexagon_target.py tests/codegen/cpp/test_hexagon_program_library.py \
-    tests/hosting tests/importer/test_gguf_in_place.py tests/importer/test_qwen4_exp.py \
+    tests/hosting tests/importer/test_gguf_in_place.py tests/importer/test_qwen4_partition.py \
     tests/runtime/test_hexagon_runtime.py tests/runtime/test_native_rt.py
 ```
 

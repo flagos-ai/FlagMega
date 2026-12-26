@@ -20,21 +20,28 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from flagmega.optimize.errors import StateError
 from flagmega.optimize.render import swimlane
+from flagmega.optimize.trace_evidence.capture import DEFAULT_WARMUP as DEFAULT_WARMUP
+from flagmega.optimize.trace_evidence.capture import capture as capture
+from flagmega.optimize.trace_evidence.verify import verify_kernel_trace as verify_kernel_trace
 
 KERNEL_TRACE_SCHEMA = "flagmega.kernel-trace/v1"
+
+
 KERNEL_TRACE_FILENAME = "kernel-trace.json"
-DEFAULT_WARMUP = 2
+
+
+
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
 _TRACE_KEYS = {
     "schema",
     "schema_version",
@@ -50,6 +57,8 @@ _TRACE_KEYS = {
     "window_ns",
     "panels",
 }
+
+
 _PIN_KEYS = {
     "path",
     "sha256",
@@ -61,10 +70,6 @@ _PIN_KEYS = {
     "captured_at",
     "job",
 }
-
-
-# ---------------------------------------------------------------------------
-# small validators
 
 
 def _require(condition: bool, message: str) -> None:
@@ -133,10 +138,6 @@ def _window(value: Any, field: str) -> list[int]:
 def _unknown(document: Mapping[str, Any], allowed: set[str], field: str) -> None:
     extra = sorted(set(document) - allowed)
     _require(not extra, f"{field} has unknown keys: {', '.join(extra)}")
-
-
-# ---------------------------------------------------------------------------
-# building the document
 
 
 def build_document(
@@ -366,10 +367,6 @@ def normalize_kernel_trace(document: Any) -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------
-# the pin
-
-
 def normalize_pin(value: Any) -> dict[str, Any]:
     """Validate the state's pin for one trace file and return it canonical."""
 
@@ -456,176 +453,3 @@ def pin_document(path: str | Path, *, job: Mapping[str, Any]) -> dict[str, Any]:
             "job": {"id": str(job.get("id") or ""), "dir": str(job.get("dir") or "")},
         }
     )
-
-
-# ---------------------------------------------------------------------------
-# capture
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def capture(
-    *,
-    kernel: str,
-    programs: Sequence[str],
-    artifact: str | Path,
-    inputs: Sequence[str | Path],
-    output: str | Path | None = None,
-    device: str | None = None,
-    warmup: int = DEFAULT_WARMUP,
-    job_id: str | None = None,
-    job_dir: str | Path | None = None,
-    invocation: str | None = None,
-    step_label: str = "decode step",
-    now: str | None = None,
-    backend: Any = None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Time one decode step and pin ``kernel``'s program lifetimes inside the job.
-
-    The capture must run inside a dispatched job, writes below that job's
-    directory, and records the artifact manifest's digest, so the state can
-    prove both the producer and the build the swimlane describes.
-    """
-
-    kernel = _nonempty(kernel, "kernel")
-    names = _programs(list(programs), "programs")
-    warmup = _integer(warmup, "warmup")
-    _require(warmup >= 0, "warmup must not be negative")
-
-    job_id = (job_id or os.environ.get("FLAGMEGA_JOB_ID") or "").strip()
-    job_dir_text = (
-        str(job_dir) if job_dir is not None else (os.environ.get("FLAGMEGA_JOB_DIR") or "")
-    ).strip()
-    _require(
-        bool(job_id and job_dir_text),
-        "kernel trace capture must run inside a dispatched job "
-        "(`flagmega opt dispatch --gpu auto -- ...`) so the trace cites the job that produced it",
-    )
-    job_directory = Path(job_dir_text).resolve()
-    output_directory = Path(output).resolve() if output is not None else job_directory / "kernel-trace"
-    _require(
-        output_directory.is_relative_to(job_directory),
-        f"kernel trace capture must write inside the job directory {job_directory}, "
-        f"not {output_directory}; the recorder proves the job wrote the file",
-    )
-
-    artifact_directory = Path(artifact).resolve()
-    manifest = artifact_directory / "artifact.json"
-    _require(
-        manifest.is_file(),
-        f"{manifest}: kernel trace capture needs an executable artifact directory "
-        "(`flagmega compile ... --emit-executable --output <dir>`)",
-    )
-    digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
-
-    input_paths = [Path(path) for path in inputs]
-    _require(bool(input_paths), "kernel trace capture needs at least one --input tensor")
-
-    from flagmega.optimize.profile import _TorchBackend, capture_device
-
-    device = capture_device(device)
-    if backend is None:
-        backend = _TorchBackend(device)
-    runner = backend.runner(artifact_directory, tuple(str(path) for path in input_paths), device)
-    recorder: Any = None
-    try:
-        runner.reset()
-        for _ in range(warmup):
-            runner.step()
-        backend.synchronize()
-
-        from flagmega.runtime.profiling import graph_trace as graph_trace_mod
-
-        recorder = graph_trace_mod.GraphTrace(backend.graph_clock())
-        with recorder:
-            runner.reset()
-            recorder.begin_step()
-            runner.step()
-            recorder.end_step()
-    finally:
-        runner.close()
-
-    assert recorder is not None
-    created_at = now or _now()
-    try:
-        trace = recorder.document(
-            artifact={"path": str(artifact_directory), "sha256": digest},
-            device=backend.device_info(),
-            created_at=created_at,
-        )
-    except graph_trace_mod.GraphTraceError as error:
-        raise StateError(f"kernel trace: {error}") from error
-    document = build_document(
-        trace, kernel=kernel, programs=names, invocation=invocation
-    )
-    output_directory.mkdir(parents=True, exist_ok=True)
-    pin = write_document(
-        document,
-        output_directory / KERNEL_TRACE_FILENAME,
-        job={"id": job_id, "dir": str(job_directory)},
-    )
-    return document, pin
-
-
-# ---------------------------------------------------------------------------
-# verification
-
-
-def verify_kernel_trace(
-    pin: Any,
-    *,
-    job_directory: str | Path,
-    kernel: str,
-    artifact: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Re-check the pinned file and return its normalized document.
-
-    The pin is only as good as the bytes it names, so verification re-hashes
-    the file, re-validates the document, and checks that the pin, the file, and
-    the caller all describe the same kernel, artifact, window, and launches.
-    """
-
-    pin = normalize_pin(pin)
-    path = Path(pin["path"])
-    directory = Path(job_directory).resolve()
-    _require(
-        path.resolve().is_relative_to(directory),
-        f"{path}: the kernel trace must be written inside the job directory {directory}",
-    )
-    _require(path.is_file(), f"{path}: the pinned kernel trace is missing")
-    actual = hashlib.sha256(path.read_bytes()).hexdigest()
-    _require(
-        actual == pin["sha256"],
-        f"{path}: its sha256 is {actual[:12]}, not {pin['sha256'][:12]}; "
-        "the kernel trace changed since capture",
-    )
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise StateError(f"{path}: the pinned kernel trace is not JSON: {error}") from error
-    document = normalize_kernel_trace(document)
-
-    _require(pin["kernel"] == kernel, f"the kernel trace names kernel {pin['kernel']!r}, not {kernel!r}")
-    _require(document["kernel"] == kernel, f"{path}: the document names kernel {document['kernel']!r}")
-    _require(document["programs"] == pin["programs"], f"{path}: the program list changed since capture")
-    _require(document["window_ns"] == pin["window_ns"], f"{path}: the window changed since capture")
-    _require(document["created_at"] == pin["captured_at"], f"{path}: the capture time changed")
-    launches = sum(
-        len(lane["intervals"]) for panel in document["panels"] for lane in panel["lanes"]
-    )
-    _require(launches == pin["launches"], f"{path}: it holds {launches} launches, not {pin['launches']}")
-    _require(
-        document["artifact"] == pin["artifact"],
-        f"{path}: the artifact pin changed since capture",
-    )
-    if artifact is not None:
-        recorded = document["artifact"]
-        _require(
-            Path(recorded["path"]).resolve() == Path(str(artifact.get("path") or "")).resolve()
-            and recorded["sha256"] == artifact.get("sha256"),
-            f"{path}: the kernel trace recorded a different artifact "
-            f"({recorded['sha256'][:12]}) than the one it is compared with",
-        )
-    return document

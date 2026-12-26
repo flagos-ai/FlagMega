@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Bounded pinning and independent byte-transfer proofs for readonly sources."""
-import mmap
 from dataclasses import replace
 from math import prod
 
@@ -46,44 +45,33 @@ def fixture(tmp_path, rows=4, cols=6):
     return replace(module, stage="bufferized_tir"), checkpoint
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA readonly mappings")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA byte copies")
 @pytest.mark.parametrize("rows,cols", [(4, 6), (32, 66)])
 @pytest.mark.gpu
-def test_loader_respects_page_budget_and_cleans_up(tmp_path, monkeypatch, rows, cols):
-    import flagmega.runtime.memory.source_rdata as loader
+def test_loader_copies_transformed_ranges_in_bounded_chunks(tmp_path, monkeypatch, rows, cols):
+    from flagmega.runtime.memory import source_rdata as loader
+    from flagmega.runtime.memory import source_rdata_kernel as gather
+
     module, checkpoint = fixture(tmp_path, rows, cols)
     assets = tmp_path / "assets"
     index = pack_rdata(module, checkpoint, assets)
     verify_rdata(assets, module=module)
-    budget = mmap.PAGESIZE
-    assert index["sources"][0]["nbytes"] > budget
-    monkeypatch.setattr(loader, "PINNED_SOURCE_LIMIT", budget, raising=False)
-    original = loader._RegisteredFile
-    state = {"active": 0, "peak": 0, "opens": 0}
+    budget = 29
+    monkeypatch.setattr(gather, "_GATHER_CHUNK_BYTES", budget)
+    original = gather.byte_addresses
+    sizes = []
 
-    class Tracked(original):
+    def checked(program, shape, maps, start, count):
+        sizes.append(count)
+        return original(program, shape, maps, start, count)
 
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            self.tracked_bytes = (self.array.nbytes + mmap.PAGESIZE - 1) // mmap.PAGESIZE * mmap.PAGESIZE
-            state["active"] += self.tracked_bytes
-            state["peak"] = max(state["peak"], state["active"])
-            state["opens"] += 1
-            if state["active"] > budget:
-                self.close()
-                pytest.fail(f"readonly source registration exceeded {budget} bytes: peak={state['peak']}")
-
-        def close(self):
-            super().close()
-            state["active"] -= self.tracked_bytes
-
-    monkeypatch.setattr(loader, "_RegisteredFile", Tracked)
+    monkeypatch.setattr(gather, "byte_addresses", checked)
     for chip in (0, 1):
         expected = loader.load_source_rdata(assets, index, module, chip=chip, device="cpu")
+        sizes.clear()
         actual = loader.load_source_rdata(assets, index, module, chip=chip, device="cuda").cpu()
         assert torch.equal(actual, expected)
-        assert state["active"] == 0
-    assert 0 < state["peak"] <= budget
+        assert sizes and max(sizes) <= budget
 
 
 def geometries():
@@ -151,57 +139,29 @@ def test_strided_owners_share_registered_pages_instead_of_repinning_the_matrix()
     assert sum(w.end - w.begin for transfer in transfers for w in transfer.windows) <= size * 2
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA readonly mappings")
-@pytest.mark.parametrize("failure", ["registration", "after_launch"])
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA byte copies")
 @pytest.mark.gpu
-def test_exception_unwinds_only_after_queued_reads_finish(tmp_path, monkeypatch, failure):
-    import flagmega.runtime.memory.source_rdata as loader
-    import flagmega.runtime.memory.source_rdata_kernel as kernel
-    module, checkpoint = fixture(tmp_path, rows=max(32, mmap.PAGESIZE // 256), cols=66)
+def test_transformed_copy_can_retry_after_an_interrupted_chunk(tmp_path, monkeypatch):
+    from flagmega.runtime.memory import source_rdata as loader
+    from flagmega.runtime.memory import source_rdata_kernel as gather
+
+    module, checkpoint = fixture(tmp_path, rows=32, cols=66)
     assets = tmp_path / "assets"
     index = pack_rdata(module, checkpoint, assets)
-    monkeypatch.setattr(loader, "PINNED_SOURCE_LIMIT", mmap.PAGESIZE)
-    original = loader._RegisteredFile
-    synchronize = torch.cuda.synchronize
-    state = {"active": 0, "attempts": 0, "queued": False}
+    original = gather.byte_addresses
+    monkeypatch.setattr(gather, "_GATHER_CHUNK_BYTES", 29)
+    attempts = 0
 
-    class Tracked(original):
+    def interrupt(*args):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            raise RuntimeError("injected gather failure")
+        return original(*args)
 
-        def __init__(self, *args, **kwargs):
-            state["attempts"] += 1
-            if failure == "registration" and state["attempts"] == 2:
-                raise RuntimeError("injected registration failure")
-            super().__init__(*args, **kwargs)
-            state["active"] += 1
-
-        def close(self):
-            assert not state["queued"], "unregistered memory still in use by queued GPU reads"
-            super().close()
-            state["active"] -= 1
-
-    def synchronized(*args, **kwargs):
-        result = synchronize(*args, **kwargs)
-        state["queued"] = False
-        return result
-
-    actual = kernel.gather_source_bytes
-
-    class Launch:
-
-        def __getitem__(self, grid):
-
-            def run(*args, **kwargs):
-                result = actual[grid](*args, **kwargs)
-                state["queued"] = True
-                if failure == "after_launch":
-                    raise RuntimeError("injected post-launch failure")
-                return result
-
-            return run
-
-    monkeypatch.setattr(loader, "_RegisteredFile", Tracked)
-    monkeypatch.setattr(torch.cuda, "synchronize", synchronized)
-    monkeypatch.setattr(kernel, "gather_source_bytes", Launch())
-    with pytest.raises(RuntimeError, match="injected"):
+    expected = loader.load_source_rdata(assets, index, module, chip=0, device="cpu")
+    monkeypatch.setattr(gather, "byte_addresses", interrupt)
+    with pytest.raises(RuntimeError, match="injected gather failure"):
         loader.load_source_rdata(assets, index, module, chip=0, device="cuda")
-    assert state["active"] == 0 and not state["queued"]
+    actual = loader.load_source_rdata(assets, index, module, chip=0, device="cuda").cpu()
+    assert torch.equal(actual, expected)

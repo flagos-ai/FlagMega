@@ -235,9 +235,12 @@ class PagedAttentionState:
 def create_paged_attention_state(
     config: PagedAttentionStateConfig,
     *,
-    device: str = "cpu",
+    device: str = "host",
     pool=None,
 ) -> PagedAttentionState:
+    from flagmega.abi.package.provider import tensor_device
+
+    device = tensor_device(device)
     torch = _torch()
     if pool is None:
         pool = torch.zeros(config.storage_shape, dtype=getattr(torch, config.cache_dtype.value), device=device)
