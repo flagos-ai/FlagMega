@@ -160,12 +160,30 @@ def dense_logical_implementations():
                 "epilogue": "none",
                 "vectorization_kind": "output_axis",
                 "distribution_kind": "reduction_split",
-                "requires_full_reduction_tiles": True,
+                "supports_masked_tiles": True,
             },
             facts={
                 "chip_visible_partial_owners": True,
                 "portable_triton": True,
             },
+        ),
+        *(
+            _implementation(
+                f"tir.dense_matmul.split_k_gemv.{distribution}",
+                "dense_matmul",
+                "split_k_gemv",
+                {"block_k": 64, "split_k_block_k": 64, "tile_n": 16},
+                contract={
+                    "supports_local_row_loop": True,
+                    "input_kind": "logical",
+                    "epilogue": "none",
+                    "vectorization_kind": "scalar",
+                    "distribution_kind": distribution,
+                    "supports_masked_tiles": True,
+                },
+                facts={"chip_visible_partial_owners": True, "portable_triton": True},
+            )
+            for distribution in ("reduction_split", "output_reduction_split")
         ),
         _implementation(
             "tir.dense_matmul.split_k_packed_k_major_gemv",

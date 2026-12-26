@@ -55,7 +55,7 @@ class TensorTransformCandidateProvider:
         if family == "concat":
             result_type = tensor_of(context.module.node_map[node.id].type)
             axis = normalize_axis(node.attrs["axis"], result_type.rank)
-            extent = result_type.shape[axis].fixed_value
+            extent = result_type.shape[axis].value
             if extent is not None:
                 implementations = tuple(
                     implementation for implementation in implementations

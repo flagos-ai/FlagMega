@@ -76,7 +76,7 @@ def _gcu_dense_mma_implementation():
             "supports_local_row_tile": True,
             "input_kind": "logical",
             "epilogue": "none",
-            "vectorization_kind": "output_axis",
+            "vectorization_kind": "scalar",
             "distribution_kind": "canonical",
         },
         requires=("gcu_gemm",),
