@@ -45,7 +45,7 @@ def test_auto_distribution_preserves_vector_type_until_explicit_lowering_pass():
     # the reference post-boundary UnpackToBitcast canonicalization keeps the
     # physical vector producer and exposes its scalar result as a storage
     # view; explicit contract lowering must not scalarize that producer.
-    assert output.op == "tensors.bitcast"
+    assert output.op == "tensors.repack"
     assert isinstance(output.type, fm.DistributedType)
     assert output.type.tensor.dtype == fm.DType.BFLOAT16
     compute = lowered.node_map[output.inputs[0]]

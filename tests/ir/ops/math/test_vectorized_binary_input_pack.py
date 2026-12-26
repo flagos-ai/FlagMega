@@ -82,7 +82,7 @@ def test_operand_pack_distribution_scales_units_and_rejects_cut_lanes():
     assert not tuple(VectorizedBinary.distributed_input_type_tuples(((partial, ), (partial, )), attrs))
 
 
-def test_nested_pack_access_is_composed_without_standalone_adapters():
+def test_nested_repack_preserves_vectorized_binary_values():
     from flagmega.compiler import Compiler
 
     class Graph(fm.Module):
@@ -95,8 +95,10 @@ def test_nested_pack_access_is_composed_without_standalone_adapters():
             self.function('main', (x, ), (y, ))
 
     source = Graph(dialect='high_level', stage='imported', entry='main').build()
-    module = Compiler().compile(source, stop_after='distribute').module
-    assert not any((n.op == "tensors.repack" and "lanes" in n.attrs) for n in module.nodes)
+    module = Compiler().compile(source, stop_after='fuse-regions').module
+    output, = module.function_map["main"].outputs
+    assert fm.logical_type(module.node_map[output].type) == source.node_map["y"].type
+    assert any(n.op == "math.vectorized_binary" for n in module.nodes)
     x = torch.arange(48).float().reshape(4, 12)
     evaluator = TorchEvaluator(DictWeightResolver({}))
     torch.testing.assert_close(evaluator.run(module, {'x': x})[0], evaluator.run(source, {'x': x})[0], rtol=0, atol=0)

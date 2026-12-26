@@ -259,5 +259,5 @@ def _propose_logical(
         )
     if not variants:
         return None
-    default = context.choose_default("dense_matmul", variants, node=node)
+    default = context.choose_default("dense_matmul", variants, node=node, portable_fallback=variants[0].id)
     return TritonCandidateProposal(variants, default)

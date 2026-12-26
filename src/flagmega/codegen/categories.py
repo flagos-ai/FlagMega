@@ -34,6 +34,7 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "rotary_positions": "attention",
     "ragged_kv_update": "attention",
     "ragged_paged_attention": "attention",
+    "paged_sparse_index_select": "attention",
     "update_paged_attention_kv_cache": "attention",
     "update_paged_attention_kv_cache_pair": "attention",
 
@@ -43,6 +44,8 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "ragged_gdn_convolution": "recurrent",
 
     "dense_matmul": "matmul",
+    "quantized_matmul": "matmul",
+    "symbolic_matmul": "matmul",
     "dense_matmul_glu": "matmul",
     "interleaved_projection": "matmul",
     "partitioned_linear": "matmul",

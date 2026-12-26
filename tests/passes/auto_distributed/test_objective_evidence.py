@@ -12,11 +12,11 @@ from flagmega.passes.distributed import (
 )
 from flagmega.targets import NvidiaSm90Target
 
-from .helpers import packed_matmul_module
+from .helpers import matmul_module
 
 
 def test_candidate_objective_rejects_values_the_solver_used_to_clamp():
-    value_type = packed_matmul_module().node_map["output"].type
+    value_type = matmul_module().node_map["output"].type
     with pytest.raises(ValueError, match=r"\[0, 2_000_000_000\]"):
         DistributedCandidate("negative", value_type, (), -1, "invalid-negative")
     with pytest.raises(ValueError, match=r"\[0, 2_000_000_000\]"):
@@ -24,7 +24,7 @@ def test_candidate_objective_rejects_values_the_solver_used_to_clamp():
 
 
 def test_candidate_objective_has_model_and_evidence():
-    value_type = packed_matmul_module().node_map["output"].type
+    value_type = matmul_module().node_map["output"].type
     candidate = DistributedCandidate("candidate", value_type, (), 17, "unit-test")
 
     assert candidate.objective_kind == "heuristic"
@@ -33,7 +33,7 @@ def test_candidate_objective_has_model_and_evidence():
 
 
 def test_materialized_selection_preserves_objective_provenance():
-    module = packed_matmul_module()
+    module = matmul_module()
     target = NvidiaSm90Target()
     registry = DistributedCandidateProviderRegistry()
     target.register_auto_distributed_candidate_providers(registry)

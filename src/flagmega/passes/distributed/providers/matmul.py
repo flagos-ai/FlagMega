@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from flagmega.ir import SBP, SBPSplit, VectorType
+from flagmega.ir import SBP, QuantizedTensorType, SBPSplit, VectorType
 from flagmega.ir.ops.math.matmul import SPLIT_K4_REDUCTION_ORDER
 from flagmega.ir.ops.tensors.k_major import parse_k_major_layout
 from flagmega.ir.types.distributed_inference import broadcast_type, split_type, tensor_of
@@ -39,6 +39,8 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
     def _enumerate_candidates(self, context: DistributedCandidateContext) -> tuple[DistributedCandidate, ...]:
         node = context.source_call
         module = context.module
+        if any(isinstance(module.node_map[value].type, QuantizedTensorType) for value in node.inputs):
+            return (_cost_candidate(context, _replicated(context, 0)),)
         value = tensor_of(module.node_map[node.inputs[0]].type)
         weight = tensor_of(module.node_map[node.inputs[1]].type)
         output = tensor_of(node.type)

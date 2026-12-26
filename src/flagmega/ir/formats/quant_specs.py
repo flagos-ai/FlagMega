@@ -19,6 +19,9 @@ class QuantFormatSpec:
 
 QUANT_FORMAT_SPECS = MappingProxyType({
     'q4_0': QuantFormatSpec(32, 18, 4, 'f16', 'linear', True, False),
+    'q4_1': QuantFormatSpec(32, 20, 4, 'f16', 'linear_affine', False, True),
+    'q5_0': QuantFormatSpec(32, 22, 5, 'f16', 'linear', True, False),
+    'iq4_nl': QuantFormatSpec(32, 18, 4, 'f16', 'group_lookup', False, False),
     'q4_k': QuantFormatSpec(256, 144, 4, 'f16', 'group_affine', False, True),
     'q5_k': QuantFormatSpec(256, 176, 5, 'f16', 'group_affine', False, True),
     'q6_k': QuantFormatSpec(256, 210, 6, 'f16', 'group_linear', True, False),

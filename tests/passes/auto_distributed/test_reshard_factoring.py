@@ -11,7 +11,7 @@ from flagmega.passes.distributed.search import solve as solver
 from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
 from flagmega.targets import NvidiaSm90Target
 
-from .helpers import packed_matmul_module
+from .helpers import matmul_module
 
 
 def _variants(graph, count):
@@ -38,7 +38,7 @@ def _variants(graph, count):
 
 @pytest.mark.parametrize("fixed", [False, True])
 def test_same_layout_implementation_variants_share_reshard_solver_variables(monkeypatch, fixed):
-    graph = AutoDistributedPass._build_graph(packed_matmul_module(), NvidiaSm90Target())
+    graph = AutoDistributedPass._build_graph(matmul_module(), NvidiaSm90Target())
     reference = solve_search_graph(graph)
     expanded = _variants(graph, 6)
     solve = solver._solve_distribution_model
@@ -68,7 +68,7 @@ def test_zero_cost_independent_adapter_paths_need_no_solver_decisions(monkeypatc
         def shared_publication_cost(self, context, realization):
             return 0
 
-    graph = AutoDistributedPass._build_graph(packed_matmul_module(), NvidiaSm90Target())
+    graph = AutoDistributedPass._build_graph(matmul_module(), NvidiaSm90Target())
     graph = replace(graph, reshard_cost_model=OfflineCost())
     solve = solver._solve_distribution_model
 

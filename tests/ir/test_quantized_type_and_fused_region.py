@@ -13,7 +13,7 @@ from flagmega.ir.functional import construction_scope
 from flagmega.ir.schemas.schema_codec import versioned_schema
 from flagmega.ir.types.dim_expr import iter_dim_vars, substitute_dim
 
-ENCODINGS = ("q4_0", "q4_k", "q5_k", "q6_k", "iq4_xs", "q8_0", "q8_1", "nvfp4", "block_fp8", "int4_gs32")
+ENCODINGS = ("q4_0", "q4_1", "q5_0", "iq4_nl", "q4_k", "q5_k", "q6_k", "iq4_xs", "q8_0", "q8_1", "nvfp4", "block_fp8", "int4_gs32")
 
 
 def _module(build):

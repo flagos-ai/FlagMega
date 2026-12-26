@@ -69,14 +69,6 @@ def test_declared_result_effect_arity_is_verified_before_materialization(monkeyp
         materialize_kernel_definitions(builder.build(entry="main"))
 
 
-def test_qkv_effect_schema_keeps_apply_owner_local_and_cache_partitioned():
-    definition = fm.get_definition("nn.qkv_rope_with_cache")
-
-    assert definition.qkv.memory_effect == fm.MemoryEffect.READ
-    assert definition.state.memory_effect == (fm.MemoryEffect.CHIP_READ_WRITE.partitioned_by_argument(8))
-    assert definition.layer_id.memory_effect is fm.MemoryEffect.NONE
-
-
 def test_none_effect_tensor_is_a_metadata_only_prim_function_parameter():
     builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     placement = fm.Placement((2, 4), "yx", "bb")

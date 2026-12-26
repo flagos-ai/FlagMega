@@ -11,6 +11,8 @@ from flagmega.codegen.triton.renderers.common import (
     _static_shape,
     _triton_dtype,
 )
+from flagmega.ir import type_from_data
+from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
 
 
 def _input(raw, name, index=0):
@@ -96,13 +98,24 @@ def ragged_paged_attention_call(raw):
     output = _output(raw)
     attrs = raw["semantic_attrs"]
     heads = _shape(query)[attrs["layout"].index("head")]
-    indices = _input(raw, "indices") if any(field["formal"] == "indices" for field in raw["inputs"]) else None
+    has_indices = any(field["formal"] == "indices" and field["buffers"] for field in raw["inputs"])
+    indices = _input(raw, "indices") if has_indices else None
     online = indices is None and attrs.get("probability_rounding") == "online_bf16"
     block_size = attrs["softmax_block_size"] if online else 32
+    if _input(raw, "state")["abi"]["scalar_dtype"] == "uint8":
+        result["storage_rows"] = result["block"]
+        result["block"] = result["storage_rows"] * 32 // 33
+    else:
+        result["storage_rows"] = result["block"]
     return {
-        **result, "query": _pointer(query), "output": _pointer(output), "query_heads": heads,
+        **result,
+        "quantized_cache": _input(raw, "state")["abi"]["scalar_dtype"] == "uint8",
+        "query": _pointer(query), "output": _pointer(output), "query_heads": heads,
         "tile_d": _next_power_of_two(result["width"]), "tile_kv": _next_power_of_two(block_size),
         "online": online, "softmax_block": block_size, "reverse": attrs.get("softmax_traversal") == "reverse",
+        "legacy_sparse": bool(indices and not is_ragged_paged_type(type_from_data(
+            next(item["type"] for item in raw["inputs"] if item["formal"] == "state")))),
+        "tokens": _axis(query, attrs["layout"].index("seq")),
         "scale": repr(attrs["scale"]), "query_dtype": _dtype(query),
         "indices": _pointer(indices) if indices else None,
         "index_width": _axis(indices, 1) if indices else None,

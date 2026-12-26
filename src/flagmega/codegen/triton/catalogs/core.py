@@ -27,6 +27,7 @@ from flagmega.codegen.triton.families.elementwise import tile_implementations as
 from flagmega.codegen.triton.families.embedding import tile_implementations as embedding_tile_implementations
 from flagmega.codegen.triton.families.moe import tile_implementations as moe_tile_implementations
 from flagmega.codegen.triton.families.norm import tile_implementations as norm_tile_implementations
+from flagmega.codegen.triton.families.quantized_matmul import implementation as quantized_matmul
 from flagmega.codegen.triton.implementation import (
     TritonImplementation as TritonImplementation,
 )
@@ -41,7 +42,9 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
     ragged = tuple(
         TritonImplementation(f"tir.{family}.local", family, "local", facts={"required_codegen_backend": "triton"})
         for family in ("rotary_positions", "ragged_kv_update", "ragged_paged_attention", "sparse_index_select",
-                       "ragged_gdn_convolution", "gated_delta_net", "depthwise_state_convolution", "gather_rows")
+                       "paged_sparse_index_select",
+                       "ragged_gdn_convolution", "gated_delta_net", "depthwise_state_convolution", "gather_rows",
+                       "symbolic_matmul")
     )
     implementations = (
         *ragged,
@@ -53,6 +56,7 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         *elementwise_tile_implementations(),
         *embedding_tile_implementations(),
         *moe_tile_implementations(),
+        quantized_matmul(),
         *sampling_tile_implementations(),
         *norm_tile_implementations(),
         *recurrent_tile_implementations(),

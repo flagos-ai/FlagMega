@@ -185,8 +185,8 @@ def test_qwen3_gguf_repeated_signature_shares_one_decode_variant(tmp_path):
     assert [node.attrs["callee"] for node in module.nodes
             if node.op == "builtin.call" and "layer_index" in node.metadata] == [
                 "decode_layer", "decode_layer_1", "decode_layer"]
-    assert module.node_map["decode_layer_mlp_down"].attrs["weight_encoding"] == "IQ4_XS"
-    assert module.node_map["decode_layer_1_mlp_down"].attrs["weight_encoding"] == "Q4_1"
+    assert module.node_map[module.node_map["decode_layer_mlp_down"].inputs[1]].attrs["native_encoding"] == "IQ4_XS"
+    assert module.node_map[module.node_map["decode_layer_1_mlp_down"].inputs[1]].attrs["native_encoding"] == "Q4_1"
 
 
 def test_qwen3_gguf_rejects_other_architectures_and_accepts_partial_rotary(tmp_path):
@@ -235,17 +235,17 @@ def test_qwen3_gguf_native_decode_matches_dense_import_of_decoded_weights(checkp
     native = native_importer.import_module()
     dense_source, dense_values = decoded_checkpoint(checkpoint)
     dense = Qwen3ModelImporter(dense_source, block_size=4, num_blocks=2).import_module()
-    assert sum(node.op == "math.block_scaled_matmul" for node in native.nodes) == 11
-    assert native.node_map["decode_layer_mlp_gate_up"].op == "nn.matmul_glu"
-    assert dense.node_map["decode_layer_mlp_gate_up"].op == "nn.dense_matmul_glu"
-    assert not any(node.op == "math.block_scaled_matmul" for node in dense.nodes)
+    assert sum(node.op == "tensors.quantize" and "native_encoding" in node.attrs for node in native.nodes) == 15
+    assert native.node_map["decode_layer_mlp_gate_up"].op == "math.mul"
+    assert dense.node_map["decode_layer_mlp_gate_up"].op == "math.mul"
+    assert not any(node.op == "tensors.quantize" for node in dense.nodes)
     # One decode body per encoding signature; each layer calls its own variant.
     assert set(native.function_map) == {"main", "decode_layer", "decode_layer_1"}
     assert set(dense.function_map) == {"main", "decode_layer"}
     calls = [node for node in native.nodes if node.op == "builtin.call" and "layer_index" in node.metadata]
     assert [node.attrs["callee"] for node in calls] == ["decode_layer", "decode_layer_1"]
-    assert native.node_map["decode_layer_mlp_down"].attrs["weight_encoding"] == "Q4_1"
-    assert native.node_map["decode_layer_1_mlp_down"].attrs["weight_encoding"] == "IQ4_XS"
+    assert native.node_map[native.node_map["decode_layer_mlp_down"].inputs[1]].attrs["native_encoding"] == "Q4_1"
+    assert native.node_map[native.node_map["decode_layer_1_mlp_down"].inputs[1]].attrs["native_encoding"] == "IQ4_XS"
     assert [node.metadata["rdata_group"]["name"] for node in native.nodes
             if node.op == "builtin.weight" and node.id.endswith("mlp_down_proj_weight")] == [
                 "qwen3.layer.mlp.down_proj.weight[Q4_1]", "qwen3.layer.mlp.down_proj.weight[IQ4_XS]"]
@@ -278,7 +278,8 @@ def test_qwen3_gguf_cpu_compile_streams_packed_ranges(checkpoint, tmp_path):
     # The C++ CPU backend lowers the legacy non-ragged decode-1 route; the ragged
     # scheduler families have no C++ implementation.
     imported = import_qwen3_model(checkpoint, execution_phase="decode-1")
-    assert imported.node_map["logits"].op == "math.block_scaled_matmul"
+    assert imported.node_map["logits"].op == "math.matmul"
+    assert imported.node_map[imported.node_map["logits"].inputs[1]].op == "tensors.quantize"
     assert imported.node_map["logits"].attrs["output_data_type"] == "float32"
     # The cpu-worker primitives have no native path; the emulated grid does.
     module = Compiler(CompileOptions(

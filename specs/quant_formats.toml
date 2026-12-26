@@ -12,6 +12,33 @@ scheme = "linear"
 symmetric = true
 has_zero_point = false
 
+[q4_1]
+block_elements = 32
+block_bytes = 20
+bits_per_elem = 4
+scale_dtype = "f16"
+scheme = "linear_affine"
+symmetric = false
+has_zero_point = true
+
+[q5_0]
+block_elements = 32
+block_bytes = 22
+bits_per_elem = 5
+scale_dtype = "f16"
+scheme = "linear"
+symmetric = true
+has_zero_point = false
+
+[iq4_nl]
+block_elements = 32
+block_bytes = 18
+bits_per_elem = 4
+scale_dtype = "f16"
+scheme = "group_lookup"
+symmetric = false
+has_zero_point = false
+
 [q4_k]
 block_elements = 256
 block_bytes = 144

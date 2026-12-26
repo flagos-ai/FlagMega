@@ -9,7 +9,7 @@ from flagmega.passes.distributed import AutoDistributedPass
 from flagmega.passes.distributed.search.proposal_analysis import PROPOSAL_ANALYSIS
 from flagmega.targets import NvidiaSm90Target
 
-from .helpers import packed_matmul_module
+from .helpers import matmul_module
 
 
 def _count_builds(monkeypatch):
@@ -26,16 +26,16 @@ def _count_builds(monkeypatch):
 
 def test_standalone_run_and_unbroken_compiler_pipeline_build_once(monkeypatch):
     builds = _count_builds(monkeypatch)
-    AutoDistributedPass.run(packed_matmul_module(), NvidiaSm90Target())
+    AutoDistributedPass.run(matmul_module(), NvidiaSm90Target())
     assert len(builds) == 1
-    module = replace(packed_matmul_module(), stage="plan-layout")
+    module = replace(matmul_module(), stage="plan-layout")
     Compiler().compile(module, stop_after="distribute", expose_candidates=False)
     assert len(builds) == 2
 
 
 def test_pause_resume_starts_fresh_analysis(monkeypatch):
     builds = _count_builds(monkeypatch)
-    module = replace(packed_matmul_module(), stage="plan-layout")
+    module = replace(matmul_module(), stage="plan-layout")
     proposal = Compiler().compile(module, stop_after="distribute").module
     Compiler().compile(proposal, stop_after="distribute", expose_candidates=False)
     assert len(builds) == 2
@@ -50,5 +50,5 @@ def test_agent_edit_is_checked_even_if_custom_pass_claims_to_preserve(monkeypatc
     manager.add(
         FunctionalPass("edit", lambda m: replace(m, metadata={**m.metadata, "agent_trial": 2}), preserves=preserve))
     manager.add(FunctionalPass("apply", lambda m: AutoDistributedPass.apply(m, target)))
-    manager.run(packed_matmul_module())
+    manager.run(matmul_module())
     assert len(builds) == 2

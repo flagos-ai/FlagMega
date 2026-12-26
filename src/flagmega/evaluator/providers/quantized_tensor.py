@@ -49,13 +49,16 @@ def reference_quantize(torch, value, result_type):
     rows = value.float().reshape(-1, width)
     blocks = torch.nn.functional.pad(rows, (0, padded_width - width)).reshape(-1, block)
     project = {
-        "q4_0": _q4_0,
+        "q4_0": _signed_linear,
+        "q4_1": _affine,
+        "q5_0": _signed_linear,
         "q8_0": _q8,
         "q8_1": _q8,
         "int4_gs32": _int4,
         "q4_k": _affine_groups,
         "q5_k": _affine_groups,
         "q6_k": _linear_groups,
+        "iq4_nl": _lookup,
         "iq4_xs": _lookup_groups,
         "nvfp4": _nvfp4,
         "block_fp8": _block_fp8,
@@ -68,11 +71,30 @@ def _nonzero(torch, scale):
     return torch.where(scale == 0, 1.0, scale)
 
 
-def _q4_0(torch, blocks, bits):
+def _signed_linear(torch, blocks, bits):
+    limit = 1 << (bits - 1)
     extremum = blocks.gather(-1, blocks.abs().argmax(dim=-1, keepdim=True))
-    scale = extremum / -8
-    codes = (blocks / _nonzero(torch, scale) + 8.5).floor().clamp(0, 15) - 8
+    scale = extremum / -limit
+    codes = (blocks / _nonzero(torch, scale) + (limit + 0.5)).floor().clamp(0, 2 * limit - 1) - limit
     return codes * scale.half().float()
+
+
+def _affine(torch, blocks, bits):
+    minimum = blocks.amin(dim=-1, keepdim=True)
+    maximum = blocks.amax(dim=-1, keepdim=True)
+    limit = (1 << bits) - 1
+    scale = (maximum - minimum) / limit
+    codes = ((blocks - minimum) / _nonzero(torch, scale) + 0.5).floor().clamp(0, limit)
+    return codes * scale.half().float() + minimum.half().float()
+
+
+def _lookup(torch, blocks, bits):
+    extremum = blocks.gather(-1, blocks.abs().argmax(dim=-1, keepdim=True))
+    scale = extremum / -127
+    units = blocks / _nonzero(torch, scale)
+    levels = blocks.new_tensor(_IQ4_LEVELS)
+    nearest = (units.unsqueeze(-1) - levels).abs().argmin(dim=-1)
+    return levels[nearest] * scale.half().float()
 
 
 def _q8(torch, blocks, bits):

@@ -128,9 +128,8 @@ def private_view_stage(world, layout, full_replica):
                 fm.SBP.broadcast(),
             ), mesh)
             viewed = fm.F.distributed.sharded_view(source, parent)
-            stats = fm.F.nn.norm_stats(viewed, axis=1, use_mean=False, name="private_stats")
+            stats = fm.F.math.reduce_sum(viewed, axes=(1,), keep_dims=True, name="private_stats")
             narrowed = fm.DistributedType(stats.type.tensor, (
-                fm.SBP.broadcast(),
                 fm.SBP.split_contiguous((chip, *blocks)),
                 fm.SBP.broadcast(),
             ), mesh)

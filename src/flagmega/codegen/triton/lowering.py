@@ -85,6 +85,7 @@ class TritonTirLoweringPolicy:
         selections = module.selection_map
         nodes: list[Node] = []
         aliases: dict[str, str] = {}
+        physical_operand_types = {}
         distribution_metadata = module.metadata.get("auto_distribution")
         placement_data = (
             dict(distribution_metadata["placement"])
@@ -103,6 +104,8 @@ class TritonTirLoweringPolicy:
             require_fusion(node, tuple(module.node_map[value] for value in node.inputs))
             inputs = tuple(resolve(input_id) for input_id in node.inputs)
             if _lower_structural_node(node, nodes, inputs, module, distribution_adapters):
+                if node.op == "tensors.quantize":
+                    physical_operand_types[node.id] = nodes[-1].type
                 continue
             semantic_op = node.op
             semantic_inputs = inputs
@@ -143,7 +146,8 @@ class TritonTirLoweringPolicy:
                 parameters["distribution"] = {
                     "placement": node_placement.to_data(),
                     "input_types": tuple(
-                        module.node_map[input_id].type for input_id in node.inputs
+                        physical_operand_types.get(input_id, module.node_map[input_id].type)
+                        for input_id in node.inputs
                     ),
                     "output_type": node.type,
                 }

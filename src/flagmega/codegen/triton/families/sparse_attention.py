@@ -1,10 +1,18 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Top-k sparse attention over an explicit block-key tensor."""
+"""Top-k selection over explicit block keys and paged key histories."""
 
-from flagmega.codegen.triton.layout.operand_bindings import _buffer, _next_power_of_two, _pointer, _static_shape
+from flagmega.codegen.triton.layout.operand_bindings import (
+    _buffer,
+    _next_power_of_two,
+    _pointer,
+    _scalar_expression,
+    _static_shape,
+    _triton_dtype,
+)
 from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
-from flagmega.ir import RefType
+from flagmega.ir import RefType, type_from_data
+from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
@@ -15,9 +23,19 @@ class SparseIndexCandidateProvider:
         from flagmega.codegen.triton.candidates.core import propose_ragged
 
         key_type = context.module.node_map[node.inputs[1]].type
-        if isinstance(key_type, RefType):
-            return None
         query = tensor_of(context.module.node_map[node.inputs[0]].type)
+        if isinstance(key_type, RefType):
+            if key_type.name != "paged_attention_kv_cache":
+                return None
+            config = paged_attention_state_config_from_type(key_type)
+            if config.is_ragged or config.kv_quant or config.num_kv_heads != 1:
+                return None
+            rotary = node.attrs["rotary_dim"]
+            if (type(rotary) is not int or rotary <= 0 or rotary % 2 or rotary > config.head_dim
+                    or not node.attrs["tail"] or node.attrs["topk"] % node.attrs["pool_size"]
+                    or config.pooled_ratio not in (None, node.attrs["pool_size"])):
+                return None
+            return propose_ragged(node, context, "paged_sparse_index_select", query.shape[0])
         heads = query.shape[1].fixed_value if query.rank == 3 else 1
         return propose_ragged(node, context, "sparse_index_select", query.shape[0] * heads)
 
@@ -48,4 +66,30 @@ def sparse_index_select_call(raw):
         "result": access(result, (*query_prefix, "_fm_rank")),
         "offsets": access(offsets, ("_fm_mid",)) if offsets is not None else None,
         "sequences": emit_active_extent(keys["abi"], 0) if offsets is not None else None,
+    }
+
+
+def paged_sparse_index_select_call(raw):
+    state = type_from_data(next(item["type"] for item in raw["inputs"] if item["formal"] == "block_keys"))
+    config = paged_attention_state_config_from_type(state)
+    cache = _buffer(raw, "inputs", "block_keys")
+    pages = _buffer(raw, "inputs", "block_keys", 4)
+    slots = _buffer(raw, "inputs", "block_keys", 3)
+    query = _buffer(raw, "inputs", "query")
+    layer = _buffer(raw, "inputs", "auxiliaries")
+    norm = _buffer(raw, "inputs", "auxiliaries_1")
+    result = _buffer(raw, "outputs", "result")
+    attrs = raw["semantic_attrs"]
+    ratio = attrs["pool_size"]
+    _, heads, width = _static_shape(query["abi"], "local_capacity_shape")
+    return {
+        "cache": _pointer(cache), "pages": _pointer(pages), "slots": _pointer(slots),
+        "query": _pointer(query), "norm": _pointer(norm), "result": _pointer(result),
+        "layer": _scalar_expression(layer), "heads": heads, "width": width,
+        "tile_d": _next_power_of_two(width), "tile_p": 8, "tile_out": _next_power_of_two(attrs["topk"] + ratio - 1),
+        "tokens": emit_active_extent(query["abi"], 0), "cache_strides": cache["abi"]["scalar_storage_strides"],
+        "query_strides": query["abi"]["scalar_storage_strides"], "block": config.block_size,
+        "pool": ratio, "pooled": config.pooled_ratio is not None, "budget": attrs["topk"],
+        "query_block": attrs["query_block"], "rotary": attrs["rotary_dim"], "theta": attrs["theta"],
+        "epsilon": attrs["epsilon"], "dtype": _triton_dtype(cache["abi"]["scalar_dtype"]),
     }

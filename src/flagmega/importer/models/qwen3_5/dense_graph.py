@@ -67,7 +67,7 @@ class _Qwen35DenseGraph(Module):
             weights["linear_attn.A_log"],
             weights["linear_attn.dt_bias"],
             weights["linear_attn.norm.weight"],
-            view_out,
+            state_out=view_out,
             num_key_heads=c.num_key_heads,
             num_value_heads=c.num_value_heads,
             key_head_dim=c.key_head_dim,

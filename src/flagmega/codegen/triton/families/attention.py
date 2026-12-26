@@ -55,6 +55,8 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         if node.op == "nn.paged_attention":
             if context is None or not direct_paged_attention_supported(node, context.module):
                 return None
+            if context.codegen_backend == "cpp":
+                return _native_paged_attention(node, context)
             query = tensor_of(context.module.node_map[node.inputs[0]].type)
             seq, head = (node.attrs["layout"].index(axis) for axis in ("seq", "head"))
             work = query.shape[seq] * query.shape[head].fixed_value
@@ -67,6 +69,17 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         return TritonCandidateProposal(
             (candidate,), candidate.id, selection_kind="semantic_tir"
         )
+
+
+def _native_paged_attention(node, context):
+    from flagmega.codegen.triton.candidates.core import _proposal
+
+    state = context.module.node_map[node.inputs[1]].type
+    if (context.target.codegen_platform != "cpu" or len(node.inputs) != 3
+            or is_ragged_paged_type(state) or node.attrs["layout"] != ("seq", "head", "dim")):
+        return None
+    implementation = context.implementation_model.implementation("tir.ragged_paged_attention.cpu_native")
+    return None if implementation is None else _proposal((context.configure_implementation(implementation),))
 
 
 _PREFILL_FAMILIES = {

@@ -84,6 +84,7 @@ class FttDistributionPolicy:
                     "tensors.permute",
                     "tensors.slice_to_shape",
                     "math.div",
+                    "math.clamp",
                     "math.exp",
                     "math.sigmoid",
                     "math.signed_root_sigmoid",
@@ -114,6 +115,7 @@ class FttDistributionPolicy:
             "nn.moe_route",
             "nn.grouped_matmul",
             "nn.moe_combine",
+            "tensors.quantize",
         })))
 
     def reshard_realization_policy(self) -> DistributedReshardRealizationPolicy:

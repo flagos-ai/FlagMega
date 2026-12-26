@@ -50,7 +50,7 @@ def test_parameter_info_owns_name_type_pattern_kind_and_effect():
     assert add.lhs.pattern is add.lhs.type_pattern
     assert add.lhs.kind == fm.ParameterKind.INPUT
     assert recurrent.state.name == "state"
-    assert recurrent.state.type_pattern.reason == "is_ref"
+    assert recurrent.state.type_pattern.match_leaf(fm.RefType("test", ()))
     assert recurrent.state.memory_effect == fm.MemoryEffect.for_fields(recurrent=fm.MemoryEffect.READ_WRITE)
 
     definitions = fm.definitions()

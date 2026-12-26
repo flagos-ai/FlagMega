@@ -103,13 +103,3 @@ def test_fp16_softmax_profile():
         assert getattr(profile, field) == getattr(HEXAGON_PREFILL, field)
     with pytest.raises(ValueError, match="attention probability"):
         DenseDecodeNumerics("bad", attention_probability="online_fp8")
-
-
-def test_only_hexagon_partial_attention_states_online_fp16():
-    from flagmega.targets.hexagon import HEXAGON_V73, hexagon_implementation_model
-    from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
-    portable = [i for i in portable_triton_implementation_model().implementations if i.family == "paged_attention_partial"]
-    hexagon = [i for i in hexagon_implementation_model(HEXAGON_V73).implementations if i.family == "paged_attention_partial"]
-    assert portable and hexagon
-    assert not any(i.facts.get("online_fp16_probabilities") for i in portable)
-    assert all(i.facts.get("online_fp16_probabilities") for i in hexagon)

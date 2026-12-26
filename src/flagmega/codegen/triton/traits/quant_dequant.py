@@ -12,18 +12,23 @@ class QuantDequantTrait:
     encoding: str
     body: str
     imports: tuple[str, ...] = ()
+    physical_block: tuple[int, int] | None = None
 
     @property
     def helper(self) -> str:
         return f"load_{self.encoding}"
 
     def definition(self) -> str:
-        block = quant_encoding(self.encoding)
+        if self.physical_block is None:
+            block = quant_encoding(self.encoding)
+            elements, nbytes = block.block_elements, block.block_bytes
+        else:
+            elements, nbytes = self.physical_block
         return (
             f"@triton.jit\ndef {self.helper}(weight, row, k, live, K: tl.constexpr):\n"
-            f"    row_bytes: tl.constexpr = triton.cdiv(K, {block.block_elements}) * {block.block_bytes}\n"
-            f"    base = weight + row * row_bytes + k // {block.block_elements} * {block.block_bytes}\n"
-            f"    lane = k % {block.block_elements}\n"
+            f"    row_bytes: tl.constexpr = triton.cdiv(K, {elements}) * {nbytes}\n"
+            f"    base = weight + row * row_bytes + k // {elements} * {nbytes}\n"
+            f"    lane = k % {elements}\n"
             + "".join(f"    {line}\n" for line in self.body.strip().splitlines())
         )
 
@@ -63,6 +68,27 @@ _NVFP4_IMPORT = (
 
 _TRAITS = {
     "q4_0": QuantDequantTrait("q4_0", _HALF + _NIBBLE + "return scale * (code - 8)"),
+    "q4_1": QuantDequantTrait("q4_1", _HALF + _NIBBLE.replace("base + 2", "base + 4") + """\
+minimum = (tl.load(base + 2, live, 0).to(tl.uint16) | (tl.load(base + 3, live, 0).to(tl.uint16) << 8))
+return scale * code + minimum.to(tl.float16, bitcast=True).to(tl.float32)
+"""),
+    "q4_0x8": QuantDequantTrait("q4_0x8", """\
+group = lane // 32
+low = tl.load(base + group * 2, live, 0).to(tl.uint16)
+high = tl.load(base + group * 2 + 1, live, 0).to(tl.uint16)
+scale = (low | (high << 8)).to(tl.float16, bitcast=True).to(tl.float32)
+packed = tl.load(base + 16 + (group // 2) * 32 + lane % 32, live, 0).to(tl.int32)
+return scale * (((packed >> (4 * (group % 2))) & 15) - 8)
+""", physical_block=(256, 144)),
+    "q5_0": QuantDequantTrait("q5_0", _HALF + _NIBBLE.replace("base + 2", "base + 6") + """\
+upper = tl.load(base + 2 + lane // 8, live, 0).to(tl.int32)
+return scale * ((code | (((upper >> (lane % 8)) & 1) << 4)) - 16)
+"""),
+    "iq4_nl": QuantDequantTrait("iq4_nl", _HALF + _NIBBLE + "return scale * iq4_value(code)", _IQ4_IMPORT),
+    "q8_0": QuantDequantTrait("q8_0", _HALF + """\
+code = tl.load((base + 2 + lane).to(tl.pointer_type(tl.int8)), live, 0)
+return scale * code.to(tl.float32)
+"""),
     "q4_k": QuantDequantTrait("q4_k", _HALF + _K_SCALE + _QK_CODES.replace("LOW_OFFSET", "16")
                               + "return scale * s * code - minimum * m"),
     "q5_k": QuantDequantTrait("q5_k", _HALF + _K_SCALE + _QK_CODES.replace("LOW_OFFSET", "48") + """\

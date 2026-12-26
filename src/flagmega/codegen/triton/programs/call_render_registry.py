@@ -11,8 +11,10 @@ from flagmega.codegen.triton.families.embedding import _embedding_call
 from flagmega.codegen.triton.families.layout import gather_rows_call
 from flagmega.codegen.triton.families.moe import grouped_matmul_call, moe_combine_call, moe_route_call
 from flagmega.codegen.triton.families.norm import _rms_norm_call, l2_normalization_call
+from flagmega.codegen.triton.families.quantized_matmul import quantized_matmul_call
 from flagmega.codegen.triton.families.reduce import reduce_sum_call, softmax_call, top_k_call
-from flagmega.codegen.triton.families.sparse_attention import sparse_index_select_call
+from flagmega.codegen.triton.families.sparse_attention import paged_sparse_index_select_call, sparse_index_select_call
+from flagmega.codegen.triton.families.symbolic_matmul import symbolic_matmul_call
 from flagmega.codegen.triton.renderers.attention.attention import (
     _cache_update_call,
     _ordinary_paged_attention_call,
@@ -154,8 +156,11 @@ _FAMILY_ENCODERS.update({
     "embedding": _embedding_call,
     "moe_route": moe_route_call,
     "grouped_matmul": grouped_matmul_call,
+    "quantized_matmul": quantized_matmul_call,
+    "symbolic_matmul": symbolic_matmul_call,
     "moe_combine": moe_combine_call,
     "sparse_index_select": sparse_index_select_call,
+    "paged_sparse_index_select": paged_sparse_index_select_call,
     "rms_norm": _rms_norm_call,
     "distributed_boxing": _boxing_call,
     "rotary_positions": rotary_positions_call,

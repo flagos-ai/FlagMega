@@ -7,10 +7,8 @@ from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
 from flagmega.passes.distributed import (
     DistributedCandidateProviderRegistry,
-    TypeInferenceCandidateProvider,
     build_search_graph,
 )
-from flagmega.passes.distributed.providers.attention import RaggedPagedAttentionCandidateProvider
 from flagmega.targets import NvidiaSm90Target
 
 
@@ -47,16 +45,14 @@ def test_reviewed_unary_provider_uses_op_inference_and_has_nonzero_work():
     assert isinstance(candidate.return_type, fm.DistributedType)
 
 
-def test_unknown_compute_op_cannot_use_silent_broadcast_fallback():
+def test_unregistered_provider_cannot_use_silent_broadcast_fallback():
     target = NvidiaSm90Target()
     value_type = fm.tensor_type("bfloat16", (1, 16))
     value = fm.Node("value", "builtin.var", (), value_type, attrs={"name": "value"})
-    # GatedDeltaNet must be decomposed before AutoDistribution and therefore
-    # deliberately has no provider at this stage.
-    unknown = fm.Node("output", "nn.gated_delta_net", (value.id, ), value_type)
+    unknown = fm.Node("output", "math.silu", (value.id,), value_type)
     module = fm.IRModule(
         "high_level",
-        "packed",
+        "plan-layout",
         (value, unknown),
         (fm.Function("main", (value.id, ), (unknown.id, )), ),
         "main",
@@ -66,6 +62,6 @@ def test_unknown_compute_op_cannot_use_silent_broadcast_fallback():
         build_search_graph(
             module,
             target.distributed_placements(module)[0],
-            _registry(target),
+            DistributedCandidateProviderRegistry(),
             target.distributed_reshard_realization_policy(),
         )

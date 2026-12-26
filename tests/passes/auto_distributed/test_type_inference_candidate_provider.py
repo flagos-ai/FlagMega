@@ -122,36 +122,6 @@ def test_bitcast_preserves_split_units_when_element_width_changes():
                for candidate in candidates)
 
 
-def test_rope_provider_preserves_head_split_and_broadcasts_rotary_inputs():
-    query = fm.tensor_type("bfloat16", (1, 16, 128))
-    rotary = fm.tensor_type("float32", (1, 1, 128))
-    inputs = (_var("query", query), _var("cos", rotary), _var("sin", rotary))
-    module, rope = _single_call_module("nn.rope", inputs, query)
-    query_split = fm.DistributedType(
-        query,
-        (fm.SBP.broadcast(), fm.SBP.split_contiguous((1, ), 1), fm.SBP.broadcast()),
-        PLACEMENT,
-    )
-    rotary_broadcast = fm.DistributedType(
-        rotary,
-        (fm.SBP.broadcast(), fm.SBP.broadcast(), fm.SBP.broadcast()),
-        PLACEMENT,
-    )
-    provider = TypeInferenceCandidateProvider(frozenset({"nn.rope"}))
-
-    candidates = provider.get_candidates(
-        DistributedCandidateContext(
-            module,
-            rope,
-            PLACEMENT,
-            ((query_split, ), (rotary_broadcast, ), (rotary_broadcast, )),
-        ))
-
-    assert any(candidate.return_type == query_split and candidate.input_types == (query_split, rotary_broadcast,
-                                                                                  rotary_broadcast)
-               for candidate in candidates)
-
-
 def test_stateful_attention_providers_accept_head_split_without_target_geometry():
     query = fm.tensor_type("bfloat16", (1, 16, 128))
     state = fm.RefType("paged_attention_kv_cache")

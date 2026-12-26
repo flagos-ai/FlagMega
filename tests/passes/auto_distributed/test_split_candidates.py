@@ -5,11 +5,11 @@ from flagmega import ir as fm
 from flagmega.passes.distributed import DistributedCandidateContext
 from flagmega.targets.core.split_candidates import PyFttDistributedSplitCandidateProvider
 
-from .helpers import packed_matmul_module
+from .helpers import matmul_module
 
 
 def _context(*, use_pyftt: bool) -> DistributedCandidateContext:
-    module = packed_matmul_module(size=128)
+    module = matmul_module(size=128)
     node = module.node_map["output"]
     arguments = (
         module,

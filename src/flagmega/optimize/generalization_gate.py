@@ -64,7 +64,7 @@ FROZEN_WIRE_SCHEMA_LITERALS: Mapping[str, tuple[str, ...]] = {
     "src/flagmega/ir/schemas/states/gdn.py": (GDN_STATE_REF_KIND,),
     "src/flagmega/ir/schemas/states/ple.py": (PLE_STATE_REF_KIND,),
     "src/flagmega/runtime/hal/nvidia/residency.py": (PERSISTENT_ROW_SCHEMA, TRANSPORT_ROW_SCHEMA, OCCUPANCY_ROW_SCHEMA),
-    "src/flagmega/dialects/quantized/iq4_xs_q8_1/ops/__init__.py": (_REJECTED_METADATA_KEY,),
+    "src/flagmega/__init__.py": (_REJECTED_METADATA_KEY,),
     "src/flagmega/optimize/generalization_gate.py": (
         *FROZEN_VARIANT_TEMPLATE_PATHS, *_FROZEN_VARIANT_IDS, _REJECTED_METADATA_KEY,
     ),

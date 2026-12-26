@@ -99,3 +99,19 @@ def dsa_indexer_state_config_from_type(value_type, *, layer_ids=None, output_wid
     if config.ref_type != value_type:
         raise IRSchemaError("DSA indexer reference fields do not match its encoded configuration.")
     return config
+
+
+def dsa_indexer_slot_width(value_type: RefType) -> int:
+    """Validate the physical cache schema and return its packed row width."""
+    fields = dict(value_type.fields)
+    if "indexer_cache_pool" in fields:
+        return dsa_indexer_state_config_from_type(value_type).packed_shape[-1]
+    layers, _, _ = field_shape(fields, "packed_states", DType.BFLOAT16, 3)
+    if not layers.is_fixed or layers.fixed_value < 1:
+        raise IRSchemaError("Legacy DSA indexer cache requires a fixed positive layer capacity.")
+    # The legacy wire type records the layer count. The layer IDs and output
+    # width are supplied separately at runtime and do not affect these fields.
+    config = dsa_indexer_state_config_from_type(
+        value_type, layer_ids=tuple(range(layers.fixed_value)), output_width=1,
+    )
+    return config.packed_shape[-1]

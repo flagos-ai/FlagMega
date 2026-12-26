@@ -30,6 +30,7 @@ from flagmega.ir.schemas.states.paged_attention import paged_attention_state_con
 def apply_qwen35_moe_vllm_profile(module):
     if module.stage != "imported":
         raise ImporterError("The Qwen3.5 vLLM numerical contract requires imported IR.")
+    require_constants_open(module, "Qwen3.5 numerical profile")
     legacy_prefill = bool(set(module.function_map) & {"prefill_linear", "prefill_attention"})
     decoder_prefix = "prefill" if legacy_prefill else "decode"
     if module.metadata.get("numerical_contract") == VLLM_AE10_INDUCTOR_LEVEL3:
@@ -56,11 +57,7 @@ def apply_qwen35_moe_vllm_profile(module):
     # storage dtype carries the source's table rounding across the call ABI.
     rotary_parameters = {node.id for node in module.nodes if node.op == "builtin.var"
                          and node.id.endswith(("_rotary_cos", "_rotary_sin"))}
-    qk_stats = {original[name + suffix].inputs[1] for name in decoder_names if name.endswith("_attention")
-                for suffix in ("_q_norm", "_k_norm")}
-    qk_norms = {name + suffix for name in decoder_names if name.endswith("_attention")
-                for suffix in ("_q_norm", "_k_norm")}
-    shared_gate_ids, shared_expert_ids = _verify_qwen35_shared_expert_topology(decoder_names, original)
+    shared_gate_ids = _verify_qwen35_shared_expert_topology(decoder_names, original)
     nodes, mapped = [], {}
 
     def emit(op, name, inputs=(), attrs=None, metadata=None):
@@ -91,12 +88,9 @@ def apply_qwen35_moe_vllm_profile(module):
                 emit,
                 chunk_scan,
                 cast,
-                qk_stats,
                 module,
-                qk_norms,
             )
-            or _rewrite_qwen35_routing(source, inputs, decoder_names, emit)
-            or _rewrite_qwen35_expert_projections(source, inputs, emit, wide, cast, shared_expert_ids)
+            or _rewrite_qwen35_expert_projections(source, inputs, emit, wide)
             or _rewrite_qwen35_residual(source, inputs, decoder_names, emit, wide, cast, shared_gate_ids)
         )
         if rewritten is None:
@@ -119,14 +113,13 @@ def apply_qwen35_moe_vllm_profile(module):
             }))
     # Staged routing owns the old TopK normalization recipe. Remove its
     # unused sum/broadcast nodes so they cannot escape their callee scope.
-    require_constants_open(result, "DataflowRewriter")
     return verify_module(remove_unused_nodes(result))
 
 
 def _verify_qwen35_shared_expert_topology(decoder_names, original):
-    shared_gate_ids, shared_expert_ids = set(), set()
+    shared_gate_ids = set()
     for name in decoder_names:
-        for suffix, op in (("_input_norm", "nn.rms_norm"), ("_attention_residual", "math.add"),
+        for suffix, op in (("_input_norm", "tensors.cast"), ("_attention_residual", "math.add"),
                            ("_moe_output", "math.add"), ("_output", "math.add")):
             if name + suffix not in original or original[name + suffix].op != op:
                 raise ImporterError(f"Unexpected Qwen3.5 decoder topology at {name + suffix!r}.")
@@ -137,7 +130,7 @@ def _verify_qwen35_shared_expert_topology(decoder_names, original):
         if gate is None or gate.op != "math.sigmoid":
             raise ImporterError(f"Unexpected Qwen3.5 shared-expert gate topology in {name!r}.")
         shared_gate_ids.add(gate.id)
-    return shared_gate_ids, shared_expert_ids
+    return shared_gate_ids
 
 
 def _rewrite_qwen35_state_and_attention(
@@ -150,9 +143,7 @@ def _rewrite_qwen35_state_and_attention(
     emit,
     chunk_scan,
     cast,
-    qk_stats,
     module,
-    qk_norms,
 ):
     if source.id in hidden_parameters:
         result = replace(source, type=tensor_type(DType.FLOAT32, source.type.shape))
@@ -196,7 +187,15 @@ def _rewrite_qwen35_state_and_attention(
                       {**source.attrs, "output_dtype": "bfloat16", "math_mode": "accurate",
                        "inverse_frequencies": frequencies}, source.metadata)
         return result, True
-    if source.op == "math.matmul" and source.id.endswith(("_q_flat", "_k_flat", "_v_flat")):
+    if source.id in {name + suffix for name in decoder_names for suffix in ("_q_norm", "_k_norm")}:
+        return inputs[0], False
+    if source.op == "tensors.concat" and source.id in {
+        name + suffix for name in decoder_names for suffix in ("_q_rope", "_k_rope")
+    }:
+        # Round the untouched tail at the same boundary as the rotated prefix.
+        tail = cast(inputs[1], DType.BFLOAT16, source.id + ".tail_bf16")
+        return emit(source.op, source.id, (inputs[0], tail), source.attrs, source.metadata), True
+    if source.op == "math.matmul" and source.id.endswith(("_q_flat", "_k_flat", "_v_flat", "_qkvg")):
         result = emit(source.op, source.id, inputs,
                       {**source.attrs, "reduction_order": "mma_k16"}, source.metadata)
         return result, True
@@ -208,11 +207,7 @@ def _rewrite_qwen35_state_and_attention(
     return None
 
 
-def _rewrite_qwen35_routing(source, inputs, decoder_names, emit):
-    return None
-
-
-def _rewrite_qwen35_expert_projections(source, inputs, emit, wide, cast, shared_expert_ids):
+def _rewrite_qwen35_expert_projections(source, inputs, emit, wide):
     if (source.op == "math.matmul" and source.attrs.get("transpose_b") is True
           and not source.attrs.get("transpose_a") and qwen35_native_projection_parts(*inputs) == 2):
         result = ordered_projection_parts(*inputs, emit, name=source.id, parts=2)

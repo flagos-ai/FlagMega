@@ -4,13 +4,15 @@
 import pytest
 
 from flagmega import ir
+from flagmega.importer.blocks.ffn import scaled_projection
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, node_execution_mesh
-from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-from flagmega.passes.core.macro_graph import prepare_distribution as _prepare_distribution
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.passes.core.macro_graph import prepare_distribution
 from flagmega.targets import H800_SXM_132SM, RTX_5060TI_36SM, RTX_5090_170SM, NvidiaSm90Target
 
+from tests.compiler_host import compiler_for_target
 
-# Hold the ISA and implementation catalog fixed while changing the topology.
+
 TOPOLOGIES = (RTX_5060TI_36SM, H800_SXM_132SM, RTX_5090_170SM)
 
 
@@ -23,35 +25,49 @@ def _projection(n, k, *, encoding="IQ4_XS", tokens=1, metadata=None):
             }[encoding]
             x = self.input("x", ir.tensor_type("float32", (tokens, k)))
             w = self.input("w", ir.tensor_type("uint8", (n, k // 256 * block_bytes)))
-            s = self.input("s", ir.tensor_type("float32", (n, k // 256)))
-            y = ir.F.math.block_scaled_matmul(
-                x, w, s, weight_encoding=encoding, weight_block_n=1, weight_block_k=256,
-                activation_quantization=quantization, name="projection", metadata=metadata or {},
+            y = scaled_projection(
+                x, w, None, weight_encoding=encoding, weight_block_n=1, weight_block_k=256,
+                activation_quantization=quantization, name="projection",
             )
-            self.function("main", (x, w, s), (y,))
+            self.function("main", (x, w), (y,))
 
-    return Projection(dialect="high_level", stage="rewrite-graph", entry="main", metadata={}).build()
+    module = Projection(dialect="high_level", stage="imported", entry="main").build()
+    if metadata is None:
+        return module
+    from dataclasses import replace
+
+    return replace(module, nodes=tuple(replace(node, metadata=metadata) if node.id == "projection" else node
+                                       for node in module.nodes))
 
 
 @pytest.mark.parametrize("topology", TOPOLOGIES)
 @pytest.mark.parametrize("rows,width", [(4352, 2304), (640, 2304)])
 @pytest.mark.parametrize("encoding", ["IQ4_XS", "Q5_K"])
-def test_row_task_crossover_uses_device_bandwidth(topology, rows, width, encoding):
+def test_native_quantized_projection_covers_each_output_tile(topology, rows, width, encoding):
     module = _projection(rows, width, encoding=encoding)
-    assert module.metadata == {}
-    prepared = _prepare_distribution(module, NvidiaSm90Target(topology=topology))
-    selected = rows == 4352 or topology is RTX_5060TI_36SM or (
-        topology is RTX_5090_170SM and encoding == "Q5_K"
-    )
-    assert node_execution_mesh(prepared.node_map["projection"]) == (
-        ExecutionMesh.fixed((1,)) if selected else None
-    )
+    target = NvidiaSm90Target(topology=topology)
+    compiler = compiler_for_target(target)
+    selected = compiler.compile(module, stop_after="fuse-regions").module
+    point = next(point for point in selected.selection_points if point.id == "tir.projection")
+    candidate = next(item for item in point.candidates if item.id == point.default_candidate)
+    params = candidate.parameters
+    recipe = TaskLaunchRecipe.from_data(params["task_mapping"])
+    assert params["encoding"] == encoding.lower()
+    assert recipe.program_kind.value == "ordinary"
+    assert recipe.work_size * params["tile_n"] == rows
+    assert recipe.tile_size == 1
 
 
 def test_explicit_mesh_and_multiple_tokens_are_preserved():
     target = NvidiaSm90Target()
     pinned = ExecutionMesh.fixed((2,), axes=("b",))
     explicit = _projection(4352, 2304, metadata={"execution_mesh": pinned.to_data()})
-    assert node_execution_mesh(_prepare_distribution(explicit, target).node_map["projection"]) == pinned
+    assert node_execution_mesh(prepare_distribution(explicit, target).node_map["projection"]) == pinned
+
     multi = _projection(4352, 2304, tokens=2)
-    assert node_execution_mesh(_prepare_distribution(multi, target).node_map["projection"]) is None
+    compiler = compiler_for_target(target)
+    module = compiler.compile(multi, stop_after="fuse-regions").module
+    point = next(point for point in module.selection_points if point.id == "tir.projection")
+    candidate = next(item for item in point.candidates if item.id == point.default_candidate)
+    recipe = TaskLaunchRecipe.from_data(candidate.parameters["task_mapping"])
+    assert recipe.work_size * candidate.parameters["tile_n"] == 2 * 4352

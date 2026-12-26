@@ -38,18 +38,18 @@ def test_stage_evidence_is_kept_with_the_job(tmp_path, imported, capsys, monkeyp
     manifest = job / "ir" / "manifest.json"
     assert default["stage_evidence"] == str(manifest)
     assert [entry["stage"] for entry in json.loads(manifest.read_text())["stages"]] == [
-        "distribute", "distributed", "bufferized_tir",
+        "plan-layout", "distribute", "fuse-regions", "bufferized_tir",
     ]
 
-    requested = run_cli(capsys, *build, "--dump-stages", "auto-distributed,bufferized_tir")
+    requested = run_cli(capsys, *build, "--dump-stages", "distribute,bufferized_tir")
     selected_manifest = Path(requested["stage_evidence"])
     assert selected_manifest != manifest
     assert selected_manifest.parent.parent == job
     evidence = json.loads(selected_manifest.read_text())
     assert evidence["artifact_sha256"] == hashlib.sha256((artifact / "artifact.json").read_bytes()).hexdigest()
-    assert [entry["stage"] for entry in evidence["stages"]] == ["distributed", "bufferized_tir"]
+    assert [entry["stage"] for entry in evidence["stages"]] == ["distribute", "bufferized_tir"]
     assert {path.name for path in selected_manifest.parent.iterdir()} == {
-        "distributed", "bufferized_tir", "manifest.json",
+        "distribute", "bufferized_tir", "manifest.json",
     }
     for entry in evidence["stages"]:
         checkpoint = selected_manifest.parent / entry["checkpoint"]
@@ -81,6 +81,6 @@ def test_full_stage_evidence_starts_at_the_resume_input(tmp_path, imported, caps
     resumed = run_cli(capsys, "resume", "--input", stopped / "ir" / "final.py", "--output", tmp_path / "resumed",
                       "--dump-stages", "all")
     stages = json.loads(Path(resumed["stage_evidence"]).read_text())["stages"]
-    assert stages[0]["stage"] == "distributed"
+    assert stages[0]["stage"] == "distribute"
     assert stages[-1]["stage"] == "bufferized_tir"
     assert len(stages) == 1 + sum(len(report["passes"]) for report in resumed["reports"])

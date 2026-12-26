@@ -10,13 +10,27 @@
         valid = position < prefix
 {% endif %}
         page = tl.load({{ call.pages }} + lo * {{ call.page_width }} + position // {{ call.block }}, valid, other=0)
-        base = ((page.to(tl.int64) * {{ call.layers }} + {{ call.layer }}) * 2 * {{ call.block }}
-                + position % {{ call.block }}) * {{ call.heads * call.width }} + kv_head * {{ call.width }}
-        address = base[:, None] + dim[None, :]
+        plane = (page.to(tl.int64) * {{ call.layers }} + {{ call.layer }}) * 2 * {{ call.storage_rows * call.heads * call.width }}
+        row_index = (position % {{ call.block }}) * {{ call.heads }} + kv_head
+        address = (plane + row_index * {{ call.width }})[:, None] + dim[None, :]
         mask = valid[:, None] & (dim[None, :] < {{ call.width }})
-        key = tl.load({{ call.cache }} + address, mask, other=0).to(tl.float32)
+        key = tl.load({{ call.cache }} + address, mask, other=0)
 {% if value %}
-        value = tl.load({{ call.cache }} + address + {{ call.block * call.heads * call.width }}, mask, other=0).to(tl.float32)
+        value = tl.load({{ call.cache }} + address + {{ call.storage_rows * call.heads * call.width }}, mask, other=0)
+{% endif %}
+{% if call.quantized_cache %}
+        scale_index = row_index[:, None] * {{ call.width // 64 }} + dim[None, :] // 64
+        scale_base = ({{ call.cache }} + plane + {{ call.block * call.heads * call.width }}).to(tl.pointer_type(tl.float16))
+        key = key.to(tl.int8, bitcast=True).to(tl.float32) * tl.load(scale_base[:, None] + scale_index, mask, other=0)
+{% if value %}
+        value_scale_base = ({{ call.cache }} + plane + {{ (call.storage_rows + call.block) * call.heads * call.width }}).to(tl.pointer_type(tl.float16))
+        value = value.to(tl.int8, bitcast=True).to(tl.float32) * tl.load(value_scale_base[:, None] + scale_index, mask, other=0)
+{% endif %}
+{% else %}
+        key = key.to(tl.float32)
+{% if value %}
+        value = value.to(tl.float32)
+{% endif %}
 {% endif %}
 {% endmacro %}
 {% for call in render_calls | default([]) %}
@@ -34,7 +48,11 @@ def {{ call.symbol }}({{ call.signature }}):
         split = tl.load({{ call.offsets }} + mid)
         lo = tl.where(split <= token, mid, lo)
         hi = tl.where(split <= token, hi, mid)
+{% if call.legacy_sparse %}
+    q_end = {{ call.tokens }}
+{% else %}
     q_end = tl.load({{ call.offsets }} + lo + 1)
+{% endif %}
     kv_length = tl.load({{ call.lengths }} + lo)
     # There are kv_length - (q_end - token) earlier positions in the causal prefix.
     prefix = kv_length - q_end + token + 1

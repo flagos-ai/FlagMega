@@ -22,7 +22,7 @@ def test_importer_uses_metadata_only_and_reuses_each_decoder_kind():
                    if node.op == "builtin.call") == {"decode_linear": 2, "decode_attention": 2}
     assert sum(node.op == "nn.gated_delta_net" for node in module.nodes) == 1
     assert sum(node.op == "nn.paged_attention" for node in module.nodes) == 1
-    assert sum(node.op == "nn.sparse_experts" for node in module.nodes) == 4
+    assert sum(node.op == "nn.grouped_matmul" for node in module.nodes) == 6
     assert not any("fp8" in node.op or "block_scaled" in node.op for node in module.nodes)
     assert len(module.function_map[module.entry].outputs) == 4
     for name in ("decode_linear", "decode_attention"):
@@ -48,7 +48,7 @@ def test_single_layer_import_retains_embedding_moe_lm_head_and_sampler(layer, ca
     assert module.metadata["imported_layer_indices"] == (layer, )
     assert all(op in {node.op
                       for node in module.nodes}
-               for op in ("nn.embedding", "nn.sparse_experts", "nn.greedy_sample"))
+               for op in ("nn.embedding", "nn.grouped_matmul", "nn.greedy_sample"))
     assert module.node_map[f"layer_{layer}_state_id"].attrs["value"] == 0
 
 
@@ -66,7 +66,7 @@ def test_stacked_weight_slices_are_outside_reusable_decoder():
 def test_importer_python_checkpoint_rebuilds_identical_module():
     module = import_model(checkpoint(), revision="test-revision")
     source = fm.module_source(module)
-    assert "F.tensors.top_k(" in source and "F.nn.gated_delta_net_state_slice(" in source
+    assert "F.nn.moe_route(" in source and "F.nn.gated_delta_net_state_slice(" in source
     assert "self.call(" not in source
     namespace = {}
     exec(source, namespace)

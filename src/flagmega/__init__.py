@@ -6,14 +6,11 @@ from flagmega._version import __version__
 
 
 def _bootstrap_builtin_package_conventions() -> None:
-    """Preserve the native backend's pre-split import during its migration."""
-    import sys
+    from flagmega.hosting.package_conventions import register_builtin_package_conventions
+    from flagmega.ir.core.verify import register_retired_metadata_key
 
-    from flagmega.codegen import host_policy
-    from flagmega.codegen.legacy_package import register_builtin_package_conventions
-
-    sys.modules["flagmega.abi.native.cpu_policy"] = host_policy
     register_builtin_package_conventions()
+    register_retired_metadata_key("r004_native_model_request")
 
 
 def _load_source_package_services():
@@ -68,16 +65,10 @@ from flagmega.ir.schemas.launch_recipe import (
 _register_launch_recipe_bootstrapper(_bootstrap_builtin_launch_recipes)
 
 
-def _bootstrap_builtin_dialect_ops() -> None:
+def _reciprocal_fp8_quantize(*args, **kwargs):
     from flagmega.evaluator.math_ref.fp_emulation.platforms.nvidia.sm90.quantization import sm90_bf16_quantize
-    from flagmega.ir.ops.core import register_evaluation_helper
 
-    register_evaluation_helper("reciprocal_fp8_quantize", sm90_bf16_quantize)
-
-
-from flagmega.ir.ops.core import register_dialect_ops_bootstrapper as _register_dialect_ops_bootstrapper
-
-_register_dialect_ops_bootstrapper(_bootstrap_builtin_dialect_ops)
+    return sm90_bf16_quantize(*args, **kwargs)
 
 
 def _pack_physical(*args, **kwargs):
@@ -94,6 +85,7 @@ def _unpack_physical(*args, **kwargs):
 
 from flagmega.ir.ops.core import register_evaluation_helper as _register_evaluation_helper
 
+_register_evaluation_helper("reciprocal_fp8_quantize", _reciprocal_fp8_quantize)
 _register_evaluation_helper("pack_physical", _pack_physical)
 _register_evaluation_helper("unpack_physical", _unpack_physical)
 

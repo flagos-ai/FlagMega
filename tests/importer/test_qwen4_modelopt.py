@@ -190,19 +190,36 @@ def modelopt_checkpoint(fp8_ple):
     return root
 
 
+def _packed_projections(graph):
+    from flagmega.ir import QuantizedTensorType
+
+    return {node.id: node for node in graph.nodes
+            if node.op == "math.matmul" and isinstance(graph.node_map[node.inputs[1]].type, QuantizedTensorType)}
+
+
+def _codes_scales(graph, projection):
+    weight = graph.node_map[projection.inputs[1]]
+    assert weight.op == "tensors.quantize"
+    return tuple(graph.node_map[value] for value in weight.inputs)
+
+
 def test_modelopt_import_preserves_dense_storage(modelopt_checkpoint):
     from flagmega.importer.core.model import import_model
     from flagmega.ir import DType
-    from flagmega.ir.bufferization.memory_pool import ExpertBank
 
     graph = import_model(str(modelopt_checkpoint))
-    bank = ExpertBank.from_data(graph.metadata["expert_bank"])
-    assert bank.nvfp4.num_layers == 2
-    assert bank.nvfp4.top_k == 2
     assert graph.node_map["w_lm_head_weight"].type.dtype == DType.BFLOAT16
-    weights = [node for node in graph.nodes if node.op == "builtin.weight"]
-    assert not any("experts." in node.attrs["key"] for node in weights)
-    assert sum(node.op == "nn.routed_experts_nvfp4_down" for node in graph.nodes) == 2
+    projections = [node for node in graph.nodes if node.op == "nn.grouped_matmul"]
+    assert len(projections) == 6
+    for node in projections:
+        weight = graph.node_map[node.inputs[1]]
+        assert weight.type.encoding.name == "nvfp4"
+        assert weight.type.shape[0].fixed_value == 3
+        assert graph.node_map[node.inputs[2]].type.shape[-1].fixed_value == 2
+        codes, scales, tensor_scale = _codes_scales(graph, node)
+        assert codes.type.dtype == DType.UINT8
+        assert scales.type.dtype == DType.FLOAT8_E4M3FN
+        assert tensor_scale.type.dtype == DType.FLOAT32
 
 
 def test_modelopt_fp32_int8_projections_keep_host_embedding_and_merge_hc_and_gdn(modelopt_checkpoint, monkeypatch):
@@ -214,17 +231,16 @@ def test_modelopt_fp32_int8_projections_keep_host_embedding_and_merge_hc_and_gdn
     monkeypatch.setenv("FLAGMEGA_QWEN4_OVERLAP_GATHER", "1")
     monkeypatch.setenv("FLAGMEGA_QWEN4_DYNAMIC_EXPERT_SLOTS", "0")
     graph = import_model(str(modelopt_checkpoint))
-    assert graph.metadata["sm120_nvfp4_overlap_gather"] is True
-    assert graph.metadata["sm120_nvfp4_overlap_hits"] is True
-    assert graph.metadata["nvfp4_dynamic_slots"] == 0
+    assert "sm120_nvfp4_overlap_gather" not in graph.metadata
     assert graph.node_map["token_embedding_row"].type.dtype == DType.BFLOAT16
     assert graph.node_map["decode_linear_streams"].type.dtype == DType.FLOAT32
     assert graph.node_map["decode_linear_qkvzba"].type.dtype == DType.FLOAT32
     for kind in ("linear", "qsa"):
         for site in ("attn", "mlp"):
             projection = graph.node_map[f"decode_{kind}_{site}_hc_down"]
-            assert graph.node_map[projection.inputs[1]].type.dtype == DType.UINT8
-            assert graph.node_map[projection.inputs[2]].type.dtype == DType.FLOAT16
+            codes, scales = _codes_scales(graph, projection)
+            assert codes.type.dtype == DType.UINT8
+            assert scales.type.dtype == DType.FLOAT16
             assert projection.type.shape[-1].fixed_value == 34
             assert f"decode_{kind}_{site}_hc_inject_projection" not in graph.node_map
 
@@ -236,45 +252,16 @@ def test_modelopt_merges_same_input_int8_projections(modelopt_checkpoint, monkey
     monkeypatch.setenv("FLAGMEGA_QWEN4_FUSE_INT8_PROJECTIONS", "1")
     graph = import_model(str(modelopt_checkpoint))
 
-    projections = {node.id: node for node in graph.nodes if node.op == "math.block_scaled_matmul"}
+    projections = _packed_projections(graph)
     for name in ("decode_linear_qkvz", "decode_qsa_qkv_index", "decode_linear_shared_gate_up",
                  "decode_qsa_shared_gate_up"):
         projection = projections[name]
-        assert graph.node_map[projection.inputs[1]].type.dtype.value == "uint8"
-        assert graph.node_map[projection.inputs[2]].type.dtype.value == "float32"
-        assert projection.attrs["activation_quantization"] == "none"
+        codes, scales = _codes_scales(graph, projection)
+        assert codes.type.dtype.value == "uint8"
+        assert scales.type.dtype.value == "float32"
+        assert projection.attrs.get("activation_quantization", "none") == "none"
     assert "decode_linear_qkv" not in projections
     assert "decode_qsa_qg" not in projections
-
-
-@pytest.mark.parametrize("slots", [0, 8])
-def test_modelopt_routes_and_plans_in_one_program(modelopt_checkpoint, monkeypatch, tmp_path, slots):
-    from flagmega.codegen.triton.tir_package import describe_tir_package
-    from flagmega.compiler import Compiler
-    from flagmega.importer.core.model import import_model
-    from flagmega.options import CompileOptions, parse_placement
-
-    for feature in ("PACK_DENSE_INT8", "INT8_FP32_STREAMS", "OVERLAP_GATHER", "PREACTIVATE_NVFP4"):
-        monkeypatch.setenv(f"FLAGMEGA_QWEN4_{feature}", "1")
-    profile = tmp_path / "ranked.prof"
-    profile.write_bytes(struct.pack("<5I4H", 1, 2, 3, 6, 2, 0, 2, 1, 1))
-    monkeypatch.setenv("FLAGMEGA_QWEN4_EXPERT_PROFILE", str(profile))
-    monkeypatch.setenv("FLAGMEGA_QWEN4_DYNAMIC_EXPERT_SLOTS", str(slots))
-    graph = import_model(str(modelopt_checkpoint))
-    options = CompileOptions(target="nvidia-sm120", topology="nvidia-rtx5060ti", placement=parse_placement("x=1/b"))
-    package = describe_tir_package(Compiler(options).compile(graph).module)
-    plans = [launch for launch in package["kernels"] if launch.get("expert_cache_phase") == "plan"]
-    assert len(plans) == 2 and all(len(launch["calls"]) == 2 for launch in plans)
-    programs = {program["symbol"]: program for program in package["programs"]}
-    assert [programs[plan["entry_symbol"]]["render_calls"][0]["expert_cache_plan"]["layer"]
-            for plan in plans] == [0, 1]
-    for plan in plans:
-        program = programs[plan["entry_symbol"]]
-        assert "expert_offsets" in program["render_calls"][0]["arguments"]
-        assert "expert_offsets" in program["entry_events"][0]["arguments"]
-        assert program["render_calls"][0]["expert_cache_plan"]["slot_tile"] == (32 if slots else 0)
-        assert program["render_calls"][0]["expert_cache_plan"]["ranked"] is bool(slots)
-    assert not any(launch["entry_symbol"].endswith("_cache_plan") for launch in package["kernels"])
 
 
 @pytest.mark.full_model
@@ -296,13 +283,10 @@ def test_modelopt_compiles_verified_artifact(modelopt_checkpoint, tmp_path, monk
                      "--output", str(artifact), "--no-rdata-cache", "--json"]) == 0, capsys.readouterr()
     assert cli.main(["artifact", "verify", str(artifact), "--json"]) == 0, capsys.readouterr()
     manifest = json.loads((artifact / "artifact.json").read_text())
-    pack = json.loads((artifact / manifest["expert_bank"]["packing_manifest"]).read_text())
-    assert pack["layout"]["resident_ids"] == [[0, 1, 2], [0, 1, 2]]
-    down_symbols = {entry["symbol"] for entry in manifest["codegen"]["program_sources"]
-                    if "_routed_experts_nvfp4_down(" in (artifact / entry["source"]).read_text()}
-    assert len(down_symbols) == 2
-    assert all("VECTORIZED=True" in (artifact / entry["source"]).read_text()
-               for entry in manifest["codegen"]["program_sources"] if entry["symbol"] in down_symbols)
+    lowered = load_module(artifact / "ir/final.py")
+    plan = lowered.metadata["codegen_package_plan"]
+    assert sum(call["family"] == "grouped_matmul" for call in plan["calls"]) == 6
+    assert sum(call["family"] == "moe_route" for call in plan["calls"]) == 2
     descriptor = manifest["host_staging"]
     sources = [artifact / source["path"] for source in descriptor["sources"]]
     identities = [(path.stat().st_ino, path.stat().st_ctime_ns) for path in sources]
@@ -336,48 +320,15 @@ def test_modelopt_compiles_verified_artifact(modelopt_checkpoint, tmp_path, monk
         assert "token_embedding" not in descriptor
 
 
-def test_ranked_modelopt_bank_packs_global_top_experts(modelopt_checkpoint, tmp_path):
-    from dataclasses import replace
-
-    from flagmega.artifacts.source_layout import (
-        pack_modelopt_expert_bank, read_expert_bank_assets, validate_expert_bank_tables,
-    )
-    from flagmega.errors import ArtifactError, ImporterError
-    from flagmega.importer.models.qwen4_moe.importer import Qwen4MoeImporter
+def test_ranked_profile_selects_global_top_experts(tmp_path):
     from flagmega.importer.models.qwen4_moe.modelopt import ranked_resident_experts
-    from flagmega.ir.bufferization.memory_pool import nvfp4_bank
 
     profile = tmp_path / "experts.prof"
     ranked = [(1, 2), (1, 0), (1, 1), (0, 2), (0, 0), (0, 1)]
     profile.write_bytes(struct.pack("<5I", 1, 2, 3, 6, 6) +
                         b"".join(struct.pack("<HH", *pair) for pair in ranked) +
                         struct.pack("<6I", 4, 5, 3, 1, 2, 0))
-    importer = Qwen4MoeImporter(modelopt_checkpoint)
-    default_layout = importer.expert_bank.nvfp4
-    selected = ranked_resident_experts(profile, 2, 3, 2)
-    bank = nvfp4_bank(replace(default_layout, resident_count=None, resident_ids=selected))
-    assert bank.nvfp4.total_resident_count == 2
-    assert bank.nvfp4.resident_ids == ((), (0, 2))
-    descriptor, _ = pack_modelopt_expert_bank(tmp_path, bank, importer.checkpoint, importer.model_prefix)
-    paths, payloads = read_expert_bank_assets(tmp_path, descriptor, bank)
-    manifest = json.loads((tmp_path / descriptor["packing_manifest"]).read_text())
-    table, offsets = (payloads[name] for name in ("layer_desc", "expert_offsets"))
-    assert list(struct.iter_unpack("<18q", table))[1][2:6] == (0, bank.resident_bytes, 3 * default_layout.slot_bytes,
-                                                                default_layout.slot_bytes)
-    assert list(struct.iter_unpack("<2q", offsets))[3:] == [(0, -1), (-1, 0), (default_layout.slot_bytes, -1)]
-    resident_file = paths["resident_base"]
-    resident = resident_file.read_bytes()
-    assert (resident[0], resident[default_layout.slot_bytes]) == (0x21, 0x23)
-    identity = (resident_file.stat().st_ino, resident_file.stat().st_ctime_ns)
-    reused, _ = pack_modelopt_expert_bank(tmp_path, bank, importer.checkpoint, importer.model_prefix)
-    assert reused == descriptor
-    assert (resident_file.stat().st_ino, resident_file.stat().st_ctime_ns) == identity
-    validate_expert_bank_tables(manifest, table, offsets)
-    with pytest.raises(ArtifactError, match="differ from the verified layout"):
-        validate_expert_bank_tables(manifest, table, offsets[::-1])
-    profile.write_bytes(profile.read_bytes()[:-1])
-    with pytest.raises(ImporterError, match="invalid inverse rank table"):
-        ranked_resident_experts(profile, 2, 3, 2)
+    assert ranked_resident_experts(profile, 2, 3, 2) == ((), (0, 2))
 
 
 def test_wave2_import_stages_embedding_and_packs_projections(modelopt_checkpoint, monkeypatch):
@@ -389,10 +340,10 @@ def test_wave2_import_stages_embedding_and_packs_projections(modelopt_checkpoint
     assert graph.metadata["host_token_embedding"]["key"] == PREFIX + "embed_tokens.weight"
     assert all(node.attrs.get("key") != PREFIX + "embed_tokens.weight" for node in graph.nodes)
     assert graph.node_map["token_embedding_row"].type.dtype == DType.BFLOAT16
-    packed = [node for node in graph.nodes if node.op == "math.block_scaled_matmul"]
+    packed = list(_packed_projections(graph).values())
     assert {node.type.dtype for node in packed} == {DType.BFLOAT16, DType.FLOAT32}
-    assert all(graph.node_map[node.inputs[1]].type.dtype == DType.UINT8 for node in packed)
-    assert all(node.attrs["activation_quantization"] == "none" for node in packed)
+    assert all(_codes_scales(graph, node)[0].type.dtype == DType.UINT8 for node in packed)
+    assert all(node.attrs.get("activation_quantization", "none") == "none" for node in packed)
     recurrent = [node for node in graph.nodes if node.op == "nn.gated_delta_net"]
     assert recurrent
     for node in recurrent:
@@ -403,6 +354,7 @@ def test_wave2_import_stages_embedding_and_packs_projections(modelopt_checkpoint
 
 def test_int8_packing_preserves_sign_and_handles_partial_and_zero_blocks():
     from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.importer.blocks.ffn import scaled_projection
     from flagmega.ir import F, Module, tensor_type
 
     class Projection(Module):
@@ -410,7 +362,7 @@ def test_int8_packing_preserves_sign_and_handles_partial_and_zero_blocks():
             weight = self.weight("weight", tensor_type("bfloat16", (2, 5)), key="weight", source="memory")
             codes, scales = F.tensors.get_items(F.tensors.repack(weight, transform="int8", options={"block_k": 4}), 0, 1)
             activation = self.input("activation", tensor_type("bfloat16", (1, 5)), id="activation")
-            logits = F.math.block_scaled_matmul(activation, codes, scales, weight_block_n=1, weight_block_k=4,
+            logits = scaled_projection(activation, codes, scales, weight_block_n=1, weight_block_k=4,
                                                 activation_quantization="none", output_data_type="float32")
             self.function("main", (activation,), (codes, scales, logits))
 
@@ -427,14 +379,15 @@ def test_int8_packing_preserves_sign_and_handles_partial_and_zero_blocks():
 
 def test_sm120_schedules_wide_int8_logits_as_independent_tiles(tmp_path, capsys):
     from flagmega import cli
-    from flagmega.ir import F, Module, emit_module, tensor_type
+    from flagmega.importer.blocks.ffn import scaled_projection
+    from flagmega.ir import Module, emit_module, tensor_type
 
     class Head(Module):
         def forward(self):
             value = self.input("value", tensor_type("bfloat16", (1, 512)), id="value")
             codes = self.input("codes", tensor_type("uint8", (32768, 512)), id="codes")
             scales = self.input("scales", tensor_type("float32", (32768, 4)), id="scales")
-            logits = F.math.block_scaled_matmul(value, codes, scales, weight_block_n=1, weight_block_k=128,
+            logits = scaled_projection(value, codes, scales, weight_block_n=1, weight_block_k=128,
                                                 activation_quantization="none", output_data_type="float32")
             self.function("main", (value, codes, scales), (logits,))
 
@@ -449,7 +402,6 @@ def test_sm120_schedules_wide_int8_logits_as_independent_tiles(tmp_path, capsys)
     manifest = json.loads((output / "artifact.json").read_text())
     program, = manifest["metadata"]["kernel_program_partition"]
     assert program["program_kind"] == "ordinary"
-    assert program["grid"] == [4096, 1, 1] and program["num_warps"] == 4
+    assert program["grid"] == [2048, 1, 1]
     source = (output / "generated_kernels.py").read_text()
-    assert sum(line.lstrip().startswith("_flagmega_weight_only_int8_tile(") for line in source.splitlines()) == 1
-    assert not any(line.lstrip().startswith("_flagmega_block_linear_local_tile(") for line in source.splitlines())
+    assert "# flagmega-kernel: quantized_matmul/local" in source

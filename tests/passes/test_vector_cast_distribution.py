@@ -7,6 +7,7 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
+from flagmega.evaluator.backends.torch_values import torch_dtype
 from flagmega.ir.fusion.model import Fusion
 from flagmega.ir.ops.core import get_definition
 from flagmega.passes.vectorize.cast_distribution import commute_vectorized_widening_before_broadcast as commute
@@ -49,7 +50,7 @@ def test_true_cast_before_view_preserves_all_coordinates_consumers_and_rounding(
     values[0, 4, 0] = -0.0
     context = SimpleNamespace(types={n.id: n.type
                                      for n in (*before.nodes, *after.nodes)},
-                              torch_dtype=lambda dtype: getattr(torch, dtype.value))
+                              torch_dtype=torch_dtype)
     definition = get_definition('tensors.cast')
     expected = definition.evaluate(before.node_map['cast'], (values, ), context)
     actual = torch.cat([definition.evaluate(owner, (part, ), context) for part in values.split(2, dim=1)], dim=1)

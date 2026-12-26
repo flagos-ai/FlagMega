@@ -192,7 +192,8 @@ class GatedDeltaNet(OpDefinition):
                 raise IRSchemaError(
                     f"GatedDeltaNet {parameter.name} must be replicated."
                 )
-        head_axes = _materialized_or_partial_axes(z_type, 1)
+        if not all_broadcast(z_type):
+            head_axes = _materialized_or_partial_axes(z_type, 1)
         if z_type.partial is None:
             # State rows and the gated result share Z's existing owner map;
             # neither recurrence nor full-head normalization needs a new map.

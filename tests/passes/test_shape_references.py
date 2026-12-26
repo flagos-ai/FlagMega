@@ -38,8 +38,8 @@ def fixture(*, shared_value=False, exported=False):
               {'dtype': fm.vector_type('float32', (4, ))}, 'wide')
     broadcast = op('distributed.sharded_view', (wide, ), {'new_type': replace(wide.type, axis_policies=(b, b))},
                    'broadcast')
-    stats = op('nn.norm_stats', (wide, ), {'axis': 1, 'use_mean': False}, 'stats')
-    outputs = [broadcast, stats, cosine]
+    reduced = op('math.reduce_sum', (wide,), {'axes': (1,), 'keep_dims': True}, 'reduced')
+    outputs = [broadcast, reduced, cosine]
     if shared_value:
         outputs.append(op('math.add', (narrow, narrow), {}, 'read_value'))
     if exported: outputs.append(narrow)

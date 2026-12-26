@@ -118,6 +118,19 @@ class TritonCodegenBackend:
         dump_schedules(module, dumper)
 
 
+def _cpu_catalog(model):
+    from dataclasses import replace
+
+    from flagmega.codegen.triton.families.quantized_matmul import implementation as quantized_matmul
+    from flagmega.codegen.triton.implementation import TritonImplementation
+
+    packed = replace(quantized_matmul(), id="tir.quantized_matmul.cpu_native", variant="cpu_native",
+                     contract={}, facts={"required_codegen_backend": "cpp"})
+    attention = TritonImplementation("tir.ragged_paged_attention.cpu_native", "ragged_paged_attention", "cpu_native",
+                                     facts={"required_codegen_backend": "cpp"})
+    return replace(model, implementations=(*model.implementations, packed, attention))
+
+
 @cache
 def builtin_tir_backend_services():
     """Compose the TIR policies used by the built-in target families."""
@@ -152,6 +165,7 @@ def builtin_tir_backend_services():
         ordinary_catalog=_ordinary_portable_model,
         catalogs={
             "amd-gfx1151": gfx1151_catalog,
+            "cpu-aarch64": _cpu_catalog,
             "nvidia-sm90": _sm90_implementation_model,
             "nvidia-sm120": sm120_catalog,
             "ascend": ascend_triton_implementation_model,

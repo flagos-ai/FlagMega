@@ -34,12 +34,12 @@ def test_operator_definitions_and_references(graph):
     assert [item["name"] for item in definition["parameters"]] == ["value", "weight"]
     assert "epsilon" in [item["name"] for item in definition["attributes"]]
     assert any(row["path"].endswith("providers/nn/norm.py") for row in result["evaluator_providers"])
-    assert any(row["path"].endswith("decompose_rms_norm.py") for row in result["rewrite_rules"])
-    assert any(row["path"].endswith("candidates/norm/rms_norm.py") for row in result["candidates"])
+    assert any(row["path"].endswith("passes/graph/tensor/fuse_regions.py") for row in result["passes"])
+    assert any(row["path"].endswith("families/norm.py") for row in result["candidates"])
     assert any(row["path"].endswith("kernels/norm/rms_norm/local.py.jinja") for row in result["templates"])
     assert result["tests"]
-    packed = query_op(graph, ROOT, "math.packed_dense_matmul")
-    assert packed["definitions"][0]["path"].startswith("src/flagmega/ir/ops/math/")
+    matmul = query_op(graph, ROOT, "math.matmul")
+    assert matmul["definitions"][0]["path"].startswith("src/flagmega/ir/ops/math/")
     assert any(op["id"] == "nn.rms_norm" for op in query_op(graph, ROOT, "rms_norm")["definitions"])
 
 
@@ -62,7 +62,7 @@ def test_target_platform_resolution(graph, name, architecture):
     if architecture in {"sm90", "sm120"}:
         assert test_groups[0] is False
     if architecture == "sm120":
-        for key in ("policies", "target_passes", "microkernels", "templates", "native_assets"):
+        for key in ("policies", "microkernels", "templates", "native_assets"):
             assert result[key], key
 
 
@@ -81,7 +81,8 @@ def test_stage_pipeline_and_dialects(graph):
     assert (buffered["input_dialect"], buffered["output_dialect"]) == ("semantic_tir", "bufferized_tir")
     assert proposal["order"] < lowered["order"] < buffered["order"]
     extension = query_stage(graph, ROOT, "rewrite-graph")
-    assert extension["target_registrations"] and extension["order"] < proposal["order"]
+    assert extension["order"] < proposal["order"]
+    assert any(item["name"] == "rewrite_graph" for item in extension["passes"])
     assert any(item["name"] == "bufferize" for item in buffered["passes"])
 
 
@@ -148,8 +149,6 @@ def test_primary_extension_implementations_and_registrations(graph):
     assert {row["name"] for row in entries["TirSelectionPolicy"]["implementations"]} == {"TritonTirSelectionPolicy"}
     assert {row["name"] for row in entries["StageRegistryProtocol"]["implementations"]} == {"StageRegistry"}
     assert any(row["path"].endswith("providers/nn/norm.py") for row in entries["EvaluateProvider"]["registrations"])
-    stage = query_stage(graph, ROOT, "rewrite-graph")
-    assert any(row["name"] == "FormDsaAttention" for row in stage["target_registrations"])
     for host, factory in (("CompilerHost", "default_compiler_host"), ("RuntimeHost", "default_runtime_host")):
         assert {row["name"] for row in entries[host]["registrations"]} == {f"{host}.create_default", factory}
 

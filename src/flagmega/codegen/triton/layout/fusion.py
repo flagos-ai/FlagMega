@@ -2,25 +2,35 @@
 # SPDX-License-Identifier: Apache-2.0
 """Common register-expression emitter and explicit kernel fusion contracts."""
 
+from collections.abc import Mapping
+
 from flagmega.errors import CodegenError
-from flagmega.ir import Node, NoneType
+from flagmega.ir import Dimension, Node, NoneType
 from flagmega.ir import type_from_data as type_from_data
 from flagmega.ir.fusion.contracts import _EXPRESSIONS as _EXPRESSIONS
 from flagmega.ir.fusion.contracts import (
     FUSION_FAMILIES,
     _can_fuse_producer_widening,
     can_fuse,
-    decode_fusion_attrs,
     scalar_type,
 )
 from flagmega.ir.fusion.contracts import POINTWISE_OPS as POINTWISE_OPS
 from flagmega.ir.fusion.contracts import _coordinate_geometry as _coordinate_geometry
 from flagmega.ir.fusion.contracts import _coordinate_preserving_casts as _coordinate_preserving_casts
 from flagmega.ir.fusion.contracts import _producer_widening_cast as _producer_widening_cast
+from flagmega.ir.fusion.contracts import decode_fusion_attrs as _decode_fusion_attrs
 from flagmega.ir.fusion.contracts import require_fusion as require_fusion
 from flagmega.ir.fusion.contracts import vector_axes as vector_axes
 from flagmega.ir.fusion.op_fusion import has_ops, semantic_inputs, split_ops
 from flagmega.ir.ops.core import get_definition
+
+
+def decode_fusion_attrs(attributes):
+    attrs = _decode_fusion_attrs(attributes)
+    if "shape" in attrs:
+        attrs["shape"] = tuple(Dimension.from_data(axis) if isinstance(axis, Mapping) else axis
+                               for axis in attrs["shape"])
+    return attrs
 
 
 def fusion_rules():
