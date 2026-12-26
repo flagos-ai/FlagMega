@@ -164,7 +164,7 @@ class TritonScheduler:
             self.cache_hits += 1
             return cached
 
-        for override in self.solver.tuning.lookup(self.hardware.target_name, problem):
+        for override in self.solver.tuning_overrides(problem):
             if (override.use_pdl and not allow_pdl) or (override.split_k > 1 and not allow_split_k):
                 continue
             config = self._config_for_tile(problem, override, fidelity=fidelity)

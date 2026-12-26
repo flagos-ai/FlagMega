@@ -8,6 +8,10 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from flagmega.contracts.schedule_tuning import ScheduleTuningRule
 
 
 def _positive(value, name):
@@ -109,6 +113,7 @@ class HardwareModel:
     reference_device: str = ""
     sources: tuple[str, ...] = ()
     disabled_graph_rewrites: frozenset[str] = frozenset()
+    schedule_rules: tuple[ScheduleTuningRule, ...] = ()
     # The active renderer may require a typed, vendor-specific ABI descriptor.
     # It travels with the configured hardware, outside the board reference data.
     backend_capability: object | None = field(default=None, repr=False, compare=False)
@@ -118,6 +123,7 @@ class HardwareModel:
             object.__setattr__(self, name, frozenset(getattr(self, name)))
         object.__setattr__(self, "sources", tuple(self.sources))
         object.__setattr__(self, "memory_hierarchy", tuple(self.memory_hierarchy))
+        object.__setattr__(self, "schedule_rules", tuple(self.schedule_rules))
         if self.default_backend not in self.supported_backends:
             raise ValueError("Hardware model has inconsistent backend support.")
         if self.execution_model not in {"simt", "simd", "vliw_dsp", "npu_tile", "mcu"}:

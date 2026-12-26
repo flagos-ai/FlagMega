@@ -41,7 +41,7 @@ FLAGTREE_BACKEND=amd FLAGTREE_TLE=1 python -m pip install ./FlagTree
 
 | 变量 | 取值 | 作用 |
 | --- | --- | --- |
-| `FLAGMEGA_SCHEDULE_TUNING_FILE` | `.toml` 或 `.json` 文件路径 | 加载 `flagmega.schedule-tuning/v1` 格式的调度覆写表；`ScheduleSolver` 与 `TritonScheduler` 在运行启发式前优先按规则匹配查表。 |
+| `FLAGMEGA_SCHEDULE_TUNING_FILE` | `.toml` 或 `.json` 文件路径 | 加载 `flagmega.schedule-tuning/v1` 格式的外部调度覆写表；优先级高于 `src/flagmega/targets/<vendor>/<arch>.toml` 内置的 `[[schedule_rules]]` 与 `ScheduleSolver` / `TritonScheduler` 启发式。 |
 
 <a id="cuda-graph-replay"></a>
 ## CUDA Graph 回放

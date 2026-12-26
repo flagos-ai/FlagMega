@@ -24,6 +24,7 @@ from flagmega.contracts.hardware_model import (
 from flagmega.contracts.hardware_model import (
     MemoryTierSpec as MemoryTierSpec,
 )
+from flagmega.contracts.schedule_tuning import ScheduleTuningRule
 
 _SPEC_ROOT = Path(__file__).resolve().parents[1]
 _TARGET_ALIASES = {"ascend-910": "ascend/c220", "iluvatar-bi-v150": "iluvatar/bi_v150"}
@@ -51,10 +52,17 @@ def _load(path: Path) -> HardwareModel:
     with path.open("rb") as source:
         data = tomllib.load(source)
     try:
+        raw_rules = data.pop("schedule_rules", ())
+        target_name = data["target_name"]
+        schedule_rules = tuple(
+            ScheduleTuningRule.from_data({"target": target_name, **rule})
+            for rule in raw_rules
+        )
         return HardwareModel(
             compute=ComputeUnitSpec(**data.pop("compute")),
             memory_hierarchy=tuple(MemoryTierSpec(**({"bandwidth_gbps": None} | tier)) for tier in data.pop("memory")),
             calibration=CostCalibration(**data.pop("calibration", {})),
+            schedule_rules=schedule_rules,
             **data,
         )
     except (KeyError, TypeError, ValueError) as error:

@@ -139,6 +139,7 @@ class ScheduleSolver:
         self.hardware = hardware
         self.calibration = calibration or hardware.calibration
         self.tuning = default_tuning_table() if tuning is None else tuning
+        self._builtin_tuning = ScheduleTuningTable(rules=hardware.schedule_rules)
         self.mode = mode
         self._solve_cache: dict[ScheduleProblem, tuple[ScheduleCandidate, ScheduleScore]] = {}
         self.cache_hits = 0
@@ -311,6 +312,12 @@ class ScheduleSolver:
                              roofline_us=roofline, l2_penalty=penalty, wave_efficiency=wave,
                              occupancy=occupancy, launch_overhead_us=launch_us)
 
+    def tuning_overrides(self, problem: ScheduleProblem) -> tuple[ScheduleCandidate, ...]:
+        """Return external tuning overrides first, followed by target TOML [[schedule_rules]]."""
+        external = self.tuning.lookup(self.hardware.target_name, problem)
+        builtin = self._builtin_tuning.lookup(self.hardware.target_name, problem)
+        return (*external, *builtin)
+
     def solve(
         self, problem: ScheduleProblem, candidates: Iterable[ScheduleCandidate] | None = None,
     ) -> tuple[ScheduleCandidate, ScheduleScore]:
@@ -334,7 +341,7 @@ class ScheduleSolver:
             self.cache_hits += 1
             return cached
 
-        for override in self.tuning.lookup(self.hardware.target_name, problem):
+        for override in self.tuning_overrides(problem):
             score = self.evaluate(problem, override)
             if score.feasible:
                 result = (override, score)

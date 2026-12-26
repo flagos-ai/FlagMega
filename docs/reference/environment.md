@@ -41,7 +41,7 @@ not reproducible.
 
 | Variable | Value | Effect |
 | --- | --- | --- |
-| `FLAGMEGA_SCHEDULE_TUNING_FILE` | path to `.toml` or `.json` | Loads a `flagmega.schedule-tuning/v1` override table checked before `ScheduleSolver` / `TritonScheduler` heuristics. |
+| `FLAGMEGA_SCHEDULE_TUNING_FILE` | path to `.toml` or `.json` | Loads a `flagmega.schedule-tuning/v1` override table evaluated ahead of bundled `[[schedule_rules]]` in `src/flagmega/targets/<vendor>/<arch>.toml` and the `ScheduleSolver` / `TritonScheduler` heuristics. |
 
 ## CUDA Graph replay
 

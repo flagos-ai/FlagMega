@@ -173,3 +173,39 @@ def test_score_catalog_op_covers_matmul_attention_and_pointwise():
     assert score_catalog_op(hw, "math.matmul", (1, 2560, 6912), dtypes, {"block_k": 64, "tile_n": 32}, None) > 0
     assert score_catalog_op(hw, "nn.paged_attention", (1, 128, 128), dtypes, {"tile_n": 32}, None) > 0
     assert score_catalog_op(hw, "math.silu", (1, 4096, 1), dtypes, {"elements_per_program": 128}, None) > 0
+
+
+def test_hardware_toml_builtin_schedule_rules_and_external_precedence(tmp_path):
+    from pathlib import Path
+
+    base_toml = (Path(__file__).resolve().parents[2] / "src/flagmega/targets/nvidia/sm90.toml").read_text("utf-8")
+    custom_toml = tmp_path / "sm90_custom.toml"
+    custom_toml.write_text(
+        base_toml
+        + "\n[[schedule_rules]]\n"
+        + 'op_kind = "matmul"\n'
+        + "m_range = [1, 4]\n"
+        + "tile_m = 1\ntile_n = 64\ntile_k = 32\nsplit_k = 2\nnum_warps = 4\nnum_stages = 1\nvector_width = 1\n"
+        + 'rationale = "bundled decode rule"\n',
+        encoding="utf-8",
+    )
+    hw = load_hardware_model(custom_toml)
+    assert len(hw.schedule_rules) == 1
+    assert hw.schedule_rules[0].target == "nvidia-sm90"
+
+    problem = ScheduleProblem("matmul", m=1, n=2560, k=6912)
+    solver = ScheduleSolver(hw)
+    cand, score = solver.solve(problem)
+    assert score.feasible and (cand.tile_n, cand.split_k) == (64, 2) and solver.tuning_hits == 1
+
+    # External tuning table takes precedence over bundled [[schedule_rules]].
+    ext = ScheduleTuningTable(rules=(
+        ScheduleTuningRule(ScheduleCandidate(1, 128, 32, split_k=4, num_warps=4), target="nvidia-sm90", op_kind="matmul"),
+    ))
+    ext_solver = ScheduleSolver(hw, tuning=ext)
+    ext_cand, ext_score = ext_solver.solve(problem)
+    assert ext_score.feasible and (ext_cand.tile_n, ext_cand.split_k) == (128, 4) and ext_solver.tuning_hits == 1
+
+    triton_sched = TritonScheduler(hw)
+    t_cfg, t_score = triton_sched.solve(problem)
+    assert t_score.feasible and (t_cfg.block_n, t_cfg.split_k) == (64, 2) and triton_sched.tuning_hits == 1
