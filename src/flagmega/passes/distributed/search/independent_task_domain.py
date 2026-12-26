@@ -75,7 +75,7 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
     owners = max((prod(placement.hierarchy) for placement in placements), default=topology.sm_count)
     sm_waves = min(topology.sm_count, owners)
 
-    batched_q6_k = any(impl.variant == "prefill_mma" for impl in row_impls["math.block_scaled_matmul"])
+    batched_q6_k = any(impl.variant == "prefill_mma" for impl in row_impls.get("math.block_scaled_matmul", ()))
     prefill_tasks = bool(catalog.find("block_fp8", batched_hc8=True))
 
     verify_tiles = (getattr(target, "enable_verify_row_tasks", False)
@@ -159,7 +159,7 @@ def _independent_task_assignment(
     sm_waves,
     quantized_row_task_alignment,
 ):
-    int8_projection = any(impl.parameters.get("int8_chunk_k") for impl in row_impls["math.block_scaled_matmul"])
+    int8_projection = any(impl.parameters.get("int8_chunk_k") for impl in row_impls.get("math.block_scaled_matmul", ()))
 
     def assign(node):
         if node_execution_mesh(node) is not None or node.metadata.get("kernel_program_kind") not in (None, "ordinary"):

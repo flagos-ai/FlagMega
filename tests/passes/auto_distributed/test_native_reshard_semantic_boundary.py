@@ -48,7 +48,7 @@ def test_native_vector_reshard_can_feed_scalar_reshape_without_losing_shared_vec
                     "vectorization_attrs": {"shape": logical_shape},
                     "vectorized_from": "tensors.reshape",
                 })
-            logical = fm.F.tensors.unpack(
+            logical = fm.F.tensors.repack(
                 reshaped, axes=result_axes, name="reshaped", metadata={
                     "vectorization_root": "reshaped",
                     "vectorization_candidate": "vectorization.unary",

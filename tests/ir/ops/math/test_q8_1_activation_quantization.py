@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """q8_1_rne activation quantization is a typed, hashed choice of native IQ4_XS projections."""
 
-from math import ceil
-
 import pytest
 
 from flagmega import ir as fm
-from flagmega.errors import CodegenError, IRSchemaError
+from flagmega.errors import IRSchemaError
+from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.ir.formats.quantized import BLOCK_BYTES
+from tests.data.iq4 import packed_rows
 
 torch = pytest.importorskip("torch")
 
@@ -15,26 +16,26 @@ N, K = 64, 512
 
 
 def _module(encoding="IQ4_XS", quantization="q8_1_rne", build="projection", value_dtype="bfloat16"):
-    from tests.codegen.triton.kernels.block_fp8.test_amd_native_gguf_gemv import _packed, _scale
-
     class Graph(fm.Module):
 
         def forward(self):
             value = self.input("value", fm.tensor_type(value_dtype, (1, K)), id="value")
-            if build == "projection":
-                weight, scale = _packed(self, "weight", encoding, N, K), _scale(self, "weight_scale", N, K)
-                output = fm.F.math.block_scaled_matmul(value, weight, scale, weight_block_n=128, weight_block_k=128,
-                                                       weight_encoding=encoding,
-                                                       activation_quantization=quantization, name="projection")
-                inputs = (value, weight, scale)
+            weights = fm.tensor_type("uint8", (N, K // 256 * BLOCK_BYTES[encoding]))
+
+            def project(codes):
+                weight = fm.F.tensors.quantize(codes, encoding=encoding.lower(), logical_dtype="bfloat16",
+                                               logical_width=K, native_encoding=encoding)
+                return fm.F.math.matmul(value, weight, transpose_b=True, activation_quantization=quantization,
+                                        output_data_type="float32", name=f"{codes.id}_projection")
+
+            gate = self.input("gate", weights, id="gate")
+            output = project(gate)
+            if build == "glu":
+                up = self.input("up", weights, id="up")
+                output = fm.F.math.mul(fm.F.math.silu(output), project(up))
+                inputs = (value, gate, up)
             else:
-                gate, up = _packed(self, "gate", encoding, N, K), _packed(self, "up", encoding, N, K)
-                gate_scale, up_scale = _scale(self, "gate_scale", N, K), _scale(self, "up_scale", N, K)
-                output = fm.F.nn.matmul_glu(value, gate, up, gate_scale, up_scale, activation="silu",
-                                            weight_block_n=128, weight_block_k=128, gate_weight_encoding=encoding,
-                                            up_weight_encoding=encoding, activation_quantization=quantization,
-                                            name="glu")
-                inputs = (value, gate, up, gate_scale, up_scale)
+                inputs = (value, gate)
             self.function("main", inputs, (output, ))
 
     return Graph(dialect="high_level", stage="imported", entry="main").build()
@@ -43,7 +44,7 @@ def _module(encoding="IQ4_XS", quantization="q8_1_rne", build="projection", valu
 @pytest.mark.parametrize("build", ["projection", "glu"])
 def test_q8_1_rne_is_a_typed_attribute_of_native_iq4_xs_projections(build):
     module = _module(build=build)
-    node = next(node for node in module.nodes if node.op in ("math.block_scaled_matmul", "nn.matmul_glu"))
+    node = next(node for node in module.nodes if node.op == "math.matmul")
     assert node.attrs["activation_quantization"] == "q8_1_rne"
     # The choice is part of the semantic identity a checkpoint and artifact carry.
     assert module.semantic_hash != _module(build=build, quantization="dynamic_fp8").semantic_hash
@@ -77,30 +78,15 @@ def _q8_1_reference(value):
 
 
 def test_q8_1_rne_reference_semantics_dot_the_round_tripped_activations():
-    from flagmega.ir.formats.block_scaled import block_scaled_linear
-    from tests.codegen.triton.test_gguf_native_quant import _packed_fixture
-
-    packed, dequantized = _packed_fixture("IQ4_XS", rows=N, k=K)
+    packed, dequantized = packed_rows("IQ4_XS", rows=N, blocks=K // 256)
     value = torch.randn(1, K, generator=torch.Generator().manual_seed(7)).bfloat16()
-    scale = torch.ones(ceil(N / 128), ceil(K / 128))
-    result = block_scaled_linear(value, torch.from_numpy(packed), scale, block_n=128, block_k=128,
-                                 weight_encoding="IQ4_XS", activation_quantization="q8_1_rne",
-                                 output_dtype=torch.float32)
-    expected = _q8_1_reference(value) @ torch.from_numpy(dequantized).double().T
-    torch.testing.assert_close(result.double(), expected, rtol=1e-5, atol=1e-5)
-    plain = block_scaled_linear(value, torch.from_numpy(packed), scale, block_n=128, block_k=128,
-                                weight_encoding="IQ4_XS", output_dtype=torch.float32)
+    evaluator = TorchEvaluator(DictWeightResolver({}))
+    inputs = {"value": value, "gate": torch.from_numpy(packed)}
+    result, = evaluator.run(_module(), inputs)
+    expected = _q8_1_reference(value).float() @ torch.from_numpy(dequantized).T
+    torch.testing.assert_close(result, expected, rtol=1e-5, atol=1e-5)
+    plain, = evaluator.run(_module(quantization="none"), inputs)
     assert not torch.equal(result, plain)
-
-
-@pytest.mark.parametrize("build", ["projection", "glu"])
-def test_codegen_without_a_q8_template_rejects_a_q8_1_rne_call(tmp_path, build):
-    # The default AMD templates dot float activations; they must not silently
-    # implement a q8_1_rne call that way.
-    from tests.codegen.triton.kernels.block_fp8.test_amd_native_gguf_gemv import _artifact
-
-    with pytest.raises(CodegenError, match="requests q8_1_rne activations"):
-        _artifact(tmp_path, build, _module(build=build), "amd-gfx1201")
 
 
 def _q8_bytes(value):

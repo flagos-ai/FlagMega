@@ -2,66 +2,47 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared templates for implementation IDs with identical source structure."""
 
+from flagmega.codegen.triton.synthesizer import TemplateRecipe
 
-ROUTED_JIT_BINDINGS = frozenset(
-    {
-        ("routed_experts_combine", "ordered_fp32_v1"),
-        ("routed_experts_gather", "mapped_simt_v1"),
-        ("routed_experts_nvfp4_down", "nvfp4_simt_v1"),
-        ("routed_experts_nvfp4_gate_up", "nvfp4_simt_v1"),
-    }
-)
+_ROTARY = "kernels/attention/rotary_embedding/decode.py.jinja"
 
 _SHARED_TEMPLATES = {
+    ("gather_rows", "local", None, None): "kernels/tensor/gather/local.py.jinja",
+    ("sparse_index_select", "local", None, None): "families/templates/sparse_attention.py.jinja",
+    **{(family, "local", None, None): "families/templates/moe.py.jinja"
+       for family in ("grouped_matmul", "moe_route", "moe_combine")},
     ("block_scaled_fp4_matmul", "local", None, None): "kernels/_shared/static_projection.py.jinja",
-    ("pack", "local", None, None): "kernels/tensor/tensor_transform/local.py.jinja",
-    ("pad", "local", None, None): "kernels/tensor/tensor_transform/local.py.jinja",
-    ("permute", "local", None, None): "kernels/tensor/tensor_transform/local.py.jinja",
-    ("qkv_rope_with_cache", "decode_local", None, None): "kernels/attention/qkv_rope_with_cache/decode.py.jinja",
-    ("qsa_indexer", "bi_v150_prefill", "iluvatar", "bi_v150"): "kernels/attention/qsa_indexer/decode.py.jinja",
-    ("qsa_indexer", "decode_phased", None, None): "kernels/attention/qsa_indexer/decode.py.jinja",
-    ("qsa_indexer", "sm120_prefill", "nvidia", "sm120"): "kernels/attention/qsa_indexer/decode.py.jinja",
-    ("rms_norm_rope", "bi_v150_prefill", "iluvatar", "bi_v150"): "kernels/attention/rms_norm_rope/decode.py.jinja",
-    ("rms_norm_rope", "sm120_prefill", "nvidia", "sm120"): "kernels/attention/rms_norm_rope/decode.py.jinja",
-    (
-        "rotary_embedding",
-        "bi_v150_prefill",
-        "iluvatar",
-        "bi_v150",
-    ): "kernels/attention/rotary_embedding/decode.py.jinja",
-    ("rotary_embedding", "sm120_prefill", "nvidia", "sm120"): "kernels/attention/rotary_embedding/decode.py.jinja",
-    ("slice", "local", None, None): "kernels/tensor/tensor_transform/local.py.jinja",
-    ("spatial_upsample", "sm120_vectorized", "nvidia", "sm120"): "kernels/tensor/spatial_upsample/local.py.jinja",
-    ("unpack", "local", None, None): "kernels/tensor/tensor_transform/local.py.jinja",
+    **{(family, "local", None, None): "kernels/tensor/tensor_transform/local.py.jinja"
+       for family in ("pad", "permute", "repack", "slice")},
+    ("rotary_embedding", "bi_v150_prefill", "iluvatar", "bi_v150"): _ROTARY,
+    ("rotary_embedding", "sm120_prefill", "nvidia", "sm120"): _ROTARY,
     (
         "update_paged_attention_kv_cache",
         "decode_local",
         None,
         None,
     ): "kernels/attention/update_paged_attention_kv_cache/decode.py.jinja",
-    (
-        "update_paged_attention_kv_cache_pair",
-        "decode",
-        None,
-        None,
-    ): "kernels/attention/update_paged_attention_kv_cache/decode.py.jinja",
-    (
-        "update_paged_attention_kv_cache_pair",
-        "decode_local",
-        None,
-        None,
-    ): "kernels/attention/update_paged_attention_kv_cache/decode.py.jinja",
-    (
-        "update_paged_attention_kv_cache_pair",
-        "sm120_prefill",
-        "nvidia",
-        "sm120",
-    ): "kernels/attention/update_paged_attention_kv_cache/platforms/nvidia/sm120/prefill.py.jinja",
 }
 
 
 def shared_template(family, variant, platform, architecture):
     key = (family, variant)
-    if key in ROUTED_JIT_BINDINGS and (platform, architecture) == ("nvidia", "sm120"):
-        return "kernels/moe/routed_experts/native.py.jinja"
     return _SHARED_TEMPLATES.get((*key, platform, architecture)) or _SHARED_TEMPLATES.get((*key, None, None))
+
+
+def template_recipes() -> dict[str, TemplateRecipe]:
+    """Map implementation paths to their family and schedule parameters."""
+    dense = "kernels/matmul/dense_matmul/platforms"
+    sm90 = f"{dense}/nvidia/sm90"
+    bi_v150 = f"{dense}/iluvatar/bi_v150"
+    return {
+        **{f"{sm90}/{variant}.py.jinja": TemplateRecipe(
+            f"{sm90}/packed_mma.py.jinja", {"packed_mma_variant": variant},
+        ) for variant in ("packed_k_major_mma", "packed_k_major_mma_accumulator", "packed_k_major_mma_prefetch")},
+        **{f"{bi_v150}/{variant}.py.jinja": TemplateRecipe(
+            f"{bi_v150}/sme_gemv.py.jinja", {"gemv_family_variant": variant},
+        ) for variant in ("packed_k_major_gemv", "split_k_n_packed_k_major_gemv")},
+        "kernels/sampling/greedy_sample/platforms/nvidia/sm120/two_pass.py.jinja": TemplateRecipe(
+            "kernels/sampling/greedy_sample/distributed_argmax.py.jinja", {"sampling_two_pass": True},
+        ),
+    }

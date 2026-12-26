@@ -48,12 +48,12 @@ def test_wave6_nvfp4_projection_policy():
 
 def test_q6_k_head_pack_preserves_rows_and_zero_blocks():
     from flagmega.ir.formats.quantized import decode_native_rows
-    from flagmega.ir.ops.tensors.transform_weight_storage import TransformWeightStorage
+    from flagmega.ir.ops.tensors.repack import Repack
 
     weights = torch.randn((3, 512), generator=torch.Generator().manual_seed(42)).bfloat16() / 64
     weights[0, :256] = 0
     weights[1, :256] *= .01
-    codes = TransformWeightStorage.evaluate(SimpleNamespace(attrs={"transform": "q6_k"}), (weights,), SimpleNamespace(torch=torch))
+    codes = Repack.evaluate(SimpleNamespace(attrs={"transform": "q6_k"}), (weights,), SimpleNamespace(torch=torch))
     assert codes.shape == (3, 420) and codes.dtype == torch.uint8
     decoded = decode_native_rows(codes, "Q6_K")
     assert not torch.count_nonzero(decoded[0, :256])
@@ -408,7 +408,7 @@ def test_int8_packing_preserves_sign_and_handles_partial_and_zero_blocks():
     class Projection(Module):
         def forward(self):
             weight = self.weight("weight", tensor_type("bfloat16", (2, 5)), key="weight", source="memory")
-            codes, scales = F.tensors.get_items(F.tensors.transform_weight_storage(weight, transform="int8", options={"block_k": 4}), 0, 1)
+            codes, scales = F.tensors.get_items(F.tensors.repack(weight, transform="int8", options={"block_k": 4}), 0, 1)
             activation = self.input("activation", tensor_type("bfloat16", (1, 5)), id="activation")
             logits = F.math.block_scaled_matmul(activation, codes, scales, weight_block_n=1, weight_block_k=4,
                                                 activation_quantization="none", output_data_type="float32")

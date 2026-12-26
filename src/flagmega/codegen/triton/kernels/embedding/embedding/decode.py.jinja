@@ -1,9 +1,11 @@
-# flagmega-kernel: embedding/decode{{ (" platform=" ~ embedding_platform) if embedding_platform is defined else "" }}
-{% if render_calls is not defined or render_calls | selectattr("family", "equalto", "embedding")
+# flagmega-kernel: embedding/decode{{ " platform=amd" if platform | default("") == "amd" else "" }}
+{% set rdna_codebook = platform | default("") == "amd" %}
+{% set ptx_codebook = platform | default("") == "nvidia" and target_architecture | default("") == "sm120" %}
+{% if ptx_codebook or render_calls is not defined or render_calls | selectattr("family", "equalto", "embedding")
     | selectattr("weight_encoding", "defined") | rejectattr("weight_encoding", "none") | list %}
-{% if embedding_native_gguf_helpers is defined %}
-{% include embedding_native_gguf_helpers %}
-{% else %}
+{% if rdna_codebook %}
+{% include "kernels/_shared/ggml/platforms/amd/_native_gguf.py.jinja" %}
+{% endif %}
 @triton.jit
 def _flagmega_q8_0_embedding(weight_row, feature, mask, DTYPE: tl.constexpr = tl.bfloat16):
     f16 = weight_row.to(tl.pointer_type(tl.float16))
@@ -16,7 +18,31 @@ def _flagmega_q8_0_embedding(weight_row, feature, mask, DTYPE: tl.constexpr = tl
 
 @triton.jit
 def _flagmega_iq4_value(code):
+{% if ptx_codebook %}
+    return tl.inline_asm_elementwise(
+        """{
+        .reg .b32 idx, lo, hi, b, sel;
+        .reg .s32 s;
+        and.b32 idx, $1, 7;
+        prmt.b32 lo, 0xbfad9881, 0xf6eaddcf, idx;
+        prmt.b32 hi, 0x26190d01, 0x71594535, idx;
+        shr.u32 sel, $1, 3;
+        and.b32 sel, sel, 1;
+        shl.b32 sel, sel, 2;
+        prmt.b32 b, lo, hi, sel;
+        bfe.s32 s, b, 0, 8;
+        cvt.rn.f32.s32 $0, s;
+        }""",
+        constraints="=f,r",
+        args=[code.to(tl.uint32)],
+        dtype=tl.float32,
+        is_pure=True,
+        pack=1,
+    )
+{% else %}
     return tl.where(code == 0, -127.0, tl.where(code == 1, -104.0, tl.where(code == 2, -83.0, tl.where(code == 3, -65.0, tl.where(code == 4, -49.0, tl.where(code == 5, -35.0, tl.where(code == 6, -22.0, tl.where(code == 7, -10.0, tl.where(code == 8, 1.0, tl.where(code == 9, 13.0, tl.where(code == 10, 25.0, tl.where(code == 11, 38.0, tl.where(code == 12, 53.0, tl.where(code == 13, 69.0, tl.where(code == 14, 89.0, 113.0)))))))))))))))
+
+{% endif %}
 
 @triton.jit
 def _flagmega_iq4_nl_embedding(weight_row, feature, mask, DTYPE: tl.constexpr = tl.bfloat16):
@@ -26,6 +52,7 @@ def _flagmega_iq4_nl_embedding(weight_row, feature, mask, DTYPE: tl.constexpr = 
     packed = tl.load(weight_row + base + 2 + lane % 16, mask=mask, other=0){{ ".to(tl.int32)" if platform | default("") == "ascend" else "" }}
     code = tl.where(lane < 16, packed & 0xF, packed >> 4)
     return (d * _flagmega_iq4_value(code)).to(DTYPE)
+
 
 @triton.jit
 def _flagmega_iq4_xs_embedding(weight, token_id, feature, mask, H: tl.constexpr, DTYPE: tl.constexpr = tl.bfloat16):
@@ -51,10 +78,13 @@ def _flagmega_iq4_xs_embedding(weight, token_id, feature, mask, H: tl.constexpr,
     d = tl.load(f16 + base // 2, mask=mask, other=0.0).to(tl.float32)
     packed = tl.load(u8 + base + 8 + group * 16 + lane % 16, mask=mask, other=0){{ ".to(tl.int32)" if platform | default("") == "ascend" else "" }}
     code = tl.where(lane // 16 == 0, packed & 0xF, packed >> 4)
+{% if rdna_codebook %}
+    cv = _flagmega_amd_signed_byte(_flagmega_amd_iq4_nl_lookup(code.to(tl.uint32)), 0)
+{% else %}
     cv = _flagmega_iq4_value(code)
+{% endif %}
     return (d * (sc.to(tl.float32) - 32.0) * cv).to(DTYPE)
 
-{% endif %}
 @triton.jit
 def _flagmega_q4_k_embedding(weight, token_id, feature, mask, H: tl.constexpr, DTYPE: tl.constexpr = tl.bfloat16):
     u8 = weight.to(tl.pointer_type(tl.uint8))

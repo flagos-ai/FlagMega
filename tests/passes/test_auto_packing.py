@@ -33,7 +33,7 @@ def test_auto_packing_inserts_an_explicit_pack_and_preserves_fp8_semantics(tmp_p
     output = packed.node_map["output"]
     packed_weight = packed.node_map[output.inputs[1]]
     assert output.op == "math.packed_block_scaled_matmul"
-    assert packed_weight.op == "tensors.pack"
+    assert (packed_weight.op == "tensors.repack" and "lanes" in packed_weight.attrs)
     assert packed_weight.inputs == ("weight", )
     assert packed_weight.type == fm.tensor_type(fm.vector_type("float8_e4m3fn", (2, 16)), (128, 4))
     assert packed.node_map["weight"].op == "builtin.weight"

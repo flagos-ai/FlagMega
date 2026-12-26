@@ -21,6 +21,7 @@ from flagmega.ir.ops.core import (
 )
 from flagmega.ir.ops.pointwise import SameTypePointwiseOp
 from flagmega.ir.ops.tensors.pad import Pad
+from flagmega.ir.ops.tensors.repack import Repack
 from flagmega.ir.ops.tensors.slice_to_shape import SliceToShape
 from flagmega.ir.types import VectorType
 from flagmega.ir.types.distributed_inference import tensor_of
@@ -63,7 +64,7 @@ class VectorizedBinary(SameTypePointwiseOp):
             if packing is not None:
                 if not isinstance(packing, Mapping):
                     raise IRSchemaError(f"VectorizedBinary {name} must be a lane/axis mapping.")
-                result[name] = Pack.normalize_attrs({k: v for k, v in packing.items() if k != 'padding'})
+                result[name] = Repack.normalize_attrs({k: v for k, v in packing.items() if k != 'padding'})
                 if 'padding' in packing:
                     if not isinstance(packing['padding'], Mapping):
                         raise IRSchemaError('Operand padding must declare pad_end and pad_value.')
@@ -72,7 +73,7 @@ class VectorizedBinary(SameTypePointwiseOp):
         if output is not None:
             if not isinstance(output, Mapping):
                 raise IRSchemaError('VectorizedBinary result_unpack must declare lanes and axes.')
-            result['result_unpack'] = Pack.normalize_attrs({k: v for k, v in output.items() if k != 'shape'})
+            result['result_unpack'] = Repack.normalize_attrs({k: v for k, v in output.items() if k != 'shape'})
             if 'shape' in output:
                 result['result_unpack'].update(SliceToShape.normalize_attrs({'shape': output['shape']}))
         return result

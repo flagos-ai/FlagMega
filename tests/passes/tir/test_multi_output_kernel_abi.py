@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.tir import materialize_kernel_prim_functions
+from flagmega.passes.tir import materialize_kernel_definitions
 from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
 
 
@@ -38,7 +38,7 @@ def _tuple_kernel() -> fm.IRModule:
 
 
 def test_tuple_kernel_has_one_named_output_parameter_per_field():
-    module = materialize_kernel_prim_functions(_tuple_kernel())
+    module = materialize_kernel_definitions(_tuple_kernel())
     function = module.kernel_definitions[0]
     dispatch = fm.kernel_dispatch_for_call(module, module.node_map["attention"])
 
@@ -60,7 +60,7 @@ def test_tuple_kernel_has_one_named_output_parameter_per_field():
 
 
 def test_each_multi_output_parameter_binds_only_its_own_buffer_leaves():
-    module = materialize_kernel_prim_functions(_tuple_kernel())
+    module = materialize_kernel_definitions(_tuple_kernel())
     plan = fm.make_buffer_plan(module)
     bound = bind_prim_function_buffers(module, plan=plan)
     outputs = bound.kernel_definitions[0].output_parameters

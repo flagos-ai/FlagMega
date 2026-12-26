@@ -1,0 +1,38 @@
+{% for call in render_calls if call.family == "sparse_index_select" %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_token = tl.program_id(0) // {{ call.heads }}
+    _fm_head = tl.program_id(0) % {{ call.heads }}
+{% if call.offsets %}
+    _fm_sequence = 0
+    _fm_hi = {{ call.sequences }}
+    while _fm_sequence + 1 < _fm_hi:
+        _fm_mid = (_fm_sequence + _fm_hi) // 2
+        _fm_split = tl.load({{ call.offsets }})
+        _fm_sequence = tl.where(_fm_split <= _fm_token, _fm_mid, _fm_sequence)
+        _fm_hi = tl.where(_fm_split <= _fm_token, _fm_hi, _fm_mid)
+{% endif %}
+    _fm_dim = tl.arange(0, {{ call.tile_d }})
+    _fm_q = tl.load({{ call.query }}, _fm_dim < {{ call.width }}, other=0).to(tl.float32)
+    _fm_last_value = float("inf")
+    _fm_last_index = -1
+    tl.device_assert({{ call.blocks }} >= {{ call.topk }}, "Sparse selection topk exceeds the block count")
+    for _fm_rank in tl.range({{ call.topk }}):
+        _fm_best_value = -float("inf")
+        _fm_best_index = {{ call.blocks }}
+        for _fm_start in tl.range(0, {{ call.blocks }}, {{ call.tile_b }}):
+            _fm_block = _fm_start + tl.arange(0, {{ call.tile_b }})
+            _fm_live = _fm_block < {{ call.blocks }}
+            _fm_k = tl.load({{ call.key_ptr }}, _fm_live[:, None] & (_fm_dim[None, :] < {{ call.width }}), other=0).to(tl.float32)
+            _fm_value = tl.sum(_fm_q[None, :] * _fm_k, 1)
+            _fm_live &= (_fm_value < _fm_last_value) | ((_fm_value == _fm_last_value) & (_fm_block > _fm_last_index))
+            _fm_peak = tl.max(tl.where(_fm_live, _fm_value, -float("inf")), 0)
+            _fm_index = tl.min(tl.where(_fm_live & (_fm_value == _fm_peak), _fm_block, {{ call.blocks }}), 0)
+            _fm_choose = (_fm_peak > _fm_best_value) | ((_fm_peak == _fm_best_value) & (_fm_index < _fm_best_index))
+            _fm_best_value = tl.where(_fm_choose, _fm_peak, _fm_best_value)
+            _fm_best_index = tl.where(_fm_choose, _fm_index, _fm_best_index)
+        tl.store({{ call.result }}, _fm_best_index)
+        _fm_last_value = _fm_best_value
+        _fm_last_index = _fm_best_index
+
+{% endfor %}

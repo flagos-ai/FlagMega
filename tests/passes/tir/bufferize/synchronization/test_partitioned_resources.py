@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.tir import materialize_kernel_prim_functions
+from flagmega.passes.tir import materialize_kernel_definitions
 from flagmega.passes.tir.bufferize import plan_memory_synchronization
 
 
@@ -53,7 +53,7 @@ def _two_cache_updates(*, second_layer: int) -> fm.IRModule:
         attrs=attrs,
     )
     builder.function("main", (slots, state), (first, second))
-    return materialize_kernel_prim_functions(builder.build(entry="main"))
+    return materialize_kernel_definitions(builder.build(entry="main"))
 
 
 def test_distinct_static_resource_partitions_do_not_alias():

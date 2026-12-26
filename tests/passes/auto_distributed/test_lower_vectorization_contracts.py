@@ -14,7 +14,7 @@ def test_cloned_result_boundary_retains_its_exact_packed_compute_operands():
     rhs = fm.Node("rhs", "builtin.var", (), scalar, attrs={"name": "rhs"})
     lhs_pack = fm.Node(
         "lhs.pack",
-        "tensors.pack",
+        "tensors.repack",
         (lhs.id, ),
         vector,
         attrs={"lanes": (8, ), "axis": 1},
@@ -26,7 +26,7 @@ def test_cloned_result_boundary_retains_its_exact_packed_compute_operands():
     )
     rhs_pack = fm.Node(
         "rhs.pack",
-        "tensors.pack",
+        "tensors.repack",
         (rhs.id, ),
         vector,
         attrs={"lanes": (8, ), "axis": 1},
@@ -116,7 +116,7 @@ def test_specialized_clone_retains_pad_and_slice_in_its_vector_expression(shape_
             value = self.input("value", input_type)
             padded = fm.F.tensors.pad(value, pad_end=(1, 4), name="pad", metadata=internal)
             sliced = fm.F.tensors.slice_to_shape(padded, shape=(1, 16), name="slice", metadata=internal)
-            packed = fm.F.tensors.pack(sliced, lanes=(8,), axis=1, name="pack", metadata=internal)
+            packed = fm.F.tensors.repack(sliced, lanes=(8,), axis=1, name="pack", metadata=internal)
             compute = fm.F.math.add(
                 packed, packed, name="add.specialized",
                 metadata={**internal, **provenance, "vectorization_role": "compute"},

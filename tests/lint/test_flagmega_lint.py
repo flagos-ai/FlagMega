@@ -14,6 +14,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 def test_cli_clean(monkeypatch, capsys):
     monkeypatch.chdir(REPO)
+    assert not (REPO / "ci/debt-ledger.toml").exists()
     assert main(["lint", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["schema"] == "flagmega.cli/v1"

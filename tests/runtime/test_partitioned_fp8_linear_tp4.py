@@ -82,7 +82,7 @@ def test_partition_scale_coordinates_and_rounded_local_add(tmp_path, ownership, 
             combined = fm.F.math.add(owned, routed, name="rounded_local_add")
             wide = fm.F.tensors.cast(combined, scalar("float32"))
             if lanes:
-                wide = fm.F.tensors.unpack(wide, axes=(-1, ) * len(lanes))
+                wide = fm.F.tensors.repack(wide, axes=(-1, ) * len(lanes))
             total = fm.F.math.reduce_sum(wide, axes=(0, ), keep_dims=False, output_lanes=lanes)
             published = fm.F.distributed.force_boxing(total, fm.logical_type(total.type))
             result = fm.F.tensors.cast(published, scalar("bfloat16"), name="result")

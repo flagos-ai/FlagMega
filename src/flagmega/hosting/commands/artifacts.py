@@ -108,9 +108,15 @@ def _handle_artifact_run(args: argparse.Namespace) -> dict[str, Any]:
             if isinstance(runtime, MultiBucketCallGraphRuntime):
                 outputs = tuple(output.detach().cpu() for output in runtime.run(*inputs))
                 serialized_output = outputs[0] if len(outputs) == 1 else outputs
+            elif len(inputs) == len(getattr(runtime, "external_arguments", ())) and hasattr(runtime, "run_into"):
+                serialized_output = _run_raw_tir_artifact(runtime, inputs, torch)
             elif hasattr(runtime, "run"):
                 runtime.prepare(*inputs)
-                serialized_output = runtime.run(*inputs).detach().cpu()
+                result = runtime.run(*inputs)
+                serialized_output = (
+                    tuple(value.detach().cpu() for value in result) if isinstance(result, tuple)
+                    else result.detach().cpu()
+                )
             else:
                 serialized_output = _run_raw_tir_artifact(runtime, inputs, torch)
         # The FlagCX context replaces the CUDA-side state used by the caller's

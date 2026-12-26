@@ -37,7 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
-from flagmega.abi.native.ggml import SHARE_MAP_HEADER
+from flagmega.artifacts.metadata.ggml_wire import SHARE_MAP_HEADER
 
 HEAD_BYTES = 64
 COMPARE_CHUNK = 64 << 20

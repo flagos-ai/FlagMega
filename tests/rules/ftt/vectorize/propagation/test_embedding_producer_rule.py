@@ -24,7 +24,7 @@ def graph(indices_shape, old_lanes, axes, distributed=False):
             indices = self.input("indices", it, id="indices")
             weight = self.input("weight", wt, id="weight")
             value = fm.F.nn.embedding(indices, weight, padding_idx=-1, name="embedding")
-            packed = fm.F.tensors.pack(value, (2, 4), axes=axes, name="packed")
+            packed = fm.F.tensors.repack(value, lanes=(2, 4), axes=axes, name="packed")
             self.function("main", (indices, weight), (value, packed))
 
     return Graph(dialect="ftt", stage="plan-layout", entry="main").build()

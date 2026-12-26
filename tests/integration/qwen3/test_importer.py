@@ -23,10 +23,10 @@ def test_importer_builds_the_reference_no_lm_head_boundary():
     assert module.node_map["self_attention_query_rope"].op == "nn.rope"
     assert module.node_map["self_attention_key_cache_update"].op == ("nn.update_paged_attention_kv_cache")
     assert module.node_map["self_attention_paged_attention"].op == ("nn.paged_attention")
-    assert module.node_map["self_attention_query_cache_pack"].op == "tensors.pack"
-    assert module.node_map["self_attention_key_cache_pack"].op == "tensors.pack"
-    assert module.node_map["self_attention_value_cache_pack"].op == "tensors.pack"
-    assert module.node_map["self_attention_paged_attention_unpacked"].op == ("tensors.unpack")
+    assert (module.node_map["self_attention_query_cache_pack"].op == "tensors.repack" and "lanes" in module.node_map["self_attention_query_cache_pack"].attrs)
+    assert (module.node_map["self_attention_key_cache_pack"].op == "tensors.repack" and "lanes" in module.node_map["self_attention_key_cache_pack"].attrs)
+    assert (module.node_map["self_attention_value_cache_pack"].op == "tensors.repack" and "lanes" in module.node_map["self_attention_value_cache_pack"].attrs)
+    assert (module.node_map["self_attention_paged_attention_unpacked"].op == "tensors.repack" and "lanes" not in module.node_map["self_attention_paged_attention_unpacked"].attrs and ("axis" in module.node_map["self_attention_paged_attention_unpacked"].attrs or "axes" in module.node_map["self_attention_paged_attention_unpacked"].attrs))
     assert module.node_map["self_attention_key_cache_update"].inputs[0] == ("self_attention_key_cache_pack")
     assert module.node_map["self_attention_paged_attention"].inputs[0] == ("self_attention_query_cache_pack")
     assert module.node_map["attention_output"].op == "math.matmul"

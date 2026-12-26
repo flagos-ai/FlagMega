@@ -1,6 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from flagmega.importer.blocks.recurrent import gated_delta_net
 from flagmega import ir
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
 
@@ -38,7 +39,7 @@ class RaggedGdn(ir.Module):
         result = ir.F.nn.gated_delta_net_convolution(qkv, layer_state, weight, conv_kernel_size=config.conv_kernel_size)
         convolved = ir.F.tensors.get_item(result, index=0)
         conv_state = ir.F.tensors.get_item(result, index=1)
-        result = ir.F.nn.gated_delta_net_recurrent_core(
+        result = gated_delta_net(
             conv_state, convolved, z, projection, beta, gate, a_log, bias, norm,
             num_key_heads=1, num_value_heads=2, key_head_dim=8, value_head_dim=8, epsilon=1e-5,
         )

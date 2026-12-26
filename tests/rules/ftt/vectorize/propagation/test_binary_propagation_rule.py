@@ -25,7 +25,7 @@ def _pack_binary_module(op="add"):
             lhs = self.input("lhs", value_type, id="lhs")
             rhs = self.input("rhs", value_type, id="rhs")
             scalar = getattr(fm.F.math, op)(lhs, rhs, name="scalar")
-            root = fm.F.tensors.pack(scalar, (8, ), axes=(1, ), name="root")
+            root = fm.F.tensors.repack(scalar, lanes=(8, ), axes=(1, ), name="root")
             self.function("main", (lhs, rhs), (root, ))
 
     return Graph().build()
@@ -36,7 +36,7 @@ def test_vectorize_binary_propagation_matches_and_rewrites_one_rule(materialize_
     module = _pack_binary_module(op)
     result = _rule("VectorizeBinaryPropagation").apply(module.node_map["root"], module)
     assert result is not None
-    assert [node.op for node in result.prefix_nodes] == ["tensors.pack", "tensors.pack"]
+    assert [node.op for node in result.prefix_nodes] == ["tensors.repack", "tensors.repack"]
     assert result.replacement.op == "math.vectorized_binary"
     assert result.replacement.attrs["binary_op"] == op
     rewritten = materialize_rewrite(module, result)
@@ -72,7 +72,7 @@ def test_one_sided_devectorize_propagation_packs_the_other_operand(
                 id="vector",
             )
             scalar = self.input("scalar", fm.tensor_type("bfloat16", (2, 16)), id="scalar")
-            unpacked = fm.F.tensors.unpack(vector, axes=(1, ), name="unpacked")
+            unpacked = fm.F.tensors.repack(vector, axes=(1, ), name="unpacked")
             operands = (unpacked, scalar) if side == "lhs" else (scalar, unpacked)
             root = fm.F.math.add(*operands, name="root")
             self.function("main", (vector, scalar), (root, ))
@@ -80,8 +80,8 @@ def test_one_sided_devectorize_propagation_packs_the_other_operand(
     module = Graph().build()
     result = _rule(rule_name).apply(module.node_map["root"], module)
     assert result is not None
-    assert [node.op for node in result.prefix_nodes] == ["tensors.pack", "math.vectorized_binary"]
-    assert result.replacement.op == "tensors.unpack"
+    assert [node.op for node in result.prefix_nodes] == ["tensors.repack", "math.vectorized_binary"]
+    assert (result.replacement.op == "tensors.repack" and "lanes" not in result.replacement.attrs and ("axis" in result.replacement.attrs or "axes" in result.replacement.attrs))
     packed = result.prefix_nodes[0]
     assert packed.inputs == ("scalar", )
     rewritten = materialize_rewrite(module, result)

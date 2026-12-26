@@ -18,8 +18,8 @@ def module(*, axis=1, raw_output=False, compute=False):
 
         def forward(self):
             x = self.input("worker_x", kind, id="worker_x", metadata={"function_parameter": "worker"})
-            small = fm.F.tensors.pack(x, lanes=(4, ), axes=(axis, ), name="small")
-            wide = fm.F.tensors.pack(x, lanes=(2, 4), axes=(axis, axis), name="wide")
+            small = fm.F.tensors.repack(x, lanes=(4, ), axes=(axis, ), name="small")
+            wide = fm.F.tensors.repack(x, lanes=(2, 4), axes=(axis, axis), name="wide")
             computed = (fm.F.math.add(x, fm.F.builtin.splat_const(kind, 1.0)), ) if compute else ()
             outputs = (small, wide, *computed, *((x, ) if raw_output else ()))
             self.function("worker", (x, ), outputs, attrs={"reusable": True})
@@ -32,7 +32,7 @@ def module(*, axis=1, raw_output=False, compute=False):
                 exposed = []
                 for i, value in enumerate(results):
                     if isinstance(value.type.dtype, fm.VectorType):
-                        value = fm.F.tensors.unpack(value, axes=(1, ) * len(value.type.dtype.lanes))
+                        value = fm.F.tensors.repack(value, axes=(1, ) * len(value.type.dtype.lanes))
                     exposed.append(fm.F.math.add(value, fm.F.builtin.splat_const(kind, float(i * 11 + 3))))
                 results = (*exposed, fm.F.math.add(*actual))
             self.function("main", actual, results)
@@ -46,7 +46,7 @@ def test_compatible_packets_change_the_abi_and_preserve_all_consumers(raw_output
     result = propagate_function_boundary_layouts(source)
     worker = result.function_map["worker"]
     assert result.node_map[worker.parameters[0]].type.dtype == fm.VectorType(fm.DType.FLOAT32, (2, 4))
-    assert not any(n.op == "tensors.pack" for n in function_nodes(result, worker))
+    assert not any((n.op == "tensors.repack" and "lanes" in n.attrs) for n in function_nodes(result, worker))
     assert any(node.op == "tensors.bitcast" for node in result.nodes)
     inputs = {f"x{i}": (torch.arange(256, dtype=torch.float32).reshape(16, 16) + i * 257) for i in range(2)}
     evaluator = TorchEvaluator(DictWeightResolver({}))
@@ -61,7 +61,7 @@ def test_different_nonfinal_axis_packets_are_not_byte_views():
     source = module(axis=0)
     result = propagate_function_boundary_layouts(source)
     assert result.node_map["worker_x"].type == source.node_map["worker_x"].type
-    assert all(result.node_map[key].op == "tensors.pack" for key in ("small", "wide"))
+    assert all((result.node_map[key].op == "tensors.repack" and "lanes" in result.node_map[key].attrs) for key in ("small", "wide"))
 
 
 def test_repeated_logical_views_use_one_physical_result_binding():

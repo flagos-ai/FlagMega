@@ -22,10 +22,10 @@ def graph(start, end, step=1, lanes=(2, 4), old_lanes=(), unpack=False, split=Fa
                 value_type = fm.DistributedType(value_type, (fm.SBP.split_contiguous((0, )), fm.SBP.broadcast()),
                                                 fm.Placement((2, 2), "yx", "bb"))
             value = self.input("value", value_type, id="value")
-            operand = fm.F.tensors.unpack(value, axes=(1, ) * len(lanes)) if unpack else value
+            operand = fm.F.tensors.repack(value, axes=(1, ) * len(lanes)) if unpack else value
             sliced = fm.F.tensors.slice(operand, starts=(start, ), ends=(end, ), steps=(step, ), axes=(-1, ),
                                         name="sliced")
-            result = sliced if unpack else fm.F.tensors.pack(sliced, lanes, axes=(-1, ) * len(lanes), name="packed")
+            result = sliced if unpack else fm.F.tensors.repack(sliced, lanes=lanes, axes=(-1, ) * len(lanes), name="packed")
             self.function("main", (value, ), (result, operand))
 
     return Graph(dialect="ftt", stage="plan-layout", entry="main").build()
@@ -60,7 +60,7 @@ def test_slice_preserves_dynamic_unsliced_axis_and_other_axis_stride():
             batch = fm.dim("batch", minimum=1, maximum=8)
             value = self.input("value", fm.tensor_type("float32", (batch, 6, 32)), id="value")
             sliced = fm.F.tensors.slice(value, starts=(1, -16), ends=(6, None), steps=(2, 1), axes=(1, -1))
-            result = fm.F.tensors.pack(sliced, (4, ), axes=(-1, ), name="result")
+            result = fm.F.tensors.repack(sliced, lanes=(4, ), axes=(-1, ), name="result")
             self.function("main", (value, ), (result, ))
 
     original = Graph(dialect="ftt", stage="plan-layout", entry="main").build()

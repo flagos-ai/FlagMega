@@ -9,9 +9,7 @@ from math import prod
 
 from flagmega.ir import SBP, DistributedType, is_distributable
 from flagmega.ir.formats.quantized import matrix_width
-from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
 from flagmega.ir.types.distributed_inference import broadcast_type, tensor_of
-from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
 from flagmega.passes.distributed.providers.core import _candidate_id as _candidate_id
 from flagmega.passes.distributed.providers.core import _cost_candidate as _cost_candidate
 from flagmega.passes.distributed.providers.core import _matmul_work as _matmul_work
@@ -114,19 +112,6 @@ class EmbeddingCandidateProvider(DistributedCandidateProviderBase):
                         ),
                     ))
         return tuple(_cost_candidate(context, candidate) for candidate in values)
-
-
-class RaggedPagedAttentionCandidateProvider(TypeInferenceCandidateProvider):
-    """Admit compact ragged batches directly to AutoDistributed."""
-
-    def __init__(self) -> None:
-        super().__init__(frozenset({"nn.paged_attention"}))
-
-    def _enumerate_candidates(self, context: DistributedCandidateContext) -> tuple[DistributedCandidate, ...]:
-        state = context.module.node_map[context.source_call.inputs[1]].type
-        if not is_ragged_paged_type(state):
-            return ()
-        return super()._enumerate_candidates(context)
 
 
 __all__ = [

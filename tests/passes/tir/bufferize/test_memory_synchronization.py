@@ -9,7 +9,7 @@ from flagmega.ir.bufferization import (
     MemorySharingScope,
     MemorySpace,
 )
-from flagmega.passes.tir import materialize_kernel_prim_functions
+from flagmega.passes.tir import materialize_kernel_definitions
 from flagmega.passes.tir.bufferize import (
     BufferizationOptions,
     plan_memory_synchronization,
@@ -201,7 +201,7 @@ def test_materialized_collective_dispatch_keeps_chip_scope():
         },
     )
     builder.function("main", [source], [boxed])
-    module = materialize_kernel_prim_functions(builder.build(entry="main"))
+    module = materialize_kernel_definitions(builder.build(entry="main"))
 
     synchronization = plan_memory_synchronization(
         module,

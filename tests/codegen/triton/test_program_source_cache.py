@@ -24,36 +24,24 @@ from flagmega.errors import ArtifactError
 from tests.devices import is_nvidia_sm90
 
 
-def compile_pair(first_variant):
-
-    class Target(NvidiaSm90Target):
-
-        def propose_tir(self, module):
-            module = super().propose_tir(module)
-            points = [
-                point for point in module.selection_points if point.kind == "tir" and point.owner in module.node_map
-                and module.node_map[point.owner].op == "math.packed_dense_matmul"
-            ]
-            assert len(points) == 2
-            choices = [(points[0].id, first_variant), (points[1].id, "tir.dense_matmul.packed_k_major_mma")]
-            module = apply_plan(
-                module,
-                override_plan(module, choices, policy="test.program-source-cache",
-                              rationale="Change the first operator while preserving the second program."))
-            return replace(
-                module, metadata={
-                    **module.metadata, "kernel_program_partition": (
-                        dict(symbol="program_first", calls=(points[0].owner, ), num_warps=8),
-                        dict(symbol="program_second", calls=(points[1].owner, ), num_warps=4),
-                    )
-                })
-
-    compiler = compiler_for_target(Target())
-    return compiler.compile(graph(packed=True)).module
+def compile_pair():
+    compiler = Compiler()
+    module = compiler.compile(graph(), stop_after="fuse-regions").module
+    points = [
+        point for point in module.selection_points if point.kind == "tir" and point.owner in module.node_map
+        and module.node_map[point.owner].op == "math.matmul"
+    ]
+    assert len(points) == 2
+    programs = (
+        dict(symbol="program_first", calls=(points[0].owner,), num_warps=8),
+        dict(symbol="program_second", calls=(points[1].owner,), num_warps=4),
+    )
+    module = replace(module, metadata={**module.metadata, "kernel_program_partition": programs})
+    return compiler.compile(module).module
 
 
 def write_edited_pair(tmp_path, monkeypatch):
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair()
     before = write_artifact(module, tmp_path / "before", target="nvidia-sm90", emit_executable=True)
     original_init = TritonTemplateRegistry.__init__
 
@@ -87,7 +75,7 @@ def test_program_templates_render_once(tmp_path, monkeypatch):
     from flagmega.codegen.triton.tir_package import describe_tir_package, render_tir_package
     from flagmega.codegen.triton.renderer import RENDERER_VERSION
 
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair()
     original_init = TritonTemplateRegistry.__init__
     visits = []
 
@@ -130,7 +118,7 @@ def test_program_schedule_transforms_run_only_in_the_kernel_namespace(tmp_path, 
         return original_render(self, name, context)
 
     monkeypatch.setattr(TritonTemplateRegistry, "render", render)
-    package = render_triton_package(compile_pair("tir.dense_matmul.packed_k_major_mma"), tmp_path)
+    package = render_triton_package(compile_pair(), tmp_path)
     assert len(transformed) == len(set(transformed)) == 2
     for record in package["program_sources"]:
         source = (tmp_path / record["source"]).read_text()
@@ -141,7 +129,7 @@ def test_descriptor_override_keeps_program_preparation(tmp_path, monkeypatch):
     from flagmega.codegen.triton.registry import PackageRendererSpec
     from flagmega.codegen.triton.renderer import renderer_registry
 
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair()
     original_init = TritonTemplateRegistry.__init__
     visits = []
 
@@ -175,7 +163,7 @@ def test_mixed_mesh_namespaces_keep_program_template_flags(tmp_path):
     from flagmega.codegen.triton.tir_package import describe_tir_package, render_tir_package
     from flagmega.codegen.triton.renderer import RENDERER_VERSION
 
-    descriptor = describe_tir_package(compile_pair("tir.dense_matmul.packed_k_major_mma"))
+    descriptor = describe_tir_package(compile_pair())
     first, second = descriptor["programs"]
     descriptor["programs"] = ({**first, "mesh_context": {}}, {**second, "shared_silu": True})
     source = ast.parse(render_tir_package(descriptor, RENDERER_VERSION))
@@ -229,7 +217,7 @@ def test_device_reuses_unchanged_program_compilation(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "cause", ["bytes", "section", "digest", "exports", "path", "alias_duplicate", "alias_cycle", "alias_missing"])
 def test_program_files_retain_artifact_integrity_checks(tmp_path, cause):
-    artifact = write_artifact(compile_pair("tir.dense_matmul.packed_k_major_mma"), tmp_path / "artifact",
+    artifact = write_artifact(compile_pair(), tmp_path / "artifact",
                               target="nvidia-sm90", emit_executable=True)
     path = artifact / "artifact.json"
     manifest = json.loads(path.read_text())
@@ -270,7 +258,7 @@ def test_legacy_single_source_artifact_loads_and_refreshes(tmp_path, monkeypatch
         }
 
     monkeypatch.setattr(triton_backend, "render_triton_package", legacy)
-    artifact = write_artifact(compile_pair("tir.dense_matmul.packed_k_major_mma"), tmp_path / "artifact",
+    artifact = write_artifact(compile_pair(), tmp_path / "artifact",
                               target="nvidia-sm90", emit_executable=True)
     before, module = load_artifact(artifact)
     original = load(artifact)
@@ -289,7 +277,7 @@ def test_legacy_single_source_artifact_loads_and_refreshes(tmp_path, monkeypatch
 
 
 def test_refresh_rejects_a_corrupt_unreferenced_program_file(tmp_path):
-    artifact = write_artifact(compile_pair("tir.dense_matmul.packed_k_major_mma"), tmp_path / "artifact",
+    artifact = write_artifact(compile_pair(), tmp_path / "artifact",
                               target="nvidia-sm90", emit_executable=True)
     manifest_path = artifact / "artifact.json"
     before = manifest_path.read_bytes()

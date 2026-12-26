@@ -8,7 +8,7 @@ import torch
 from flagmega import ir as fm
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.ops.math.vectorized_binary import VectorizedBinary
-from flagmega.ir.ops.tensors.pack import pack_physical
+from flagmega.ir.types.tensor_geometry import pack_physical
 from tests.ir.ops.primitive_helpers import primitive_module
 
 
@@ -89,14 +89,14 @@ def test_nested_pack_access_is_composed_without_standalone_adapters():
 
         def forward(self):
             x = self.input('x', fm.tensor_type('float32', (4, 12)))
-            inner = fm.F.tensors.pack(x, lanes=(3, ), axes=(1, ), name='inner')
-            outer = fm.F.tensors.pack(inner, lanes=(2, ), axes=(0, ), name='outer')
+            inner = fm.F.tensors.repack(x, lanes=(3, ), axes=(1, ), name='inner')
+            outer = fm.F.tensors.repack(inner, lanes=(2, ), axes=(0, ), name='outer')
             y = fm.F.math.vectorized_binary(outer, outer, binary_op='add', name='y')
             self.function('main', (x, ), (y, ))
 
     source = Graph(dialect='high_level', stage='imported', entry='main').build()
     module = Compiler().compile(source, stop_after='distribute').module
-    assert not any(n.op == 'tensors.pack' for n in module.nodes)
+    assert not any((n.op == "tensors.repack" and "lanes" in n.attrs) for n in module.nodes)
     x = torch.arange(48).float().reshape(4, 12)
     evaluator = TorchEvaluator(DictWeightResolver({}))
     torch.testing.assert_close(evaluator.run(module, {'x': x})[0], evaluator.run(source, {'x': x})[0], rtol=0, atol=0)

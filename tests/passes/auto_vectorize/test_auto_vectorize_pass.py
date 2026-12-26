@@ -103,7 +103,7 @@ def test_apply_ignores_non_vectorization_selection_points():
         replace(proposed, selection_points=(*proposed.selection_points, unrelated)),
         target,
     )
-    assert result.node_map["root"].op == "tensors.unpack"
+    assert (result.node_map["root"].op == "tensors.repack" and "lanes" not in result.node_map["root"].attrs and ("axis" in result.node_map["root"].attrs or "axes" in result.node_map["root"].attrs))
 
 
 def test_apply_rejects_rule_not_registered_by_current_target():
@@ -172,5 +172,5 @@ def test_normalization_uses_egraph_canonical_operand_instead_of_stale_provenance
     normalized = fm.verify_module(lower_vectorization_contracts(vectorized))
     compute = normalized.node_map["output.vectorized.compute"]
     canonical_bias_pack = normalized.node_map[compute.inputs[-1]]
-    assert canonical_bias_pack.op == "tensors.pack"
+    assert (canonical_bias_pack.op == "tensors.repack" and "lanes" in canonical_bias_pack.attrs)
     assert canonical_bias_pack.inputs == ("first_zero", )

@@ -22,6 +22,7 @@ from flagmega.ir.ops.core import (
 )
 from flagmega.ir.ops.distributed.boxing import Boxing
 from flagmega.ir.schemas.states.gdn import gdn_state_config_from_type, is_ragged_gdn_type
+from flagmega.ir.types.dim_expr import dim
 from flagmega.ir.types.distributed_inference import placement_of, tensor_of
 from flagmega.ir.types.distributed_type import SBPBroadCast, SBPSplit, boxing_crossing_chip_axes
 from flagmega.ir.types.type_pattern import has_rank, is_ref, is_tensor
@@ -146,12 +147,12 @@ class GatedDeltaNetConvolution(OpDefinition):
             raise IRSchemaError("GatedDeltaNetConvolution QKV channels and convolution weight shape do not match.")
         history_size = (kernel - 1) * attrs.get("dilation", 1)
         if not isinstance(state_type, RefType):
-            if output_types or tensor_of(state_type).shape != (qkv.shape[1], history_size):
+            if output_types or tensor_of(state_type).shape != (qkv.shape[1], dim(history_size)):
                 raise IRSchemaError("Tensor convolution history must have shape [channels, (kernel - 1) * dilation].")
             return TupleType((qkv_type, state_type))
         if "history" in dict(state_type.fields):
             history = tensor_of(dict(state_type.fields)["history"])
-            if (history.shape != (1, history_size, qkv.shape[1]) or output_types):
+            if history.shape != (dim(1), dim(history_size), qkv.shape[1]) or output_types:
                 raise IRSchemaError("Sideband convolution requires one layer with matching history and channels.")
         if is_ragged_gdn_type(state_type):
             config = gdn_state_config_from_type(state_type)

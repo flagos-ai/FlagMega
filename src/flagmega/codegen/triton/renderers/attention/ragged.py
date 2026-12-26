@@ -96,13 +96,17 @@ def ragged_paged_attention_call(raw):
     output = _output(raw)
     attrs = raw["semantic_attrs"]
     heads = _shape(query)[attrs["layout"].index("head")]
-    online = attrs.get("probability_rounding") == "online_bf16"
+    indices = _input(raw, "indices") if any(field["formal"] == "indices" for field in raw["inputs"]) else None
+    online = indices is None and attrs.get("probability_rounding") == "online_bf16"
     block_size = attrs["softmax_block_size"] if online else 32
     return {
         **result, "query": _pointer(query), "output": _pointer(output), "query_heads": heads,
         "tile_d": _next_power_of_two(result["width"]), "tile_kv": _next_power_of_two(block_size),
         "online": online, "softmax_block": block_size, "reverse": attrs.get("softmax_traversal") == "reverse",
         "scale": repr(attrs["scale"]), "query_dtype": _dtype(query),
+        "indices": _pointer(indices) if indices else None,
+        "index_width": _axis(indices, 1) if indices else None,
+        "index_offset": emit_local_scalar_offset(indices["abi"], ("token", "begin + row")) if indices else None,
         "query_offset": _attention_offset(raw, query, "token", "head", "dim"),
         "output_offset": _attention_offset(raw, output, "token", "head", "dim"),
     }

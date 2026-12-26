@@ -32,7 +32,7 @@ def test_local_vector_relayout_preserves_lane_order_and_owner_coordinates(tmp_pa
     value_type = logical
     attrs = {"axes": axes, "lanes": lanes}
     if op == "unpack":
-        value_type = fm.get_definition("tensors.pack").infer_type((fm.Node("input", "builtin.var", (), logical), ),
+        value_type = fm.get_definition("tensors.repack").infer_type((fm.Node("input", "builtin.var", (), logical), ),
                                                                   attrs)
         attrs = {"axes": axes}
     module = replace(primitive_module(fm.get_definition(f"tensors.{op}"), (value_type, ), **attrs),

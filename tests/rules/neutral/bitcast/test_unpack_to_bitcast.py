@@ -17,7 +17,7 @@ class _UnpackLastAxis(fm.Module):
     def forward(self):
         vector = fm.VectorType(fm.DType.FLOAT32, (4, ))
         value = self.input("value", fm.tensor_type(vector, (2, 4)))
-        result = fm.F.tensors.unpack(value, axes=(1, ), name="result")
+        result = fm.F.tensors.repack(value, axes=(1, ), name="result")
         self.function("main", (value, ), (result, ))
 
 

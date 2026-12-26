@@ -21,7 +21,7 @@ def _packed_constant_output():
     weight = builder.weight("weight", logical_type, source="memory", key="weight", id="weight")
     packed_type = fm.tensor_type(fm.vector_type("float32", (2, 2)), (2, 2))
     packed = builder.call(
-        "tensors.pack",
+        "tensors.repack",
         (weight, ),
         packed_type,
         id="packed",

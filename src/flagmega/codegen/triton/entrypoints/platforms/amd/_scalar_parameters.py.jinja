@@ -1,0 +1,31 @@
+@triton.jit
+def _flagmega_amd_uniform_address(address):
+    """Move a uniform 64-bit address into scalar registers."""
+    low = tl.inline_asm_elementwise("v_readfirstlane_b32 $0, $1", "=s,v", [address.to(tl.int32)],
+                                    dtype=tl.int32, is_pure=True, pack=1)
+    high = tl.inline_asm_elementwise("v_readfirstlane_b32 $0, $1", "=s,v", [(address >> 32).to(tl.int32)],
+                                     dtype=tl.int32, is_pure=True, pack=1)
+    return (high.to(tl.int64) << 32) | (low.to(tl.int64) & 0xFFFFFFFF)
+
+{% if amd_prefetch | default(false) %}
+@triton.jit
+def _flagmega_amd_prefetch_slab(base, CHUNKS: tl.constexpr):
+    """gfx12 scalar prefetch of CHUNKS consecutive 4 KB blocks starting at base."""
+    address = _flagmega_amd_uniform_address(base.to(tl.int64, bitcast=True))
+    for chunk in tl.range(0, CHUNKS):
+        tl.inline_asm_elementwise("s_prefetch_data $1, 0x0, null, 31", "=s,s", [address + chunk * 4096],
+                                  dtype=tl.int32, is_pure=False, pack=1)
+{% endif %}
+{% if amd_uniform_parameters | default(false) %}
+@triton.jit
+def _flagmega_amd_uniform_parameter(value):
+    """Pin a pointer parameter to SGPRs (Triton scalars are uniform per program)."""
+    if isinstance(value, tl.tensor) and value.dtype.is_ptr():
+        address = _flagmega_amd_uniform_address(value.to(tl.int64))
+        pinned = address.to(value.dtype)
+        # The round trip drops the pointer's alignment facts, which would change
+        # the chosen layouts (and reduction order). Device-function pointers are
+        # pool bases or aligned pool/tensor views, so 16 bytes always holds.
+        return tl.multiple_of(pinned, 16)
+    return value
+{% endif %}

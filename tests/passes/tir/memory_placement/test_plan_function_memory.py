@@ -7,7 +7,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir import FUNCTION_MEMORY_PLACEMENT_SCHEMA, MEMORY_SPACE_METADATA, materialize_kernel_prim_functions
+from flagmega.passes.tir import FUNCTION_MEMORY_PLACEMENT_SCHEMA, MEMORY_SPACE_METADATA, materialize_kernel_definitions
 from flagmega.passes.tir.lowering.plan_function_memory import plan_function_memory
 from flagmega.passes.tir.bufferize import BufferizationOptions
 
@@ -116,7 +116,7 @@ def _chain(
              "calls": ("producer", "consumer")},
             {"symbol": "tiled", "program_kind": "ordinary", "calls": ("tiled", )},
         )})
-    return materialize_kernel_prim_functions(module)
+    return materialize_kernel_definitions(module)
 
 
 def test_owner_local_distributed_edge_is_placed_in_block_pool():
@@ -215,7 +215,7 @@ def test_tuple_edge_consumed_by_synchronized_kernel_uses_block_pool():
         attrs={**_kernel_attrs(), "semantic_op": "math.mul"},
     )
     builder.function("main", (source, ), (result, ))
-    module = materialize_kernel_prim_functions(builder.build(entry="main"))
+    module = materialize_kernel_definitions(builder.build(entry="main"))
 
     placed = plan_function_memory(module, _options())
 
@@ -241,7 +241,7 @@ def test_tuple_field_with_inplace_path_to_function_result_stays_caller_visible()
         attrs={**_kernel_attrs(), "semantic_op": "math.add"},
     )
     builder.function("decode", (source, ), (result, ))
-    module = materialize_kernel_prim_functions(builder.build(entry="decode"))
+    module = materialize_kernel_definitions(builder.build(entry="decode"))
 
     placed = plan_function_memory(module, _options())
 
@@ -314,7 +314,7 @@ def test_metadata_only_expanding_view_does_not_force_canonical_backing():
     )
     consumed = builder.call("tir.kernel", (producer, ), local_type, id="consumed", attrs=_kernel_attrs())
     builder.function("main", (source, state), (consumed, rotary))
-    module = materialize_kernel_prim_functions(builder.build(entry="main"))
+    module = materialize_kernel_definitions(builder.build(entry="main"))
 
     placed = plan_function_memory(module, _options())
 
@@ -375,7 +375,7 @@ def test_broadcast_replica_feeds_narrowing_sharded_views_in_one_block_pool():
     y_result = builder.call("tir.kernel", (y_view, ), split_y, id="y_result", attrs=_kernel_attrs())
     yx_result = builder.call("tir.kernel", (yx_view, ), split_yx, id="yx_result", attrs=_kernel_attrs())
     builder.function("main", (source, ), (y_result, yx_result))
-    module = materialize_kernel_prim_functions(builder.build(entry="main"))
+    module = materialize_kernel_definitions(builder.build(entry="main"))
 
     placed = plan_function_memory(module, _options())
 
@@ -426,7 +426,7 @@ def test_contiguous_split_refinement_keeps_parent_shard_in_one_block_pool():
     )
     result = builder.call("tir.kernel", (refined, ), split_yx, id="result", attrs=_kernel_attrs())
     builder.function("main", (source, ), (result, ))
-    module = materialize_kernel_prim_functions(builder.build(entry="main"))
+    module = materialize_kernel_definitions(builder.build(entry="main"))
 
     placed = plan_function_memory(module, _options())
 
@@ -504,7 +504,7 @@ def test_explicit_auto_placement_overrides_optional_inplace_reuse():
         attrs=_kernel_attrs(),
     )
     builder.function("main", (lhs, rhs), (result, ))
-    module = materialize_kernel_prim_functions(builder.build(entry="main"))
+    module = materialize_kernel_definitions(builder.build(entry="main"))
 
     placed = plan_function_memory(module, _options())
 
@@ -530,7 +530,7 @@ def test_same_pool_inplace_candidate_still_reuses_dead_temporary():
     )
     result = builder.call("tir.kernel", (added, ), value_type, id="result", attrs=_kernel_attrs())
     builder.function("decode", (source, rhs), (result, ))
-    module = materialize_kernel_prim_functions(builder.build(entry="decode"))
+    module = materialize_kernel_definitions(builder.build(entry="decode"))
 
     plan = fm.make_buffer_plan(module, options=_options())
 
@@ -551,7 +551,7 @@ def _exclusive_edge(*, consumer_exclusive):
     consumer_type = exclusive if consumer_exclusive else base
     consumer = builder.call("tir.kernel", (view, ), consumer_type, id="consumer", attrs=_kernel_attrs())
     builder.function("main", (source, ), (consumer, ))
-    return materialize_kernel_prim_functions(builder.build(entry="main"))
+    return materialize_kernel_definitions(builder.build(entry="main"))
 
 
 def test_exclusive_value_shared_by_other_block_consumers_keeps_global_backing():

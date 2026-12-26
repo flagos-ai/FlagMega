@@ -142,7 +142,7 @@ class TritonImplementation:
         if gdn:
             from flagmega.codegen.triton.families.recurrent import gdn_prefill_work
             return gdn_prefill_work(node, module)
-        from flagmega.codegen.triton.candidates.attention.attention_primitives import attention_prefill_work
+        from flagmega.codegen.triton.families.attention import attention_prefill_work
         return attention_prefill_work(node, module, corex=self.variant == "bi_v150_prefill")
 
 

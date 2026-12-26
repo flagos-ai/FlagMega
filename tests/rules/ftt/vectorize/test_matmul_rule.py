@@ -91,9 +91,9 @@ def test_matmul_n_candidate_pads_rhs_and_slices_output(make_op_module, rewrite_c
     assert result.replacement.op == "tensors.slice_to_shape"
     assert [node.op for node in result.prefix_nodes] == [
         "tensors.pad",
-        "tensors.pack",
+        "tensors.repack",
         "math.vectorized_matmul",
-        "tensors.unpack",
+        "tensors.repack",
     ]
 
     lhs = torch.randn(5, 7, dtype=torch.bfloat16)

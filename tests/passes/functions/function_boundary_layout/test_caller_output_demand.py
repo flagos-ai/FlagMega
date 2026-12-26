@@ -25,7 +25,7 @@ class _CallerPackedOutput(fm.Module):
             callee="layer",
             name="call",
         )
-        packed = fm.F.tensors.pack(call, (4, ), axes=(1, ), name="caller_pack")
+        packed = fm.F.tensors.repack(call, lanes=(4, ), axes=(1, ), name="caller_pack")
         self.function("main", (value, ), (packed, ))
         self.function("layer", (parameter, ), (computed, ), attrs={"reusable": True})
 
@@ -47,9 +47,9 @@ class _CallerPackedOutputWithLogicalConsumer(fm.Module):
             callee="mixed_layer",
             name="mixed_call",
         )
-        packed = fm.F.tensors.pack(call, (4, ), axes=(1, ), name="mixed_caller_pack")
+        packed = fm.F.tensors.repack(call, lanes=(4, ), axes=(1, ), name="mixed_caller_pack")
         logical = fm.F.math.silu(call, name="logical_consumer")
-        logical_packed = fm.F.tensors.pack(logical, (4, ), axes=(1, ), name="logical_packed")
+        logical_packed = fm.F.tensors.repack(logical, lanes=(4, ), axes=(1, ), name="logical_packed")
         result = fm.F.math.vectorized_binary(packed, logical_packed, binary_op="add", name="mixed_result")
         self.function("main", (value, ), (result, ))
         self.function("mixed_layer", (parameter, ), (computed, ), attrs={"reusable": True})
@@ -61,7 +61,7 @@ def test_caller_pack_demand_specializes_callee_output_and_removes_caller_pack():
 
     layer = rewritten.function_map["layer"]
     layer_output = rewritten.node_map[layer.outputs[0]]
-    assert layer_output.op == "tensors.pack"
+    assert (layer_output.op == "tensors.repack" and "lanes" in layer_output.attrs)
     assert layer_output.inputs == ("computed", )
     assert isinstance(layer_output.type.dtype, fm.VectorType)
 
@@ -85,7 +85,7 @@ def test_caller_pack_demand_retains_one_logical_restore_for_other_consumers():
     raw_call = rewritten.node_map["mixed_call.boundary_packed"]
     assert raw_call.op == "builtin.call"
     restore = rewritten.node_map["mixed_call"]
-    assert restore.op == "tensors.unpack"
+    assert (restore.op == "tensors.repack" and "lanes" not in restore.attrs and ("axis" in restore.attrs or "axes" in restore.attrs))
     assert restore.inputs == (raw_call.id, )
     assert rewritten.node_map["logical_consumer"].inputs == (restore.id, )
 

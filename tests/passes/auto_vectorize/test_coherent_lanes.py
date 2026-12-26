@@ -47,7 +47,7 @@ def test_default_uses_producer_lanes_through_residual_and_norm(tmp_path):
     stats = vectorized.node_map["stats"]
     norm = vectorized.node_map["output.vectorized.compute"]
     assert stats.inputs[0] == norm.inputs[0] == residual.id
-    assert not any(node.op == "tensors.pack" and node.inputs[0] in {projection.id, residual.id}
+    assert not any((node.op == "tensors.repack" and "lanes" in node.attrs) and node.inputs[0] in {projection.id, residual.id}
                    for node in vectorized.nodes)
     generator = torch.Generator().manual_seed(10)
     feeds = {

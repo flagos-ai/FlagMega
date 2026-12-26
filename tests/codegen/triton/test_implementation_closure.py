@@ -27,8 +27,8 @@ def test_nvidia_models_keep_portable_gdn_registrations_and_drop_standalone_phase
     from flagmega.targets.nvidia.sm120.target import NvidiaSm120Machine
 
     portable = portable_triton_implementation_model()
-    gdn = {item.id for item in portable.implementations if item.family in {"gdn_convolution", "gdn_recurrent"}}
-    assert {"tir.gdn_convolution.persistent", "tir.gdn_recurrent.persistent"} <= gdn
+    gdn = {item.id for item in portable.implementations if item.family in {"gdn_convolution", "gated_delta_net"}}
+    assert {"tir.gdn_convolution.persistent", "tir.gated_delta_net.local"} <= gdn
     models = (
         portable,
         NvidiaSm89Machine().triton_implementation_model(),

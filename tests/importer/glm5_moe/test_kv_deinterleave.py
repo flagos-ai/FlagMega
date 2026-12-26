@@ -56,7 +56,7 @@ def test_paired_consumer_receives_the_complete_head_major_view():
                  for dim in view.type.shape) == (1, heads, text["qk_nope_head_dim"] + text["v_head_dim"])
     update, = [node for node in module.nodes if node.op == "nn.update_paged_attention_kv_cache_pair"]
     packed = module.node_map[update.inputs[0]]
-    assert packed.op == "tensors.pack" and packed.inputs == (view.id, )
+    assert (packed.op == "tensors.repack" and "lanes" in packed.attrs) and packed.inputs == (view.id, )
     assert not [node for node in module.nodes if node.op == "nn.update_paged_attention_kv_cache"]
 
 

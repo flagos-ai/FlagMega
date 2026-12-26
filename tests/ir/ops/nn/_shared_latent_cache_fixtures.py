@@ -3,7 +3,7 @@
 from math import prod
 import torch
 from flagmega import ir as fm
-from flagmega.ir.ops.tensors.pack import pack_physical
+from flagmega.ir.types.tensor_geometry import pack_physical
 
 
 class SharedModule(fm.Module):

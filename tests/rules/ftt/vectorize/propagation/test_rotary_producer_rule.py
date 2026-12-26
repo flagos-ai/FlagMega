@@ -26,7 +26,7 @@ class StatefulTables(fm.Module):
         # A single packed projection must not discard the other tuple field.
         for pair in (before, after):
             field = fm.F.tensors.get_item(pair, 0)
-            outputs.extend((fm.F.tensors.pack(field, (2, 4), axes=(-1, -1)), pair))
+            outputs.extend((fm.F.tensors.repack(field, lanes=(2, 4), axes=(-1, -1)), pair))
         self.function("main", (ref, slots, state, layer, advance), tuple(outputs))
 
 

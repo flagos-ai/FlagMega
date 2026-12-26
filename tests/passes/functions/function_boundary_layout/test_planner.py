@@ -18,8 +18,8 @@ class _PackUnpackLayer(fm.Module):
     def forward(self):
         tensor_type = fm.tensor_type("float32", (4, 16))
         parameter = self.input("parameter", tensor_type, id="parameter")
-        packed = fm.F.tensors.pack(parameter, (4, ), axes=(1, ), name="packed")
-        result = fm.F.tensors.unpack(packed, axes=(1, ), name="result")
+        packed = fm.F.tensors.repack(parameter, lanes=(4, ), axes=(1, ), name="packed")
+        result = fm.F.tensors.repack(packed, axes=(1, ), name="result")
         value = self.input("value", tensor_type, id="value")
         call = fm.F.builtin.call(value, result_type=tensor_type, callee="layer", name="call")
         self.function("main", (value, ), (call, ))

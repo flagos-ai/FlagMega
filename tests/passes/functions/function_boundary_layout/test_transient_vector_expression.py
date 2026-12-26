@@ -58,7 +58,7 @@ def test_schedule_only_vector_expression_is_not_moved_into_function_abi():
     worker = rewritten.function_map["worker"]
     assert rewritten.node_map["worker_weight"].type == fm.tensor_type("bfloat16", (128, 128))
     assert worker.outputs == ("projection", )
-    assert rewritten.node_map["projection"].op == "tensors.unpack"
+    assert (rewritten.node_map["projection"].op == "tensors.repack" and "lanes" not in rewritten.node_map["projection"].attrs and ("axis" in rewritten.node_map["projection"].attrs or "axes" in rewritten.node_map["projection"].attrs))
     assert rewritten.node_map["projection.vectorized.pack1"].inputs == ("worker_weight", )
     assert rewritten.node_map["result"].inputs == ("value", "weight")
     assert "function_boundary_layout" not in worker.attrs

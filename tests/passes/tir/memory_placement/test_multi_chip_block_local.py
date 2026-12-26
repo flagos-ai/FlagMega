@@ -9,7 +9,7 @@ from math import prod
 import pytest
 from flagmega import ir as fm
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
-from flagmega.passes.tir import MEMORY_SPACE_METADATA, materialize_kernel_prim_functions, specialize_prim_functions_for_buffer_layouts
+from flagmega.passes.tir import MEMORY_SPACE_METADATA, materialize_kernel_definitions, specialize_prim_functions_for_buffer_layouts
 from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
 from flagmega.passes.tir.lowering.plan_function_memory import plan_function_memory
 
@@ -39,7 +39,7 @@ def _chain(mesh, *, narrow=False, full_replica=False):
                            attrs={"new_type": target_type}) if narrow else produced)
     output = builder.call("tir.kernel", (viewed, ), target_type, id="consumer", attrs=_kernel_attrs())
     builder.function("main", (value, ), (output, ))
-    module = materialize_kernel_prim_functions(builder.build(entry="main"))
+    module = materialize_kernel_definitions(builder.build(entry="main"))
     return fm.verify_module(
         replace(
             module, metadata={

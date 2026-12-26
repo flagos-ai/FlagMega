@@ -195,7 +195,7 @@ def test_corex_slice_recipe_negative_guards():
     ) is None
 
     # Out-of-scope ops and invalid tile values.
-    for op in ("tensors.slice_to_shape", "tensors.pad", "tensors.pack", "tensors.unpack", "tensors.concat"):
+    for op in ("tensors.slice_to_shape", "tensors.pad", "tensors.repack", "tensors.repack", "tensors.concat"):
         assert corex_slice_recipe(op, good_src, good_dst, 128) is None
     for bad_tile in (0, -128, True, 128.0):
         assert corex_slice_recipe("tensors.slice", good_src, good_dst, bad_tile) is None
@@ -469,7 +469,7 @@ def test_corex_slice_synthetic_compile_and_admission(bucket, tmp_path):
                 "task_mapping": TaskLaunchRecipe(8192, 128, "ordinary").to_data(),
             },
         })
-    for family, op in (("pack", "tensors.pack"), ("unpack", "tensors.unpack")):
+    for family, op in (("pack", "tensors.repack"), ("unpack", "tensors.repack")):
         with pytest.raises(CodegenError, match="CoreX tensor tiles are not supported for Pack/Unpack"):
             vector_relayout_call({
                 "semantic_op": op,

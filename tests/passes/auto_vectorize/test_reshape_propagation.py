@@ -23,7 +23,7 @@ def test_pack_moves_before_row_major_split_reshape():
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (1024, )), id="value")
             reshaped = fm.F.tensors.reshape(value, (8, 128), name="reshaped")
-            output = fm.F.tensors.pack(reshaped, (8, ), axes=(1, ), name="output")
+            output = fm.F.tensors.repack(reshaped, lanes=(8, ), axes=(1, ), name="output")
             self.function("main", (value, ), (output, ))
 
     original = Graph().build()
@@ -50,7 +50,7 @@ def test_reshape_moves_before_unpack_when_scalar_stride_maps():
         def forward(self):
             value_type = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (8, 16))
             value = self.input("value", value_type, id="value")
-            scalar = fm.F.tensors.unpack(value, axes=(1, ), name="scalar")
+            scalar = fm.F.tensors.repack(value, axes=(1, ), name="scalar")
             output = fm.F.tensors.reshape(scalar, (1024, ), name="output")
             self.function("main", (value, ), (output, ))
 
@@ -58,7 +58,7 @@ def test_reshape_moves_before_unpack_when_scalar_stride_maps():
     result = _run(original)
 
     assert result.node_map["output.propagated.reshape"].attrs["shape"] == (128, )
-    assert result.node_map["output"].op == "tensors.unpack"
+    assert (result.node_map["output"].op == "tensors.repack" and "lanes" not in result.node_map["output"].attrs and ("axis" in result.node_map["output"].attrs or "axes" in result.node_map["output"].attrs))
     assert result.node_map["output"].attrs["axes"] == (0, )
     value = torch.randn(8, 16, 8, dtype=torch.bfloat16)
     evaluator = TorchEvaluator(DictWeightResolver({}))
@@ -78,7 +78,7 @@ def test_middle_stride_vector_axis_is_conservatively_rejected():
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (1024, )), id="value")
             reshaped = fm.F.tensors.reshape(value, (8, 128), name="reshaped")
-            output = fm.F.tensors.pack(reshaped, (8, ), axes=(0, ), name="output")
+            output = fm.F.tensors.repack(reshaped, lanes=(8, ), axes=(0, ), name="output")
             self.function("main", (value, ), (output, ))
 
     original = Graph().build()

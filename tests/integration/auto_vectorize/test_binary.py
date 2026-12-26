@@ -22,8 +22,8 @@ def _add_module(shape):
 def test_exact_binary_materializes_specialized_vector_op_and_lowers_one_kernel():
     module = _add_module((1, 16))
     vectorized = vectorized_graph(Compiler(), module)
-    assert [node.op for node in vectorized.nodes[-2:]] == ["math.vectorized_binary", "tensors.unpack"]
-    assert not any(node.op == 'tensors.pack' for node in vectorized.nodes)
+    assert [node.op for node in vectorized.nodes[-2:]] == ["math.vectorized_binary", "tensors.repack"]
+    assert not any((node.op == "tensors.repack" and "lanes" in node.attrs) for node in vectorized.nodes)
     assert vectorized.node_map['output.vectorized.compute'].attrs['lhs_pack']['lanes'] == (8, )
     assert vectorized.node_map["output.vectorized.compute"].type.dtype == fm.vector_type("bfloat16", (8, ))
 
@@ -57,7 +57,7 @@ def test_non_divisible_binary_owns_its_exact_load_and_store_tail():
     vectorized = vectorized_graph(Compiler(), module)
     ops = tuple(node.op for node in vectorized.nodes)
     assert ops.count("tensors.pad") == 0
-    assert ops.count("tensors.pack") == 0
+    assert ops.count("tensors.repack") == 0
     assert ops.count('tensors.slice_to_shape') == 0
     output = vectorized.node_map['output']
     assert output.op == 'math.vectorized_binary'

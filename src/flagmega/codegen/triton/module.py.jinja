@@ -43,11 +43,8 @@ def _flagmega_block_scope_base(pool, scope_nbytes: tl.constexpr):
 def _flagmega_silu(value):
     return value * tl.sigmoid(value)
 {% endif %}
-{% if amd_prefetch | default(false) %}
-{% include "entrypoints/platforms/amd/_prefetch.py.jinja" %}
-{% endif %}
-{% if amd_uniform_parameters | default(false) %}
-{% include "entrypoints/platforms/amd/_uniform_parameters.py.jinja" %}
+{% if amd_prefetch | default(false) or amd_uniform_parameters | default(false) %}
+{% include "entrypoints/platforms/amd/_scalar_parameters.py.jinja" %}
 {% endif %}
 
 

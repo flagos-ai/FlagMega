@@ -31,7 +31,7 @@ def test_vectorize_concat_packs_every_operand(materialize_rewrite):
             lhs = self.input("lhs", fm.tensor_type("bfloat16", (2, 16)), id="lhs")
             rhs = self.input("rhs", fm.tensor_type("bfloat16", (3, 16)), id="rhs")
             concat = fm.F.tensors.concat(lhs, rhs, axis=0, name="concat")
-            root = fm.F.tensors.pack(concat, (8, ), axes=(1, ), name="root")
+            root = fm.F.tensors.repack(concat, lanes=(8, ), axes=(1, ), name="root")
             self.function("main", (lhs, rhs), (root, ))
 
     module = Graph().build()
@@ -39,8 +39,8 @@ def test_vectorize_concat_packs_every_operand(materialize_rewrite):
 
     assert result is not None
     assert [value.op for value in result.prefix_nodes] == [
-        "tensors.pack",
-        "tensors.pack",
+        "tensors.repack",
+        "tensors.repack",
     ]
     assert result.replacement.op == "tensors.concat"
     rewritten = materialize_rewrite(module, result)
@@ -68,7 +68,7 @@ def test_concat_devectorize_packs_only_scalar_operands(materialize_rewrite):
                 id="vector",
             )
             scalar = self.input("scalar", fm.tensor_type("bfloat16", (3, 16)), id="scalar")
-            unpacked = fm.F.tensors.unpack(vector, axes=(1, ), name="unpacked")
+            unpacked = fm.F.tensors.repack(vector, axes=(1, ), name="unpacked")
             root = fm.F.tensors.concat(unpacked, scalar, axis=0, name="root")
             self.function("main", (vector, scalar), (root, ))
 
@@ -77,10 +77,10 @@ def test_concat_devectorize_packs_only_scalar_operands(materialize_rewrite):
 
     assert result is not None
     assert [value.op for value in result.prefix_nodes] == [
-        "tensors.pack",
+        "tensors.repack",
         "tensors.concat",
     ]
-    assert result.replacement.op == "tensors.unpack"
+    assert (result.replacement.op == "tensors.repack" and "lanes" not in result.replacement.attrs and ("axis" in result.replacement.attrs or "axes" in result.replacement.attrs))
     rewritten = materialize_rewrite(module, result)
     _assert_equivalent(
         module,
@@ -103,7 +103,7 @@ def test_vectorize_concat_rejects_operands_that_are_not_individually_packable():
             lhs = self.input("lhs", fm.tensor_type("bfloat16", (2, 7)), id="lhs")
             rhs = self.input("rhs", fm.tensor_type("bfloat16", (2, 9)), id="rhs")
             concat = fm.F.tensors.concat(lhs, rhs, axis=1, name="concat")
-            root = fm.F.tensors.pack(concat, (8, ), axes=(1, ), name="root")
+            root = fm.F.tensors.repack(concat, lanes=(8, ), axes=(1, ), name="root")
             self.function("main", (lhs, rhs), (root, ))
 
     module = Graph().build()
@@ -129,8 +129,8 @@ def test_concat_devectorize_rejects_different_lane_contracts():
                 fm.tensor_type(fm.vector_type("bfloat16", (4, )), (2, 4)),
                 id="rhs",
             )
-            lhs_scalar = fm.F.tensors.unpack(lhs, axes=(1, ), name="lhs_scalar")
-            rhs_scalar = fm.F.tensors.unpack(rhs, axes=(1, ), name="rhs_scalar")
+            lhs_scalar = fm.F.tensors.repack(lhs, axes=(1, ), name="lhs_scalar")
+            rhs_scalar = fm.F.tensors.repack(rhs, axes=(1, ), name="rhs_scalar")
             root = fm.F.tensors.concat(lhs_scalar, rhs_scalar, axis=0, name="root")
             self.function("main", (lhs, rhs), (root, ))
 

@@ -16,7 +16,7 @@ def test_pattern_accepts_equivalent_pack_axis_forms(axis_attrs):
     source = QKVRoPERegion(rotary_dim=32).build()
     source = replace(
         source, nodes=tuple(
-            replace(n, attrs={"lanes": (8, ), **axis_attrs}) if n.op == "tensors.pack" else n for n in source.nodes))
+            replace(n, attrs={"lanes": (8, ), **axis_attrs}) if (n.op == "tensors.repack" and "lanes" in n.attrs) else n for n in source.nodes))
     rule = form_qkv_rope_with_cache_rule()
     assert rule.pattern is not None and rule.matches is None
     result = DataflowRewriter((rule, )).rewrite(source)

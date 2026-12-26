@@ -23,21 +23,16 @@ from flagmega.selection import apply_plan, load_plan, override_plan
 from flagmega.stages import next_stage
 
 
-def make_fp8_module():
-    builder = fm.IRBuilder(dialect="high_level", stage="imported", metadata={"model": "fp8-unit"})
+def make_projection_module():
+    builder = fm.IRBuilder(dialect="high_level", stage="imported", metadata={"model": "projection-unit"})
     activation = fm.tensor_type("bfloat16", [1, 128])
-    weight = fm.tensor_type("float8_e4m3fn", [128, 128])
-    scale = fm.tensor_type("float32", [1, 1])
+    weight = fm.tensor_type("bfloat16", [128, 128])
     source = builder.var("source", activation, id="source")
     rhs = builder.weight("rhs", weight, source="weights.safetensors", key="rhs", id="rhs")
-    rhs_scale = builder.weight("rhs_scale", scale, source="weights.safetensors", key="rhs_scale", id="rhs_scale")
-    result = builder.call(
-        "math.block_scaled_matmul",
-        [source, rhs, rhs_scale],
-        activation,
-        id="result",
-        attrs={"weight_block_n": 128, "weight_block_k": 128},
-    )
+    from flagmega.ir.ops.core import construction_scope
+
+    with construction_scope(builder):
+        result = fm.F.math.matmul(source, rhs, transpose_b=True, name="result")
     builder.function("main", [source], [result])
     return builder.build(entry="main")
 
@@ -54,7 +49,7 @@ def test_compilers_own_their_target_configuration():
 
 
 def test_compiler_completes_without_agent_and_records_defaults(tmp_path):
-    module = make_fp8_module()
+    module = make_projection_module()
     result = Compiler(CompileOptions(
         work_dir=tmp_path,
         dump_flags=DumpFlags.PASS_IR | DumpFlags.COMPILE,
@@ -67,7 +62,7 @@ def test_compiler_completes_without_agent_and_records_defaults(tmp_path):
         "fuse-regions", "lower-tir", "schedule-kernels", "bufferize", "schedule-sync",
     ]
     assert {record.origin for record in result.module.selections} == {"default-policy", "ortools-cp-sat"}
-    assert {point.kind for point in result.module.selection_points} == {"distribution", "packing", "tir"}
+    assert {point.kind for point in result.module.selection_points} == {"distribution", "tir"}
     assert (tmp_path / "final.py").is_file()
     assert (tmp_path / "final.script").is_file()
     assert (tmp_path / "Compile" / "00_canonicalize" / "Before" / "main.il").is_file()
@@ -87,7 +82,7 @@ def test_compiler_completes_without_agent_and_records_defaults(tmp_path):
 
 
 def test_compiler_can_stop_after_sat_bufferize_and_resume_synchronization():
-    allocated = Compiler().compile(make_fp8_module(), stop_after="bufferize").module
+    allocated = Compiler().compile(make_projection_module(), stop_after="bufferize").module
 
     assert allocated.stage == "bufferize"
     assert allocated.metadata["buffer_plan"]["schema"] == "flagmega.buffer-plan/v6"
@@ -102,7 +97,7 @@ def test_compiler_can_stop_after_sat_bufferize_and_resume_synchronization():
 
 
 def test_emit_every_stage_remains_compile_dump_alias(tmp_path):
-    result = Compiler(CompileOptions(work_dir=tmp_path, emit_every_stage=True)).compile(make_fp8_module())
+    result = Compiler(CompileOptions(work_dir=tmp_path, emit_every_stage=True)).compile(make_projection_module())
 
     assert (tmp_path / "Compile" / "00_canonicalize" / "Before" / "main.py").is_file()
     assert (tmp_path / "Compile" / "00_canonicalize" / "After" / "main.py").is_file()
@@ -121,7 +116,7 @@ def test_dump_flag_parser_scope_narrowing_and_pass_manager_freeze(tmp_path):
     manager.seed_analysis("shape")
     manager.add(FunctionalPass("identity", lambda module: module, preserves=frozenset({"shape"})))
 
-    result = manager.run(make_fp8_module())
+    result = manager.run(make_projection_module())
 
     assert result.executed == ("identity", )
     assert result.invalidated_analyses == ()
@@ -130,7 +125,7 @@ def test_dump_flag_parser_scope_narrowing_and_pass_manager_freeze(tmp_path):
 
 
 def test_whole_compile_matches_explicit_stage_replay():
-    module = make_fp8_module()
+    module = make_projection_module()
     whole = Compiler().compile(module).module
     current = module
     compiler = Compiler()
@@ -144,7 +139,7 @@ def test_whole_compile_matches_explicit_stage_replay():
 
 def test_layout_stage_stops_at_a_reviewable_checkpoint(tmp_path):
     compiler = Compiler(CompileOptions(work_dir=tmp_path, dump_flags=DumpFlags.PASS_IR))
-    result = compiler.compile(make_fp8_module(), stop_after="plan-layout")
+    result = compiler.compile(make_projection_module(), stop_after="plan-layout")
 
     assert result.module.stage == "plan-layout"
     assert [report.stage for report in result.reports] == [
@@ -158,7 +153,7 @@ def test_require_review_preserves_the_layout_checkpoint(tmp_path):
     compiler = Compiler(CompileOptions(work_dir=tmp_path, dump_flags=DumpFlags.PASS_IR, require_review=True))
 
     with pytest.raises(ReviewRequired, match="plan-layout") as raised:
-        compiler.compile(make_fp8_module())
+        compiler.compile(make_projection_module())
 
     assert raised.value.stage == "plan-layout"
     assert (tmp_path / "03_plan-layout" / "00_plan-layout" / "After" / "main.il").is_file()
@@ -168,7 +163,7 @@ def test_require_review_preserves_the_layout_checkpoint(tmp_path):
 
 def test_agent_override_is_hash_bound_and_replaces_default():
     compiler = Compiler()
-    current = compiler.compile(make_fp8_module(), stop_after="distribute").module
+    current = compiler.compile(make_projection_module(), stop_after="distribute").module
     point = next(point for point in current.selection_points if point.kind == "distribution")
     plan = override_plan(current, ((point.id, point.default_candidate), ), rationale="unit override")
 
@@ -181,7 +176,7 @@ def test_agent_override_is_hash_bound_and_replaces_default():
 
 
 def test_agent_cli_json_and_artifact_round_trip(tmp_path, capsys):
-    imported = fm.emit_module(make_fp8_module(), tmp_path / "imported.py")
+    imported = fm.emit_module(make_projection_module(), tmp_path / "imported.py")
     artifact_dir = tmp_path / "artifact"
 
     assert main([
@@ -207,7 +202,7 @@ def test_agent_cli_json_and_artifact_round_trip(tmp_path, capsys):
 
 
 def test_cli_dump_flags_create_hierarchical_pass_and_compile_dumps(tmp_path, capsys):
-    imported = fm.emit_module(make_fp8_module(), tmp_path / "imported.py")
+    imported = fm.emit_module(make_projection_module(), tmp_path / "imported.py")
     work = tmp_path / "work"
 
     assert main([
@@ -233,7 +228,7 @@ def test_cli_dump_flags_create_hierarchical_pass_and_compile_dumps(tmp_path, cap
 
 def test_cli_can_write_selection_override(tmp_path, capsys):
     compiler = Compiler()
-    current = compiler.compile(make_fp8_module(), stop_after="distribute").module
+    current = compiler.compile(make_projection_module(), stop_after="distribute").module
     point = next(point for point in current.selection_points if point.kind == "distribution")
     checkpoint = fm.emit_module(current, tmp_path / "candidates.py")
     plan = tmp_path / "distribution.py"

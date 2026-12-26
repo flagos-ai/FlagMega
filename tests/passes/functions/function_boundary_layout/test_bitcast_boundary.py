@@ -48,7 +48,7 @@ class _BitcastOutputWithCallerPack(fm.Module):
             callee="packed_layer",
             name="packed_call",
         )
-        result = fm.F.tensors.pack(call, (4, ), axes=(1, ), name="caller_pack")
+        result = fm.F.tensors.repack(call, lanes=(4, ), axes=(1, ), name="caller_pack")
         self.function("main", (value, ), (result, ))
         self.function("packed_layer", (parameter, ), (logical, ), attrs={"reusable": True})
 
@@ -81,7 +81,7 @@ def test_post_boundary_egraph_folds_caller_pack_of_hoisted_bitcast():
 
     main = rewritten.function_map["main"]
     main_nodes = function_nodes(rewritten, main)
-    assert not any(node.op in {"tensors.pack", "tensors.bitcast"} for node in main_nodes)
+    assert not any(node.op in {"tensors.repack", "tensors.bitcast"} for node in main_nodes)
     assert rewritten.node_map[main.outputs[0]].op == "builtin.call"
 
     value = torch.randn(2, 4, 4)

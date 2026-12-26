@@ -40,7 +40,7 @@ def test_plain_async_candidate_is_registered_without_changing_default():
     from flagmega.ir.tir import TIRSharedWorkspaceDescriptor
 
     workspace = TIRSharedWorkspaceDescriptor("lhs_stage", fm.tensor_type("bfloat16", (1, 8192)),
-                                             128, matrix_compatible=True)
+                                                 1024, matrix_compatible=True)
     assert candidate.shared_workspaces == (*base.shared_workspaces, workspace)
     assert candidate.transfer_pipeline == replace(base.transfer_pipeline, consumer_shared_workspace_indices=(1, ))
     assert REGISTERED not in model.preferences["dense_matmul"]

@@ -214,7 +214,7 @@ def test_permuted_vector_packing_transfers_without_cpu_reordering(tmp_path, devi
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA source transfer requires a GPU")
     from flagmega.runtime.memory.source_rdata import load_source_rdata
-    from flagmega.ir.ops.tensors.pack import pack_physical
+    from flagmega.ir.types.tensor_geometry import pack_physical
     root = tmp_path / "checkpoint"
     root.mkdir()
     (root / "config.json").write_text("{}")
@@ -226,9 +226,9 @@ def test_permuted_vector_packing_transfers_without_cpu_reordering(tmp_path, devi
 
         def forward(self):
             weight = self.weight("weight", fm.tensor_type("float32", (8, 8)), source="checkpoint", key="weight")
-            packed = fm.F.tensors.pack(weight, lanes=lanes, axes=axes)
+            packed = fm.F.tensors.repack(weight, lanes=lanes, axes=axes)
             permuted = fm.F.tensors.permute(packed, (1, 0))
-            output = fm.F.tensors.pack(permuted, lanes=(2, ), axes=(0, ))
+            output = fm.F.tensors.repack(permuted, lanes=(2, ), axes=(0, ))
             self.function("main", (), (output, ))
 
     module = freeze_constant_islands(Graph(dialect="tir", stage="lower-tir", entry="main").build())

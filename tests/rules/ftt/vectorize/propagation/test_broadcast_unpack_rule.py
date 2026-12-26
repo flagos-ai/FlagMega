@@ -25,14 +25,14 @@ def test_broadcast_moves_before_unpack_with_independent_element_broadcast(axes, 
         def forward(self):
             value = self.input("value", fm.tensor_type(fm.vector_type("bfloat16", (*lanes, *remaining)), (1, 4)),
                                id="value")
-            unpacked = fm.F.tensors.unpack(value, axes=axes)
+            unpacked = fm.F.tensors.repack(value, axes=axes)
             result = fm.F.tensors.broadcast_to(unpacked, shape=target, output_lanes=result_lanes, name="result")
             self.function("main", (value, ), (result, unpacked))
 
     original = Graph(dialect="ftt", stage="plan-layout", entry="main").build()
     rewritten = DataflowRewriter(propagation_rules()).rewrite(original)
-    assert rewritten.node_map["result"].op == "tensors.unpack"
-    assert not any(n.op == "tensors.pack" for n in rewritten.nodes)
+    assert (rewritten.node_map["result"].op == "tensors.repack" and "lanes" not in rewritten.node_map["result"].attrs and ("axis" in rewritten.node_map["result"].attrs or "axes" in rewritten.node_map["result"].attrs))
+    assert not any((n.op == "tensors.repack" and "lanes" in n.attrs) for n in rewritten.nodes)
     value = torch.randn(1, 4, *lanes, *remaining).bfloat16()
     evaluator = TorchEvaluator(DictWeightResolver({}))
     torch.testing.assert_close(evaluator.run(original, {"value": value}), evaluator.run(rewritten, {"value": value}),

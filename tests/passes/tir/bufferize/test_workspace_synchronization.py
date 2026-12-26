@@ -8,7 +8,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.ir.bufferization import MemorySharingScope
-from flagmega.passes.tir import materialize_kernel_prim_functions
+from flagmega.passes.tir import materialize_kernel_definitions
 from flagmega.passes.tir.bufferize import plan_memory_synchronization
 from flagmega.passes.tir.bufferize.analysis.call_accesses import CallAccessResolver
 from flagmega.passes.tir.bufferize.synchronization import _node_accesses
@@ -57,7 +57,7 @@ def workspace_then_output(*, retained=False):
     reused = builder.call("tir.kernel", (source, ), tensor, id="reused", attrs=attrs)
     result = builder.call("tir.kernel", (reused, ), tensor, id="result", attrs=attrs)
     builder.function("main", (source, ), (first, result))
-    return materialize_kernel_prim_functions(builder.build(entry="main"))
+    return materialize_kernel_definitions(builder.build(entry="main"))
 
 
 @pytest.mark.parametrize("retained", [False, True])

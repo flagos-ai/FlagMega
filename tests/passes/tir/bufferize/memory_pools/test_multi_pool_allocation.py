@@ -7,7 +7,7 @@ from flagmega import ir as fm
 from flagmega.abi.package.call_abi import describe_function_call_abi
 from flagmega.codegen.triton.programs.function_call import emit_function_call_arguments
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
-from flagmega.passes.tir import materialize_kernel_prim_functions
+from flagmega.passes.tir import materialize_kernel_definitions
 from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
 from flagmega.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
 from flagmega.passes.tir.bufferize import BufferizationOptions
@@ -70,7 +70,7 @@ def _allocated_nested_module():
         attrs={"callee": "worker"},
     )
     builder.function("main", (source, ), (nested, ))
-    module = materialize_kernel_prim_functions(builder.build(entry="main"))
+    module = materialize_kernel_definitions(builder.build(entry="main"))
     plan = fm.make_buffer_plan(module, options=_options())
     module = bind_prim_function_buffers(module, plan=plan)
     return replace(

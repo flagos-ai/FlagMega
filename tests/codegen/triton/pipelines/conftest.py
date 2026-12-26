@@ -154,6 +154,7 @@ def _compile_pipeline_module(
         ),
     ).module
     if program_dag or whole_program:
+        from flagmega.abi.package.package_plan import selected_kernel_nodes
         from flagmega.passes import FunctionalPass, PassManager
         from flagmega.passes.functions import function_nodes
 
@@ -170,10 +171,13 @@ def _compile_pipeline_module(
             for index, call in enumerate(calls))
         if whole_program:
             programs = (dict(symbol="whole", calls=tuple(calls), num_warps=4), )
-        selected_tir = PassManager().add(
-            FunctionalPass("TestPoolRecordPrograms",
-                           lambda m: replace(m, metadata={**m.metadata, "kernel_program_partition": programs}))).run(
-                               selected_tir).module
+        def record_programs(module):
+            module = replace(module, metadata={**module.metadata, "kernel_program_partition": programs})
+            package = compiler.target.plan_codegen_package(module, selected_kernel_nodes(module))
+            return replace(module, metadata={**module.metadata, "codegen_package_plan": package})
+
+        selected_tir = PassManager().add(FunctionalPass("TestPoolRecordPrograms", record_programs)).run(
+            selected_tir).module
     return Compiler().compile(selected_tir).module
 
 

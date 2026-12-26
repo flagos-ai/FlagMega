@@ -7,7 +7,7 @@ from dataclasses import replace
 from flagmega import ir as fm
 from flagmega.codegen.triton.microkernels.materialization import materialize_shared_workspace_buffers
 from flagmega.ir.tir.kernels.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
-from flagmega.passes.tir import materialize_kernel_prim_functions
+from flagmega.passes.tir import materialize_kernel_definitions
 from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
 from flagmega.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
 from flagmega.passes.tir.bufferize import plan_memory_synchronization
@@ -51,7 +51,7 @@ def gdn_state_calls(*, repeated_recurrent=False, distributed=False):
     first_value = builder.call("builtin.get_item", (calls[0], ), calls[0].type.fields[0], id="first_value",
                                attrs={"index": 0})
     builder.function("main", (*inputs.values(), weight), (first_value, calls[1]))
-    return materialize_kernel_prim_functions(builder.build(entry="main"))
+    return materialize_kernel_definitions(builder.build(entry="main"))
 
 
 def test_independent_gdn_state_fields_have_no_false_hazard():

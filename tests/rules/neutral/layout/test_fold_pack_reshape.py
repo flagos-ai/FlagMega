@@ -31,7 +31,7 @@ def test_fold_pack_reshape_maps_split_to_source_axis():
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (1024, )), id="value")
             reshaped = fm.F.tensors.reshape(value, (8, 128), name="reshaped")
-            result = fm.F.tensors.pack(reshaped, (8, ), axes=(1, ), name="result")
+            result = fm.F.tensors.repack(reshaped, lanes=(8, ), axes=(1, ), name="result")
             self.function("main", (value, ), (result, ))
 
     original = Graph().build()
@@ -57,7 +57,7 @@ def test_fold_pack_reshape_maps_across_trailing_unit_axis_like_reference():
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (1, 16, 128)), id="value")
             reshaped = fm.F.tensors.reshape(value, (16, 128, 1), name="reshaped")
-            result = fm.F.tensors.pack(reshaped, (8, ), axes=(1, ), name="result")
+            result = fm.F.tensors.repack(reshaped, lanes=(8, ), axes=(1, ), name="result")
             self.function("main", (value, ), (result, ))
 
     original = Graph().build()
@@ -82,7 +82,7 @@ def test_fold_pack_reshape_rejects_vector_lane_in_middle_of_mapped_shape():
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (4, 8)), id="value")
             reshaped = fm.F.tensors.reshape(value, (8, 4), name="reshaped")
-            result = fm.F.tensors.pack(reshaped, (2, ), axes=(0, ), name="result")
+            result = fm.F.tensors.repack(reshaped, lanes=(2, ), axes=(0, ), name="result")
             self.function("main", (value, ), (result, ))
 
     original = Graph().build()
@@ -97,7 +97,7 @@ def test_fold_pack_reshape_composes_repeated_axis_lanes(source_shape, target_sha
         def forward(self):
             value = self.input('value', fm.tensor_type('bfloat16', source_shape), id='value')
             reshaped = fm.F.tensors.reshape(value, target_shape, name='reshaped')
-            packed = fm.F.tensors.pack(reshaped, (2, 4), axes=(1, 1), name='result')
+            packed = fm.F.tensors.repack(reshaped, lanes=(2, 4), axes=(1, 1), name='result')
             self.function('main', (value, ), (packed, ))
 
     original = Graph(dialect='ftt', stage='plan-layout', entry='main').build()

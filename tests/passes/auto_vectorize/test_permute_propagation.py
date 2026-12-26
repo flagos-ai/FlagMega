@@ -23,7 +23,7 @@ def test_pack_moves_before_permute_with_inverse_input_axis():
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (2, 16)), id="value")
             transposed = fm.F.tensors.permute(value, (1, 0), name="transposed")
-            output = fm.F.tensors.pack(transposed, (8, ), axes=(0, ), name="output")
+            output = fm.F.tensors.repack(transposed, lanes=(8, ), axes=(0, ), name="output")
             self.function("main", (value, ), (output, ))
 
     original = Graph().build()
@@ -31,7 +31,7 @@ def test_pack_moves_before_permute_with_inverse_input_axis():
 
     assert [node.op for node in result.nodes] == [
         "builtin.var",
-        "tensors.pack",
+        "tensors.repack",
         "tensors.permute",
     ]
     assert result.node_map["output.propagated.pack"].attrs["axes"] == (1, )
@@ -53,14 +53,14 @@ def test_permute_moves_before_unpack_and_remaps_output_axis():
         def forward(self):
             value_type = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (2, 2))
             value = self.input("value", value_type, id="value")
-            scalar = fm.F.tensors.unpack(value, axes=(1, ), name="scalar")
+            scalar = fm.F.tensors.repack(value, axes=(1, ), name="scalar")
             output = fm.F.tensors.permute(scalar, (1, 0), name="output")
             self.function("main", (value, ), (output, ))
 
     original = Graph().build()
     result = _run(original)
 
-    assert result.node_map["output"].op == "tensors.unpack"
+    assert (result.node_map["output"].op == "tensors.repack" and "lanes" not in result.node_map["output"].attrs and ("axis" in result.node_map["output"].attrs or "axes" in result.node_map["output"].attrs))
     assert result.node_map["output"].attrs["axes"] == (0, )
     value = torch.randn(2, 2, 8, dtype=torch.bfloat16)
     evaluator = TorchEvaluator(DictWeightResolver({}))

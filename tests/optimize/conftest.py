@@ -812,7 +812,7 @@ def built_artifact(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
     root = tmp_path_factory.mktemp("opt-artifact")
     return write_artifact(
-        compile_pair("tir.dense_matmul.packed_k_major_mma"),
+        compile_pair(),
         root / "artifact",
         target="nvidia-sm90",
         emit_executable=True,

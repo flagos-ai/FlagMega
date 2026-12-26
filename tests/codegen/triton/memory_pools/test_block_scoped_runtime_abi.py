@@ -6,7 +6,7 @@ from dataclasses import replace
 from flagmega import ir as fm
 from flagmega.codegen.triton.layout.physical_access import emit_storage_pointer
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
-from flagmega.passes.tir import materialize_kernel_prim_functions
+from flagmega.passes.tir import materialize_kernel_definitions
 from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
 
 
@@ -39,7 +39,7 @@ def _block_scoped_module() -> fm.IRModule:
         attrs=_attrs("tir.add.output"),
     )
     builder.function("main", (lhs, ), (output, ))
-    selected = materialize_kernel_prim_functions(builder.build(entry="main"))
+    selected = materialize_kernel_definitions(builder.build(entry="main"))
     plan = fm.make_buffer_plan(selected)
     spaces = tuple(
         replace(space, sharing_scope=fm.MemorySharingScope.BLOCK) if space.name == "workspace" else space

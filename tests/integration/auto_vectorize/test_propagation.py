@@ -25,8 +25,8 @@ def test_pack_unpack_boundaries_are_eliminated_between_vectorized_ops():
 
     module = Graph().build()
     vectorized = vectorized_graph(Compiler(), module)
-    assert sum(node.op == "tensors.pack" for node in vectorized.nodes) == 0
-    assert sum(node.op == "tensors.unpack" for node in vectorized.nodes) == 1
+    assert sum((node.op == "tensors.repack" and "lanes" in node.attrs) for node in vectorized.nodes) == 0
+    assert sum((node.op == "tensors.repack" and "lanes" not in node.attrs and ("axis" in node.attrs or "axes" in node.attrs)) for node in vectorized.nodes) == 1
     assert {node.op for node in vectorized.nodes}.issuperset({"math.vectorized_binary", "math.vectorized_unary"})
 
     lhs = torch.randn(1, 16, dtype=torch.bfloat16)

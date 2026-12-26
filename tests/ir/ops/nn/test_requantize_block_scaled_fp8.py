@@ -11,7 +11,7 @@ import torch
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator, materialize_constant_assets
-from flagmega.ir.ops.tensors.transform_weight_storage import TransformWeightStorage
+from flagmega.ir.ops.tensors.repack import Repack
 from flagmega.passes import freeze_constant_islands
 
 
@@ -37,7 +37,7 @@ class Requantized(fm.Module):
             if self.casts and name == "scale":
                 value = fm.F.tensors.cast(value, "float32", name="scale_identity")
             values.append(value)
-        pair = fm.F.tensors.transform_weight_storage(
+        pair = fm.F.tensors.repack(
             *values, transform="fp8_pow2",
             options={"block_n": bn, "block_k": bk, "scale_division": self.scale_division}, name="requantized",
         )
@@ -130,7 +130,7 @@ def test_block_row_chunks_keep_independent_scales_and_both_tail_axes():
 def test_rejects_invalid_scalar_storage_and_scale_geometry(weight_type, scale_type):
     inputs = (SimpleNamespace(type=weight_type), SimpleNamespace(type=scale_type))
     with pytest.raises(IRSchemaError):
-        TransformWeightStorage.infer_type(
+        Repack.infer_type(
             inputs, {"transform": "fp8_pow2", "options": {"block_n": 128, "block_k": 128}},
         )
 
@@ -138,10 +138,10 @@ def test_rejects_invalid_scalar_storage_and_scale_geometry(weight_type, scale_ty
 def test_offline_cost_counts_both_tuple_fields_and_preserves_purity():
     module = Requantized().build()
     node = module.node_map["requantized"]
-    cost = TransformWeightStorage.cost(node)
+    cost = Repack.cost(node)
     assert cost.bytes_read == cost.bytes_written == 128 * 128 + 4
     assert node.effect.is_pure
-    assert TransformWeightStorage.inplace_output_parameters == ()
+    assert Repack.inplace_output_parameters == ()
 
 
 def test_reciprocal_scale_arithmetic_changes_native_power_of_two_and_subnormal_boundaries():
@@ -166,7 +166,7 @@ def test_reciprocal_scale_arithmetic_changes_native_power_of_two_and_subnormal_b
                           {"minimum_amax": 10**1000}, {"scale_division": "bad"}, {"scale_division": []}])
 def test_rejects_invalid_requantization_parameters(attrs):
     with pytest.raises(IRSchemaError):
-        TransformWeightStorage.normalize_attrs({"transform": "fp8_pow2", "options": {"block_n": 128, "block_k": 128, **attrs}})
+        Repack.normalize_attrs({"transform": "fp8_pow2", "options": {"block_n": 128, "block_k": 128, **attrs}})
 
 
 def test_rejects_runtime_quantization_before_lowering():

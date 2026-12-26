@@ -3,6 +3,7 @@
 """Select sparse attention blocks by query and block-key similarity."""
 
 from flagmega.errors import IRSchemaError
+from flagmega.ir.core.memory_effect import MemoryEffect
 from flagmega.ir.core.model import PURE, RefType, effect, tensor_type
 from flagmega.ir.ops.core import (
     OpDefinition,
@@ -23,7 +24,9 @@ _FLOATS = {DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32}
 class SparseIndexSelect(OpDefinition):
     query = input_parameter(dense_tensor)
     block_keys = input_parameter(dense_tensor | is_ref())
-    auxiliaries = variadic_input_parameter(dense_tensor, parameter_kind=ParameterKind.ATTRIBUTE)
+    auxiliaries = variadic_input_parameter(
+        dense_tensor, parameter_kind=ParameterKind.ATTRIBUTE, memory_effect=MemoryEffect.READ,
+    )
     topk = attribute_parameter()
     pool_size = attribute_parameter(default=1)
     tail = attribute_parameter(default=False)

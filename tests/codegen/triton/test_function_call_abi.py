@@ -6,7 +6,7 @@ from importlib import import_module
 
 from flagmega import ir as fm
 from flagmega.abi.package.call_abi import describe_function_call_abi
-from flagmega.passes.tir import materialize_kernel_prim_functions
+from flagmega.passes.tir import materialize_kernel_definitions
 from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
 
 
@@ -67,7 +67,7 @@ def _bufferized_nested_module() -> fm.IRModule:
     )
     builder.function("main", (source, ), (output, ))
 
-    selected = materialize_kernel_prim_functions(builder.build(entry="main"))
+    selected = materialize_kernel_definitions(builder.build(entry="main"))
     plan = fm.make_buffer_plan(selected)
     bound = bind_prim_function_buffers(selected)
     return fm.verify_module(

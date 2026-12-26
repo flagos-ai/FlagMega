@@ -25,7 +25,7 @@ def test_pack_is_distributed_to_every_concat_input():
             lhs = self.input("lhs", value_type, id="lhs")
             rhs = self.input("rhs", value_type, id="rhs")
             joined = fm.F.tensors.concat(lhs, rhs, axis=1, name="joined")
-            output = fm.F.tensors.pack(joined, (8, ), axes=(1, ), name="output")
+            output = fm.F.tensors.repack(joined, lanes=(8, ), axes=(1, ), name="output")
             self.function("main", (lhs, rhs), (output, ))
 
     original = Graph().build()
@@ -34,8 +34,8 @@ def test_pack_is_distributed_to_every_concat_input():
     assert [node.op for node in result.nodes] == [
         "builtin.var",
         "builtin.var",
-        "tensors.pack",
-        "tensors.pack",
+        "tensors.repack",
+        "tensors.repack",
         "tensors.concat",
     ]
     lhs = torch.randn(2, 8, dtype=torch.bfloat16)
@@ -58,14 +58,14 @@ def test_concat_moves_before_unpack_and_packs_scalar_siblings():
             vector_type = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (2, 1))
             vector = self.input("vector", vector_type, id="vector")
             scalar = self.input("scalar", fm.tensor_type("bfloat16", (2, 8)), id="scalar")
-            unpacked = fm.F.tensors.unpack(vector, axes=(1, ), name="unpacked")
+            unpacked = fm.F.tensors.repack(vector, axes=(1, ), name="unpacked")
             output = fm.F.tensors.concat(unpacked, scalar, axis=1, name="output")
             self.function("main", (vector, scalar), (output, ))
 
     original = Graph().build()
     result = _run(original)
 
-    assert result.node_map["output"].op == "tensors.unpack"
+    assert (result.node_map["output"].op == "tensors.repack" and "lanes" not in result.node_map["output"].attrs and ("axis" in result.node_map["output"].attrs or "axes" in result.node_map["output"].attrs))
     assert result.node_map["output.propagated.concat"].inputs == (
         "vector",
         "output.propagated.pack1",
