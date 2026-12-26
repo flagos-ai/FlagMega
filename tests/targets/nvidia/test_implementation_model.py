@@ -17,58 +17,43 @@ from flagmega.errors import CodegenError, IRVerificationError
 import pytest
 
 
-def _block_fp8_module():
+def _dense_module():
     builder = fm.IRBuilder(dialect="high_level", stage="distribute")
-    lhs = builder.var("lhs", fm.tensor_type("bfloat16", (1, 128)), id="lhs")
-    weight = builder.weight(
-        "weight",
-        fm.tensor_type("float8_e4m3fn", (128, 128)),
-        source="weights",
-        key="weight",
-        id="weight",
-    )
-    scale = builder.weight(
-        "scale",
-        fm.tensor_type("float32", (1, 1)),
-        source="weights",
-        key="scale",
-        id="scale",
-    )
-    output = builder.call(
-        "math.block_scaled_matmul",
-        (lhs, weight, scale),
-        fm.tensor_type("bfloat16", (1, 128)),
-        id="output",
-        attrs={"weight_block_n": 128, "weight_block_k": 128},
-    )
-    builder.function("main", (lhs, ), (output, ))
+    activation = fm.tensor_type("bfloat16", (1, 128))
+    lhs = builder.var("lhs", activation, id="lhs")
+    rhs = builder.var("rhs", fm.tensor_type("bfloat16", (128, 128)), id="rhs")
+    output = builder.call("math.matmul", (lhs, rhs), activation, id="output",
+                          attrs={"transpose_a": False, "transpose_b": True})
+    builder.function("main", (lhs, rhs), (output,))
     return builder.build(entry="main")
 
 
 def test_target_injected_model_owns_variant_availability_geometry_and_default():
     model = TritonImplementationModel(
         implementations=(TritonImplementation(
-            "tir.block_fp8.simt",
-            "block_fp8",
-            "simt",
-            {"tile_n": 7},
-            requires=("fp8", ),
+            "tir.dense_matmul.custom_gemv",
+            "dense_matmul",
+            "gemv",
+            {"tile_n": 7, "block_k": 32},
+            contract={"input_kind": "logical", "epilogue": "none",
+                      "vectorization_kind": "scalar", "distribution_kind": "canonical"},
+
         ), ),
-        preferences={"block_fp8": ("tir.block_fp8.simt", )},
+        preferences={"dense_matmul": ("tir.dense_matmul.custom_gemv", )},
         name="unit-machine",
     )
     target = NvidiaSm90Target(triton_implementation_model=model)
 
-    proposed = target.tir_selection_policy.propose(_block_fp8_module(), target)
+    proposed = target.tir_selection_policy.propose(_dense_module(), target)
     point = next(value for value in proposed.selection_points if value.id == "tir.output")
 
-    assert tuple(value.id for value in point.candidates) == ("tir.block_fp8.simt", )
-    assert point.default_candidate == "tir.block_fp8.simt"
+    assert tuple(value.id for value in point.candidates) == ("tir.dense_matmul.custom_gemv", )
+    assert point.default_candidate == "tir.dense_matmul.custom_gemv"
     assert point.candidates[0].parameters["tile_n"] == 7
 
 
 def test_selected_tir_records_and_revalidates_the_concrete_implementation_model():
-    selected = Compiler().compile(_block_fp8_module(), stop_after="lower-tir").module
+    selected = Compiler().compile(_dense_module(), stop_after="lower-tir").module
     default = NvidiaSm90Target().triton_implementation_model
     snapshot = selected.metadata["target_implementation_model"]
 
@@ -84,7 +69,7 @@ def test_selected_tir_records_and_revalidates_the_concrete_implementation_model(
 
 def test_selected_tir_records_and_revalidates_target_owned_package_plan():
     selected = Compiler().compile(
-        _block_fp8_module(), stop_after="schedule-kernels", expose_candidates=False,
+        _dense_module(), stop_after="schedule-kernels", expose_candidates=False,
     ).module
     package_plan = dict(selected.metadata["codegen_package_plan"])
 
@@ -92,10 +77,10 @@ def test_selected_tir_records_and_revalidates_target_owned_package_plan():
     assert package_plan["kind"] == "tir_call_graph"
     assert package_plan["profile"] == "nvidia_sm90"
     assert package_plan["calls"][0]["call"] == "output"
-    assert package_plan["calls"][0]["family"] == "block_fp8"
+    assert package_plan["calls"][0]["family"] == "dense_matmul"
     assert package_plan["kernel_templates"] == ({
-        "kernel": "block_fp8",
-        "variant": "mma",
+        "kernel": "dense_matmul",
+        "variant": "gemv",
     }, )
     assert package_plan["launch"]["num_warps"] == 4
     tampered = replace(

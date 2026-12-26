@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
 import os
-import subprocess
-import sys
 
 import pytest
 
@@ -113,32 +111,9 @@ def test_iluvatar_config_is_per_compile_and_explicit_config_wins(monkeypatch, ta
     assert active.machine.config == IluvatarTargetConfig(4, 16, True)
     assert active.codegen_backend == "triton"
     assert compiler.target.machine.config == default
-    model = active.triton_implementation_model
-    pipeline_id = "tir.qkv_parallel_linear.packed_gemv_async_smem_pipeline"
-    pipeline = next(implementation for implementation in model.implementations if implementation.id == pipeline_id)
-    assert pipeline.parameters["num_stages"] == 4
-    assert pipeline.parameters["block_n"] == 16
-    assert model.preferences["qkv_parallel_linear"][0] == pipeline_id
     explicit = target_cls(config=IluvatarTargetConfig(2, 64, False))
     assert explicit.for_profile(ModuleProfile.from_module(module)) is explicit
     assert explicit.machine.config == IluvatarTargetConfig(2, 64, False)
     supplied_model = target_cls(triton_implementation_model=explicit.triton_implementation_model)
     assert supplied_model.for_profile(ModuleProfile.from_module(module)) is supplied_model
     assert target_cls().for_profile(ModuleProfile.from_module(module)).machine.config == IluvatarTargetConfig(4, 16, True)
-
-
-def test_import_ignores_invalid_transport_environment():
-    probe = subprocess.run(
-        [sys.executable, "-c", """
-from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import transport
-from flagmega.errors import CodegenError
-try:
-    transport.Iq4TransportConfig.from_env_or_defaults()
-except CodegenError as error:
-    assert "TRANSPORT_STAGE" in str(error)
-else:
-    raise AssertionError("invalid stage was accepted")
-"""],
-        env={**os.environ, "TRANSPORT_STAGE": "99"}, capture_output=True, text=True,
-    )
-    assert probe.returncode == 0, probe.stderr

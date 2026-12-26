@@ -83,13 +83,11 @@ def _projection_module():
 
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (1, 512)), id="value")
-            weight = self.input("weight", fm.tensor_type("uint8", (64, 2 * 136)), id="weight")
-            scale = self.input("weight_scale", fm.tensor_type("float32", (1, 4)), id="weight_scale")
-            output = fm.F.math.block_scaled_matmul(value, weight, scale, weight_block_n=128, weight_block_k=128,
-                                                   weight_encoding="IQ4_XS", name="projection")
+            weight = self.input("weight", fm.tensor_type("bfloat16", (64, 512)), id="weight")
+            output = fm.F.math.matmul(value, weight, transpose_b=True, name="projection")
             # A non-GEMV call after the projection: its pointer parameters must be pinned.
             output = fm.F.math.silu(output, name="activated")
-            self.function("main", (value, weight, scale), (output, ))
+            self.function("main", (value, weight), (output, ))
 
     return Graph(dialect="high_level", stage="imported", entry="main").build()
 

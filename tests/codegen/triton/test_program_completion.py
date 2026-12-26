@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """A peer-reading program closes its device epoch before successor reuse."""
-from tests.compiler_host import compiler_for_target
 
 from copy import deepcopy
 from dataclasses import replace
@@ -15,7 +14,6 @@ from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError
 from flagmega.options import CompileOptions
 from flagmega.runtime.programs.kernel_programs import verified_kernel_programs
-from flagmega.targets import NvidiaSm90Target
 from tests.codegen.triton.test_kernel_programs import import_source
 
 
@@ -33,23 +31,19 @@ def compile_peer_programs(mesh=None):
             after = fm.F.math.add(published, published, name="after")
             self.function("main", (x, ), (published, after))
 
-    class Target(NvidiaSm90Target):
-
-        def propose_tir(self, module):
-            module = super().propose_tir(module)
-            return replace(
-                module, metadata={
-                    **module.metadata, "kernel_program_partition":
-                    tuple(
-                        dict(symbol="program_" +
-                             name, calls=(name, ), num_warps=4, depends_on=("program_" + parent, ) if parent else ())
-                        for name, parent in (("old", None), ("published", "old"), ("after", "published")))
-                })
-
-    compiler = compiler_for_target(Target(), CompileOptions(placement=mesh))
-    return compiler.compile(
-        Graph(dialect="distributed", stage="distribute", entry="main",
-              metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()).module
+    compiler = Compiler(CompileOptions(placement=mesh))
+    source = Graph(dialect="distributed", stage="distribute", entry="main",
+                   metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
+    module = compiler.compile(source, stop_after="fuse-regions").module
+    module = replace(
+        module, metadata={
+            **module.metadata, "kernel_program_partition":
+            tuple(
+                dict(symbol="program_" +
+                     name, calls=(name, ), num_warps=4, depends_on=("program_" + parent, ) if parent else ())
+                for name, parent in (("old", None), ("published", "old"), ("after", "published")))
+        })
+    return compiler.compile(module).module
 
 
 def test_peer_program_has_a_typed_terminal_device_completion_and_residency_contract(tmp_path):

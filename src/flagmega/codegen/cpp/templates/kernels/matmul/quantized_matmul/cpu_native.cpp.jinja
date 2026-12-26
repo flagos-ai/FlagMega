@@ -1,5 +1,5 @@
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
-// flagmega-kernel: quantized_matmul/cpu_native platform=cpu
+// flagmega-kernel: quantized_matmul/cpu_native
 #include <ftt/quantized_ops.h>
 {% for call in render_calls if call.family == "quantized_matmul" and call.variant == "cpu_native" %}
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
@@ -10,11 +10,15 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {{ entry.strided_loop("column", call.width) }} {
             const auto* weight_row = reinterpret_cast<const unsigned char*>({{ call.weight | cppexpr }});
             auto* output = {{ call.output | cppexpr }};
+{% if call.mode in ("fp16_hmx", "int16_block32") %}
+            float sum = {{ entry.native_dot(call.encoding, call.mode, "input_row", "weight_row", call.k) }};
+{% else %}
             float sum = 0.0f;
             for (ftt::dim_t k = 0; k < {{ call.k }}; ++k) {
                 auto weight = ftt::quantized::decode<{{ entry.native_encoding(call.encoding) }}>(weight_row, k);
                 sum += ftt::to_float(input_row[k]) * weight;
             }
+{% endif %}
             *output = ftt::store_as(output, sum);
         }
     }

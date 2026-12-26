@@ -1,20 +1,14 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from flagmega import ir
-from flagmega.evaluator.backends.torch_backend import DictWeightResolver, TorchEvaluator
 from flagmega.evaluator.providers.tensors import evaluate_weight_storage_recipe
 from flagmega.ir.ops.tensors.repack import Repack
-
-BENCHMARK = (Path(__file__).resolve().parents[3] /
-             "examples/05-qwen-image-2.1-nvfp4/nvidia-rtx5060ti/benchmark/kernels")
-
 
 def test_static_nvfp4_packing():
     torch = pytest.importorskip("torch")
@@ -42,9 +36,8 @@ def graph(tmp_path):
     safetensors = pytest.importorskip("safetensors.torch")
     values = {
         **{f"w{i}": torch.full((72, 64), 0x21 * (i + 1), dtype=torch.uint8) for i in range(3)},
-        "s": torch.ones((128, 8), dtype=torch.float32).to(torch.float8_e4m3fn),
-        "g": torch.tensor(.25),
-        "dense_weight": torch.full((72, 128), .5, dtype=torch.bfloat16),
+        "s": torch.ones((72, 8), dtype=torch.float32).to(torch.float8_e4m3fn),
+        "g": torch.full((1, 1), .25),
     }
     checkpoint = tmp_path / "test.safetensors"
     safetensors.save_file(values, checkpoint)
@@ -57,17 +50,18 @@ def graph(tmp_path):
                 return self.weight(key, ir.tensor_type(dtype, values[key].shape), source=checkpoint.name, key=key)
 
             s, g = weight("s", "float8_e4m3fn"), weight("g", "float32")
-            outputs = [
-                ir.F.nn.block_scaled_fp4_matmul(x, weight(f"w{i}", "uint8"), s, g,
-                                               swizzled=True, name=f"projection{i}")
-                for i in range(3)
-            ]
-            outputs.append(ir.F.math.matmul(x, weight("dense_weight", "bfloat16"), transpose_b=True))
+            outputs = []
+            for i in range(3):
+                packed = ir.F.tensors.quantize(
+                    weight(f"w{i}", "uint8"), s, g, encoding="nvfp4", logical_dtype="bfloat16",
+                    logical_width=128, scale_block=(1, 16),
+                )
+                outputs.append(ir.F.math.matmul(x, packed, transpose_b=True, name=f"projection{i}"))
             self.function("main", (x,), outputs)
 
     source = tmp_path / "source.py"
     module = Projection(dialect="high_level", stage="imported", entry="main",
-                        metadata={"execution_mesh": 1, "kernel_program_kind": "ordinary"}).build()
+                        metadata={"execution_mesh": ir.ExecutionMesh.dynamic().to_data(), "kernel_program_kind": "ordinary"}).build()
     ir.emit_module(module, source)
     return source, checkpoint, values
 
@@ -85,21 +79,18 @@ def _inprocess_flagmega(*args):
     assert rc == 0, (argv, out.getvalue(), err.getvalue())
 
 
-def test_non_sm120_portable_fallback(graph, tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(BENCHMARK))
-    import projection_artifact
-    from projection_artifact import compile_artifact
-
-    monkeypatch.setattr(projection_artifact, "flagmega", _inprocess_flagmega)
-
+def test_non_sm120_portable_fallback(graph, tmp_path):
     source, checkpoint, _ = graph
     artifact = tmp_path / "sm90"
-    compile_artifact(source, checkpoint, artifact, target="nvidia-sm90")
+    _inprocess_flagmega("verify", source, "--expect-stage", "imported", "--expect-dialect", "high_level")
+    _inprocess_flagmega("compile", "--input", source, "--checkpoint", checkpoint, "--target", "nvidia-sm90",
+                        "--emit-executable", "--output", artifact)
+    _inprocess_flagmega("artifact", "verify", artifact)
     import json
 
     manifest = json.loads((artifact / "artifact.json").read_text())
     calls = manifest["codegen"]["runtime_binding"]["call_abi"]["kernel_calls"]
-    assert [call["implementation"] for call in calls].count("tir.block_scaled_fp4_matmul.local") == 3
+    assert [call["implementation"] for call in calls].count("tir.quantized_matmul.local") == 3
     assert all("nvfp4_" not in call["family"] for call in calls)
 
 
@@ -110,7 +101,7 @@ def single_row_dense_artifact(tmp_path, capsys):
     from flagmega import cli
 
     builder = ir.IRBuilder(dialect="high_level", stage="imported",
-                           metadata={"execution_mesh": 1, "kernel_program_kind": "ordinary"})
+                           metadata={"execution_mesh": ir.ExecutionMesh.dynamic().to_data(), "kernel_program_kind": "ordinary"})
     x = builder.var("x", ir.tensor_type("bfloat16", (1, 1031)), id="x")
     weight = builder.var("w", ir.tensor_type("bfloat16", (37, 1031)), id="w")
     result_type = ir.tensor_type("bfloat16", (1, 37))

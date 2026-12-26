@@ -131,12 +131,10 @@ def test_spacemit_k3_runtime_host_and_cli_run_with_packed_rdata(tmp_path, monkey
     weight = builder.weight("weight", ir.tensor_type("uint8", (4, 34)), key="linear.weight", source="memory")
     bias = builder.weight("bias", ir.tensor_type("float32", (1, 4)), key="linear.bias", source="memory")
     with construction_scope(builder):
-        scale = ir.F.builtin.splat_const(ir.tensor_type("float32", (4, 1)), 1.0, name="linear_scale")
-        proj = ir.F.math.block_scaled_matmul(
-            activation, weight, scale,
-            weight_encoding="Q8_0", weight_block_n=1, weight_block_k=32,
-            activation_quantization="q8_0_rne_f32",
-        )
+        packed = ir.F.tensors.quantize(weight, encoding="q8_0", native_encoding="Q8_0",
+                                       logical_dtype="float32", logical_width=32)
+        proj = ir.F.math.matmul(activation, packed, transpose_b=True,
+                               activation_quantization="q8_0_rne_f32")
         out = ir.F.math.add(proj, bias)
     builder.function("main", (activation,), (out,))
     module = builder.build(entry="main")

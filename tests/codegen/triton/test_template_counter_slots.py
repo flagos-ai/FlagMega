@@ -13,15 +13,16 @@ from flagmega.codegen.triton.templates import TritonTemplateRegistry
 pytest.importorskip("torch")
 
 
-def _gemv():
-    from tests.codegen.triton.kernels.block_fp8 import test_amd_native_gguf_gemv
-    return test_amd_native_gguf_gemv
-
-
 def _artifact(tmp_path, name, build):
-    gemv = _gemv()
-    module = gemv._glu("IQ4_XS", 64, 5120) if build == "glu" else gemv._projection("IQ4_XS", 64, 5120)
-    path = gemv._artifact(tmp_path, name, module, "amd-gfx1201")
+    from flagmega import CompileOptions, Compiler
+    from flagmega.artifacts import write_artifact
+    from tests.codegen.triton.test_amd_uniform_parameters import _projection_module
+    from tests.codegen.triton.test_generic_elementwise_package import _module
+
+    module = _projection_module() if build == "projection" else _module("math.add")
+    target = "amd-gfx1201"
+    final = Compiler(CompileOptions(target=target)).compile(module).module
+    path = write_artifact(final, tmp_path / name, target=target, emit_executable=True)
     return (path / "generated_kernels.py").read_text(), json.loads((path / "artifact.json").read_text())
 
 
@@ -37,7 +38,7 @@ def _counting(slots, families):
     return Counting
 
 
-@pytest.mark.parametrize("build", ("glu", "projection"))
+@pytest.mark.parametrize("build", ("add", "projection"))
 def test_default_registry_threads_and_records_no_counters(tmp_path, build):
     source, artifact = _artifact(tmp_path, "default", build)
     assert "_flagmega_counters" not in source
@@ -45,25 +46,23 @@ def test_default_registry_threads_and_records_no_counters(tmp_path, build):
 
 
 def test_counters_reach_only_the_requested_family(tmp_path, monkeypatch):
-    monkeypatch.setattr(tir_package, "TritonTemplateRegistry", _counting(2, {"matmul_glu"}))
-    source, artifact = _artifact(tmp_path, "glu", "glu")
+    monkeypatch.setattr(tir_package, "TritonTemplateRegistry", _counting(2, {"elementwise"}))
+    source, artifact = _artifact(tmp_path, "projection", "projection")
     text = json.dumps(artifact)
     assert '"counter_slots": 2' in text and '"counter_slot_argument": "_flagmega_counters"' in text
-    glu_def = next(line for line in source.splitlines() if line.startswith("def ") and "_glu(" in line)
-    assert glu_def.endswith(", _flagmega_counters):")
-    other_defs = [line for line in source.splitlines()
-                  if line.startswith("def _flagmega_") and "_glu(" not in line and "_flagmega_counters" in line]
-    assert other_defs == []
+    definitions = [line for line in source.splitlines() if line.startswith("def _flagmega_main_call_")]
+    assert any("_activated_vectorized_compute(" in line and "_flagmega_counters" in line for line in definitions)
+    assert any("_projection(" in line and "_flagmega_counters" not in line for line in definitions)
 
 
 def test_a_module_without_counter_users_allocates_none(tmp_path, monkeypatch):
-    monkeypatch.setattr(tir_package, "TritonTemplateRegistry", _counting(1, {"matmul_glu"}))
+    monkeypatch.setattr(tir_package, "TritonTemplateRegistry", _counting(1, {"gdn_convolution"}))
     source, artifact = _artifact(tmp_path, "projection", "projection")
     assert "_flagmega_counters" not in source and "counter_slots" not in json.dumps(artifact)
 
 
 def test_negative_counter_request_is_rejected(tmp_path, monkeypatch):
     from flagmega.errors import CodegenError
-    monkeypatch.setattr(tir_package, "TritonTemplateRegistry", _counting(-1, {"matmul_glu"}))
+    monkeypatch.setattr(tir_package, "TritonTemplateRegistry", _counting(-1, {"elementwise"}))
     with pytest.raises(CodegenError, match="negative number of counters"):
-        _artifact(tmp_path, "negative", "glu")
+        _artifact(tmp_path, "negative", "add")

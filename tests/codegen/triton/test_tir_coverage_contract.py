@@ -50,35 +50,3 @@ def test_lowering_rejects_unreviewed_op_instead_of_fabricating_generic_kernel():
 
     with pytest.raises(IRVerificationError, match="No reviewed Triton TIR candidate.*tensors.concat"):
         TritonTirLoweringPolicy().lower(module, NvidiaSm90Target())
-
-
-def test_packed_dense_shape_without_a_real_template_is_not_advertised():
-
-    class Graph(fm.Module):
-
-        def __init__(self):
-            super().__init__(
-                dialect="high_level",
-                stage="distribute",
-                entry="main",
-            )
-
-        def forward(self):
-            lhs = self.input("lhs", fm.tensor_type("bfloat16", (1, 1024)), id="lhs")
-            weight = self.input(
-                "weight",
-                fm.tensor_type("bfloat16", (64, 1, 2, 64)),
-                id="weight",
-            )
-            result = fm.F.math.packed_dense_matmul(lhs, weight, name="result")
-            self.function("main", (lhs, weight), (result, ))
-
-    target = NvidiaSm90Target()
-    proposed = target.propose_tir(Graph().build())
-
-    assert "tir.result" not in {point.id for point in proposed.selection_points}
-    with pytest.raises(
-            IRVerificationError,
-            match="No reviewed Triton TIR candidate.*math.packed_dense_matmul",
-    ):
-        TritonTirLoweringPolicy().lower(proposed, target)

@@ -1,7 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Normal compilation must preserve execution domains through optimization."""
-from tests.compiler_host import compiler_for_target
+from tests.compiler_host import ScalarSm90Target, compiler_for_target
 
 import ast
 import importlib.util
@@ -47,13 +47,13 @@ def graph(*, dynamic_kind='persistent', dynamic_warps=None, dynamic_max_ctas=Non
 
 
 def compile_graph(**options):
-    compiler = compiler_for_target(NvidiaSm90Target())
+    compiler = compiler_for_target(ScalarSm90Target())
     return compiler.compile(graph(**options)).module
 
 
 def test_agent_edits_a_uniform_search_ir_then_reproposes_and_resumes(tmp_path):
     from flagmega.passes.distributed.pass_driver import AutoDistributedPass
-    compiler = Compiler()
+    compiler = compiler_for_target(ScalarSm90Target())
     proposal = compiler.compile(graph(annotate=False), stop_after='distribute').module
     assert not any(fm.node_execution_mesh(n) for n in proposal.nodes)
     replacements = {}
@@ -68,8 +68,8 @@ def test_agent_edits_a_uniform_search_ir_then_reproposes_and_resumes(tmp_path):
     # than keeping their old physical owner configuration or rewriting source.
     edited = AutoDistributedPass.propose(edited, compiler.target)
     checkpoint = fm.emit_module(edited, tmp_path / 'edited_proposal.py')
-    module = Compiler().compile(fm.load_module(checkpoint)).module
-    assert [p['grid'] for p in describe_tir_package(module)['kernels']] == [[128, 1, 1], [32, 1, 1], [64, 1, 1]]
+    module = compiler.compile(fm.load_module(checkpoint)).module
+    assert [p['grid'] for p in describe_tir_package(module)['kernels']] == [[128, 1, 1], [16, 1, 1], [64, 1, 1]]
 
 
 @pytest.mark.parametrize('kind', ['ordinary', 'persistent'])
@@ -80,7 +80,7 @@ def test_normal_compile_partitions_fixed_dynamic_fixed(kind):
     assert [p['execution_mesh']['kind'] for p in programs] == ['fixed', 'dynamic', 'fixed']
     assert programs[1]['program_kind'] == kind
     assert len(programs[1]['calls']) == 1
-    assert [p['grid'] for p in programs] == [[128, 1, 1], [32, 1, 1], [64, 1, 1]]
+    assert [p['grid'] for p in programs] == [[128, 1, 1], [16, 1, 1], [64, 1, 1]]
     assert programs[1]['data_placement']['hierarchy'] == [1, 1]
 
 

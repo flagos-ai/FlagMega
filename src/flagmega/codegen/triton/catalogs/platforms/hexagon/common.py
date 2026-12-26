@@ -5,17 +5,22 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
 
-from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
 from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
 from flagmega.codegen.triton.implementation import TritonImplementation
 
 _NATIVE_ONLY_CPP = frozenset({"tir.block_fp8.simt", "tir.matmul_glu.simt"})
 _MAX_WARPS = 4
-_CPP_TEMPLATES_ROOT = (Path(__file__).resolve().parents[4] / "cpp" / "templates").resolve()
 
 _HEXAGON_IMPLEMENTATIONS = (
+    TritonImplementation(
+        "tir.quantized_matmul.cpu_native",
+        "quantized_matmul",
+        "cpu_native",
+        {"tile_n": 16},
+        contract={"activation_modes": ("none", "int16_block32", "fp16_hmx")},
+        facts={"required_codegen_backend": "cpp"},
+    ),
     TritonImplementation(
         "tir.routed_experts.hvx",
         "routed_experts",
@@ -40,18 +45,7 @@ _HEXAGON_IMPLEMENTATIONS = (
 )
 
 
-def _cpp_template_available(family: str, variant: str, arch: str) -> bool:
-    category = KERNEL_FAMILY_CATEGORIES.get(family)
-    if category is None:
-        return False
-    base = _CPP_TEMPLATES_ROOT / "kernels" / category / family
-    return any(
-        (base / prefix / f"{variant}.cpp.jinja").is_file()
-        for prefix in (Path("platforms/hexagon") / arch, Path("platforms/hexagon"), Path())
-    )
-
-
-def hexagon_implementation_model(capability):
+def hexagon_implementation_model(capability, *, template_available):
     """The portable catalog restricted to what the C++ (FTT) backend renders for Hexagon."""
     model = portable_triton_implementation_model()
     implementations = []
@@ -68,7 +62,7 @@ def hexagon_implementation_model(capability):
             or implementation.transfer_pipeline is not None
             or implementation.shared_workspaces
             or not capability.supports(implementation.requires)
-            or not _cpp_template_available(implementation.family, implementation.variant, capability.arch)
+            or not template_available(implementation.family, implementation.variant, "hexagon", capability.arch)
         ):
             continue
         warps = implementation.parameters.get("compute_num_warps")

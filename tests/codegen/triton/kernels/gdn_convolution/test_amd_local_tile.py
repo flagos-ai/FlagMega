@@ -18,25 +18,13 @@ GFX1100 = KernelTemplateSpec("gdn_convolution", "persistent", "amd", "gfx1100")
 GENERIC = KernelTemplateSpec("gdn_convolution", "persistent", "nvidia", "sm120")
 
 
-def test_amd_template_loads_history_before_the_shift_and_generic_is_unchanged():
+def test_amd_and_nvidia_share_the_portable_convolution_tile():
     registry = TritonTemplateRegistry()
     amd = registry.render_kernel(AMD, CONTEXT).source
     generic = registry.render_kernel(GENERIC, CONTEXT).source
+    assert amd == generic == registry.render_kernel(GFX1100, CONTEXT).source
     assert amd.count("def _flagmega_gdn_convolution_local_tile(") == 1
-    assert "def _flagmega_amd_gdn_convolution_accumulate(" in amd
-    assert "_flagmega_amd_gdn_convolution_accumulate" not in generic
-    assert "for history_index in tl.static_range(0, HISTORY):" in generic
-    assert "for history_index in tl.static_range(0, HISTORY):" not in amd
-    assert registry.render_kernel(GFX1100, CONTEXT).source == generic
-
-
-def test_write_through_recurrent_state_store_is_gfx1201_only():
-    registry = TritonTemplateRegistry()
-    store = 'cache_modifier=".wt"'
-    gfx1201 = registry.render_kernel(KernelTemplateSpec("gdn_recurrent", "persistent", "amd", "gfx1201"), CONTEXT)
-    gfx1100 = registry.render_kernel(KernelTemplateSpec("gdn_recurrent", "persistent", "amd", "gfx1100"), CONTEXT)
-    assert gfx1201.source.count(store) == 1
-    assert store not in gfx1100.source
+    assert "for history_index in tl.static_range(0, HISTORY):" in amd
 
 
 def _gfx1201():

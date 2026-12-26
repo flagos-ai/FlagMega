@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Ordinary decode packing, runtime launches, and the SM90 TMA crossover."""
+"""Ordinary decode layout selection, runtime launches, and the SM90 TMA crossover."""
 
 from tests.compiler_host import compiler_for_target
 
@@ -41,9 +41,13 @@ def _dense_decode(tmp_path, dtype):
     ]
     projection = builder.call("math.matmul", (activation, weights[0]), activation_type,
                               id="projection", attrs={"transpose_a": False, "transpose_b": True})
-    glu = ir.get_definition("nn.dense_matmul_glu")
-    output = builder.call("nn.dense_matmul_glu", (projection, *weights[1:]), activation_type,
-                          id="glu", attrs=glu.ir_attrs(glu.normalize_attrs({})))
+    gate, up = (
+        builder.call("math.matmul", (projection, weight), activation_type, id=role,
+                     attrs={"transpose_a": False, "transpose_b": True})
+        for weight, role in zip(weights[1:], ("gate", "up"), strict=True)
+    )
+    activated = builder.call("math.silu", (gate,), activation_type, id="activated")
+    output = builder.call("math.mul", (activated, up), activation_type, id="glu")
     builder.function("main", (activation,), (output,))
     source = ir.emit_module(builder.build(entry="main"), tmp_path / "imported.py")
     checkpoint = tmp_path / "checkpoint"
@@ -55,7 +59,7 @@ def _dense_decode(tmp_path, dtype):
 
 
 @pytest.mark.parametrize("dtype", (ir.DType.BFLOAT16, ir.DType.FLOAT16))
-def test_every_ordinary_packing_candidate_can_resume(tmp_path, dtype):
+def test_every_ordinary_activation_layout_candidate_can_resume(tmp_path, dtype):
     source, checkpoint = _dense_decode(tmp_path, dtype)
     # A one-block decode forces ordinary launches for this small test graph.
     target = ("--target", "nvidia-sm90", "--placement", "x=1/b")
@@ -64,9 +68,12 @@ def test_every_ordinary_packing_candidate_can_resume(tmp_path, dtype):
     proposal = proposed / "ir" / "final.py"
     _cli("verify", proposal, "--expect-stage", "plan-layout", "--expect-dialect", "high_level")
     points = [point for point in _cli("candidates", proposal)["selection_points"]
-              if point["kind"] == "packing" and point["owner"] in {"projection", "glu"}]
-    assert {point["owner"] for point in points} == {"projection", "glu"}
+              if point["kind"] == "vectorization" and point["owner"] in {"activated", "glu"}]
+    assert {point["owner"] for point in points} == {"activated", "glu"}
     for index, point in enumerate(points):
+        assert {"vectorization.scalar", "vectorization.last_axis"} <= {
+            candidate["id"] for candidate in point["alternatives"]
+        }
         for alternative in point["alternatives"]:
             candidate = alternative["id"]
             plan = tmp_path / f"{index}-{candidate}.json"
@@ -79,7 +86,6 @@ def test_every_ordinary_packing_candidate_can_resume(tmp_path, dtype):
             _cli("resume", "--input", selected, *target, "--checkpoint", checkpoint,
                  "--emit-executable", "--output", artifact)
             _cli("artifact", "verify", artifact)
-            assert candidate == "packing.logical"
 
 
 @pytest.mark.gpu

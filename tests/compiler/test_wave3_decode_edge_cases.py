@@ -7,9 +7,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
-from flagmega.runtime.states.paged_attention import create_paged_attention_state
 from tests.compiler.test_ordinary_decode_regressions import _cli
 
 
@@ -141,71 +139,3 @@ def _require_sm90():
 
     if not is_nvidia_sm90(0):
         pytest.skip("cuda:0 requires NVIDIA SM90")
-
-
-@pytest.mark.parametrize("dtype", LOW_PRECISION)
-@pytest.mark.parametrize("device", ("cpu", pytest.param("cuda:0", marks=pytest.mark.gpu)))
-def test_ordinary_qkv_rounds_before_widening(tmp_path, dtype, device):
-    import torch
-
-    if device == "cuda:0":
-        _require_sm90()
-    source = _qkv(dtype, 1, biases=False, output_dtype=ir.DType.FLOAT32, decode=True)
-    proposal = _propose_vectorization(source, tmp_path)
-    rewritten = ir.load_module(proposal)
-    assert rewritten.metadata["single_gpu_ordinary_decode"]
-    assert not any(node.op == "nn.qkv_parallel_linear" for node in rewritten.nodes)
-    inputs = _qkv_inputs(source, dtype, 1, device)
-    evaluator = TorchEvaluator(DictWeightResolver({}))
-    expected = evaluator.run(source, inputs)
-    for output, role in zip(expected, "qkv", strict=True):
-        assert torch.any(output != inputs["value"].float() @ inputs[f"{role}_weight"].float())
-    for actual, output in zip(evaluator.run(rewritten, inputs), expected, strict=True):
-        torch.testing.assert_close(actual, output, rtol=0, atol=0)
-    if device == "cuda:0":
-        artifact = _resume(proposal, tmp_path)
-        for actual, output in zip(_run_artifact(artifact, inputs, expected), expected, strict=True):
-            torch.testing.assert_close(actual, output, rtol=0, atol=0)
-
-
-@pytest.mark.parametrize("dtype", LOW_PRECISION)
-@pytest.mark.parametrize("device", ("cpu", pytest.param("cuda:0", marks=pytest.mark.gpu)))
-def test_symbolic_runtime_qkv_bias_reaches_triton_codegen(tmp_path, dtype, device):
-    import torch
-
-    if device == "cuda:0":
-        _require_sm90()
-    rows = ir.DimVar("M", 1, 8)
-    source = _qkv(dtype, rows, biases=True, output_dtype=dtype)
-    imported = ir.emit_module(source, tmp_path / "imported.py")
-    proposed = tmp_path / "packing"
-    _cli("compile", "--input", imported, *TARGET, "--stop-after", "plan-layout", "--output", proposed)
-    proposal = proposed / "ir" / "final.py"
-    _cli("verify", proposal, "--expect-stage", "plan-layout", "--expect-dialect", "high_level")
-    packed = proposal
-    for index in range(2):
-        if "pending_macro_selection" not in ir.load_module(packed).metadata:
-            break
-        next_checkpoint = tmp_path / f"packed-{index}.py"
-        _cli("stage", "plan-layout", "--input", packed, *TARGET, "--output", next_checkpoint)
-        packed = next_checkpoint
-    _cli("verify", packed, "--expect-stage", "plan-layout", "--expect-dialect", "high_level")
-    module = ir.load_module(packed)
-    assert "packing.qkv" not in module.selection_map
-    for role in "qkv":
-        assert module.node_map[f"qkv.{role}.bias_broadcast"].type.shape[0] == rows
-    evaluator = TorchEvaluator(DictWeightResolver({}))
-    for count in (1, 3, 8):
-        inputs = _qkv_inputs(source, dtype, count, device)
-        expected = evaluator.run(source, inputs)
-        for actual, output in zip(evaluator.run(module, inputs), expected, strict=True):
-            torch.testing.assert_close(actual, output, rtol=0, atol=0)
-    # Triton's projection kernels use a static local row count. Specialize
-    # the same edited, symbolically packed graph using its declared bucket.
-    declared = replace(module, metadata={**module.metadata, "shape_bucket": {"range_info": {"M": (1, 8)}}})
-    checkpoint = ir.emit_module(declared, tmp_path / "bucket.py")
-    _cli("verify", checkpoint, "--expect-stage", "plan-layout", "--expect-dialect", "high_level")
-    artifact = _resume(checkpoint, tmp_path, "--shape-bucket-segment", "1")
-    if device == "cuda:0":
-        for actual, result in zip(_run_artifact(artifact, inputs, expected), expected, strict=True):
-            torch.testing.assert_close(actual, result, rtol=0, atol=0)

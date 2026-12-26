@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Stage boundaries of repeated functions enter ordinary storage/DAG planning."""
-from tests.compiler_host import compiler_for_target
 
 from dataclasses import replace
 
@@ -15,7 +14,6 @@ from flagmega.errors import CodegenError, IRVerificationError
 from flagmega.passes.functions import outline_function_stages
 from flagmega.runtime import load
 from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
-from flagmega.targets import NvidiaSm90Target
 
 from tests.passes.functions.test_outline_stages import STAGES, reusable_graph
 from tests.devices import is_nvidia_sm90
@@ -23,29 +21,21 @@ from tests.devices import is_nvidia_sm90
 
 def compile_repeated_stages(*, outline=True, packed=False):
 
-    class Target(NvidiaSm90Target):
-
-        def propose_tir(self, module):
-            if outline:
-                module = outline_function_stages(module, "worker", STAGES)
-            module = super().propose_tir(module)
-            dependencies = ((), (0, ), (1, ), (0, ), (3, ), (2, 4))
-            programs = tuple({
-                "symbol":
-                f"program_{call}_{stage}",
-                "calls": (f"call{call}.stage{stage}" if outline else STAGES[stage].nodes[0], ),
-                "num_warps":
-                4,
-                "depends_on":
-                tuple(f"program_{call}_{parent}"
-                      for parent in parents) or ((f"program_{call - 1}_5", ) if call else ()),
-            }
-                             for call in range(2)
-                             for stage, parents in enumerate(dependencies))
-            return replace(module, metadata={**module.metadata, "kernel_program_partition": programs})
-
-    compiler = compiler_for_target(Target())
-    return compiler.compile(reusable_graph(packed=packed)).module
+    compiler = Compiler()
+    source = reusable_graph(packed=packed)
+    if outline:
+        source = outline_function_stages(source, "worker", STAGES)
+    module = compiler.compile(source, stop_after="fuse-regions").module
+    dependencies = ((), (0,), (1,), (0,), (3,), (2, 4))
+    programs = tuple({
+        "symbol": f"program_{call}_{stage}",
+        "calls": (f"call{call}.stage{stage}" if outline else STAGES[stage].nodes[0],),
+        "num_warps": 4,
+        "depends_on": tuple(f"program_{call}_{parent}" for parent in parents)
+        or ((f"program_{call - 1}_5",) if call else ()),
+    } for call in range(2) for stage, parents in enumerate(dependencies))
+    module = replace(module, metadata={**module.metadata, "kernel_program_partition": programs})
+    return compiler.compile(module).module
 
 
 def test_nested_function_operations_are_not_executable_entry_cuts(tmp_path):

@@ -6,22 +6,12 @@ from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
 from flagmega.targets import NvidiaSm90Target
 
 
-def _block_fp8_module() -> fm.IRModule:
+def _silu_module() -> fm.IRModule:
     builder = fm.IRBuilder(dialect="high_level", stage="distribute")
-    activation = fm.tensor_type("bfloat16", (1, 128))
-    weight = fm.tensor_type("float8_e4m3fn", (128, 128))
-    scale = fm.tensor_type("float32", (1, 1))
-    lhs = builder.var("lhs", activation, id="lhs")
-    rhs = builder.weight("rhs", weight, source="weights", key="rhs", id="rhs")
-    rhs_scale = builder.weight("rhs_scale", scale, source="weights", key="rhs_scale", id="rhs_scale")
-    result = builder.call(
-        "math.block_scaled_matmul",
-        (lhs, rhs, rhs_scale),
-        activation,
-        id="result",
-        attrs={"weight_block_n": 128, "weight_block_k": 128},
-    )
-    builder.function("main", (lhs, ), (result, ))
+    kind = fm.tensor_type("float32", (16,))
+    lhs = builder.var("lhs", kind, id="lhs")
+    result = builder.call("math.silu", (lhs,), kind, id="result")
+    builder.function("main", (lhs,), (result,))
     return builder.build(entry="main")
 
 
@@ -33,6 +23,6 @@ def test_triton_selector_receives_target_workspace_policy_by_injection():
         return candidates
 
     target = NvidiaSm90Target(tir_selection_policy=TritonTirSelectionPolicy(annotate))
-    target.tir_selection_policy.propose(_block_fp8_module(), target)
+    target.tir_selection_policy.propose(_silu_module(), target)
 
     assert calls == [("result", (8, 16))]

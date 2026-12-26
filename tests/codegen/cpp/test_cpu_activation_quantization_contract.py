@@ -12,7 +12,7 @@ import platform
 
 import pytest
 
-from flagmega.abi.native.cpu_policy import codegen_content_sha256
+from flagmega.abi.native.host_worker_policy import codegen_content_sha256
 from flagmega.artifacts import load_artifact
 from flagmega.codegen.cpp import toolchain_available
 from flagmega.errors import ArtifactError

@@ -8,8 +8,6 @@ from dataclasses import replace
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.passes.distributed import solve_search_graph
-from flagmega.passes.distributed.materialize.materializer import distribution_selection_state
 from flagmega.selection import override_plan
 
 
@@ -75,7 +73,6 @@ def _two_call_descriptor_module(*, transpose_b: bool = False, program_dag: bool 
         from flagmega.passes import FunctionalPass, PassManager
         from flagmega.passes.functions import function_nodes
 
-        selected_tir = compiler.compile(selected_tir, stop_after="schedule-kernels", expose_candidates=False).module
         calls = [
             n.id
             for n in function_nodes(selected_tir, selected_tir.function_map[selected_tir.entry])

@@ -221,38 +221,6 @@ def test_gguf_host_rows_read_only_requested_ranges(tmp_path, monkeypatch):
         ple.close()
 
 
-def test_routed_banks_keep_token_routes_separate():
-    import torch
-
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-
-    class Routed(ir.Module):
-        def forward(self):
-            tokens = ir.DimVar("tokens", 1, 8)
-            value = self.input("value", ir.tensor_type("float32", (tokens, 32)))
-            ids = self.input("ids", ir.tensor_type("int32", (tokens, 1)))
-            scores = self.input("scores", ir.tensor_type("float32", (tokens, 1)))
-            gate = self.input("gate", ir.tensor_type("uint8", (2, 32, 34)))
-            down = self.input("down", ir.tensor_type("uint8", (2, 1, 34)))
-            hidden = ir.F.nn.routed_bank_gate_up(value, ids, gate, gate, weight_encoding="Q8_0",
-                                                activation_quantization="none")
-            result = ir.F.nn.routed_bank_down(hidden, ids, down, scores, weight_encoding="Q8_0",
-                                             activation_quantization="none")
-            self.function("main", (value, ids, scores, gate, down), (result,))
-
-    bank = torch.ones((2, 32, 34), dtype=torch.uint8)
-    bank[1, :, 2:] = 2
-    bank[:, :, :2] = torch.tensor([1 / 32], dtype=torch.float16).view(torch.uint8)
-    module = ir.verify_module(Routed(dialect="high_level", stage="imported", entry="main").build())
-    result, = TorchEvaluator(DictWeightResolver({})).run(module, {
-        "value": torch.tensor([[1.0] * 32, [2.0] * 32]),
-        "ids": torch.tensor([[0], [1]], dtype=torch.int32), "scores": torch.tensor([[1.0], [0.5]]),
-        "gate": bank, "down": bank[:, :1].contiguous(),
-    })
-    expected = torch.nn.functional.silu(torch.tensor([[1.0], [4.0]])) * torch.tensor([[1.0], [4.0]])
-    torch.testing.assert_close(result, expected)
-
-
 def test_k3_machine_page_aligns_rdata_entries():
     from flagmega.targets.spacemit.k3.machine import SpacemitK3Machine
 

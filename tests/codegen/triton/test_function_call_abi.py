@@ -108,7 +108,7 @@ def test_reusable_device_function_keeps_its_bufferized_local_call_contract():
 
 
 def test_repeated_call_analysis_reuses_bounded_immutable_buffer_abi_cache():
-    call_abi_module = import_module("flagmega.abi.package.call_abi")
+    call_abi_module = import_module("flagmega.abi.package.local_buffer_abi")
     module = _bufferized_nested_module()
     call_abi_module._describe_local_buffer_abi_base.cache_clear()
 

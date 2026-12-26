@@ -57,22 +57,21 @@ def propose_quantized_matmul(node, context):
     params["vector_schedule"] = configured_vector_schedule(
         vectorization_contract(node), lowering="output_tile", tile_n=_TILE_N)
     if context.codegen_backend == "cpp":
-        return _propose_native_cpu(node, context, params, mode)
+        return _propose_native_matmul(node, context, params, mode)
     return propose_ragged(
         node, context, "quantized_matmul", tokens * -(-width.fixed_value // _TILE_N),
         implementations=candidates, semantic_parameters=params,
     )
 
 
-def _propose_native_cpu(node, context, params, mode):
+def _propose_native_matmul(node, context, params, mode):
     from flagmega.codegen.triton.candidates.core import _proposal
 
-    if (context.target.codegen_platform != "cpu" or params["scale_block"] is not None or mode != "none"
+    native = context.implementation_model.implementation("tir.quantized_matmul.cpu_native")
+    if (native is None or params["scale_block"] is not None
+            or mode not in native.contract.get("activation_modes", ("none",))
             or params["encoding"] not in {"iq4_xs", "q4_k", "q4_0", "q4_1", "q5_0", "q5_k", "q6_k", "q8_0"}):
         raise CodegenError("C++ has no native packed matmul for this operand contract.", node_id=node.id)
-    native = context.implementation_model.implementation("tir.quantized_matmul.cpu_native")
-    if native is None:
-        return None
     return _proposal((context.configure_implementation(native, semantic_parameters=params),))
 
 
@@ -138,7 +137,7 @@ def quantized_matmul_call(raw):
         codes = _buffer(raw, "inputs", "rhs")
         return {
             "width": width, "k": k, "tokens": _static_shape(result["abi"], "local_capacity_shape")[0],
-            "encoding": params["encoding"].upper(), "weight": _address(codes, ("column", "0")),
+            "encoding": params["encoding"].upper(), "mode": mode, "weight": _address(codes, ("column", "0")),
             "source": _address(source, ("token", "0")), "output": _address(result, ("token", "column")),
         }
     load, helper = weight_load(raw, "rhs", width, k)

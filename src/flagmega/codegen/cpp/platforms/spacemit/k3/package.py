@@ -284,6 +284,9 @@ def _kernel(call):
         raise CodegenError(f"SpacemiT K3 has no native kernel for {op}.")
     name, keys = _OPERATIONS[op]
     attrs = call["semantic_attrs"]
+    if op == "math.matmul" and (encoding := call["parameters"].get("weight_encoding")) is not None:
+        name, keys = "quantized_matmul", ("weight_encoding", "activation_quantization")
+        attrs = {**attrs, "weight_encoding": encoding}
     inputs = [edge for param in call["inputs"] for edge in param["buffers"]]
     if (name == "quantized_matmul" and attrs.get("weight_encoding") == "Q8_0"
             and attrs.get("activation_quantization") == "q8_0_rne_f32"):

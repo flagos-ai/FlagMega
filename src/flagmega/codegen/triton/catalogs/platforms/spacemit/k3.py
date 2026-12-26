@@ -6,7 +6,8 @@ from dataclasses import replace
 
 from flagmega.abi.package.vectorization import configured_vector_schedule, vectorization_contract
 from flagmega.codegen.triton.implementation import TritonImplementation, TritonImplementationModel
-from flagmega.ir import Candidate, SelectionPoint
+from flagmega.errors import CodegenError
+from flagmega.ir import Candidate, QuantizedTensorType, SelectionPoint
 
 _PLANNED_OPS = frozenset({
     'math.add',
@@ -61,8 +62,17 @@ class K3BufferPlanningSelection:
             if impl is None:
                 continue
             schedule = configured_vector_schedule(vectorization_contract(node), lowering="buffer_plan")
-            candidate = Candidate(impl.id, {"family": impl.family, "variant": impl.variant,
-                                            "vector_schedule": schedule}, impl.facts)
+            parameters = {"family": impl.family, "variant": impl.variant, "vector_schedule": schedule}
+            if node.op == "math.matmul":
+                weight = module.node_map[node.inputs[1]]
+                if isinstance(weight.type, QuantizedTensorType):
+                    encoding = weight.attrs.get("native_encoding")
+                    mode = node.attrs.get("activation_quantization", "none")
+                    if (encoding != "Q8_0" or mode != "q8_0_rne_f32"
+                            or node.attrs["transpose_a"] or not node.attrs["transpose_b"]):
+                        raise CodegenError("Unsupported SpacemiT K3 packed matmul contract.", node_id=node.id)
+                    parameters["weight_encoding"] = encoding
+            candidate = Candidate(impl.id, parameters, impl.facts)
             points.append(SelectionPoint(point_id, "tir", (candidate,), candidate.id, owner=node.id))
             planned.add(node.id)
         module = replace(module, nodes=tuple(

@@ -3,7 +3,6 @@
 """Triton implementation of the artifact code generation contract."""
 
 import os
-from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -131,8 +130,7 @@ def _cpu_catalog(model):
     return replace(model, implementations=(*model.implementations, packed, attention))
 
 
-@cache
-def builtin_tir_backend_services():
+def builtin_tir_backend_services(*, cpp_template_available):
     """Compose the TIR policies used by the built-in target families."""
     from flagmega.codegen.triton.candidates.workspaces import attach_workspace_requirements
     from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
@@ -171,7 +169,9 @@ def builtin_tir_backend_services():
             "ascend": ascend_triton_implementation_model,
             "enflame": enflame_triton_implementation_model,
             "espressif-esp32p4": scalar_catalog,
-            "hexagon": hexagon_implementation_model,
+            "hexagon": lambda capability: hexagon_implementation_model(
+                capability, template_available=cpp_template_available,
+            ),
             "spacemit-k3": bootstrap_catalog,
             "iluvatar": iluvatar_triton_implementation_model,
         },

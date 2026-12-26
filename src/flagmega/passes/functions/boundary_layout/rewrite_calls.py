@@ -225,7 +225,7 @@ def _rewrite_call_boundary(
     nodes.extend(helpers)
     rewritten_call = replace(
         original,
-        inputs=tuple(arguments),
+        inputs=tuple(_resolve(argument, removed_substitutions) for argument in arguments),
         type=_result_type_after_layout(module, layout),
         metadata={
             **dict(original.metadata),

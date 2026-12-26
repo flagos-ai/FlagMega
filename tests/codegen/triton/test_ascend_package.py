@@ -46,8 +46,7 @@ def without_cann(name, *args, **kwargs):
     return original_import(name, *args, **kwargs)
 
 builtins.__import__ = without_cann
-from flagmega.runtime.backends.triton.kernels.ascend.c220 import (
-    hc_prologue,
+from flagmega.codegen.triton.kernels._shared.jit.ascend.c220 import (
     q4_0_routed,
     shared_expert_planar,
     small_block_proj,

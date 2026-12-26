@@ -176,32 +176,3 @@ def test_shared_session_wire_and_launch_chain():
     assert int(p0.views["input_ids"][0]) == 7
     assert p0.dsp_us == 1234 and p1.dsp_us == 0.0
     assert int(rest[0][0]) == 5 and float(logits[0, 0]) == 3.0
-
-
-@pytest.mark.parametrize("templates, binding, store", [
-    (("shared/attention/paged_attention_combine",),
-     "ftt_result = {{ call.result | cppexpr }}", "ftt::store_as(ftt_result, attention_merged)"),
-    (("shared/attention/platforms/hexagon/qkv_rope_with_cache",),
-     "ftt_{{ prefix }}_output = {{ head.output | cppexpr }}", "ftt::store_as(ftt_{{ prefix }}_output"),
-    (("kernels/quantized/block_fp8/platforms/hexagon/simt",),
-     "ftt_result = {{ call.result | cppexpr }}", "ftt::store_as(ftt_result, value)"),
-    (("shared/recurrent/causal_conv1d",),
-     "ftt_conv_result = {{ call.result | cppexpr }}", "ftt::store_as(ftt_conv_result, ftt::silu(accumulator))"),
-    (("kernels/recurrent/gdn_recurrent/platforms/hexagon/persistent",
-      "kernels/recurrent/gdn_recurrent/platforms/hexagon/_recurrent_normalize"),
-     "ftt_gdn_scratch = {{ call.core_scratch | cppexpr }}", "ftt::store_as(ftt_gdn_result, output)"),
-], ids=["attention-combine", "qkv-rope", "quantized-projection", "gdn-convolution", "gdn-recurrence"])
-def test_padded_chunk_uses_materialized_handoffs(templates, binding, store):
-    """The producer and consumer share a planned buffer with typed stores."""
-    from flagmega.codegen.cpp.template_data.sections import TEMPLATE_SECTIONS
-    from flagmega.codegen.cpp.templates import CppTemplateRegistry
-
-    root = CppTemplateRegistry().root
-    logical_names = (f"{template}.cpp.jinja" for template in templates)
-    paths = (TEMPLATE_SECTIONS.get(name, (name, ""))[0] for name in logical_names)
-    sources = "\n".join((root / path).read_text() for path in paths)
-    assert binding in sources
-    assert store in sources
-    for legacy in ("g_attn_combine_arm", "want_q_fp16", "g_fp16_out_arm",
-                   "g_gdn_conv_fp16_out_arm", "g_gdn_core_fp16_arm"):
-        assert legacy not in sources

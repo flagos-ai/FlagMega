@@ -20,7 +20,7 @@ _DENSE_TASK_FAMILIES = {'math.matmul': 'dense_matmul'}
 
 
 _LOCAL_FAMILIES = {
-    'nn.paged_attention': 'paged_attention_split',
+    'nn.paged_attention': 'ragged_paged_attention',
     'nn.greedy_sample': 'greedy_sample',
     'nn.rms_norm': 'rms_norm',
     'nn.update_paged_attention_kv_cache': 'update_paged_attention_kv_cache',

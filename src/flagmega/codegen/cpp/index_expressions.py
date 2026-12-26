@@ -304,6 +304,10 @@ class _Translator:
         if isinstance(function, ast.Attribute) and function.attr == "to":
             return self._pointer_cast(node)
         dotted = self._dotted_name(function)
+        if dotted == "tl.cast":
+            if len(node.args) != 2 or self._dotted_name(node.args[1]) != "tl.int64":
+                self.reject(node, "a tl.cast that is not an int64 index widening")
+            return self._widen_index(node, node.args[0])
         if dotted == "tl.where":
             if len(node.args) != 3:
                 self.reject(node, "tl.where with other than three arguments")
@@ -332,6 +336,13 @@ class _Translator:
             return f"{_CALL_TRANSLATIONS[dotted]}({arguments})"
         self.reject(node, f"call to {dotted!r}")
 
+    def _widen_index(self, node: ast.Call, base: ast.expr) -> str:
+        if (isinstance(base, ast.Name) and self.scalar_types.get(base.id)
+                in {"signed char", "short", "int", "long long", "ftt::dim_t",
+                    "int8_t", "int16_t", "int32_t", "int64_t"}):
+            return f"static_cast<long long>({self.visit(base)})"
+        self.reject(node, "an int64 widening without a typed signed scalar integer source")
+
     def _pointer_cast(self, node: ast.Call) -> str:
         """Translate a pointer retype or proven signed-integer index widening."""
 
@@ -339,11 +350,7 @@ class _Translator:
             self.reject(node, "a .to() cast with other than one argument")
         argument = node.args[0]
         if isinstance(argument, ast.Attribute) and self._dotted_name(argument) == "tl.int64":
-            base = node.func.value
-            if (isinstance(base, ast.Name) and self.scalar_types.get(base.id)
-                    in {"signed char", "short", "int", "long long", "ftt::dim_t"}):
-                return f"static_cast<long long>({self.visit(base)})"
-            self.reject(node, "an int64 widening without a typed signed scalar integer source")
+            return self._widen_index(node, node.func.value)
         if (
             not isinstance(argument, ast.Call)
             or self._dotted_name(argument.func) != "tl.pointer_type"
