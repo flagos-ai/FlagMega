@@ -15,19 +15,20 @@ from tests.importer.qwen3_5_moe.helpers import checkpoint, ragged_inputs
 
 
 @pytest.mark.parametrize('mode', ('decode', 'prefill'))
-def test_native_expert_projections_keep_ordered_mma_contract(mode):
+def test_grouped_expert_projections_keep_bf16_stores(mode):
     options = {'max_batched_tokens': 32} if mode == 'prefill' else {}
     module = import_model(checkpoint(), numerical_profile=VLLM_AE10_INDUCTOR_LEVEL3, **options)
-    experts = tuple(n for n in module.nodes if n.op == 'nn.sparse_experts')
+    experts = tuple(n for n in module.nodes if n.op == "nn.grouped_matmul")
     assert experts
-    assert all(n.attrs['reduction_order'] == 'mma_k16' for n in experts)
+    assert len(experts) == 6
+    assert all(n.type.dtype == fm.DType.BFLOAT16 for n in experts)
 
 
 @pytest.mark.parametrize("mode", ("decode", "prefill"))
 def test_native_qkv_retains_full_k_mma_contract(mode):
     options = {"max_batched_tokens": 32} if mode == "prefill" else {}
     module = import_model(checkpoint(), numerical_profile=VLLM_AE10_INDUCTOR_LEVEL3, **options)
-    projections = tuple(n for n in module.nodes if n.op == "nn.qkv_parallel_linear")
+    projections = tuple(module.node_map[f"decode_attention_{role}_flat"] for role in ("q", "k", "v"))
     assert projections
     assert all(n.attrs["reduction_order"] == "mma_k16" for n in projections)
 
@@ -48,15 +49,14 @@ def test_native_router_owns_scoring_and_ordered_normalization(mode):
     module = import_model(checkpoint(), numerical_profile=VLLM_AE10_INDUCTOR_LEVEL3, **options)
     for suffix in ("linear", "attention"):
         prefix = "decode_" + suffix
-        routing = module.node_map[prefix + "_router_top_k"]
-        assert routing.op == "nn.staged_routing"
-        assert routing.attrs["arithmetic"] == "exp_grouped_reciprocal"
-        assert routing.attrs["normalize"]
-        assert module.node_map[routing.inputs[0]].id == prefix + "_router_logits"
-        assert prefix + "_router_softmax" not in module.node_map
-        weights = module.node_map[prefix + "_router_weights"]
-        assert weights.op == "tensors.reshape"
-        assert module.node_map[weights.inputs[0]].inputs == (routing.id, )
+        routing = module.node_map[prefix + "_router"]
+        assert routing.op == "nn.moe_route"
+        assert routing.attrs["score_fn"] == "softmax" and routing.attrs["normalize"]
+        assert routing.inputs == (prefix + "_router_logits",)
+        assert module.node_map[prefix + "_router_logits"].type.dtype == fm.DType.FLOAT32
+        weights = module.node_map[prefix + "_router_1"]
+        assert weights.op == "builtin.get_item" and weights.attrs["index"] == 1
+        assert weights.inputs == (routing.id,)
 
 
 def test_profile_preserves_reuse_and_materializes_only_declared_rounding_boundaries():
@@ -75,8 +75,8 @@ def test_profile_preserves_reuse_and_materializes_only_declared_rounding_boundar
         residual = nodes[name + "_attention_residual.residual_bf16"]
         assert residual.op == "tensors.cast" and residual.type.dtype == fm.DType.BFLOAT16
         experts = nodes[name + "_routed_experts"]
-        assert experts.attrs["round_projections"] and experts.attrs["round_activation"]
-        assert not experts.attrs["round_down_projection"] and experts.attrs["round_weighted_output"]
+        assert experts.op == "nn.moe_combine" and experts.type.dtype == fm.DType.BFLOAT16
+        assert nodes[experts.inputs[0]].op == "nn.grouped_matmul"
     conv = module.node_map["decode_linear_convolution"]
     assert conv.attrs["round_products"] and not conv.attrs["round_before_activation"]
     assert conv.attrs["accumulation_order"] == "chronological"
@@ -89,11 +89,8 @@ def test_profile_preserves_reuse_and_materializes_only_declared_rounding_boundar
     assert recurrent.attrs["round_beta"] and recurrent.attrs["round_core"]
     weight = module.node_map[GatedDeltaNet.norm_weight.read(recurrent.inputs)]
     assert weight.op == "tensors.cast" and weight.type.dtype == fm.DType.BFLOAT16
-    for node in module.nodes:
-        if node.op == "nn.rope":
-            assert all(module.node_map[value].type.dtype == fm.DType.BFLOAT16 for value in node.inputs)
-            assert node.type.dtype == fm.DType.BFLOAT16
-            assert all(module.node_map[value].op != "tensors.cast" for value in node.inputs)
+    for role in ("q", "k"):
+        assert module.node_map[f"decode_attention_{role}_rope"].type.dtype == fm.DType.BFLOAT16
     rotary, = (node for node in module.nodes if node.op == "nn.rotary_embedding")
     assert rotary.attrs["output_dtype"] == "bfloat16"
     assert rotary.attrs["math_mode"] == "accurate"
@@ -120,9 +117,7 @@ def test_shared_expert_gate_preserves_eager_sigmoid_store_inside_moe_custom_op()
         gate = module.node_map[name + "_shared_gate"]
         assert gate.op == "math.sigmoid" and gate.type.dtype == fm.DType.BFLOAT16
         scaled = module.node_map[name + "_shared_experts"]
-        assert scaled.op == "nn.sparse_experts" and scaled.type.dtype == fm.DType.BFLOAT16
-        assert scaled.attrs["round_projections"] and scaled.attrs["round_down_projection"]
-        assert not scaled.attrs["round_activation"]
+        assert scaled.op == "math.mul" and scaled.type.dtype == fm.DType.BFLOAT16
     # This separate gate is in the surrounding compiled graph, where the
     # sigmoid and multiply are fused without a BF16 intermediate store.
     assert module.node_map["decode_attention_attention_gate"].type.dtype == fm.DType.FLOAT32

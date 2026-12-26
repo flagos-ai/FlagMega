@@ -28,8 +28,9 @@ def test_full_model_importer_builds_every_layer_lm_head_and_sampling():
         "noinline": True,
         "reusable": True,
     }
-    assert module.node_map["decode_layer_qkv_projection"].op == ("nn.qkv_parallel_linear")
-    assert module.node_map["decode_layer_query_rope"].op == "nn.rope"
+    for projection in ("query", "key", "value"):
+        assert module.node_map[f"decode_layer_{projection}_flat"].op == "math.matmul"
+    assert module.node_map["decode_layer_query_rope"].op == "tensors.cast"
     assert module.node_map["decode_layer_key_cache_update"].op == ("nn.update_paged_attention_kv_cache")
     assert module.node_map["decode_layer_paged_attention"].op == ("nn.paged_attention")
     assert module.node_map["decode_layer_attention_output"].op == "math.matmul"
@@ -97,10 +98,10 @@ def test_full_model_function_dump_separates_main_and_decode_layer_and_merges(tmp
     layer_source = (tmp_path / "After" / "decode_layer.py").read_text(encoding="utf-8")
     assert "F.builtin.call(" in main_source
     assert "F.nn.qwen3_paged_attention(" not in main_source
-    assert "F.nn.qkv_parallel_linear(" in layer_source
+    assert "F.math.matmul(" in layer_source
     assert "F.nn.rotary_embedding(" in main_source
     assert "F.nn.rotary_embedding(" not in layer_source
-    assert "F.nn.rope(" in layer_source
+    assert "F.tensors.concat(" in layer_source
     assert "F.nn.update_paged_attention_kv_cache(" in layer_source
     assert "F.nn.paged_attention(" in layer_source
     assert "F.nn.qwen3_paged_attention(" not in layer_source

@@ -16,22 +16,20 @@ from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("tokens", [1, 3])
-def test_import_exposes_native_qkv_and_gate_without_activation_slices(tokens, tmp_path):
+def test_import_uses_separate_query_key_value_and_gate_projections(tokens, tmp_path):
     from flagmega.importer import import_model_layer
 
     module = refine_shape_bucket(import_model_layer(
         checkpoint(), layer=1, buckets=[("point", tokens, tokens)], max_num_seqs=1,
     ))
-    projections = [node for node in module.nodes if node.op == "nn.qkv_parallel_linear"]
-    assert len(projections) == 1
-    assert [tuple(d.fixed_value for d in field.shape) for field in projections[0].type.fields] == [
-        (tokens, 16),
-        (tokens, 8),
-        (tokens, 8),
+    projections = tuple(module.node_map[f"decode_attention_{role}"] for role in ("q_flat", "k_flat", "v_flat", "gate"))
+    assert all(node.op == "math.matmul" for node in projections)
+    assert [tuple(d.fixed_value for d in node.type.shape) for node in projections] == [
+        (tokens, 16), (tokens, 8), (tokens, 8), (tokens, 16),
     ]
-    constants = WeightPrintAnalysis.analyze(module).values
-    slices = [node for node in module.nodes if node.op == "tensors.slice" and node.id not in constants]
-    assert not slices
+    weights = WeightPrintAnalysis.analyze(module).values
+    assert all(node.inputs[1] in module.function_map["decode_attention"].parameters for node in projections)
+    assert any(node.op == "tensors.slice" and node.id in weights for node in module.nodes)
     assert module.node_map["select_logits_hidden"].inputs[-1] == "logits_indices"
     assert fm.load_module(fm.emit_module(module, tmp_path / "module.py")) == module
 
@@ -40,15 +38,14 @@ def test_query_gate_weight_deinterleave_preserves_values_and_state():
     source = checkpoint(with_values=True)
     importer = Qwen35MoeImporter(source, layer=1, block_size=2, num_blocks=2)
     module = importer.import_module()
-    assert any(node.op == "nn.qkv_parallel_linear" for node in module.nodes)
+    assert module.node_map["decode_attention_q_flat"].op == "math.matmul"
     _, trace = TorchEvaluator(CheckpointWeightResolver(source)).run_with_trace(
         module, ragged_inputs([7], create_gdn_state(importer.gdn_config),
                                   create_paged_attention_state(importer.paged_config)))
     hidden = trace["decode_attention_input_norm"]
     weight = source.load_tensor("model.language_model.layers.1.self_attn.q_proj.weight")
     expected = (hidden @ weight.T).reshape(1, 2, 2, 8)
-    qkv = trace["decode_attention_qkv"]
-    torch.testing.assert_close(qkv[0].reshape(1, 2, 8), expected[:, :, 0], rtol=0, atol=0)
+    torch.testing.assert_close(trace["decode_attention_q_flat"].reshape(1, 2, 8), expected[:, :, 0], rtol=0, atol=0)
     torch.testing.assert_close(trace["decode_attention_gate"], expected[:, :, 1].reshape(1, 16), rtol=0, atol=0)
 
 

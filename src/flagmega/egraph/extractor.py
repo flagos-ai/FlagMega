@@ -251,67 +251,65 @@ def _materialize(graph: EGraph, module: IRModule, picks: Mapping[ENode, bool]) -
     emitted_ids: set[str] = set()
     class_values: dict[int, str] = {}
     original_values: dict[str, str] = {}
-    active_classes: set[int] = set()
-    active_originals: set[str] = set()
+    def dependency(value):
+        return graph.class_for_node(value) if graph.has_node_id(value) else value
 
-    def emit_class(class_id: int) -> str:
-        class_id = graph.find(class_id)
-        if class_id in class_values:
-            return class_values[class_id]
-        if class_id in active_classes:
-            raise IRVerificationError(f"Selected EGraph expression contains a cycle through e-class {class_id}.")
-        try:
-            enode = selected[class_id]
-        except KeyError as error:
-            raise IRVerificationError(
-                f"Required e-class {class_id} has no selected representative.") from error
-        if enode.op == "egraph.opaque":
-            return emit_original(enode.source_node)
-        active_classes.add(class_id)
-        inputs = tuple(emit_class(child) for child in enode.children)
-        candidates = sorted(original_by_class.get(class_id, ()), key=original_order.__getitem__)
-        node_id = next((value for value in candidates if value not in emitted_ids), enode.node.id)
-        if node_id in emitted_ids:
-            raise IRVerificationError(
-                f"E-graph extraction generated colliding helper id {node_id!r}.", node_id=node_id)
-        emitted.append(replace(enode.node, id=node_id, inputs=inputs))
-        emitted_ids.add(node_id)
-        class_values[class_id] = node_id
-        for value in candidates:
-            original_values[value] = node_id
-        active_classes.remove(class_id)
-        return node_id
+    def original_key(value):
+        node = module.node_map[value]
+        return dependency(value) if node.effect.is_pure and not runtime_boundary(node) else value
 
-    def emit_original(node_id: str) -> str:
-        if node_id in original_values:
-            return original_values[node_id]
-        if node_id in active_originals:
-            raise IRVerificationError(f"IR contains a cycle through node {node_id!r}.", node_id=node_id)
-        node = module.node_map[node_id]
-        if node.effect.is_pure and not runtime_boundary(node) and graph.has_node_id(node_id):
-            value = emit_class(graph.class_for_node(node_id))
-            original_values[node_id] = value
-            return value
-        return emit_direct(node_id)
+    def emit_original(value: str) -> str:
+        root = original_key(value)
+        pending = [(root, None)]
+        active = set()
+        values = {}
+        while pending:
+            key, children = pending.pop()
+            if key in values:
+                continue
+            existing = class_values if isinstance(key, int) else original_values
+            if key in existing:
+                values[key] = existing[key]
+                continue
+            if children is None:
+                if key in active:
+                    raise IRVerificationError(f"EGraph extraction contains a cycle through {key!r}.")
+                active.add(key)
+                if isinstance(key, int):
+                    enode = selected.get(key)
+                    if enode is None:
+                        raise IRVerificationError(f"Required e-class {key} has no selected representative.")
+                    children = ((enode.source_node,) if enode.op == "egraph.opaque"
+                                else tuple(graph.find(child) for child in enode.children))
+                else:
+                    children = tuple(dependency(child) for child in module.node_map[key].inputs)
+                pending.append((key, children))
+                pending.extend((child, None) for child in reversed(children))
+                continue
 
-    def emit_direct(node_id: str) -> str:
-        """Emit an original node verbatim, resolving inputs through the EGraph."""
-        if node_id in original_values:
-            return original_values[node_id]
-        if node_id in active_originals:
-            raise IRVerificationError(f"IR contains a cycle through node {node_id!r}.", node_id=node_id)
-        node = module.node_map[node_id]
-        active_originals.add(node_id)
-        inputs = tuple(
-            emit_class(graph.class_for_node(value)) if graph.has_node_id(value) else emit_original(value)
-            for value in node.inputs)
-        if node_id in emitted_ids:
-            raise IRVerificationError(f"E-graph extraction generated duplicate node {node_id!r}.", node_id=node_id)
-        emitted.append(replace(node, inputs=inputs))
-        emitted_ids.add(node_id)
-        original_values[node_id] = node_id
-        active_originals.remove(node_id)
-        return node_id
+            inputs = tuple(values[child] for child in children)
+            if isinstance(key, int):
+                enode = selected[key]
+                if enode.op == "egraph.opaque":
+                    values[key] = class_values[key] = inputs[0]
+                    active.remove(key)
+                    continue
+                node = enode.node
+                candidates = sorted(original_by_class.get(key, ()), key=original_order.__getitem__)
+                node_id = next((candidate for candidate in candidates if candidate not in emitted_ids), node.id)
+                original_values.update(dict.fromkeys(candidates, node_id))
+            else:
+                node_id = key
+                node = module.node_map[key]
+            if node_id in emitted_ids:
+                raise IRVerificationError(
+                    f"E-graph extraction generated colliding id {node_id!r}.", node_id=node_id)
+            emitted.append(replace(node, id=node_id, inputs=inputs))
+            emitted_ids.add(node_id)
+            values[key] = existing[key] = node_id
+            active.remove(key)
+        original_values[value] = values[root]
+        return values[root]
 
     _emit_eager_roots(module, emit_original, graph, selected)
     functions = tuple(replace(

@@ -50,6 +50,8 @@ def apply_qwen3_vllm_profile(module):
             wide_carries[region.name] = positions
     wide_parameters = {module.function_map[name].parameters[1 + index]
                        for name, positions in wide_carries.items() for index in positions}
+    gate_activation = original["decode_layer_mlp_gate_up"].inputs[0]
+    rotary_parameters = {name for name in decode.parameters if name.endswith(("_rotary_cos", "_rotary_sin"))}
     nodes, mapped = [], {}
 
     def emit(op, name, inputs=(), attrs=None):
@@ -77,9 +79,20 @@ def apply_qwen3_vllm_profile(module):
     # weight-table metadata: only the numerical boundaries change.
     for source in module.nodes:
         inputs = tuple(mapped[value] for value in source.inputs)
-        result = _rewrite_qwen3_numerics(
-            source, hidden_id, wide_parameters, wide_hidden, wide_carries, inputs, cast, norm, emit, decode
-        )
+        if source.id in rotary_parameters:
+            nodes.append(source)
+            rounded = cast(source, DType.BFLOAT16, source.id + ".bf16")
+            mapped[source.id] = cast(rounded, DType.FLOAT32, source.id + ".wide")
+            continue
+        if source.id == gate_activation:
+            if source.op != "math.silu":
+                raise IRSchemaError("The pinned vLLM numerical contract requires a SiLU gate.")
+            argument = cast(inputs[0], DType.FLOAT32, source.id + ".wide_input")
+            result = emit(source.op, source.id, (argument,))
+        else:
+            result = _rewrite_qwen3_numerics(
+                source, hidden_id, wide_parameters, wide_hidden, wide_carries, inputs, cast, norm, emit, decode
+            )
         if not nodes or nodes[-1] is not result:
             nodes.append(result)
         mapped[source.id] = result

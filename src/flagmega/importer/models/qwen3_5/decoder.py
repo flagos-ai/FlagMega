@@ -129,5 +129,6 @@ def build_moe(value, weights, config, *, prefix, build_shared_expert=None, route
     gate = linear(value, weights["mlp.shared_expert.gate_proj.weight"])
     up = linear(value, weights["mlp.shared_expert.up_proj.weight"])
     down = linear(F.math.mul(F.math.silu(gate), up), weights["mlp.shared_expert.down_proj.weight"])
-    shared = F.math.mul(down, F.tensors.broadcast_to(shared_gate, shape=down.type.shape))
+    coefficient = F.tensors.broadcast_to(shared_gate, shape=down.type.shape)
+    shared = F.math.mul(down, coefficient, name=f"{prefix}_shared_experts")
     return F.math.add(routed, shared, name=f"{prefix}_moe_output")
