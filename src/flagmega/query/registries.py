@@ -15,6 +15,8 @@ from flagmega.lint.layers import matches_module
 from flagmega.lint.sources import SOURCE_DIRECTORY
 from flagmega.lint.taxonomy import _ALLOWED_VENDORS, _NATIVE_SUFFIXES
 from flagmega.query.graph import CodebaseGraph, ModuleInfo, module_bindings
+from flagmega.query.schedule import hardware_profile_for as _hardware_profile_for
+from flagmega.query.schedule import query_schedule as query_schedule
 
 _STAGE_MODULE = "flagmega.stages"
 _TARGET_MODULE = "flagmega.targets"
@@ -122,11 +124,19 @@ def _target_assets(graph: CodebaseGraph, root: Path, vendor: str, arch: str) -> 
 
 
 def query_target(graph: CodebaseGraph, repo_root: Path | str, name: str | None = None) -> dict:
-    """Read built-in registration, implementation, and platform assets for a target."""
+    """Read built-in registration, implementation, hardware TOML, and platform assets for a target."""
     root = Path(repo_root)
     targets = _targets(graph, root)
     if name is None:
-        return {"targets": list(targets.values())}
+        summaries = []
+        for entry in targets.values():
+            hw = _hardware_profile_for(root, entry["vendor"], entry["arch"])
+            summaries.append({
+                **entry,
+                "hardware_profile": hw["profile"]["path"] if hw is not None else None,
+                "schedule_rules_count": len(hw["schedule_rules"]) if hw is not None else 0,
+            })
+        return {"targets": summaries}
     if name not in targets:
         raise ValueError(f"Unknown target {name!r}; available: {', '.join(targets)}.")
     target = targets[name]
@@ -140,8 +150,12 @@ def query_target(graph: CodebaseGraph, repo_root: Path | str, name: str | None =
         re.IGNORECASE,
     ))
     tests.sort(key=lambda item: not item["path"].startswith("tests/targets/"))
+    hw = _hardware_profile_for(root, vendor, arch)
     return {
-        **target, "target_modules": [m.path for m in modules],
+        **target,
+        "hardware_profile": hw["profile"] if hw is not None else None,
+        "schedule_rules": hw["schedule_rules"] if hw is not None else [],
+        "target_modules": [m.path for m in modules],
         "machines": _symbols(modules, r"Machine$", other_arches),
         "capabilities": _symbols(modules, r"Capability$", other_arches),
         "policies": _symbols(modules, r"policy|\.register_", other_arches),

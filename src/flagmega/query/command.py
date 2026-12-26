@@ -48,6 +48,13 @@ def add_query_subparser(subparsers) -> None:
     kernel = queries.add_parser("kernel", help="Trace a kernel or operator name through compiler source")
     kernel.add_argument("name")
     kernel.add_argument("--artifact")
+    schedule = queries.add_parser(
+        "schedule", help="Inspect target TOML hardware limits, calibration, and declarative [[schedule_rules]]"
+    )
+    schedule.add_argument("--target", help="Filter by target name (e.g. nvidia-sm120)")
+    schedule.add_argument("--variant", help="Filter by rule variant (exact or substring)")
+    schedule.add_argument("--op-kind", help="Filter by schedule problem op_kind (e.g. matmul, grouped_matmul)")
+    schedule.add_argument("--weight-encoding", help="Filter by quantization encoding (e.g. q6_k, nvfp4, q4_0, q8_0)")
     for command in queries.choices.values():
         command.add_argument("--json", action="store_true", dest="json_output", help="Emit the stable JSON envelope")
 
@@ -61,6 +68,14 @@ def _result(args: argparse.Namespace) -> dict:
     if command == "artifact":
         return query_artifact(args.artifact_dir, kernel=args.kernel, section=args.section, max_lines=args.max_lines)
     root = find_repo_root()
+    if command == "schedule":
+        return domain.query_schedule(
+            root,
+            target=args.target,
+            variant=args.variant,
+            op_kind=args.op_kind,
+            weight_encoding=args.weight_encoding,
+        )
     graph = build_codebase_graph(root)
     if command == "radar":
         return domain.query_radar(graph, args.top)

@@ -19,6 +19,8 @@ from flagmega.codegen.triton.scheduler import (
     score_catalog_op,
 )
 from flagmega.contracts.requirements import candidate_requirements
+from flagmega.contracts.schedule_solver import ScheduleProblem
+from flagmega.contracts.schedule_tuning import lookup_schedule_rule
 from flagmega.ir import (
     LaunchGeometry,
     logical_type,
@@ -139,6 +141,13 @@ def _analytical_fallback(context, implementation, params, geometry, work):
     )
 
 
+def _max_blocks_per_unit(target) -> int:
+    hardware = getattr(target, "hardware", None)
+    compute = getattr(hardware, "compute", None)
+    limit = getattr(compute, "max_blocks_per_unit", None)
+    return limit if isinstance(limit, int) and limit > 0 else 24
+
+
 def score_implementation(context, implementation, *, candidate=None, geometry=None, workload=None):
     """Estimate cycles for legacy targets or microseconds for analytical profiles."""
     target = context.target
@@ -157,9 +166,7 @@ def score_implementation(context, implementation, *, candidate=None, geometry=No
     if topology is None:
         return _analytical_fallback(context, implementation, params, geometry, work)
     sm_count = topology.sm_count
-    amd = getattr(target, "codegen_platform", None) == "amd"
-    hopper = getattr(capability, "compute_capability", ()) == (9, 0)
-    max_ctas = 16 if amd else 32 if hopper else 24
+    max_ctas = _max_blocks_per_unit(target)
     dp4a = (any("dp4a" in key and key not in ("dp4a_tile_n", "dp4a_warps")
                 and value is True for key, value in params.items())
             or "dp4a" in implementation.variant)
@@ -233,10 +240,9 @@ def score_implementation(context, implementation, *, candidate=None, geometry=No
     compute = _estimate_compute_cycles(
         topology,
         tc,
-        amd,
+        max_ctas,
         capability,
         implementation,
-        hopper,
         work,
         dp4a,
         params,
@@ -291,10 +297,14 @@ def choose_best_implementation(model, family, available, context):
             if has_prepared_q6 and not candidate.parameters.get("prequantize_q8_1"):
                 cost += 2 * _topology(context.target).ordinary_launch_cycles
             if candidate.parameters.get("prequantize_q8_1") and workload.rows == 1:
-                # Paired SwiGLU Q6_K (shared_gate_up, N=512) benefits from 4-row tiles
-                # to eliminate 64-CTA wave tails; wider projections stay at 8 rows.
                 paired = isinstance(context, CostContext) and context.node.attrs.get("paired_swiglu", False)
-                want_tile = 4 if paired else 8
+                rule = lookup_schedule_rule(
+                    getattr(context.target, "hardware", None),
+                    ScheduleProblem("matmul", m=1, n=max(1, workload.width), k=max(1, workload.reduction),
+                                    weight_encoding="q6_k"),
+                    variant="q6_k_dp4a_paired" if paired else "q6_k_dp4a",
+                )
+                want_tile = rule.candidate.tile_n if rule is not None else (4 if paired else 8)
                 if candidate.parameters.get("tile_n") == want_tile:
                     cost *= 0.92
             if family == "gdn_recurrent" and candidate.facts.get("whole_head_cta"):
@@ -350,10 +360,20 @@ def choose_best_launch_geometry(module, node, target, base_candidate, candidates
             cost = score_implementation(context, impl, geometry=geometry, workload=workload)
             if isfinite(cost):
                 if (module.metadata.get("dense_projection_encoding") == "Q6_K"
-                        and base_candidate.parameters.get("prequantize_q8_1")
-                        and (geometry.num_warps, geometry.maxnreg) == (4, 64)):
-                    # Two-warps at 64 registers spills in the QSA call frame.
-                    return candidate.id
+                        and base_candidate.parameters.get("prequantize_q8_1")):
+                    rule = lookup_schedule_rule(
+                        getattr(target, "hardware", None),
+                        ScheduleProblem("matmul", m=max(1, workload.rows), n=max(1, workload.width),
+                                        k=max(1, workload.reduction), weight_encoding="q6_k"),
+                        variant="q6_k_dp4a",
+                    )
+                    preferred_launch = (
+                        (rule.candidate.num_warps, rule.candidate.maxnreg)
+                        if rule is not None and rule.candidate.maxnreg is not None
+                        else (4, 64)
+                    )
+                    if (geometry.num_warps, geometry.maxnreg) == preferred_launch:
+                        return candidate.id
                 alternatives.append((cost, candidate.id))
     if alternatives:
         cost, winner = min(alternatives)

@@ -125,9 +125,9 @@ flagmega lint --pack arch --pack taxonomy --pack static --pack style --pack budg
 flagmega opt gate --work-dir "$RUN" --stage done --json
 ```
 
-The full lint command runs **27 rules across six packs**: `arch` checks layer DAG,
-isolation, and purity (13 rules, including `arch/portable-template-purity` and
-`arch/abi-and-core-purity`), `taxonomy` checks placement and names (7 rules), `static`
+The full lint command runs **28 rules across six packs**: `arch` checks layer DAG,
+isolation, and purity (14 rules, including `arch/portable-template-purity`,
+`arch/schedule-config-purity`, and `arch/abi-and-core-purity`), `taxonomy` checks placement and names (7 rules), `static`
 checks templates, stubs, and safety (3 rules), `style` runs the repository's Ruff gate
 (1 rule), `budget` enforces file/directory size and core surface ceilings (2 rules), and
 `ratchet` validates debt-ledger monotonicity (1 rule). See the

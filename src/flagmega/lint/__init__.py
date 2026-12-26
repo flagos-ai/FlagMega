@@ -29,11 +29,13 @@ from flagmega.lint.architecture import (
     PLUGIN_ISOLATION,
     PORTABLE_TEMPLATE_PURITY,
     RUNTIME_ISOLATION,
+    SCHEDULE_CONFIG_PURITY,
     check_abi_core_purity,
     check_plugins,
     check_portable_template_purity,
     check_purity,
     check_runtime,
+    check_schedule_config_purity,
 )
 from flagmega.lint.budgets import (
     DEBT_RATCHET,
@@ -80,7 +82,7 @@ TAXONOMY_RULES = (
 )
 _STRUCTURAL_RULES = (
     RUNTIME_KERNELS, CROSS_BACKEND, MODEL_MAGIC, OPAQUE_ARTIFACTS, POST_CODEGEN_FUSION, FTT_BOUNDARY,
-    ABI_CORE_PURITY, PORTABLE_TEMPLATE_PURITY,
+    ABI_CORE_PURITY, PORTABLE_TEMPLATE_PURITY, SCHEDULE_CONFIG_PURITY,
 )
 _V2_RULES = {*_STRUCTURAL_RULES, FILE_SIZE, SURFACE_CAP, DEBT_RATCHET}
 RULES = (
@@ -166,6 +168,7 @@ def _check_v2(root: Path, rules: tuple[str, ...], sources: dict[str, PythonSourc
         FTT_BOUNDARY: lambda: check_ftt_boundary(paths),
         ABI_CORE_PURITY: lambda: check_abi_core_purity(sources.values()),
         PORTABLE_TEMPLATE_PURITY: lambda: check_portable_template_purity(source_root, paths),
+        SCHEDULE_CONFIG_PURITY: lambda: check_schedule_config_purity(source_root, paths, sources.values()),
     }
     for rule in _STRUCTURAL_RULES:
         if rule not in rules and (DEBT_RATCHET not in rules or rule not in ledger.files):

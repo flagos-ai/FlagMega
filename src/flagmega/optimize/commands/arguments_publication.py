@@ -81,3 +81,49 @@ def _register_publication_arguments(subparsers):
         help="Keep pre-existing files in the published scope",
     )
     _json_option(artifact_publish)
+
+    tuning = subparsers.add_parser(
+        "tuning", help="Validate or export declarative schedule tuning rules (TOML/JSON)"
+    )
+    tuning_subparsers = tuning.add_subparsers(dest="tuning_command", required=True)
+    tuning_validate = tuning_subparsers.add_parser(
+        "validate", help="Validate a schedule tuning file or target hardware TOML against HardwareModel limits"
+    )
+    tuning_validate.add_argument("--file", required=True, help="Path to a .toml/.json tuning table or target .toml")
+    tuning_validate.add_argument("--target", help="Optional target name to validate target-agnostic rules against")
+    _json_option(tuning_validate)
+
+    tuning_export = tuning_subparsers.add_parser(
+        "export", help="Validate and export a measured schedule rule to JSON/TOML or a target hardware profile"
+    )
+    tuning_export.add_argument("--target", required=True, help="Target name (e.g. nvidia-sm120)")
+    tuning_export.add_argument("--op-kind", default="matmul", help="Schedule problem op_kind (default: matmul)")
+    tuning_export.add_argument("--variant", help="Optional kernel variant scope for specialized rules")
+    tuning_export.add_argument("--dtype", help="Activation dtype filter (e.g. bfloat16, float16, float32)")
+    tuning_export.add_argument("--weight-encoding", help="Quantization encoding filter (e.g. q6_k, nvfp4, q4_0, q8_0)")
+    tuning_export.add_argument("--activation-encoding", help="Activation quantization encoding filter")
+    tuning_export.add_argument("--fusion-role", help="Fusion role filter (e.g. matmul_epilogue)")
+    tuning_export.add_argument("--m-range", help="M dimension filter as INT or MIN,MAX")
+    tuning_export.add_argument("--n-range", help="N dimension filter as INT or MIN,MAX")
+    tuning_export.add_argument("--k-range", help="K dimension filter as INT or MIN,MAX")
+    tuning_export.add_argument("--tile-m", type=int, required=True, help="Tile M extent")
+    tuning_export.add_argument("--tile-n", type=int, required=True, help="Tile N extent")
+    tuning_export.add_argument("--tile-k", type=int, required=True, help="Tile K extent")
+    tuning_export.add_argument("--split-k", type=int, default=1, help="Split-K factor (default: 1)")
+    tuning_export.add_argument("--num-warps", type=int, default=1, help="Warps per block (default: 1)")
+    tuning_export.add_argument("--num-stages", type=int, default=1, help="Pipeline stages (default: 1)")
+    tuning_export.add_argument("--vector-width", type=int, default=1, help="Vector width (default: 1)")
+    tuning_export.add_argument("--use-pdl", action="store_true", help="Enable programmatic dependent launch")
+    tuning_export.add_argument("--layout-hint", help="Optional layout hint (e.g. swizzled_mma)")
+    tuning_export.add_argument("--maxnreg", type=int, help="Optional per-thread register cap")
+    tuning_export.add_argument(
+        "--extra-param", dest="extra_params", action="append", default=[], metavar="KEY=VALUE",
+        help="Optional extra rule parameter (repeatable)",
+    )
+    tuning_export.add_argument("--rationale", required=True, help="Measured evidence rationale for this rule")
+    tuning_export.add_argument("--output", help="Output .toml or .json tuning table path (appends if file exists)")
+    tuning_export.add_argument(
+        "--append-target-toml", action="store_true",
+        help="Append the validated [[schedule_rules]] block directly to targets/<vendor>/<arch>.toml",
+    )
+    _json_option(tuning_export)

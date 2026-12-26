@@ -16,6 +16,8 @@ count = 2
 vector_width_bits = 128
 warp_or_lane_width = 4
 max_threads_per_block = 1
+max_blocks_per_unit = 1
+max_warps_per_block = 1
 # No per-dtype throughput figure is available from the cited sources.
 
 [[memory]]
@@ -29,3 +31,6 @@ name = "sram"
 capacity_bytes = 786432
 alignment_bytes = 16
 supports_async_dma = true
+
+[calibration]
+launch_overhead_us = 0.5

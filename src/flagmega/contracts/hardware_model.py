@@ -55,10 +55,12 @@ class ComputeUnitSpec:
     mma_shapes: Mapping[str, tuple[tuple[int, int, int], ...]] = field(default_factory=dict)
     max_resident_threads: int | None = None
     registers_per_unit: int | None = None
+    max_blocks_per_unit: int | None = None
+    max_warps_per_block: int | None = None
 
     def __post_init__(self):
         for name in ("count", "vector_width_bits", "warp_or_lane_width", "max_threads_per_block",
-                     "max_resident_threads", "registers_per_unit"):
+                     "max_resident_threads", "registers_per_unit", "max_blocks_per_unit", "max_warps_per_block"):
             value = getattr(self, name)
             if value is not None:
                 _positive_int(value, name)

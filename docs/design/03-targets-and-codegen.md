@@ -103,8 +103,12 @@ operand transport, or reduction order.
 ### Target admission and launch geometry
 
 Target policies choose legal vectorization, packing, distribution, and bufferization
-along with implementation candidates. NVIDIA and RDNA rank candidates with topology,
-tile geometry, and register, shared-memory, and cache costs. Ordinary single-chip BF16
+along with implementation candidates. Each target declares its hardware limits
+(`max_blocks_per_unit`, optional `max_warps_per_block`), `[calibration]` launch
+overheads, and declarative `[[schedule_rules]]` in
+`src/flagmega/targets/<vendor>/<arch>.toml`; portable cost and schedule modules
+(`cost_model.py`, `scheduler.py`, `contracts/schedule_*.py`) consume those profiles
+without vendor branches (`arch/schedule-config-purity`). Ordinary single-chip BF16
 and FP16 projections can use independent CTA tasks. On Hopper,
 the estimate may favor a cooperative path for offline-packed projections with TMA.
 Use the numerical gate for explicit lossy requantization. The implementation catalog admits only schedules whose capabilities and

@@ -145,7 +145,12 @@ def _propose_contiguous_matmul(node, context, vector_contract, distribution_cont
         item for item in context.implementations("dense_matmul", node=node)
         if item.variant == "sm120_contiguous"
     )
-    if implementations and (parameters := contiguous_dense_parameters(node, context.module)) is not None:
+    if implementations:
+        hardware = getattr(context.target, "hardware", None)
+        parameters = contiguous_dense_parameters(node, context.module, hardware=hardware)
+    else:
+        parameters = None
+    if parameters is not None:
         candidate = _configure_dense_implementation(
             context, implementations[0], vector_contract, distribution_contract, semantic_parameters=parameters,
         )

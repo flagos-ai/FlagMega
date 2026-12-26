@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from flagmega.contracts.hardware_model import HardwareModel
     from flagmega.contracts.schedule_solver import ScheduleCandidate, ScheduleProblem
 
 SCHEDULE_TUNING_SCHEMA = "flagmega.schedule-tuning/v1"
@@ -44,6 +45,41 @@ def _optional_str(raw: Any, field: str) -> str | None:
     return raw
 
 
+def _optional_positive_int(raw: Any, field: str) -> int | None:
+    if raw is None:
+        return None
+    if type(raw) is not int or raw < 1:
+        raise ValueError(f"{field} must be a positive integer or None, got {raw!r}.")
+    return raw
+
+
+def _parse_extra_params(raw: Any) -> tuple[tuple[str, Any], ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, Mapping):
+        raise ValueError("extra_params must be a mapping of primitive values.")
+    items: list[tuple[str, Any]] = []
+    for key, value in sorted(raw.items()):
+        if not isinstance(key, str) or not key:
+            raise ValueError("extra_params keys must be nonempty strings.")
+        if not isinstance(value, (bool, int, float, str)):
+            raise ValueError(f"extra_params[{key!r}] must be bool, int, float, or str, got {type(value).__name__}.")
+        items.append((key, value))
+    return tuple(items)
+
+
+def _toml_scalar(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_scalar(item) for item in value) + "]"
+    raise ValueError(f"Unsupported TOML value {value!r}.")
+
+
 @dataclass(frozen=True)
 class ScheduleTuningRule:
     """One declarative schedule override matched against target name and problem shape."""
@@ -55,12 +91,25 @@ class ScheduleTuningRule:
     weight_encoding: str | None = None
     activation_encoding: str | None = None
     fusion_role: str | None = None
+    variant: str | None = None
     m_range: tuple[int, int] | None = None
     n_range: tuple[int, int] | None = None
     k_range: tuple[int, int] | None = None
+    extra_params: tuple[tuple[str, Any], ...] = ()
     rationale: str = ""
 
-    def matches(self, target_name: str, problem: ScheduleProblem) -> bool:
+    def extra_param(self, key: str, default: Any = None) -> Any:
+        for name, value in self.extra_params:
+            if name == key:
+                return value
+        return default
+
+    def matches(self, target_name: str, problem: ScheduleProblem, *, variant: str | None = None) -> bool:
+        if variant is None:
+            if self.variant is not None:
+                return False
+        elif self.variant != variant:
+            return False
         m, n, k = problem.dimensions
         return (
             (self.target is None or self.target == target_name)
@@ -78,7 +127,7 @@ class ScheduleTuningRule:
         exact_fields = sum(
             field is not None for field in (
                 self.target, self.op_kind, self.dtype, self.weight_encoding,
-                self.activation_encoding, self.fusion_role,
+                self.activation_encoding, self.fusion_role, self.variant,
             )
         )
         range_fields = sum(bounds is not None for bounds in (self.m_range, self.n_range, self.k_range))
@@ -95,7 +144,9 @@ class ScheduleTuningRule:
         }
         if c.layout_hint is not None:
             data["layout_hint"] = c.layout_hint
-        for key in ("target", "op_kind", "dtype", "weight_encoding", "activation_encoding", "fusion_role"):
+        if c.maxnreg is not None:
+            data["maxnreg"] = c.maxnreg
+        for key in ("target", "op_kind", "dtype", "weight_encoding", "activation_encoding", "fusion_role", "variant"):
             value = getattr(self, key)
             if value is not None:
                 data[key] = value
@@ -103,9 +154,31 @@ class ScheduleTuningRule:
             bounds = getattr(self, key)
             if bounds is not None:
                 data[key] = list(bounds)
+        if self.extra_params:
+            data["extra_params"] = dict(self.extra_params)
         if self.rationale:
             data["rationale"] = self.rationale
         return data
+
+    def to_toml_block(self, *, table_name: str = "rules", omit_target: bool = False) -> str:
+        data = self.to_data()
+        if omit_target:
+            data.pop("target", None)
+        extras = data.pop("extra_params", None)
+        order = (
+            "target", "op_kind", "variant", "dtype", "weight_encoding", "activation_encoding", "fusion_role",
+            "m_range", "n_range", "k_range",
+            "tile_m", "tile_n", "tile_k", "split_k", "num_warps", "num_stages", "vector_width",
+            "use_pdl", "layout_hint", "maxnreg", "rationale",
+        )
+        lines = [f"[[{table_name}]]"]
+        for key in order:
+            if key in data:
+                lines.append(f"{key} = {_toml_scalar(data[key])}")
+        if extras:
+            pairs = ", ".join(f"{key} = {_toml_scalar(value)}" for key, value in sorted(extras.items()))
+            lines.append(f"extra_params = {{ {pairs} }}")
+        return "\n".join(lines) + "\n"
 
     @classmethod
     def from_data(cls, data: Mapping[str, Any]) -> ScheduleTuningRule:
@@ -123,6 +196,7 @@ class ScheduleTuningRule:
             vector_width=int(data.get("vector_width", 1)),
             use_pdl=bool(data.get("use_pdl", False)),
             layout_hint=_optional_str(data.get("layout_hint"), "layout_hint"),
+            maxnreg=_optional_positive_int(data.get("maxnreg"), "maxnreg"),
         )
         return cls(
             candidate=candidate,
@@ -132,9 +206,11 @@ class ScheduleTuningRule:
             weight_encoding=_optional_str(data.get("weight_encoding"), "weight_encoding"),
             activation_encoding=_optional_str(data.get("activation_encoding"), "activation_encoding"),
             fusion_role=_optional_str(data.get("fusion_role"), "fusion_role"),
+            variant=_optional_str(data.get("variant"), "variant"),
             m_range=_parse_range(data.get("m_range"), "m_range"),
             n_range=_parse_range(data.get("n_range"), "n_range"),
             k_range=_parse_range(data.get("k_range"), "k_range"),
+            extra_params=_parse_extra_params(data.get("extra_params")),
             rationale=str(data.get("rationale", "")),
         )
 
@@ -146,19 +222,31 @@ class ScheduleTuningTable:
     rules: tuple[ScheduleTuningRule, ...] = ()
     schema: str = SCHEDULE_TUNING_SCHEMA
 
-    def lookup(self, target_name: str, problem: ScheduleProblem) -> tuple[ScheduleCandidate, ...]:
+    def lookup_rules(
+        self, target_name: str, problem: ScheduleProblem, *, variant: str | None = None,
+    ) -> tuple[ScheduleTuningRule, ...]:
         if not self.rules:
             return ()
         matched = [
-            (rule.specificity(), -index, rule.candidate)
+            (rule.specificity(), -index, rule)
             for index, rule in enumerate(self.rules)
-            if rule.matches(target_name, problem)
+            if rule.matches(target_name, problem, variant=variant)
         ]
         matched.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return tuple(item[2] for item in matched)
 
+    def lookup(
+        self, target_name: str, problem: ScheduleProblem, *, variant: str | None = None,
+    ) -> tuple[ScheduleCandidate, ...]:
+        return tuple(rule.candidate for rule in self.lookup_rules(target_name, problem, variant=variant))
+
     def to_data(self) -> dict[str, Any]:
         return {"schema": self.schema, "rules": [rule.to_data() for rule in self.rules]}
+
+    def to_toml(self) -> str:
+        header = f'schema = {json.dumps(self.schema)}\n'
+        blocks = [rule.to_toml_block(table_name="rules") for rule in self.rules]
+        return header + ("\n" + "\n".join(blocks) if blocks else "")
 
     @classmethod
     def from_data(cls, data: Mapping[str, Any]) -> ScheduleTuningTable:
@@ -200,3 +288,43 @@ def default_tuning_table() -> ScheduleTuningTable:
     if not configured:
         return ScheduleTuningTable()
     return _load_cached_table(configured)
+
+
+_REGISTERED_RULES: dict[str, tuple[ScheduleTuningRule, ...]] = {}
+
+
+def register_schedule_rules(target_name: str, rules: tuple[ScheduleTuningRule, ...]) -> None:
+    """Register bundled target schedule rules loaded from a hardware profile."""
+    if rules:
+        _REGISTERED_RULES[target_name] = tuple(rules)
+    else:
+        _REGISTERED_RULES.pop(target_name, None)
+
+
+def lookup_schedule_rule(
+    hardware_or_target: HardwareModel | str | None,
+    problem: ScheduleProblem,
+    *,
+    variant: str | None = None,
+    tuning: ScheduleTuningTable | None = None,
+) -> ScheduleTuningRule | None:
+    """Return the highest-specificity external or bundled rule matching ``problem``."""
+    if hardware_or_target is None:
+        return None
+    if isinstance(hardware_or_target, str):
+        target_name = hardware_or_target
+        builtin_rules = _REGISTERED_RULES.get(target_name, ())
+    else:
+        target_name = hardware_or_target.target_name
+        builtin_rules = hardware_or_target.schedule_rules or _REGISTERED_RULES.get(target_name, ())
+    table = default_tuning_table() if tuning is None else tuning
+    external = table.lookup_rules(target_name, problem, variant=variant)
+    if external:
+        return external[0]
+    if builtin_rules:
+        builtin = ScheduleTuningTable(rules=builtin_rules).lookup_rules(
+            target_name, problem, variant=variant,
+        )
+        if builtin:
+            return builtin[0]
+    return None

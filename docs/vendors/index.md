@@ -91,16 +91,20 @@ collectives. Use the matrix or `flagmega query target --json` to find registered
 
 ## Register and verify an integration
 
-1. Implement the machine and capability and register a target with its policy version.
+1. Add a quantitative hardware profile at `src/flagmega/targets/<vendor>/<arch>.toml`
+   declaring `[compute]` (`max_blocks_per_unit`, optional `max_warps_per_block`),
+   `[[memory]]`, `[calibration]`, and any measured `[[schedule_rules]]`. Validate it
+   with `flagmega opt tuning validate --file src/flagmega/targets/<vendor>/<arch>.toml`.
+2. Implement the machine and capability and register a target with its policy version.
    Use the built-in targets as a reference for resource contracts and stage hooks.
-2. Register the backend catalog and each supported implementation. Use the placement query
+3. Register the backend catalog and each supported implementation. Use the placement query
    for each role, including the HAL and any target-specific passes.
-3. Register the runtime adapter and HAL as needed. Add a CPU-constructible compile test and
+4. Register the runtime adapter and HAL as needed. Add a CPU-constructible compile test and
    a device verification test in the owning subsystem.
-4. Verify the edited checkpoint at its stage and dialect. Verify the resulting executable,
+5. Verify the edited checkpoint at its stage and dialect. Verify the resulting executable,
    then run the workload and check reference agreement under its declared
    [numerical contract](../design/05-numerics-and-gates.md).
-5. Evaluate the optimization gate once the numerical measurements and baseline have been
+6. Evaluate the optimization gate once the numerical measurements and baseline have been
    recorded in an initialized `flagmega opt` run. Record the device, FlagTree revision,
    baseline, measurement boundary, and every timed run.
 

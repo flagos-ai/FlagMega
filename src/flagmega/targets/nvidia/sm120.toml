@@ -19,6 +19,7 @@ warp_or_lane_width = 32
 max_threads_per_block = 1024
 max_resident_threads = 1536
 registers_per_unit = 65536
+max_blocks_per_unit = 24
 
 [compute.mma_shapes]
 bf16 = [[16, 8, 16]]
@@ -37,3 +38,263 @@ name = "smem"
 capacity_bytes = 101376
 alignment_bytes = 16
 supports_async_dma = true
+
+[calibration]
+launch_overhead_us = 1.1
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "q6_k_dp4a_paired"
+weight_encoding = "q6_k"
+m_range = [1, 1]
+tile_m = 1
+tile_n = 4
+tile_k = 256
+num_warps = 4
+maxnreg = 64
+rationale = "Paired SwiGLU Q6_K decode uses 4-row tiles to eliminate 64-CTA wave tails and 4 warps at 64 regs to avoid QSA spills"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "q6_k_dp4a"
+weight_encoding = "q6_k"
+m_range = [1, 1]
+tile_m = 1
+tile_n = 8
+tile_k = 256
+num_warps = 4
+maxnreg = 64
+rationale = "Wide Q6_K DP4A decode uses 8-row tiles and 4 warps at 64 regs to avoid call-frame spills"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_contiguous"
+dtype = "bfloat16"
+m_range = [2, 16]
+tile_m = 16
+tile_n = 64
+tile_k = 32
+num_warps = 4
+layout_hint = "swizzled_mma"
+rationale = "SM120 contiguous BF16 MMA projection for small prefill batches (2 <= M <= 16)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_contiguous"
+dtype = "bfloat16"
+m_range = [17, 1048576]
+tile_m = 32
+tile_n = 64
+tile_k = 32
+num_warps = 4
+layout_hint = "swizzled_mma"
+rationale = "SM120 contiguous BF16 MMA projection for larger prefill batches (M > 16)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvfp4_gemv"
+weight_encoding = "nvfp4"
+m_range = [1, 1]
+k_range = [1, 512]
+tile_m = 1
+tile_n = 4
+tile_k = 512
+num_warps = 1
+rationale = "SM120 NVFP4 GEMV short-K schedule"
+extra_params = { packed_bytes_per_thread = 16 }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvfp4_gemv"
+weight_encoding = "nvfp4"
+m_range = [1, 1]
+k_range = [513, 2048]
+tile_m = 1
+tile_n = 1
+tile_k = 512
+num_warps = 1
+rationale = "SM120 NVFP4 GEMV medium-K (<=2048) single-row warp schedule"
+extra_params = { packed_bytes_per_thread = 4 }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvfp4_gemv"
+weight_encoding = "nvfp4"
+m_range = [1, 1]
+k_range = [2049, 4096]
+tile_m = 1
+tile_n = 1
+tile_k = 1024
+num_warps = 1
+rationale = "SM120 NVFP4 GEMV medium-K (<=4096) single-row warp schedule"
+extra_params = { packed_bytes_per_thread = 4 }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvfp4_gemv"
+weight_encoding = "nvfp4"
+m_range = [1, 1]
+n_range = [1, 256]
+k_range = [8192, 8192]
+tile_m = 1
+tile_n = 2
+tile_k = 256
+num_warps = 1
+rationale = "Split narrow K=8192 NVFP4 rows across more CTAs without changing K folds"
+extra_params = { packed_bytes_per_thread = 16 }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvfp4_gemv"
+weight_encoding = "nvfp4"
+m_range = [1, 1]
+k_range = [4097, 1048576]
+tile_m = 1
+tile_n = 4
+tile_k = 256
+num_warps = 1
+rationale = "SM120 NVFP4 GEMV long-K default 4-row schedule"
+extra_params = { packed_bytes_per_thread = 16 }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [12352, 12352]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 4
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=12352, K=2048)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [9856, 9856]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 8
+tile_k = 128
+num_warps = 2
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=9856, K=2048)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [2048, 2048]
+k_range = [4096, 4096]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 2
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=2048, K=4096)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [1024, 1024]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 4
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=1024, K=2048)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [512, 512]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 2
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=512, K=2048)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [2048, 2048]
+k_range = [512, 512]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 4
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=2048, K=512)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [260, 260]
+k_range = [8192, 8192]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 4
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=260, K=8192, block_k=128)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [256, 256]
+k_range = [8192, 8192]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 4
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=256, K=8192, block_k=128)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse_bk32"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [256, 260]
+k_range = [8192, 8192]
+tile_m = 1
+tile_n = 1
+tile_k = 32
+num_warps = 4
+rationale = "SM120 INT8 reuse-rows GEMV tuned for narrow HC down with block_k=32"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [8192, 8192]
+k_range = [256, 256]
+tile_m = 1
+tile_n = 16
+tile_k = 128
+num_warps = 2
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=8192, K=256)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [248320, 248320]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 8
+tile_k = 128
+num_warps = 2
+rationale = "SM120 INT8 reuse-rows GEMV tuned for vocabulary projection (N=248320, K=2048)"

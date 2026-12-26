@@ -96,7 +96,7 @@ flagmega lint --pack arch --pack taxonomy --pack static --pack style --pack budg
 flagmega opt gate --work-dir "$RUN" --stage done --json
 ```
 
-完整 lint 命令运行 **6 个规则包中的 27 条规则**：`arch` 检查分层 DAG、隔离与纯净度（13 条，含 `arch/portable-template-purity` 与 `arch/abi-and-core-purity`）、`taxonomy` 检查放置与命名（7 条）、`static` 检查模板、存根与安全性（3 条）、`style` 运行仓库的 Ruff 门禁（1 条）、`budget` 约束文件/目录规模与核心表面积上限（2 条）、`ratchet` 校验债务台账单调性（1 条）。完整规则列表见 [CLI lint 参考](../reference/cli.zh-CN.md#lint)。优化门禁则评估 `RUN` 目录下现有运行所记录的证据。
+完整 lint 命令运行 **6 个规则包中的 28 条规则**：`arch` 检查分层 DAG、隔离与纯净度（14 条，含 `arch/portable-template-purity`、`arch/schedule-config-purity` 与 `arch/abi-and-core-purity`）、`taxonomy` 检查放置与命名（7 条）、`static` 检查模板、存根与安全性（3 条）、`style` 运行仓库的 Ruff 门禁（1 条）、`budget` 约束文件/目录规模与核心表面积上限（2 条）、`ratchet` 校验债务台账单调性（1 条）。完整规则列表见 [CLI lint 参考](../reference/cli.zh-CN.md#lint)。优化门禁则评估 `RUN` 目录下现有运行所记录的证据。
 
 <a id="progressive-disclosure-for-agents"></a>
 ### 面向 Agent 的渐进式信息披露

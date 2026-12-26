@@ -9,14 +9,15 @@ from dataclasses import replace
 
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.ir import Placement
+from flagmega.targets.core.hardware_model import load_hardware_model
 from flagmega.targets.core.options import FttTargetOptions
 from flagmega.targets.enflame.capability import EnflameGcu400Capability
 from flagmega.targets.nvidia.machine import NvidiaSm90Machine
 
-# GCU400 software cap. The hardware reports a larger per-block thread limit,
-# but triton-gcu resets num_warps above four for gcu400/gcu410, so the physical
-# model must not select a kernel that cannot launch.
-_ENFLAME_MAX_WARPS = 4
+
+def _enflame_max_warps() -> int:
+    """Return the GCU400 software warp cap declared in targets/enflame/gcu400.toml."""
+    return load_hardware_model("enflame-gcu400").compute.max_warps_per_block or 4
 
 
 def _cap_enflame_warps(implementation):
@@ -27,15 +28,16 @@ def _cap_enflame_warps(implementation):
     in the same four-warp budget, so such a kernel is dropped rather than
     silently resized.
     """
+    max_warps = _enflame_max_warps()
     params = dict(implementation.parameters)
     producer = params.get("producer_warps")
     consumer = params.get("consumer_warps")
     if (producer is not None or consumer is not None) and (
-            (producer or 0) + (consumer or 0) > _ENFLAME_MAX_WARPS):
+            (producer or 0) + (consumer or 0) > max_warps):
         return None
     warps = params.get("compute_num_warps")
-    if warps is not None and warps > _ENFLAME_MAX_WARPS:
-        params["compute_num_warps"] = _ENFLAME_MAX_WARPS
+    if warps is not None and warps > max_warps:
+        params["compute_num_warps"] = max_warps
         return replace(implementation, parameters=params)
     return implementation
 
@@ -135,7 +137,7 @@ class EnflameGcu400Machine(NvidiaSm90Machine):
         from flagmega.targets.nvidia.launch import sm90_launch_parameters
 
         launch = dict(sm90_launch_parameters(module, kernel_nodes))
-        launch["num_warps"] = min(int(launch["num_warps"]), _ENFLAME_MAX_WARPS)
+        launch["num_warps"] = min(int(launch["num_warps"]), _enflame_max_warps())
         return launch
 
     def distributed_operation_cost_model(self):

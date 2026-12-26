@@ -16,6 +16,8 @@ count = 4
 vector_width_bits = 128
 warp_or_lane_width = 4
 max_threads_per_block = 1
+max_blocks_per_unit = 1
+max_warps_per_block = 1
 # 4 cores × 2.4 GHz × 2 vector FMAs/cycle × 4 FP32 lanes × 2 FLOPs/FMA.
 
 [compute.peak_tflops]
@@ -32,3 +34,6 @@ name = "l2"
 capacity_bytes = 524288
 alignment_bytes = 16
 supports_async_dma = false
+
+[calibration]
+launch_overhead_us = 0.5

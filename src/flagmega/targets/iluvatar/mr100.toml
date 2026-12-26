@@ -15,6 +15,7 @@ name = "sm"
 vector_width_bits = 32
 warp_or_lane_width = 64
 max_threads_per_block = 4096
+max_blocks_per_unit = 16
 
 [compute.peak_tflops]
 fp32 = 24
@@ -31,3 +32,6 @@ name = "smem"
 capacity_bytes = 131072
 alignment_bytes = 16
 supports_async_dma = true
+
+[calibration]
+launch_overhead_us = 2.0

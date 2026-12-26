@@ -122,6 +122,7 @@ The skill inherits the [agent guardrails](README.md#guardrails). In addition:
 - A gain inside the noise band is a tie, and is reported as one.
 - A number from another device is a different result, not a comparison.
 - Figures come from `flagmega opt figures collect`, never from a hand-written source.
+- Measured tile/warp/maxnreg schedule wins are promoted into `targets/<vendor>/<arch>.toml` (`[[schedule_rules]]`) via `flagmega opt tuning export` and verified with `flagmega opt tuning validate`.
 
 ## Next
 

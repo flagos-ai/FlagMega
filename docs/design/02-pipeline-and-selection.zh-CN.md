@@ -81,8 +81,19 @@ flagmega artifact verify "$WORK_DIR/artifact"
 <a id="code-enforced-guardrails"></a>
 ## 代码级强制护栏
 
+<a id="analytical-schedule-solver-and-declarative-tuning-rules"></a>
+### 解析调度求解器与声明式调优规则
+
+Tile 与启动调度（`ScheduleSolver` / `TritonScheduler`）按三层确定性优先级求解，并对跨层重复形状做 O(1) 缓存复用：
+
+1. **外部覆写表**（`FLAGMEGA_SCHEDULE_TUNING_FILE`，`flagmega.schedule-tuning/v1` TOML/JSON），便于实验级覆写而无需改编译器源码。
+2. **内置目标规则**（`src/flagmega/targets/<vendor>/<arch>.toml` 中的 `[[schedule_rules]]` 与 `[calibration]`），涵盖通用与按变体作用域划分的调度表（如 `q6_k_dp4a`、`nvfp4_gemv`、`int8_gemv_reuse`、`planar_q4_matrix`、`gcu_mma` 等）。
+3. **硬件无关 Python 启发式剪枝**（`contracts/schedule_heuristics.py`），仅在启发式候选均不满足资源约束时才回退至穷举搜索。
+
+每条声明式规则都会依据目标 `HardwareModel` 做资源合法性校验（量化分组对齐、`max_threads_per_block`、`max_warps_per_block`、`max_blocks_per_unit`、寄存器与片上内存），并同时受 `flagmega lint`（`arch/schedule-config-purity`）与 `flagmega opt tuning validate` 门禁保护。
+
 ```sh
-flagmega lint --rule arch/layer-dag --rule taxonomy/transform-verb-prefix --json
+flagmega lint --rule arch/layer-dag --rule arch/schedule-config-purity --rule taxonomy/transform-verb-prefix --json
 flagmega query stage --json
 flagmega query stage propose-distribution --json
 flagmega query deps passes --json

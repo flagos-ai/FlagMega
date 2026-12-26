@@ -15,6 +15,7 @@ SURFACE = "budget/core-surface-cap"
 RATCHET = "ratchet/debt-ledger-monotonic"
 PURITY = "arch/abi-and-core-purity"
 TEMPLATE_PURITY = "arch/portable-template-purity"
+SCHEDULE_PURITY = "arch/schedule-config-purity"
 
 
 def write(root, path, source):
@@ -112,6 +113,14 @@ def findings(root, *rules, **options):
      '{% include "kernels/norm/platforms/hexagon/local.cpp.jinja" %}\n',
      "codegen/cpp/templates/kernels/norm/platforms/hexagon/local.cpp.jinja",
      "#include <ftt/arch/hexagon/ukernels_norm.h>\n"),
+    (SCHEDULE_PURITY, "codegen/triton/cost_model.py",
+     'def score(target):\n    return 16 if getattr(target, "codegen_platform", None) == "amd" else 24\n',
+     "codegen/triton/cost_model.py",
+     "def score(target):\n    return target.hardware.compute.max_blocks_per_unit\n"),
+    (SCHEDULE_PURITY, "contracts/schedule_heuristics.py",
+     'def pick(vendor):\n    return 64 if vendor == "nvidia" else 32\n',
+     "contracts/schedule_heuristics.py",
+     "def pick(compute):\n    return compute.warp_or_lane_width\n"),
 ])
 def test_architecture_rules(tmp_path, rule, path, source, allowed_path, allowed_source):
     write(tmp_path, SOURCE + allowed_path, allowed_source)
@@ -293,3 +302,22 @@ def test_changed_only_reports_directory_and_global_budget_findings(tmp_path):
     write(tmp_path, SOURCE + "ir/probe.py", '@op_definition("nn.probe")\nclass Op: pass\n' * 23)
     result = findings(tmp_path, SIZE, SURFACE, changed_only=True)
     assert [item["rule"] for item in result] == [SURFACE, SIZE]
+
+
+def test_schedule_config_purity_rejects_infeasible_toml_rule(tmp_path):
+    valid = (
+        'target_name = "demo-chip"\nvendor = "demo"\narch = "chip"\n'
+        'execution_model = "simt"\ndefault_backend = "triton"\nsupported_backends = ["triton"]\n'
+        'reference_device = "Demo"\nsources = ["spec"]\nquant_encodings = ["q4_0"]\n\n'
+        '[compute]\nname = "sm"\ncount = 8\nwarp_or_lane_width = 32\nmax_threads_per_block = 256\n'
+        'max_blocks_per_unit = 16\nmax_warps_per_block = 4\n\n'
+        '[[memory]]\nname = "hbm"\ncapacity_bytes = 1073741824\nbandwidth_gbps = 512\nalignment_bytes = 128\n\n'
+        '[[schedule_rules]]\nop_kind = "matmul"\ntile_m = 1\ntile_n = 16\ntile_k = 32\nnum_warps = 4\n'
+    )
+    write(tmp_path, SOURCE + "targets/demo/chip.toml", valid)
+    assert findings(tmp_path, SCHEDULE_PURITY) == []
+
+    bad = valid.replace("num_warps = 4", "num_warps = 8")
+    write(tmp_path, SOURCE + "targets/demo/chip.toml", bad)
+    result = findings(tmp_path, SCHEDULE_PURITY)
+    assert len(result) == 1 and "warp cap" in result[0]["message"]

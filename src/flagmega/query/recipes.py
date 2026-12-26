@@ -37,8 +37,10 @@ _RECIPES = {recipe["id"]: recipe for recipe in (
          _SOURCE + _TRITON + "catalogs/platforms/nvidia/sm120.py", "Expose the implementation for the target."),
         (_SOURCE + _TRITON + "kernels/<category>/<family>/<variant>.py.jinja", "template",
          _SOURCE + _TRITON + "kernels/norm/rms_norm/local.py.jinja", "Add the template under its registered family."),
-    ), "tests/codegen/triton/microkernels tests/codegen/triton/test_template_registry.py"),
+    ), "tests/codegen/triton/microkernels tests/features/backends/test_triton_backend.py"),
     _recipe("add-target", "Add a target", "Register compiler and runtime support for a target.", (
+        (_SOURCE + "targets/<vendor>/<arch>.toml", "hardware profile", _SOURCE + "targets/nvidia/sm120.toml",
+         "Declare [compute] (including max_blocks_per_unit), [[memory]], [calibration], and [[schedule_rules]]."),
         (_SOURCE + "targets/<vendor>/<arch>/target.py", "target", _SOURCE + "targets/nvidia/sm120/target.py",
          "Provide a machine and capability, bind the policies, and add the class to targets/__init__.py."),
         (_SOURCE + _TRITON + "catalogs/platforms/<vendor>/<arch>.py", "catalog",

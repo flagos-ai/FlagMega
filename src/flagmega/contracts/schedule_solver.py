@@ -95,6 +95,7 @@ class ScheduleCandidate:
     vector_width: int = 1
     use_pdl: bool = False
     layout_hint: str | None = None
+    maxnreg: int | None = None
 
 
 @dataclass(frozen=True)
@@ -210,6 +211,10 @@ class ScheduleSolver:
         sizes = (c.tile_m, c.tile_n, c.tile_k, c.split_k, c.num_warps, c.num_stages, c.vector_width)
         if any(type(size) is not int or size < 1 for size in sizes):
             return "Tile, launch and pipeline dimensions must be positive integers.", 0
+        if c.maxnreg is not None and (type(c.maxnreg) is not int or c.maxnreg < 1):
+            return "Register cap maxnreg must be a positive integer.", 0
+        if self._compute.max_warps_per_block is not None and c.num_warps > self._compute.max_warps_per_block:
+            return "Warps per block exceed the compute-unit warp cap.", 0
         if any(encoding is not None and encoding not in self.hardware.quant_encodings
                for encoding in (problem.activation_encoding, problem.weight_encoding)):
             return "Unsupported quantization encoding.", 0
@@ -236,6 +241,8 @@ class ScheduleSolver:
 
         resident_threads = self._compute.max_resident_threads or self._compute.max_threads_per_block
         resident = resident_threads // threads
+        if self._compute.max_blocks_per_unit is not None:
+            resident = min(resident, self._compute.max_blocks_per_unit)
         if self._compute.registers_per_unit is not None:
             # One accumulator per output and one staged operand vector per lane.
             word_bytes = DType.FLOAT32.itemsize
@@ -243,7 +250,7 @@ class ScheduleSolver:
             accumulator_words = _ceildiv(max(problem.output_dtype.itemsize, word_bytes), word_bytes)
             operand_bytes = problem.dtype.itemsize + (problem.weight_dtype.itemsize if problem.is_reduction else 0)
             operand_words = _ceildiv(c.vector_width * operand_bytes, word_bytes)
-            registers = accumulators * accumulator_words + operand_words
+            registers = c.maxnreg if c.maxnreg is not None else accumulators * accumulator_words + operand_words
             simultaneous = self._compute.registers_per_unit // (registers * threads)
             resident = min(resident, simultaneous)
         staging = self._staging_bytes(problem, c)
@@ -360,3 +367,35 @@ class ScheduleSolver:
             raise ValueError(f"No feasible schedule for {problem.op_kind!r}.")
         self._solve_cache[problem] = best
         return best
+
+
+def validate_schedule_rule(hardware: HardwareModel, rule: object) -> str | None:
+    """Validate that a ``ScheduleTuningRule`` is resource-feasible on ``hardware``."""
+    from flagmega.contracts.schedule_tuning import ScheduleTuningRule
+
+    if not isinstance(rule, ScheduleTuningRule):
+        return f"Expected ScheduleTuningRule, got {type(rule).__name__}."
+    if rule.target is not None and rule.target != hardware.target_name:
+        return f"Rule target {rule.target!r} does not match hardware {hardware.target_name!r}."
+    c = rule.candidate
+    op_kind = rule.op_kind or "matmul"
+    m = rule.m_range[0] if rule.m_range else c.tile_m
+    n = rule.n_range[0] if rule.n_range else c.tile_n
+    min_k = c.tile_k * c.split_k
+    k = max(rule.k_range[0], min(rule.k_range[1], min_k)) if rule.k_range else min_k
+    dtype = data_type(rule.dtype or DType.FLOAT32)
+    alignment = max(16, c.vector_width * dtype.itemsize)
+    alignment = 1 << (alignment - 1).bit_length()
+    problem = ScheduleProblem(
+        op_kind=op_kind,
+        m=m,
+        n=n,
+        k=k,
+        dtype=dtype,
+        weight_encoding=rule.weight_encoding,
+        activation_encoding=rule.activation_encoding,
+        fusion_role=rule.fusion_role or ("matmul_epilogue" if c.use_pdl else None),
+        alignment=alignment,
+    )
+    reason, _ = ScheduleSolver(hardware)._resources(problem, c)
+    return reason or None

@@ -1,0 +1,177 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Stdlib-only hardware TOML and schedule-rule inspection for `flagmega query`."""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+from pathlib import Path
+
+from flagmega.lint.sources import SOURCE_DIRECTORY
+
+
+def _parse_toml_value(raw: str):
+    value = raw.strip()
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    if value.startswith("{") and value.endswith("}"):
+        result = {}
+        inner = value[1:-1].strip()
+        if inner:
+            for item in inner.split(","):
+                key, item_value = item.split("=", 1)
+                result[key.strip()] = _parse_toml_value(item_value)
+        return result
+    if value.startswith("[") and value.endswith("]"):
+        return json.loads(value)
+    return ast.literal_eval(value)
+
+
+def _loads_toml(text: str) -> dict:
+    try:
+        import tomllib
+
+        return tomllib.loads(text)
+    except ModuleNotFoundError:
+        try:
+            import tomli
+
+            return tomli.loads(text)
+        except ModuleNotFoundError:
+            pass
+    root: dict = {}
+    current: dict = root
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[[") and line.endswith("]]"):
+            name = line[2:-2].strip()
+            entry: dict = {}
+            root.setdefault(name, []).append(entry)
+            current = entry
+        elif line.startswith("[") and line.endswith("]"):
+            current = root
+            for part in line[1:-1].strip().split("."):
+                current = current.setdefault(part.strip(), {})
+        elif "=" in line:
+            key, raw_value = line.split("=", 1)
+            current[key.strip()] = _parse_toml_value(raw_value)
+    return root
+
+
+def load_target_toml(root: Path, path: Path) -> dict:
+    """Read one target hardware profile TOML using stdlib-only parsing."""
+    data = _loads_toml(path.read_text(encoding="utf-8"))
+    relative = path.relative_to(root).as_posix()
+    target_name = str(data.get("target_name", ""))
+    rules = [{"source": relative, "target": target_name, **rule} for rule in data.get("schedule_rules", ())]
+    profile = {
+        "path": relative,
+        "target_name": target_name,
+        "reference_device": data.get("reference_device", ""),
+        "execution_model": data.get("execution_model", ""),
+        "features": list(data.get("features", ())),
+        "quant_encodings": list(data.get("quant_encodings", ())),
+        "compute": data.get("compute", {}),
+        "memory": list(data.get("memory", ())),
+        "calibration": data.get("calibration", {}),
+    }
+    return {"profile": profile, "schedule_rules": rules}
+
+
+def hardware_profile_for(root: Path, vendor: str, arch: str) -> dict | None:
+    """Load the bundled hardware TOML for ``vendor/arch`` if present."""
+    path = root / SOURCE_DIRECTORY / "targets" / vendor / f"{arch}.toml"
+    return load_target_toml(root, path) if path.is_file() else None
+
+
+def _external_schedule_rules() -> tuple[str | None, list[dict]]:
+    configured = os.environ.get("FLAGMEGA_SCHEDULE_TUNING_FILE", "").strip()
+    if not configured:
+        return None, []
+    file = Path(configured).expanduser()
+    if not file.is_file():
+        return configured, []
+    text = file.read_text(encoding="utf-8")
+    if file.suffix.lower() == ".toml":
+        data = _loads_toml(text)
+    elif file.suffix.lower() == ".json":
+        data = json.loads(text)
+    else:
+        return configured, []
+    return str(file), [{"source": f"external:{file}", **rule} for rule in data.get("rules", ())]
+
+
+def query_schedule(
+    repo_root: Path | str,
+    *,
+    target: str | None = None,
+    variant: str | None = None,
+    op_kind: str | None = None,
+    weight_encoding: str | None = None,
+) -> dict:
+    """Inspect bundled target TOML hardware limits, calibration, and schedule rules."""
+    root = Path(repo_root)
+    targets_root = root / SOURCE_DIRECTORY / "targets"
+    loaded = [load_target_toml(root, path) for path in sorted(targets_root.glob("*/*.toml"))]
+    known_targets = {item["profile"]["target_name"] for item in loaded}
+    if target is not None and target not in known_targets:
+        raise ValueError(f"Unknown target {target!r}; available: {', '.join(sorted(known_targets))}.")
+
+    profiles = []
+    all_rules: list[dict] = []
+    ext_file, ext_rules = _external_schedule_rules()
+    all_rules.extend(ext_rules)
+    for item in loaded:
+        profile = item["profile"]
+        if target is not None and profile["target_name"] != target:
+            continue
+        compute = profile["compute"]
+        profiles.append({
+            "target": profile["target_name"],
+            "path": profile["path"],
+            "reference_device": profile["reference_device"],
+            "execution_model": profile["execution_model"],
+            "max_blocks_per_unit": compute.get("max_blocks_per_unit"),
+            "max_warps_per_block": compute.get("max_warps_per_block"),
+            "calibration": profile["calibration"],
+            "schedule_rules_count": len(item["schedule_rules"]),
+        })
+        all_rules.extend(item["schedule_rules"])
+
+    def _match(rule: dict, *, exact_variant: bool) -> bool:
+        if target is not None and rule.get("target") not in (None, target):
+            return False
+        if op_kind is not None and rule.get("op_kind") != op_kind:
+            return False
+        if weight_encoding is not None and str(rule.get("weight_encoding") or "").lower() != weight_encoding.lower():
+            return False
+        if variant is not None:
+            rule_variant = str(rule.get("variant") or "")
+            if exact_variant:
+                return rule_variant == variant
+            return variant.lower() in rule_variant.lower()
+        return True
+
+    matched = [rule for rule in all_rules if _match(rule, exact_variant=True)]
+    if variant is not None and not matched:
+        matched = [rule for rule in all_rules if _match(rule, exact_variant=False)]
+
+    filters = {
+        key: value
+        for key, value in (
+            ("target", target), ("variant", variant), ("op_kind", op_kind), ("weight_encoding", weight_encoding),
+        )
+        if value is not None
+    }
+    return {
+        "filters": filters,
+        "external_tuning_file": ext_file,
+        "profiles": profiles,
+        "rules": matched,
+    }

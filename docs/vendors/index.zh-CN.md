@@ -81,16 +81,19 @@ flagmega compile --model "$CHECKPOINT" --full-model --bucket decode \
 
 ## 注册并验证接入
 
-1. 实现硬件机器与能力模型，并连同其策略版本号一起注册 target。可参考内置 target 的资源契约
+1. 在 `src/flagmega/targets/<vendor>/<arch>.toml` 新增量化硬件档案，声明 `[compute]`
+   （含 `max_blocks_per_unit` 及可选 `max_warps_per_block`）、`[[memory]]`、`[calibration]`
+   及实测 `[[schedule_rules]]`，并用 `flagmega opt tuning validate --file src/flagmega/targets/<vendor>/<arch>.toml` 校验。
+2. 实现硬件机器与能力模型，并连同其策略版本号一起注册 target。可参考内置 target 的资源契约
    与阶段 hook 实现。
-2. 注册后端目录以及每一项受支持的实现。使用 `flagmega query where` 查询各角色（含 HAL 及
+3. 注册后端目录以及每一项受支持的实现。使用 `flagmega query where` 查询各角色（含 HAL 及
    任意 target 专属 pass）的放置位置。
-3. 按需注册运行时 adapter 与 HAL，并在所属子系统中补充一个可在 CPU 上构造的编译测试以及
+4. 按需注册运行时 adapter 与 HAL，并在所属子系统中补充一个可在 CPU 上构造的编译测试以及
    设备端验证测试。
-4. 在对应 stage 与 dialect 边界验证编辑后的 checkpoint；验证生成的可执行 artifact，随后运行
+5. 在对应 stage 与 dialect 边界验证编辑后的 checkpoint；验证生成的可执行 artifact，随后运行
    工作负载，并在声明的[数值契约](../design/05-numerics-and-gates.zh-CN.md)下检查与参考实现
    的一致性。
-5. 在已初始化的 `flagmega opt` 运行中完成数值测量与基线记录后，再评估优化门禁。务必完整记录
+6. 在已初始化的 `flagmega opt` 运行中完成数值测量与基线记录后，再评估优化门禁。务必完整记录
    设备型号、FlagTree revision、基线、测量边界以及每一次计时运行的结果。
 
 ```sh

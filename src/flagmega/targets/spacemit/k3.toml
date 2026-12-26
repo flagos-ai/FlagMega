@@ -16,6 +16,8 @@ count = 8
 vector_width_bits = 1024
 warp_or_lane_width = 32
 max_threads_per_block = 1
+max_blocks_per_unit = 1
+max_warps_per_block = 1
 # Published aggregate AI throughput has no stated precision.
 peak_tops = 60.0
 # No per-dtype throughput figure is available from the cited sources.
@@ -31,3 +33,17 @@ name = "sram"
 capacity_bytes = 524288
 alignment_bytes = 16
 supports_async_dma = false
+
+[calibration]
+launch_overhead_us = 1.0
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "q8_0_gemv"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+tile_m = 1
+tile_n = 16
+tile_k = 32
+num_warps = 1
+rationale = "SpacemiT K3 RVV Q8_0 native GEMV tile"

@@ -27,6 +27,7 @@ def optimize_dir(work: Path) -> Path:
 def worker_command_allowed(command: str, subcommand: str | None = None) -> bool:
     return command in {"devices", "schema", "validate", "context-pack", "eval"} or (command, subcommand) in {
         ("profile", "capture"), ("kernel", "trace"), ("job", "summary"),
+        ("tuning", "validate"), ("tuning", "export"),
     }
 
 def worker_command_error(command: str, job_id: str) -> str:

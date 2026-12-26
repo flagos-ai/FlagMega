@@ -317,11 +317,11 @@ Requires a `bufferized_tir` checkpoint; prints the physical call schedule and ru
 flagmega lint [--changed-only] [--pack arch|taxonomy|static|style|budget|ratchet] [--rule RULE] [--json]
 ```
 
-Run from a FlagMega source checkout with the `test` extra installed. Runs all **27 rules across 6 packs** by default (zero exemptions; repeat `--pack` or `--rule` to filter; `--changed-only` scopes path-specific rules while cross-file, core-surface, and debt-ledger checks still scan the full tree). Findings return `ok: false`, error code `lint_error`, and exit 1.
+Run from a FlagMega source checkout with the `test` extra installed. Runs all **28 rules across 6 packs** by default (zero exemptions; repeat `--pack` or `--rule` to filter; `--changed-only` scopes path-specific rules while cross-file, core-surface, and debt-ledger checks still scan the full tree). Findings return `ok: false`, error code `lint_error`, and exit 1.
 
 | Pack | Rules |
 | --- | --- |
-| `arch` | `arch/layer-dag`, `arch/core-purity`, `arch/plugin-isolation`, `arch/runtime-isolation`, `arch/module-hygiene`, `arch/no-runtime-kernels`, `arch/no-cross-backend-templates`, `arch/no-hardcoded-model-magic`, `arch/no-opaque-adapters-or-run-artifacts`, `arch/no-post-codegen-fusion`, `arch/ftt-arch-boundary`, `arch/abi-and-core-purity`, `arch/portable-template-purity` |
+| `arch` | `arch/layer-dag`, `arch/core-purity`, `arch/plugin-isolation`, `arch/runtime-isolation`, `arch/module-hygiene`, `arch/no-runtime-kernels`, `arch/no-cross-backend-templates`, `arch/no-hardcoded-model-magic`, `arch/no-opaque-adapters-or-run-artifacts`, `arch/no-post-codegen-fusion`, `arch/ftt-arch-boundary`, `arch/abi-and-core-purity`, `arch/portable-template-purity`, `arch/schedule-config-purity` |
 | `taxonomy` | `taxonomy/platform-vocab`, `taxonomy/platform-placement`, `taxonomy/no-redundant-affix`, `taxonomy/dtype-vocab`, `taxonomy/max-flat-files`, `taxonomy/file-extension-and-partials`, `taxonomy/transform-verb-prefix` |
 | `static` | `static/jinja-ast`, `static/stubs-and-types`, `static/safety` |
 | `style` | `style/ruff` |
@@ -339,7 +339,8 @@ Run from a FlagMega source checkout on CPU (stdlib only). Add `--json` after any
 | `query op NAME` | Operator definitions, params/attrs, and references in evaluators, rules, passes, codegen, and tests (exact ID or substring). |
 | `query artifact DIR [--kernel NAME] [--section summary\|source\|ir] [--max-lines N]` | Inspect executable artifacts or `published.json` bundles; `source`/`ir` require `--kernel` (`--max-lines` defaults to 200; 0 = unlimited). |
 | `query kernel NAME [--artifact DIR]` | Trace a kernel/hotspot/op to compiler definitions, passes, policies, codegen, templates, tests, and benchmarks. |
-| `query target [NAME]` | List built-in targets or inspect one target's policies, catalogs, passes, HAL, kernels/assets, and tests. |
+| `query target [NAME]` | List built-in targets or inspect one target's hardware TOML profile (`compute`, `calibration`, `schedule_rules`), policies, catalogs, passes, HAL, kernels/assets, and tests. |
+| `query schedule [--target TARGET] [--variant VARIANT] [--op-kind OP] [--weight-encoding ENC]` | Inspect bundled target TOML hardware limits, calibration, and `[[schedule_rules]]` (plus `FLAGMEGA_SCHEDULE_TUNING_FILE` external overrides). |
 | `query stage [NAME]` | Ordered pipeline stages, or details for one stage/alias (states, dialects, selections, pass refs). |
 | `query ext [PROTOCOL]` | Extension protocols, signatures, concrete/structural implementations, and built-in registrations. |
 | `query where --role ROLE [--platform VENDOR/ARCH] [--category CATEGORY] [--dtype FORMAT]` | Canonical directory, naming convention, layer, allowed imports, and verification commands. |
@@ -352,6 +353,8 @@ Run from a FlagMega source checkout on CPU (stdlib only). Add `--json` after any
 
 ```sh
 flagmega query op nn.rms_norm --json
+flagmega query target nvidia-sm120 --json
+flagmega query schedule --target nvidia-sm120 --variant nvfp4_gemv --json
 flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
 flagmega query deps targets.nvidia.sm120 --json
 flagmega query symbols src/flagmega/targets/nvidia/sm120/target.py --json
@@ -399,6 +402,7 @@ flagmega opt wait --work-dir DIR --any --with-brief
 | `verify-measurement --id I --status S` | Promote or dispute a measurement (allowed while blocked). |
 | `figures collect\|render\|publish [--clean\|--no-clean] [--output DIR]` | Derive, render, or publish self-contained SVG figures and dashboard. |
 | `artifact publish [--artifact D] [--subdir S] [--stage-checkpoint STAGE=PATH] [--supersedes-artifact-sha256 SHA256]` | Export reviewable IR/TIR and `generated_kernels.py` (no `.bin`) pinned in `published.json`. |
+| `tuning validate --file PATH [--target TARGET]`, `tuning export --target TARGET --tile-m M --tile-n N --tile-k K --rationale R [--output PATH \| --append-target-toml]` | Validate or export resource-checked declarative `[[schedule_rules]]` (JSON/TOML or `targets/<vendor>/<arch>.toml`). |
 | `finish --reason R`, `report --file F` | End run at user request; record final report, refresh figures, and verify `figures/*.svg` links. |
 | `check --action A` | Dry-run an action and list any missing prerequisites with recording commands. |
 

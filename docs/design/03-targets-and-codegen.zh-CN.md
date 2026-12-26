@@ -86,7 +86,7 @@ flowchart TD
 <a id="target-admission-and-launch-geometry"></a>
 ### Target 准入与启动几何
 
-Target 策略会协同选择合法的向量化、打包、分布、缓冲分配方案以及实现候选。NVIDIA 与 RDNA 依据拓扑、tile 几何以及寄存器、共享内存和缓存开销对候选排序。常规单芯片 BF16 与 FP16 投影可使用独立 CTA 任务；在 Hopper 上，针对离线打包且启用 TMA 的投影，代价估算可能更倾向协作路径。显式有损重定量化必须通过数值门禁检验。实现 catalog 只准入能力与操作数契约匹配当前 target 的调度方案。
+Target 策略会协同选择合法的向量化、打包、分布、缓冲分配方案以及实现候选。每个目标均在 `src/flagmega/targets/<vendor>/<arch>.toml` 中声明硬件资源上限（`max_blocks_per_unit`、可选 `max_warps_per_block`）、`[calibration]` 启动开销及声明式 `[[schedule_rules]]`；可移植代价与调度模块（`cost_model.py`、`scheduler.py`、`contracts/schedule_*.py`）直接消费这些配置而不包含厂商分支（由 `arch/schedule-config-purity` 门禁强制检查）。常规单芯片 BF16 与 FP16 投影可使用独立 CTA 任务；在 Hopper 上，针对离线打包且启用 TMA 的投影，代价估算可能更倾向协作路径。显式有损重定量化必须通过数值门禁检验。实现 catalog 只准入能力与操作数契约匹配当前 target 的调度方案。
 
 `launch.<node>` 提案点可在 `selected_tir_variants` 中记录备选方案。人工编写的候选将 `LaunchGeometry(...).to_data()` 绑定到所选 `tir.<node>` 标识。内置策略会保留经过评审的几何参数，除非某个合法备选方案能把估算周期降低至少 2%。Warp 数量须为 `[1, 32]` 内的 2 的幂且不低于 kernel 最小值，`maxnreg` 须为 `[8, 256]` 内 8 的倍数；更小的 `max_ctas` 要求动态网格与持久化任务映射。`lower-tir` 会在分布规划后应用该选择。`ScheduleGeometry` v2 还描述了 tile、split、分级预取与数据搬运；`StagedTaskLaunchRecipe` 依据设备 SM 数量解析网格，并由 `validate_resources` 校验资源上限。
 

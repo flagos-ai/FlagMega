@@ -117,6 +117,7 @@ cp -R skills/flagmega-developer "${CODEX_HOME:-$HOME/.codex}/skills/"
 - 落在噪声带内的提升属于打平，必须按打平汇报。
 - 来自不同设备的数字属于另一组实验结果，不能混作同一对比。
 - 图表必须由 `flagmega opt figures collect` 生成，严禁手写数据源。
+- 实测胜出的 tile/warp/maxnreg 调度规则通过 `flagmega opt tuning export` 沉淀至 `targets/<vendor>/<arch>.toml`（`[[schedule_rules]]`），并用 `flagmega opt tuning validate` 校验。
 
 ## 下一步
 

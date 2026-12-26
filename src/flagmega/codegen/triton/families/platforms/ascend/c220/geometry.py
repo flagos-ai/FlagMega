@@ -76,8 +76,11 @@ def ascend_gdn_v_split_geometry(heads: int, value_dim: int, cores: int) -> tuple
     return splits, base_lines * rows_per_line, extra_lines, 1 << (max_rows - 1).bit_length()
 
 
-def ascend_planar_q4_parameters(width: int, k: int, vector_cores: int) -> dict[str, object]:
+def ascend_planar_q4_parameters(width: int, k: int, vector_cores: int, *, hardware=None) -> dict[str, object]:
     """Select N-contiguous tiles for wide projections and K-contiguous matrix tiles for tails."""
+    from flagmega.contracts.schedule_solver import ScheduleProblem
+    from flagmega.contracts.schedule_tuning import lookup_schedule_rule
+
     wide_min_tasks = (2 * vector_cores + 2) // 3
     tile_n = next(
         (tile for tile in (256, 128, 64, 32)
@@ -100,6 +103,19 @@ def ascend_planar_q4_parameters(width: int, k: int, vector_cores: int) -> dict[s
         "planar_q4_tile_k": tile_k,
     }
     if k >= 2048 and k % 1024 == 0:
+        if vector_cores == 48 and width >= 2 and width % 2 == 0:
+            rule = lookup_schedule_rule(
+                hardware or "ascend-910",
+                ScheduleProblem("matmul", m=1, n=width, k=k, weight_encoding="q4_0"),
+                variant="planar_q4_matrix",
+            )
+            if rule is not None:
+                parameters.update(
+                    planar_q4_tile_n=rule.candidate.tile_n,
+                    planar_q4_tile_k=min(k, rule.candidate.tile_k),
+                    planar_q4_loop_stages=int(rule.extra_param("planar_q4_loop_stages", rule.candidate.num_stages)),
+                )
+                return parameters
         if width <= vector_cores and width % 2 == 0:
             parameters.update(planar_q4_tile_n=2, planar_q4_tile_k=min(k, 2048), planar_q4_loop_stages=2)
         elif width < 8 * vector_cores and width >= 4 * vector_cores and k >= 4096:

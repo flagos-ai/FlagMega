@@ -70,8 +70,12 @@ fails/crashes.
 
 - Place custom operators in `dialects/`, target passes in `targets/<vendor>/passes/`
   with `TargetPipelineExtension`, backend implementations in `codegen/<backend>/`,
-  and device launch knobs in `runtime/hal/`. Keep `ir/ops/` and `stages.py`
-  generic. Write a single Python statement per line.
+  and device launch knobs in `runtime/hal/`. Keep `ir/ops/`, `stages.py`, and
+  portable `cost_model.py`/`schedule_*.py` vendor-free. Promote measured winning
+  tile/warp/maxnreg schedules into `targets/<vendor>/<arch>.toml` (`[[schedule_rules]]`)
+  or an override file with `flagmega opt tuning export` and verify them with
+  `flagmega opt tuning validate` instead of adding hardcoded Python tile tables.
+  Write a single Python statement per line.
 - Use the FlagMega CLI for compiler actions (`flagmega compile ... --emit-executable`,
   `flagmega artifact verify`); edit the Python IR or the compiler source, never
   `generated_kernels.py`, `artifact.json`, `.script` companions, or packed images.

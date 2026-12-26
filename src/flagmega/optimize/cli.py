@@ -50,6 +50,7 @@ from flagmega.optimize.commands.loops import (
 )
 from flagmega.optimize.commands.measure import _cmd_kernel, _cmd_measure, _cmd_profile
 from flagmega.optimize.commands.publication import _cmd_artifact, _cmd_figures, _cmd_report
+from flagmega.optimize.commands.tuning import _cmd_tuning
 from flagmega.optimize.commands.workers import _cmd_devices, _cmd_dispatch, _cmd_job, _cmd_scale, _cmd_wait
 from flagmega.optimize.commands.workspace import (
     _cmd_brief,
@@ -275,6 +276,7 @@ _HANDLERS: dict[str, Callable[[argparse.Namespace], tuple[dict[str, Any], list[s
     "check": _cmd_check,
     "figures": _cmd_figures,
     "artifact": _cmd_artifact,
+    "tuning": _cmd_tuning,
     "schema": workflow.run_schema,
     "validate": workflow.run_validate,
     "context-pack": workflow.run_context,

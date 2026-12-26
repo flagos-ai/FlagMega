@@ -12,6 +12,7 @@ from flagmega.query import (
     query_ext,
     query_op,
     query_recipe,
+    query_schedule,
     query_stage,
     query_symbols,
     query_target,
@@ -64,6 +65,34 @@ def test_target_platform_resolution(graph, name, architecture):
     if architecture == "sm120":
         for key in ("policies", "microkernels", "templates", "native_assets"):
             assert result[key], key
+        assert result["hardware_profile"]["compute"]["max_blocks_per_unit"] == 24
+        assert len(result["schedule_rules"]) >= 20
+
+
+def test_query_schedule_filters_builtin_and_external_rules(tmp_path, monkeypatch):
+    all_rules = query_schedule(ROOT)
+    assert len(all_rules["profiles"]) == 15
+    assert len(all_rules["rules"]) >= 30
+
+    nvfp4 = query_schedule(ROOT, target="nvidia-sm120", variant="nvfp4_gemv")
+    assert len(nvfp4["profiles"]) == 1
+    assert len(nvfp4["rules"]) == 5
+    assert all(rule["weight_encoding"] == "nvfp4" for rule in nvfp4["rules"])
+
+    ext = tmp_path / "ext_tuning.json"
+    ext.write_text(
+        '{"schema": "flagmega.schedule-tuning/v1", "rules": ['
+        '{"target": "nvidia-sm90", "op_kind": "matmul", "variant": "probe_ext", '
+        '"tile_m": 1, "tile_n": 64, "tile_k": 32, "num_warps": 4, "rationale": "ext"}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FLAGMEGA_SCHEDULE_TUNING_FILE", str(ext))
+    filtered = query_schedule(ROOT, target="nvidia-sm90", variant="probe")
+    assert filtered["external_tuning_file"] == str(ext)
+    assert len(filtered["rules"]) == 1 and filtered["rules"][0]["variant"] == "probe_ext"
+
+    with pytest.raises(ValueError, match="Unknown target"):
+        query_schedule(ROOT, target="unknown-chip")
 
 
 def test_stage_pipeline_and_dialects(graph):

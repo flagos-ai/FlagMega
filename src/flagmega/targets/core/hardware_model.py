@@ -24,7 +24,7 @@ from flagmega.contracts.hardware_model import (
 from flagmega.contracts.hardware_model import (
     MemoryTierSpec as MemoryTierSpec,
 )
-from flagmega.contracts.schedule_tuning import ScheduleTuningRule
+from flagmega.contracts.schedule_tuning import ScheduleTuningRule, register_schedule_rules
 
 _SPEC_ROOT = Path(__file__).resolve().parents[1]
 _TARGET_ALIASES = {"ascend-910": "ascend/c220", "iluvatar-bi-v150": "iluvatar/bi_v150"}
@@ -45,7 +45,9 @@ def load_hardware_model(path_or_name: str | Path) -> HardwareModel:
 
 @cache
 def _load_builtin(name: str) -> HardwareModel:
-    return _load((_SPEC_ROOT / name).with_suffix(".toml"))
+    model = _load((_SPEC_ROOT / name).with_suffix(".toml"))
+    register_schedule_rules(model.target_name, model.schedule_rules)
+    return model
 
 
 def _load(path: Path) -> HardwareModel:

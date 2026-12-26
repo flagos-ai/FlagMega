@@ -23,6 +23,7 @@ from flagmega.query.registries import (
     related_tests,
     source_mention,
 )
+from flagmega.query.registries import query_schedule as query_schedule
 from flagmega.query.registries import query_stage as query_stage
 from flagmega.query.registries import query_target as query_target
 

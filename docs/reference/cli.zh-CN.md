@@ -320,11 +320,11 @@ flagmega schedule INPUT [--function NAME] [--json]
 flagmega lint [--changed-only] [--pack arch|taxonomy|static|style|budget|ratchet] [--rule RULE] [--json]
 ```
 
-在安装了 `test` extra 的 FlagMega 源码检出目录中运行。默认执行 **6 个规则包共 27 条规则**（无豁免；可重复 `--pack`/`--rule` 筛选；`--changed-only` 仅限定路径级检查，跨文件、核心接口面与技术债账本仍扫描全树）。发现问题时返回 `ok: false`、错误码 `lint_error`、退出码 1。
+在安装了 `test` extra 的 FlagMega 源码检出目录中运行。默认执行 **6 个规则包共 28 条规则**（无豁免；可重复 `--pack`/`--rule` 筛选；`--changed-only` 仅限定路径级检查，跨文件、核心接口面与技术债账本仍扫描全树）。发现问题时返回 `ok: false`、错误码 `lint_error`、退出码 1。
 
 | 规则包 | 规则 |
 | --- | --- |
-| `arch` | `arch/layer-dag`、`arch/core-purity`、`arch/plugin-isolation`、`arch/runtime-isolation`、`arch/module-hygiene`、`arch/no-runtime-kernels`、`arch/no-cross-backend-templates`、`arch/no-hardcoded-model-magic`、`arch/no-opaque-adapters-or-run-artifacts`、`arch/no-post-codegen-fusion`、`arch/ftt-arch-boundary`、`arch/abi-and-core-purity`、`arch/portable-template-purity` |
+| `arch` | `arch/layer-dag`、`arch/core-purity`、`arch/plugin-isolation`、`arch/runtime-isolation`、`arch/module-hygiene`、`arch/no-runtime-kernels`、`arch/no-cross-backend-templates`、`arch/no-hardcoded-model-magic`、`arch/no-opaque-adapters-or-run-artifacts`、`arch/no-post-codegen-fusion`、`arch/ftt-arch-boundary`、`arch/abi-and-core-purity`、`arch/portable-template-purity`、`arch/schedule-config-purity` |
 | `taxonomy` | `taxonomy/platform-vocab`、`taxonomy/platform-placement`、`taxonomy/no-redundant-affix`、`taxonomy/dtype-vocab`、`taxonomy/max-flat-files`、`taxonomy/file-extension-and-partials`、`taxonomy/transform-verb-prefix` |
 | `static` | `static/jinja-ast`、`static/stubs-and-types`、`static/safety` |
 | `style` | `style/ruff` |
@@ -342,7 +342,8 @@ flagmega lint [--changed-only] [--pack arch|taxonomy|static|style|budget|ratchet
 | `query op NAME` | 算子定义、参数属性及在求值器、规则、pass、codegen 与测试中的源码引用（精确 ID 或子串）。 |
 | `query artifact DIR [--kernel NAME] [--section summary\|source\|ir] [--max-lines N]` | 检查可执行 artifact 或 `published.json` 轻量包；`source`/`ir` 需 `--kernel`（`--max-lines` 默认 200，0 为不限）。 |
 | `query kernel NAME [--artifact DIR]` | 将 kernel/热点/算子追踪至编译器定义、pass、策略、codegen、模板、测试与基准。 |
-| `query target [NAME]` | 列出内置目标或查看单目标策略、catalog、pass、HAL、平台 kernel/资产与测试。 |
+| `query target [NAME]` | 列出内置目标或查看单目标硬件 TOML 档案（`compute`、`calibration`、`schedule_rules`）、策略、catalog、pass、HAL、平台 kernel/资产与测试。 |
+| `query schedule [--target TARGET] [--variant VARIANT] [--op-kind OP] [--weight-encoding ENC]` | 按目标/变体/算子/量化格式查询各目标 TOML 硬件上限、标定参数及 `[[schedule_rules]]`（含 `FLAGMEGA_SCHEDULE_TUNING_FILE` 外部覆写规则）。 |
 | `query stage [NAME]` | 按序展示管线阶段，或查看单阶段/别名详情（状态、方言、决策标志、pass 引用）。 |
 | `query ext [PROTOCOL]` | 扩展协议、方法签名、具体/结构化实现与内置注册项。 |
 | `query where --role ROLE [--platform VENDOR/ARCH] [--category CATEGORY] [--dtype FORMAT]` | 规范目录、命名约定、层级、允许导入层与验证命令。 |
@@ -355,6 +356,8 @@ flagmega lint [--changed-only] [--pack arch|taxonomy|static|style|budget|ratchet
 
 ```sh
 flagmega query op nn.rms_norm --json
+flagmega query target nvidia-sm120 --json
+flagmega query schedule --target nvidia-sm120 --variant nvfp4_gemv --json
 flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
 flagmega query deps targets.nvidia.sm120 --json
 flagmega query symbols src/flagmega/targets/nvidia/sm120/target.py --json
@@ -402,6 +405,7 @@ flagmega opt wait --work-dir DIR --any --with-brief
 | `verify-measurement --id I --status S` | 提升或质疑测量结果（阻塞状态下亦可执行）。 |
 | `figures collect\|render\|publish [--clean\|--no-clean] [--output DIR]` | 派生、渲染或发布自包含 SVG 图表与仪表盘。 |
 | `artifact publish [--artifact D] [--subdir S] [--stage-checkpoint STAGE=PATH] [--supersedes-artifact-sha256 SHA256]` | 导出可审阅的 IR/TIR 与 `generated_kernels.py`（不含 `.bin`）并在 `published.json` 中固定哈希。 |
+| `tuning validate --file PATH [--target TARGET]`、`tuning export --target TARGET --tile-m M --tile-n N --tile-k K --rationale R [--output PATH \| --append-target-toml]` | 校验或导出经资源检查的声明式 `[[schedule_rules]]`（JSON/TOML 或 `targets/<vendor>/<arch>.toml`）。 |
 | `finish --reason R`、`report --file F` | 应用户要求结束运行；记录最终报告、刷新图表并校验 `figures/*.svg` 链接。 |
 | `check --action A` | 空跑检查某项操作并列出缺失前置条件及对应记录命令。 |
 

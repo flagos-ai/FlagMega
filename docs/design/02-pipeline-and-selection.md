@@ -130,8 +130,22 @@ in Python IR, where the compiler can validate them and recompute dependent decis
 
 ## Code-enforced guardrails
 
+### Analytical schedule solver and declarative tuning rules
+
+Tile and launch scheduling (`ScheduleSolver` / `TritonScheduler`) resolves each problem
+in three deterministic tiers with O(1) per-problem memoization across repeated layers:
+
+1. **External override table** (`FLAGMEGA_SCHEDULE_TUNING_FILE`, `flagmega.schedule-tuning/v1` TOML/JSON) for experiment-scoped tuning without rebuilding compiler code.
+2. **Bundled target rules** (`[[schedule_rules]]` and `[calibration]` in `src/flagmega/targets/<vendor>/<arch>.toml`), including variant-scoped schedules (`q6_k_dp4a`, `nvfp4_gemv`, `int8_gemv_reuse`, `planar_q4_matrix`, `gcu_mma`, etc.).
+3. **Hardware-agnostic Python heuristic pruning** (`contracts/schedule_heuristics.py`), falling back to exhaustive search only if no heuristic candidate is resource-feasible.
+
+Every declarative rule is resource-checked against the target `HardwareModel` (quantization
+group alignment, `max_threads_per_block`, `max_warps_per_block`, `max_blocks_per_unit`,
+register file, and local memory) both at compile time and by `flagmega lint`
+(`arch/schedule-config-purity`) and `flagmega opt tuning validate`.
+
 ```sh
-flagmega lint --rule arch/layer-dag --rule taxonomy/transform-verb-prefix --json
+flagmega lint --rule arch/layer-dag --rule arch/schedule-config-purity --rule taxonomy/transform-verb-prefix --json
 flagmega query stage --json
 flagmega query stage propose-distribution --json
 flagmega query deps passes --json

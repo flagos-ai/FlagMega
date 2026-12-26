@@ -98,10 +98,9 @@ def _estimate_memory_cycles(
 def _estimate_compute_cycles(
     topology,
     tc,
-    amd,
+    max_ctas,
     capability,
     implementation,
-    hopper,
     work,
     dp4a,
     params,
@@ -116,8 +115,9 @@ def _estimate_compute_cycles(
     throughput = simt
     dequant = quantize = 0
     if tc:
-        tensor_macs = 512 if amd else 2048 if getattr(capability, "supports_mma_v3", False) else 1024
-        if implementation.family == "block_fp8" and hopper:
+        mma_v3 = bool(getattr(capability, "supports_mma_v3", False))
+        tensor_macs = 512 if max_ctas == 16 else 2048 if mma_v3 else 1024
+        if implementation.family == "block_fp8" and mma_v3:
             tensor_macs *= 2
         throughput = tensor_macs * min(1, work.rows / 16)
     elif dp4a:

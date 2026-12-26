@@ -189,14 +189,20 @@ See [kernel traces](kernel-trace-method.md).
 | L5 | Runtime adapters in `runtime/backends/` (Triton runtime kernels under `runtime/backends/triton/kernels/{portable,<vendor>/<arch>}/`). Device launch knobs in `runtime/hal/<vendor>/`. |
 | L6 | Host composition in `hosting/`. Application entry points and gates in `compiler.py`, `cli.py`, `optimize/`, and `lint/`. |
 
-Keep hardware and backend dispatch out of core operators and generic stages.
+Keep hardware and backend dispatch out of core operators, generic stages, and
+portable cost/schedule modules (`arch/schedule-config-purity`). Declare hardware
+limits (`max_blocks_per_unit`, `max_warps_per_block`), `[calibration]`, and
+measured tile/launch overrides (`[[schedule_rules]]`) in
+`targets/<vendor>/<arch>.toml` via `flagmega opt tuning export` and check them
+with `flagmega opt tuning validate` instead of adding static Python tile tables
+or vendor branches in `cost_model.py`.
 Follow the 5-axis taxonomy (`Layer × Role × Platform × OpCategory × DataType/Format`):
 no deprecated `corex`/`ascend_910` paths, no redundant role/platform affixes, verb-first
 pass/rule filenames, and at most 20 direct `.py` files per non-op-enum directory.
-Write one Python statement per line. Run `flagmega lint --json` (all 16 rules across
-`arch`, `taxonomy`, `static`, and `style`) from the updated checkout before a full-model
-build, and regenerate stubs with `python scripts/generate_op_stubs.py --write` after
-changing operator definitions.
+Write one Python statement per line. Run `flagmega lint --json` (all 28 rules across
+`arch`, `taxonomy`, `static`, `style`, `budget`, and `ratchet`) from the updated
+checkout before a full-model build, and regenerate stubs with
+`python scripts/generate_op_stubs.py --write` after changing operator definitions.
 
 ## Stopping and `DONE` closure
 
@@ -242,4 +248,5 @@ flagmega opt gate --stage <s> [--record] | decide | block | unblock | waive
 flagmega opt verify-measurement --id <id> --status verified|disputed [--note ...]
 flagmega opt dispatch ... | wait [--any] [--timeout s] | devices
 flagmega opt job record|finish|cancel ... | figures collect|render|publish | artifact publish | finish | report
+flagmega opt tuning validate --file <path> [--target <target>] | tuning export --target <target> --tile-m 1 --tile-n 16 --tile-k 64 --rationale "<why>" [--output <path>]
 ```

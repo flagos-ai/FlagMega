@@ -15,8 +15,24 @@ from flagmega.lint.sources import SOURCE_DIRECTORY, Finding, PythonSource, cache
 CORE_PURITY = "arch/core-purity"
 ABI_CORE_PURITY = "arch/abi-and-core-purity"
 PORTABLE_TEMPLATE_PURITY = "arch/portable-template-purity"
+SCHEDULE_CONFIG_PURITY = "arch/schedule-config-purity"
 PLUGIN_ISOLATION = "arch/plugin-isolation"
 RUNTIME_ISOLATION = "arch/runtime-isolation"
+
+_PORTABLE_SCHEDULE_FILES = frozenset({
+    Path("codegen/triton/cost_model.py"),
+    Path("codegen/triton/scheduler.py"),
+    Path("codegen/triton/families/legacy_cost_estimates.py"),
+    Path("contracts/schedule_solver.py"),
+    Path("contracts/schedule_heuristics.py"),
+    Path("contracts/schedule_tuning.py"),
+})
+_SCHEDULE_PLATFORM_ATTRS = frozenset({"codegen_platform", "compute_capability"})
+_SCHEDULE_PLATFORM_LITERALS = frozenset({
+    "amd", "nvidia", "ascend", "iluvatar", "corex", "enflame", "hexagon", "spacemit",
+    "espressif", "hopper", "blackwell", "rdna",
+    "sm89", "sm90", "sm120", "gfx1100", "gfx1151", "gfx1201", "c220", "bi_v150", "mr100", "gcu400",
+})
 
 _CORE_DIALECTS = {"builtin", "control", "shapes", "tensors", "math", "nn", "distributed", "tir"}
 _HARDWARE = re.compile(r"(?<![a-z0-9])(?:sm89|sm90|sm120|gfx1100|gfx1201|c220|ascend|iluvatar|corex)(?![a-z0-9])", re.I)
@@ -169,6 +185,61 @@ def check_portable_template_purity(source_root: Path, paths: Iterable[Path]) -> 
             terms = {match.group().lower() for match in forbidden.finditer(line)}
             for term in sorted(terms):
                 yield Finding(PORTABLE_TEMPLATE_PURITY, relative, line_number, f"Portable template vocabulary: {term}")
+
+
+def check_schedule_config_purity(
+    source_root: Path, paths: Iterable[Path], sources: Iterable[PythonSource],
+) -> Iterator[Finding]:
+    """Validate target hardware TOML schedule rules and keep portable schedulers vendor-free."""
+    from flagmega.contracts.schedule_solver import validate_schedule_rule
+    from flagmega.targets.core.hardware_model import _load as load_hardware_toml
+
+    for path in paths:
+        if path.parts[0] != "targets" or len(path.parts) != 3 or path.suffix != ".toml":
+            continue
+        relative = (SOURCE_DIRECTORY / path).as_posix()
+        try:
+            model = load_hardware_toml(source_root / path)
+        except (OSError, ValueError) as error:
+            yield Finding(SCHEDULE_CONFIG_PURITY, relative, 1, f"Invalid target hardware TOML: {error}")
+            continue
+        if model.compute.max_blocks_per_unit is None:
+            yield Finding(
+                SCHEDULE_CONFIG_PURITY, relative, 1,
+                "Target hardware TOML must declare compute.max_blocks_per_unit",
+            )
+        for index, rule in enumerate(model.schedule_rules):
+            reason = validate_schedule_rule(model, rule)
+            if reason is not None:
+                yield Finding(
+                    SCHEDULE_CONFIG_PURITY, relative, 1,
+                    f"Infeasible schedule_rules[{index}] ({rule.variant or rule.op_kind or 'rule'}): {reason}",
+                )
+
+    for source in sources:
+        if source.path not in _PORTABLE_SCHEDULE_FILES:
+            continue
+        for node in ast.walk(source.tree):
+            if isinstance(node, ast.Attribute) and node.attr in _SCHEDULE_PLATFORM_ATTRS:
+                yield source.finding(
+                    SCHEDULE_CONFIG_PURITY, node.lineno,
+                    f"Portable schedule/cost code must read HardwareModel/TOML instead of {node.attr!r}",
+                )
+            elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                  and node.value in _SCHEDULE_PLATFORM_ATTRS):
+                yield source.finding(
+                    SCHEDULE_CONFIG_PURITY, node.lineno,
+                    f"Portable schedule/cost code must read HardwareModel/TOML instead of {node.value!r}",
+                )
+            elif isinstance(node, (*_BRANCHES, ast.Compare)):
+                terms = _branch_terms(node) if isinstance(node, _BRANCHES) else ast.walk(node)
+                for part in terms:
+                    if (isinstance(part, ast.Constant) and isinstance(part.value, str)
+                            and part.value.lower() in _SCHEDULE_PLATFORM_LITERALS):
+                        yield source.finding(
+                            SCHEDULE_CONFIG_PURITY, part.lineno,
+                            f"Hardcoded platform branch {part.value!r} belongs in targets/<vendor>/<arch>.toml",
+                        )
 
 
 def _purity_terms(source: PythonSource) -> Iterator[tuple[int, str]]:

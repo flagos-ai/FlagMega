@@ -7,15 +7,16 @@ from __future__ import annotations
 import os
 from dataclasses import replace
 
+from flagmega.contracts.schedule_solver import ScheduleProblem
+from flagmega.contracts.schedule_tuning import lookup_schedule_rule
 from flagmega.errors import CodegenError
+from flagmega.ir.types.data_type import DType
 
-# GCU400 software cap. The hardware reports a larger per-block thread limit,
-# but triton-gcu resets num_warps above four for gcu400/gcu410, so the catalog
-# must not offer a kernel that cannot launch.
-_ENFLAME_MAX_WARPS = 4
+# GCU400 software cap fallback (canonical declaration lives in targets/enflame/gcu400.toml).
+_DEFAULT_ENFLAME_MAX_WARPS = 4
 
 
-def _cap_enflame_warps(implementation):
+def _cap_enflame_warps(implementation, *, max_warps: int = _DEFAULT_ENFLAME_MAX_WARPS):
     """Return ``implementation`` within the GCU400 warp budget, or ``None``.
 
     ``compute_num_warps`` is rewritten to the software cap. Warp-specialized
@@ -27,11 +28,11 @@ def _cap_enflame_warps(implementation):
     producer = params.get("producer_warps")
     consumer = params.get("consumer_warps")
     if (producer is not None or consumer is not None) and (
-            (producer or 0) + (consumer or 0) > _ENFLAME_MAX_WARPS):
+            (producer or 0) + (consumer or 0) > max_warps):
         return None
     warps = params.get("compute_num_warps")
-    if warps is not None and warps > _ENFLAME_MAX_WARPS:
-        params["compute_num_warps"] = _ENFLAME_MAX_WARPS
+    if warps is not None and warps > max_warps:
+        params["compute_num_warps"] = max_warps
         return replace(implementation, parameters=params)
     return implementation
 
@@ -60,16 +61,27 @@ def _gcu_dense_mma_implementation():
     """
     from flagmega.codegen.triton.implementation import TritonImplementation
 
+    rule = lookup_schedule_rule(
+        "enflame-gcu400",
+        ScheduleProblem("matmul", m=256, n=256, k=256, dtype=DType.BFLOAT16),
+        variant="gcu_mma",
+    )
+    if rule is not None:
+        c = rule.candidate
+        tile_m, tile_n, block_k, warps = c.tile_m, c.tile_n, c.tile_k, c.num_warps
+        dsm_budget = int(rule.extra_param("dsm_budget_bytes", 256 * 1024))
+    else:
+        tile_m, tile_n, block_k, warps, dsm_budget = 256, 256, 256, 4, 256 * 1024
     return TritonImplementation(
         "tir.dense_matmul.gcu_mma",
         "dense_matmul",
         "mma",
         {
-            "block_k": 256,
-            "tile_n": 256,
-            "tile_m": 256,
-            "compute_num_warps": 4,
-            "dsm_budget_bytes": 256 * 1024,
+            "block_k": block_k,
+            "tile_n": tile_n,
+            "tile_m": tile_m,
+            "compute_num_warps": warps,
+            "dsm_budget_bytes": dsm_budget,
         },
         {
             "supports_local_row_loop": False,
@@ -119,7 +131,10 @@ def enflame_triton_implementation_model(capability):
             )
         except CodegenError:
             continue
-        capped = _cap_enflame_warps(implementation)
+        capped = _cap_enflame_warps(
+            implementation,
+            max_warps=getattr(capability, "max_warps_per_block", None) or _DEFAULT_ENFLAME_MAX_WARPS,
+        )
         if capped is not None:
             implementations.append(capped)
     gcu_mma_id = "tir.dense_matmul.gcu_mma"

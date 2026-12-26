@@ -122,7 +122,7 @@ OpCategory × DataType/Format`) documented in
 Use the [Design Review Hub](docs/design/index.md) to find the contract for the subsystem
 you are changing. Backend integrations start with the [vendor guide](docs/vendors/index.md).
 
-Before opening a PR, run the 27-rule lint gate across all six packs (`arch`, `taxonomy`,
+Before opening a PR, run the 28-rule lint gate across all six packs (`arch`, `taxonomy`,
 `static`, `style`, `budget`, `ratchet` — see [`docs/reference/cli.md#lint`](docs/reference/cli.md#lint)
 for the full rule list), including zero-baseline Ruff with `C901 <= 18` and `E501 <= 120`
 (no `# noqa: C901`/`E501` escapes):
@@ -186,7 +186,7 @@ pull request. Use the PR template to record the checks and evidence that apply t
 ### Review checklist
 
 - [ ] The change has a test or a documented reason it cannot.
-- [ ] `flagmega lint --json` reports 0 findings across all 27 rules in 6 packs (`arch`, `taxonomy`, `static`, `style`, `budget`, `ratchet`; see [`docs/reference/cli.md#lint`](docs/reference/cli.md#lint)).
+- [ ] `flagmega lint --json` reports 0 findings across all 28 rules in 6 packs (`arch`, `taxonomy`, `static`, `style`, `budget`, `ratchet`; see [`docs/reference/cli.md#lint`](docs/reference/cli.md#lint)).
 - [ ] CPU tests pass; GPU claims name the hardware and revision.
 - [ ] No verification was weakened, skipped, or made optional to pass.
 - [ ] Public behavior changes are documented and, if breaking, called out.

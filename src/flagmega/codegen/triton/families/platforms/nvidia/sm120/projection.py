@@ -4,6 +4,8 @@
 
 from math import prod
 
+from flagmega.contracts.schedule_solver import ScheduleProblem
+from flagmega.contracts.schedule_tuning import lookup_schedule_rule
 from flagmega.ir import DistributedType, DType, TensorLayout
 from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
@@ -35,7 +37,7 @@ def _shape(value_type):
     return tuple(dim.fixed_value for dim in tensor_of(value_type).shape)
 
 
-def contiguous_dense_parameters(node, module):
+def contiguous_dense_parameters(node, module, *, hardware=None):
     if (node.op != "math.matmul" or node.attrs.get("transpose_a") or not node.attrs.get("transpose_b")
             or node.attrs.get("round_product") or node.attrs.get("reduction_order", "relaxed") != "relaxed"):
         return None
@@ -54,8 +56,17 @@ def contiguous_dense_parameters(node, module):
     _, k = _shape(types[0])
     if m <= 1 or n % 8 or k % 16:
         return None
-    bm, bn, bk = (16 if m <= 16 else 32), 64, 32
-    return dict(tile_m=bm, tile_n=bn, tile_k=bk, num_warps=4, mma_warps=mma_warps(bm, bn, 4))
+    rule = lookup_schedule_rule(
+        hardware or "nvidia-sm120",
+        ScheduleProblem("matmul", m=m, n=n, k=k, dtype=DType.BFLOAT16),
+        variant="sm120_contiguous",
+    )
+    if rule is not None:
+        c = rule.candidate
+        bm, bn, bk, warps = c.tile_m, c.tile_n, c.tile_k, c.num_warps
+    else:
+        bm, bn, bk, warps = (16 if m <= 16 else 32), 64, 32, 4
+    return dict(tile_m=bm, tile_n=bn, tile_k=bk, num_warps=warps, mma_warps=mma_warps(bm, bn, warps))
 
 
 def task_geometry(params, input_types):
