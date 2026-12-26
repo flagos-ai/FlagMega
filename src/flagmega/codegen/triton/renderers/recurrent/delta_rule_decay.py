@@ -3,7 +3,7 @@
 """Block log-decay scan on local heads, with per-buffer storage mapping."""
 
 from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
-from flagmega.codegen.triton.renderers.tensor.tensor_transform import _tensor_type
+from flagmega.codegen.triton.renderers.common import _tensor_type
 from flagmega.errors import CodegenError
 from flagmega.ir import Node
 from flagmega.ir.ops.nn.recurrent.delta_rule_log_prefix import DeltaRuleLogPrefix

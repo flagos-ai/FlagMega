@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from math import prod
 
+from flagmega.codegen.triton.families.norm import _sm120_norm_q8_call
 from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.codegen.triton.renderers.common import (
     _active_prefix_size,
@@ -19,7 +20,6 @@ from flagmega.codegen.triton.renderers.common import (
     _unflattened_coordinates,
 )
 from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
-from flagmega.codegen.triton.renderers.norm.norm_q8 import _sm120_norm_q8_call
 from flagmega.errors import CodegenError
 
 

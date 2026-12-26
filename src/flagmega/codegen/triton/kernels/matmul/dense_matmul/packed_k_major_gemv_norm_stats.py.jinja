@@ -7,7 +7,9 @@
    and later consumers own any required inter-owner reduction. #}
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% set dense_matmul_accumulate_helper = "_flagmega_dense_matmul_packed_k_major_gemv_norm_stats_accumulate" %}
-{% include "kernels/matmul/dense_matmul/_local_accumulate.py.jinja" %}
+{% with paired_weights = false, gemv_helper_only = true %}
+{% include "families/templates/gemv.py.jinja" %}
+{% endwith %}
 
 {% if render_calls is defined %}
 {% for call in render_calls %}

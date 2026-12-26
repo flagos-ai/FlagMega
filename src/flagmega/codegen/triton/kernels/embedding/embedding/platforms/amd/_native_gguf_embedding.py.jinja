@@ -20,4 +20,3 @@ def _flagmega_iq4_xs_embedding(weight, token_id, feature, mask, H: tl.constexpr)
     code = tl.where(lane // 16 == 0, packed & 0xF, packed >> 4).to(tl.uint32)
     cv = _flagmega_amd_signed_byte(_flagmega_amd_iq4_nl_lookup(code), 0)
     return (d * (sc.to(tl.float32) - 32.0) * cv).to(tl.bfloat16)
-

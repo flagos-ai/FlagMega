@@ -12,7 +12,7 @@ from flagmega.abi.programs.routed_experts import (
     GROUPED_FAMILY,
 )
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
-from flagmega.codegen.triton.candidates.matmul.dense_matmul import _supports_reduction_order
+from flagmega.codegen.triton.families.matmul import _supports_reduction_order
 from flagmega.codegen.triton.layout.single_owner import corex_g32_diagnostic
 from flagmega.codegen.triton.renderers.moe.cooperative_geometry import cooperative_gate_geometry
 from flagmega.codegen.triton.renderers.moe.mma import supports_block_fp8_wgmma

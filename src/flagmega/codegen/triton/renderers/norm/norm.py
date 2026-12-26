@@ -7,10 +7,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from math import prod
 
+from flagmega.codegen.triton.families.layout.norm import (
+    _norm_apply_parameter_offset as _norm_apply_parameter_offset,
+)
+from flagmega.codegen.triton.families.norm import _rms_norm_call as _rms_norm_call
+from flagmega.codegen.triton.families.norm import _sm120_norm_q8_call as _sm120_norm_q8_call
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_local_scalar_offset,
-    emit_logical_coordinate,
 )
 from flagmega.codegen.triton.renderers.common import (
     _access_in_result_domain,
@@ -40,10 +44,6 @@ from flagmega.codegen.triton.renderers.norm.norm_apply import _norm_apply_contex
 from flagmega.codegen.triton.renderers.norm.norm_apply import (
     _validate_corex_norm_apply_tiles as _validate_corex_norm_apply_tiles,
 )
-from flagmega.codegen.triton.renderers.norm.norm_parameters import (
-    _norm_apply_parameter_offset as _norm_apply_parameter_offset,
-)
-from flagmega.codegen.triton.renderers.norm.norm_q8 import _sm120_norm_q8_call as _sm120_norm_q8_call
 from flagmega.codegen.triton.renderers.norm.norm_stats import (
     _canonical_norm_stats_execution_active as _canonical_norm_stats_execution_active,
 )
@@ -55,123 +55,6 @@ from flagmega.codegen.triton.renderers.norm.norm_stats import (
     _validate_corex_norm_stats_tiles as _validate_corex_norm_stats_tiles,
 )
 from flagmega.errors import CodegenError
-
-
-def _rms_norm_call(raw) -> dict[str, object]:
-    value = _buffer(raw, "inputs", "value")
-    weight = _buffer(raw, "inputs", "weight")
-    result = _buffer(raw, "outputs", "result")
-    value_abi = value["abi"]
-    weight_abi = weight["abi"]
-    result_abi = result["abi"]
-    logical_shape = _logical_dimensions(result_abi)
-    value_logical_shape = _logical_dimensions(value_abi)
-    weight_logical_shape = _logical_dimensions(weight_abi)
-    if not logical_shape or value_logical_shape != logical_shape:
-        raise CodegenError(
-            "TIR RMSNorm value and result must have one identical, non-empty "
-            "logical shape."
-        )
-    if not logical_shape[-1].is_fixed or weight_logical_shape != (logical_shape[-1],):
-        raise CodegenError(
-            "TIR RMSNorm weight must exactly match the normalized last axis: "
-            f"expected {(logical_shape[-1],)}, got {weight_logical_shape}."
-        )
-
-    local_shape = _static_shape(result_abi, "local_capacity_shape")
-    value_local_shape = _static_shape(value_abi, "local_capacity_shape")
-    if value_local_shape != local_shape:
-        raise CodegenError(
-            "TIR RMSNorm value and result must expose the same local shard "
-            "capacity; insert explicit Boxing before code generation."
-        )
-    lane_count = int(result_abi.get("scalar_lane_count", 1))
-    lane_shape = tuple(result_abi.get("scalar_lane_shape", ()))
-    if lane_count <= 0:
-        raise CodegenError("TIR RMSNorm requires a positive scalar lane count.")
-    for name, abi in (("value", value_abi), ("weight", weight_abi)):
-        if (
-            int(abi.get("scalar_lane_count", 1)) != lane_count
-            or tuple(abi.get("scalar_lane_shape", ())) != lane_shape
-        ):
-            raise CodegenError(
-                "TIR RMSNorm value/weight/result vector lanes must match; "
-                f"{name} differs from the result."
-            )
-
-    outer_shape = local_shape[:-1]
-    outer_coordinates = _unflattened_coordinates(
-        outer_shape, "rms_outer_index"
-    )
-    physical_inner = (
-        "rms_reduction_offsets"
-        if lane_count == 1
-        else f"((rms_reduction_offsets) // {lane_count})"
-    )
-    lane_coordinate = (
-        None
-        if lane_count == 1
-        else f"((rms_reduction_offsets) % {lane_count})"
-    )
-    local_coordinates = (*outer_coordinates, physical_inner)
-    logical_coordinates = tuple(
-        emit_logical_coordinate(result_abi, axis, local_coordinates)
-        for axis in range(len(local_shape))
-    )
-    source_active = " & ".join(
-        f"(({coordinate}) < ({emit_active_extent(value_abi, axis)}))"
-        for axis, coordinate in enumerate(local_coordinates)
-    ) or "True"
-    result_active = " & ".join(
-        f"(({coordinate}) < ({emit_active_extent(result_abi, axis)}))"
-        for axis, coordinate in enumerate(local_coordinates)
-    ) or "True"
-    domain = {
-        "local_coordinates": local_coordinates,
-        "logical_coordinates": logical_coordinates,
-    }
-    reduction_capacity = local_shape[-1] * lane_count
-    return {
-        "value": _pointer(value),
-        "weight": _pointer(weight),
-        "result": _pointer(result),
-        "partial_stats": None,
-        "lane_coordinate": lane_coordinate,
-        "outer_capacity": prod(outer_shape, start=1),
-        "reduction_capacity": reduction_capacity,
-        "normalization_size": logical_shape[-1].fixed_value * lane_count,
-        **({"active_outer": _active_prefix_size(result_abi, -1)} if result_abi.get("active_shape_data") else {}),
-        "active": f"({source_active}) & ({result_active})",
-        "writer_active": _canonical_writer_active(result_abi),
-        "value_offset": _access_in_result_domain(
-            value_abi,
-            result_abi,
-            domain,
-            lane_coordinate=lane_coordinate,
-        ),
-        "weight_offset": _norm_apply_parameter_offset(
-            weight_abi,
-            result_abi,
-            len(logical_shape) - 1,
-            local_coordinates,
-            logical_coordinates,
-            lane_coordinate,
-            "weight",
-        ),
-        "result_offset": emit_local_scalar_offset(
-            result_abi,
-            local_coordinates,
-            lane_coordinate=lane_coordinate,
-        ),
-        "epsilon": repr(float(raw.get("semantic_attrs", {}).get("epsilon", 0.0))),
-        "weight_bias": repr(float(raw.get("semantic_attrs", {}).get("weight_bias", 0.0))),
-        "tile": _bounded_vector_tile(
-            raw["parameters"]["block_size"],
-            reduction_capacity,
-            name="RMSNorm block_size",
-        ),
-        "output_type": _triton_dtype(str(result_abi["scalar_dtype"])),
-    }
 
 
 def _add_norm_stats_call(raw) -> dict[str, object]:

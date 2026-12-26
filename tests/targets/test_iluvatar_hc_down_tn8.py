@@ -13,7 +13,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega import targets
 from flagmega.artifacts import verify_artifact, write_artifact
-from flagmega.codegen.triton.candidates.matmul import dense_matmul as dense_matmul_candidates
+from flagmega.codegen.triton.families import matmul as dense_matmul_candidates
 from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
 from flagmega.codegen.triton.implementation import implementation_catalog_for
 from flagmega.codegen.triton.tir_package import describe_tir_package

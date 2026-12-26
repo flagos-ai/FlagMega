@@ -33,10 +33,6 @@ def _propose_packed(
     vector_contract,
     distribution_contract,
 ) -> TritonCandidateProposal | None:
-    from flagmega.codegen.triton.candidates.matmul.dense_matmul import (
-        _corex_hc_down_decode_default,
-        _projection_norm_match,
-    )
     from flagmega.codegen.triton.candidates.matmul.dense_predicates import (
         _closed_projection_norm,
         _configure_dense_implementation,
@@ -44,6 +40,10 @@ def _propose_packed(
         _supports_lhs_staging,
         _supports_packed_argmax,
         _supports_packed_descriptor_tiles,
+    )
+    from flagmega.codegen.triton.families.matmul import (
+        _corex_hc_down_decode_default,
+        _projection_norm_match,
     )
 
     output_type = logical_type(node.type)

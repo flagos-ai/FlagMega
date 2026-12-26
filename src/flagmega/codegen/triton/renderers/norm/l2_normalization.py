@@ -3,7 +3,7 @@
 
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
 from flagmega.codegen.triton.layout.reduction_domain import local_reduction_domain
-from flagmega.codegen.triton.renderers.tensor.tensor_transform import _tensor_type
+from flagmega.codegen.triton.renderers.common import _tensor_type
 from flagmega.errors import CodegenError
 from flagmega.ir import Node
 from flagmega.ir.ops.nn.norm.l2_normalization import L2Normalization

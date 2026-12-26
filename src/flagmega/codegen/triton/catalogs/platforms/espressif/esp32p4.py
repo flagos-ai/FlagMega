@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Selected TIR families with scalar ESP32-P4 C++ implementations."""
 
-from flagmega.codegen.triton.catalogs.elementwise.tile import tile_implementations
 from flagmega.codegen.triton.catalogs.matmul.dense_logical import dense_logical_implementations
 from flagmega.codegen.triton.catalogs.tensor.portable import portable_tensor_transform_implementations
+from flagmega.codegen.triton.families.elementwise import tile_implementations
 from flagmega.codegen.triton.implementation import TritonImplementation, TritonImplementationModel
 
 

@@ -30,7 +30,6 @@ def _propose_logical(
     vector_contract,
     distribution_contract,
 ) -> TritonCandidateProposal | None:
-    from flagmega.codegen.triton.candidates.matmul.dense_matmul import _projection_norm_match
     from flagmega.codegen.triton.candidates.matmul.dense_predicates import (
         _configure_dense_implementation,
         _local_leading_rows,
@@ -38,6 +37,7 @@ def _propose_logical(
         _scalar_dtype,
         _supports_contiguous_descriptor_tiles,
     )
+    from flagmega.codegen.triton.families.matmul import _projection_norm_match
 
     input_type = logical_type(context.module.node_map[node.inputs[0]].type)
     reduction_extent = (

@@ -7,7 +7,7 @@ from math import prod
 
 from flagmega.codegen.triton.layout.fusion import decode_fusion_attrs, emit_body, raw_semantics, triton_type
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_scalar_immediate
-from flagmega.codegen.triton.renderers.tensor.tensor_transform import _tensor_type
+from flagmega.codegen.triton.renderers.common import _tensor_type
 from flagmega.errors import CodegenError
 from flagmega.ir import Dimension, Node
 from flagmega.ir.fusion.op_fusion import has_ops

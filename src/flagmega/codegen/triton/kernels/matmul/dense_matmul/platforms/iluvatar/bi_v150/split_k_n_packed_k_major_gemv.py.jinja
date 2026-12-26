@@ -12,4 +12,6 @@
 {% set ns.calls = ns.calls + [call] %}
 {% endfor %}
 {% set render_calls = ns.calls %}
-{% include "kernels/matmul/dense_matmul/split_k_n_packed_k_major_gemv.py.jinja" %}
+{% with gemv_variant = "split_k_n_packed_k_major_gemv", gemv_label = "platform=generic", paired_weights = false %}
+{% include "families/templates/gemv.py.jinja" %}
+{% endwith %}

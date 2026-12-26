@@ -6,10 +6,6 @@ from dataclasses import replace
 
 from flagmega.codegen.triton.catalogs.attention.mla import mla_projection_implementations
 from flagmega.codegen.triton.catalogs.attention.mma_tile import mma_tile_implementations as mma_tile_implementations
-from flagmega.codegen.triton.catalogs.distributed.tile import tile_implementations as distributed_tile_implementations
-from flagmega.codegen.triton.catalogs.elementwise.portable import portable_ple_gate_arm_implementations
-from flagmega.codegen.triton.catalogs.elementwise.tile import tile_implementations as elementwise_tile_implementations
-from flagmega.codegen.triton.catalogs.embedding.tile import tile_implementations as embedding_tile_implementations
 from flagmega.codegen.triton.catalogs.matmul.dense_descriptor import dense_descriptor_implementations
 from flagmega.codegen.triton.catalogs.matmul.dense_logical import dense_logical_implementations
 from flagmega.codegen.triton.catalogs.matmul.dense_packed import dense_packed_implementations
@@ -64,6 +60,10 @@ from flagmega.codegen.triton.catalogs.specification import (
     _implementation,
     without_untemplated_fp8_mma,
 )
+from flagmega.codegen.triton.families.distributed import tile_implementations as distributed_tile_implementations
+from flagmega.codegen.triton.families.elementwise import portable_ple_gate_arm_implementations
+from flagmega.codegen.triton.families.elementwise import tile_implementations as elementwise_tile_implementations
+from flagmega.codegen.triton.families.embedding import tile_implementations as embedding_tile_implementations
 from flagmega.codegen.triton.families.static_tensor import implementations as static_tensor_implementations
 from flagmega.codegen.triton.implementation import (
     TritonImplementation as TritonImplementation,

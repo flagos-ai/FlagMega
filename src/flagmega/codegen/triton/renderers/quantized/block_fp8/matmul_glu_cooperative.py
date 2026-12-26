@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Reuse the physical projection proofs for both actual GLU operands."""
 
+from flagmega.codegen.triton.renderers.common import _tensor_type
 from flagmega.codegen.triton.renderers.quantized.block_fp8.cooperative import cooperative_block_context
 from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul_glu_geometry import cooperative_glu_geometry
-from flagmega.codegen.triton.renderers.tensor.tensor_transform import _tensor_type
 from flagmega.errors import CodegenError
 
 

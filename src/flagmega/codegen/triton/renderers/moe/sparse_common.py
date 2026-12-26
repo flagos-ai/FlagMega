@@ -9,7 +9,7 @@ from flagmega.codegen.triton.layout.physical_access import (
     emit_triton_scalar_type,
 )
 from flagmega.codegen.triton.layout.single_owner import corex_complete_view, corex_token_rows
-from flagmega.codegen.triton.renderers.tensor.tensor_transform import _tensor_type
+from flagmega.codegen.triton.renderers.common import _tensor_type
 from flagmega.errors import CodegenError
 from flagmega.ir import (
     DistributedType,

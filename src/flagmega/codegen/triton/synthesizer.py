@@ -1,10 +1,11 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Emit masked Triton kernels directly from closed fused-region SSA."""
+"""Compose Triton kernel source from family recipes and closed fused regions."""
 
 from __future__ import annotations
 
 import keyword
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from flagmega.codegen.triton.program_emitter import GridAxis, KernelLaunch
@@ -29,6 +30,40 @@ _PATTERNS = {"matmul_epilogue", "norm_quant", "elementwise_chain"}
 class EmittedKernel:
     source: str
     launch: KernelLaunch
+
+
+@dataclass(frozen=True)
+class TemplateRecipe:
+    """Bind one selected implementation to a common kernel body."""
+
+    body: str
+    parameters: Mapping[str, object]
+    header: str = ""
+    requires_calls: bool = False
+
+    def source(self) -> str:
+        parameters = "".join(
+            f"{{% set {name} = {value!r} %}}\n" for name, value in self.parameters.items()
+        )
+        include = f"{{% include {self.body!r} %}}\n"
+        if self.requires_calls:
+            include = "{% if render_calls is defined %}\n" + include + "{% endif %}\n"
+        header = f"# flagmega-kernel: {self.header}\n" if self.header else ""
+        return header + parameters + include
+
+
+def native_call_recipe(
+    family: str, variant: str, module: str, function: str, operands: tuple[str, ...] = (),
+    *, prefix: str = "", alias: str = "", header: str = "", blank_after_call: bool = True,
+) -> TemplateRecipe:
+    """Emit the call ABI for a kernel whose body is already a Triton JIT function."""
+    return TemplateRecipe(
+        "families/templates/native_call.py.jinja",
+        {"native_family": family, "native_variant": variant,
+         "native_module": f"flagmega.codegen.triton.kernels._shared.jit.{module}",
+         "native_name": function, "native_alias": alias or function, "native_operands": operands,
+         "native_prefix": prefix, "native_header": header, "native_spacing": blank_after_call},
+    )
 
 
 def _dtype(value_type) -> str:

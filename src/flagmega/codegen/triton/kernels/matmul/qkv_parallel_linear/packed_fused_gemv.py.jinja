@@ -28,7 +28,7 @@ def {{ call.symbol }}({{ call.signature }}):
 
    Capacities are not always tile multiples, so the existing masks stay:
    this removes whole wasted tiles, not the tail predicate. #}
-{% set qkv_tile_n = [call.tile_n, output.local_n_capacity] | min %}
+{% set qkv_tile_n = [call.tile_n, next_power_of_two(output.local_n_capacity)] | min %}
 {% if call.preserve_packed_layout | default(false) %}
 {% include "kernels/matmul/qkv_parallel_linear/_layout_preserving_gemv.py.jinja" %}
 {% else %}

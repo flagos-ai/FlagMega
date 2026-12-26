@@ -1,0 +1,11 @@
+# flagmega-kernel: distributed_boxing/{{ distributed_boxing_variant }} platform=generic
+{% if render_calls is defined %}
+{% if distributed_boxing_variant == "gather_reduce_scatter" %}
+@triton.jit
+def _flagmega_boxing_multiply(lhs, rhs):
+    return lhs * rhs
+
+
+{% endif %}
+{% include "kernels/distributed/distributed_boxing/_function.py.jinja" %}
+{% endif %}
