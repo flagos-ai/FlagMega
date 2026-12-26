@@ -323,7 +323,14 @@ class ArtifactBackend:
         self._host_staged = True
         self._use_cuda_graph = bool(cuda_graph)
         self._supports_token_value = "token_value" in inspect.signature(model.run_into).parameters
-        self._host_decode = model.bucket_runtime("decode") if "buckets" in model.manifest else model
+        self._host_decode = (
+            getattr(model, "_decode", None)
+            or (
+                model.bucket_runtime(getattr(model, "_small_t_bucket_id", "decode"))
+                if "buckets" in model.manifest
+                else model
+            )
+        )
         self.state = model.create_state()
         self.capacity = self._host_decode._capacity
         metadata = model.ir_module.metadata
@@ -331,7 +338,11 @@ class ArtifactBackend:
         self.num_layers = metadata.get("num_layers", metadata.get("num_hidden_layers", state_layers))
         self.input_ids = torch.zeros((1,), dtype=torch.int32, device=self.device)
         self.logits, self.token = model.create_outputs()
-        self._alt_token = torch.zeros_like(self.token)
+        self._alt_token = (
+            None
+            if getattr(self._host_decode, "prefers_stable_token_buffers", False)
+            else torch.zeros_like(self.token)
+        )
         self._token_value_on_device = None
         vocab = metadata.get("vocab_size")
         if not isinstance(vocab, int) or tuple(self.logits.shape) != (1, vocab):
@@ -507,9 +518,10 @@ class ArtifactBackend:
             self._token_value_on_device = None
             if use_ping_pong:
                 input_buf, output_buf = self.token, self._alt_token
+                # Non-bank multi-bucket submission must see the original caller
+                # so it can join its work back to the stream that samples the token.
                 model_stream = (
-                    (getattr(self._host_decode, "_bank_stream", None)
-                     or getattr(self.model, "_cuda_stream", None))
+                    getattr(self._host_decode, "_bank_stream", None)
                     if self.sampling.temperature == 0 and self._use_cuda_graph else None
                 )
                 with (torch.cuda.stream(model_stream) if model_stream is not None else nullcontext()):
@@ -668,8 +680,12 @@ class ArtifactBackend:
         graph_active = self.graph is not None
         if self._host_staged:
             decode = self._host_decode
+            small_t_id = getattr(self.model, "_small_t_bucket_id", None)
+            small_t = self.model.bucket_runtime(small_t_id) if small_t_id and "buckets" in manifest else None
             graph_active = bool(self._use_cuda_graph and (
-                getattr(decode, "captured_graph_count", 0) or getattr(decode, "_cuda_graphs", None)
+                getattr(decode, "captured_graph_count", 0)
+                or getattr(decode, "_cuda_graphs", None)
+                or getattr(small_t, "captured_graph_count", 0)
             ))
             manifest = decode.manifest
         elif self._ragged is not None and "buckets" in manifest:

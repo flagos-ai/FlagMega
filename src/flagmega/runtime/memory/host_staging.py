@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Stateful batch-one decode with artifact-backed host lookup tables."""
 
+import ctypes
 import mmap
 import os
 import weakref
@@ -10,10 +11,9 @@ from collections import OrderedDict
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, partial
 from math import prod
 from operator import is_
-from threading import Lock
 from typing import Any
 
 import numpy as np
@@ -28,6 +28,7 @@ from flagmega.errors import ArtifactError, IRSchemaError, RuntimeContractError
 from flagmega.ir import logical_type
 from flagmega.ir.formats.host_fp8 import (
     dequantize_fp8_rows,
+    dequantize_iq4_nl_rows,
     dequantize_q8_0_rows,
     dequantize_row,
     fp8_values,
@@ -35,6 +36,13 @@ from flagmega.ir.formats.host_fp8 import (
 )
 from flagmega.ir.formats.quantized import decode_native_rows
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.schemas.states.speculative_verify import (
+    GDN_TRACE_LAYOUT,
+    INDEX_TRACE_LAYOUT,
+    LEGACY_VERIFY_TOKENS,
+    is_transactional_verify,
+    verify_uses_external_head,
+)
 from flagmega.runtime.core.device_backend import (
     device_graph_cls,
     device_graph_ctx,
@@ -52,9 +60,27 @@ from flagmega.runtime.entries.tensor_abi import (
     _torch,
     _torch_dtype,
 )
+from flagmega.runtime.hal.nvidia.async_submit import cuda_async_submit
+from flagmega.runtime.memory.host_row_helpers import (
+    _HostRowFile,
+    _NativeVerifyRowGather,
+    _PackedRowGather,
+    _PackedVerifyRows,
+    _populate_lookup_mapping,
+)
 from flagmega.runtime.states.composite import _paged_state_values
 from flagmega.runtime.states.paged_attention import create_paged_attention_state
 from flagmega.runtime.states.recurrent import GatedDeltaNetState
+
+
+def packed_prefill_staging_nbytes(descriptor, tokens):
+    tables = (*descriptor.get("tables", ()), descriptor.get("token_embedding") or {})
+    packed_row_bytes = max((
+        prod(table["host_shape"][1:]) // 32 * 34
+        for table in tables
+        if table.get("encoding") == "q8_0" and table.get("host_dtype") == "bfloat16"
+    ), default=0)
+    return min(tokens * packed_row_bytes, 4 * 1024 * 1024)
 
 
 def ngram_rows(token, context, *, eos, multipliers, sizes, offsets, heads_per_ngram):
@@ -93,31 +119,6 @@ def ngram_rows_batch(tokens, context, *, eos, multipliers, sizes, offsets, heads
     return torch.cat(rows, dim=1)
 
 
-class _HostRowFile:
-    def __init__(self, path):
-        self.path = path
-        self.fd = None
-        self._lock = Lock()
-
-    def read(self, offset, nbytes):
-        try:
-            with self._lock:
-                if self.fd is None:
-                    self.fd = os.open(self.path, os.O_RDONLY)
-                data = os.pread(self.fd, nbytes, offset)
-        except OSError as error:
-            raise RuntimeContractError(f"Cannot read host staging row from {self.path}: {error}.") from error
-        if len(data) != nbytes:
-            raise RuntimeContractError(f"Short host staging row read from {self.path}.")
-        return data
-
-    def close(self):
-        with self._lock:
-            if self.fd is not None:
-                os.close(self.fd)
-                self.fd = None
-
-
 class ArtifactHostLookupTable:
     """Gather packed rows into a reusable CPU tensor."""
 
@@ -141,8 +142,14 @@ class ArtifactHostLookupTable:
         self._q8_0 = descriptor.get("encoding") == "q8_0"
         self._native_encoding = descriptor.get("ggml_type") if descriptor.get("encoding") == "gguf" else None
         self._row_files = {}
+        self._ram_lookup = self._q8_0 and os.environ.get("FLAGMEGA_PLE_RAM") == "1"
+        self._packed_gather = _PackedRowGather()
         # The staging ABI can flatten all heads into a single activation row.
-        self._out_row_bytes = self._host_bytes.nbytes // len(self._sizes) if self._q8_0 else 0
+        self._out_row_bytes = (
+            self._host_bytes.nbytes // len(self._sizes)
+            if (self._q8_0 or self._native_encoding is not None)
+            else 0
+        )
         self._cache = OrderedDict()
         self._cached_row = lru_cache(maxsize=self._CACHE_ROWS)(self._read_row)
         for path in dict.fromkeys(sources[shard["source"]] for shard in shards):
@@ -195,7 +202,9 @@ class ArtifactHostLookupTable:
     def _map_source(self, path):
         with open(path, "rb") as source:
             mapping = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)
-        if hasattr(mapping, "madvise") and hasattr(mmap, "MADV_RANDOM") and len(mapping) >= 1 << 20:
+        if self._ram_lookup:
+            _populate_lookup_mapping(mapping)
+        elif hasattr(mapping, "madvise") and hasattr(mmap, "MADV_RANDOM") and len(mapping) >= 1 << 20:
             # A decode step touches hash-selected rows far apart in the file.
             with suppress(OSError):
                 mapping.madvise(mmap.MADV_RANDOM)
@@ -219,6 +228,9 @@ class ArtifactHostLookupTable:
         """Copy pre-resolved row indices into an existing writable byte buffer."""
         if self._q8_0:
             self._gather_q8_rows(rows, out_bytes, prefetched=prefetched)
+            return
+        if self._native_encoding is not None:
+            self._gather_native_rows(rows, out_bytes, prefetched=prefetched)
             return
         self._read_ahead(rows)
         if self._fp8 is not None:
@@ -248,17 +260,36 @@ class ArtifactHostLookupTable:
                 mapped[0].madvise(mmap.MADV_WILLNEED, page, start + self._row_bytes - page)
 
     def gather_batch_into(self, tokens, context, output):
-        rows = ngram_rows_batch(
-            tokens, context, eos=self._eos, multipliers=self._multipliers, sizes=self._sizes,
-            offsets=self._offsets, heads_per_ngram=self._heads_per_ngram,
-        )
-        indices = rows.flatten().numpy()
+        self._gather_batch(tokens, context, output, packed=False)
+
+    def gather_packed_batch_into(self, tokens, context, output):
+        self._gather_batch(tokens, context, output, packed=True)
+
+    @property
+    def packed_token_bytes(self):
+        return self._row_bytes * len(self._sizes)
+
+    def _gather_batch(self, tokens, context, output, *, packed):
+        import numpy as np
+
+        options = dict(eos=self._eos, multipliers=self._multipliers, sizes=self._sizes,
+                       offsets=self._offsets, heads_per_ngram=self._heads_per_ngram)
+        if packed and tokens.numel() <= LEGACY_VERIFY_TOKENS:
+            sequence = (*context, *tokens.tolist())
+            width = len(context)
+            indices = np.asarray([ngram_rows(sequence[i + width], sequence[i:i + width], **options)
+                                  for i in range(tokens.numel())], dtype=np.int64).reshape(-1)
+        else:
+            indices = ngram_rows_batch(tokens, context, **options).flatten().numpy()
         destination = output.view(_torch().uint8).numpy().reshape(indices.size, -1)
         if self._row_files:
+            if self._native_encoding is not None:
+                self._gather_native_batch(indices, destination)
+                return
             for position, row in enumerate(indices.tolist()):
                 destination[position] = np.frombuffer(self._cached_row(row), dtype=np.uint8)
             return
-        if self._q8_0 and self._shard_ends[-1] <= indices.size // 2:
+        if not packed and self._q8_0 and self._shard_ends[-1] <= indices.size // 2:
             # The index fits in at most half as many entries as the batch, so
             # resolve duplicates directly and gather the decoded rows once.
             positions = np.zeros(self._shard_ends[-1], dtype=np.intp)
@@ -269,9 +300,11 @@ class ArtifactHostLookupTable:
             self._gather_mapped_batch(unique, decoded, sorted_unique=True)
             np.take(decoded, positions[indices], axis=0, out=destination, mode="clip")
             return
-        self._gather_mapped_batch(indices, destination)
+        self._gather_mapped_batch(indices, destination, packed=packed)
 
-    def _gather_mapped_batch(self, indices, destination, *, sorted_unique=False):
+    def _gather_mapped_batch(self, indices, destination, *, sorted_unique=False, packed=False):
+        import numpy as np
+
         start = 0
         for shard in self._shards:
             end = shard["row_end"]
@@ -286,8 +319,13 @@ class ArtifactHostLookupTable:
             if local.size:
                 with self._read(shard, 0, shard["nbytes"]) as view:
                     source = np.frombuffer(view, dtype=np.uint8).reshape(end - start, self._row_bytes)
-                    if sorted_unique:
-                        self._prefetch_shard_rows(shard, local, sorted_rows=True)
+                    if packed:
+                        if not self._ram_lookup and len(local) > 1:
+                            self._prefetch_shard_rows(shard, local)
+                        self._packed_gather.copy(source, local, destination, selected)
+                    elif sorted_unique:
+                        if not self._ram_lookup and len(local) > 1:
+                            self._prefetch_shard_rows(shard, local, sorted_rows=True)
                         self._decode_q8_chunks(source, local, destination[selected], slice(None))
                     elif self._q8_0:
                         self._decode_q8_batch(shard, source, local, destination, selected)
@@ -299,15 +337,19 @@ class ArtifactHostLookupTable:
             start = end
 
     def _decode_q8_batch(self, shard, source, local, destination, selected):
+        import numpy as np
+
         # Sample across tokens and heads before paying for a sort, since a
         # high-cardinality prompt is cheaper to gather directly.
         sample = local[::17]
         if np.unique(sample).size * 3 >= sample.size * 2:
-            self._prefetch_shard_rows(shard, local)
+            if not self._ram_lookup and len(local) > 1:
+                self._prefetch_shard_rows(shard, local)
             self._decode_q8_chunks(source, local, destination, selected)
             return
         unique, inverse = np.unique(local, return_inverse=True)
-        self._prefetch_shard_rows(shard, unique, sorted_rows=True)
+        if not self._ram_lookup and len(unique) > 1:
+            self._prefetch_shard_rows(shard, unique, sorted_rows=True)
         decoded = np.empty((len(unique), destination.shape[1]), dtype=np.uint8)
         self._decode_q8_chunks(source, unique, decoded, slice(None))
         if isinstance(selected, slice):
@@ -384,19 +426,27 @@ class ArtifactHostLookupTable:
                 mapping.madvise(mmap.MADV_WILLNEED, page_start, page_end - page_start)
 
     def _prefetch_locations(self, locations):
-        if not hasattr(mmap, "MADV_WILLNEED"):
+        if self._ram_lookup:
             return
         page_size = mmap.PAGESIZE
         row_bytes = self._row_bytes
+        has_madvise = hasattr(mmap, "MADV_WILLNEED")
         for shard, local in locations:
-            mapped = self._files.get(self._sources[shard["source"]])
+            path = self._sources[shard["source"]]
+            offset = shard["offset"] + local * row_bytes
+            row_file = self._row_files.get(path)
+            if row_file is not None:
+                row_file.advise_willneed(offset, row_bytes)
+                continue
+            if not has_madvise:
+                continue
+            mapped = self._files.get(path)
             if mapped is None:
                 continue
             mapping, _ = mapped
             limit = len(mapping)
             if not hasattr(mapping, "madvise") or limit < (1 << 20):
                 continue
-            offset = shard["offset"] + local * row_bytes
             page_start = (offset // page_size) * page_size
             page_end = min(limit, ((offset + row_bytes + page_size - 1) // page_size) * page_size)
             if page_end > page_start:
@@ -409,13 +459,13 @@ class ArtifactHostLookupTable:
             token, context, eos=self._eos, multipliers=self._multipliers, sizes=self._sizes,
             offsets=self._offsets, heads_per_ngram=self._heads_per_ngram,
         )
-        if not self._q8_0:
+        if not self._q8_0 and self._native_encoding is None:
             return rows, True
         cached = self._cache
         return rows, all(row in cached for row in rows)
 
     def is_cached(self, token, context):
-        if not self._q8_0:
+        if not self._q8_0 and self._native_encoding is None:
             return True
         rows = ngram_rows(
             token, context, eos=self._eos, multipliers=self._multipliers, sizes=self._sizes,
@@ -424,7 +474,20 @@ class ArtifactHostLookupTable:
         cached = self._cache
         return all(row in cached for row in rows)
 
-    def _gather_q8_rows(self, rows, out_bytes, *, prefetched=False):
+    def _decode_native_packed(self, packed, count):
+        dtype = self._descriptor["host_dtype"]
+        if self._native_encoding == "IQ4_NL":
+            return dequantize_iq4_nl_rows(packed, count, dtype)
+        if self._native_encoding == "Q8_0":
+            return dequantize_q8_0_rows(packed, count, dtype)
+        torch = _torch()
+        tensor = torch.frombuffer(bytearray(packed), dtype=torch.uint8).reshape(count, self._row_bytes)
+        decoded = decode_native_rows(tensor, self._native_encoding)
+        if dtype == "bfloat16":
+            return decoded.to(torch.bfloat16).view(torch.uint8).numpy().tobytes()
+        return decoded.numpy().tobytes()
+
+    def _gather_native_rows(self, rows, out_bytes, *, prefetched=False):
         cached = self._cache
         payloads = [cached.get(row) for row in rows]
         missing = dict.fromkeys(row for row, payload in zip(rows, payloads, strict=False) if payload is None)
@@ -432,6 +495,53 @@ class ArtifactHostLookupTable:
         if missing:
             locations = [self._row_location(row) for row in missing]
             if not prefetched and len(locations) > 1:
+                self._prefetch_locations(locations)
+            packed = bytearray(len(missing) * self._row_bytes)
+            for i, (shard, local) in enumerate(locations):
+                start = i * self._row_bytes
+                with self._read(shard, local * self._row_bytes, self._row_bytes) as payload:
+                    packed[start:start + self._row_bytes] = payload
+            decoded = self._decode_native_packed(packed, len(missing))
+            for i, row in enumerate(missing):
+                start = i * stride
+                missing[row] = decoded[start:start + stride]
+            cached.update(missing)
+            while len(cached) > self._CACHE_ROWS:
+                cached.popitem(last=False)
+        for head, (row, payload) in enumerate(zip(rows, payloads, strict=False)):
+            start = head * stride
+            out_bytes[start:start + stride] = missing[row] if payload is None else payload
+
+    def _gather_native_batch(self, indices, destination):
+        if indices.size == 0:
+            return
+        unique, inverse = np.unique(indices, return_inverse=True)
+        locations = [self._row_location(int(row)) for row in unique.tolist()]
+        if len(locations) > 1:
+            self._prefetch_locations(locations)
+        width = destination.shape[1]
+        decoded = np.empty((len(unique), width), dtype=np.uint8)
+        rows_per_chunk = max(1, 256)
+        for chunk_start in range(0, len(locations), rows_per_chunk):
+            chunk_end = min(chunk_start + rows_per_chunk, len(locations))
+            count = chunk_end - chunk_start
+            packed = bytearray(count * self._row_bytes)
+            for i, (shard, local) in enumerate(locations[chunk_start:chunk_end]):
+                pos = i * self._row_bytes
+                with self._read(shard, local * self._row_bytes, self._row_bytes) as payload:
+                    packed[pos:pos + self._row_bytes] = payload
+            chunk_bytes = self._decode_native_packed(packed, count)
+            decoded[chunk_start:chunk_end] = np.frombuffer(chunk_bytes, dtype=np.uint8).reshape(count, width)
+        np.take(decoded, inverse, axis=0, out=destination, mode="clip")
+
+    def _gather_q8_rows(self, rows, out_bytes, *, prefetched=False):
+        cached = self._cache
+        payloads = [cached.get(row) for row in rows]
+        missing = dict.fromkeys(row for row, payload in zip(rows, payloads, strict=False) if payload is None)
+        stride = self._out_row_bytes
+        if missing:
+            locations = [self._row_location(row) for row in missing]
+            if not self._ram_lookup and not prefetched and len(locations) > 1:
                 self._prefetch_locations(locations)
             packed = bytearray(len(missing) * self._row_bytes)
             for i, (shard, local) in enumerate(locations):
@@ -485,6 +595,7 @@ class ArtifactHostLookupTable:
         self._device_table = None
         if "_index_buffers" in self.__dict__:
             self._index_buffers.clear()
+        self._packed_gather.close()
         self._cache.clear()
         self._cached_row.cache_clear()
         for source in self._row_files.values():
@@ -505,6 +616,8 @@ class ArtifactHostTokenEmbedding:
         torch = _torch()
         width = descriptor["host_shape"][1]
         self._q8_0 = descriptor.get("encoding") == "q8_0"
+        self._ram_lookup = self._q8_0 and os.environ.get("FLAGMEGA_PLE_RAM") == "1"
+        self._packed_gather = _PackedRowGather()
         self._host_dtype = descriptor.get("host_dtype", "bfloat16")
         dtype = getattr(torch, self._host_dtype)
         self._row_bytes = width * dtype.itemsize
@@ -515,6 +628,8 @@ class ArtifactHostTokenEmbedding:
         self._mapping = None
         self._q8_view = None
         self._q8_rows = None
+        self._native_dequant = None
+        self._embedding_address = None
         self._cache = OrderedDict()
         self._weight = None
         self._bytes = None
@@ -528,6 +643,8 @@ class ArtifactHostTokenEmbedding:
                     self._mapping = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)
                 if offset + expected_nbytes > len(self._mapping):
                     raise RuntimeContractError(f"Short host token embedding read from {path}.")
+                if self._ram_lookup:
+                    _populate_lookup_mapping(self._mapping)
                 self._q8_view = memoryview(self._mapping)[offset:offset + expected_nbytes]
                 self._q8_rows = np.frombuffer(self._q8_view, dtype=np.uint8).reshape(vocab_size, self._packed_stride)
             else:
@@ -560,6 +677,40 @@ class ArtifactHostTokenEmbedding:
         start = token * self._row_bytes
         out_bytes[:] = self._bytes[start:start + self._row_bytes]
 
+    def bind_native_dequant(self, dequant):
+        self._native_dequant = dequant
+        self._embedding_address = self._q8_rows.ctypes.data
+
+    @property
+    def native_draft_row_table(self):
+        if self._embedding_address is None:
+            return None
+        padding = -1 if self._padding_idx is None else self._padding_idx
+        return self._embedding_address, self._packed_stride // 34, padding
+
+    def gather_anchor_into(self, token, out_bytes):
+        if (self._native_dequant is None or token == self._padding_idx or token in self._cache
+                or len(out_bytes) != self._row_bytes):
+            self.gather_into(token, (), out_bytes)
+            return
+        address = ctypes.addressof(ctypes.c_uint8.from_buffer(out_bytes))
+        self._native_dequant(self._embedding_address + token * self._packed_stride, address,
+                             self._packed_stride // 34)
+        self._cache[token] = bytes(out_bytes)
+        if len(self._cache) > self._CACHE_ROWS:
+            self._cache.popitem(last=False)
+
+    @property
+    def packed_token_bytes(self):
+        return self._packed_stride
+
+    def gather_packed_batch_into(self, tokens, context, output):
+        indices = tokens.to(device="cpu", dtype=_torch().int64).numpy()
+        destination = output.numpy()
+        self._packed_gather.copy(self._q8_rows, indices, destination)
+        if self._padding_idx is not None:
+            destination[indices == self._padding_idx] = 0
+
     def gather_batch_into(self, tokens, context, output):
         torch = _torch()
         if self._q8_0:
@@ -567,6 +718,11 @@ class ArtifactHostTokenEmbedding:
 
             indices = tokens.to(device="cpu", dtype=torch.int64).reshape(-1).numpy()
             destination = output.view(torch.uint8).numpy().reshape(indices.size, self._row_bytes)
+            if indices.size == 1 and destination.flags.c_contiguous:
+                token = int(indices[0])
+                if 0 <= token < self._vocab_size:
+                    self.gather_into(token, context, memoryview(destination).cast("B"))
+                    return
             if indices.size:
                 unique, inverse = np.unique(indices, return_inverse=True)
                 packed = self._q8_rows[unique]
@@ -586,6 +742,7 @@ class ArtifactHostTokenEmbedding:
             output.masked_fill_((tokens == self._padding_idx)[:, None], 0)
 
     def close(self):
+        self._packed_gather.close()
         self._cache.clear()
         self._q8_rows = None
         if self._q8_view is not None:
@@ -603,29 +760,83 @@ class ArtifactHostTokenEmbedding:
 class ExternalHostTokenEmbedding:
     """Decode only the requested Q8_0 rows, using bounded reads from SSD."""
 
+    _CACHE_ROWS = 4096
+
     def __init__(self, path, descriptor):
         self._source = _HostRowFile(path)
         self._descriptor = descriptor
-        dtype = getattr(_torch(), descriptor.get("host_dtype", "bfloat16"))
-        self._zeros = bytes(descriptor["host_shape"][1] * dtype.itemsize)
+        self._host_dtype = descriptor.get("host_dtype", "bfloat16")
+        dtype = getattr(_torch(), self._host_dtype)
+        self._out_row_bytes = descriptor["host_shape"][1] * dtype.itemsize
+        self._zeros = bytes(self._out_row_bytes)
+        self._cache = OrderedDict()
 
     def gather_into(self, token, context, out_bytes):
         descriptor = self._descriptor
         if token == descriptor["padding_idx"]:
             out_bytes[:] = self._zeros
             return
+        cached = self._cache.get(token)
+        if cached is not None:
+            self._cache.move_to_end(token)
+            out_bytes[:] = cached
+            return
         row_bytes = descriptor["row_bytes"]
         relative = token * row_bytes
         if relative < 0 or relative + row_bytes > descriptor["nbytes"]:
             raise RuntimeContractError("Host token embedding index is out of bounds.")
         payload = self._source.read(descriptor["offset"] + relative, row_bytes)
-        out_bytes[:] = dequantize_q8_0_rows(payload, 1, descriptor.get("host_dtype", "bfloat16"))
+        decoded = dequantize_q8_0_rows(payload, 1, self._host_dtype)
+        self._cache[token] = decoded
+        if len(self._cache) > self._CACHE_ROWS:
+            self._cache.popitem(last=False)
+        out_bytes[:] = decoded
 
     def gather_batch_into(self, tokens, context, output):
-        for token, row in zip(tokens.tolist(), output, strict=True):
-            self.gather_into(token, context, memoryview(row.view(_torch().uint8).numpy()).cast("B"))
+        torch = _torch()
+        descriptor = self._descriptor
+        row_bytes = descriptor["row_bytes"]
+        base_offset = descriptor["offset"]
+        nbytes = descriptor["nbytes"]
+        padding_idx = descriptor["padding_idx"]
+        indices = tokens.to(device="cpu", dtype=torch.int64).reshape(-1).numpy()
+        destination = output.view(torch.uint8).numpy().reshape(indices.size, self._out_row_bytes)
+        if indices.size == 0:
+            return
+        unique, inverse = np.unique(indices, return_inverse=True)
+        for token in unique.tolist():
+            if token == padding_idx:
+                continue
+            relative = token * row_bytes
+            if relative < 0 or relative + row_bytes > nbytes:
+                raise RuntimeContractError("Host token embedding index is out of bounds.")
+            self._source.advise_willneed(base_offset + relative, row_bytes)
+        decoded = np.empty((len(unique), self._out_row_bytes), dtype=np.uint8)
+        valid_positions = []
+        packed = bytearray()
+        for pos, token in enumerate(unique.tolist()):
+            if token == padding_idx:
+                decoded[pos] = 0
+                continue
+            cached = self._cache.get(token)
+            if cached is not None:
+                decoded[pos] = np.frombuffer(cached, dtype=np.uint8)
+                continue
+            packed.extend(self._source.read(base_offset + token * row_bytes, row_bytes))
+            valid_positions.append((pos, token))
+        if valid_positions:
+            raw_decoded = dequantize_q8_0_rows(packed, len(valid_positions), self._host_dtype)
+            stride = self._out_row_bytes
+            for idx, (pos, token) in enumerate(valid_positions):
+                row_slice = raw_decoded[idx * stride:(idx + 1) * stride]
+                decoded[pos] = np.frombuffer(row_slice, dtype=np.uint8)
+                self._cache[token] = row_slice
+            while len(self._cache) > self._CACHE_ROWS:
+                self._cache.popitem(last=False)
+        np.take(decoded, inverse, axis=0, out=destination, mode="clip")
 
     def close(self):
+        self._cache.clear()
         self._source.close()
 
 
@@ -654,6 +865,7 @@ class HostStagedDecodeState:
     binding_template: dict = field(default_factory=dict, repr=False)
     reference_values: tuple = field(default=(), repr=False)
     prefill_staging: tuple | None = field(default=None, repr=False)
+    packed_q8_staging: Any = field(default=None, repr=False)
     alternate_staging: tuple | None = field(default=None, repr=False)
     token_states: tuple = ()
     gdn_updates: object = None
@@ -669,11 +881,20 @@ class HostStagedDecodeState:
     vmm_index: object = field(default=None, repr=False)
     vmm_initial_bytes: tuple[int, int] = (0, 0)
     kv_mapped_tokens: int = 0
+    dflash_outputs: tuple = ()
+    history_swapped: bool = False
+    verify_buffers: object = field(default=None, repr=False)
+    verify_transactions: dict = field(default_factory=dict, repr=False)
+    verify_trace: object = field(default=None, repr=False)
 
     def close(self, *, return_page=None) -> None:
         """Release any owned VMM KV buffers and drop tensor references."""
         self.reference_values = ()
         self.binding_template = None
+        self.verify_buffers = None
+        self.verify_transactions.clear()
+        self.verify_trace = None
+        self.dflash_outputs = ()
         self.paged = None
         self.index = None
         if self.vmm_paged is not None:
@@ -685,8 +906,20 @@ class HostStagedDecodeState:
         self.kv_mapped_tokens = 0
 
 
+def bank_graph_split_boundaries(specs):
+    """Yield launch indices that can start a graph without an open fork."""
+    open_forks = 0
+    for index, spec in enumerate(specs):
+        forks = sum(bool(spec.get(key)) for key in ("fork_gather", "fork_shared"))
+        joins = sum(bool(spec.get(key)) for key in ("join_gather", "join_shared"))
+        if not (open_forks or forks or joins):
+            yield index
+        open_forks = max(0, open_forks + forks - joins)
+
+
 class HostStagedDecodeEntry:
     result_kind = "host_staged_logits_token_state"
+    _staging_device: bool = True
 
     def __init__(self, artifact, manifest, ir_module, kernel, **kwargs):
         if not _is_host_staged_decode_entry(ir_module):
@@ -694,6 +927,7 @@ class HostStagedDecodeEntry:
         super().__init__(artifact, manifest, ir_module, kernel, **kwargs)
         self._tables = ()
         self._staged_rows = ()
+        self._native_verify_gather = None
         self._cuda_graphs = OrderedDict()
         self._seen_cuda_graph_keys = OrderedDict()
         self._graph_stream = None
@@ -752,6 +986,8 @@ class HostStagedDecodeEntry:
                     table = ArtifactHostTokenEmbedding(source, embedding, descriptor["vocab_size"],
                                                        pin_memory=self._staging_cuda)
                 self._staged_rows += ((table, {"host_dtype": "bfloat16", **embedding}),)
+                if self._staging_cuda and self.manifest.get("target") == "nvidia-sm120":
+                    self._bind_native_host_rows(table)
         except BaseException:
             self._release_resources()
             raise
@@ -762,7 +998,8 @@ class HostStagedDecodeEntry:
         self._staging_device = device_namespace(torch, self._device) is not None
         self._io_device = torch.device(self._device)
         self._io_contracts = tuple(
-            (name, torch.Tensor, _runtime_tensor_shape(value, name), _torch_dtype(torch, value.dtype))
+            (name, torch.Tensor, (1,) if name == "input_ids" else _runtime_tensor_shape(value, name),
+             _torch_dtype(torch, value.dtype))
             for name, value in (
                 ("input_ids", logical_type(self._parameter_types[0])),
                 ("logits", logical_type(self._output_types[0])),
@@ -777,11 +1014,20 @@ class HostStagedDecodeEntry:
         torch = _torch()
         if shared_state is not None:
             gdn = shared_state.gdn
+            trace = getattr(shared_state, "verify_trace", None)
         else:
             gdn = GatedDeltaNetState(**{
                 name: _allocate_tensor(torch, value, self._device, zero=True)
                 for name, value in self._parameter_types[1].fields
+                if name in ("convolution", "recurrent")
             })
+            trace = None
+            if self.ir_module.metadata.get("speculative_state_abi") == 1:
+                from flagmega.runtime.backends.triton.verify_state_runtime import VerifyTraceArena
+
+                trace_tokens = dict(self._parameter_types[1].fields)["gdn_conv_qkv"].shape[1].fixed_value
+                trace = VerifyTraceArena(device=self._device, ple_output=True, tokens=trace_tokens,
+                                         ple_ring=trace_tokens > 8)
         histories = tuple(logical_type(value) for value in self._parameter_types[5:4 + 2 * len(self._tables):2])
         if self._staging_cuda:
             row_specs = []
@@ -867,6 +1113,8 @@ class HostStagedDecodeEntry:
                 index_state = create_paged_attention_state(self._index_config, device=self._device)
             history_tensors = tuple(_allocate_tensor(torch, value, self._device, zero=True) for value in histories)
             next_history_tensors = tuple(_allocate_tensor(torch, value, self._device) for value in histories)
+        input_ids_type = logical_type(self._parameter_types[0])
+        single_token_entry = input_ids_type.shape[0].value == 1
         state = HostStagedDecodeState(
             gdn, paged_state, index_state,
             history_tensors,
@@ -874,7 +1122,7 @@ class HostStagedDecodeEntry:
             [self._config["eos_token_id"]] * (self._config["ngram_size"] - 1),
             rows=rows, pinned_rows=pinned_rows,
             pinned_bytes=writable_bytes(pinned_rows),
-            graph_input_ids=_allocate_tensor(torch, logical_type(self._parameter_types[0]), self._device),
+            graph_input_ids=_allocate_tensor(torch, input_ids_type, self._device) if single_token_entry else None,
             graph_next_token=_allocate_tensor(torch, logical_type(self._output_types[1]), self._device),
             staging_complete=make_event(torch, self._device) if self._staging_device else None,
             row_slab=device_slab, pinned_row_slab=pinned_slab, slab_rows=rows,
@@ -883,6 +1131,10 @@ class HostStagedDecodeEntry:
                 _runtime_tensor_shape(next_token_type, "next_token"), device="cpu", pin_memory=True,
                 dtype=_torch_dtype(torch, next_token_type.dtype),
             ) if self._staging_cuda and self._expert_bank is not None else None,
+            dflash_outputs=tuple(
+                _allocate_tensor(torch, logical_type(value), self._device) for value in self._output_types[-2:]
+            ) if single_token_entry and "dflash_tap_layers" in self.ir_module.metadata else (),
+            verify_trace=trace,
             alternate_staging=alternate_staging,
             vmm_paged=vmm_paged,
             vmm_index=vmm_index,
@@ -986,12 +1238,16 @@ class HostStagedDecodeEntry:
         self._require_loaded()
         torch = _torch()
         if preserve_graphs:
-            if state.length % 2:
+            if getattr(self, "_staging_device", True) and state.history_swapped:
                 state.history, state.next_history = state.next_history, state.history
+                state.history_swapped = False
         else:
             self._clear_cuda_graphs()
             self._clear_step_graphs()
         self._synchronize_device(torch)
+        if any(host.nbytes > 64 << 20 for host, _, _ in (getattr(state, "prefill_staging", None) or ())):
+            state.prefill_staging = None
+            state.packed_q8_staging = None
         if state.vmm_paged is not None and state.vmm_index is not None:
             tail_borrow = getattr(self, "_tail_borrow", None)
             if state.vmm_paged.has_borrowed_pages or state.vmm_index.has_borrowed_pages:
@@ -1013,6 +1269,9 @@ class HostStagedDecodeEntry:
         for cache in (state.paged, state.index):
             cache.seq_lens.zero_()
             cache.slot_mapping.zero_()
+            if (starts := getattr(cache, "query_start_loc", None)) is not None:
+                starts[:1].zero_()
+                starts[1:].fill_(1)
         for history in state.history:
             history.zero_()
         state.context[:] = [self._config["eos_token_id"]] * (self._config["ngram_size"] - 1)
@@ -1022,13 +1281,14 @@ class HostStagedDecodeEntry:
         if getattr(self, "_staging_cuda", False):
             self._synchronize_device(torch)
 
-    def run_cli_steps(self, step_inputs: Sequence[Any]) -> dict[str, Any]:
+    def run_cli_steps(self, step_inputs: Sequence[Any], *, owner=None) -> dict[str, Any]:
+        owner = self if owner is None else owner
         state = self.create_state()
         try:
             logits, next_token = self.create_outputs()
-            self.prepare(step_inputs[0], state, logits=logits, next_token=next_token)
+            owner.prepare(step_inputs[0], state, logits=logits, next_token=next_token)
             for step_input in step_inputs:
-                self.run_into(logits, next_token, step_input, state)
+                owner.run_into(logits, next_token, step_input, state)
             self._synchronize_device(_torch())
             vmm_paged = getattr(state, "vmm_paged", None)
             vmm_index = getattr(state, "vmm_index", None)
@@ -1132,18 +1392,24 @@ class HostStagedDecodeEntry:
             state.gdn.convolution, state.gdn.recurrent,
             paged.kv_caches, paged.query_start_loc, paged.seq_lens, paged.slot_mapping, paged.block_table,
             index.kv_caches, index.query_start_loc, index.seq_lens, index.slot_mapping, index.block_table,
-            *state.rows,
+            *((state.verify_trace.buffer,) if state.verify_trace is not None else ()), *state.rows,
         )
+
+    @staticmethod
+    def _state_reference_values(state):
+        gdn = {"convolution": state.gdn.convolution, "recurrent": state.gdn.recurrent}
+        index = _paged_state_values(state.index)
+        if state.verify_trace is not None:
+            gdn.update((name, getattr(state.verify_trace, name)) for name in GDN_TRACE_LAYOUT)
+            index.update((name, getattr(state.verify_trace, name)) for name in INDEX_TRACE_LAYOUT)
+        return gdn, _paged_state_values(state.paged), index
 
     def _binding_values(self, input_ids, state, logits, next_token):
         params, outputs = self._function.parameters, self._function.outputs
         reference_values = self._reference_tensors(state)
         if len(reference_values) != len(state.reference_values) or any(
                 a is not b for a, b in zip(reference_values, state.reference_values, strict=True)):
-            references = (
-                {"convolution": state.gdn.convolution, "recurrent": state.gdn.recurrent},
-                _paged_state_values(state.paged), _paged_state_values(state.index),
-            )
+            references = self._state_reference_values(state)
             template = {}
             for i, values in enumerate(references):
                 template.update(_bind_ref_buffers(self._parameter_types[i + 1], params[i + 1][1], values))
@@ -1177,6 +1443,9 @@ class HostStagedDecodeEntry:
             bindings[outputs[last - 1][1][0]] = state.hidden_streams
             if state.dflash_taps is not None:
                 bindings[outputs[-1][1][0]] = state.dflash_taps
+        if state.dflash_outputs:
+            bindings.update((buffers[0], tensor) for (_, buffers), tensor in
+                            zip(outputs[-2:], state.dflash_outputs, strict=True))
         return bindings
 
     def keep_tokens(self, state, count):
@@ -1302,22 +1571,30 @@ class HostStagedDecodeEntry:
             row.view(-1).copy_(values.index_select(0, codes.view(-1).to(torch.int32)))
         return ("device", None)
 
-    def _prefill_arguments(self, runtime, input_ids, rows, logits, next_token, state):
+    def _prefill_arguments(self, runtime, input_ids, rows, logits, next_token, state, *, dflash_outputs=()):
         function = runtime.buffer_plan.function_map[runtime.ir_module.entry]
         params, outputs = function.parameters, function.outputs
-        bindings = {params[0][1][0]: input_ids, outputs[0][1][0]: logits, outputs[1][1][0]: next_token}
-        references = (
-            {"convolution": state.gdn.convolution, "recurrent": state.gdn.recurrent},
-            _paged_state_values(state.paged), _paged_state_values(state.index),
-        )
+        head_outputs = 0 if verify_uses_external_head(runtime.ir_module.metadata) else 2
+        bindings = {params[0][1][0]: input_ids}
+        if head_outputs:
+            bindings.update({outputs[0][1][0]: logits, outputs[1][1][0]: next_token})
+        references = self._state_reference_values(state)
         for index, values in enumerate(references):
-            for node, buffers in (params[index + 1], outputs[index + 2]):
+            for node, buffers in (params[index + 1], outputs[index + head_outputs]):
                 bindings.update(_bind_ref_buffers(runtime.ir_module.node_map[node].type, buffers, values))
         for row, (_, descriptor) in zip(rows, self._staged_rows, strict=True):
             bindings[params[descriptor["rows_parameter_index"]][1][0]] = row
+        next_history = (state.verify_trace.ple_output,) if is_transactional_verify(
+            runtime.ir_module.metadata,
+        ) else state.next_history
         for index, (_, descriptor) in enumerate(self._tables):
             bindings[params[descriptor["history_parameter_index"]][1][0]] = state.history[index]
-            bindings[outputs[descriptor["next_history_output_index"]][1][0]] = state.next_history[index]
+            output_index = descriptor["next_history_output_index"] - (2 - head_outputs)
+            bindings[outputs[output_index][1][0]] = next_history[index]
+        if dflash_outputs:
+            count = 1 if runtime.ir_module.metadata.get("prefill_taps_only") is True else 2
+            bindings.update((buffers[0], tensor) for (_, buffers), tensor in
+                            zip(outputs[-count:], dflash_outputs, strict=True))
         return runtime._external_values(bindings)
 
     def _prefill_layout(self, size):
@@ -1334,12 +1611,15 @@ class HostStagedDecodeEntry:
             views.append((start, extent, dtype, shape))
         return views, extent
 
-    def _ensure_prefill_staging(self, state, capacity, *, slots=2, device_slab=None):
+    def _ensure_prefill_staging(self, state, capacity, *, slots=2, device_slab=None, shared_device=False,
+                               extent=None):
         torch = _torch()
-        _, extent = self._prefill_layout(capacity)
+        if extent is None:
+            _, extent = self._prefill_layout(capacity)
         aligned = -(-extent // 256) * 256
         if device_slab is not None:
-            if device_slab.numel() < slots * aligned:
+            packed_bytes = self._packed_prefill_staging_nbytes(capacity)
+            if device_slab.numel() < slots * aligned + packed_bytes:
                 raise RuntimeContractError("Borrowed prefill staging slab is smaller than required capacity.")
             existing = state.prefill_staging
             if existing is None or len(existing) != slots or existing[0][0].numel() < extent:
@@ -1356,38 +1636,228 @@ class HostStagedDecodeEntry:
                 (host, device_slab.narrow(0, slot * aligned, extent), event)
                 for slot, (host, event) in enumerate(hosts_events)
             )
+            if packed_bytes:
+                state.packed_q8_staging = device_slab.narrow(0, slots * aligned, packed_bytes)
             return state.prefill_staging
         if state.prefill_staging is None or state.prefill_staging[0][0].numel() < extent:
             buffers = []
             for _ in range(slots):
                 host = torch.empty(extent, dtype=torch.uint8, device="cpu", pin_memory=self._staging_cuda)
-                device = torch.empty_like(host, device=self._device) if self._staging_device else host
+                if shared_device and buffers:
+                    device = buffers[0][1]
+                else:
+                    device = torch.empty_like(host, device=self._device) if self._staging_device else host
                 event = make_event(torch, self._device) if self._staging_device else None
                 buffers.append((host, device, event))
             state.prefill_staging = tuple(buffers)
         return state.prefill_staging
 
+    def _packed_prefill_staging_nbytes(self, capacity):
+        if not self._staging_cuda or self.manifest.get("target") != "nvidia-sm120":
+            return 0
+        return packed_prefill_staging_nbytes(self.manifest.get("host_staging") or {}, capacity)
+
+    def _prefill_packed_q8(self, descriptor, size):
+        return (size >= 2 and self._staging_cuda and self.manifest.get("target") == "nvidia-sm120"
+                and descriptor.get("encoding") == "q8_0" and descriptor["host_dtype"] == "bfloat16")
+
     def _prefill_rows_host(self, tokens, context, state, capacity, slot=0):
         host, _, event = self._ensure_prefill_staging(state, capacity)[slot]
         if event is not None:
             event.synchronize()
-        views, extent = self._prefill_layout(tokens.numel())
-        host_views = tuple(host[start:end].view(dtype).view(shape) for start, end, dtype, shape in views)
-        host_views[0].copy_(tokens)
-        for (table, _), output in zip(self._staged_rows, host_views[1:], strict=True):
-            table.gather_batch_into(tokens, context, output)
+        views, extent = self._gather_prefill_rows(tokens, context, host)
         return views, extent, slot
 
-    def _prefill_rows_commit(self, views, extent, state, slot=0):
+    def _gather_prefill_rows(self, tokens, context, host, *, layout=None):
+        size = tokens.numel()
+        views, extent = self._prefill_layout(size) if layout is None else layout
+        start, end, dtype, shape = views[0]
+        host[start:end].view(dtype).view(shape).copy_(tokens)
+        for (table, descriptor), (start, end, dtype, shape) in zip(self._staged_rows, views[1:], strict=True):
+            if self._prefill_packed_q8(descriptor, size):
+                stride = table.packed_token_bytes
+                raw = host[start:start + size * stride].view(size, stride)
+                table.gather_packed_batch_into(tokens, context, raw)
+            else:
+                table.gather_batch_into(tokens, context, host[start:end].view(dtype).view(shape))
+        return views, extent
+
+    def _prefill_rows_commit(self, views, extent, state, slot=0, *, host_source=None):
         host, device, event = state.prefill_staging[slot]
+        source = host if host_source is None else host_source
         device_views = tuple(device[start:end].view(dtype).view(shape) for start, end, dtype, shape in views)
-        if event is not None:
-            device[:extent].copy_(host[:extent], non_blocking=True)
-            event.record()
         ids, *rows = device_views
+        if event is not None:
+            packed = tuple(self._prefill_packed_q8(descriptor, ids.numel()) for _, descriptor in self._staged_rows)
+            try:
+                if any(packed):
+                    staging = getattr(state, "packed_q8_staging", None)
+                    nbytes = self._packed_prefill_staging_nbytes(ids.numel())
+                    if staging is None or staging.numel() < nbytes:
+                        staging = state.packed_q8_staging = device.new_empty(nbytes)
+                    self._commit_packed_prefill_rows(source, device, views, ids, rows, packed, staging)
+                else:
+                    device[:extent].copy_(source[:extent], non_blocking=True)
+            finally:
+                if host_source is None:
+                    event.record()
+        elif host_source is not None:
+            device[:extent].copy_(source[:extent])
         return ids, rows
 
-    def _prefill_rows(self, tokens, context, state, capacity):
+    def _commit_packed_prefill_rows(self, host, device, views, ids, rows, packed, staging):
+        from flagmega.runtime.backends.triton.q8_dequant_runtime import q8_0_rows_to_bf16
+
+        end_ids = views[0][1]
+        device[:end_ids].copy_(host[:end_ids], non_blocking=True)
+        for (table, _), view, output, raw in zip(self._staged_rows, views[1:], rows, packed, strict=True):
+            start, end, _, _ = view
+            if raw:
+                stride = table.packed_token_bytes
+                source = host[start:start + ids.numel() * stride].view(ids.numel(), stride)
+                chunk_rows = staging.numel() // stride
+                if chunk_rows == 0:
+                    raise RuntimeContractError("Packed prefill staging cannot hold one row.")
+                for begin in range(0, ids.numel(), chunk_rows):
+                    chunk = source[begin:begin + chunk_rows]
+                    staged = staging[:chunk.numel()].view_as(chunk)
+                    staged.copy_(chunk, non_blocking=True)
+                    q8_0_rows_to_bf16(staged, output[begin:begin + chunk_rows])
+            else:
+                device[start:end].copy_(host[start:end], non_blocking=True)
+
+    def _create_packed_verify_rows(self, size):
+        packed_sizes = (0, *(table.packed_token_bytes * size if self._prefill_packed_q8(descriptor, size) else 0
+                             for table, descriptor in self._staged_rows))
+        if not any(packed_sizes):
+            return None
+
+        from flagmega.runtime.backends.triton.q8_dequant_runtime import q8_0_rows_to_bf16
+
+        torch = _torch()
+        views, _ = self._prefill_layout(size)
+        # Keep the upload's IDs and raw rows aligned and the packed tables contiguous.
+        extent = 0
+        layout = list(views)
+        for index, ((start, end, dtype, shape), packed_size) in enumerate(zip(views, packed_sizes, strict=True)):
+            if not packed_size:
+                extent = -(-extent // 256) * 256
+                layout[index] = extent, extent + end - start, dtype, shape
+                extent += end - start
+        packed_start = -(-extent // 256) * 256
+        extent = packed_start
+        for index, packed_size in enumerate(packed_sizes):
+            if packed_size:
+                _, _, dtype, shape = layout[index]
+                layout[index] = extent, extent + packed_size, dtype, shape
+                extent += packed_size
+
+        upload = torch.empty(extent, dtype=torch.uint8, device=self._device)
+        decoded = torch.empty(sum(packed_sizes) // 34 * 32, dtype=torch.bfloat16, device=self._device)
+        outputs = []
+        decoded_start = 0
+        for (start, end, dtype, shape), packed_size in zip(layout, packed_sizes, strict=True):
+            if packed_size:
+                decoded_end = decoded_start + prod(shape)
+                outputs.append(decoded[decoded_start:decoded_end].view(shape))
+                decoded_start = decoded_end
+            else:
+                outputs.append(upload[start:end].view(dtype).view(shape))
+        hosts = tuple(
+            (torch.empty(extent, dtype=torch.uint8, device="cpu", pin_memory=True), make_event(torch, self._device))
+            for _ in range(2)
+        )
+        ids, *rows = outputs
+        packed = upload[packed_start:]
+        return _PackedVerifyRows((tuple(layout), extent), hosts, upload, packed, decoded, ids,
+                                 tuple(rows), (packed, decoded), partial(q8_0_rows_to_bf16, packed, decoded))
+
+    def _bind_native_host_rows(self, embedding):
+        if not embedding._q8_0 or embedding._host_dtype != "bfloat16":
+            return
+        from flagmega.runtime.backends.triton.cpu_nvfp4_experts import load_dflash_cuda_submit, load_host_row_kernels
+
+        source = self.manifest.get("host_kernels", {}).get("nvfp4_experts")
+        source_path = resolve_artifact_path(self.artifact, source) if source is not None else None
+        native = load_host_row_kernels(source_path)
+        if native is None:
+            return
+        embedding.bind_native_dequant(native.dequant_q8_0_row_to_bf16)
+        if len(self._tables) == 1:
+            ple, descriptor = self._tables[0]
+            if self._prefill_packed_q8(descriptor, 2):
+                cuda_submit = load_dflash_cuda_submit(source_path)
+                submit = None if cuda_submit is None else cuda_submit.dflash_verify_submit
+                submit_chain = getattr(cuda_submit, "dflash_verify_submit_chain", None)
+                self._native_verify_gather = _NativeVerifyRowGather.bind(
+                    native.gather_verify_packed_rows, ple, embedding, submit, submit_chain,
+                )
+
+    def _upload_packed_verify_rows(self, tokens, context, staging, slot, transaction):
+        host, event = staging.hosts[slot]
+        reuse = event.query()
+        source = host if reuse else _torch().empty_like(host, pin_memory=True)
+        gather = self._native_verify_gather
+        ready = event.cuda_event if reuse else None
+        if ready:
+            stream = _torch()._C._cuda_getCurrentRawStream(staging.upload.get_device())
+            graph = transaction.cached_graph("packed_q8", staging.decode_bindings, stream)
+            if (graph is not None and gather is not None
+                    and gather.copy_and_launch(tokens, context, host, staging, ready, stream, graph)):
+                return staging.ids, staging.rows
+        if gather is None or not gather.copy(tokens, context, source, staging.layout):
+            self._gather_prefill_rows(tokens, context, source, layout=staging.layout)
+        if ready:
+            driver = cuda_async_submit()
+            driver.check(driver.cuMemcpyHtoDAsync_v2(
+                staging.upload.data_ptr(), source.data_ptr(), source.nbytes, stream,
+            ))
+            driver.check(driver.cuEventRecord(ready, stream))
+        else:
+            staging.upload.copy_(source, non_blocking=True)
+            if reuse:
+                event.record()
+        transaction.replay(
+            "packed_q8", staging.decode_bindings,
+            staging.unpack, stable_bindings=True,
+        )
+        return staging.ids, staging.rows
+
+    def _verify_rows_commit(self, views, state, slot, source):
+        host, device, event = state.prefill_staging[slot]
+        binding = state.unpacked_verify_rows
+        if binding is None or device is not binding[0]:
+            ids, *rows = (device[start:end].view(dtype).view(shape) for start, end, dtype, shape in views)
+            binding = state.unpacked_verify_rows = device, ids, tuple(rows)
+        if source is not device:
+            device[:views[-1][1]].copy_(source[:views[-1][1]], non_blocking=self._staging_device)
+        if source is host and event is not None:
+            event.record()
+        return binding[1], binding[2]
+
+    def _prefill_rows(self, tokens, context, state, capacity, *, fresh_host=False, host_slot=None):
+        if host_slot is not None:
+            if state.packed_verify_rows is None:
+                state.packed_verify_rows = self._create_packed_verify_rows(tokens.numel())
+            if state.packed_verify_rows is not None:
+                return self._upload_packed_verify_rows(tokens, context, state.packed_verify_rows, host_slot, state)
+            # Keep one set of device pointers for replay and alternate the pinned DMA sources.
+            layout = self._prefill_layout(tokens.numel())
+            capacity_extent = layout[1] if tokens.numel() == capacity else None
+            host, _, event = self._ensure_prefill_staging(
+                state, capacity, shared_device=True, extent=capacity_extent,
+            )[host_slot]
+            if event is not None and not event.query():
+                # The caching pinned allocator retains this overflow buffer until its DMA completes.
+                host = _torch().empty_like(host, pin_memory=self._staging_cuda)
+            views, _ = self._gather_prefill_rows(tokens, context, host, layout=layout)
+            return self._verify_rows_commit(views, state, host_slot, host)
+        if fresh_host:
+            host, _, _ = self._ensure_prefill_staging(state, capacity, shared_device=True)[0]
+            # The caching pinned allocator retains the upload source until DMA is done.
+            source = _torch().empty_like(host, pin_memory=self._staging_cuda)
+            views, extent = self._gather_prefill_rows(tokens, context, source)
+            return self._prefill_rows_commit(views, extent, state, host_source=source)
         views, extent, slot = self._prefill_rows_host(tokens, context, state, capacity, slot=0)
         return self._prefill_rows_commit(views, extent, state, slot=slot)
 
@@ -1420,7 +1890,7 @@ class HostStagedDecodeEntry:
     def _copy_rows(self, state, staging):
         if isinstance(staging[0], str):
             return
-        if self._staging_device:
+        if getattr(self, "_staging_device", True):
             pinned_rows, complete = staging
             try:
                 if (self._staging_cuda and pinned_rows is state.pinned_rows and state.rows is state.slab_rows
@@ -1519,17 +1989,13 @@ class HostStagedDecodeEntry:
             if node.op not in ("tir.buffer_view", "distributed.sharded_view")
             and any(inp in out_aliases for inp in node.inputs)
         }
-        defer_forks = 0
+        boundaries = set(bank_graph_split_boundaries(specs))
         for idx in range(first_idx + 1, len(specs)):
             sp = specs[idx]
             if any(call in consumer_calls or call in slow_calls for call in sp.get("calls", ())):
-                if defer_forks == 0 and not sp.get("fork_gather") and not sp.get("join_gather") and idx > first_idx + 1:
+                if idx in boundaries and idx > first_idx + 1:
                     return idx
                 return None
-            if sp.get("fork_gather"):
-                defer_forks += 1
-            if sp.get("join_gather"):
-                defer_forks = max(0, defer_forks - 1)
         return None
 
     def _compute_ple_split_index(self):
@@ -1572,15 +2038,11 @@ class HostStagedDecodeEntry:
         specs = self.codegen.get("kernels") or ()
         if not slow_calls or len(specs) != len(self._prepared):
             return
-        open_forks = 0
+        boundaries = set(bank_graph_split_boundaries(specs))
         first_idx = None
         for idx, spec in enumerate(specs):
-            if spec.get("fork_gather"):
-                open_forks += 1
-            if spec.get("join_gather"):
-                open_forks = max(0, open_forks - 1)
             if any(call in slow_calls for call in spec.get("calls", ())):
-                if idx > 0 and open_forks == 0 and not spec.get("fork_gather") and not spec.get("join_gather"):
+                if idx > 0 and idx in boundaries:
                     first_idx = idx
                 break
         if first_idx is None:
@@ -1819,7 +2281,12 @@ class HostStagedDecodeEntry:
                             inner._scratch_stream = None
                 self._copy_rows(state, staging)
                 self._launch_bound_eager(self._binding_values(input_ids, state, logits, next_token))
-        state.history, state.next_history = state.next_history, state.history
+        if getattr(self, "_staging_device", True):
+            state.history, state.next_history = state.next_history, state.history
+            state.history_swapped = not getattr(state, "history_swapped", False)
+        else:
+            for dst, src in zip(state.history, state.next_history, strict=True):
+                dst.copy_(src)
         tokens = token if isinstance(token, list) else [token]
         state.step_context = (list(state.context), tokens)
         for value in tokens:

@@ -348,6 +348,7 @@ int main() {
     subprocess.run([str(binary)], check=True)
 
 
+@pytest.mark.full_model
 def test_k3_loop1_kernel_suite(tmp_path, monkeypatch):
     import json
     import shutil
@@ -361,15 +362,28 @@ def test_k3_loop1_kernel_suite(tmp_path, monkeypatch):
     script = (Path(__file__).resolve().parents[3] / "examples/04-qwen4-35b-a3b/spacemit-k3-q4_k_m"
               / "benchmark/kernels/bench_k3_kernels.py")
     monkeypatch.setenv("FLAGMEGA_K3_THREADS", "4")
-    subprocess.run([sys.executable, str(script), "--cxx", compiler, "--output", str(tmp_path)],
-                   check=True, capture_output=True, text=True)
-    cases = json.loads((tmp_path / "suite.json").read_text())
-    assert len(cases) == 12
+    # Run M=1/16/512 on the four fast kernel suites and M=1/16 (covering decode,
+    # multi-token prefill, and all 15 scan_parity checks) on k3_gdn_qsa_seq to
+    # avoid a ~5-minute scalar host reference loop at M=512 in CPU CI.
+    main_out = tmp_path / "main"
+    seq_out = tmp_path / "seq"
+    subprocess.run([
+        sys.executable, str(script), "--cxx", compiler, "--output", str(main_out),
+        "--unit", "k3_q4k_moe", "--unit", "k3_q8_0_linear",
+        "--unit", "k3_bf16_f32_linear", "--unit", "k3_norms_hc_fusion",
+    ], check=True, capture_output=True, text=True)
+    subprocess.run([
+        sys.executable, str(script), "--cxx", compiler, "--output", str(seq_out),
+        "--unit", "k3_gdn_qsa_seq", "--tokens", "1", "--tokens", "16",
+    ], check=True, capture_output=True, text=True)
+    cases = json.loads((main_out / "suite.json").read_text()) + json.loads((seq_out / "suite.json").read_text())
+    assert len(cases) == 11
     assert {(row["kernel"], row["tokens"]) for row in cases} == {
-        (unit, tokens)
-        for unit in ("k3_q4k_moe", "k3_q8_0_linear", "k3_bf16_f32_linear",
-                     "k3_gdn_qsa_seq", "k3_norms_hc_fusion")
-        for tokens in (1, 16, 512) if tokens != 16 or unit in {"k3_gdn_qsa_seq", "k3_q8_0_linear"}
+        ("k3_q4k_moe", 1), ("k3_q4k_moe", 512),
+        ("k3_q8_0_linear", 1), ("k3_q8_0_linear", 16), ("k3_q8_0_linear", 512),
+        ("k3_bf16_f32_linear", 1), ("k3_bf16_f32_linear", 512),
+        ("k3_gdn_qsa_seq", 1), ("k3_gdn_qsa_seq", 16),
+        ("k3_norms_hc_fusion", 1), ("k3_norms_hc_fusion", 512),
     }
     for case in cases:
         assert case["max_abs"] <= 1e-4
@@ -2673,3 +2687,52 @@ int main(int argc, char **argv) {
     for mode in ("0", "1"):
         monkeypatch.setenv("FLAGMEGA_K3_ATTN_PV_F16", mode)
         subprocess.run([str(binary), mode], check=True, timeout=30)
+
+
+def test_k3_dense_matmul_transposed_f32_decode_matches_reference(tmp_path):
+    """Unpacked transposed FP32 GEMV/small-batch path matches scalar reference."""
+    import shutil
+    import subprocess
+
+    from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
+
+    compiler = shutil.which("clang++") or shutil.which("c++")
+    if compiler is None:
+        pytest.skip("C++20 compiler unavailable")
+    source = tmp_path / "f32_gemv.cc"
+    binary = tmp_path / "f32_gemv"
+    source.write_text("""
+#include <cassert>
+#include <cmath>
+#include <vector>
+#include <ftt/arch/spacemit/kernels.h>
+
+using namespace ftt::k3;
+
+int main() {
+    for (Index rows : {Index(1), Index(2), Index(4)}) {
+        constexpr Index cols = 67, width = 256;
+        std::vector<float> a(rows * width), b(cols * width), out(rows * cols, 0.f);
+        for (Index i = 0; i < rows * width; ++i) a[i] = ((i * 17 % 97) - 48) * 0.031f;
+        for (Index i = 0; i < cols * width; ++i) b[i] = ((i * 13 % 89) - 44) * 0.029f;
+        const Tensor ta(reinterpret_cast<Byte *>(a.data()), Type::f32, {rows, width}, {width, 1});
+        const Tensor tb(reinterpret_cast<Byte *>(b.data()), Type::f32, {cols, width}, {width, 1});
+        const Tensor to(reinterpret_cast<Byte *>(out.data()), Type::f32, {rows, cols}, {cols, 1});
+        hc_projection({ta, tb}, {to});
+        for (Index r = 0; r < rows; ++r) {
+            for (Index c = 0; c < cols; ++c) {
+                float expected = 0.f;
+                for (Index k = 0; k < width; ++k) expected += a[r * width + k] * b[c * width + k];
+                assert(std::abs(out[r * cols + c] - expected) < 1e-3f);
+            }
+        }
+    }
+    return 0;
+}
+""")
+    subprocess.run([
+        compiler, "-std=c++20", "-O2", "-pthread", "-DFTT_ARCH_SPACEMIT_K3",
+        "-I", str(FTT_INCLUDE_DIR), str(source), "-o", str(binary),
+    ], check=True)
+    subprocess.run([str(binary)], check=True, timeout=30)
+

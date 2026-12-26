@@ -946,7 +946,7 @@ def add_serve_subparser(subparsers: Any) -> argparse.ArgumentParser:
     serve.add_argument(
         "--hardware", default="auto",
         help="Exact hardware card model (auto, nvidia-rtx5060ti, nvidia-rtx5090, nvidia-h800-sxm, "
-        "amd-r9700, amd-w7900, ascend-910b-24aic, iluvatar-bi-v150, ...)",
+        "amd-r9700, amd-w7900, ascend-910b-24aic, iluvatar-mr100, ...)",
     )
     serve.add_argument("--device", default="auto", help="Execution device (auto, cuda:0, npu:0, cpu)")
     serve.add_argument(
@@ -1094,19 +1094,19 @@ def run_serve_command(
                     progress=progress_fn,
                 )
             default_model = record.name
-            if args.preload:
-                print(f"[flagmega serve] loading {record.name} on {profile.device}...", file=sys.stderr, flush=True)
-                manager.ensure_loaded(record.name)
 
         server = OllamaServer((args.host, int(args.port)), manager, default_model=default_model)
-        host, port = server.server_address[:2]
-        print(
-            f"FlagMega Ollama-compatible server listening on http://{host}:{port} "
-            f"(hardware={profile.hardware}, target={profile.target}, device={profile.device})",
-            file=sys.stderr,
-            flush=True,
-        )
         try:
+            if args.preload and default_model is not None:
+                print(f"[flagmega serve] loading {default_model} on {profile.device}...", file=sys.stderr, flush=True)
+                manager.ensure_loaded(default_model)
+            host, port = server.server_address[:2]
+            print(
+                f"FlagMega Ollama-compatible server listening on http://{host}:{port} "
+                f"(hardware={profile.hardware}, target={profile.target}, device={profile.device})",
+                file=sys.stderr,
+                flush=True,
+            )
             server.serve_forever()
         except KeyboardInterrupt:
             pass

@@ -11,6 +11,7 @@ from flagmega.codegen.triton.candidates.core import (
     _proposal,
     propose_ragged,
 )
+from flagmega.codegen.triton.layout.single_owner import corex_g32_diagnostic, corex_gdn_recipe
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, Node, RefType, TensorType, VectorType
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, ExecutionMeshKind, effective_execution_mesh
@@ -32,12 +33,20 @@ class GdnCandidateProvider:
             "nn.gdn_recurrent_core": "gdn_recurrent",
         }[node.op]
         state_type = context.module.node_map[node.inputs[1 if family == "gdn_convolution" else 0]].type
+        if corex_g32_diagnostic(context) and len(node.inputs) == (3 if family == "gdn_convolution" else 9):
+            impl = context.implementation_model.implementation(f"tir.{family}.corex_tiles")
+            recipe = corex_gdn_recipe(family, node.type.fields[0], state_type, node.attrs)
+            if impl is not None and recipe is not None:
+                return _proposal((context.configure_implementation(
+                    impl, semantic_parameters={"task_mapping": recipe.to_data()},
+                ),))
         ragged = is_ragged_gdn_type(state_type)
         singleton = is_singleton_ragged_gdn(state_type, tensor_of(node.type.fields[0]).shape[0])
         if effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic():
             prefill = context.implementations(family, node=node, mode="prefill")
             prefill = tuple(impl for impl in prefill
                             if impl.variant != "sm120_token_scan" or _supports_fp32_scan(node, context.module))
+            prefill = _verify_prefill_candidates(node, context, family, prefill)
             if prefill and (work := prefill[0].prefill_task_work(node, context.module)):
                 return _propose_sm120_prefill(node, context, family, prefill, work)
         if ragged and (not singleton or len(node.inputs) in (4, 10)
@@ -55,8 +64,16 @@ class GdnCandidateProvider:
                 raise CodegenError("Whole-head GDN CTAs require the strict SM120 decode-one recurrence ABI.",
                                    node_id=node.id)
             return _proposal((context.configure_implementation(implementation),))
+        return self._persistent_candidates(node, context, family, ragged)
+
+    @staticmethod
+    def _persistent_candidates(node, context, family, ragged):
+        from . import gdn_head_cta
+
         candidates = []
         for implementation in context.implementations(family, node=node):
+            if implementation.parameters.get("corex_gdn_tiles"):
+                continue
             if ragged and (implementation.variant != "persistent" or implementation.contract.get("scalar_head_gates")):
                 continue
             if implementation.contract.get("mode") == "prefill":
@@ -86,6 +103,17 @@ class GdnCandidateProvider:
         return _proposal(candidates, default)
 
 
+def _verify_prefill_candidates(node, context, family, prefill):
+    from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
+
+    if family != "gdn_recurrent" or not is_transactional_verify(context.module.metadata):
+        return prefill
+    candidates = tuple(impl for impl in prefill if impl.variant == "sm120_token_scan")
+    if not candidates:
+        raise CodegenError("The transactional GDN path requires the FP32 token scan.", node_id=node.id)
+    return candidates
+
+
 def _supports_fp32_scan(node, module):
     if len(node.inputs) != 9 or node.attrs.get("round_core") or node.attrs.get("round_normalized_qk"):
         return False
@@ -93,19 +121,32 @@ def _supports_fp32_scan(node, module):
 
 
 def _propose_sm120_prefill(node, context, family, implementations, work):
-    if family != "gdn_recurrent":
-        return propose_ragged(node, context, family, work[0], tile=work[1], implementations=implementations)
     from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+    from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
     from flagmega.ir.types.dim_expr import ceil_div
 
     tokens = tensor_of(node.type.fields[0]).shape[0]
+    if family != "gdn_recurrent":
+        parameters = {}
+        tasks = work[0]
+        if not is_transactional_verify(context.module.metadata):
+            if not tokens.is_fixed and tokens.maximum >= 8192:
+                parameters["conv_inplace"] = True
+            else:
+                parameters["conv_parallel_rows"] = 32
+                tasks *= ceil_div(tokens, parameters["conv_parallel_rows"])
+        return propose_ragged(
+            node, context, family, tasks, tile=work[1], implementations=implementations,
+            semantic_parameters=parameters,
+        )
     mapping = {"task_mapping": TaskLaunchRecipe(work[0], work[1], "ordinary").to_data()}
     chunk_recipe = TaskLaunchRecipe(ceil_div(tokens, 32) * 32, 1, "ordinary")
+    wy = {"wy_chunk_recipe": chunk_recipe.to_data(), "wy_shared_qk": True}
+    if (not tokens.is_fixed and tokens.maximum >= 8192
+            and not is_transactional_verify(context.module.metadata)):
+        wy.update(wy_subchunk_tokens=1024, wy_rows=tokens.to_data(), wy_dedup_prepare=True)
     return _proposal(tuple(context.configure_implementation(
-        impl, semantic_parameters={
-            **mapping,
-            **({"wy_chunk_recipe": chunk_recipe.to_data()} if impl.variant == "sm120_chunked_wy" else {}),
-        },
+        impl, semantic_parameters=mapping | (wy if impl.variant == "sm120_chunked_wy" else {}),
     ) for impl in implementations))
 
 

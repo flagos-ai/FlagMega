@@ -128,6 +128,15 @@ branch-per-variant layout:
       "revision": "qualcomm-x2-elite-extreme-q4_k_m",
       "min_vram_gb": 48,
       "backend": "hexagon-ggml"
+    },
+    {
+      "id": "spacemit-k3-q4-k-m",
+      "hardware": ["spacemit-k3"],
+      "target": "spacemit-k3",
+      "quantization": "q4_k_m",
+      "revision": "spacemit-k3-q4-k-m",
+      "min_vram_gb": 32,
+      "backend": "cpp"
     }
   ]
 }
@@ -158,6 +167,11 @@ flagmega artifact publish /path/to/compiled-artifact \
   --checkpoint /path/to/tokenizer-checkpoint \
   --private
 ```
+
+Publication checks declared quantization against `--quantization` before staging
+the export. The MR100 G32 example uses W4A16 weights, including when its routed
+outputs use BF16. Publish the default direct-cubin bundle through the serving
+export. The optional MMA libraries are local to the example.
 
 For AMD Ryzen AI Max+ 395 (`amd-gfx1151`, C++ HIP backend), deduplicate fixed-token prefill
 chunks with the decode program into one multi-program `flagmega.serve-artifact/v1` bundle
@@ -195,6 +209,23 @@ flagmega artifact publish /path/to/hexagon-serve-artifact \
   --quantization q4_k_m \
   --branch qualcomm-x2-elite-extreme-q4_k_m \
   --min-vram-gb 48
+```
+
+For SpacemiT K3 (`spacemit-k3`, native RISC-V C++/FTT backend with 64K context over
+4 KiB-aligned `assets/rdata.bin` and NVMe-staged `assets/host_tables/*.bin`), export and
+publish the dual-bucket `flagmega.serve-artifact/v1` bundle directly to `spacemit-k3-q4-k-m`,
+then serve on the board with zero extra flags:
+
+```sh
+flagmega artifact publish /path/to/k3-compiled-artifact \
+  --repo FlagRelease/Qwen4-35B-A3B-FlagMega \
+  --hardware spacemit-k3 \
+  --quantization q4_k_m \
+  --device cpu \
+  --min-vram-gb 32
+
+# On SpacemiT K3:
+flagmega serve FlagRelease/Qwen4-35B-A3B-FlagMega
 ```
 
 ## Interactive chat CLI

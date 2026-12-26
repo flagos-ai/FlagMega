@@ -58,7 +58,8 @@ def test_detect_nvidia_rtx5060ti_and_h800():
     assert h800.device == "cuda:1"
 
 
-def test_detect_amd_rocm_iluvatar_ascend_and_cpu():
+def test_detect_amd_rocm_iluvatar_ascend_and_cpu(monkeypatch):
+    monkeypatch.setattr("flagmega.serving.hardware.platform.machine", lambda: "x86_64")
     torch_amd = _fake_cuda_torch(
         name="AMD Radeon AI PRO R9700", major=12, minor=0, sm_count=64, hip="6.4.0", gcn_arch="gfx1201:sramecc+:xnack-"
     )
@@ -220,3 +221,18 @@ def test_qualcomm_x2_elite_extreme_resolution_and_matching():
     ]
     assert select_matching_variant(variants, x2ee_profile)["id"] == "qualcomm-x2-elite-extreme-q4_k_m"
     assert select_matching_variant(variants, x2ee_profile, variant_hint="q4_k_m")["id"] == "qualcomm-x2-elite-extreme-q4_k_m"
+
+
+@pytest.mark.parametrize("name", ["Iluvatar MR-V100", "MR100", "Iluvatar MR100"])
+def test_corex_mr100_card_selection(name):
+    torch = _fake_cuda_torch(name=name, major=7, minor=1, sm_count=16, corex=True)
+    profile = detect_hardware(torch_module=torch)
+    assert profile.hardware == "iluvatar-mr100"
+    assert profile.target == "iluvatar-mr100"
+    assert profile.arch == "ivcore11"
+    assert "iluvatar-bi-v150" not in profile.match_keys()
+    assert resolve_hardware(hardware=name).hardware == profile.hardware
+    variant = {"id": "mr100-w4a16", "hardware": ["iluvatar-mr100"], "target": "iluvatar-mr100"}
+    assert select_matching_variant([variant], profile) == variant
+    with pytest.raises(ArtifactError):
+        select_matching_variant([variant], resolve_hardware(hardware="bi-v150"))

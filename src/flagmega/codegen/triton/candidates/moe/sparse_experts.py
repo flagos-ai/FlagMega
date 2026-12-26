@@ -4,15 +4,33 @@
 
 from itertools import product
 
+from flagmega.abi.programs import g32_decode
+from flagmega.abi.programs.routed_experts import (
+    COMPACT_GATHER_CTAS,
+    COMPACT_PAIRED_GATE_MAXNREG,
+    COMPACT_PAIRED_GATE_SCHEDULE,
+    COMPACT_PIPELINED_DOWN_SCHEDULE,
+    GROUPED_FAMILY,
+)
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 from flagmega.codegen.triton.candidates.matmul.dense_matmul import _supports_reduction_order
+from flagmega.codegen.triton.layout.single_owner import corex_g32_diagnostic
 from flagmega.codegen.triton.renderers.moe.cooperative_geometry import cooperative_gate_geometry
 from flagmega.codegen.triton.renderers.moe.mma import supports_block_fp8_wgmma
 from flagmega.codegen.triton.renderers.moe.routed import encoding_for
+from flagmega.codegen.triton.renderers.moe.sparse_common import (
+    COREX_EXPERT_OPS,
+    COREX_ROUTE_OPS,
+    corex_expert_task_recipe,
+    corex_route_task_recipe,
+)
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, VectorType, local_shard_descriptor, local_tensor_type, logical_type
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.ops.nn.moe.routed_experts import ROUTED_STAGES
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.schemas.states.speculative_verify import MAX_SMALL_T, is_transactional_verify
+from flagmega.ir.types.dim_expr import is_bounded_rows
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
@@ -36,7 +54,29 @@ class SparseExpertsCandidateProvider:
             matches = context.implementations(family, node=node, encoding=encoding)
             if len(matches) != 1:
                 raise CodegenError(f"{node.op} requires one SM120 native implementation for {encoding!r}.")
-            candidate = context.configure_implementation(matches[0])
+            params = {}
+            tokens = tensor_of(node.type).shape[0]
+            if (family == GROUPED_FAMILY and is_transactional_verify(context.module.metadata)
+                    and is_bounded_rows(tokens, max_rows=MAX_SMALL_T)):
+                if not tokens.is_fixed:
+                    params["compact_tokens"] = tokens.maximum
+                params.update(compact_gate_schedule=COMPACT_PAIRED_GATE_SCHEDULE,
+                              compact_down_schedule=COMPACT_PIPELINED_DOWN_SCHEDULE,
+                              compact_gather_ctas=COMPACT_GATHER_CTAS,
+                              compact_paired_gate_maxnreg=COMPACT_PAIRED_GATE_MAXNREG)
+                if context.module.metadata.get("sm120_decode_tuning"):
+                    params.update(compact_resident_ctas=(432, 144), compact_histogram_victims=True,
+                                  compact_match_residency=True, compact_resident_down_prefetch=True)
+                    # The mapped CPU expert ring uses the earlier promotion schedule.
+                    if context.module.metadata.get("nvfp4_dynamic_slots", 0) > 64:
+                        params.update(compact_overlap_cold=True, compact_gather_warps=8, compact_flat_gather=True)
+            if family == "routed_experts_combine":
+                tokens, width = tensor_of(node.type).shape
+                if not tokens.is_fixed:
+                    params["task_mapping"] = TaskLaunchRecipe(
+                        tokens * (-(-width.fixed_value // 128)), 1, "ordinary",
+                    ).to_data()
+            candidate = context.configure_implementation(matches[0], semantic_parameters=params)
             return TritonCandidateProposal((candidate,), candidate.id)
         family = {
             "ftt.dispatched_experts_gate_up": "sparse_experts_gate_up",
@@ -59,7 +99,10 @@ class SparseExpertsCandidateProvider:
                             parameter.name.endswith("_proj_scale") and tensor.rank > 2):
                         return None
         candidates = tuple(
-            context.configure_implementation(implementation, facts=facts)
+            context.configure_implementation(
+                implementation, facts=facts,
+                semantic_parameters=_corex_expert_parameters(implementation, node, context),
+            )
             for implementation in context.implementations(family, node=node, indexing="local", rounding="explicit")
             if _supports_local_n(implementation, node.type)
             and _supports_reduction_order(implementation, node.attrs)
@@ -79,6 +122,23 @@ class SparseExpertsCandidateProvider:
             return None
         return TritonCandidateProposal(
             candidates, context.choose_default(family, candidates, node=node, portable_fallback=f"tir.{family}.simt"))
+
+
+def _corex_expert_parameters(implementation, node, context):
+    if node.op in COREX_ROUTE_OPS:
+        if (implementation.variant != "simt" or context.module.metadata.get("model_type") != g32_decode.MODEL_TYPE
+                or not corex_g32_diagnostic(context)):
+            return None
+        source, routing = (context.module.node_map[arg].type for arg in node.inputs)
+        recipe = corex_route_task_recipe(node.op, node.attrs, source, routing, node.type)
+        return {"task_mapping": recipe.to_data()} if recipe is not None else None
+    if (node.op not in COREX_EXPERT_OPS or implementation.variant != "simt"
+            or context.module.metadata.get("model_type") != g32_decode.MODEL_TYPE
+            or not getattr(context.target, "single_cta_diagnostic", False)):
+        return None
+    activation, ids = (context.module.node_map[arg].type for arg in node.inputs[:2])
+    recipe = corex_expert_task_recipe(node.op, node.attrs, implementation.parameters, activation, ids, node.type)
+    return {"task_mapping": recipe.to_data()} if recipe is not None else None
 
 
 def _supports_bf16(implementation, node, context):

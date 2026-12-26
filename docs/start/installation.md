@@ -16,7 +16,7 @@ console script may resolve to a bundled copy instead of this checkout's package.
 | Requirement | Notes |
 | --- | --- |
 | Linux | x86-64 for the NVIDIA and AMD examples. The Ascend example also supports aarch64. |
-| Python 3.10–3.12 | `requires-python = ">=3.10,<3.13"`. |
+| Python 3.10+ | The package declares `requires-python = ">=3.10"`. Installation skips the compiler's pinned `ortools` dependency on Python 3.13+, `riscv64`, and Windows ARM64. |
 | PyTorch | A build matching your GPU and FlagTree backend. Install it separately. |
 | FlagTree | A build with TLE at the pinned revision (below). |
 | GPU | Needed for compilation to device code and for execution. IR authoring and `verify` do not need one, but the package still imports FlagTree's Triton. |
@@ -123,6 +123,7 @@ target's codegen. The first compile is slower because FlagTree compiles kernels 
 | Ascend | `ascend-910` | Ascend 910B / 910C | CANN with torch-npu |
 | Enflame | `enflame-gcu400` | GCU400 | FlagTree `gcu` backend with TLE |
 | Hexagon | `hexagon-v73`, `hexagon-v81` | QCS9075, Snapdragon X2 Elite Extreme | llama.cpp with ggml-flagos; see [Hexagon](../guides/hexagon.md) |
+| Iluvatar | `iluvatar-mr100` | MR100 (MR-V100) | Vendor build |
 | Iluvatar | `iluvatar-bi-v150` | BI-V150 | Vendor build |
 
 The CLI defaults to `--target nvidia-sm90`. Always pass `--target` explicitly in scripts;
