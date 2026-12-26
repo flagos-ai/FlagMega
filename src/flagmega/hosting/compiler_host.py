@@ -175,10 +175,17 @@ def _build_registered_target(context: TargetBuildContext) -> Target:
 
 
 
+@cache
 def builtin_tir_backend_services():
+    from flagmega.codegen.cpp.templates import CppKernelTemplateSpec, CppTemplateRegistry
     from flagmega.codegen.triton.backend import builtin_tir_backend_services as services
 
-    return services()
+    templates = CppTemplateRegistry()
+
+    def cpp_template_available(family, variant, platform, architecture):
+        return templates.available(CppKernelTemplateSpec(family, variant, platform, architecture))
+
+    return services(cpp_template_available=cpp_template_available)
 
 
 def builtin_capability_snapshot(architecture):

@@ -5,7 +5,11 @@ DMA. The result is one library that llama.cpp runs through the
 [`ggml-flagos`](https://github.com/flagos-ai/ggml-flagos) backend. This page explains how the pieces fit and how to
 add a chip or a model.
 
-To run a model now, follow an example. It covers the environment, the build and inference, step by step:
+The examples document the environment, build, and inference for the earlier Hexagon model pipeline.
+The 2.0 C++ backend renders supported typed subgraphs, including packed GGUF projections.
+The full decoder recipes still require native lowering for operations such as gated-delta recurrence,
+expert routing, and the Hexagon prefill attention profile. The model build CLI requires a guaranteed
+vector kernel for each selected call by default.
 
 | Example | Chip | Host |
 | --- | --- | --- |

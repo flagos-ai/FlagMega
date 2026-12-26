@@ -29,16 +29,25 @@ def test_shrinkable_transfer_rings_fit(target_type):
 
 @pytest.mark.parametrize("target_type", [NvidiaSm89Target, NvidiaSm120Target, AmdGfx1100Target, AmdGfx1201Target])
 def test_non_shrinkable_transfer_ring_is_infeasible(target_type):
+    from dataclasses import replace
     from math import inf
+    from types import SimpleNamespace
 
     from flagmega import ir
     from flagmega.codegen.triton.cost_model import CostContext, score_implementation, shared_memory_legal_candidates
 
     target = target_type()
-    oversized = target.triton_implementation_model.implementation("tir.gdn_recurrent.state_smem_pipeline_k512_v32")
+    base = target.triton_implementation_model.implementation(
+        "tir.dense_matmul.tensor_descriptor_smem_pipeline_gemv"
+    )
+    workspace = replace(base.shared_workspaces[0], type=ir.tensor_type("bfloat16", (2, 256, 128)))
+    oversized = replace(base, id="test.oversized", shared_workspaces=(workspace,))
     assert oversized.transfer_pipeline.capacity == 2
-    assert sum(workspace.maximum_nbytes for workspace in oversized.shared_workspaces) == 131072
+    assert sum(value.maximum_nbytes for value in oversized.shared_workspaces) == 131072
     candidate = ir.Candidate(oversized.id, {}, {})
-    fallback = ir.Candidate("tir.gdn_recurrent.persistent", {}, {})
+    fallback = ir.Candidate("tir.dense_matmul.scalar_gemv", {}, {})
     assert score_implementation(CostContext(None, target, None, (candidate,)), oversized) == inf
-    assert shared_memory_legal_candidates(target, (candidate, fallback)) == (fallback,)
+    catalog = target.triton_implementation_model
+    catalog = replace(catalog, implementations=(*catalog.implementations, oversized))
+    configured = SimpleNamespace(capability=target.capability, triton_implementation_model=catalog)
+    assert shared_memory_legal_candidates(configured, (candidate, fallback)) == (fallback,)
