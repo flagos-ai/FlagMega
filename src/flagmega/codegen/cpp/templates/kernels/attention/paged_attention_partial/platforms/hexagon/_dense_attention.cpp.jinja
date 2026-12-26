@@ -1,7 +1,7 @@
         // Hexagon: every local head on HVX, the heads over the worker pool.
         bool ftt_hvx_attention = true;
 {% set ftt_max_context = call.num_blocks * call.block_size %}
-{% set ftt_static_scores = ftt_max_context > 4096 and not ftt_hmx_prefill %}
+{% set ftt_static_scores = ftt_max_context > 4096 %}
 {% if ftt_static_scores %}
         // Decode contexts past the worker stack: each local head's scores in its own static row (a prefill
         // program takes the HMX path above and needs none).
@@ -21,7 +21,7 @@
                 ftt_partial_max, ftt_partial_sum,
                 [&](ftt::dim_t dimension) { return &ftt_partial_accumulator[dimension * {{ call.accumulator_dim_stride }}LL]; }{{ (", ftt_attention_scores[" ~ ("attention_head" if ftt_steps else "attention_state_offsets") ~ "]") if ftt_static_scores else "" }});
             // The buffer types decide it for every head alike.
-            if (!ftt_done) ftt_hvx_attention = false;
+            if (!ftt_done) __atomic_store_n(&ftt_hvx_attention, false, __ATOMIC_RELAXED);
         }
         });
         if (ftt_hvx_attention) {{ "continue" if ftt_steps else "return" }};

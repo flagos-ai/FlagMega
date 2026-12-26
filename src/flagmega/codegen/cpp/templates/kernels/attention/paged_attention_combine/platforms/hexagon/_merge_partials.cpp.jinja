@@ -1,5 +1,3 @@
-    // Attention output may reuse block_local_data previously published by input_norm (the two sizes can be equal).
-    ftt::hexagon::norm_i16_act_invalidate();
 {% if call.family == "paged_attention_gated_combine" %}
     auto *const ftt_gate = {{ call.gate | cppexpr }};
 {% endif %}
@@ -38,33 +36,7 @@
         }
 
         if (ftt_dense > 0) {
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-            if constexpr (std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_result)>>, float>) {
-                if (ftt::hexagon::hmx_w8a8::g_attn_combine_arm.consumed
-                    && ftt::hexagon::hmx_w8a8::g_attn_combine_arm.dst == ftt_result + ftt_result_base) {
-                    ftt::hexagon::hmx_w8a8::g_attn_combine_arm.consumed = false;
-                    ftt::hexagon::hmx_w8a8::g_attn_combine_arm.dst = nullptr;
-                    return;
-                }
-            }
-#endif
 
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-            if constexpr ({{ "true" if call.head_dim % 32 == 0 else "false" }}
-                          && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_result)>>, float>
-                          && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_partial_accumulator)>>, float>
-                          && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_partial_sum)>>, float>) {
-                constexpr ftt::dim_t ftt_u_cap = {{ call.local_capacity }}LL;
-                constexpr ftt::dim_t ftt_u_N = (ftt_u_cap % (128LL * 4096LL) == 0 && (4096LL % ftt_dim) == 0) ? 4096LL
-                    : ((ftt_u_cap % (128LL * 2048LL) == 0 && (2048LL % ftt_dim) == 0) ? 2048LL : 0LL);
-                if constexpr (ftt_u_N > 0) {
-                    if (ftt::hexagon::hmx_w8a8::paged_attention_combine_w8a8_handoff_impl(
-                            ftt_partial_accumulator + ftt_acc_base, ftt_partial_sum + ftt_sum_base,
-                            ftt_result + ftt_result_base, ftt_u_cap / ftt_u_N, ftt_u_N, ftt_dim, false))
-                        return;
-                }
-            }
-#endif
             ftt::hexagon::parallel_for({{ call.local_capacity }}LL / ftt_dim, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
                 const bool ftt_aligned_ok = std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_result)>>, float>
                     && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_partial_accumulator)>>, float>

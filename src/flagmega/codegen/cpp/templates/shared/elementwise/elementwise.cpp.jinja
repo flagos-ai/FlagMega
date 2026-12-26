@@ -1,8 +1,6 @@
 #include <ftt/kernels/elementwise_transform.h>
 {% if hexagon | default(false) %}
 #include <ftt/arch/hexagon/vector_ops.h>
-#include <ftt/arch/hexagon/gdn_hvx.h>
-#include <ftt/arch/hexagon/hmx_q8_0.h>
 {% endif %}
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% macro elementwise_value(call) -%}

@@ -7,7 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(FTT_SANITIZE "Enable address and undefined behavior sanitizers" OFF)
 
 enable_testing()
-foreach(test tensor_shape quant_codecs kernels_pipeline distributed_memory)
+foreach(test tensor_shape quant_codecs kernels_pipeline distributed_memory vendor_policies)
     add_executable(test_${test} test_${test}.cpp)
     target_include_directories(test_${test} PRIVATE ../../../src/flagmega/codegen/cpp/ftt/include)
     target_compile_options(test_${test} PRIVATE -ffreestanding -fno-exceptions -fno-rtti -Wall -Wextra -Werror -UNDEBUG)

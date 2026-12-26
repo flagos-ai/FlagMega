@@ -4,57 +4,8 @@
 #pragma once
 #include <stdint.h>
 
-namespace ftt::hexagon {
-
-// Scratch retained by the legacy HMX product epilogue.
-struct row_stats_board {
-    const float *source;
-    long long rows, columns;
-};
-inline row_stats_board g_row_stats_board;
-constexpr int64_t stream_rows_max = 8192;
-alignas(128) inline float g_row_stats[stream_rows_max];
-
-// Single-row Decode norm_apply -> projection int16_block32 activation cache:
-// norm_apply (rows == 1) publishes its output pointer and clears ready; the first
-// downstream projection (e.g. in_proj_qkv, q.packed, shared_gate_up) populates
-// codes/scales/sums once and subsequent sibling projections (in_proj_z, in_proj_a/b,
-// k.packed, v.packed, routed_experts) reuse them bit-identically with zero extra barriers.
-struct norm_i16_act_cache {
-    const float *source;
-    int64_t k;
-    bool ready;
-    alignas(128) int16_t codes[8192];
-    alignas(128) float scales[8192 / 32];
-    alignas(128) float sums[8192 / 32];
-    alignas(128) int32_t bias16[8192 / 16];
-};
-inline norm_i16_act_cache g_norm_i16_act;
-
-inline void norm_i16_act_publish(const float *ptr, int64_t n) {
-    g_norm_i16_act.source = (n > 0 && n <= 8192 && (n % 64) == 0) ? ptr : nullptr;
-    g_norm_i16_act.k = n;
-    g_norm_i16_act.ready = false;
-}
-
-inline void norm_i16_act_invalidate() {
-    g_norm_i16_act.source = nullptr;
-    g_norm_i16_act.ready = false;
-}
-
-// Only FP32 output is part of the int16 activation cache.
-template <class T>
-inline void publish_norm_result(T *, int64_t) {}
-inline void publish_norm_result(const float *result, int64_t width) {
-    norm_i16_act_publish(result, width);
-}
-inline void publish_norm_result(float *result, int64_t width) {
-    norm_i16_act_publish(result, width);
-}
-
-} // namespace ftt::hexagon
-
-#if defined(FTT_ARCH_HEXAGON) && !defined(FTT_HEXAGON_DEFINE_MAPPING_WINDOW)
+#if defined(__hexagon__) && defined(FTT_ARCH_HEXAGON) && !defined(FTT_HEXAGON_DEFINE_MAPPING_WINDOW)
+#include <stdlib.h>
 #include <string.h>
 #include "runtime.h"
 
@@ -196,6 +147,70 @@ inline void udma_wait(const udma_descriptor *descriptor) {
 }
 
 } // namespace ftt::hexagon
+#endif
+
+#if defined(__hexagon__) && !defined(FTT_HEXAGON_DEFINE_MAPPING_WINDOW) && \
+    (defined(FTT_HEXAGON_NATIVE_HMX) || __has_include("hexkl_micro.h"))
+#include "HAP_compute_res.h"
+#include "HAP_power.h"
+#include <qurt_hvx.h>
+
+namespace ftt::hexagon {
+// One lease per sequential tile stream. Setup and teardown do not depend
+// on the lifetime of a FastRPC mapping or on any other kernel's scratch.
+class hmx_session {
+public:
+    hmx_session() {
+        static unsigned power_client;
+        static bool powered = false;
+        if (!powered) {
+            HAP_power_request_t request{};
+            request.type = HAP_power_set_HMX;
+            request.hmx.power_up = TRUE;
+            if (HAP_power_set(&power_client, &request)) return;
+            powered = true;
+        }
+        compute_res_attr_t attributes;
+        constexpr unsigned bytes = 8 * 1024 * 1024;
+        if (HAP_compute_res_attr_init(&attributes) ||
+            HAP_compute_res_attr_set_serialize(&attributes, 0) ||
+            HAP_compute_res_attr_set_hmx_param(&attributes, 1) ||
+            HAP_compute_res_attr_set_vtcm_param_v2(&attributes, bytes, bytes, bytes)) return;
+        resource_ = HAP_compute_res_acquire(&attributes, 100000);
+        if (!resource_) return;
+        void *base = nullptr;
+        unsigned size = 0;
+        if (HAP_compute_res_attr_get_vtcm_ptr_v2(&attributes, &base, &size) ||
+            !base || size < 16 * 1024) return;
+        if (qurt_hvx_get_lock_val() != QURT_HVX_LOCKED) {
+            hvx_locked_ = qurt_hvx_lock(QURT_HVX_MODE_128B) == 0;
+            if (!hvx_locked_) return;
+        }
+        hmx_locked_ = HAP_compute_res_hmx_lock(resource_) == 0;
+        if (!hmx_locked_) return;
+        vtcm_ = static_cast<unsigned char *>(base);
+    }
+
+    ~hmx_session() {
+        if (hmx_locked_) HAP_compute_res_hmx_unlock(resource_);
+        if (hvx_locked_) qurt_hvx_unlock();
+        if (resource_) HAP_compute_res_release(resource_);
+    }
+    hmx_session(const hmx_session &) = delete;
+    hmx_session &operator=(const hmx_session &) = delete;
+
+    explicit operator bool() const { return vtcm_ != nullptr; }
+protected:
+    unsigned char *base() const { return vtcm_; }
+
+private:
+    unsigned resource_ = 0;
+    unsigned char *vtcm_ = nullptr;
+    bool hvx_locked_ = false;
+    bool hmx_locked_ = false;
+};
+
+ } // namespace ftt::hexagon
 #endif
 
 #if defined(FTT_HEXAGON_FASTRPC) && defined(FTT_HEXAGON_DEFINE_MAPPING_WINDOW)

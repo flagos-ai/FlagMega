@@ -13,8 +13,6 @@ struct ftt_hexagon_panel_region {
 #endif
 extern "C" __attribute__((weak)) ftt_hexagon_panel_region ftt_hexagon_panel_regions[16] = {};
 extern "C" __attribute__((weak)) unsigned int ftt_hexagon_panel_region_count = 0;
-extern "C" __attribute__((weak)) void ftt_hexagon_ddr_bypass_reset(void);
-extern "C" __attribute__((weak)) void ftt_hexagon_hc_flush_pending(void);
 extern "C" int main(int argc, char **argv) { (void)argc; (void)argv; return 0; }
 extern "C" int hexagon_forward_buffers(const unsigned char *in, int in_len, unsigned char *out, int out_len,
                                        unsigned long long *us) {
@@ -22,14 +20,6 @@ extern "C" int hexagon_forward_buffers(const unsigned char *in, int in_len, unsi
     unsigned int count;
     __builtin_memcpy(&count, in, 4);
     if (count != {{ hexagon_total_args }}u || in_len < static_cast<int>(4 + 16 * count)) return 91;
-{% if hexagon_hc_matrices | default(0) %}
-    static ftt::hexagon::hcd_inject_memory ftt_hcd_memory;
-    ftt::hexagon::hcd_inject_reserve(ftt_hcd_memory, {{ hexagon_hc_matrices }});
-{% endif %}
-{% for shape in hexagon_moe_rows | default(()) %}
-    // Memory that stays, before the weights are mapped: beside them it would split the address space they need.
-    ftt::hexagon::moe_rows_reserve({{ shape | join("LL, ") }}LL);
-{% endfor %}
     void *arguments[{{ hexagon_total_args }}];
     int mapped[{{ hexagon_total_args }}];
     void *delayed_base[{{ hexagon_total_args }}] = {};
@@ -92,7 +82,6 @@ extern "C" int hexagon_forward_buffers(const unsigned char *in, int in_len, unsi
     if (status == 0) status = _ftt_hexagon_power_vote();
     if (status == 0 && !(ftt_hexagon_chain_flags & 1)) {
         qurt_mem_cache_clean(0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE);
-        if (ftt_hexagon_ddr_bypass_reset) ftt_hexagon_ddr_bypass_reset();
     }
     if (status == 0) {
         if ((ftt_hexagon_launch_flags & ftt::hexagon::FTT_SPEC_COMMIT_FLAG) != 0) {
@@ -102,15 +91,9 @@ extern "C" int hexagon_forward_buffers(const unsigned char *in, int in_len, unsi
             if ((ftt_hexagon_launch_flags & ftt::hexagon::FTT_SPEC_VERIFY_FLAG) != 0)
                 ftt::hexagon::gdn_spec_begin_segment(mapped, arguments, count, !(ftt_hexagon_chain_flags & 1));
             status = flagmega_launch(arguments, nullptr);
-            if (ftt_hexagon_hc_flush_pending) ftt_hexagon_hc_flush_pending();
         }
     }
     const bool release_end = (status != 0) || !(ftt_hexagon_chain_flags & 2);
-    const bool keep_vtcm = (status == 0) && ((ftt_hexagon_launch_flags & 2) != 0);
-#if defined(FTT_HEXAGON_Q8_0_VTCM_LEASE)
-    // Leave the VTCM to other DSP sessions at chain end unless single-session KEEP_VTCM (bit 1) is set.
-    if (release_end && !keep_vtcm) ftt::hexagon::q8_0_vtcm_release();
-#endif
     if (release_end) qurt_mem_cache_clean(0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE);
     for (unsigned int i = 0; i < resolved; ++i) {
         if (delayed_base[i] != nullptr) HAP_munmap(delayed_base[i], static_cast<int>(delayed_len[i]));

@@ -6,7 +6,7 @@
 //
 // When a multi-token verify program (M = 4 or M = 8) runs with
 // FTT_SPEC_VERIFY_FLAG (bit 14 = 0x4000) in ftt_hexagon_launch_flags:
-//   - gdn_conv_decode and gdn_chunk_rule compute all M outputs WITHOUT
+//   - convolution and recurrence compute all M outputs WITHOUT
 //     modifying persistent gdn_state_0 (conv_state) or gdn_state_1 (S).
 //   - Instead, they record each GDN layer's (state_fd, state_offset) together
 //     with the M-token inputs (conv x, post-conv qkv, gates) into a reusable
@@ -17,10 +17,11 @@
 // and `accepted` in the valid_rows bits (4..13). The entrypoint skips weight
 // mapping and flagmega_launch, and calls gdn_spec_commit_segment() which:
 //   1. Shifts each layer's conv_state by exactly `accepted` steps using x[0..accepted-1].
-//   2. Updates each layer's S from S_0 -> S_{accepted} via gdn_chunk_rule<128>
+//   2. Updates each layer's S from S_0 -> S_{accepted} via the portable recurrence
 //      with core=nullptr (zero weight reads, bit-exact to valid_rows=accepted).
-#include <ftt/arch/hexagon/runtime.h>
-#include <hexagon_types.h>
+#include "runtime.h"
+#include "ukernels_projection.h"
+#include "../../kernels/recurrent_rows.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,22 @@ constexpr int FTT_SPEC_COMMIT_FLAG = (1 << 15);
 
 inline bool gdn_spec_verify_active() {
     return (ftt_hexagon_launch_flags & FTT_SPEC_VERIFY_FLAG) != 0;
+}
+
+inline float *gdn_spec_shadow(float *state, size_t count) {
+    if (!gdn_spec_verify_active() || count == 0) return state;
+    static float *copy = nullptr;
+    static size_t capacity = 0;
+    if (count > capacity) {
+        if (count > SIZE_MAX / sizeof(float)) __builtin_trap();
+        void *block = nullptr;
+        if (posix_memalign(&block, 128, count * sizeof(float))) __builtin_trap();
+        free(copy);
+        copy = static_cast<float *>(block);
+        capacity = count;
+    }
+    memcpy(copy, state, count * sizeof(float));
+    return copy;
 }
 
 constexpr unsigned GDN_SPEC_MAX_LAYERS = 64;
@@ -145,23 +162,9 @@ inline size_t gdn_spec_arena_alloc(size_t bytes) {
     return aligned_used;
 }
 
-inline void gdn_spec_copy_rows_hvx(float *dst, const float *src, int64_t tokens, int64_t cols, int64_t src_stride) {
-    if ((cols & 31) == 0) {
-        const int64_t vecs_per_row = cols >> 5;
-        const int64_t total_vecs = tokens * vecs_per_row;
-        parallel_for(total_vecs, [&](int64_t begin, int64_t end) {
-            for (int64_t v = begin; v < end; ++v) {
-                const int64_t t = v / vecs_per_row;
-                const int64_t k = (v % vecs_per_row) << 5;
-                *reinterpret_cast<HVX_UVector *>(dst + t * cols + k) =
-                    *reinterpret_cast<const HVX_UVector *>(src + t * src_stride + k);
-            }
-        });
-    } else {
-        for (int64_t t = 0; t < tokens; ++t) {
-            memcpy(dst + t * cols, src + t * src_stride, size_t(cols) * sizeof(float));
-        }
-    }
+inline void gdn_spec_copy_rows(float *dst, const float *src, int64_t tokens, int64_t cols, int64_t src_stride) {
+    for (int64_t t = 0; t < tokens; ++t)
+        memcpy(dst + t * cols, src + t * src_stride, size_t(cols) * sizeof(float));
 }
 
 inline void gdn_spec_record_conv(const float *x, float *state, int64_t channels, int64_t history,
@@ -182,7 +185,7 @@ inline void gdn_spec_record_conv(const float *x, float *state, int64_t channels,
     const size_t x_off = gdn_spec_arena_alloc(bytes);
     if (x_off == ~size_t(0)) return;
     float *dst = reinterpret_cast<float *>(s.arena + x_off);
-    gdn_spec_copy_rows_hvx(dst, x, tokens, channels, x_stride);
+    gdn_spec_copy_rows(dst, x, tokens, channels, x_stride);
     s.convs[s.conv_count++] = gdn_spec_conv_entry{fd, idx, off, channels, history, tokens, x_off, false};
 }
 
@@ -208,7 +211,7 @@ inline void gdn_spec_record_rec(const float *qkv, int64_t qkv_stride, float *sta
     const size_t gates_off = gdn_spec_arena_alloc(gates_bytes);
     if (qkv_off == ~size_t(0) || gates_off == ~size_t(0)) return;
     float *qdst = reinterpret_cast<float *>(s.arena + qkv_off);
-    gdn_spec_copy_rows_hvx(qdst, qkv, tokens, qkv_cols, qkv_stride);
+    gdn_spec_copy_rows(qdst, qkv, tokens, qkv_cols, qkv_stride);
     memcpy(s.arena + gates_off, gates, gates_bytes);
     s.recs[s.rec_count++] = gdn_spec_rec_entry{
         fd, idx, off, qkv_cols, tokens, value_heads, key_heads, repeats, value_dim,
@@ -251,12 +254,6 @@ inline void gdn_spec_commit_conv_entry(const gdn_spec_conv_entry &e, float *stat
     });
 }
 
-// Forward declaration implemented in gdn_chunk_hmx.h (or invoked via callback registered by gdn_chunk_rule).
-using gdn_spec_replay_fn = bool (*)(const float *qkv, int64_t qkv_stride, float *state, const float *gates,
-                                    int64_t tokens, int64_t value_heads, int64_t key_heads, int64_t repeats,
-                                    int64_t value_dim, bool tiled, float epsilon, bool norm_add, float query_scale);
-inline gdn_spec_replay_fn g_gdn_spec_replay_fn = nullptr;
-
 inline int gdn_spec_commit_segment(int accepted, const int *fds, void *const *bases, unsigned count) {
     gdn_spec_state &s = g_gdn_spec;
     if (s.overflow) return 94;
@@ -269,7 +266,6 @@ inline int gdn_spec_commit_segment(int accepted, const int *fds, void *const *ba
             s.convs[i].committed = true;
         }
     }
-    if (s.rec_count > 0 && !g_gdn_spec_replay_fn) return 95;
     for (unsigned i = 0; i < s.rec_count; ++i) {
         gdn_spec_rec_entry &e = s.recs[i];
         if (e.committed) continue;
@@ -278,7 +274,7 @@ inline int gdn_spec_commit_segment(int accepted, const int *fds, void *const *ba
         const int64_t k = accepted < e.tokens ? accepted : e.tokens;
         const float *qkv = reinterpret_cast<const float *>(s.arena + e.qkv_off);
         const float *gates = reinterpret_cast<const float *>(s.arena + e.gates_off);
-        if (!g_gdn_spec_replay_fn(qkv, e.qkv_cols, st, gates, k, e.value_heads, e.key_heads, e.repeats,
+        if (!kernels::gdn_chunk_rows<arch::hexagon::policy, 128>(qkv, e.qkv_cols, st, nullptr, 0, gates, k, e.value_heads, e.key_heads, e.repeats,
                                   e.value_dim, e.tiled, e.epsilon, e.norm_add, e.query_scale)) {
             return 95;
         }

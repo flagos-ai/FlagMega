@@ -18,6 +18,7 @@ LIBRARY_NAME = "libflagmega_generated.so"
 RUNNER_SCHEMA_V1 = "flagmega.spacemit-k3-runner/v1"
 RUNNER_SCHEMA = "flagmega.spacemit-k3-runner/v2"
 RUNNER_TEMPLATE = "entrypoints/platforms/spacemit/k3/launch.cpp.jinja"
+KERNEL_NAMESPACE = "ftt::kernels::strided"
 
 _OPERATIONS = {
     "math.add": ("add", ()),
@@ -190,6 +191,7 @@ def describe(module, abi, config):
         ],
         "cpp_codegen_config": asdict(config),
         "entry_template": RUNNER_TEMPLATE,
+        "native_kernel_namespace": KERNEL_NAMESPACE,
         "entry_function": abi.entry,
         "device_functions": functions,
         "operators": operators,

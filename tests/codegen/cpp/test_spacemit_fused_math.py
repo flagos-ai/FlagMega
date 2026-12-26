@@ -11,9 +11,10 @@ def test_fused_kernels_against_unfused_and_single_row(tmp_path):
     _compile(tmp_path, """
 #include <cassert>
 #include <vector>
-#include <ftt/arch/spacemit/attention.h>
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
 
-using namespace ftt::k3;
+using namespace ftt::kernels::strided;
 using Data = std::vector<float>;
 
 Tensor tensor(Data &data, std::initializer_list<Index> shape,
@@ -174,10 +175,11 @@ int main() {
 def test_hc_pre_mix_decode_tile_width(tmp_path):
     _compile(tmp_path, """
 #include <cassert>
-#include <ftt/arch/spacemit/fused_kernels.h>
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
 
 int main() {
-    using namespace ftt::k3;
+    using namespace ftt::kernels::strided;
     constexpr Index width = 2049;
     std::atomic<int> tiles{0};
     fused_hc_ranges(1, width, 4 * width, [&](Index row, Index begin, Index end) {
@@ -192,8 +194,9 @@ int main() {
 def test_k3_fused_routed_and_gate_dot_match_unfused(tmp_path):
     _compile(tmp_path, r"""
 #include <cassert>
-#include <ftt/arch/spacemit/kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     constexpr Index experts = 8, k = 8, width = 256, cols = 37;
@@ -257,10 +260,11 @@ int main() {
 def test_rms_norm_hc_down_numerical_parity(tmp_path):
     _compile(tmp_path, """
 #include <cassert>
-#include <ftt/arch/spacemit/fused_kernels.h>
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
 
 int main() {
-    using namespace ftt::k3;
+    using namespace ftt::kernels::strided;
     constexpr Index size = 8192, blocks = size / 32, bytes = blocks * 34, cols = 260;
     std::vector<float> x(size), normalized(size), retained(size), multiplier(size), scale(size), bias(size);
     std::vector<float> expected(cols), actual(cols);

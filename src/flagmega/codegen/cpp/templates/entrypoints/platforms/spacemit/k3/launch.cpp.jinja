@@ -1,8 +1,7 @@
 // Generated from verified FlagMega TIR.
 #include <ftt/ftt.h>
-#include <ftt/arch/spacemit/kernels.h>
-#include <ftt/arch/spacemit/recurrent.h>
-#include <ftt/arch/spacemit/attention.h>
+#include <ftt/ftt_v2.h>
+#include <ftt/kernels/strided_ops.h>
 #include <ftt/runtime.h>
 #include <ftt/arch/spacemit/host_api.h>
 
@@ -59,7 +58,7 @@ static void bind_{{ function.name }}([[maybe_unused]] LaunchContext &context,
     }
 {% else %}
     {
-        const auto invoke = [&] { {{ statement.kernel }}({{ statement["values"] | join(", ") }}); };
+        const auto invoke = [&] { {{ native_kernel_namespace | default("ftt::kernels::strided") }}::{{ statement.kernel }}({{ statement["values"] | join(", ") }}); };
         if (records_operators()) {
             OperatorTimer timer(context);
             invoke();
@@ -100,7 +99,10 @@ extern "C" int flagmega_k3_launch(void **arguments, LaunchContext *context, int 
                 cache.finish();
             }
         }
-        const auto run = [&] { run_{{ entry_function }}(*context, slots.data(){{ launch_arguments() }}); };
+        const auto run = [&] {
+            const ftt::arch::spacemit::binding policy(ftt::arch::spacemit::host_policy);
+            run_{{ entry_function }}(*context, slots.data(){{ launch_arguments() }});
+        };
 #if defined(FTT_SPACEMIT_SPERT)
         if constexpr (a100_safe_{{ entry_function }}) {
             if (dim_tokens == 1 && ftt::arch::a100_team_enabled()

@@ -6,11 +6,7 @@
 
 namespace ftt::k3 {
 
-struct alignas(8) ActivationBlock {
-    std::int8_t qs[32];
-    float scale;
-    int sum;
-};
+using quant::projection::ActivationBlock;
 
 #if defined(FTT_SPACEMIT_IME2) && defined(FTT_SPACEMIT_SPERT) && defined(FTT_RVV)
 struct alignas(64) Q8ActivationTile {
@@ -250,6 +246,64 @@ inline void q8_ime2_gemm(const Q8PanelV2 *b, const Q8ActivationTile *a, std::int
         : [out] "r"(out), [stride] "r"(stride * sizeof(float)), [lanes] "r"(lanes)
         : "t0", "t1", "fa0", "fa1", "fa2", "fa3", "fa4", "fa5", "fa6", "fa7", FTT_Q8_VECTOR_CLOBBERS, "memory");
 }
+
+// The microkernel loads a complete vector even for the final eight values.
+inline float bf16_ime2_pack_input(_Float16 *out, const float *input, int width, float scale) {
+    if (!scale) return 0.f;
+    for (int i = 0; i < width; ++i) out[i] = static_cast<_Float16>(input[i] * scale);
+    for (int i = 0; i < 64; ++i) out[width + i] = _Float16(0);
+    return 1.f / scale;
+}
+
+template<int Lanes>
+[[gnu::noinline]] inline void bf16_ime2_decode_dot(const _Float16 *a, const _Float16 *b, float *out,
+                                                  int k, float scale, bool add = false) {
+    static_assert(Lanes == 16 || Lanes == 32);
+    int groups = k / 8;
+    asm volatile(
+        ".option push\n\t"
+        ".option arch, +xsmtvdotii\n\t"
+        "vsetvli t0, zero, e32, m8, ta, ma\n\t"
+        "vmv.v.i v8, 0\n\t"
+        "vsetvli t0, zero, e16, m1, ta, ma\n\t"
+        "1:\n\t"
+        "vle16.v v0, (%[a])\n\t"
+        ".if %[lanes] == 32\n\t"
+        "vl4re16.v v4, (%[b])\n\t"
+        ".else\n\t"
+        "vl2re16.v v4, (%[b])\n\t"
+        ".endif\n\t"
+        "addi %[a], %[a], 16\n\t"
+        "addi %[b], %[b], %[stride]\n\t"
+        "vfwmadot v8, v0, v4\n\t"
+        "vfwmadot v10, v0, v5\n\t"
+        ".if %[lanes] == 32\n\t"
+        "vfwmadot v12, v0, v6\n\t"
+        "vfwmadot v14, v0, v7\n\t"
+        ".endif\n\t"
+        "addi %[groups], %[groups], -1\n\t"
+        "bnez %[groups], 1b\n\t"
+        "vsetvli t0, zero, e32, m1, ta, ma\n\t"
+        "vpack.vv v0, v8, v10, 2\n\t"
+        "vpack.vv v2, v12, v14, 2\n\t"
+        "vpack.vv v16, v0, v2, 3\n\t"
+        ".if %[lanes] == 16\n\t"
+        "vsetivli zero, 16, e32, m1, ta, ma\n\t"
+        ".endif\n\t"
+        "vfmul.vf v16, v16, %[scale]\n\t"
+        "beqz %[add], 2f\n\t"
+        "vle32.v v4, (%[out])\n\t"
+        "vfadd.vv v16, v16, v4\n\t"
+        "2:\n\t"
+        "vse32.v v16, (%[out])\n\t"
+        ".option pop\n\t"
+        : [a] "+&r"(a), [b] "+&r"(b), [groups] "+&r"(groups)
+        : [out] "r"(out), [scale] "f"(scale), [add] "r"(add),
+          [lanes] "i"(Lanes), [stride] "i"(16 * Lanes)
+        : "memory", "t0", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+          "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17");
+}
+
 
 #undef FTT_Q8_IME2_DOTS
 #undef FTT_Q8_IME2_PRODUCTS

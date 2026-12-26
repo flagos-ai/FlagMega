@@ -7,7 +7,6 @@
 
 #include "../../kernels/buffered_attention.h"
 #include "arch_types.h"
-#include "gdn_hvx.h" // HVX horizontal sum
 #include "vector_ops.h"
 
 #if defined(FTT_KV_CELL_MAJOR) && !defined(FTT_HEXAGON_KV_TOKEN_MAJOR)

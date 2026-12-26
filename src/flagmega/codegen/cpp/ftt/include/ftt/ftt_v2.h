@@ -46,7 +46,10 @@
 #include "arch/iluvatar/ukernels.h"
 #include "arch/iluvatar/quant_codec.h"
 #include "arch/iluvatar/memory.h"
+#elif defined(FTT_ARCH_HEXAGON)
+#include "arch/hexagon/ukernels_projection.h"
 #elif defined(FTT_ARCH_SPACEMIT_K3)
+#include "arch/spacemit/primitive_ops_policy.h"
 #include "arch/spacemit/ukernels_ime.h"
 #include "arch/spacemit/quant_codec.h"
 #include "arch/spacemit/memory.h"

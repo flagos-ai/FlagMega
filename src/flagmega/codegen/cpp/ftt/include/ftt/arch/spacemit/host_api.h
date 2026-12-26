@@ -2,14 +2,29 @@
 /* Copyright 2026 FlagOS Contributors
  * SPDX-License-Identifier: Apache-2.0
  */
-#include "kernels.h"
+#include "../../ftt.h"
+#include "../../kernels/strided_ops.h"
+#include "arch_types.h"
+#include "memory.h"
+#include "primitive_ops_threads.h"
+#include "ukernels_ime_q4.h"
+#include "ukernels_rvv_recurrent.h"
+#include "ukernels_ime_scores.h"
 
 #include <ctime>
 #include <deque>
 #include <unordered_map>
 #include <vector>
 
+#if defined(FTT_SPACEMIT_IME2) && defined(FTT_SPACEMIT_SPERT) && defined(FTT_RVV)
+#define FTT_SPACEMIT_SUPER_WORKERS 1
+#endif
+
 namespace ftt::k3 {
+using kernels::strided::Index;
+using kernels::strided::Tensor;
+using kernels::strided::Type;
+using quantized::GGML;
 inline std::uint64_t monotonic_ns() {
     timespec value{};
     clock_gettime(CLOCK_MONOTONIC, &value);
@@ -183,3 +198,132 @@ inline bool records_operators() {
     return !worker || worker->id == 0;
 }
 } // namespace ftt::k3
+
+namespace ftt::arch::spacemit {
+namespace dispatch = parallel::host_dispatch;
+inline thread_local ftt::span<float> worker_scratch;
+
+#if defined(FTT_SPACEMIT_SUPER_WORKERS)
+template<class Panel>
+const Panel *stage_panel(const void *weights, dispatch::index blocks) {
+    const auto *source = static_cast<const Panel *>(weights);
+    const auto bytes = sizeof(Panel) * std::size_t(blocks);
+    auto *scratch = worker_scratch.data();
+    if (!scratch || reinterpret_cast<uintptr_t>(scratch) % alignof(Panel) || worker_scratch.size_bytes() < bytes)
+        return source;
+    k3::memcpy_tcm_u4(scratch, source, bytes);
+    return reinterpret_cast<const Panel *>(scratch);
+}
+#endif
+
+inline const dispatch::policy host_policy{
+    [](dispatch::workers use, dispatch::index begin, dispatch::index end, dispatch::job job, void *context) {
+        const auto *selected = dispatch::active;
+        const auto run = [&](dispatch::index i, ftt::span<float> scratch = {}) {
+            const dispatch::binding bind(*selected);
+            struct scratch_binding {
+                ftt::span<float> previous;
+                ~scratch_binding() { worker_scratch = previous; }
+            } scope{worker_scratch};
+            worker_scratch = scratch;
+            job(context, i, scratch);
+        };
+        const auto item = [&](dispatch::index i) { run(i); };
+        switch (use) {
+        case dispatch::workers::accelerator: return arch::parallel_for_a100(begin, end, item);
+        case dispatch::workers::combined:
+            arch::parallel_for_all_16(end - begin, [&](dispatch::index i, std::span<float> scratch) {
+                run(i + begin, {scratch.data(), scratch.size()});
+            });
+            break;
+        case dispatch::workers::dynamic:
+            arch::parallel_for_dynamic(end - begin, [&](auto i) { item(i + begin); });
+            break;
+        case dispatch::workers::host: arch::parallel_for_16(begin, end, item); break;
+        }
+        return true;
+    },
+    []() -> const dispatch::collective * {
+        static constexpr dispatch::collective team{
+            [](dispatch::task fn, void *p) { arch::a100_team()->run_single([&] { fn(p); }); },
+            [](dispatch::index size, dispatch::range_job fn, void *p) {
+                arch::a100_team()->run_parallel(size, [&](auto lo, auto hi) { fn(p, lo, hi); });
+            },
+            [](std::size_t bytes, std::size_t slot) -> void * {
+                return arch::a100_team()->team->shared_scratch<std::byte>(bytes, slot).data();
+            },
+        };
+        return arch::a100_team() ? &team : nullptr;
+    },
+    [] { return arch::ThreadPool::in_dispatch(); },
+    [] { return arch::ThreadPool::on_a100_worker(); },
+    [] { return arch::thread_pool().x100_workers(); },
+#if defined(FTT_SPACEMIT_IME2) && defined(FTT_SPACEMIT_SPERT) && defined(FTT_RVV)
+    [](const void *weights, const void *activation, dispatch::index blocks, float *out) {
+        if (!blocks || !arch::ThreadPool::on_a100_worker()) return false;
+        k3::q4_ime2_dot_impl<1>(stage_panel<k3::Q4PanelV2>(weights, blocks),
+                               static_cast<const k3::ActivationBlock *>(activation), blocks, out);
+        return true;
+    },
+    [](const void *weights, const void *activation, dispatch::index blocks, float *out) {
+        if (!blocks || !arch::ThreadPool::on_a100_worker()) return false;
+        k3::q8_ime2_dot(stage_panel<k3::Q8PanelV2>(weights, blocks),
+                        static_cast<const k3::ActivationBlock *>(activation), blocks, out);
+        return true;
+    },
+    [](const void *weights, const float *input, int width, int lanes, float *out, float weight_scale) {
+        static const bool enabled = [] {
+            const char *value = std::getenv("FLAGMEGA_K3_BF16_IME2_FP16");
+            return !value || std::string_view(value) != "0";
+        }();
+        if (!enabled || !arch::ThreadPool::on_a100_worker() || width <= 0 || width % 8 || (lanes != 16 && lanes != 32))
+            return false;
+        const auto scale = kernels::strided::dense::ime2_activation_scale(input, width, 1, 0, width);
+        if (!scale) return false;
+        thread_local memory::host_scratch<_Float16> workspace;
+        auto packed = workspace.get(width + 64);
+        const float inverse = k3::bf16_ime2_pack_input(packed.data(), input, width, scale);
+        const auto *panel = static_cast<const _Float16 *>(weights);
+        if (lanes == 16) k3::bf16_ime2_decode_dot<16>(packed.data(), panel, out, width, weight_scale * inverse);
+        else k3::bf16_ime2_decode_dot<32>(packed.data(), panel, out, width, weight_scale * inverse);
+        return true;
+    },
+#else
+    nullptr, nullptr, nullptr,
+#endif
+    [](bool silu, const float *src, float *dst, dispatch::index count, const float *gate) {
+        if (silu) kernels::sigmoid_span<true, spacemit_k3>(src, dst, count, gate);
+        else kernels::sigmoid_span<false, spacemit_k3>(src, dst, count, gate);
+    },
+    [](const float *values, dispatch::index count) -> dispatch::index {
+        return kernels::ordered_argmax<spacemit_k3>(values, count);
+    },
+#if defined(FTT_SPACEMIT_IME2) && defined(FTT_RVV)
+    [](const void *a, const void *b, float *scores, float scale) {
+        static const bool enabled = [] {
+            const char *value = std::getenv("FLAGMEGA_K3_ATTN_IME2");
+            return !value || std::string_view(value) != "0";
+        }();
+        if (!enabled || __riscv_vsetvlmax_e16m1() != 64) return false;
+        score_ime2_tile(static_cast<const _Float16 *>(a), static_cast<const _Float16 *>(b), scores, scale);
+        return true;
+    },
+#else
+    nullptr,
+#endif
+#if defined(FTT_SPACEMIT_IME2) && defined(FTT_SPACEMIT_SPERT) && defined(__riscv_zvfh)
+    [] {
+        const char *value = std::getenv("FLAGMEGA_K3_GDN_FP16_STATE");
+        return !value || std::string_view(value) != "0";
+    },
+    [](void *state, const float *q, const float *k, const float *v, float beta, float decay, float *out) {
+        gdn_step_fp16(static_cast<_Float16 *>(state), q, k, v, beta, decay, out);
+    },
+#else
+    nullptr, nullptr,
+#endif
+
+};
+
+using binding = dispatch::binding;
+} // namespace ftt::arch::spacemit

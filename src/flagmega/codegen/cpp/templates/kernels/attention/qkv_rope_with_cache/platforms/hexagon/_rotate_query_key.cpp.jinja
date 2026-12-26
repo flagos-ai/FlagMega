@@ -40,18 +40,6 @@
             }
 
             if (ftt_v_dense > 0) {
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79) && !defined(FTT_HEXAGON_KV_TOKEN_MAJOR)
-                if constexpr (({{ call.v_head_dim }}LL % 64LL) == 0) {
-                    if (ftt_v_linear && ftt::hexagon::hmx_w8a8::qkv_rope_udma_v_impl<int({{ call.v_head_dim }})>(
-                            ftt_v_input + ftt_v_in0, ftt_kv_cache, reinterpret_cast<const int *>(ftt_block_table),
-                            qkv_cache_position, {{ call.layer_id | cppexpr }}, {{ call.num_layers }}LL,
-                            {{ call.num_kv_heads }}LL, {{ call.block_size }}LL,
-                            {{ call.v.capacity }}LL / ({{ call.num_kv_heads }}LL * {{ call.v_head_dim }}LL),
-                            !ftt_qkv_flushed)) {
-                        ftt_v_done = true;
-                    }
-                }
-#endif
                 if (!ftt_v_done) ftt::hexagon::parallel_for({{ call.v.capacity // 64 }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
                     auto ftt_vfetch = [&](ftt::dim_t seg) {
                         if (seg >= ftt_end) return;
@@ -99,13 +87,6 @@
             }
         }
 {{ entry.parallel_loop_end() }}
-    }
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-    if (!ftt_qkv_all_done) {
-        ftt::hexagon::hmx_w8a8::ddr_bypass_reset();
-        ftt::hexagon::hmx_w8a8::g_kv_udma_clean = false;
-    }
-#endif
     }
 {# One owner publishes the cache position (the call's first token), and
    advances the sequence length by the call's tokens only after the final

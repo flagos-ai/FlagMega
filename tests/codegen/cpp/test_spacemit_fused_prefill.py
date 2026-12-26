@@ -14,8 +14,9 @@ def test_slot1_fusions_match_unfused_bitwise(tmp_path):
     native_k3 = platform.machine() == "riscv64" and model.is_file() and b"K3" in model.read_bytes().upper()
     _compile(tmp_path, r"""
 #include <cassert>
-#include <ftt/arch/spacemit/kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 using Data = std::vector<float>;
 
@@ -194,9 +195,10 @@ int main() {
 def test_super_blocks_match_separate_ops_bitwise_on_host(tmp_path):
     _compile(tmp_path, r"""
 #include <cassert>
-#include <ftt/arch/spacemit/attention.h>
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
 #include <ftt/arch/spacemit/runtime.h>
-using namespace ftt::k3;
+using namespace ftt::kernels::strided;
 using Data = std::vector<float>;
 
 Data values(Index count, int seed) {

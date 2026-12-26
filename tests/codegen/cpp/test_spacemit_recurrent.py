@@ -16,10 +16,10 @@ def test_gdn_and_rope_decode_scan_parity(tmp_path):
 #include <cassert>
 #include <cstring>
 #include <vector>
-#include <ftt/arch/spacemit/attention.h>
-#include <ftt/arch/spacemit/recurrent.h>
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
 
-using namespace ftt::k3;
+using namespace ftt::kernels::strided;
 using Data = std::vector<float>;
 
 Tensor tensor(Data &v, std::initializer_list<Index> shape, std::initializer_list<Index> strides, Index offset = 0) {
@@ -142,8 +142,9 @@ def test_k3_gdn_prefill_state_is_reused_by_decode(tmp_path):
     _compile(tmp_path, r"""
 #include <cassert>
 #include <vector>
-#include <ftt/arch/spacemit/recurrent.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     constexpr Index rows = 64, kh = 16, vh = 32, dim = 128, matrix = dim * dim;
@@ -204,8 +205,9 @@ def test_fp16_gdn_step_matches_widen_update_then_narrow(tmp_path):
     native_k3 = platform.machine() == "riscv64" and model.is_file() and b"K3" in model.read_bytes().upper()
     _compile(tmp_path, r"""
 #include <cassert>
-#include <ftt/arch/spacemit/recurrent.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     constexpr Index width = 128, size = width * width;

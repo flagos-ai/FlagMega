@@ -13,7 +13,7 @@
         auto ftt_core_at = [&](ftt::dim_t gdn_token) -> ftt::dim_t { return {{ call.result_token_offset | cppexpr }}; };
 
         if (!ftt_chunk_rows) {
-            bool ok = ftt::hexagon::gdn_hvx_types<decltype(ftt_gdn_qkv), decltype(ftt_gdn_state), decltype(ftt_gdn_result_rows)>()
+            bool ok = ftt::kernels::gdn_dense_types<decltype(ftt_gdn_qkv), decltype(ftt_gdn_state), decltype(ftt_gdn_result_rows)>()
                 && ftt_qkv_at(0) == 0 && ftt_core_at(0) == 0;
             for (ftt::dim_t t = 1; ok && t < {{ call.tokens }}LL; ++t)
                 ok = ftt_qkv_at(t) == t * ftt_qkv_at(1) && ftt_core_at(t) == t * ftt_core_at(1);
@@ -29,14 +29,14 @@
         alignas(128) static float ftt_rows_a[{{ call.tokens * call.value_heads }}];
         bool ftt_gate_rows = true;
 {% if ftt_hvx_f32_gate_rows %}
-        ftt_gate_rows = ftt::hexagon::gdn_f32_gate_rows_pair<{{ call.projection_dim }}, {{ call.tokens }}>(
+        ftt_gate_rows = ftt::kernels::gdn_gate_rows_pair<ftt::arch::hexagon::policy, {{ call.projection_dim }}, {{ call.tokens }}>(
             [&](ftt::dim_t native_m) { const ftt::dim_t gdn_token = native_m;
                 return ftt_gdn_projection_rows + ({{ call.projection_token_offset | cppexpr }}); },
             ftt_gdn_b_weight, ftt_gdn_a_weight, {{ call.value_heads }}LL, ftt_rows_b, ftt_rows_a);
 {% elif ftt_hvx_kq_gate_rows %}
 {% set ftt_kq_enc = ftt_kq_enc_map[call.b_weight_encoding] %}
 {% if call.tokens > 1 %}
-        const bool ftt_hmx_gates = ftt::hexagon::kq_hmx_rows_pair<{{ ftt_kq_enc }}, {{ call.projection_dim }}, {{ call.tokens }}>(
+        const bool ftt_hmx_gates = ftt::kernels::ggml_rows_pair<ftt::arch::hexagon::policy, {{ ftt_kq_enc }}, {{ call.projection_dim }}, {{ call.tokens }}, ftt::kernels::activation_format::fp16>(
             [&](ftt::dim_t native_m) { const ftt::dim_t gdn_token = native_m;
                 return ftt_gdn_projection_rows + ({{ call.projection_token_offset | cppexpr }}); },
             [&](ftt::dim_t value_head) { return reinterpret_cast<const unsigned char *>(ftt_gdn_b_weight) + value_head * {{ call.b_weight_row_bytes }}LL; },
@@ -47,7 +47,7 @@
 {% endif %}
 {% for ftt_first in range(0, call.tokens, 64) %}
 {% set ftt_count = [64, call.tokens - ftt_first] | min %}
-        ftt_gate_rows = ftt_gate_rows && ftt::hexagon::kq_rows_pair_m<{{ ftt_kq_enc }}, {{ call.projection_dim }}, {{ ftt_count }}>(
+        ftt_gate_rows = ftt_gate_rows && ftt::kernels::ggml_rows_pair<ftt::arch::hexagon::policy, {{ ftt_kq_enc }}, {{ call.projection_dim }}, {{ ftt_count }}, ftt::kernels::activation_format::i16_block32>(
             [&](ftt::dim_t native_m) { const ftt::dim_t gdn_token = {{ ftt_first }}LL + native_m;
                 return ftt_gdn_projection_rows + ({{ call.projection_token_offset | cppexpr }}); },
             [&](ftt::dim_t value_head) { return reinterpret_cast<const unsigned char *>(ftt_gdn_b_weight) + value_head * {{ call.b_weight_row_bytes }}LL; },
@@ -62,7 +62,7 @@
 {% if call.tokens > 1 %}
         // A prefill chunk: both gate projections on HMX (FP16 tiles, as the
         // chunk's other projections); the int16 batches below otherwise.
-        const bool ftt_hmx_gates = ftt::hexagon::q8_0_hmx_rows_pair<{{ call.projection_dim }}, {{ call.tokens }}>(
+        const bool ftt_hmx_gates = ftt::kernels::ggml_rows_pair<ftt::arch::hexagon::policy, ftt::quantized::encoding::q8_0, {{ call.projection_dim }}, {{ call.tokens }}, ftt::kernels::activation_format::fp16>(
             [&](ftt::dim_t native_m) { const ftt::dim_t gdn_token = native_m;
                 return ftt_gdn_projection_rows + ({{ call.projection_token_offset | cppexpr }}); },
             [&](ftt::dim_t value_head) { return reinterpret_cast<const unsigned char *>(ftt_gdn_b_weight) + value_head * {{ call.b_weight_row_bytes }}LL; },
@@ -73,7 +73,7 @@
 {% endif %}
 {% for ftt_first in range(0, call.tokens, 64) %}
 {% set ftt_count = [64, call.tokens - ftt_first] | min %}
-        ftt_gate_rows = ftt_gate_rows && ftt::hexagon::q8_0_rows_pair_m<{{ call.projection_dim }}, {{ ftt_count }}>(
+        ftt_gate_rows = ftt_gate_rows && ftt::kernels::ggml_rows_pair<ftt::arch::hexagon::policy, ftt::quantized::encoding::q8_0, {{ call.projection_dim }}, {{ ftt_count }}, ftt::kernels::activation_format::i16_block32>(
             [&](ftt::dim_t native_m) { const ftt::dim_t gdn_token = {{ ftt_first }}LL + native_m;
                 return ftt_gdn_projection_rows + ({{ call.projection_token_offset | cppexpr }}); },
             [&](ftt::dim_t value_head) { return reinterpret_cast<const unsigned char *>(ftt_gdn_b_weight) + value_head * {{ call.b_weight_row_bytes }}LL; },
@@ -174,9 +174,11 @@
 {% if ftt_hvx_q8_gate_rows or ftt_hvx_kq_gate_rows %}
             auto ftt_hvx_heads = [&](ftt::dim_t value_head) -> bool { return value_head < {{ call.value_heads }}LL; };
 {% if ftt_hvx_kq_gate_rows %}
-            const bool ftt_hvx_gates = ftt_gate_rows || ftt::hexagon::kq_rows_pair<{{ ftt_kq_enc_map[call.b_weight_encoding] }}, {{ call.projection_dim }}>(ftt_gdn_projection_input,
+            const bool ftt_hvx_gates = ftt_gate_rows || ftt::kernels::ggml_rows_pair<ftt::arch::hexagon::policy, {{ ftt_kq_enc_map[call.b_weight_encoding] }}, {{ call.projection_dim }}, 1, ftt::kernels::activation_format::i16_block32>(
+                [&](ftt::dim_t) { return ftt_gdn_projection_input; },
 {% else %}
-            const bool ftt_hvx_gates = ftt_gate_rows || ftt::hexagon::q8_0_rows_pair<{{ call.projection_dim }}>(ftt_gdn_projection_input,
+            const bool ftt_hvx_gates = ftt_gate_rows || ftt::kernels::ggml_rows_pair<ftt::arch::hexagon::policy, ftt::quantized::encoding::q8_0, {{ call.projection_dim }}, 1, ftt::kernels::activation_format::i16_block32>(
+                [&](ftt::dim_t) { return ftt_gdn_projection_input; },
 {% endif %}
                 [&](ftt::dim_t value_head) { return reinterpret_cast<const unsigned char *>(ftt_gdn_b_weight) + value_head * {{ call.b_weight_row_bytes }}LL; },
                 [&](ftt::dim_t value_head) { return reinterpret_cast<const unsigned char *>(ftt_gdn_a_weight) + value_head * {{ call.a_weight_row_bytes }}LL; },
@@ -205,7 +207,7 @@
 {% if ftt_wy %}
             if (ftt_chunked) continue;
 {% endif %}
-            if (!ftt::hexagon::gdn_delta_rule<{{ call.key_dim }}>(ftt_gdn_qkv, ftt_gdn_state,
+            if (!ftt::kernels::gdn_delta_rule<ftt::arch::hexagon::policy, {{ call.key_dim }}>(ftt_gdn_qkv, ftt_gdn_state,
                     ftt_gdn_result_rows + ({{ call.result_token_offset | cppexpr }}), ftt_gates,
                     {{ call.value_heads }}LL, {{ call.key_heads }}LL, {{ call.repeats }}LL, {{ call.value_dim }}LL,
                     {{ "true" if call.tiled_value_heads else "false" }}, {{ call.qk_norm_epsilon | cppfloat }},
@@ -223,15 +225,18 @@
         } else if (ftt::hexagon::valid_rows({{ call.tokens }}LL) != {{ call.tokens }}LL) {
             __builtin_trap();  // padded rows: the chunked form only (the per-token form leaves their outputs unwritten)
         }
-{% if call.w8a8_core_fp16_out | default(false) %}
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-        if (ftt_chunked && ftt_core_at(1) == {{ call.value_heads * call.value_dim }}LL)
-            ftt::hexagon::hmx_w8a8::g_gdn_core_fp16_arm = true;
-#endif
-{% endif %}
+        if (ftt_chunked && ftt::hexagon::gdn_spec_verify_active()) {
+            if constexpr ({{ call.key_dim }} == 128)
+                ftt::hexagon::gdn_spec_record_rec(reinterpret_cast<const float *>(ftt_gdn_qkv_rows), ftt_qkv_at(1),
+                    reinterpret_cast<float *>(ftt_gdn_state), ftt_chunk_gates, {{ call.tokens }}LL, {{ call.value_heads }}LL,
+                    {{ call.key_heads }}LL, {{ call.repeats }}LL, {{ call.value_dim }}LL,
+                    {{ "true" if call.tiled_value_heads else "false" }}, {{ call.qk_norm_epsilon | cppfloat }},
+                    {{ "true" if call.qk_norm_add else "false" }}, {{ call.query_scale | cppfloat }});
+        }
         if (ftt_chunked
-            && !ftt::hexagon::gdn_chunk_rule<{{ call.key_dim }}>(reinterpret_cast<const float *>(ftt_gdn_qkv_rows),
-                   ftt_qkv_at(1), reinterpret_cast<float *>(ftt_gdn_state), reinterpret_cast<float *>(ftt_gdn_result_rows),
+            && !ftt::kernels::gdn_chunk_rows<ftt::arch::hexagon::policy, {{ call.key_dim }}>(reinterpret_cast<const float *>(ftt_gdn_qkv_rows),
+                   ftt_qkv_at(1), ftt::hexagon::gdn_spec_shadow(reinterpret_cast<float *>(ftt_gdn_state),
+                       {{ call.value_heads * call.value_dim * call.key_dim }}LL), reinterpret_cast<float *>(ftt_gdn_result_rows),
                    ftt_core_at(1), ftt_chunk_gates, {{ call.tokens }}LL, {{ call.value_heads }}LL, {{ call.key_heads }}LL,
                    {{ call.repeats }}LL, {{ call.value_dim }}LL, {{ "true" if call.tiled_value_heads else "false" }},
                    {{ call.qk_norm_epsilon | cppfloat }}, {{ "true" if call.qk_norm_add else "false" }},

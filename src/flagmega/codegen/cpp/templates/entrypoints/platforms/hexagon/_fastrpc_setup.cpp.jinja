@@ -24,8 +24,8 @@ extern "C" int flagmega_launch(void **arguments, void *stream) {
 #include "HAP_mem.h"
 #include "HAP_perf.h"
 #include "qurt_memory.h"
+#include <ftt/arch/hexagon/host_api.h>
 #include "HAP_power.h"
-#include <ftt/arch/hexagon/gdn_spec_hvx.h>
 #if defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
 #include "HAP_dcvs.h"
 #endif

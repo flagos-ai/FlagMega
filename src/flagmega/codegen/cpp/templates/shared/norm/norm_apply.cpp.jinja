@@ -1,7 +1,6 @@
 #include <ftt/kernels/norm.h>
 {% if hexagon | default(false) %}
 #include <ftt/arch/hexagon/ukernels_norm.h>
-#include <ftt/arch/hexagon/hmx_q8_0.h>
 {% endif %}
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% for call in render_calls %}
@@ -78,10 +77,6 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% endif %}
                         ftt::to_float(ftt_stats[ftt_square_at(ftt_row * ftt_n)]), norm_apply_inner_count);
                 };
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-                ftt::hexagon::hmx_w8a8::ddr_bypass_ensure_hvx_readable(
-                    ftt_source, uint64_t({{ ftt_rows }}LL) * uint64_t(ftt_n) * sizeof(*ftt_source));
-#endif
                 ftt::kernels::affine_normalization_rows<ftt::arch::current, ftt_n>(
                     {{ ftt_rows }}LL, ftt_source, ftt_scale, ftt_bias, ftt_result, ftt_stats_at,
                     [&](float variance) { return ftt::rsqrt(variance + {{ call.epsilon }}f); },
@@ -93,11 +88,6 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
                         ftt::hexagon::parallel_for_prefetched_rows(rows, ftt_source, ftt_n, row_apply);
 {% endif %}
                     });
-{% if ftt_rows == 1 %}
-                ftt::hexagon::publish_norm_result(ftt_result, ftt_n);
-{% else %}
-                ftt::hexagon::norm_i16_act_invalidate();
-{% endif %}
                 return;
             }
         }

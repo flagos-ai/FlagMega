@@ -435,3 +435,15 @@ inline void hvx_transpose32_sf(HVX_Vector *r) {
 
 } // namespace hexagon
 } // namespace ftt
+
+namespace ftt::hexagon {
+inline float hvx_sum_sf(HVX_Vector value) {
+    for (int bytes = 64; bytes >= 4; bytes >>= 1)
+        value = Q6_Vsf_vadd_VsfVsf(value, Q6_V_vror_VR(value, bytes));
+    const int32_t bits = Q6_R_vextract_VR(value, 0);
+    float result;
+    memcpy(&result, &bits, sizeof(result));
+    return result;
+}
+inline int32_t f32_bits(float value) { return hvx_f32_bits(value); }
+} // namespace ftt::hexagon

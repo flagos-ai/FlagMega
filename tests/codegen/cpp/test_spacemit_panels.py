@@ -95,8 +95,9 @@ def test_q4_prepacked_dot2_matches_single_tiles_on_k3(tmp_path):
         pytest.skip("A100 IME2 hardware required")
     _compile(tmp_path, r"""
 #include <cassert>
-#include <ftt/arch/spacemit/kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     constexpr int blocks = 8;

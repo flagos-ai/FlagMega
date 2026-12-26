@@ -14,10 +14,11 @@ def test_ime2_tiny_weights_remain_eligible(tmp_path):
     _compile(tmp_path, """
 #include <cassert>
 #include <limits>
-#include <ftt/arch/spacemit/bf16_kernels.h>
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
 
 int main() {
-    using namespace ftt::k3::dense;
+    using namespace ftt::kernels::strided::dense;
     std::uint16_t bf16[] = {0x3f80, 1, 0x8001, 0};
     float f32[] = {1.f, 0x1p-100f, -0x1p-100f, 0.f};
     assert(ime2_weight_scale(bf16, 4) == 0x1p14f);
@@ -55,8 +56,9 @@ def test_bf16_and_f32_gate_scan_rows(tmp_path):
     _compile(tmp_path, """
 #include <cassert>
 #include <vector>
-#include <ftt/arch/spacemit/kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     constexpr int rows = 16;
@@ -102,9 +104,9 @@ def test_layer_half_ple_decode_matches_prefill(tmp_path):
 #include <cassert>
 #include <cstring>
 #include <vector>
-#include <ftt/arch/spacemit/fused_kernels.h>
-#include <ftt/arch/spacemit/recurrent.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     constexpr Index tokens = 16, groups = 4, width = 2048;
@@ -178,10 +180,11 @@ int main() {
 def test_rotary_prefill_shares_prepared_phases_with_workers(tmp_path, monkeypatch):
     monkeypatch.setenv("FLAGMEGA_K3_THREADS", "16")
     _compile(tmp_path, """
-#include <ftt/arch/spacemit/attention.h>
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
 
 int main() {
-    using namespace ftt::k3;
+    using namespace ftt::kernels::strided;
     constexpr Index rows = 16, dim = 64;
     std::int32_t position = 5;
     std::array<float, rows * dim> cosine{}, sine{};
@@ -210,8 +213,9 @@ def test_rvv_exp_and_sigmoid_accuracy(tmp_path):
         pytest.skip("requires a SpacemiT K3")
     _compile(tmp_path, r"""
 #include <cassert>
-#include <ftt/arch/spacemit/kernels.h>
-using namespace ftt::k3;
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
+using namespace ftt::kernels::strided;
 
 int main() {
     float input[128], exp_result[128], sigmoid_result[128];

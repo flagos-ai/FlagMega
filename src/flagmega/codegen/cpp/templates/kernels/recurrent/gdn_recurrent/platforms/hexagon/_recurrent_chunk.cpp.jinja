@@ -4,17 +4,14 @@
     auto *const ftt_gdn_qkv_rows = ftt_gdn_qkv;
     auto *const ftt_gdn_projection_rows = ftt_gdn_projection_input;
     alignas(128) static float ftt_step_core[{{ call.local_capacity }}];
-    const auto ftt_next = ftt::hexagon::g_next;  // the weights after this call load behind its last row only
-    ftt::hexagon::g_next.base = nullptr;
     for (ftt::dim_t gdn_token = 0; gdn_token < {{ call.tokens }}LL; ++gdn_token) {
     const ftt::dim_t recurrent_token = gdn_token; (void)recurrent_token;
     auto *const ftt_gdn_qkv = ftt_gdn_qkv_rows + ({{ call.qkv_token_offset | cppexpr }});
     auto *const ftt_gdn_projection_input = ftt_gdn_projection_rows + ({{ call.projection_token_offset | cppexpr }});
     float *const ftt_gdn_scratch = ftt_step_core;
-    if (gdn_token == {{ call.tokens - 1 }}LL) ftt::hexagon::g_next = ftt_next;
 {% endif %}
 {% if ftt_hvx_gdn %}
-    if (ftt::hexagon::gdn_hvx_types<decltype(ftt_gdn_qkv), decltype(ftt_gdn_state), decltype(ftt_gdn_scratch)>()) {
+    if (ftt::kernels::gdn_dense_types<decltype(ftt_gdn_qkv), decltype(ftt_gdn_state), decltype(ftt_gdn_scratch)>()) {
         // Hexagon: the whole call is every value of every head, in order. The
         // offsets are fixed per call site: checked once.
 
@@ -42,9 +39,11 @@
             alignas(128) static float ftt_hvx_a[{{ call.value_heads }}];
             auto ftt_hvx_heads = [&](ftt::dim_t value_head) -> bool { return value_head < {{ call.value_heads }}LL; };
 {% if ftt_hvx_kq_gate_rows %}
-            const bool ftt_hvx_gates = ftt::hexagon::kq_rows_pair<{{ ftt_kq_enc_map[call.b_weight_encoding] }}, {{ call.projection_dim }}>(ftt_gdn_projection_input,
+            const bool ftt_hvx_gates = ftt::kernels::ggml_rows_pair<ftt::arch::hexagon::policy, {{ ftt_kq_enc_map[call.b_weight_encoding] }}, {{ call.projection_dim }}, 1, ftt::kernels::activation_format::i16_block32>(
+                [&](ftt::dim_t) { return ftt_gdn_projection_input; },
 {% else %}
-            const bool ftt_hvx_gates = ftt::hexagon::q8_0_rows_pair<{{ call.projection_dim }}>(ftt_gdn_projection_input,
+            const bool ftt_hvx_gates = ftt::kernels::ggml_rows_pair<ftt::arch::hexagon::policy, ftt::quantized::encoding::q8_0, {{ call.projection_dim }}, 1, ftt::kernels::activation_format::i16_block32>(
+                [&](ftt::dim_t) { return ftt_gdn_projection_input; },
 {% endif %}
                 [&](ftt::dim_t value_head) { return reinterpret_cast<const unsigned char *>(ftt_gdn_b_weight) + value_head * {{ call.b_weight_row_bytes }}LL; },
                 [&](ftt::dim_t value_head) { return reinterpret_cast<const unsigned char *>(ftt_gdn_a_weight) + value_head * {{ call.a_weight_row_bytes }}LL; },
@@ -121,12 +120,12 @@
                 ftt_norm_dense = ok ? 1 : -1;
             }
 
-            const ftt::hexagon::gdn_output_norm ftt_norm{reinterpret_cast<const float *>(ftt_gdn_z),
+            const ftt::kernels::gdn_output_norm ftt_norm{reinterpret_cast<const float *>(ftt_gdn_z),
                 reinterpret_cast<const float *>(ftt_gdn_norm_weight), reinterpret_cast<float *>(ftt_gdn_result),
                 {{ call.epsilon | cppfloat }}, {{ "true" if call.accurate_norm_silu else "false" }},
                 {{ "true" if call.output_gate == "sigmoid" else "false" }}};
 {% endif %}
-            if (ftt::hexagon::gdn_delta_rule<{{ call.key_dim }}>(ftt_gdn_qkv, ftt_gdn_state, ftt_gdn_scratch, ftt_gates,
+            if (ftt::kernels::gdn_delta_rule<ftt::arch::hexagon::policy, {{ call.key_dim }}>(ftt_gdn_qkv, ftt_gdn_state, ftt_gdn_scratch, ftt_gates,
                     {{ call.value_heads }}LL, {{ call.key_heads }}LL, {{ call.repeats }}LL, {{ call.value_dim }}LL,
                     {{ "true" if call.tiled_value_heads else "false" }}, {{ call.qk_norm_epsilon | cppfloat }},
                     {{ "true" if call.qk_norm_add else "false" }}, {{ call.query_scale | cppfloat }}{% if ftt_norm_fuse %},

@@ -35,87 +35,7 @@
 {% endif %}
                           && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_result)>>, float>) {
 
-{% if ftt_hvx_gate and call.handoff_width is defined and call.local_capacity % (2 * call.handoff_width) == 0 and call.handoff_width % 64 == 0 %}
-                {   // The projection after this call may take these rows as packed tiles in VTCM: row pairs, two
-                    // vectors of each row at a time (per lane hvx_sigmoid_gate_n's arithmetic).
-                    constexpr ftt::dim_t ftt_w = {{ call.handoff_width }}LL, ftt_rows = {{ call.local_capacity // call.handoff_width }}LL;
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-                    if (ftt::hexagon::hmx_w8a8::elementwise_gate_w8a8_handoff_impl(
-                            ftt_lhs, ftt_rhs, ftt_result, ftt_rows, ftt_w,
-                            {{ "true" if call.w8a8_skip_ddr_write | default(false) else "false" }},
-                            {{ "true" if call.w8a8_handoff_fwht | default(false) else "false" }}))
-                        return;
-#endif
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-                    ftt::hexagon::hmx_w8a8::ddr_bypass_ensure_hvx_readable(ftt_lhs, uint64_t({{ call.local_capacity }}LL) * sizeof(*ftt_lhs));
-                    ftt::hexagon::hmx_w8a8::ddr_bypass_ensure_hvx_readable(ftt_rhs, uint64_t({{ call.local_capacity }}LL) * sizeof(*ftt_rhs));
-#endif
-                    uint32_t ftt_ho_offset = 0;
-                    unsigned char *const ftt_ho = ftt::hexagon::act_handoff_region(ftt_rows, ftt_w, ftt_ho_offset);
-                    if (ftt_ho) {
-                        ftt::hexagon::parallel_for(ftt_rows / 2, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
-                            // Both rows of the pair, both operands, into L2 as the flat loop does: 4 KB per
-                            // fetch, 64 vectors ahead of the column being computed.
-                            auto ftt_fetch = [&](ftt::dim_t r0, ftt::dim_t vector) {
-                                if (vector >= ftt_w / 32) return;
-                                const uint64_t bytes = uint64_t((ftt_w / 32 - vector < 32 ? ftt_w / 32 - vector : 32) * 128);
-                                for (int r = 0; r < 2; ++r) {
-                                    Q6_l2fetch_AP(const_cast<float *>(ftt_lhs + (r0 + r) * ftt_w + 32 * vector), (bytes << 32) | (bytes << 16) | 1u);
-                                    Q6_l2fetch_AP(const_cast<float *>(ftt_rhs + (r0 + r) * ftt_w + 32 * vector), (bytes << 32) | (bytes << 16) | 1u);
-                                }
-                            };
-                            const float *const __restrict lhs_base = ftt_lhs;
-                            const float *const __restrict rhs_base = ftt_rhs;
-                            float *const __restrict res_base = ftt_result;
-                            const bool nt_ok = (ftt_rows >= 32) && !((reinterpret_cast<uintptr_t>(res_base) | (ftt_w * 4)) & 127);
-                            const HVX_VectorPred q_all = ftt::hexagon::hvx_pred_all_true();
-                            for (ftt::dim_t ftt_pair = ftt_begin; ftt_pair < ftt_end; ++ftt_pair) {
-                                const ftt::dim_t r0 = 2 * ftt_pair, rt = r0 / 32, p = (r0 % 32) / 2;
-                                ftt_fetch(r0, 0);
-                                ftt_fetch(r0, 32);
-                                for (ftt::dim_t j = 0; j < ftt_w / 32; j += 2) {
-                                    if ((j & 31) == 0) ftt_fetch(r0, j + 64);
-                                    const ftt::dim_t at[4] = {r0 * ftt_w + 32 * j, r0 * ftt_w + 32 * j + 32,
-                                                              (r0 + 1) * ftt_w + 32 * j, (r0 + 1) * ftt_w + 32 * j + 32};
-                                    HVX_Vector sig[4];
-                                    for (int i = 0; i < 4; ++i)
-                                        sig[i] = *reinterpret_cast<const HVX_UVector *>(rhs_base + at[i]);
-                                    ftt::hexagon::hvx_sigmoid_n(sig);
-                                    HVX_Vector value[4];
-                                    for (int i = 0; i < 4; ++i)
-                                        value[i] = Q6_Vsf_vmpy_VsfVsf(*reinterpret_cast<const HVX_UVector *>(lhs_base + at[i]), sig[i]);
-                                    if (nt_ok) {
-                                        for (int i = 0; i < 4; ++i) ftt::hexagon::hvx_store_nt_aligned(res_base + at[i], value[i], q_all);
-                                    } else {
-                                        for (int i = 0; i < 4; ++i) *reinterpret_cast<HVX_UVector *>(res_base + at[i]) = value[i];
-                                    }
-                                    for (int i = 0; i < 2; ++i)
-                                        reinterpret_cast<HVX_Vector *>(ftt_ho + ftt_ho_offset
-                                            + (rt * (ftt_w / 32) + j + i) * 2048)[p] =  // hmx_tile_bytes
-                                            Q6_Vhf_vcvt_VsfVsf(value[i], value[2 + i]);
-                                }
-                            }
-                        });
-                        ftt::hexagon::act_handoff_publish(reinterpret_cast<const float *>(ftt_result), ftt_rows, ftt_w, ftt_ho_offset);
-                        return;
-                    }
-                }
-{% endif %}
-
                 // HVX, 32 lanes at a time.
-{% if ftt_hvx_add %}
-                if (ftt::hexagon::elem_binary_udma<false>(ftt_lhs, ftt_rhs, ftt_result, {{ call.local_capacity }}LL))
-                    return;
-{% elif ftt_hvx_mul %}
-                if (ftt::hexagon::elem_binary_udma<true>(ftt_lhs, ftt_rhs, ftt_result, {{ call.local_capacity }}LL))
-                    return;
-{% endif %}
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-                ftt::hexagon::hmx_w8a8::ddr_bypass_ensure_hvx_readable(ftt_lhs, uint64_t({{ call.local_capacity }}LL) * sizeof(*ftt_lhs));
-{% if ftt_binary %}
-                ftt::hexagon::hmx_w8a8::ddr_bypass_ensure_hvx_readable(ftt_rhs, uint64_t({{ call.local_capacity }}LL) * sizeof(*ftt_rhs));
-{% endif %}
-#endif
                 ftt::hexagon::parallel_for({{ call.local_capacity // 32 }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
                     // Operands into L2 ahead: 32 vectors (4 KB) per fetch, 64 vectors ahead.
                     auto ftt_fetch = [&](ftt::dim_t from, ftt::dim_t end) {
@@ -188,19 +108,10 @@
                     }
 {% endif %}
                 });
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-                ftt::hexagon::hmx_w8a8::ddr_bypass_drop_overlap(ftt_result, uint64_t({{ call.local_capacity }}LL) * sizeof(*ftt_result));
-#endif
                 return;
 
             }
 {% endif %}
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-            ftt::hexagon::hmx_w8a8::ddr_bypass_ensure_hvx_readable(ftt_lhs, uint64_t({{ call.local_capacity }}LL) * sizeof(*ftt_lhs));
-{% if ftt_binary %}
-            ftt::hexagon::hmx_w8a8::ddr_bypass_ensure_hvx_readable(ftt_rhs, uint64_t({{ call.local_capacity }}LL) * sizeof(*ftt_rhs));
-{% endif %}
-#endif
             ftt::hexagon::parallel_for({{ call.local_capacity }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
                 for (ftt::dim_t ftt_index = ftt_begin; ftt_index < ftt_end; ++ftt_index) {
                     const float lhs_value = ftt::to_float(ftt_lhs[ftt_index]);
@@ -211,9 +122,6 @@
                     ftt_result[ftt_index] = ftt::store_as(ftt_result, ftt_value);
                 }
             });
-#if defined(FTT_HEXAGON_W8A8_HMX) && defined(FTT_HEXAGON_HMX) && defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-            ftt::hexagon::hmx_w8a8::ddr_bypass_drop_overlap(ftt_result, uint64_t({{ call.local_capacity }}LL) * sizeof(*ftt_result));
-#endif
             return;
         }
     }

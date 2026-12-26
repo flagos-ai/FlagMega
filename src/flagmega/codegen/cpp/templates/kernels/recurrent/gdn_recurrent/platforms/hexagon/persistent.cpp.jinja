@@ -1,12 +1,11 @@
 // flagmega-kernel: gdn_recurrent/persistent platform=hexagon
 #include <cmath>
 #include <ftt/quantized_ops.h>
-#include <ftt/arch/hexagon/gdn_hvx.h>
-#include <ftt/arch/hexagon/gdn_chunk_hmx.h>
-#include <ftt/arch/hexagon/q8_0_hvx.h>
-#include <ftt/arch/hexagon/kquant_hvx.h>
-#include <ftt/arch/hexagon/hmx_q8_0.h>
-{% set ftt_kq_enc_map = {"Q4_K": "ftt::hexagon::kq_encoding::q4_k", "Q5_K": "ftt::hexagon::kq_encoding::q5_k", "Q6_K": "ftt::hexagon::kq_encoding::q6_k"} %}
+#include <ftt/arch/hexagon/ukernels_projection.h>
+#include <ftt/kernels/ggml_rows.h>
+#include <ftt/kernels/recurrent_rows.h>
+#include <ftt/arch/hexagon/host_api.h>
+{% set ftt_kq_enc_map = {"Q4_K": "ftt::quantized::encoding::q4_k", "Q5_K": "ftt::quantized::encoding::q5_k", "Q6_K": "ftt::quantized::encoding::q6_k"} %}
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {# Gates of value head `value_head` into `beta` and `decay` (FP32), as the
    generic loop and the Hexagon path both compute them; with log_out also
@@ -22,12 +21,9 @@
             float {{ weight }}_projection = {{ entry.native_dot(encoding, call.projection_activation_quantization | default(none),
                 "ftt_gdn_projection_input", weight ~ "_row", call.projection_dim ~ "LL") }};
 {% else %}
-            float {{ weight }}_projection = ftt::hexagon::gdn_f32_dot(
-{% if call.gate_rows_ahead | default(false) %}
-                ftt::hexagon::gdn_gate_row(ftt_gdn_{{ weight }}_weight, value_head, {{ call.projection_dim }}LL),
-{% else %}
+            float {{ weight }}_projection = ftt::kernels::gdn_dot<ftt::arch::hexagon::policy>(
                 ftt_gdn_{{ weight }}_weight + value_head * {{ call.projection_dim }}LL,
-{% endif %}
+
                 ftt_gdn_projection_input, {{ call.projection_dim }}LL);
 {% endif %}
             {{ weight }}_projection = ftt::to_float(ftt::to_bfloat16({{ weight }}_projection));
