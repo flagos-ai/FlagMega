@@ -54,18 +54,16 @@ def graph(*, export_mid=True, packed=False):
         def forward(self):
             x = self.input("x", fm.tensor_type("bfloat16", (1, 128)), id="x")
             if packed:
-                dtype = fm.vector_type("bfloat16", (8, 2, 8))
-                a = self.input("a", fm.tensor_type(dtype, (8, 8)), id="a")
-                b = self.input("b", fm.tensor_type(dtype, (8, 4)), id="b")
-                none = fm.F.builtin.none()
+                a = self.input("a", fm.tensor_type("bfloat16", (8, 8, 8, 16)), id="a")
+                b = self.input("b", fm.tensor_type("bfloat16", (8, 4, 8, 16)), id="b")
                 metadata = {
                     "selected_vectorization": "vectorization.matmul.n",
                     "selected_vector_axes": (1, ),
                     "selected_vector_lanes": (8, ),
                 }
-                mid = fm.F.ftt.packed_matmul(x, a, none, none, output_data_type="bfloat16", name="first",
+                mid = fm.F.math.packed_dense_matmul(x, a, output_data_type="bfloat16", name="first",
                                              metadata=metadata)
-                out = fm.F.ftt.packed_matmul(x, b, none, none, output_data_type="bfloat16", name="second",
+                out = fm.F.math.packed_dense_matmul(x, b, output_data_type="bfloat16", name="second",
                                              metadata=metadata)
             else:
                 a = self.input("a", fm.tensor_type("bfloat16", (64, 128)), id="a")
@@ -86,7 +84,7 @@ def compile_programs(*, export_mid=True, packed=False, dependencies=None, launch
             choices = [(point.id, "tir.dense_matmul.packed_k_major_mma")
                        for point in module.selection_points
                        if point.kind == "tir" and point.owner in module.node_map
-                       and module.node_map[point.owner].op == "ftt.packed_matmul"]
+                       and module.node_map[point.owner].op == "math.packed_dense_matmul"]
             module = (apply_plan(
                 module,
                 override_plan(
@@ -383,7 +381,7 @@ def test_device_programs_keep_packed_mma_layouts_private(tmp_path):
             Runtime.run_into(runtime, *args())
             torch.cuda.synchronize()
             for name, result in zip(("a", "b"), outputs, strict=True):
-                weight = values[name].permute(0, 3, 4, 1, 2).reshape(128, -1)
+                weight = values[name].permute(0, 3, 1, 2).reshape(128, -1)
                 gold = (values["x"].double() @ weight.double()).bfloat16()
                 assert torch.equal(result.reshape(1, -1), gold)
             assert all(bool((v[:16] == -123).all() & (v[-16:] == -123).all()) for v in stores)

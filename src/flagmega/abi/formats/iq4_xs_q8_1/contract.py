@@ -7,7 +7,6 @@ from flagmega.ir.formats.iq4_xs_q8_1 import ABI as ABI
 from flagmega.ir.formats.iq4_xs_q8_1 import INTERFACE as INTERFACE
 from flagmega.ir.formats.iq4_xs_q8_1 import NUM as NUM
 from flagmega.ir.formats.iq4_xs_q8_1 import NUMERICAL_PROFILE as NUMERICAL_PROFILE
-from flagmega.ir.formats.iq4_xs_q8_1 import OPS as OPS
 from flagmega.ir.formats.iq4_xs_q8_1 import PLAN as PLAN
 from flagmega.ir.formats.iq4_xs_q8_1 import SCHEMA as SCHEMA
 
@@ -86,8 +85,3 @@ def supports_projection_shape(n, k, mode, *, rows=1, head_dim=256):
         and (mode == 0 or mode == 2 and type(head_dim) is int and head_dim > 0
              and head_dim % 8 == 0 and n % (2 * head_dim) == 0)
     )
-
-
-FUSED_NORM_OPS = frozenset({
-    "nn.dual_rms_norm_q8_prepare", "nn.add_rms_norm_q8_prepare", "nn.norm_apply_q8_prepare",
-})

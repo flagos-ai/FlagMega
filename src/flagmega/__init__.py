@@ -69,11 +69,9 @@ _register_launch_recipe_bootstrapper(_bootstrap_builtin_launch_recipes)
 
 
 def _bootstrap_builtin_dialect_ops() -> None:
-    from flagmega.dialects import register_builtin_dialect_ops
     from flagmega.evaluator.math_ref.fp_emulation.platforms.nvidia.sm90.quantization import sm90_bf16_quantize
     from flagmega.ir.ops.core import register_evaluation_helper
 
-    register_builtin_dialect_ops()
     register_evaluation_helper("reciprocal_fp8_quantize", sm90_bf16_quantize)
 
 
@@ -110,16 +108,6 @@ from flagmega.ir.ops.core import register_evaluator_loader as _register_evaluato
 
 _register_evaluator_loader(_load_reference_evaluator)
 
-
-def _load_builtin_ftt_rules():
-    from flagmega.dialects.ftt.services import create_ftt_rule_services
-
-    return create_ftt_rule_services()
-
-
-from flagmega.contracts.ftt_rules import register_ftt_rule_loader as _register_ftt_rule_loader
-
-_register_ftt_rule_loader(_load_builtin_ftt_rules)
 
 from flagmega.ir import (
     SCHEDULE_GEOMETRY_SCHEMA,

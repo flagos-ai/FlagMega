@@ -32,8 +32,8 @@ if TYPE_CHECKING:
 class QKVRoPEWithCacheSemanticTIRCandidateProvider:
     """Preserve the fused operator until target microkernel selection."""
 
-    op_names = frozenset({"nn.qkv_rope_with_cache", "ftt.gather_reduce_qkv_rope_with_cache",
-                          "ftt.packed_qkv_cache_front"})
+    op_names = frozenset({"nn.qkv_rope_with_cache",
+})
 
     def propose(
         self,
@@ -181,11 +181,6 @@ _BASE = "kernels/attention"
 
 def template_recipes() -> dict[str, TemplateRecipe]:
     return {
-        f"{_BASE}/gather_reduce_qkv_rope_with_cache/decode.py.jinja": TemplateRecipe(
-            "families/templates/qkv_rope_cache.py.jinja",
-            {"qkv_rope_family": "gather_reduce_qkv_rope_with_cache"},
-            header="gather_reduce_qkv_rope_with_cache/decode platform=generic",
-        ),
         f"{_BASE}/qkv_rope_with_cache/decode.py.jinja": TemplateRecipe(
             "families/templates/qkv_rope_cache.py.jinja", {},
             header="qkv_rope_with_cache/decode platform=generic", requires_calls=True,

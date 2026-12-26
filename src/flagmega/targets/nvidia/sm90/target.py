@@ -70,22 +70,12 @@ class NvidiaSm90Target(ConfiguredTarget):
             bufferize_opt_level=bufferize_opt_level,
         )
 
-    def fuse_target_distributed_ops(self, module):
-        if self.implementation_catalog() is None:
-            return super().fuse_target_distributed_ops(module)
-        from flagmega.targets.nvidia.sm90.passes.fuse_distributed import fuse_sm90_distributed_ops
-
-        return fuse_sm90_distributed_ops(module, self)
 
     def fuse_shared_expert_and_inject(self, module):
         from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
 
         return fuse_shared_expert_and_inject(module) if self.implementation_catalog() is not None else module
 
-    def iq4_q8_preparation_policy(self, module):
-        from flagmega.targets.nvidia.sm120.passes.insert_iq4_xs_q8_1_preparation import prepare_iq4_q8
-
-        return prepare_iq4_q8(module, self.implementation_catalog())
 
     def form_dsa_attention(self, module):
         from flagmega.passes.graph.attention.form_dsa_attention import form_dsa_attention_blocks
@@ -99,9 +89,6 @@ class NvidiaSm90Target(ConfiguredTarget):
 
     def register_post_decompose_passes(self, registry) -> None:
         super().register_post_decompose_passes(registry)
-        candidates = getattr(self.tir_selection_policy, "registry", None)
-        if candidates is not None and candidates.provider_for("math.q8_1_prepare") is not None:
-            registry.add("InsertIQ4Q8Preparation", self.graph_rewrite("insert-iq4-q8-preparation"))
         registry.add("FormHyperInject", self.graph_rewrite("form-hyper-inject"))
         registry.add("FormDsaAttention", self.graph_rewrite("form-dsa-attention"))
         registry.add("FormInterleavedProjection", self.graph_rewrite("form-interleaved-projection"))

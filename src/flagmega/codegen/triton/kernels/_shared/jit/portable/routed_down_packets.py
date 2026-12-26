@@ -6,7 +6,7 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
-from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.iq4_xs_q8_1.common import iq4_xs_packets
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.common.iq4_xs_packets import iq4_xs_packets
 
 
 @triton.jit

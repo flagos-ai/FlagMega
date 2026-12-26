@@ -85,3 +85,11 @@ def test_sm120_gqa_compiler_and_runtime_launch_defaults_agree():
     for rows in range(1, 8):
         for geometry in ((24, 4, 256, 256), (8, 2, 128, 32)):
             assert sm120.multirow_config(rows, *geometry) == gqa_decode_config.multirow_config(rows, *geometry)
+
+
+def test_builtin_ops_use_core_namespaces():
+    from flagmega.ir.ops.registry import definitions
+
+    assert {op.op_name.partition(".")[0] for op in definitions()} <= {
+        "builtin", "control", "distributed", "math", "nn", "shapes", "tensors", "tir"
+    }

@@ -26,14 +26,10 @@ from flagmega.passes.distributed.materialize.reshard_decomposition import get_pa
 from flagmega.passes.distributed.pass_driver import AutoDistributedPass
 from flagmega.passes.distributed.policy import FttDistributionPolicy, lower_vectorization_contracts
 from flagmega.passes.distributed.providers.attention import (
-    PagedAttentionCombineCandidateProvider,
-    PagedAttentionPartialCandidateProvider,
     QKVRoPEWithCacheCandidateProvider,
 )
 from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
-from flagmega.passes.distributed.providers.matmul import PackedMatMulCandidateProvider
 from flagmega.passes.distributed.providers.norm import (
-    AddNormStatsCandidateProvider,
     BindNormStatsCandidateProvider,
     GatedNormApplyCandidateProvider,
     NormApplyCandidateProvider,
@@ -59,10 +55,8 @@ from flagmega.passes.distributed.search.search import (
 )
 
 __all__ = [
-    "PackedMatMulCandidateProvider",
     "AutoDistributedPass",
     "BindNormStatsCandidateProvider",
-    "AddNormStatsCandidateProvider",
     "CandidateBucket",
     "CanonicalStorageReshardRealizationPolicy",
     "ReshardSite",
@@ -79,8 +73,6 @@ __all__ = [
     "GatedNormApplyCandidateProvider",
     "NormApplyCandidateProvider",
     "NormStatsCandidateProvider",
-    "PagedAttentionCombineCandidateProvider",
-    "PagedAttentionPartialCandidateProvider",
     "DistributedReshardPlan",
     "DistributedReshardPlanner",
     "DistributedReshardCostModel",

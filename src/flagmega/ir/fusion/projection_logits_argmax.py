@@ -19,7 +19,7 @@ class ProjectionLogitsArgmaxMatch:
     public_logits: str | None = None
 
 
-_PROJECTIONS = {"math.matmul", "math.packed_dense_matmul", "ftt.packed_matmul"}
+_PROJECTIONS = {"math.matmul", "math.packed_dense_matmul"}
 
 
 def scalar_row(value):

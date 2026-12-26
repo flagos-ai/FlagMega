@@ -26,12 +26,7 @@ NATIVE_VECTOR_COMPUTE_OPS = frozenset({
     "nn.rms_norm_rope",
     "nn.sparse_experts_gate_up",
     "nn.sparse_experts_combine",
-    "ftt.add_norm_stats",
-    "ftt.vectorized_add_norm_stats",
-    "ftt.matmul_norm_stats",
-    "ftt.packed_matmul",
-    "ftt.vectorized_cast",
-    "ftt.vectorized_rope"})
+})
 
 
 def vectorization_root(node: Node) -> str | None:

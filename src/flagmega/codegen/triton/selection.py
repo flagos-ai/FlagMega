@@ -96,13 +96,7 @@ class TritonTirSelectionPolicy:
                     points.append(launch_point)
                 continue
             provider = self.registry.provider_for(node.op)
-            if provider is None:
-                from flagmega.codegen.triton.candidates.quantized.iq4_xs_q8_1_warp_row import (
-                    propose as propose_warp_row,
-                )
-                proposal = propose_warp_row(node, context)
-            else:
-                proposal = provider.propose(node, context)
+            proposal = None if provider is None else provider.propose(node, context)
             if proposal is None:
                 continue
             for candidate in proposal.candidates:

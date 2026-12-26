@@ -5,8 +5,37 @@
 import triton
 import triton.experimental.tle.language as tle
 import triton.language as tl
+from triton.experimental.tle.language import gpu
 
 from flagmega.codegen.triton.kernels._shared.jit.nvidia.common.dp4a import dp4a as _iq4_dp4a
+
+
+@triton.jit
+def iq4_xs_packets(word):
+    t0 = tl.full((), 0xbfad9881, tl.uint32)
+    t1 = tl.full((), 0xf6eaddcf, tl.uint32)
+    t2 = tl.full((), 0x26190d01, tl.uint32)
+    t3 = tl.full((), 0x71594535, tl.uint32)
+    a,b = tl.inline_asm_elementwise('''{
+.reg .b32 sel,idx,lo,hi,t0,t1;
+shr.u32 idx,$2,16;
+and.b32 sel,$2,0x88888888; shr.u32 sel,sel,1; or.b32 sel,sel,0x32103210;
+and.b32 lo,$2,0x7777; prmt.b32 lo,$3,$4,lo;
+and.b32 hi,$2,0x7777; prmt.b32 hi,$5,$6,hi;
+prmt.b32 t0,lo,hi,sel;
+shr.u32 sel,sel,16;
+and.b32 lo,idx,0x7777; prmt.b32 lo,$3,$4,lo;
+and.b32 hi,idx,0x7777; prmt.b32 hi,$5,$6,hi;
+prmt.b32 t1,lo,hi,sel;
+prmt.b32 $0,t0,t1,0x6420; prmt.b32 $1,t0,t1,0x7531;
+}''', constraints='=r,=r,r,r,r,r,r',args=[word,t0,t1,t2,t3],dtype=(tl.int32,tl.int32),is_pure=True,pack=1)
+    return a, b
+
+
+@triton.jit
+def packets_cached_tables(word):
+    layout: tl.constexpr = gpu.BlockEncoding([1, 1], [1, 32], [4, 1], [1, 0])
+    return iq4_xs_packets(gpu.set_layout(word, layout))
 
 
 @triton.jit
@@ -180,4 +209,3 @@ def _iq4_accumulate(accum, compensation, term, COMPENSATE: tl.constexpr):
     else:
         accum += term
     return accum, compensation
-

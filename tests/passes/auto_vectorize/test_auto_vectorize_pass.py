@@ -12,7 +12,7 @@ from flagmega.passes.vectorize.auto_vectorize import AutoVectorizePass
 from flagmega.passes.vectorize.auto_vectorize import _default_candidate
 from flagmega.passes.distributed.policy import lower_vectorization_contracts
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.dialects.ftt.rules.vectorize import VectorizeCandidate
+from flagmega.passes.vectorize.rules import VectorizeCandidate
 from flagmega.selection import apply_plan, override_plan
 from flagmega.targets import NvidiaSm90Target
 
@@ -121,40 +121,6 @@ def test_apply_rejects_rule_not_registered_by_current_target():
 def test_default_candidate_falls_back_to_registration_order():
     candidate = VectorizeCandidate("custom", "Rule", (0, ), (8, ), {}, {})
     assert _default_candidate((candidate, )) == "custom"
-
-
-def test_normalization_recovers_semantics_after_cast_boundary_propagation():
-
-    class Graph(fm.Module):
-
-        def __init__(self):
-            super().__init__(dialect="high_level", stage="rewrite-graph", entry="main")
-
-        def forward(self):
-            value = self.input("value", fm.tensor_type("bfloat16", (32, )), id="value")
-            cast = fm.F.tensors.cast(value, fm.DType.FLOAT32, name="cast")
-            root = fm.F.math.silu(cast, name="root")
-            self.function("main", (value, ), (root, ))
-
-    original = Graph().build()
-    target = NvidiaSm90Target()
-    vectorized = AutoVectorizePass.run(AutoVectorizePass.propose(original, target), target)
-    assert any(node.op == "ftt.vectorized_cast" for node in vectorized.nodes)
-
-    normalized = fm.verify_module(lower_vectorization_contracts(vectorized))
-    assert [node.op for node in normalized.nodes] == [
-        "builtin.var",
-        "tensors.pack",
-        "ftt.vectorized_cast",
-        "math.vectorized_unary",
-        "tensors.unpack",
-    ]
-    value = torch.randn(32, dtype=torch.bfloat16)
-    evaluator = TorchEvaluator(DictWeightResolver({}))
-    torch.testing.assert_close(
-        evaluator.run(normalized, {"value": value})[0],
-        evaluator.run(original, {"value": value})[0],
-    )
 
 
 def test_normalization_uses_egraph_canonical_operand_instead_of_stale_provenance():

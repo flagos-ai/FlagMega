@@ -113,7 +113,6 @@ def _rope_call(raw) -> dict[str, object]:
     result_abi = result["abi"]
     # VectorizedRoPE stores one or more VectorType lanes after the physical
     # tensor rank.  Iterate scalar payload coordinates so the same local-shard
-    # renderer handles both nn.rope and ftt.vectorized_rope.
     domain = _scalar_local_domain(result_abi, "rope_offsets")
     shape = _logical_dimensions(result_abi)
     if len(shape) < 3:

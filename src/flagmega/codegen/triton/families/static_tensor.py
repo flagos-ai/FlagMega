@@ -4,15 +4,12 @@
 
 from math import prod
 
-from flagmega.dialects.quantized.nvfp4.ops import ops as nvfp4
 from flagmega.ir import TupleType
 from flagmega.ir.ops.nn.tensor import image_primitives
 from flagmega.ir.types.distributed_inference import tensor_of
 
-NVFP4_FAMILIES = tuple(sorted(name.removeprefix("nn.") for name in nvfp4.OP_NAMES))
-
 FUSED_TENSOR_FAMILIES = (
-    "row_norm_scale", "qk_rms_norm_rope", "gated_residual_norm_scale", "strided_swiglu", "gated_residual_add",
+    "qk_rms_norm_rope", "gated_residual_add",
 )
 
 FAMILIES = tuple(sorted(name.removeprefix("nn.") for name in image_primitives.OP_NAMES))
@@ -30,8 +27,8 @@ def _head_tile(heads):
     return min(8, _pow2(heads))
 
 
-def _column_tile(family, width):
-    return min(1024 if family == "strided_swiglu" else 2048, _pow2(width))
+def _column_tile(width):
+    return min(2048, _pow2(width))
 
 
 def conv_tile(c, n, kh, kw):
@@ -64,15 +61,10 @@ def task_count(family, shape, *extra_shapes, params=None):
         hk = extra_shapes[0][1]
         block = _head_tile(max(hq, hk))
         return tokens if tokens >= 512 else tokens * (_ceil(hq, block) + _ceil(hk, block))
-    if family in ("row_norm_scale", "strided_swiglu") and len(extra_shapes) == 1:
-        return extra_shapes[0][0]
-    if family == "gated_residual_norm_scale" and len(extra_shapes) == 2:
-        return extra_shapes[1][0]
-    if family in ("strided_swiglu", "gated_residual_add"):
+    if family == "gated_residual_add":
         rows, width = shape
-        return rows * _ceil(width, _column_tile(family, width))
-    if family in ("sequence_attention", "timestep_features",
-                  "row_norm_scale", "gated_residual_norm_scale"):
+        return rows * _ceil(width, _column_tile(width))
+    if family in ("sequence_attention", "timestep_features"):
         return prod(shape[:-1])
     return _ceil(prod(shape), params.get("elements_per_cta", 128))
 
@@ -84,10 +76,7 @@ def _result_shapes(result_type):
 
 def plan_task_geometry(family, result_type, default_warps, *, parameters=None):
     shapes = _result_shapes(result_type)
-    if family in ("row_norm_scale", "gated_residual_norm_scale"):
-        width = shapes[0][-1]
-        default_warps = 8 if width >= 2048 else 4
-    elif family in FUSED_TENSOR_FAMILIES:
+    if family in FUSED_TENSOR_FAMILIES:
         default_warps = 4
     elif family == "sequence_attention" and parameters is not None:
         default_warps = parameters.get("num_warps", default_warps)

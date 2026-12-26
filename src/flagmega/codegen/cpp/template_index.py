@@ -43,74 +43,9 @@ def _variants(directory: str, body: str, names: str, *, variant_option: str = ""
 
 TEMPLATE_ALIASES = {
     **_variants(
-        "matmul/dense_matmul/platforms/cpu",
-        "kernels/matmul/dense_matmul/platforms/cpu/packed_k_major_gemv.cpp.jinja",
-        "packed_k_major_gemv_norm_stats", variant_option="packed_variant",
-    ),
-    **_variants(
-        "matmul/dense_matmul/platforms/cpu_worker",
-        "kernels/matmul/dense_matmul/platforms/cpu_worker/packed_k_major_gemv.cpp.jinja",
-        "packed_k_major_gemv_norm_stats", variant_option="packed_variant",
-    ),
-    **_variants(
         "sampling/greedy_sample/platforms/cpu_worker",
         "kernels/sampling/greedy_sample/distributed_argmax.cpp.jinja",
         "distributed_argmax", options=(("sampling_worker", "true"),),
-    ),
-    **_variants(
-        "attention/gather_reduce_qkv_rope_with_cache", "shared/attention/qkv_rope_with_cache.cpp.jinja",
-        "decode",
-        options=(('qkv_rope_family', '"gather_reduce_qkv_rope_with_cache"'),),
-    ),
-    **_variants(
-        "attention/gather_reduce_qkv_rope_with_cache/platforms/cpu_worker",
-        "shared/attention/qkv_rope_with_cache.cpp.jinja",
-        "decode",
-        options=(('qkv_rope_family', '"gather_reduce_qkv_rope_with_cache"'), ('qkv_rope_worker', 'true')),
-    ),
-    **_variants(
-        "attention/paged_attention_combine", "shared/attention/paged_attention_combine.cpp.jinja",
-        "decode",
-    ),
-    **_variants(
-        "attention/paged_attention_combine/platforms/cpu_worker",
-        "shared/attention/paged_attention_combine.cpp.jinja",
-        "decode",
-        options=(('attention_combine_worker', 'true'),),
-    ),
-    **_variants(
-        "attention/paged_attention_combine/platforms/hexagon",
-        "shared/attention/paged_attention_combine.cpp.jinja",
-        "decode", options=(("attention_combine_hexagon", "true"),),
-    ),
-    **_variants(
-        "attention/paged_attention_gated_combine", "shared/attention/paged_attention_combine.cpp.jinja",
-        "decode",
-        options=(('attention_combine_family', '"paged_attention_gated_combine"'),),
-    ),
-    **_variants(
-        "attention/paged_attention_gated_combine/platforms/cpu_worker",
-        "shared/attention/paged_attention_combine.cpp.jinja",
-        "decode",
-        options=(('attention_combine_worker', 'true'), ('attention_combine_family', '"paged_attention_gated_combine"')),
-    ),
-    **_variants(
-        "attention/paged_attention_partial", "shared/attention/paged_attention_partial.cpp.jinja",
-        "decode decode_t128 decode_t16 decode_t256 decode_t32",
-        variant_option="paged_attention_partial_variant",
-    ),
-    **_variants(
-        "attention/paged_attention_partial/platforms/cpu_worker",
-        "shared/attention/paged_attention_partial.cpp.jinja",
-        "decode_t16 decode_t64",
-        variant_option="paged_attention_partial_variant",
-        options=(('paged_attention_partial_worker', 'true'),),
-    ),
-    **_variants(
-        "attention/paged_attention_partial/platforms/hexagon",
-        "shared/attention/platforms/hexagon/paged_attention_partial.cpp.jinja",
-        "decode decode_t128 decode_t16 decode_t256 decode_t32",
-        variant_option="paged_attention_partial_variant",
     ),
     **_variants(
         "attention/qkv_rope_with_cache", "shared/attention/qkv_rope_with_cache.cpp.jinja",
@@ -302,13 +237,5 @@ TEMPLATE_ALIASES = {
     **_variants(
         "matmul/dense_matmul_glu/platforms/cpu_worker", "shared/matmul/dense_matmul_glu_packed.cpp.jinja",
         "packed_k_major_gemv", options=(("worker", "true"),), guarded=False,
-    ),
-    **_variants(
-        "matmul/qkv_parallel_linear/platforms/cpu", "shared/matmul/qkv_parallel_linear_packed.cpp.jinja",
-        "packed_fused_gemv", guarded=False,
-    ),
-    **_variants(
-        "matmul/qkv_parallel_linear/platforms/cpu_worker", "shared/matmul/qkv_parallel_linear_packed.cpp.jinja",
-        "packed_fused_gemv", options=(("worker", "true"),), guarded=False,
     ),
 }

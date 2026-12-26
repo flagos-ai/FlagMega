@@ -9,7 +9,6 @@ from heapq import heapify, heappop, heappush
 
 from flagmega.ir import DType, TensorLayout, TensorType, verify_module
 from flagmega.ir.fusion.op_fusion import has_ops
-from flagmega.ir.ops.tensors.slice import Slice
 from flagmega.rules.neutral.helpers.utility import make_node
 
 
@@ -38,26 +37,6 @@ def _broadcast_row(node, shape, nodes):
     return None
 
 
-def _scaled_norm(node, nodes, uses):
-    shape = _shape(node)
-    if not _matches(node, "math.mul") or len(shape) < 2:
-        return None
-    for norm, broadcast in _commuted(node, nodes):
-        if (not _matches(norm, "nn.row_normalize") or len(norm.inputs) != 1
-                or norm.attrs["mode"] != "layer" or norm.attrs.get("apply_silu") or uses[norm.id] != 1):
-            continue
-        scale = _broadcast_row(broadcast, shape, nodes)
-        if scale is not None:
-            # A unity offset is commonly materialized before broadcasting an
-            # adaptive normalization scale. Round it to BF16 inside the kernel.
-            if _matches(scale, "math.add"):
-                for value, offset in _commuted(scale, nodes):
-                    if _matches(offset, "builtin.splat_const") and offset.attrs["value"] == 1:
-                        return norm, value, 1., (norm, broadcast, scale, offset)
-            return norm, scale, 0., (norm, broadcast)
-    return None
-
-
 def _gated_add(node, nodes, uses):
     shape = _shape(node)
     if not _matches(node, "math.add") or len(shape) != 2:
@@ -69,29 +48,6 @@ def _gated_add(node, nodes, uses):
             gate = _broadcast_row(broadcast, shape, nodes)
             if gate is not None:
                 return (residual, update, gate), (product, broadcast)
-    return None
-
-
-def _swiglu(node, nodes, uses):
-    shape = _shape(node)
-    if not _matches(node, "math.mul") or len(shape) != 2:
-        return None
-    rows, width = shape
-    for activated, up in _commuted(node, nodes):
-        if (not _matches(activated, "math.silu") or uses[activated.id] != 1
-                or activated.attrs.get("math_mode", "fast") != "fast"):
-            continue
-        gate = nodes[activated.inputs[0]]
-        # Exact complementary slices can be replaced with strided loads from
-        # their common source. Otherwise preserve the two tensor operands.
-        if (_matches(gate, "tensors.slice") and _matches(up, "tensors.slice")
-                and gate.inputs == up.inputs and uses[gate.id] == uses[up.id] == 1):
-            source = nodes[gate.inputs[0]]
-            if (_shape(source) == (rows, 2 * width)
-                    and Slice.ranges(source.type, gate.attrs) == ((1, range(width)),)
-                    and Slice.ranges(source.type, up.attrs) == ((1, range(width, 2 * width)),)):
-                return (source,), (activated, gate, up)
-        return (gate, up), (activated,)
     return None
 
 
@@ -174,23 +130,6 @@ def fuse_static_tensor_blocks(module):
             possibly_dead.update(node.id for node in dead)
 
     form_pair = _static_tensor_pair_builder(selection_owners, nodes, positions, effects, inserted, possibly_dead)
-
-    for original in module.nodes:
-        node = nodes[original.id]
-        swiglu = _swiglu(node, nodes, uses)
-        if swiglu is not None:
-            form("strided_swiglu", node, *swiglu)
-        scaled = _scaled_norm(node, nodes, uses)
-        if scaled is not None:
-            norm, scale, offset, dead_norm = scaled
-            residual = nodes[norm.inputs[0]]
-            gated = _gated_add(residual, nodes, uses) if uses[residual.id] >= 2 else None
-            attrs = {"epsilon": norm.attrs["epsilon"], "scale_offset": offset}
-            if gated is not None:
-                args, dead = gated
-                form_pair("gated_residual_norm_scale", residual, node, (*args, scale), (*dead, *dead_norm), attrs)
-            if nodes[node.id] is node:
-                form("row_norm_scale", node, (residual, scale), dead_norm, attrs)
 
     _fuse_static_unary_pairs(module, nodes, uses, form, form_pair)
 

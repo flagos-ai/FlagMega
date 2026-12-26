@@ -67,26 +67,3 @@ def test_chip_aggregate_factors_are_not_multiplied_by_owner_count():
                                chip_aggregate_memory_load_bytes=17, chip_aggregate_memory_store_bytes=5)
     assert model.get_latency(factors, result) == 3 * 128 + 17 + 5 + 3
     assert model.get_latency(factors, result.tensor) == 3 + 17 + 5 + 3
-
-
-def test_down_split_k_fusion_preserves_aggregate_traffic_and_owner_reduction():
-    from flagmega.dialects.ftt.ops.sparse_experts import SparseExpertsDownCombine
-    b = fm.SBP.broadcast()
-    t, r, n, k = (fm.SBP.split_block_cyclic((axis, ), 2) for axis in range(4))
-    mesh = fm.Placement((2, 2, 2, 2), "abcd", "bbbb")
-    types = operand_types(tokens=3, routes=3, hidden=20, intermediate=12)
-    policies = {
-        "activations": (t, r, k), "router_expert_ids": (t, r), "router_expert_weights": (t, r), "down_weight": (b, n, k)
-    }
-    types = {
-        p.name: fm.DistributedType(types[p.name], policies.get(p.name, (b, b)), mesh)
-        for p in SparseExpertsDownCombine.input_parameters
-    }
-    inputs = operands(SparseExpertsDownCombine, types)
-    down = SparseExpertsDown.prepare(inputs[:5], {})
-    fused = SparseExpertsDownCombine.prepare(inputs, {})
-    separate_cost = SparseExpertsDown.cost_factors(inputs[:5], down.attrs, down.result_type)
-    fused_cost = SparseExpertsDownCombine.cost_factors(inputs, fused.attrs, fused.result_type)
-    assert fused.result_type.partial.axes == (1, 3)
-    assert fused_cost.chip_aggregate_memory_load_bytes == separate_cost.chip_aggregate_memory_load_bytes
-    assert fused_cost.chip_aggregate_memory_load_bytes == 3 * 3 * 20 * 12 * 2 + 3 * 3 * 4 * 8

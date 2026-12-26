@@ -29,12 +29,3 @@ def check_render(module):
     assert 'dense_payload // 64' in before
     del call['mma_rhs_load']
     assert render_tir_package(package, 'factored-direct-test') == before
-
-
-def test_dense_descriptor_factored_render(packed_descriptor_pipeline_module):
-    check_render(packed_descriptor_pipeline_module)
-
-
-def test_norm_stats_factored_render():
-    from .test_dense_lhs_staging import direct_norm_stats_staged_module
-    check_render(direct_norm_stats_staged_module())

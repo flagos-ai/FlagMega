@@ -162,7 +162,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     auto *const dense_glu_sme_buf =
         reinterpret_cast<ftt::bfloat16_t (*)[{{ sme_slots }}][2][512 + {{ sme_pad }}]>(
             _ftt_sme_arena);
-{% with cpp_section = "dense_matmul_glu_accumulate_gated_rows" %}{% include "kernels/matmul/qkv_parallel_linear/packed_fused_gemv.cpp.jinja" %}{% endwith %}
+{% with cpp_section = "dense_matmul_glu_accumulate_gated_rows" %}{% include "shared/matmul/dense_glu_payload.cpp.jinja" %}{% endwith %}
     }
 {% else %}
     ftt::kernels::tile_gated_projection<{{ lane }}, {{ chunk }}, {{ kslice }}, {{ ntile }}, {{ tdepth }}>(

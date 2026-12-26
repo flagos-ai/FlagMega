@@ -193,9 +193,7 @@ def fused_tensor_fields(family, input_shapes, pointers, output_shapes, results, 
         fields.update(result0=result0, result1=result1, writer0=writer0, writer1=writer1)
 
     tile_elements = width
-    if family == "row_norm_scale":
-        fields.update(scale=pointers[1], tile=_pow2(width))
-    elif family == "qk_rms_norm_rope":
+    if family == "qk_rms_norm_rope":
         tokens, hq, _ = out
         hk = output_shapes[1][1]
         split = tokens < 512
@@ -220,16 +218,9 @@ def fused_tensor_fields(family, input_shapes, pointers, output_shapes, results, 
             split=split,
         )
         tile_elements = width * (max(block_q, block_k) if split else hq + hk)
-    elif family == "gated_residual_norm_scale":
-        fields.update(update_ptr=pointers[1], gate=pointers[2], scale=pointers[3], tile=_pow2(width))
-        tile_elements = 2 * width
     else:
-        tile = _column_tile(family, width)
+        tile = _column_tile(width)
         fields.update(tile=tile, tiles_w=_ceil(width, tile))
         tile_elements = tile
-        if family == "strided_swiglu":
-            fields.update(source_width=input_shapes[0][-1], up=pointers[1] if len(pointers) == 2 else None,
-                          total_tiles=out[0] * fields["tiles_w"])
-        else:
-            fields.update(update_ptr=pointers[1], gate=pointers[2])
+        fields.update(update_ptr=pointers[1], gate=pointers[2])
     return _partition(fields, tile_elements)

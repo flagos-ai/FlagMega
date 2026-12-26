@@ -88,16 +88,8 @@ def materialize_kernel_definitions(module: IRModule, *, module_kind: str = _LEGA
 
 def _native_formal_alignment(node, name):
     """Declared scalar access requirements propagate through caller aliases."""
-    from flagmega.abi.formats.iq4_xs_q8_1.contract import OPS, selected_parameter_alignments
     from flagmega.ir.ops.nn.moe.fp32_router_logits import INPUT_ALIGNMENT, Fp32RouterLogits
     op=node.attrs.get("semantic_op")
-    if op == "nn.dual_rms_norm_q8_prepare":
-        return 4 if name == "result" else None
-    if op in {"nn.add_rms_norm_q8_prepare", "nn.norm_apply_q8_prepare"}:
-        tuple_result = op == "nn.add_rms_norm_q8_prepare" or node.attrs["semantic_attrs"]["dual_output"]
-        return 4 if name == ("result_1" if tuple_result else "result") else None
-    if op == "math.q6_k_q8_1_prepare":
-        return 16 if name == "result" else 4
     parameters = node.attrs.get("parameters", node.attrs.get("semantic_parameters", {}))
     if ("verify_q8_output" in parameters and name == f'result_{parameters["verify_q8_output"]}'
             or name == "value" and parameters.get("verify_q8_input_k")):
@@ -105,8 +97,6 @@ def _native_formal_alignment(node, name):
     if parameters.get("q8_1_epilogue") and (op, name) in {
         ("nn.hc_pre_collapse", "result_1"), ("nn.gdn_recurrent_core", "result_0"),
     }:
-        return 16
-    if name == "value" and node.attrs.get("parameters", {}).get("prequantize_q8_1"):
         return 16
     if op == "nn.swiglu_block_scaled_matmul":
         return 8 if name in ("gate_weight", "up_weight") else 4
@@ -124,16 +114,7 @@ def _native_formal_alignment(node, name):
             return stage.result_alignment
         return next((spec[2] for parameter, spec in zip(stage.input_parameters[:len(stage.operands)],
                                                        stage.operands, strict=True) if parameter.name == name), None)
-    if op not in OPS:
-        return None
-    params = node.attrs.get("parameters", {})
-    facts = node.attrs.get("facts", {})
-    declared = facts.get("native_parameter_alignments")
-    if declared is None:
-        # The selected variant remains authoritative for checkpoints written
-        # before alignment facts were included in their selection records.
-        declared = selected_parameter_alignments(OPS[op], node.attrs["semantic_attrs"], params)
-    return declared.get(name)
+    return None
 
 
 def _kernel_definition(
@@ -144,7 +125,7 @@ def _kernel_definition(
     parameter_infos = tuple(_parameter_info(definition.input_parameters, index) for index in range(len(node.inputs)))
     parameter_names = _unique_parameter_names(parameter_infos)
     has_state_out = "state_out" in parameter_names and definition.op_name in {
-        "nn.gdn_convolution", "nn.gdn_recurrent_core", "nn.gdn_fused_q8",
+        "nn.gdn_convolution", "nn.gdn_recurrent_core",
     }
 
     def operand_effect(parameter, name, input_id):
@@ -167,11 +148,6 @@ def _kernel_definition(
             parameter_effects, node.inputs, strict=True
         )
     )
-    from flagmega.abi.formats.iq4_xs_q8_1.contract import OPS as Q8_OPS
-    if definition.op_name in Q8_OPS:
-        # Keep placeholder pointer identity in the formal ABI without READ effects.
-        roles = tuple(PrimParameterRole.INPUT if name.endswith("_scale") else role
-                      for name, role in zip(parameter_names, roles, strict=True))
     parameters = tuple(
         PrimParameter(name, value_type, role, alignment_bytes=_native_formal_alignment(node, name))
         for name, value_type, role in zip(

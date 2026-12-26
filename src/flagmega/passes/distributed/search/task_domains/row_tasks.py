@@ -112,7 +112,6 @@ _QSA_EPILOGUES = ELEMENTWISE_OP_NAMES | {
     "nn.norm_stats",
     "nn.norm_apply",
     "nn.rope",
-    "ftt.vectorized_rope",
     "tensors.reshape",
     "tensors.cast",
     "tensors.pack",

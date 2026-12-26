@@ -89,397 +89,6 @@ class _distributed:
     def sharded_view(value: Node, new_type: Any, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
 
 
-class _ftt:
-    @staticmethod
-    def add_norm_stats(
-        input: Node,
-        addend: Node,
-        *,
-        axis: Any,
-        use_mean: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def dispatched_experts_gate_up(
-        q: Node,
-        router_expert_ids: Node,
-        gate_input_scale: Node,
-        gate_weight: Node,
-        gate_proj_scale: Node,
-        up_input_scale: Node,
-        up_weight: Node,
-        up_proj_scale: Node,
-        *,
-        output_dtype: Any = ...,
-        round_projections: Any = ...,
-        round_activation: Any = ...,
-        gate_clamp_max: Any = ...,
-        up_clamp: Any = ...,
-        weight_block_n: Any = ...,
-        weight_block_k: Any = ...,
-        reduction_order: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def gather_reduce_add_norm_apply(
-        input: Node,
-        addend: Node,
-        scale: Node,
-        bias: Node,
-        *,
-        axis: Any,
-        epsilon: Any,
-        use_mean: Any,
-        round_before_scale: Any = ...,
-        output_dtype: Any = ...,
-        input_dtype: Any = ...,
-        has_bias: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def gather_reduce_norm_apply(
-        partial_stats: Node,
-        input: Node,
-        scale: Node,
-        bias: Node,
-        *,
-        materialized_stats_type: Any,
-        axis: Any,
-        epsilon: Any,
-        use_mean: Any,
-        round_before_scale: Any = ...,
-        output_dtype: Any = ...,
-        input_dtype: Any = ...,
-        has_bias: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def gather_reduce_qkv_rope_with_cache(
-        qkv: Node,
-        q_scale: Node,
-        k_scale: Node,
-        q_bias: Node,
-        k_bias: Node,
-        cos: Node,
-        sin: Node,
-        state: Node,
-        layer_id: Node,
-        advance_sequence: Node,
-        *,
-        materialized_qkv_type: Any,
-        logical_qkv_type: Any,
-        q_axis: Any,
-        q_epsilon: Any,
-        q_use_mean: Any,
-        q_round_before_scale: Any = ...,
-        k_axis: Any,
-        k_epsilon: Any,
-        k_use_mean: Any,
-        k_round_before_scale: Any = ...,
-        round_qk_intermediates: Any = ...,
-        rotary_dim: Any = ...,
-        qkv_layout: Any,
-        attention_layout: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def matmul_norm_stats(
-        lhs: Node,
-        rhs: Node,
-        addend: Node,
-        *,
-        transpose_a: Any = ...,
-        transpose_b: Any = ...,
-        rhs_layout: Any = ...,
-        axis: Any,
-        use_mean: Any,
-        addend_cast_dtypes: Any = ...,
-        output_data_type: Any = ...,
-        reduction_order: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def packed_matmul(
-        lhs: Node,
-        rhs: Node,
-        scale: Node,
-        addend: Node,
-        *,
-        fused_reduce: Any = ...,
-        output_data_type: Any = ...,
-        rhs_layout: Any = ...,
-        reduction_order: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def packed_projection_argmax(
-        lhs: Node,
-        rhs: Node,
-        scale: Node,
-        bias: Node,
-        partial_stats: Node,
-        *,
-        result_type: Any,
-        norm: Any = ...,
-        round_logits: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def packed_qkv_cache_front(
-        qkv: Node,
-        cos: Node,
-        sin: Node,
-        state: Node,
-        layer_id: Node,
-        advance_sequence: Node,
-        *,
-        materialized_qkv_type: Any,
-        logical_qkv_type: Any,
-        rotary_dim: Any = ...,
-        reuse_slot_mapping: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def packed_qkv_parallel_linear(
-        input: Node,
-        q_weight: Node,
-        k_weight: Node,
-        v_weight: Node,
-        q_bias: Node,
-        k_bias: Node,
-        v_bias: Node,
-        q_input_scale: Node,
-        k_input_scale: Node,
-        v_input_scale: Node,
-        q_weight_scale: Node,
-        k_weight_scale: Node,
-        v_weight_scale: Node,
-        *,
-        num_heads: Any,
-        num_kv_heads: Any,
-        output_data_type: Any,
-        rhs_layout: Any = ...,
-        reduction_order: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def packed_qkv_parallel_linear_combine(
-        qkv: Node,
-        output_type: Any,
-        *,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def paged_attention_combine(
-        max_state: Node,
-        sum_state: Node,
-        acc_state: Node,
-        *,
-        layout: Any,
-        hidden_size: Any,
-        output_data_type: Any,
-        output_type: Any,
-        split_hierarchy_axis: Any,
-        split_count: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def paged_attention_gated_combine(
-        max_state: Node,
-        sum_state: Node,
-        acc_state: Node,
-        gate: Node,
-        *,
-        layout: Any,
-        hidden_size: Any,
-        output_data_type: Any,
-        output_type: Any,
-        split_hierarchy_axis: Any,
-        split_count: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def paged_attention_partial(
-        q: Node,
-        state: Node,
-        layer_id: Node,
-        *,
-        scale: Any,
-        layout: Any,
-        hidden_size: Any,
-        probability_rounding: Any = ...,
-        softmax_block_size: Any = ...,
-        softmax_traversal: Any = ...,
-        split_hierarchy_axis: Any,
-        split_count: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def paged_attention_split(
-        q: Node,
-        state: Node,
-        layer_id: Node,
-        *,
-        scale: Any,
-        layout: Any,
-        hidden_size: Any,
-        probability_rounding: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def partial_rms_packed_dense_matmul_glu(
-        raw: Node,
-        scale: Node,
-        bias: Node,
-        gate_weight: Node,
-        up_weight: Node,
-        partial_stats: Node,
-        *,
-        epsilon: Any,
-        norm_tree_group_size: Any,
-        norm_partial_group_size: Any,
-        norm_math_mode: Any = ...,
-        round_before_scale: Any = ...,
-        activation: Any = ...,
-        round_activation: Any = ...,
-        gate_clamp_max: Any = ...,
-        up_clamp: Any = ...,
-        packed_layout: Any = ...,
-        reduction_order: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def rms_packed_dense_matmul_glu(
-        raw: Node,
-        scale: Node,
-        bias: Node,
-        gate_weight: Node,
-        up_weight: Node,
-        *,
-        epsilon: Any,
-        norm_tree_group_size: Any,
-        norm_partial_group_size: Any,
-        norm_math_mode: Any = ...,
-        round_before_scale: Any = ...,
-        activation: Any = ...,
-        round_activation: Any = ...,
-        gate_clamp_max: Any = ...,
-        up_clamp: Any = ...,
-        packed_layout: Any = ...,
-        reduction_order: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def rms_packed_qkv_parallel_linear(
-        input: Node,
-        q_weight: Node,
-        k_weight: Node,
-        v_weight: Node,
-        q_bias: Node,
-        k_bias: Node,
-        v_bias: Node,
-        q_input_scale: Node,
-        k_input_scale: Node,
-        v_input_scale: Node,
-        q_weight_scale: Node,
-        k_weight_scale: Node,
-        v_weight_scale: Node,
-        norm_scale: Node,
-        norm_stats: Node,
-        *,
-        num_heads: Any,
-        num_kv_heads: Any,
-        output_data_type: Any,
-        rhs_layout: Any = ...,
-        reduction_order: Any = ...,
-        epsilon: Any,
-        round_before_scale: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def sparse_experts_down_combine(
-        activations: Node,
-        router_expert_ids: Node,
-        down_input_scale: Node,
-        down_weight: Node,
-        down_proj_scale: Node,
-        router_expert_weights: Node,
-        *,
-        round_projection: Any = ...,
-        output_dtype: Any = ...,
-        round_weighted_output: Any = ...,
-        cast_output: Any = ...,
-        weight_block_n: Any = ...,
-        weight_block_k: Any = ...,
-        reduction_order: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def split_k_dense_glu_epilogue(partial: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
-    @staticmethod
-    def split_k_dense_glu_projection(
-        value: Node,
-        weight: Node,
-        *,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def vectorized_add_norm_stats(
-        lhs: Node,
-        rhs: Node,
-        *,
-        binary_op: Any = ...,
-        lhs_pack: Any = ...,
-        rhs_pack: Any = ...,
-        result_unpack: Any = ...,
-        axis: Any = ...,
-        use_mean: Any = ...,
-        local_reduction_order: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def vectorized_cast(
-        value: Node,
-        new_type: Any,
-        vectorize_axes: Any,
-        *,
-        rounding_contract: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def vectorized_rope(
-        input: Node,
-        cos: Node,
-        sin: Node,
-        *,
-        rotary_dim: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-
-
 class _math:
     @staticmethod
     def add(lhs: Node, rhs: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
@@ -506,34 +115,6 @@ class _math:
     def div(lhs: Node, rhs: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def exp(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
-    @staticmethod
-    def iq4_xs_q8_1_matmul(
-        q8: Node,
-        weight: Node,
-        weight_scale: Node,
-        *,
-        graph_schema: Any = ...,
-        plan_hash: Any = ...,
-        numerical_profile: Any = ...,
-        numerical_profile_hash: Any = ...,
-        native_interface: Any = ...,
-        q8_abi: Any = ...,
-        logical_k: Any,
-        padded_k: Any,
-        group_size: Any = ...,
-        group_count: Any,
-        record_bytes: Any = ...,
-        source_dtype: Any,
-        source_version_key: Any,
-        weight_encoding: Any = ...,
-        weight_block_n: Any,
-        weight_block_k: Any,
-        output_data_type: Any,
-        output_lanes: Any = ...,
-        logical_n: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
     @staticmethod
     def matmul(
         lhs: Node,
@@ -577,28 +158,6 @@ class _math:
         logical_n: Any = ...,
         output_data_type: Any = ...,
         reduction_order: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def q6_k_q8_1_prepare(value: Node, *, k: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
-    @staticmethod
-    def q8_1_prepare(
-        value: Node,
-        *,
-        graph_schema: Any = ...,
-        plan_hash: Any = ...,
-        numerical_profile: Any = ...,
-        numerical_profile_hash: Any = ...,
-        native_interface: Any = ...,
-        q8_abi: Any = ...,
-        logical_k: Any,
-        padded_k: Any,
-        group_size: Any = ...,
-        group_count: Any,
-        record_bytes: Any = ...,
-        source_dtype: Any,
-        source_version_key: Any,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -675,29 +234,6 @@ class _math:
 
 
 class _nn:
-    @staticmethod
-    def add_rms_norm_q8_prepare(
-        source: Node,
-        addend: Node,
-        scale: Node,
-        *,
-        epsilon: Any,
-        graph_schema: Any = ...,
-        plan_hash: Any = ...,
-        numerical_profile: Any = ...,
-        numerical_profile_hash: Any = ...,
-        native_interface: Any = ...,
-        q8_abi: Any = ...,
-        logical_k: Any,
-        padded_k: Any,
-        group_size: Any = ...,
-        group_count: Any,
-        record_bytes: Any = ...,
-        source_dtype: Any,
-        source_version_key: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
     @staticmethod
     def bind_norm_stats(
         input: Node,
@@ -893,30 +429,6 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def dual_rms_norm_q8_prepare(
-        left: Node,
-        left_scale: Node,
-        right: Node,
-        right_scale: Node,
-        *,
-        epsilon: Any,
-        graph_schema: Any = ...,
-        plan_hash: Any = ...,
-        numerical_profile: Any = ...,
-        numerical_profile_hash: Any = ...,
-        native_interface: Any = ...,
-        q8_abi: Any = ...,
-        logical_k: Any,
-        padded_k: Any,
-        group_size: Any = ...,
-        group_count: Any,
-        record_bytes: Any = ...,
-        source_dtype: Any,
-        source_version_key: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def elu(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def embedding(
@@ -1094,46 +606,6 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def gated_residual_norm_scale(
-        residual_in: Node,
-        update: Node,
-        gate: Node,
-        scale: Node,
-        *,
-        epsilon: Any = ...,
-        scale_offset: Any = ...,
-        amax_partials: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def gdn_fused_q8(
-        state: Node,
-        qkv: Node,
-        conv_weight: Node,
-        z: Node,
-        projection_input: Node,
-        b_weight: Node,
-        a_weight: Node,
-        a_log: Node,
-        dt_bias: Node,
-        norm_weight: Node,
-        state_out: Node | None = ...,
-        *,
-        round_products: Any = ...,
-        round_before_activation: Any = ...,
-        accumulation_order: Any = ...,
-        epsilon: Any = ...,
-        qk_norm_mode: Any = ...,
-        qk_norm_epsilon: Any = ...,
-        round_beta: Any = ...,
-        round_core: Any = ...,
-        output_gate: Any = ...,
-        value_head_order: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def gqa_decode_attn(
         query: Node,
         gate: Node,
@@ -1270,69 +742,6 @@ class _nn:
         output_lanes: Any = ...,
         activation_quantization: Any = ...,
         output_data_type: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def iq4_xs_q8_1_glu(
-        q8: Node,
-        gate_weight: Node,
-        gate_weight_scale: Node,
-        up_weight: Node,
-        up_weight_scale: Node,
-        *,
-        activation: Any = ...,
-        gate_weight_encoding: Any = ...,
-        up_weight_encoding: Any = ...,
-        graph_schema: Any = ...,
-        plan_hash: Any = ...,
-        numerical_profile: Any = ...,
-        numerical_profile_hash: Any = ...,
-        native_interface: Any = ...,
-        q8_abi: Any = ...,
-        logical_k: Any,
-        padded_k: Any,
-        group_size: Any = ...,
-        group_count: Any,
-        record_bytes: Any = ...,
-        source_dtype: Any,
-        source_version_key: Any,
-        weight_encoding: Any = ...,
-        weight_block_n: Any,
-        weight_block_k: Any,
-        output_data_type: Any,
-        output_lanes: Any = ...,
-        logical_n: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def iq4_xs_q8_1_interleaved_projection(
-        q8: Node,
-        weight: Node,
-        weight_scale: Node,
-        *,
-        feature_shape: Any = ...,
-        field_count: Any = ...,
-        graph_schema: Any = ...,
-        plan_hash: Any = ...,
-        numerical_profile: Any = ...,
-        numerical_profile_hash: Any = ...,
-        native_interface: Any = ...,
-        q8_abi: Any = ...,
-        logical_k: Any,
-        padded_k: Any,
-        group_size: Any = ...,
-        group_count: Any,
-        record_bytes: Any = ...,
-        source_dtype: Any,
-        source_version_key: Any,
-        weight_encoding: Any = ...,
-        weight_block_n: Any,
-        weight_block_k: Any,
-        output_data_type: Any,
-        output_lanes: Any = ...,
-        logical_n: Any,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1551,30 +960,6 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def norm_apply_q8_prepare(
-        value: Node,
-        stats: Node,
-        scale: Node,
-        *,
-        epsilon: Any,
-        dual_output: Any = ...,
-        graph_schema: Any = ...,
-        plan_hash: Any = ...,
-        numerical_profile: Any = ...,
-        numerical_profile_hash: Any = ...,
-        native_interface: Any = ...,
-        q8_abi: Any = ...,
-        logical_k: Any,
-        padded_k: Any,
-        group_size: Any = ...,
-        group_count: Any,
-        record_bytes: Any = ...,
-        source_dtype: Any,
-        source_version_key: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def norm_stats(
         input: Node,
         *,
@@ -1587,37 +972,6 @@ class _nn:
         reduction_tree_group_size: Any = ...,
         reduction_group_seed_index: Any = ...,
         compute_profile: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def nvfp4_amax_partials(
-        value: Node,
-        *,
-        partials: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def nvfp4_dot_scaled_matmul(
-        activation: Node,
-        activation_scale: Node,
-        activation_tensor_scale: Node,
-        weight: Node,
-        weight_scale: Node,
-        weight_tensor_scale: Node,
-        *,
-        swizzled: Any = ...,
-        activation_scale_is_multiplier: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def nvfp4_quantize_activation(
-        value: Node,
-        partial_amax: Node,
-        *,
-        store_multiplier: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -2076,38 +1430,6 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def routed_experts_down(
-        resident_base: Node,
-        stage_base: Node,
-        layer_desc: Node,
-        expert_offsets: Node,
-        ids: Node,
-        packets: Node,
-        *,
-        layer_id: Any,
-        down_weight_encoding: Any,
-        hidden_dim: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def routed_experts_gate_up(
-        resident_base: Node,
-        stage_base: Node,
-        layer_desc: Node,
-        expert_offsets: Node,
-        ids: Node,
-        packets: Node,
-        iq3s_grid: Node,
-        *,
-        layer_id: Any,
-        gate_weight_encoding: Any,
-        up_weight_encoding: Any,
-        intermediate_dim: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def routed_experts_gather(
         cold_mapped_base: Node,
         layer_desc: Node,
@@ -2123,8 +1445,6 @@ class _nn:
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
-    @staticmethod
-    def routed_experts_hidden_q8(hidden: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def routed_experts_nvfp4_down(
         resident_base: Node,
@@ -2171,21 +1491,6 @@ class _nn:
         return_parts: Any = ...,
         preweighted_parts: Any = ...,
         fixed_point: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def routed_experts_swiglu_q8(gate_up: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
-    @staticmethod
-    def row_norm_scale(
-        value: Node,
-        scale: Node,
-        *,
-        mode: Any = ...,
-        epsilon: Any = ...,
-        round_before_scale: Any = ...,
-        scale_offset: Any = ...,
-        amax_partials: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -2348,14 +1653,6 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def strided_swiglu(
-        source: Node,
-        *up: Node,
-        amax_partials: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def swiglu_block_scaled_matmul(
         activation: Node,
         gate_weight: Node,
@@ -2427,80 +1724,6 @@ class _shapes:
         result_type: Any,
         expression: Any,
         *,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-
-
-class _spacemit_k3:
-    @staticmethod
-    def pack_panel(weight: Node, *, panel_kind: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
-    @staticmethod
-    def packed_block_scaled_matmul(
-        value: Node,
-        weight: Node,
-        *,
-        weight_encoding: Any,
-        activation_quantization: Any = ...,
-        weight_shape: Any,
-        panel_kind: Any,
-        output_lanes: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def packed_gdn_convolution(
-        qkv: Node,
-        state: Node,
-        conv_weight: Node,
-        state_out: Node | None = ...,
-        *,
-        conv_kernel_size: Any,
-        round_products: Any = ...,
-        round_before_activation: Any = ...,
-        accumulation_order: Any = ...,
-        panel_kind: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def packed_matmul(
-        a: Node,
-        b: Node,
-        *,
-        transpose_a: Any = ...,
-        transpose_b: Any = ...,
-        weight_shape: Any,
-        weight_dtype: Any,
-        panel_kind: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def packed_routed_bank_down(
-        value: Node,
-        router_expert_ids: Node,
-        down_weight: Node,
-        router_expert_weights: Node,
-        *,
-        weight_encoding: Any = ...,
-        activation_quantization: Any = ...,
-        weight_shape: Any,
-        panel_kind: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def packed_routed_bank_gate_up(
-        value: Node,
-        router_expert_ids: Node,
-        gate_weight: Node,
-        up_weight: Node,
-        *,
-        weight_encoding: Any = ...,
-        activation_quantization: Any = ...,
-        weight_shape: Any,
-        panel_kind: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -2706,11 +1929,9 @@ class F:
     builtin: type[_builtin]
     control: type[_control]
     distributed: type[_distributed]
-    ftt: type[_ftt]
     math: type[_math]
     nn: type[_nn]
     shapes: type[_shapes]
-    spacemit_k3: type[_spacemit_k3]
     tensors: type[_tensors]
     tir: type[_tir]
 

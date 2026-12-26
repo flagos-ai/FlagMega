@@ -93,25 +93,8 @@ def _rewrite_vectorized_nodes(
             # Tuple projections are structural even when a function-boundary
             # or combine rewrite preserves the provenance of the semantic op
             # they replaced.  Never reinterpret a tuple input as that op.
-            # A combine's value projection still denotes the replaced Add
-            # boundary, so publish its vector contract for fused-provider
-            # legality checks. Other fields (for example threaded NormStats)
-            # remain ordinary structural projections.
-            metadata = dict(node.metadata)
-            parent = module.node_map[node.inputs[0]]
-            candidate = (metadata.get("vectorization_candidate") if parent.op in {
-                "ftt.add_norm_stats",
-                "ftt.matmul_norm_stats"} and int(node.attrs.get("index", -1)) == 0 else None)
-            if candidate is not None:
-                metadata.update({
-                    "selected_vectorization": str(candidate),
-                    "selected_vector_axes": tuple(int(value) for value in metadata["vector_axes"]),
-                    "selected_vector_lanes": tuple(int(value) for value in metadata["vector_lanes"]),
-                    "prepared_from_vectorization": True,
-                })
-            prepared = replace(node, metadata=metadata)
-            nodes.append(prepared)
-            prepared_by_id[prepared.id] = prepared
+            nodes.append(node)
+            prepared_by_id[node.id] = node
             continue
         if node.id in native_dependencies:
             # A selected native vector op consumes this exact typed value.

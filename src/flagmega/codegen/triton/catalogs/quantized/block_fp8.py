@@ -50,28 +50,6 @@ Q6_K_DP4A = _block_implementation(
     facts={"required_codegen_backend": "triton"},
 )
 
-Q6_K_Q8_PREPARE = _block_implementation(
-    "tir.q6_k_q8_1_prepare.simt", "q6_k_q8_1_prepare", "simt",
-    {"num_warps": 4}, {},
-    facts={"required_codegen_backend": "triton"},
-)
-
-Q6_K_DP4A_Q8 = _block_implementation(
-    "tir.block_fp8.q6_k_dp4a_q8", "block_fp8", "simt",
-    {"tile_n": 8, "q6_k_dp4a": True, "prequantize_q8_1": True, "compute_num_warps": 2},
-    {"weight_encoding": "Q6_K"},
-    facts={"required_codegen_backend": "triton",
-           "launch_geometry": {"warp_register_pairs": ((4, 48), (4, 56), (4, 64), (2, 64), (2, 56), (8, 48))}},
-)
-
-Q6_K_DP4A_Q8_ROW4 = _block_implementation(
-    "tir.block_fp8.q6_k_dp4a_q8_row4", "block_fp8", "simt",
-    {"tile_n": 4, "q6_k_dp4a": True, "prequantize_q8_1": True, "compute_num_warps": 4},
-    {"weight_encoding": "Q6_K"},
-    facts={"required_codegen_backend": "triton",
-           "launch_geometry": {"warp_register_pairs": ((4, 48), (4, 56), (4, 64), (2, 64), (2, 56))}},
-)
-
 SM120_Q6_K_MMA = TritonImplementation(
     "tir.block_fp8.sm120_q6_k_mma", "block_fp8", "prefill_mma",
     {"tile_m": Q6_K_TILE[0], "tile_n": Q6_K_TILE[1], "tile_k": Q6_K_TILE[2],

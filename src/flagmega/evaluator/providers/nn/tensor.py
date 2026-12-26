@@ -11,8 +11,6 @@ from flagmega.ir.ops.nn.tensor.image_primitives import (
     RotaryPairs,
     _gated_residual,
     _layer_or_rms,
-    _partitioned_amax,
-    _scale_value,
 )
 
 
@@ -127,17 +125,6 @@ def evaluate_spatial_upsample(cls, node, arguments, context):
     return x[:, :, :, -1].permute(0, 3, 1, 4, 2).reshape(h * f, w * f, out)
 
 
-def evaluate_row_norm_scale(cls, node, arguments, context):
-    value, scale = arguments
-    norm = _layer_or_rms(value.float(), node.attrs["mode"], node.attrs["epsilon"])
-    if node.attrs["round_before_scale"]:
-        norm = norm.to(value.dtype).float()
-    scaled = (norm * _scale_value(scale, node.attrs["scale_offset"])).to(value.dtype)
-    if partials := node.attrs.get("amax_partials", 0):
-        return scaled, _partitioned_amax(scaled.float().abs().amax(dim=-1), partials, context.torch)
-    return scaled
-
-
 def evaluate_qkrms_norm_ro_pe(cls, node, arguments, context):
     query, key, q_weight, k_weight, table = arguments
     outputs = []
@@ -148,29 +135,6 @@ def evaluate_qkrms_norm_ro_pe(cls, node, arguments, context):
         normalized = (norm * (weight.float() + node.attrs["weight_offset"])).to(value.dtype)
         outputs.append(RotaryPairs.evaluate(node, (normalized, table), context))
     return tuple(outputs)
-
-
-def evaluate_gated_residual_norm_scale(cls, node, arguments, context):
-    residual_in, update, gate, scale = arguments
-    residual = _gated_residual(residual_in, update, gate)
-    norm = _layer_or_rms(residual.float(), "layer", node.attrs["epsilon"]).to(residual.dtype)
-    scaled = (norm.float() * _scale_value(scale, node.attrs["scale_offset"])).to(residual.dtype)
-    if partials := node.attrs.get("amax_partials", 0):
-        return residual, scaled, _partitioned_amax(scaled.float().abs().amax(dim=-1), partials, context.torch)
-    return residual, scaled
-
-
-def evaluate_strided_swi_glu(cls, node, arguments, context):
-    source, *up = arguments
-    gate, value = (source, up[0]) if up else source.chunk(2, dim=-1)
-    activation = context.torch.nn.functional.silu(gate.float()).to(gate.dtype)
-    out = (activation.float() * value.float()).to(value.dtype)
-    if partials := node.attrs.get("amax_partials", 0):
-        width = out.shape[1]
-        tile = min(1024, 1 << (width - 1).bit_length())
-        padded = context.torch.nn.functional.pad(out.float().abs(), (0, -width % tile))
-        return out, _partitioned_amax(padded.reshape(-1, tile).amax(dim=-1), partials, context.torch)
-    return out
 
 
 def evaluate_gated_residual_add(cls, node, arguments, context):
@@ -186,9 +150,6 @@ HANDLERS = {
     "nn.timestep_features": evaluate_timestep_features,
     "nn.causal_conv_frame": evaluate_causal_conv_frame,
     "nn.spatial_upsample": evaluate_spatial_upsample,
-    "nn.row_norm_scale": evaluate_row_norm_scale,
     "nn.qk_rms_norm_rope": evaluate_qkrms_norm_ro_pe,
-    "nn.gated_residual_norm_scale": evaluate_gated_residual_norm_scale,
-    "nn.strided_swiglu": evaluate_strided_swi_glu,
     "nn.gated_residual_add": evaluate_gated_residual_add,
 }

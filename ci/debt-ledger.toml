@@ -7,11 +7,11 @@ schema = "flagmega.debt-ledger/v1"
 target_zero_wave = "Wave-6"
 
 [budgets]
-max_op_definitions = 222
-max_nn_op_definitions = 128
+max_op_definitions = 173
+max_nn_op_definitions = 112
 max_stages = 12
 max_target_methods = 8
-max_jinja_templates = 389
+max_jinja_templates = 325
 
 [exemptions."arch/abi-and-core-purity"]
 files = []
@@ -37,5 +37,3 @@ files = []
 files = []
 
 [exemptions."budget/file-and-dir-size"]
-"src/flagmega/dialects/ftt/rules/promote_packing.py" = 1148
-"src/flagmega/dialects/hardware/spacemit/k3/ops/pack_panel.py" = 551

@@ -7,8 +7,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
 from flagmega.ir.ops.math.matmul import MatMul
-from flagmega.dialects.ftt.ops.packed_matmul import PackedMatMul
-from flagmega.dialects.ftt.rules.vectorize.matmul import VectorizeMatMul
+from flagmega.passes.vectorize.rules.matmul import VectorizeMatMul
 
 
 def operands():
@@ -36,26 +35,6 @@ def test_ordered_reduction_survives_every_vectorization():
         result = rule.rewrite(projection, module, candidate)
         compute = next(n for n in result.prefix_nodes if n.op == "math.vectorized_matmul")
         assert compute.attrs["reduction_order"] == "mma_k16"
-
-
-@pytest.mark.parametrize("packed", [False, True])
-def test_ordered_reduction_rejects_cross_owner_k_reassociation(packed):
-    placement = fm.Placement((2, 2), "yx", "bb")
-    b, split = fm.SBP.broadcast(), fm.SBP.split_contiguous((0, ), 1)
-    lhs, rhs = operands()
-    lhs = fm.Node("x", "builtin.var", (), fm.DistributedType(lhs.type, (b, split), placement))
-    if packed:
-        rhs_type = fm.tensor_type(fm.VectorType(fm.DType.BFLOAT16, (8, 2, 8)), (8, 8))
-        rhs = fm.Node("w", "builtin.var", (), fm.DistributedType(rhs_type, (split, b), placement))
-        none = fm.Node("none", "builtin.none", (), fm.NoneType())
-        definition, inputs = PackedMatMul, (lhs, rhs, none, none)
-        attrs = definition.normalize_attrs({"reduction_order": "mma_k16"})
-    else:
-        rhs = fm.Node("w", "builtin.var", (), fm.DistributedType(rhs.type, (b, split), placement))
-        definition, inputs = MatMul, (lhs, rhs)
-        attrs = definition.normalize_attrs({"transpose_b": True, "reduction_order": "mma_k16"})
-    with pytest.raises(IRSchemaError, match="ordered.*reduction"):
-        definition.infer_type(inputs, attrs)
 
 
 @pytest.mark.parametrize("order", [None, "simt", "mma", 16, True])

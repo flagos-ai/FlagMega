@@ -10,51 +10,6 @@ import pytest
 from tests.codegen.cpp.spacemit_support import _compile
 
 
-def test_dense_q8_packed_rdata_and_prefill(tmp_path, monkeypatch):
-    """Compile-time opt-in dense Q8 packing matches Q8_0 on decode and BF16 on prefill."""
-    import numpy as np
-
-    from flagmega.dialects.hardware.spacemit.k3.ops.pack_panel import (
-        dense_q8_panel_enabled,
-        pack_dense_q8,
-        pack_q8_v2,
-        q8_hc_down_tail_bytes,
-    )
-
-    for switch, enc, cols, width in (
-        ("FLAGMEGA_K3_Q8_BF16_PANELS", "BF16", 260, 8192),
-        ("FLAGMEGA_K3_Q8_BF16_PANELS", "BF16", 8192, 256),
-        ("FLAGMEGA_K3_Q8_BF16_PANELS", "BF16", 128, 2048),
-        ("FLAGMEGA_K3_Q8_BF16_PANELS", "BF16", 512, 2048),
-        ("FLAGMEGA_K3_Q8_ROUTER_PANEL", "F32", 256, 2048),
-    ):
-        monkeypatch.delenv(switch, raising=False)
-        assert not dense_q8_panel_enabled(enc, cols, width)
-        monkeypatch.setenv(switch, "1")
-        assert dense_q8_panel_enabled(enc, cols, width)
-
-        blocks = width // 32
-        c = np.arange(cols, dtype=np.int32)[:, None, None]
-        b = np.arange(blocks, dtype=np.int32)[None, :, None]
-        j = np.arange(32, dtype=np.int32)[None, None, :]
-        step = (0.0078125 * (1 << ((c + b) % 3))).astype(np.float32)
-        q = np.where(j == 0, 127, (c + b + j * 3) % 43 - 21)
-        val = np.where(j == 1, 2.5, np.where(j == 2, -3.5, q.astype(np.float32)))
-        expected_q = np.where(j == 1, 2, np.where(j == 2, -4, q)).astype(np.int8)
-        f32 = (step * val).reshape(cols, width).astype(np.float32)
-        if enc == "BF16":
-            raw = (f32.view(np.uint32) >> 16).astype(np.uint16)
-        else:
-            raw = f32
-        canonical = np.empty((cols, blocks, 34), dtype=np.uint8)
-        canonical[..., 0:2] = step.astype(np.float16).view(np.uint8).reshape(cols, blocks, 2)
-        canonical[..., 2:34] = expected_q.view(np.uint8)
-        packed, has_tail = pack_dense_q8(raw, enc, cols, width)
-        expected_packed, expected_tail = pack_q8_v2(canonical, cols, blocks)
-        assert has_tail == expected_tail == bool(q8_hc_down_tail_bytes(cols, blocks))
-        assert np.array_equal(packed, expected_packed)
-
-
 def test_a100_cluster_copy_ring_reuses_turns(tmp_path):
     _compile(tmp_path, r"""
 #include <cassert>

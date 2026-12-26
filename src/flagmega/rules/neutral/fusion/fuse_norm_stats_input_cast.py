@@ -7,7 +7,6 @@ from math import prod
 from flagmega.ir import DType, TensorLayout, VectorType
 from flagmega.ir.ops.nn.norm.norm_common import normalize_axis, scalar_dtype
 from flagmega.ir.types.distributed_inference import tensor_of
-from flagmega.ir.types.tensor_geometry import cast_vector_axes
 from flagmega.rules import RewriteResult, RewriteRule
 from flagmega.rules.neutral.helpers.utility import make_node
 
@@ -27,7 +26,7 @@ def fuse_norm_stats_input_cast_rule():
                     or a.layout != TensorLayout() or b.layout != TensorLayout()):
                 return None
             converted = before
-        if converted.op not in {"tensors.cast", "ftt.vectorized_cast"}:
+        if converted.op not in {"tensors.cast"}:
             return None
         value = module.node_map[converted.inputs[0]]
         source, target, observed = map(lambda n: tensor_of(n.type), (value, converted, original))
@@ -36,12 +35,7 @@ def fuse_norm_stats_input_cast_rule():
                 or source.layout != TensorLayout() or target.layout != TensorLayout()
                 or source.rank != observed.rank or source.rank == 0):
             return None
-        if converted.op == 'ftt.vectorized_cast':
-            ia, oa = cast_vector_axes(source.dtype.lanes, target.dtype.lanes,
-                                     converted.attrs["vectorize_axes"], source.rank)
-            if any(axis != source.rank - 1 for axis in (*ia, *oa)):
-                return None
-        elif source.shape != target.shape or getattr(source.dtype, "lanes", ()) != getattr(target.dtype, "lanes", ()):
+        if source.shape != target.shape or getattr(source.dtype, "lanes", ()) != getattr(target.dtype, "lanes", ()):
             return None
         # NormStats unpacks every lane on the final axis. Prefix/head
         # coordinates are untouched and the entire suffix cardinality agrees.

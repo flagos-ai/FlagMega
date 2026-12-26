@@ -127,11 +127,6 @@ def _inverse_fusion_types(body, output_type):
                     kind = get_definition(node.op).infer_call_type(
                         (_type_node(requested),), {"dtype": data_type_to_data(tensor_of(original_input).dtype)})
                     inverse = ((kind,),)
-                elif node.op == 'ftt.vectorized_cast':
-                    kind = get_definition(node.op).infer_call_type(
-                        (_type_node(requested),), {**node.attrs,
-                        "new_type": data_type_to_data(tensor_of(original_input).dtype)})
-                    inverse = ((kind,),)
                 elif node.op == "tensors.pack":
                     from flagmega.ir.ops.tensors.pack import _pack_axes
                     axes = _pack_axes(node.attrs, len(node.attrs["lanes"]), tensor_of(original_input).rank)

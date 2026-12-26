@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from types import SimpleNamespace
 
 from flagmega.abi.states.gdn import GatedDeltaNetState, GatedDeltaNetUpdates
 from flagmega.abi.states.ple import PleState
@@ -260,35 +259,3 @@ def evaluate_gdn_state_slice(cls, node, arguments, context):
         raise EvaluationError("State slice requires recurrent state backing.")
     layer_id = int(cls.layer_id.read(arguments).item())
     return state.__flagmega_ref_slice__(layer_id)
-
-
-def evaluate_gdn_fused_q8(cls, node, arguments, context):
-    from flagmega.evaluator.math_ref.quantized.iq4_xs_q8_1 import evaluate_prepare
-    from flagmega.ir.formats.iq4_xs_q8_1 import NUMERICAL_PROFILE
-
-    state, qkv, weight, z, x, wb, wa, a_log, dt, gamma, *outputs = arguments
-    state_out = outputs[0] if outputs else None
-    value_heads = a_log.numel()
-    value_dim = gamma.numel()
-    key_dim = state.config.key_head_dim
-    value_width = value_heads * value_dim
-    key_heads = (qkv.shape[-1] - value_width) // (2 * key_dim)
-    qkv, _ = gated_delta_net_convolution(
-        qkv=qkv,
-        state=state,
-        conv_weight=weight,
-        conv_kernel_size=weight.shape[-1],
-        torch=context.torch,
-        state_out=state_out,
-        **{name: node.attrs[name] for name in cls.convolution_attributes},
-    )
-    attrs = {name: node.attrs[name] for name in cls.recurrent_attributes}
-    attrs.update(num_key_heads=key_heads, num_value_heads=value_heads, key_head_dim=key_dim, value_head_dim=value_dim,
-                 a_weight_encoding="IQ4_XS", b_weight_encoding="IQ4_XS")
-    output, state = gated_delta_net_recurrent_core(
-        state=state, qkv=qkv, z=z, projection_input=x, b_weight=wb, a_weight=wa,
-        a_log=a_log, dt_bias=dt, norm_weight=gamma, attrs=attrs, torch=context.torch, state_out=state_out,
-    )
-    q8 = SimpleNamespace(attrs={"logical_k": value_width, "padded_k": value_width, "group_count": value_width // 32,
-                                "numerical_profile": NUMERICAL_PROFILE})
-    return evaluate_prepare(q8, output, context), state

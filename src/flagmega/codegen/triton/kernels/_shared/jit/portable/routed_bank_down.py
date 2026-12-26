@@ -7,7 +7,7 @@ import triton.language as tl
 from triton.experimental.tle.language import gpu
 from triton.language.extra import libdevice
 
-from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.iq4_xs_q8_1.common import iq4_xs_packets
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.common.iq4_xs_packets import iq4_xs_packets
 from flagmega.codegen.triton.kernels._shared.jit.portable.routed_bank_gate_up import _q8_1_reciprocal, _q8_1_round
 from flagmega.codegen.triton.kernels._shared.jit.portable.routed_down_packets import (
     _activation_pair as _activation_pair,

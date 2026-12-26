@@ -61,49 +61,6 @@ def _resume(path, tmp_path, *options):
     return artifact
 
 
-def test_ordinary_attention_boundary_round_trips_through_python_ir(tmp_path):
-    from flagmega.pattern_match import F, try_match_root
-
-    source, _ = _attention(ir.DType.BFLOAT16)
-    proposed = _propose_vectorization(source, tmp_path)
-    decomposed = _decompose(proposed, tmp_path)
-    _cli("verify", decomposed, "--expect-stage", "distribute", "--expect-dialect", "high_level")
-    module = ir.load_module(decomposed)
-    attention = module.node_map["attention"]
-    assert attention.op == "ftt.paged_attention_split"
-    assert try_match_root(attention, F.ftt.is_paged_attention_split(probability_rounding="none"), module)
-    artifact = _resume(decomposed, tmp_path)
-    assert "ordinary_split_kv" in (artifact / "generated_kernels.py").read_text()
-
-
-def test_editing_attention_rounding_after_vectorization_uses_partial_combine(tmp_path):
-    source, _ = _attention(ir.DType.BFLOAT16)
-    proposed = ir.load_module(_propose_vectorization(source, tmp_path))
-    assert proposed.metadata["single_gpu_ordinary_decode"]
-    attention = ir.get_definition("nn.paged_attention")
-    edited = replace(proposed, nodes=tuple(
-        replace(node, attrs=attention.ir_attrs(attention.normalize_attrs({
-            **node.attrs, "probability_rounding": "online_bf16",
-        })))
-        if node.op == "nn.paged_attention" else node for node in proposed.nodes
-    ))
-    checkpoint = ir.emit_module(edited, tmp_path / "edited.py")
-    _cli("verify", checkpoint, "--expect-stage", "plan-layout", "--expect-dialect", "high_level")
-    decomposed = _decompose(checkpoint, tmp_path)
-    assert "F.ftt.paged_attention_partial(" in decomposed.read_text()
-    _cli("verify", decomposed, "--expect-stage", "distribute", "--expect-dialect", "high_level")
-    result = ir.load_module(decomposed)
-    assert not result.metadata.get("single_gpu_ordinary_decode")
-    partial = result.node_map["attention.partial"]
-    assert partial.op == "ftt.paged_attention_partial"
-    assert partial.attrs["probability_rounding"] == "online_bf16"
-    assert result.node_map["attention"].op == "ftt.paged_attention_combine"
-    artifact = _resume(decomposed, tmp_path)
-    generated = (artifact / "generated_kernels.py").read_text()
-    assert "paged_attention_partial" in generated
-    assert "paged_attention_combine" in generated
-
-
 @pytest.mark.parametrize("scope", ("node", "module"))
 def test_decode_matmul_preserves_persistent_program_without_explicit_mesh(tmp_path, scope):
     from flagmega.ir.schemas.execution_mesh import node_execution_mesh
@@ -252,47 +209,3 @@ def test_symbolic_runtime_qkv_bias_reaches_triton_codegen(tmp_path, dtype, devic
     if device == "cuda:0":
         for actual, result in zip(_run_artifact(artifact, inputs, expected), expected, strict=True):
             torch.testing.assert_close(actual, result, rtol=0, atol=0)
-
-
-@pytest.mark.gpu
-@pytest.mark.parametrize("dtype", LOW_PRECISION)
-def test_ordinary_split_attention_matches_fp32_probability_reference(tmp_path, dtype):
-    import torch
-
-    _require_sm90()
-    source, config = _attention(dtype)
-    imported = ir.emit_module(source, tmp_path / "imported.py")
-    artifact = tmp_path / "artifact"
-    _cli("compile", "--input", imported, *TARGET, "--emit-executable", "--output", artifact)
-    _cli("artifact", "verify", artifact)
-    assert "ordinary_split_kv" in (artifact / "generated_kernels.py").read_text()
-    # Evaluate the split op directly so this numerical check is independent of
-    # Python checkpoint serialization for the decomposed boundary.
-    attention = source.node_map["attention"]
-    split = ir.get_definition("ftt.paged_attention_split")
-    prepared = split.prepare(tuple(source.node_map[name] for name in attention.inputs), attention.attrs)
-    split_module = replace(source, nodes=tuple(
-        replace(node, op="ftt.paged_attention_split", attrs=prepared.attrs) if node == attention else node
-        for node in source.nodes
-    ))
-    generator = torch.Generator(device="cuda:0").manual_seed(702)
-    query = torch.randn((1, 4, 64), device="cuda:0", dtype=getattr(torch, dtype.value), generator=generator)
-    state = create_paged_attention_state(config, device="cuda:0")
-    state.block_table[0] = state.block_table[0].flip(0)
-    evaluator = TorchEvaluator(DictWeightResolver({}))
-    parameters = {"query": query, "state": state, "value": torch.zeros((1, 128), device=query.device, dtype=query.dtype),
-                  "weight": torch.zeros((128, 128), device=query.device, dtype=query.dtype)}
-    for length in (3, 197):
-        state.seq_lens.zero_()
-        history = [torch.randn((length, 2, 64), device=query.device, dtype=query.dtype, generator=generator)
-                   for _ in range(2)]
-        for kind, values in zip(("key", "value"), history, strict=True):
-            state.update(values, layer_id=0, cache_kind=kind, advance_sequence=kind == "value")
-        state.slot_mapping.fill_(length - 1)
-        expected = evaluator.run(split_module, parameters)
-        bindings = {**parameters, **{f"state.{name}": getattr(state, name) for name, _ in config.ref_type.fields}}
-        actual, projection = _run_artifact(artifact, bindings, expected)
-        # This data exposes premature probability rounding. Allow only small
-        # differences in the accumulation order of the FP32 computations.
-        torch.testing.assert_close(actual, expected[0], rtol=1e-5, atol=1e-6)
-        torch.testing.assert_close(projection, expected[1], rtol=0, atol=0)

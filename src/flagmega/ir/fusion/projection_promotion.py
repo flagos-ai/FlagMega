@@ -4,7 +4,6 @@
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import Node
-from flagmega.ir.ops.core import get_definition
 from flagmega.ir.ops.tensors.cast import Cast
 from flagmega.ir.types import DType, VectorType
 from flagmega.ir.types.distributed_inference import tensor_of
@@ -30,19 +29,12 @@ def promoted_projection_type(source_type, result_type):
         return None
     operand = Node("<projection>", "builtin.var", (), source_type, attrs={"name": "<projection>"})
     try:
-        if isinstance(source.dtype, VectorType) and isinstance(result.dtype, VectorType):
-            vectorized_cast = get_definition("ftt.vectorized_cast")
-            attrs = vectorized_cast.normalize_attrs({"new_type": result.dtype, "vectorize_axes": (-1, )})
-            promoted = vectorized_cast.infer_type((operand, ), attrs)
-        elif not isinstance(source.dtype, VectorType) and not isinstance(result.dtype, VectorType):
-            promoted = Cast.infer_type((operand, ), Cast.normalize_attrs({"dtype": result.dtype}))
-        else:
-            return None
+        promoted = Cast.infer_type((operand,), Cast.normalize_attrs({"dtype": result.dtype}))
     except IRSchemaError:
         return None
     return promoted if tensor_of(promoted) == result else None
 
 
 def is_projection_promotion(node, nodes):
-    return (node.op in {"tensors.cast", "ftt.vectorized_cast", "tensors.bitcast"}
+    return (node.op in {"tensors.cast", "tensors.bitcast"}
             and promoted_projection_type(nodes[node.inputs[0]].type, node.type) == node.type)

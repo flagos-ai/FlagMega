@@ -11,7 +11,6 @@ from flagmega.passes.functions.analysis.graph import (
     static_node_invocation_counts,
 )
 from flagmega.passes.functions.eliminate_unused_functions import remove_unused_functions
-from flagmega.passes.functions.form_function_add_norm_stats import FormAddNormStatsPass, form_add_norm_stats
 from flagmega.passes.functions.propagate_distributed_boundary_layout import (
     propagate_post_auto_distributed_function_boundary_layouts,
 )
@@ -30,8 +29,6 @@ __all__ = [
     "FunctionStage",
     "outline_function_stages",
     "callee_first_functions",
-    "FormAddNormStatsPass",
-    "form_add_norm_stats",
     "function_nodes",
     "propagate_function_boundary_layouts",
     "post_function_boundary_pack_propagation",

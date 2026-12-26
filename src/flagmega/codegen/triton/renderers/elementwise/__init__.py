@@ -3,11 +3,10 @@
 
 from flagmega.codegen.triton.families.reduce import reduce_sum_call, softmax_call, top_k_call
 
-from .elementwise import _elementwise_call, _repack_vector_coordinates
+from .elementwise import _elementwise_call
 
 __all__ = [
     "_elementwise_call",
-    "_repack_vector_coordinates",
     "reduce_sum_call",
     "softmax_call",
     "top_k_call",

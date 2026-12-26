@@ -11,24 +11,15 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.codegen.triton import render_triton_package
-from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import mlp_down as down
-from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import warp_row as warp
-from flagmega.codegen.triton.candidates.quantized.platforms.nvidia.sm120.iq4_xs_q8_1 import variant
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError, IRSchemaError
-from flagmega.evaluator.math_ref.quantized.iq4_xs_q8_1 import evaluate_prepare
 from flagmega.ir.formats.block_formats import require_block_format_trait
 from flagmega.runtime.states.gdn import GatedDeltaNetState
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig, GatedDeltaNetStateKind
 from flagmega.runtime.states.paged_attention import PagedAttentionState
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
-from flagmega.dialects.quantized.iq4_xs_q8_1.ops.add_rms_norm_q8_prepare import AddRMSNormQ8Prepare
-from flagmega.dialects.quantized.iq4_xs_q8_1.ops.dual_rms_norm_q8_prepare import DualRMSNormQ8Prepare
 from flagmega.ir.ops.nn.moe.fp32_router_logits import Fp32RouterLogits
-from flagmega.dialects.quantized.iq4_xs_q8_1.ops.gdn_fused_q8 import GdnFusedQ8, GdnGeometry
 from flagmega.ir.ops.nn.attention.gqa_decode_attn import GqaDecodeAttention, operands_for_rows
-from flagmega.dialects.quantized.iq4_xs_q8_1.ops.interleaved_projection import IQ4XSQ8_1InterleavedProjection
-from flagmega.dialects.quantized.iq4_xs_q8_1.ops.norm_apply_q8_prepare import NormApplyQ8Prepare
 from flagmega.options import CompileOptions
 from flagmega.codegen.triton.catalogs.recurrent.gdn import SM90_DIRECT32, SM90_PHASED_V5, matches_sm90_direct_kernel, sm90_direct_views_for
 
@@ -205,91 +196,6 @@ def q8_attrs(width):
                 source_dtype="bfloat16", source_version_key="ready", epsilon=1e-6)
 
 
-@pytest.mark.parametrize(("rows", "k", "interleaved", "explicit_norm"), [
-    (1, 256, False, True),
-    (1, 1024, True, False),
-    (8, 1024, False, False),
-])
-def test_unsupported_q8_rewrites_keep_simt(tmp_path, rows, k, interleaved, explicit_norm):
-    n = 128
-
-    def build(module):
-        x = module.input("x", fm.tensor_type("bfloat16", (rows, k)))
-        packed_k = require_block_format_trait("IQ4_XS").row_bytes(k)
-        w = module.input("weight", fm.tensor_type("uint8", (n, packed_k)))
-        s = module.input("scale", fm.tensor_type("float32", (n, k // 256)))
-        attrs = dict(weight_encoding="IQ4_XS", weight_block_n=1, weight_block_k=256,
-                     name="projection", metadata={"execution_mesh": (1,)})
-        if interleaved:
-            y = fm.F.nn.interleaved_projection(x, w, s, feature_shape=(2, 32),
-                                               output_lanes=((4,), (4,)), **attrs)
-        else:
-            y = fm.F.math.block_scaled_matmul(x, w, s, **attrs)
-        args, outputs = (x, w, s), (y,)
-        if explicit_norm:
-            residual = module.input("residual", x.type)
-            gamma = module.input("gamma", fm.tensor_type("float32", (k,)))
-            q8 = fm.F.nn.add_rms_norm_q8_prepare(x, residual, gamma, name="norm_q8", **q8_attrs(k))
-            args += (residual, gamma)
-            outputs += (q8,)
-        module.function("main", args, outputs)
-
-    metadata = {} if explicit_norm else {"iq4_q8_share_same_source": True}
-    source = compile_sm120_artifact(graph(build, rows=rows, **metadata), tmp_path)
-    family = "interleaved_projection" if interleaved else "block_fp8"
-    assert f"flagmega-kernel: {family}/simt " in source
-    assert "iq4_q8_" not in source
-    assert "q8_prepare_" not in source
-    if explicit_norm:
-        assert "import add_rms_norm_q8_sm120" in source
-    if rows > 1:
-        assert f"for linear_row in tl.range(0, {rows}):" in source
-
-
-@pytest.mark.parametrize(("rows", "width"), [(1, 2048), (8, 4096), (12, 768)])
-def test_norm_q8_geometry_and_evaluation(rows, width):
-    x_type = fm.tensor_type("bfloat16", (rows, width))
-    scale_type = fm.tensor_type("float32", (width,))
-    stats_type = fm.tensor_type("float32", (1, rows, 1))
-    output_type = fm.tensor_type("uint8", (rows, width // 32, 36))
-    attrs = AddRMSNormQ8Prepare.normalize_attrs(q8_attrs(width))
-    dual_attrs = DualRMSNormQ8Prepare.normalize_attrs(q8_attrs(2 * width))
-    assert inferred(AddRMSNormQ8Prepare, x_type, x_type, scale_type, **attrs).fields[1] == output_type
-    assert inferred(NormApplyQ8Prepare, x_type, stats_type, scale_type, **attrs) == output_type
-    assert inferred(DualRMSNormQ8Prepare, x_type, scale_type, x_type, scale_type, **dual_attrs) == (
-        fm.tensor_type("uint8", (rows, 2 * width // 32, 36))
-    )
-    generator = torch.Generator().manual_seed(51)
-    x = torch.randn((rows, width), generator=generator).bfloat16()
-    residual = torch.randn((rows, width), generator=generator).bfloat16()
-    scale = torch.rand((width,), generator=generator)
-    # The same explicit reciprocal oracle is used on both paths. The
-    # comparison tests the norm and row geometry independently of that primitive.
-    context = SimpleNamespace(torch=torch, iq4_q8_rcp_approx_ftz=lambda x: 1.0 / x)
-
-    def normalize(value):
-        return (value.float() * torch.rsqrt(value.float().square().mean(-1, keepdim=True) + 1e-6) * scale).bfloat16()
-
-    node = SimpleNamespace(attrs=attrs)
-    sum_bf16, packed = AddRMSNormQ8Prepare.evaluate(node, (x, residual, scale), context)
-    assert torch.equal(sum_bf16, x + residual)
-    assert torch.equal(packed, evaluate_prepare(node, normalize(sum_bf16), context))
-    stats = x.float().square().sum(-1).reshape(1, rows, 1)
-    packed = NormApplyQ8Prepare.evaluate(SimpleNamespace(attrs={**attrs, "dual_output": False}), (x, stats, scale), context)
-    assert torch.equal(packed, evaluate_prepare(node, normalize(x), context))
-    dual = SimpleNamespace(attrs=dual_attrs)
-    packed = DualRMSNormQ8Prepare.evaluate(dual, (x, scale, residual, scale), context)
-    assert torch.equal(packed, evaluate_prepare(dual, torch.cat((normalize(x), normalize(residual)), -1), context))
-
-
-@pytest.mark.parametrize(("rows", "width", "logical"), [(1, 100, 96), (0, 256, 256), (1, 256, 512)])
-def test_norm_q8_rejects_invalid_geometry(rows, width, logical):
-    value = fm.tensor_type("bfloat16", (rows, width))
-    scale = fm.tensor_type("float32", (width,))
-    with pytest.raises(IRSchemaError):
-        inferred(AddRMSNormQ8Prepare, value, value, scale, **q8_attrs(logical))
-
-
 def gqa_types(rows, q, kv, d, rope, block, *, state_heads=None):
     config = PagedAttentionStateConfig(1, state_heads or kv, d, block_size=block, num_blocks=2)
     types = [fm.tensor_type(dtype, shape) for dtype, shape in operands_for_rows(
@@ -354,102 +260,6 @@ def test_gqa_rejects_invalid_geometry(q, kv, d, rope, state_heads):
         inferred(GqaDecodeAttention, *types)
 
 
-def gdn_case(rows, hk, hv, dk, dv, k, *, taps=3):
-    g = GdnGeometry(rows, 2 * hk * dk + hv * dv, taps + 1, hk, hv, dk, dv, k)
-    config = GatedDeltaNetStateConfig(1, hk, hv, dk, dv, taps + 1, k)
-    types = (config.ref_type, fm.tensor_type(*g.tensor_views["qkv"]),
-             fm.tensor_type("float32", g.conv_weight_shapes[0]),
-             *(fm.tensor_type(dtype[1] if isinstance(dtype, tuple) else dtype, shape)
-               for name, (dtype, shape) in g.tensor_views.items() if name != "qkv"))
-    return g, config, types
-
-
-@pytest.mark.parametrize("rows,hk,hv,dk,dv,k,taps", [(1, 8, 16, 64, 64, 2048, 2), (8, 16, 32, 128, 128, 4096, 3),
-                                                   (1, 4, 8, 64, 32, 256, 3)])
-def test_fused_gdn_geometry_and_evaluation(tmp_path, rows, hk, hv, dk, dv, k, taps):
-    geometry, config, types = gdn_case(rows, hk, hv, dk, dv, k, taps=taps)
-    assert inferred(GdnFusedQ8, *types).fields[0] == fm.tensor_type(*geometry.q8_view)
-
-    def build(module):
-        args = tuple(module.input(f"x{i}", kind) for i, kind in enumerate(types))
-        result = fm.F.nn.gdn_fused_q8(*args, name="gdn")
-        module.function("main", args, (result,))
-    result, _ = render(graph(build, rows=rows), tmp_path)
-    assert [kernel["grid"] for kernel in result["kernels"]] == [
-        [hv + geometry.conv_channels // dk, 1, 1], [hv, dv // (8 if rows == 1 else 16), 1],
-    ]
-
-    state = GatedDeltaNetState(
-        torch.zeros(config.storage_shape(GatedDeltaNetStateKind.CONVOLUTION), dtype=torch.bfloat16),
-        torch.zeros(config.storage_shape(GatedDeltaNetStateKind.RECURRENT), dtype=torch.float32), config,
-    )
-    values = [torch.zeros(tuple(dim.fixed_value for dim in kind.shape), dtype=getattr(torch, kind.dtype.value))
-              for kind in types[1:]]
-    packed, updated = GdnFusedQ8.evaluate(
-        SimpleNamespace(attrs=GdnFusedQ8.normalize_attrs({})), (state, *values), SimpleNamespace(torch=torch),
-    )
-    assert packed.shape == geometry.q8_view[1]
-    assert not packed.any() and updated is state
-
-
-@pytest.mark.parametrize("defect", ["k", "heads", "bytes"])
-def test_fused_gdn_rejects_unmatched_views(defect):
-    _, _, kinds = gdn_case(1, 8, 16, 64, 64, 2048)
-    kinds = list(kinds)
-    if defect == "k":
-        kinds[4] = fm.tensor_type("bfloat16", (1, 300))
-    elif defect == "heads":
-        kinds[1] = fm.tensor_type("bfloat16", (1, 2 * 7 * 64 + 16 * 64))
-        kinds[0] = fm.RefType(kinds[0].name, (
-            ("convolution", fm.tensor_type(fm.vector_type("bfloat16", (8,)), (1, 240, 3))),
-            kinds[0].fields[1],
-        ))
-    else:
-        kinds[6] = fm.tensor_type("uint8", (16, 1080))
-    with pytest.raises(IRSchemaError):
-        inferred(GdnFusedQ8, *kinds)
-
-
-@pytest.mark.parametrize("rows", range(1, 7))
-def test_unseen_warp_and_down_recipes(rows):
-    family = "iq4_q8_projection"
-    k, n = 4096, 8192 if rows == 4 else 4096
-    identity = warp.VARIANT if rows == 1 else warp.MULTIROW_VARIANT
-    assert variant(family, k, n, "bfloat16", rows=rows) == identity
-    params = warp.parameters(family, {"logical_k": k, "logical_n": n}, rows=rows)
-    assert fm.TaskLaunchRecipe.from_data(params["task_mapping"]).grid_upper_bound[0] > 0
-    assert down.supports_shape(family, rows, k=k, n=n)
-    assert down.kernel_entry(family, rows, k=k, n=n)[1]["K"] == k
-    assert down.recipe("q8_1_prepare", rows, k=k).work_size == rows * k // 32
-    assert warp.supports_shape("q8_1_prepare", None, k, rows=rows)
-    with pytest.raises(CodegenError):
-        warp.parameters(family, {"logical_k": 1536, "logical_n": n}, rows=rows)
-    with pytest.raises(CodegenError):
-        down.recipe(family, rows, k=1536, n=n)
-
-
-@pytest.mark.parametrize("feature_shape", [(24,), (2, 64, 8), (True, 128), (2, 64.0), None])
-def test_iq4_interleaved_rejects_malformed_feature_shape(feature_shape):
-    with pytest.raises(IRSchemaError, match="feature_shape"):
-        inferred(
-            IQ4XSQ8_1InterleavedProjection,
-            fm.tensor_type("uint8", (1, 32, 36)),
-            fm.tensor_type("uint8", (256, 544)),
-            fm.tensor_type("float32", (256, 4)),
-            logical_k=1024, padded_k=1024, group_count=32, source_dtype="bfloat16", source_version_key="ready",
-            logical_n=256, weight_block_n=1, weight_block_k=256,
-            output_data_type="bfloat16", output_lanes=((8,), (8,)), feature_shape=feature_shape,
-        )
-
-
-def test_tuned_warp_geometry():
-    for shape, expected in warp.PROJECTION_CONFIGS.items():
-        family = "iq4_q8_interleaved" if shape[2] else "iq4_q8_projection"
-        cfg = warp._config(family, shape, warp.VARIANT)
-        assert (cfg.num_warps, cfg.rows_per_warp, cfg.maxnreg, cfg.cache_mode, cfg.pipelined) == expected
-        assert warp._config(family, shape, warp.MULTIROW_VARIANT) is warp.MULTIROW_PROJECTION_CONFIGS[shape]
-
-
 @pytest.mark.parametrize(("key_heads", "k", "implementation", "valid"), [
     (8, 4096, None, True), (8, 300, None, False), (7, 4096, None, False),
     (8, 768, replace(SM90_DIRECT32), True), (8, 768, replace(SM90_PHASED_V5), False),
@@ -475,32 +285,6 @@ def test_sm90_views_and_kernel_applicability(key_heads, k, implementation, valid
                            inputs=tuple(item.id for item in operands), attrs=attrs)
     module = SimpleNamespace(node_map={item.id: item for item in operands})
     assert matches_sm90_direct_kernel(node, module, implementation) is valid
-
-
-@pytest.mark.parametrize("kind", ["residual", "apply", "dual"])
-def test_explicit_norm_q8_selects_native_geometry(tmp_path, kind):
-    rows, width = 8, 768
-
-    def build(module):
-        x = module.input("x", fm.tensor_type("bfloat16", (rows, width)))
-        gamma = module.input("gamma", fm.tensor_type("float32", (width,)))
-        if kind == "apply":
-            stats = fm.F.nn.norm_stats(x, axis=-1, use_mean=False)
-            result = fm.F.nn.norm_apply_q8_prepare(x, stats, gamma, name="q8", **q8_attrs(width))
-            args = (x, gamma)
-        else:
-            rhs = module.input("rhs", x.type)
-            args = (x, gamma, rhs)
-            if kind == "residual":
-                result = fm.F.nn.add_rms_norm_q8_prepare(x, rhs, gamma, name="q8", **q8_attrs(width))
-            else:
-                result = fm.F.nn.dual_rms_norm_q8_prepare(x, gamma, rhs, gamma, name="q8", **q8_attrs(width * 2))
-        module.function("main", args, (result,))
-
-    package, source = render(graph(build, rows=rows), tmp_path)
-    kernel = next(kernel for kernel in package["kernels"] if "_q8" in kernel["entry_symbol"])
-    assert kernel["num_warps"] == 8
-    assert "768" in source
 
 
 @pytest.mark.parametrize("rows", [1, 4])

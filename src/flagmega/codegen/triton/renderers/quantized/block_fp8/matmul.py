@@ -78,9 +78,6 @@ from flagmega.codegen.triton.renderers.quantized.block_fp8.platforms.ascend.c220
     _configure_ascend_block_fp8 as _configure_ascend_block_fp8,
 )
 from flagmega.codegen.triton.renderers.quantized.block_fp8.q6_verify import _batched_q6_k_call as _batched_q6_k_call
-from flagmega.codegen.triton.renderers.quantized.block_fp8.q6_verify import (
-    _q6_k_q8_1_prepare_call as _q6_k_q8_1_prepare_call,
-)
 from flagmega.codegen.triton.renderers.quantized.block_fp8.weight_only import (
     _configure_amd_q4_0x8_wmma as _configure_amd_q4_0x8_wmma,
 )

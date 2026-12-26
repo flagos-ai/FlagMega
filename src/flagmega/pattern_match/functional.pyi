@@ -154,426 +154,6 @@ class _distributed:
     ) -> CallPattern: ...
 
 
-class _ftt:
-    @staticmethod
-    def is_add_norm_stats(
-        input: PatternInput = ...,
-        addend: PatternInput = ...,
-        *,
-        axis: Any = ...,
-        use_mean: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_dispatched_experts_gate_up(
-        q: PatternInput = ...,
-        router_expert_ids: PatternInput = ...,
-        gate_input_scale: PatternInput = ...,
-        gate_weight: PatternInput = ...,
-        gate_proj_scale: PatternInput = ...,
-        up_input_scale: PatternInput = ...,
-        up_weight: PatternInput = ...,
-        up_proj_scale: PatternInput = ...,
-        *,
-        output_dtype: Any = ...,
-        round_projections: Any = ...,
-        round_activation: Any = ...,
-        gate_clamp_max: Any = ...,
-        up_clamp: Any = ...,
-        weight_block_n: Any = ...,
-        weight_block_k: Any = ...,
-        reduction_order: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_gather_reduce_add_norm_apply(
-        input: PatternInput = ...,
-        addend: PatternInput = ...,
-        scale: PatternInput = ...,
-        bias: PatternInput = ...,
-        *,
-        axis: Any = ...,
-        epsilon: Any = ...,
-        use_mean: Any = ...,
-        round_before_scale: Any = ...,
-        output_dtype: Any = ...,
-        input_dtype: Any = ...,
-        has_bias: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_gather_reduce_norm_apply(
-        partial_stats: PatternInput = ...,
-        input: PatternInput = ...,
-        scale: PatternInput = ...,
-        bias: PatternInput = ...,
-        *,
-        materialized_stats_type: Any = ...,
-        axis: Any = ...,
-        epsilon: Any = ...,
-        use_mean: Any = ...,
-        round_before_scale: Any = ...,
-        output_dtype: Any = ...,
-        input_dtype: Any = ...,
-        has_bias: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_gather_reduce_qkv_rope_with_cache(
-        qkv: PatternInput = ...,
-        q_scale: PatternInput = ...,
-        k_scale: PatternInput = ...,
-        q_bias: PatternInput = ...,
-        k_bias: PatternInput = ...,
-        cos: PatternInput = ...,
-        sin: PatternInput = ...,
-        state: PatternInput = ...,
-        layer_id: PatternInput = ...,
-        advance_sequence: PatternInput = ...,
-        *,
-        materialized_qkv_type: Any = ...,
-        logical_qkv_type: Any = ...,
-        q_axis: Any = ...,
-        q_epsilon: Any = ...,
-        q_use_mean: Any = ...,
-        q_round_before_scale: Any = ...,
-        k_axis: Any = ...,
-        k_epsilon: Any = ...,
-        k_use_mean: Any = ...,
-        k_round_before_scale: Any = ...,
-        round_qk_intermediates: Any = ...,
-        rotary_dim: Any = ...,
-        qkv_layout: Any = ...,
-        attention_layout: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_matmul_norm_stats(
-        lhs: PatternInput = ...,
-        rhs: PatternInput = ...,
-        addend: PatternInput = ...,
-        *,
-        transpose_a: Any = ...,
-        transpose_b: Any = ...,
-        rhs_layout: Any = ...,
-        axis: Any = ...,
-        use_mean: Any = ...,
-        addend_cast_dtypes: Any = ...,
-        output_data_type: Any = ...,
-        reduction_order: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_packed_matmul(
-        lhs: PatternInput = ...,
-        rhs: PatternInput = ...,
-        scale: PatternInput = ...,
-        addend: PatternInput = ...,
-        *,
-        fused_reduce: Any = ...,
-        output_data_type: Any = ...,
-        rhs_layout: Any = ...,
-        reduction_order: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_packed_projection_argmax(
-        lhs: PatternInput = ...,
-        rhs: PatternInput = ...,
-        scale: PatternInput = ...,
-        bias: PatternInput = ...,
-        partial_stats: PatternInput = ...,
-        *,
-        result_type: Any = ...,
-        norm: Any = ...,
-        round_logits: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_packed_qkv_cache_front(
-        qkv: PatternInput = ...,
-        cos: PatternInput = ...,
-        sin: PatternInput = ...,
-        state: PatternInput = ...,
-        layer_id: PatternInput = ...,
-        advance_sequence: PatternInput = ...,
-        *,
-        materialized_qkv_type: Any = ...,
-        logical_qkv_type: Any = ...,
-        rotary_dim: Any = ...,
-        reuse_slot_mapping: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_packed_qkv_parallel_linear(
-        input: PatternInput = ...,
-        q_weight: PatternInput = ...,
-        k_weight: PatternInput = ...,
-        v_weight: PatternInput = ...,
-        q_bias: PatternInput = ...,
-        k_bias: PatternInput = ...,
-        v_bias: PatternInput = ...,
-        q_input_scale: PatternInput = ...,
-        k_input_scale: PatternInput = ...,
-        v_input_scale: PatternInput = ...,
-        q_weight_scale: PatternInput = ...,
-        k_weight_scale: PatternInput = ...,
-        v_weight_scale: PatternInput = ...,
-        *,
-        num_heads: Any = ...,
-        num_kv_heads: Any = ...,
-        output_data_type: Any = ...,
-        rhs_layout: Any = ...,
-        reduction_order: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_packed_qkv_parallel_linear_combine(
-        qkv: PatternInput = ...,
-        output_type: Any = ...,
-        *,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_paged_attention_combine(
-        max_state: PatternInput = ...,
-        sum_state: PatternInput = ...,
-        acc_state: PatternInput = ...,
-        *,
-        layout: Any = ...,
-        hidden_size: Any = ...,
-        output_data_type: Any = ...,
-        output_type: Any = ...,
-        split_hierarchy_axis: Any = ...,
-        split_count: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_paged_attention_gated_combine(
-        max_state: PatternInput = ...,
-        sum_state: PatternInput = ...,
-        acc_state: PatternInput = ...,
-        gate: PatternInput = ...,
-        *,
-        layout: Any = ...,
-        hidden_size: Any = ...,
-        output_data_type: Any = ...,
-        output_type: Any = ...,
-        split_hierarchy_axis: Any = ...,
-        split_count: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_paged_attention_partial(
-        q: PatternInput = ...,
-        state: PatternInput = ...,
-        layer_id: PatternInput = ...,
-        *,
-        scale: Any = ...,
-        layout: Any = ...,
-        hidden_size: Any = ...,
-        probability_rounding: Any = ...,
-        softmax_block_size: Any = ...,
-        softmax_traversal: Any = ...,
-        split_hierarchy_axis: Any = ...,
-        split_count: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_paged_attention_split(
-        q: PatternInput = ...,
-        state: PatternInput = ...,
-        layer_id: PatternInput = ...,
-        *,
-        scale: Any = ...,
-        layout: Any = ...,
-        hidden_size: Any = ...,
-        probability_rounding: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_partial_rms_packed_dense_matmul_glu(
-        raw: PatternInput = ...,
-        scale: PatternInput = ...,
-        bias: PatternInput = ...,
-        gate_weight: PatternInput = ...,
-        up_weight: PatternInput = ...,
-        partial_stats: PatternInput = ...,
-        *,
-        epsilon: Any = ...,
-        norm_tree_group_size: Any = ...,
-        norm_partial_group_size: Any = ...,
-        norm_math_mode: Any = ...,
-        round_before_scale: Any = ...,
-        activation: Any = ...,
-        round_activation: Any = ...,
-        gate_clamp_max: Any = ...,
-        up_clamp: Any = ...,
-        packed_layout: Any = ...,
-        reduction_order: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_rms_packed_dense_matmul_glu(
-        raw: PatternInput = ...,
-        scale: PatternInput = ...,
-        bias: PatternInput = ...,
-        gate_weight: PatternInput = ...,
-        up_weight: PatternInput = ...,
-        *,
-        epsilon: Any = ...,
-        norm_tree_group_size: Any = ...,
-        norm_partial_group_size: Any = ...,
-        norm_math_mode: Any = ...,
-        round_before_scale: Any = ...,
-        activation: Any = ...,
-        round_activation: Any = ...,
-        gate_clamp_max: Any = ...,
-        up_clamp: Any = ...,
-        packed_layout: Any = ...,
-        reduction_order: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_rms_packed_qkv_parallel_linear(
-        input: PatternInput = ...,
-        q_weight: PatternInput = ...,
-        k_weight: PatternInput = ...,
-        v_weight: PatternInput = ...,
-        q_bias: PatternInput = ...,
-        k_bias: PatternInput = ...,
-        v_bias: PatternInput = ...,
-        q_input_scale: PatternInput = ...,
-        k_input_scale: PatternInput = ...,
-        v_input_scale: PatternInput = ...,
-        q_weight_scale: PatternInput = ...,
-        k_weight_scale: PatternInput = ...,
-        v_weight_scale: PatternInput = ...,
-        norm_scale: PatternInput = ...,
-        norm_stats: PatternInput = ...,
-        *,
-        num_heads: Any = ...,
-        num_kv_heads: Any = ...,
-        output_data_type: Any = ...,
-        rhs_layout: Any = ...,
-        reduction_order: Any = ...,
-        epsilon: Any = ...,
-        round_before_scale: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_sparse_experts_down_combine(
-        activations: PatternInput = ...,
-        router_expert_ids: PatternInput = ...,
-        down_input_scale: PatternInput = ...,
-        down_weight: PatternInput = ...,
-        down_proj_scale: PatternInput = ...,
-        router_expert_weights: PatternInput = ...,
-        *,
-        round_projection: Any = ...,
-        output_dtype: Any = ...,
-        round_weighted_output: Any = ...,
-        cast_output: Any = ...,
-        weight_block_n: Any = ...,
-        weight_block_k: Any = ...,
-        reduction_order: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_split_k_dense_glu_epilogue(
-        partial: PatternInput = ...,
-        *,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_split_k_dense_glu_projection(
-        value: PatternInput = ...,
-        weight: PatternInput = ...,
-        *,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_vectorized_add_norm_stats(
-        lhs: PatternInput = ...,
-        rhs: PatternInput = ...,
-        *,
-        binary_op: Any = ...,
-        lhs_pack: Any = ...,
-        rhs_pack: Any = ...,
-        result_unpack: Any = ...,
-        axis: Any = ...,
-        use_mean: Any = ...,
-        local_reduction_order: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_vectorized_cast(
-        value: PatternInput = ...,
-        new_type: Any = ...,
-        vectorize_axes: Any = ...,
-        *,
-        rounding_contract: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_vectorized_rope(
-        input: PatternInput = ...,
-        cos: PatternInput = ...,
-        sin: PatternInput = ...,
-        *,
-        rotary_dim: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-
-
 class _math:
     @staticmethod
     def is_add(
@@ -626,35 +206,6 @@ class _math:
     def is_exp(
         value: PatternInput = ...,
         *,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_iq4_xs_q8_1_matmul(
-        q8: PatternInput = ...,
-        weight: PatternInput = ...,
-        weight_scale: PatternInput = ...,
-        *,
-        graph_schema: Any = ...,
-        plan_hash: Any = ...,
-        numerical_profile: Any = ...,
-        numerical_profile_hash: Any = ...,
-        native_interface: Any = ...,
-        q8_abi: Any = ...,
-        logical_k: Any = ...,
-        padded_k: Any = ...,
-        group_size: Any = ...,
-        group_count: Any = ...,
-        record_bytes: Any = ...,
-        source_dtype: Any = ...,
-        source_version_key: Any = ...,
-        weight_encoding: Any = ...,
-        weight_block_n: Any = ...,
-        weight_block_k: Any = ...,
-        output_data_type: Any = ...,
-        output_lanes: Any = ...,
-        logical_n: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -720,36 +271,6 @@ class _math:
         logical_n: Any = ...,
         output_data_type: Any = ...,
         reduction_order: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_q6_k_q8_1_prepare(
-        value: PatternInput = ...,
-        *,
-        k: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_q8_1_prepare(
-        value: PatternInput = ...,
-        *,
-        graph_schema: Any = ...,
-        plan_hash: Any = ...,
-        numerical_profile: Any = ...,
-        numerical_profile_hash: Any = ...,
-        native_interface: Any = ...,
-        q8_abi: Any = ...,
-        logical_k: Any = ...,
-        padded_k: Any = ...,
-        group_size: Any = ...,
-        group_count: Any = ...,
-        record_bytes: Any = ...,
-        source_dtype: Any = ...,
-        source_version_key: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -851,30 +372,6 @@ class _math:
 
 
 class _nn:
-    @staticmethod
-    def is_add_rms_norm_q8_prepare(
-        source: PatternInput = ...,
-        addend: PatternInput = ...,
-        scale: PatternInput = ...,
-        *,
-        epsilon: Any = ...,
-        graph_schema: Any = ...,
-        plan_hash: Any = ...,
-        numerical_profile: Any = ...,
-        numerical_profile_hash: Any = ...,
-        native_interface: Any = ...,
-        q8_abi: Any = ...,
-        logical_k: Any = ...,
-        padded_k: Any = ...,
-        group_size: Any = ...,
-        group_count: Any = ...,
-        record_bytes: Any = ...,
-        source_dtype: Any = ...,
-        source_version_key: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
     @staticmethod
     def is_bind_norm_stats(
         input: PatternInput = ...,
@@ -1084,31 +581,6 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_dual_rms_norm_q8_prepare(
-        left: PatternInput = ...,
-        left_scale: PatternInput = ...,
-        right: PatternInput = ...,
-        right_scale: PatternInput = ...,
-        *,
-        epsilon: Any = ...,
-        graph_schema: Any = ...,
-        plan_hash: Any = ...,
-        numerical_profile: Any = ...,
-        numerical_profile_hash: Any = ...,
-        native_interface: Any = ...,
-        q8_abi: Any = ...,
-        logical_k: Any = ...,
-        padded_k: Any = ...,
-        group_size: Any = ...,
-        group_count: Any = ...,
-        record_bytes: Any = ...,
-        source_dtype: Any = ...,
-        source_version_key: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_elu(
         value: PatternInput = ...,
         *,
@@ -1300,47 +772,6 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_gated_residual_norm_scale(
-        residual_in: PatternInput = ...,
-        update: PatternInput = ...,
-        gate: PatternInput = ...,
-        scale: PatternInput = ...,
-        *,
-        epsilon: Any = ...,
-        scale_offset: Any = ...,
-        amax_partials: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_gdn_fused_q8(
-        state: PatternInput = ...,
-        qkv: PatternInput = ...,
-        conv_weight: PatternInput = ...,
-        z: PatternInput = ...,
-        projection_input: PatternInput = ...,
-        b_weight: PatternInput = ...,
-        a_weight: PatternInput = ...,
-        a_log: PatternInput = ...,
-        dt_bias: PatternInput = ...,
-        norm_weight: PatternInput = ...,
-        *state_out: PatternInput,
-        round_products: Any = ...,
-        round_before_activation: Any = ...,
-        accumulation_order: Any = ...,
-        epsilon: Any = ...,
-        qk_norm_mode: Any = ...,
-        qk_norm_epsilon: Any = ...,
-        round_beta: Any = ...,
-        round_core: Any = ...,
-        output_gate: Any = ...,
-        value_head_order: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_gqa_decode_attn(
         query: PatternInput = ...,
         gate: PatternInput = ...,
@@ -1492,71 +923,6 @@ class _nn:
         output_lanes: Any = ...,
         activation_quantization: Any = ...,
         output_data_type: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_iq4_xs_q8_1_glu(
-        q8: PatternInput = ...,
-        gate_weight: PatternInput = ...,
-        gate_weight_scale: PatternInput = ...,
-        up_weight: PatternInput = ...,
-        up_weight_scale: PatternInput = ...,
-        *,
-        activation: Any = ...,
-        gate_weight_encoding: Any = ...,
-        up_weight_encoding: Any = ...,
-        graph_schema: Any = ...,
-        plan_hash: Any = ...,
-        numerical_profile: Any = ...,
-        numerical_profile_hash: Any = ...,
-        native_interface: Any = ...,
-        q8_abi: Any = ...,
-        logical_k: Any = ...,
-        padded_k: Any = ...,
-        group_size: Any = ...,
-        group_count: Any = ...,
-        record_bytes: Any = ...,
-        source_dtype: Any = ...,
-        source_version_key: Any = ...,
-        weight_encoding: Any = ...,
-        weight_block_n: Any = ...,
-        weight_block_k: Any = ...,
-        output_data_type: Any = ...,
-        output_lanes: Any = ...,
-        logical_n: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_iq4_xs_q8_1_interleaved_projection(
-        q8: PatternInput = ...,
-        weight: PatternInput = ...,
-        weight_scale: PatternInput = ...,
-        *,
-        feature_shape: Any = ...,
-        field_count: Any = ...,
-        graph_schema: Any = ...,
-        plan_hash: Any = ...,
-        numerical_profile: Any = ...,
-        numerical_profile_hash: Any = ...,
-        native_interface: Any = ...,
-        q8_abi: Any = ...,
-        logical_k: Any = ...,
-        padded_k: Any = ...,
-        group_size: Any = ...,
-        group_count: Any = ...,
-        record_bytes: Any = ...,
-        source_dtype: Any = ...,
-        source_version_key: Any = ...,
-        weight_encoding: Any = ...,
-        weight_block_n: Any = ...,
-        weight_block_k: Any = ...,
-        output_data_type: Any = ...,
-        output_lanes: Any = ...,
-        logical_n: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -1796,31 +1162,6 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_norm_apply_q8_prepare(
-        value: PatternInput = ...,
-        stats: PatternInput = ...,
-        scale: PatternInput = ...,
-        *,
-        epsilon: Any = ...,
-        dual_output: Any = ...,
-        graph_schema: Any = ...,
-        plan_hash: Any = ...,
-        numerical_profile: Any = ...,
-        numerical_profile_hash: Any = ...,
-        native_interface: Any = ...,
-        q8_abi: Any = ...,
-        logical_k: Any = ...,
-        padded_k: Any = ...,
-        group_size: Any = ...,
-        group_count: Any = ...,
-        record_bytes: Any = ...,
-        source_dtype: Any = ...,
-        source_version_key: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_norm_stats(
         input: PatternInput = ...,
         *,
@@ -1833,40 +1174,6 @@ class _nn:
         reduction_tree_group_size: Any = ...,
         reduction_group_seed_index: Any = ...,
         compute_profile: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_nvfp4_amax_partials(
-        value: PatternInput = ...,
-        *,
-        partials: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_nvfp4_dot_scaled_matmul(
-        activation: PatternInput = ...,
-        activation_scale: PatternInput = ...,
-        activation_tensor_scale: PatternInput = ...,
-        weight: PatternInput = ...,
-        weight_scale: PatternInput = ...,
-        weight_tensor_scale: PatternInput = ...,
-        *,
-        swizzled: Any = ...,
-        activation_scale_is_multiplier: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_nvfp4_quantize_activation(
-        value: PatternInput = ...,
-        partial_amax: PatternInput = ...,
-        *,
-        store_multiplier: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -2366,40 +1673,6 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_routed_experts_down(
-        resident_base: PatternInput = ...,
-        stage_base: PatternInput = ...,
-        layer_desc: PatternInput = ...,
-        expert_offsets: PatternInput = ...,
-        ids: PatternInput = ...,
-        packets: PatternInput = ...,
-        *,
-        layer_id: Any = ...,
-        down_weight_encoding: Any = ...,
-        hidden_dim: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_routed_experts_gate_up(
-        resident_base: PatternInput = ...,
-        stage_base: PatternInput = ...,
-        layer_desc: PatternInput = ...,
-        expert_offsets: PatternInput = ...,
-        ids: PatternInput = ...,
-        packets: PatternInput = ...,
-        iq3s_grid: PatternInput = ...,
-        *,
-        layer_id: Any = ...,
-        gate_weight_encoding: Any = ...,
-        up_weight_encoding: Any = ...,
-        intermediate_dim: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_routed_experts_gather(
         cold_mapped_base: PatternInput = ...,
         layer_desc: PatternInput = ...,
@@ -2412,14 +1685,6 @@ class _nn:
         intermediate_dim: Any = ...,
         gate_weight_encoding: Any = ...,
         down_weight_encoding: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_routed_experts_hidden_q8(
-        hidden: PatternInput = ...,
-        *,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -2471,28 +1736,6 @@ class _nn:
         return_parts: Any = ...,
         preweighted_parts: Any = ...,
         fixed_point: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_routed_experts_swiglu_q8(
-        gate_up: PatternInput = ...,
-        *,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_row_norm_scale(
-        value: PatternInput = ...,
-        scale: PatternInput = ...,
-        *,
-        mode: Any = ...,
-        epsilon: Any = ...,
-        round_before_scale: Any = ...,
-        scale_offset: Any = ...,
-        amax_partials: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -2674,15 +1917,6 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_strided_swiglu(
-        source: PatternInput = ...,
-        *up: PatternInput,
-        amax_partials: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_swiglu_block_scaled_matmul(
         activation: PatternInput = ...,
         gate_weight: PatternInput = ...,
@@ -2759,91 +1993,6 @@ class _shapes:
         result_type: Any = ...,
         expression: Any = ...,
         *,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-
-
-class _spacemit_k3:
-    @staticmethod
-    def is_pack_panel(
-        weight: PatternInput = ...,
-        *,
-        panel_kind: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_packed_block_scaled_matmul(
-        value: PatternInput = ...,
-        weight: PatternInput = ...,
-        *,
-        weight_encoding: Any = ...,
-        activation_quantization: Any = ...,
-        weight_shape: Any = ...,
-        panel_kind: Any = ...,
-        output_lanes: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_packed_gdn_convolution(
-        qkv: PatternInput = ...,
-        state: PatternInput = ...,
-        conv_weight: PatternInput = ...,
-        *state_out: PatternInput,
-        conv_kernel_size: Any = ...,
-        round_products: Any = ...,
-        round_before_activation: Any = ...,
-        accumulation_order: Any = ...,
-        panel_kind: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_packed_matmul(
-        a: PatternInput = ...,
-        b: PatternInput = ...,
-        *,
-        transpose_a: Any = ...,
-        transpose_b: Any = ...,
-        weight_shape: Any = ...,
-        weight_dtype: Any = ...,
-        panel_kind: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_packed_routed_bank_down(
-        value: PatternInput = ...,
-        router_expert_ids: PatternInput = ...,
-        down_weight: PatternInput = ...,
-        router_expert_weights: PatternInput = ...,
-        *,
-        weight_encoding: Any = ...,
-        activation_quantization: Any = ...,
-        weight_shape: Any = ...,
-        panel_kind: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_packed_routed_bank_gate_up(
-        value: PatternInput = ...,
-        router_expert_ids: PatternInput = ...,
-        gate_weight: PatternInput = ...,
-        up_weight: PatternInput = ...,
-        *,
-        weight_encoding: Any = ...,
-        activation_quantization: Any = ...,
-        weight_shape: Any = ...,
-        panel_kind: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -3144,10 +2293,8 @@ class F:
     builtin: type[_builtin]
     control: type[_control]
     distributed: type[_distributed]
-    ftt: type[_ftt]
     math: type[_math]
     nn: type[_nn]
     shapes: type[_shapes]
-    spacemit_k3: type[_spacemit_k3]
     tensors: type[_tensors]
     tir: type[_tir]

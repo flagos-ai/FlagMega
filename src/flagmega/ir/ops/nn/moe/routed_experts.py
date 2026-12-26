@@ -149,19 +149,6 @@ GATE_UP = (DType.FLOAT32, (2, None, None), 4)
 PARTS = (DType.FLOAT32, (None, None), 4)
 
 
-@op_definition("nn.routed_experts_hidden_q8", namespace="nn", functional_name="routed_experts_hidden_q8")
-class RoutedExpertsHiddenQ8(_RoutedStage):
-    hidden = _read()
-    operands = ((DType.FLOAT32, (1, None), 4),)
-    result_dtype = DType.UINT8
-
-    @staticmethod
-    def result_shape(hidden):
-        _, width = hidden
-        _require_multiple(width, 128, "Hidden width")
-        return 1, width // PACKET_K, PACKET_BYTES
-
-
 @op_definition("nn.routed_experts_gather", namespace="nn", functional_name="routed_experts_gather")
 class RoutedExpertsGather(_RoutedStage):
     cold_mapped_base = _read()
@@ -186,74 +173,6 @@ class RoutedExpertsGather(_RoutedStage):
         if stage_slot_bytes < extent:
             raise IRSchemaError("Routed gather slot is smaller than one packed expert.")
         return (top_k * stage_slot_bytes,)
-
-
-@op_definition("nn.routed_experts_gate_up", namespace="nn", functional_name="routed_experts_gate_up")
-class RoutedExpertsGateUp(_RoutedStage):
-    resident_base = _read()
-    stage_base = _read()
-    layer_desc = _read()
-    expert_offsets = _read()
-    ids = _read()
-    packets = _read()
-    # The loader verifies the 512 little-endian words against the pinned digest.
-    iq3s_grid = _read()
-    layer_id = attribute_parameter()
-    gate_weight_encoding = attribute_parameter()
-    up_weight_encoding = attribute_parameter()
-    intermediate_dim = attribute_parameter(default=512)
-    operands = (ARENA, ARENA, LAYERS, OFFSETS, IDS, HIDDEN_Q8, (DType.INT32, (512,), 4))
-    result_dtype = DType.FLOAT32
-
-    @staticmethod
-    def result_shape(_resident, stage, layers, offsets, ids, packets, _grid, *,
-                     layer_id, gate_weight_encoding, up_weight_encoding, intermediate_dim):
-        top_k = _route_shapes(layers, offsets, ids, layer_id)
-        _require_multiple(intermediate_dim, 128, "Intermediate width")
-        if gate_weight_encoding != up_weight_encoding:
-            raise IRSchemaError("Routed gate and up weights require the same encoding.")
-        row_bytes = _row_bytes(packets[1] * PACKET_K, gate_weight_encoding)
-        _stage_slot(stage[0], top_k, 2 * intermediate_dim * row_bytes)
-        return 2, top_k, intermediate_dim
-
-
-@op_definition("nn.routed_experts_swiglu_q8", namespace="nn", functional_name="routed_experts_swiglu_q8")
-class RoutedExpertsSwiGLUQ8(_RoutedStage):
-    gate_up = _read()
-    operands = (GATE_UP,)
-    result_dtype = DType.UINT8
-
-    @staticmethod
-    def result_shape(gate_up):
-        _, top_k, intermediate = gate_up
-        _require_multiple(intermediate, 128, "Intermediate width")
-        return top_k, intermediate // PACKET_K, PACKET_BYTES
-
-
-@op_definition("nn.routed_experts_down", namespace="nn", functional_name="routed_experts_down")
-class RoutedExpertsDown(_RoutedStage):
-    resident_base = _read()
-    stage_base = _read()
-    layer_desc = _read()
-    expert_offsets = _read()
-    ids = _read()
-    packets = _read()
-    layer_id = attribute_parameter()
-    down_weight_encoding = attribute_parameter()
-    hidden_dim = attribute_parameter(default=2048)
-    operands = (ARENA, ARENA, LAYERS, OFFSETS, IDS, ROUTE_Q8)
-    result_dtype = DType.FLOAT32
-
-    @staticmethod
-    def result_shape(_resident, stage, layers, offsets, ids, packets, *,
-                     layer_id, down_weight_encoding, hidden_dim):
-        top_k = _route_shapes(layers, offsets, ids, layer_id)
-        _require_multiple(hidden_dim, 128, "Hidden width")
-        if packets[0] != top_k or down_weight_encoding not in DOWN_ENCODINGS:
-            raise IRSchemaError("Routed down projection requires packets per route and a supported encoding.")
-        row_bytes = _row_bytes(packets[1] * PACKET_K, down_weight_encoding)
-        _stage_slot(stage[0], top_k, hidden_dim * row_bytes)
-        return top_k, hidden_dim
 
 
 @op_definition("nn.routed_experts_nvfp4_gate_up", namespace="nn", functional_name="routed_experts_nvfp4_gate_up")
@@ -432,8 +351,7 @@ class RoutedExpertsNVFP4Grouped(_RoutedStage):
 
 ROUTED_STAGES = {
     stage.op_name: stage for stage in (
-        RoutedExpertsHiddenQ8, RoutedExpertsGather, RoutedExpertsGateUp,
-        RoutedExpertsSwiGLUQ8, RoutedExpertsDown, RoutedExpertsCombine,
+        RoutedExpertsGather, RoutedExpertsCombine,
         RoutedExpertsNVFP4GateUp, RoutedExpertsNVFP4Down, RoutedExpertsNVFP4Grouped,
     )
 }

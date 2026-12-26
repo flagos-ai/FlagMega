@@ -159,83 +159,6 @@ def generated_kernels(published_bundle) -> tuple[ast.Module, dict[str, Any]]:
     }
 
 
-def test_committed_text_ir_matches_the_printer(published_bundle) -> None:
-    # This checkpoint comes from a trusted local publication.
-    module = fm.load_module(
-        IR_CHECKPOINT,
-        expected_stage="unused_functions_removed",
-        expected_dialect="high_level",
-    )
-    assert module.entry == "main"
-    assert sum(node.op == "nn.gdn_fused_q8" for node in module.nodes) == 1
-    committed = TEXT_IR.read_text(encoding="utf-8")
-    assert committed
-    assert text_source(module) == committed
-
-
-def test_bufferized_tir_records_every_selection_decision() -> None:
-    source = BUFFERIZED_TIR.read_text(encoding="utf-8")
-    assert re.fullmatch(
-        r"// FlagMega bufferized_tir stage=bufferized_tir "
-        r"semantic_hash=[0-9a-f]{64}",
-        source.splitlines()[0],
-    )
-    # The selections close the dump, so their presence also proves the dump
-    # was not truncated.
-    records = _selection_records(source)
-    assert len(records) == sum(SELECTION_COUNTS.values())
-    assert len({point_id for point_id, *_ in records}) == len(records)
-
-    counts = dict.fromkeys(SELECTION_COUNTS, 0)
-    expected_variants = {
-        "decode_linear_0_mlp_gate_up": "iq4_q8_glu_wpr_v1",
-        "decode_attention_1_mlp_gate_up": "iq4_q8_glu_wpr_v1",
-        "decode_linear_0_mlp_down": "sm120_mlp_down_v1",
-        "decode_attention_1_mlp_down": "sm120_mlp_down_v1",
-        "decode_linear_0_recurrent.fused_q8": "gdn_fused_q8.sm120_2launch_q8",
-        "decode_linear_0_in_proj_qkv.q8_prepare.norm_q8": "norm_apply_q8.sm120_fused",
-        "decode_attention_1_q.q8_prepare": "norm_apply_q8.sm120_fused",
-        "logits.q8_prepare": "norm_apply_q8.sm120_fused",
-        "decode_linear_0_mlp_gate_up.q8_prepare.norm_q8": "add_rms_norm_q8.sm120_fused",
-        "decode_attention_1_mlp_gate_up.q8_prepare.norm_q8": "add_rms_norm_q8.sm120_fused",
-        "decode_linear_0_output.vectorized.compute.norm_stats_combine": "add_norm_stats.sm120_fast",
-        "decode_attention_1_output.vectorized.compute.norm_stats_combine": "add_norm_stats.sm120_fast",
-        "decode_attention_1_q.q8": "warp_row_v1",
-        "decode_attention_1_k": "warp_row_v1",
-        "decode_attention_1_v": "warp_row_v1",
-        "n58.gqa": "gqa_decode_attn.sm120_fused",
-        "logits": "lm_head_warp_row_v1",
-        "next_token": "sm120_two_pass",
-    }
-    candidates = {point: candidate for point, candidate, *_ in records}
-    for point, variant in expected_variants.items():
-        assert candidates[f"tir.{point}"].endswith(f".{variant}")
-
-    semantic_kernels = Counter(re.findall(
-        r"T\.Kernel\(SemanticOp: '([^']+)', SemanticCandidate: '([^']+)'", source
-    ))
-    assert semantic_kernels["nn.gdn_fused_q8", "tir.gdn_fused_q8.sm120_2launch_q8"] == 1
-    assert semantic_kernels["nn.add_rms_norm_q8_prepare", "tir.add_rms_norm_q8.sm120_fused"] == 2
-    assert semantic_kernels["nn.norm_apply_q8_prepare", "tir.norm_apply_q8.sm120_fused"] == 3
-    assert semantic_kernels["ftt.add_norm_stats", "tir.add_norm_stats.sm120_fast"] == 1
-    assert "distributed.boxing" not in source
-    for point_id, candidate_id, origin, policy in records:
-        kind = point_id.split(".", 1)[0]
-        assert kind in SELECTION_COUNTS
-        counts[kind] += 1
-        assert candidate_id
-        assert origin == SELECTION_ORIGINS[kind]
-        assert policy == SELECTION_POLICIES[kind]
-    assert counts == SELECTION_COUNTS
-
-    # Every distribution choice targets the same single data owner.
-    assert all(
-        "mesh_x_1_b" in candidate_id
-        for point_id, candidate_id, _, _ in records
-        if point_id.startswith("distribution.")
-    )
-
-
 def test_bufferized_tir_prunes_consumed_vectorization_selections(published_bundle) -> None:
     records = _selection_records(BUFFERIZED_TIR.read_text(encoding="utf-8"))
     # The GQA and norm/Q8 fusions prune the selections they consume.
@@ -411,25 +334,6 @@ def test_generated_execution_and_offset_tables_are_coherent(
         assert all(type(value) is int for value in values)
 
 
-def test_sm120_mtp_projection_uses_ordinary_warp_row_variant() -> None:
-    from flagmega.codegen.triton.candidates.quantized.platforms.nvidia.sm120.iq4_xs_q8_1 import variant
-    from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.warp_row import MULTIROW_VARIANT, VARIANT
-
-    for rows, expected in ((1, VARIANT), (6, MULTIROW_VARIANT)):
-        assert variant("iq4_q8_projection", 10240, 5120, "bfloat16", rows=rows) == expected
-        assert variant("iq4_q8_interleaved", 5120, 12288, "bfloat16", rows=rows) == expected
-    assert variant("iq4_q8_projection", 10240, 5120, "bfloat16", rows=7) is None
-
-
-@pytest.mark.parametrize("rows", range(1, 7))
-def test_sm120_mtp_vocab_projection_selects_the_lm_head(rows):
-    from flagmega.codegen.triton.candidates.quantized.platforms.nvidia.sm120.iq4_xs_q8_1 import variant
-
-    expected = "lm_head_warp_row_v1" if rows == 1 else "lm_head_warp_row_m_v1"
-    assert variant("iq4_q8_projection", 5120, 248320, "float32", rows=rows) == expected
-    assert variant("iq4_q8_projection", 5120, 248320, "bfloat16", rows=rows) is None
-
-
 @pytest.mark.parametrize("ordinary", [True, False])
 def test_sm120_draft_norm_candidates_are_scoped_to_ordinary_decode(ordinary):
     from flagmega.codegen.triton.candidates.core import TritonCandidateContext
@@ -538,50 +442,6 @@ def test_published_kernel_helper_imports_resolve_to_canonical_objects(published_
         canonical = import_module(module)
         for symbol in symbols:
             assert getattr(canonical, symbol) is not None, (path, line, module, symbol)
-
-
-def test_published_artifacts_manifest_and_mtp_suite_checkpoints(published_bundle) -> None:
-    from flagmega.optimize import artifacts as artifacts_mod
-
-    bundle = published_bundle
-    assert artifacts_mod.verify_published(bundle) == []
-
-    expected_mtp = {
-        "mtp/verify_t6": (726, 29, "nn.gdn_fused_q8"),
-        "mtp/draft_mtp1": (21, 21, "nn.dual_rms_norm_q8_prepare"),
-        "mtp/draft_kv_t6": (15, 15, "nn.dual_rms_norm_q8_prepare"),
-    }
-    for subdir, (prog_count, entry_count, expected_op) in expected_mtp.items():
-        checkpoint = bundle / subdir / "ir" / "unused_functions_removed" / "final.py"
-        companion = checkpoint.with_suffix(".il")
-        module = fm.load_module(
-            checkpoint,
-            expected_stage="unused_functions_removed",
-            expected_dialect="high_level",
-        )
-        assert text_source(module) == companion.read_text(encoding="utf-8")
-
-        script = (bundle / subdir / "ir" / "bufferized_tir" / "final.script").read_text(encoding="utf-8")
-        assert script.startswith("// FlagMega bufferized_tir stage=bufferized_tir semantic_hash=")
-        assert f"SemanticOp: '{expected_op}'" in script, subdir
-        assert "distributed.boxing" not in script
-
-        gk_path = bundle / subdir / "generated" / "generated_kernels.py"
-        tree = ast.parse(gk_path.read_text(encoding="utf-8"), filename=str(gk_path))
-        assignments = _top_level_assignments(tree)
-        programs = _table(assignments, "FLAGMEGA_KERNEL_PROGRAMS")
-        assert len(programs) == prog_count, subdir
-        assert len({p["entry_symbol"] for p in programs}) == entry_count, subdir
-        assert all(
-            p["program_kind"] == "ordinary"
-            and (not p["requires_grid_wide_sync"] or p["grid"] == [1, 1, 1])
-            for p in programs
-        ), subdir
-
-    verify_script = (bundle / "mtp/verify_t6/ir/bufferized_tir/final.script").read_text(encoding="utf-8")
-    assert "elements_per_program: 1024" in verify_script
-    draft_kv_module = fm.load_module(bundle / "mtp/draft_kv_t6/ir/unused_functions_removed/final.py")
-    assert draft_kv_module.metadata.get("mode") == "mtp-kv-sync"
 
 
 def test_example_03_directory_layout_keeps_root_clean() -> None:

@@ -18,7 +18,6 @@ from flagmega.codegen.triton.renderers.recurrent.kda_input_projection import kda
 
 from .gdn import (
     _gdn_convolution_call,
-    _gdn_fused_q8_call,
     _gdn_recurrent_call,
 )
 from .ple import (
@@ -30,7 +29,6 @@ from .ple import (
 
 __all__ = [
     "_gdn_convolution_call",
-    "_gdn_fused_q8_call",
     "_gdn_recurrent_call",
     "_ple_gate_call",
     "_ple_gated_norm_call",

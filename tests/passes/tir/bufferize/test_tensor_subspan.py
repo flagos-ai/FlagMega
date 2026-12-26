@@ -185,22 +185,6 @@ def test_subspan_selection_obeys_the_declared_consumer_abi(alignment, expected):
     assert result.node_map["view"].op == expected
 
 
-def test_real_transfer_alignment_propagates_through_a_subspan():
-    from tests.passes.tir.bufferize.test_shared_workspace import _selected_module
-    from flagmega.passes.tir.bufferize.analysis.alignment import transfer_source_alignment_requirements
-    source = _selected_module(source_alignment=128)
-    weight = source.node_map["fused_weight"]
-    parent = replace(weight, id="parent", type=fm.tensor_type("bfloat16", (2049, 4096)))
-    view = fm.Node(weight.id, "tir.buffer_subspan", (parent.id, ), weight.type,
-                   attrs={"offsets": (1, 0), "shape": (2048, 4096)})
-    source = fm.verify_module(
-        replace(
-            source, nodes=tuple(replacement for node in source.nodes
-                                for replacement in ((parent, view) if node.id == weight.id else (node, )))))
-    requirements = transfer_source_alignment_requirements(source)
-    assert requirements[view.id] == requirements[parent.id] == 128
-
-
 @pytest.mark.gpu
 def test_declared_alignment_applies_to_every_owner_component(tmp_path):
     source = slice_graph(producer=True, distributed=True, split=True, chip=True, starts=(0, ), ends=(1, ))

@@ -37,10 +37,6 @@ from flagmega.codegen.triton.families.recurrent import GdnCandidateProvider
 from flagmega.codegen.triton.families.reduce import ReductionCandidateProvider
 
 from .attention.attention_primitives import AttentionPrimitiveSemanticTIRCandidateProvider
-from .attention.paged_attention_split import (
-    OrdinaryPagedAttentionCandidateProvider,
-    PagedAttentionSplitSemanticTIRCandidateProvider,
-)
 from .core import (
     TritonCandidateContext,
     TritonCandidateProposal,
@@ -48,31 +44,18 @@ from .core import (
     TritonCandidateProviderRegistry,
 )
 from .matmul.dense_matmul_glu import DenseMatmulGluCandidateProvider
-from .matmul.dense_norm_stats import MatMulNormStatsCandidateProvider
 from .matmul.interleaved_projection import InterleavedProjectionCandidateProvider
-from .matmul.packed_qkv import PackedQKVSemanticTIRCandidateProvider
-from .matmul.partial_rms_packed_dense_matmul_glu import PartialRmsPackedDenseMatmulGluCandidateProvider
-from .matmul.rms_packed_dense_matmul_glu import RmsPackedDenseMatmulGluCandidateProvider
-from .matmul.split_k_dense_glu import SplitKDenseGluCandidateProvider
 from .moe.fp32_router_logits import Fp32RouterLogitsCandidateProvider
 from .moe.quantized_decode import QuantizedMoeDecodeCandidateProvider
 from .moe.routed_bank_down import RoutedBankDownCandidateProvider
 from .moe.routed_bank_gate_up import RoutedBankGateUpCandidateProvider
 from .moe.routed_experts import RoutedExpertsCandidateProvider
 from .moe.sparse_experts import SparseExpertsCandidateProvider
-from .norm.add_norm_stats import AddNormStatsCandidateProvider
-from .norm.gather_reduce_add_norm_apply import (
-    GatherReduceAddNormApplyCandidateProvider,
-)
-from .norm.gather_reduce_norm_apply import (
-    GatherReduceNormApplySemanticTIRCandidateProvider,
-)
 from .norm.normalization import (
     GatedNormApplyCandidateProvider,
     NormApplyCandidateProvider,
     NormStatsCandidateProvider,
 )
-from .norm.vectorized_add_norm_stats import VectorizedAddNormStatsCandidateProvider
 from .recurrent.delta_rule import DeltaRuleCandidateProvider
 from .recurrent.hc_gate_scale import HcGateScaleCandidateProvider
 from .recurrent.ple import PlePrefillCandidateProvider
@@ -81,7 +64,7 @@ from .tensor.static_tensor import StaticTensorCandidateProvider
 
 
 def default_triton_candidate_registry(
-    *, add_norm_stats_provider: TritonCandidateProvider | None = None,
+    *,
     norm_stats_provider: TritonCandidateProvider | None = None,
     norm_apply_provider: TritonCandidateProvider | None = None,
 ) -> TritonCandidateProviderRegistry:
@@ -116,9 +99,6 @@ def default_triton_candidate_registry(
             InterleavedProjectionCandidateProvider(),
             MatmulGluCandidateProvider(),
             DenseMatmulGluCandidateProvider(),
-            RmsPackedDenseMatmulGluCandidateProvider(),
-            PartialRmsPackedDenseMatmulGluCandidateProvider(),
-            SplitKDenseGluCandidateProvider(),
             EmbeddingCandidateProvider(),
             GreedySampleCandidateProvider(),
             RoutedExpertsCandidateProvider(),
@@ -126,19 +106,11 @@ def default_triton_candidate_registry(
             norm_stats_provider or NormStatsCandidateProvider(),
             norm_apply_provider or NormApplyCandidateProvider(),
             GatedNormApplyCandidateProvider(),
-            PackedQKVSemanticTIRCandidateProvider(),
-            PagedAttentionSplitSemanticTIRCandidateProvider(),
-            OrdinaryPagedAttentionCandidateProvider(),
             attention_primitives,
             PlePrefillCandidateProvider(),
             NvidiaMlaProjectionSemanticTIRCandidateProvider(),
             QKVRoPEWithCacheSemanticTIRCandidateProvider(),
-            GatherReduceNormApplySemanticTIRCandidateProvider(),
-            GatherReduceAddNormApplyCandidateProvider(),
             DenseMatmulCandidateProvider(),
-            MatMulNormStatsCandidateProvider(),
-            add_norm_stats_provider or AddNormStatsCandidateProvider(),
-            VectorizedAddNormStatsCandidateProvider(),
             GdnCandidateProvider(),
             HcGateScaleCandidateProvider(),
             PleCandidateProvider(),
@@ -159,12 +131,7 @@ __all__ = [
     "InterleavedProjectionCandidateProvider",
     "AttentionPrimitiveSemanticTIRCandidateProvider",
     "DenseMatmulCandidateProvider",
-    "MatMulNormStatsCandidateProvider",
-    "AddNormStatsCandidateProvider",
-    "GatherReduceAddNormApplyCandidateProvider",
     "DenseMatmulGluCandidateProvider",
-    "RmsPackedDenseMatmulGluCandidateProvider",
-    "PartialRmsPackedDenseMatmulGluCandidateProvider",
     "ElementwiseCandidateProvider",
     "DistributedBoxingCandidateProvider",
     "EmbeddingCandidateProvider",
@@ -179,10 +146,7 @@ __all__ = [
     "GatedNormApplyCandidateProvider",
     "NormApplyCandidateProvider",
     "NormStatsCandidateProvider",
-    "PackedQKVSemanticTIRCandidateProvider",
-    "PagedAttentionSplitSemanticTIRCandidateProvider",
     "QKVRoPEWithCacheSemanticTIRCandidateProvider",
-    "GatherReduceNormApplySemanticTIRCandidateProvider",
     "RmsNormCandidateProvider",
     "TritonCandidateContext",
     "TritonCandidateProposal",

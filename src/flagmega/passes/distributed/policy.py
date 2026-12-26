@@ -10,14 +10,11 @@ from flagmega.passes.distributed.materialize.realization import (
     FttDistributedReshardRealizationPolicy,
 )
 from flagmega.passes.distributed.providers.attention import (
-    PagedAttentionCombineCandidateProvider,
-    PagedAttentionPartialCandidateProvider,
     QKVRoPEWithCacheCandidateProvider,
     RaggedPagedAttentionCandidateProvider,
     RoPECandidateProvider,
 )
 from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
-from flagmega.passes.distributed.providers.matmul import PackedMatMulCandidateProvider
 from flagmega.passes.distributed.providers.moe import (
     GatedBlockScaledMatMulCandidateProvider,
     PartitionedSparseExpertsDownCandidateProvider,
@@ -29,7 +26,6 @@ from flagmega.passes.distributed.providers.moe import (
     SparseExpertsGateUpCandidateProvider,
 )
 from flagmega.passes.distributed.providers.norm import (
-    AddNormStatsCandidateProvider,
     BindNormStatsCandidateProvider,
     GatedNormApplyCandidateProvider,
     NormApplyCandidateProvider,
@@ -43,8 +39,6 @@ from flagmega.passes.distributed.providers.registry import (
     GdnRecurrentCandidateProvider,
     MatMulCandidateProvider,
     MatMulGluCandidateProvider,
-    PackedQKVParallelLinearCandidateProvider,
-    PackedQKVParallelLinearCombineCandidateProvider,
 )
 from flagmega.passes.distributed.providers.sampling import GreedySampleCandidateProvider
 from flagmega.passes.distributed.search.candidates import DistributedCandidateProviderRegistry
@@ -99,7 +93,6 @@ class FttDistributionPolicy:
     ) -> None:
         registry.set_split_candidate_provider(self._split_candidate_provider)
         registry.add(MatMulCandidateProvider())
-        registry.add(PackedMatMulCandidateProvider())
         registry.add(MatMulGluCandidateProvider())
         registry.add(GatedBlockScaledMatMulCandidateProvider())
         registry.add(RoutedBankGateUpCandidateProvider())
@@ -109,8 +102,6 @@ class FttDistributionPolicy:
         registry.add(PartitionedSparseExpertsDownCandidateProvider())
         registry.add(SparseExpertsDispatchCandidateProvider())
         registry.add(SparseExpertsCombineCandidateProvider())
-        registry.add(PackedQKVParallelLinearCandidateProvider())
-        registry.add(PackedQKVParallelLinearCombineCandidateProvider())
         registry.add(BinaryCandidateProvider())
         registry.add(EmbeddingCandidateProvider())
         registry.add(GreedySampleCandidateProvider())
@@ -120,10 +111,7 @@ class FttDistributionPolicy:
         registry.add(NormApplyCandidateProvider())
         registry.add(GatedNormApplyCandidateProvider())
         registry.add(BindNormStatsCandidateProvider())
-        registry.add(AddNormStatsCandidateProvider())
-        registry.add(PagedAttentionPartialCandidateProvider())
         registry.add(RaggedPagedAttentionCandidateProvider())
-        registry.add(PagedAttentionCombineCandidateProvider())
         registry.add(QKVRoPEWithCacheCandidateProvider())
         registry.add(RoPECandidateProvider())
         registry.add(
@@ -193,10 +181,8 @@ class FttDistributionPolicy:
                     "nn.l2_normalization",
                     "nn.gdn_state_slice",
                     "nn.rms_norm",
-                    "ftt.paged_attention_split",
                     "nn.update_paged_attention_kv_cache",
                     "nn.update_paged_attention_kv_cache_pair",
-                    "ftt.vectorized_cast",
                     "tensors.bitcast",
                     "tensors.broadcast_to",
                     "tensors.concat",
@@ -206,13 +192,10 @@ class FttDistributionPolicy:
                     "tensors.pack",
                     "tensors.reshape",
                     "tensors.unpack"})))
-        from flagmega.ir.ops.core import get_definition
         from flagmega.ir.ops.nn.moe.routed_experts import ROUTED_STAGES
-
-        nvfp4_op_names = get_definition("nn.nvfp4_dot_scaled_matmul").broadcast_op_names
         from flagmega.ir.ops.nn.tensor import image_primitives
 
-        registry.add(BroadcastCandidateProvider(image_primitives.OP_NAMES | nvfp4_op_names))
+        registry.add(BroadcastCandidateProvider(image_primitives.OP_NAMES))
         registry.add(BroadcastCandidateProvider(frozenset({"tensors.transform_weight_storage"})))
         registry.add(BroadcastCandidateProvider(frozenset(ROUTED_STAGES)))
         registry.add(BroadcastCandidateProvider(frozenset({"nn.ple_gated_short_conv"})))

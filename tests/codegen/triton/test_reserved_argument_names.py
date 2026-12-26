@@ -597,23 +597,6 @@ def test_package_descriptor_names_each_pool_by_its_assigned_argument(target, ren
     assert any(call["pool_arguments"] for call in calls)
 
 
-@pytest.mark.parametrize("argument", ["workspace", "workspace_pool", "scratch_7"])
-def test_paged_attention_mesh_identifies_the_workspace_pool_by_storage_not_by_spelling(argument):
-    from flagmega.codegen.triton.renderers.attention.paged_attention_mesh import _workspace_view
-
-    binding = {"runtime_argument": argument,
-               "abi": {"memory_sharing_scope": "chip", "storage": "workspace", "pool_byte_offset": 64,
-                       "scalar_dtype": "float32", "scalar_itemsize": 4, "scalar_lane_count": 1,
-                       "alignment_bytes": 16}}
-    assert _workspace_view(binding, "float32", 1, 8) == (64, 64 + 8 * 4)
-    other_storage = {**binding, "abi": {**binding["abi"], "storage": "rdata"}}
-    with pytest.raises(Exception, match="CHIP workspace view"):
-        _workspace_view(other_storage, "float32", 1, 8)
-    unnamed = {**binding, "runtime_argument": None}
-    with pytest.raises(Exception):
-        _workspace_view(unnamed, "float32", 1, 8)
-
-
 @pytest.mark.gpu
 def test_a_renamed_workspace_pool_runs_and_matches_the_evaluator(tmp_path, renamed_pools):
     test_a_workspace_pool_beside_arguments_spelled_like_it_runs_and_matches_the_evaluator(tmp_path)

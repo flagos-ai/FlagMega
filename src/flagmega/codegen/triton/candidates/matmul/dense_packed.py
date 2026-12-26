@@ -8,7 +8,6 @@ from flagmega.abi.package.vectorization import (
     consumed_vector_contracts,
 )
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
-from flagmega.codegen.triton.renderers.matmul.dense import corex_packed_projection_tiles
 from flagmega.contracts.dense_projection import (
     _supports_local_rows,
     _supports_reduction_order,
@@ -18,12 +17,9 @@ from flagmega.ir import (
     Candidate,
     DistributedType,
     Node,
-    NoneType,
     TensorType,
-    VectorType,
     logical_type,
 )
-from flagmega.ir.ops.tensors.k_major import k_major_layout_name
 from flagmega.ir.types.distributed_type import SBPBroadCast
 
 
@@ -34,15 +30,12 @@ def _propose_packed(
     distribution_contract,
 ) -> TritonCandidateProposal | None:
     from flagmega.codegen.triton.candidates.matmul.dense_predicates import (
-        _closed_projection_norm,
         _configure_dense_implementation,
         _last_axis_lane_count,
         _supports_lhs_staging,
-        _supports_packed_argmax,
         _supports_packed_descriptor_tiles,
     )
     from flagmega.codegen.triton.families.matmul import (
-        _corex_hc_down_decode_default,
         _projection_norm_match,
     )
 
@@ -61,37 +54,7 @@ def _propose_packed(
         reduction_dimension.fixed_value if reduction_dimension.is_fixed else None
     )
     weight_type = logical_type(context.module.node_map[node.inputs[1]].type)
-    if node.op == 'ftt.packed_matmul':
-        if (
-            not isinstance(weight_type, TensorType)
-            or not isinstance(weight_type.dtype, VectorType)
-            or len(weight_type.dtype.lanes) != 3
-        ):
-            return None
-        n_vector, k_pack, k_vector = weight_type.dtype.lanes
-        packed_layout = k_major_layout_name(
-            n_vector, k_pack * k_vector
-        )
-    else:
-        packed_layout = str(node.attrs["packed_layout"])
-
-    def packed_parameters(implementation):
-        parameters = {"packed_layout": packed_layout}
-        if (
-            node.op == "ftt.packed_matmul"
-            and implementation.variant == "packed_k_major_gemv"
-            and packed_layout == "k_major_n8_k16"
-            and getattr(context.target, "single_cta_diagnostic", False)
-            and not (node.attrs.get("fused_reduce") or node.attrs.get("post_ops"))
-            and all(isinstance(context.module.node_map[arg].type, NoneType) for arg in node.inputs[2:])
-        ):
-            tiles = corex_packed_projection_tiles(
-                *(context.module.node_map[arg].type for arg in node.inputs[:2]),
-                node.type, implementation.parameters["tile_n"],
-            )
-            if tiles is not None:
-                parameters["task_mapping"] = tiles[0].to_data()
-        return parameters
+    packed_layout = str(node.attrs["packed_layout"])
 
     def applicable(epilogue: str):
         return tuple(
@@ -155,7 +118,7 @@ def _propose_packed(
             implementation,
             vector_contract,
             distribution_contract,
-            semantic_parameters=packed_parameters(implementation),
+            semantic_parameters={"packed_layout": packed_layout},
         )
         for implementation in applicable("none")
     )
@@ -195,47 +158,6 @@ def _propose_packed(
             )
             for implementation in applicable("residual_norm_stats")
         )
-    logits_match = context.projection_logits_matches.get(node.id)
-    fused = ()
-    if logits_match is not None and _supports_packed_argmax(node, context, logits_match):
-        norm, norm_views = _closed_projection_norm(node, context.module)
-        fused = tuple(
-            _configure_dense_implementation(
-                context, implementation, vector_contract, distribution_contract,
-                semantic_parameters={
-                    "packed_layout": packed_layout,
-                    "epilogue": "cast_logits_argmax",
-                    "logits_output": logits_match.logits,
-                    "sampler": logits_match.sampler,
-                    "logits_cast": logits_match.cast,
-                    "projection_adapters": logits_match.adapters,
-                    "lhs_norm": norm,
-                    "lhs_norm_views": norm_views,
-                },
-                facts={"materializes_fp32_logits": True},
-            )
-            for implementation in applicable("cast_logits_argmax")
-            if reduction_extent == implementation.parameters["lhs_stage_extent"]
-        )
-        variants += fused
     if not variants:
         return None
-    has_fused = bool(fused) or (match is not None and fused_vectors is not None)
-    default = _corex_hc_down_decode_default(
-        node,
-        context,
-        variants,
-        has_fused=has_fused,
-        input_type=input_type,
-        weight_type=weight_type,
-        output_type=output_type,
-        packed_layout=packed_layout,
-        reduction_extent=reduction_extent,
-        output_extent=output_extent,
-    )
-    return TritonCandidateProposal(
-        variants,
-        default
-        if default is not None
-        else context.choose_default("dense_matmul", fused or variants, node=None if fused else node),
-    )
+    return TritonCandidateProposal(variants, context.choose_default("dense_matmul", variants, node=node))

@@ -16,7 +16,7 @@ from flagmega.rules import RewriteResult, RewriteRule
 from flagmega.rules.neutral.algebraic.commute_post_ops_view import shape_only_replacements
 from flagmega.rules.neutral.helpers.utility import make_node
 
-BOUNDARY_OPS = ("tensors.cast", "ftt.vectorized_cast", "math.sigmoid", "math.silu", "math.vectorized_unary")
+BOUNDARY_OPS = ("tensors.cast", "math.sigmoid", "math.silu", "math.vectorized_unary")
 
 
 def pre_post_ops_rules(op_names, can_fuse):

@@ -15,9 +15,6 @@ from flagmega.codegen.triton.implementation import implementation_catalog_for
 from flagmega.codegen.triton.layout.lowering_launch import _apply_launch_geometry as _apply_launch_geometry
 from flagmega.codegen.triton.layout.lowering_launch import _apply_task_mapping_contract as _apply_task_mapping_contract
 from flagmega.codegen.triton.layout.lowering_resources import (
-    _lower_projection_argmax_boundaries as _lower_projection_argmax_boundaries,
-)
-from flagmega.codegen.triton.layout.lowering_resources import (
     _materialize_direct_implementation_resources as _materialize_direct_implementation_resources,
 )
 from flagmega.codegen.triton.layout.lowering_views import _is_zero_copy_pack as _is_zero_copy_pack
@@ -25,15 +22,12 @@ from flagmega.codegen.triton.layout.lowering_views import _is_zero_copy_reshape 
 from flagmega.codegen.triton.layout.lowering_views import _is_zero_copy_unpack as _is_zero_copy_unpack
 from flagmega.codegen.triton.layout.lowering_views import _lower_structural_node as _lower_structural_node
 from flagmega.codegen.triton.layout.single_owner import COREX_ELEMENTWISE_IR_OPS
-from flagmega.codegen.triton.programs.q8_epilogue import fuse_q8_epilogues
 from flagmega.codegen.triton.programs.verify_projections import fuse_projections
 from flagmega.codegen.triton.renderers.moe.sparse_common import COREX_EXPERT_OPS, COREX_ROUTE_OPS
-from flagmega.dialects.quantized.q6_k_q8_1.ops.prepare import Q6KQ8_1Prepare
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, Node, Placement, kernel_dispatch_of
 from flagmega.ir.schemas.entry_abi import redirect_entry_abi
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh, placement_for_execution_mesh
-from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.types.distributed_type import placement_from_data
 
 _VECTORIZABLE_SEMANTIC_OPS = frozenset({
@@ -52,11 +46,6 @@ _VECTORIZABLE_SEMANTIC_OPS = frozenset({
     "nn.rms_norm",
     "nn.norm_apply",
     "nn.gated_norm_apply",
-    "ftt.matmul_norm_stats",
-    "ftt.add_norm_stats",
-    "ftt.vectorized_add_norm_stats",
-    "ftt.packed_matmul",
-    "ftt.vectorized_cast",
     "tensors.cast"})
 
 
@@ -71,7 +60,6 @@ def _apply_corex_task_launch(module, node, target, placement_data, parameters, l
     corex_projection = (
         getattr(target, "single_cta_diagnostic", False)
         and (node.op, parameters.get("variant")) in {
-            ("ftt.packed_matmul", "packed_k_major_gemv"),
             ("math.vectorized_matmul", "gemv"),
         }
         and "task_mapping" in parameters
@@ -108,7 +96,6 @@ def _apply_corex_task_launch(module, node, target, placement_data, parameters, l
 
 class TritonTirLoweringPolicy:
     def lower(self, module: IRModule, target) -> IRModule:
-        module, projection_owners = _lower_projection_argmax_boundaries(module)
         selection_points = {point.id: point for point in module.selection_points}
         selections = module.selection_map
         nodes: list[Node] = []
@@ -135,7 +122,7 @@ class TritonTirLoweringPolicy:
             semantic_op = node.op
             semantic_inputs = inputs
             semantic_attrs = dict(node.attrs)
-            selection_owner = projection_owners.get(node.id, node.id)
+            selection_owner = node.id
             point_id = f"tir.{selection_owner}"
             parameters: dict[str, object]
             facts: dict[str, object]
@@ -177,12 +164,6 @@ class TritonTirLoweringPolicy:
                 }
             launch_metadata: dict[str, object] = {}
             launch_point_id = f"launch.{selection_owner}"
-            from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.lm_head import VARIANTS as LM_HEAD_VARIANTS
-            warp_row_lm_head = parameters.get("variant") in LM_HEAD_VARIANTS
-            if warp_row_lm_head:
-                # The Q8 graph records the baseline's launch before TIR selection.
-                node = replace(node, metadata={key: value for key, value in node.metadata.items()
-                                               if key not in {"kernel_num_warps", "kernel_maxnreg"}})
             if launch_point_id in selection_points:
                 launch_metadata = _apply_launch_geometry(
                     module,
@@ -192,53 +173,7 @@ class TritonTirLoweringPolicy:
                     candidate_id,
                     parameters,
                 )
-            if warp_row_lm_head:
-                from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.lm_head import apply_launch
-                apply_launch(semantic_attrs["logical_n"], parameters, launch_metadata)
-            from flagmega.abi.formats.iq4_xs_q8_1.contract import ORDINARY_VARIANTS
-            if parameters.get("variant") in ORDINARY_VARIANTS:
-                launch_metadata.update(
-                    execution_mesh=ExecutionMesh.dynamic().to_data(),
-                    kernel_program_kind="ordinary",
-                    kernel_enable_static_shared=bool(parameters.get("enable_static_shared", False)),
-                )
             _apply_corex_task_launch(module, node, target, placement_data, parameters, launch_metadata)
-            if parameters.get("prequantize_q8_1"):
-                source = module.node_map[inputs[0]]
-                value = tensor_of(source.type)
-                k = value.shape[1].fixed_value
-                prep_attrs = {"k": k}
-                prep_type = Q6KQ8_1Prepare.infer_type((source,), prep_attrs)
-                prep = implementation_catalog_for(target).implementation("tir.q6_k_q8_1_prepare.simt")
-                prep_id = f"{node.id}.q8_prepare"
-                mesh_metadata = {key: node.metadata[key] for key in ("execution_mesh",) if key in node.metadata}
-                nodes.append(Node(
-                    id=prep_id,
-                    op="tir.kernel",
-                    inputs=(inputs[0],),
-                    type=prep_type,
-                    effect=Q6KQ8_1Prepare.infer_effect((source,), prep_attrs),
-                    attrs={
-                        "semantic_op": "math.q6_k_q8_1_prepare",
-                        "semantic_attrs": prep_attrs,
-                        "candidate": prep.id,
-                        "parameters": {"family": prep.family, "variant": prep.variant, **prep.parameters},
-                        "facts": dict(prep.facts),
-                    },
-                    metadata={
-                        **mesh_metadata,
-                        "lowered_from": "math.q6_k_q8_1_prepare",
-                        "kernel_program_kind": "ordinary",
-                        "kernel_num_warps": prep.parameters["num_warps"],
-                    },
-                ))
-                semantic_inputs = (prep_id, *inputs[1:])
-                semantic_attrs["output_data_type"] = "float32"
-                if "distribution" in parameters:
-                    distribution = parameters["distribution"]
-                    parameters["distribution"] = {
-                        **distribution, "input_types": (prep_type, *distribution["input_types"][1:]),
-                    }
             dispatch_attrs = {
                 "semantic_op": semantic_op,
                 "semantic_attrs": semantic_attrs,
@@ -337,8 +272,6 @@ class TritonTirLoweringPolicy:
             stage=module.stage,
         ))
         lowered = tuple(nodes)
-        if target.name == "nvidia-sm120":
-            lowered, functions = fuse_q8_epilogues(lowered, functions, module.entry)
         selected = _fuse_sm120_projections(
             replace(module, nodes=lowered, functions=functions, metadata=metadata), target,
         )

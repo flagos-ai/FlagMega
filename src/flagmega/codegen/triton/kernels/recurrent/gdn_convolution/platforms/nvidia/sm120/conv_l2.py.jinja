@@ -1,5 +1,5 @@
 # flagmega-kernel: gdn_convolution/sm120_conv_l2
-from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.gdn_q8 import _conv
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.gdn_projection import _conv
 
 {% for call in render_calls if call.variant == "sm120_conv_l2" %}
 @triton.jit

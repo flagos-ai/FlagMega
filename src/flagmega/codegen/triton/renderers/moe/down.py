@@ -5,7 +5,6 @@
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_triton_scalar_type
 from flagmega.codegen.triton.renderers.moe.pipeline import pipeline_context
 from flagmega.codegen.triton.renderers.moe.sparse_common import last_axis_offset, stage_context
-from flagmega.dialects.ftt.ops.sparse_experts import SparseExpertsDownCombine
 from flagmega.errors import CodegenError
 from flagmega.ir.ops.nn.moe.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
 from flagmega.ir.ops.nn.moe.sparse_experts_down import SparseExpertsDown
@@ -13,10 +12,8 @@ from flagmega.ir.types import VectorType, data_type
 
 
 def sparse_experts_down_call(raw):
-    fused = raw["semantic_op"] == SparseExpertsDownCombine.op_name
     partitioned = raw["semantic_op"] == PartitionedSparseExpertsDown.op_name
-    definition = (PartitionedSparseExpertsDown if partitioned else
-                  SparseExpertsDownCombine if fused else SparseExpertsDown)
+    definition = PartitionedSparseExpertsDown if partitioned else SparseExpertsDown
     output_tile_n = raw["parameters"].get("output_tile_n", 64)
     if "output_tile_n" in raw["parameters"] and (not partitioned or raw["variant"] != "wgmma"):
         raise CodegenError("output_tile_n requires the partitioned FP8 WGMMA down implementation.")
@@ -31,16 +28,12 @@ def sparse_experts_down_call(raw):
             or tasks > 1 and (not partitioned or raw["variant"] != "wgmma"
                               or context["scalar_n"] != tasks * output_tile_n)):
         raise CodegenError("Down tasks must exactly partition each owner's output into WGMMA tiles.")
-    dtype = (
-        data_type(raw["semantic_attrs"]["output_dtype"])
-        if fused and raw["semantic_attrs"]["output_dtype"] is not None
-        else data_type(result["abi"]["scalar_dtype"])
-    )
+    dtype = data_type(result["abi"]["scalar_dtype"])
     dtype = dtype.elem_type if isinstance(dtype, VectorType) else dtype
     return {
         **context,
         **pipeline_context(raw, context, operands, ("down",)),
-        "combine_routes": fused,
+        "combine_routes": False,
         "output_tile_n": output_tile_n,
         "tasks_per_owner": tasks,
         **({"task_partition": {"tasks_per_owner": tasks, "owner_extent": context["scalar_n"],
@@ -55,17 +48,10 @@ def sparse_experts_down_call(raw):
             operands["down_weight"]["abi"],
             ("_fm_expert", "_fm_partition", weight_n, weight_k) if partitioned else ("_fm_expert", weight_n, weight_k),
         ),
-        "probability_offset": emit_local_scalar_offset(
-            operands["router_expert_weights"]["abi"], ("_fm_token", "_fm_route")
-        )
-        if fused
-        else None,
         "result_offset": last_axis_offset(
             result["abi"],
             ("_fm_partition", "_fm_token", "_fm_route")
             if partitioned
-            else ("_fm_token",)
-            if fused
             else ("_fm_token", "_fm_route"),
             "_fm_n",
         ),

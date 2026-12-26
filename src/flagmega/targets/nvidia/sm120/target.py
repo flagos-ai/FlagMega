@@ -5,9 +5,7 @@
 from dataclasses import dataclass, replace
 from typing import ClassVar
 
-from flagmega.abi.formats.iq4_xs_q8_1.contract import FUSED_NORM_OPS as FUSED_OPS
 from flagmega.contracts.tir_backend import default_tir_backend
-from flagmega.dialects.quantized.nvfp4.ops.layout import SM120_PROJECTION_TILES as SM120_PROJECTION_TILES
 from flagmega.ir import Placement
 from flagmega.targets.core.plugin import ConfiguredTarget
 from flagmega.targets.core.topology import (
@@ -72,18 +70,17 @@ class NvidiaSm120Target(ConfiguredTarget):
 
     def __init__(
         self, capability=None, *, topology: DeviceTopologyProfile | str | None = None, options=None,
-        module_profile=None, explicit_placement=None, ordinary_decode=None, enable_iq4_q8_preparation=None, **policies,
+        module_profile=None, explicit_placement=None, ordinary_decode=None, **policies,
     ):
         self._explicit_placement = options is not None if explicit_placement is None else explicit_placement
         machine = NvidiaSm120Machine(capability, topology=topology)
         active_options = options or machine.default_ftt_options()
         self._ordinary_decode_override = ordinary_decode
-        self._iq4_q8_preparation_override = enable_iq4_q8_preparation
-        ordinary, preparation = False, False
+        ordinary = False
         if (module_profile is not None
                 and policies.get("codegen_backend") in (None, "triton")
                 and active_options.placements == (Placement((1,), "x", "b"),)):
-            ordinary, preparation, selection = self._decode_configuration(module_profile, machine)
+            ordinary, selection = self._decode_configuration(module_profile, machine)
             if selection is not None:
                 policies = {**policies, "tir_selection_policy": selection}
         self.ordinary_decode = ordinary if ordinary_decode is None else ordinary_decode
@@ -109,7 +106,6 @@ class NvidiaSm120Target(ConfiguredTarget):
             (self.ordinary_decode or self.symbolic_prefill) and module_profile is not None
             and module_profile.metadata_flags.get("fp32_residual_fusions") is True
         )
-        self.enable_iq4_q8_preparation = preparation if enable_iq4_q8_preparation is None else enable_iq4_q8_preparation
         super().__init__(
             machine,
             target_name=self.name,
@@ -123,7 +119,6 @@ class NvidiaSm120Target(ConfiguredTarget):
             self.capability, topology=self.machine.topology, options=self.options,
             module_profile=profile, explicit_placement=self._explicit_placement,
             ordinary_decode=self._ordinary_decode_override,
-            enable_iq4_q8_preparation=self._iq4_q8_preparation_override,
             **self._configured_policies(),
         )
 
@@ -131,29 +126,18 @@ class NvidiaSm120Target(ConfiguredTarget):
     def _decode_configuration(profile, machine):
         from flagmega.targets.nvidia.sm120.decode_policy import supports_sm120_ordinary_decode
 
-        metadata = profile.metadata_flags
-        share_preparation = metadata.get("iq4_q8_share_same_source") is True
-        shared_insertion = metadata.get("iq4_q8_insertion", {}).get("sharing") == "same-source"
         ordinary = not profile.has_kernel_program_partition and supports_sm120_ordinary_decode(profile.module)
-        has_gdn_fused = "nn.gdn_fused_q8" in profile.ops
         has_gqa = "nn.gqa_decode_attn" in profile.ops
-        has_fused_norm = not profile.ops.isdisjoint(FUSED_OPS)
-        has_q8_prepare = "math.q8_1_prepare" in profile.ops
-        has_explicit_native = has_gdn_fused or has_gqa or has_fused_norm or (has_q8_prepare and not shared_insertion)
         selection = None
-        if ordinary or has_explicit_native:
+        if ordinary or has_gqa:
             selection = default_tir_backend().selection_policy(
                 "nvidia-sm120",
-                machine.annotate_workspaces, ordinary=ordinary, has_fused_norm=has_fused_norm,
-                has_gqa=has_gqa, has_gdn_fused=has_gdn_fused,
+                machine.annotate_workspaces, ordinary=ordinary, has_gqa=has_gqa,
             )
-        preparation = (ordinary or share_preparation) and not (has_q8_prepare or has_gdn_fused)
-        return ordinary, preparation, selection
+        return ordinary, selection
 
     def register_post_decompose_passes(self, registry) -> None:
         super().register_post_decompose_passes(registry)
-        if self.enable_iq4_q8_preparation:
-            registry.add("InsertIQ4Q8Preparation", self.graph_rewrite("insert-iq4-q8-preparation"))
 
         if self.fp32_residual_fusions:
             registry.add("FormHyperInject", self.graph_rewrite("form-hyper-inject"))
@@ -226,7 +210,6 @@ class NvidiaSm120Target(ConfiguredTarget):
         return module
 
 
-
     def prepare_pre_vectorize(self, module):
         module = replace(module, nodes=tuple(
             replace(node, metadata={**node.metadata, "kernel_program_kind": "ordinary"})
@@ -255,48 +238,14 @@ class NvidiaSm120Target(ConfiguredTarget):
             and default_tir_backend().launch_geometries("contiguous-matmul", node, module) is not None
         )
 
-    def prepare_constant_cse(self, module):
-        from flagmega.targets.nvidia.sm120.passes.lower_nvfp4 import lower_sm120_nvfp4
-
-        return lower_sm120_nvfp4(module, self)
-
-    def fuse_target_distributed_ops(self, module):
-        from flagmega.targets.nvidia.sm120.passes.fuse_norm_q8 import fuse_sm120_norm_q8
-
-        module = super().fuse_target_distributed_ops(module)
-        return fuse_sm120_norm_q8(module) if self.ordinary_decode or self.symbolic_prefill else module
-
-    def iq4_q8_preparation_policy(self, module):
-        from flagmega.targets.nvidia.sm120.passes.insert_iq4_xs_q8_1_preparation import prepare_iq4_q8
-
-        return prepare_iq4_q8(module, self.implementation_catalog(), ordinary_decode=self.ordinary_decode)
 
     def register_auto_distributed_candidate_providers(self, registry):
-        from flagmega.dialects.quantized.iq4_xs_q8_1.ops.common import OPS
-        from flagmega.passes.distributed.providers.registry import BroadcastCandidateProvider
-        from flagmega.targets.nvidia.distributed_providers import GqaDecodeDistribution, register_warp_row_distribution
+        from flagmega.targets.nvidia.distributed_providers import GqaDecodeDistribution
 
         super().register_auto_distributed_candidate_providers(registry)
-        if self.options.placements != (Placement((1,), "x", "b"),):
-            return
-        if self.ordinary_decode or self.tir_selection_policy.registry.provider_for("nn.gdn_fused_q8") is not None:
-            registry.add(BroadcastCandidateProvider(frozenset({"nn.gdn_fused_q8"})))
-        if self.tir_selection_policy.registry.provider_for("nn.gqa_decode_attn") is not None:
+        if (self.options.placements == (Placement((1,), "x", "b"),)
+                and self.tir_selection_policy.registry.provider_for("nn.gqa_decode_attn") is not None):
             registry.add(GqaDecodeDistribution(frozenset({"nn.gqa_decode_attn"})))
-
-        fused_norms = frozenset(op for op in FUSED_OPS
-                                if self.tir_selection_policy.registry.provider_for(op) is not None)
-        if fused_norms:
-            registry.add(BroadcastCandidateProvider(fused_norms))
-        if self.ordinary_decode or any(self.tir_selection_policy.registry.provider_for(op) is not None for op in OPS):
-            unregistered = frozenset(op for op in OPS if registry.try_get(op) is None)
-            if unregistered:
-                registry.add(BroadcastCandidateProvider(unregistered))
-        else:
-            register_warp_row_distribution(registry)
-            remaining = frozenset(op for op in OPS if registry.try_get(op) is None)
-            if remaining:
-                registry.add(BroadcastCandidateProvider(remaining))
 
     def launch_geometry_candidates(self, module, node, candidates, default_candidate):
         from functools import partial

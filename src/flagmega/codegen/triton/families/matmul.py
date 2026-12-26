@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from flagmega.abi.package.distribution import dense_matmul_distribution_contract
@@ -12,25 +11,19 @@ from flagmega.abi.package.vectorization import (
     vectorization_contract,
 )
 from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.codegen.triton.layout.single_owner import corex_complete_view, corex_g32_diagnostic
-from flagmega.codegen.triton.scheduler import ScheduleConfig, packed_gemv_register_tile
 from flagmega.codegen.triton.synthesizer import TemplateRecipe
 from flagmega.contracts.dense_projection import _supports_local_rows as _supports_local_rows
 from flagmega.contracts.dense_projection import (
     _supports_reduction_order as _supports_reduction_order,
 )
-from flagmega.errors import CodegenError
 from flagmega.ir import (
-    Candidate,
     DType,
     Node,
-    NoneType,
     TensorType,
-    VectorType,
     logical_type,
 )
 from flagmega.ir.formats.split_product import split_wmma_shape
-from flagmega.ir.schemas.execution_mesh import ExecutionMesh, ExecutionMeshKind, effective_execution_mesh
+from flagmega.ir.schemas.execution_mesh import ExecutionMeshKind, effective_execution_mesh
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
 if TYPE_CHECKING:
@@ -53,7 +46,7 @@ def _projection_norm_match(context, node):
 class DenseMatmulCandidateProvider:
     op_names = frozenset({
         "math.matmul", "math.packed_dense_matmul", "math.vectorized_matmul",
-        'ftt.packed_matmul'})
+})
 
     def propose(
         self,
@@ -127,7 +120,7 @@ class DenseMatmulCandidateProvider:
             return self._propose_logical(
                 node, context, vector_contract, distribution_contract
             )
-        if node.op in {"math.packed_dense_matmul", 'ftt.packed_matmul'}:
+        if node.op in {"math.packed_dense_matmul"}:
             return self._propose_packed(
                 node, context, vector_contract, distribution_contract
             )
@@ -165,120 +158,6 @@ def _propose_contiguous_matmul(node, context, vector_contract, distribution_cont
     return None
 
 
-def _corex_hc_down_decode_default(
-    node: Node,
-    context: TritonCandidateContext,
-    variants: tuple[Candidate, ...],
-    *,
-    has_fused: bool,
-    input_type: TensorType,
-    weight_type: object,
-    output_type: TensorType,
-    packed_layout: str,
-    reduction_extent: int | None,
-    output_extent: int | None,
-) -> str | None:
-    if type(_COREX_HC_DOWN_DECODE_TN8) is not bool:
-        raise CodegenError("CoreX decode HC_down TN8 control must be a bool.")
-    if not _COREX_HC_DOWN_DECODE_TN8 or has_fused:
-        return None
-    if not corex_g32_diagnostic(context):
-        return None
-    if (
-        node.op != "ftt.packed_matmul"
-        or packed_layout != "k_major_n8_k16"
-        or node.attrs.get("fused_reduce")
-        or node.attrs.get("post_ops")
-        or node.attrs.get("pre_ops")
-        or any(not isinstance(context.module.node_map[arg].type, NoneType) for arg in node.inputs[2:])
-    ):
-        return None
-    if (
-        node.metadata.get("kernel_program_kind") not in (None, "ordinary")
-        or context.module.metadata.get("kernel_program_kind") not in (None, "ordinary")
-    ):
-        return None
-    mesh = effective_execution_mesh(context.module, node)
-    if mesh is not None and mesh not in (ExecutionMesh.fixed((1,)), ExecutionMesh.dynamic()):
-        return None
-    if (
-        not isinstance(weight_type, TensorType)
-        or input_type.rank != 2
-        or output_type.rank != 2
-        or not input_type.shape[0].is_fixed
-        or input_type.shape[0].fixed_value != 1
-        or not output_type.shape[0].is_fixed
-        or output_type.shape[0].fixed_value != 1
-        or (reduction_extent, output_extent) != (8192, 264)
-        or input_type.dtype != DType.BFLOAT16
-        or weight_type.dtype != VectorType(DType.BFLOAT16, (8, 2, 8))
-        or tuple(axis.value for axis in weight_type.shape) != (512, 33)
-        or output_type.dtype != VectorType(DType.BFLOAT16, (8,))
-        or tuple(axis.value for axis in output_type.shape) != (1, 33)
-    ):
-        return None
-    operands = (
-        context.module.node_map[node.inputs[0]].type,
-        context.module.node_map[node.inputs[1]].type,
-        node.type,
-    )
-    if not all(corex_complete_view(value) for value in operands):
-        return None
-    if not any("task_mapping" in candidate.parameters for candidate in variants):
-        return None
-    expected_mapping = TaskLaunchRecipe(33, 1, "ordinary").to_data()
-    candidate_id = "tir.dense_matmul.packed_k_major_gemv_tn8_bk256"
-    for candidate in variants:
-        if candidate.id != candidate_id:
-            continue
-        parameters = candidate.parameters
-        if (
-            parameters.get("variant") == "packed_k_major_gemv"
-            and parameters.get("tile_n") == 8
-            and parameters.get("block_k") == 256
-            and parameters.get("epilogue", "none") == "none"
-            and parameters.get("task_mapping") == expected_mapping
-            and "compute_num_warps" not in parameters
-            and "exact_num_warps" not in parameters
-        ):
-            return candidate.id
-        raise CodegenError(
-            "CoreX decode HC_down TN8 candidate ABI does not match the expected 33-CTA ordinary recipe."
-        )
-    return None
-
-
-def packed_mma_accumulator_implementations():
-    """Expose the FP32 accumulator without an intermediate BF16 store.
-
-    ``accumulation_splits`` partitions complete K tiles, then merges the FP32
-    partials in ascending order. A profile may request this algorithm explicitly;
-    it is not a cross-CTA or cross-chip reduction.
-    """
-    return (
-        TritonImplementation(
-            "tir.dense_matmul.packed_k_major_mma_accumulator",
-            "dense_matmul",
-            "packed_k_major_mma_accumulator",
-            {"block_k": 128, "tile_n": 16, "compute_num_warps": 8, "accumulation_splits": 1,
-             "weight_load_layout": "coalesced"},
-            {
-                "supports_local_row_loop": True,
-                "input_kind": "packed",
-                "epilogue": "none",
-                "vectorization_kind": "output_axis",
-                "distribution_kind": "canonical",
-                "packed_layout": "k_major_n8_k16",
-                "required_input_dtype": "bfloat16",
-                "requires_unpartitioned_reduction": True,
-                "supports_masked_tiles": True,
-            },
-            requires=("mma_v3",),
-            facts={"portable_triton": False, "ordered_mma_accumulation": True},
-        ),
-    )
-
-
 def packed_mma_prefetch_implementations():
     """Keep K32 MMA accumulation while batching global operand fetches."""
     return (
@@ -306,24 +185,6 @@ def packed_mma_prefetch_implementations():
     )
 
 
-def packed_mma_norm_stats_implementations():
-    """Preserve ordered projection stores inside a multirow RMS epilogue."""
-    return (
-        TritonImplementation(
-            "tir.dense_matmul.packed_k_major_mma_norm_stats", "dense_matmul", "packed_k_major_mma_norm_stats",
-            {"block_k": 128, "tile_n": 16, "compute_num_warps": 8,
-             "accumulation_splits": 1, "weight_load_layout": "coalesced"},
-            {"supports_local_row_loop": True, "input_kind": "packed", "epilogue": "residual_norm_stats",
-             "vectorization_kind": "output_axis", "distribution_kind": "canonical",
-             "packed_layout": "k_major_n8_k16", "required_input_dtype": "bfloat16",
-             "requires_unpartitioned_reduction": True, "supports_masked_tiles": True,
-             "statistics_kind": "local_shard"},
-            requires=("mma_v3",),
-            facts={"ordered_mma_accumulation": True, "owner_local_stats": True, "internal_grid_barriers": 0},
-        ),
-    )
-
-
 def ordered_mma_glu_implementations():
     """Fuse two ordered projections while retaining their BF16 stores."""
     return tuple(TritonImplementation(
@@ -334,69 +195,9 @@ def ordered_mma_glu_implementations():
     ) for kind in ("logical", "packed"))
 
 
-def packed_projection_argmax_implementations():
-    """SM90 descriptor pipelines with a full staged activation row."""
-    from flagmega.contracts.shared_workspace import NVMMA_SHARED_ALIGNMENT_BYTES
-    from flagmega.ir import (
-        TIRSharedWorkspaceDescriptor,
-        TIRTransferPipelineChannel,
-        TIRTransferPipelineContract,
-        tensor_type,
-    )
-
-    return tuple(
-        TritonImplementation(
-            f"tir.dense_matmul.packed_projection_argmax_tn{tile_n}_bk{block_k}_c{capacity}",
-            "dense_matmul", "packed_tensor_descriptor_smem_pipeline_gemv",
-            {
-                "block_k": block_k, "tile_n": tile_n, "num_stages": capacity,
-                "reduction_group": 128, "consumer_warps": 8, "worker_width": 32,
-                "producer_warps": 1, "producer_registers": 24, "descriptor_kind": "table",
-                "lhs_stage_extent": 2048, "lhs_copy_tile": 2048,
-            },
-            {
-                "input_kind": "packed", "epilogue": "cast_logits_argmax", "vectorization_kind": "output_axis",
-                "distribution_kind": "canonical", "packed_layout": "k_major_n8_k16",
-                "requires_full_reduction_tiles": True, "requires_affine_local_tiles": True,
-                "requires_unpartitioned_reduction": True, "supports_masked_output_tiles": True,
-                "required_input_dtype": "bfloat16", "required_weight_dtype": "bfloat16",
-            },
-            requires=("tma", "warp_specialize", "cooperative_grid", "grid_sync"),
-            facts={"host_tensor_descriptor": True, "host_tensor_descriptor_table": True,
-                   "transfer_pipeline": True, "internal_grid_barriers": 1, "required_codegen_backend": "triton"},
-            shared_workspaces=(
-                TIRSharedWorkspaceDescriptor(
-                    "weight_stage", tensor_type("bfloat16", (capacity, block_k // 16, tile_n // 8, 2, 64)),
-                    NVMMA_SHARED_ALIGNMENT_BYTES, matrix_compatible=True,
-                ),
-                TIRSharedWorkspaceDescriptor("lhs_stage", tensor_type("bfloat16", (1, 2048)),
-                                             NVMMA_SHARED_ALIGNMENT_BYTES, matrix_compatible=True),
-            ),
-            transfer_pipeline=TIRTransferPipelineContract(
-                (TIRTransferPipelineChannel("weight", source_argument_indices=(1,), shared_workspace_indices=(0,),
-                                            source_alignment_bytes=16),),
-                capacity=capacity, consumer_shared_workspace_indices=(1,),
-            ),
-        )
-        for tile_n, block_k, capacity in ((16, 1024, 4), (64, 512, 3), (32, 512, 4))
-    )
-
-
 _DENSE = "kernels/matmul/dense_matmul"
 _GLU = "kernels/matmul/dense_matmul_glu"
 _GEMV = "families/templates/gemv.py.jinja"
-
-
-def packed_qkv_register_candidate(base: TritonImplementation, registers_per_unit: int) -> TritonImplementation:
-    """Keep the packed K reduction layout while narrowing the output tile."""
-    parameters = base.parameters
-    schedule = ScheduleConfig("warp_gemv", 1, int(parameters["tile_n"]), int(parameters["block_k"]),
-                              num_warps=int(parameters["compute_num_warps"]))
-    tile = packed_gemv_register_tile(schedule, registers_per_unit)
-    return replace(
-        base, id="tir.qkv_parallel_linear.packed_layout_gemv_bounded",
-        parameters={**parameters, "tile_n": tile},
-    )
 
 
 def template_recipes() -> dict[str, TemplateRecipe]:
@@ -425,11 +226,4 @@ def template_recipes() -> dict[str, TemplateRecipe]:
             "dense_matmul_weight_k_hint": True, "dense_matmul_weight_prefetch": True,
         },
     )
-    amd_qkv = "kernels/matmul/qkv_parallel_linear/platforms/amd"
-    for prefix, rotate in (("", False), ("gfx1201/", True)):
-        architecture = " architecture=gfx1201" if rotate else ""
-        recipes[f"{amd_qkv}/{prefix}packed_fused_gemv.py.jinja"] = TemplateRecipe(
-            "families/templates/packed_qkv_gemv.py.jinja", {"qkv_rotate_owner_n_tiles": rotate},
-            header=f"qkv_parallel_linear/packed_fused_gemv platform=amd{architecture}",
-        )
     return recipes

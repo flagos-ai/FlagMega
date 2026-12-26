@@ -5,18 +5,13 @@
 from flagmega.errors import CodegenError
 from flagmega.ir import logical_type
 from flagmega.ir.ops.nn.moe.routed_experts import (
-    DOWN_ENCODINGS,
-    ENCODING_IDS,
     GATHER_TILE_BYTES,
-    PACKET_K,
     ROUTED_STAGES,
     gather_extent,
 )
 
 NATIVE_FAMILIES = {op.removeprefix("nn."): stage for op, stage in ROUTED_STAGES.items()}
 PROJECTIONS = {
-    "routed_experts_gate_up": ("gate_weight_encoding", tuple(ENCODING_IDS)),
-    "routed_experts_down": ("down_weight_encoding", DOWN_ENCODINGS),
 }
 NVFP4_TILE_ROWS = {
     "routed_experts_nvfp4_gate_up": 4,
@@ -212,11 +207,6 @@ def encoding_for(family, attrs):
 def routed_launch(family, attrs, inputs, output, parameters):
     if family == GROUPED_FAMILY:
         return ((inputs["ids"][0] * inputs["ids"][1] + GROUPED_ROUTE_BLOCK - 1) // GROUPED_ROUTE_BLOCK, 1, 1), {}
-    if family == "routed_experts_hidden_q8":
-        return (inputs["hidden"][1] // 128, 1, 1), {}
-    if family == "routed_experts_swiglu_q8":
-        _, top_k, intermediate = inputs["gate_up"]
-        return (intermediate // 128, top_k, 1), dict(TOP_K=top_k, INTERMEDIATE_DIM=intermediate)
     if family == "routed_experts_combine":
         rows, top_k = inputs["scores"]
         hidden = output[1]
@@ -254,15 +244,7 @@ def routed_launch(family, attrs, inputs, output, parameters):
                           TILE_WIDTH=1 << (width - 1).bit_length(),
                           STAGE_SLOT_BYTES=inputs["stage_base"][0] // top_k)
 
-    gate_up = family == "routed_experts_gate_up"
-    packed_width = inputs["packets"][1] * PACKET_K
-    hidden, intermediate = (packed_width, output[2]) if gate_up else (output[1], packed_width)
-    grid = (intermediate // 4, top_k, 2) if gate_up else (hidden // 4, top_k, 1)
-    return grid, dict(
-        common, GATE_UP=gate_up, FORMAT=ENCODING_IDS[encoding_for(family, attrs)], TOP_K=top_k,
-        HIDDEN_DIM=hidden, INTERMEDIATE_DIM=intermediate, STAGE_SLOT_BYTES=inputs["stage_base"][0] // top_k,
-    )
-
+    raise CodegenError(f"Unknown routed expert stage {family!r}.")
 
 
 def launch_grid(family, dispatch, node, nodes):

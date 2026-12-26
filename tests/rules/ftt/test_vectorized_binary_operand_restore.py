@@ -15,8 +15,8 @@ import torch
 from flagmega import ir as fm
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.passes.core.rewriter import DataflowPass
-from flagmega.dialects.ftt.rules.vectorize.propagation.binary import binary_propagation_rules
-from flagmega.dialects.ftt.rules.vectorize.propagation.producer_demand import final_axis_pack_demand
+from flagmega.passes.vectorize.rules.propagation.binary import binary_propagation_rules
+from flagmega.passes.vectorize.rules.propagation.producer_demand import final_axis_pack_demand
 
 PACK = {"lanes": (8, ), "axes": (1, )}
 VECTOR = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (1, 4))
@@ -66,21 +66,3 @@ def test_an_operand_pack_is_a_producer_lane_demand():
     module = _module("unpack")
     assert final_axis_pack_demand(module, {"update"}) == (8, )
     assert final_axis_pack_demand(module, {"hidden"}) is None
-
-
-@pytest.mark.parametrize("target", ("amd-gfx1100", "amd-gfx1201", "nvidia-sm90", "nvidia-sm120"))
-def test_qwen3_residual_adds_form_norm_stats_combines(target):
-    from flagmega.compiler import Compiler
-    from flagmega.importer import apply_numerical_profile, import_qwen3_model
-    from flagmega.options import CompileOptions
-    from tests.integration.qwen3.helpers import full_checkpoint
-
-    # The nncase profile keeps default statistics; FormAddNormStats leaves the
-    # vLLM profile's custom-compute statistics unfused on purpose.
-    module = apply_numerical_profile(import_qwen3_model(full_checkpoint(num_hidden_layers=2)), "nncase")
-    options = CompileOptions(target=target)
-    packed = Compiler(options).compile(module, stop_after="plan-layout", expose_candidates=False).module
-    # Both residual adds of the reusable decode layer combine with the next norm's statistics.
-    assert sum(node.op == "ftt.add_norm_stats" for node in packed.nodes) == 2
-    assert not any(node.op == "nn.norm_stats" and packed.node_map[node.inputs[0]].op == "math.vectorized_binary"
-                   for node in packed.nodes)

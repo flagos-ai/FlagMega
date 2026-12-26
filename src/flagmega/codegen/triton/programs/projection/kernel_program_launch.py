@@ -48,7 +48,6 @@ def _build_program_launch(
     corex_local,
     corex_single_cta,
 ):
-    from flagmega.codegen.triton.programs.projection.kernel_launch_geometry import _q8_program_options
 
     completes_device = streams is not None and device_completion[symbol]
     if completes_device:
@@ -124,7 +123,6 @@ def _build_program_launch(
         launch["grid"] = [min(cores, task_owner["tasks_per_owner"]), 1, 1]
     if synchronized and any("routed_grid" in c for c in selected.values()):
         raise CodegenError("Routed expert launches publish through program completion.")
-    _q8_program_options(list(selected.values()), launch)
     if contiguous_gdn:
         launch["compile_options"] = {"num_stages": contiguous_gdn["num_stages"]}
     stages = {

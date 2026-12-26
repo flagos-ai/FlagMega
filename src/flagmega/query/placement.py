@@ -19,7 +19,7 @@ _CATEGORY = {"op", "evaluator", "pass", "renderer", "microkernel", "candidate", 
 _DTYPE = {"dialect-op", "renderer", "microkernel", "candidate", "catalog", "template", "runtime-kernel"}
 _PROBES = (
     "io", "errors", "ir", "contracts", "pattern_match", "abi", "evaluator", "rules", "egraph", "diagnostics",
-    "passes", "dialects.ftt", "dialects.ftt.ops", "importer", "targets", "codegen", "codegen.triton", "codegen.cpp",
+    "passes", "importer", "targets", "codegen", "codegen.triton", "codegen.cpp",
     "artifacts", "artifacts.manifest", "runtime", "hosting", "query",
 )
 

@@ -58,42 +58,6 @@ def test_n_tiles_describe_real_weight_rows_and_projection_slices(kind, descripto
     assert any("qkv_n_tile" in offset for offset in call["descriptor_offsets"])
 
 
-@pytest.mark.parametrize("violation", ("rows", "reduction", "output_dtype", "partial_axes", "missing_partial"))
-def test_n_tiling_does_not_weaken_input_or_partial_contract(violation):
-    from flagmega import ir as fm
-    from .test_packed_qkv_mma_candidate import _candidate_ids, _context
-
-    module = tiled_module("mma", "table", (4096, 512, 512), 2)
-    context = _context(module)
-    name = context.dispatch.arguments[0] if violation in {"rows", "reduction"} else context.dispatch.outputs[1]
-    original = context.function.parameter_map[name].type
-    if violation in {"rows", "reduction"}:
-        changed = replace(original, tensor=fm.tensor_type("bfloat16", (2, 2048) if violation == "rows" else (1, 1536)))
-    elif violation == "output_dtype":
-        changed = replace(original, tensor=replace(original.tensor, dtype=fm.VectorType(fm.DType.FLOAT16, (8, ))))
-    else:
-        changed = replace(original, partial=None if violation == "missing_partial" else fm.SBP.partial(
-            (1, ), fm.ReduceOp.SUM))
-    ids = _candidate_ids(_context(module, parameter_types={name: changed}))
-    assert not {implementation_id(kind, descriptor)
-                for kind in ("gemv", "mma")
-                for descriptor in ("single", "table")}.intersection(ids)
-
-
-def test_n_tiling_accepts_uniform_fp32_accumulators_and_rejects_mixed_fields():
-    from flagmega import ir as fm
-    from .test_packed_qkv_mma_candidate import _candidate_ids, _context
-    module = tiled_module("mma", "table", (4096, 512, 512), 2)
-    context = _context(module)
-    output_types = {name: context.function.parameter_map[name].type for name in context.dispatch.outputs}
-    assert all(value.tensor.dtype.elem_type == fm.DType.FLOAT32 for value in output_types.values())
-    assert implementation_id('mma', 'table') in _candidate_ids(context)
-    name = context.dispatch.outputs[1]
-    original = output_types[name]
-    changed = replace(original, tensor=replace(original.tensor, dtype=fm.VectorType(fm.DType.BFLOAT16, (8, ))))
-    assert implementation_id('mma', 'table') not in _candidate_ids(_context(module, parameter_types={name: changed}))
-
-
 @pytest.mark.parametrize("kind", ("gemv", "mma"))
 @pytest.mark.parametrize("descriptor", ("single", "table"))
 @pytest.mark.parametrize("widths,kv_heads", (((4096, 512, 512), 2), ((2048, 256, 256), 2), ((2048, 384, 384), 3)))

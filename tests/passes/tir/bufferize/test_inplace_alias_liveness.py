@@ -3,7 +3,6 @@
 
 from flagmega import ir as fm
 from flagmega.ir.bufferization import AliasKind
-from flagmega.dialects.ftt.ops.add_norm_stats import AddNormStats
 
 
 def _module_with_live_root_behind_a_dead_view():
@@ -48,45 +47,3 @@ def test_sat_allocator_keeps_live_root_and_destructive_candidate_disjoint():
     assert updated.live_start is not None
     assert source.live_end > updated.live_start
     assert not source.mem_span.may_alias(updated.mem_span)
-
-
-def _module_with_live_forwarded_tuple_field():
-    tensor = fm.tensor_type("bfloat16", (1, 16))
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
-    lhs = builder.var("lhs", tensor, id="lhs")
-    rhs = builder.var("rhs", tensor, id="rhs")
-    projection = builder.var("projection", tensor, id="projection")
-    increment = builder.var("increment", tensor, id="increment")
-    source = builder.call("math.add", (lhs, rhs), tensor, id="source")
-    prepared = AddNormStats.prepare((projection, source), {"axis": 1, "use_mean": False})
-    combined = builder.call(
-        AddNormStats.op_name,
-        prepared.inputs,
-        prepared.result_type,
-        id="combined",
-        attrs=prepared.attrs,
-    )
-    value = builder.call(
-        "builtin.get_item",
-        (combined, ),
-        tensor,
-        id="value",
-        attrs={"index": 0},
-    )
-    updated = builder.call("math.add", (value, increment), tensor, id="updated")
-    result = builder.call("math.add", (value, updated), tensor, id="result")
-    builder.function("decode", (lhs, rhs, projection, increment), (result, ))
-    return builder.build(entry="decode")
-
-
-def test_forwarded_tuple_field_keeps_its_shared_binding_live():
-    plan = fm.make_buffer_plan(_module_with_live_forwarded_tuple_field())
-    source = plan.buffer_map["source"]
-    combined = plan.buffer_map["combined.0"]
-    updated = plan.buffer_map["updated"]
-
-    # The combine legally consumes source in place. Its get_item forwards the
-    # same binding, so a later add cannot consume that field while another SSA
-    # use is still live.
-    assert source.mem_span.must_alias(combined.mem_span)
-    assert not combined.mem_span.may_alias(updated.mem_span)

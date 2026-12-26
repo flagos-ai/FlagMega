@@ -4,8 +4,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-
 from flagmega.codegen.triton.renderers.attention.layout import (
     _aligned_parameter_offset as _aligned_parameter_offset,
 )
@@ -33,11 +31,10 @@ from flagmega.codegen.triton.renderers.attention.layout import (
 from flagmega.codegen.triton.renderers.attention.layout import (
     _qkv_norm_rope_context as _qkv_norm_rope_context,
 )
-from flagmega.codegen.triton.renderers.attention.qkv_statistics import _logical_view_abi, partial_qkv_access
+from flagmega.codegen.triton.renderers.attention.qkv_statistics import partial_qkv_access
 from flagmega.codegen.triton.renderers.common import (
     _bounded_vector_tile,
     _buffer,
-    _next_power_of_two,
     _parameter,
     _pointer,
     _scalar_expression,
@@ -47,33 +44,9 @@ from flagmega.codegen.triton.renderers.common import (
 from flagmega.codegen.triton.renderers.distributed.boxing import _distributed_unique_writer_active
 from flagmega.errors import CodegenError
 from flagmega.ir import (
-    TupleType,
     type_from_data,
 )
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
-
-
-def _gather_reduce_qkv_statistics_call(raw):
-
-    partials = tuple(_buffer(raw, "inputs", "qkv", index) for index in range(3))
-    logical = raw["semantic_attrs"]["logical_qkv_type"]
-    if isinstance(logical, Mapping):
-        logical = type_from_data(logical)
-    if not isinstance(logical, TupleType) or len(logical.fields) != 3:
-        raise CodegenError("Fused QKV statistics require three typed logical views.")
-    views = tuple({**dict(source), "abi": _logical_view_abi(source["abi"], field)}
-                  for source, field in zip(partials, logical.fields, strict=True))
-    partial = tuple(
-        isinstance(source["abi"].get("distributed_type"), Mapping)
-        and source["abi"]["distributed_type"].get("partial") is not None
-        for source in partials
-    )
-    if any(partial) and not all(partial):
-        raise CodegenError("Fused QKV inputs must agree on partial-owner storage.")
-    return _encode_qkv_rope_with_cache(
-        raw, *views, partial_sources=partials if all(partial) else None,
-        inline_stats=True,
-    )
 
 
 def _qkv_rope_with_cache_call(raw) -> dict[str, object]:
@@ -280,101 +253,3 @@ def _encode_qkv_rope_with_cache(
         "v_head_dim": cache_head_dim,
         "num_tokens": k_context["apply_domain"]["global_extents"]["seq"],
     }
-
-
-def packed_qkv_cache_front_call(raw):
-    layout = ("seq", "head", "dim")
-    partials = tuple(_buffer(raw, "inputs", "qkv", index) for index in range(3))
-    attrs = raw["semantic_attrs"]
-    logical = attrs["logical_qkv_type"]
-    if isinstance(logical, Mapping):
-        logical = type_from_data(logical)
-    if not isinstance(logical, TupleType):
-        raise CodegenError("Packed QKV cache front requires typed logical views.")
-    state = tuple(_buffer(raw, "inputs", "state", index) for index in range(5))
-    output = _buffer(raw, "outputs", "result_0")
-    tables = tuple(_buffer(raw, "inputs", name) for name in ("cos", "sin"))
-    layer = _scalar_expression(_buffer(raw, "inputs", "layer_id"))
-    cache_shape = _static_shape(state[0]["abi"], "logical_shape")
-    head_dim = cache_shape[-1] * int(state[0]["abi"]["scalar_lane_count"])
-    requested = raw["parameters"]["owner_slices"]
-    projections = []
-    for index, (source, field) in enumerate(zip(partials, logical.fields, strict=True)):
-        abi = _logical_view_abi(source["abi"], field)
-        rotary = index < 2
-        paired = rotary and _static_shape(abi, "local_capacity_shape")[-1] == head_dim // field.tensor.dtype.lanes[0]
-        coordinates = ("(qkv_pair // HALF * HEAD + qkv_pair % HALF)",
-                       "(qkv_pair // HALF * HEAD + qkv_pair % HALF + HALF)") if paired else ("qkv_pair",)
-        domains = tuple(_attention_scalar_domain(abi, layout, coord) for coord in coordinates)
-        capacity = domains[0]["capacity"] // len(domains)
-        tile_extent, ordinal, slices = _owner_slices(abi, capacity, requested)
-        if index == 0 and (output["abi"].get("memory_sharing_scope") == "block"
-                           or output["abi"].get("storage_kind") == "compact_per_owner"):
-            tile_extent, ordinal, slices = capacity, "0", 1
-        pieces = []
-        for domain in domains:
-            partial = partial_qkv_access(
-                source, domain, layout, "qkv_member", materialized_dtype=_triton_dtype(abi["scalar_dtype"]),
-            )
-            if index == 0:
-                destination = _pointer(output)
-                offset, active = _attention_result_access(output["abi"], layout, domain)
-            else:
-                destination = _pointer(state[0])
-                offset = _paged_cache_scalar_offset(
-                    state[0]["abi"], domain, cache_index=index - 1, layer=layer,
-                    physical_block="qkv_page", block_offset="qkv_block_offset",
-                )
-                active = "True"
-            if rotary and not paired:
-                dim = domain["global_by_kind"]["dim"]
-                partner = {**domain, "global_by_kind": {
-                    **domain["global_by_kind"], "dim": f"tl.where(({dim}) < HALF, ({dim}) + HALF, ({dim}) - HALF)",
-                }}
-                partner_access = partial_qkv_access(
-                    source, partner, layout, "qkv_member", materialized_dtype=partial["materialized_dtype"],
-                )
-            else:
-                partner_access = None
-            pieces.append({
-                "load": partial, "partner": partner_access,
-                "dimension": domain["global_by_kind"]["dim"],
-                "destination": destination, "offset": offset,
-                "active": f"({domain['active']}) & ({active})",
-                "table_offsets": tuple(
-                    _aligned_parameter_offset(table["abi"], domain, layout, start_axis=0, owner="QKV rotary table")
-                    for table in tables
-                ) if rotary else (),
-            })
-        projections.append({
-            "pieces": pieces, "tile_extent": tile_extent, "tile": _next_power_of_two(tile_extent),
-            "ordinal": ordinal, "slices": slices, "capacity": capacity, "rotary": rotary, "paired": paired,
-        })
-    result = {
-        "head_dim": head_dim, "projections": projections, "block_size": cache_shape[3],
-        "kv_cache": _pointer(state[0]),
-        "cosine": _pointer(tables[0]), "sine": _pointer(tables[1]),
-        "sequence_lengths": _pointer(state[2]), "block_table": _pointer(state[4]),
-        "query_start_loc": _pointer(state[1]), "slot_mapping": _pointer(state[3]),
-        "advance_sequence": _scalar_expression(_buffer(raw, "inputs", "advance_sequence")),
-        "layer_id": layer,
-        "reuse_slot_mapping": attrs.get("reuse_slot_mapping", False),
-        "max_slices": max(projection["slices"] for projection in projections),
-    }
-    ordinals = {projection["ordinal"] for projection in projections}
-    if len(ordinals) == 1:
-        result["ordinal_expr"] = projections[0]["ordinal"]
-    if any(binding["formal"] == "head_readiness" for binding in raw.get("workspaces", ())):
-        key, value = projections[1:]
-        key_abi = _logical_view_abi(partials[1]["abi"], logical.fields[1])
-        value_abi = _logical_view_abi(partials[2]["abi"], logical.fields[2])
-        key_head = _attention_scalar_domain(key_abi, layout, "qkv_ready_head * HEAD")["global_by_kind"]["head"]
-        value_head = _attention_scalar_domain(value_abi, layout, "qkv_ready_head * HEAD")["global_by_kind"]["head"]
-        key_extent = key["tile_extent"] * (2 if key["paired"] else 1)
-        if (key_head != value_head or key["ordinal"] != value["ordinal"] or key["slices"] != value["slices"]
-                or key_extent != value["tile_extent"] or _attention_scalar_shape(key_abi, layout)[-1] != head_dim):
-            raise CodegenError("Head readiness requires matching whole-head K/V owner geometry.")
-        result["head_readiness"] = _pointer(_buffer(raw, "workspaces", "head_readiness"))
-        result["head_readiness_group"] = key_head
-        result["head_readiness_tile_extent"] = key_extent
-    return result

@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from math import prod
 
 from flagmega.codegen.triton.families.layout.norm import _norm_apply_parameter_offset
-from flagmega.codegen.triton.families.norm import _sm120_norm_q8_call
+from flagmega.codegen.triton.families.norm import sm120_norm_call
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_local_scalar_offset,
@@ -33,7 +33,7 @@ from flagmega.errors import CodegenError
 
 def _norm_apply_call(raw) -> dict[str, object]:
     if raw.get("variant") == "sm120_fast":
-        return _sm120_norm_q8_call(raw)
+        return sm120_norm_call(raw)
     return _norm_apply_context(raw, stats_formal="stats")
 
 

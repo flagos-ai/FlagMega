@@ -30,7 +30,6 @@ COREX_ELEMENTWISE_IR_OPS = frozenset({
     "tensors.cast",
     "math.vectorized_binary",
     "math.vectorized_unary",
-    "ftt.vectorized_cast",
 })
 
 

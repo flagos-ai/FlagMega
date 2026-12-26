@@ -35,12 +35,7 @@ from flagmega.ir.formats.block_formats import (
 )
 from flagmega.ir.schemas.launch_geometry import is_register_budget as is_register_budget
 
-
 # (selection suffix, output rows per CTA, warps per CTA)
-def _q8_program_options(calls, launch):
-    from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.dispatch import q8_program_options
-
-    return q8_program_options(calls, launch)
 
 
 IQ4_V2_ROW_GEOMETRIES = (
@@ -312,13 +307,7 @@ def _task_owner_partition(request, descriptor, selected, *, events=(), target_ca
 
     if not descriptor["distributed_entry"] or descriptor["grid_barrier_axis_groups"]:
         raise CodegenError("Task-to-owner programs require a flat full grid and owner-addressable pools.")
-    from flagmega.codegen.triton.renderers.attention.paged_attention_mesh import (
-        ATTENTION_MESH,
-        verify_attention_head_mesh,
-    )
 
-    if plain_package_value(request.get("execution_mesh")) == ATTENTION_MESH.to_data():
-        return verify_attention_head_mesh(request, descriptor, selected, events)
     _verify_owner_local_task_writes(
         request,
         logical,

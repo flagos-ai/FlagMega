@@ -14,12 +14,6 @@ from flagmega.codegen.triton.catalogs.moe.portable import (
 from flagmega.codegen.triton.catalogs.moe.portable import (
     portable_staged_routing_implementations as portable_staged_routing_implementations,
 )
-from flagmega.codegen.triton.catalogs.norm.portable import (
-    portable_normalization_implementations as portable_normalization_implementations,
-)
-from flagmega.codegen.triton.catalogs.norm.portable import (
-    portable_normalization_preferences as portable_normalization_preferences,
-)
 from flagmega.codegen.triton.catalogs.recurrent.portable import (
     portable_kda_implementations as portable_kda_implementations,
 )
@@ -31,12 +25,6 @@ from flagmega.codegen.triton.catalogs.tensor.portable import (
 )
 from flagmega.codegen.triton.catalogs.tensor.portable import (
     portable_gather_implementations as portable_gather_implementations,
-)
-from flagmega.codegen.triton.catalogs.tensor.portable import (
-    portable_local_reduction_implementations as portable_local_reduction_implementations,
-)
-from flagmega.codegen.triton.catalogs.tensor.portable import (
-    portable_local_reduction_preferences as portable_local_reduction_preferences,
 )
 from flagmega.codegen.triton.catalogs.tensor.portable import (
     portable_tensor_transform_implementations as portable_tensor_transform_implementations,
@@ -56,8 +44,4 @@ __all__ = [
     "portable_router_elementwise_implementations",
     "portable_attention_implementations",
     "portable_attention_preferences",
-    "portable_local_reduction_implementations",
-    "portable_local_reduction_preferences",
-    "portable_normalization_implementations",
-    "portable_normalization_preferences",
 ]

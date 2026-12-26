@@ -11,91 +11,9 @@ from flagmega.codegen.triton.microkernels.materialization import (
     materialize_shared_workspace_buffers,
     validate_transfer_pipeline,
 )
-from flagmega.dialects.ftt.ops.packed_projection_argmax import PackedProjectionArgmax
 from flagmega.errors import IRVerificationError
-from flagmega.ir import IRModule, TIRMicroKernelSelection, TupleType, kernel_dispatch_of
+from flagmega.ir import IRModule, TIRMicroKernelSelection, kernel_dispatch_of
 from flagmega.ir.tir.kernels.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
-
-
-def _lower_projection_argmax_boundaries(module):
-    """Bind both graph results to the selected projection dispatch."""
-    replacements = {}
-    omitted = set()
-    owners = {}
-    occupied = set(module.node_map)
-    for point in module.selection_points:
-        if point.kind != "tir" or point.id not in module.selection_map:
-            continue
-        selected = module.selection_map[point.id].candidate_id
-        candidate = next(candidate for candidate in point.candidates if candidate.id == selected)
-        parameters = candidate.parameters
-        if parameters.get("epilogue") != "cast_logits_argmax":
-            continue
-
-        producer = module.node_map[point.owner]
-        logits = module.node_map[parameters["logits_output"]]
-        sampler = module.node_map[parameters["sampler"]]
-        cast = parameters["logits_cast"]
-        lhs, rhs, absent, _ = producer.inputs
-        scale = bias = stats = absent
-        norm_attrs = {}
-        norm_id = parameters["lhs_norm"]
-        if norm_id is not None:
-            norm = module.node_map[norm_id]
-            omitted.update((norm_id, *parameters["lhs_norm_views"]))
-            if norm.op == "nn.rms_norm":
-                lhs, scale = norm.inputs
-                norm_attrs = {"kind": "direct", "epsilon": norm.attrs["epsilon"],
-                              "weight_bias": norm.attrs.get("weight_bias", 1.0), "round_before_scale": True}
-            else:
-                stats, lhs, scale, affine_bias = norm.inputs
-                if norm.attrs["has_bias"]:
-                    bias = affine_bias
-                norm_attrs = {
-                    "kind": "partial",
-                    "epsilon": norm.attrs["epsilon"],
-                    "round_before_scale": norm.attrs["round_before_scale"],
-                    "has_bias": norm.attrs["has_bias"],
-                }
-
-        # Retain the original projection value for zero-copy views of a
-        # folded cast. An explicit cast gets its FP32 result directly.
-        fused_id = producer.id
-        if cast is None:
-            fused_id += ".argmax"
-            while fused_id in occupied:
-                fused_id += "_"
-            occupied.add(fused_id)
-            owners[fused_id] = producer.id
-        result_type = TupleType((producer.type if cast is None else logits.type, sampler.type))
-        fused = replace(
-            producer, id=fused_id, op=PackedProjectionArgmax.op_name,
-            inputs=(lhs, rhs, scale, bias, stats), type=result_type,
-            attrs={"result_type": result_type, "norm": norm_attrs, "round_logits": cast is not None},
-        )
-
-        def field(original, index, fused_id=fused_id):
-            return replace(original, op="builtin.get_item", inputs=(fused_id,), attrs={"index": index})
-
-        replacements[sampler.id] = (field(sampler, 1),)
-        if cast is None:
-            replacements[producer.id] = (fused, field(producer, 0))
-        else:
-            replacements[producer.id] = (fused,)
-            replacements[logits.id] = (field(logits, 0),)
-            omitted.update({cast, *parameters["projection_adapters"]} - {logits.id})
-
-    if not replacements:
-        return module, owners
-    points = tuple(point for point in module.selection_points if point.owner not in omitted)
-    point_ids = {point.id for point in points}
-    return replace(
-        module,
-        nodes=tuple(value for node in module.nodes if node.id not in omitted
-                    for value in replacements.get(node.id, (node,))),
-        selection_points=points,
-        selections=tuple(selection for selection in module.selections if selection.point_id in point_ids),
-    ), owners
 
 
 def _materialize_direct_implementation_resources(module: IRModule, target) -> IRModule:

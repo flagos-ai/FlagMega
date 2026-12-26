@@ -1,0 +1,45 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section == "bind_rotary_inputs_hexagon" %}
+                        if constexpr (std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_kv_cache)>>, _Float16>) {
+                            if (ftt_cache_rows) {
+                                const ftt::dim_t {{ prefix }}_element_offsets = 0;
+                                (void){{ prefix }}_element_offsets;
+{{ cache_position(prefix, head.cache_token) }}
+#if !defined(FTT_HEXAGON_KV_TOKEN_MAJOR)
+                                _Float16 *const dst = ftt_kv_cache + {{ k_cache_offset("0LL") }};
+#else
+                                _Float16 *const dst = ftt_kv_cache + ({{ head.cache_offset | cppexpr }});
+#endif
+                                ftt_rotate.store_half(dst, n);
+                                continue;
+                            }
+                        }
+                        alignas(128) float result[ftt_dim];
+                        ftt_rotate.store(result, n, false);
+                        for (ftt::dim_t {{ prefix }}_element_offsets = 0; {{ prefix }}_element_offsets < ftt_dim; ++{{ prefix }}_element_offsets) {
+                            if (!({{ head.writer_active | cppexpr }})) continue;
+                            const float {{ prefix }}_result = result[{{ prefix }}_element_offsets];
+{{ cache_position(prefix, head.cache_token) }}
+#if !defined(FTT_HEXAGON_KV_TOKEN_MAJOR)
+                            ftt_kv_cache[{{ k_cache_offset(prefix ~ "_element_offsets") }}] = ftt::store_as(ftt_kv_cache, {{ prefix }}_result);
+#else
+                            ftt_kv_cache[{{ head.cache_offset | cppexpr }}] = ftt::store_as(ftt_kv_cache, {{ prefix }}_result);
+#endif
+                        }
+{% elif cpp_section == "gated_attention_amd" %}
+// flagmega-kernel: paged_attention_gated_combine/gated_attention platform=amd
+#include <ftt/kernels/token_rows.h>
+{% for call in render_calls if call.family == "paged_attention_gated_combine" and call.variant == "gated_attention" %}
+// {{ call.call }}: gated attention rows of {{ call.tokens }} tokens as the FP16 projection input; one CTA per token.
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+    auto *const ftt_attention = {{ call.attention | cppexpr }};
+    auto *const ftt_projection = {{ call.projection | cppexpr }};
+    auto *const ftt_result = {{ call.result | cppexpr }};
+// ftt-shared-body
+    const long long ftt_token = (long long)ftt::arch::block_id();
+    ftt::token_rows::gated_attention<{{ call.heads }}, {{ call.width }}>(
+        ftt_attention + ftt_token * {{ call.heads * call.width }}, ftt_projection + ftt_token * {{ 2 * call.heads * call.width }},
+        ftt_result + ftt_token * {{ call.heads * call.width }});
+}
+{% endfor %}
+{% endif %}

@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from math import prod
 
-from flagmega.codegen.triton.families.norm import _sm120_norm_q8_call
+from flagmega.codegen.triton.families.norm import sm120_norm_call
 from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.codegen.triton.renderers.common import (
     _active_prefix_size,
@@ -115,7 +115,7 @@ def _complete_norm_stats_placement(abi, index):
 
 def _norm_stats_call(raw) -> dict[str, object]:
     if raw.get("variant") == "sm120_fast":
-        return _sm120_norm_q8_call(raw)
+        return sm120_norm_call(raw)
     reduction_layout = raw["parameters"].get("reduction_layout", "default")
     if not isinstance(reduction_layout, str) or reduction_layout not in {"default", "contiguous_8"}:
         raise CodegenError("TIR NormStats reduction_layout must be default or contiguous_8.")

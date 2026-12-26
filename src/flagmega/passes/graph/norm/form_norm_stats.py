@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.contracts.ftt_rules import builtin_ftt_rules
 from flagmega.ir import DType, IRModule, TensorType, verify_module
 from flagmega.passes.core.rewriter import DataflowPass
 from flagmega.passes.functions.analysis.equivalent_variants import merge_equivalent_function_variants
@@ -49,15 +48,6 @@ def fuse_norm_stats_apply(module: IRModule) -> IRModule:
         "FuseNormStatsApply", (fuse_norm_stats_apply_rule(),)).run(module)
 
 
-def lower_add_norm_stats(module: IRModule) -> IRModule:
-    """Fuse a private logical MatMul into its explicit value/stats combine."""
-
-    return DataflowPass(
-        "LowerAddNormStats",
-        (builtin_ftt_rules().lower_add_norm_stats_rule(),),
-    ).run(module)
-
-
 def fold_widening_norm_stats_casts(module: IRModule) -> IRModule:
     """Feed default ``NormStats`` the 16-bit value before its exact f32 widening.
 
@@ -98,5 +88,4 @@ __all__ = [
     "finalize_norm_stats_bindings",
     "fold_widening_norm_stats_casts",
     "fuse_norm_stats_apply",
-    "lower_add_norm_stats",
 ]

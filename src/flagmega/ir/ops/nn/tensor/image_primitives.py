@@ -262,54 +262,6 @@ def _residual_shape(inputs):
     return shape
 
 
-def _producer_partials(attrs):
-    partials = attrs.get("amax_partials", 0)
-    if type(partials) is not int or partials not in (0, 128, 256, 512, 1024):
-        raise IRSchemaError("Expected 0, 128, 256, 512, or 1024 producer amax partials.")
-    return partials
-
-
-def _partitioned_amax(tile_max, partials, torch):
-    padded = torch.nn.functional.pad(tile_max, (0, -tile_max.numel() % partials))
-    return padded.reshape(-1, partials).amax(dim=0)
-
-
-@op_definition("nn.row_norm_scale", namespace="nn", functional_name="row_norm_scale")
-class RowNormScale(OpDefinition):
-    value = input_parameter(is_tensor())
-    scale = input_parameter(is_tensor())
-    mode = attribute_parameter(default="layer")
-    epsilon = attribute_parameter(default=1e-6)
-    round_before_scale = attribute_parameter(default=True)
-    scale_offset = attribute_parameter(default=0.)
-    amax_partials = attribute_parameter(default=0)
-
-    @classmethod
-    def normalize_attrs(cls, attributes):
-        attrs = super().normalize_attrs(attributes)
-        if _producer_partials(attrs) == 0:
-            del attrs["amax_partials"]
-        return attrs
-
-    @classmethod
-    def infer_type(cls, inputs, attrs):
-        partials = _producer_partials(attrs)
-        shape = _fixed(inputs[0])
-        if len(shape) < 2:
-            raise IRSchemaError("RowNormScale needs at least two dimensions.")
-        _row_operand(inputs[1], shape[-1])
-        _positive_epsilon(attrs)
-        _check_scale_offset(attrs)
-        if attrs["mode"] not in ("layer", "rms") or type(attrs["round_before_scale"]) is not bool:
-            raise IRSchemaError("Invalid row normalization attributes.")
-        result = tensor_type(DType.BFLOAT16, shape)
-        if partials:
-            if len(shape) != 2:
-                raise IRSchemaError("RowNormScale amax partials require a rank-2 input.")
-            result = TupleType((result, tensor_type(DType.FLOAT32, (partials,))))
-        return _static_result(inputs, result)
-
-
 @op_definition("nn.qk_rms_norm_rope", namespace="nn", functional_name="qk_rms_norm_rope")
 class QKRMSNormRoPE(OpDefinition):
     query = input_parameter(is_tensor())
@@ -339,64 +291,6 @@ class QKRMSNormRoPE(OpDefinition):
         return _static_result(inputs, TupleType((q_type, k_type)))
 
 
-@op_definition("nn.gated_residual_norm_scale", namespace="nn", functional_name="gated_residual_norm_scale")
-class GatedResidualNormScale(OpDefinition):
-    residual_in = input_parameter(is_tensor())
-    update = input_parameter(is_tensor())
-    gate = input_parameter(is_tensor())
-    scale = input_parameter(is_tensor())
-    epsilon = attribute_parameter(default=1e-6)
-    scale_offset = attribute_parameter(default=0.)
-    amax_partials = attribute_parameter(default=0)
-
-    @classmethod
-    def normalize_attrs(cls, attributes):
-        attrs = super().normalize_attrs(attributes)
-        if _producer_partials(attrs) == 0:
-            del attrs["amax_partials"]
-        return attrs
-
-    @classmethod
-    def infer_type(cls, inputs, attrs):
-        partials = _producer_partials(attrs)
-        shape = _residual_shape(inputs)
-        _row_operand(inputs[3], shape[-1])
-        _positive_epsilon(attrs)
-        _check_scale_offset(attrs)
-        result = tensor_type(DType.BFLOAT16, shape)
-        fields = (result, result)
-        if partials:
-            fields += (tensor_type(DType.FLOAT32, (partials,)),)
-        return _static_result(inputs, TupleType(fields))
-
-
-@op_definition("nn.strided_swiglu", namespace="nn", functional_name="strided_swiglu")
-class StridedSwiGLU(OpDefinition):
-    source = input_parameter(is_tensor())
-    up = variadic_input_parameter(is_tensor())
-    amax_partials = attribute_parameter(default=0)
-
-    @classmethod
-    def normalize_attrs(cls, attributes):
-        attrs = super().normalize_attrs(attributes)
-        if _producer_partials(attrs) == 0:
-            del attrs["amax_partials"]
-        return attrs
-
-    @classmethod
-    def infer_type(cls, inputs, attrs):
-        partials = _producer_partials(attrs)
-        rows, width = _fixed(inputs[0], rank=2)
-        if len(inputs) == 1 and width % 2 == 0:
-            width //= 2
-        elif len(inputs) != 2 or _fixed(inputs[1], rank=2) != (rows, width):
-            raise IRSchemaError("StridedSwiGLU expects packed halves or two equally shaped tensors.")
-        result = tensor_type(DType.BFLOAT16, (rows, width))
-        if partials:
-            result = TupleType((result, tensor_type(DType.FLOAT32, (partials,))))
-        return _static_result(inputs, result)
-
-
 @op_definition("nn.gated_residual_add", namespace="nn", functional_name="gated_residual_add")
 class GatedResidualAdd(OpDefinition):
     residual_in = input_parameter(is_tensor())
@@ -417,9 +311,6 @@ OP_NAMES = frozenset(definition.op_name for definition in (
     TimestepFeatures,
     CausalConvFrame,
     SpatialUpsample,
-    RowNormScale,
     QKRMSNormRoPE,
-    GatedResidualNormScale,
-    StridedSwiGLU,
     GatedResidualAdd,
 ))

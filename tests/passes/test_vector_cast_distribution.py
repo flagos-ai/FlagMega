@@ -24,8 +24,8 @@ def fixture(*, input_dtype='bfloat16', output_dtype='float32', output_lanes=(4, 
         return builder.call(name, inputs, prepared.result_type, id=id, attrs=prepared.attrs, effect=prepared.effect)
 
     view = op('distributed.sharded_view', (x, ), {'new_type': replace(ty, axis_policies=(b, b))}, 'view')
-    cast = op('ftt.vectorized_cast', (view, ), {
-        'new_type': fm.vector_type(output_dtype, output_lanes), 'vectorize_axes': (1, ), 'rounding_contract': 'preserve'
+    cast = op('tensors.cast', (view, ), {
+        'dtype': fm.vector_type(output_dtype, output_lanes), 'rounding_contract': 'preserve'
     }, 'cast')
     # A second view consumer must not become F32 or disappear.
     other = op('math.add', (view, view), {}, 'other')
@@ -37,7 +37,7 @@ def test_true_cast_before_view_preserves_all_coordinates_consumers_and_rounding(
     before = fixture()
     after = commute(before, cast_id='cast')
     owner = after.node_map['cast.owner_widening']
-    assert owner.op == 'ftt.vectorized_cast' and owner.inputs == ('x', )
+    assert owner.op == 'tensors.cast' and owner.inputs == ('x', )
     assert owner.attrs == before.node_map['cast'].attrs
     assert owner.type.axis_policies == before.node_map['x'].type.axis_policies
     assert after.node_map['cast'].type == before.node_map['cast'].type
@@ -50,7 +50,7 @@ def test_true_cast_before_view_preserves_all_coordinates_consumers_and_rounding(
     context = SimpleNamespace(types={n.id: n.type
                                      for n in (*before.nodes, *after.nodes)},
                               torch_dtype=lambda dtype: getattr(torch, dtype.value))
-    definition = get_definition('ftt.vectorized_cast')
+    definition = get_definition('tensors.cast')
     expected = definition.evaluate(before.node_map['cast'], (values, ), context)
     actual = torch.cat([definition.evaluate(owner, (part, ), context) for part in values.split(2, dim=1)], dim=1)
     assert torch.equal(expected.view(torch.int32), actual.view(torch.int32))
@@ -76,7 +76,7 @@ def test_numeric_fusion_is_not_an_alias(target, kind):
 
 @pytest.mark.parametrize('kwargs', [{'input_dtype': 'float32', 'output_dtype': 'bfloat16'}, {'output_lanes': (2, )}])
 def test_narrowing_and_lane_repacking_are_out_of_scope(kwargs):
-    with pytest.raises(IRSchemaError, match='same-lane'):
+    with pytest.raises(IRSchemaError, match='same-lane|Cast must preserve vector lanes'):
         commute(fixture(**kwargs), cast_id='cast')
 
 

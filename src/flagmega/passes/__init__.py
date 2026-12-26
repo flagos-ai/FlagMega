@@ -33,10 +33,6 @@ from flagmega.passes.core.shape_bucket import (
     shape_bucket_specs,
 )
 from flagmega.passes.distributed import AutoDistributedPass
-from flagmega.passes.graph.matmul.combine_packed_qkv import (
-    fold_materialized_packed_qkv_parallel_linear_combine,
-    lower_packed_qkv_parallel_linear_combine,
-)
 from flagmega.passes.graph.recurrent.form_gated_delta_net import decompose_gated_delta_net
 from flagmega.passes.vectorize.auto_vectorize import AutoVectorizePass
 

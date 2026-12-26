@@ -181,7 +181,7 @@ def _is_head_parallel_prefill_task(node, module: IRModule, head_tasks: bool) -> 
         width = prod(d.fixed_value for d in value.shape[axis:]) * getattr(value.dtype, "lane_count", 1)
         if any(not d.is_fixed for d in value.shape) or (width < 1024 and not head_tasks):
             return False
-    if node.op in ("nn.rope", "ftt.vectorized_rope", "nn.hyper_inject"):
+    if node.op in ("nn.rope", "nn.hyper_inject"):
         value = module.node_map[node.inputs[0]].type
         return (head_tasks and isinstance(value, TensorType) and value.shape[0].is_fixed
                 and value.shape[0].fixed_value >= 16 and value.shape[0].fixed_value == tokens_per_call)

@@ -308,24 +308,4 @@ def dense_packed_implementations():
             },
             facts={"portable_triton": True},
         ),
-        _implementation(
-            "tir.dense_matmul.packed_k_major_gemv_norm_stats",
-            "dense_matmul",
-            "packed_k_major_gemv_norm_stats",
-            {"block_k": 16, "tile_n": 8},
-            contract={
-                "supports_local_row_loop": True,
-                "input_kind": "packed",
-                "epilogue": "residual_norm_stats",
-                "vectorization_kind": "output_axis",
-                "distribution_kind": "canonical",
-                "packed_layout": "k_major_n8_k16",
-                "statistics_kind": "local_shard",
-            },
-            facts={
-                "portable_triton": True,
-                "owner_local_stats": True,
-                "internal_grid_barriers": 0,
-            },
-        ),
     )

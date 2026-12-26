@@ -127,22 +127,7 @@ def _elementwise_operand_access(
             ),
             "True",
         )
-    variant = str(raw.get("variant", raw.get("parameters", {}).get("variant", "")))
-    attrs = raw.get("semantic_attrs", {})
-    from flagmega.codegen.triton.layout.fusion import decode_fusion_attrs, vector_axes
-    from flagmega.ir.fusion.op_fusion import has_ops
-    if (variant != "cast" and not has_ops(attrs)) or not isinstance(attrs, Mapping):
-        raise CodegenError(
-            "Elementwise operands with different VectorType lanes require an "
-            "explicit vectorized cast contract."
-        )
-    axes = vector_axes(decode_fusion_attrs(attrs), len(_static_shape(result_abi, "local_capacity_shape")))
-    return _vectorized_cast_operand_access(
-        operand_abi,
-        result_abi,
-        domain,
-        axes,
-    )
+    raise CodegenError("Elementwise input and output lanes must agree or name a packing contract.")
 
 
 def _result_lane_operand_access(operand_abi, result_abi, domain, packing, output):
@@ -232,100 +217,6 @@ def _packed_operand_access(operand_abi, result_abi, domain, packing):
     else:
         offset = emit_local_scalar_offset(operand_abi, local, lane_coordinate=operand_lane, bounded_vars=bounds)
     return offset, simplify_active_predicate(active, bounded_vars=bounds, _truncating=True)
-
-
-def _vectorized_cast_operand_access(
-    operand_abi: Mapping[str, object],
-    result_abi: Mapping[str, object],
-    domain: Mapping[str, object],
-    axes: tuple[int, ...],
-) -> tuple[str, str]:
-    """Repack a scalar coordinate between two VectorType element layouts."""
-
-    operand_shape = _static_shape(operand_abi, "local_capacity_shape")
-    result_shape = _static_shape(result_abi, "local_capacity_shape")
-    operand_lanes = tuple(int(value) for value in operand_abi.get("scalar_lane_shape", ()))
-    result_lanes = tuple(int(value) for value in result_abi.get("scalar_lane_shape", ()))
-    if (
-        len(operand_shape) != len(result_shape)
-        or not axes
-        or any(axis < 0 or axis >= len(result_shape) for axis in axes)
-    ):
-        raise CodegenError("Vectorized cast ABI has inconsistent axes, rank, or lanes.")
-    if (
-        prod(operand_shape) * prod(operand_lanes)
-        != prod(result_shape) * prod(result_lanes)
-    ):
-        raise CodegenError(
-            "Vectorized cast input and result do not cover the same local scalar extent."
-        )
-    result_lane = domain.get("lane_coordinate")
-    if not isinstance(result_lane, str):
-        raise CodegenError("Vectorized cast result has no scalar lane coordinate.")
-    result_components = _lane_components(result_lane, result_lanes)
-    input_coordinates, input_components = _repack_vector_coordinates(
-        tuple(domain["local_coordinates"]),
-        axes,
-        operand_lanes,
-        result_lanes,
-        result_components,
-    )
-    input_lane = _flatten_lane_components(input_components, operand_lanes)
-    active = " & ".join(
-        f"(({coordinate}) < ({emit_active_extent(operand_abi, axis)}))"
-        for axis, coordinate in enumerate(input_coordinates)
-    ) or "True"
-    bounds = domain.get("bounded_vars")
-    if str(operand_abi.get("coordinate_space")) == "canonical_global":
-        global_coordinates, _ = _repack_vector_coordinates(
-            tuple(domain["logical_coordinates"]),
-            axes,
-            operand_lanes,
-            result_lanes,
-            result_components,
-        )
-        offset = emit_global_scalar_offset(
-            operand_abi,
-            global_coordinates,
-            lane_coordinate=input_lane,
-            bounded_vars=bounds,
-        )
-    else:
-        offset = emit_local_scalar_offset(
-            operand_abi,
-            input_coordinates,
-            lane_coordinate=input_lane,
-            bounded_vars=bounds,
-        )
-    return offset, simplify_active_predicate(active, bounded_vars=bounds, _truncating=True)
-
-
-def _repack_vector_coordinates(
-    base_coordinates: tuple[str, ...],
-    axes: tuple[int, ...],
-    input_lanes: tuple[int, ...],
-    output_lanes: tuple[int, ...],
-    output_components: tuple[str, ...],
-) -> tuple[tuple[str, ...], list[str]]:
-    coordinates = list(base_coordinates)
-    from flagmega.dialects.ftt.ops.vectorized_cast import cast_vector_axes
-    input_axes, output_axes = cast_vector_axes(input_lanes, output_lanes, axes, len(base_coordinates))
-    components: list[str] = [""] * len(input_lanes)
-    # Pack permits multiple lane groups on the same logical axis. Recover
-    # that scalar coordinate in group order before splitting it into the
-    # input groups; independently overwriting coordinates loses outer lanes.
-    for axis in dict.fromkeys(input_axes):
-        output_groups = [index for index, value in enumerate(output_axes) if value == axis]
-        input_groups = [index for index, value in enumerate(input_axes) if value == axis]
-        scalar_coordinate = base_coordinates[axis]
-        for index in output_groups:
-            scalar_coordinate = f"(({scalar_coordinate}) * {output_lanes[index]} + ({output_components[index]}))"
-        remainder = scalar_coordinate
-        for index in reversed(input_groups):
-            components[index] = f"(({remainder}) % {input_lanes[index]})"
-            remainder = f"(({remainder}) // {input_lanes[index]})"
-        coordinates[axis] = remainder
-    return tuple(coordinates), components
 
 
 def _lane_components(flat: str, lanes: tuple[int, ...]) -> tuple[str, ...]:

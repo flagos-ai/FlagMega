@@ -7,7 +7,7 @@ import torch
 from flagmega import ir as fm
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.rules import DataflowRewriter
-from flagmega.dialects.ftt.rules.vectorize.propagation import propagation_rules
+from flagmega.passes.vectorize.rules.propagation import propagation_rules
 
 
 @pytest.mark.parametrize("dtype", ["bfloat16", "float32"])

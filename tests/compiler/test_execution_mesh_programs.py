@@ -15,65 +15,6 @@ from flagmega.targets import NvidiaSm90Target
 from tests.devices import is_nvidia_sm90
 
 
-def split_glu_graph():
-
-    class Graph(fm.Module):
-
-        def forward(self):
-            a = self.input('A', fm.tensor_type('bfloat16', (1, 2048)))
-            w = self.input('W', fm.tensor_type('bfloat16', (2048, 12288)))
-            partial = fm.F.ftt.split_k_dense_glu_projection(
-                a, w, name='projection', metadata={
-                    'execution_mesh': fm.ExecutionMesh.fixed((48, 2)), 'kernel_program_kind': 'ordinary',
-                    'kernel_num_warps': 8, 'kernel_maxnreg': 64
-                })
-            output = fm.F.ftt.split_k_dense_glu_epilogue(
-                partial, name='epilogue', metadata={
-                    'execution_mesh': fm.ExecutionMesh.fixed((24, )), 'kernel_program_kind': 'ordinary',
-                    'kernel_num_warps': 8
-                })
-            self.function('main', (a, w), (output, ))
-
-    return Graph(dialect='nn', stage='imported', entry='main').build()
-
-
-def test_normal_split_glu_exports_real_two_dimensional_grid_and_independent_options(tmp_path):
-    from flagmega.targets.nvidia.sm90.passes.split_k_dense_glu import split_k_dense_glu_policy
-    from flagmega.artifacts import write_artifact
-    compiler = compiler_for_target(NvidiaSm90Target())
-    compiler.target.distribution_policy = split_k_dense_glu_policy(compiler.target)
-    module = compiler.compile(split_glu_graph()).module
-    artifact = write_artifact(module, tmp_path / 'island', target=compiler.target.name, emit_executable=True,
-                              codegen_backend='triton')
-    import json
-    package = json.loads((artifact / 'artifact.json').read_text())['codegen']
-    assert [p['grid'] for p in package['kernels']] == [[48, 2, 1], [24, 1, 1]]
-    assert package['kernels'][0]['maxnreg'] == 64
-    assert 'maxnreg' not in package['kernels'][1]
-    from flagmega.runtime import load
-    runtime = load(artifact)
-    assert [spec['grid'] for spec in runtime._kernel_launch_specs()] == [(48, 2, 1), (24, 1, 1)]
-    reloaded = fm.load_module(fm.emit_module(module, tmp_path / 'split_glu.py'))
-    assert describe_tir_package(reloaded)['kernels'] == describe_tir_package(module)['kernels']
-
-
-def test_independent_mesh_program_does_not_inherit_unused_parent_barrier_groups():
-    from flagmega.targets.nvidia.sm90.passes.split_k_dense_glu import split_k_dense_glu_policy
-    from flagmega.codegen.triton.programs.kernel_programs import describe_kernel_programs
-    compiler = compiler_for_target(NvidiaSm90Target())
-    compiler.target.distribution_policy = split_k_dense_glu_policy(compiler.target)
-    module = compiler.compile(split_glu_graph()).module
-    descriptor = describe_tir_package(module)
-    # A surrounding 128-owner native program may use this subgroup. Neither
-    # independent GU program has any corresponding rendezvous in its schedule.
-    descriptor['grid_barrier_axis_groups'] = ({
-        'key': '1x16', 'axes': (1, ), 'shape': (16, ), 'axis_names_repr': "('block_x',)", 'shape_repr': '(16,)'
-    }, )
-    programs = describe_kernel_programs(module, {'programs': module.metadata['kernel_program_partition']},
-                                        descriptor)['programs']
-    assert all(p['mesh_context']['grid_barrier_axis_groups'] == () for p in programs)
-
-
 def graph(*, dynamic_kind='persistent', dynamic_warps=None, dynamic_max_ctas=None, dynamic_maxnreg=None,
           second_dynamic=False, work_size=4096, annotate=True):
 
@@ -108,34 +49,6 @@ def graph(*, dynamic_kind='persistent', dynamic_warps=None, dynamic_max_ctas=Non
 def compile_graph(**options):
     compiler = compiler_for_target(NvidiaSm90Target())
     return compiler.compile(graph(**options)).module
-
-
-@pytest.mark.parametrize('expose_candidates', [True, False])
-def test_mesh_chain_consumes_operand_pack_inside_vector_arithmetic(expose_candidates):
-    module = Compiler().compile(graph(), stop_after="distribute", expose_candidates=expose_candidates).module
-    forbidden = {
-        'tensors.pack', 'tensors.slice', 'tensors.slice_to_shape', 'tensors.cast', 'ftt.vectorized_cast',
-        'tensors.concat', 'tensors.unpack'
-    }
-    assert not any(node.op in forbidden for node in module.nodes)
-    compute = [n for n in module.nodes if n.op == 'math.vectorized_binary']
-    assert len(compute) == 4
-    assert all(
-        isinstance(n.type.tensor.dtype if isinstance(n.type, fm.DistributedType) else n.type.dtype, fm.VectorType)
-        for n in compute)
-
-
-@pytest.mark.parametrize('expose_candidates', [True, False])
-def test_ragged_mesh_chain_owns_its_load_and_store_tail_contracts(expose_candidates):
-    module = Compiler().compile(graph(work_size=4103), stop_after="distribute", expose_candidates=expose_candidates).module
-    forbidden = {
-        'tensors.pack', 'tensors.pad', 'tensors.slice', 'tensors.slice_to_shape', 'tensors.cast', 'ftt.vectorized_cast',
-        'tensors.concat', 'tensors.unpack'
-    }
-    assert not any(n.op in forbidden for n in module.nodes)
-    compute = [n for n in module.nodes if n.op == 'math.vectorized_binary']
-    assert len(compute) == 4
-    assert all(n.attrs['result_unpack']['shape'] == (4103, ) for n in compute)
 
 
 def test_agent_edits_a_uniform_search_ir_then_reproposes_and_resumes(tmp_path):

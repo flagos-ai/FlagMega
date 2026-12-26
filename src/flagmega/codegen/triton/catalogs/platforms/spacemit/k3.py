@@ -20,12 +20,6 @@ _PLANNED_OPS = frozenset({
     "nn.routed_bank_down", "nn.routed_bank_gate_up", "nn.staged_routing",
     "tensors.broadcast_to", "tensors.cast", "tensors.concat", "tensors.pack",
     "tensors.reshape", "tensors.slice", "tensors.unpack",
-    "ftt.vectorized_cast",
-    "spacemit_k3.packed_block_scaled_matmul",
-    "spacemit_k3.packed_gdn_convolution",
-    "spacemit_k3.packed_matmul",
-    "spacemit_k3.packed_routed_bank_down",
-    "spacemit_k3.packed_routed_bank_gate_up",
 })
 
 

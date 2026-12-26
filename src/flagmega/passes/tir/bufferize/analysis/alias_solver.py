@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from math import prod
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import BufferDescriptor, MemoryAllocationScope, MemorySharingScope
@@ -13,7 +12,6 @@ from flagmega.ir.core.model import DistributedType, TensorType, logical_type
 from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
 from flagmega.ir.types.distributed_storage import DistributedBufferStorageKind
 from flagmega.ir.types.distributed_type import (
-    block_owner_count,
     chip_shared_backing_type,
     is_component_shard_subview,
     is_fully_replicated,
@@ -113,9 +111,6 @@ class AliasSolver(AliasReconciliation, ViewAliases):
         return DistributedBufferStorageKind.CANONICAL_GLOBAL, None
 
 
-
-
-
     def _named_inplace_alias(
         self,
         function,
@@ -155,8 +150,6 @@ class AliasSolver(AliasReconciliation, ViewAliases):
                 # dtype/shape specialization can overwrite this input. A
                 # fused output conversion must allocate its own representation.
                 if not _descriptor_matches_type(source, result_type):
-                    continue
-                if self._shares_residual_across_stats_owners(node, source):
                     continue
                 if semantic_op in {"nn.hc_pre_norm", "nn.hyper_inject", "nn.ple_gated_short_conv"} and any(
                     self.descriptors[other].mem_span.may_alias(source.mem_span)
@@ -233,18 +226,6 @@ class AliasSolver(AliasReconciliation, ViewAliases):
             return node.inputs[:-1]
         return node.inputs[1:]
 
-    def _shares_residual_across_stats_owners(self, node, source):
-        if self._semantic_op(node) not in {"ftt.matmul_norm_stats", "ftt.add_norm_stats"}:
-            return False
-        kind = source.distributed_type
-        if kind is None or source.distributed_storage_kind != DistributedBufferStorageKind.CANONICAL_GLOBAL:
-            return False
-        # Multiple CTAs can read the same residual to produce owner-local
-        # statistics. The canonical writer must not overwrite those reads.
-        placement = kind.placement
-        block_count = prod(extent for extent, level in zip(placement.hierarchy, placement.hierarchy_levels, strict=True)
-                           if level == "b")
-        return block_owner_count(kind) < block_count
 
     def _named_inplace_inputs(self, node, result_index) -> tuple[str, ...]:
         """Resolve TIR-owned aliases, with a legacy graph-definition fallback."""
