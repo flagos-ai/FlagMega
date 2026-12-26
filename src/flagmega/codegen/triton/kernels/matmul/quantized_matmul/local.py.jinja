@@ -1,6 +1,6 @@
 # flagmega-kernel: quantized_matmul/local platform=generic
 {% macro divide(lhs, rhs) -%}
-{% if platform | default("") == "ascend" -%}
+{% if not (triton_use_div_rn | default(true)) -%}
 ({{ lhs }}) / ({{ rhs }})
 {%- else -%}
 tl.div_rn({{ lhs }}, {{ rhs }})
@@ -23,7 +23,7 @@ def {{ call.symbol }}({{ call.signature }}):
             _fm_live = (_fm_col[:, None] < {{ call.width }}) & _fm_valid[None, :]
             _fm_x = tl.load({{ call.source }}, _fm_valid, other=0).to(tl.float32)
             _fm_weight = ({{ call.weight_load }}).to(tl.float32)
-{% if call.mode in ("fp16_operands", "fp16_hmx") %}
+{% if call.uses_fp16_operands %}
             _fm_x = _fm_x.to(tl.float16).to(tl.float32)
 {% elif call.mode == "dynamic_fp8" %}
             _fm_max = tl.max(tl.abs(_fm_x), 0)

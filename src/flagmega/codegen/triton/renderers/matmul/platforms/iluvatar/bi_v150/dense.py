@@ -101,7 +101,7 @@ def _configure_corex_router_launch(raw, call, source, weight, result):
             or call["local_m_capacity"] != 1 and call.get("active_m") != "dim_tokens"):
         raise CodegenError("CoreX router tiles require complete dense token rows.")
     call.update(
-        corex_projection_n_tiles=_COREX_ROUTER_TILES,
+        projection_n_tiles=_COREX_ROUTER_TILES,
         task_launch_recipe=recipe.to_data(),
         requires_task_launch=True,
     )

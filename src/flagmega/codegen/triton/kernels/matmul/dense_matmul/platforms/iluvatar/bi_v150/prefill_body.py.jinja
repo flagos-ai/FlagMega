@@ -1,8 +1,8 @@
 {% set row_gemv = call.corex_prefill_gemv_bm | default(1) > 1 %}
-{% if call.corex_projection_n_tiles is defined %}
+{% if call.projection_n_tiles is defined %}
     dense_pid = tl.program_id(0)
-    m0 = (dense_pid // {{ call.corex_projection_n_tiles }}) * {{ call.corex_prefill_gemv_bm if row_gemv else 32 }}
-    n0 = (dense_pid % {{ call.corex_projection_n_tiles }}) * {{ call.tile_n if row_gemv else 64 }}
+    m0 = (dense_pid // {{ call.projection_n_tiles }}) * {{ call.corex_prefill_gemv_bm if row_gemv else 32 }}
+    n0 = (dense_pid % {{ call.projection_n_tiles }}) * {{ call.tile_n if row_gemv else 64 }}
 {% endif %}
 {% if row_gemv %}
     dense_m_base = m0
@@ -79,14 +79,14 @@
     )
 {% endfor %}
 {% else %}
-{% if call.corex_projection_n_tiles is defined %}
+{% if call.projection_n_tiles is defined %}
     dense_local_m = (m0 + tl.arange(0, 32))[:, None]
 {% else %}
     for m0 in tl.range(0, {{ call.active_m }}, 32):
         dense_local_m = (m0 + tl.arange(0, 32))[:, None]
         for n0 in tl.range(0, {{ call.local_n_capacity }}, 64):
 {% endif %}
-{% filter indent(0 if call.corex_projection_n_tiles is defined else 8, first=True) %}
+{% filter indent(0 if call.projection_n_tiles is defined else 8, first=True) %}
     dense_local_n_offsets = n0 + tl.arange(0, 64)
     dense_global_n = {{ call.global_n }}
     valid_n = (dense_local_n_offsets < {{ call.local_n_capacity }}) & ({{ call.result_active | replace("dense_local_m", "0") }})

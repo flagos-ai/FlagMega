@@ -2,50 +2,10 @@
 {% if render_calls is defined %}
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% for call in render_calls %}
-{% if call.family == "rotary_embedding" and call.variant in ("decode", "sm120_prefill", "bi_v150_prefill") %}
-{% if platform | default("") == "nvidia" and call.bounded_accurate and not call.cache_table %}
-{# NVIDIA libdevice's exact FP32 finite-angle path, with the shared reduction
-   reused by cos and sin. The renderer proves every active angle is below
-   105615 from the configured cache and constant inverse frequencies. #}
-@triton.jit
-def {{ call.symbol }}__trig_fma(a, b, c):
-    return tl.inline_asm_elementwise(
-        "fma.rn.ftz.f32 $0, $1, $2, $3;", constraints="=f,f,f,f",
-        args=[a, b, c], dtype=tl.float32, is_pure=True, pack=1)
-
-
-@triton.jit
-def {{ call.symbol }}__trig_constant(bits: tl.constexpr):
-    return tl.full((), bits, tl.uint32).to(tl.float32, bitcast=True)
-
-
-@triton.jit
-def {{ call.symbol }}__bounded_sincos(angle):
-    quadrant = tl.inline_asm_elementwise(
-        "cvt.rni.ftz.s32.f32 $0, $1;", constraints="=r,f",
-        args=[angle * {{ call.symbol }}__trig_constant(0x3f22f983)],
-        dtype=tl.int32, is_pure=True, pack=1)
-    multiple = quadrant.to(tl.float32)
-    reduced = {{ call.symbol }}__trig_fma(multiple, {{ call.symbol }}__trig_constant(0xbfc90fda), angle)
-    reduced = {{ call.symbol }}__trig_fma(multiple, {{ call.symbol }}__trig_constant(0xb3a22168), reduced)
-    reduced = {{ call.symbol }}__trig_fma(multiple, {{ call.symbol }}__trig_constant(0xa7c234c5), reduced)
-    square = tl.inline_asm_elementwise(
-        "mul.rn.ftz.f32 $0, $1, $1;", constraints="=f,f",
-        args=[reduced], dtype=tl.float32, is_pure=True, pack=1)
-    cosine_poly = {{ call.symbol }}__trig_fma({{ call.symbol }}__trig_constant(0x37cbac00), square, {{ call.symbol }}__trig_constant(0xbab607ed))
-    cosine_poly = {{ call.symbol }}__trig_fma(cosine_poly, square, {{ call.symbol }}__trig_constant(0x3d2aaabb))
-    cosine_poly = {{ call.symbol }}__trig_fma(cosine_poly, square, {{ call.symbol }}__trig_constant(0xbeffffff))
-    cosine = {{ call.symbol }}__trig_fma(cosine_poly, {{ call.symbol }}__trig_fma(square, 1., 0.), 1.)
-    sine_poly = {{ call.symbol }}__trig_fma({{ call.symbol }}__trig_constant(0xb94d4153), square, {{ call.symbol }}__trig_constant(0x3c0885e4))
-    sine_poly = {{ call.symbol }}__trig_fma(sine_poly, square, {{ call.symbol }}__trig_constant(0xbe2aaaa8))
-    sine = {{ call.symbol }}__trig_fma(sine_poly, {{ call.symbol }}__trig_fma(square, reduced, 0.), reduced)
-    cosine_value = tl.where((quadrant & 1) != 0, sine, cosine)
-    sine_value = tl.where((quadrant & 1) != 0, cosine, sine)
-    cosine_value = tl.where(((quadrant + 1) & 2) != 0,
-        {{ call.symbol }}__trig_fma(cosine_value, -1., 0.), cosine_value)
-    sine_value = tl.where((quadrant & 2) != 0,
-        {{ call.symbol }}__trig_fma(sine_value, -1., 0.), sine_value)
-    return cosine_value, sine_value
+{% if call.family == "rotary_embedding" and call.uses_decode_template %}
+{% set use_bounded_trig_helper = bounded_trig_template | default(none) and call.bounded_accurate and not call.cache_table %}
+{% if use_bounded_trig_helper %}
+{% include bounded_trig_template %}
 {% endif %}
 {{ entry.kernel_decorator(call, prefer_inline=(launch_pdl | default(false))) }}
 def {{ call.symbol }}({{ call.signature }}):
@@ -54,12 +14,12 @@ def {{ call.symbol }}({{ call.signature }}):
 {% if not call.cache_table %}
     rotary_position = rotary_base_position.to(tl.float32)
 {% endif %}
-{% if call.variant in ("sm120_prefill", "bi_v150_prefill") %}
+{% if call.prefill_tile %}
     rotary_start = tl.program_id(0) * {{ call.tile }}
 {% else %}
     for rotary_start in tl.range(0, {{ call.active_elements | default(call.local_capacity) }}, {{ call.tile }}):
 {% endif %}
-{% filter indent(0 if call.variant in ("sm120_prefill", "bi_v150_prefill") else 4, first=True) %}
+{% filter indent(0 if call.prefill_tile else 4, first=True) %}
     rotary_offsets = rotary_start + tl.arange(0, {{ call.tile }})
     rotary_mask = (
         (rotary_offsets < {{ call.local_capacity }}) & ({{ call.active }})
@@ -79,7 +39,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% for value in call.inverse_frequencies[1:] %}
     rotary_inverse_frequency = tl.where(rotary_frequency_dimension == {{ loop.index }}, {{ value }}, rotary_inverse_frequency)
 {% endfor %}
-{% elif call.math_mode == "accurate" and platform | default("") != "ascend" %}
+{% elif call.math_mode == "accurate" and triton_use_libdevice | default(true) %}
     rotary_inverse_frequency = tl.div_rn(1.0, libdevice.pow(
         {{ call.theta }}, 2.0 * rotary_frequency_dimension.to(tl.float32) / {{ call.head_dim }}))
 {% else %}
@@ -90,12 +50,12 @@ def {{ call.symbol }}({{ call.signature }}):
 {% endif %}
     rotary_token_position = rotary_position + ({{ call.token_coordinate }}).to(tl.float32)
     rotary_angle = rotary_token_position * rotary_inverse_frequency
-{% if platform | default("") == "nvidia" and call.bounded_accurate %}
+{% if use_bounded_trig_helper %}
     rotary_cosine, rotary_sine = {{ call.symbol }}__bounded_sincos(tl.where(rotary_mask, rotary_angle, 0.))
 {% endif %}
     tl.store(
         {{ call.cosine }} + ({{ call.cosine_offset }}),
-        {% if platform | default("") == "nvidia" and call.bounded_accurate %}rotary_cosine{% elif platform | default("") == "ascend" %}tl.cos(rotary_angle){% else %}{{ "libdevice.cos" if call.math_mode == "accurate" else "libdevice.fast_cosf" }}(rotary_angle){% endif %} * {{ call.attention_scaling }},
+        {% if use_bounded_trig_helper %}rotary_cosine{% elif not (triton_use_libdevice | default(true)) %}tl.cos(rotary_angle){% else %}{{ "libdevice.cos" if call.math_mode == "accurate" else "libdevice.fast_cosf" }}(rotary_angle){% endif %} * {{ call.attention_scaling }},
         mask=rotary_mask & ({{ call.cosine_writer_active }}),
 {% if launch_pdl | default(false) %}
         eviction_policy="evict_last",
@@ -103,7 +63,7 @@ def {{ call.symbol }}({{ call.signature }}):
     )
     tl.store(
         {{ call.sine }} + ({{ call.sine_offset }}),
-        {% if platform | default("") == "nvidia" and call.bounded_accurate %}rotary_sine{% elif platform | default("") == "ascend" %}tl.sin(rotary_angle){% else %}{{ "libdevice.sin" if call.math_mode == "accurate" else "libdevice.fast_sinf" }}(rotary_angle){% endif %} * {{ call.attention_scaling }},
+        {% if use_bounded_trig_helper %}rotary_sine{% elif not (triton_use_libdevice | default(true)) %}tl.sin(rotary_angle){% else %}{{ "libdevice.sin" if call.math_mode == "accurate" else "libdevice.fast_sinf" }}(rotary_angle){% endif %} * {{ call.attention_scaling }},
         mask=rotary_mask & ({{ call.sine_writer_active }}),
 {% if launch_pdl | default(false) %}
         eviction_policy="evict_last",
@@ -140,7 +100,7 @@ def _flagmega_rotary_embedding(
         inverse_frequency = tl.full((elements_per_program,), inverse_frequencies[0], tl.float32)
         for index in tl.static_range(1, len(inverse_frequencies)):
             inverse_frequency = tl.where(frequency_dimension == index, inverse_frequencies[index], inverse_frequency)
-{% if platform | default("") != "ascend" %}
+{% if triton_use_libdevice | default(true) %}
     elif math_mode == "accurate":
         inverse_frequency = tl.div_rn(1.0, libdevice.pow(theta, 2.0 * frequency_dimension.to(tl.float32) / head_dim))
 {% endif %}
@@ -150,7 +110,7 @@ def _flagmega_rotary_embedding(
         )
     position = tl.load(sequence_lengths).to(tl.float32) + token.to(tl.float32)
     angle = position * inverse_frequency
-{% if platform | default("") == "ascend" %}
+{% if not (triton_use_libdevice | default(true)) %}
     cosine_value, sine_value = tl.cos(angle), tl.sin(angle)
 {% else %}
     if math_mode == "accurate":

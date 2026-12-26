@@ -279,7 +279,7 @@ def _validate_corex_slice_tiles(raw, source_type, result_type, input_abi, output
     ):
         raise CodegenError("CoreX slice tiles require a complete ordinary task mapping.")
     return {
-        "corex_tensor_tiles": True,
+        "flat_tensor_tiles": True,
         "tile_task": True,
         "requires_task_launch": True,
         "task_launch_recipe": recipe.to_data(),

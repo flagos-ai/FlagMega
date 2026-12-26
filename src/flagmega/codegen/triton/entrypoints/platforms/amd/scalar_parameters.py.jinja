@@ -1,3 +1,8 @@
+{% macro prefetch_event(event) %}
+    # prefetch the next invocation's {{ event.call }} weight slab
+    if {{ event.guard }}:
+        _flagmega_amd_prefetch_slab({{ event.base }} + shard_index * {{ event.slab_bytes }}, {{ event.chunks }})
+{%- endmacro %}
 @triton.jit
 def _flagmega_amd_uniform_address(address):
     """Move a uniform 64-bit address into scalar registers."""

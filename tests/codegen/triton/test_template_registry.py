@@ -1,6 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+import re
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,22 @@ def test_repository_registry_uses_categorized_paths():
     registry = TritonTemplateRegistry()
     spec = KernelTemplateSpec("embedding", "decode")
     assert registry.resolve(spec) == "kernels/embedding/embedding/decode.py.jinja"
+
+
+def test_portable_templates_have_no_platform_dependencies():
+    forbidden = re.compile(
+        r"ptx|corex|ascend|c220|sm80|sm89|sm90|sm100|sm120|bi_v150|iluvatar|hexagon|hvx|hmx|"
+        r"spacemit|rvv|enflame|gfx11|gfx12|\bamd\b|nvidia|\bcuda\b|\bhip\b|rocm|maca|musa|"
+        r"cambricon|mlu|inline_asm|rdna|platforms/",
+        re.IGNORECASE,
+    )
+    root = TritonTemplateRegistry().root
+    violations = [
+        path.relative_to(root).as_posix()
+        for path in sorted(root.rglob("*.jinja"))
+        if "platforms" not in path.relative_to(root).parts and forbidden.search(path.read_text(encoding="utf-8"))
+    ]
+    assert violations == []
 
 
 @pytest.mark.parametrize(("variant", "platform", "architecture", "stems"), [

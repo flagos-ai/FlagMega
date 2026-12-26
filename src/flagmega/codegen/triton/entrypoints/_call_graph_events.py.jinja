@@ -28,10 +28,7 @@
 {% endif %}
     {{ event.endpoint }}.{{ event.action }}({{ event.index | default("0") }})
 {% if event.acquire_global | default(false) %}
-    tl.inline_asm_elementwise(
-        "fence.acq_rel.gpu; mov.u32 $0, 0;", constraints="=r,~{memory}", args=[],
-        dtype=tl.int32, is_pure=False, pack=1,
-    )
+{{ launch_helpers.acquire_global() -}}
 {% endif %}
 {% if event.release | default(false) %}
     {{ event.endpoint }}.release({{ event.index | default("0") }})
@@ -59,10 +56,10 @@
 {% endif %}
 {% elif event.whole_head_core is defined %}
 {% set core = event.whole_head_core %}
-    _fm_state_ptr, _fm_previous = whole_head_sm90_state_load_v5(
+    _fm_state_ptr, _fm_previous = {{ core.state_load_symbol }}(
         {{ core.recurrent }}, _flagmega_task_index, {{ core.grid }}, {{ core.warps }}, {{ core.load_modifier }}, KEY_DIM={{ core.key_dim }},
         VALUE_HEADS={{ core.value_heads }}, VALUE_DIM={{ core.value_dim }})
-    whole_head_sm90_core_v5(
+    {{ core.core_symbol }}(
         {{ core.qkv }}, {{ core.qk_norm_scratch }}, {{ core.gate_scratch }}, {{ core.core_scratch }},
         _fm_state_ptr, _fm_previous, _flagmega_task_index, {{ core.grid }}, {{ core.warps }}, {{ core.store_modifier }},
         KEY_HEADS={{ core.key_heads }}, VALUE_HEADS={{ core.value_heads }},
@@ -75,7 +72,8 @@
     for _fm_task in range(tl.program_id(0), {{ event.cooperative_tasks }}, tl.num_programs(0)):
         {{ event.symbol }}({{ event.arguments }}, _fm_task)
 {% elif event.kind == "prefetch" %}
-{{ amd_prefetch.prefetch_event(event) }}
+{% import scalar_parameters_template as scalar_parameters %}
+{{ scalar_parameters.prefetch_event(event) }}
 {% elif event.kind == "loop" %}
 {% if event.prologue_events | default(()) %}
 {{ pipeline_role_events(event.prologue_events | default(())) }}

@@ -13,7 +13,7 @@ tl.{{ "static_range" if call.greedy_epilogue is defined and call.local_k_capacit
 {% macro producer_body(call) %}
 {% set writer = call.pipeline_channels[0].writer_parameter %}
 {% if call.descriptor_kind == "table" %}
-    # The uint8 table contains 128-byte CUDA tensor-map descriptors.
+    # The uint8 table contains 128-byte hardware tensor-map descriptors.
     dense_weight_descriptor_entry = {{ call.weight_descriptor }} + shard_index * 128
 {% else %}
     dense_weight_descriptor_entry = {{ call.weight_descriptor }}

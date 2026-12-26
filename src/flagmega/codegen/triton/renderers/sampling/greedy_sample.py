@@ -43,7 +43,7 @@ def _greedy_sample_call(raw) -> dict[str, object]:
             raise CodegenError("Ordinary greedy sampling requires complete contiguous logits and workspaces.")
         return dict(logits=_pointer(logits), result=_pointer(result), partial_max=_pointer(partial_max),
                     partial_index=_pointer(partial_index), vocab_size=vocab, tile=tile, partials=partials,
-                    batch=batch, finalize_tile=_next_power_of_two(partials))
+                    batch=batch, finalize_tile=_next_power_of_two(partials), two_pass_argmax=True)
     local_shape = _static_shape(logits_abi, "local_capacity_shape")
     coordinates = ("batch_local", "vocab_offsets")
     output_domain = _local_domain(result["abi"], "result_batch")
@@ -105,4 +105,5 @@ def _greedy_sample_call(raw) -> dict[str, object]:
         "result_writer": _canonical_writer_active(result["abi"]),
         "vocab_size": _static_shape(logits_abi, "logical_shape")[-1],
         "tile": int(raw["parameters"]["vocab_tile"]),
+        "requires_separate_two_phase_launch": "ascend_greedy_cores" in raw["parameters"],
     }

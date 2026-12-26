@@ -241,7 +241,7 @@ def _elementwise_call(raw) -> dict[str, object]:
         )
     return {
         **({"task_partition": fixed_tensor_partition(domain["capacity"], fixed_tile)} if fixed_tile else {}),
-        **({"corex_elementwise_tiles": True, "requires_task_launch": True} if corex_tiles else {}),
+        **({"flat_elementwise_tiles": True, "requires_task_launch": True} if corex_tiles else {}),
         "fusion_lines":
         fusion_lines,
         "fusion_value":

@@ -145,6 +145,7 @@ def quantized_matmul_call(raw):
         "width": width, "k": k, "tile": tile, "tiles": -(-width // tile),
         "tokens": emit_active_extent(result["abi"], 0),
         "step_k": step, "tile_k": _next_power_of_two(step), "mode": mode,
+        "uses_fp16_operands": mode in ("fp16_operands", "fp16_hmx"),
         "source": _address(source, ("_fm_token", "_fm_k")), "weight_load": load, "quant_helper": helper,
         "output": _address(result, ("_fm_token", "_fm_col")),
     }

@@ -94,6 +94,27 @@ def test_affine_records_prefetch_the_next_invocations_slab():
     assert event["base"].endswith("+ (4096 + (((tl.cast(_flagmega_call_offsets, tl.int64) - 0) // 8) + 1) * 131072)")
 
 
+def test_entry_renders_next_invocation_prefetch():
+    import ast
+
+    from flagmega.codegen.triton.templates import TritonTemplateRegistry
+
+    definition, calls = _layer()
+    assert add_next_invocation_qkv_prefetch([definition], calls, platform="amd", architecture="gfx1201")
+    event = next(e for e in definition["schedule"]["consumer_events"] if e.get("kind") == "prefetch")
+    source = TritonTemplateRegistry().render(
+        "module.py.jinja",
+        dict(platform="amd", target_architecture="gfx1201", amd_prefetch=True, renderer_version="test",
+             grid_mesh=False, mesh_size=1, mesh_hierarchy=(), distributed_entry=False, kernel_templates=(),
+             entry_template="entrypoints/call_graph.py.jinja", entry_events=[event], symbol="run",
+             signature="_flagmega_call_offsets, _flagmega_call_pool_rdata, _flagmega_function_offsets"),
+    )
+    ast.parse(source)
+    assert "s_prefetch_data" in source
+    assert f"if {event['guard']}:" in source
+    assert f"_flagmega_amd_prefetch_slab({event['base']} + shard_index * {event['slab_bytes']}, 32)" in source
+
+
 def test_rendered_prefetch_compiles_and_runs_on_gfx12(tmp_path):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available() or not str(getattr(torch.cuda.get_device_properties(0), "gcnArchName",
@@ -106,8 +127,8 @@ def test_rendered_prefetch_compiles_and_runs_on_gfx12(tmp_path):
     definition, calls = _layer()
     assert add_next_invocation_qkv_prefetch([definition], calls, platform="amd", architecture="gfx1201")
     event = next(e for e in definition["schedule"]["consumer_events"] if e.get("kind") == "prefetch")
-    template = TritonTemplateRegistry().environment.get_template("entrypoints/platforms/amd/_prefetch.py.jinja")
-    source = ("import triton\nimport triton.language as tl\n" + template.render() + "\n@triton.jit\n" +
+    template = TritonTemplateRegistry().environment.get_template("entrypoints/platforms/amd/scalar_parameters.py.jinja")
+    source = ("import triton\nimport triton.language as tl\n" + template.render(amd_prefetch=True) + "\n@triton.jit\n" +
               "def run(_flagmega_function_offsets, _flagmega_call_offsets, _flagmega_call_pool_rdata, out):\n" +
               "    shard_index = tl.program_id(0).to(tl.int64)\n" + str(template.module.prefetch_event(event)) + "\n" +
               "    tl.store(out + shard_index, shard_index + 1)\n")
@@ -229,7 +250,7 @@ def test_rendered_split_k_prefetch_runs_the_full_mesh_on_gfx12(tmp_path):
 
     registry = TritonTemplateRegistry()
     spec = KernelTemplateSpec("dense_matmul", "split_k_n_packed_k_major_gemv", "amd", "gfx1201")
-    helper = registry.environment.get_template("entrypoints/platforms/amd/_prefetch.py.jinja").render()
+    helper = registry.render("entrypoints/platforms/amd/scalar_parameters.py.jinja", {"amd_prefetch": True})
     # Launch the 8x16 mesh as a 2-D grid so every owner runs its own addressing.
     mesh_ids = (
         ("    shard_coord0 = tl.full((), 0, tl.int64)\n", "    shard_coord0 = tl.program_id(1).to(tl.int64)\n"),
