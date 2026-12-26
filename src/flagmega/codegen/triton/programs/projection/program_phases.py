@@ -28,9 +28,18 @@ from flagmega.ir.schemas.launch_geometry import is_register_budget as is_registe
 
 def _expand_phased_programs(programs, streams, module, launches, architecture):
     from flagmega.codegen.triton.programs.projection.program_update_phases import (
+        _expand_greedy_sample_phases,
         _expand_prefill_cache_update,
     )
 
+    if any(_is_phased_greedy_sample(program) for program in programs):
+        if streams is not None or "kernel_program_execution" not in module.metadata:
+            raise CodegenError("Phased greedy argmax requires ordered structured program launches.")
+        expanded = [
+            phase for program, launch in zip(programs, launches, strict=True)
+            for phase in _expand_greedy_sample_phases(program, launch)
+        ]
+        programs, launches = (list(values) for values in zip(*expanded, strict=True))
     if any(call.get("prefill_cache_update") for program in programs for call in program["render_calls"]):
         if streams is not None:
             raise CodegenError("Prefill cache update phases require ordered program launches.")
