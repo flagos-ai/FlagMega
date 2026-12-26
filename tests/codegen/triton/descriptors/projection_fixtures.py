@@ -75,7 +75,6 @@ def _two_call_descriptor_module(*, transpose_b: bool = False, program_dag: bool 
         from flagmega.passes import FunctionalPass, PassManager
         from flagmega.passes.functions import function_nodes
 
-        selected_tir = compiler.compile(selected_tir, stop_after="schedule-kernels", expose_candidates=False).module
         calls = [
             n.id
             for n in function_nodes(selected_tir, selected_tir.function_map[selected_tir.entry])

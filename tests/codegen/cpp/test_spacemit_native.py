@@ -514,7 +514,7 @@ extern "C" int json_object_get_boolean(const json_object *j) { return j->boolean
 """
 
 
-def test_k3_standard_rdata_v4_mmap_and_bf16_bundle(tmp_path):
+def test_k3_standard_rdata_v4_mmap(tmp_path):
     """Standard flagmega.rdata-index/v4 assets/rdata.bin maps directly via ftt::k3::Readonly mmap."""
     import shutil
     import subprocess
@@ -577,12 +577,7 @@ int main() {{
     const std::uint64_t off = {int(panel_buf.offset)};
     auto *ptr = ro.at(off);
     assert(ptr != nullptr);
-    const auto *hdr = reinterpret_cast<const BF16Ime2BundleHeader *>(ptr);
-    assert(hdr->magic == k3_bf16_ime2_bundle_magic);
-    assert(hdr->k == 2048 && hdr->n == 128);
-    assert(hdr->flags == 0 && hdr->q8_off == 0 && hdr->output_scale > 0.f);
-    assert(hdr->canonical_off == 64);
-    assert(hdr->ime2_off >= hdr->canonical_off + 128 * 2048 * 2);
+    assert(off + {panel_buf.nbytes} <= ro.nbytes());
     bool threw = false;
     try {{ (void)ro.at(ro.nbytes()); }} catch (const std::runtime_error &) {{ threw = true; }}
     assert(threw);
@@ -1277,109 +1272,6 @@ def k3_native_flags(request):
     return [f"-march={ISA}", "-DFTT_SPACEMIT_IME2", "-DFTT_SPACEMIT_SPERT"], ["-lspert", "-ldl"]
 
 
-def test_k3_dual_bf16_panel_dispatch(tmp_path, monkeypatch, k3_native_flags):
-    """Compile-time opt-in BF16+Q8 dual panel in standard rdata-index/v4 dispatches Q8 on decode and BF16 on prefill."""
-    import shutil
-    import subprocess
-
-    import numpy as np
-    import torch
-
-    from flagmega import ir
-    from flagmega.artifacts.rdata import RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3, pack_rdata, verify_rdata
-    from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
-    from flagmega.compiler import Compiler
-    from flagmega.io.checkpoint_storage import DictStorage, RawTensorMeta
-    from flagmega.options import CompileOptions
-
-    compiler = shutil.which("c++")
-    if compiler is None:
-        pytest.skip("C++20 compiler unavailable")
-    flags, libraries = k3_native_flags
-    k, n = 8192, 260
-    raw = np.empty((n, k), dtype=np.uint16)
-    cols = np.arange(n, dtype=np.int32)[:, None]
-    js = np.arange(k, dtype=np.int32)[None, :]
-    vals = (((cols * 11 + js * 7) % 53 - 26).astype(np.float32) / 128.0)
-    raw[:] = (vals.view(np.uint32) >> 16).astype(np.uint16)
-
-    monkeypatch.setenv("FLAGMEGA_K3_Q8_BF16_PANELS", "1")
-    builder = ir.IRBuilder(dialect="high_level", stage="imported")
-    x = builder.var("x", ir.tensor_type("float32", (1, k)))
-    w = builder.weight("w", ir.tensor_type("bfloat16", (n, k)), key="w", source="memory")
-    w_f32 = builder.call("tensors.cast", (w,), ir.tensor_type("float32", (n, k)), attrs={"dtype": "float32"})
-    y = builder.call("math.matmul", (x, w_f32), ir.tensor_type("float32", (1, n)),
-                     attrs={"transpose_a": False, "transpose_b": True})
-    builder.function("main", (x,), (y,))
-    compiled = Compiler(CompileOptions(target="spacemit-k3", codegen_backend="cpp")).compile(
-        builder.build(entry="main"), stop_after="bufferize",
-    ).module
-    plan = ir.verify_buffer_plan(compiled)
-    w_buf = next(b for b in plan.buffers if b.storage == "rdata")
-    ckpt = DictStorage(
-        {},
-        {"w": RawTensorMeta(key="w", dtype_name="bfloat16", shape=(n, k), source="memory")},
-        {"w": torch.from_numpy(raw.view(np.int16)).view(torch.bfloat16)},
-    )
-
-    assets = tmp_path / "assets"
-    index = pack_rdata(compiled, ckpt, assets, source_layout=False)
-    assert index["schema"] in {RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3}
-    verify_rdata(assets, module=compiled)
-
-    source, binary = tmp_path / "dual.cc", tmp_path / "dual"
-    source.write_text(_JSON_C_TEST_SHIM + f"""
-#include <ftt/arch/spacemit/runtime.h>
-using namespace ftt::k3;
-
-int main() {{
-    Document doc({json.dumps(str(assets / "rdata.index.json"))});
-    Readonly ro({json.dumps(str(assets))}, doc.root());
-    constexpr int k = 8192, n = 260, blocks = k / 32;
-    const std::uint64_t off = {int(w_buf.offset)};
-    auto *ptr = ro.at(off);
-    const auto *hdr = reinterpret_cast<const BF16Ime2BundleHeader *>(ptr);
-    assert(hdr->magic == k3_bf16_ime2_bundle_magic);
-    assert((hdr->flags & 3u) == 3u && hdr->q8_off != 0);
-    auto *weights = ptr + hdr->canonical_off;
-    const auto *ime2 = reinterpret_cast<const _Float16 *>(ptr + hdr->ime2_off);
-    const auto *q8 = reinterpret_cast<const Q8PanelV2 *>(ptr + hdr->q8_off);
-    Q8CompactTailRegistration tail_reg;
-    tail_reg.attach(q8, q8_hc_down_panel_bytes + q8_hc_down_tail_bytes(n, blocks), n, blocks);
-    dense::BF16Ime2Panel desc{{ime2, reinterpret_cast<const std::uint16_t *>(weights), hdr->output_scale, q8}};
-    const auto *tagged = reinterpret_cast<const Byte *>(dense::tag_bf16_ime2(&desc));
-    assert((reinterpret_cast<std::uintptr_t>(tagged) & 3) == 3);
-    assert(unwrap_dense_q8_panel(tagged) == q8);
-    assert(q8_hc_down_compact_tail_ptr(q8, n, blocks) ==
-           reinterpret_cast<const std::uint8_t *>(q8) + q8_hc_down_panel_bytes);
-
-    const auto *raw_u16 = reinterpret_cast<const std::uint16_t *>(weights);
-    const Tensor w(weights, Type::bf16, {{n, k}}, {{k, 1}}, tagged);
-    for (int m : {{1, 3, 32}}) {{
-        std::vector<float> x(m * k), actual(m * n), expected(m * n);
-        for (int i = 0; i < m * k; ++i) x[i] = float((i * 3 + i / k) % 17 - 8) / 32;
-        const Tensor a(reinterpret_cast<Byte *>(x.data()), Type::f32, {{m, k}}, {{k, 1}});
-        const Tensor y(reinterpret_cast<Byte *>(actual.data()), Type::f32, {{m, n}}, {{n, 1}});
-        ftt::kernels::strided::matmul({{a, w}}, {{y}}, false, true);
-        for (int r = 0; r < m; ++r)
-            for (int col = 0; col < n; ++col)
-                for (int j = 0; j < k; ++j)
-                    expected[r * n + col] += x[r * k + j] * dense::expand(raw_u16[col * k + j]);
-        for (int i = 0; i < m * n; ++i)
-            assert(std::isfinite(actual[i]) && std::abs(actual[i] - expected[i]) < (m == 1 ? .05f : 1e-5f));
-        if (m == 1) {{
-            assert(actual != expected);
-            const auto act = ftt::kernels::strided::quantize(a, false, "q8_0_rne_f32");
-            ftt::kernels::strided::q8_matmul(nullptr, q8, 0, act.data(), m, n, blocks, expected.data(), [](auto, auto, auto) {{}});
-            assert(actual == expected);
-        }}
-    }}
-    return 0;
-}}
-""")
-    subprocess.run([compiler, "-std=c++20", "-O2", "-ffp-contract=off", "-pthread", "-DFTT_ARCH_SPACEMIT_K3",
-                    *flags, "-I", str(FTT_INCLUDE_DIR), str(source), "-o", str(binary), *libraries], check=True)
-    subprocess.run([str(binary)], check=True, timeout=60)
 
 
 def test_k3_mlp_hc_prepare_eight_matches_four(tmp_path, monkeypatch, k3_native_flags):

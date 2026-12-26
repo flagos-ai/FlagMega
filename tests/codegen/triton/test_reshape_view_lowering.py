@@ -5,14 +5,15 @@ from flagmega import ir as fm
 from flagmega.targets import NvidiaSm90Target
 
 
-class _ViewLoweringTarget(NvidiaSm90Target):
+class ViewLoweringTarget(NvidiaSm90Target):
+    """Supply a launch-free policy for isolated structural lowering."""
 
     def plan_launch(self, module, kernel_nodes):
-        del module, kernel_nodes
+        assert not kernel_nodes
         return {"num_warps": 1}
 
     def plan_codegen_package(self, module, kernel_nodes):
-        del module, kernel_nodes
+        assert not kernel_nodes
         return {"kind": "view-test"}
 
 
@@ -30,7 +31,8 @@ def test_dense_static_reshape_lowers_to_explicit_zero_copy_tir_view():
     )
     builder.function("main", (source, ), (result, ))
 
-    lowered = _ViewLoweringTarget().lower_to_tir(builder.build(entry="main"))
+    target = ViewLoweringTarget()
+    lowered = target.tir_lowering_policy.lower(builder.build(entry="main"), target)
 
     view = lowered.node_map["result"]
     assert view.op == "tir.buffer_view"

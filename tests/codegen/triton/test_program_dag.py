@@ -47,39 +47,36 @@ def compile_fork_join(*, common_prefix=False):
             joined = fm.F.math.add(left1, right1, name="joined")
             self.function("main", (x, bias, a, b, c, d) if common_prefix else (x, a, b, c, d), (left1, right1, joined))
 
-    class Target(NvidiaSm90Target):
-
-        def propose_tir(self, module):
-            module = super().propose_tir(module)
-            owners = {p.owner for p in module.selection_points if p.kind == "tir"}
-            calls = tuple(node.id for node in module.nodes if node.id in owners)
-            expected = ("left0", "left1", "right0", "right1", "joined")
-            assert calls == (("prefix", *expected) if common_prefix else expected), calls
-            parent = ("prefix", ) if common_prefix else ()
-            dependencies = {
-                "prefix": (),
-                "left0": parent,
-                "left1": ("left0", ),
-                "right0": parent,
-                "right1": ("right0", ),
-                "joined": ("left1", "right1"),
-            }
-            return replace(
-                module,
-                metadata={
-                    **module.metadata,
-                    "kernel_program_partition":
-                    tuple({
-                        "symbol": f"program_{name}",
-                        "calls": (name, ),
-                        "num_warps": 4,
-                        "depends_on": tuple(f"program_{p}" for p in dependencies[name]),
-                    } for name in calls),
-                },
-            )
-
-    compiler = compiler_for_target(Target())
-    return compiler.compile(Graph(dialect="nn", stage="distribute", entry="main").build()).module
+    compiler = Compiler()
+    source = Graph(dialect="high_level", stage="distribute", entry="main").build()
+    module = compiler.compile(source, stop_after="fuse-regions").module
+    owners = {p.owner for p in module.selection_points if p.kind == "tir"}
+    calls = tuple(node.id for node in module.nodes if node.id in owners)
+    expected = ("left0", "left1", "right0", "right1", "joined")
+    assert calls == (("prefix", *expected) if common_prefix else expected), calls
+    parent = ("prefix", ) if common_prefix else ()
+    dependencies = {
+        "prefix": (),
+        "left0": parent,
+        "left1": ("left0", ),
+        "right0": parent,
+        "right1": ("right0", ),
+        "joined": ("left1", "right1"),
+    }
+    module = replace(
+        module,
+        metadata={
+            **module.metadata,
+            "kernel_program_partition":
+            tuple({
+                "symbol": f"program_{name}",
+                "calls": (name, ),
+                "num_warps": 4,
+                "depends_on": tuple(f"program_{p}" for p in dependencies[name]),
+            } for name in calls),
+        },
+    )
+    return compiler.compile(module).module
 
 
 def test_fork_join_replans_storage_of_serially_dead_branch_temporaries(tmp_path):

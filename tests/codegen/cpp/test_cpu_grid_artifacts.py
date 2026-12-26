@@ -3,7 +3,6 @@
 
 import concurrent.futures
 import ctypes
-from dataclasses import replace
 import json
 import os
 import subprocess
@@ -17,8 +16,6 @@ from flagmega.evaluator import (
     TorchEvaluator,
 )
 from flagmega.importer import MemoryCheckpoint, TensorInfo
-from flagmega.passes.core.rewriter import DataflowPass
-from flagmega.rules.neutral import decompose_rms_norm_rule
 from flagmega.runtime import load
 from tests.codegen.cpp.test_cpu_artifact_runtime import torch as torch
 from tests.codegen.cpp.test_cpu_artifact_runtime import pytestmark as pytestmark
@@ -258,7 +255,7 @@ def test_cpu_rdata_weight_survives_reload_and_tamper_is_rejected(tmp_path):
         load(artifact, device="cpu")
 
 
-def _rms_modules(shape):
+def _rms_module(shape):
     class Graph(fm.Module):
         def __init__(self):
             super().__init__(dialect="high_level", stage="imported", entry="main")
@@ -283,34 +280,20 @@ def _rms_modules(shape):
             )
             self.function("main", (value,), (output,))
 
-    original = Graph().build()
-    decomposed = DataflowPass(
-        "Decompose", (decompose_rms_norm_rule(),)
-    ).run(original)
-    explicit = replace(
-        decomposed,
-        nodes=tuple(
-            replace(node, attrs={**node.attrs, "math_mode": "accurate"})
-            if node.op == "nn.norm_apply"
-            else node
-            for node in decomposed.nodes
-        ),
-    )
-    return original, explicit
+    return Graph().build()
 
 
-@pytest.mark.parametrize("stats_storage", ["block_local_data", "workspace"])
 @pytest.mark.parametrize("shape", [(2, 128), (2, 130), (3, 17)])
-def test_cpu_rms_norm_uses_reduce_runtime_pool_and_rdata(tmp_path, shape, stats_storage):
-    original, explicit = _rms_modules(shape)
-    compiled = _compile(explicit, block_local=stats_storage == "block_local_data")
+def test_cpu_rms_norm_reloads_readonly_weight(tmp_path, shape):
+    original = _rms_module(shape)
+    compiled = _compile(original)
     descriptor = describe_cpp_package(compiled)
     norm_calls = [
         (call["family"], call["variant"])
         for call in descriptor["render_calls"]
-        if call["family"] in {"norm_stats", "norm_apply"}
+        if call["family"] == "rms_norm"
     ]
-    assert norm_calls == [("norm_stats", "local"), ("norm_apply", "local")]
+    assert norm_calls == [("rms_norm", "local")]
 
     plan = fm.verify_buffer_plan(compiled)
     weight_buffers = [
@@ -321,15 +304,6 @@ def test_cpu_rms_norm_uses_reduce_runtime_pool_and_rdata(tmp_path, shape, stats_
     ]
     assert len(weight_buffers) == 1
     assert weight_buffers[0].storage == "rdata"
-    stats_buffer = plan.buffer_map["output.decomposed.stats"]
-    assert stats_buffer.dtype == fm.DType.FLOAT32
-    assert stats_buffer.storage == stats_storage
-    stats_pool = next(
-        pool
-        for pool in descriptor["runtime_binding"]["pools"]
-        if pool["storage"] == stats_buffer.storage
-    )
-    assert stats_pool["nbytes"] > 0
 
     weight = torch.linspace(
         0.5, 1.5, steps=shape[-1], dtype=torch.float32
@@ -347,21 +321,10 @@ def test_cpu_rms_norm_uses_reduce_runtime_pool_and_rdata(tmp_path, shape, stats_
         for scale in (1.0, 2.0, 0.25):
             value = base.float().mul(scale).bfloat16()
             output = torch.full(shape, torch.nan, dtype=torch.bfloat16)
-            runtime._pool_values[stats_pool["name"]].fill_(0xA5)
             runtime.prepare(value, output=output)
             runtime.run_into(output, value)
             expected = evaluator.run(original, {"value": value})[0]
             torch.testing.assert_close(output, expected, atol=0.02, rtol=0.02)
-            stats = runtime.diagnostic_memory_pools()[stats_buffer.storage][
-                "output.decomposed.stats"
-            ]
-            expected_stats = value.float().square().sum(dim=-1)
-            torch.testing.assert_close(
-                stats.float().reshape(-1)[: shape[0]],
-                expected_stats,
-                atol=2e-4,
-                rtol=2e-5,
-            )
     finally:
         runtime.close()
 

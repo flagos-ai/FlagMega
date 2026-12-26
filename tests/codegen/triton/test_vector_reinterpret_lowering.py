@@ -4,23 +4,12 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.errors import IRVerificationError
-from flagmega.targets import NvidiaSm90Target
-
-
-class _ViewLoweringTarget(NvidiaSm90Target):
-
-    def plan_launch(self, module, kernel_nodes):
-        del module, kernel_nodes
-        return {"num_warps": 1}
-
-    def plan_codegen_package(self, module, kernel_nodes):
-        del module, kernel_nodes
-        return {"kind": "view-test"}
+from tests.codegen.triton.test_reshape_view_lowering import ViewLoweringTarget
+from flagmega.compiler import Compiler
 
 
 def _unpack_module(*, axis):
-    builder = fm.IRBuilder(dialect="high_level", stage="fuse-regions")
+    builder = fm.IRBuilder(dialect="high_level", stage="imported")
     packed_type = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (2, 4))
     value = builder.var("value", packed_type, id="value")
     unpacked_type = fm.tensor_type("bfloat16", (2, 32)) if axis == 1 else (fm.tensor_type("bfloat16", (16, 4)))
@@ -29,7 +18,7 @@ def _unpack_module(*, axis):
         (value, ),
         unpacked_type,
         id="unpacked",
-        attrs={"axes": (axis, )},
+        attrs={"dtype": "bfloat16"} if axis == 1 else {"axes": (axis,)},
     )
     builder.function("main", (value, ), (unpacked, ))
     return builder.build(entry="main")
@@ -42,7 +31,7 @@ def _bitcast_module():
         def __init__(self):
             super().__init__(
                 dialect="high_level",
-                stage="fuse-regions",
+                stage="imported",
                 entry="main",
             )
 
@@ -56,7 +45,8 @@ def _bitcast_module():
 
 
 def test_last_axis_unpack_lowers_to_explicit_zero_copy_tir_view():
-    lowered = _ViewLoweringTarget().lower_to_tir(_unpack_module(axis=1))
+    target = ViewLoweringTarget()
+    lowered = target.tir_lowering_policy.lower(_unpack_module(axis=1), target)
 
     view = lowered.node_map["unpacked"]
     assert view.op == "tir.buffer_view"
@@ -65,15 +55,13 @@ def test_last_axis_unpack_lowers_to_explicit_zero_copy_tir_view():
 
 
 def test_unpack_requiring_lane_permutation_is_not_silently_made_a_view():
-    with pytest.raises(
-            IRVerificationError,
-            match="No reviewed Triton TIR candidate.*tensors.unpack",
-    ):
-        _ViewLoweringTarget().lower_to_tir(_unpack_module(axis=0))
+    lowered = Compiler().compile(_unpack_module(axis=0), stop_after="lower-tir").module
+    assert lowered.node_map["unpacked"].op == "tir.call"
 
 
 def test_storage_bitcast_lowers_to_typed_alias_without_a_kernel_candidate():
-    lowered = _ViewLoweringTarget().lower_to_tir(_bitcast_module())
+    target = ViewLoweringTarget()
+    lowered = target.tir_lowering_policy.lower(_bitcast_module(), target)
 
     view = lowered.node_map["result"]
     assert view.op == "tir.buffer_view"

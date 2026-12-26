@@ -23,7 +23,7 @@ def _program_metadata(path):
 
 
 def test_independent_sources_carry_only_their_own_invocations(tmp_path):
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair()
     package = render_triton_package(module, tmp_path)
     assert len(package["kernels"]) == len(package["program_sources"]) == 2
     assert _program_metadata(tmp_path / package["source"]) == package["kernels"]
@@ -37,7 +37,7 @@ def test_independent_sources_carry_only_their_own_invocations(tmp_path):
 
 @pytest.mark.parametrize("corruption", ["missing", "duplicate", "unrelated", "warps"])
 def test_scoped_source_metadata_remains_exactly_verified(tmp_path, corruption):
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair()
     artifact = write_artifact(module, tmp_path, target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact)
     assert len(verified_kernel_programs(runtime.codegen, runtime.kernels, module)) == 2
@@ -62,7 +62,7 @@ def test_v1_program_source_layout_is_rejected(tmp_path):
     from flagmega.artifacts import load_artifact
     from flagmega.cli import main
 
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair()
     root = write_artifact(module, tmp_path / "scoped", target="nvidia-sm90", emit_executable=True)
     runtime = load(root)
     assert len(verified_kernel_programs(runtime.codegen, runtime.kernels, module)) == 2

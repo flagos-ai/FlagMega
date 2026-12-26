@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import IRVerificationError
-from flagmega.ir import tensor_type
+from flagmega.ir import Placement, tensor_type
 from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
 from flagmega.passes.distributed.materialize.realization import SameChipParameterViewReshardRealizationPolicy
@@ -16,7 +16,6 @@ from flagmega.targets.core.selection import CapabilitySelectionPolicy
 from flagmega.targets.core.topology import (
     ASCEND_910C_24AIC,
     cost_model_from_topology,
-    default_cooperative_placement,
     resolve_device_topology,
 )
 from flagmega.targets.nvidia.memory import sm90_bufferization_options
@@ -101,7 +100,7 @@ class Ascend910Machine:
 
     def default_ftt_options(self) -> FttTargetOptions:
         return FttTargetOptions(
-            placements=(default_cooperative_placement(self.topology),),
+            placements=(Placement((1,), "x", "b"),),
             vector_lane_bytes=16, vector_max_axes=1, packing_vector_bytes=16, packing_k_pack=2,
         )
 

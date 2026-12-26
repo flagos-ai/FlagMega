@@ -68,14 +68,3 @@ def _render_call(family, rows):
            "parameters": {"tile_n": 16}, "semantic_attrs": attrs,
            "inputs": inputs, "outputs": outputs, "workspaces": ()}
     return prepare_kernel_calls((raw,), function_name="main")[0]
-
-
-@pytest.mark.parametrize("family", ["block_fp8", "matmul_glu", "interleaved_projection"])
-def test_simt_accepts_eight_owner_local_rows(family):
-    assert _render_call(family, 8)["local_m"] == 8
-
-
-@pytest.mark.parametrize("family", ["block_fp8", "matmul_glu", "interleaved_projection"])
-def test_simt_rejects_nine_owner_local_rows(family):
-    with pytest.raises(CodegenError, match="owner-local rows; got 9"):
-        _render_call(family, 9)

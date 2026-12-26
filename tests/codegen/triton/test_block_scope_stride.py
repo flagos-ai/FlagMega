@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from flagmega.abi.memory.pool_abi import AMD_BLOCK_SCOPE_STRIDE_PAD_BYTES, block_scope_stride
+from flagmega.abi.memory.pool_abi import block_scope_stride
 from flagmega.ir import MemorySharingScope
 
 
@@ -17,7 +17,7 @@ def _module(platform):
 @pytest.mark.parametrize("nbytes", [4096, 12288, 1 << 20])
 def test_amd_pads_page_multiple_block_frames(nbytes):
     stride = block_scope_stride(_module("amd"), MemorySharingScope.BLOCK, nbytes)
-    assert stride == nbytes + AMD_BLOCK_SCOPE_STRIDE_PAD_BYTES
+    assert stride == nbytes + 256
     assert stride % 4096 and stride % 256 == 0
 
 

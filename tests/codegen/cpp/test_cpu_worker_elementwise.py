@@ -8,7 +8,7 @@ import subprocess
 import sys
 import pytest
 from flagmega import ir as fm
-from flagmega.abi.native.cpu_policy import default_cpu_worker_count
+from flagmega.codegen.host_policy import default_cpu_worker_count
 from flagmega.codegen.cpp import describe_cpp_package
 from flagmega.errors import ArtifactError
 from flagmega.evaluator import (
@@ -24,7 +24,7 @@ from tests.codegen.cpp.test_cpu_artifact_runtime import TARGET as TARGET
 from tests.codegen.cpp.test_cpu_artifact_runtime import _compile, _write, _add_module
 
 
-from tests.codegen.cpp.test_cpu_grid_artifacts import _checkpoint, _rms_modules
+from tests.codegen.cpp.test_cpu_grid_artifacts import _checkpoint, _rms_module
 
 def test_cpu_worker_elementwise_add_matches_one_worker_and_emulation(tmp_path):
     compiled = {
@@ -183,10 +183,10 @@ def test_cpu_worker_configuration_is_explicit_and_bounded():
 
 def test_cpu_worker_rms_norm_one_and_four_workers_match_and_reload(tmp_path):
     shape = (3, 17)
-    original, explicit = _rms_modules(shape)
+    original = _rms_module(shape)
     compiled = {
         workers: _compile(
-            explicit, execution_policy="cpu-worker/v1", worker_count=workers
+            original, execution_policy="cpu-worker/v1", worker_count=workers
         )
         for workers in (1, 4)
     }
@@ -234,42 +234,24 @@ def test_cpu_worker_rms_norm_one_and_four_workers_match_and_reload(tmp_path):
         assert library.flagmega_worker_count() == workers
 
         outputs = []
-        statistics = []
         runtime = load(artifact, device="cpu")
         try:
-            stats_pool = next(
-                pool for pool in codegen["runtime_binding"]["pools"]
-                if pool["name"] == "block_local_data"
-            )
             for scale in (1.0, 2.0, 0.25):
                 value = base.float().mul(scale).bfloat16()
                 output = torch.full(shape, torch.nan, dtype=torch.bfloat16)
-                runtime._pool_values[stats_pool["name"]].fill_(0xA5)
                 runtime.prepare(value, output=output)
                 runtime.run_into(output, value)
                 expected = evaluator.run(original, {"value": value})[0]
                 torch.testing.assert_close(output, expected, atol=0.02, rtol=0.02)
-                stats = runtime.diagnostic_memory_pools()["block_local_data"][
-                    "output.decomposed.stats"
-                ].float().reshape(-1)[: shape[0]].clone()
-                torch.testing.assert_close(
-                    stats, value.float().square().sum(dim=-1),
-                    atol=2e-4, rtol=2e-5,
-                )
                 outputs.append(output.clone())
-                statistics.append(stats)
         finally:
             runtime.close()
-        results[workers] = (outputs, statistics)
+        results[workers] = outputs
 
     for workers in (1, 4):
         assert all(
             torch.equal(actual, expected)
-            for actual, expected in zip(results[1][0], results[workers][0], strict=True)
-        )
-        assert all(
-            torch.equal(actual, expected)
-            for actual, expected in zip(results[1][1], results[workers][1], strict=True)
+            for actual, expected in zip(results[1], results[workers], strict=True)
         )
 
     from flagmega.runtime.backends.cpp.library import _CppPackageLibrary

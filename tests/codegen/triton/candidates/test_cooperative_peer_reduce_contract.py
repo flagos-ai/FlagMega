@@ -58,7 +58,7 @@ def test_peer_reduction_choice_requires_chip_partial_and_broadcast_output_tiles(
     base = NvidiaSm90Target()
     target_model = NvidiaSm90Target(
         triton_implementation_model=cooperative_reduce_model(base.triton_implementation_model))
-    proposed = target_model.propose_tir(_boxing_module(source, target))
+    proposed = target_model.tir_selection_policy.propose(_boxing_module(source, target), target_model)
     point = next(point for point in proposed.selection_points if point.id == "tir.output")
     wanted = case in {"peer", "plain", "packed", "packed_small", "tuple_identity"}
     assert any(candidate.id.endswith(SUFFIX) for candidate in point.candidates) == wanted

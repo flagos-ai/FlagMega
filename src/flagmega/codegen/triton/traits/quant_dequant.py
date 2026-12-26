@@ -36,12 +36,12 @@ class QuantDequantTrait:
         return f"{self.helper}({pointer}, {row}, {k}, {mask}, {width})"
 
 
-_HALF = """bits = tl.load(base, live, 0).to(tl.uint16) | (tl.load(base + 1, live, 0).to(tl.uint16) << 8)
+_HALF = """bits = tl.load(base, live, 0).to(tl.int16) | (tl.load(base + 1, live, 0).to(tl.int16) << 8)
 scale = bits.to(tl.float16, bitcast=True).to(tl.float32)
 """
 
-_K_SCALE = """minimum_bits = (tl.load(base + 2, live, 0).to(tl.uint16)
-                | (tl.load(base + 3, live, 0).to(tl.uint16) << 8))
+_K_SCALE = """minimum_bits = (tl.load(base + 2, live, 0).to(tl.int16)
+                | (tl.load(base + 3, live, 0).to(tl.int16) << 8))
 minimum = minimum_bits.to(tl.float16, bitcast=True).to(tl.float32)
 group = lane // 32
 low_scale = tl.load(base + 4 + group % 4, live, 0).to(tl.int32)
@@ -69,13 +69,13 @@ _NVFP4_IMPORT = (
 _TRAITS = {
     "q4_0": QuantDequantTrait("q4_0", _HALF + _NIBBLE + "return scale * (code - 8)"),
     "q4_1": QuantDequantTrait("q4_1", _HALF + _NIBBLE.replace("base + 2", "base + 4") + """\
-minimum = (tl.load(base + 2, live, 0).to(tl.uint16) | (tl.load(base + 3, live, 0).to(tl.uint16) << 8))
+minimum = (tl.load(base + 2, live, 0).to(tl.int16) | (tl.load(base + 3, live, 0).to(tl.int16) << 8))
 return scale * code + minimum.to(tl.float16, bitcast=True).to(tl.float32)
 """),
     "q4_0x8": QuantDequantTrait("q4_0x8", """\
 group = lane // 32
-low = tl.load(base + group * 2, live, 0).to(tl.uint16)
-high = tl.load(base + group * 2 + 1, live, 0).to(tl.uint16)
+low = tl.load(base + group * 2, live, 0).to(tl.int16)
+high = tl.load(base + group * 2 + 1, live, 0).to(tl.int16)
 scale = (low | (high << 8)).to(tl.float16, bitcast=True).to(tl.float32)
 packed = tl.load(base + 16 + (group // 2) * 32 + lane % 32, live, 0).to(tl.int32)
 return scale * (((packed >> (4 * (group % 2))) & 15) - 8)

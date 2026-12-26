@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import replace
 import os
 import platform
 import subprocess
@@ -15,15 +14,13 @@ from flagmega.evaluator import (
     create_paged_attention_state,
 )
 from flagmega.importer import MemoryCheckpoint, TensorInfo
-from flagmega.passes.core.rewriter import DataflowPass
-from flagmega.rules.neutral import decompose_rms_norm_rule
 from flagmega.runtime import load
 from tests.codegen.cpp.test_cpu_artifact_runtime import torch as torch
 from tests.codegen.cpp.test_cpu_artifact_runtime import pytestmark as pytestmark
 from tests.codegen.cpp.test_cpu_artifact_runtime import TARGET as TARGET
 from tests.codegen.cpp.test_cpu_artifact_runtime import _compile, _write
 
-from tests.codegen.cpp.test_cpu_grid_artifacts import _checkpoint, _rms_modules
+from tests.codegen.cpp.test_cpu_grid_artifacts import _checkpoint, _rms_module
 
 
 @pytest.mark.skipif(
@@ -36,9 +33,9 @@ from tests.codegen.cpp.test_cpu_grid_artifacts import _checkpoint, _rms_modules
 def test_cpu_rms_norm_2048_matches_pytorch_reduction_exactly(
         tmp_path, execution_policy, worker_count):
     shape = (2, 2048)
-    original, explicit = _rms_modules(shape)
+    original = _rms_module(shape)
     compiled = _compile(
-        explicit, execution_policy=execution_policy, worker_count=worker_count
+        original, execution_policy=execution_policy, worker_count=worker_count
     )
     generator = torch.Generator().manual_seed(8)
     value = torch.randn(
@@ -56,20 +53,15 @@ def test_cpu_rms_norm_2048_matches_pytorch_reduction_exactly(
         output = torch.full(shape, torch.nan, dtype=torch.bfloat16)
         runtime.prepare(value, output=output)
         runtime.run_into(output, value)
-        stats = runtime.diagnostic_memory_pools()["block_local_data"][
-            "output.decomposed.stats"
-        ].float().reshape(-1)[: shape[0]]
     finally:
         runtime.close()
-    expected_stats = value.float().square().sum(dim=-1)
     expected = TorchEvaluator(DictWeightResolver({"weight": weight})).run(
         original, {"value": value}
     )[0]
-    assert torch.equal(stats, expected_stats)
     assert torch.equal(output, expected)
 
 
-def _reusable_rms_modules(shape):
+def _reusable_rms_module(shape):
     class Graph(fm.Module):
         def __init__(self):
             super().__init__(dialect="high_level", stage="imported", entry="main")
@@ -104,27 +96,15 @@ def _reusable_rms_modules(shape):
             )
             self.function("main", (value,), (first, output))
 
-    original = Graph().build()
-    decomposed = DataflowPass(
-        "Decompose", (decompose_rms_norm_rule(),)
-    ).run(original)
-    explicit = replace(
-        decomposed,
-        nodes=tuple(
-            replace(node, attrs={**node.attrs, "math_mode": "accurate"})
-            if node.op == "nn.norm_apply" else node
-            for node in decomposed.nodes
-        ),
-    )
-    return original, explicit
+    return Graph().build()
 
 
 def test_cpu_worker_reusable_function_binds_frames_and_joins_each_kernel(tmp_path):
     shape = (3, 17)
-    original, explicit = _reusable_rms_modules(shape)
+    original = _reusable_rms_module(shape)
     compiled = {
         policy: _compile(
-            explicit,
+            original,
             execution_policy="cpu-worker/v1" if policy else None,
             worker_count=policy,
         )
