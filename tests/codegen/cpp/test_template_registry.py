@@ -1,6 +1,10 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+import re
+
+from jinja2 import meta
+
 from flagmega.codegen.cpp.templates import CppKernelTemplateSpec, CppTemplateRegistry
 
 
@@ -89,3 +93,24 @@ def test_builtin_template_budget():
     assert len(templates) <= 45
     assert all(path.name.endswith(".cpp.jinja") for path in templates)
     assert all(len(path.read_text().splitlines()) <= 250 for path in templates)
+
+
+def test_portable_templates_have_no_platform_dependencies():
+    registry = CppTemplateRegistry()
+    vendor_tokens = re.compile(
+        r"ptx|corex|ascend|c220|sm80|sm89|sm90|sm100|sm120|bi_v150|iluvatar|hexagon|hvx|hmx|"
+        r"spacemit|rvv|enflame|gfx11|gfx12|\bamd\b|nvidia|\bcuda\w*|\bhip\b|rocm|maca|musa|"
+        r"cambricon|mlu|inline_asm|rdna|espressif|esp32p4",
+        re.IGNORECASE,
+    )
+    failures = []
+    for path in sorted(registry.root.rglob("*.jinja")):
+        relative = path.relative_to(registry.root)
+        if "platforms" in relative.parts:
+            continue
+        source = path.read_text(encoding="utf-8")
+        failures.extend(f"{relative}: {match}" for match in sorted(set(vendor_tokens.findall(source))))
+        for reference in meta.find_referenced_templates(registry.environment.parse(source)):
+            if reference is not None and "platforms/" in reference:
+                failures.append(f"{relative}: {reference}")
+    assert not failures, "\n".join(failures)

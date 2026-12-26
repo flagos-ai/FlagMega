@@ -3,9 +3,8 @@
 {# Greedy token selection: each owner's argmax over its vocabulary shard, then
    a merge across owners. Two phases split by a grid barrier, because the
    merge reads every owner's partial. #}
-{% if hexagon | default(false) %}
-#include <ftt/kernels/reduce_softmax.h>
-#include <ftt/arch/hexagon/ukernels_hvx.h>
+{% if argmax_ukernel_header | default(none) %}
+#include <{{ argmax_ukernel_header }}>
 {% endif %}
 {% macro finalize(call) -%}
     for (ftt::dim_t result_batch = 0;
@@ -93,11 +92,11 @@ static FTT_DEVICE void {{ call.symbol }}__partials({{ entry.device_signature(cal
 {% if shared_arena_reuse | default(false) %}
     auto *const ftt_argmax_value = reinterpret_cast<float *>(_ftt_sme_arena);
     auto *const ftt_argmax_index = reinterpret_cast<ftt::dim_t *>(_ftt_sme_arena + {{ block_threads * 2 }});
-{% elif platform == "cpu" %}
+{% elif cpp_emulate_workgroups | default(false) %}
     auto *const ftt_argmax_value = ftt::arch::cpu_shared<float, {{ block_threads }}>();
     auto *const ftt_argmax_index =
         ftt::arch::cpu_shared<ftt::dim_t, {{ block_threads }}>();
-{% elif amd_lds_arena is defined %}
+{% elif (cpp_workgroup_arena_declaration | default(none)) %}
     auto *const ftt_argmax_value = reinterpret_cast<float *>(_ftt_lds_arena);
     auto *const ftt_argmax_index = reinterpret_cast<ftt::dim_t *>(_ftt_lds_arena + {{ warps * 8 }});
 {% else %}
@@ -111,19 +110,15 @@ static FTT_DEVICE void {{ call.symbol }}__partials({{ entry.device_signature(cal
          batch_local < {{ call.batch_capacity }}LL; ++batch_local) {
         float greedy_best = -__builtin_inff();
         ftt::dim_t greedy_index = {{ call.vocab_size }}LL;
-{% if hexagon | default(false) %}
-        // Hexagon: one dense FP32 row on HVX (the same argmax_combine result).
+{% if argmax_ukernel_header | default(none) %}
+        // Try the dense row kernel before the predicated scan.
         static ftt::kernels::dense_argmax_layout ftt_layout;
-        const bool ftt_hvx_argmax = ftt::kernels::try_argmax_dense<ftt::arch::current, {{ call.local_capacity }}, ftt::hexagon::pool_parts>(
+        const bool ftt_dense_argmax = ftt::arch::try_argmax_dense<{{ call.local_capacity }}>(
             [&](ftt::dim_t vocab_offsets) -> bool { return {{ call.active | cppexpr }}; },
             [&](ftt::dim_t vocab_offsets) { return &ftt_logits[{{ call.logits_offset | cppexpr }}]; },
             [&](ftt::dim_t vocab_offsets) { return {{ call.logical_index | cppexpr }}; },
-            greedy_best, greedy_index, [&](auto dispatch) {
-                ftt::hexagon::parallel_parts([](void *job, unsigned part, unsigned) {
-                    (*static_cast<decltype(dispatch) *>(job))(static_cast<int>(part));
-                }, &dispatch);
-            }, ftt_layout);
-        if (!ftt_hvx_argmax)
+            greedy_best, greedy_index, ftt_layout);
+        if (!ftt_dense_argmax)
 {% endif %}
 {{ entry.strided_loop("vocab_offsets", call.local_capacity) }} {
             if (!({{ call.active | cppexpr }})) {
@@ -134,17 +129,12 @@ static FTT_DEVICE void {{ call.symbol }}__partials({{ entry.device_signature(cal
             ftt::argmax_combine(greedy_best, greedy_index, vocab_value,
                                 {{ call.logical_index | cppexpr }});
         }
-{% if amd_lds_arena is defined %}
-        FTT_UNROLL
-        for (int ftt_off = 16; ftt_off > 0; ftt_off >>= 1) {
-            const float ftt_ov = __shfl_xor(greedy_best, ftt_off, 32);
-            const ftt::dim_t ftt_oi = __shfl_xor(greedy_index, ftt_off, 32);
-            ftt::argmax_combine(greedy_best, greedy_index, ftt_ov, ftt_oi);
-        }
+{% if cpp_use_warp_argmax | default(false) %}
+        ftt::arch::warp_argmax(greedy_best, greedy_index);
         ftt::arch::cta_sync();
-        if ((ftt_thread & 31) == 0) {
-            ftt_argmax_value[ftt_thread >> 5] = greedy_best;
-            ftt_argmax_index[ftt_thread >> 5] = greedy_index;
+        if (ftt::arch::lane_id() == 0) {
+            ftt_argmax_value[ftt::arch::warp_id()] = greedy_best;
+            ftt_argmax_index[ftt::arch::warp_id()] = greedy_index;
         }
         ftt::arch::cta_sync();
         if (ftt_thread == 0) {
@@ -213,13 +203,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     for (ftt::dim_t embedding_row = 0; embedding_row < {{ call.active_rows | cppexpr if call.active_rows is defined else call.rows ~ "LL" }}; ++embedding_row) {
         if (!({{ call.row_active | cppexpr }})) continue;
         const ftt::dim_t token_id = static_cast<ftt::dim_t>(ftt_indices[{{ call.indices_offset | cppexpr }}]);
-        if (token_id < 0 || token_id >= {{ call.vocab_size }}LL) {
-#if defined(FTT_ARCH_NVIDIA) && defined(FTT_DEVICE_PASS)
-            __trap();
-#else
-            __builtin_trap();
-#endif
-        }
+        ftt::detail::require(token_id >= 0 && token_id < {{ call.vocab_size }}LL);
 {{ entry.parallel_loop("local_offsets", call.local_capacity) }} {
             if (!(local_offsets < ({{ call.active | cppexpr }}))) continue;
             float value = 0.0f;

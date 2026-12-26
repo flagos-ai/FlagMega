@@ -209,7 +209,7 @@ def configure_descriptor(original, mode):
     paths = [
         root / "operator_profile.py",
         root / "templates/entrypoints/call_graph.cpp.jinja",
-        root / "templates/entrypoints/accelerator_launch.cpp.jinja",
+        root / "templates/entrypoints/platforms/nvidia/launch.cpp.jinja",
         root / "ftt/include/ftt/arch/nvidia/host_api.h",
         root / "ftt/include/ftt/arch/nvidia/primitive_ops.h",
     ]
@@ -405,7 +405,7 @@ def _configure_v2(original):
     }
     root = Path(__file__).parent
     paths = [root / 'operator_profile.py', root / 'templates/entrypoints/call_graph.cpp.jinja',
-             root / 'templates/entrypoints/accelerator_launch.cpp.jinja',
+             root / 'templates/entrypoints/platforms/nvidia/launch.cpp.jinja',
              root / 'ftt/include/ftt/arch/nvidia/host_api.h',
              root / 'ftt/include/ftt/arch/nvidia/primitive_ops.h']
     metadata['implementation_sources'] = {

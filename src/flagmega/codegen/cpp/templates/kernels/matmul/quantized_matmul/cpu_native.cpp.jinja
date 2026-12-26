@@ -10,8 +10,8 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {{ entry.strided_loop("column", call.width) }} {
             const auto* weight_row = reinterpret_cast<const unsigned char*>({{ call.weight | cppexpr }});
             auto* output = {{ call.output | cppexpr }};
-{% if call.mode in ("fp16_hmx", "int16_block32") %}
-            float sum = {{ entry.native_dot(call.encoding, call.mode, "input_row", "weight_row", call.k) }};
+{% if call.uses_prequantized_block_dot %}
+            float sum = {{ entry.native_dot(call.encoding, call.quantized_dot_op, "input_row", "weight_row", call.k) }};
 {% else %}
             float sum = 0.0f;
             for (ftt::dim_t k = 0; k < {{ call.k }}; ++k) {

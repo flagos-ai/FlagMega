@@ -1,0 +1,34 @@
+// Hexagon: the entry runs on the calling DSP thread; there is no stream.
+extern "C" int flagmega_launch(void **arguments, void *stream) {
+    (void)stream;
+    if (arguments == nullptr) {
+        return -1;
+    }
+{% if grid[0] * grid[1] * grid[2] != 1 %}
+#error "The Hexagon entry runs one participant; the plan asked for a larger grid."
+{% endif %}
+    {{ symbol }}(
+{% for argument in signature_arguments %}
+        reinterpret_cast<{{ argument_types[argument].type }} *>(arguments[{{ loop.index0 }}]){{ "," if not loop.last }}
+{% endfor %}
+    );
+    return 0;
+}
+
+#if defined(FTT_HEXAGON_FASTRPC)
+#include <ftt/arch/hexagon/host_api.h>
+
+extern "C" int main(int argc, char **argv) { (void)argc; (void)argv; return 0; }
+
+extern "C" int hexagon_forward_buffers(const unsigned char *in, int in_len, unsigned char *out, int out_len,
+                                       unsigned long long *us) {
+    return ftt::hexagon::forward_buffers<{{ total_argument_count }}>(
+        in, in_len, out, out_len, us, [](void **arguments) { return flagmega_launch(arguments, nullptr); },
+        []( [[maybe_unused]] void **arguments) {
+{% if extra_rdata_argument_count > 0 %}
+            for (unsigned int k = 0; k < {{ extra_rdata_argument_count }}u; ++k)
+                ftt_rdata_chunk[k] = static_cast<unsigned char *>(arguments[{{ signature_arguments | length }} + k]);
+{% endif %}
+        });
+}
+#endif

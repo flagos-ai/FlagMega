@@ -3,6 +3,7 @@
  */
 #pragma once
 #include "arch_types.h"
+#include "../../ukernels/u_argmax.h"
 #include <cstdint>
 
 namespace ftt {
@@ -51,6 +52,19 @@ FTT_DEVICE_INLINE float shuffle(float value, int src_lane) {
 #else
     (void)src_lane;
     return value;
+#endif
+}
+FTT_DEVICE_INLINE void warp_argmax(float &value, dim_t &index) {
+#if defined(FTT_DEVICE_PASS)
+    FTT_UNROLL
+    for (int offset = amd_rdna::warp_size / 2; offset > 0; offset >>= 1) {
+        const float other_value = __shfl_xor(value, offset, amd_rdna::warp_size);
+        const dim_t other_index = __shfl_xor(index, offset, amd_rdna::warp_size);
+        argmax_combine(value, index, other_value, other_index);
+    }
+#else
+    (void)value;
+    (void)index;
 #endif
 }
 struct rank_selection_group {

@@ -1,13 +1,12 @@
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 #include <ftt/kernels/conv1d.h>
-{% if hexagon | default(false) %}
-#include <ftt/kernels/recurrent_rows.h>
-#include <ftt/arch/hexagon/host_api.h>
-{% endif %}
+{% for header in convolution_vector_headers | default(()) %}
+#include <{{ header }}>
+{% endfor %}
 {% set worker = worker | default(false) %}
 {% for call in render_calls if call.family == convolution_family and call.variant == "persistent" %}
 {% set gdn = call.family == "gdn_convolution" %}
-{% set slots = call.token_states | default(()) if gdn and not worker and not hexagon | default(false) else () %}
+{% set slots = call.token_states | default(()) if gdn and not worker and not (convolution_vector_template | default(none)) else () %}
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {{ entry.mesh_coordinates(worker=worker) }}
 {% if worker %}
@@ -23,52 +22,8 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     auto *const token_state_{{ loop.index0 }} = {{ slot | cppexpr }};
 {% endfor %}
 
-{% if hexagon | default(false) %}
-    const ftt::dim_t ftt_tokens = ftt::hexagon::valid_rows({{ call.tokens }}LL);
-{% if gdn and call.history > 0 %}
-    if constexpr (ftt::kernels::gdn_dense_types<decltype(ftt_conv_source), decltype(ftt_conv_state), decltype(ftt_conv_result)>()
-                  && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_conv_weight)>>, float>) {
-        auto weight_at = [&](ftt::dim_t local_channels) -> ftt::dim_t { return {{ call.weight_offset | cppexpr }}; };
-        auto source_at = [&](ftt::dim_t token_index, ftt::dim_t local_channels) -> ftt::dim_t {
-            return {{ call.source_offset | cppexpr }};
-        };
-        auto result_at = [&](ftt::dim_t token_index, ftt::dim_t local_channels) -> ftt::dim_t {
-            return {{ call.result_offset | cppexpr }};
-        };
-        static int layout;
-        const ftt::dim_t stride = weight_at(1) - weight_at(0);
-        if (!layout) {
-            [[maybe_unused]] const ftt::dim_t token_index = 0;
-            bool dense = true;
-            for (ftt::dim_t local_channels = 0; dense && local_channels < {{ call.local_capacity }}LL; ++local_channels)
-                dense = (local_channels < ({{ call.active_channels | cppexpr }})) && ({{ call.writer_active | cppexpr }})
-                     && static_cast<ftt::dim_t>({{ call.global_channel | cppexpr }}) == local_channels
-                     && weight_at(local_channels) == weight_at(0) + local_channels * stride;
-            layout = dense ? 1 : -1;
-        }
-        if (layout > 0) {
-            if (ftt::hexagon::gdn_spec_verify_active()) {
-                const auto x_stride = {{ call.tokens }}LL > 1 ? source_at(1, 0) - source_at(0, 0) : 0;
-                ftt::hexagon::gdn_spec_record_conv(reinterpret_cast<const float *>(ftt_conv_source) + source_at(0, 0),
-                    reinterpret_cast<float *>(ftt_conv_state), {{ call.local_capacity }}LL, {{ call.history }}LL,
-                    ftt_tokens, x_stride);
-            }
-            ftt::kernels::recurrent_conv_rows<ftt::arch::hexagon::policy, {{ call.history }},
-                {{ "true" if call.current_first else "false" }}, {{ "true" if call.round_products else "false" }},
-                {{ "true" if call.round_before_activation else "false" }}>(
-                {{ call.local_capacity }}LL, ftt_tokens, ftt::hexagon::gdn_spec_shadow(reinterpret_cast<float *>(ftt_conv_state),
-                    {{ call.local_capacity * call.history }}LL),
-                reinterpret_cast<const float *>(ftt_conv_weight) + weight_at(0), stride, {{ call.weight_kernel_stride }}LL,
-                [&](ftt::dim_t row, ftt::dim_t col) { return ftt::to_float(ftt_conv_source[source_at(row, col)]); },
-                [&](ftt::dim_t row, ftt::dim_t col, float v) { ftt_conv_result[result_at(row, col)] = ftt::store_as(ftt_conv_result, v); });
-            for (ftt::dim_t row = ftt_tokens; row < {{ call.tokens }}LL; ++row)
-                for (ftt::dim_t col = 0; col < {{ call.local_capacity }}LL; ++col)
-                    ftt_conv_result[result_at(row, col)] = ftt::store_as(ftt_conv_result, 0.f);
-            return;
-        }
-    }
-{% endif %}
-    if (ftt_tokens != {{ call.tokens }}LL) __builtin_trap();
+{% if convolution_vector_template | default(none) %}
+{% with cpp_section = "vector_convolution" %}{% include convolution_vector_template %}{% endwith %}
 {% endif %}
 {% if worker %}
     const ftt::dim_t channels_per_worker = (({{ call.local_capacity }}LL + ftt_threads - 1) / ftt_threads + 7) / 8 * 8;

@@ -95,12 +95,13 @@ def attach_hexagon_rdata_chunks(
     if len(normalized) < 2:
         raise CodegenError("Hexagon rdata chunking requires a head chunk and at least one payload chunk.")
     updated = dict(descriptor)
-    updated["hexagon_rdata_chunks"] = normalized
-    updated["hexagon_report_chunks"] = bool(report_chunks)
+    updated["rdata_chunks"] = normalized
+    updated["extra_rdata_argument_count"] = len(normalized) - 1
+    updated["rdata_chunk_done_symbol"] = "ftt_hexagon_chunk_done" if report_chunks else None
     if emit_table:
-        updated["hexagon_rdata_chunk_table_words"] = chunk_table_words(normalized)
+        updated["rdata_chunk_table_words"] = chunk_table_words(normalized)
     else:
-        updated.pop("hexagon_rdata_chunk_table_words", None)
+        updated.pop("rdata_chunk_table_words", None)
 
     if report_chunks:
         calls_by_symbol = {str(call.get("symbol") or ""): call for call in descriptor.get("render_calls", ())}
@@ -117,6 +118,6 @@ def attach_hexagon_rdata_chunks(
         ]
         finished = plan_finished_chunks(event_chunks)
         for idx, chunk_ids in finished.items():
-            entry_events[idx]["hexagon_finished_chunks"] = chunk_ids
+            entry_events[idx]["finished_rdata_chunks"] = chunk_ids
         updated["entry_events"] = entry_events
     return updated

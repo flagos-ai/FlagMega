@@ -21,27 +21,21 @@ TEMPLATE_SECTIONS = {
         dense_matmul_glu_accumulate_gated_rows kernels/matmul/dense_matmul_glu/_accumulate_gated_rows
     """),
     **_sections("shared/matmul/dense_gemv_payload", """
-        dense_matmul_amd_gemv kernels/matmul/dense_matmul/platforms/amd/gemv
+        dense_matmul_warp_rows kernels/matmul/dense_matmul/platforms/amd/gemv
         dense_matmul_scalar_payload kernels/matmul/dense_matmul/_scalar_payload
     """),
     **_sections("shared/attention/attention_epilogues", """
-        bind_rotary_inputs_hexagon kernels/attention/qkv_rope_with_cache/platforms/hexagon/_bind_rotary_inputs
-        gated_attention_amd kernels/attention/paged_attention_gated_combine/platforms/amd/gated_attention
+        gated_attention kernels/attention/paged_attention_gated_combine/platforms/amd/gated_attention
     """),
     **_sections("shared/elementwise/row_reductions", """
         reduce_sum shared/elementwise/reduce_sum
     """),
     **_sections("shared/norm/norm_kernels", """
-        norm_stats_cpu_worker_local kernels/norm/norm_stats/platforms/cpu_worker/local
+        norm_stats_worker_local kernels/norm/norm_stats/platforms/cpu_worker/local
         norm_stats shared/norm/norm_stats
     """),
     **_sections("shared/distributed/boxing_kernels", """
         distributed_boxing shared/distributed/distributed_boxing
-    """),
-    **_sections("entrypoints/accelerator_launch", """
-        hexagon_launch entrypoints/platforms/hexagon/_launch
-        nvidia_launch entrypoints/platforms/nvidia/_launch
-        nvidia_profile_launch entrypoints/platforms/nvidia/_profile_launch
     """),
     **_sections("entrypoints/call_graph", """
         host_launch entrypoints/_host_launch
@@ -51,8 +45,7 @@ TEMPLATE_SECTIONS = {
         cpu_launch entrypoints/platforms/cpu/_launch
     """),
     **_sections("entrypoints/embedded_launch", """
-        espressif_esp32p4_launch entrypoints/platforms/espressif/esp32p4/launch
-        spacemit_k3_launch entrypoints/platforms/spacemit/k3/launch
+        embedded_launch entrypoints/platforms/espressif/esp32p4/launch
     """),
     **_sections("kernels/attention/qsa_indexer/platforms/amd/_score_candidates", """
     """),
@@ -62,6 +55,9 @@ TEMPLATE_SECTIONS = {
     """),
     **_sections("kernels/attention/update_paged_attention_kv_cache/platforms/hexagon/decode", """
         dsa_paged_attention_amd_decode kernels/attention/dsa_paged_attention/platforms/amd/decode
+        append_value_cache_hexagon kernels/attention/qkv_rope_with_cache/platforms/hexagon/_append_value_cache
+        bind_rotary_inputs_hexagon kernels/attention/qkv_rope_with_cache/platforms/hexagon/_bind_rotary_inputs
+        rotate_query_key_hexagon kernels/attention/qkv_rope_with_cache/platforms/hexagon/_rotate_query_key
     """),
     **_sections("kernels/elementwise/reduce_sum/platforms/hexagon/local", """
         qkv_rope_with_cache_rotate_heads kernels/attention/qkv_rope_with_cache/_rotate_heads
@@ -120,11 +116,9 @@ TEMPLATE_SECTIONS = {
         broadcast_to_local kernels/tensor/broadcast_to/local
     """),
     **_sections("kernels/tensor/concat/local", """
-        append_value_cache_hexagon kernels/attention/qkv_rope_with_cache/platforms/hexagon/_append_value_cache
-        rotate_query_key_hexagon kernels/attention/qkv_rope_with_cache/platforms/hexagon/_rotate_query_key
         tensor_transform shared/tensor/tensor_transform
     """),
-    **_sections("module", """
+    **_sections("entrypoints/platforms/nvidia/program_launch", """
         program_launch entrypoints/program_launch
     """),
     **_sections("shared/attention/platforms/hexagon/qkv_rope_with_cache", """

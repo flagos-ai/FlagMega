@@ -1,7 +1,7 @@
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 #include <ftt/kernels/elementwise_transform.h>
-{% if hexagon | default(false) %}
-#include <ftt/arch/hexagon/ukernels_elementwise.h>
+{% if elementwise_ukernel_header | default(none) %}
+#include <{{ elementwise_ukernel_header }}>
 {% endif %}
 {% macro elementwise_value(call) -%}
 {% if call.fusion_lines | default(()) %}
@@ -10,7 +10,7 @@
         {{ line }}
 {% endfor %}
         const float ftt_value = {{ program.value }};
-{% elif esp32p4_elu | default(false) %}
+{% elif cpp_emit_scalar_elu | default(false) %}
         const float ftt_value = lhs_value < 0.0f ? __builtin_expf(lhs_value) - 1.0f : lhs_value;
 {% else %}
 {% set op = call.variant %}
@@ -35,7 +35,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% else %}
 {{ entry.thread_identity() }}
 {% endif %}
-{% if hexagon | default(false) %}
+{% if elementwise_vector_template | default(none) %}
 {% set ftt_binary = call.variant in ("add", "mul", "div") %}
     {
         // Every element active and every operand at base + index (checked
@@ -45,12 +45,12 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
         auto ftt_rhs_at = [&](ftt::dim_t local_offsets) -> ftt::dim_t { return {{ call.rhs_offset | cppexpr }}; };
 {% endif %}
         auto ftt_out_at = [&](ftt::dim_t local_offsets) -> ftt::dim_t { return {{ call.result_offset | cppexpr }}; };
-{% with cpp_section = "elementwise_hexagon_apply_vectors" %}{% include "kernels/elementwise/elementwise/platforms/hexagon/_apply_vectors.cpp.jinja" %}{% endwith %}
+{% include elementwise_vector_template %}
 {% endif %}
 {% if worker | default(false) %}
 {{ entry.strided_loop("local_offsets", call.local_capacity) }} {
 {% else %}
-{{ entry.parallel_loop("local_offsets", call.local_capacity if hexagon | default(false) else call.active_elements | default(call.local_capacity)) }} {
+{{ entry.parallel_loop("local_offsets", call.local_capacity if use_full_capacity_loop | default(false) else call.active_elements | default(call.local_capacity)) }} {
 {% endif %}
         if (!({{ call.active | cppexpr }})) {
             continue;
@@ -67,7 +67,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
         auto *const ftt_result = {{ call.result | cppexpr }};
         ftt_result[{{ call.result_offset | cppexpr }}] =
             ftt::store_as(ftt_result, ftt_value);
-{% if not worker | default(false) and not hexagon | default(false) and cpu_attention_diagnostic and call.call == cpu_attention_diagnostic.after_attention_call %}
+{% if not worker | default(false) and (emit_cpu_attention_diagnostic | default(true)) and cpu_attention_diagnostic and call.call == cpu_attention_diagnostic.after_attention_call %}
         if (_ftt_attention_diagnostic_active) {
             _ftt_after_attention_diagnostic[{{ call.result_offset | cppexpr }}] =
                 ftt_result[{{ call.result_offset | cppexpr }}];
