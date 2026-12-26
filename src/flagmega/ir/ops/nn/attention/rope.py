@@ -12,6 +12,7 @@ from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
     OpDefinition,
+    _local_cost_type,
     attribute_parameter,
     input_parameter,
     op_definition,
@@ -19,7 +20,6 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.nn.attention.rotary_distribution import has_remote_rotary_pairs
-from flagmega.ir.ops.nn.norm.norm_stats import _local_cost_tensor
 from flagmega.ir.types.dim_expr import DimConst
 from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.types.type_pattern import has_rank, is_tensor
@@ -127,7 +127,7 @@ class RoPE(OpDefinition):
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
-        output = _local_cost_tensor(return_type)
+        output = _local_cost_type(return_type)
         count = tensor_elements(output)
         size = tensor_nbytes(output)
         if count is None or size is None:

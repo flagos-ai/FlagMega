@@ -115,11 +115,10 @@ def ascend_triton_implementation_model(capability, *, weighted_route_cores):
     shared = tuple(
         TritonImplementation(
             f"tir.{family}.q4_0_planar", family, "q4_0_planar",
-            {"planar_q4_0": True, "vector_cores": capability.vector_core_num, "compute_num_warps": 4,
-             **({"inject_ctas": capability.vector_core_num} if family == "gated_residual_inject" else {})},
+            {"planar_q4_0": True, "vector_cores": capability.vector_core_num, "compute_num_warps": 4},
             {"weight_encoding": "Q4_0"},
         )
-        for family in ("swiglu_block_scaled_matmul", "gated_residual_inject")
+        for family in ("swiglu_block_scaled_matmul",)
     )
     routing = tuple(
         TritonImplementation(
@@ -135,17 +134,12 @@ def ascend_triton_implementation_model(capability, *, weighted_route_cores):
         ),
     )
     local = (
-        TritonImplementation("tir.hyper_inject.ascend_tiles", "hyper_inject", "ascend_tiles",
-                             {"elements_per_program": 256}),
-        TritonImplementation("tir.hc_pre_collapse.ascend_tiles", "hc_pre_collapse", "local",
-                             {"elements_per_program": 128}, contract={"cap_vector_tasks": True},
-                             facts={"internal_grid_barriers": 0, "launch_geometry": {"num_warps": (4,)}}),
         *(TritonImplementation(
             f"tir.{variant}.c220", family, variant,
             {"elements_per_program": 16, "vector_cores": capability.vector_core_num,
              "ascend_num_stages": 1, "ascend_multibuffer": variant == "norm_down_gate"},
             facts={"internal_grid_barriers": 0, "launch_geometry": {"num_warps": (4,)}},
-        ) for family, variant in (("hc_pre_norm", "norm_down_gate"), ("hc_pre_collapse", "up_collapse"))),
+        ) for family, variant in ( )),
         *routing,
         TritonImplementation(
             "tir.block_fp8.ascend_simt", "block_fp8", "simt", {"tile_n": 4}, contract={"weight_storage": "gguf"}
@@ -179,24 +173,8 @@ def ascend_triton_implementation_model(capability, *, weighted_route_cores):
         TritonImplementation("tir.gdn_convolution.local", "gdn_convolution", "persistent", {"tile_channels": 128}),
         TritonImplementation("tir.gdn_convolution.ascend_contiguous", "gdn_convolution", "contiguous",
                              {"tile_channels": 128}),
-        TritonImplementation("tir.gdn_recurrent.local", "gdn_recurrent", "persistent",
-                             {"tile_state": (128, 4), "projection_tile": 128}),
-        *(TritonImplementation(f"tir.gdn_recurrent.ascend_contiguous{suffix}", "gdn_recurrent", "contiguous",
-                              {"tile_state": (128, tile), "projection_tile": 1024, "num_stages": stages})
-          for suffix, tile, stages in (
-              ("_s2", 32, 2), ("_v64_s2", 64, 2), ("", 32, 1), ("_v64", 64, 1), ("_v128", 128, 1),
-          )),
-        *(TritonImplementation(
-            f"tir.gdn_recurrent.ascend_split_v{suffix}", "gdn_recurrent", "contiguous",
-            {"tile_state": (128, 128), "projection_tile": 1024, "num_stages": 1,
-             "gdn_split_v": True, "gdn_q4_gates": True, "gdn_prepare_heads": prepare},
-        ) for suffix, prepare in (("", False), ("_prepare", True))),
         # Prefer the fused Q4_0 gate path. Split-V remains selectable where
         # avoiding duplicated state or projection work pays for extra launches.
-        TritonImplementation(
-            "tir.gdn_recurrent.ascend_q4_gates", "gdn_recurrent", "contiguous",
-            {"tile_state": (128, 128), "projection_tile": 1024, "num_stages": 1, "gdn_q4_gates": True},
-        ),
         TritonImplementation("tir.qsa_indexer.decode_phased", "qsa_indexer", "decode_phased",
                              {"groups_per_tile": 16, "score_tasks": capability.vector_core_num,
                               "compute_num_warps": 4}, {"mode": "decode", "single_owner_ordinary": True},

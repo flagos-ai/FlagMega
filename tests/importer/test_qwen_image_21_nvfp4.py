@@ -13,9 +13,8 @@ from safetensors.torch import save_file
 from flagmega import cli, ir
 from flagmega.evaluator.backends.torch_backend import CheckpointWeightResolver, TorchEvaluator
 from flagmega.importer.core.checkpoint import DirectoryCheckpoint, checkpoint_from_path
-from flagmega.ir.ops.nn.tensor.image_primitives import dequantize_e2m1
+from flagmega.evaluator.providers.tensor_helpers import dequantize_e2m1
 from flagmega.optimize.generalization_gate import scan_source_hygiene
-from flagmega.passes.graph.tensor.fuse_static_tensor_blocks import fuse_static_tensor_blocks
 
 
 def test_nvfp4_safetensors_dtype(tmp_path):
@@ -433,7 +432,6 @@ def test_component_evaluator_parity(checkpoints, tmp_path, capsys):
         evaluator = TorchEvaluator(CheckpointWeightResolver(source))
         module = ir.load_module(imported)
         expected = evaluator.run(module, args)
-        torch.testing.assert_close(evaluator.run(fuse_static_tensor_blocks(module), args), expected, atol=0, rtol=0)
         return expected
 
     hidden, = evaluate(text_path, "main", 3, inputs)

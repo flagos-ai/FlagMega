@@ -43,23 +43,12 @@ _PREFILL_TRANSFORM_OPS = frozenset({
     "tensors.slice", "tensors.slice_to_shape", "tensors.pad", "tensors.concat",
     "tensors.broadcast_to", "math.reduce_sum",
 })
-_HC_PRE_FAMILIES = {
-    "nn.hc_pre_norm": "hc_pre_norm",
-    "nn.hc_pre_down_gate": "hc_pre_down_gate",
-    "nn.hc_pre_collapse": "hc_pre_collapse",
-    "nn.hc8_up_collapse": "hc_pre_collapse",
-}
-_PREFILL_TASK_OPS = frozenset({
-    *_HC_PRE_FAMILIES, "nn.hyper_inject",
-    "nn.ple_short_conv", "nn.ple_gated_short_conv", "nn.ple_grouped_gate", "nn.ple_gate",
-})
 _SYMBOLIC_ROW_TASK_OPS = frozenset({
     "tensors.slice", "tensors.slice_to_shape", "tensors.concat", "tensors.broadcast_to", "nn.staged_routing",
 })
 _FIXED_ROW_TASK_OPS = (_SYMBOLIC_ROW_TASK_OPS - {"nn.staged_routing"}) | ELEMENTWISE_OP_NAMES | {"tensors.pad"}
 _ONE_OWNER = ExecutionMesh.fixed((1,))
 _DYNAMIC = ExecutionMesh.dynamic()
-_HC_DYNAMIC_OPS = frozenset({"nn.hc_pre_norm", "nn.hc_pre_collapse", "nn.hc8_up_collapse"})
 
 
 def _ordinary(node, *, dynamic: bool = False, axes=None):

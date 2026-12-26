@@ -260,33 +260,6 @@ def test_gqa_rejects_invalid_geometry(q, kv, d, rope, state_heads):
         inferred(GqaDecodeAttention, *types)
 
 
-@pytest.mark.parametrize(("key_heads", "k", "implementation", "valid"), [
-    (8, 4096, None, True), (8, 300, None, False), (7, 4096, None, False),
-    (8, 768, replace(SM90_DIRECT32), True), (8, 768, replace(SM90_PHASED_V5), False),
-    (8, 1024, replace(SM90_PHASED_V5), True),
-])
-def test_sm90_views_and_kernel_applicability(key_heads, k, implementation, valid):
-    from tests.codegen.triton.kernels.gdn_recurrent.test_whole_head_sm90 import ATTRS
-
-    dimensions = dict(key_heads=key_heads, value_heads=16, key_dim=64, value_dim=64)
-    if k == 300:
-        with pytest.raises(ValueError, match="complete blocks"):
-            sm90_direct_views_for(**dimensions, k=k)
-    views = sm90_direct_views_for(**dimensions, k=k if k % 256 == 0 else 4096)
-    assert views["core_scratch"][1] == (16, 64)
-    state = fm.RefType("gdn", (("recurrent", fm.tensor_type(*views["recurrent"])),))
-    input_types = [state, *(fm.tensor_type(*views[name]) for name in (
-        "qkv", "z", "projection_input", "b_weight", "a_weight", "a_log", "dt_bias", "norm_weight",
-    ))]
-    input_types[3] = fm.tensor_type("float32", (1, k))
-    operands = nodes(*input_types)
-    attrs = {**ATTRS, "num_key_heads": key_heads, "num_value_heads": 16, "key_head_dim": 64, "value_head_dim": 64}
-    node = SimpleNamespace(op="nn.gdn_recurrent_core", type=fm.TupleType((fm.tensor_type(*views["result"]), state)),
-                           inputs=tuple(item.id for item in operands), attrs=attrs)
-    module = SimpleNamespace(node_map={item.id: item for item in operands})
-    assert matches_sm90_direct_kernel(node, module, implementation) is valid
-
-
 @pytest.mark.parametrize("rows", [1, 4])
 def test_shared_preparation_accepts_unseen_projections(tmp_path, rows):
     from dataclasses import replace

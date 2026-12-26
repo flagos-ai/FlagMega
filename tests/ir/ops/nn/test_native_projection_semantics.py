@@ -100,7 +100,7 @@ def test_native_glu_rounding_witness():
 def test_native_recurrent_projections_round_before_gates_with_nonzero_state(encoding):
     from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
     from flagmega.runtime.states.gdn import create_gdn_state
-    from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
+    from flagmega.evaluator import gated_delta_net_recurrent_core
     config = GatedDeltaNetStateConfig(1, 2, 4, 8, 8, 4, 256)
     left, right = create_gdn_state(config), create_gdn_state(config)
     rng = torch.Generator().manual_seed(825)
@@ -180,7 +180,7 @@ def test_coarse_native_gdn_projects_qkv_z_and_output_from_native_bytes(encoding)
     from flagmega.runtime.states.gdn import create_gdn_state
     from flagmega.ir.ops.nn.recurrent.gated_delta_net import gated_delta_net
     from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
-    from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
+    from flagmega.evaluator import gated_delta_net_recurrent_core
     config = GatedDeltaNetStateConfig(1, 2, 4, 8, 64, 4, 256)
     left, right = create_gdn_state(config), create_gdn_state(config)
     rng = torch.Generator().manual_seed(418)

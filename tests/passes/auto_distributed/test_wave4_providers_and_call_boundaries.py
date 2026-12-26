@@ -118,7 +118,7 @@ def test_native_iq4_explicit_shards_keep_inference_and_cost_factors():
         assert definition.cost_factors(operands, attrs, output).dp4a_mac_operations == dp4a
 
 
-@pytest.mark.parametrize("op", ["nn.gdn_convolution", "nn.gdn_recurrent_core"])
+@pytest.mark.parametrize("op", ["nn.gdn_convolution", "nn.gated_delta_net"])
 def test_gdn_stage_provider_prices_replicated_grid_barrier(op):
     mesh = fm.Placement((4,), "x", "b")
     bf16 = "bfloat16"

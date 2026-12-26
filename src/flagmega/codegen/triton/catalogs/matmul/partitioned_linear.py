@@ -2,26 +2,39 @@
 # SPDX-License-Identifier: Apache-2.0
 """BF16 partitioned row projections with chip-owned output tiles."""
 
-from dataclasses import replace
 
-from flagmega.codegen.triton.catalogs.recurrent.kda_input_projection import kda_input_projection_implementations
 from flagmega.codegen.triton.implementation import TritonImplementation
+from flagmega.contracts.shared_workspace import align_shared_workspaces
+from flagmega.ir import tensor_type
+from flagmega.ir.tir.memory.shared_workspace_descriptor import TIRSharedWorkspaceDescriptor
 
 
 def partitioned_linear_implementations():
-    # Both families have the same two local asynchronous TMA buffers. There
-    # is no global workspace and no inter-CTA barrier inside this operation.
-    legacy = tuple(replace(implementation, id=f"tir.partitioned_linear.{implementation.variant}",
-                         family="partitioned_linear",
-                         shared_workspaces=tuple(replace(workspace, name=f"{workspace.name}_tiles")
-                                                 for workspace in implementation.shared_workspaces))
-                 for implementation in kda_input_projection_implementations()
-                 if implementation.variant in {"mma", "wgmma_local"})
-    return (*legacy, TritonImplementation(
+    return (
+        TritonImplementation(
+            "tir.partitioned_linear.mma", "partitioned_linear", "mma",
+            {"tile_n": 64, "block_k": 32, "compute_num_warps": 4},
+            requires=("cooperative_grid",),
+            facts={"portable_triton": False, "source_memory_scope": "chip", "result_memory_scope": "chip"},
+        ),
+        TritonImplementation(
+            "tir.partitioned_linear.wgmma_local", "partitioned_linear", "wgmma_local",
+            {"tile_n": 64, "block_k": 512, "num_stages": 2, "compute_num_warps": 8},
+            requires=("cooperative_grid", "mma_v3", "tma"),
+            facts={"portable_triton": False, "source_memory_scope": "chip", "result_memory_scope": "chip",
+                   "host_tensor_descriptor": True},
+            shared_workspaces=align_shared_workspaces((
+                TIRSharedWorkspaceDescriptor("weight_tiles", tensor_type("bfloat16", (2, 64, 512)), 128,
+                                             matrix_compatible=True),
+                TIRSharedWorkspaceDescriptor("activation_tiles", tensor_type("bfloat16", (2, 8, 512)), 128,
+                                             matrix_compatible=True),
+            )),
+        ),
+        TritonImplementation(
         'tir.partitioned_linear.simt', 'partitioned_linear', 'simt',
         {'tile_n': 8, 'block_k': 512, 'compute_num_warps': 4},
         facts={'portable_triton': False, 'source_memory_scope': 'chip', 'result_memory_scope': 'chip'},
-    ))
+    ),)
 
 
 class PartitionedLinearCandidateProvider:

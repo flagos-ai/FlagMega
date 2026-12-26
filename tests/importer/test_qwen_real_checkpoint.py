@@ -15,7 +15,6 @@ from flagmega.compiler import Compiler
 from flagmega.evaluator import CheckpointWeightResolver, TorchEvaluator, create_gdn_state
 from flagmega.importer import DirectoryCheckpoint, Qwen35Layer0Importer
 from flagmega.runtime import load as load_runtime
-from flagmega.passes import decompose_gated_delta_net
 from tests.devices import is_nvidia_sm90
 
 torch = pytest.importorskip("torch")
@@ -56,7 +55,7 @@ def test_real_qwen3_8_27b_fp8_layer0_two_step_compile_run_and_reference(tmp_path
     prepare_seconds = time.perf_counter() - prepare_started
 
     evaluator = TorchEvaluator(CheckpointWeightResolver(checkpoint, device="cuda:0"))
-    decomposed = decompose_gated_delta_net(replace(imported, stage="extracted"))
+    decomposed = replace(imported, stage="extracted")
     reference_state = create_gdn_state(importer.config, device="cuda:0")
     measurements = []
     for step in range(2):
@@ -109,7 +108,7 @@ def test_real_qwen3_8_27b_fp8_layer0_two_step_compile_run_and_reference(tmp_path
         if step == 0:
             workspace = runtime.diagnostic_workspace()
             convolution_id = next(node.id for node in decomposed.nodes if node.op == "nn.gdn_convolution")
-            recurrent_id = next(node.id for node in decomposed.nodes if node.op == "nn.gdn_recurrent_core")
+            recurrent_id = next(node.id for node in decomposed.nodes if node.op == "nn.gated_delta_net")
             comparisons = {
                 "token_embedding": (workspace["token_embedding"], trace["token_embedding"]),
                 "input_norm": (workspace["input_norm"], trace["input_norm"]),

@@ -188,9 +188,8 @@ class ConfiguredTarget(BaseTargetPlugin):
         return module
 
     def prepare_distribution_domains(self, module):
-        from flagmega.passes.graph.recurrent.form_parallel_ple import mark_parallel_ple_domains
 
-        return mark_parallel_ple_domains(self.form_dsa_attention(module))
+        return self.form_dsa_attention(module)
 
     def prepare_before_hoist(self, module):
         from flagmega.targets.core.graph_policies import fuse_routed_expert_banks
@@ -203,39 +202,18 @@ class ConfiguredTarget(BaseTargetPlugin):
     def form_dsa_attention(self, module):
         return module
 
-    def fuse_shared_expert_and_inject(self, module):
-        return module
-
-
     def graph_rewrite(self, name):
         from flagmega.passes.graph.matmul.form_dense_linear import form_dense_linear
         from flagmega.passes.graph.matmul.form_interleaved_projection import form_interleaved_projection
-        from flagmega.passes.graph.residual.form_hc_pre import form_hc_pre
-        from flagmega.passes.graph.residual.form_hyper_inject import form_hyper_inject
         from flagmega.targets.core.graph_policies import fuse_routed_expert_banks
 
         transforms = {
-            "form-hyper-inject": form_hyper_inject,
             "form-dsa-attention": self.form_dsa_attention,
             "form-interleaved-projection": lambda value: form_interleaved_projection(value, allow_q8_fp32=True),
             "form-dense-linear": form_dense_linear,
-            "form-hc-pre": lambda value: form_hc_pre(
-                value,
-                cofusion=self._supports_hc_pre_cofusion(value),
-                prefill_row_fusions=(getattr(self, "codegen_architecture", None) == "gfx1151"),
-                verify_m8=getattr(self, "codegen_architecture", None) == "sm120" and self.codegen_backend != "cpp",
-                narrow_query_norm=value.metadata.get("sm120_prefill_bf16_streams", False),
-            ),
             "fuse-routed-expert-banks": lambda value: fuse_routed_expert_banks(value, self),
-            "fuse-shared-expert-and-inject": self.fuse_shared_expert_and_inject,
         }
         return transforms[name]
-
-    def _supports_hc_pre_cofusion(self, module):
-        catalog = self.implementation_catalog()
-        return (module.metadata.get("hc_prologue_cofusion") is True and catalog is not None
-                and any(impl.variant == "norm_down_gate" for impl in catalog.find("hc_pre_norm"))
-                and any(impl.variant == "up_collapse" for impl in catalog.find("hc_pre_collapse")))
 
     def prepare_pre_tir_proposal(self, module):
         from flagmega.passes.graph.moe.form_router_staged_topk import form_router_staged_topk

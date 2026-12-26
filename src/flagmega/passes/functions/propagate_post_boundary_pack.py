@@ -13,16 +13,9 @@ from flagmega.passes.functions.propagate_function_boundary_layout import propaga
 from flagmega.passes.vectorize.rules.producers.block_scaled_matmul import block_scaled_matmul_producer_rule
 from flagmega.passes.vectorize.rules.producers.embedding import embedding_producer_rule
 from flagmega.passes.vectorize.rules.producers.interleaved_projection import interleaved_projection_producer_rule
-from flagmega.passes.vectorize.rules.producers.kda import kda_recurrent_producer_rule
-from flagmega.passes.vectorize.rules.producers.kda_input_projection import (
-    kda_input_projection_input_rule,
-    kda_input_projection_producer_rule,
-)
-from flagmega.passes.vectorize.rules.producers.mhc_pre import mhc_pre_producer_rule
 from flagmega.passes.vectorize.rules.producers.reduce_sum import reduce_sum_producer_rule
 from flagmega.passes.vectorize.rules.producers.rotary_embedding import rotary_embedding_producer_rule
 from flagmega.rules.neutral import post_boundary_auto_packing_neutral_rules
-from flagmega.rules.neutral.fusion.fuse_norm_stats_input_cast import fuse_norm_stats_input_cast_rule
 from flagmega.rules.vectorize import VectorizeRuleRegistry
 
 
@@ -43,7 +36,7 @@ def post_function_boundary_pack_propagation(module: IRModule, target) -> IRModul
         *post_boundary_auto_packing_neutral_rules(
             pack_to_bitcast=bool(getattr(target, "post_boundary_pack_to_bitcast", False))),
     )
-    current = DataflowPass("FusePackedNormStatsInputCast", (fuse_norm_stats_input_cast_rule(),)).run(module)
+    current = module
     for iteration in range(16):
         dumper = DumpScope.current()
         if iteration:
@@ -77,12 +70,8 @@ def _propagation_round(module, rules, boundary_rules, dumper):
             embedding_producer_rule(),
             interleaved_projection_producer_rule(),
             rotary_embedding_producer_rule(),
-            mhc_pre_producer_rule(),
             block_scaled_matmul_producer_rule(),
-            kda_recurrent_producer_rule(),
             reduce_sum_producer_rule(),
-            kda_input_projection_input_rule(),
-            kda_input_projection_producer_rule()
             ),
         ).run(current)
         return DataflowPass(
@@ -118,12 +107,8 @@ def _propagation_round(module, rules, boundary_rules, dumper):
             embedding_producer_rule(),
             interleaved_projection_producer_rule(),
             rotary_embedding_producer_rule(),
-            mhc_pre_producer_rule(),
             block_scaled_matmul_producer_rule(),
-            kda_recurrent_producer_rule(),
             reduce_sum_producer_rule(),
-            kda_input_projection_input_rule(),
-            kda_input_projection_producer_rule()
             ),
         )
     ).add(

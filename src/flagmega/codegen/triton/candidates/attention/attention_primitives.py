@@ -42,10 +42,6 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         "nn.update_paged_attention_kv_cache",
         "nn.update_paged_attention_kv_cache_pair",
         "nn.qsa_indexer",
-        "nn.ple_gate",
-        "nn.ple_short_conv",
-        "nn.ple_grouped_gate",
-        "nn.ple_gated_norm",
         "nn.dsa_indexer",
         "nn.dsa_paged_attention",
         "nn.dsa_paged_attention_gated",
@@ -57,21 +53,6 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         node: Node,
         context: TritonCandidateContext,
     ) -> TritonCandidateProposal | None:
-        if node.op in {"nn.ple_short_conv", "nn.ple_grouped_gate", "nn.ple_gated_norm"}:
-            mesh = effective_execution_mesh(context.module, node)
-            if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
-                family = node.op.split(".", 1)[1]
-                candidates = tuple(
-                    context.configure_implementation(impl, semantic_parameters={
-                        "task_mapping": ple_task_recipe(
-                            family, context.module.node_map[node.inputs[0]].type, impl.parameters,
-                        ).to_data(),
-                    })
-                    for impl in context.implementations(family, mode="decode")
-                    if impl.facts.get("independent_ple_tasks")
-                )
-                if candidates:
-                    return TritonCandidateProposal(candidates, context.choose_default(family, candidates, node=node))
         if getattr(context.target, "codegen_platform", None) != "amd":
             return None
         if node.op in {"nn.rope"}:
@@ -311,13 +292,6 @@ def attention_prefill_work(node, module, *, corex=False):
     else:
         work = tokens
     return None if work is None else (work, 1)
-
-
-def ple_task_recipe(family, first_input_type, parameters):
-    shape = tuple(dim.fixed_value for dim in tensor_of(first_input_type).shape)
-    if family == "ple_short_conv":
-        return TaskLaunchRecipe(shape[-1], parameters["channel_tile"], "ordinary")
-    return TaskLaunchRecipe(shape[0] * shape[1], 1, "ordinary")
 
 
 __all__ = ["AttentionPrimitiveSemanticTIRCandidateProvider"]

@@ -15,6 +15,7 @@ from flagmega.ir.ops.core import (
     OpCostFactors,
     OpDefinition,
     ParameterKind,
+    _local_cost_type,
     attribute_parameter,
     input_parameter,
     op_definition,
@@ -38,7 +39,6 @@ from flagmega.ir.ops.nn.attention.qkv_rope_values import _permute_attention_valu
 from flagmega.ir.ops.nn.attention.qkv_rope_values import _physical_attention_value as _physical_attention_value
 from flagmega.ir.ops.nn.attention.rope import RoPE
 from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache import UpdatePagedAttentionKVCache
-from flagmega.ir.ops.nn.norm.norm_stats import _local_cost_tensor
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor, is_tuple
@@ -293,10 +293,10 @@ class QKVRoPEWithCache(OpDefinition):
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
         qkv = cls.qkv.type_of(inputs)
-        tensors = tuple(_local_cost_tensor(field) for field in qkv.fields)
+        tensors = tuple(_local_cost_type(field) for field in qkv.fields)
         sizes = tuple(tensor_nbytes(tensor) for tensor in tensors)
         counts = tuple(tensor_elements(tensor) for tensor in tensors)
-        stats = tuple(_local_cost_tensor(parameter.type_of(inputs)) for parameter in (cls.q_stats, cls.k_stats))
+        stats = tuple(_local_cost_type(parameter.type_of(inputs)) for parameter in (cls.q_stats, cls.k_stats))
         stats_sizes = tuple(tensor_nbytes(tensor) for tensor in stats)
         if any(value is None for value in (*sizes, *counts, *stats_sizes)):
             return None

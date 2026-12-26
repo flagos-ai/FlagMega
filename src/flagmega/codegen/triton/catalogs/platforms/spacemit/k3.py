@@ -13,8 +13,8 @@ _PLANNED_OPS = frozenset({
     "math.reduce_sum", "math.sigmoid", "math.silu", "math.sub", "math.vectorized_binary",
     "math.vectorized_matmul", "math.vectorized_unary",
     "nn.dsa_paged_attention_gated", "nn.embedding", "nn.gdn_convolution",
-    "nn.gdn_recurrent_core", "nn.greedy_sample", "nn.norm_apply", "nn.norm_stats",
-    "nn.ple_gate", "nn.ple_gated_norm", "nn.ple_grouped_gate", "nn.ple_short_conv",
+     "nn.greedy_sample",
+
     "nn.update_paged_attention_kv_cache",
     "nn.qsa_indexer", "nn.rms_norm", "nn.rms_norm_rope", "nn.rotary_embedding",
     "nn.routed_bank_down", "nn.routed_bank_gate_up", "nn.staged_routing",

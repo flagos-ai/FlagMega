@@ -41,7 +41,7 @@ def test_type_pattern_is_composable_and_reports_reason():
 
 def test_parameter_info_owns_name_type_pattern_kind_and_effect():
     add = fm.get_definition("math.add")
-    recurrent = fm.get_definition("nn.gdn_recurrent_core")
+    recurrent = fm.get_definition("nn.gated_delta_net")
 
     assert add.lhs.name == "lhs"
     assert add.lhs.index == 0

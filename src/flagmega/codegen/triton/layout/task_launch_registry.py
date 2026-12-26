@@ -27,7 +27,6 @@ from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
 )
 from flagmega.codegen.triton.layout.target_task_geometry import (
     _plan_ascend_gdn_convolution,
-    _plan_ascend_hyper_inject,
     _plan_ascend_quantized,
     _plan_ascend_recurrent_or_embedding,
     _plan_ascend_tensor,
@@ -37,20 +36,15 @@ from flagmega.codegen.triton.layout.task_geometry import (
     _plan_amd_block_fp8_wmma,
     _plan_amd_routed_wmma,
     _plan_amd_split_wmma,
-    _plan_compact_tensor,
     _plan_dense_warp_gemv,
     _plan_dsa_prefill_rows,
     _plan_dsa_split_kv,
     _plan_fixed_tensor,
     _plan_fp32_router_logits,
     _plan_gdn_prefill_tiles,
-    _plan_gdn_whole_head,
     _plan_greedy_sample,
-    _plan_hc_inject_norm_rows,
-    _plan_hyper_inject_routed_rows,
     _plan_rms_norm_rope,
     _plan_sm120_projection,
-    _plan_token_rows,
     _plan_weight_only_gemv,
 )
 
@@ -61,7 +55,6 @@ _TASK_LAUNCH_PLANNERS = {
     ),
     "compact_tensor": (
         lambda self, request: self.facts.get("compact_tensor_tasks") is True,
-        _plan_compact_tensor,
     ),
     "amd_block_fp8_wmma": (
         lambda self, request: self.family == "block_fp8" and bool(request.params.get("amd_q4_0x8_wmma")),
@@ -82,17 +75,12 @@ _TASK_LAUNCH_PLANNERS = {
     ),
     "amd_split_wmma": (
         lambda self, request: (self.family, self.variant) in (
-            ("dense_matmul", "split_wmma"), ("hc_pre_collapse", "q4_wmma"),
+            ("dense_matmul", "split_wmma"),
         ),
         _plan_amd_split_wmma,
     ),
-    "hc_inject_norm_rows": (
-        lambda self, request: self.family == "hc_pre_norm" and self.variant == "inject_norm_rows",
-        _plan_hc_inject_norm_rows,
-    ),
     "hyper_inject_routed_rows": (
         lambda self, request: self.family == "hyper_inject" and self.variant == "routed_rows",
-        _plan_hyper_inject_routed_rows,
     ),
     "group_routes": (
         lambda self, request: self.variant == "group_routes",
@@ -100,7 +88,6 @@ _TASK_LAUNCH_PLANNERS = {
     ),
     "token_rows": (
         lambda self, request: self.variant in ("query_norm_rope", "gated_attention", "gate_dot"),
-        _plan_token_rows,
     ),
     "gdn_prefill_tiles": (
         lambda self, request: self.family == "gdn_convolution" and self.variant == "prefill_tiles",
@@ -115,7 +102,6 @@ _TASK_LAUNCH_PLANNERS = {
     ),
     "gdn_whole_head": (
         lambda self, request: self.family == "gdn_recurrent" and self.facts.get("whole_head_cta") is True,
-        _plan_gdn_whole_head,
     ),
     "dense_warp_gemv": (
         lambda self, request: self.variant == "warp_gemv" and self.family == "dense_matmul",
@@ -160,7 +146,6 @@ _TASK_LAUNCH_PLANNERS = {
     ),
     "ascend_hyper_inject": (
         lambda self, request: self.family == "hyper_inject" and self.variant == "ascend_tiles",
-        _plan_ascend_hyper_inject,
     ),
     "ascend_tensor": (
         lambda self, request: (
@@ -198,7 +183,7 @@ _TASK_LAUNCH_PLANNERS = {
     ),
     "ascend_recurrent_or_embedding": (
         lambda self, request: (
-            self.family in ("gdn_recurrent", "embedding")
+            self.family in ( "embedding")
             and getattr(request.capability, "package_profile", None) == "ascend-c220"
         ),
         _plan_ascend_recurrent_or_embedding,

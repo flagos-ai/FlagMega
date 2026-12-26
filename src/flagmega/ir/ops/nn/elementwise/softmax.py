@@ -23,12 +23,17 @@ class Softmax(OpDefinition):
     const_evaluable = True
     value = input_parameter(is_tensor())
     axis = attribute_parameter(default=-1)
+    causal = attribute_parameter(default=False)
 
     @classmethod
     def normalize_attrs(cls, attributes):
         attrs = super().normalize_attrs(attributes)
         if isinstance(attrs["axis"], bool) or not isinstance(attrs["axis"], int):
             raise IRSchemaError("Softmax axis must be an integer.")
+        if type(attrs["causal"]) is not bool:
+            raise IRSchemaError("Softmax causal must be boolean.")
+        if not attrs["causal"]:
+            attrs.pop("causal")
         return attrs
 
     @classmethod
@@ -38,6 +43,8 @@ class Softmax(OpDefinition):
         if value.dtype not in {DType.BFLOAT16, DType.FLOAT32}:
             raise IRSchemaError("Softmax requires scalar BF16/FP32 elements.")
         axis = normalize_axis(attrs["axis"], value.rank)
+        if attrs.get("causal") and (value.rank != 2 or axis != 1 or value.shape[0] != value.shape[1]):
+            raise IRSchemaError("Causal softmax requires a square matrix over the last axis.")
         if isinstance(source, DistributedType) and (source.partial is not None
                                                     or source.axis_policies[axis] != SBP.broadcast()):
             raise IRSchemaError("Softmax requires a materialized broadcast reduction axis.")

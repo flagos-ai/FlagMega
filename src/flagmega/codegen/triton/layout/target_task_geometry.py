@@ -31,20 +31,6 @@ from flagmega.errors import CodegenError
 from flagmega.ir import DType, VectorType
 
 
-def _plan_ascend_hyper_inject(self, request):
-    input_types = request.input_types
-    capability = request.capability
-    params = request.params
-
-    from flagmega.codegen.triton.renderers.residual.hyper_inject import ascend_hyper_inject_tiles
-
-    tasks = min(ascend_hyper_inject_tiles(input_types, params["elements_per_program"]), capability.vector_core_num)
-    if tasks < 2:
-        return None
-    geometry, kind = (tasks, 4), "ascend_rows"
-    return geometry, kind
-
-
 def _plan_ascend_tensor(self, request):
     from flagmega.ir import DistributedType, TensorType, local_tensor_type
 

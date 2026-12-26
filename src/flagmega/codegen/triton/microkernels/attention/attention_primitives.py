@@ -17,10 +17,6 @@ _FAMILY_BY_OP = {
     "nn.update_paged_attention_kv_cache": "update_paged_attention_kv_cache",
     "nn.update_paged_attention_kv_cache_pair": "update_paged_attention_kv_cache_pair",
     "nn.qsa_indexer": "qsa_indexer",
-    "nn.ple_gate": "ple_gate",
-    "nn.ple_short_conv": "ple_short_conv",
-    "nn.ple_grouped_gate": "ple_grouped_gate",
-    "nn.ple_gated_norm": "ple_gated_norm",
     "nn.dsa_indexer": "dsa_indexer",
     "nn.dsa_paged_attention": "dsa_paged_attention",
     "nn.dsa_paged_attention_gated": "dsa_paged_attention",
@@ -34,10 +30,6 @@ _ARITY_BY_OP = {
     "nn.update_paged_attention_kv_cache": (4, 1),
     "nn.update_paged_attention_kv_cache_pair": (4, 1),
     "nn.qsa_indexer": (4, 1),
-    "nn.ple_gate": (1, 1),
-    "nn.ple_short_conv": (3, 2),
-    "nn.ple_grouped_gate": (4, 1),
-    "nn.ple_gated_norm": (3, 2),
     "nn.dsa_indexer": (10, 1),
     "nn.dsa_paged_attention": (4, 1),
     "nn.dsa_paged_attention_gated": (5, 1),
@@ -111,8 +103,6 @@ def _validate_arity(
         argument_count_matches = len(arguments) in (2, 3)
     elif operation == "nn.rms_norm_rope":
         argument_count_matches = len(arguments) in (4, 5)
-    elif operation == "nn.ple_short_conv":
-        argument_count_matches = len(arguments) >= expected_arguments
     if not argument_count_matches or len(outputs) != expected_outputs:
         raise CodegenError(
             f"Semantic op {operation!r} requires {expected_arguments} arguments and "
@@ -149,9 +139,9 @@ def _validate_semantic_contract(
         _attention_layout(attrs, operation)
         return
     if operation in {"nn.dsa_indexer", "nn.dsa_paged_attention", "nn.mla_projection",
-                     "nn.qsa_indexer", "nn.ple_gate", "nn.ple_short_conv",
+                     "nn.qsa_indexer",
                      "nn.dsa_paged_attention_gated", "nn.rms_norm_rope",
-                     "nn.ple_grouped_gate", "nn.ple_gated_norm"}:
+                      }:
         try:
             get_definition(operation).normalize_attrs(attrs)
         except IRSchemaError as error:

@@ -3,24 +3,14 @@
 """Editable decoder construction; no model-specific behavior in codegen."""
 
 from flagmega.importer.blocks.ffn import top_k_routes
+from flagmega.importer.blocks.norm import wide_rms_norm as rms_norm
+from flagmega.importer.blocks.recurrent import gated_delta_net
 from flagmega.ir import DType, F, tensor_type
 from flagmega.ir.formats.quantized import block_elements
 
 
 def linear(value, weight, *, name=None, output_dtype=None):
     return F.math.matmul(value, weight, transpose_b=True, output_data_type=output_dtype, name=name)
-
-
-def rms_norm(value, weight, epsilon, *, name, output_dtype="bfloat16"):
-    # Qwen3.5 uses Gemma-style (1 + w) in FP32, without the older Qwen3
-    # intermediate BF16 normalized-value/scale rounding boundary.
-    wide_weight = F.tensors.cast(weight, "float32")
-    one = F.builtin.splat_const(wide_weight.type, 1.0)
-    zero = F.builtin.splat_const(wide_weight.type, 0.0)
-    scale = F.math.add(wide_weight, one)
-    stats = F.nn.norm_stats(value, axis=-1, use_mean=False)
-    return F.nn.norm_apply(value, stats, scale, zero, axis=-1, epsilon=epsilon, use_mean=False,
-                           round_before_scale=False, output_dtype=output_dtype, name=name)
 
 
 def gdn_output_projection(value, weight, *, name):
@@ -45,7 +35,7 @@ def build_linear_attention(value, state, layer_id, weights, config, *, prefix, v
                                                    conv_kernel_size=config.conv_kernel_size,
                                                    name=f"{prefix}_convolution")
     convolved, updated = F.tensors.get_items(convolution, 0, 1, name_prefix=f"{prefix}_conv")
-    recurrent = F.nn.gated_delta_net_recurrent_core(updated, convolved, z, value, w("in_proj_b.weight"),
+    recurrent = gated_delta_net(updated, convolved, z, value, w("in_proj_b.weight"),
                                                     w("in_proj_a.weight"), w("A_log"), w("dt_bias"), w("norm.weight"),
                                                     num_key_heads=config.num_key_heads,
                                                     num_value_heads=config.num_value_heads,

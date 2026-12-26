@@ -59,7 +59,6 @@ def iluvatar_triton_implementation_model(capability, config):
         TIRTransferPipelineContract((TIRTransferPipelineChannel("weight", (1,), (0,), 16),),
                                      capacity=qkv_pipeline_stages))
     implementations = []
-    from flagmega.codegen.triton.candidates.recurrent.ple import ple_prefill_implementations
 
     prefill = tuple(
         TritonImplementation(
@@ -78,7 +77,7 @@ def iluvatar_triton_implementation_model(capability, config):
         replace(impl, id=f"tir.{family}.corex_tiles", requires=(),
                 parameters={**impl.parameters, "corex_gdn_tiles": True},
                 facts={**impl.facts, "internal_grid_barriers": 0, "required_codegen_backend": "triton"})
-        for family in ("gdn_convolution", "gdn_recurrent")
+        for family in ("gdn_convolution", )
         for impl in (model.implementation(f"tir.{family}.persistent"),)
     )
     qsa_decode_phased = TritonImplementation(
@@ -126,7 +125,6 @@ def iluvatar_triton_implementation_model(capability, config):
     )
     for implementation in (
         *model.implementations,
-        *ple_prefill_implementations("bi_v150"),
         *prefill,
         *gdn_tiles,
         qsa_decode_phased,

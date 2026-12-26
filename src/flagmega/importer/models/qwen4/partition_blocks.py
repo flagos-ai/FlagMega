@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from flagmega.importer.blocks.recurrent import gated_delta_net
 from flagmega.importer.ggml_decoder import rms_norm
 from flagmega.ir import F, tensor_type
 
@@ -25,20 +26,8 @@ class _PartitionBlocks:
         c, leading = self.c, self.leading
         grouped = F.tensors.reshape(value, (leading, c.hc_count, c.hidden_size))
         wide = F.tensors.cast(grouped, "float32") if grouped.type.dtype.value != "float32" else grouped
-        stats = F.nn.norm_stats(wide, axis=-1, use_mean=False)
         ones = F.builtin.splat_const(tensor_type("float32", (c.hidden_size,)), 1.0)
-        zeros = F.builtin.splat_const(tensor_type("float32", (c.hidden_size,)), 0.0)
-        normed = F.nn.norm_apply(
-            wide,
-            stats,
-            ones,
-            zeros,
-            axis=-1,
-            epsilon=c.epsilon,
-            use_mean=False,
-            round_before_scale=False,
-            output_dtype="float32",
-        )
+        normed = F.nn.rms_norm(wide, ones, epsilon=c.epsilon, weight_bias=0)
         w3 = F.tensors.reshape(F.tensors.cast(weight, "float32"), (1, c.hc_count, c.hidden_size))
         w3 = F.tensors.broadcast_to(w3, shape=(leading, c.hc_count, c.hidden_size), metadata=self.per_row_weight)
         return self.cast(F.math.mul(normed, w3), self.numerics.normalized, name=name)
@@ -86,20 +75,8 @@ class _PartitionBlocks:
         hc_norm_w = weights[f"{key_prefix}.hc_norm.weight"]
         grouped = F.tensors.reshape(streams, (r_ext, c.hc_count, c.hidden_size))
         wide = F.tensors.cast(grouped, "float32") if grouped.type.dtype.value != "float32" else grouped
-        stats = F.nn.norm_stats(wide, axis=-1, use_mean=False)
         ones = F.builtin.splat_const(tensor_type("float32", (c.hidden_size,)), 1.0)
-        zeros = F.builtin.splat_const(tensor_type("float32", (c.hidden_size,)), 0.0)
-        normed = F.nn.norm_apply(
-            wide,
-            stats,
-            ones,
-            zeros,
-            axis=-1,
-            epsilon=c.epsilon,
-            use_mean=False,
-            round_before_scale=False,
-            output_dtype="float32",
-        )
+        normed = F.nn.rms_norm(wide, ones, epsilon=c.epsilon, weight_bias=0)
         w3 = F.tensors.reshape(F.tensors.cast(hc_norm_w, "float32"), (1, c.hc_count, c.hidden_size))
         w3 = F.tensors.broadcast_to(w3, shape=(r_ext, c.hc_count, c.hidden_size), metadata=self.per_row_weight)
         norm = self.cast(F.math.mul(normed, w3), numerics.normalized, name=f"{name}_norm")
@@ -187,7 +164,7 @@ class _PartitionBlocks:
         }
         if numerics.gate_quantization is not None and len(encodings) == 2:
             encodings["projection_activation_quantization"] = numerics.gate_quantization
-        recurrent = F.nn.gated_delta_net_recurrent_core(
+        recurrent = gated_delta_net(
             updated,
             convolved,
             proj("in_proj_z"),

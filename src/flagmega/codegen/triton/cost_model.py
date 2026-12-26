@@ -114,35 +114,6 @@ def _grid(context, impl, params, work, topology, geometry):
     return max(prod(placement.hierarchy) for placement in placements)
 
 
-def _fusion_credit(context, params, work, l2_bandwidth, launch):
-    if not isinstance(context, CostContext) or not params.get("hc_epilogue_fusion"):
-        return 0.0
-    node = context.node
-    if (node.op != "math.block_scaled_matmul" or work.rows != 1
-            or logical_type(node.type).dtype.value != "float32"
-            or node.id in {value for fn in context.module.functions for value in fn.outputs}):
-        return 0.0
-    exposed = {value for function in context.module.functions for value in function.outputs}
-    value = node.id
-    while True:
-        uses = [user for user in context.module.nodes for operand in user.inputs if operand == value]
-        if value in exposed or len(uses) != 1:
-            return 0.0
-        user, = uses
-        if user.op not in ("distributed.sharded_view", "tir.buffer_view"):
-            break
-        value = user.id
-    iq4 = node.attrs.get("weight_encoding") == "IQ4_XS" and params.get("iq4_schedule") == "fp32_simt"
-    q5 = node.attrs.get("weight_encoding") == "Q5_K" and params.get("q5_k_dp4a_v4")
-    if user.op == "nn.hc_pre_down_gate" and user.inputs[0] == value and (iq4 or q5):
-        return launch + 2 * work.write_bytes / l2_bandwidth
-    if user.op == "nn.hc_pre_collapse" and user.inputs[1] == value and iq4 and work.reduction == 256:
-        count = user.attrs["hc_count"]
-        if params["dp4a_tile_n"] % count == 0:
-            return launch + 2 * work.write_bytes / l2_bandwidth
-    return 0.0
-
-
 def _topology(target):
     machine = getattr(target, "machine", None)
     return getattr(machine, "topology", None) or getattr(machine, "roofline_topology", None)
@@ -283,9 +254,8 @@ def score_implementation(context, implementation, *, candidate=None, geometry=No
         if q6_prepared or params.get("single_owner") or implementation.variant in ("gqa_split_kv", "ordinary_split_kv")
         else 0
     )
-    fusion = _fusion_credit(context, params, work, l2, topology.ordinary_launch_cycles)
     return (max(mem, compute) + 0.15 * min(mem, compute)
-            + sync * topology.grid_sync_cycles + phases * 0.15 * topology.ordinary_launch_cycles - fusion)
+            + sync * topology.grid_sync_cycles + phases * 0.15 * topology.ordinary_launch_cycles)
 
 
 def choose_best_implementation(model, family, available, context):

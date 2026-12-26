@@ -57,10 +57,9 @@ def _package(tmp_path):
     from flagmega.codegen.triton import render_triton_package
     from flagmega.ir import verify_buffer_plan
 
-    from tests.codegen.triton.kernels.norm_apply.test_cross_chip_stats_runtime import (
-        cross_chip_norm_module, )
+    from tests.codegen.triton.kernels.distributed_boxing.test_cross_chip_runtime import cross_chip_module
 
-    module = cross_chip_norm_module()
+    module = cross_chip_module("split_c")
     package = render_triton_package(module, tmp_path)
     plan = verify_buffer_plan(module)
     package['test_argument_dtypes'] = {
@@ -164,11 +163,10 @@ def test_host_descriptor_cannot_shadow_a_runtime_handle(tmp_path):
     from flagmega.abi.package.package_plan import plain_package_value
     from flagmega.errors import CodegenError
 
-    from tests.codegen.triton.kernels.norm_apply.test_cross_chip_stats_runtime import (
-        cross_chip_norm_module, )
+    from tests.codegen.triton.kernels.distributed_boxing.test_cross_chip_runtime import cross_chip_module
     from tests.runtime.descriptors.helpers import single_spec
 
-    module = cross_chip_norm_module()
+    module = cross_chip_module("split_c")
     package_plan = plain_package_value(module.metadata['codegen_package_plan'])
     package_plan['host_tensor_descriptor_specs'] = [single_spec(name='device_mem_ptr', source='workspace')]
     module = replace(module, metadata={**dict(module.metadata), 'codegen_package_plan': package_plan})

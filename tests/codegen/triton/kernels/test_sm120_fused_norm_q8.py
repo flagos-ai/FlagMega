@@ -42,26 +42,6 @@ class EmbeddingNorm(ir.Module):
         self.function("main", (indices, weight), (embedding, stats))
 
 
-def test_embedding_norm_stats_fuses_into_producer(tmp_path, capsys, monkeypatch):
-    source = tmp_path / "frozen.py"
-    artifact = tmp_path / "artifact"
-    module = EmbeddingNorm(dialect="high_level", stage="distribute", entry="main",
-                           metadata={**METADATA, "tokens_per_call": 6}).build()
-    ir.emit_module(module, source)
-    monkeypatch.delenv("FLAGMEGA_JOB_DIR", raising=False)
-    _cli(capsys, "verify", source, "--expect-stage", "distribute", "--expect-dialect", "high_level")
-    _cli(capsys, "compile", "--input", source, "--output", artifact, "--emit-executable", *OPTIONS)
-    _cli(capsys, "artifact", "verify", artifact)
-    analysis = _cli(capsys, "analyze", "--artifact", artifact)["analysis"]
-    assert analysis["findings"] == []
-    programs = {row["entry_symbol"]: row for row in analysis["facts"]["kernels"]}
-    assert [(call["name"], call["semantic_candidate"])
-            for call in programs["flagmega_main_program_0"]["calls"]] == [
-        ("embedding", "tir.embedding.decode"),
-        ("embedding_stats", "tir.norm_stats.local"),
-    ]
-
-
 @pytest.fixture(scope="module")
 def gpu():
     torch = pytest.importorskip("torch")

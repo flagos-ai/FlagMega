@@ -151,17 +151,11 @@ class Ascend910Machine:
                     f16 = _ascend_f16_projection_parameters(
                         value_type, node.type, cores,
                     )
-                    gates = [
-                        user for user in module.nodes
-                        if user.op == "nn.hc_pre_down_gate" and user.inputs[0] == node.id
-                    ] if f16 else []
-                    if f16 and not any(
-                        gate.attrs["up_rank"] % f16["planar_q4_tile_n"] for gate in gates
-                    ):
+                    if f16:
                         params.update(f16)
                         n = tensor_of(node.type).shape[1].fixed_value
                         k = tensor_of(value_type).shape[1].fixed_value
-                        geometry = None if gates else default_tir_backend().launch_geometries(
+                        geometry = default_tir_backend().launch_geometries(
                             "ascend-inline-f16-projection", n, k, cores,
                         )
                         if geometry is not None:
@@ -222,20 +216,6 @@ class Ascend910Machine:
                 candidate = replace(candidate, parameters={
                     **candidate.parameters, "ascend_vector_cores": cores, "workspaces": requirements,
                 })
-            if node.op == "nn.gdn_recurrent_core" and candidate.parameters.get("gdn_split_v"):
-                params = candidate.parameters
-                heads = node.attrs["num_value_heads"]
-                value_dim = node.attrs["value_head_dim"]
-                shapes = {"split_core": (heads, 1 << (value_dim - 1).bit_length())}
-                if params["gdn_prepare_heads"]:
-                    key_dim = node.attrs["key_head_dim"]
-                    shapes.update(head_gates=(2, heads),
-                                  head_qk=(2, heads, 1 << (key_dim - 1).bit_length()))
-                requirements = tuple({
-                    "name": name, "type": tensor_type("float32", shape), "alignment": 256,
-                    "memory_space": "workspace", "lifetime": "invocation",
-                } for name, shape in shapes.items())
-                candidate = replace(candidate, parameters={**params, "workspaces": requirements})
             result.append(candidate)
         return tuple(result)
 

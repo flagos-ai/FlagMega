@@ -128,14 +128,6 @@ def _rms_rope_inputs(node, nodes):
     if node.op != "nn.rope" or not isinstance(node.attrs.get("rotary_dim"), int):
         return None
     norm = nodes[node.inputs[0]]
-    if norm.op != "nn.norm_apply" or norm.attrs != {
-        "axis": -1, "epsilon": 9.999999974752427e-07, "use_mean": False,
-        "round_before_scale": False, "output_dtype": "bfloat16",
-    }:
+    if norm.op != "nn.rms_norm" or norm.attrs.get("weight_bias") != 0.0:
         return None
-    value, stats, weight, bias = (nodes[x] for x in norm.inputs)
-    if (stats.op != "nn.norm_stats" or stats.inputs != (value.id,) or stats.attrs.get("axis") != -1
-            or stats.attrs.get("use_mean") is not False
-            or bias.op != "builtin.splat_const" or bias.attrs["value"] != 0.0):
-        return None
-    return value, weight
+    return tuple(nodes[value] for value in norm.inputs)

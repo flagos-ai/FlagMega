@@ -35,7 +35,7 @@ _POINTWISE_OPS = frozenset(
     }
 )
 
-_REDUCE_OPS = frozenset({"nn.norm_stats"})
+_REDUCE_OPS = frozenset({})
 
 
 def _is_pointwise(call: CallFact) -> bool:
@@ -53,7 +53,6 @@ def _is_reduce(call: CallFact) -> bool:
     candidate = call.semantic_candidate or ""
     return (
         op in _REDUCE_OPS
-        or op.startswith("nn.norm_stats")
         or candidate.startswith("tir.norm_stats.")
     )
 

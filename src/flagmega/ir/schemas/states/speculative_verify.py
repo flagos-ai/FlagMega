@@ -57,11 +57,7 @@ def verify_reduction_rows(node, source):
     if node.op == "math.reduce_sum":
         axes = node.attrs["axes"]
         lane_count = getattr(value.dtype, "lane_count", 1)
-    elif node.op in ("nn.norm_stats", "nn.norm_apply"):
-        axes = (node.attrs["axis"],)
-        lane_count = 1
-    else:
-        return None
+    return None
     if tuple(axes) not in ((value.rank - 1,), (-1,)):
         return None
     return tokens * (prod(axis.fixed_value for axis in tail[:-1]) * lane_count)
@@ -84,7 +80,6 @@ def compact_shared_expert_regions(module, nodes):
     pattern = [
         "nn.fp32_router_logits", "nn.staged_routing", "nn.fp32_router_logits",
         "math.block_scaled_matmul", "math.block_scaled_matmul", "nn.routed_experts_nvfp4_grouped",
-        "nn.gated_residual_inject",
     ]
     regions = []
     for index in range(len(calls) - len(pattern) + 1):

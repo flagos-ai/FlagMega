@@ -143,26 +143,6 @@ TEMPLATE_ALIASES = {
         variant_option="dense_matmul_glu_variant",
     ),
     **_variants(
-        "norm/norm_apply", "shared/norm/norm_apply.cpp.jinja",
-        "local",
-    ),
-    **_variants(
-        "norm/norm_apply/platforms/hexagon", "shared/norm/norm_apply.cpp.jinja",
-        "local", options=(("hexagon", "true"),),
-    ),
-    **_variants(
-        "norm/norm_apply/platforms/cpu_worker", "shared/norm/norm_apply.cpp.jinja",
-        "local", options=(("worker", "true"),), guarded=False,
-    ),
-    **_variants(
-        "norm/norm_stats", "shared/norm/norm_stats.cpp.jinja",
-        "local",
-    ),
-    **_variants(
-        "norm/norm_stats/platforms/hexagon", "shared/norm/norm_stats.cpp.jinja",
-        "local", options=(("hexagon", "true"),),
-    ),
-    **_variants(
         "tensor/broadcast_to/platforms/cpu_worker", "kernels/tensor/broadcast_to/local.cpp.jinja",
         "local",
         options=(('broadcast_worker', 'true'),),
@@ -204,10 +184,6 @@ TEMPLATE_ALIASES = {
         "decode", options=(("worker", "true"),),
     ),
     **_variants(
-        "residual/hc_gate_scale/platforms/cpu_worker", "kernels/residual/hc_gate_scale/local.cpp.jinja",
-        "local", options=(("worker", "true"),), guarded=False,
-    ),
-    **_variants(
         "elementwise/reduce_sum/platforms/cpu_worker", "shared/elementwise/reduce_sum.cpp.jinja",
         "local", variant_option="reduce_sum_variant",
         options=(("worker", "true"),),
@@ -223,7 +199,7 @@ TEMPLATE_ALIASES = {
     ),
     **{
         path: alias
-        for family in ("gdn_convolution", "ple_convolution")
+        for family in ("gdn_convolution", )
         for platform, options in (("", ()), ("/platforms/cpu_worker", (("worker", "true"),)))
         for path, alias in _variants(
             f"recurrent/{family}{platform}", "shared/recurrent/causal_conv1d.cpp.jinja", "persistent",

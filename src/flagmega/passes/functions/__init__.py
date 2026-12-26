@@ -22,8 +22,6 @@ from .hoist_call_invariants import hoist_call_invariant_expressions
 from .lift_constant_expressions import lift_constant_parameter_expressions
 from .lift_parameter_transforms import lift_parameter_constant_transforms
 from .outline_stages import FunctionStage, outline_function_stages
-from .sink_norm_stats_boxing import sink_norm_stats_boxing_across_function_boundaries
-from .thread_norm_stats import thread_norm_stats_across_function_boundaries
 
 __all__ = [
     "FunctionStage",
@@ -41,6 +39,4 @@ __all__ = [
     "lift_parameter_constant_transforms",
     "lift_constant_parameter_expressions",
     "hoist_call_invariant_expressions",
-    "thread_norm_stats_across_function_boundaries",
-    "sink_norm_stats_boxing_across_function_boundaries",
 ]

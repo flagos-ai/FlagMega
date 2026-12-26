@@ -4,7 +4,7 @@
 
 import re
 
-from flagmega.codegen.triton.candidates.norm.platforms.nvidia.sm120.norm_q8 import native_norm_entry
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.native_phases import native_norm_entry
 from flagmega.codegen.triton.programs.kernel_programs import ascend_program_options
 from flagmega.errors import CodegenError
 

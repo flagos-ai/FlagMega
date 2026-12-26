@@ -94,7 +94,6 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
     _reserve_wgmma_workspaces(family, variant, module, node, workspace)
 
     _reserve_block_scaled_workspaces(family, variant, node, module, workspace, candidate)
-    _reserve_recurrent_workspaces(family, node, module, workspace, variant, candidate)
 
     if family == "greedy_sample" and variant in ("distributed_argmax", "sm120_two_pass"):
         logits = module.node_map[GreedySample.logits.read(node.inputs)].type
@@ -366,55 +365,6 @@ def _reserve_block_scaled_workspaces(family, variant, node, module, workspace, c
         if module.metadata.get("sm120_decode_tuning") == "seeded":
             workspace("screen_final_candidates", DType.INT32, (n,))
             workspace("screen_final_count", DType.INT32, (1,))
-
-
-def _reserve_recurrent_workspaces(family, node, module, workspace, variant, candidate):
-
-    if family == "gdn_recurrent" and variant == "sm120_chunked_wy":
-        shape = tensor_of(node.type.fields[0]).shape
-        rows = candidate.parameters.get("wy_subchunk_tokens", shape[0])
-        workspace("core_scratch", DType.FLOAT32, (rows, shape[1].fixed_value), 128)
-        chunks = ceil_div(rows, 32)
-        if candidate.parameters.get("wy_shared_qk"):
-            workspace("wy_scratch", DType.FLOAT16, (chunks, 32, 32, 80), 128)
-            workspace("wy_qk", DType.FLOAT16, (chunks, 16, 32, 256), 128)
-        else:
-            workspace("wy_scratch", DType.FLOAT16, (chunks, 32, 32, 336), 128)
-    elif family == "gdn_recurrent" and variant in {"whole_head_sm90_phased_v4", "whole_head_sm90_phased_v5"}:
-        from flagmega.codegen.triton.catalogs.recurrent.gdn import sm90_head_geometry, sm90_phased_scratch_for
-
-        for name, (dtype, shape) in sm90_phased_scratch_for(**sm90_head_geometry(node.attrs)).items():
-            workspace(name, dtype, shape, 128)
-    elif family == "gdn_recurrent" and variant not in ("whole_head_sm90_direct32", "contiguous", "sm120_token_scan"):
-        from flagmega.codegen.triton.candidates.recurrent.platforms.nvidia.sm120.gdn import RECURRENT
-        if variant == RECURRENT:
-            workspace("normalized_qkv", DType.FLOAT32, (10240,))
-            workspace("beta", DType.FLOAT32, (48,))
-            workspace("gate", DType.FLOAT32, (48,))
-        # Each owner computes its dense local value slice, while RMS
-        # normalization is over a complete value head. nncase materializes
-        # this as the recurrent core scratch buffer; making it a caller-owned
-        # PrimFunction workspace gives the inter-owner barrier a real ABI.
-        workspace(
-            "core_scratch",
-            DType.FLOAT32,
-            (
-                int(node.attrs["num_value_heads"]),
-                int(node.attrs["value_head_dim"]),
-            ),
-            128,
-        )
-
-        if (
-            variant == "whole_head_sm90_direct128"
-            or variant.endswith("_v3")
-            and variant.startswith("whole_head_sm90_direct")
-        ):
-            heads = node.attrs["num_value_heads"]
-            slices = node.attrs["value_head_dim"] // candidate.parameters["tile_state"][1]
-            partials = slices if variant == "whole_head_sm90_direct128" else slices * candidate.parameters["num_warps"]
-            workspace("partial_ss", DType.FLOAT32, (heads, partials), 128)
-            workspace("head_arrival_counter", DType.INT32, (heads,), 128, lifetime="persistent_zeroed")
 
 
 __all__ = ["attach_workspace_requirements"]

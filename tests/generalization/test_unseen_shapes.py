@@ -7,6 +7,7 @@ import torch.nn.functional as torch_f
 
 from flagmega import ir
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.importer.models.qwen_image_21 import sequence_attention
 from flagmega.ir.schemas.shape_bucket import DECLARATION_SCHEMA_V2
 from flagmega.passes import refine_shape_bucket
 
@@ -47,7 +48,7 @@ def _decoder_module(hidden, intermediate):
                 name: self.input(name, ir.tensor_type("bfloat16", shape), id=name) for name, shape in inputs.items()
             }
 
-            attention = ir.F.nn.sequence_attention(nodes["query"], nodes["key"], nodes["value"],
+            attention = sequence_attention(nodes["query"], nodes["key"], nodes["value"],
                                                    causal=True, name="attention")
             attention_rows = ir.F.tensors.reshape(attention, (tokens, hidden), name="attention_rows")
             mlp_input = ir.F.math.add(nodes["residual"], attention_rows, name="mlp_input")
@@ -71,9 +72,12 @@ def _decoder_module(hidden, intermediate):
 def _reference(inputs):
     query, key, value = (inputs[name].transpose(0, 1)[None] for name in ("query", "key", "value"))
     group = query.size(1) // key.size(1)
-    attention = torch_f.scaled_dot_product_attention(
-        query, key.repeat_interleave(group, dim=1), value.repeat_interleave(group, dim=1), is_causal=True,
-    )[0].transpose(0, 1).contiguous()
+    key = key.repeat_interleave(group, dim=1).float()
+    value = value.repeat_interleave(group, dim=1).float()
+    logits = (query.float() @ key.transpose(-2, -1)) * HEAD_DIM ** -0.5
+    mask = torch.ones_like(logits, dtype=torch.bool).triu(1)
+    attention = (logits.masked_fill(mask, -torch.inf).softmax(-1) @ value)
+    attention = attention[0].transpose(0, 1).bfloat16().contiguous()
     rows = inputs["residual"] + attention.flatten(1)
     gate = torch_f.silu(torch_f.linear(rows, inputs["gate_weight"]))
     up = torch_f.linear(rows, inputs["up_weight"])

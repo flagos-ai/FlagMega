@@ -256,7 +256,7 @@ def test_gdn_recurrent_provider_returns_materialized_value_head_split():
         fm.tensor_type("bfloat16", [128]),
     )
     output = fm.TupleType((fm.tensor_type("bfloat16", [1, 6144]), state))
-    module, call = _provider_module("nn.gdn_recurrent_core", inputs, output)
+    module, call = _provider_module("nn.gated_delta_net", inputs, output)
 
     candidates = GdnRecurrentCandidateProvider().get_candidates(
         DistributedCandidateContext(module, call, placement, tuple((value, ) for value in inputs)))

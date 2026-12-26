@@ -17,33 +17,23 @@ def sm120_catalog(base, capability):
         SM120_MMA,
         SM120_WARP_FMA,
     )
-    from flagmega.codegen.triton.candidates.norm.platforms.nvidia.sm120.norm_q8 import IMPLEMENTATIONS as NORM_Q8
-    from flagmega.codegen.triton.candidates.recurrent.gdn_head_cta import SM120_IMPLEMENTATION as GDN_HEAD_CTA
-    from flagmega.codegen.triton.candidates.recurrent.ple import SM120_PLE_PREFILL
     from flagmega.codegen.triton.catalogs.quantized.block_fp8 import SM120_HC8_MMA, SM120_Q6_K_MMA
     from flagmega.codegen.triton.catalogs.recurrent.gdn import gdn_sm120_implementations
     from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection import implementations as projections
-    from flagmega.codegen.triton.families.static_tensor import sm120_implementations
     from flagmega.codegen.triton.implementation import TritonImplementation
     from flagmega.codegen.triton.renderers.moe.routed import implementations
     from flagmega.codegen.triton.renderers.sampling.platforms.nvidia.sm120.greedy_sample import (
         IMPLEMENTATION as GREEDY_SAMPLE,
     )
 
-    image = sm120_implementations()
     bounded = tuple(bound_transfer_pipeline_to_shared_memory(value, capability)
-        for value in (*base.implementations, *implementations(), SM120_IMPLEMENTATION, GDN_HEAD_CTA))
+        for value in (*base.implementations, *implementations(), SM120_IMPLEMENTATION))
     bounded = tuple(
         replace(value, parameters={**value.parameters, "elements_per_program": 1024})
         if value.id == "tir.embedding.decode" else
         replace(value, parameters={**value.parameters, "shared_memory_bytes": capability.max_shared_memory_bytes})
         if value.family == "dsa_paged_attention" and value.variant == "gqa_split_kv" else value
         for value in bounded
-    )
-    prefill_inject = TritonImplementation(
-        "tir.hyper_inject.sm120_prefill", "hyper_inject", "local",
-        {"elements_per_program": 1024}, {"batched_streams": True},
-        facts={"required_codegen_backend": "triton"},
     )
     int8_projection = TritonImplementation(
         "tir.block_fp8.sm120_int8", "block_fp8", "simt",
@@ -59,14 +49,7 @@ def sm120_catalog(base, capability):
         {"weight_storage": "nvfp4"}, facts={"required_codegen_backend": "triton"},
     )
     bounded += (int8_projection, int8_reuse, nvfp4_projection,
-                SM120_HC8_MMA, SM120_MMA, SM120_WARP_FMA, prefill_inject, *SM120_PLE_PREFILL)
-    flash_attention = TritonImplementation(
-        "tir.sequence_attention.sm120_flash", "sequence_attention", "sm120_flash",
-        {"num_warps": 4, "block_m": 64, "num_stages": 1,
-         "mma_warps_m": 4, "mma_warps_n": 1, "flash_sm120": True},
-        {"indexing": "local", "flash_sm120": True},
-        facts={"compact_tensor_tasks": True, "flash_sm120": True, "use_default_ptxas_occupancy": True},
-    )
+                SM120_HC8_MMA, SM120_MMA, SM120_WARP_FMA)
     gdn = tuple(gdn_sm120_implementations())
     prefill = tuple(
         TritonImplementation(
@@ -77,10 +60,6 @@ def sm120_catalog(base, capability):
         )
         for family, operation, variant, warps, parameters in (
             ("gdn_convolution", "nn.gdn_convolution", "sm120_prefill", 4, {"tile_channels": 64}),
-            ("gdn_recurrent", "nn.gdn_recurrent_core", "sm120_chunked_wy", 4,
-             {"tile_state": (128, 32), "num_stages": 1}),
-            ("gdn_recurrent", "nn.gdn_recurrent_core", "sm120_token_scan", 8,
-             {"tile_state": (128, 128), "num_stages": 1}),
             ("rotary_embedding", "nn.rotary_embedding", "sm120_prefill", 4, {"elements_per_program": 128}),
             ("rms_norm_rope", "nn.rms_norm_rope", "sm120_prefill", 4, {}),
             ("update_paged_attention_kv_cache", "nn.update_paged_attention_kv_cache", "sm120_prefill", 4,
@@ -89,21 +68,16 @@ def sm120_catalog(base, capability):
              {"elements_per_program": 256}),
             ("qsa_indexer", "nn.qsa_indexer", "sm120_prefill", 8, {"groups_per_tile": 2}),
             ("dsa_paged_attention", "nn.dsa_paged_attention_gated", "sm120_paged_flash", 8, {"num_stages": 1}),
-            ("hc_pre_collapse", "nn.hc8_up_collapse", "sm120_hc8_up_collapse", 4, {"tile_m": 64, "tile_n": 64}),
         )
     )
     return replace(
         base, name="nvidia-sm120", _cost_model_preferences=None,
         preferences={
             **base.preferences,
-            **{impl.family: (impl.id, f"tir.{impl.family}.local") for impl in image},
             "gdn_convolution": (gdn[0].id, *base.preferences["gdn_convolution"]),
-            "gdn_recurrent": (*(impl.id for impl in gdn[1:]), *base.preferences["gdn_recurrent"]),
             "greedy_sample": (GREEDY_SAMPLE.id, *base.preferences["greedy_sample"]),
-            "sequence_attention": (flash_attention.id, "tir.sequence_attention.sm120_chunked",
-                                   "tir.sequence_attention.local"),
         },
-        implementations=(*bounded, *projections(), *image,
+        implementations=(*bounded, *projections(),
                          *gdn, SM120_GQA_DECODE_IMPLEMENTATION, SM120_GQA_DECODE_MULTIROW_IMPLEMENTATION,
-                         GREEDY_SAMPLE, *NORM_Q8, flash_attention, SM120_Q6_K_MMA, *prefill),
+                         GREEDY_SAMPLE, SM120_Q6_K_MMA, *prefill),
     )

@@ -88,18 +88,9 @@ COUNTER_SLOT_ARGUMENT = "_flagmega_counters"
 
 @cache
 def _family_sources() -> dict[str, str]:
-    from flagmega.codegen.triton.families import (
-        attention,
-        conv1d,
-        distributed,
-        elementwise,
-        kv_cache,
-        matmul,
-        norm,
-        recurrent,
-    )
+    from flagmega.codegen.triton.families import attention, distributed, elementwise, kv_cache, matmul
 
-    families = (attention, conv1d, distributed, elementwise, kv_cache, matmul, norm, recurrent)
+    families = (attention,  distributed, elementwise, kv_cache, matmul)
     return {path: recipe.source() for family in families
             for path, recipe in family.template_recipes().items()}
 

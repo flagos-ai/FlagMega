@@ -33,16 +33,7 @@ _TRANSPARENT_ADAPTERS = frozenset({
 def _is_rms_consumer(node: Node, input_id: str) -> bool:
     if node.attrs.get("compute_profile", "default") != "default":
         return False
-    return (
-        node.op == "nn.rms_norm"
-        and node.inputs
-        and node.inputs[0] == input_id
-    ) or (
-        node.op == "nn.norm_apply"
-        and len(node.inputs) == 4
-        and node.inputs[0] == input_id
-        and not bool(node.attrs["use_mean"])
-    )
+    return node.op == "nn.rms_norm" and bool(node.inputs) and node.inputs[0] == input_id
 
 
 def _is_add(node: Node) -> bool:

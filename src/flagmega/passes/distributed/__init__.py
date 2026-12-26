@@ -29,12 +29,6 @@ from flagmega.passes.distributed.providers.attention import (
     QKVRoPEWithCacheCandidateProvider,
 )
 from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
-from flagmega.passes.distributed.providers.norm import (
-    BindNormStatsCandidateProvider,
-    GatedNormApplyCandidateProvider,
-    NormApplyCandidateProvider,
-    NormStatsCandidateProvider,
-)
 from flagmega.passes.distributed.search.candidates import (
     DistributedCandidate,
     DistributedCandidateContext,
@@ -56,7 +50,6 @@ from flagmega.passes.distributed.search.search import (
 
 __all__ = [
     "AutoDistributedPass",
-    "BindNormStatsCandidateProvider",
     "CandidateBucket",
     "CanonicalStorageReshardRealizationPolicy",
     "ReshardSite",
@@ -70,9 +63,6 @@ __all__ = [
     "DistributedOperationCostModel",
     "TypeInferenceCandidateProvider",
     "FttDistributionPolicy",
-    "GatedNormApplyCandidateProvider",
-    "NormApplyCandidateProvider",
-    "NormStatsCandidateProvider",
     "DistributedReshardPlan",
     "DistributedReshardPlanner",
     "DistributedReshardCostModel",

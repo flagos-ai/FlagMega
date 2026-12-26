@@ -26,7 +26,6 @@ from flagmega.codegen.triton.renderers.common import (
     _unflattened_coordinates,
 )
 from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
-from flagmega.codegen.triton.synthesizer import TemplateRecipe, native_call_recipe
 from flagmega.errors import CodegenError
 from flagmega.ir import Node
 
@@ -182,77 +181,4 @@ def _rms_norm_call(raw) -> dict[str, object]:
             name="RMSNorm block_size",
         ),
         "output_type": _triton_dtype(str(result_abi["scalar_dtype"])),
-    }
-
-
-def sm120_norm_call(raw):
-    from math import isfinite
-
-    from flagmega.codegen.triton.families.platforms.nvidia.sm120.norm_layout import (
-        activation_types,
-        scale_types,
-        stats_type,
-    )
-    from flagmega.codegen.triton.layout.native_views import _checked_native_views
-    from flagmega.ir import VectorType
-
-    params, attrs = raw["parameters"], raw["semantic_attrs"]
-    apply = raw["family"] == "norm_apply"
-    formal = "input"
-    shape = _static_shape(_buffer(raw, "inputs", formal)["abi"], "logical_shape")
-    width = params["hidden_size"]
-    if len(shape) != 2 or shape[0] < 1 or width <= 0 or width % 32:
-        raise CodegenError("SM120 norm kernels require positive static rows and complete K32 groups.")
-    warps, lanes = params["num_warps"], params["vec"]
-    if (warps not in (4, 8, 16, 32) or lanes not in (2, 4, 8) or params["tile"] != warps * 32 * lanes
-            or attrs["use_mean"] or attrs["axis"] not in (1, -1) or attrs.get("round_before_scale")):
-        raise CodegenError("SM120 fast norms require full-row RMS semantics and a valid tile.")
-    epsilon = attrs.get("epsilon")
-    if apply and (epsilon is None or not isfinite(epsilon) or epsilon <= 0):
-        raise CodegenError("SM120 norm apply requires finite positive epsilon.")
-
-    def view(group, name, layouts):
-        binding = _buffer(raw, group, name)
-        abi = binding["abi"]
-        for layout in layouts:
-            physical_shape = tuple(d.fixed_value for d in layout.shape)
-            dtype = layout.dtype.elem_type if isinstance(layout.dtype, VectorType) else layout.dtype
-            if physical_shape == _static_shape(abi, "logical_shape") and dtype.value == abi["scalar_dtype"]:
-                return binding, (layout.dtype, physical_shape)
-        raise CodegenError(f"SM120 norm kernel has an unsupported view for {name!r}.")
-
-    activations = activation_types(shape[0], width)
-    stats = (stats_type(shape[0]),)
-    if apply:
-        inputs = {"value": view("inputs", formal, activations), "stats": view("inputs", "stats", stats)}
-        inputs.update((name, view("inputs", name, scale_types(width))) for name in ("scale", "bias"))
-        outputs = {"bf16": view("outputs", "result", activations)}
-        aliases = (("bf16", "value"),)
-    else:
-        inputs = {"source": view("inputs", formal, activations)}
-        outputs = {"stats": view("outputs", "result", stats)}
-        aliases = ()
-    return {
-        **_checked_native_views(raw, {**inputs, **outputs}, writable=outputs, label="SM120 norm",
-                                alignment=1, exact_aliases=aliases, state_aliases=False),
-        "epsilon": epsilon,
-    }
-
-
-_FAST_OPERANDS = {
-    "norm_apply": ("value", "stats", "scale", "bias", "bf16", "parameters.hidden_size", "epsilon",
-                   "parameters.vec", "parameters.num_warps"),
-    "norm_stats": ("source", "stats", "parameters.hidden_size", "parameters.tile",
-                   "parameters.vec", "parameters.num_warps"),
-}
-def template_recipes() -> dict[str, TemplateRecipe]:
-    return {
-        f"kernels/norm/{family}/platforms/nvidia/sm120/{stem}.py.jinja": native_call_recipe(
-            family, variant, "nvidia.sm120.norm_q8", f"{family}_{function_suffix}", operands,
-            alias=f"_{family}{alias_suffix}",
-        )
-        for mapping, stem, variant, function_suffix, alias_suffix in (
-            (_FAST_OPERANDS, "fast", "sm120_fast", "sm120_fast", "_fast"),
-        )
-        for family, operands in mapping.items()
     }

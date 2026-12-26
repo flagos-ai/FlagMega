@@ -10,9 +10,6 @@ from __future__ import annotations
 
 from flagmega.passes.vectorize.rules.binary import VectorizeBinary
 from flagmega.passes.vectorize.rules.matmul import VectorizeMatMul
-from flagmega.passes.vectorize.rules.norm import VectorizeRMSNorm
-from flagmega.passes.vectorize.rules.norm_apply import VectorizeNormApply
-from flagmega.passes.vectorize.rules.norm_stats import VectorizeNormStats
 from flagmega.passes.vectorize.rules.propagation import propagation_rules
 from flagmega.passes.vectorize.rules.qkv_rope_with_cache import VectorizeQKVRoPEWithCache
 from flagmega.passes.vectorize.rules.unary import VectorizeUnary
@@ -46,9 +43,6 @@ class FttVectorizationPolicy:
             lane_bytes=self.lane_bytes,
             max_axes=self.max_axes,
         ))
-        registry.add(VectorizeRMSNorm(lane_bytes=self.lane_bytes))
-        registry.add(VectorizeNormStats(lane_bytes=self.lane_bytes))
-        registry.add(VectorizeNormApply(lane_bytes=self.lane_bytes))
         registry.add(VectorizeQKVRoPEWithCache())
         registry.add(VectorizeBinary(
             lane_bytes=self.lane_bytes,

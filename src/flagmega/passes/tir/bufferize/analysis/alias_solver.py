@@ -136,10 +136,6 @@ class AliasSolver(AliasReconciliation, ViewAliases):
             return None
         requested_space = self._temporary_memory_space(node)
         semantic_op = self._semantic_op(node)
-        if semantic_op == "nn.hyper_inject":
-            rows = logical_type(node.type).shape[0]
-            if rows.minimum is None or rows.minimum < 2:
-                return None
         for input_id in self._named_inplace_inputs(node, result_index):
             values = self.bindings.get(input_id, ())
             if last_use.get(input_id) == index and len(values) == 1:
@@ -150,13 +146,6 @@ class AliasSolver(AliasReconciliation, ViewAliases):
                 # dtype/shape specialization can overwrite this input. A
                 # fused output conversion must allocate its own representation.
                 if not _descriptor_matches_type(source, result_type):
-                    continue
-                if semantic_op in {"nn.hc_pre_norm", "nn.hyper_inject", "nn.ple_gated_short_conv"} and any(
-                    self.descriptors[other].mem_span.may_alias(source.mem_span)
-                    for value in self._cross_tile_alias_reads(node, semantic_op)
-                    for other in self.bindings.get(value, ())
-                ):
-                    # Other CTAs may still be reading these operands.
                     continue
                 if (node.id in output_leaf_ids or (result_index is not None
                                                    and f"{node.id}.{result_index}" in output_leaf_ids)) and any(
@@ -222,8 +211,6 @@ class AliasSolver(AliasReconciliation, ViewAliases):
 
     @staticmethod
     def _cross_tile_alias_reads(node, semantic_op):
-        if semantic_op == "nn.ple_gated_short_conv":
-            return node.inputs[:-1]
         return node.inputs[1:]
 
 

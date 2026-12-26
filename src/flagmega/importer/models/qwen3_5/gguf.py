@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from flagmega.errors import ImporterError
+from flagmega.importer.blocks.recurrent import gated_delta_net
 from flagmega.importer.core.checkpoint import checkpoint_from_path
 from flagmega.importer.core.source import attach_import_source_locations
 from flagmega.importer.models.qwen3_5.config import Qwen35MoeConfig
@@ -70,7 +71,7 @@ class _Graph(Module):
             for part in ('b', 'a')
             if infos['linear_attn.in_proj_' + part + '.weight'].quant_type is not None
         }
-        recurrent = F.nn.gated_delta_net_recurrent_core(
+        recurrent = gated_delta_net(
             updated, convolved, p('in_proj_z'), value, weights['linear_attn.in_proj_b.weight'],
             weights['linear_attn.in_proj_a.weight'], weights['linear_attn.A_log'],
             weights['linear_attn.dt_bias'], weights['linear_attn.norm.weight'], num_key_heads=c.num_key_heads,

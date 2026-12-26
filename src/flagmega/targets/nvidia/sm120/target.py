@@ -140,10 +140,7 @@ class NvidiaSm120Target(ConfiguredTarget):
         super().register_post_decompose_passes(registry)
 
         if self.fp32_residual_fusions:
-            registry.add("FormHyperInject", self.graph_rewrite("form-hyper-inject"))
             registry.add("FormDsaAttention", self.graph_rewrite("form-dsa-attention"))
-            registry.add("FormHcPre", self.graph_rewrite("form-hc-pre"))
-            registry.add("FuseSharedExpertAndInject", self.graph_rewrite("fuse-shared-expert-and-inject"))
 
     def form_dsa_attention(self, module):
         from flagmega.passes.graph.attention.form_dsa_attention import form_dsa_attention_blocks
@@ -151,64 +148,11 @@ class NvidiaSm120Target(ConfiguredTarget):
         return form_dsa_attention_blocks(module, batched_query=True) if self.fp32_residual_fusions else module
 
     def prepare_tir_lowering(self, module):
-        if module.metadata.get("sm120_bf16_residual_rounding") and not self.symbolic_prefill:
-            from flagmega.ir import verify_module
-
-            module = verify_module(replace(module, nodes=tuple(
-                replace(node, attrs={**node.attrs, "round_output_bf16": True})
-                if (node.op == "nn.hyper_inject" or node.op == "nn.gated_residual_inject"
-                    and module.node_map[node.inputs[0]].op != "builtin.none") else node
-                for node in module.nodes)))
         if module.metadata.get("sm120_nvfp4_overlap_gather"):
             from flagmega.passes.graph.moe.plan_expert_gather import schedule_expert_gather
 
             module = schedule_expert_gather(module)
-        if self.symbolic_prefill and not self.transactional_verify:
-            from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import (
-                schedule_routed_experts_before_shared,
-            )
-
-            module = schedule_routed_experts_before_shared(module)
         return module
-
-    def fuse_shared_expert_and_inject(self, module):
-        from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
-
-        if not self.fp32_residual_fusions:
-            return module
-        module = fuse_shared_expert_and_inject(
-            module, grouped_parts=True, fuse_routes=bool(module.metadata.get("sm120_decode_tuning")),
-        )
-        if self.transactional_verify and self.codegen_backend == "triton":
-            module = replace(module, metadata={**module.metadata, "compact_shared_expert_overlap": True})
-        if (self.symbolic_prefill and not self.transactional_verify
-                and module.metadata.get("sm120_prefill_bf16_streams")):
-            from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import narrow_shared_expert_output
-            from flagmega.passes.graph.residual.rewrite_prefill_projections import narrow_prefill_mixed
-            from flagmega.passes.graph.residual.rewrite_prefill_streams import (
-                fuse_prefill_expert_norm,
-                narrow_prefill_streams,
-                stripe_prefill_ple_keys,
-            )
-
-            # Keep the shared projection's BF16 boundary before the fusion
-            # removes the standalone residual epilogue that identifies it.
-            module = narrow_shared_expert_output(narrow_prefill_streams(module))
-            token_range = module.metadata.get("shape_bucket_binding", {}).get("ranges", {}).get("tokens")
-            wide_prefill = token_range is not None and token_range[1] >= 16384
-            fused = fuse_prefill_expert_norm(module, combine_in_norm=wide_prefill)
-            if fused is not module:
-                fused = replace(fused, metadata={**fused.metadata, "sm120_prefill_expert_norm_fused": True})
-            module = stripe_prefill_ple_keys(fused)
-            if wide_prefill:
-                module = narrow_prefill_mixed(module)
-        if self.symbolic_prefill and not self.transactional_verify and "dflash_tap_layers" in module.metadata:
-            from flagmega.ir.schemas.states.speculative_verify import MAX_SPECULATIVE_TAP_WINDOW
-            from flagmega.passes.graph.residual.rewrite_prefill_streams import bound_prefill_taps
-
-            module = bound_prefill_taps(module, MAX_SPECULATIVE_TAP_WINDOW)
-        return module
-
 
     def prepare_pre_vectorize(self, module):
         module = replace(module, nodes=tuple(
@@ -217,15 +161,6 @@ class NvidiaSm120Target(ConfiguredTarget):
             and node.metadata.get("kernel_program_kind") is None else node
             for node in module.nodes
         ))
-        if self.codegen_backend == "triton":
-            from flagmega.targets.nvidia.sm120.passes.prepare_int8_projection_weights import prepare_int8_weights
-
-            module = prepare_int8_weights(module)
-        if (self.codegen_backend == "triton"
-                and any(node.op in {"nn.causal_conv_frame", "nn.row_normalize"} for node in module.nodes)):
-            from flagmega.passes.graph.tensor.prepare_image_primitives import prepare_image_primitives
-
-            return prepare_image_primitives(module)
         return module
 
     def prefer_scalar_vectorization(self, node, module):

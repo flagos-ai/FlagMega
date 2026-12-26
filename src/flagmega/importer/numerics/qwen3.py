@@ -68,13 +68,9 @@ def apply_qwen3_vllm_profile(module):
     def norm(source, inputs, *, wide_output):
         value, weight = inputs
         value = cast(value, DType.FLOAT32, source.id + ".wide_input")
-        stats = emit("nn.norm_stats", source.id + ".stats", (value,), {"axis": -1, "use_mean": False})
-        bias = emit("builtin.splat_const", source.id + ".zero", (), {"result_type": weight.type, "value": 0.0})
-        if source.attrs["weight_bias"] != 0:
-            raise IRSchemaError("Pinned Qwen3 normalization requires weight_bias=0")
-        result = emit("nn.norm_apply", source.id if wide_output else source.id + ".wide",
-                      (value, stats, weight, bias), {"axis": -1, "epsilon": source.attrs["epsilon"],
-                                                   "use_mean": False, "round_before_scale": False})
+        weight = cast(weight, DType.FLOAT32, source.id + ".wide_weight")
+        result = emit("nn.rms_norm", source.id if wide_output else source.id + ".wide", (value, weight),
+                      {"epsilon": source.attrs["epsilon"], "weight_bias": source.attrs["weight_bias"]})
         return result if wide_output else cast(result, DType.BFLOAT16, source.id)
 
     # Importer nodes are topological. Keep function identities and per-layer

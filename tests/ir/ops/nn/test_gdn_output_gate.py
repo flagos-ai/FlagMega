@@ -8,7 +8,7 @@ import torch
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from tests.codegen.triton.kernels.gdn_recurrent.recurrent_helpers import recurrent_case, recurrent_module
+from tests.ir.ops.nn.recurrent_fixture import recurrent_case, recurrent_module
 
 
 def _sigmoid_reference(values, attrs):

@@ -393,7 +393,7 @@ def test_wave2_import_stages_embedding_and_packs_projections(modelopt_checkpoint
     assert {node.type.dtype for node in packed} == {DType.BFLOAT16, DType.FLOAT32}
     assert all(graph.node_map[node.inputs[1]].type.dtype == DType.UINT8 for node in packed)
     assert all(node.attrs["activation_quantization"] == "none" for node in packed)
-    recurrent = [node for node in graph.nodes if node.op == "nn.gdn_recurrent_core"]
+    recurrent = [node for node in graph.nodes if node.op == "nn.gated_delta_net"]
     assert recurrent
     for node in recurrent:
         assert node.attrs["preprojected_gates"] is True

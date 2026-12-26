@@ -12,7 +12,7 @@ from flagmega.abi.package.runtime_binding import (
     DEVICE_CONTEXT_MODE,
     runtime_dimension_arguments,
 )
-from flagmega.codegen.triton.candidates.norm.platforms.nvidia.sm120.norm_q8 import native_norm_entry
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.native_phases import native_norm_entry
 from flagmega.codegen.triton.layout.physical_access import emit_triton_scalar_type
 from flagmega.codegen.triton.programs.kernel_programs import _describe_program_partition, _entry_item_id
 from flagmega.errors import CodegenError

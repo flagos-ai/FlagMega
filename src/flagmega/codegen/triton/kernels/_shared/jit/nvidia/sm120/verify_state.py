@@ -14,11 +14,8 @@ import triton.language as tl
 from triton.experimental.tle.language import gpu
 from triton.language.extra.cuda import libdevice
 
-from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm90.gdn_whole_head_phased import (
-    _sm90_load4,
-)
 from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_recurrent import _conv_history as _conv_history
-from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_recurrent import _load_scan4 as _load_scan4
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_recurrent import _load_state_quad
 from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_recurrent import (
     _pending_gdn_marker as _pending_gdn_marker,
 )
@@ -29,7 +26,6 @@ from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_recurrent i
     _store_committed_state as _store_committed_state,
 )
 from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_recurrent import _verify_conv as _verify_conv
-from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_recurrent import _verify_scan as _verify_scan
 
 
 @triton.jit
@@ -191,42 +187,6 @@ def _verify_kv(
         _index_pool(index_cache, index_table, norm, raw, saved, layer, base, tokens, STRIDES[2][1],
                     ROTARY_HALF, THETA, EPS, inv_freq=inv_freq)
 
-@triton.jit
-def _verify_ple(
-    history, normalized, weight, out, trace, residual0, residual1,
-    HAS_RESIDUAL0: tl.constexpr, HAS_RESIDUAL1: tl.constexpr, TAP_MAJOR: tl.constexpr, tokens=8,
-    RING_ROWS: tl.constexpr = 0,
-):
-    task = tl.program_id(0)
-    row = task // 32
-    if row >= tokens:
-        return
-    channel = (task % 32) * 256 + tl.arange(0, 256)
-    total = tl.zeros((256,), tl.float32)
-    for tap in tl.static_range(4):
-        source = row + tap * 3
-        old = tl.load(history + source * 8192 + channel, source < 9, 0.0)
-        current = tl.load(normalized + (source - 9) * 8192 + channel, source >= 9, 0.0)
-        sample = tl.where(source < 9, old, current).to(tl.float32)
-        offset = tap * 8192 + channel if TAP_MAJOR else channel * 4 + tap
-        coeff = tl.load(weight + offset).to(tl.float32)
-        total = tl.fma(sample, coeff, total)
-    rounded = total.to(normalized.dtype.element_ty).to(tl.float32)
-    activated = rounded / (1.0 + libdevice.exp(-rounded))
-    offset = row * 8192 + channel
-    if HAS_RESIDUAL0:
-        activated = tl.load(residual0 + offset).to(tl.float32) + activated.to(out.dtype.element_ty).to(tl.float32)
-    if HAS_RESIDUAL1:
-        activated = tl.load(residual1 + offset).to(tl.float32) + activated.to(out.dtype.element_ty).to(tl.float32)
-    tl.store(out + offset, activated)
-    if RING_ROWS:
-        # Host verification commits a prefix of at most eight rows, while
-        # prefill commits the whole chunk. Only the final history window can
-        # survive a full commit. Avoid competing stores to the same ring slot.
-        if row + RING_ROWS >= tokens:
-            tl.store(trace + (row % RING_ROWS) * 8192 + channel, tl.load(normalized + offset))
-    else:
-        tl.store(trace + offset, tl.load(normalized + offset))
 
 @triton.jit
 def _commit_scan(state, trace_k, trace_delta, trace_decay, pid, keep, TRACE_TOKENS: tl.constexpr):
@@ -234,7 +194,7 @@ def _commit_scan(state, trace_k, trace_delta, trace_decay, pid, keep, TRACE_TOKE
     row = gpu.set_layout(tl.arange(0, 128), gpu.SlicedEncoding(1, layout))
     col = gpu.set_layout(tl.arange(0, 32), gpu.SlicedEncoding(0, layout)) * 4
     ptr = state + pid * 16384 + row[:, None] * 128 + col[None, :]
-    s0, s1, s2, s3 = _sm90_load4(ptr, ".cg")
+    s0, s1, s2, s3 = _load_state_quad(ptr)
     first = pid // 32 * TRACE_TOKENS * 32 + pid % 32
     s0, s1, s2, s3 = _replay_rank_one(
         s0, s1, s2, s3, trace_k, trace_delta, trace_decay, row, col, first, keep,
@@ -336,16 +296,6 @@ def gdn_verify_conv_m8(history, raw, weight, out, trace, *, first_layer=0,
         raw.shape[1], trace.tokens, num_warps=4,
     )
 
-def gdn_verify_scan_m8(state, qkv, z, beta, decay_gate, a_log, dt_bias, norm, out, trace, *,
-                       first_layer=0, tiled_value_heads=False, qk_epsilon=1e-6, epsilon=1e-6, lazy_gdn=False):
-    """Emit recurrent outputs and FP32 replay operands for eight tokens per layer."""
-    count = _layers(qkv, first_layer, 30)
-    strides = tuple(_row_strides(x) for x in (qkv, z, beta, decay_gate, out))
-    return _verify_scan[(32, count)](
-        state, qkv, z, beta, decay_gate, a_log, dt_bias, norm, out, trace.gdn_trace_k, trace.gdn_trace_delta,
-        trace.gdn_trace_decay, first_layer, strides, 8, tiled_value_heads, qk_epsilon, epsilon,
-        tokens=qkv.shape[1], TRACE_TOKENS=trace.tokens, LAZY_GDN=lazy_gdn, num_warps=8, num_stages=1,
-    )
 
 def qsa_verify_kv_update_m8(paged_cache, paged_lengths, paged_table, index_cache, index_lengths, index_table,
                             key, value, index_raw, norm, trace, *, first_layer=0,
@@ -365,12 +315,6 @@ def qsa_verify_kv_update_m8(paged_cache, paged_lengths, paged_table, index_cache
         first_layer, strides, rotary_half, theta, epsilon, tokens, trace.tokens, inv_freq, num_warps=4,
     )
 
-def ple_verify_conv_m8(history, normalized, weight, out, trace, *, residual0=None, residual1=None, tap_major=False):
-    """Compute the eight PLE outputs and save the normalized FP32 inputs."""
-    _verify_ple[(normalized.shape[0] * 32,)](
-        history, normalized, weight, out, trace.ple_trace, residual0, residual1,
-        residual0 is not None, residual1 is not None, tap_major, normalized.shape[0], num_warps=4,
-    )
 
 def verify_commit_fused_960cta(
     state, conv, ple, paged_lengths, index_cache, index_lengths, index_table, index_norm, trace, *,

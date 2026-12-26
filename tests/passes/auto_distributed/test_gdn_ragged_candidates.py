@@ -31,7 +31,7 @@ def context(family, mesh, physical):
                   fm.tensor_type('bfloat16', (48, 5120)), fm.tensor_type('float32', (48, )),
                   fm.tensor_type('float32', (48, )), fm.tensor_type('bfloat16', (128, )))
         output = fm.TupleType((inputs[2], state))
-        op = 'nn.gdn_recurrent_core'
+        op = 'nn.gated_delta_net'
         attrs = {'num_value_heads': 48, 'value_head_dim': 128}
         provider = GdnRecurrentCandidateProvider()
         reason = 'gdn-recurrent-head-sbp'

@@ -10,6 +10,7 @@ from flagmega.ir import (
     SBP,
     DistributedType,
     IRType,
+    RefType,
     TensorType,
     TupleType,
 )
@@ -55,6 +56,8 @@ class GdnConvolutionCandidateProvider(DistributedCandidateProviderBase):
         placement = context.placement
         logical_inputs = [module.node_map[value].type for value in node.inputs]
         replicated = _replicated(context, 0)
+        if not isinstance(logical_inputs[1], RefType) or "history" in dict(logical_inputs[1].fields):
+            return (_cost_candidate(context, replicated),)
         if len(logical_inputs) == 4 or (is_ragged_gdn_type(logical_inputs[1]) and (
             module.metadata.get("pinned_readonly")
             or not is_singleton_ragged_gdn(logical_inputs[1], tensor_of(logical_inputs[0]).shape[0])
@@ -120,7 +123,7 @@ class GdnConvolutionCandidateProvider(DistributedCandidateProviderBase):
 
 
 class GdnRecurrentCandidateProvider(DistributedCandidateProviderBase):
-    op_names = frozenset({"nn.gdn_recurrent_core"})
+    op_names = frozenset({"nn.gated_delta_net"})
     allows_partial_inputs = True
     is_exhaustive = True
 
@@ -131,6 +134,8 @@ class GdnRecurrentCandidateProvider(DistributedCandidateProviderBase):
         placement = context.placement
         logical_inputs = [module.node_map[value].type for value in node.inputs]
         replicated = _replicated(context, 0)
+        if node.attrs.get("variant") == "kda":
+            return (_cost_candidate(context, replicated),)
         if len(logical_inputs) == 10 or (is_ragged_gdn_type(logical_inputs[0]) and (
             module.metadata.get("pinned_readonly")
             or not is_singleton_ragged_gdn(logical_inputs[0], tensor_of(logical_inputs[1]).shape[0])

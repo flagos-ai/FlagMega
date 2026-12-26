@@ -20,8 +20,6 @@ from flagmega.codegen.triton.catalogs.portable import (
     portable_attention_preferences,
     portable_axis_reduction_implementations,
     portable_gather_implementations,
-    portable_kda_implementations,
-    portable_mhc_implementations,
     portable_router_elementwise_implementations,
     portable_sparse_experts_implementations,
     portable_staged_routing_implementations,
@@ -34,17 +32,7 @@ from flagmega.codegen.triton.catalogs.quantized.partitioned_block_scaled_linear 
     partitioned_block_scaled_linear_implementations,
 )
 from flagmega.codegen.triton.catalogs.quantized.tile import tile_implementations as quantized_tile_implementations
-from flagmega.codegen.triton.catalogs.recurrent.gdn import (
-    gdn_large_key_implementations,
-    gdn_scalar_head_gate_implementations,
-    gdn_state_pipeline_implementations,
-)
-from flagmega.codegen.triton.catalogs.recurrent.kda_input_projection import kda_input_projection_implementations
-from flagmega.codegen.triton.catalogs.recurrent.portable import portable_ple_convolution_implementations
 from flagmega.codegen.triton.catalogs.recurrent.tile import tile_implementations as recurrent_tile_implementations
-from flagmega.codegen.triton.catalogs.residual.mhc import mhc_contiguous_tf32_implementations
-from flagmega.codegen.triton.catalogs.residual.portable import portable_hc_gate_scale_implementations
-from flagmega.codegen.triton.catalogs.residual.tile import tile_implementations as residual_tile_implementations
 from flagmega.codegen.triton.catalogs.sampling.tile import tile_implementations as sampling_tile_implementations
 from flagmega.codegen.triton.catalogs.specification import (
     PLATFORM_TEMPLATED_FP8_MMA,
@@ -54,14 +42,12 @@ from flagmega.codegen.triton.catalogs.specification import (
 from flagmega.codegen.triton.families.distributed import tile_implementations as distributed_tile_implementations
 from flagmega.codegen.triton.families.elementwise import tile_implementations as elementwise_tile_implementations
 from flagmega.codegen.triton.families.embedding import tile_implementations as embedding_tile_implementations
-from flagmega.codegen.triton.families.static_tensor import implementations as static_tensor_implementations
 from flagmega.codegen.triton.implementation import (
     TritonImplementation as TritonImplementation,
 )
 from flagmega.codegen.triton.implementation import (
     TritonImplementationModel,
 )
-from flagmega.codegen.triton.renderers.recurrent.delta_rule_variants import delta_rule_implementations
 
 
 def portable_triton_implementation_model() -> TritonImplementationModel:
@@ -70,22 +56,13 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
     ragged = tuple(
         TritonImplementation(f"tir.{family}.local", family, "local", facts={"required_codegen_backend": "triton"})
         for family in ("rotary_positions", "ragged_kv_update", "ragged_paged_attention",
-                       "ragged_gdn_convolution", "ragged_gdn_recurrent", "gather_rows")
+                       "ragged_gdn_convolution", "gated_delta_net", "depthwise_state_convolution", "gather_rows")
     )
     implementations = (
         *ragged,
-        *gdn_state_pipeline_implementations(),
-        *gdn_large_key_implementations(),
-        *gdn_scalar_head_gate_implementations(),
-        *delta_rule_implementations(),
         *portable_tensor_transform_implementations(),
-        *static_tensor_implementations(),
         *portable_gather_implementations(),
-        *portable_kda_implementations(),
-        *portable_mhc_implementations(),
-        *mhc_contiguous_tf32_implementations(),
         *mla_projection_implementations(),
-        *kda_input_projection_implementations(),
         *partitioned_linear_implementations(),
         *partitioned_block_scaled_linear_implementations(),
         *portable_staged_routing_implementations(),
@@ -94,13 +71,10 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         *portable_axis_reduction_implementations(),
         *portable_router_elementwise_implementations(),
         *portable_quantized_moe_decode_implementations(),
-        *portable_ple_convolution_implementations(),
-        *portable_hc_gate_scale_implementations(),
         *portable_attention_implementations(),
         *elementwise_tile_implementations(),
         *embedding_tile_implementations(),
         *gated_block_implementations(),
-        *residual_tile_implementations(),
         *quantized_tile_implementations(),
         *sampling_tile_implementations(),
         *norm_tile_implementations(),
@@ -133,7 +107,7 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
     implementations += dense_lhs_staging_implementations(next(
         value for value in implementations if value.id == "tir.dense_matmul.packed_tensor_descriptor_smem_pipeline_gemv"
     ))
-    implementations = (*implementations, *(
+    implementations += tuple(
         _implementation(
             f"tir.dense_matmul_glu.split_n_gemv_tn{tile}_bk{block}_w{warps}",
             "dense_matmul_glu", "split_n_gemv",
@@ -143,7 +117,7 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
             facts={"portable_triton": True, "internal_grid_barriers": 0},
         )
         for tile in (4, 8) for block in (256, 512) for warps in (4, 8)
-    ))
+    )
     explicit_variants = {
         "tir.dense_matmul.tensor_descriptor_gemv",
         "tir.dense_matmul.tensor_descriptor_smem_pipeline_aux_gemv",
@@ -153,20 +127,12 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
     implementations = tuple(
         replace(impl, facts={**impl.facts, "explicit_only": True})
         if (impl.id in explicit_variants or "lhs8192" in impl.id
-            or (impl.family == "qkv_parallel_linear" and ("_n_tiled" in impl.id or "_direct_" in impl.id))
-            or impl.id.startswith("tir.gdn_recurrent.state_smem_pipeline"))
+            or (impl.family == "qkv_parallel_linear" and ("_n_tiled" in impl.id or "_direct_" in impl.id)))
         else impl for impl in implementations
     )
     preferences = {
         "mla_projection": ("tir.mla_projection.mma",),
-        "delta_rule_gates": ("tir.delta_rule_gates.local",),
         "l2_normalization": ("tir.l2_normalization.local",),
-        "delta_rule_coefficients": ("tir.delta_rule_coefficients.blockwise",),
-        "delta_rule_log_prefix": ("tir.delta_rule_log_prefix.grouped",),
-        "delta_rule_block_update": ("tir.delta_rule_block_update.blockwise",),
-        "delta_rule_chunk_transfer": ("tir.delta_rule_chunk_transfer.blockwise",),
-        "delta_rule_chunk_fixup": ("tir.delta_rule_chunk_fixup.ordered",),
-        "delta_rule_chunked_block_update": ("tir.delta_rule_chunked_block_update.blockwise",),
         **portable_attention_preferences(),
         "block_fp8": ("tir.block_fp8.mma", "tir.block_fp8.gguf_simt", "tir.block_fp8.simt"),
         "interleaved_projection": ("tir.interleaved_projection.simt",),
@@ -174,20 +140,7 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         "quantized_moe_decode": ("tir.quantized_moe_decode.gemv",),
         "greedy_sample": ("tir.greedy_sample.distributed_argmax",),
         "rms_norm": ("tir.rms_norm.local",),
-        "norm_stats": (
-            "tir.norm_stats.local",
-        ),
-        "norm_apply": (
-            "tir.norm_apply.local",
-        ),
-        "gated_norm_apply": (
-            "tir.gated_norm_apply.local",
-        ),
         "gdn_convolution": ("tir.gdn_convolution.persistent",),
-        "ple_convolution": ("tir.ple_convolution.persistent",),
-        "hc_gate_scale": ("tir.hc_gate_scale.local",),
-        "gdn_recurrent": ("tir.gdn_recurrent.persistent", "tir.gdn_recurrent.persistent_k256",
-                          "tir.gdn_recurrent.persistent_k512"),
         "distributed_boxing": (
             "tir.distributed_boxing.tensor_load",
             "tir.distributed_boxing.tensor_store",

@@ -125,22 +125,7 @@ def fuse_materialized_reduction_rounding(module):
         result, new_nodes = rounding
         if _scalarized_bf16(result.type) != narrow.type:
             continue
-        type_changed = result.type != narrow.type
-        if _propagate_rounded_reduction_result(
-            type_changed,
-            narrow,
-            exports,
-            users,
-            result,
-            nodes,
-            changed,
-            replacements,
-            new_nodes,
-            chain,
-            evidence,
-            reduction,
-            partial,
-        ):
+        if result.type != narrow.type:
             continue
         replacements[narrow.id] = new_nodes
         changed.update(node.id for node in chain)
@@ -211,52 +196,3 @@ def _resolve_reduction_rounding_boxing(boxing, reduced, narrow):
     else:
         result, new_nodes = reduced, (reduced,)
     return result, new_nodes
-
-
-def _propagate_rounded_reduction_result(
-    type_changed,
-    narrow,
-    exports,
-    users,
-    result,
-    nodes,
-    changed,
-    replacements,
-    new_nodes,
-    chain,
-    evidence,
-    reduction,
-    partial,
-):
-    if type_changed:
-        if narrow.id in exports or not users[narrow.id]:
-            return True
-        if any(user.op != "nn.mhc_post" or user.inputs[0] != narrow.id
-               or user.inputs.count(narrow.id) != 1 for user in users[narrow.id]):
-            return True
-        # Validate the owning consumer's full inferred result contract.
-        for user in users[narrow.id]:
-            rebuilt = make_node(
-                user.op,
-                user.id,
-                tuple(result if value == narrow.id else nodes[value] for value in user.inputs),
-                dict(user.attrs),
-                dict(user.metadata),
-            )
-            if rebuilt.type != user.type or rebuilt.effect != user.effect:
-                break
-        else:
-            changed.update(user.id for user in users[narrow.id])
-            replacements[narrow.id] = new_nodes
-            changed.update(node.id for node in chain)
-            evidence.append(
-                {
-                    "narrow": narrow.id,
-                    "reduction": reduction.id,
-                    "partial_axes": partial.axes if partial else (),
-                    "packed_result": True,
-                    "owner_reduced_capacity": 1 if partial else None,
-                }
-            )
-        return True
-    return False

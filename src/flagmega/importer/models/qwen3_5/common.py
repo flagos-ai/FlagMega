@@ -17,8 +17,6 @@ from flagmega.ir import (
     DType,
     IRBuilder,
     IRModule,
-    TupleType,
-    effect,
     get_definition,
     tensor_type,
     verify_module,
@@ -200,59 +198,42 @@ class Qwen35Layer0Importer:
             (_ceil_div(config.hidden_size, config.weight_block_n), _ceil_div(config.value_dim, config.weight_block_k)),
             expected_dtype=(DType.BFLOAT16, DType.FLOAT32),
         )
-        gdn_type = TupleType((hidden_type, state_type))
-        gdn = builder.call(
-            "nn.gated_delta_net",
-            [
-                normalized,
-                state,
-                qkv_weight,
-                qkv_scale,
-                z_weight,
-                z_scale,
-                b_weight,
-                a_weight,
-                conv_weight,
-                a_log,
-                dt_bias,
-                gdn_norm_weight,
-                out_weight,
-                out_scale,
-            ],
-            gdn_type,
-            id="gated_delta_net",
-            effect=effect("read_write", "gated_delta_net_state"),
-            attrs={
-                "num_key_heads":
-                config.num_key_heads,
-                "num_value_heads":
-                config.num_value_heads,
-                "key_head_dim":
-                config.key_head_dim,
-                "value_head_dim":
-                config.value_head_dim,
-                "conv_kernel_size":
-                config.conv_kernel_size,
-                "epsilon":
-                config.epsilon,
-                "weight_block_n":
-                config.weight_block_n,
-                "weight_block_k":
-                config.weight_block_k,
-                **({
-                    "value_head_order": "tiled"
-                } if self.checkpoint.config.get("gguf", {}).get("value_head_order") == "tiled" else {}),
-                **encoding_attrs(
-                    qkv_weight_encoding=f"{self.layer_prefix}linear_attn.in_proj_qkv.weight",
-                    z_weight_encoding=f"{self.layer_prefix}linear_attn.in_proj_z.weight",
-                    output_weight_encoding=f"{self.layer_prefix}linear_attn.out_proj.weight",
-                    b_weight_encoding=f"{self.layer_prefix}linear_attn.in_proj_b.weight",
-                    a_weight_encoding=f"{self.layer_prefix}linear_attn.in_proj_a.weight",
-                ),
-            },
-        )
-        gdn_output = builder.call("builtin.get_item", [gdn], hidden_type, id="gdn_output", attrs={"index": 0})
-        updated_state = builder.call("builtin.get_item", [gdn], state_type, id="updated_state", attrs={"index": 1})
+        from flagmega.importer.blocks.recurrent import projected_gdn
+        from flagmega.ir.ops.registry import construction_scope
+
+        with construction_scope(builder):
+            gdn_output, updated_state = projected_gdn(
+                normalized, state, qkv_weight, qkv_scale, z_weight, z_scale, b_weight, a_weight,
+                conv_weight, a_log, dt_bias, gdn_norm_weight, out_weight, out_scale,
+                attrs={
+                    "num_key_heads":
+                    config.num_key_heads,
+                    "num_value_heads":
+                    config.num_value_heads,
+                    "key_head_dim":
+                    config.key_head_dim,
+                    "value_head_dim":
+                    config.value_head_dim,
+                    "conv_kernel_size":
+                    config.conv_kernel_size,
+                    "epsilon":
+                    config.epsilon,
+                    "weight_block_n":
+                    config.weight_block_n,
+                    "weight_block_k":
+                    config.weight_block_k,
+                    **({
+                        "value_head_order": "tiled"
+                    } if self.checkpoint.config.get("gguf", {}).get("value_head_order") == "tiled" else {}),
+                    **encoding_attrs(
+                        qkv_weight_encoding=f"{self.layer_prefix}linear_attn.in_proj_qkv.weight",
+                        z_weight_encoding=f"{self.layer_prefix}linear_attn.in_proj_z.weight",
+                        output_weight_encoding=f"{self.layer_prefix}linear_attn.out_proj.weight",
+                        b_weight_encoding=f"{self.layer_prefix}linear_attn.in_proj_b.weight",
+                        a_weight_encoding=f"{self.layer_prefix}linear_attn.in_proj_a.weight",
+                    ),
+                }, name="gated_delta_net",
+            )
         after_gdn = builder.call("math.add", [hidden, gdn_output], hidden_type, id="after_gdn")
 
         post_norm_weight = weight("post_attention_layernorm.weight", (config.hidden_size, ),

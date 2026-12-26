@@ -235,127 +235,6 @@ class _math:
 
 class _nn:
     @staticmethod
-    def bind_norm_stats(
-        input: Node,
-        stats: Node,
-        *,
-        axis: Any,
-        use_mean: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def block_scaled_fp4_matmul(
-        value: Node,
-        weight: Node,
-        block_scale: Node,
-        tensor_scale: Node,
-        *,
-        swizzled: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def causal_conv_frame(
-        value: Node,
-        weight: Node,
-        bias: Node,
-        *residual: Node,
-        weight_layout: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def delta_rule_block_update(
-        query: Node,
-        key: Node,
-        value: Node,
-        coefficients: Node,
-        log_prefix: Node,
-        state: Node,
-        *,
-        scale: Any = ...,
-        state_field: Any = ...,
-        state_layout: Any = ...,
-        state_vector_axes: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def delta_rule_chunk_fixup(
-        transfer: Node,
-        local_state: Node,
-        state: Node,
-        *,
-        state_field: Any = ...,
-        state_layout: Any = ...,
-        state_vector_axes: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def delta_rule_chunk_transfer(
-        key: Node,
-        value: Node,
-        coefficients: Node,
-        log_prefix: Node,
-        *,
-        matrix_kind: Any,
-        chunk_size: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def delta_rule_chunked_block_update(
-        query: Node,
-        key: Node,
-        value: Node,
-        coefficients: Node,
-        log_prefix: Node,
-        state: Node,
-        fixed_state: Node,
-        *,
-        scale: Any = ...,
-        state_field: Any = ...,
-        state_layout: Any = ...,
-        state_vector_axes: Any = ...,
-        chunk_size: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def delta_rule_coefficients(
-        key: Node,
-        beta: Node,
-        *,
-        block_size: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def delta_rule_gates(
-        a: Node,
-        b: Node,
-        a_log: Node,
-        dt_bias: Node,
-        *,
-        softplus_threshold: Any = ...,
-        alpha_exp_mode: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def delta_rule_log_prefix(
-        alpha: Node,
-        *,
-        block_size: Any = ...,
-        scan_group_size: Any = ...,
-        epsilon: Any = ...,
-        log2_mode: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def dense_matmul_glu(
         value: Node,
         gate_weight: Node,
@@ -467,55 +346,6 @@ class _nn:
     ) -> Node: ...
     @staticmethod
     def gated_delta_net(
-        value: Node,
-        state: Node,
-        qkv_weight: Node,
-        qkv_scale: Node,
-        z_weight: Node,
-        z_scale: Node,
-        b_weight: Node,
-        a_weight: Node,
-        conv_weight: Node,
-        a_log: Node,
-        dt_bias: Node,
-        norm_weight: Node,
-        output_weight: Node,
-        output_scale: Node,
-        *,
-        num_key_heads: Any,
-        num_value_heads: Any,
-        key_head_dim: Any,
-        value_head_dim: Any,
-        conv_kernel_size: Any,
-        epsilon: Any,
-        weight_block_n: Any,
-        weight_block_k: Any,
-        qkv_weight_encoding: Any = ...,
-        z_weight_encoding: Any = ...,
-        output_weight_encoding: Any = ...,
-        b_weight_encoding: Any = ...,
-        a_weight_encoding: Any = ...,
-        value_head_order: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def gated_delta_net_convolution(
-        qkv: Node,
-        state: Node,
-        conv_weight: Node,
-        state_out: Node | None = ...,
-        *,
-        conv_kernel_size: int,
-        round_products: bool = ...,
-        round_before_activation: bool = ...,
-        accumulation_order: str = ...,
-        token_states: Sequence[Node] = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def gated_delta_net_recurrent_core(
         state: Node,
         qkv: Node,
         z: Node,
@@ -527,6 +357,8 @@ class _nn:
         norm_weight: Node,
         state_out: Node | None = ...,
         *,
+        variant: Any = ...,
+        lower_bound: Any = ...,
         num_key_heads: Any,
         num_value_heads: Any,
         key_head_dim: Any,
@@ -552,56 +384,26 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def gated_delta_net_convolution(
+        qkv: Node,
+        state: Node,
+        conv_weight: Node,
+        state_out: Node | None = ...,
+        *,
+        conv_kernel_size: int,
+        dilation: int = ...,
+        round_products: bool = ...,
+        round_before_activation: bool = ...,
+        accumulation_order: str = ...,
+        token_states: Sequence[Node] = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def gated_delta_net_state_slice(
         state: Node,
         layer_id: Node,
         *,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def gated_norm_apply(
-        input: Node,
-        stats: Node,
-        scale: Node,
-        bias: Node,
-        gate: Node,
-        *,
-        axis: Any,
-        epsilon: Any,
-        use_mean: Any,
-        activation: Any = ...,
-        round_before_scale: Any = ...,
-        output_dtype: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def gated_residual_add(
-        residual_in: Node,
-        update: Node,
-        gate: Node,
-        *,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def gated_residual_inject(
-        streams: Node,
-        activation: Node,
-        gate_weight: Node,
-        shared_down: Node,
-        routed_out: Node,
-        inject_gate: Node,
-        *down_projection: Node,
-        down_activation_quantization: Any = ...,
-        inject_offset: Any = ...,
-        apply_inject_scale: Any = ...,
-        inject_pre_scale: Any = ...,
-        inject_post_scale: Any = ...,
-        gate_reduction: Any = ...,
-        round_output_bf16: Any = ...,
-        preweighted_parts: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -638,97 +440,6 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def hc8_pre_mix(
-        streams: Node,
-        residual: Node,
-        injection: Node,
-        norm_weight: Node,
-        down_weight: Node,
-        down_scale: Node,
-        up_weight: Node,
-        up_scale: Node,
-        *,
-        epsilon: Any,
-        weight_bias: Any = ...,
-        stream_scale: Any,
-        capture_tap: Any = ...,
-        round_residual_product: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def hc8_up_collapse(
-        norm_x: Node,
-        head: Node,
-        up_weight: Node,
-        up_scale: Node,
-        *reconstruction: Node,
-        hc_count: Any,
-        stream_scale: Any,
-        capture_tap: Any = ...,
-        tap_window: Any = ...,
-        output_dtype: Any = ...,
-        weight_bias: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def hc_gate_scale(
-        inject: Node,
-        value: Node,
-        *,
-        gate_multiplier: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def hc_pre_collapse(
-        norm_x: Node,
-        up: Node,
-        *,
-        hc_count: Any,
-        stream_scale: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def hc_pre_down_gate(
-        down: Node,
-        *,
-        up_rank: Any,
-        down_scale: Any = ...,
-        inject_in_scale: Any = ...,
-        inject_out_scale: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def hc_pre_norm(
-        streams: Node,
-        residual: Node,
-        norm_weight: Node,
-        *injection: Node,
-        hc_count: Any,
-        epsilon: Any,
-        weight_bias: Any = ...,
-        output_dtype: Any = ...,
-        round_residual_product: Any = ...,
-        round_output_bf16: Any = ...,
-        emit_inv_rms: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def hyper_inject(
-        streams: Node,
-        value: Node,
-        injection: Node,
-        *,
-        round_output_bf16: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def interleaved_projection(
         value: Node,
         weight: Node,
@@ -742,91 +453,6 @@ class _nn:
         output_lanes: Any = ...,
         activation_quantization: Any = ...,
         output_data_type: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def kda_convolution(
-        query: Node,
-        key: Node,
-        value: Node,
-        conv_state: Node,
-        conv_weight: Node,
-        *,
-        kernel_size: Any,
-        activation: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def kda_gated_recurrent_core(
-        query: Node,
-        key: Node,
-        value: Node,
-        gate: Node,
-        decay_rate: Node,
-        gate_bias: Node,
-        beta_logits: Node,
-        state: Node,
-        *,
-        lower_bound: Any,
-        epsilon: Any = ...,
-        l2norm_in_kernel: Any = ...,
-        query_scale: Any = ...,
-        output_lanes: Any = ...,
-        arithmetic: Any = ...,
-        decay_input: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def kda_gated_step(
-        query: Node,
-        key: Node,
-        value: Node,
-        gate: Node,
-        decay_rate: Node,
-        gate_bias: Node,
-        beta_logits: Node,
-        state: Node,
-        prefill: Node,
-        *,
-        lower_bound: Any,
-        epsilon: Any = ...,
-        l2norm_in_kernel: Any = ...,
-        query_scale: Any = ...,
-        output_lanes: Any = ...,
-        decay_input: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def kda_input_projection(
-        value: Node,
-        query_weight: Node,
-        key_weight: Node,
-        value_weight: Node,
-        beta_weight: Node,
-        forget_weight: Node,
-        output_weight: Node,
-        *,
-        output_lanes: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def kda_recurrent_core(
-        query: Node,
-        key: Node,
-        value: Node,
-        decay: Node,
-        beta: Node,
-        state: Node,
-        *,
-        epsilon: Any = ...,
-        l2norm_in_kernel: Any = ...,
-        query_scale: Any = ...,
-        output_lanes: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -877,39 +503,6 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def mhc_post(
-        value: Node,
-        residual: Node,
-        post: Node,
-        comb: Node,
-        *,
-        output_dtype: Any = ...,
-        residual_input_dtype: Any = ...,
-        accumulation_mode: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def mhc_pre(
-        streams: Node,
-        projection: Node,
-        base: Node,
-        scale: Node,
-        *,
-        epsilon: Any,
-        sinkhorn_iterations: Any,
-        sinkhorn_epsilon: Any,
-        post_multiplier: Any = ...,
-        output_lanes: Any = ...,
-        collapsed_dtype: Any = ...,
-        collapse_input_dtype: Any = ...,
-        collapse_reduction: Any = ...,
-        projection_reduction: Any = ...,
-        projection_splits: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def mla_projection(
         value: Node,
         weight: Node,
@@ -937,41 +530,6 @@ class _nn:
         score_fn: Any = ...,
         normalize: Any = ...,
         weight_scale: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def norm_apply(
-        input: Node,
-        stats: Node,
-        scale: Node,
-        bias: Node,
-        *,
-        axis: Any,
-        epsilon: Any,
-        use_mean: Any,
-        round_before_scale: Any = ...,
-        wider_parameters: Any = ...,
-        output_dtype: Any = ...,
-        input_dtype: Any = ...,
-        math_mode: Any = ...,
-        compute_profile: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def norm_stats(
-        input: Node,
-        *,
-        axis: Any,
-        use_mean: Any,
-        reduction_group_size: Any = ...,
-        reduction_order: Any = ...,
-        reduction_block_size: Any = ...,
-        reduction_block_traversal: Any = ...,
-        reduction_tree_group_size: Any = ...,
-        reduction_group_seed_index: Any = ...,
-        compute_profile: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1066,85 +624,6 @@ class _nn:
         activation_quantization: Any = ...,
         round_projection: Any = ...,
         output_lanes: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def ple_convolution(
-        normalized: Node,
-        state: Node,
-        conv_weight: Node,
-        *,
-        conv_kernel_size: Any,
-        dilation: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def ple_gate(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
-    @staticmethod
-    def ple_gated_norm(
-        gate: Node,
-        value: Node,
-        conv_scale: Node,
-        *,
-        epsilon: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def ple_gated_short_conv(
-        value: Node,
-        history: Node,
-        weight: Node,
-        gate: Node,
-        conv_scale: Node,
-        residual: Node,
-        *,
-        dilation: Any,
-        epsilon: Any,
-        output_dtype: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def ple_grouped_gate(
-        key: Node,
-        query: Node,
-        key_scale: Node,
-        query_scale: Node,
-        *,
-        key_epsilon: Any,
-        query_epsilon: Any,
-        dot_scale: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def ple_short_conv(
-        value: Node,
-        history: Node,
-        weight: Node,
-        *residuals: Node,
-        dilation: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def pointwise_activation(value: Node, *, mode: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
-    @staticmethod
-    def qk_rms_norm_rope(
-        query: Node,
-        key: Node,
-        q_weight: Node,
-        k_weight: Node,
-        table: Node,
-        *,
-        epsilon: Any = ...,
-        round_before_weight: Any = ...,
-        weight_offset: Any = ...,
-        interleaved: Any = ...,
-        round_products: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1357,16 +836,6 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def rotary_pairs(
-        value: Node,
-        table: Node,
-        *,
-        interleaved: Any,
-        round_products: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def routed_bank_down(
         value: Node,
         router_expert_ids: Node,
@@ -1495,29 +964,14 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def row_normalize(
+    def softmax(
         value: Node,
-        *weight: Node,
-        mode: Any,
-        epsilon: Any,
-        weight_offset: Any = ...,
-        round_before_weight: Any = ...,
-        apply_silu: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def sequence_attention(
-        query: Node,
-        key: Node,
-        value: Node,
-        *prefix_kv: Node,
+        *,
+        axis: Any = ...,
         causal: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
-    @staticmethod
-    def softmax(value: Node, *, axis: Any = ..., name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def sparse_experts(
         q: Node,
@@ -1628,16 +1082,6 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def spatial_upsample(
-        value: Node,
-        *,
-        factor: Any = ...,
-        temporal_factor: Any = ...,
-        channels: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def staged_routing(
         value: Node,
         bias: Node,
@@ -1670,16 +1114,6 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def timestep_features(
-        sigma: Node,
-        *,
-        width: Any,
-        max_period: Any = ...,
-        timestep_scale: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def update_paged_attention_kv_cache(
         slots: Node,
         state: Node,
@@ -1700,19 +1134,6 @@ class _nn:
         *,
         layout: Any,
         shared_kv: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def vectorized_rms_norm(
-        value: Node,
-        weight: Node,
-        *,
-        value_axes: Any,
-        weight_axes: Any,
-        logical_extent: Any,
-        epsilon: Any,
-        weight_bias: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...

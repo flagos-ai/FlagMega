@@ -92,7 +92,6 @@ def vectorization_contract(node: Node) -> dict[str, object]:
                 node_id=node.id,
             )
     elif node.op in {
-        "nn.norm_apply",
         "nn.rms_norm",
 }:
         kind = "reduction_axis"

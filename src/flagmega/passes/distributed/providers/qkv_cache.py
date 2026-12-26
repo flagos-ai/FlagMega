@@ -20,9 +20,9 @@ from flagmega.ir import (
     get_definition,
     local_tensor_type,
 )
-from flagmega.ir.ops.nn.norm.norm_stats import NormStats
+from flagmega.ir.ops.nn.norm.norm_common import normalize_axis, stats_tensor_type
 from flagmega.ir.types.dim_cost import shape_cost_elements
-from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_type
+from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_type, tensor_of
 from flagmega.passes.distributed.materialize.rotary_layouts import coupled_rotary_layouts
 from flagmega.passes.distributed.search.candidate_identity import distributed_candidate_id
 from flagmega.passes.distributed.search.candidates import (
@@ -77,11 +77,13 @@ class QKVRoPEWithCacheCandidateProvider(DistributedCandidateProviderBase):
         for input_types in _qkv_rope_input_types(choices, node):
             if not isinstance(input_types[0], TupleType) or len(input_types[0].fields) != 3:
                 continue
-            stats = tuple(NormStats.infer_type(
-                (Node(f"<qkv.{role}>", "builtin.var", (), field),),
-                {"axis": node.attrs[f"{role}_axis"], "use_mean": node.attrs[f"{role}_use_mean"]},
-            ) for role, field in zip(("q", "k"), input_types[0].fields[:2], strict=True))
-            input_types = (*input_types, *(replace(value, partial=None) for value in stats))
+            stats = []
+            for role, field in zip(("q", "k"), input_types[0].fields[:2], strict=True):
+                tensor = tensor_of(field)
+                axis = normalize_axis(node.attrs[f"{role}_axis"], tensor.rank)
+                result = stats_tensor_type(tensor, axis, node.attrs[f"{role}_use_mean"])
+                stats.append(replace(field, tensor=result, axis_policies=field.axis_policies[:axis], partial=None))
+            input_types = (*input_types, *stats)
             typed_inputs = tuple(
                 Node(
                     f"<{node.id}.input.{index}>",

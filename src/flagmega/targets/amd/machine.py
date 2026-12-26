@@ -23,7 +23,6 @@ from flagmega.ir import IRModule, Placement
 from flagmega.passes.distributed.cost.operation_cost import DistributedOperationCostModel
 from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
 from flagmega.passes.distributed.materialize.realization import SameChipParameterViewReshardRealizationPolicy
-from flagmega.passes.graph.norm.form_norm_stats import fold_widening_norm_stats_casts
 from flagmega.targets.amd.capability import (
     AmdCapability,
     gfx1100_capability,
@@ -108,11 +107,6 @@ class _AmdRdnaMachine:
         # Restoring a function's distributed parameter otherwise copies it into
         # every block before each use; a same-chip view reads it in place.
         return SameChipParameterViewReshardRealizationPolicy()
-
-    def pre_vectorization_rewrite(self, module):
-        # Lets each RMSNorm's statistics fuse with its residual add and be
-        # threaded to the next layer instead of running as cast + stats calls.
-        return fold_widening_norm_stats_casts(module)
 
     def triton_implementation_model(self, supplied=None):
         # The cooperative warp cap is a correctness invariant for the grid-wide

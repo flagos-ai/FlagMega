@@ -10,11 +10,9 @@ device test, not a consequence of this metadata.
 """
 
 from dataclasses import replace
-from math import prod
 
 from flagmega.errors import ImporterError
 from flagmega.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3
-from flagmega.importer.numerics.gdn_prefill import emit_gdn_prefill
 from flagmega.importer.numerics.partitioned_projection import (
     ordered_projection_parts,
     qwen35_native_projection_parts,
@@ -24,11 +22,10 @@ from flagmega.ir import DType, RefType, TupleType, tensor_type, verify_module
 from flagmega.ir.core.builder import make_node
 from flagmega.ir.core.model import remove_unused_nodes
 from flagmega.ir.ops.nn.moe.sparse_experts import SparseExperts
-from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import GatedDeltaNetRecurrentCore
+from flagmega.ir.ops.nn.recurrent.gated_delta_net import GatedDeltaNet
 from flagmega.ir.schemas.constant_recipe import require_constants_open
 from flagmega.ir.schemas.states.gdn import gdn_state_config_from_type, is_ragged_gdn_type
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
-from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def apply_qwen35_moe_vllm_profile(module):
@@ -45,8 +42,8 @@ def apply_qwen35_moe_vllm_profile(module):
         raise ImporterError("The Qwen3.5 numerical contract requires reusable decoder functions.")
     original = module.node_map
     recurrent_states = tuple(
-        original[GatedDeltaNetRecurrentCore.state.read(node.inputs)].type
-        for node in module.nodes if node.op == GatedDeltaNetRecurrentCore.op_name
+        original[GatedDeltaNet.state.read(node.inputs)].type
+        for node in module.nodes if node.op == GatedDeltaNet.op_name
     )
     # The explicit block scan spans the whole token axis. A single state slot
     # guarantees that no block can straddle two sequences.
@@ -130,7 +127,7 @@ def apply_qwen35_moe_vllm_profile(module):
 def _verify_qwen35_shared_expert_topology(decoder_names, original):
     shared_gate_ids, shared_expert_ids = set(), set()
     for name in decoder_names:
-        for suffix, op in (("_input_norm", "nn.norm_apply"), ("_attention_residual", "math.add"),
+        for suffix, op in (("_input_norm", "nn.rms_norm"), ("_attention_residual", "math.add"),
                            ("_moe_output", "math.add"), ("_output", "math.add")):
             if name + suffix not in original or original[name + suffix].op != op:
                 raise ImporterError(f"Unexpected Qwen3.5 decoder topology at {name + suffix!r}.")
@@ -183,12 +180,9 @@ def _rewrite_qwen35_state_and_attention(
                 "chronological"
             }, source.metadata)
         return result, True
-    if source.op == "nn.gdn_recurrent_core":
-        if chunk_scan:
-            result = emit_gdn_prefill(source, inputs, emit)
-            return result, False
+    if source.op == "nn.gated_delta_net":
         operands = list(inputs)
-        parameter = GatedDeltaNetRecurrentCore.norm_weight
+        parameter = GatedDeltaNet.norm_weight
         operands[parameter.input_index] = cast(parameter.read(inputs), DType.BFLOAT16,
                                                source.id + ".norm_weight_bf16")
         result = emit(
@@ -209,33 +203,6 @@ def _rewrite_qwen35_state_and_attention(
         result = emit(source.op, source.id, (*inputs, cache),
                       {**source.attrs, "output_dtype": "bfloat16", "math_mode": "accurate",
                        "inverse_frequencies": frequencies}, source.metadata)
-        return result, True
-    if source.id in qk_stats:
-        value_type = tensor_of(module.node_map[source.inputs[0]].type)
-        suffix = value_type.shape[int(source.attrs["axis"]) % value_type.rank:]
-        capacity = prod(d.fixed_value for d in suffix) * prod(getattr(value_type.dtype, "lanes", ()))
-        tree_group = min(32, 1 << (max((capacity + 1) // 2, 1) - 1).bit_length())
-        result = emit(source.op, source.id, inputs,
-                      {**source.attrs, "reduction_group_size": 2, "reduction_order": "tree",
-                       "reduction_tree_group_size": tree_group}, source.metadata)
-        return result, True
-    if source.op == "nn.norm_stats":
-        input_rms = not source.inputs[0].endswith("_attention_residual")
-        value_type = tensor_of(module.node_map[source.inputs[0]].type)
-        suffix = value_type.shape[int(source.attrs["axis"]) % value_type.rank:]
-        capacity = prod(d.fixed_value for d in suffix) * prod(getattr(value_type.dtype, "lanes", ()))
-        tree_count = (min(capacity, 1024) if input_rms else capacity) // 8
-        tree_group = min(32, 1 << (max(tree_count, 1) - 1).bit_length())
-        result = emit(source.op, source.id, inputs,
-                      {**source.attrs, "reduction_group_size": 8, "reduction_tree_group_size": tree_group,
-                       **({"reduction_order": "tile_fma", "reduction_block_size": 1024,
-                           "reduction_block_traversal": "reverse"}
-                          if input_rms else {"reduction_order": "group_fma", "reduction_group_seed_index": 1})},
-                      source.metadata)
-        return result, True
-    if source.op == "nn.norm_apply" and source.id not in qk_norms:
-        result = emit(source.op, source.id, inputs,
-                      {**source.attrs, "math_mode": "accurate"}, source.metadata)
         return result, True
     if source.op == "nn.qkv_parallel_linear":
         result = emit(source.op, source.id, inputs,

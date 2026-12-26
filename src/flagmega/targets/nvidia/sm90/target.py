@@ -71,12 +71,6 @@ class NvidiaSm90Target(ConfiguredTarget):
         )
 
 
-    def fuse_shared_expert_and_inject(self, module):
-        from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
-
-        return fuse_shared_expert_and_inject(module) if self.implementation_catalog() is not None else module
-
-
     def form_dsa_attention(self, module):
         from flagmega.passes.graph.attention.form_dsa_attention import form_dsa_attention_blocks
 
@@ -89,14 +83,11 @@ class NvidiaSm90Target(ConfiguredTarget):
 
     def register_post_decompose_passes(self, registry) -> None:
         super().register_post_decompose_passes(registry)
-        registry.add("FormHyperInject", self.graph_rewrite("form-hyper-inject"))
         registry.add("FormDsaAttention", self.graph_rewrite("form-dsa-attention"))
         registry.add("FormInterleavedProjection", self.graph_rewrite("form-interleaved-projection"))
         if getattr(self, "codegen_backend", None) in (None, "triton"):
             registry.add("FormDenseLinear", self.graph_rewrite("form-dense-linear"))
             registry.add("FuseRoutedExpertBanks", self.graph_rewrite("fuse-routed-expert-banks"))
-            registry.add("FormHcPre", self.graph_rewrite("form-hc-pre"))
-            registry.add("FuseSharedExpertAndInject", self.graph_rewrite("fuse-shared-expert-and-inject"))
 
     def with_placement(self, placement: Placement) -> NvidiaSm90Target:
         """Return the same SM90 policy with one explicit physical placement.

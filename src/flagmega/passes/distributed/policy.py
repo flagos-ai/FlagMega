@@ -25,12 +25,6 @@ from flagmega.passes.distributed.providers.moe import (
     SparseExpertsDownCandidateProvider,
     SparseExpertsGateUpCandidateProvider,
 )
-from flagmega.passes.distributed.providers.norm import (
-    BindNormStatsCandidateProvider,
-    GatedNormApplyCandidateProvider,
-    NormApplyCandidateProvider,
-    NormStatsCandidateProvider,
-)
 from flagmega.passes.distributed.providers.registry import (
     BinaryCandidateProvider,
     BroadcastCandidateProvider,
@@ -107,17 +101,12 @@ class FttDistributionPolicy:
         registry.add(GreedySampleCandidateProvider())
         registry.add(GdnConvolutionCandidateProvider())
         registry.add(GdnRecurrentCandidateProvider())
-        registry.add(NormStatsCandidateProvider())
-        registry.add(NormApplyCandidateProvider())
-        registry.add(GatedNormApplyCandidateProvider())
-        registry.add(BindNormStatsCandidateProvider())
         registry.add(RaggedPagedAttentionCandidateProvider())
         registry.add(QKVRoPEWithCacheCandidateProvider())
         registry.add(RoPECandidateProvider())
         registry.add(
             TypeInferenceCandidateProvider(
                 frozenset({
-                    "nn.vectorized_rms_norm",
                     "tensors.cast",
                     "tensors.pad",
                     "tensors.permute",
@@ -131,36 +120,12 @@ class FttDistributionPolicy:
                     "nn.elu",
                     "math.reduce_sum",
                     "math.vectorized_unary",
-                    "nn.ple_convolution",
                     "nn.softmax",
-                    "nn.kda_convolution",
-                    "nn.kda_input_projection",
                     "nn.interleaved_projection",
-                    "nn.hyper_inject",
-                    "nn.hc_pre_norm",
-                    "nn.hc_pre_down_gate",
-                    "nn.hc_pre_collapse",
-                    "nn.hc8_up_collapse",
-                    "nn.hc8_pre_mix",
-                    "nn.hc_norm_down_gate",
-                    "nn.hc_up_collapse",
-                    "nn.hc_up_collapse_rows",
-                    "nn.hc_inject_norm_rows",
-                    "nn.hc_inject_routed_rows",
-                    "nn.query_norm_rope_rows",
-                    "nn.gated_attention_rows",
-                    "nn.gate_dot_rows",
                     "nn.group_routes",
                     "nn.partitioned_linear",
                     "nn.partitioned_block_scaled_linear",
-                    "nn.kda_recurrent_core",
-                    "nn.kda_gated_recurrent_core",
-                    "nn.kda_gated_step",
                     "nn.qsa_indexer",
-                    "nn.ple_gate",
-                    "nn.ple_short_conv",
-                    "nn.ple_grouped_gate",
-                    "nn.ple_gated_norm",
                     "nn.dsa_indexer",
                     "nn.dsa_paged_attention",
                     "nn.dsa_paged_attention_gated",
@@ -171,13 +136,6 @@ class FttDistributionPolicy:
                     "nn.quantized_moe_shared_decode",
                     "nn.quantized_moe_packed_shared_decode",
                     "nn.routed_experts",
-                    "nn.delta_rule_coefficients",
-                    "nn.delta_rule_log_prefix",
-                    "nn.delta_rule_block_update",
-                    "nn.delta_rule_chunk_transfer",
-                    "nn.delta_rule_chunk_fixup",
-                    "nn.delta_rule_chunked_block_update",
-                    "nn.delta_rule_gates",
                     "nn.l2_normalization",
                     "nn.gdn_state_slice",
                     "nn.rms_norm",
@@ -193,23 +151,16 @@ class FttDistributionPolicy:
                     "tensors.reshape",
                     "tensors.unpack"})))
         from flagmega.ir.ops.nn.moe.routed_experts import ROUTED_STAGES
-        from flagmega.ir.ops.nn.tensor import image_primitives
 
-        registry.add(BroadcastCandidateProvider(image_primitives.OP_NAMES))
         registry.add(BroadcastCandidateProvider(frozenset({"tensors.transform_weight_storage"})))
         registry.add(BroadcastCandidateProvider(frozenset(ROUTED_STAGES)))
-        registry.add(BroadcastCandidateProvider(frozenset({"nn.ple_gated_short_conv"})))
         registry.add(BroadcastCandidateProvider(frozenset({
             "nn.fp32_router_logits",
             # The mHC stages contract the hidden axis inside the Sinkhorn
             # normalization and reject any non-broadcast operand in their own
             # inference, so replication is the only legal layout today.
-            "nn.mhc_post",
-            "nn.gated_residual_inject",
             # The qwen4 hyper-connection gate scale broadcasts both operands and
             # writes a replicated output; splits are rejected in its own inference.
-            "nn.hc_gate_scale",
-            "nn.mhc_pre",
             "nn.rotary_embedding",
         })))
 

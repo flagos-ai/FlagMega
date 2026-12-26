@@ -94,19 +94,3 @@ def test_gather_reduce_norm_stats_partials_follow_the_partial_input_row_count():
     partials = {value["name"]: value["type"] for value in workspaces}
     assert "norm_stats_partials" in partials
     assert partials["norm_stats_partials"] == fm.tensor_type("float32", (128, 4))
-
-
-def test_gdn_recurrent_declares_cross_owner_core_scratch():
-    node = fm.Node(
-        "recurrent",
-        "nn.gdn_recurrent_core",
-        (),
-        fm.tensor_type("bfloat16", (1, 6144)),
-        attrs={"num_value_heads": 48, "value_head_dim": 128},
-    )
-
-    workspaces = _attach(node, _candidate("gdn_recurrent", "persistent"))
-
-    assert tuple(value["name"] for value in workspaces) == ("core_scratch", )
-    assert workspaces[0]["type"] == fm.tensor_type("float32", (48, 128))
-    assert workspaces[0]["alignment"] == 128

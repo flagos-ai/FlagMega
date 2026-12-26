@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections import Counter
 
 from flagmega.errors import ImporterError
+from flagmega.importer.blocks.recurrent import gated_delta_net
 from flagmega.ir import F, Module, TupleType, effect, tensor_type
 
 
@@ -56,24 +57,10 @@ class _Graph(Module):
         """Per-stream RMSNorm over the last axis with a (hc, e) gamma."""
         importer, c, tokens, hc, e = self.importer, self.c, self.tokens, self.hc, self.e
         wide = F.tensors.cast(value, 'float32')
-        stats = F.nn.norm_stats(wide, axis=-1, use_mean=False, name=name + '_stats')
+        ones = F.builtin.splat_const(tensor_type('float32', (e,)), 1.0)
+        normalized = F.nn.rms_norm(wide, ones, epsilon=c.epsilon, weight_bias=0, name=name + '_norm')
         if importer.fused_hc_norm:
-            # Gamma enters as a (hc, e) parameter end-aligned on the value shape: it
-            # freezes in rdata at (hc, e) for every token count (decode and prefill
-            # share one pool) and the broadcast runs inside the norm-apply kernel
-            # instead of a materialized runtime copy. round_before_scale keeps the
-            # bf16 rounding boundary of the norm -> mul -> cast chain, so values are
-            # bit-for-bit unchanged.
-            gamma = F.tensors.cast(F.tensors.reshape(weight, (hc, e)), 'float32')
-            zero = F.builtin.splat_const(tensor_type('float32', (e, )), 0.0)
-            return F.nn.norm_apply(value, stats, gamma, zero, axis=-1, epsilon=c.epsilon,
-                                   use_mean=False, round_before_scale=True,
-                                   output_dtype='bfloat16', wider_parameters=True,
-                                   name=name + '_norm')
-        ones = F.builtin.splat_const(tensor_type('float32', (e, )), 1.0)
-        zero = F.builtin.splat_const(tensor_type('float32', (e, )), 0.0)
-        normalized = F.nn.norm_apply(value, stats, ones, zero, axis=-1, epsilon=c.epsilon, use_mean=False,
-                                     round_before_scale=False, output_dtype='float32', name=name + '_norm')
+            normalized = F.tensors.cast(F.tensors.cast(normalized, value.type.dtype), 'float32')
         gamma = F.tensors.cast(F.tensors.reshape(weight, (hc, e)), 'float32')
         # runtime_only: freeze gamma once at (hc, e) and broadcast at runtime, so the rdata image
         # is token-count independent and decode/prefill share one pool in the ggml-flagos provider.
@@ -103,15 +90,7 @@ class _Graph(Module):
         return mixed, inject
 
     def hc_combine(self, streams, value, inject, *, name):
-        importer, tokens, hc, e = self.importer, self.tokens, self.hc, self.e
-        if importer.fused_hc_norm and inject is not None:
-            # One kernel reads the (tokens, hc) inject and (tokens, e) value and
-            # broadcasts in-kernel: sigmoid -> doubling -> gated outer product.
-            # It reproduces the sigmoid/doubling/broadcast-materialization/
-            # multiply chain bit for bit (three bf16 rounding boundaries).
-            scaled = F.nn.hc_gate_scale(inject, value, gate_multiplier=2.0,
-                                        name=name + '_scaled')
-            return F.math.add(streams, scaled, name=name + '_combine')
+        tokens, hc, e = self.tokens, self.hc, self.e
         value_b = F.tensors.broadcast_to(F.tensors.reshape(value, (tokens, 1, e)), shape=(tokens, hc, e),
                                          name=name + '_value')
         if inject is None:
@@ -143,8 +122,11 @@ class _Graph(Module):
         flat = F.tensors.reshape(normalized, (tokens, hc * e), name=name + '_flat')
         conv_w = F.tensors.cast(F.tensors.reshape(weights['ple_conv1d.weight'], (hc * e, 1, c.ple_conv_kernel)),
                                 'float32', name=name + '_conv_weight')
-        conv = F.nn.ple_convolution(flat, state_view, conv_w, conv_kernel_size=c.ple_conv_kernel,
-                                    dilation=c.ple_ngram_size, name=name + '_conv')
+        conv = F.nn.gated_delta_net_convolution(
+            flat, state_view, conv_w, conv_kernel_size=c.ple_conv_kernel, dilation=c.ple_ngram_size,
+            round_products=False, round_before_activation=False, accumulation_order="chronological",
+            name=name + '_conv',
+        )
         convolved, updated = F.tensors.get_items(conv, 0, 1, name_prefix=name + '_conv_out')
         convolved = F.tensors.reshape(convolved, (tokens, hc, e), name=name + '_conv_rows')
         residual = F.math.add(streams, gated, name=name + '_residual')
@@ -161,7 +143,7 @@ class _Graph(Module):
             part + '_weight_encoding': infos['gdn_' + part + '.weight'].quant_type
             for part in ('b', 'a') if infos['gdn_' + part + '.weight'].quant_type is not None
         }
-        recurrent = F.nn.gated_delta_net_recurrent_core(
+        recurrent = gated_delta_net(
             updated, convolved, self.project(value, weights, infos, 'gdn_z.weight', name=name + '_z'), value,
             weights['gdn_b.weight'], weights['gdn_a.weight'], weights['ssm_a'], weights['ssm_dt.bias'],
             weights['ssm_norm.weight'], num_key_heads=c.num_key_heads, num_value_heads=c.num_value_heads,
@@ -254,7 +236,8 @@ class _Graph(Module):
         return F.math.add(routed, shared, name=name + '_moe_output')
 
     def decoder(self, kind, infos, state_type, rotary_type, index):
-        importer, tokens, hc, e = self.importer, self.tokens, self.hc, self.e
+        importer = self.importer
+        tokens, hc, e = self.tokens, self.hc, self.e
         phase = 'decode' if importer.execution_phase == 'decode' else 'prefill'
         name = phase + '_' + ('linear' if kind == 'linear_attention' else 'attention') + '_' + str(index)
         params = []

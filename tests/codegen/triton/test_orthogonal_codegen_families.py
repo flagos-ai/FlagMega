@@ -23,28 +23,6 @@ def test_block_format_traits(encoding, k, size, alignment):
     assert not trait.supports_shape(0, k)
 
 
-@pytest.mark.parametrize("profile,heads,slices", [
-    ("nvidia-rtx5060ti", 32, 1), ("nvidia-h800-sxm", 32, 4),
-    ("nvidia-rtx5090", 32, 4), ("nvidia-rtx5090", 16, 4),
-])
-def test_gdn_slice_planner(profile, heads, slices):
-    from flagmega.codegen.triton.families.adaptive_gdn_recurrent import adaptive_gdn_recurrent_family
-    from flagmega.targets.core.topology import resolve_device_topology
-
-    plan = adaptive_gdn_recurrent_family(resolve_device_topology(profile), heads, 128)
-    assert plan.value_slices == slices
-    assert plan.ctas == heads * slices
-    assert plan.num_warps == 4
-
-
-def test_gdn_arithmetic_generalizes():
-    from flagmega.codegen.triton.candidates.recurrent.gdn_head_cta import matches_arithmetic
-
-    assert matches_arithmetic(dict(num_key_heads=8, num_value_heads=16,
-                                  key_head_dim=128, value_head_dim=128,
-                                  value_head_order="tiled", epsilon=0.0002))
-
-
 def test_routed_bank_geometry():
     from flagmega.codegen.triton.families.routed_expert_bank import routed_expert_bank_family
 
