@@ -14,6 +14,7 @@ SIZE = "budget/file-and-dir-size"
 SURFACE = "budget/core-surface-cap"
 RATCHET = "ratchet/debt-ledger-monotonic"
 PURITY = "arch/abi-and-core-purity"
+TEMPLATE_PURITY = "arch/portable-template-purity"
 
 
 def write(root, path, source):
@@ -95,6 +96,22 @@ def findings(root, *rules, **options):
      "targets/vendor/probe.py", 'variant = "Qwen4"'),
     (PURITY, "ir/g32_decode.py", "", "ir/layout.py", 'name = "common"'),
     (PURITY, "stages.py", "from hardware.esp32 import config", "contracts/layout.py", "mode = 'generic'"),
+    (TEMPLATE_PURITY, "codegen/triton/kernels/embedding/embedding/decode.py.jinja",
+     '{% if platform == "ascend" %}x{% endif %}\n',
+     "codegen/triton/kernels/embedding/embedding/platforms/ascend/decode.py.jinja",
+     '{% if platform == "ascend" %}x{% endif %}\n'),
+    (TEMPLATE_PURITY, "codegen/triton/families/templates/elementwise.py.jinja",
+     "tl.inline_asm_elementwise('ptx')\n",
+     "codegen/triton/families/templates/platforms/nvidia/elementwise.py.jinja",
+     "tl.inline_asm_elementwise('ptx')\n"),
+    (TEMPLATE_PURITY, "codegen/cpp/templates/entrypoints/call_graph.cpp.jinja",
+     "cudaError_t err = cudaSuccess;\n",
+     "codegen/cpp/templates/entrypoints/platforms/nvidia/launch.cpp.jinja",
+     "cudaError_t err = cudaSuccess;\n"),
+    (TEMPLATE_PURITY, "codegen/cpp/templates/shared/norm/norm_kernels.cpp.jinja",
+     '{% include "kernels/norm/platforms/hexagon/local.cpp.jinja" %}\n',
+     "codegen/cpp/templates/kernels/norm/platforms/hexagon/local.cpp.jinja",
+     "#include <ftt/arch/hexagon/ukernels_norm.h>\n"),
 ])
 def test_architecture_rules(tmp_path, rule, path, source, allowed_path, allowed_source):
     write(tmp_path, SOURCE + allowed_path, allowed_source)

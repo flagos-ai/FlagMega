@@ -449,14 +449,14 @@ flagmega lint [--changed-only] [--pack arch|taxonomy|static|style|budget|ratchet
 ```
 
 Run from a FlagMega source checkout with the `test` extra installed. By default,
-the command runs all 26 rules. Repeat `--pack` or `--rule` to select multiple
+the command runs all 27 rules. Repeat `--pack` or `--rule` to select multiple
 checks. `--changed-only` reports path-specific findings on staged, unstaged,
 and untracked paths. Cross-file checks still read the full tree. Core-surface
 and debt-ledger findings are always reported.
 
 | Pack | Rules |
 | --- | --- |
-| `arch` | `arch/layer-dag`, `arch/core-purity`, `arch/plugin-isolation`, `arch/runtime-isolation`, `arch/module-hygiene`, `arch/no-runtime-kernels`, `arch/no-cross-backend-templates`, `arch/no-hardcoded-model-magic`, `arch/no-opaque-adapters-or-run-artifacts`, `arch/no-post-codegen-fusion`, `arch/ftt-arch-boundary`, `arch/abi-and-core-purity` |
+| `arch` | `arch/layer-dag`, `arch/core-purity`, `arch/plugin-isolation`, `arch/runtime-isolation`, `arch/module-hygiene`, `arch/no-runtime-kernels`, `arch/no-cross-backend-templates`, `arch/no-hardcoded-model-magic`, `arch/no-opaque-adapters-or-run-artifacts`, `arch/no-post-codegen-fusion`, `arch/ftt-arch-boundary`, `arch/abi-and-core-purity`, `arch/portable-template-purity` |
 | `taxonomy` | `taxonomy/platform-vocab`, `taxonomy/platform-placement`, `taxonomy/no-redundant-affix`, `taxonomy/dtype-vocab`, `taxonomy/max-flat-files`, `taxonomy/file-extension-and-partials`, `taxonomy/transform-verb-prefix` |
 | `static` | `static/jinja-ast`, `static/stubs-and-types`, `static/safety` |
 | `style` | `style/ruff` |

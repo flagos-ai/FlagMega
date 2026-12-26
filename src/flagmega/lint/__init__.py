@@ -27,9 +27,11 @@ from flagmega.lint.architecture import (
     ABI_CORE_PURITY,
     CORE_PURITY,
     PLUGIN_ISOLATION,
+    PORTABLE_TEMPLATE_PURITY,
     RUNTIME_ISOLATION,
     check_abi_core_purity,
     check_plugins,
+    check_portable_template_purity,
     check_purity,
     check_runtime,
 )
@@ -77,7 +79,8 @@ TAXONOMY_RULES = (
     MAX_FLAT_FILES, FILE_EXTENSION_AND_PARTIALS, TRANSFORM_VERB_PREFIX,
 )
 _STRUCTURAL_RULES = (
-    RUNTIME_KERNELS, CROSS_BACKEND, MODEL_MAGIC, OPAQUE_ARTIFACTS, POST_CODEGEN_FUSION, FTT_BOUNDARY, ABI_CORE_PURITY,
+    RUNTIME_KERNELS, CROSS_BACKEND, MODEL_MAGIC, OPAQUE_ARTIFACTS, POST_CODEGEN_FUSION, FTT_BOUNDARY,
+    ABI_CORE_PURITY, PORTABLE_TEMPLATE_PURITY,
 )
 _V2_RULES = {*_STRUCTURAL_RULES, FILE_SIZE, SURFACE_CAP, DEBT_RATCHET}
 RULES = (
@@ -88,7 +91,9 @@ RULES = (
     FILE_SIZE, SURFACE_CAP, DEBT_RATCHET,
 )
 PACKS = ("arch", "taxonomy", "static", "style", "budget", "ratchet")
-_PYTHON_RULES = set(RULES) - {JINJA_AST, STYLE, *TAXONOMY_RULES, OPAQUE_ARTIFACTS, FTT_BOUNDARY, FILE_SIZE}
+_PYTHON_RULES = set(RULES) - {
+    JINJA_AST, STYLE, *TAXONOMY_RULES, OPAQUE_ARTIFACTS, FTT_BOUNDARY, PORTABLE_TEMPLATE_PURITY, FILE_SIZE,
+}
 
 
 def _selected_rules(packs: Iterable[str], rules: Iterable[str]) -> tuple[str, ...]:
@@ -160,6 +165,7 @@ def _check_v2(root: Path, rules: tuple[str, ...], sources: dict[str, PythonSourc
         POST_CODEGEN_FUSION: lambda: check_post_codegen_fusion(sources.values()),
         FTT_BOUNDARY: lambda: check_ftt_boundary(paths),
         ABI_CORE_PURITY: lambda: check_abi_core_purity(sources.values()),
+        PORTABLE_TEMPLATE_PURITY: lambda: check_portable_template_purity(source_root, paths),
     }
     for rule in _STRUCTURAL_RULES:
         if rule not in rules and (DEBT_RATCHET not in rules or rule not in ledger.files):

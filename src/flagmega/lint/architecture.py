@@ -14,6 +14,7 @@ from flagmega.lint.sources import SOURCE_DIRECTORY, Finding, PythonSource, cache
 
 CORE_PURITY = "arch/core-purity"
 ABI_CORE_PURITY = "arch/abi-and-core-purity"
+PORTABLE_TEMPLATE_PURITY = "arch/portable-template-purity"
 PLUGIN_ISOLATION = "arch/plugin-isolation"
 RUNTIME_ISOLATION = "arch/runtime-isolation"
 
@@ -145,6 +146,29 @@ def check_abi_core_purity(sources: Iterable[PythonSource]) -> Iterator[Finding]:
             terms = {match.group().lower() for match in vocabulary.finditer(text)}
             for term in sorted(terms):
                 yield source.finding(ABI_CORE_PURITY, line, f"Core or ABI vocabulary: {term}")
+
+
+def check_portable_template_purity(source_root: Path, paths: Iterable[Path]) -> Iterator[Finding]:
+    from flagmega.lint.taxonomy import _ALLOWED_VENDORS
+
+    vendors = set(_ALLOWED_VENDORS).union(*_ALLOWED_VENDORS.values()) - {"common", "cpu", "cpu_worker"}
+    extra = {
+        "ptx", "corex", "sm80", "sm100", "hvx", "hmx", "gfx11", "gfx12",
+        "hip", "rocm", "maca", "musa", "cambricon", "mlu", "rdna",
+    }
+    hardware = "|".join(map(re.escape, sorted(vendors | extra, key=lambda name: (-len(name), name))))
+    forbidden = re.compile(
+        rf"(?<![a-z0-9])(?:{hardware}|cuda[a-z0-9_]*)(?![a-z0-9])|inline_asm|platforms/",
+        re.I,
+    )
+    for path in paths:
+        if path.parts[0] != "codegen" or path.suffix != ".jinja" or "platforms" in path.parts:
+            continue
+        relative = (SOURCE_DIRECTORY / path).as_posix()
+        for line_number, line in enumerate((source_root / path).read_text(encoding="utf-8").splitlines(), 1):
+            terms = {match.group().lower() for match in forbidden.finditer(line)}
+            for term in sorted(terms):
+                yield Finding(PORTABLE_TEMPLATE_PURITY, relative, line_number, f"Portable template vocabulary: {term}")
 
 
 def _purity_terms(source: PythonSource) -> Iterator[tuple[int, str]]:

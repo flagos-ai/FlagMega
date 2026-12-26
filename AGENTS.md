@@ -116,7 +116,7 @@ unsupported selection, 30 review required, 40 codegen, 50 artifact, 60 runtime, 
 **For a code change:**
 
 - A regression test exists and fails before the change.
-- `flagmega lint --json` (all 26 rules across `arch`, `taxonomy`, `static`, `style`, `budget`, `ratchet`),
+- `flagmega lint --json` (all 27 rules across `arch`, `taxonomy`, `static`, `style`, `budget`, `ratchet`),
   `ruff check src/flagmega`, `python scripts/generate_op_stubs.py --check`, and
   `python scripts/check_docs_links.py` pass with zero findings.
 - The CPU suite passes before final handoff or PR submission (during intermediate optimization
