@@ -9,17 +9,27 @@ from flagmega.codegen.triton.implementation import TritonImplementation, TritonI
 from flagmega.ir import Candidate, SelectionPoint
 
 _PLANNED_OPS = frozenset({
-    "math.add", "math.block_scaled_matmul", "math.div", "math.matmul", "math.mul",
-    "math.reduce_sum", "math.sigmoid", "math.silu", "math.sub", "math.vectorized_binary",
-    "math.vectorized_matmul", "math.vectorized_unary",
-    "nn.dsa_paged_attention_gated", "nn.embedding", "nn.gdn_convolution",
-     "nn.greedy_sample",
-
-    "nn.update_paged_attention_kv_cache",
-    "nn.qsa_indexer", "nn.rms_norm", "nn.rms_norm_rope", "nn.rotary_embedding",
-    "nn.routed_bank_down", "nn.routed_bank_gate_up", "nn.staged_routing",
-    "tensors.broadcast_to", "tensors.cast", "tensors.concat", "tensors.pack",
-    "tensors.reshape", "tensors.slice", "tensors.unpack",
+    'math.add',
+    'math.div',
+    'math.matmul',
+    'math.mul',
+    'math.reduce_sum',
+    'math.sigmoid',
+    'math.silu',
+    'math.sub',
+    'math.vectorized_binary',
+    'math.vectorized_unary',
+    'nn.embedding',
+    'nn.gdn_convolution',
+    'nn.greedy_sample',
+    'nn.update_paged_attention_kv_cache',
+    'nn.rms_norm',
+    'nn.rotary_embedding',
+    'tensors.broadcast_to',
+    'tensors.cast',
+    'tensors.concat',
+    'tensors.reshape',
+    'tensors.slice',
 })
 
 

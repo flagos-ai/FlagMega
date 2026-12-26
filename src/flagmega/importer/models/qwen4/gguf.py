@@ -156,7 +156,7 @@ class Qwen4GgufImporter:
     PACKED_EXPERT_KEY = 'ffn_experts_packed'
 
     def _packed_expert_infos(self, infos):
-        from flagmega.ir.ops.nn.moe.quantized_moe_decode import packed_expert_layout
+        from flagmega.ir.formats.quantized import packed_expert_layout
         c = self.config
         gate, up, down = (infos[key] for key in self.EXPERT_KEYS)
         shared = tuple(infos['ffn_' + part + '_shexp.weight'].quant_type for part in ('gate', 'up', 'down'))

@@ -4,16 +4,10 @@
 
 from dataclasses import replace
 
-from flagmega.codegen.triton.catalogs.attention.mla import mla_projection_implementations
 from flagmega.codegen.triton.catalogs.matmul.dense_descriptor import dense_descriptor_implementations
 from flagmega.codegen.triton.catalogs.matmul.dense_lhs_staging import dense_lhs_staging_implementations
 from flagmega.codegen.triton.catalogs.matmul.dense_logical import dense_logical_implementations
 from flagmega.codegen.triton.catalogs.matmul.dense_packed import dense_packed_implementations
-from flagmega.codegen.triton.catalogs.matmul.glu_descriptor import glu_descriptor_implementations
-from flagmega.codegen.triton.catalogs.matmul.glu_tile import glu_tile_implementations
-from flagmega.codegen.triton.catalogs.matmul.partitioned_linear import partitioned_linear_implementations
-from flagmega.codegen.triton.catalogs.moe.portable import portable_quantized_moe_decode_implementations
-from flagmega.codegen.triton.catalogs.moe.sparse_experts import sparse_experts_wgmma_implementations
 from flagmega.codegen.triton.catalogs.norm.tile import tile_implementations as norm_tile_implementations
 from flagmega.codegen.triton.catalogs.portable import (
     portable_attention_implementations,
@@ -21,22 +15,12 @@ from flagmega.codegen.triton.catalogs.portable import (
     portable_axis_reduction_implementations,
     portable_gather_implementations,
     portable_router_elementwise_implementations,
-    portable_sparse_experts_implementations,
-    portable_staged_routing_implementations,
     portable_tensor_transform_implementations,
 )
-from flagmega.codegen.triton.catalogs.quantized.gated_block import (
-    gated_block_implementations as gated_block_implementations,
-)
-from flagmega.codegen.triton.catalogs.quantized.partitioned_block_scaled_linear import (
-    partitioned_block_scaled_linear_implementations,
-)
-from flagmega.codegen.triton.catalogs.quantized.tile import tile_implementations as quantized_tile_implementations
 from flagmega.codegen.triton.catalogs.recurrent.tile import tile_implementations as recurrent_tile_implementations
 from flagmega.codegen.triton.catalogs.sampling.tile import tile_implementations as sampling_tile_implementations
 from flagmega.codegen.triton.catalogs.specification import (
     PLATFORM_TEMPLATED_FP8_MMA,
-    _implementation,
     without_untemplated_fp8_mma,
 )
 from flagmega.codegen.triton.families.distributed import tile_implementations as distributed_tile_implementations
@@ -62,20 +46,11 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         *ragged,
         *portable_tensor_transform_implementations(),
         *portable_gather_implementations(),
-        *mla_projection_implementations(),
-        *partitioned_linear_implementations(),
-        *partitioned_block_scaled_linear_implementations(),
-        *portable_staged_routing_implementations(),
-        *portable_sparse_experts_implementations(),
-        *sparse_experts_wgmma_implementations(),
         *portable_axis_reduction_implementations(),
         *portable_router_elementwise_implementations(),
-        *portable_quantized_moe_decode_implementations(),
         *portable_attention_implementations(),
         *elementwise_tile_implementations(),
         *embedding_tile_implementations(),
-        *gated_block_implementations(),
-        *quantized_tile_implementations(),
         *sampling_tile_implementations(),
         *norm_tile_implementations(),
         *recurrent_tile_implementations(),
@@ -83,8 +58,6 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         *dense_logical_implementations(),
         *dense_packed_implementations(),
         *dense_descriptor_implementations(),
-        *glu_descriptor_implementations(),
-        *glu_tile_implementations(()),
         )
     # Typed pointwise lanes use the existing portable elementwise templates.
     # Keep their semantic contract separate from scalar tensors and tensor-axis
@@ -102,22 +75,9 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         and implementation.contract.get("semantic_op") != "math.div"
         and implementation.id.removesuffix(".scalar") + ".typed" not in identities
     )
-    from flagmega.codegen.triton.catalogs.moe.sparse_experts import sparse_experts_pipeline_implementations
-    implementations += sparse_experts_pipeline_implementations()
     implementations += dense_lhs_staging_implementations(next(
         value for value in implementations if value.id == "tir.dense_matmul.packed_tensor_descriptor_smem_pipeline_gemv"
     ))
-    implementations += tuple(
-        _implementation(
-            f"tir.dense_matmul_glu.split_n_gemv_tn{tile}_bk{block}_w{warps}",
-            "dense_matmul_glu", "split_n_gemv",
-            {"tile_n": tile, "block_k": block, "compute_num_warps": warps, "exact_num_warps": warps},
-            contract={"input_kind": "logical", "fusion": "none", "supports_task_launch_recipe": True,
-                      "requires_dynamic_mesh": True},
-            facts={"portable_triton": True, "internal_grid_barriers": 0},
-        )
-        for tile in (4, 8) for block in (256, 512) for warps in (4, 8)
-    )
     explicit_variants = {
         "tir.dense_matmul.tensor_descriptor_gemv",
         "tir.dense_matmul.tensor_descriptor_smem_pipeline_aux_gemv",
@@ -131,13 +91,8 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         else impl for impl in implementations
     )
     preferences = {
-        "mla_projection": ("tir.mla_projection.mma",),
         "l2_normalization": ("tir.l2_normalization.local",),
         **portable_attention_preferences(),
-        "block_fp8": ("tir.block_fp8.mma", "tir.block_fp8.gguf_simt", "tir.block_fp8.simt"),
-        "interleaved_projection": ("tir.interleaved_projection.simt",),
-        "matmul_glu": ("tir.matmul_glu.mma", "tir.matmul_glu.gguf_simt", "tir.matmul_glu.simt"),
-        "quantized_moe_decode": ("tir.quantized_moe_decode.gemv",),
         "greedy_sample": ("tir.greedy_sample.distributed_argmax",),
         "rms_norm": ("tir.rms_norm.local",),
         "gdn_convolution": ("tir.gdn_convolution.persistent",),
@@ -172,27 +127,6 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
             "tir.dense_matmul.scalar_gemv",
             "tir.dense_matmul.mma",
             "tir.dense_matmul.mma_scalar",
-        ),
-        "dense_matmul_glu": (
-            "tir.dense_matmul_glu."
-            "packed_tensor_descriptor_table_paired_smem_pipeline_inline_gemv",
-            "tir.dense_matmul_glu."
-            "packed_tensor_descriptor_paired_smem_pipeline_inline_gemv",
-            "tir.dense_matmul_glu."
-            "packed_tensor_descriptor_smem_pipeline_inline_gemv",
-            "tir.dense_matmul_glu."
-            "packed_tensor_descriptor_paired_smem_pipeline_full_lhs_gemv",
-            "tir.dense_matmul_glu."
-            "packed_tensor_descriptor_smem_pipeline_full_lhs_inline_gemv",
-            "tir.dense_matmul_glu.packed_tensor_descriptor_smem_pipeline_gemv",
-            "tir.dense_matmul_glu."
-            "packed_tensor_descriptor_smem_pipeline_full_lhs_gemv",
-            "tir.dense_matmul_glu.packed_k_major_gemv_tn16",
-            "tir.dense_matmul_glu.packed_k_major_gemv_tn32",
-            "tir.dense_matmul_glu.packed_k_major_gemv_tn64",
-            "tir.dense_matmul_glu.gemv_tn16",
-            "tir.dense_matmul_glu.gemv_tn32",
-            "tir.dense_matmul_glu.gemv_tn64",
         ),
     }
     # These templates emit the declared BF16 projection rounding before a

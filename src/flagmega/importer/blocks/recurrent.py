@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Convolution at the input boundary of a recurrent attention block."""
 
+from flagmega.importer.blocks.ffn import scaled_projection
 from flagmega.ir import F
 
 
@@ -13,7 +14,7 @@ def gdn_convolution(qkv, view, weight, *, kernel_size, name, output_view=None):
 def projected_gdn(value, state, qkv_weight, qkv_scale, z_weight, z_scale, b_weight, a_weight,
                   conv_weight, a_log, dt_bias, norm_weight, out_weight, out_scale, *, attrs, name):
     def project(source, weight, scale, role):
-        return F.math.block_scaled_matmul(
+        return scaled_projection(
             source, weight, scale, weight_block_n=attrs["weight_block_n"],
             weight_block_k=attrs["weight_block_k"], weight_encoding=attrs.get(f"{role}_weight_encoding"),
             output_data_type=value.type.dtype.value, name=f"{name}_{role}",
@@ -47,7 +48,7 @@ def gated_delta_net(state, qkv, z, value, beta, decay, a_log, dt_bias, norm_weig
         heads = weight.type.shape[0].fixed_value
         width = value.type.shape[-1].fixed_value
         scales = F.builtin.splat_const(tensor_type("float32", (heads, width // block)), 1.0)
-        return F.math.block_scaled_matmul(
+        return scaled_projection(
             value, weight, scales, weight_block_n=1, weight_block_k=block, weight_encoding=encoding,
             activation_quantization=quantization, output_data_type=output_dtype, name=f"{name}_{role}",
         )

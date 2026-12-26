@@ -7,6 +7,8 @@ from __future__ import annotations
 from collections import Counter
 
 from flagmega.errors import ImporterError
+from flagmega.importer.blocks.attention import apply_rotary, scalar_storage, vectorize_storage
+from flagmega.importer.blocks.ffn import native_expert_mlp, scaled_gate_up, scaled_projection, unpack_expert_rows
 from flagmega.importer.blocks.recurrent import gated_delta_net
 from flagmega.ir import F, Module, TupleType, effect, tensor_type
 
@@ -41,7 +43,7 @@ class _Graph(Module):
                                  name=name)
         n, k = infos[key].shape
         scale = F.builtin.splat_const(tensor_type('float32', ((n + 127) // 128, (k + 127) // 128)), 1.0)
-        return F.math.block_scaled_matmul(value, weights[key], scale, weight_block_n=128, weight_block_k=128,
+        return scaled_projection(value, weights[key], scale, weight_block_n=128, weight_block_k=128,
                                           weight_encoding=encoding, output_data_type=output_dtype, name=name)
 
     def runtime_splat(self, target_type, scalar, *, name):
@@ -165,9 +167,9 @@ class _Graph(Module):
                     for part in ('attn_k.weight', 'attn_v.weight'))
         query = rms_norm(query, weights['attn_q_norm.weight'], c.epsilon, name=name + '_q_norm')
         key = rms_norm(key, weights['attn_k_norm.weight'], c.epsilon, name=name + '_k_norm')
-        query, key = (F.nn.rope(x, cosine, sine, rotary_dim=c.rotary_dim, name=name + '_' + part + '_rope')
+        query, key = (apply_rotary(x, cosine, sine, rotary_dim=c.rotary_dim, name=name + '_' + part + '_rope')
                       for part, x in (('q', query), ('k', key)))
-        packed_q, packed_k, packed_v = (F.tensors.pack(x, 8, axis=-1) for x in (query, key, val))
+        packed_q, packed_k, packed_v = (vectorize_storage(x, 8, axis=-1) for x in (query, key, val))
         no_advance = F.builtin.scalar_const(tensor_type('bool', ()), False)
         layout = ('seq', 'head', 'dim')
         state = F.nn.update_paged_attention_kv_cache(packed_k, state, layer_id, no_advance, cache_kind='key',
@@ -176,7 +178,7 @@ class _Graph(Module):
                                                      layout=layout)
         attended = F.nn.paged_attention(packed_q, state, layer_id, scale=c.head_dim ** -0.5, layout=layout,
                                         hidden_size=c.query_size)
-        gated = F.math.mul(F.tensors.unpack(attended, axis=-1), F.math.sigmoid(gate))
+        gated = F.math.mul(scalar_storage(attended, axis=-1), F.math.sigmoid(gate))
         return self.project(F.tensors.reshape(gated, (tokens, c.query_size)), weights, infos,
                             'attn_output.weight', name=name + '_attention_output'), state
 
@@ -185,41 +187,28 @@ class _Graph(Module):
         if infos['ffn_gate_inp.weight'].quant_type is not None:
             raise ImporterError('Qwen4 GGUF router must stay unquantized.')
         gate_key, up_key, down_key = 'ffn_gate_shexp.weight', 'ffn_up_shexp.weight', 'ffn_down_shexp.weight'
-        shared_encodings = tuple(infos[key].quant_type for key in (gate_key, up_key, down_key))
+        tuple(infos[key].quant_type for key in (gate_key, up_key, down_key))
         packed_key = importer.PACKED_EXPERT_KEY
         if packed_key in infos:
-            expert_encoding, down_encoding = infos[packed_key].quant_type.split(':', 1)[1].split('/')
-            return F.nn.quantized_moe_packed_shared_decode(
-                value, weights['ffn_gate_inp.weight'], weights[packed_key], weights[gate_key],
-                weights[up_key], weights[down_key], weights['ffn_gate_inp_shexp.weight'],
-                top_k=c.num_experts_per_tok, intermediate_size=c.intermediate_size,
-                gate_weight_encoding=expert_encoding, up_weight_encoding=expert_encoding,
-                down_weight_encoding=down_encoding, shared_gate_weight_encoding=shared_encodings[0],
-                shared_up_weight_encoding=shared_encodings[1], shared_down_weight_encoding=shared_encodings[2],
-                name=name + '_moe_output')
-        if (importer.fused_shared_expert and None not in shared_encodings
-                and shared_encodings[0] == shared_encodings[1]):
-            return F.nn.quantized_moe_shared_decode(
-                value, weights['ffn_gate_inp.weight'], weights['ffn_gate_exps.weight'],
-                weights['ffn_up_exps.weight'], weights['ffn_down_exps.weight'], weights[gate_key],
-                weights[up_key], weights[down_key], weights['ffn_gate_inp_shexp.weight'],
-                top_k=c.num_experts_per_tok,
-                gate_weight_encoding=infos['ffn_gate_exps.weight'].quant_type,
-                up_weight_encoding=infos['ffn_up_exps.weight'].quant_type,
-                down_weight_encoding=infos['ffn_down_exps.weight'].quant_type,
-                shared_gate_weight_encoding=shared_encodings[0], shared_up_weight_encoding=shared_encodings[1],
-                shared_down_weight_encoding=shared_encodings[2], name=name + '_moe_output')
-        routed = F.nn.quantized_moe_decode(
-            value, weights['ffn_gate_inp.weight'], weights['ffn_gate_exps.weight'],
-            weights['ffn_up_exps.weight'], weights['ffn_down_exps.weight'], top_k=c.num_experts_per_tok,
-            gate_weight_encoding=infos['ffn_gate_exps.weight'].quant_type,
-            up_weight_encoding=infos['ffn_up_exps.weight'].quant_type,
-            down_weight_encoding=infos['ffn_down_exps.weight'].quant_type, name=name + '_routed_experts')
+            gate_encoding, down_encoding = infos[packed_key].quant_type.split(":", 1)[1].split("/")
+            banks = unpack_expert_rows(
+                weights[packed_key], c.hidden_size, c.intermediate_size, gate_encoding, down_encoding,
+            )
+            encodings = (gate_encoding, gate_encoding, down_encoding)
+        else:
+            expert_keys = ('ffn_gate_exps.weight', 'ffn_up_exps.weight', 'ffn_down_exps.weight')
+            banks = tuple(weights[key] for key in expert_keys)
+            encodings = tuple(infos[key].quant_type for key in expert_keys)
+        routed = native_expert_mlp(
+            value, weights["ffn_gate_inp.weight"], *banks, top_k=c.num_experts_per_tok,
+            gate_encoding=encodings[0], up_encoding=encodings[1], down_encoding=encodings[2],
+            name=name + "_routed_experts",
+        )
         if infos[gate_key].quant_type is not None and infos[up_key].quant_type is not None:
             scale = F.builtin.splat_const(
                 tensor_type('float32', ((c.shared_intermediate_size + 127) // 128,
                                         (c.hidden_size + 127) // 128)), 1.0)
-            shared = F.nn.matmul_glu(value, weights[gate_key], weights[up_key], scale, scale,
+            shared = scaled_gate_up(value, weights[gate_key], weights[up_key], scale, scale,
                                      activation='silu', weight_block_n=128, weight_block_k=128,
                                      gate_weight_encoding=infos[gate_key].quant_type,
                                      up_weight_encoding=infos[up_key].quant_type, name=name + '_shared_gate_up')

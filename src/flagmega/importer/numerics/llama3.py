@@ -31,7 +31,7 @@ def apply_llama3_vllm_profile(module):
         "decode_layer_input_norm", "decode_layer_after_attention", "decode_layer_output", "decode_layer_mlp_gate_up"
     }
     if (not required.issubset(original) or original["decode_layer_input_norm"].op != "nn.rms_norm"
-            or original["decode_layer_mlp_gate_up"].op != "nn.dense_matmul_glu"):
+            or original["decode_layer_mlp_gate_up"].op != "math.mul"):
         raise IRSchemaError("Unexpected decode-layer topology for the pinned vLLM numerical contract")
     # Llama must not carry QK-norm outlets: those would be rewritten with a
     # widened output that has no consumer.
@@ -110,16 +110,10 @@ def _rewrite_llama3_numerics(
         result = replace(source, inputs=tuple(arguments), type=TupleType(fields))
     elif source.op == "nn.rms_norm":
         result = norm(source, inputs, wide_output=False)
-    elif source.op == "nn.rope":
-        rotated = emit("nn.rope", source.id + ".wide", inputs)
-        result = cast(rotated, DType.BFLOAT16, source.id)
-    elif source.op == "nn.dense_matmul_glu":
-        value, gate_weight, up_weight = inputs
-        gate = emit("math.matmul", source.id + ".gate", (value, gate_weight), {"transpose_b": True})
-        up = emit("math.matmul", source.id + ".up", (value, up_weight), {"transpose_b": True})
-        activation = emit("math.silu", source.id + ".silu", (cast(gate, DType.FLOAT32, source.id + ".gate_wide"), ))
-        product = emit("math.mul", source.id + ".product",
-                       (activation, cast(up, DType.FLOAT32, source.id + ".up_wide")))
+    elif source.id == "decode_layer_mlp_gate_up":
+        wide_up = cast(inputs[1], DType.FLOAT32, source.id + ".up_wide")
+        activation = cast(inputs[0], DType.FLOAT32, source.id + ".activation_wide")
+        product = emit("math.mul", source.id + ".product", (activation, wide_up))
         result = cast(product, DType.BFLOAT16, source.id)
     elif source.id == "decode_layer_after_attention":
         residual = cast(cast(inputs[0], DType.BFLOAT16, source.id + ".residual_bf16"), DType.FLOAT32,

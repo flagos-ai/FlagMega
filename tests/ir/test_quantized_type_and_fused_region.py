@@ -242,3 +242,62 @@ def test_quantized_storage_pads_blocks_and_aligns_panels():
     assert abi.panel_nbytes == 96
     assert abi.nbytes == 2 * 3 * 96
     assert replace(abi, shape=(0, 65)).nbytes == 0
+
+
+def test_imported_dense_glu_uses_orthogonal_ops():
+    from flagmega.importer.blocks.ffn import gated_projection
+    from flagmega.passes.graph.tensor.fuse_regions import fuse_regions
+
+    builder = ir.IRBuilder(dialect="high_level", stage="imported")
+    value = builder.var("value", ir.tensor_type("bfloat16", (2, 4)))
+    gate = builder.var("gate", ir.tensor_type("bfloat16", (8, 4)))
+    up = builder.var("up", gate.type)
+    output = gated_projection(builder, value, gate, up, ir.tensor_type("bfloat16", (2, 8)), name="ffn")
+    builder.function("main", [value, gate, up], [output])
+    module = builder.build(entry="main")
+    assert output.op == "math.mul"
+    assert [node.op for node in module.nodes if node.inputs] == [
+        "math.matmul", "math.matmul", "math.silu", "math.mul",
+    ]
+    assert any(node.op == "builtin.fused_region" for node in fuse_regions(module).nodes)
+
+
+def test_imported_scaled_projection_preserves_external_weight_scales():
+    from flagmega.importer.blocks.ffn import scaled_projection
+
+    torch = pytest.importorskip("torch")
+
+    def build(builder):
+        value = builder.var("value", ir.tensor_type("float32", (1, 4)))
+        codes = builder.var("codes", ir.tensor_type("uint8", (2, 4)))
+        scales = builder.var("scales", ir.tensor_type("float32", (2, 2)))
+        result = scaled_projection(
+            value, codes, scales, weight_block_n=1, weight_block_k=2, activation_quantization="none",
+        )
+        return (value, codes, scales), (result,)
+
+    module = _module(build)
+    output, = TorchEvaluator(DictWeightResolver({})).run(module, {
+        "value": torch.tensor([[1., 2., 3., 4.]]),
+        "codes": torch.tensor([[1, 2, 3, 4], [0, 1, 254, 3]], dtype=torch.uint8),
+        "scales": torch.tensor([[1., 2.], [2., .5]]),
+    })
+    assert torch.equal(output, torch.tensor([[55., 7.]]))
+    assert {node.op for node in module.nodes if node.inputs} == {"math.matmul", "tensors.quantize"}
+
+
+def test_repack_moves_vector_lanes_between_logical_axes_and_storage():
+    torch = pytest.importorskip("torch")
+
+    def build(builder):
+        value = builder.var("value", ir.tensor_type("float32", (4, 3)))
+        packed = F.tensors.repack(value, lanes=2, axis=0)
+        restored = F.tensors.repack(packed, axis=0)
+        return (value,), (packed, restored)
+
+    module = _module(build)
+    value = torch.arange(12, dtype=torch.float32).reshape(4, 3)
+    packed, restored = TorchEvaluator(DictWeightResolver({})).run(module, {"value": value})
+    assert packed.shape == (2, 3, 2)
+    assert torch.equal(packed[0, 1], value[:2, 1])
+    assert torch.equal(restored, value)

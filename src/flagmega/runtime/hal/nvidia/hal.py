@@ -201,11 +201,10 @@ class NvidiaDeviceHal(BaseDeviceHal):
         )
         if default_occupancy:
             options.pop("ptx_options", None)
-        if dispatch is not None and dispatch.microkernel is not None:
-            from flagmega.abi.programs.routed_experts import NATIVE_FAMILIES
-
-            if dispatch.microkernel.family in NATIVE_FAMILIES:
-                options["enable_fp_fusion"] = dispatch.resolved_parameters["enable_fp_fusion"]
+        if (dispatch is not None and dispatch.microkernel is not None
+                and dispatch.microkernel.family == "dense_matmul"
+                and "enable_fp_fusion" in dispatch.resolved_parameters):
+            options["enable_fp_fusion"] = dispatch.resolved_parameters["enable_fp_fusion"]
         if self._is_whole_head_gdn(module, target, spec):
             options["enable_fp_fusion"] = False
         if 'maxnreg' in spec:

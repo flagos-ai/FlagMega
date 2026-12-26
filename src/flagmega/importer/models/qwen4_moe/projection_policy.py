@@ -32,7 +32,7 @@ from flagmega.importer.models.qwen4_moe.profiles import (
 from flagmega.importer.models.qwen4_moe.w4a16 import check_banks
 from flagmega.ir import DType, tensor_type
 from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout, nvfp4_bank
-from flagmega.ir.ops.tensors.transform_weight_storage import nvfp4_weight_types, q6_k_weight_type
+from flagmega.ir.formats.weight_storage import nvfp4_weight_types, q6_k_weight_type
 
 
 class _ProjectionPolicy:
@@ -272,7 +272,7 @@ class _ProjectionPolicy:
 
     def _describe_expert_bank(self, metadata):
         if self.expert_bank is not None:
-            metadata.update(expert_bank=self.expert_bank.to_data(), numerical_contract="qwen4-modelopt-nvfp4-decode")
+            metadata["numerical_contract"] = "qwen4-modelopt-nvfp4-decode"
             if not self.host_token_embedding:
                 metadata["untiled_gdn_convolution"] = True
         if self.extra_resident_experts:

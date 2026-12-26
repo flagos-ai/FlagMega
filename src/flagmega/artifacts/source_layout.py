@@ -24,7 +24,6 @@ from flagmega.artifacts.sources.expert_pack_assets import verify_expert_bank_ass
 from flagmega.artifacts.sources.expert_pack_validation import (
     _verify_ranked_expert_offsets as _verify_ranked_expert_offsets,
 )
-from flagmega.artifacts.sources.expert_pack_validation import validate_expert_bank_tables as validate_expert_bank_tables
 from flagmega.artifacts.sources.source_contract import EXPERT_BANK_FILES as EXPERT_BANK_FILES
 from flagmega.artifacts.sources.source_contract import EXPERT_IMAGE_ROOTS as EXPERT_IMAGE_ROOTS
 from flagmega.artifacts.sources.source_contract import EXPERT_PACK_SCHEMA as EXPERT_PACK_SCHEMA

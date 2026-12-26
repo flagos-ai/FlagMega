@@ -88,7 +88,6 @@ def materialize_kernel_definitions(module: IRModule, *, module_kind: str = _LEGA
 
 def _native_formal_alignment(node, name):
     """Declared scalar access requirements propagate through caller aliases."""
-    from flagmega.ir.ops.nn.moe.fp32_router_logits import INPUT_ALIGNMENT, Fp32RouterLogits
     op=node.attrs.get("semantic_op")
     parameters = node.attrs.get("parameters", node.attrs.get("semantic_parameters", {}))
     if ("verify_q8_output" in parameters and name == f'result_{parameters["verify_q8_output"]}'
@@ -98,20 +97,6 @@ def _native_formal_alignment(node, name):
          ("nn.gated_delta_net", "result_0"),
     }:
         return 16
-    if op == "nn.swiglu_block_scaled_matmul":
-        return 8 if name in ("gate_weight", "up_weight") else 4
-    if (node.attrs.get("parameters", {}).get("variant") in {"q4_0_persistent", "q4_0_planar"}
-            and op in {"nn.routed_bank_gate_up", "nn.routed_bank_down"}):
-        return 2 if name in {"gate_weight", "up_weight", "down_weight"} else None
-    if op == Fp32RouterLogits.op_name:
-        return 4 if name == "result" else INPUT_ALIGNMENT
-    from flagmega.ir.ops.nn.moe.routed_experts import ROUTED_STAGES
-    if op in ROUTED_STAGES:
-        stage = ROUTED_STAGES[op]
-        if name == "result":
-            return stage.result_alignment
-        return next((spec[2] for parameter, spec in zip(stage.input_parameters[:len(stage.operands)],
-                                                       stage.operands, strict=True) if parameter.name == name), None)
     return None
 
 

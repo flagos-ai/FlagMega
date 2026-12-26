@@ -129,20 +129,20 @@ explicit operands. It preserves both BF16 producer roundings and the result type
 gate and output have identical types and owners, and a released partial axis may become
 an output split. Formation applies to private attention results, before resource planning.
 
-`nn.qkv_parallel_linear` uses explicit Q, K, and V before separate gate projection.
-The importer unpacks per-head checkpoint interleaving through constant views. In
-`QKVRoPEWithCache`, Q and K are materialized and the two FP32 norm statistics are
-separate mandatory operands. The type relation permits head-dimension sharding only
-with same-owner rotary pairs. `rotary_dim` is a positive even prefix length measured in
-scalar coordinates across vector lanes, bounded by the head width. Apply keeps the
-normalized tail and cache/position effects.
+Q, K, and V use ordinary `math.matmul` projections. The importer separates interleaved
+checkpoint fields with `tensors.slice` and `tensors.reshape`. Rotary tables come from
+`nn.rotary_embedding`. Elementwise operations apply the rotation to the even-width prefix
+in FP32 before converting back to the activation dtype.
 
-`F.nn.update_paged_attention_kv_cache_pair` takes a BF16 `[T,H,2D]` input with K and V
-adjacent within each head. Its reference supplies cache geometry and lanes. Both fields
-read the same old position, and the sequence advances by `T` only after all owners
-finish and the call requests advancement. Every chip needs a complete chunk. Formation
-from separate K and V updates preserves shared users and rejects intermediate-state
-observers or intervening effects.
+`nn.update_paged_attention_kv_cache` takes one field at a time. The K and V writes use
+the same position, and the last write advances the sequence when requested.
+`nn.sparse_index_select` selects visible cache indices for the optional index input to
+`nn.paged_attention`.
+
+MoE import computes router logits with `math.matmul` and selects indices and combine
+weights with `nn.moe_route`. Three `nn.grouped_matmul` projections, `math.silu`,
+`math.mul`, and `nn.moe_combine` form the expert computation. The grouped projections
+accept dense or quantized expert banks.
 
 `FTT.AddNormStats` accepts a materialized or Sum-partial addend and returns the rounded
 sum and additive statistics. `FTT.MatMulNormStats` separately owns the projection.
@@ -152,9 +152,10 @@ The older `MatMulNormStatsCombine` name requires regenerating from an earlier bo
 
 ## Representation and ownership
 
-The optional `output_lanes` attribute on block-scaled MatMul, ReduceSum, and KDA
+The optional `output_lanes` attribute on ReduceSum and KDA
 recurrent operations divides the last result dimension into vector lanes while
-preserving dtype and rounding. FP8 weight packing uses its own K layout. For KDA,
+preserving dtype and rounding. `tensors.repack` represents storage-layout and vector-lane
+changes. For KDA,
 output lanes apply only to the activation field. Recurrent state keeps its scalar FP32
 type and mutation order.
 

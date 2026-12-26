@@ -183,10 +183,9 @@ def _referenced_vector_expression(root: Node, module: IRModule) -> Node | None:
             or value.op not in {
                 "distributed.sharded_view",
                 "tensors.bitcast",
-                "tensors.pack",
+                "tensors.repack",
                 "tensors.pad",
                 "tensors.slice_to_shape",
-                "tensors.unpack",
             }
             or len(value.inputs) != 1
         ):
@@ -214,7 +213,7 @@ def _peel_vector_operand(
         return str(semantic_id)
     if node.metadata.get("vectorization_role") == "compute":
         return str(node.metadata["vectorization_root"])
-    if node.op not in {"tensors.pack", "tensors.pad", "tensors.unpack", "tensors.slice_to_shape", "tensors.bitcast"}:
+    if node.op not in {"tensors.repack", "tensors.pad", "tensors.slice_to_shape", "tensors.bitcast"}:
         raise ValueError(
             f"Cannot recover semantic operand through compiler-owned {node.op!r} node {node.id!r}."
         )

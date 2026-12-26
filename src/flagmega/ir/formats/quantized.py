@@ -39,8 +39,6 @@ def matrix_width(weight, encoding):
     return tensor_type(DType.UINT8, (width.fixed_value // block * elements, )).shape[0]
 
 
-
-
 def verify_native_scale_type(value, weight, scale, *, encoding, block_n, block_k, opname):
     """Native scale operands retain the logical FP8 schema, not its arithmetic."""
     if encoding is None:
@@ -251,3 +249,11 @@ def aligned_quantized_split(source, axis, alignment):
         if span is None or span % alignment:
             return False
     return True
+
+
+def packed_expert_layout(hidden, intermediate, gate_encoding, down_encoding):
+    """Byte geometry of interleaved gate/up rows followed by down rows."""
+    gate_row = hidden // block_elements(gate_encoding) * BLOCK_BYTES[gate_encoding]
+    down_row = intermediate // block_elements(down_encoding) * BLOCK_BYTES[down_encoding]
+    down_offset = intermediate * 2 * gate_row
+    return gate_row, down_row, down_offset, down_offset + hidden * down_row

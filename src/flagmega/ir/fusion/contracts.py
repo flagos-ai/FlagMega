@@ -13,7 +13,7 @@ from flagmega.ir.ops.core import get_definition
 from flagmega.ir.types.distributed_inference import tensor_of
 
 ELEMENTWISE_OP_NAMES = frozenset({
-    "math.add", "math.mul", "math.div", "math.exp", "math.sigmoid", "math.silu", "nn.elu",
+    "math.add", "math.clamp", "math.mul", "math.div", "math.exp", "math.sigmoid", "math.silu", "nn.elu",
     "math.vectorized_binary", "math.vectorized_unary", "tensors.cast"})
 
 POINTWISE_OPS = frozenset(
@@ -58,7 +58,7 @@ def decode_fusion_attrs(attrs):
 
 
 def vector_axes(attrs, rank=None):
-    from flagmega.ir.ops.tensors.pack import normalize_axes
+    from flagmega.ir.types.vector_storage import normalize_axes
 
     def normalized(value):
         return tuple(value) if rank is None else normalize_axes(tuple(value), rank)

@@ -9,10 +9,7 @@ Q4_BLOCK_BYTES = BLOCK_BYTES["Q4_0"]
 F16_CODE_BLOCK_BYTES = 2 * (Q4_BLOCK_BYTES - 2) + 2
 
 
-ROUTED_Q4_WEIGHT_ARGUMENTS = {
-    "nn.routed_bank_gate_up": ("gate_weight", "up_weight"),
-    "nn.routed_bank_down": ("down_weight",),
-}
+ROUTED_Q4_WEIGHT_ARGUMENTS = {}
 
 
 def routed_planar_tile_n(parameters, rows, width):

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Kernel launch geometry."""
 
+
 from math import prod
 
 from flagmega.abi.formats.q8_0.schedule import q8_k256_tile as q8_k256_tile
@@ -19,9 +20,6 @@ from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry
 )
 from flagmega.codegen.triton.programs.owner_task_partition import (
     verify_owner_local_task_writes as _verify_owner_local_task_writes,
-)
-from flagmega.codegen.triton.programs.owner_task_partition import (
-    verify_whole_head_partition as _verify_whole_head_partition,
 )
 from flagmega.errors import CodegenError
 from flagmega.ir.formats.block_formats import (
@@ -127,11 +125,8 @@ def native_gemv_task_geometry(
     # resident CTAs at the head's register footprint.
     tile, warps = (8, 2) if encoding == "Q6_K" else (16, 4)
     if encoding == "IQ4_XS" and iq4_scheduled:
-        from flagmega.codegen.triton.catalogs.quantized.block_fp8 import IQ4_DP4A_GEOMETRIES
 
         tile, warps = iq4_tile, 4 if iq4_warps is None else iq4_warps
-        if (tile, warps) not in IQ4_DP4A_GEOMETRIES:
-            return None
     elif encoding == "IQ4_XS":
         if iq4_warps is None and iq4_tile not in (1, 2, 4):
             return None
@@ -221,7 +216,6 @@ def _task_owner_partition(request, descriptor, selected, *, events=(), target_ca
     vectorized = [call for call in selected if call.get("q8_schedule") == "vectorized"]
     if vectorized and (len(selected) != 1 or tasks == 1 or "grid" not in request or "launch_recipe" in request):
         raise CodegenError("Vectorized Q8_0 requires one explicit ordinary task-owner launch.")
-    _verify_whole_head_partition(request, selected, tasks, grid)
 
     native = [call for call in selected if "routed_grid" in call]
     if native:

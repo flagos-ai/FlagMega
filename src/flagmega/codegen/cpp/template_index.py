@@ -48,20 +48,6 @@ TEMPLATE_ALIASES = {
         "distributed_argmax", options=(("sampling_worker", "true"),),
     ),
     **_variants(
-        "attention/qkv_rope_with_cache", "shared/attention/qkv_rope_with_cache.cpp.jinja",
-        "decode",
-    ),
-    **_variants(
-        "attention/qkv_rope_with_cache/platforms/cpu_worker", "shared/attention/qkv_rope_with_cache.cpp.jinja",
-        "decode",
-        options=(('qkv_rope_worker', 'true'),),
-    ),
-    **_variants(
-        "attention/qkv_rope_with_cache/platforms/hexagon",
-        "shared/attention/platforms/hexagon/qkv_rope_with_cache.cpp.jinja",
-        "decode",
-    ),
-    **_variants(
         "attention/rotary_embedding", "shared/attention/rotary_embedding.cpp.jinja",
         "decode",
     ),
@@ -79,12 +65,6 @@ TEMPLATE_ALIASES = {
         "attention/update_paged_attention_kv_cache/platforms/cpu_worker",
         "shared/attention/update_paged_attention_kv_cache.cpp.jinja", "decode",
         options=(("worker", "true"),), guarded=False,
-    ),
-    **_variants(
-        "attention/update_paged_attention_kv_cache_pair",
-        "shared/attention/update_paged_attention_kv_cache.cpp.jinja",
-        "decode",
-        guarded=False,
     ),
     **_variants(
         "distributed/distributed_boxing", "shared/distributed/distributed_boxing.cpp.jinja",
@@ -138,11 +118,6 @@ TEMPLATE_ALIASES = {
         options=(('dense_worker', 'true'),),
     ),
     **_variants(
-        "matmul/dense_matmul_glu", "shared/matmul/dense_matmul_glu.cpp.jinja",
-        "gemv packed_k_major_gemv",
-        variant_option="dense_matmul_glu_variant",
-    ),
-    **_variants(
         "tensor/broadcast_to/platforms/cpu_worker", "kernels/tensor/broadcast_to/local.cpp.jinja",
         "local",
         options=(('broadcast_worker', 'true'),),
@@ -176,10 +151,6 @@ TEMPLATE_ALIASES = {
         guarded=False,
     ),
     **_variants(
-        "attention/rope/platforms/cpu_worker", "kernels/attention/rope/decode.cpp.jinja",
-        "decode", options=(("worker", "true"),), guarded=False,
-    ),
-    **_variants(
         "attention/rotary_embedding/platforms/cpu_worker", "shared/attention/rotary_embedding.cpp.jinja",
         "decode", options=(("worker", "true"),),
     ),
@@ -206,12 +177,4 @@ TEMPLATE_ALIASES = {
             options=(("convolution_family", f'"{family}"'), *options),
         ).items()
     },
-    **_variants(
-        "matmul/dense_matmul_glu/platforms/cpu", "shared/matmul/dense_matmul_glu_packed.cpp.jinja",
-        "packed_k_major_gemv", guarded=False,
-    ),
-    **_variants(
-        "matmul/dense_matmul_glu/platforms/cpu_worker", "shared/matmul/dense_matmul_glu_packed.cpp.jinja",
-        "packed_k_major_gemv", options=(("worker", "true"),), guarded=False,
-    ),
 }

@@ -18,8 +18,8 @@ from math import prod
 from flagmega.errors import CodegenError, IRVerificationError
 from flagmega.ir import Node, TensorType, VectorType, logical_type
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES as _CONTRACT_ELEMENTWISE_OP_NAMES
-from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.ir.types.dim_expr import Dimension, ceil_div, dim, dim_mul
+from flagmega.ir.types.vector_storage import normalize_axes
 
 SCALAR_VECTORIZATION = {"kind": "scalar", "axes": (), "lanes": (), "lane_count": 1}
 ELEMENTWISE_OP_NAMES = _CONTRACT_ELEMENTWISE_OP_NAMES
@@ -171,7 +171,7 @@ def elementwise_work_size(tensor: TensorType, contract: Mapping[str, object]) ->
     if isinstance(tensor.dtype, VectorType):
         shape.append(dim(tensor.dtype.lane_count))
     elif contract.get('kind') == 'axes':
-        from flagmega.ir.ops.tensors.pack import axis_lane_products
+        from flagmega.ir.types.vector_storage import axis_lane_products
         for axis, lanes in axis_lane_products(tuple(contract['lanes']), tuple(contract['axes'])).items():
             shape[axis] = ceil_div(shape[axis], lanes) * lanes
     size = dim_mul(1, *shape)

@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from flagmega.importer.blocks.attention import apply_rotary, scalar_storage, vectorize_storage
+from flagmega.importer.blocks.ffn import native_expert_mlp, scaled_gate_up, scaled_projection
 from flagmega.importer.blocks.recurrent import gated_delta_net
 from flagmega.importer.ggml_decoder import rms_norm
 from flagmega.ir import F, tensor_type
@@ -57,7 +59,7 @@ class _PartitionBlocks:
             if activation_quantization
             else self.quantization
         )
-        return F.math.block_scaled_matmul(
+        return scaled_projection(
             value,
             weights[key],
             scale,
@@ -211,10 +213,10 @@ class _PartitionBlocks:
         key = rms_norm(key, weights["self_attn.k_norm.weight"], c.epsilon, name=name + "_k_norm",
                        output_dtype=numerics.normalized, add_one=self.add_one_norm)
         query, key = (
-            F.nn.rope(x, cosine, sine, rotary_dim=c.rotary_dim, name=name + "_" + part + "_rope")
+            apply_rotary(x, cosine, sine, rotary_dim=c.rotary_dim, name=name + "_" + part + "_rope")
             for part, x in (("q", query), ("k", key))
         )
-        packed_q, packed_k, packed_v = (F.tensors.pack(x, 8, axis=-1) for x in (query, key, val))
+        packed_q, packed_k, packed_v = (vectorize_storage(x, 8, axis=-1) for x in (query, key, val))
         no_advance = F.builtin.scalar_const(tensor_type("bool", ()), False)
         layout = ("seq", "head", "dim")
         state = F.nn.update_paged_attention_kv_cache(
@@ -234,7 +236,7 @@ class _PartitionBlocks:
         attended = F.nn.paged_attention(
             packed_q, state, layer_id, scale=c.head_dim**-0.5, layout=layout, hidden_size=c.query_size, **rounding
         )
-        attended = F.tensors.unpack(attended, axis=-1)
+        attended = scalar_storage(attended, axis=-1)
         gate = F.math.sigmoid(gate)
         attended = F.math.mul(self.cast(attended, gate.type.dtype.value, name + "_attention_result"), gate)
         output = self.project(
@@ -247,13 +249,13 @@ class _PartitionBlocks:
         return output, state
 
     def moe_block(self, value, weights, infos, name: str):
-        c, numerics = self.c, self.numerics
+        c, _numerics = self.c, self.numerics
         gate_key = "mlp.shared_expert.gate_proj.weight"
         up_key = "mlp.shared_expert.up_proj.weight"
         if infos[gate_key].quant_type is not None and infos[up_key].quant_type is not None:
             n, k = infos[gate_key].shape
             scale = F.builtin.splat_const(tensor_type("float32", ((n + 127) // 128, (k + 127) // 128)), 1.0)
-            shared_act = F.nn.matmul_glu(
+            shared_act = scaled_gate_up(
                 value,
                 weights[gate_key],
                 weights[up_key],
@@ -274,22 +276,18 @@ class _PartitionBlocks:
         shared = self.project(
             shared_act, weights, infos, "mlp.shared_expert.down_proj.weight", name=name + "_shared_down"
         )
-        fallback_act_q = None if numerics.activation_quantization == "fp16_hmx" else numerics.activation_quantization
-        return F.nn.routed_experts(
+        return native_expert_mlp(
             value,
             weights["mlp.gate.weight"],
             weights["mlp.experts.gate_proj"],
             weights["mlp.experts.up_proj"],
             weights["mlp.experts.down_proj"],
-            shared,
-            weights["mlp.shared_expert_gate.weight"] if c.shared_expert_gated else None,
-            None,
+            shared=shared,
+            shared_router=weights["mlp.shared_expert_gate.weight"] if c.shared_expert_gated else None,
             top_k=c.num_experts_per_tok,
-            intermediate_size=c.moe_intermediate_size,
             gate_encoding=infos["mlp.experts.gate_proj"].quant_type,
             up_encoding=infos["mlp.experts.up_proj"].quant_type,
             down_encoding=infos["mlp.experts.down_proj"].quant_type,
-            activation_quantization=numerics.moe_quantization or fallback_act_q,
             normalize=c.norm_topk_prob,
             scoring="softmax",
             scaling=1.0,

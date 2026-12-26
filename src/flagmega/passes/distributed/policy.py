@@ -10,21 +10,9 @@ from flagmega.passes.distributed.materialize.realization import (
     FttDistributedReshardRealizationPolicy,
 )
 from flagmega.passes.distributed.providers.attention import (
-    QKVRoPEWithCacheCandidateProvider,
     RaggedPagedAttentionCandidateProvider,
-    RoPECandidateProvider,
 )
 from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
-from flagmega.passes.distributed.providers.moe import (
-    GatedBlockScaledMatMulCandidateProvider,
-    PartitionedSparseExpertsDownCandidateProvider,
-    RoutedBankDownCandidateProvider,
-    RoutedBankGateUpCandidateProvider,
-    SparseExpertsCombineCandidateProvider,
-    SparseExpertsDispatchCandidateProvider,
-    SparseExpertsDownCandidateProvider,
-    SparseExpertsGateUpCandidateProvider,
-)
 from flagmega.passes.distributed.providers.registry import (
     BinaryCandidateProvider,
     BroadcastCandidateProvider,
@@ -32,7 +20,6 @@ from flagmega.passes.distributed.providers.registry import (
     GdnConvolutionCandidateProvider,
     GdnRecurrentCandidateProvider,
     MatMulCandidateProvider,
-    MatMulGluCandidateProvider,
 )
 from flagmega.passes.distributed.providers.sampling import GreedySampleCandidateProvider
 from flagmega.passes.distributed.search.candidates import DistributedCandidateProviderRegistry
@@ -87,23 +74,12 @@ class FttDistributionPolicy:
     ) -> None:
         registry.set_split_candidate_provider(self._split_candidate_provider)
         registry.add(MatMulCandidateProvider())
-        registry.add(MatMulGluCandidateProvider())
-        registry.add(GatedBlockScaledMatMulCandidateProvider())
-        registry.add(RoutedBankGateUpCandidateProvider())
-        registry.add(RoutedBankDownCandidateProvider())
-        registry.add(SparseExpertsGateUpCandidateProvider())
-        registry.add(SparseExpertsDownCandidateProvider())
-        registry.add(PartitionedSparseExpertsDownCandidateProvider())
-        registry.add(SparseExpertsDispatchCandidateProvider())
-        registry.add(SparseExpertsCombineCandidateProvider())
         registry.add(BinaryCandidateProvider())
         registry.add(EmbeddingCandidateProvider())
         registry.add(GreedySampleCandidateProvider())
         registry.add(GdnConvolutionCandidateProvider())
         registry.add(GdnRecurrentCandidateProvider())
         registry.add(RaggedPagedAttentionCandidateProvider())
-        registry.add(QKVRoPEWithCacheCandidateProvider())
-        registry.add(RoPECandidateProvider())
         registry.add(
             TypeInferenceCandidateProvider(
                 frozenset({
@@ -121,41 +97,21 @@ class FttDistributionPolicy:
                     "math.reduce_sum",
                     "math.vectorized_unary",
                     "nn.softmax",
-                    "nn.interleaved_projection",
-                    "nn.group_routes",
-                    "nn.partitioned_linear",
-                    "nn.partitioned_block_scaled_linear",
-                    "nn.qsa_indexer",
-                    "nn.dsa_indexer",
-                    "nn.dsa_paged_attention",
-                    "nn.dsa_paged_attention_gated",
-                    "nn.rms_norm_rope",
-                    "nn.mla_projection",
-                    "nn.staged_routing",
-                    "nn.quantized_moe_decode",
-                    "nn.quantized_moe_shared_decode",
-                    "nn.quantized_moe_packed_shared_decode",
-                    "nn.routed_experts",
                     "nn.l2_normalization",
                     "nn.gdn_state_slice",
                     "nn.rms_norm",
                     "nn.update_paged_attention_kv_cache",
-                    "nn.update_paged_attention_kv_cache_pair",
                     "tensors.bitcast",
                     "tensors.broadcast_to",
                     "tensors.concat",
                     "tensors.gather",
                     "tensors.slice",
                     "tensors.top_k",
-                    "tensors.pack",
                     "tensors.reshape",
-                    "tensors.unpack"})))
-        from flagmega.ir.ops.nn.moe.routed_experts import ROUTED_STAGES
+                    "tensors.repack",
+                })))
 
-        registry.add(BroadcastCandidateProvider(frozenset({"tensors.transform_weight_storage"})))
-        registry.add(BroadcastCandidateProvider(frozenset(ROUTED_STAGES)))
         registry.add(BroadcastCandidateProvider(frozenset({
-            "nn.fp32_router_logits",
             # The mHC stages contract the hidden axis inside the Sinkhorn
             # normalization and reject any non-broadcast operand in their own
             # inference, so replication is the only legal layout today.

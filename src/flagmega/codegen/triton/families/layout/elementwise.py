@@ -69,7 +69,7 @@ def _elementwise_domain(
             "vector_axes": axes,
         }
     padded = list(shape)
-    from flagmega.ir.ops.tensors.pack import axis_lane_products
+    from flagmega.ir.types.vector_storage import axis_lane_products
     for axis, lane in axis_lane_products(lanes, axes).items():
         padded[axis] = ((padded[axis] + lane - 1) // lane) * lane
     padded_shape = tuple(padded)
@@ -133,7 +133,7 @@ def _elementwise_operand_access(
 def _result_lane_operand_access(operand_abi, result_abi, domain, packing, output):
     """Invert the arithmetic result's lane expansion for this input read."""
     from flagmega.ir.ops.math.vectorized_binary import operand_pack_axes
-    from flagmega.ir.ops.tensors.pack import axis_lane_products
+    from flagmega.ir.types.vector_storage import axis_lane_products
     shape = _static_shape(result_abi, 'local_capacity_shape')
     lanes = tuple(output['lanes'])
     axes = operand_pack_axes(output, len(shape))
@@ -179,7 +179,7 @@ def _result_lane_operand_access(operand_abi, result_abi, domain, packing, output
 def _packed_operand_access(operand_abi, result_abi, domain, packing):
     """Read a packed arithmetic operand directly from its declared storage."""
     from flagmega.ir.ops.math.vectorized_binary import operand_pack_axes
-    from flagmega.ir.ops.tensors.pack import axis_lane_products
+    from flagmega.ir.types.vector_storage import axis_lane_products
     operand_shape = _static_shape(operand_abi, 'local_capacity_shape')
     result_shape = _static_shape(result_abi, 'local_capacity_shape')
     operand_lanes = tuple(operand_abi.get('scalar_lane_shape', ()))

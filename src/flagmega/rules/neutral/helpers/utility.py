@@ -33,12 +33,10 @@ __all__ = ["decomposition_metadata", "make_node"]
 
 
 _SPLAT_PRESERVING_VIEWS = frozenset({
-    "builtin.identity",
-    "distributed.sharded_view",
-    "tensors.bitcast",
-    "tensors.pack",
-    "tensors.reshape",
-    "tensors.unpack",
+    'builtin.identity',
+    'distributed.sharded_view',
+    'tensors.bitcast',
+    'tensors.reshape',
 })
 
 

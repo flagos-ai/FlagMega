@@ -9,10 +9,9 @@ from dataclasses import replace
 from itertools import combinations
 
 from flagmega.ir import DType, Node, TensorType, VectorType
-from flagmega.ir.ops.tensors.pack import Pack, axis_lane_products, normalize_axes
 from flagmega.ir.ops.tensors.pad import Pad
-from flagmega.ir.ops.tensors.unpack import Unpack
 from flagmega.ir.types.dim_expr import try_div_exactly
+from flagmega.ir.types.vector_storage import Pack, Unpack, axis_lane_products, normalize_axes
 from flagmega.passes.vectorize.rules.base import VectorizeCandidate
 from flagmega.rules import RewriteResult
 
@@ -100,7 +99,7 @@ def prepare_packed_input(
     pack_type = Pack.infer_type((current, ), pack_attrs)
     current = Node(
         f"{root_id}.vectorized.pack{input_index}",
-        "tensors.pack",
+        "tensors.repack",
         (current.id, ),
         pack_type,
         attrs=pack_attrs,
@@ -132,7 +131,7 @@ def finish_vector_result(
     if any(pads):
         unpack = Node(
             f"{original.id}.vectorized.unpack",
-            "tensors.unpack",
+            "tensors.repack",
             (compute.id, ),
             unpack_type,
             attrs=unpack_attrs,
@@ -153,7 +152,7 @@ def finish_vector_result(
         helpers.append(compute)
         replacement = Node(
             original.id,
-            "tensors.unpack",
+            "tensors.repack",
             (compute.id, ),
             original.type,
             original.effect,

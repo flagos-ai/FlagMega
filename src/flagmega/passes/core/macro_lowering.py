@@ -17,7 +17,6 @@ from flagmega.passes.functions import (
 from flagmega.passes.functions.analysis.equivalent_variants import merge_equivalent_function_variants
 from flagmega.passes.functions.canonicalize_reduction_rounding import fuse_materialized_reduction_rounding
 from flagmega.passes.graph.tensor.fuse_regions import fuse_regions as form_regions
-from flagmega.passes.tir.fusion.fuse_bank_qkv_weights import fuse_bank_qkv_weights
 from flagmega.passes.tir.lowering.lower_tensor_subspans import lower_tensor_subspans
 from flagmega.passes.tir.lowering.lower_transfer_pipeline_regions import lower_transfer_pipeline_regions
 from flagmega.passes.tir.lowering.lower_tuple_boxing import lower_tuple_boxing
@@ -55,8 +54,7 @@ def fuse_regions(module, target, hooks, *, preserve_sharded_views=False, require
 
 def lower_tir(module, target, hooks):
     module = hooks.require("tir_lowering").lower(hooks.run("prepare_tir_lowering", module), target)
-    module = replace(module, dialect="semantic_tir")
-    return fuse_bank_qkv_weights(module)
+    return replace(module, dialect="semantic_tir")
 
 
 def align_storage(module, target, policy):

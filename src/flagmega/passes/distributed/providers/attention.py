@@ -10,8 +10,7 @@ from math import prod
 from flagmega.ir import SBP, DistributedType, is_distributable
 from flagmega.ir.formats.quantized import matrix_width
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
-from flagmega.ir.types.distributed_inference import broadcast_ir_type, broadcast_type, tensor_of
-from flagmega.passes.distributed.materialize.rotary_layouts import rotary_layouts
+from flagmega.ir.types.distributed_inference import broadcast_type, tensor_of
 from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
 from flagmega.passes.distributed.providers.core import _candidate_id as _candidate_id
 from flagmega.passes.distributed.providers.core import _cost_candidate as _cost_candidate
@@ -20,9 +19,6 @@ from flagmega.passes.distributed.providers.core import _mesh_axis_combinations a
 from flagmega.passes.distributed.providers.core import _replicated as _replicated
 from flagmega.passes.distributed.providers.core import _shard_count as _shard_count
 from flagmega.passes.distributed.providers.core import _tensor_bytes as _tensor_bytes
-from flagmega.passes.distributed.providers.qkv_cache import (
-    QKVRoPEWithCacheCandidateProvider as QKVRoPEWithCacheCandidateProvider,
-)
 from flagmega.passes.distributed.search.candidates import (
     DistributedCandidate,
     DistributedCandidateContext,
@@ -137,20 +133,4 @@ __all__ = [
 ]
 
 
-__all__ = ["QKVRoPEWithCacheCandidateProvider"]
-
-
-class RoPECandidateProvider(TypeInferenceCandidateProvider):
-    def __init__(self):
-        super().__init__(frozenset({"nn.rope"}))
-
-    def _enumerate_candidates(self, context):
-        results = {candidate.id: candidate for candidate in super()._enumerate_candidates(context)}
-        node = context.source_call
-        tensors = tuple(tensor_of(context.module.node_map[value].type) for value in node.inputs)
-        tables = tuple(broadcast_ir_type(tensor, context.placement) for tensor in tensors[1:])
-        for layout in dict.fromkeys(rotary_layouts(context, tensors[0], 1, 2, node.attrs.get("rotary_dim"))):
-            candidate = self._candidate(context, (layout, *tables))
-            if candidate is not None:
-                results[candidate.id] = candidate
-        return tuple(results.values())
+__all__ = []

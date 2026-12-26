@@ -8,17 +8,14 @@ from functools import lru_cache
 from math import prod
 
 from flagmega.errors import EvaluationError
-from flagmega.ir.formats.block_scaled import block_scaled_linear
 from flagmega.ir.formats.nvfp4 import quantize_activation
 from flagmega.ir.formats.quantized import BLOCK_BYTES
-from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
-from flagmega.ir.ops.tensors.transform_weight_storage import (
+from flagmega.ir.formats.weight_storage import (
     NVFP4_BLOCK_K,
     NVFP4_GLOBAL_SCALE,
     Q6_K_BYTES,
     Q6_K_ELEMENTS,
 )
-from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def quantize_int8_blocks(values, scale_dtype, rounding):
@@ -45,7 +42,6 @@ def quantize_int8_blocks(values, scale_dtype, rounding):
         codes = (values / safe_scale).round().clamp(-127, 127)
     codes = torch.where(scale > 0, codes, 0.0)
     return codes.to(torch.int8), stored
-
 
 
 def evaluate_pack_int8_weight(cls, node, arguments, context):
@@ -97,7 +93,6 @@ def evaluate_pack_int8_weight(cls, node, arguments, context):
     return codes, scales
 
 
-
 @lru_cache(maxsize=1)
 def _error_table():
     import numpy as np
@@ -118,7 +113,6 @@ def _error_table():
     with np.errstate(over="ignore"):
         errors = np.square(bf16[None, :] - magnitudes[codes] * scales[:, None])
     return scales, codes, errors
-
 
 
 def _pack_min_error(weight, torch):
@@ -155,7 +149,6 @@ def _pack_min_error(weight, torch):
     return torch.from_numpy(packed).to(weight.device), torch.from_numpy(scale_codes).to(weight.device)
 
 
-
 def evaluate_pack_nvfp4_weight(cls, node, arguments, context):
     torch = context.torch
     options = node.attrs.get("options", node.attrs)
@@ -175,7 +168,6 @@ def evaluate_pack_nvfp4_weight(cls, node, arguments, context):
     return codes, scales
 
 
-
 def _least_squares_group_scales(values, torch):
     """Fit a signed scale to the six-bit grid for each group of 16 weights."""
     peaks = values.abs().argmax(dim=-1, keepdim=True)
@@ -185,7 +177,6 @@ def _least_squares_group_scales(values, torch):
     products = (values * codes).sum(dim=-1, dtype=torch.float64)
     squares = codes.square().sum(dim=-1).clamp_min_(1)
     return products / squares
-
 
 
 def evaluate_pack_q4_0x8_weight(cls, node, arguments, context):
@@ -237,79 +228,6 @@ def evaluate_pack_q6_k_weight(cls, node, arguments, context):
     return packed.reshape(n, groups * Q6_K_BYTES)
 
 
-
-def evaluate_gated_block_scaled_mat_mul(cls, node, arguments, context):
-    projection = BlockScaledMatMul.evaluate(node, arguments[:3], context)
-    gate = arguments[3]
-    return (projection[:, None, :] * gate[:, :, None]).flatten(1)
-
-
-def evaluate_mat_mul_glu(cls, node, arguments, context):
-    from flagmega.ir.ops.compute_profile import require_host_reference
-    require_host_reference(node, key="native_compute_profile", default="f32")
-    native = node.attrs.get("gate_weight_encoding") is not None
-    output_dtype = context.torch_dtype(tensor_of(node.type).dtype)
-    projection_dtype = context.torch.float32 if native else output_dtype
-    gate = block_scaled_linear(
-        cls.value.read(arguments), cls.gate_weight.read(arguments), cls.gate_scale.read(arguments),
-        weight_encoding=node.attrs.get("gate_weight_encoding"),
-        block_n=int(cls.weight_block_n.read(arguments, node.attrs)),
-        block_k=int(cls.weight_block_k.read(arguments, node.attrs)),
-        output_dtype=projection_dtype,
-        activation_quantization=node.attrs.get("activation_quantization", "dynamic_fp8"),
-    )
-    up = block_scaled_linear(
-        cls.value.read(arguments), cls.up_weight.read(arguments), cls.up_scale.read(arguments),
-        weight_encoding=node.attrs.get("up_weight_encoding"),
-        block_n=int(cls.weight_block_n.read(arguments, node.attrs)),
-        block_k=int(cls.weight_block_k.read(arguments, node.attrs)),
-        output_dtype=projection_dtype,
-        activation_quantization=node.attrs.get("activation_quantization", "dynamic_fp8"),
-    )
-    if node.attrs["gate_clamp_max"] is not None:
-        gate = context.torch.clamp(gate, max=node.attrs["gate_clamp_max"])
-    if node.attrs["up_clamp"] is not None:
-        up = context.torch.clamp(up, min=-node.attrs["up_clamp"], max=node.attrs["up_clamp"])
-    return (context.torch.nn.functional.silu(gate) * up).to(output_dtype)
-
-
-def evaluate_packed_mat_mul_glu(cls, node, arguments, context):
-    gate_weight = cls.gate_weight.read(arguments)
-    up_weight = cls.up_weight.read(arguments)
-    common = {
-        "block_n": int(cls.weight_block_n.read(arguments, node.attrs)),
-        "block_k": int(cls.weight_block_k.read(arguments, node.attrs)),
-        "output_dtype": context.torch_dtype(tensor_of(node.type).dtype),
-        "activation_quantization": node.attrs.get("activation_quantization", "dynamic_fp8"),
-    }
-    gate = block_scaled_linear(
-        cls.value.read(arguments), gate_weight.reshape(gate_weight.shape[0], -1),
-        cls.gate_scale.read(arguments), **common)
-    up = block_scaled_linear(
-        cls.value.read(arguments), up_weight.reshape(up_weight.shape[0], -1),
-        cls.up_scale.read(arguments), **common)
-    if node.attrs["gate_clamp_max"] is not None:
-        gate = context.torch.clamp(gate, max=node.attrs["gate_clamp_max"])
-    if node.attrs["up_clamp"] is not None:
-        limit = node.attrs["up_clamp"]
-        up = context.torch.clamp(up, min=-limit, max=limit)
-    return context.torch.nn.functional.silu(gate) * up
-
-
-def evaluate_partitioned_block_scaled_linear(cls, node, arguments, context):
-    value, weight, scales = arguments
-    value = value.reshape(value.shape[0], -1)
-    parts, bk = node.attrs["partitions"], node.attrs["weight_block_k"]
-    span = weight.shape[1] // parts
-    values = [block_scaled_linear(value[:, p * span:(p + 1) * span], weight[:, p * span:(p + 1) * span],
-                scales[:, p * span // bk:(p + 1) * span // bk], block_n=node.attrs["weight_block_n"], block_k=bk,
-                output_dtype=context.torch.bfloat16, activation_quantization=node.attrs["activation_quantization"])
-              for p in range(parts)]
-    result = context.torch.stack(values)
-    kind = tensor_of(node.type)
-    return result.reshape(*(d.fixed_value for d in kind.shape), *getattr(kind.dtype, "lanes", ()))
-
-
 def evaluate_requantize_block_scaled_fp8(cls, node, arguments, context):
     torch = context.torch
     options = node.attrs.get("options", node.attrs)
@@ -350,19 +268,4 @@ def evaluate_requantize_block_scaled_fp8(cls, node, arguments, context):
     return new_weight, new_scale
 
 
-def evaluate_swiglu_block_scaled_mat_mul(cls, node, arguments, context):
-    gate = BlockScaledMatMul.evaluate(node, arguments[:3], context)
-    up = BlockScaledMatMul.evaluate(node, (arguments[0], *arguments[3:]), context)
-    activated = (gate * gate.sigmoid() if node.attrs["explicit_sigmoid"]
-                 else context.torch.nn.functional.silu(gate))
-    return activated * up
-
-
-HANDLERS = {
-
-    "nn.gated_block_scaled_matmul": evaluate_gated_block_scaled_mat_mul,
-    "nn.matmul_glu": evaluate_mat_mul_glu,
-    "nn.packed_matmul_glu": evaluate_packed_mat_mul_glu,
-    "nn.partitioned_block_scaled_linear": evaluate_partitioned_block_scaled_linear,
-    "nn.swiglu_block_scaled_matmul": evaluate_swiglu_block_scaled_mat_mul,
-}
+HANDLERS = {}

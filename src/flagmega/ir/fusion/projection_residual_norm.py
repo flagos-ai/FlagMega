@@ -15,12 +15,7 @@ from dataclasses import dataclass
 
 from flagmega.ir import IRModule, Node, logical_type
 
-_DIRECT_PROJECTION_OPS = frozenset({
-    "math.matmul",
-    "math.packed_dense_matmul",
-    "math.block_scaled_matmul",
-    "math.packed_block_scaled_matmul",
-})
+_DIRECT_PROJECTION_OPS = frozenset({'math.matmul'})
 _TUPLE_PROJECTION_OPS = frozenset({
 })
 _PROJECTION_OPS = _DIRECT_PROJECTION_OPS | _TUPLE_PROJECTION_OPS

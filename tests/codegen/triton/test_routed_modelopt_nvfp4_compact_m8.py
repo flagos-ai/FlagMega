@@ -84,26 +84,6 @@ def test_compact_resident_grid_preserves_projection_contracts():
     assert all(tuned[index] == original[index] for index in range(len(original)) if index not in (3, 5))
 
 
-def test_sm120_tuning_selects_wider_resident_cta_grids():
-    from flagmega.codegen.triton.candidates.moe.sparse_experts import SparseExpertsCandidateProvider
-    from flagmega.ir import tensor_type
-    from flagmega.ir.schemas.shape_bucket import BINDING_KEY, SPECULATIVE_VERIFY_ROLE
-
-    node = SimpleNamespace(op="nn.routed_experts_nvfp4_grouped", attrs={}, type=tensor_type("float32", (8, 2048)))
-    metadata = {
-        BINDING_KEY: {"role": SPECULATIVE_VERIFY_ROLE},
-        "speculative_state_abi": 1,
-        "sm120_decode_tuning": True,
-    }
-    context = SimpleNamespace(
-        module=SimpleNamespace(metadata=metadata),
-        implementations=lambda *args, **kwargs: ("compact",),
-        configure_implementation=lambda name, semantic_parameters: SimpleNamespace(
-            id=name, parameters=semantic_parameters,
-        ),
-    )
-    proposal = SparseExpertsCandidateProvider().propose(node, context)
-    assert proposal.candidates[0].parameters["compact_resident_ctas"] == (432, 144)
 
 
 def test_compact_narrow_gate_schedule_preserves_saved_artifacts():

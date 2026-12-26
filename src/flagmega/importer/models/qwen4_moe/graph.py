@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 from collections import Counter
 
+from flagmega.importer.blocks.ffn import scaled_projection
 from flagmega.importer.models.qwen4_moe.decoder import (
     PREFILL_MIN_TOKENS,
     dense_shared_expert,
@@ -16,8 +17,6 @@ from flagmega.importer.models.qwen4_moe.decoder import (
     int8_block_k,
     linear,
     linear_attention,
-    nvfp4_route_apply,
-    nvfp4_route_plan,
     ple,
 )
 from flagmega.importer.models.qwen4_moe.graph_weights import _GraphWeights
@@ -31,7 +30,6 @@ class _Qwen4MoeGraph(_GraphWeights, Module):
         super().__init__(dialect="high_level", stage="imported", entry="main", metadata=metadata)
         self.importer = importer
         self.config = importer.config
-        self._share_mlp = importer.dflash_verify and importer.expert_bank is not None
         self._screen_head = "int8_head_weight_layout" in metadata
         self._screen_head_mode = (
             "dp4a_3_3_2"
@@ -40,9 +38,6 @@ class _Qwen4MoeGraph(_GraphWeights, Module):
         )
         self._bf16_qsa_norms = (
             importer.int8_fp32_streams and os.environ.get("FLAGMEGA_QWEN4_QSA_BF16_NORMS") == "1"
-        )
-        self._preactivate_experts = (
-            importer.int8_fp32_streams and os.environ.get("FLAGMEGA_QWEN4_PREACTIVATE_NVFP4") == "1"
         )
 
 
@@ -102,15 +97,12 @@ class _Qwen4MoeGraph(_GraphWeights, Module):
                     "bfloat16", (c.indexer_n_heads * c.indexer_head_dim, c.hidden_size)),
                 "self_attn.indexer.k_proj.weight": tensor_type("bfloat16", (c.indexer_head_dim, c.hidden_size)),
             })
-        if self._share_mlp:
-            types = {key: type_ for key, type_ in types.items() if not self._mlp_weight(key)}
         if native_types is not None:
             types = native_types
             weights = {key: parameter(key, type_, encoding) for key, (type_, encoding) in types.items()}
         else:
             for key, members in importer.int8_projection_groups(kind):
-                if (self._share_mlp and self._mlp_weight(key)
-                        or importer.int8_fp32_streams and key.startswith("mlp.shared_expert")):
+                if importer.int8_fp32_streams and key.startswith("mlp.shared_expert"):
                     continue
                 fields = tuple(types.pop(member) for member in members)
                 rows = sum(field.shape[0].fixed_value for field in fields)
@@ -236,26 +228,6 @@ class _Qwen4MoeGraph(_GraphWeights, Module):
             taps[layer] = F.math.mul(total, F.builtin.splat_const(total.type, 1.0 / c.hc_count),
                                      name=f"dflash_tap_{layer}")
 
-    def _apply_expert_bank_layer(self, fields, weights, roots, layer):
-        importer, c = self.importer, self.config
-        streams, mixed, injection, *rest = fields
-        router = weights["mlp.gate.weight"]
-        if importer.int8_fp32_streams:
-            states = rest
-            shared_gate = F.math.sigmoid(linear(mixed, weights["mlp.shared_expert_gate.weight"]))
-            shared = dense_shared_expert(mixed, weights, shared_gate, prefix=f"layer_{layer}")
-        else:
-            shared, *states = rest
-        route_plan = nvfp4_route_plan(mixed, router, c, importer.expert_bank, roots, layer,
-                                      fp32_router=importer.int8_fp32_streams)
-        routed = nvfp4_route_apply(mixed, route_plan, importer.expert_bank.nvfp4, layer,
-                                   preactivated=self._preactivate_experts)
-        routed = F.tensors.cast(routed, shared.type.dtype)
-        # Visit the shared branch first when the gather can overlap it.
-        mlp = F.math.add(shared, routed) if importer.hybrid_q6k_q8 else F.math.add(routed, shared)
-        return hyper_inject(streams, mlp, injection, c), states
-
-
     def _assemble_dflash_taps(self, taps, tap_layers, num_tokens):
         c = self.config
         if num_tokens < PREFILL_MIN_TOKENS:
@@ -281,13 +253,6 @@ class _Qwen4MoeGraph(_GraphWeights, Module):
             hidden = self.input("token_embedding_row", tensor_type(embedding_dtype, (importer.tokens, c.hidden_size)),
                                 id="token_embedding_row")
             params.append(hidden)
-
-        roots = {}
-        if importer.expert_bank:
-            for name, root in importer.expert_bank.roots.items():
-                if name != "stage_base":
-                    roots[name] = self.input(name, tensor_type(root.dtype, root.shape), id=name)
-            params.extend(roots.values())
 
         token_slots = [self.input(f"gdn_token_state_{t}", importer.gdn_config.ref_type, id=f"gdn_token_state_{t}")
                        for t in range(num_tokens - 1 if 1 < num_tokens < PREFILL_MIN_TOKENS else 0)]
@@ -319,7 +284,6 @@ class _Qwen4MoeGraph(_GraphWeights, Module):
                                       name="position_embeddings"), 0, 1, name_prefix="main_rotary")
         rotary = cos.type if cos is not None else None
         decoders = {}
-        mlp_type = None
         pending = ()
         next_history = []
         history_steps = []
@@ -369,7 +333,7 @@ class _Qwen4MoeGraph(_GraphWeights, Module):
             if importer.dflash_verify:
                 *fields, tap = fields
                 taps[layer] = tap
-            streams, states, pending, mlp_type = self._layer_mlp(fields, weights, roots, layer, mlp_type)
+            streams, states = self._layer_mlp(fields, weights, layer)
             if is_linear:
                 gdn, *token_slots = states
             else:
@@ -424,7 +388,7 @@ class _Qwen4MoeGraph(_GraphWeights, Module):
         if importer.lm_head_encoding == "Q6_K":
             hidden = F.tensors.cast(hidden, "float32")
         if self._screen_head:
-            logits = F.math.block_scaled_matmul(
+            logits = scaled_projection(
                 hidden, *head, weight_block_n=1, weight_block_k=int8_block_k(*head),
                 activation_quantization="none", output_data_type="float32",
                 int8_plane_screen=self._screen_head_mode, name="logits")

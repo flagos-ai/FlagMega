@@ -8,10 +8,6 @@ from dataclasses import replace
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, Node
-from flagmega.ir.ops.tensors.pack import normalize_axes
-from flagmega.ir.ops.tensors.unpack import Unpack
-from flagmega.ir.types import VectorType
-from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def _lower_structural_node(node, nodes, inputs, module, distribution_adapters):
@@ -91,7 +87,7 @@ def _lower_structural_node(node, nodes, inputs, module, distribution_adapters):
             },
         ))
         return True
-    if node.op == "tensors.bitcast":
+    if node.op == "tensors.bitcast" or (node.op == "tensors.repack" and "dtype" in node.attrs):
         # Bitcast is defined as a byte-preserving storage view.  It
         # must share the source MemSpan; proposing a compute kernel
         # here would contradict both its IR semantics and nncase's
@@ -103,31 +99,7 @@ def _lower_structural_node(node, nodes, inputs, module, distribution_adapters):
             attrs={"alias_kind": "vector_reinterpret"},
             metadata={
                 **dict(node.metadata),
-                "lowered_from": "tensors.bitcast",
-            },
-        ))
-        return True
-    if node.op == "tensors.unpack" and _is_zero_copy_unpack(node, module):
-        nodes.append(replace(
-            node,
-            op="tir.buffer_view",
-            inputs=inputs,
-            attrs={"alias_kind": "vector_reinterpret"},
-            metadata={
-                **dict(node.metadata),
-                "lowered_from": "tensors.unpack",
-            },
-        ))
-        return True
-    if node.op == "tensors.pack" and _is_zero_copy_pack(node, module):
-        nodes.append(replace(
-            node,
-            op="tir.buffer_view",
-            inputs=inputs,
-            attrs={"alias_kind": "vector_reinterpret"},
-            metadata={
-                **dict(node.metadata),
-                "lowered_from": "tensors.pack",
+                "lowered_from": node.op,
             },
         ))
         return True
@@ -147,64 +119,6 @@ def _lower_structural_node(node, nodes, inputs, module, distribution_adapters):
         nodes.append(replace(node, inputs=inputs))
         return True
     return False
-
-
-def _is_zero_copy_unpack(node: Node, module: IRModule) -> bool:
-    """Prove that Unpack is a dense trailing-lane reinterpretation.
-
-    Moving vector lanes into an earlier tensor axis requires a real
-    permutation/copy and deliberately falls through to reviewed candidate
-    selection.  Only trailing-axis lane folding preserves byte order.
-    """
-
-    if len(node.inputs) != 1:
-        return False
-    source_node = module.node_map[node.inputs[0]]
-    source = tensor_of(source_node.type)
-    if not isinstance(source.dtype, VectorType):
-        return False
-    if "axes" in node.attrs:
-        raw_axes = tuple(int(value) for value in node.attrs["axes"])
-    elif "axis" in node.attrs:
-        raw_axes = (int(node.attrs["axis"]),) * len(source.dtype.lanes)
-    else:
-        return False
-    try:
-        axes = normalize_axes(raw_axes, source.rank)
-        inferred = Unpack.infer_type((source_node,), node.attrs)
-    except Exception:
-        return False
-    return (
-        bool(axes)
-        and all(axis == source.rank - 1 for axis in axes)
-        and inferred == node.type
-    )
-
-
-def _is_zero_copy_pack(node: Node, module: IRModule) -> bool:
-    """Prove that Pack only groups dense lanes on the trailing axis."""
-
-    if len(node.inputs) != 1:
-        return False
-    source = tensor_of(module.node_map[node.inputs[0]].type)
-    target = tensor_of(node.type)
-    if isinstance(source.dtype, VectorType) or not isinstance(target.dtype, VectorType):
-        return False
-    raw_axes = node.attrs.get("axes")
-    if raw_axes is None:
-        raw_axis = node.attrs.get("axis")
-        if raw_axis is None:
-            return False
-        raw_axes = (int(raw_axis),) * len(target.dtype.lanes)
-    try:
-        axes = normalize_axes(tuple(int(value) for value in raw_axes), source.rank)
-    except Exception:
-        return False
-    return (
-        bool(axes)
-        and all(axis == source.rank - 1 for axis in axes)
-        and source.dtype == target.dtype.elem_type
-    )
 
 
 def _is_zero_copy_reshape(node: Node, module: IRModule) -> bool:

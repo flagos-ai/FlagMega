@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from flagmega.importer.blocks.attention import apply_rotary, scalar_storage, vectorize_storage
 from flagmega.importer.blocks.recurrent import gated_delta_net
 from flagmega.importer.models.qwen3_5.decoder import rms_norm
 from flagmega.ir import DType, F, tensor_type
@@ -110,7 +111,7 @@ def linear_attention(value, state, layer_id, weights, config, *, prefix, value_h
 def full_attention(value, paged, index_cache, layer_id, advance, cosine, sine, weights, config, *, prefix,
                    cache_dtype=DType.BFLOAT16, contiguous_query_gate=False, bf16_norm_boundaries=False,
                    qsa_query_block=1):
-    from flagmega.importer.models.qwen4_moe.decoder import _fixed_tokens, as_bf16, feature_slice, linear
+    from flagmega.importer.models.qwen4_moe.decoder import as_bf16, feature_slice, linear
 
     def w(key):
         return weights[f"self_attn.{key}"]
@@ -155,43 +156,33 @@ def full_attention(value, paged, index_cache, layer_id, advance, cosine, sine, w
     raw_key = F.tensors.reshape(raw_key, (tokens, 1, index_dim))
     def norm_rotate(x, weight_name, output_dtype, *, lanes=()):
         name = f"{prefix}_{weight_name.removesuffix('.weight')}"
-        if x.type.dtype == DType.FLOAT32:
-            norm_dtype = "bfloat16" if bf16_norm_boundaries else "float32"
-            return F.nn.rms_norm_rope(
-                x, w(weight_name), cosine, sine, epsilon=config.epsilon, weight_bias=1.0,
-                rotary_dim=config.rotary_dim, norm_dtype=norm_dtype, output_dtype=output_dtype,
-                input_round_dtype=norm_dtype if bf16_norm_boundaries else None,
-                output_lanes=lanes, name=name)
-        normalized = rms_norm(x, w(weight_name), config.epsilon, name=name, output_dtype=x.type.dtype)
-        rotated = F.nn.rope(normalized, cosine, sine, rotary_dim=config.rotary_dim)
+        norm_dtype = DType.BFLOAT16 if bf16_norm_boundaries else x.type.dtype
+        normalized = rms_norm(x, w(weight_name), config.epsilon, name=name, output_dtype=norm_dtype)
+        rotated = apply_rotary(normalized, cosine, sine, rotary_dim=config.rotary_dim)
         result = rotated if rotated.type.dtype == output_dtype else F.tensors.cast(rotated, output_dtype)
-        return F.tensors.pack(result, lanes[0], axis=-1) if lanes else result
+        return vectorize_storage(result, lanes[0], axis=-1) if lanes else result
 
     layout = ("seq", "head", "dim")
     index_cache = F.nn.update_paged_attention_kv_cache(
-        F.tensors.pack(raw_key, 8, axis=-1), index_cache, layer_id, advance, cache_kind="key", layout=layout)
-    indices = F.nn.qsa_indexer(
+        vectorize_storage(raw_key, 8, axis=-1), index_cache, layer_id, advance, cache_kind="key", layout=layout)
+    indices = F.nn.sparse_index_select(
         norm_rotate(index_query, "indexer.q_layernorm.weight", DType.BFLOAT16),
         index_cache, layer_id, as_bf16(w("indexer.k_layernorm.weight")),
-        compress_ratio=config.indexer_compress_ratio, token_budget=config.indexer_budget,
+        pool_size=config.indexer_compress_ratio, topk=config.indexer_budget, tail=True,
         rotary_dim=config.rotary_dim, theta=config.rope_theta, epsilon=config.epsilon,
-        **({"query_block": qsa_query_block} if qsa_query_block != 1 else {}), name=f"{prefix}_qsa_indices")
+        query_block=qsa_query_block, name=f"{prefix}_sparse_indices",
+    )
 
     query = norm_rotate(query, "q_norm.weight", value.type.dtype, lanes=(8,))
     key_dtype = DType.BFLOAT16 if cache_dtype == DType.UINT8 else cache_dtype
     key = norm_rotate(key, "k_norm.weight", key_dtype, lanes=(8,))
-    val = F.tensors.pack(val, 8, axis=-1)
+    val = vectorize_storage(val, 8, axis=-1)
     no_advance = F.builtin.scalar_const(tensor_type("bool", ()), False)
     paged = F.nn.update_paged_attention_kv_cache(key, paged, layer_id, no_advance, cache_kind="key", layout=layout)
     paged = F.nn.update_paged_attention_kv_cache(val, paged, layer_id, advance, cache_kind="value", layout=layout)
     attention_attrs = dict(scale=d**-0.5, layout=layout, hidden_size=config.query_size, name=f"{prefix}_attention")
-    fixed = _fixed_tokens(value)
-    if fixed is None and value.type.dtype == DType.FLOAT32:
-        gated = F.nn.dsa_paged_attention_gated(query, indices, paged, layer_id, gate,
-                                               prefix_topk=True, **attention_attrs)
-    else:
-        attended = F.nn.dsa_paged_attention(query, indices, paged, layer_id, **attention_attrs)
-        gated = F.math.mul(F.tensors.unpack(attended, axis=-1), F.math.sigmoid(gate))
+    attended = F.nn.paged_attention(query, paged, layer_id, indices, **attention_attrs)
+    gated = F.math.mul(scalar_storage(attended), F.math.sigmoid(gate))
     output = linear(F.tensors.reshape(gated, (tokens, config.query_size)), w("o_proj.weight"),
                     name=f"{prefix}_attention_output")
     return output, paged, index_cache

@@ -73,13 +73,12 @@ followed by a widening cast with this form is a relaxed transform.
 ## Activation quantization
 
 Quantizing a projection's activations is a numerical choice, so it is an attribute of the
-projection in the typed IR (`activation_quantization` on `math.block_scaled_matmul` and
-`nn.matmul_glu`), part of the semantic hash, kept by every checkpoint and resume, and sealed
+projection in the typed IR (`activation_quantization` on `math.matmul`), part of the semantic hash, kept by every checkpoint and resume, and sealed
 in the artifact's IR. Templates implement the choice the IR makes; they do not make it.
 
 | Value | Weights | Contract |
 | --- | --- | --- |
-| `dynamic_fp8` (default) | FP8 E4M3 | Per-block dynamic FP8 activations |
+| `dynamic_fp8` | FP8 E4M3 | Per-block dynamic FP8 activations |
 | `dynamic_fp8_sm90` | FP8 E4M3 | SM90 reciprocal FP8 quantization, BF16 input |
 | `none` | FP8 E4M3 | Original activations |
 | `q8_1_rne` | native IQ4_XS | Per group of 32 BF16 activations: `inverse = fl32(127 / amax)` (correctly rounded FP32 quotient), `q = rne(fl32(x * inverse))` (the product rounded to FP32, then half to even, as INT8), `scale = fp16(fl32(amax / 127))`; llama.cpp's MMVQ `q8_1` activation format. Native weight scales are unchanged. |

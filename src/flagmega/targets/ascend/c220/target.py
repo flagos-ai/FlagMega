@@ -54,23 +54,6 @@ class Ascend910Target(ConfiguredTarget):
 
     prepare_distribution_search = _ordinary_domains
 
-    def form_dsa_attention(self, module):
-        from flagmega.passes.graph.attention.form_dsa_attention import form_dsa_attention_blocks
-
-        catalog = self.triton_implementation_model
-        if (getattr(self, "codegen_backend", None) in (None, "triton")
-                and catalog.find("rms_norm_rope", mode="decode")
-                and any(impl.variant == "gqa_split_kv"
-                        for impl in catalog.find("dsa_paged_attention", mode="decode"))):
-            return form_dsa_attention_blocks(module, extended=True)
-        return module
-
-    def pack_sibling_projections(self, module):
-        from flagmega.passes.graph.matmul.pack_sibling_projections import pack_sibling_projections
-
-        if getattr(self, "codegen_backend", None) in (None, "triton"):
-            return pack_sibling_projections(module)
-        return module
 
     def register_post_decompose_passes(self, registry) -> None:
         if getattr(self, "codegen_backend", None) not in (None, "triton"):
@@ -79,9 +62,3 @@ class Ascend910Target(ConfiguredTarget):
         registry.add("FormInterleavedProjection", self.graph_rewrite("form-interleaved-projection"))
         registry.add("FormDenseLinear", self.graph_rewrite("form-dense-linear"))
         registry.add("FuseRoutedExpertBanks", self.graph_rewrite("fuse-routed-expert-banks"))
-
-
-    def canonicalize_tir_weights(self, module, *, final=False):
-        from flagmega.passes.tir.lowering.canonicalize_weights import canonicalize_planar_weights
-
-        return canonicalize_planar_weights(module, include_routed=not final)

@@ -8,9 +8,7 @@ from flagmega.ir.core.graph_walk import function_nodes
 from flagmega.ir.fusion.model import iter_fusions
 from flagmega.passes.core.constants import ConstantPhase, constant_phase, freeze_constant_islands
 
-ADAPTERS = {"Pack": ("tensors.pack",), "Slice": ("tensors.slice",),
-            "Cast": ("tensors.cast",),
-            "Concat": ("tensors.concat",), "Unpack": ("tensors.unpack",)}
+ADAPTERS = {'Slice': ('tensors.slice',), 'Cast': ('tensors.cast',), 'Concat': ('tensors.concat',)}
 
 _ALIASES = {"tir.buffer_view", "tir.buffer_subspan", "distributed.sharded_view",
             "builtin.get_item", "builtin.tuple"}

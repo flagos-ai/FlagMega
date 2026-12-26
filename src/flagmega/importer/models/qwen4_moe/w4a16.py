@@ -3,7 +3,8 @@
 """Qwen4 W4A16 G32. Both paths retain the same packed Q4_0 banks."""
 
 from flagmega.errors import ImporterError
-from flagmega.ir import DType, F, tensor_type
+from flagmega.importer.blocks.ffn import encoded_weight, expert_mlp, top_k_routes
+from flagmega.ir import DType, F
 
 from .decoder import linear
 
@@ -23,23 +24,13 @@ def check_banks(checkpoint, prefix, layers, ple_layers):
 
 
 def _apply(value, ids, scores, gate, up, down):
-    # Q4_0 stores the actual scale inline in each 18-byte group.
-    units = F.builtin.splat_const(tensor_type("float32", (gate.type.shape[0], 1)), 1.)
-    attrs = dict(weight_encoding="Q4_0", activation_quantization="none", weight_block_k=32)
-    x = F.nn.sparse_experts_dispatch(value, ids)
-    mid = F.nn.sparse_experts_gate_up(x, ids, units, gate, units, units, up, units,
-                                     output_dtype="bfloat16", round_projections=True,
-                                     round_activation=True, **attrs)
-    out = F.nn.sparse_experts_down(mid, ids, units, down, units, round_projection=True, **attrs)
-    return F.nn.sparse_experts_combine(out, scores, output_dtype="bfloat16")
+    banks = tuple(encoded_weight(weight, dtype=value.type.dtype, encoding="Q4_0") for weight in (gate, up, down))
+    return expert_mlp(value, ids, scores, *banks, dtype="bfloat16")
 
 
 def routed_g32(value, weights, config, *, prefix):
     logits = linear(value, weights["mlp.gate.weight"], output_dtype="float32", name=f"{prefix}_router_logits")
-    scores, ids = F.tensors.get_items(F.tensors.top_k(F.nn.softmax(logits, axis=-1),
-                                                     k=config.num_experts_per_tok), 0, 1)
-    total = F.math.reduce_sum(scores, axes=(-1,), keep_dims=True)
-    scores = F.math.div(scores, F.tensors.broadcast_to(total, shape=scores.type.shape))
+    scores, ids = top_k_routes(logits, config.num_experts_per_tok)
     parts = ("gate", "up", "down")
     routed = _apply(value, ids, scores, *(weights[f"mlp.experts.{p}_proj"] for p in parts))
     # One shared-expert score per row. A scalar dot avoids padding the

@@ -5,18 +5,6 @@
 from flagmega.codegen.triton.families.kv_cache import (
     _cache_update_call as _cache_update_call,
 )
-from flagmega.codegen.triton.renderers.attention.dsa import (
-    _dsa_paged_attention_call as _dsa_paged_attention_call,
-)
-from flagmega.codegen.triton.renderers.attention.dsa import (
-    _head_window_pointer as _head_window_pointer,
-)
-from flagmega.codegen.triton.renderers.attention.indexer import (
-    _dsa_indexer_call as _dsa_indexer_call,
-)
-from flagmega.codegen.triton.renderers.attention.indexer import (
-    _qsa_indexer_call as _qsa_indexer_call,
-)
 from flagmega.codegen.triton.renderers.attention.layout import (
     _aligned_parameter_offset as _aligned_parameter_offset,
 )
@@ -50,17 +38,11 @@ from flagmega.codegen.triton.renderers.attention.layout import (
 from flagmega.codegen.triton.renderers.attention.layout import (
     _paged_cache_scalar_offset as _paged_cache_scalar_offset,
 )
-from flagmega.codegen.triton.renderers.attention.layout import (
-    _qkv_norm_rope_context as _qkv_norm_rope_context,
-)
 from flagmega.codegen.triton.renderers.attention.paged_combine import (
     _paged_attention_combine_call as _paged_attention_combine_call,
 )
 from flagmega.codegen.triton.renderers.attention.paged_combine import (
     _paged_attention_gated_combine_call as _paged_attention_gated_combine_call,
-)
-from flagmega.codegen.triton.renderers.attention.paged_decode import (
-    _gqa_decode_attn_call as _gqa_decode_attn_call,
 )
 from flagmega.codegen.triton.renderers.attention.paged_decode import (
     _ordinary_paged_attention_call as _ordinary_paged_attention_call,
@@ -76,18 +58,6 @@ from flagmega.codegen.triton.renderers.attention.paged_partial import (
 )
 from flagmega.codegen.triton.renderers.attention.paged_partial import (
     _verify_paged_attention_mma_head_rows as _verify_paged_attention_mma_head_rows,
-)
-from flagmega.codegen.triton.renderers.attention.qkv_cache import (
-    _encode_qkv_rope_with_cache as _encode_qkv_rope_with_cache,
-)
-from flagmega.codegen.triton.renderers.attention.qkv_cache import (
-    _qkv_rope_with_cache_call as _qkv_rope_with_cache_call,
-)
-from flagmega.codegen.triton.renderers.attention.rope import (
-    _rms_norm_rope_call as _rms_norm_rope_call,
-)
-from flagmega.codegen.triton.renderers.attention.rope import (
-    _rope_call as _rope_call,
 )
 from flagmega.codegen.triton.renderers.attention.rope import (
     _rotary_embedding_call as _rotary_embedding_call,

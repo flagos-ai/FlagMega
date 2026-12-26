@@ -30,7 +30,7 @@ _STORAGE_TRANSFORMS = {
 
 def _storage_transform_constructor(transform):
     def construct(*operands, name=None, metadata=None, **options):
-        return F.tensors.transform_weight_storage(
+        return F.tensors.repack(
             *operands, transform=transform, options=options, name=name, metadata=metadata,
         )
     return construct

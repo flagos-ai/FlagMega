@@ -5,7 +5,6 @@ from math import prod
 
 from flagmega.abi.formats.iq4_xs_q8_1.contract import ORDINARY_VARIANTS
 from flagmega.abi.package.package_plan import task_recipe as task_recipe
-from flagmega.abi.programs.routed_experts import NATIVE_FAMILIES, launch_grid
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import IRVerificationError
 from flagmega.ir import DistributedType, TupleType, local_tensor_type
@@ -87,9 +86,6 @@ def _execution_policy(module, node, default):
                 stage=module.stage,
                 node_id=node.id,
             )
-    family = dispatch.microkernel.family if dispatch is not None and dispatch.microkernel is not None else None
-    if family in NATIVE_FAMILIES:
-        return mesh, KernelProgramKind.ORDINARY, 4, None, launch_grid(family, dispatch, node, module.node_map), None
     static_shared = node.metadata.get("kernel_enable_static_shared")
     if parameters.get("variant") in ORDINARY_VARIANTS:
         warps = parameters["num_warps"] if warps is None else warps
@@ -115,7 +111,6 @@ def _isolated_native(node):
              or parameters.get("family") in {
                  "gqa_decode_attn", "gdn_fused_q8", "paged_attention_split",
              }
-             or parameters.get("family") in NATIVE_FAMILIES
             or default_tir_backend().launch_geometries("native-phase", parameters))
 
 

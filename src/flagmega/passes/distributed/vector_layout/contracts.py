@@ -118,11 +118,11 @@ def _emit_vector_boundary_rewrites(
             ))
         if not axes:
             raise ValueError(f"Native vector producer {producer.id!r} has no unpack axes.")
-        definition = get_definition("tensors.unpack")
+        definition = get_definition("tensors.repack")
         prepared_call = definition.prepare((producer, ), {"axes": axes})
         boundary = Node(
             id=value,
-            op="tensors.unpack",
+            op="tensors.repack",
             inputs=(producer.id, ),
             type=prepared_call.result_type,
             effect=prepared_call.effect,
@@ -165,12 +165,12 @@ def _emit_vector_boundary_rewrites(
         key = (actual.id, axes)
         if key in semantic_boundaries:
             return semantic_boundaries[key]
-        definition = get_definition("tensors.unpack")
+        definition = get_definition("tensors.repack")
         call = definition.prepare((actual, ), {"axes": axes})
         boundary_id = f"{actual.id}.semantic"
         while boundary_id in node_ids or boundary_id in prepared_by_id:
             boundary_id += ".view"
-        boundary = Node(boundary_id, "tensors.unpack", (actual.id, ), call.result_type, call.effect, call.attrs,
+        boundary = Node(boundary_id, "tensors.repack", (actual.id, ), call.result_type, call.effect, call.attrs,
                         {"introduced_by": "LowerVectorizationContracts", "vector_boundary": "native_to_semantic"})
         nodes.append(boundary)
         prepared_by_id[boundary.id] = boundary
@@ -198,7 +198,7 @@ def _emit_vector_boundary_rewrites(
 
 
 def _semantic_unpack_axes(producer, node_map, native_dependencies, native_vector_ops, native_vector_roots):
-    if (producer.op == "tensors.pack" and producer.id in native_dependencies
+    if (producer.op == "tensors.repack" and "lanes" in producer.attrs and producer.id in native_dependencies
             and isinstance(tensor_of(node_map[producer.inputs[0]].type).dtype, DType)):
         lanes = tensor_of(producer.type).dtype.lanes
         return tuple(producer.attrs.get("axes", (producer.attrs.get("axis", -1),) * len(lanes)))

@@ -160,39 +160,6 @@ def _expand_prefill_cache_update(program, launch):
         )
 
 
-def _expand_qsa_phases(program, launch):
-    calls = program["render_calls"]
-    if any(call.get("pooled_prefill") or call.get("pooled_decode") for call in calls):
-        from flagmega.codegen.triton.renderers.attention.phased_qsa import expand_pooled_qsa_phases
-
-        yield from expand_pooled_qsa_phases(program, launch)
-        return
-    if not any(call.get("phased_qsa") for call in calls):
-        yield program, launch
-        return
-    if (
-        len(calls) != 1
-        or program["pipeline_schedule"] is not None
-        or launch["requires_grid_wide_sync"]
-        or launch["grid"] != [1, 1, 1]
-        or launch.get("program_kind") != "ordinary"
-    ):
-        raise CodegenError("Phased QSA requires one isolated ordinary owner.")
-    (call,) = calls
-    parent = program["symbol"]
-    phases = [("merge", 1)]
-    if call["can_rank"]:
-        phases.insert(0, ("score", call["score_tasks"]))
-        if call.get("ascend_ordered_qsa"):
-            phases.append(("order", 1))
-    for i, (phase, tasks) in enumerate(phases):
-        geometry = {"symbol": parent if i == len(phases) - 1 else f"{parent}_{phase}", "grid": [tasks, 1, 1]}
-        yield (
-            {**program, **geometry, "phased_parent": parent, "render_calls": [{**call, "qsa_phase": phase}]},
-            {**launch, **geometry},
-        )
-
-
 def _expand_whole_head_phases(program, launch):
     if not any(call.get("phased_whole_head") for call in program["render_calls"]):
         yield program, launch

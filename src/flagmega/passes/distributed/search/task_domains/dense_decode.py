@@ -16,15 +16,14 @@ from flagmega.passes.distributed.search.task_domains.types import _ordinary
 _ORDINARY_DECODE_DTYPES = frozenset({DType.BFLOAT16, DType.FLOAT16})
 
 
-_DENSE_TASK_FAMILIES = {"math.matmul": "dense_matmul", "nn.dense_matmul_glu": "dense_matmul_glu"}
+_DENSE_TASK_FAMILIES = {'math.matmul': 'dense_matmul'}
 
 
 _LOCAL_FAMILIES = {
-    "nn.paged_attention": "paged_attention_split",
-    "nn.greedy_sample": "greedy_sample",
-    "nn.rms_norm": "rms_norm",
-    "nn.update_paged_attention_kv_cache": "update_paged_attention_kv_cache",
-    "nn.update_paged_attention_kv_cache_pair": "update_paged_attention_kv_cache_pair",
+    'nn.paged_attention': 'paged_attention_split',
+    'nn.greedy_sample': 'greedy_sample',
+    'nn.rms_norm': 'rms_norm',
+    'nn.update_paged_attention_kv_cache': 'update_paged_attention_kv_cache',
 }
 
 

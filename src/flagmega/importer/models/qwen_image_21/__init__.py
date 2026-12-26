@@ -144,7 +144,7 @@ class _Component(ir.Module):
             layout = nvfp4_layout(self.source, key)
             if layout is None:
                 raise ImporterError(f"Expected a Comfy NVFP4 matrix for {key}.")
-            weight = F.tensors.transform_weight_storage(
+            weight = F.tensors.repack(
                 weight, self.parameter(layout.block_scale), self.parameter(layout.tensor_scale),
                 transform="dequantize_nvfp4", options={"swizzled": layout.swizzled, "dtype": value.type.dtype.value},
             )

@@ -10,19 +10,7 @@ from flagmega.ir import IRModule, Node
 # LowerVectorizationContracts.  Other selected vector expressions are equality
 # witnesses used to choose a schedule and are reconstructed as their semantic
 # operation before TIR selection.
-NATIVE_VECTOR_COMPUTE_OPS = frozenset({
-    "math.reduce_sum",
-    "math.vectorized_binary",
-    "math.vectorized_unary",
-    "nn.qkv_rope_with_cache",
-    "nn.update_paged_attention_kv_cache_pair",
-    "nn.mla_projection",
-    "nn.dsa_paged_attention",
-    "nn.dsa_paged_attention_gated",
-    "nn.rms_norm_rope",
-    "nn.sparse_experts_gate_up",
-    "nn.sparse_experts_combine",
-})
+NATIVE_VECTOR_COMPUTE_OPS = frozenset({'math.reduce_sum', 'math.vectorized_binary', 'math.vectorized_unary'})
 
 
 def vectorization_root(node: Node) -> str | None:

@@ -7,11 +7,11 @@ schema = "flagmega.debt-ledger/v1"
 target_zero_wave = "Wave-6"
 
 [budgets]
-max_op_definitions = 121
-max_nn_op_definitions = 60
+max_op_definitions = 73
+max_nn_op_definitions = 18
 max_stages = 12
 max_target_methods = 8
-max_jinja_templates = 242
+max_jinja_templates = 118
 
 [exemptions."arch/abi-and-core-purity"]
 files = []

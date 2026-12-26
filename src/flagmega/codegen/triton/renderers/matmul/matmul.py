@@ -21,9 +21,6 @@ from flagmega.codegen.triton.renderers.matmul.gemv import (
 from flagmega.codegen.triton.renderers.matmul.gemv import (
     _warp_gemv_call as _warp_gemv_call,
 )
-from flagmega.codegen.triton.renderers.matmul.glu import (
-    _dense_matmul_glu_call as _dense_matmul_glu_call,
-)
 from flagmega.codegen.triton.renderers.matmul.platforms.nvidia.sm120.contiguous import contiguous_matmul_call
 from flagmega.codegen.triton.renderers.matmul.weight_access import (
     _dense_weight_access as _dense_weight_access,

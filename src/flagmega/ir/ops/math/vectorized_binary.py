@@ -20,13 +20,12 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.pointwise import SameTypePointwiseOp
-from flagmega.ir.ops.tensors.pack import Pack, axis_lane_products, normalize_axes
 from flagmega.ir.ops.tensors.pad import Pad
 from flagmega.ir.ops.tensors.slice_to_shape import SliceToShape
-from flagmega.ir.ops.tensors.unpack import Unpack
 from flagmega.ir.types import VectorType
 from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.types.type_pattern import is_tensor
+from flagmega.ir.types.vector_storage import Pack, Unpack, axis_lane_products, normalize_axes
 
 
 @op_definition(

@@ -12,7 +12,6 @@ from flagmega.passes.tir.analysis.projection_residual_norm import (
     ProjectionResidualNormMatch,
     find_projection_residual_norm_matches,
 )
-from flagmega.passes.tir.fusion.fuse_bank_qkv_weights import fuse_bank_qkv_weights
 from flagmega.passes.tir.lowering.bind_prim_function_buffers import (
     BindPrimFunctionBuffersPass,
     bind_prim_function_buffers,
@@ -26,7 +25,6 @@ from flagmega.passes.tir.lowering.materialize_kernel_definitions import (
 )
 from flagmega.passes.tir.lowering.materialize_kernel_functions import (
     MaterializeKernelPrimFunctionsPass,
-    materialize_kernel_prim_functions,
 )
 from flagmega.passes.tir.lowering.materialize_memory_synchronization import (
     materialize_memory_synchronization,
@@ -40,27 +38,24 @@ from flagmega.passes.tir.lowering.plan_function_memory import (
 from flagmega.passes.tir.lowering.specialize_prim_function_layouts import specialize_prim_functions_for_buffer_layouts
 
 __all__ = [
-    "MaterializeKernelDefinitionsPass", "materialize_kernel_definitions",
-    "ProjectionResidualNormMatch",
-    "ProjectionLogitsArgmaxMatch",
     "NormConsumerMatch",
-    "MaterializeKernelPrimFunctionsPass",
-    "BindPrimFunctionBuffersPass",
-    "fuse_bank_qkv_weights",
     "find_norm_consumer_matches",
-    "CompleteRmsGluMatch",
-    "find_complete_rms_glu_matches",
+    "ProjectionLogitsArgmaxMatch",
     "find_projection_logits_argmax_matches",
+    "ProjectionResidualNormMatch",
     "find_projection_residual_norm_matches",
-    "materialize_kernel_prim_functions",
+    "BindPrimFunctionBuffersPass",
+    "bind_prim_function_buffers",
+    "lower_transfer_pipeline_regions",
+    "lower_tuple_boxing",
     "materialize_execution_functions",
+    "MaterializeKernelDefinitionsPass",
+    "materialize_kernel_definitions",
+    "MaterializeKernelPrimFunctionsPass",
     "materialize_memory_synchronization",
     "memory_synchronization_from_execution_functions",
     "FUNCTION_MEMORY_PLACEMENT_SCHEMA",
     "MEMORY_SPACE_METADATA",
     "plan_function_memory",
-    "bind_prim_function_buffers",
     "specialize_prim_functions_for_buffer_layouts",
-    "lower_transfer_pipeline_regions",
-    "lower_tuple_boxing",
-]
+ ]

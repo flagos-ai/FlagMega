@@ -4,78 +4,13 @@
 
 from __future__ import annotations
 
-from math import prod
-
 from flagmega.abi.states.paged_attention import PagedAttentionState, _scalar_int
 from flagmega.abi.states.ragged import query_ranges
 from flagmega.errors import EvaluationError
 from flagmega.ir.ops.compute_profile import require_host_reference
 from flagmega.ir.ops.nn.attention.attention_layout import from_seq_head_dim, to_seq_head_dim
-from flagmega.ir.ops.nn.attention.head_window import head_window_view
-from flagmega.ir.ops.nn.attention.rope import RoPE
-from flagmega.ir.ops.nn.norm.norm_common import repack_default_vector, scalar_dtype, unpack_default_vector
 from flagmega.ir.types import VectorType
 from flagmega.ir.types.distributed_inference import tensor_of
-
-
-def evaluate_mla_projection(cls, node, arguments, context):
-    torch = context.torch
-    source_type = tensor_of(context.types[cls.value.read(node.inputs)])
-    x = cls.value.read(arguments).reshape(source_type.shape[0].fixed_value, source_type.shape[1].fixed_value, -1)
-    weight = cls.weight.read(arguments)
-    scale = cls.scale.read(arguments)
-    if scale is not None:
-        expanded = scale.repeat_interleave(node.attrs["weight_block_n"], 0).repeat_interleave(
-            node.attrs["weight_block_k"], 1
-        )
-        weight = (weight.float() * expanded[: weight.shape[0], : weight.shape[1]]).bfloat16()
-    heads = x.shape[1]
-    qk, value_dim = node.attrs["qk_head_dim"], node.attrs["value_head_dim"]
-    weight = weight.reshape(heads, qk + value_dim, -1)
-    selected = weight[:, :qk] if node.attrs["direction"] == "absorb_query" else weight[:, qk:].transpose(1, 2)
-    result = torch.bmm(x.transpose(0, 1).float(), selected.float()).bfloat16().transpose(0, 1).contiguous()
-    lanes = node.attrs["output_lanes"]
-    return result.reshape(*result.shape[:-1], result.shape[-1] // prod(lanes), *lanes) if lanes else result
-
-
-def evaluate_rms_norm_ro_pe(cls, node, arguments, context):
-    value, weight, cos, sin, *bias = (
-        unpack_default_vector(arg, tensor_of(context.types[source]))
-        for arg, source in zip(arguments, node.inputs, strict=True)
-    )
-    attrs = node.attrs
-    value = head_window_view(value, node.attrs.get("value_window"))
-    if "input_round_dtype" in attrs:
-        value = value.to(getattr(context.torch, attrs["input_round_dtype"]))
-    squares = value.float().square()
-    if attrs.get("compute_profile") == "ggml_f32_v1":
-        variance = squares.double().mean(-1, keepdim=True).float()
-        rstd = (variance + attrs["epsilon"]).sqrt().reciprocal()
-    else:
-        rstd = (squares.mean(-1, keepdim=True) + attrs["epsilon"]).rsqrt()
-    norm = value.float() * rstd
-    if attrs.get("round_before_scale"):
-        norm = norm.to(value.dtype).float()
-    norm = norm * (weight.float() + attrs.get("weight_bias", 0.0))
-    if bias:
-        norm = norm + bias[0].float()
-    result_type = tensor_of(node.type)
-    dtype = getattr(context.torch, scalar_dtype(result_type.dtype).value)
-    rope_dtype = getattr(
-        context.torch,
-        attrs.get("norm_dtype") or attrs.get("rope_input_dtype") or scalar_dtype(result_type.dtype).value,
-    )
-    rotary_dim = attrs.get("rotary_dim") or norm.shape[-1]
-    if cos.shape[-1] * 2 == rotary_dim:
-        cos, sin = (context.torch.cat((table, table), dim=-1) for table in (cos, sin))
-    result = RoPE.apply_rotary(norm.to(rope_dtype), cos, sin, attrs.get("rotary_dim"), context.torch).to(dtype)
-    return repack_default_vector(result, result_type)
-
-
-def evaluate_ro_pe(cls, node, arguments, context):
-    value = cls.input.read(arguments)
-    return cls.apply_rotary(value, cls.cos.read(arguments), cls.sin.read(arguments),
-                            node.attrs.get("rotary_dim"), context.torch)
 
 
 def _evaluate_paged_attention(cls, node, arguments, context, *, probability_rounding):
@@ -92,6 +27,7 @@ def _evaluate_paged_attention(cls, node, arguments, context, *, probability_roun
         probability_rounding=probability_rounding,
         softmax_block_size=node.attrs.get("softmax_block_size", 64),
         softmax_traversal=node.attrs.get("softmax_traversal", "forward"),
+        indices=arguments[3] if len(arguments) == 4 else None,
     )
     if isinstance(query_type.dtype, VectorType):
         from flagmega.ir.schemas.paged_attention_layout import pack_dim_from_scalar
@@ -122,6 +58,7 @@ def paged_attention_scalar_value(
     probability_rounding="normalized",
     softmax_block_size=64,
     softmax_traversal="forward",
+    indices=None,
 ):
     """Evaluate attention as scalar elements, independent of vector packing."""
 
@@ -153,6 +90,7 @@ def paged_attention_scalar_value(
             query_value[begin:end], keys, values, scale=scale, context=context,
             probability_rounding=probability_rounding, softmax_block_size=softmax_block_size,
             softmax_traversal=softmax_traversal,
+            indices=None if indices is None else indices[begin:end],
         ))
     result = context.torch.cat(results) if len(results) > 1 else results[0]
     return from_seq_head_dim(result, layout).contiguous()
@@ -184,7 +122,7 @@ def _online_fp16_row(torch, query, keys, values, length, scale, block):
 
 
 def _attend_query_chunk(query_value, key_history, value_history, *, scale, context,
-                        probability_rounding, softmax_block_size, softmax_traversal):
+                        probability_rounding, softmax_block_size, softmax_traversal, indices=None):
     tokens, query_heads, head_dim = query_value.shape
     base_position = key_history.shape[0] - tokens
     kv_heads = key_history.shape[1]
@@ -197,6 +135,16 @@ def _attend_query_chunk(query_value, key_history, value_history, *, scale, conte
     results = []
     for row, query in enumerate(query_value):
         length = base_position + row + 1
+        if indices is not None:
+            visible = indices[row].long()
+            visible = visible[(visible >= 0) & (visible < length)]
+            if not visible.numel():
+                raise EvaluationError("Sparse paged attention selected no visible key.")
+            keys, values = expanded_key[:, visible], expanded_value[:, visible]
+            scores = context.torch.einsum("hd,hsd->hs", query.float(), keys.float()) * scale
+            probabilities = scores.softmax(dim=-1).to(query.dtype)
+            results.append(context.torch.einsum("hs,hsd->hd", probabilities.float(), values.float()).to(query.dtype))
+            continue
         if probability_rounding == "online_fp16":
             results.append(_online_fp16_row(context.torch, query, expanded_key, expanded_value, length, scale,
                                             softmax_block_size))
@@ -265,21 +213,22 @@ def _attend_query_chunk(query_value, key_history, value_history, *, scale, conte
     return context.torch.stack(results)
 
 
-def evaluate_qsa_indexer(cls, node, arguments, context):
+def select_pooled_indices(node, arguments, context):
     torch = context.torch
     query, state, layer, norm = arguments
     base = int(state.slot_mapping[0].item())
+    attrs = {**node.attrs, "compress_ratio": node.attrs["pool_size"], "token_budget": node.attrs["topk"]}
     block = int(node.attrs.get("query_block", 1))
     rows = []
     for start in range(0, query.shape[0], block):
         end = min(start + block, query.shape[0])
         if block == 1:
-            rows.append(_evaluate_qsa_row(torch, query[start], state, layer, norm, node.attrs, base + start + 1))
+            rows.append(_evaluate_qsa_row(torch, query[start], state, layer, norm, attrs, base + start + 1))
             continue
         mean = query[start:end].float().mean(dim=0)
         rank_length = base + end
         for i in range(start, end):
-            rows.append(_evaluate_qsa_row(torch, mean, state, layer, norm, node.attrs, base + i + 1,
+            rows.append(_evaluate_qsa_row(torch, mean, state, layer, norm, attrs, base + i + 1,
                                           rank_length=rank_length))
     return torch.cat(rows, dim=0)
 
@@ -306,7 +255,11 @@ def _evaluate_qsa_row(torch, query, state, layer, norm, attrs, length, *, rank_l
     exponent = -torch.arange(0, rotary_dim, 2, dtype=torch.float64, device=query.device) / rotary_dim
     inv = (attrs["theta"] ** exponent).float()
     phase = (starts[:, None] * inv).repeat(1, 2)
-    pooled = RoPE.apply_rotary(pooled, phase.cos(), phase.sin(), rotary_dim, torch)
+    prefix = pooled[..., :rotary_dim].float()
+    left, right = prefix.chunk(2, dim=-1)
+    rotated = torch.cat((-right, left), dim=-1)
+    rotated = (prefix * phase.cos() + rotated * phase.sin()).to(pooled.dtype)
+    pooled = torch.cat((rotated, pooled[..., rotary_dim:]), dim=-1)
     scores = (query.float() @ pooled.float().T).relu().sum(dim=0) * dim**-0.5
     selected = scores.argsort(descending=True, stable=True)[:budget // ratio]
     if attrs.get("selection_order") == "index":
@@ -318,37 +271,19 @@ def _evaluate_qsa_row(torch, query, state, layer, norm, attrs, length, *, rank_l
     return output
 
 
-from flagmega.evaluator.providers.nn.attention_decode import (  # noqa: E402
-    evaluate_gqa_decode_attn,
-)
 from flagmega.evaluator.providers.nn.attention_rotary import (  # noqa: E402
-    evaluate_qkv_rope_with_cache,
     evaluate_rotary_cache_table,
     evaluate_rotary_embedding,
     evaluate_update_paged_attention_kv_cache,
-    evaluate_update_paged_attention_kv_cache_pair,
 )
 from flagmega.evaluator.providers.nn.attention_sparse import (  # noqa: E402
-    evaluate_dsa_indexer,
-    evaluate_dsa_paged_attention,
-    evaluate_dsa_paged_attention_gated,
     evaluate_sparse_index_select,
 )
 
 HANDLERS = {
     "nn.sparse_index_select": evaluate_sparse_index_select,
-    "nn.dsa_paged_attention_gated": evaluate_dsa_paged_attention_gated,
-    "nn.mla_projection": evaluate_mla_projection,
-    "nn.rms_norm_rope": evaluate_rms_norm_ro_pe,
-    "nn.rope": evaluate_ro_pe,
-    "nn.dsa_indexer": evaluate_dsa_indexer,
-    "nn.dsa_paged_attention": evaluate_dsa_paged_attention,
-    "nn.gqa_decode_attn": evaluate_gqa_decode_attn,
     "nn.paged_attention": evaluate_paged_attention,
-    "nn.qkv_rope_with_cache": evaluate_qkv_rope_with_cache,
-    "nn.qsa_indexer": evaluate_qsa_indexer,
     "nn.rotary_cache_table": evaluate_rotary_cache_table,
     "nn.rotary_embedding": evaluate_rotary_embedding,
     "nn.update_paged_attention_kv_cache": evaluate_update_paged_attention_kv_cache,
-    "nn.update_paged_attention_kv_cache_pair": evaluate_update_paged_attention_kv_cache_pair,
 }

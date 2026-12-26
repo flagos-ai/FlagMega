@@ -95,12 +95,11 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "concat": "tensor",
     "gather": "tensor",
     "gather_rows": "tensor",
-    "pack": "tensor",
+    "repack": "tensor",
     "pad": "tensor",
     "slice": "tensor",
     "permute": "tensor",
     "tensor_transform": "tensor",
-    "unpack": "tensor",
 
     "embedding": "embedding",
 

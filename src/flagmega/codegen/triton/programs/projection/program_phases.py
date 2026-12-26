@@ -28,75 +28,15 @@ from flagmega.ir.schemas.launch_geometry import is_register_budget as is_registe
 
 def _expand_phased_programs(programs, streams, module, launches, architecture):
     from flagmega.codegen.triton.programs.projection.program_update_phases import (
-        _expand_ascend_vocab_phases,
-        _expand_gdn_recurrent_phases,
-        _expand_greedy_sample_phases,
         _expand_prefill_cache_update,
-        _expand_qsa_phases,
-        _expand_whole_head_phases,
     )
 
-    cache_layout = (module.metadata.get("expert_bank", {}).get("nvfp4")
-                    if streams is None and "kernel_program_execution" in module.metadata
-                    and module.metadata.get("nvfp4_expert_cache") is True else None)
-    full_k_down = module.metadata.get("nvfp4_routed_full_k") is True
-    overlap_hits = module.metadata.get("sm120_nvfp4_overlap_hits") is True
-    if any(_is_phased_greedy_sample(program) or any(
-            call.get("phased_whole_head") or call.get("phased_qsa") or call.get("corex_dsa_phased")
-            or call.get("int8_plane_screen") or call.get("pooled_prefill") or call.get("pooled_decode")
-            or call.get("ascend_split_k_vocab") or call.get("routed_partials") or call.get("grouped_phases")
-            or call.get("swiglu_split_k") or call.get("gdn_split_v")
-            for call in program["render_calls"])
-           or cache_layout is not None and any(
-               "nvfp4_cache_top_k" in call for call in program["render_calls"])
-           or full_k_down and any(call["family"] == "routed_experts_nvfp4_down"
-                                  for call in program["render_calls"])
-           or overlap_hits and any(call["family"] in ("routed_experts_nvfp4_gate_up", "routed_experts_nvfp4_down")
-                                   for call in program["render_calls"])
-           for program in programs):
-        if streams is not None or "kernel_program_execution" not in module.metadata:
-            raise CodegenError("Phased kernels require serial structured program execution.")
-        from flagmega.codegen.triton.renderers.attention.dsa import expand_corex_dsa_phases
-        from flagmega.codegen.triton.renderers.moe.routed import expert_cache_phases
-        from flagmega.codegen.triton.renderers.moe.routed_grouped import expand_grouped
-
-        expanded = [
-            (grouped_program, grouped_launch)
-            for program, launch in zip(programs, launches, strict=True)
-            for head_program, head_launch in _expand_whole_head_phases(program, launch)
-            for qsa_program, qsa_launch in _expand_qsa_phases(head_program, head_launch)
-            for dsa_program, dsa_launch in expand_corex_dsa_phases(qsa_program, qsa_launch)
-            for greedy_program, greedy_launch in _expand_greedy_sample_phases(dsa_program, dsa_launch)
-            for vocab_program, vocab_launch in _expand_ascend_vocab_phases(greedy_program, greedy_launch)
-            for routed_program, routed_launch in _expand_routed_bank_phases(vocab_program, vocab_launch)
-            for swiglu_program, swiglu_launch in _expand_swiglu_phases(routed_program, routed_launch)
-            for recurrent_program, recurrent_launch in _expand_gdn_recurrent_phases(swiglu_program, swiglu_launch)
-            for screen_program, screen_launch in _expand_int8_head_phases(
-                recurrent_program, recurrent_launch, module.metadata.get("sm120_decode_tuning"))
-            for cache_program, cache_launch in expert_cache_phases(
-                screen_program, screen_launch, cache_layout, full_k_down,
-                module.metadata.get("sm120_nvfp4_overlap_gather") is True,
-                overlap_hits, module.metadata.get("nvfp4_dynamic_slots"), "nvfp4_cache_victims" in module.metadata,
-                module.metadata.get("sm120_decode_tuning"))
-            for grouped_program, grouped_launch in expand_grouped(cache_program, cache_launch)
-        ]
-        programs, launches = (list(values) for values in zip(*expanded, strict=True))
     if any(call.get("prefill_cache_update") for program in programs for call in program["render_calls"]):
         if streams is not None:
             raise CodegenError("Prefill cache update phases require ordered program launches.")
         expanded = [
             phase for program, launch in zip(programs, launches, strict=True)
             for phase in _expand_prefill_cache_update(program, launch)
-        ]
-        programs, launches = (list(values) for values in zip(*expanded, strict=True))
-    if any(call.get("has_union_sparse") for program in programs for call in program["render_calls"]):
-        from flagmega.codegen.triton.renderers.attention.phased_qsa import expand_sm120_paged_flash
-
-        if streams is not None:
-            raise CodegenError("SM120 sparse union flash attention requires ordered program launches.")
-        expanded = [
-            phase for program, launch in zip(programs, launches, strict=True)
-            for phase in expand_sm120_paged_flash(program, launch)
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
     if any(call.get("variant") == "sm120_chunked_wy" for program in programs
@@ -106,19 +46,6 @@ def _expand_phased_programs(programs, streams, module, launches, architecture):
         expanded = [
             phase for program, launch in zip(programs, launches, strict=True)
             for phase in _expand_sm120_wy(program, launch)
-        ]
-        programs, launches = (list(values) for values in zip(*expanded, strict=True))
-    if any(call.get("prefill_recipe")
-           for program in programs for call in program["render_calls"]):
-        if streams is not None:
-            raise CodegenError("SM120 prefill projections require ordered program launches.")
-        from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
-            expand_sm120_prefill_projection,
-        )
-
-        expanded = [
-            phase for program, launch in zip(programs, launches, strict=True)
-            for phase in expand_sm120_prefill_projection(program, launch)
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
     if architecture == "sm120" and "kernel_program_execution" in module.metadata:
@@ -250,109 +177,3 @@ def _is_phased_greedy_sample(program):
         and calls[0]["family"] == "greedy_sample"
         and calls[0]["variant"] == "distributed_argmax"
     )
-
-
-def _expand_int8_head_phases(program, launch, cascade=False):
-    calls = program["render_calls"]
-    if not any(call.get("int8_plane_screen") for call in calls):
-        yield program, launch
-        return
-    if (len(calls) != 1 or len(program["entry_events"]) != 1 or program["device_functions"]
-            or program["pipeline_schedule"] is not None or launch["requires_grid_wide_sync"]
-            or launch.get("program_kind") != "ordinary" or "launch_recipe" in launch):
-        raise CodegenError("INT8 head screening requires one isolated ordinary projection.")
-    call, = calls
-    parent, n = program["symbol"], call["local_n_capacity"]
-    dp4a3 = call.get("int8_plane_screen_layout") == "dp4a_3_3_2"
-    tighten_ctas, compact_ctas, seeded = (128 if dp4a3 else 256), -(-n // 1024), cascade == "seeded"
-    if dp4a3 and seeded:
-        phases = (
-            ("prep_x", 1, 2), ("screen3", n // 8, 8), ("select_seeds", compact_ctas, 4),
-            ("seed3", -(-compact_ctas // 8), 8), ("threshold", 1, 1), ("compact", compact_ctas, 4),
-            ("tighten6", tighten_ctas, 8), ("tightened_threshold", 1, 4), ("compact_final", compact_ctas, 4),
-            ("refine3", 32, 8),
-        )
-    elif seeded:
-        phases = (
-            ("screen", n // 8, 2), ("select_seeds", compact_ctas, 4), ("seed", -(-compact_ctas // 8), 2),
-            ("threshold", 1, 1), ("compact", compact_ctas, 4), ("tighten", tighten_ctas, 2),
-            ("tightened_threshold", 1, 4), ("compact_final", compact_ctas, 4), ("refine", 64, 2),
-        )
-    else:
-        tail = (("tighten", tighten_ctas, 2), ("tightened_threshold", 1, 4), ("refine", 256, 2))
-        phases = (
-            ("screen", n // 8, 2), ("max", call["screen_partial_size"], 4),
-            ("threshold", 1, 1), ("compact", compact_ctas, 4), *(tail if cascade else (("refine", 64, 2),)),
-        )
-    for phase, grid, warps in phases:
-        symbol = parent if phase in ("screen", "screen3") else f"{parent}_{phase}"
-        geometry = {"symbol": symbol, "grid": [grid, 1, 1], "num_warps": warps}
-        phase_launch = {**launch, **geometry}
-        phase_launch.pop("task_owner_partition", None)
-        yield ({**program, **geometry, "phased_parent": parent, "tasks_per_owner": 1,
-                "render_calls": [{**call, "screen_phase": phase,
-                                  **({"screen_tighten_ctas": tighten_ctas} if cascade else {}),
-                                  **({"screen_seed_count": compact_ctas} if seeded else {}),
-                                  "screen_refine_ctas": grid if phase in ("refine", "refine3") else 0}]}, phase_launch)
-
-
-def _expand_routed_bank_phases(program, launch):
-    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
-
-    calls = program["render_calls"]
-    if not any(call.get("routed_partials") for call in calls):
-        yield program, launch
-        return
-    if (
-        len(calls) != 1
-        or len(program["entry_events"]) != 1
-        or program["device_functions"]
-        or program["pipeline_schedule"] is not None
-        or launch["requires_grid_wide_sync"]
-        or launch.get("program_kind") != "ordinary"
-        or "launch_recipe" not in launch
-    ):
-        raise CodegenError("Routed Q4_0 partials require an isolated ordinary launch.")
-    (event,) = program["entry_events"]
-    if event["kind"] != "tir.kernel_call" or event.get("barrier_before"):
-        raise CodegenError("Routed Q4_0 phases require direct stream-ordered calls.")
-    (call,) = calls
-    parent = program["symbol"]
-    yield {**program, "phased_parent": parent}, launch
-
-    recipe = TaskLaunchRecipe(call["routed_reduce_elements"], call["routed_reduce_tile"], "ordinary")
-    geometry = {"symbol": f"{parent}_reduce", "grid": list(recipe.grid_upper_bound)}
-    yield (
-        {**program, **geometry, "phased_parent": parent, "render_calls": [{**call, "routed_phase": "reduce"}]},
-        {**launch, **geometry, "launch_recipe": recipe.to_data(), "compile_options": {"num_stages": 1}},
-    )
-
-
-def _expand_swiglu_phases(program, launch):
-    calls = program["render_calls"]
-    if not any(call.get("swiglu_split_k") for call in calls):
-        yield program, launch
-        return
-    if (
-        len(calls) != 1
-        or len(program["entry_events"]) != 1
-        or program["device_functions"]
-        or program["pipeline_schedule"] is not None
-        or launch["requires_grid_wide_sync"]
-    ):
-        raise CodegenError("Split-K SwiGLU requires an isolated, barrier-free call.")
-    (call,) = calls
-    plan = call["swiglu_split_k"]
-    parent = program["symbol"]
-    phases = (("partials", 2 * plan["tiles"] * plan["splits"]), ("finalize", plan["tiles"]))
-    for phase, blocks in phases:
-        symbol = parent if phase == "finalize" else f"{parent}_partials"
-        geometry = {"symbol": symbol, "grid": [blocks, 1, 1]}
-        phase_launch = {**launch, **geometry}
-        if phase == "partials":
-            phase_launch.pop("launch_recipe", None)
-            phase_launch["enable_ubuf_saving"] = True
-        yield (
-            {**program, **geometry, "phased_parent": parent, "render_calls": [{**call, "swiglu_phase": phase}]},
-            phase_launch,
-        )
