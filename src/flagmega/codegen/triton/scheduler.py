@@ -10,6 +10,7 @@ from math import ceil, inf
 
 from flagmega.contracts.hardware_model import CostCalibration, HardwareModel
 from flagmega.contracts.schedule_solver import ScheduleCandidate, ScheduleProblem, ScheduleScore, ScheduleSolver
+from flagmega.contracts.schedule_tuning import ScheduleTuningTable
 
 
 @dataclass(frozen=True)
@@ -76,36 +77,53 @@ class ScheduleConfig:
 class TritonScheduler:
     """Rank legal tiles and carry the numerical properties into code generation."""
 
-    def __init__(self, hardware: HardwareModel, calibration: CostCalibration | None = None):
+    def __init__(
+        self,
+        hardware: HardwareModel,
+        calibration: CostCalibration | None = None,
+        *,
+        tuning: ScheduleTuningTable | None = None,
+        mode: str = "heuristic",
+    ):
         self.hardware = hardware
-        self.solver = ScheduleSolver(hardware, calibration)
+        self.solver = ScheduleSolver(hardware, calibration, tuning=tuning, mode=mode)
+        self._solve_cache: dict[
+            tuple[ScheduleProblem, NumericalFidelity, bool, bool], tuple[ScheduleConfig, ScheduleScore]
+        ] = {}
+        self.cache_hits = 0
+        self.tuning_hits = 0
+
+    def _config_for_tile(
+        self, problem: ScheduleProblem, tile: ScheduleCandidate, *, fidelity: NumericalFidelity,
+    ) -> ScheduleConfig:
+        m, n, _ = problem.dimensions
+        if not problem.is_reduction:
+            algorithm = "pointwise"
+        elif fidelity.exact_k_order:
+            algorithm = "ordered_reduction"
+        elif tile.layout_hint:
+            algorithm = "mma_gemm"
+        else:
+            algorithm = "splitk_gemv" if tile.split_k > 1 else "warp_gemv"
+        return ScheduleConfig(
+            algorithm, tile.tile_m, 1 << (tile.tile_n - 1).bit_length(), tile.tile_k, tile.split_k,
+            tile.num_warps, tile.num_stages, tile.vector_width, tile.use_pdl,
+            workspace_bytes=m * n * tile.split_k * 4 if tile.split_k > 1 else 0,
+            fidelity=NumericalFidelity(exact_k_order=algorithm in {"ordered_reduction", "pointwise"}),
+        )
 
     def configurations(
         self, problem: ScheduleProblem, *, fidelity: NumericalFidelity = DEFAULT_FIDELITY,
-        allow_split_k: bool = True, allow_pdl: bool = True,
+        allow_split_k: bool = True, allow_pdl: bool = True, mode: str | None = None,
     ) -> Iterable[ScheduleConfig]:
-        m, n, _ = problem.dimensions
-        for tile in self.solver.candidates(problem):
+        for tile in self.solver.candidates(problem, mode=mode):
             if tile.use_pdl and not allow_pdl:
                 continue
             if tile.split_k > 1 and (not allow_split_k or fidelity.exact_k_order):
                 continue
             if fidelity.exact_k_order and tile.layout_hint:
                 continue
-            if not problem.is_reduction:
-                algorithm = "pointwise"
-            elif fidelity.exact_k_order:
-                algorithm = "ordered_reduction"
-            elif tile.layout_hint:
-                algorithm = "mma_gemm"
-            else:
-                algorithm = "splitk_gemv" if tile.split_k > 1 else "warp_gemv"
-            yield ScheduleConfig(
-                algorithm, tile.tile_m, 1 << (tile.tile_n - 1).bit_length(), tile.tile_k, tile.split_k,
-                tile.num_warps, tile.num_stages, tile.vector_width, tile.use_pdl,
-                workspace_bytes=m * n * tile.split_k * 4 if tile.split_k > 1 else 0,
-                fidelity=NumericalFidelity(exact_k_order=algorithm in {"ordered_reduction", "pointwise"}),
-            )
+            yield self._config_for_tile(problem, tile, fidelity=fidelity)
 
     def evaluate(
         self, problem: ScheduleProblem, config: ScheduleConfig,
@@ -128,17 +146,50 @@ class TritonScheduler:
         *, fidelity: NumericalFidelity = DEFAULT_FIDELITY,
         allow_split_k: bool = True, allow_pdl: bool = True,
     ) -> tuple[ScheduleConfig, ScheduleScore]:
-        options = (self.configurations(problem, fidelity=fidelity, allow_split_k=allow_split_k, allow_pdl=allow_pdl)
-                   if configurations is None else configurations)
-        scored = (
-            (config, self.evaluate(problem, config, fidelity=fidelity))
-            for config in options
-            if (allow_split_k or config.split_k == 1) and (allow_pdl or not config.use_pdl)
-        )
+        if configurations is not None:
+            scored = (
+                (config, self.evaluate(problem, config, fidelity=fidelity))
+                for config in configurations
+                if (allow_split_k or config.split_k == 1) and (allow_pdl or not config.use_pdl)
+            )
+            best = min((pair for pair in scored if pair[1].feasible),
+                       key=lambda pair: pair[1].total_us, default=None)
+            if best is None:
+                raise ValueError(f"No feasible Triton schedule for {problem.op_kind!r}.")
+            return best
+
+        key = (problem, fidelity, allow_split_k, allow_pdl)
+        cached = self._solve_cache.get(key)
+        if cached is not None:
+            self.cache_hits += 1
+            return cached
+
+        for override in self.solver.tuning.lookup(self.hardware.target_name, problem):
+            if (override.use_pdl and not allow_pdl) or (override.split_k > 1 and not allow_split_k):
+                continue
+            config = self._config_for_tile(problem, override, fidelity=fidelity)
+            score = self.evaluate(problem, config, fidelity=fidelity)
+            if score.feasible:
+                result = (config, score)
+                self._solve_cache[key] = result
+                self.tuning_hits += 1
+                return result
+
+        options = self.configurations(problem, fidelity=fidelity, allow_split_k=allow_split_k, allow_pdl=allow_pdl)
+        scored = ((config, self.evaluate(problem, config, fidelity=fidelity)) for config in options)
         best = min((pair for pair in scored if pair[1].feasible),
                    key=lambda pair: pair[1].total_us, default=None)
+        if best is None and self.solver.mode == "heuristic":
+            exhaustive = self.configurations(
+                problem, fidelity=fidelity, allow_split_k=allow_split_k, allow_pdl=allow_pdl, mode="exhaustive",
+            )
+            best = min(((c, self.evaluate(problem, c, fidelity=fidelity)) for c in exhaustive),
+                       key=lambda pair: pair[1].total_us if pair[1].feasible else inf, default=None)
+            if best is not None and not best[1].feasible:
+                best = None
         if best is None:
             raise ValueError(f"No feasible Triton schedule for {problem.op_kind!r}.")
+        self._solve_cache[key] = best
         return best
 
 
@@ -177,6 +228,21 @@ def packed_gemv_register_tile(schedule: ScheduleConfig, registers_per_unit: int)
     return min(schedule.block_n, 1 << (max_columns.bit_length() - 1))
 
 
+_SCHEDULER_CACHE: dict[int, tuple[HardwareModel, TritonScheduler]] = {}
+
+
+def _cached_scheduler(hardware: HardwareModel) -> TritonScheduler:
+    key = id(hardware)
+    entry = _SCHEDULER_CACHE.get(key)
+    if entry is not None and entry[0] is hardware:
+        return entry[1]
+    scheduler = TritonScheduler(hardware)
+    if len(_SCHEDULER_CACHE) >= 64:
+        _SCHEDULER_CACHE.pop(next(iter(_SCHEDULER_CACHE)))
+    _SCHEDULER_CACHE[key] = (hardware, scheduler)
+    return scheduler
+
+
 def score_catalog_matmul(hardware, dimensions, dtypes, parameters, geometry, *, matrix_instructions):
     """Score a declared dense catalog tile through the same analytical solver."""
     block_k = parameters.get("block_k")
@@ -193,4 +259,31 @@ def score_catalog_matmul(hardware, dimensions, dtypes, parameters, geometry, *, 
         split_k=parameters.get("split_k", 1),
         num_warps=warps, num_stages=parameters.get("num_stages", 1),
     )
-    return TritonScheduler(hardware).evaluate(problem, config).total_us
+    return _cached_scheduler(hardware).evaluate(problem, config).total_us
+
+
+def score_catalog_op(hardware, op_kind, dimensions, dtypes, parameters, geometry, *, matrix_instructions=False):
+    """Score any catalog implementation (matmul, grouped_matmul, attention, pointwise) analytically."""
+    if op_kind in {"matmul", "math.matmul", "nn.matmul", "grouped_matmul", "nn.grouped_matmul"}:
+        return score_catalog_matmul(hardware, dimensions, dtypes, parameters, geometry,
+                                    matrix_instructions=matrix_instructions)
+    m, n, k = dimensions
+    lhs, rhs, output = dtypes
+    scheduler = _cached_scheduler(hardware)
+    if op_kind in {"attention", "paged_attention", "nn.paged_attention", "nn.ragged_paged_attention"}:
+        block_n = parameters.get("tile_n", parameters.get("block_n", 32))
+        block_k = parameters.get("block_k", max(1, 1 << (max(1, k) - 1).bit_length()))
+        problem = ScheduleProblem("paged_attention", m=max(1, m), n=max(1, n), k=max(1, k),
+                                  dtype=lhs, weight_dtype=rhs, output_dtype=output)
+        warps = (geometry.num_warps if geometry is not None else None) or parameters.get("num_warps", 4)
+        config = ScheduleConfig("warp_gemv", parameters.get("block_m", 1), block_n, block_k,
+                                num_warps=warps, num_stages=parameters.get("num_stages", 1))
+        return scheduler.evaluate(problem, config).total_us
+    block_n = parameters.get("elements_per_program", parameters.get("tile_n", parameters.get("block_n", 128)))
+    if not isinstance(block_n, int) or block_n < 1 or block_n & (block_n - 1):
+        return inf
+    problem = ScheduleProblem("pointwise", m=max(1, m), n=max(1, n), k=1,
+                              dtype=lhs, weight_dtype=rhs, output_dtype=output)
+    warps = (geometry.num_warps if geometry is not None else None) or parameters.get("num_warps", 4)
+    config = ScheduleConfig("pointwise", 1, block_n, 1, num_warps=warps)
+    return scheduler.evaluate(problem, config).total_us

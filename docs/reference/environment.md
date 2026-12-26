@@ -37,6 +37,12 @@ FLAGTREE_BACKEND=amd FLAGTREE_TLE=1 python -m pip install ./FlagTree
 Set these explicitly in scripts. A test or benchmark that runs on "whatever GPU is free" is
 not reproducible.
 
+## Schedule tuning table
+
+| Variable | Value | Effect |
+| --- | --- | --- |
+| `FLAGMEGA_SCHEDULE_TUNING_FILE` | path to `.toml` or `.json` | Loads a `flagmega.schedule-tuning/v1` override table checked before `ScheduleSolver` / `TritonScheduler` heuristics. |
+
 ## CUDA Graph replay
 
 | Variable | Value | Effect |

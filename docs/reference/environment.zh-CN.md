@@ -36,6 +36,13 @@ FLAGTREE_BACKEND=amd FLAGTREE_TLE=1 python -m pip install ./FlagTree
 
 请在脚本中显式设置这些变量。运行在“任意空闲 GPU”上的测试或基准结果是不可复现的。
 
+<a id="schedule-tuning-table"></a>
+## 调度调优覆写表
+
+| 变量 | 取值 | 作用 |
+| --- | --- | --- |
+| `FLAGMEGA_SCHEDULE_TUNING_FILE` | `.toml` 或 `.json` 文件路径 | 加载 `flagmega.schedule-tuning/v1` 格式的调度覆写表；`ScheduleSolver` 与 `TritonScheduler` 在运行启发式前优先按规则匹配查表。 |
+
 <a id="cuda-graph-replay"></a>
 ## CUDA Graph 回放
 

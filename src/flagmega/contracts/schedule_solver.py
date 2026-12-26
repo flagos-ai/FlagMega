@@ -10,6 +10,8 @@ from itertools import product
 from math import inf, lcm
 
 from flagmega.contracts.hardware_model import CostCalibration, HardwareModel
+from flagmega.contracts.schedule_heuristics import heuristic_candidates
+from flagmega.contracts.schedule_tuning import ScheduleTuningTable, default_tuning_table
 from flagmega.ir.types.data_type import DType, data_type
 from flagmega.ir.types.quantized_type import quant_encoding
 
@@ -124,9 +126,23 @@ class ScheduleSolver:
     credit. Scores are analytical and express the data available in the profile.
     """
 
-    def __init__(self, hardware: HardwareModel, calibration: CostCalibration | None = None):
+    def __init__(
+        self,
+        hardware: HardwareModel,
+        calibration: CostCalibration | None = None,
+        *,
+        tuning: ScheduleTuningTable | None = None,
+        mode: str = "heuristic",
+    ):
+        if mode not in {"heuristic", "exhaustive"}:
+            raise ValueError(f"Unsupported ScheduleSolver mode {mode!r}; expected 'heuristic' or 'exhaustive'.")
         self.hardware = hardware
         self.calibration = calibration or hardware.calibration
+        self.tuning = default_tuning_table() if tuning is None else tuning
+        self.mode = mode
+        self._solve_cache: dict[ScheduleProblem, tuple[ScheduleCandidate, ScheduleScore]] = {}
+        self.cache_hits = 0
+        self.tuning_hits = 0
         self._local = next((tier for tier in hardware.memory_hierarchy if tier.name in _LOCAL_MEMORY), None)
         self._l2 = next((tier for tier in hardware.memory_hierarchy if tier.name == "l2"), None)
         self._compute = hardware.compute
@@ -148,7 +164,17 @@ class ScheduleSolver:
             + tn * _row_bytes(tk, problem.weight_dtype, problem.weight_encoding)
         )
 
-    def candidates(self, problem: ScheduleProblem) -> Iterator[ScheduleCandidate]:
+    def candidates(
+        self, problem: ScheduleProblem, *, mode: str | None = None,
+    ) -> Iterator[ScheduleCandidate]:
+        selected_mode = self.mode if mode is None else mode
+        if selected_mode == "heuristic":
+            yield from heuristic_candidates(self.hardware, problem)
+            return
+        if selected_mode != "exhaustive":
+            raise ValueError(
+                f"Unsupported ScheduleSolver mode {selected_mode!r}; expected 'heuristic' or 'exhaustive'."
+            )
         m, n, k = problem.dimensions
         lanes = max(self._compute.warp_or_lane_width, self._vector_limit(problem))
         group = problem.reduction_group
@@ -288,10 +314,42 @@ class ScheduleSolver:
     def solve(
         self, problem: ScheduleProblem, candidates: Iterable[ScheduleCandidate] | None = None,
     ) -> tuple[ScheduleCandidate, ScheduleScore]:
-        """Return the first minimum-cost feasible choice in a deterministic space."""
-        space = self.candidates(problem) if candidates is None else candidates
+        """Return the first minimum-cost feasible choice in a deterministic space.
+
+        Lookup priority when ``candidates`` is omitted:
+        1. Memoized per-problem cache (O(1) across repeated layers).
+        2. Declarative config override table (``ScheduleTuningTable``).
+        3. Hardware-agnostic Python heuristic space (falls back to exhaustive only
+           if no heuristic candidate is resource-feasible).
+        """
+        if candidates is not None:
+            options = ((candidate, self.evaluate(problem, candidate)) for candidate in candidates)
+            best = min((pair for pair in options if pair[1].feasible), key=lambda pair: pair[1].total_us, default=None)
+            if best is None:
+                raise ValueError(f"No feasible schedule for {problem.op_kind!r}.")
+            return best
+
+        cached = self._solve_cache.get(problem)
+        if cached is not None:
+            self.cache_hits += 1
+            return cached
+
+        for override in self.tuning.lookup(self.hardware.target_name, problem):
+            score = self.evaluate(problem, override)
+            if score.feasible:
+                result = (override, score)
+                self._solve_cache[problem] = result
+                self.tuning_hits += 1
+                return result
+
+        space = self.candidates(problem)
         options = ((candidate, self.evaluate(problem, candidate)) for candidate in space)
         best = min((pair for pair in options if pair[1].feasible), key=lambda pair: pair[1].total_us, default=None)
+        if best is None and self.mode == "heuristic":
+            exhaustive = ((c, self.evaluate(problem, c)) for c in self.candidates(problem, mode="exhaustive"))
+            best = min((pair for pair in exhaustive if pair[1].feasible),
+                       key=lambda pair: pair[1].total_us, default=None)
         if best is None:
             raise ValueError(f"No feasible schedule for {problem.op_kind!r}.")
+        self._solve_cache[problem] = best
         return best

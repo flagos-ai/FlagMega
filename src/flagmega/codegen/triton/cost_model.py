@@ -16,7 +16,7 @@ from flagmega.codegen.triton.implementation import implementation_catalog_for
 from flagmega.codegen.triton.scheduler import (
     legacy_fidelity_tier,
     legacy_launch_resources,
-    score_catalog_matmul,
+    score_catalog_op,
 )
 from flagmega.contracts.requirements import candidate_requirements
 from flagmega.ir import (
@@ -122,15 +122,19 @@ def _topology(target):
 def _analytical_fallback(context, implementation, params, geometry, work):
     """Rank concrete catalog tiles when a target only declares a HardwareModel."""
     hardware = getattr(context.target, "hardware", None)
-    if hardware is None or not isinstance(context, CostContext) or context.node.op != "math.matmul":
+    if hardware is None or not isinstance(context, CostContext):
         return inf
-    lhs, rhs = (logical_type(context.module.node_map[name].type) for name in context.node.inputs)
+    inputs = [logical_type(context.module.node_map[name].type) for name in context.node.inputs]
     output = logical_type(context.node.type)
-    if any(getattr(value, "dtype", None) is None for value in (lhs, rhs, output)):
+    if not inputs or getattr(output, "dtype", None) is None:
         return inf
-    return score_catalog_matmul(
-        hardware, (work.rows, work.width, work.reduction),
-        (lhs.dtype, rhs.dtype, output.dtype), params, geometry,
+    lhs_dtype = getattr(inputs[0], "dtype", None)
+    rhs_dtype = getattr(inputs[1], "dtype", lhs_dtype) if len(inputs) > 1 else lhs_dtype
+    if lhs_dtype is None or rhs_dtype is None:
+        return inf
+    return score_catalog_op(
+        hardware, context.node.op, (work.rows, work.width, work.reduction),
+        (lhs_dtype, rhs_dtype, output.dtype), params, geometry,
         matrix_instructions="mma" in implementation.variant,
     )
 

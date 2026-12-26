@@ -2,11 +2,23 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from dataclasses import replace
+import json
 
 import pytest
 
+from flagmega.codegen.triton.scheduler import NumericalFidelity, TritonScheduler, score_catalog_op
 from flagmega.contracts.hardware_model import CostCalibration, MemoryTierSpec
-from flagmega.passes.schedule import ScheduleCandidate, ScheduleProblem, ScheduleSolver
+from flagmega.ir.types.data_type import DType
+from flagmega.passes.schedule import (
+    SCHEDULE_TUNING_SCHEMA,
+    TUNING_FILE_ENV,
+    ScheduleCandidate,
+    ScheduleProblem,
+    ScheduleSolver,
+    ScheduleTuningRule,
+    ScheduleTuningTable,
+    default_tuning_table,
+)
 from flagmega.targets.core.hardware_model import load_hardware_model
 
 
@@ -76,3 +88,88 @@ def test_quantized_reduction_tiles_respect_the_encoding_group():
     candidate, score = solver.solve(problem)
     assert score.feasible and candidate.tile_k % problem.reduction_group == 0
     assert not solver.evaluate(problem, replace(candidate, tile_k=problem.reduction_group - 1)).feasible
+
+
+def test_heuristic_pruning_and_layer_memoization():
+    hw = load_hardware_model("nvidia-sm90")
+    heuristic = ScheduleSolver(hw, mode="heuristic")
+    exhaustive = ScheduleSolver(hw, mode="exhaustive")
+    problem = ScheduleProblem("matmul", m=17, n=2560, k=6912)
+    h_count = sum(1 for _ in heuristic.candidates(problem))
+    e_count = sum(1 for _ in exhaustive.candidates(problem))
+    assert h_count * 10 < e_count
+
+    h_cand, h_score = heuristic.solve(problem)
+    _, e_score = exhaustive.solve(problem)
+    assert h_score.feasible
+    assert h_score.total_us <= e_score.total_us * 1.25
+
+    # Repeated transformer layers hit O(1) cache instead of re-solving.
+    for _ in range(64):
+        cand, score = heuristic.solve(problem)
+        assert cand == h_cand and score == h_score
+    assert heuristic.cache_hits == 64
+
+    # Pointwise problems also solve cleanly under heuristic mode.
+    pw = ScheduleProblem("pointwise", m=1, n=4096, k=1)
+    pw_cand, pw_score = heuristic.solve(pw)
+    assert pw_score.feasible and pw_cand.split_k == 1 and pw_cand.tile_k == 1
+
+
+def test_schedule_tuning_table_toml_json_and_fallback(tmp_path, monkeypatch):
+    toml_path = tmp_path / "tuning.toml"
+    toml_path.write_text(
+        f'schema = "{SCHEDULE_TUNING_SCHEMA}"\n\n'
+        '[[rules]]\n'
+        'target = "nvidia-sm90"\n'
+        'op_kind = "matmul"\n'
+        'm_range = [1, 8]\n'
+        'tile_m = 1\ntile_n = 64\ntile_k = 32\nsplit_k = 2\nnum_warps = 4\nnum_stages = 1\nvector_width = 1\n'
+        'rationale = "generic decode rule"\n\n'
+        '[[rules]]\n'
+        'target = "nvidia-sm90"\n'
+        'op_kind = "matmul"\n'
+        'm_range = [1, 1]\n'
+        'n_range = [2560, 2560]\n'
+        'tile_m = 1\ntile_n = 128\ntile_k = 32\nsplit_k = 4\nnum_warps = 4\nnum_stages = 1\nvector_width = 1\n'
+        'rationale = "exact decode override"\n',
+        encoding="utf-8",
+    )
+    table = ScheduleTuningTable.load(toml_path)
+    json_path = tmp_path / "tuning.json"
+    json_path.write_text(json.dumps(table.to_data()), encoding="utf-8")
+    assert ScheduleTuningTable.load(json_path) == table
+
+    hw = load_hardware_model("nvidia-sm90")
+    solver = ScheduleSolver(hw, tuning=table)
+    exact_problem = ScheduleProblem("matmul", m=1, n=2560, k=6912)
+    cand, score = solver.solve(exact_problem)
+    assert score.feasible and (cand.tile_n, cand.split_k) == (128, 4)
+    assert solver.tuning_hits == 1
+
+    # Infeasible override (num_warps=128) safely falls back to the heuristic solver.
+    bad_table = ScheduleTuningTable(rules=(
+        ScheduleTuningRule(ScheduleCandidate(1, 64, 32, num_warps=128), target="nvidia-sm90", op_kind="matmul"),
+    ))
+    fallback_solver = ScheduleSolver(hw, tuning=bad_table)
+    fb_cand, fb_score = fallback_solver.solve(exact_problem)
+    assert fb_score.feasible and fb_cand.num_warps < 128 and fallback_solver.tuning_hits == 0
+
+    # TritonScheduler respects fidelity when evaluating config overrides.
+    triton_sched = TritonScheduler(hw, tuning=table)
+    cfg, t_score = triton_sched.solve(exact_problem, fidelity=NumericalFidelity(exact_k_order=False))
+    assert t_score.feasible and cfg.block_n == 128 and cfg.split_k == 4 and triton_sched.tuning_hits == 1
+    strict_cfg, strict_score = triton_sched.solve(exact_problem, fidelity=NumericalFidelity(exact_k_order=True))
+    assert strict_score.feasible and strict_cfg.split_k == 1
+
+    # Environment variable loader picks up the configured file.
+    monkeypatch.setenv(TUNING_FILE_ENV, str(json_path))
+    assert default_tuning_table() == table
+
+
+def test_score_catalog_op_covers_matmul_attention_and_pointwise():
+    hw = load_hardware_model("nvidia-sm120")
+    dtypes = (DType.BFLOAT16, DType.BFLOAT16, DType.BFLOAT16)
+    assert score_catalog_op(hw, "math.matmul", (1, 2560, 6912), dtypes, {"block_k": 64, "tile_n": 32}, None) > 0
+    assert score_catalog_op(hw, "nn.paged_attention", (1, 128, 128), dtypes, {"tile_n": 32}, None) > 0
+    assert score_catalog_op(hw, "math.silu", (1, 4096, 1), dtypes, {"elements_per_program": 128}, None) > 0
