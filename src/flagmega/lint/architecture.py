@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 
 from flagmega.lint.layers import classify_module, matches_module
 from flagmega.lint.sources import SOURCE_DIRECTORY, Finding, PythonSource, cached_findings
 
 CORE_PURITY = "arch/core-purity"
+ABI_CORE_PURITY = "arch/abi-and-core-purity"
 PLUGIN_ISOLATION = "arch/plugin-isolation"
 RUNTIME_ISOLATION = "arch/runtime-isolation"
 
@@ -126,6 +127,40 @@ def _core_declaration(node: ast.AST) -> str | None:
     if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Store):
         return name_of(node)
     return None
+
+
+def check_abi_core_purity(sources: Iterable[PythonSource]) -> Iterator[Finding]:
+    from flagmega.lint.taxonomy import _ALLOWED_VENDORS
+
+    platforms = set(_ALLOWED_VENDORS).union(*_ALLOWED_VENDORS.values()) - {"common"}
+    platforms.update({"corex", "esp32"})
+    hardware = "|".join(map(re.escape, sorted(platforms, key=lambda name: (-len(name), name))))
+    vocabulary = re.compile(
+        rf"(?<![a-z0-9])(?:({hardware})(?![a-z0-9])|(qwen|llama|glm|deepseek|dflash|dreamwaq|g32_))", re.I,
+    )
+    for source in sources:
+        if source.path.parts[0] not in {"abi", "ir", "contracts", "passes", "stages.py"}:
+            continue
+        for line, text in _purity_terms(source):
+            terms = {match.group().lower() for match in vocabulary.finditer(text)}
+            for term in sorted(terms):
+                yield source.finding(ABI_CORE_PURITY, line, f"Core or ABI vocabulary: {term}")
+
+
+def _purity_terms(source: PythonSource) -> Iterator[tuple[int, str]]:
+    yield 1, source.path.as_posix()
+    docstrings = set()
+    for node in ast.walk(source.tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, *_FUNCTIONS)) and ast.get_docstring(node) is not None:
+            docstrings.add(node.body[0].value)
+        if node in docstrings:
+            continue
+        if isinstance(node, ast.alias):
+            yield node.lineno, f"{node.name} {node.asname or ''}"
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            yield node.lineno, node.module
+        elif (value := name_of(node) or _core_declaration(node)) is not None:
+            yield node.lineno, value
 
 
 def _evaluation_dispatch(method: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:

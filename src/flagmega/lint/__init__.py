@@ -9,13 +9,41 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from flagmega.lint.anti_rot import (
+    CROSS_BACKEND,
+    FTT_BOUNDARY,
+    MODEL_MAGIC,
+    OPAQUE_ARTIFACTS,
+    POST_CODEGEN_FUSION,
+    RUNTIME_KERNELS,
+    check_cross_backend,
+    check_ftt_boundary,
+    check_model_magic,
+    check_opaque_artifacts,
+    check_post_codegen_fusion,
+    check_runtime_kernels,
+)
 from flagmega.lint.architecture import (
+    ABI_CORE_PURITY,
     CORE_PURITY,
     PLUGIN_ISOLATION,
     RUNTIME_ISOLATION,
+    check_abi_core_purity,
     check_plugins,
     check_purity,
     check_runtime,
+)
+from flagmega.lint.budgets import (
+    DEBT_RATCHET,
+    FILE_SIZE,
+    SURFACE_CAP,
+    apply_rule_exemptions,
+    check_ratchet,
+    check_size,
+    check_surface,
+    load_debt_ledger,
+    measure_sizes,
+    size_exemptions,
 )
 from flagmega.lint.hygiene import MODULE_HYGIENE, check_hygiene
 from flagmega.lint.layers import LAYER_DAG, check_layers
@@ -48,13 +76,19 @@ TAXONOMY_RULES = (
     PLATFORM_VOCAB, PLATFORM_PLACEMENT, NO_REDUNDANT_AFFIX, DTYPE_VOCAB,
     MAX_FLAT_FILES, FILE_EXTENSION_AND_PARTIALS, TRANSFORM_VERB_PREFIX,
 )
+_STRUCTURAL_RULES = (
+    RUNTIME_KERNELS, CROSS_BACKEND, MODEL_MAGIC, OPAQUE_ARTIFACTS, POST_CODEGEN_FUSION, FTT_BOUNDARY, ABI_CORE_PURITY,
+)
+_V2_RULES = {*_STRUCTURAL_RULES, FILE_SIZE, SURFACE_CAP, DEBT_RATCHET}
 RULES = (
     LAYER_DAG, CORE_PURITY, PLUGIN_ISOLATION, RUNTIME_ISOLATION, MODULE_HYGIENE,
+    *_STRUCTURAL_RULES,
     *TAXONOMY_RULES,
     JINJA_AST, STUBS_AND_TYPES, SAFETY, STYLE,
+    FILE_SIZE, SURFACE_CAP, DEBT_RATCHET,
 )
-PACKS = ("arch", "taxonomy", "static", "style")
-_PYTHON_RULES = set(RULES) - {JINJA_AST, STYLE, *TAXONOMY_RULES}
+PACKS = ("arch", "taxonomy", "static", "style", "budget", "ratchet")
+_PYTHON_RULES = set(RULES) - {JINJA_AST, STYLE, *TAXONOMY_RULES, OPAQUE_ARTIFACTS, FTT_BOUNDARY, FILE_SIZE}
 
 
 def _selected_rules(packs: Iterable[str], rules: Iterable[str]) -> tuple[str, ...]:
@@ -107,7 +141,43 @@ def _check(root: Path, rules: tuple[str, ...], changed: set[Path]) -> Iterator[F
         STYLE: lambda: check_style(root, changed),
     }
     for rule in rules:
-        yield from checks[rule]()
+        if rule not in _V2_RULES:
+            yield from checks[rule]()
+    if _V2_RULES.intersection(rules):
+        yield from _check_v2(root, rules, sources)
+
+
+def _check_v2(root: Path, rules: tuple[str, ...], sources: dict[str, PythonSource]) -> Iterator[Finding]:
+    source_root = root / SOURCE_DIRECTORY
+    paths = tuple(path.relative_to(source_root) for path in source_root.rglob("*")
+                  if path.is_file() and path.suffix not in {".pyc", ".pyo"})
+    ledger = load_debt_ledger(root, _STRUCTURAL_RULES)
+    checks = {
+        RUNTIME_KERNELS: lambda: check_runtime_kernels(source_root, paths, sources.values()),
+        CROSS_BACKEND: lambda: check_cross_backend(paths, sources.values()),
+        MODEL_MAGIC: lambda: check_model_magic(sources.values()),
+        OPAQUE_ARTIFACTS: lambda: check_opaque_artifacts(paths),
+        POST_CODEGEN_FUSION: lambda: check_post_codegen_fusion(sources.values()),
+        FTT_BOUNDARY: lambda: check_ftt_boundary(paths),
+        ABI_CORE_PURITY: lambda: check_abi_core_purity(sources.values()),
+    }
+    for rule in _STRUCTURAL_RULES:
+        if rule not in rules and (DEBT_RATCHET not in rules or rule not in ledger.files):
+            continue
+        violations, stale = apply_rule_exemptions(root, ledger, rule, checks[rule]())
+        if rule in rules:
+            yield from violations
+        if DEBT_RATCHET in rules:
+            yield from stale
+    if SURFACE_CAP in rules:
+        yield from check_surface(sources, paths, ledger)
+    if FILE_SIZE in rules or DEBT_RATCHET in rules:
+        measures = measure_sizes(root, paths)
+        exemptions = size_exemptions(root, measures, ledger)
+        if FILE_SIZE in rules:
+            yield from check_size(measures, exemptions, ledger)
+        if DEBT_RATCHET in rules:
+            yield from check_ratchet(root, measures, exemptions, ledger, _STRUCTURAL_RULES)
 
 
 def evaluate_lint_gate(
@@ -116,8 +186,8 @@ def evaluate_lint_gate(
 ) -> dict[str, Any]:
     """Run selected rules and return a stable, JSON-ready gate receipt.
 
-    Changed-only mode limits reported findings to edited paths. Architecture
-    rules still inspect the full source tree so cross-file checks have context.
+    Changed-only mode limits path-specific findings to edited paths. Ledger
+    and core-surface checks always report repository-wide findings.
     """
     root = Path(repo_root).resolve() if repo_root is not None else find_repo_root()
     selected = _selected_rules(packs, rules)
@@ -127,7 +197,11 @@ def evaluate_lint_gate(
         changed = changed_paths(root)
         findings = sorted(set(_check(root, selected, changed)))
         if changed_only:
-            findings = [finding for finding in findings if Path(finding.path) in changed]
+            findings = [
+                finding for finding in findings
+                if finding.rule in {SURFACE_CAP, DEBT_RATCHET} or Path(finding.path) in changed
+                or finding.rule == FILE_SIZE and any(path.is_relative_to(finding.path) for path in changed)
+            ]
     return {
         "schema": LINT_SCHEMA,
         "ok": not findings,

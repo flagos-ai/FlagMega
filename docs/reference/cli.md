@@ -60,7 +60,7 @@ Exit codes are part of the contract:
 | `artifact refresh-codegen` | Rebuild Triton code against verified readonly assets. |
 | `artifact run` | Run an executable artifact on a device; optionally dump TTGIR. |
 | `analyze` | Analyze every kernel of an artifact; collect pinned TTGIR evidence. |
-| `lint` | Check the source architecture, taxonomy, and style. |
+| `lint` | Check source architecture, taxonomy, style, and debt budgets. |
 | `query` | Look up source definitions, dependencies, placement, and change recipes. |
 | `opt` | Drive an optimization run (task contract, loops, jobs, gates, figures). |
 | `serve` | Pull hardware-matched artifacts from model hubs and serve an Ollama-compatible HTTP API. |
@@ -443,24 +443,34 @@ for the selected function.
 ## lint
 
 ```sh
-flagmega lint [--changed-only] [--pack arch|taxonomy|static|style] [--rule RULE] [--json]
+flagmega lint [--changed-only] [--pack arch|taxonomy|static|style|budget|ratchet] [--rule RULE] [--json]
 ```
 
 Run from a FlagMega source checkout with the `test` extra installed. By default,
-the command runs all 16 rules. Repeat `--pack` or `--rule` to select multiple
-checks. `--changed-only` reports findings on staged, unstaged, and untracked
-paths. Cross-file checks still read the full tree.
+the command runs all 26 rules. Repeat `--pack` or `--rule` to select multiple
+checks. `--changed-only` reports path-specific findings on staged, unstaged,
+and untracked paths. Cross-file checks still read the full tree. Core-surface
+and debt-ledger findings are always reported.
 
 | Pack | Rules |
 | --- | --- |
-| `arch` | `arch/layer-dag`, `arch/core-purity`, `arch/plugin-isolation`, `arch/runtime-isolation`, `arch/module-hygiene` |
+| `arch` | `arch/layer-dag`, `arch/core-purity`, `arch/plugin-isolation`, `arch/runtime-isolation`, `arch/module-hygiene`, `arch/no-runtime-kernels`, `arch/no-cross-backend-templates`, `arch/no-hardcoded-model-magic`, `arch/no-opaque-adapters-or-run-artifacts`, `arch/no-post-codegen-fusion`, `arch/ftt-arch-boundary`, `arch/abi-and-core-purity` |
 | `taxonomy` | `taxonomy/platform-vocab`, `taxonomy/platform-placement`, `taxonomy/no-redundant-affix`, `taxonomy/dtype-vocab`, `taxonomy/max-flat-files`, `taxonomy/file-extension-and-partials`, `taxonomy/transform-verb-prefix` |
 | `static` | `static/jinja-ast`, `static/stubs-and-types`, `static/safety` |
 | `style` | `style/ruff` |
+| `budget` | `budget/file-and-dir-size`, `budget/core-surface-cap` |
+| `ratchet` | `ratchet/debt-ledger-monotonic` |
 
 Ruff checks all of `src/flagmega/` using the profile in `pyproject.toml`.
 The taxonomy pack checks platform and dtype vocabulary, naming and placement,
 package size, source extensions, and Jinja partial references.
+
+The budget pack checks file and FTT vendor directory sizes, operator and stage
+counts, target methods and properties, and codegen templates.
+The debt ledger at `ci/debt-ledger.toml` records measured ceilings and
+existing exemptions while they are being removed. Tighten ceilings as counts
+fall and remove exemptions once the source passes its rule. The ratchet
+compares the ledger with Git HEAD locally and with the pull request base in CI.
 
 The `flagmega.cli/v1` JSON envelope includes the selected rules and findings.
 Each finding has a repository-relative path, line, rule ID, and message.
