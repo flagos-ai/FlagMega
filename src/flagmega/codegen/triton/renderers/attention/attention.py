@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compatibility exports for the split implementation."""
 
-from flagmega.codegen.triton.renderers.attention.cache_update import (
+from flagmega.codegen.triton.families.kv_cache import (
     _cache_update_call as _cache_update_call,
 )
 from flagmega.codegen.triton.renderers.attention.dsa import (

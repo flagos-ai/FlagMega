@@ -27,6 +27,7 @@ def sm120_catalog(base, capability):
     from flagmega.codegen.triton.candidates.recurrent.ple import SM120_PLE_PREFILL
     from flagmega.codegen.triton.catalogs.quantized.block_fp8 import SM120_HC8_MMA, SM120_Q6_K_MMA
     from flagmega.codegen.triton.catalogs.recurrent.gdn import gdn_sm120_implementations
+    from flagmega.codegen.triton.families.matmul import packed_qkv_register_candidate
     from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection import implementations as projections
     from flagmega.codegen.triton.families.static_tensor import sm120_implementations
     from flagmega.codegen.triton.implementation import TritonImplementation
@@ -98,6 +99,13 @@ def sm120_catalog(base, capability):
             ("hc_pre_collapse", "nn.hc8_up_collapse", "sm120_hc8_up_collapse", 4, {"tile_m": 64, "tile_n": 64}),
         )
     )
+    qkv_base = base.implementation("tir.qkv_parallel_linear.packed_fused_gemv_tn256")
+    qkv = packed_qkv_register_candidate(qkv_base, capability.max_registers_per_sm)
+    qkv_preferences = tuple(
+        choice
+        for candidate_id in base.preferences["qkv_parallel_linear"]
+        for choice in ((qkv.id, candidate_id) if candidate_id == qkv_base.id else (candidate_id,))
+    )
     return replace(
         base, name="nvidia-sm120", _cost_model_preferences=None,
         iq4_q8_variant=variant, iq4_q8_projection_shapes=supports_projection_shape,
@@ -108,10 +116,11 @@ def sm120_catalog(base, capability):
             "gdn_recurrent": (*(impl.id for impl in gdn[1:]), *base.preferences["gdn_recurrent"]),
             "gdn_fused_q8": tuple(impl.id for impl in GDN_FUSED_Q8),
             "greedy_sample": (GREEDY_SAMPLE.id, *base.preferences["greedy_sample"]),
+            "qkv_parallel_linear": qkv_preferences,
             "sequence_attention": (flash_attention.id, "tir.sequence_attention.sm120_chunked",
                                    "tir.sequence_attention.local"),
         },
-        implementations=(*bounded, *projections(), *image,
+        implementations=(*bounded, qkv, *projections(), *image,
                          *iq4_q8(), *gdn, SM120_GQA_DECODE_IMPLEMENTATION, SM120_GQA_DECODE_MULTIROW_IMPLEMENTATION,
                          *GDN_FUSED_Q8,
                          GREEDY_SAMPLE, *NORM_Q8, flash_attention, SM120_Q6_K_MMA, *prefill),

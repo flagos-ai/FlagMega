@@ -4,6 +4,7 @@
 
 from flagmega.codegen.triton.layout.cooperative_access import require_chip_shared
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
+from flagmega.codegen.triton.renderers.common import _tensor_type
 from flagmega.codegen.triton.renderers.moe.cooperative_gate_up import (
     _peer_coordinates,
     _peer_pointer,
@@ -11,7 +12,6 @@ from flagmega.codegen.triton.renderers.moe.cooperative_gate_up import (
     gate_up_peer_context,
 )
 from flagmega.codegen.triton.renderers.moe.cooperative_geometry import cooperative_gate_geometry
-from flagmega.codegen.triton.renderers.tensor.tensor_transform import _tensor_type
 from flagmega.errors import CodegenError
 
 

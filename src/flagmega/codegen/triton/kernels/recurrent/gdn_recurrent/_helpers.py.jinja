@@ -1,6 +1,6 @@
 # flagmega-kernel: gdn_recurrent/persistent{{ (" platform=" ~ gdn_recurrent_platform) if gdn_recurrent_platform is defined else "" }}
 {% if gdn_native_dense_rows is defined %}
-{% include gdn_native_dense_rows %}
+{% include "kernels/recurrent/gdn_recurrent/platforms/amd/common/_native_dense_rows.py.jinja" %}
 {% endif %}
 {% if gdn_dense_rows | default(true) %}
 {% if platform | default("") == "ascend" %}

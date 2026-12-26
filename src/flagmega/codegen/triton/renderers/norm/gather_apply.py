@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from math import prod
 
+from flagmega.codegen.triton.families.layout.norm import _norm_apply_parameter_offset
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_local_scalar_offset,
@@ -31,7 +32,6 @@ from flagmega.codegen.triton.renderers.distributed.boxing import (
     _partial_group_owner_expression_for_axes,
     _placement_abi,
 )
-from flagmega.codegen.triton.renderers.norm.norm_parameters import _norm_apply_parameter_offset
 from flagmega.errors import CodegenError
 
 

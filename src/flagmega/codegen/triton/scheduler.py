@@ -167,6 +167,16 @@ def legacy_launch_resources(capability, *, warps, registers, shared, max_ctas):
                       capability.max_shared_memory_bytes // shared if shared else max_ctas))
 
 
+def packed_gemv_register_tile(schedule: ScheduleConfig, registers_per_unit: int) -> int:
+    """Budget the FP32 accumulator and a live weight tile for packed GEMV."""
+    # Keep space for addressing and the reduction. A tile that uses the
+    # entire register file for these values has no spill-free allocation.
+    max_columns = (registers_per_unit - 1) // (2 * schedule.block_k)
+    if max_columns < 1:
+        raise ValueError("Packed GEMV needs enough registers for one K tile.")
+    return min(schedule.block_n, 1 << (max_columns.bit_length() - 1))
+
+
 def score_catalog_matmul(hardware, dimensions, dtypes, parameters, geometry, *, matrix_instructions):
     """Score a declared dense catalog tile through the same analytical solver."""
     block_k = parameters.get("block_k")

@@ -7,7 +7,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext
-from flagmega.codegen.triton.candidates.recurrent.gdn import GdnCandidateProvider
+from flagmega.codegen.triton.families.recurrent import GdnCandidateProvider
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
 from flagmega.targets import NvidiaSm90Target
 

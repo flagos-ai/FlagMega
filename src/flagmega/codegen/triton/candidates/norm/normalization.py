@@ -9,7 +9,7 @@ from math import prod
 
 from flagmega.abi.package.vectorization import configured_vector_schedule, vectorization_contract
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
-from flagmega.codegen.triton.candidates.elementwise.reduction import verify_row_task_mapping
+from flagmega.codegen.triton.families.reduce import verify_row_task_mapping
 from flagmega.codegen.triton.layout.single_owner import (
     corex_g32_diagnostic,
     corex_norm_apply_recipe,

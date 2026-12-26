@@ -17,12 +17,6 @@ def _sm90_implementation_model(*, hopper_decode=True):
     )
     from flagmega.codegen.triton.candidates.moe.routed_bank_gate_up import SM90_IMPLEMENTATIONS as ROUTED_GATE_UP
     from flagmega.codegen.triton.catalogs.attention.dsa_paged_attention import SM90_DSA_GQA_SPLIT_KV, SM90_RMS_NORM_ROPE
-    from flagmega.codegen.triton.catalogs.matmul.dense_matmul import (
-        ordered_mma_glu_implementations,
-        packed_mma_accumulator_implementations,
-        packed_mma_norm_stats_implementations,
-        packed_projection_argmax_implementations,
-    )
     from flagmega.codegen.triton.catalogs.matmul.platforms.nvidia.sm90.pdl_gemv import sm90_pdl_gemv_implementations
     from flagmega.codegen.triton.catalogs.matmul.split_k_dense_glu import split_k_dense_glu_implementations
     from flagmega.codegen.triton.catalogs.matmul.split_n_gemv import (
@@ -54,6 +48,12 @@ def _sm90_implementation_model(*, hopper_decode=True):
     from flagmega.codegen.triton.catalogs.residual.gated_residual_inject import (
         INJECT_IMPLEMENTATIONS,
         PRECOMPUTED_IMPLEMENTATION,
+    )
+    from flagmega.codegen.triton.families.matmul import (
+        ordered_mma_glu_implementations,
+        packed_mma_accumulator_implementations,
+        packed_mma_norm_stats_implementations,
+        packed_projection_argmax_implementations,
     )
     from flagmega.codegen.triton.implementation import TritonImplementation
     base = _ordinary_portable_model()

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
-from flagmega.codegen.triton.renderers.tensor.tensor_transform import _tensor_type
+from flagmega.codegen.triton.renderers.common import _tensor_type
 from flagmega.errors import CodegenError
 from flagmega.ir import Node, TupleType
 from flagmega.ir.ops.nn.recurrent.delta_rule_gates import DeltaRuleGates

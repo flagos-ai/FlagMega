@@ -7,9 +7,10 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader, StrictUndefined, TemplateError
+from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, StrictUndefined, TemplateError
 
 from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
 from flagmega.codegen.triton.families.template_profiles import (
@@ -87,6 +88,25 @@ class RenderedKernelTemplate:
 COUNTER_SLOT_ARGUMENT = "_flagmega_counters"
 
 
+@cache
+def _family_sources() -> dict[str, str]:
+    from flagmega.codegen.triton.families import (
+        attention,
+        conv1d,
+        distributed,
+        elementwise,
+        embedding,
+        kv_cache,
+        matmul,
+        norm,
+        recurrent,
+    )
+
+    families = (attention, conv1d, distributed, elementwise, embedding, kv_cache, matmul, norm, recurrent)
+    return {path: recipe.source() for family in families
+            for path, recipe in family.template_recipes().items()}
+
+
 class TritonTemplateRegistry:
     """Resolve per-kernel implementations with deterministic specialization fallback."""
 
@@ -94,8 +114,11 @@ class TritonTemplateRegistry:
         self._default_root = (Path(__file__).parent).resolve()
         self.root = Path(root) if root is not None else self._default_root
         self._is_custom_root = self.root.resolve() != self._default_root
+        # The logical template name still distinguishes different variants in
+        # the same call graph and in descriptors saved before consolidation.
+        self._family_sources = {} if self._is_custom_root else _family_sources()
         self.environment = Environment(
-            loader=FileSystemLoader(str(self.root)),
+            loader=ChoiceLoader((FileSystemLoader(str(self.root)), DictLoader(self._family_sources))),
             undefined=StrictUndefined,
             extensions=("jinja2.ext.do",),
             trim_blocks=True,
@@ -103,11 +126,13 @@ class TritonTemplateRegistry:
             keep_trailing_newline=True,
             autoescape=False,
         )
+        from .layout.operand_bindings import _next_power_of_two
         from .programs.pipeline_geometry import PREFETCH_PROGRESS_SLOTS, phase_alignment
 
         self.environment.globals.update(require_codegen=_require_codegen, phase_alignment=phase_alignment,
                                         prefetch_slots=PREFETCH_PROGRESS_SLOTS, iq4_jit_prefix=IQ4_JIT_PREFIX,
-                                        iq4_jit_bindings=IQ4_JIT_BINDINGS, routed_jit_bindings=ROUTED_JIT_BINDINGS)
+                                        iq4_jit_bindings=IQ4_JIT_BINDINGS, routed_jit_bindings=ROUTED_JIT_BINDINGS,
+                                        next_power_of_two=_next_power_of_two)
 
     def counter_slots(self, platform: str, architecture: str) -> int:
         """int64 device counters each call of ``counter_families`` may use.
@@ -188,7 +213,7 @@ class TritonTemplateRegistry:
     def resolve(self, spec: KernelTemplateSpec) -> str:
         candidates = self.candidates(spec)
         for relative in candidates:
-            if (self.root / relative).is_file():
+            if relative in self._family_sources or (self.root / relative).is_file():
                 return relative
         raise CodegenError(
             f"No Triton template implements {spec.kernel}/{spec.variant}; "

@@ -5,4 +5,6 @@
 {% include "kernels/matmul/dense_matmul_glu/platforms/iluvatar/bi_v150/_flat_sme.py.jinja" %}
 {% endif %}
 {% set render_calls = all_render_calls | rejectattr('corex_flat_sme_glu', 'defined') | list %}
-{% include "kernels/matmul/dense_matmul_glu/packed_k_major_gemv.py.jinja" %}
+{% with gemv_variant = "packed_k_major_gemv", gemv_label = "platform=generic", paired_weights = true %}
+{% include "families/templates/gemv.py.jinja" %}
+{% endwith %}

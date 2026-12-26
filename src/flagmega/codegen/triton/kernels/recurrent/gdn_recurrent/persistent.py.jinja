@@ -3,5 +3,9 @@
 {% include "kernels/recurrent/gdn_recurrent/_helpers.py.jinja" %}
 {% endif %}
 {% if render_calls is defined %}
-{% include gdn_function_template | default("kernels/recurrent/gdn_recurrent/_function.py.jinja") %}
+{% if gdn_recurrent_platform | default("") == "amd" %}
+{% include "kernels/recurrent/gdn_recurrent/platforms/amd/common/_function.py.jinja" %}
+{% else %}
+{% include "kernels/recurrent/gdn_recurrent/_function.py.jinja" %}
+{% endif %}
 {% endif %}

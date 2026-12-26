@@ -1,6 +1,6 @@
 # flagmega-kernel: gdn_convolution/persistent
 {% if gdn_convolution_local_tile is defined %}
-{% include gdn_convolution_local_tile %}
+{% include "kernels/recurrent/gdn_convolution/platforms/amd/gfx1201/_local_tile.py.jinja" %}
 {% else %}
 @triton.jit
 def _flagmega_gdn_convolution_local_tile(

@@ -1,0 +1,53 @@
+{% set gemv_family = "dense_matmul_glu" if paired_weights else "dense_matmul" %}
+{% if gemv_helper_only | default(false) %}
+{% set helper = dense_matmul_glu_accumulate_helper if paired_weights else dense_matmul_accumulate_helper %}
+{% else %}
+# flagmega-kernel: {{ gemv_family }}/{{ gemv_variant }} {{ gemv_label }}
+{% set helper = "_flagmega_" ~ gemv_family ~ "_" ~ gemv_variant ~ "_accumulate" %}
+{% endif %}
+@triton.jit
+def {{ helper }}(
+{% if paired_weights %}
+    source, gate_weight, up_weight,
+    source_offsets, gate_weight_offsets, up_weight_offsets,
+    k_mask, n_mask,
+{% else %}
+    source, weight, source_offsets, weight_offsets, k_mask, n_mask,
+{% endif %}
+):
+    """Multiply in FP32 so BF16 products retain their full precision."""
+    source_value = tl.load(
+        source + source_offsets, mask=k_mask, other=0.0,
+    ).to(tl.float32)
+{% if paired_weights %}
+    matrix_mask = n_mask[:, None] & k_mask[None, :]
+    gate_value = tl.load(
+        gate_weight + gate_weight_offsets, mask=matrix_mask, other=0.0,
+    ).to(tl.float32)
+    up_value = tl.load(
+        up_weight + up_weight_offsets, mask=matrix_mask, other=0.0,
+    ).to(tl.float32)
+    return (
+        tl.sum(gate_value * source_value[None, :], axis=1),
+        tl.sum(up_value * source_value[None, :], axis=1),
+    )
+{% else %}
+    weight_value = tl.load(
+        weight + weight_offsets,
+        mask=n_mask[:, None] & k_mask[None, :],
+        other=0.0,
+    ).to(tl.float32)
+    return tl.sum(weight_value * source_value[None, :], axis=1)
+{% endif %}
+{% if not gemv_helper_only | default(false) and render_calls is defined %}
+{% if paired_weights %}
+{% set dense_matmul_glu_variant = gemv_variant %}
+{% set dense_matmul_glu_accumulate_helper = helper %}
+{% include "kernels/matmul/dense_matmul_glu/_function.py.jinja" %}
+{% else %}
+{% set dense_matmul_variant = gemv_variant %}
+{% set dense_matmul_accumulate_helper = helper %}
+{% set dense_matmul_uses_descriptor = false %}
+{% include "kernels/matmul/dense_matmul/_function.py.jinja" %}
+{% endif %}
+{% endif %}

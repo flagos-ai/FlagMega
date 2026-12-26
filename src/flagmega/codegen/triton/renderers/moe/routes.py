@@ -9,8 +9,8 @@ from flagmega.codegen.triton.layout.physical_access import (
     emit_local_scalar_offset,
     emit_triton_scalar_type,
 )
+from flagmega.codegen.triton.renderers.common import _tensor_type
 from flagmega.codegen.triton.renderers.moe.sparse_common import ROUTE_TILE, corex_route_task_recipe, last_axis_offset
-from flagmega.codegen.triton.renderers.tensor.tensor_transform import _tensor_type
 from flagmega.errors import CodegenError
 from flagmega.ir.core.memory_effect import MemoryEffect
 from flagmega.ir.core.model import Node, type_from_data

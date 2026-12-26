@@ -11,7 +11,7 @@ max_op_definitions = 231
 max_nn_op_definitions = 137
 max_stages = 12
 max_target_methods = 8
-max_jinja_templates = 560
+max_jinja_templates = 516
 
 [exemptions."arch/abi-and-core-purity"]
 files = [

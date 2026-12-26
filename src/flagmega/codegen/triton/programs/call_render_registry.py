@@ -5,6 +5,17 @@
 from functools import partial
 
 from flagmega.abi.package.call_encoding import call_metadata, encoder_arguments
+from flagmega.codegen.triton.families.conv1d import _ple_convolution_call
+from flagmega.codegen.triton.families.elementwise import (
+    _elementwise_call,
+)
+from flagmega.codegen.triton.families.embedding import _embedding_call
+from flagmega.codegen.triton.families.layout import gather_rows_call
+from flagmega.codegen.triton.families.layout.elementwise import (
+    _repack_vector_coordinates as _repack_vector_coordinates,
+)
+from flagmega.codegen.triton.families.moe_route import group_routes_call
+from flagmega.codegen.triton.families.reduce import reduce_sum_call, softmax_call, top_k_call
 from flagmega.codegen.triton.families.static_tensor import FAMILIES, NVFP4_FAMILIES
 from flagmega.codegen.triton.renderers.attention.attention import (
     _cache_update_call,
@@ -130,16 +141,6 @@ from flagmega.codegen.triton.renderers.distributed.boxing import (
 from flagmega.codegen.triton.renderers.distributed.boxing import (
     _physical_component_owner as _physical_component_owner,
 )
-from flagmega.codegen.triton.renderers.elementwise.elementwise import (
-    _elementwise_call,
-)
-from flagmega.codegen.triton.renderers.elementwise.elementwise import (
-    _repack_vector_coordinates as _repack_vector_coordinates,
-)
-from flagmega.codegen.triton.renderers.elementwise.reduce_sum import reduce_sum_call
-from flagmega.codegen.triton.renderers.elementwise.softmax import softmax_call
-from flagmega.codegen.triton.renderers.elementwise.top_k import top_k_call
-from flagmega.codegen.triton.renderers.embedding import _embedding_call
 from flagmega.codegen.triton.renderers.matmul.interleaved_projection import interleaved_projection_call
 from flagmega.codegen.triton.renderers.matmul.matmul import (
     _dense_matmul_call,
@@ -164,7 +165,6 @@ from flagmega.codegen.triton.renderers.moe import (
     sparse_experts_gate_up_call,
     sparse_experts_routes_call,
 )
-from flagmega.codegen.triton.renderers.moe.group_routes import group_routes_call
 from flagmega.codegen.triton.renderers.moe.native_routed_experts import routed_experts_call
 from flagmega.codegen.triton.renderers.moe.quantized_decode import _quantized_moe_decode_call
 from flagmega.codegen.triton.renderers.norm.l2_normalization import l2_normalization_call
@@ -226,7 +226,6 @@ from flagmega.codegen.triton.renderers.recurrent import (
     kda_recurrent_call,
 )
 from flagmega.codegen.triton.renderers.recurrent.hc_gate_scale import _hc_gate_scale_call
-from flagmega.codegen.triton.renderers.recurrent.ple_convolution import _ple_convolution_call
 from flagmega.codegen.triton.renderers.recurrent.ragged import ragged_gdn_convolution_call, ragged_gdn_recurrent_call
 from flagmega.codegen.triton.renderers.residual import (
     TOKEN_ROWS_VARIANTS,
@@ -248,7 +247,6 @@ from flagmega.codegen.triton.renderers.tensor import (
     vector_relayout_call,
 )
 from flagmega.codegen.triton.renderers.tensor.static_tensor import static_tensor_call
-from flagmega.codegen.triton.renderers.tensor.tensor_transform import gather_rows_call
 from flagmega.errors import CodegenError
 
 _FAMILY_ENCODERS.update(dict.fromkeys(FAMILIES, static_tensor_call))
