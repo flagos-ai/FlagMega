@@ -25,6 +25,7 @@ from flagmega.evaluator.core.support import EvaluationHandlerGap, EvaluationSupp
 from flagmega.evaluator.providers import default_evaluate_registry
 from flagmega.evaluator.providers.nn.attention import qwen3_paged_attention
 from flagmega.evaluator.providers.nn.recurrent import gated_delta_net_convolution
+from flagmega.evaluator.providers.quantized_tensor import QuantizedValue
 from flagmega.ir.formats.block_scaled import block_scaled_linear, dynamic_block_quant_dequant
 from flagmega.ir.ops.core import set_evaluate_dispatcher
 from flagmega.ir.ops.nn.embedding.token_embedding import embedding
@@ -63,6 +64,7 @@ __all__ = [
     "PagedAttentionStateConfig",
     "PleState",
     "PleStateConfig",
+    "QuantizedValue",
     "TorchEvaluator",
     "NumpyMaterializationContext",
     "block_scaled_linear",

@@ -49,8 +49,15 @@ namespaces = false
 [tool.setuptools.package-data]
 flagmega = [
     "ir/functional.pyi",
+    "ir/_ir_ops_*.pyi",
+    "dialects/_ir_ops_*.pyi",
+    "dialects/_pattern_match_ops_*.pyi",
+    "dialects/**/_ir_ops_*.pyi",
+    "dialects/**/_pattern_match_ops_*.pyi",
+    "targets/specs/**/*.toml",
     "runtime/backends/triton/mr100_adapters/bindings.json",
     "pattern_match/functional.pyi",
+    "pattern_match/_pattern_match_ops_*.pyi",
     "codegen/triton/**/*.jinja",
     "codegen/triton/assets/**/*.cu",
     "codegen/cpp/templates/**/*.jinja",

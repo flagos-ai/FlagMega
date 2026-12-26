@@ -17,6 +17,7 @@ from flagmega.ir.ops.nn.attention.rms_norm_rope import RMSNormRoPE as RMSNormRoP
 from flagmega.ir.ops.nn.attention.rope import RoPE
 from flagmega.ir.ops.nn.attention.rotary_cache_table import RotaryCacheTable as RotaryCacheTable
 from flagmega.ir.ops.nn.attention.rotary_embedding import RotaryEmbedding
+from flagmega.ir.ops.nn.attention.sparse_index_select import SparseIndexSelect
 from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache import (
     UpdatePagedAttentionKVCache,
 )
@@ -34,6 +35,9 @@ from flagmega.ir.ops.nn.moe import fp32_router_logits as fp32_router_logits
 from flagmega.ir.ops.nn.moe import routed_experts as routed_experts
 from flagmega.ir.ops.nn.moe import sparse_experts_common as sparse_experts_common
 from flagmega.ir.ops.nn.moe.group_routes import GroupRoutes as GroupRoutes
+from flagmega.ir.ops.nn.moe.grouped_matmul import GroupedMatmul
+from flagmega.ir.ops.nn.moe.moe_combine import MoeCombine
+from flagmega.ir.ops.nn.moe.moe_route import MoeRoute
 from flagmega.ir.ops.nn.moe.native_routed_experts import RoutedExperts
 from flagmega.ir.ops.nn.moe.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
 from flagmega.ir.ops.nn.moe.quantized_moe_decode import (
@@ -329,6 +333,7 @@ from .sampling import (
 )
 
 __all__ = [
+    "SparseIndexSelect", "GroupedMatmul", "MoeCombine", "MoeRoute",
     "PleGroupedGate",
     "PleGatedNorm",
     "DeltaRuleGates",

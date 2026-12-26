@@ -4,14 +4,14 @@
 
 from dataclasses import replace
 
-from flagmega.abi.platforms.ascend.geometry import (
+from flagmega.contracts.tir_backend import default_tir_backend
+from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
     ascend_inline_f16_projection_geometry,
     ascend_split_k_vocab_geometry,
 )
-from flagmega.abi.platforms.ascend.geometry import (
+from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
     ascend_planar_q4_parameters as ascend_planar_q4_parameters,
 )
-from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import IRVerificationError
 from flagmega.ir import tensor_type
 from flagmega.ir.types.distributed_inference import tensor_of

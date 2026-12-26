@@ -174,7 +174,8 @@ _PLATFORM_TOKENS = frozenset({
 _VENDOR_DIRS = frozenset(_ALLOWED_VENDORS)
 _ARCHITECTURES = frozenset().union(*_ALLOWED_VENDORS.values())
 _PLATFORM_CONTAINERS = {
-    ("targets",): frozenset({"core", "ftt"}),
+    ("targets",): frozenset({"core", "ftt", "specs"}),
+    ("targets", "specs"): frozenset(),
     ("runtime", "hal"): frozenset(),
     ("runtime", "backends", "triton", "kernels"): frozenset({"portable"}),
     ("dialects", "hardware"): frozenset(),
@@ -263,7 +264,8 @@ def _platform_directory_findings(parts: tuple[str, ...]) -> Iterator[Finding]:
         if vendor not in _ALLOWED_VENDORS:
             yield _path_finding(PLATFORM_VOCAB, Path(*parts[:start + 1]), f"Unknown platform vendor {vendor!r}")
         elif start + 1 < len(parts):
-            arch = parts[start + 1]
+            candidate = Path(parts[start + 1])
+            arch = candidate.stem if parts[:start] == ("targets", "specs") else candidate.name
             if arch != "passes" and arch not in _ALLOWED_VENDORS[vendor]:
                 yield _path_finding(
                     PLATFORM_VOCAB, Path(*parts[:start + 2]), f"Unknown architecture {arch!r} for {vendor!r}",

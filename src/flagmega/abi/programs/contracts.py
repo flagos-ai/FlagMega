@@ -8,6 +8,10 @@ from pathlib import PurePath
 
 from flagmega.abi.package.package_plan import plain_package_value
 from flagmega.errors import ArtifactError, CodegenError
+from flagmega.io.legacy_launch_names import (
+    VECTOR_CORE_PARAMETER_PREFIX,
+    VECTOR_CORE_PLATFORM,
+)
 from flagmega.ir.schemas.shape_bucket import BINDING_KEY, SPECULATIVE_VERIFY_ROLE
 from flagmega.ir.schemas.states.speculative_verify import MAX_SMALL_T
 
@@ -24,14 +28,14 @@ KERNEL_PROGRAM_MESH_SCHEMA = "flagmega.kernel-programs/v5-mesh"
 
 KERNEL_PROGRAM_MESH_DAG_SCHEMA = "flagmega.kernel-programs/v7-mesh-dag"
 
-ASCEND_PROGRAM_OPTIONS = (
+VECTOR_CORE_PROGRAM_OPTIONS = (
     "num_stages", "set_workspace_multibuffer", "enable_hivm_auto_cv_balance", "unit_flag",
     "enable_ubuf_saving", "multibuffer",
 )
 
-def ascend_launch_options(spec, *, error_type=CodegenError):
-    """Validate the Ascend fields shared by packaging and runtime preparation."""
-    options = {key: spec[key] for key in ASCEND_PROGRAM_OPTIONS if key in spec}
+def vector_core_launch_options(spec, *, error_type=CodegenError):
+    """Validate the Vector-core fields shared by packaging and runtime preparation."""
+    options = {key: spec[key] for key in VECTOR_CORE_PROGRAM_OPTIONS if key in spec}
     for key, value in options.items():
         if key == "num_stages":
             valid = type(value) is int and 1 <= value <= 8
@@ -42,7 +46,7 @@ def ascend_launch_options(spec, *, error_type=CodegenError):
         else:
             valid = type(value) is bool
         if not valid:
-            raise error_type(f"Invalid Ascend launch option {key}={value!r}.")
+            raise error_type(f"Invalid vector-core launch option {key}={value!r}.")
     return options
 
 
@@ -158,19 +162,19 @@ def verify_source_program_literals(codegen, raw, kernels):
             raise ArtifactError("Kernel program launch resources differ from the verified source.")
 
 
-def ascend_program_options(platform, calls):
-    if platform != "ascend":
+def vector_core_program_options(platform, calls):
+    if platform != VECTOR_CORE_PLATFORM:
         return {}
     options = {}
     for call in calls:
         parameters = call["parameters"]
-        selected = ascend_launch_options({
-            key: parameters[f"ascend_{key}"] for key in ASCEND_PROGRAM_OPTIONS
-            if f"ascend_{key}" in parameters
+        selected = vector_core_launch_options({
+            key: parameters[VECTOR_CORE_PARAMETER_PREFIX + key] for key in VECTOR_CORE_PROGRAM_OPTIONS
+            if VECTOR_CORE_PARAMETER_PREFIX + key in parameters
         })
         for key, value in selected.items():
             if key in options and options[key] != value:
-                raise CodegenError(f"Ascend program has conflicting {key} selections.")
+                raise CodegenError(f"Vector-core program has conflicting {key} selections.")
             options[key] = value
     return options
 

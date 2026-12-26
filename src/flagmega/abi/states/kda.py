@@ -9,17 +9,18 @@ layer, but callers should not have to manage those individual buffers.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 from flagmega.abi.states.ragged import validate_slot_batch
+from flagmega.abi.states.recurrent import RecurrentStatePool
 from flagmega.errors import EvaluationError
 from flagmega.ir.schemas.states.kda import KdaStateConfig as KdaStateConfig
 from flagmega.ir.types import DType
 
 
 @dataclass
-class KdaState:
+class KdaState(RecurrentStatePool):
     """Stacked backing storage with layer-id based accessors.
 
     ``convolution`` and ``recurrent`` have a leading state-layer axis.  The
@@ -34,28 +35,11 @@ class KdaState:
     state_slots: Any = None
     query_start_loc: Any = None
 
-    def bind_batch(self, *, state_slots, query_start_loc) -> KdaState:
-        if not self.config.is_ragged:
-            raise EvaluationError("Binding KDA batches requires a ragged state configuration.")
-        state = replace(self, state_slots=state_slots, query_start_loc=query_start_loc)
-        state.validate()
-        return state
-
     def tensor_fields(self):
         fields = {"convolution": self.convolution, "recurrent": self.recurrent}
         if self.config.is_ragged:
             fields.update(state_slots=self.state_slots, query_start_loc=self.query_start_loc)
         return fields
-
-    def slot_view(self, slot: int) -> KdaState:
-        if not self.config.is_ragged or type(slot) is not int or not 0 <= slot < self.config.max_state_slots:
-            raise EvaluationError("KDA slot is outside the state pool.")
-        config = replace(self.config, max_state_slots=None, max_num_seqs=None, num_seqs=None)
-        return KdaState(self.convolution[:, slot], self.recurrent[:, slot], config)
-
-    def clone(self) -> KdaState:
-        return replace(self, **{name: tensor.clone() if tensor is not None else None
-                                for name, tensor in self.tensor_fields().items()})
 
     def _index(self, layer_id: object) -> int:
         if self.config.is_ragged:

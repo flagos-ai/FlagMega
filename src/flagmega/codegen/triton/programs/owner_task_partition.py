@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Owner-local task write partition verification for kernel programs."""
 
-from flagmega.abi.platforms.nvidia.sm120.projection import int8_gemv_task_geometry, nvfp4_gemv_task_geometry
+from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import (
+    int8_gemv_task_geometry,
+    nvfp4_gemv_task_geometry,
+)
 from flagmega.errors import CodegenError
 
 

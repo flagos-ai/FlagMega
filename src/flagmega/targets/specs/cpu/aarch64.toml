@@ -1,0 +1,34 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "cpu-aarch64"
+vendor = "cpu"
+arch = "aarch64"
+execution_model = "simd_cpu"
+default_backend = "cpp"
+supported_backends = ["cpp"]
+reference_device = "Raspberry Pi 5 Cortex-A76"
+sources = ["https://www.raspberrypi.com/documentation/computers/processors.html", "https://developer.arm.com/documentation/101422/latest/"]
+features = ["neon", "dotprod"]
+quant_encodings = ["q4_0", "q4_k", "q5_k", "q6_k", "iq4_xs", "q8_0"]
+
+[compute]
+name = "neon_core"
+count = 4
+vector_width_bits = 128
+warp_or_lane_width = 4
+max_threads_per_block = 1
+# 4 cores × 2.4 GHz × 2 vector FMAs/cycle × 4 FP32 lanes × 2 FLOPs/FMA.
+
+[compute.peak_tflops]
+fp32 = 0.1536
+
+[[memory]]
+name = "ddr"
+capacity_bytes = 17179869184
+bandwidth_gbps = 17.068
+alignment_bytes = 128
+
+[[memory]]
+name = "l2"
+capacity_bytes = 524288
+alignment_bytes = 16
+supports_async_dma = false

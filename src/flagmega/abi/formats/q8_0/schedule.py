@@ -6,6 +6,9 @@ from collections.abc import Mapping
 from math import prod
 
 from flagmega.errors import ArtifactError, CodegenError
+from flagmega.io.legacy_launch_names import (
+    LEGACY_PREFILL_ARCH,
+)
 from flagmega.ir import verify_buffer_plan
 from flagmega.ir.schemas.decode_geometry import is_exact_single_token
 
@@ -54,7 +57,7 @@ def verify_vectorized_q8_views(call, binding, plan, architecture):
             raise CodegenError(f"Vectorized Q8_0 cannot prove the named {formal} view for {call['call']}.")
         return abi
 
-    if (architecture != "sm120" or call["variant"] != "simt"
+    if (architecture != LEGACY_PREFILL_ARCH or call["variant"] != "simt"
             or call["semantic_attrs"].get("weight_encoding") != "Q8_0" or rows != 1
             or q8_k256_tile(n, k) is None or row_bytes % 16):
         raise CodegenError(f"Invalid vectorized Q8_0 dispatch for {call['call']}.")

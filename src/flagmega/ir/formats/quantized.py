@@ -170,7 +170,7 @@ def decode_native_rows(weight, encoding, *, logical_k=None, return_group_minima=
 
 
 def decode_native_rows_fp16_hmx(weight, encoding, *, logical_k=None):
-    """The FP16 weights of the fp16_hmx form (Hexagon HMX prefill), as FP32.
+    """The FP16 weights of the fp16_hmx form, as FP32.
 
     Q8_0, IQ4_XS: the FP32 decode rounded to FP16. Q4_K, Q5_K: per 32-column
     sub-block the scale S = fp16(d * sc) and offset B = fp16(dmin * m) first,

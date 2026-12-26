@@ -1,0 +1,142 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Target hardware data shared by the compiler and target plugins."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+
+
+def _positive(value, name):
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be positive and finite.")
+
+
+def _positive_int(value, name):
+    if type(value) is not int or value <= 0:
+        raise ValueError(f"{name} must be a positive integer.")
+
+
+@dataclass(frozen=True)
+class MemoryTierSpec:
+    name: str
+    capacity_bytes: int
+    bandwidth_gbps: float | None
+    alignment_bytes: int
+    supports_async_dma: bool = False
+
+    def __post_init__(self):
+        _positive_int(self.capacity_bytes, "Memory tier capacity")
+        if self.bandwidth_gbps is not None:
+            _positive(self.bandwidth_gbps, "Memory tier bandwidth")
+        _positive_int(self.alignment_bytes, "Memory tier alignment")
+        if self.alignment_bytes & (self.alignment_bytes - 1):
+            raise ValueError("Memory tier alignment must be a power of two.")
+        if type(self.supports_async_dma) is not bool:
+            raise ValueError("Memory tier DMA support must be boolean.")
+
+
+@dataclass(frozen=True)
+class ComputeUnitSpec:
+    name: str
+    warp_or_lane_width: int
+    max_threads_per_block: int
+    count: int | None = None
+    vector_width_bits: int | None = None
+    peak_tops: float | None = None
+    peak_tflops: Mapping[str, float] = field(default_factory=dict)
+    mma_shapes: Mapping[str, tuple[tuple[int, int, int], ...]] = field(default_factory=dict)
+
+    def __post_init__(self):
+        for name in ("count", "vector_width_bits", "warp_or_lane_width", "max_threads_per_block"):
+            value = getattr(self, name)
+            if value is not None:
+                _positive_int(value, name)
+        if self.peak_tops is not None:
+            _positive(self.peak_tops, "Peak TOPS")
+        peaks = dict(self.peak_tflops)
+        for dtype, throughput in peaks.items():
+            _positive(throughput, f"{dtype} peak throughput")
+        shapes = {dtype: tuple(tuple(shape) for shape in sizes) for dtype, sizes in self.mma_shapes.items()}
+        if any(len(shape) != 3 or any(type(n) is not int or n <= 0 for n in shape)
+               for sizes in shapes.values() for shape in sizes):
+            raise ValueError("MMA shapes must contain three positive integer dimensions.")
+        object.__setattr__(self, "peak_tflops", MappingProxyType(peaks))
+        object.__setattr__(self, "mma_shapes", MappingProxyType(shapes))
+
+
+@dataclass(frozen=True)
+class CostCalibration:
+    compute_efficiency: float = 1.0
+    bandwidth_efficiency: float = 1.0
+    launch_overhead_us: float | None = None
+
+    def __post_init__(self):
+        for name in ("compute_efficiency", "bandwidth_efficiency"):
+            value = getattr(self, name)
+            _positive(value, name)
+            if value > 1.0:
+                raise ValueError(f"{name} must be at most one.")
+        if self.launch_overhead_us is not None:
+            _positive(self.launch_overhead_us, "Launch overhead")
+
+
+@dataclass(frozen=True)
+class HardwareModel:
+    target_name: str
+    vendor: str
+    arch: str
+    execution_model: str
+    default_backend: str
+    supported_backends: frozenset[str]
+    compute: ComputeUnitSpec
+    memory_hierarchy: tuple[MemoryTierSpec, ...]
+    features: frozenset[str] = frozenset()
+    interconnect_gbps: float = 0.0
+    calibration: CostCalibration = CostCalibration()
+    quant_encodings: frozenset[str] = frozenset()
+    reference_device: str = ""
+    sources: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        for name in ("features", "supported_backends", "quant_encodings"):
+            object.__setattr__(self, name, frozenset(getattr(self, name)))
+        object.__setattr__(self, "sources", tuple(self.sources))
+        object.__setattr__(self, "memory_hierarchy", tuple(self.memory_hierarchy))
+        if self.default_backend not in self.supported_backends:
+            raise ValueError("Hardware model has inconsistent backend support.")
+        if self.execution_model not in {"simt", "simd_cpu", "vliw_dsp", "npu_tile", "mcu"}:
+            raise ValueError(f"Unknown execution model {self.execution_model!r}.")
+        names = tuple(tier.name for tier in self.memory_hierarchy)
+        if not names or len(names) != len(set(names)):
+            raise ValueError("Memory hierarchy must contain uniquely named tiers.")
+        if self.interconnect_gbps != 0:
+            _positive(self.interconnect_gbps, "Interconnect bandwidth")
+
+    def memory_tier(self, name: str) -> MemoryTierSpec:
+        for tier in self.memory_hierarchy:
+            if tier.name == name:
+                return tier
+        raise KeyError(f"{self.target_name} has no {name!r} memory tier.")
+
+    @property
+    def hbm_bandwidth_gbps(self) -> float:
+        return next((tier.bandwidth_gbps for tier in self.memory_hierarchy
+                     if tier.name in {"hbm", "gddr", "ddr", "psram"} and tier.bandwidth_gbps is not None), 0.0)
+
+    @property
+    def sram_capacity_bytes(self) -> int:
+        return next((tier.capacity_bytes for tier in self.memory_hierarchy
+                     if tier.name in {"sram", "smem", "lds", "vtcm", "tcm", "ub", "l2"}), 0)
+
+    def peak_tflops_for(self, dtype: object) -> float:
+        name = str(getattr(dtype, "value", dtype))
+        aliases = {"float32": "fp32", "bfloat16": "bf16", "float16": "fp16",
+                   "float8_e4m3fn": "fp8", "float64": "fp64"}
+        return self.compute.peak_tflops.get(aliases.get(name, name), 0.0)
+
+    def supports(self, feature: str) -> bool:
+        return feature in self.features

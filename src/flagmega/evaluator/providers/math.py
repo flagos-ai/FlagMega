@@ -7,6 +7,7 @@ from __future__ import annotations
 from math import prod
 
 from flagmega.errors import EvaluationError
+from flagmega.evaluator.providers.quantized_tensor import QuantizedValue, dequantized
 from flagmega.ir.formats.block_scaled import block_scaled_linear
 from flagmega.ir.ops.math.matmul import matmul_value
 from flagmega.ir.ops.math.vectorized_binary import operand_pack_axes
@@ -110,12 +111,16 @@ def evaluate_exp(cls, node, arguments, context):
 def evaluate_mat_mul(cls, node, arguments, context):
     lhs = cls.lhs.read(arguments)
     rhs = cls.rhs.read(arguments)
+    quantized = isinstance(lhs, QuantizedValue) or isinstance(rhs, QuantizedValue)
+    lhs, rhs = dequantized(lhs), dequantized(rhs)
     if node.attrs.get("round_product"):
         return (lhs * rhs.to(lhs.dtype)).float().sum(dim=1).to(lhs.dtype).unsqueeze(0)
     if node.attrs["transpose_a"]:
         lhs = lhs.transpose(-2, -1)
     if node.attrs["transpose_b"]:
         rhs = rhs.transpose(-2, -1)
+    if quantized:
+        return (lhs.float() @ rhs.float()).to(context.torch_dtype(node.type.dtype))
     return matmul_value(lhs, rhs, node.attrs.get("output_data_type"), context,
                         reduction_order=node.attrs.get("reduction_order"))
 

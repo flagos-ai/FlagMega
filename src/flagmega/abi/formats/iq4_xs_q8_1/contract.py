@@ -3,6 +3,12 @@
 """Versioned descriptors for IQ4/Q8 graph contracts."""
 
 from flagmega.errors import CodegenError
+from flagmega.io.legacy_launch_names import (
+    MLP_DOWN,
+    MLP_DOWN_MULTIROW,
+    MLP_PREPARE,
+    MLP_PREPARE_MULTIROW,
+)
 from flagmega.ir.formats.iq4_xs_q8_1 import ABI as ABI
 from flagmega.ir.formats.iq4_xs_q8_1 import INTERFACE as INTERFACE
 from flagmega.ir.formats.iq4_xs_q8_1 import NUM as NUM
@@ -12,8 +18,8 @@ from flagmega.ir.formats.iq4_xs_q8_1 import PLAN as PLAN
 from flagmega.ir.formats.iq4_xs_q8_1 import SCHEMA as SCHEMA
 
 FAMILIES = ("q8_1_prepare", "iq4_q8_projection", "iq4_q8_glu", "iq4_q8_interleaved")
-MLP_DOWN_VARIANT = "sm120_mlp_down_v1"
-MLP_DOWN_MULTIROW_VARIANT = "sm120_mlp_down_m6_v1"
+MLP_DOWN_VARIANT = MLP_DOWN
+MLP_DOWN_MULTIROW_VARIANT = MLP_DOWN_MULTIROW
 
 def parameter_alignments(family, attrs):
     """Graph's TIR materializer applies these kernel-owned ABI requirements."""
@@ -60,10 +66,10 @@ ORDINARY_VARIANTS = frozenset({
     "lm_head_warp_row_m_v1",
     "lm_head_warp_row_v1",
     "q8_prepare_w8_v1",
-    "sm120_mlp_down_m6_v1",
-    "sm120_mlp_down_v1",
-    "sm120_q8_prepare_m6_v1",
-    "sm120_q8_prepare_v1",
+    MLP_DOWN_MULTIROW,
+    MLP_DOWN,
+    MLP_PREPARE_MULTIROW,
+    MLP_PREPARE,
     "warp_row_m_v1",
     "warp_row_v1",
 })

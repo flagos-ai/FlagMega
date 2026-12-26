@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from flagmega.evaluator.providers.quantized_tensor import QuantizedValue, reference_quantize
 from flagmega.ir.ops.tensors.broadcast_to import _input_physical_shape
 from flagmega.ir.ops.tensors.pack import _pack_axes
 from flagmega.ir.ops.tensors.unpack import _unpack_axes
@@ -162,7 +163,29 @@ def evaluate_unpack(cls, node, arguments, context):
     return unpack_physical(value, input_type.rank, input_type.dtype.lanes, axes)
 
 
+def evaluate_quantize(cls, node, arguments, context):
+    return reference_quantize(context.torch, arguments[0], node.type)
+
+
+def evaluate_dequantize(cls, node, arguments, context):
+    return arguments[0].data.to(context.torch_dtype(node.type.dtype))
+
+
+def evaluate_repack(cls, node, arguments, context):
+    value = arguments[0]
+    if isinstance(value, QuantizedValue):
+        return QuantizedValue(value.data, node.type)
+    if node.type.layout.storage.kind == "col_major" and value.ndim >= 2:
+        order = tuple(reversed(range(node.type.rank))) + tuple(range(node.type.rank, value.ndim))
+        inverse = tuple(order.index(i) for i in range(value.ndim))
+        return value.permute(order).contiguous().permute(inverse)
+    return value.contiguous()
+
+
 HANDLERS = {
+    "tensors.quantize": evaluate_quantize,
+    "tensors.dequantize": evaluate_dequantize,
+    "tensors.repack": evaluate_repack,
     "tensors.bitcast": evaluate_bitcast,
     "tensors.broadcast_to": evaluate_broadcast_to,
     "tensors.cast": evaluate_cast,

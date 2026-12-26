@@ -1,0 +1,33 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "hexagon-v73"
+vendor = "hexagon"
+arch = "v73"
+execution_model = "vliw_dsp"
+default_backend = "cpp"
+supported_backends = ["cpp"]
+reference_device = "Snapdragon X Elite Hexagon"
+sources = ["https://www.qualcomm.com/content/dam/qcomm-martech/dm-assets/documents/Product-Brief-Snapdragon-X-Elite.pdf", "https://docs.ailia.ai/en/soc/"]
+features = ["hvx", "hmx_w8a8"]
+quant_encodings = ["int4_gs32", "q4_0", "q8_0"]
+
+[compute]
+name = "hvx"
+count = 1
+vector_width_bits = 1024
+warp_or_lane_width = 1
+max_threads_per_block = 1
+
+[compute.peak_tflops]
+int8 = 45
+
+[[memory]]
+name = "ddr"
+capacity_bytes = 68719476736
+bandwidth_gbps = 135
+alignment_bytes = 128
+
+[[memory]]
+name = "vtcm"
+capacity_bytes = 8388608
+alignment_bytes = 128
+supports_async_dma = false

@@ -7,7 +7,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any
 
-from flagmega.abi.states.ragged import query_ranges, validate_slot_batch
+from flagmega.abi.states.ragged import validate_slot_batch
+from flagmega.abi.states.recurrent import RecurrentStatePool
 from flagmega.abi.states.tensor_pack import pack_physical, unpack_physical
 from flagmega.errors import EvaluationError
 from flagmega.ir.schemas.states.gdn import GDN_UPDATES_REF as GDN_UPDATES_REF
@@ -19,7 +20,7 @@ from flagmega.ir.schemas.states.gdn import gdn_state_config as gdn_state_config
 
 
 @dataclass
-class GatedDeltaNetState:
+class GatedDeltaNetState(RecurrentStatePool):
     """Physical torch backing; vector lanes are explicit trailing dimensions."""
 
     convolution: Any
@@ -29,30 +30,8 @@ class GatedDeltaNetState:
     state_slots: Any = None
     query_start_loc: Any = None
 
-    def bind_batch(self, *, state_slots, query_start_loc) -> GatedDeltaNetState:
-        if not self.config.is_ragged:
-            raise EvaluationError("Binding GDN batches requires a ragged state configuration.")
-        state = replace(self, state_slots=state_slots, query_start_loc=query_start_loc)
-        state.validate()
-        return state
-
     def tensor_fields(self) -> dict[str, Any]:
         return {name: getattr(self, name) for name, _ in self.config.ref_type.fields}
-
-    def sequence_ranges(self, tokens):
-        self.validate()
-        ranges = query_ranges(self.query_start_loc, self.state_slots.numel(), tokens)
-        return tuple(zip(self.state_slots.tolist(), ranges, strict=True))
-
-    def slot_view(self, slot: int):
-        if not self.config.is_ragged or type(slot) is not int or not 0 <= slot < self.config.max_state_slots:
-            raise EvaluationError("GDN slot is outside the state pool.")
-        config = replace(self.config, max_state_slots=None, max_num_seqs=None, num_seqs=None)
-        return GatedDeltaNetState(self.convolution[:, slot], self.recurrent[:, slot], config)
-
-    def clone(self) -> GatedDeltaNetState:
-        return replace(self, **{name: tensor.clone() if tensor is not None else None
-                                for name, tensor in self.tensor_fields().items()})
 
     def convolution_layer(self, layer_id: int = 0):
         self._validate_layer(layer_id)

@@ -5,6 +5,18 @@
 from __future__ import annotations
 
 from flagmega.contracts.target import Target as Target
+from flagmega.targets.core.hardware_model import HardwareModel, load_hardware_model
+
+
+class HardwareModelTarget:
+    """Shared hardware profile lookup for machine-backed legacy targets."""
+
+    @property
+    def hardware_model(self) -> HardwareModel:
+        try:
+            return load_hardware_model(self.name)
+        except FileNotFoundError:
+            return load_hardware_model(f"{self.codegen_platform}/{self.codegen_architecture}")
 
 _TARGETS: dict[str, Target] = {}
 

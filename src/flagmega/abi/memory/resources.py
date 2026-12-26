@@ -47,7 +47,7 @@ class ResourceContract:
     # missing/broken" -- which is exactly the case that must still raise.
     reports_ptxas_resource_fields: bool = True
     diagnostic_resources: BoundDiagnosticEntry | None = None
-    # The Ascend compiler uses a separate unified-buffer and launch ABI.
+    # Some backends use a separate unified-buffer and launch ABI.
     uses_gpu_occupancy: bool = True
 
     def __post_init__(self) -> None:

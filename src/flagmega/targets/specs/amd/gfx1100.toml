@@ -1,0 +1,33 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "amd-gfx1100"
+vendor = "amd"
+arch = "gfx1100"
+execution_model = "simt"
+default_backend = "triton"
+supported_backends = ["triton"]
+reference_device = "Radeon PRO W7900"
+sources = ["https://rocm.docs.amd.com/en/latest/reference/gpu-specs.html", "https://www.amd.com/en/products/graphics/workstations/radeon-pro/w7900.html"]
+features = ["bf16_mma", "dp4a"]
+quant_encodings = ["q4_0", "q6_k", "iq4_xs", "q8_0", "q8_1", "block_fp8"]
+
+[compute]
+name = "cu"
+count = 96
+vector_width_bits = 32
+warp_or_lane_width = 32
+max_threads_per_block = 1024
+
+[compute.peak_tflops]
+fp32 = 61.3
+
+[[memory]]
+name = "gddr"
+capacity_bytes = 51539607552
+bandwidth_gbps = 864
+alignment_bytes = 128
+
+[[memory]]
+name = "lds"
+capacity_bytes = 65536
+alignment_bytes = 16
+supports_async_dma = false

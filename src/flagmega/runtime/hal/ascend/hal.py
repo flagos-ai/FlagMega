@@ -60,8 +60,8 @@ class AscendDeviceHal(BaseDeviceHal):
         return grid
 
     def triton_program_options(self, module, target, device, spec, grid, contract, context):
-        from flagmega.abi.platforms.ascend.geometry import ascend_npu_options
-        from flagmega.abi.programs.contracts import ascend_launch_options
+        from flagmega.abi.programs.contracts import vector_core_launch_options as ascend_launch_options
+        from flagmega.abi.programs.core_launch_options import validate_core_launch_options
 
         contract, options = super().triton_program_options(module, target, device, spec, grid, contract, context)
         partition = spec.get("task_owner_partition", {})
@@ -78,7 +78,7 @@ class AscendDeviceHal(BaseDeviceHal):
         if declared is not None:
             verify_ascend_compile_options(declared, options)
         if "ascend_npu_options" in partition:
-            options.update(ascend_npu_options(partition["ascend_npu_options"]))
+            options.update(validate_core_launch_options(partition["ascend_npu_options"]))
         options.update(selected)
         return contract, options
 
@@ -87,7 +87,7 @@ class AscendDeviceHal(BaseDeviceHal):
 def verify_ascend_compile_options(declared, options):
     from collections.abc import Mapping
 
-    from flagmega.abi.programs.contracts import ascend_launch_options
+    from flagmega.abi.programs.contracts import vector_core_launch_options as ascend_launch_options
 
     if not isinstance(declared, Mapping) or set(declared) != {"num_stages"}:
         raise ArtifactError("Invalid checked Ascend program compile options.")

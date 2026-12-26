@@ -15,7 +15,6 @@ from flagmega.abi.formats.iq4_xs_q8_1.launch_recipes import (
 from flagmega.abi.memory.residency_contracts import (
     MULTIROW_ABI,
     OCCUPANCY_PTX_OPTIONS,
-    SM120_MAX_SHARED_MEMORY_BYTES,
     V2,
     V2_MIN_CTAS_PER_SM,
     V2_STATIC_SHARED_BYTES,
@@ -25,6 +24,8 @@ from flagmega.abi.memory.residency_contracts import (
 from flagmega.errors import ArtifactError
 from flagmega.ir.schemas.decode_geometry import entry_token_dimension
 from flagmega.ir.types.dim_expr import DimConst
+
+SM120_MAX_SHARED_MEMORY_BYTES = 101376
 
 
 def four_row_calls(ir_module):

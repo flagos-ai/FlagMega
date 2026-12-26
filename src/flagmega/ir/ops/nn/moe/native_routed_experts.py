@@ -3,7 +3,7 @@
 """Top-k routed experts over native GGUF expert stacks, as one operator.
 
 The staged ``nn.routed_experts_*`` operators of ``routed_experts.py`` split this work for a tiered
-GPU/host bank. A target that keeps every expert mapped (Hexagon) runs it as one kernel."""
+GPU/host bank. A target that keeps every expert mapped runs it as one kernel."""
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import DistributedType, DType, NoneType, tensor_type

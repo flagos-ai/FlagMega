@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from math import prod
 
 from flagmega.abi.package.vectorization import elementwise_work_size
-from flagmega.abi.programs import g32_decode
+from flagmega.contracts import legacy_decode
 from flagmega.ir import (
     DistributedType,
     DType,
@@ -39,7 +39,7 @@ def corex_g32_diagnostic(context):
     return (getattr(context.target, "name", None) in ("iluvatar-bi-v150", "iluvatar-mr100")
             and getattr(context.target, "single_cta_diagnostic", False)
             and context.codegen_backend in (None, "triton")
-            and context.module.metadata.get("numerical_contract") == g32_decode.REFERENCE
+            and context.module.metadata.get("numerical_contract") == legacy_decode.REFERENCE
             and len(context.module.metadata.get("imported_layer_indices", ())) == 40)
 
 

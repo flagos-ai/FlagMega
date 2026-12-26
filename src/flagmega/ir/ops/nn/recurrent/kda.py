@@ -1,6 +1,6 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Kimi Delta Attention (KDA) decode operators for GLM-5.3-Flash.
+"""Kimi Delta Attention (KDA) decode operators.
 
 New operators — deliberately independent of the GDN family, whose kernels use
 per-head scalar decay. KDA (Kimi Linear, arXiv:2510.26692) applies
@@ -10,7 +10,7 @@ fine-grained per-channel decay:
     o_t = S_tᵀ (query_scale * q_t)
 
 with q/k L2-normalized, ``g_t`` the per-channel log-decay emitted by the
-layer's forget gate (GLM-5.3: ``lower_bound * sigmoid(exp(A_log)·(g+dt_bias))``
+layer's forget gate ( ``lower_bound * sigmoid(exp(A_log)·(g+dt_bias))``
 per channel), and ``β_t`` a per-head scalar in [0,1]. Decode-1 only: both
 operators require a single token and thread their states functionally.
 
@@ -163,7 +163,7 @@ def _head_output_candidates(choices, output_type):
     ops returning a single ``DistributedType``; the KDA ops return tuples, so
     without an op-owned seed the search never asks for a head-split result. The
     seed matters because some operands have no head-split layout available at
-    their use edge — GLM-5.3's ``[1, heads]`` beta comes straight off a
+    their use edge — ``[1, heads]`` beta comes straight off a
     replicated projection — and only an output demand lets the planner insert
     that one reshard instead of dropping the whole split.
     """

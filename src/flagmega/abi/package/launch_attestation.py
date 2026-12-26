@@ -8,6 +8,7 @@ from flagmega.abi.native.program_abi import identity
 from flagmega.abi.package.package_descriptor import ExecutionPackageDescriptor
 from flagmega.abi.package.package_plan import plain_package_value
 from flagmega.errors import ArtifactError
+from flagmega.io.legacy_launch_names import DSP_NATIVE_LAUNCH_FIELDS
 
 SECTION_NAME = "abi.programs"
 SECTION_KIND = "abi.programs/v1"
@@ -15,7 +16,7 @@ DIGEST_FIELD = "launch_contract_sha256"
 _FIELDS = (
     "kind", "kernel_program_schema", "kernels", "program_execution", "cpp_programs",
     "cpp_codegen_config", "cpp_counter_epoch_plan", "program_profile", "q8_schedule",
-    "native_runner", "hexagon_execution_plan", "hexagon_launch_flags",
+    "native_runner", *DSP_NATIVE_LAUNCH_FIELDS,
     "sequence_launch_plan", "runtime_binding", "signature_arguments", "dynamic_argument_indices",
     "num_warps", "block_threads", "grid", "function_offset_tables",
     "device_context_abi", "distributed_device_dptr", "counter_slots", "counter_slot_argument",

@@ -11,7 +11,7 @@ from flagmega.ir.types import DType, VectorType
 # Activation quantizations defined for native GGUF weights. int16_block32:
 # per row and 32-element K block, d = FP32(amax / 32767), codes round(x / d)
 # clamped to +-32767, operand q * d (W8A16 integer dot products on DSPs).
-# fp16_hmx: the FP16 matrix-unit form (Hexagon HMX prefill): the activation
+# fp16_hmx: the FP16 matrix-unit form: the activation
 # rounded to FP16, each decoded weight rounded to FP16, products summed in
 # FP32 and the sum rounded to FP16.
 NATIVE_ACTIVATION_QUANTIZATIONS = frozenset({"int16_block32", "int8_block32", "fp16_hmx"})
@@ -37,7 +37,7 @@ def quantize_native_activation(value, quantization):
 
 # Q8_1 activations for native IQ4_XS weights: each group of 32 activations is
 # scaled by amax / 127 (stored as FP16) and rounded half-to-even to INT8, the
-# llama.cpp MMVQ activation format; the native weights keep their own scales.
+# MMVQ activation format; the native weights keep their own scales.
 Q8_1_RNE = "q8_1_rne"
 Q8_1_GROUP = 32
 Q8_0_RNE_F32 = "q8_0_rne_f32"

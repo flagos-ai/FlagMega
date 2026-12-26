@@ -1,0 +1,34 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "hexagon-v81"
+vendor = "hexagon"
+arch = "v81"
+execution_model = "vliw_dsp"
+default_backend = "cpp"
+supported_backends = ["cpp"]
+reference_device = "Hexagon V81 on Snapdragon 8 Elite"
+sources = ["src/flagmega/targets/hexagon/capability.py", "https://docs.qualcomm.com/doc/87-83196-1/87-83196-1_REV_B_Snapdragon_8_Elite_Mobile_Platform_Product_Brief.pdf"]
+features = ["hvx", "hmx_w8a8", "udma_2d"]
+quant_encodings = ["int4_gs32", "q4_0", "q8_0"]
+
+[compute]
+name = "hvx"
+count = 1
+vector_width_bits = 1024
+warp_or_lane_width = 1
+max_threads_per_block = 1
+# No per-dtype throughput figure is available from the cited sources.
+
+[compute.mma_shapes]
+int8 = [[64, 64, 32]]
+
+[[memory]]
+name = "ddr"
+capacity_bytes = 17179869184
+bandwidth_gbps = 84.8
+alignment_bytes = 128
+
+[[memory]]
+name = "vtcm"
+capacity_bytes = 8388608
+alignment_bytes = 128
+supports_async_dma = true
