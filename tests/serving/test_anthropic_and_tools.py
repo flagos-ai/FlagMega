@@ -1149,6 +1149,62 @@ def test_xml_value_coercion_respects_declared_tool_parameter_schema():
     parsed_flt = parse_assistant_output(float_raw, starts_in_thinking=False, tools=composed_tools)
     assert parsed_flt.tool_calls[0].arguments == {"num_and_int": " 3.5 "}
 
+    # Integral decimals for integer-typed schemas preserve numeric int values (JSON Schema numeric semantics).
+    integral_decimal_raw = (
+        "<tool_call><function=search>"
+        "<parameter=limit>3.0</parameter>"
+        "<parameter=offset> 1e2 </parameter>"
+        "<parameter=nullable_int>-0.0</parameter>"
+        "<parameter=flexible>4.0</parameter>"
+        "<parameter=threshold>3.0</parameter>"
+        "<parameter=query>3.0</parameter>"
+        "</function></tool_call>"
+    )
+    parsed_dec = parse_assistant_output(integral_decimal_raw, starts_in_thinking=False, tools=tools)
+    assert parsed_dec.tool_calls[0].arguments == {
+        "limit": 3,
+        "offset": 100,
+        "nullable_int": 0,
+        "flexible": 4,
+        "threshold": 3.0,
+        "query": "3.0",
+    }
+    assert type(parsed_dec.tool_calls[0].arguments["limit"]) is int
+    assert type(parsed_dec.tool_calls[0].arguments["offset"]) is int
+    assert type(parsed_dec.tool_calls[0].arguments["nullable_int"]) is int
+    assert type(parsed_dec.tool_calls[0].arguments["flexible"]) is int
+    assert type(parsed_dec.tool_calls[0].arguments["threshold"]) is float
+
+    composed_dec_raw = (
+        "<tool_call><function=composed>"
+        "<parameter=limit> 3.0 </parameter>"
+        "<parameter=num_and_int> 7.0 </parameter>"
+        "</function></tool_call>"
+    )
+    parsed_comp_dec = parse_assistant_output(composed_dec_raw, starts_in_thinking=False, tools=composed_tools)
+    assert parsed_comp_dec.tool_calls[0].arguments == {"limit": 3, "num_and_int": 7}
+    assert type(parsed_comp_dec.tool_calls[0].arguments["limit"]) is int
+    assert type(parsed_comp_dec.tool_calls[0].arguments["num_and_int"]) is int
+
+    # Exact decimal precision: no float64 underflow/rounding/precision-loss on integer schemas.
+    precision_raw = (
+        "<tool_call><function=search>"
+        "<parameter=limit>9007199254740993.0</parameter>"
+        "<parameter=offset>1e25</parameter>"
+        "<parameter=nullable_int>1e-400</parameter>"
+        "<parameter=ref_int>10000000000000000.5</parameter>"
+        "</function></tool_call>"
+    )
+    parsed_prec = parse_assistant_output(precision_raw, starts_in_thinking=False, tools=tools)
+    assert parsed_prec.tool_calls[0].arguments == {
+        "limit": 9007199254740993,
+        "offset": 10**25,
+        "nullable_int": "1e-400",
+        "ref_int": "10000000000000000.5",
+    }
+    assert type(parsed_prec.tool_calls[0].arguments["limit"]) is int
+    assert type(parsed_prec.tool_calls[0].arguments["offset"]) is int
+
     # Cyclic root $ref must terminate cleanly without recursion errors.
     cyc_raw = "<tool_call><function=cyclic_root><parameter=x>1</parameter></function></tool_call>"
     parsed_cyc = parse_assistant_output(cyc_raw, starts_in_thinking=False, tools=composed_tools)
@@ -1191,6 +1247,56 @@ def test_visible_text_preserves_literal_tool_call_opener_across_chunks_and_eof()
             "Literal <tool_call> before real <tool_call><function=ping><parameter=n>1</parameter></function></tool_call>",
             "Literal <tool_call> before real",
             (("ping", {"n": 1}),),
+        ),
+        (
+            "Start with `<tool_call>{` to show the JSON syntax.",
+            "Start with `<tool_call>{` to show the JSON syntax.",
+            (),
+        ),
+        (
+            "Start with `<tool_call>   {` to show the JSON syntax.",
+            "Start with `<tool_call>   {` to show the JSON syntax.",
+            (),
+        ),
+        (
+            'Start with `<tool_call>{"name"` to show the JSON key.',
+            'Start with `<tool_call>{"name"` to show the JSON key.',
+            (),
+        ),
+        (
+            'Start with `<tool_call>{"name":` to show the JSON key.',
+            'Start with `<tool_call>{"name":` to show the JSON key.',
+            (),
+        ),
+        (
+            'Start with `<tool_call>{"name": "Edit"` to show the JSON prefix.',
+            'Start with `<tool_call>{"name": "Edit"` to show the JSON prefix.',
+            (),
+        ),
+        (
+            'Start with `<tool_call>{"name": "Edit"}` to show the JSON object.',
+            'Start with `<tool_call>{"name": "Edit"}` to show the JSON object.',
+            (),
+        ),
+        (
+            'Use <tool_call>{"name": "Edit"} and then explain it.',
+            'Use <tool_call>{"name": "Edit"} and then explain it.',
+            (),
+        ),
+        (
+            "Trailing JSON opener <tool_call>{",
+            "Trailing JSON opener <tool_call>{",
+            (),
+        ),
+        (
+            'Trailing JSON key <tool_call>{"name"',
+            'Trailing JSON key <tool_call>{"name"',
+            (),
+        ),
+        (
+            'Prefix before truncated <tool_call>{"name": "Edit", "arguments": {"old_string": "partial',
+            "Prefix before truncated",
+            (),
         ),
     )
     for raw, expected_content, expected_tools in cases:
@@ -1276,6 +1382,137 @@ def test_long_tool_call_scans_linearly_and_handles_split_delimiters(monkeypatch)
             )
 
 
+@pytest.mark.parametrize("starts_in_thinking", (False, True))
+def test_json_tool_call_quote_aware_closing_delimiter_and_split_chunks(starts_in_thinking, monkeypatch):
+    import flagmega.serving.protocol as proto
+
+    payloads = (
+        {"old_string": "</tool_call>", "new_string": "x"},
+        {"old_string": 'prefix "</tool_call>" and \\"</tool_call>\\" suffix', "new_string": "y\\\\"},
+        {"old_string": "</tool_call></tool_call>", "new_string": "escaped \\\\"},
+    )
+    for args in payloads:
+        body = json.dumps({"name": "Edit", "arguments": args}, ensure_ascii=False)
+        if starts_in_thinking:
+            raw = f"Plan edit\n<tool_call>{body}</tool_call>"
+            expected_thinking = "Plan edit"
+            expected_content = ""
+        else:
+            raw = f"Applying edit.<tool_call>{body}</tool_call>Done."
+            expected_thinking = ""
+            expected_content = "Applying edit.Done."
+
+        parsed = parse_assistant_output(raw, starts_in_thinking=starts_in_thinking)
+        assert parsed.thinking == expected_thinking
+        assert parsed.content == expected_content
+        assert len(parsed.tool_calls) == 1
+        assert parsed.tool_calls[0].name == "Edit"
+        assert parsed.tool_calls[0].arguments == args
+
+        # Test every single 2-chunk split offset across the entire string (covers splits inside
+        # embedded </tool_call>, escaped quotes \", escaped backslashes \\", and outer </tool_call>).
+        for cut in range(1, len(raw)):
+            deltas: list[tuple[str, str]] = []
+            sp = StreamingOutputSplitter(
+                lambda k, d, sink=deltas: sink.append((k, d)),
+                starts_in_thinking=starts_in_thinking,
+            )
+            sp.feed(raw[:cut])
+            sp.feed(raw[cut:])
+            sp.finish()
+            assert sp.parsed().thinking == expected_thinking
+            assert sp.parsed().content == expected_content
+            assert len(sp.parsed().tool_calls) == 1
+            assert sp.parsed().tool_calls[0].name == "Edit"
+            assert sp.parsed().tool_calls[0].arguments == args
+
+        # Also test 1-char-at-a-time streaming.
+        deltas = []
+        sp = StreamingOutputSplitter(
+            lambda k, d, sink=deltas: sink.append((k, d)),
+            starts_in_thinking=starts_in_thinking,
+        )
+        for ch in raw:
+            sp.feed(ch)
+        sp.finish()
+        assert sp.parsed().thinking == expected_thinking
+        assert sp.parsed().content == expected_content
+        assert sp.parsed().tool_calls[0].arguments == args
+
+    # Closed thinking block containing a JSON Edit example with literal </tool_call> stays verbatim.
+    if starts_in_thinking:
+        example_body = json.dumps({"name": "Edit", "arguments": {"old_string": "</tool_call>", "new_string": "x"}})
+        closed_raw = f"Example: <tool_call>{example_body}</tool_call> end.</think>Visible."
+        parsed_closed = parse_assistant_output(closed_raw, starts_in_thinking=True)
+        assert parsed_closed.thinking == f"Example: <tool_call>{example_body}</tool_call> end."
+        assert parsed_closed.content == "Visible."
+        assert parsed_closed.tool_calls == ()
+        deltas = []
+        sp = StreamingOutputSplitter(lambda k, d, sink=deltas: sink.append((k, d)), starts_in_thinking=True)
+        for ch in closed_raw:
+            sp.feed(ch)
+        sp.finish()
+        assert "".join(d for k, d in deltas if k == "thinking") == parsed_closed.thinking
+        assert "".join(d for k, d in deltas if k == "text") == "Visible."
+        assert sp.parsed().tool_calls == ()
+
+    # Long JSON Edit payload containing embedded </tool_call> still scans with bounded window.
+    if not starts_in_thinking:
+        orig_find = proto._find_first_tag
+        max_window_seen = 0
+        chunk_size = 16
+
+        def _recording_find(text, tags):
+            nonlocal max_window_seen
+            max_window_seen = max(max_window_seen, len(text))
+            return orig_find(text, tags)
+
+        monkeypatch.setattr(proto, "_find_first_tag", _recording_find)
+        long_old = ("line </tool_call> " + ("x" * 64) + "\n") * 500
+        long_body = json.dumps({"name": "Edit", "arguments": {"old_string": long_old, "new_string": "ok"}})
+        long_raw = f"Pre<tool_call>{long_body}</tool_call>Post"
+        sp = StreamingOutputSplitter(lambda _k, _d: None, starts_in_thinking=False)
+        for i in range(0, len(long_raw), chunk_size):
+            sp.feed(long_raw[i : i + chunk_size])
+        sp.finish()
+        assert max_window_seen <= StreamingOutputSplitter._TOOL_SCAN_OVERLAP + chunk_size
+        assert len(sp.parsed().tool_calls) == 1
+        assert sp.parsed().tool_calls[0].arguments == {"old_string": long_old, "new_string": "ok"}
+        assert sp.parsed().content == "PrePost"
+
+    # Split control tokens or </tool_call> in non-string JSON phases must match batch parity identically,
+    # and trailing Unicode whitespace after } must behave symmetrically with leading whitespace.
+    parity_cases = (
+        (False, 'Pre<tool_call>{"name": "Edit", "arguments": {"x": 1}<|im_end|>'),
+        (False, 'Pre<tool_call>{"name": "Edit", "arguments": {"x": tr<|im_end|>'),
+        (False, 'Pre<tool_call>{"name": "Edit", "arguments": {"old": "<think>unclosed"</tool_call>Visible'),
+        (True, 'Plan\n<tool_call>{"name":"prev"}</tool_call>\n<tool_call>{"name": "b", "arguments": {"x": 1}<|im_end|>'),
+        (False, 'Pre<tool_call>{"name": "Edit"}\u00a0</tool_call>Post'),
+    )
+    if not starts_in_thinking:
+        for case_think, raw in parity_cases:
+            expected = parse_assistant_output(raw, starts_in_thinking=case_think)
+            for cut in range(1, len(raw)):
+                sp = StreamingOutputSplitter(lambda _k, _d: None, starts_in_thinking=case_think)
+                sp.feed(raw[:cut])
+                sp.feed(raw[cut:])
+                sp.finish()
+                assert sp.parsed().thinking == expected.thinking
+                assert sp.parsed().content == expected.content
+                assert tuple((c.name, c.arguments) for c in sp.parsed().tool_calls) == tuple(
+                    (c.name, c.arguments) for c in expected.tool_calls
+                )
+            sp = StreamingOutputSplitter(lambda _k, _d: None, starts_in_thinking=case_think)
+            for ch in raw:
+                sp.feed(ch)
+            sp.finish()
+            assert sp.parsed().thinking == expected.thinking
+            assert sp.parsed().content == expected.content
+            assert tuple((c.name, c.arguments) for c in sp.parsed().tool_calls) == tuple(
+                (c.name, c.arguments) for c in expected.tool_calls
+            )
+
+
 def test_json_tool_calls_use_strict_finite_decoder_and_consistent_fallback():
     # Inline JSON with 1e999 or NaN is rejected by strict JSON decoding and kept as literal text.
     for bad_inline in (
@@ -1345,6 +1582,11 @@ def test_http_parity_for_thinking_examples_recovery_schema_and_strict_ndjson(tmp
         208: "Use the literal `",
         209: "` marker here. This is the answer.",
         210: "<function=search><parameter=limit> 3 </parameter><parameter=label>42</parameter></function>",
+        211: "Start with `",
+        212: "{` to show the JSON syntax.",
+        213: "<function=search><parameter=limit>3.0</parameter><parameter=label>42</parameter></function>",
+        214: '{"name": "Edit", "arguments": {"old_string": "</tool_',
+        215: 'call>", "new_string": "x"}}',
     }
     scripts = [
         # Turn 1 & 2: closed thinking containing a complete <tool_call> example (non-stream + stream)
@@ -1365,6 +1607,15 @@ def test_http_parity_for_thinking_examples_recovery_schema_and_strict_ndjson(tmp
         # Turn 10 & 11: root $ref + allOf intersection schema coercion (non-stream + stream /v1/messages)
         [101, 102, 210, 103, 104],
         [101, 102, 210, 103, 104],
+        # Turn 12 & 13: literal JSON opener `<tool_call>{` in visible text (non-stream + stream /v1/messages)
+        [101, 211, 102, 212, 104],
+        [101, 211, 102, 212, 104],
+        # Turn 14 & 15: integral decimal <parameter=limit>3.0</parameter> (non-stream + stream /v1/messages)
+        [101, 102, 213, 103, 104],
+        [101, 102, 213, 103, 104],
+        # Turn 16 & 17: JSON Edit with split literal </tool_call> inside string (non-stream + stream /v1/messages)
+        [101, 102, 214, 215, 103, 104],
+        [101, 102, 214, 215, 103, 104],
     ]
     artifact = _make_fake_executable_artifact(
         tmp_path / "qwen4_art3", target="nvidia-sm120", hardware="nvidia-rtx5060ti", quantization="nvfp4",
@@ -1614,7 +1865,103 @@ def test_http_parity_for_thinking_examples_recovery_schema_and_strict_ndjson(tmp
         assert type(sch_sse_args["limit"]) is int
         assert type(sch_sse_args["label"]) is str
 
-        # 8. Incoming HTTP bodies with non-finite JSON (1e999 / NaN / Infinity) must return HTTP 400 (never 500).
+        # 8. /v1/messages non-streaming vs streaming parity for literal JSON opener `<tool_call>{`
+        expected_json_lit = "Start with `<tool_call>{` to show the JSON syntax."
+        status, _, raw_jlit_batch = _http_request(
+            f"{base}/v1/messages",
+            body={"model": "qwen4-parity", "messages": [{"role": "user", "content": "jlit"}], "max_tokens": 64},
+        )
+        assert status == 200, raw_jlit_batch
+        jlit_batch = _strict_loads(raw_jlit_batch)
+        assert jlit_batch["stop_reason"] == "end_turn"
+        assert next(b["text"] for b in jlit_batch["content"] if b["type"] == "text") == expected_json_lit
+
+        status, _, raw_jlit_sse = _http_request(
+            f"{base}/v1/messages",
+            body={
+                "model": "qwen4-parity",
+                "messages": [{"role": "user", "content": "jlit"}],
+                "max_tokens": 64,
+                "stream": True,
+            },
+        )
+        assert status == 200, raw_jlit_sse
+        jlit_sse_events = _parse_anthropic_sse(raw_jlit_sse)
+        jlit_sse_text = "".join(
+            ev["delta"]["text"]
+            for name, ev in jlit_sse_events
+            if name == "content_block_delta" and ev["delta"]["type"] == "text_delta"
+        )
+        assert jlit_sse_text == expected_json_lit
+
+        # 9. /v1/messages non-streaming vs streaming parity for integral decimal integer XML arg (3.0 -> 3)
+        status, _, raw_dec_batch = _http_request(
+            f"{base}/v1/messages",
+            body={
+                "model": "qwen4-parity",
+                "messages": [{"role": "user", "content": "dec"}],
+                "tools": composed_schema_tools,
+                "max_tokens": 64,
+            },
+        )
+        assert status == 200, raw_dec_batch
+        dec_batch = _strict_loads(raw_dec_batch)
+        dec_tool = next(b for b in dec_batch["content"] if b["type"] == "tool_use")
+        assert dec_tool["input"] == {"limit": 3, "label": "42"}
+        assert type(dec_tool["input"]["limit"]) is int
+
+        status, _, raw_dec_sse = _http_request(
+            f"{base}/v1/messages",
+            body={
+                "model": "qwen4-parity",
+                "messages": [{"role": "user", "content": "dec"}],
+                "tools": composed_schema_tools,
+                "max_tokens": 64,
+                "stream": True,
+            },
+        )
+        assert status == 200, raw_dec_sse
+        dec_sse_events = _parse_anthropic_sse(raw_dec_sse)
+        dec_sse_json = "".join(
+            ev["delta"]["partial_json"]
+            for name, ev in dec_sse_events
+            if name == "content_block_delta" and ev["delta"]["type"] == "input_json_delta"
+        )
+        dec_sse_args = _strict_loads(dec_sse_json)
+        assert dec_sse_args == {"limit": 3, "label": "42"}
+        assert type(dec_sse_args["limit"]) is int
+
+        # 10. /v1/messages non-streaming vs streaming parity for JSON Edit containing split </tool_call>
+        status, _, raw_q_batch = _http_request(
+            f"{base}/v1/messages",
+            body={"model": "qwen4-parity", "messages": [{"role": "user", "content": "qedit"}], "max_tokens": 64},
+        )
+        assert status == 200, raw_q_batch
+        q_batch = _strict_loads(raw_q_batch)
+        assert q_batch["stop_reason"] == "tool_use"
+        q_tool = next(b for b in q_batch["content"] if b["type"] == "tool_use")
+        assert q_tool["name"] == "Edit"
+        assert q_tool["input"] == {"old_string": "</tool_call>", "new_string": "x"}
+
+        status, _, raw_q_sse = _http_request(
+            f"{base}/v1/messages",
+            body={
+                "model": "qwen4-parity",
+                "messages": [{"role": "user", "content": "qedit"}],
+                "max_tokens": 64,
+                "stream": True,
+            },
+        )
+        assert status == 200, raw_q_sse
+        q_sse_events = _parse_anthropic_sse(raw_q_sse)
+        q_sse_json = "".join(
+            ev["delta"]["partial_json"]
+            for name, ev in q_sse_events
+            if name == "content_block_delta" and ev["delta"]["type"] == "input_json_delta"
+        )
+        assert _strict_loads(q_sse_json) == {"old_string": "</tool_call>", "new_string": "x"}
+
+        # 11. Incoming HTTP bodies with non-finite JSON (1e999 / NaN / Infinity) must return HTTP 400 (never 500).
         for route, raw_payload in (
             ("/v1/messages", '{"model": "qwen4-parity", "max_tokens": 1e999, "messages": [{"role": "user", "content": "x"}]}'),
             ("/api/chat", '{"model": "qwen4-parity", "keep_alive": NaN, "messages": [{"role": "user", "content": "x"}]}'),

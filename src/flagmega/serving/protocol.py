@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import decimal
 import json
 import math
 import re
@@ -16,6 +17,10 @@ _CONTROL_TOKENS = ("<|im_end|>", "<|im_start|>", "<|endoftext|>", "<|eot_id|>")
 _XML_FUNCTION_RE = re.compile(r"<function=([^<>/\s]+)>\s*(.*)\s*</function>", re.DOTALL)
 _XML_PARAM_RE = re.compile(r"<parameter=([^<>\s]+)>(.*?)</parameter>", re.DOTALL)
 _XML_FN_PREFIX = "<function="
+_JSON_WHITESPACE = " \t\r\n"
+_JSON_DIGITS = "0123456789"
+_JSON_NUM_CONT = ".eE+"
+_JSON_BAREWORDS = ("true", "false", "null", "NaN", "Infinity")
 
 _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
@@ -219,7 +224,7 @@ def _matches_schema_type(value: Any, declared: frozenset[str]) -> bool:
     if isinstance(value, int):
         return "integer" in declared or "number" in declared
     if isinstance(value, float):
-        return "number" in declared
+        return "number" in declared or ("integer" in declared and value.is_integer())
     if isinstance(value, list):
         return "array" in declared
     if isinstance(value, dict):
@@ -227,6 +232,43 @@ def _matches_schema_type(value: Any, declared: frozenset[str]) -> bool:
     if isinstance(value, str):
         return "string" in declared
     return False
+
+
+def _parse_exact_integral_json_number(candidate: str) -> int | None:
+    """Parse an exact integer from a finite JSON decimal/scientific string without float64 loss."""
+    try:
+        dec = decimal.Decimal(candidate)
+    except decimal.InvalidOperation:
+        return None
+    if dec.is_zero():
+        return 0
+    sign, digits, exp = dec.as_tuple()
+    if not isinstance(exp, int):
+        return None
+    if exp >= 0:
+        if len(digits) + exp > 310:
+            return None
+        value = int("".join(str(d) for d in digits)) * (10**exp)
+        return -value if sign else value
+    frac_len = -exp
+    if frac_len >= len(digits) or any(d != 0 for d in digits[-frac_len:]):
+        return None
+    value = int("".join(str(d) for d in digits[:-frac_len]))
+    return -value if sign else value
+
+
+def _coerce_parsed_schema_value(
+    parsed: Any,
+    declared: frozenset[str],
+    raw: str,
+    candidate: str,
+) -> Any:
+    if isinstance(parsed, float) and "integer" in declared and "number" not in declared:
+        exact = _parse_exact_integral_json_number(candidate)
+        return exact if exact is not None else raw
+    if not _matches_schema_type(parsed, declared):
+        return raw
+    return parsed
 
 
 def _merge_property_schema(
@@ -306,14 +348,14 @@ def _coerce_xml_value(
                 parsed = strict_json_loads(candidate)
             except ValueError:
                 return raw
-            return parsed if _matches_schema_type(parsed, declared) else raw
+            return _coerce_parsed_schema_value(parsed, declared, raw, candidate)
         non_string = declared - {"string"}
         if raw == raw.strip() and (raw[0] in "{[0123456789-" or raw in {"true", "false", "null"}):
             try:
                 parsed = strict_json_loads(raw)
             except ValueError:
                 return raw
-            return parsed if _matches_schema_type(parsed, non_string) else raw
+            return _coerce_parsed_schema_value(parsed, non_string, raw, raw)
         return raw
     if raw == raw.strip() and (raw[0] in "{[0123456789-" or raw in {"true", "false", "null"}):
         try:
@@ -457,6 +499,47 @@ def _find_first_tag(text: str, tags: Sequence[str]) -> tuple[int, str] | None:
     return found
 
 
+def _scan_json_string_states(
+    chunk: str,
+    *,
+    in_string: bool,
+    escape: bool,
+) -> list[bool]:
+    """Return whether each character of ``chunk`` starts inside a JSON string literal."""
+    states: list[bool] = []
+    for ch in chunk:
+        states.append(in_string)
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+    return states
+
+
+def _find_first_json_delimiter(
+    window: str,
+    window_in_string: Sequence[bool],
+    tags: Sequence[str],
+) -> tuple[int, str] | None:
+    """Find the first control token or ``</tool_call>`` that begins outside a JSON string."""
+    offset = 0
+    while offset < len(window):
+        match = _find_first_tag(window[offset:], tags)
+        if match is None:
+            return None
+        rel_pos, tag = match
+        pos = offset + rel_pos
+        if tag != _TOOL_CLOSE or not window_in_string[pos]:
+            return pos, tag
+        offset = pos + len(tag)
+    return None
+
+
 class StreamingOutputSplitter:
     """Shared state machine splitting raw model text into thinking, text, and tool calls."""
 
@@ -481,8 +564,18 @@ class StreamingOutputSplitter:
         self._buf = ""
         self._tool_chunks: list[str] = []
         self._tool_tail = ""
+        self._tool_tail_in_string: list[bool] = []
+        self._tool_kind: str | None = None
         self._tool_opener_buf = ""
         self._tool_opener_confirmed = False
+        self._json_phase = ""
+        self._json_depth = 0
+        self._json_bracket_depth = 0
+        self._json_in_string = False
+        self._json_escape = False
+        self._json_in_number = False
+        self._json_word = ""
+        self._json_tag_buf = ""
         # Buffered segments after a candidate <tool_call>...</tool_call> inside a thinking
         # block, held until </think> (keep verbatim as thinking) or output end (recover tools).
         self._pending: list[tuple[str, str, ParsedToolCall | None]] = []
@@ -493,11 +586,21 @@ class StreamingOutputSplitter:
     def _reset_tool_state(self) -> None:
         self._tool_chunks = []
         self._tool_tail = ""
+        self._tool_tail_in_string = []
+        self._tool_kind = None
         self._tool_opener_buf = ""
         self._tool_opener_confirmed = False
+        self._json_phase = ""
+        self._json_depth = 0
+        self._json_bracket_depth = 0
+        self._json_in_string = False
+        self._json_escape = False
+        self._json_in_number = False
+        self._json_word = ""
+        self._json_tag_buf = ""
 
-    def _advance_tool_opener(self, chunk: str) -> bool:
-        """Update tool-opener check incrementally; return False if text cannot open a tool call."""
+    def _advance_xml_opener(self, chunk: str) -> bool:
+        """Update XML tool-opener check incrementally; return False if text cannot open ``<function=``."""
         if self._tool_opener_confirmed or not chunk:
             return True
         if not self._tool_opener_buf:
@@ -507,13 +610,111 @@ class StreamingOutputSplitter:
         need = len(_XML_FN_PREFIX) - len(self._tool_opener_buf)
         if need > 0:
             self._tool_opener_buf += chunk[:need]
-        if self._tool_opener_buf.startswith("{") or self._tool_opener_buf.startswith(_XML_FN_PREFIX):
+        if self._tool_opener_buf.startswith(_XML_FN_PREFIX):
             self._tool_opener_confirmed = True
             return True
         return (
             len(self._tool_opener_buf) < len(_XML_FN_PREFIX)
             and _XML_FN_PREFIX.startswith(self._tool_opener_buf)
         )
+
+    def _advance_json_string_char(self, ch: str) -> bool:
+        if ord(ch) < 0x20:
+            return False
+        if self._json_escape:
+            self._json_escape = False
+        elif ch == "\\":
+            self._json_escape = True
+        elif ch == '"':
+            self._json_in_string = False
+        return True
+
+    def _advance_json_punctuation(self, ch: str) -> bool:
+        self._json_in_number = False
+        if ch == "{":
+            self._json_depth += 1
+        elif ch == "}":
+            self._json_depth -= 1
+            if self._json_depth == 0:
+                if self._json_bracket_depth != 0:
+                    return False
+                self._json_phase = "after_root"
+        elif ch == "[":
+            self._json_bracket_depth += 1
+        elif ch == "]":
+            if self._json_bracket_depth == 0:
+                return False
+            self._json_bracket_depth -= 1
+        return True
+
+    def _advance_json_confirmed_char(self, ch: str) -> bool:
+        if self._json_in_string:
+            return self._advance_json_string_char(ch)
+        if self._json_word:
+            if ch.isalpha():
+                self._json_word += ch
+                return any(w.startswith(self._json_word) for w in _JSON_BAREWORDS)
+            if self._json_word not in _JSON_BAREWORDS:
+                return False
+            self._json_word = ""
+        if ch in _JSON_WHITESPACE:
+            self._json_in_number = False
+            return True
+        if ch == '"':
+            if self._json_in_number:
+                return False
+            self._json_in_string = True
+            return True
+        if ch in "{}[]:,":
+            return self._advance_json_punctuation(ch)
+        if ch == "-" or ch in _JSON_DIGITS:
+            self._json_in_number = True
+            return True
+        if ch in _JSON_NUM_CONT:
+            return self._json_in_number
+        if ch.isalpha():
+            if self._json_in_number and ch != "I":
+                return False
+            self._json_in_number = False
+            self._json_word = ch
+            return any(w.startswith(ch) for w in _JSON_BAREWORDS)
+        return False
+
+    def _advance_json_char(self, ch: str) -> bool:
+        """Validate one JSON tool-call character incrementally; return False on prose/syntax mismatch."""
+        phase = self._json_phase
+        if not self._json_in_string and (
+            self._json_tag_buf or (phase != "leading_lbrace" and ch == "<")
+        ):
+            self._json_tag_buf += ch
+            return any(tag.startswith(self._json_tag_buf) for tag in self._TOOL_TAGS)
+        if phase == "confirmed":
+            return self._advance_json_confirmed_char(ch)
+        if phase == "after_root":
+            return ch.isspace()
+        if phase == "first_key":
+            if not self._advance_json_string_char(ch):
+                return False
+            if not self._json_in_string:
+                self._json_phase = "after_first_key"
+            return True
+        if phase == "leading_lbrace":
+            if ch == "{":
+                self._json_phase = "after_lbrace"
+                self._json_depth = 1
+                return True
+            return ch.isspace()
+        if ch in _JSON_WHITESPACE:
+            return True
+        if phase == "after_lbrace" and ch == '"':
+            self._json_in_string = True
+            self._json_phase = "first_key"
+            return True
+        if phase == "after_first_key" and ch == ":":
+            self._json_phase = "confirmed"
+            self._tool_opener_confirmed = True
+            return True
+        return False
 
     def _scan_tool_chunk(self, chunk: str) -> tuple[str, str, str] | None:
         """Scan only the delimiter overlap plus ``chunk`` for ``</tool_call>`` or control tokens."""
@@ -529,6 +730,57 @@ class StreamingOutputSplitter:
         full = "".join(self._tool_chunks) + chunk
         abs_pos = len(full) - len(window) + pos
         return full[:abs_pos], tag, full[abs_pos + len(tag):]
+
+    def _process_json_chunk(self, chunk: str) -> tuple[str, tuple[str, str, str] | None]:
+        """Quote-aware linear scan + incremental syntax validation for a JSON tool-call chunk."""
+        char_in_string = _scan_json_string_states(
+            chunk, in_string=self._json_in_string, escape=self._json_escape,
+        )
+        window = self._tool_tail + chunk
+        window_in_string = self._tool_tail_in_string + char_in_string
+        match = _find_first_json_delimiter(window, window_in_string, self._TOOL_TAGS)
+        valid_len = len(chunk) if match is None else max(0, match[0] - len(self._tool_tail))
+        for ch in chunk[:valid_len]:
+            if not self._advance_json_char(ch):
+                return "invalid", None
+        if match is not None:
+            pos, tag = match
+            overlap_in_tail = max(0, len(self._tool_tail) - pos)
+            if not self._json_in_string and len(self._json_tag_buf) != overlap_in_tail:
+                return "invalid", None
+            full = "".join(self._tool_chunks) + chunk
+            abs_pos = len(full) - len(window) + pos
+            return "hit", (full[:abs_pos], tag, full[abs_pos + len(tag):])
+        self._tool_chunks.append(chunk)
+        self._tool_tail = window[-self._TOOL_SCAN_OVERLAP:]
+        self._tool_tail_in_string = window_in_string[-self._TOOL_SCAN_OVERLAP:]
+        return "pending", None
+
+    def _process_tool_chunk(self, chunk: str) -> tuple[str, tuple[str, str, str] | None]:
+        """Validate tool-call opener/syntax and scan for delimiters in bounded memory."""
+        if not chunk:
+            return "pending", None
+        if self._tool_kind is None:
+            stripped = chunk.lstrip()
+            if not stripped:
+                self._tool_chunks.append(chunk)
+                self._tool_tail = (self._tool_tail + chunk)[-self._TOOL_SCAN_OVERLAP:]
+                return "pending", None
+            first = stripped[0]
+            if first == "{":
+                self._tool_kind = "json"
+                self._json_phase = "leading_lbrace"
+                self._tool_tail_in_string = [False] * len(self._tool_tail)
+            elif first == "<":
+                self._tool_kind = "xml"
+            else:
+                return "invalid", None
+        if self._tool_kind == "json":
+            return self._process_json_chunk(chunk)
+        if not self._advance_xml_opener(chunk):
+            return "invalid", None
+        hit = self._scan_tool_chunk(chunk)
+        return ("hit", hit) if hit is not None else ("pending", None)
 
     @property
     def tool_calls(self) -> tuple[ParsedToolCall, ...]:
@@ -650,7 +902,8 @@ class StreamingOutputSplitter:
     def _drain_thinking_tool(self, *, final: bool) -> bool:
         chunk = self._buf
         self._buf = ""
-        if not self._advance_tool_opener(chunk):
+        status, hit = self._process_tool_chunk(chunk)
+        if status == "invalid":
             # Prose "<tool_call>" inside thinking that cannot open an XML or JSON call.
             full = "".join(self._tool_chunks) + chunk
             self._reset_tool_state()
@@ -659,7 +912,6 @@ class StreamingOutputSplitter:
             self._state = "thinking"
             return True
 
-        hit = self._scan_tool_chunk(chunk)
         if hit is not None:
             body, tag, remainder = hit
             self._reset_tool_state()
@@ -719,7 +971,8 @@ class StreamingOutputSplitter:
     def _drain_tool(self, *, final: bool) -> bool:
         chunk = self._buf
         self._buf = ""
-        if not self._advance_tool_opener(chunk):
+        status, hit = self._process_tool_chunk(chunk)
+        if status == "invalid":
             # Literal "<tool_call>" in visible text that cannot open an XML or JSON call.
             full = "".join(self._tool_chunks) + chunk
             self._reset_tool_state()
@@ -728,7 +981,6 @@ class StreamingOutputSplitter:
             self._state = "text"
             return True
 
-        hit = self._scan_tool_chunk(chunk)
         if hit is not None:
             body, tag, remainder = hit
             confirmed = self._tool_opener_confirmed
