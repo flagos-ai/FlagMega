@@ -9,7 +9,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from flagmega.abi.native.cpu_policy import (
+from flagmega.codegen.backend_options import validate_cpp_max_registers as validate_cpp_max_registers
+from flagmega.codegen.cpp.build_support.toolchain import CppToolchain
+from flagmega.codegen.host_policy import (
     CPU_DOT_MODELS,
     CPU_EXECUTION_POLICY,
     CPU_HARDWARE_DOT,
@@ -23,8 +25,6 @@ from flagmega.abi.native.cpu_policy import (
     validate_cpu_execution_policy,
     validate_weight_quantization_contract,
 )
-from flagmega.codegen.backend_options import validate_cpp_max_registers as validate_cpp_max_registers
-from flagmega.codegen.cpp.build_support.toolchain import CppToolchain
 from flagmega.errors import CodegenError
 
 CPU_GENERIC_ARCH_FLAG = "-march=armv8-a"

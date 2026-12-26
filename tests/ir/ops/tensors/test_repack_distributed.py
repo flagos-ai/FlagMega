@@ -5,8 +5,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
-from flagmega.ir.ops.tensors.pack import Pack
-from flagmega.ir.ops.tensors.unpack import Unpack
+from flagmega.ir.ops.tensors.repack import Repack
 
 
 def _node(name, value_type):
@@ -21,7 +20,7 @@ def test_pack_and_unpack_scale_block_cyclic_units_exactly():
         placement,
     )
 
-    packed = Pack.infer_type(
+    packed = Repack.infer_type(
         (_node("logical", logical), ),
         {"lanes": (2, 8), "axes": (1, 1)},
     )
@@ -31,7 +30,7 @@ def test_pack_and_unpack_scale_block_cyclic_units_exactly():
         fm.SBP.split_block_cyclic((0, ), 4),
     )
 
-    unpacked = Unpack.infer_type(
+    unpacked = Repack.infer_type(
         (_node("packed", packed), ),
         {"axes": (1, 1)},
     )
@@ -47,7 +46,7 @@ def test_pack_rejects_split_boundary_that_cuts_vector_lane_group():
     )
 
     with pytest.raises(IRSchemaError, match="cannot scale axis 1 split policy"):
-        Pack.infer_type(
+        Repack.infer_type(
             (_node("logical", logical), ),
             {"lanes": (8, ), "axes": (1, )},
         )

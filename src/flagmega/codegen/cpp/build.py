@@ -10,7 +10,11 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flagmega.abi.native.cpu_policy import (
+from flagmega.codegen.backend_options import validate_cpp_max_registers as validate_cpp_max_registers
+from flagmega.codegen.cpp.build_support.toolchain import _HEXAGON_BUILD_DEFAULTS, CppToolchain
+from flagmega.codegen.cpp.platforms.hexagon.dispatch_source import _HEXAGON_DISPATCH as _HEXAGON_DISPATCH
+from flagmega.codegen.cpp.platforms.spacemit.k3.package import TARGET as K3_TARGET
+from flagmega.codegen.host_policy import (
     CPU_BF16_DOTS,
     CPU_COMPILER_FAMILIES,
     CPU_DOT_MODELS,
@@ -25,10 +29,6 @@ from flagmega.abi.native.cpu_policy import (
     CPU_SVE_LANE_DOT,
     CPU_SVE_RNO_DOT,
 )
-from flagmega.codegen.backend_options import validate_cpp_max_registers as validate_cpp_max_registers
-from flagmega.codegen.cpp.build_support.toolchain import _HEXAGON_BUILD_DEFAULTS, CppToolchain
-from flagmega.codegen.cpp.platforms.hexagon.dispatch_source import _HEXAGON_DISPATCH as _HEXAGON_DISPATCH
-from flagmega.codegen.cpp.platforms.spacemit.k3.package import TARGET as K3_TARGET
 from flagmega.errors import CodegenError
 
 

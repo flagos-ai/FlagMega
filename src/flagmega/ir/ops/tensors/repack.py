@@ -13,7 +13,14 @@ from flagmega.ir.formats.weight_storage import (
     verify_weight_storage,
     weight_storage_type,
 )
-from flagmega.ir.ops.core import OpDefinition, attribute_parameter, op_definition, variadic_input_parameter
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpDefinition,
+    attribute_parameter,
+    op_definition,
+    tensor_nbytes,
+    variadic_input_parameter,
+)
 from flagmega.ir.ops.tensors.bitcast import Bitcast
 from flagmega.ir.types import data_type, data_type_from_data, data_type_to_data
 from flagmega.ir.types.quantized_type import QuantizedTensorType, StorageLayout
@@ -102,6 +109,13 @@ class Repack(OpDefinition):
         super().verify(node, module)
         if "transform" in node.attrs:
             verify_weight_storage(node, module)
+
+    @classmethod
+    def cost(cls, node):
+        if node.attrs.get("transform") != "fp8_pow2":
+            return super().cost(node)
+        size = sum(tensor_nbytes(field) for field in node.type.fields)
+        return OpCost(bytes_read=size, bytes_written=size, notes=("offline-fp8-requantization",))
 
     @classmethod
     def materialize_numpy(cls, node, arguments, context):

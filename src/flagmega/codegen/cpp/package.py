@@ -16,10 +16,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from flagmega.abi.native.cpu_policy import (
-    codegen_content_sha256,
-    verify_cpp_codegen_content,
-)
+from flagmega.abi.package.provider import verify_native_build as verify_cpp_codegen_content
 from flagmega.codegen.cpp.build import (
     build_cpp_package,
     cpu_execution_contract,
@@ -29,6 +26,9 @@ from flagmega.codegen.cpp.build import (
 from flagmega.codegen.cpp.platforms.espressif.esp32p4.package import RUNNER_NAME, TARGET
 from flagmega.codegen.cpp.platforms.spacemit.k3.package import TARGET as K3_TARGET
 from flagmega.codegen.cpp.renderer import render_cpp_source_package
+from flagmega.codegen.host_policy import (
+    codegen_content_sha256,
+)
 from flagmega.errors import CodegenError
 
 if TYPE_CHECKING:

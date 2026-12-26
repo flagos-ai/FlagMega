@@ -11,6 +11,7 @@ import torch
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator, materialize_constant_assets
+from flagmega.importer.blocks.ffn import scaled_projection
 from flagmega.ir.ops.tensors.repack import Repack
 from flagmega.passes import freeze_constant_islands
 
@@ -45,7 +46,7 @@ class Requantized(fm.Module):
         parameters = tuple(values) if self.runtime else ()
         if self.project:
             value = self.input("value", fm.tensor_type("bfloat16", (1, k)), id="value")
-            output = fm.F.math.block_scaled_matmul(value, *outputs, weight_block_n=bn, weight_block_k=bk,
+            output = scaled_projection(value, *outputs, weight_block_n=bn, weight_block_k=bk,
                                                    name="projected")
             parameters, outputs = (value, ), (output, )
         self.function("main", parameters, outputs)
@@ -207,7 +208,7 @@ def test_freeze_materialization_and_fresh_process_round_trip(tmp_path, mode):
         str(path), module.semantic_hash
     ], check=True)
     frozen = freeze_constant_islands(module)
-    assert all(node.op != "tensors.transform_weight_storage" for node in frozen.nodes)
+    assert all(node.op != "tensors.repack" for node in frozen.nodes)
     assert len(frozen.constant_recipes) == 1
     frozen_path = fm.emit_module(frozen, tmp_path / "requantized-frozen.py")
     assert fm.load_module(frozen_path).semantic_hash == frozen.semantic_hash
@@ -230,6 +231,6 @@ def test_legacy_constructor_uses_canonical_storage_transform():
 
     module = fm.verify_module(LegacyWeightPack(dialect="high_level", stage="imported", entry="main").build())
     packed = module.node_map["packed"]
-    assert packed.op == "tensors.transform_weight_storage"
+    assert packed.op == "tensors.repack"
     assert packed.attrs == {"transform": "nvfp4"}
     assert packed.type == fm.TupleType((fm.tensor_type("uint8", (2, 8)), fm.tensor_type("uint8", (2, 1))))

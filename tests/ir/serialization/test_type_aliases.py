@@ -129,7 +129,7 @@ def test_shared_expression_cache_reuses_only_the_same_selection_object(monkeypat
 
     monkeypatch.setattr(python_ir, "_candidate_expr", fail_if_reexpanded)
     stage_edit = replace(original, stage="plan-layout")
-    assert "STAGE = 'packed'" in fm.module_source(stage_edit)
+    assert "STAGE = 'plan-layout'" in fm.module_source(stage_edit)
 
     edited_point = replace(
         point,

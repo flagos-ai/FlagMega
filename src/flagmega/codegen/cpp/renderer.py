@@ -11,7 +11,6 @@ from dataclasses import asdict
 from pathlib import Path
 
 from flagmega.abi.native.config import CppCodegenConfig
-from flagmega.abi.native.cpu_policy import CPU_EXECUTION_POLICY, CPU_WORKER_EXECUTION_POLICY
 from flagmega.abi.native.program_abi import (
     CPP_PACKAGE_DESCRIPTOR_SCHEMA,
     CPP_RENDERER_VERSION,
@@ -49,6 +48,7 @@ from flagmega.codegen.cpp.worker import (
     _validate_cpu_worker_entry,
 )
 from flagmega.codegen.cpp.worker import _cpu_diagnostic_pools as _cpu_diagnostic_pools
+from flagmega.codegen.host_policy import CPU_EXECUTION_POLICY, CPU_WORKER_EXECUTION_POLICY
 from flagmega.codegen.source_package import default_source_services, project_source_package
 from flagmega.contracts.codegen import resolve_capability_snapshot
 from flagmega.diagnostics import Dumper
