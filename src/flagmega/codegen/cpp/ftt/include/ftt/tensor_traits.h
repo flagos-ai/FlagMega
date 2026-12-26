@@ -11,11 +11,36 @@ template <class T, class = void> struct dimensions_traits : integral_constant<bo
 template <class T> struct dimensions_traits<T, void_t<decltype(T::usage()), decltype(T::is_fixed())>> : integral_constant<bool, true> {};
 template <class T, class = void> struct vector_traits : integral_constant<bool, false> {};
 template <class T> struct vector_traits<T, void_t<decltype(T::IsVector)>> : integral_constant<bool, T::IsVector> {};
+template <class T, class = void> struct tensor_traits : integral_constant<bool, false> {};
+template <class T> struct tensor_traits<T, void_t<decltype(T::IsTensor)>> : integral_constant<bool, T::IsTensor> {};
+template <class T, class = void> struct tensor_view_traits : integral_constant<bool, false> {};
+template <class T> struct tensor_view_traits<T, void_t<decltype(T::IsView)>> : integral_constant<bool, T::IsView> {};
+template <class T, class = void> struct quant_tensor_traits : integral_constant<bool, false> {};
+template <class T> struct quant_tensor_traits<T, void_t<decltype(T::IsQuantTensor)>> : integral_constant<bool, T::IsQuantTensor> {};
+template <class T, class = void> struct post_op_traits : integral_constant<bool, false> {};
+template <class T> struct post_op_traits<T, void_t<decltype(T::IsPostOp)>> : integral_constant<bool, T::IsPostOp> {};
 template <class T, class = void> struct element_or_scalar { using type = T; };
 template <class T> struct element_or_scalar<T, void_t<typename T::element_type>> { using type = typename T::element_type; };
 } // namespace detail
 template <class T> inline constexpr bool is_dimensions_v = detail::dimensions_traits<detail::remove_cvref_t<T>>::value;
 template <class T> inline constexpr bool is_vector_v = detail::vector_traits<detail::remove_cvref_t<T>>::value;
+template <class T> inline constexpr bool is_tensor_v = detail::tensor_traits<detail::remove_cvref_t<T>>::value;
+template <class T> inline constexpr bool is_tensor_view_v = is_tensor_v<T> && detail::tensor_view_traits<detail::remove_cvref_t<T>>::value;
+template <class T> inline constexpr bool is_quant_tensor_v = detail::quant_tensor_traits<detail::remove_cvref_t<T>>::value;
+template <class T> inline constexpr bool is_post_op_v = detail::post_op_traits<detail::remove_cvref_t<T>>::value;
+
+#if __cplusplus >= 202002L
+template <class T> concept Dimension = is_dimension_v<T>;
+template <class T> concept FixedDimension = is_fixed_dim_v<T>;
+template <class T> concept Dimensions = is_dimensions_v<T>;
+template <class T> concept Shape = Dimensions<T> && detail::remove_cvref_t<T>::usage() == dims_usage::shape;
+template <class T> concept Strides = Dimensions<T> && detail::remove_cvref_t<T>::usage() == dims_usage::strides;
+template <class T> concept Tensor = is_tensor_v<T>;
+template <class T> concept QuantTensor = is_quant_tensor_v<T>;
+template <class T> concept Vector = is_vector_v<T>;
+template <class T> concept PostOp = is_post_op_v<T>;
+#endif
+
 template <class T, bool = is_dimensions_v<T>> struct is_fixed_dimensions : detail::integral_constant<bool, false> {};
 template <class T> struct is_fixed_dimensions<T, true> : detail::integral_constant<bool, detail::remove_cvref_t<T>::is_fixed()> {};
 template <class T> inline constexpr bool is_fixed_dimensions_v = is_fixed_dimensions<T>::value;

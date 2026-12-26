@@ -18,13 +18,25 @@ template <class A, class B, detail::enable_if_t<is_dimensions_v<A> && is_dimensi
 FTT_HOST_DEVICE constexpr bool operator!=(const A &a, const B &b) noexcept { return !(a == b); }
 
 namespace detail {
-template <class A, dim_t Rank> FTT_HOST_DEVICE constexpr bool valid_axes() noexcept {
-    const A axes{};
+template <dim_t Rank, class A> FTT_HOST_DEVICE constexpr bool valid_axes(const A &axes) noexcept {
     for (dim_t i = 0; i < A::rank(); ++i) {
         if (axes.at(i) < 0 || axes.at(i) >= Rank) { return false; }
         for (dim_t j = 0; j < i; ++j) { if (axes.at(i) == axes.at(j)) { return false; } }
     }
     return true;
+}
+template <class A, dim_t Rank> FTT_HOST_DEVICE constexpr bool valid_axes() noexcept {
+    return valid_axes<Rank>(A{});
+}
+template <class D, size_t Rank, class F>
+FTT_HOST_DEVICE constexpr auto generate_dims_like(F &&fn) noexcept {
+    if constexpr (D::usage() == dims_usage::shape) {
+        return generate_shape<Rank>(static_cast<F &&>(fn));
+    } else if constexpr (D::usage() == dims_usage::strides) {
+        return generate_strides<Rank>(static_cast<F &&>(fn));
+    } else {
+        return generate_dims<Rank>(static_cast<F &&>(fn));
+    }
 }
 template <class S, class T, size_t... I>
 FTT_HOST_DEVICE constexpr auto canonicalize_strides_impl(const S &shape, const T &strides, index_sequence<I...>) noexcept {
@@ -39,23 +51,25 @@ FTT_HOST_DEVICE constexpr auto unravel_impl(const O &offset, const S &shape, con
     if constexpr (Axis == 0) { return result; }
     else { return unravel_impl<D, Axis - 1>(offset / shape.template at<Axis - 1>(), shape, result.prepend(offset % shape.template at<Axis - 1>())); }
 }
-template <size_t Axis, class S, class T, class M, class N>
-FTT_HOST_DEVICE constexpr auto linear_size_impl(const S &shape, const T &strides, M max_stride, N max_shape) noexcept {
-    if constexpr (Axis == S::rank()) { return max_stride * max_shape; }
-    else {
+template <size_t Axis, class S, class T, class N>
+FTT_HOST_DEVICE constexpr auto linear_size_impl(const S &shape, const T &strides, N size) noexcept {
+    if constexpr (Axis == S::rank()) {
+        return where(shape.length() == dim_zero, dim_zero, size);
+    } else {
         const auto extent = shape.template at<Axis>();
         const auto stride = strides.template at<Axis>();
-        const auto next_stride = where(extent == dim_one, max_stride, where(stride >= max_stride, stride, max_stride));
-        const auto next_shape = where(extent == dim_one, max_shape, where(stride >= max_stride, extent, max_shape));
-        return linear_size_impl<Axis + 1>(shape, strides, next_stride, next_shape);
+        require(extent >= 0 && stride >= 0);
+        return linear_size_impl<Axis + 1>(shape, strides, size + (extent - dim_one) * stride);
     }
 }
 template <class S, class T>
 FTT_HOST_DEVICE constexpr dim_t contiguous_dims_impl(const S &shape, const T &strides) noexcept {
-    const auto canonical = default_strides(shape);
-    const auto regular = default_strides<S, false>(shape);
+    dim_t expected = 1;
     for (dim_t i = S::rank() - 1; i >= 0; --i) {
-        if (strides.at(i) != canonical.at(i) && !(shape.at(i) == 1 && strides.at(i) == regular.at(i))) { return S::rank() - i - 1; }
+        if (shape.at(i) > 1 && strides.at(i) != expected) {
+            return S::rank() - i - 1;
+        }
+        expected *= shape.at(i);
     }
     return S::rank();
 }
@@ -96,7 +110,7 @@ template <template <class...> class D = shape_t, class O, class S>
 FTT_HOST_DEVICE constexpr auto unravel_index(const O &offset, const S &shape) noexcept { return detail::unravel_impl<D, S::rank()>(offset, shape, D<>{}); }
 template <class S, class T> FTT_HOST_DEVICE constexpr auto linear_size(const S &shape, const T &strides) noexcept {
     static_assert(S::rank() == T::rank(), "Shape and strides ranks must match");
-    return detail::linear_size_impl<0>(shape, strides, dim_one, dim_one);
+    return detail::linear_size_impl<0>(shape, strides, dim_one);
 }
 template <class S, class T> FTT_HOST_DEVICE constexpr auto contiguous_dims(const S &shape, const T &strides) noexcept {
     static_assert(S::rank() == T::rank(), "Shape and strides ranks must match");
@@ -123,15 +137,37 @@ FTT_HOST_DEVICE constexpr auto positive_index(const I &index, const S &shape) no
     return detail::positive_index_impl(index, shape, detail::make_index_sequence<I::rank()>{});
 }
 template <class D, class A> FTT_HOST_DEVICE constexpr auto squeeze_dims(const D &dims, const A &axes) noexcept {
-    static_assert(A::is_fixed(), "Squeeze axes must be fixed");
+    static_assert(A::rank() <= D::rank(), "Cannot squeeze more axes than the source rank");
     const auto positive = positive_axes(axes, fixed_dim_v<D::rank()>);
-    static_assert(detail::valid_axes<decltype(positive), D::rank()>(), "Squeeze axes must be unique and in bounds");
-    return detail::squeeze_impl<0>(dims, positive, empty_dims_alike_t<D>{});
+    if constexpr (A::is_fixed()) {
+        static_assert(detail::valid_axes<decltype(positive), D::rank()>(), "Squeeze axes must be unique and in bounds");
+        return detail::squeeze_impl<0>(dims, positive, empty_dims_alike_t<D>{});
+    } else {
+        detail::require(detail::valid_axes<D::rank()>(positive));
+        array<dim_t, D::rank() - A::rank()> values{};
+        dim_t result = 0;
+        for (dim_t axis = 0; axis < D::rank(); ++axis) {
+            if (!positive.contains(axis)) {
+                values[result++] = dims.at(axis);
+            }
+        }
+        return detail::generate_dims_like<D, D::rank() - A::rank()>([&](auto axis) { return values[axis]; });
+    }
 }
 template <class D, class A, class V> FTT_HOST_DEVICE constexpr auto unsqueeze_dims(const D &dims, const A &axes, const V &value) noexcept {
-    static_assert(A::is_fixed(), "Unsqueeze axes must be fixed");
-    const auto positive = positive_axes(axes, fixed_dim_v<D::rank() + A::rank()>);
-    static_assert(detail::valid_axes<decltype(positive), D::rank() + A::rank()>(), "Unsqueeze axes must be unique and in bounds");
-    return detail::unsqueeze_impl<0, 0>(dims, positive, value, empty_dims_alike_t<D>{});
+    constexpr dim_t rank = D::rank() + A::rank();
+    const auto positive = positive_axes(axes, fixed_dim_v<rank>);
+    if constexpr (A::is_fixed()) {
+        static_assert(detail::valid_axes<decltype(positive), rank>(), "Unsqueeze axes must be unique and in bounds");
+        return detail::unsqueeze_impl<0, 0>(dims, positive, value, empty_dims_alike_t<D>{});
+    } else {
+        detail::require(detail::valid_axes<rank>(positive));
+        array<dim_t, rank> values{};
+        dim_t source = 0;
+        for (dim_t axis = 0; axis < rank; ++axis) {
+            values[axis] = positive.contains(axis) ? dim_value(value) : dims.at(source++);
+        }
+        return detail::generate_dims_like<D, rank>([&](auto axis) { return values[axis]; });
+    }
 }
 } // namespace ftt
