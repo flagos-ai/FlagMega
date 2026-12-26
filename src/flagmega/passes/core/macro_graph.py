@@ -21,15 +21,9 @@ from flagmega.passes.distributed.search.independent_task_domain import (
 )
 from flagmega.passes.functions import (
     hoist_call_invariant_expressions,
-    post_function_boundary_pack_propagation,
-    propagate_function_boundary_layouts,
     remove_unused_functions,
 )
-from flagmega.passes.functions.pack_entry_parameter_views import view_entry_parameter_packs
-from flagmega.passes.graph.moe.form_dense_routing import form_dense_routing
 from flagmega.passes.vectorize.auto_vectorize import AutoVectorizePass
-from flagmega.rules import DataflowRewriter
-from flagmega.rules.neutral import auto_packing_neutral_rules
 
 PENDING = "pending_macro_selection"
 
@@ -53,14 +47,7 @@ def refine_buckets(module, target, _hooks):
 
 
 def rewrite_graph(module, target, hooks):
-    disabled = target.hardware.disabled_graph_rewrites
-    module = decompose_complex_ops(
-        module,
-        interleaved_projection="interleaved_projection" not in disabled,
-        rms_norm_rope="rms_norm_rope" not in disabled,
-    )
-    prefill = getattr(target, "symbolic_prefill", False)
-    module = form_dense_routing(module, prefill_router=prefill)
+    module = decompose_complex_ops(module)
     module = hooks.run("post_decompose", module)
     return hoist_call_invariant_expressions(hooks.run("prepare_before_hoist", module))
 
@@ -88,15 +75,11 @@ def plan_layout(module, target, hooks, *, pause=False):
         module = packing.propose(module, target)
         if pause and any(point.kind == "packing" for point in module.selection_points):
             return mark_pending(module, "packing")
-    module = packing.apply(clear_pending(module), target)
-    return DataflowRewriter(auto_packing_neutral_rules()).rewrite(module)
+    return packing.apply(clear_pending(module), target)
 
 
 def finish_boundary_layouts(module, target, hooks):
-    module = propagate_function_boundary_layouts(module)
-    module = post_function_boundary_pack_propagation(module, target)
-    module = remove_unused_functions(module)
-    return view_entry_parameter_packs(module) if getattr(target, "entry_parameter_pack_views", False) else module
+    return remove_unused_functions(module)
 
 
 def freeze_for_distribution(module, hooks):

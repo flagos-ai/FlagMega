@@ -5,25 +5,11 @@
 from dataclasses import replace
 
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
-from flagmega.ir.ops.nn.moe.routed_experts import ROUTED_STAGES
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, with_execution_mesh
 
-_STANDALONE_MESHES = {
-    "nn.swiglu_block_scaled_matmul": ExecutionMesh.dynamic(),
-
-    # Routed kernels choose their own CTA grids and address one shared buffer per tensor.
-    **dict.fromkeys(ROUTED_STAGES, ExecutionMesh.dynamic()),
-}
-_ATTENTION_FAMILIES = {
-    "nn.dsa_paged_attention": "dsa_paged_attention",
-    "nn.dsa_paged_attention_gated": "dsa_paged_attention",
-    "nn.rms_norm_rope": "rms_norm_rope",
-}
-_ROW_TASK_FAMILIES = {
-    "math.block_scaled_matmul": "block_fp8",
-    "nn.gated_block_scaled_matmul": "gated_block_fp8",
-    "nn.interleaved_projection": "interleaved_projection",
-}
+_STANDALONE_MESHES = {}
+_ATTENTION_FAMILIES = {}
+_ROW_TASK_FAMILIES = {}
 _ROW_TASK_MODES = {
     "IQ4_XS": "ggml_q8_1_fp32",
     "Q4_0X8": "ggml_q8_1",
@@ -44,7 +30,10 @@ _PREFILL_TRANSFORM_OPS = frozenset({
     "tensors.broadcast_to", "math.reduce_sum",
 })
 _SYMBOLIC_ROW_TASK_OPS = frozenset({
-    "tensors.slice", "tensors.slice_to_shape", "tensors.concat", "tensors.broadcast_to", "nn.staged_routing",
+    'tensors.slice',
+    'tensors.slice_to_shape',
+    'tensors.concat',
+    'tensors.broadcast_to',
 })
 _FIXED_ROW_TASK_OPS = (_SYMBOLIC_ROW_TASK_OPS - {"nn.staged_routing"}) | ELEMENTWISE_OP_NAMES | {"tensors.pad"}
 _ONE_OWNER = ExecutionMesh.fixed((1,))

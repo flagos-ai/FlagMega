@@ -148,7 +148,6 @@ def _elementwise_vector_schedule(contract, parameters, *, tile=None):
     )
 
 
-
 def tile_implementations() -> tuple[TritonImplementation, ...]:
     return tuple(
         TritonImplementation(
@@ -179,6 +178,7 @@ def portable_router_elementwise_implementations() -> tuple[TritonImplementation,
             facts={"portable_triton": True},
         )
         for variant, kind in (
+            ("clamp", "scalar"),
             ("div", "scalar"),
             ("exp", "scalar"),
             ("exp", "axes"),
@@ -246,6 +246,8 @@ def _elementwise_call(raw) -> dict[str, object]:
         fusion_lines,
         "fusion_value":
         fusion_value,
+        "minimum": attrs.get("minimum", '-float("inf")'),
+        "maximum": attrs.get("maximum", 'float("inf")'),
         "math_mode":
         raw.get("semantic_attrs", {}).get("math_mode", "fast"),
         "floor_epsilon":
@@ -334,6 +336,8 @@ _POINTWISE = {
     "mul": ("lhs, rhs", "", ()),
     "div": ("lhs, rhs", "", ()),
     "cast": ("source", ", output_type: tl.constexpr", ()),
+    "clamp": ("source", ", minimum: tl.constexpr, maximum: tl.constexpr",
+              ("tl.minimum(tl.maximum(value, minimum), maximum)",)),
     "scale": ("source", ", scale: tl.constexpr", ("value * scale",)),
     "exp": ("source", "", ("tl.exp(value)",)),
     "sigmoid": ("source", "", ("tl.sigmoid(value)",)),

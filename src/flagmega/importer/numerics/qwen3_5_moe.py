@@ -21,7 +21,6 @@ from flagmega.importer.numerics.rotary_cache import native_rope_inverse_frequenc
 from flagmega.ir import DType, RefType, TupleType, tensor_type, verify_module
 from flagmega.ir.core.builder import make_node
 from flagmega.ir.core.model import remove_unused_nodes
-from flagmega.ir.ops.nn.moe.sparse_experts import SparseExperts
 from flagmega.ir.ops.nn.recurrent.gated_delta_net import GatedDeltaNet
 from flagmega.ir.schemas.constant_recipe import require_constants_open
 from flagmega.ir.schemas.states.gdn import gdn_state_config_from_type, is_ragged_gdn_type
@@ -55,8 +54,8 @@ def apply_qwen35_moe_vllm_profile(module):
     hidden_parameters = {module.function_map[name].parameters[0] for name in decoder_names}
     # These are the reusable attention function's cos/sin parameters. Their
     # storage dtype carries the source's table rounding across the call ABI.
-    rotary_parameters = {name for node in module.nodes if node.op == "nn.rope"
-                         for name in node.inputs[1:] if original[name].op == "builtin.var"}
+    rotary_parameters = {node.id for node in module.nodes if node.op == "builtin.var"
+                         and node.id.endswith(("_rotary_cos", "_rotary_sin"))}
     qk_stats = {original[name + suffix].inputs[1] for name in decoder_names if name.endswith("_attention")
                 for suffix in ("_q_norm", "_k_norm")}
     qk_norms = {name + suffix for name in decoder_names if name.endswith("_attention")
@@ -132,16 +131,9 @@ def _verify_qwen35_shared_expert_topology(decoder_names, original):
             if name + suffix not in original or original[name + suffix].op != op:
                 raise ImporterError(f"Unexpected Qwen3.5 decoder topology at {name + suffix!r}.")
         scaled = original[original[name + "_moe_output"].inputs[1]]
-        if scaled.op == SparseExperts.op_name:
-            shared_expert_ids.add(scaled.id)
-            gate = original[SparseExperts.router_expert_weights.read(scaled.inputs)]
-        else:
-            broadcast = original[scaled.inputs[1]] if scaled.op == "math.mul" else None
-            gate = (
-                original[broadcast.inputs[0]]
-                if broadcast is not None and broadcast.op == "tensors.broadcast_to"
-                else None
-            )
+        broadcast = original[scaled.inputs[1]] if scaled.op == "math.mul" else None
+        gate = (original[broadcast.inputs[0]] if broadcast is not None and broadcast.op == "tensors.broadcast_to"
+                else None)
         if gate is None or gate.op != "math.sigmoid":
             raise ImporterError(f"Unexpected Qwen3.5 shared-expert gate topology in {name!r}.")
         shared_gate_ids.add(gate.id)
@@ -204,7 +196,7 @@ def _rewrite_qwen35_state_and_attention(
                       {**source.attrs, "output_dtype": "bfloat16", "math_mode": "accurate",
                        "inverse_frequencies": frequencies}, source.metadata)
         return result, True
-    if source.op == "nn.qkv_parallel_linear":
+    if source.op == "math.matmul" and source.id.endswith(("_q_flat", "_k_flat", "_v_flat")):
         result = emit(source.op, source.id, inputs,
                       {**source.attrs, "reduction_order": "mma_k16"}, source.metadata)
         return result, True
@@ -217,24 +209,6 @@ def _rewrite_qwen35_state_and_attention(
 
 
 def _rewrite_qwen35_routing(source, inputs, decoder_names, emit):
-    if source.id in {name + "_router_softmax" for name in decoder_names}:
-        # The following routing op owns scoring and normalization,
-        # including their native FP32 rounding order.
-        result = inputs[0]
-        return result, False
-    if source.id in {name + "_router_top_k" for name in decoder_names}:
-        bias = emit("builtin.none", source.id + ".bias")
-        result = emit("nn.staged_routing", source.id, (inputs[0], bias), {
-            "k": source.attrs["k"], "axis": source.attrs["axis"],
-            "index_dtype": source.attrs["index_dtype"], "scoring": "softmax",
-            "normalize": True, "scaling": 1., "arithmetic": "exp_grouped_reciprocal",
-        }, source.metadata)
-        return result, True
-    if source.id in {name + "_router_weights" for name in decoder_names}:
-        result = emit("tensors.reshape", source.id, (inputs[0],),
-                      {"shape": tuple(dim.fixed_value if dim.is_fixed else dim for dim in source.type.shape)},
-                      source.metadata)
-        return result, True
     return None
 
 
@@ -258,30 +232,6 @@ def _rewrite_qwen35_expert_projections(source, inputs, emit, wide, cast, shared_
         # relaxed FoldMatMulCast rewrite's unrounded FP32 projection.
         result = emit(source.op, source.id, inputs,
                       {**source.attrs, "output_data_type": "bfloat16"}, source.metadata)
-        return result, True
-    if source.op == "nn.dense_matmul_glu":
-        gate = emit("math.matmul", source.id + ".gate", inputs[:2], {"transpose_b": True})
-        up = emit("math.matmul", source.id + ".up", (inputs[0], inputs[2]), {"transpose_b": True})
-        activated = emit("math.silu", source.id + ".silu", (wide(gate, source.id + ".gate_wide"), ))
-        product = emit("math.mul", source.id + ".product", (activated, wide(up, source.id + ".up_wide")))
-        result = cast(product, DType.BFLOAT16, source.id)
-        return result, True
-    if source.op == "nn.sparse_experts":
-        shared = source.id in shared_expert_ids
-        result = emit(
-            source.op,
-            source.id,
-            inputs,
-            {
-                **source.attrs,
-                "round_projections": True,
-                "round_activation": not shared,
-                "round_down_projection": shared,
-                "round_weighted_output": True,
-                "intermediate_dtype": "bfloat16",
-                "output_dtype": "bfloat16",
-                "reduction_order": "mma_k16",
-            }, source.metadata)
         return result, True
     return None
 

@@ -6,13 +6,12 @@
 
 from __future__ import annotations
 
+from flagmega.importer.blocks.ffn import scaled_projection
 from flagmega.importer.blocks.residual import hyper_inject as hyper_inject
 from flagmega.importer.models.qwen3_5.decoder import linear as dense_linear
 from flagmega.importer.models.qwen4_moe.attention import full_attention as full_attention
 from flagmega.importer.models.qwen4_moe.attention import linear_attention as linear_attention
 from flagmega.importer.models.qwen4_moe.experts import dense_shared_expert as dense_shared_expert
-from flagmega.importer.models.qwen4_moe.experts import nvfp4_route_apply as nvfp4_route_apply
-from flagmega.importer.models.qwen4_moe.experts import nvfp4_route_plan as nvfp4_route_plan
 from flagmega.importer.models.qwen4_moe.experts import packed_moe as packed_moe
 from flagmega.ir import DType, F, tensor_type
 from flagmega.ir.formats.block_scaled import GGML_Q8_1_WEIGHTS
@@ -36,12 +35,12 @@ def int8_block_k(codes, scales):
     return width // groups if width % groups == 0 and width // groups in (32, 128) else INT8_BLOCK_K
 
 
-def linear(value, weight, *, name=None, output_dtype=None, paired_swiglu=False, float_activation=False,
+def linear(value, weight, *, name=None, output_dtype=None, float_activation=False,
            matrix_cores=True):
     if isinstance(weight, tuple):
         codes, scales = weight
         nvfp4 = scales.type.dtype == DType.UINT8
-        return F.math.block_scaled_matmul(value, codes, scales, weight_block_n=1,
+        return scaled_projection(value, codes, scales, weight_block_n=1,
                                           weight_block_k=16 if nvfp4 else int8_block_k(codes, scales),
                                           weight_encoding="NVFP4" if nvfp4 else None,
                                           activation_quantization="none", output_data_type=output_dtype, name=name)
@@ -50,7 +49,8 @@ def linear(value, weight, *, name=None, output_dtype=None, paired_swiglu=False, 
         if weight.metadata.get("bf16_weight_fp32_gemv"):
             if value.type.shape[0].value != 1:
                 value = F.tensors.cast(value, DType.FLOAT32)
-            return F.nn.fp32_router_logits(value, weight, name=name)
+            return F.math.matmul(F.tensors.cast(value, DType.FLOAT32), F.tensors.cast(weight, DType.FLOAT32),
+                                 transpose_b=True, output_data_type=output_dtype, name=name)
         if value.type.dtype != weight.type.dtype:
             weight = F.tensors.cast(weight, value.type.dtype)
         fixed = _fixed_tokens(value)
@@ -89,9 +89,9 @@ def linear(value, weight, *, name=None, output_dtype=None, paired_swiglu=False, 
         quantization = "none"
     else:
         quantization = weight.metadata.get("gguf_activation_quantization", _gguf_activation_quantization(encoding))
-    return F.math.block_scaled_matmul(value, weight, scale, weight_block_n=1, weight_block_k=block,
+    return scaled_projection(value, weight, scale, weight_block_n=1, weight_block_k=block,
                                       weight_encoding=encoding, name=name, output_data_type=output_dtype,
-                                      activation_quantization=quantization, paired_swiglu=paired_swiglu)
+                                      activation_quantization=quantization)
 
 
 def _gguf_activation_quantization(encoding, *, default="dynamic_fp8"):

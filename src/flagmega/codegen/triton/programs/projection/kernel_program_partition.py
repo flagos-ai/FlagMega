@@ -24,6 +24,8 @@ from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry
 from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
     nvfp4_gemv_task_geometry as nvfp4_gemv_task_geometry,
 )
+from flagmega.codegen.triton.programs.projection.kernel_launch_geometry import _task_owner_partition
+from flagmega.codegen.triton.programs.projection.program_phases import _expand_phased_programs
 from flagmega.codegen.triton.programs.synchronization import (
     corex_single_owner,
 )
@@ -48,10 +50,7 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
         _build_program_launch,
         _emit_program_definition,
     )
-    from flagmega.codegen.triton.programs.projection.program_phases import (
-        _expand_phased_programs,
-        _tile_decode_elementwise,
-    )
+    from flagmega.codegen.triton.programs.projection.program_phases import _tile_decode_elementwise
 
     function_name = module.entry if function_name is None else function_name
     from flagmega.abi.programs.dependencies import elide_completed_device_barriers, verify_program_dependencies
@@ -347,8 +346,6 @@ def _project_program_calls(
 def _resolve_task_owner_geometry(
     request, descriptor, pipeline, visited_events, module, selected, segment, function_name, corex_local
 ):
-    from flagmega.codegen.triton.programs.projection.kernel_launch_geometry import _task_owner_partition
-    from flagmega.codegen.triton.programs.projection.vector_core_partitions import _ascend_sibling_partition
 
     mesh_context = {}
     if corex_local or ("execution_mesh" in request and descriptor.get("platform") == "ascend"):
@@ -382,20 +379,10 @@ def _resolve_task_owner_geometry(
             visited_events, None, mesh_context
         )
     task_descriptor = {**descriptor, **mesh_context}
-    if (
-        descriptor.get("platform") == "ascend"
-        and request.get("tasks_per_owner", 1) > 1
-        and len(request["calls"]) > 1
-    ):
-        task_owner = _ascend_sibling_partition(module, request, task_descriptor, selected, segment, function_name)
-    else:
-        task_owner = _task_owner_partition(
-            request,
-            task_descriptor,
-            list(selected.values()),
-            events=segment,
-            target_capability=module.metadata.get("target_capability"),
-        )
+    task_owner = _task_owner_partition(
+        request, task_descriptor, list(selected.values()), events=segment,
+        target_capability=module.metadata.get("target_capability"),
+    )
     contiguous_gdn = next(
         (
             call

@@ -71,16 +71,6 @@ class NvidiaSm90Target(ConfiguredTarget):
         )
 
 
-    def form_dsa_attention(self, module):
-        from flagmega.passes.graph.attention.form_dsa_attention import form_dsa_attention_blocks
-
-        if (getattr(self, "codegen_backend", None) in (None, "triton")
-                and any(impl.variant == "gqa_split_kv"
-                        for impl in self.triton_implementation_model.find("dsa_paged_attention", mode="decode"))
-                and self.triton_implementation_model.find("rms_norm_rope", mode="decode")):
-            return form_dsa_attention_blocks(module)
-        return module
-
     def register_post_decompose_passes(self, registry) -> None:
         super().register_post_decompose_passes(registry)
         registry.add("FormDsaAttention", self.graph_rewrite("form-dsa-attention"))

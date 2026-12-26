@@ -14,7 +14,6 @@ from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, Stri
 
 from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
 from flagmega.codegen.triton.families.template_profiles import (
-    ROUTED_JIT_BINDINGS,
     shared_template,
 )
 from flagmega.errors import CodegenError
@@ -30,7 +29,6 @@ _PAGED_DECODE_VARIANTS = frozenset({
 _GDN_WHOLE_HEAD_VARIANTS = frozenset({
     "whole_head_sm90_direct256_w4_v3", "whole_head_sm90_phased_v4", "whole_head_sm90_phased_v5",
 })
-_ROUTED_DOWN_VARIANTS = frozenset({"simt_iq4_xs_v4", "dp4a_iq4_xs_v4", "dp4a_q5_k_v4"})
 
 
 def _require_codegen(condition: bool, message: str) -> None:
@@ -88,9 +86,9 @@ COUNTER_SLOT_ARGUMENT = "_flagmega_counters"
 
 @cache
 def _family_sources() -> dict[str, str]:
-    from flagmega.codegen.triton.families import attention, distributed, elementwise, kv_cache, matmul
+    from flagmega.codegen.triton.families import distributed, elementwise, kv_cache, matmul
 
-    families = (attention,  distributed, elementwise, kv_cache, matmul)
+    families = (distributed, elementwise, kv_cache, matmul)
     return {path: recipe.source() for family in families
             for path, recipe in family.template_recipes().items()}
 
@@ -119,7 +117,6 @@ class TritonTemplateRegistry:
 
         self.environment.globals.update(require_codegen=_require_codegen, phase_alignment=phase_alignment,
                                         prefetch_slots=PREFETCH_PROGRESS_SLOTS,
-                                        routed_jit_bindings=ROUTED_JIT_BINDINGS,
                                         next_power_of_two=_next_power_of_two)
 
     def counter_slots(self, platform: str, architecture: str) -> int:
@@ -156,9 +153,8 @@ class TritonTemplateRegistry:
             if (spec.kernel == "gdn_recurrent" and spec.variant in _GDN_WHOLE_HEAD_VARIANTS
                     and spec.platform == "nvidia" and spec.architecture in {"sm90", "sm120"}):
                 return ("kernels/recurrent/gdn_recurrent/platforms/nvidia/sm90/whole_head.py.jinja",)
-            if (spec.kernel == "routed_bank_down" and spec.variant in _ROUTED_DOWN_VARIANTS
-                    and spec.platform == "nvidia" and spec.architecture == "sm90"):
-                return ("kernels/moe/routed_bank_down/platforms/nvidia/sm90/packed.py.jinja",)
+        if spec.kernel == "repack" and spec.variant == "local" and not self._is_custom_root:
+            return ("kernels/tensor/tensor_transform/local.py.jinja",)
         category = KERNEL_FAMILY_CATEGORIES.get(spec.kernel)
         bases = [f"kernels/{category}/{spec.kernel}"] if category is not None else []
         if self._is_custom_root:

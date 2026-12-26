@@ -6,17 +6,13 @@ from __future__ import annotations
 
 from math import prod
 
-from flagmega.errors import EvaluationError
 from flagmega.evaluator.providers.quantized_tensor import QuantizedValue, dequantized
-from flagmega.ir.formats.block_scaled import block_scaled_linear
 from flagmega.ir.ops.math.matmul import matmul_value
 from flagmega.ir.ops.math.vectorized_binary import operand_pack_axes
-from flagmega.ir.ops.tensors.k_major import unpack_k_major_weight
-from flagmega.ir.ops.tensors.pack import pack_physical
-from flagmega.ir.ops.tensors.unpack import unpack_physical
 from flagmega.ir.types import VectorType
 from flagmega.ir.types.axis import normalize_axis
 from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.vector_storage import pack_physical, unpack_physical
 
 
 def evaluate_add(cls, node, arguments, context):
@@ -35,70 +31,6 @@ def evaluate_pack_int8_projection_weight(cls, node, arguments, context):
     return torch.cat((quantized.reshape(-1, 8192).view(torch.uint8), scales.view(torch.uint8)), dim=1)
 
 
-def evaluate_block_scaled_mat_mul(cls, node, arguments, context):
-    profile = node.attrs.get("native_compute_profile", "f32")
-    if profile != "f32":
-        raise EvaluationError(
-            f"BlockScaledMatMul native_compute_profile={profile!r} requires a validated hardware reference; "
-            "no software evaluator is registered."
-        )
-    dtype = tensor_of(node.type).dtype
-    weight = cls.weight.read(arguments)
-    screen_mode = node.attrs.get("int8_plane_screen")
-    if screen_mode == "dp4a_3_3_2":
-        torch = context.torch
-        n, k = weight.shape
-        nb = k // 32
-        packed = weight.flatten()
-        hi2, b5, b4, mid2, lo2 = packed.split((n * k // 4, n * k // 8, n * k // 8, n * k // 4, n * k // 4))
-        b_shifts = torch.arange(4, dtype=torch.int32, device=weight.device).reshape(1, 1, 1, 4) * 8
-        g2_shifts = torch.arange(4, dtype=torch.int32, device=weight.device).reshape(1, 1, 1, 4, 1) * 2
-        g1_shifts = torch.arange(8, dtype=torch.int32, device=weight.device).reshape(1, 1, 8, 1)
-
-        def _unpack2(seg):
-            words = seg.view(torch.int32).reshape(n, nb, 2, 1)
-            by = (words >> b_shifts) & 0xFF
-            return ((by.unsqueeze(3) >> g2_shifts) & 3).reshape(n, nb, 8, 4)
-
-        def _unpack1(seg):
-            words = seg.view(torch.int32).reshape(n, nb, 1)
-            by = (words >> b_shifts.reshape(1, 1, 4)) & 0xFF
-            return (by.unsqueeze(2) >> g1_shifts) & 1
-
-        decoded = (
-            (_unpack2(hi2) << 6) | (_unpack1(b5) << 5) | (_unpack1(b4) << 4)
-            | (_unpack2(mid2) << 2) | _unpack2(lo2)
-        ).to(torch.uint8).reshape(n, k)
-        weight = decoded
-    elif screen_mode:
-        n, k = weight.shape
-        packed = weight.flatten()
-        segments = packed.split((n * k // 2, n * k // 4, n * k // 4))
-        decoded = context.torch.zeros_like(weight)
-        for segment, bits, shift in zip(segments, (4, 2, 2), (4, 2, 0), strict=True):
-            group = 8 // bits
-            shifts = context.torch.arange(group, dtype=context.torch.uint8, device=weight.device) * bits
-            fields = (segment.reshape(n, k // group, 1) >> shifts) & ((1 << bits) - 1)
-            decoded |= fields.reshape(n, k) << shift
-        weight = decoded
-    output = block_scaled_linear(
-        cls.value.read(arguments),
-        weight,
-        cls.weight_scale.read(arguments),
-        block_n=int(cls.weight_block_n.read(arguments, node.attrs)),
-        block_k=int(cls.weight_block_k.read(arguments, node.attrs)),
-        output_dtype=context.torch_dtype(dtype.elem_type if isinstance(dtype, VectorType) else dtype),
-        activation_quantization=node.attrs.get("activation_quantization", "dynamic_fp8"),
-        weight_dequant_dtype=node.attrs.get("weight_dequant_dtype"),
-        weight_encoding=node.attrs.get("weight_encoding"),
-    )
-    if node.attrs.get("paired_swiglu"):
-        gate, up = output.chunk(2, dim=-1)
-        output = context.torch.nn.functional.silu(gate) * up
-    lanes = tuple(node.attrs.get("output_lanes", ()))
-    return output.reshape(output.shape[0], output.shape[1] // prod(lanes), *lanes)
-
-
 def evaluate_div(cls, node, arguments, context):
     return cls.lhs.read(arguments) / cls.rhs.read(arguments)
 
@@ -112,6 +44,8 @@ def evaluate_mat_mul(cls, node, arguments, context):
     lhs = cls.lhs.read(arguments)
     rhs = cls.rhs.read(arguments)
     quantized = isinstance(lhs, QuantizedValue) or isinstance(rhs, QuantizedValue)
+    if node.attrs.get("activation_quantization") and isinstance(rhs, QuantizedValue):
+        lhs = _quantized_matmul_activation(dequantized(lhs), rhs, node.attrs["activation_quantization"])
     lhs, rhs = dequantized(lhs), dequantized(rhs)
     if node.attrs.get("round_product"):
         return (lhs * rhs.to(lhs.dtype)).float().sum(dim=1).to(lhs.dtype).unsqueeze(0)
@@ -125,38 +59,30 @@ def evaluate_mat_mul(cls, node, arguments, context):
                         reduction_order=node.attrs.get("reduction_order"))
 
 
+def _quantized_matmul_activation(lhs, rhs, mode):
+    from flagmega.ir.formats.block_scaled import (
+        dynamic_block_quant_dequant,
+        ggml_q8_1_dequantize,
+        ggml_q8_1_hp_dequantize,
+        q8_1_rne_quant_dequant,
+        quantize_native_activation,
+    )
+
+    if mode == "fp16_operands":
+        return lhs.half().float()
+    if mode in {"ggml_q8_1", "ggml_q8_1_ds4", "ggml_q8_1_fp32", "q8_0_rne_f32"}:
+        return ggml_q8_1_dequantize(lhs, fp32=mode != "ggml_q8_1")
+    if mode == "q8_1_rne_hp":
+        return ggml_q8_1_hp_dequantize(lhs)
+    if mode == "q8_1_rne":
+        return q8_1_rne_quant_dequant(lhs)
+    if mode.startswith("dynamic_fp8") or mode.startswith("reciprocal"):
+        block = (rhs.attrs or {}).get("scale_block", (1, rhs.type.encoding.block_elements))
+        return dynamic_block_quant_dequant(lhs, block_k=block[-1], mode=mode)
+    return quantize_native_activation(lhs, mode)
+
 def evaluate_mul(cls, node, arguments, context):
     return cls.lhs.read(arguments) * cls.rhs.read(arguments)
-
-
-def evaluate_packed_block_scaled_mat_mul(cls, node, arguments, context):
-    weight = cls.weight.read(arguments)
-    logical_weight = weight.reshape(weight.shape[0], -1)
-    dtype = tensor_of(node.type).dtype
-    output = block_scaled_linear(
-        cls.value.read(arguments),
-        logical_weight,
-        cls.weight_scale.read(arguments),
-        block_n=int(cls.weight_block_n.read(arguments, node.attrs)),
-        block_k=int(cls.weight_block_k.read(arguments, node.attrs)),
-        output_dtype=context.torch_dtype(dtype.elem_type if isinstance(dtype, VectorType) else dtype),
-        activation_quantization=node.attrs.get("activation_quantization", "dynamic_fp8"),
-        weight_dequant_dtype=node.attrs.get("weight_dequant_dtype"),
-    )
-    lanes = tuple(node.attrs.get("output_lanes", ()))
-    return output.reshape(output.shape[0], output.shape[1] // prod(lanes), *lanes)
-
-
-def evaluate_packed_dense_mat_mul(cls, node, arguments, context):
-    lhs = cls.lhs.read(arguments)
-    packed = cls.weight.read(arguments)
-    weight = unpack_k_major_weight(
-        packed,
-        str(node.attrs["packed_layout"]),
-        node.attrs.get("logical_n"),
-    )
-    return matmul_value(lhs, weight.transpose(-2, -1), node.attrs.get("output_data_type"), context,
-                          reduction_order=node.attrs.get("reduction_order"))
 
 
 def evaluate_reduce_sum(cls, node, arguments, context):
@@ -212,25 +138,6 @@ def evaluate_vectorized_binary(cls, node, arguments, context):
     return value
 
 
-def evaluate_vectorized_mat_mul(cls, node, arguments, context):
-    lhs = cls.lhs.read(arguments)
-    rhs = cls.rhs.read(arguments)
-    lhs_type = tensor_of(context.types[cls.lhs.read(node.inputs)])
-    rhs_type = tensor_of(context.types[cls.rhs.read(node.inputs)])
-    if isinstance(lhs_type.dtype, VectorType):
-        lhs = unpack_physical(lhs, lhs_type.rank, lhs_type.dtype.lanes, tuple(node.attrs["lhs_axes"]))
-    if isinstance(rhs_type.dtype, VectorType):
-        rhs = unpack_physical(rhs, rhs_type.rank, rhs_type.dtype.lanes, tuple(node.attrs["rhs_axes"]))
-    if node.attrs["transpose_a"]:
-        lhs = lhs.transpose(-2, -1)
-    if node.attrs["transpose_b"]:
-        rhs = rhs.transpose(-2, -1)
-    result = matmul_value(lhs, rhs, node.attrs.get("output_data_type"), context,
-                          reduction_order=node.attrs.get("reduction_order"))
-    lanes = tuple(node.attrs["output_lanes"])
-    return result if not lanes else pack_physical(result, 2, lanes, tuple(node.attrs["output_axes"]))
-
-
 def evaluate_vectorized_unary(cls, node, arguments, context):
     # Reuse the op-local scalar contract, including Sigmoid's FP32
     # computation followed by its declared BF16/FP32 output rounding.
@@ -257,21 +164,22 @@ def evaluate_signed_root_sigmoid(cls, node, arguments, context):
     return signed_root.sigmoid().to(value.dtype)
 
 
+def evaluate_clamp(cls, node, arguments, context):
+    return arguments[0].clamp(min=node.attrs.get("minimum"), max=node.attrs.get("maximum"))
+
+
 HANDLERS = {
-    "math.add": evaluate_add,
-    "math.block_scaled_matmul": evaluate_block_scaled_mat_mul,
-    "math.div": evaluate_div,
-    "math.exp": evaluate_exp,
-    "math.matmul": evaluate_mat_mul,
-    "math.mul": evaluate_mul,
-    "math.packed_block_scaled_matmul": evaluate_packed_block_scaled_mat_mul,
-    "math.packed_dense_matmul": evaluate_packed_dense_mat_mul,
-    "math.reduce_sum": evaluate_reduce_sum,
-    "math.scale": evaluate_scale,
-    "math.sigmoid": evaluate_sigmoid,
-    "math.signed_root_sigmoid": evaluate_signed_root_sigmoid,
-    "math.vectorized_binary": evaluate_vectorized_binary,
-    "math.vectorized_matmul": evaluate_vectorized_mat_mul,
-    "math.vectorized_unary": evaluate_vectorized_unary,
-    "math.silu": evaluate_silu,
+    'math.clamp': evaluate_clamp,
+    'math.add': evaluate_add,
+    'math.div': evaluate_div,
+    'math.exp': evaluate_exp,
+    'math.matmul': evaluate_mat_mul,
+    'math.mul': evaluate_mul,
+    'math.reduce_sum': evaluate_reduce_sum,
+    'math.scale': evaluate_scale,
+    'math.sigmoid': evaluate_sigmoid,
+    'math.signed_root_sigmoid': evaluate_signed_root_sigmoid,
+    'math.vectorized_binary': evaluate_vectorized_binary,
+    'math.vectorized_unary': evaluate_vectorized_unary,
+    'math.silu': evaluate_silu,
 }

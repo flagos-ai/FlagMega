@@ -7,6 +7,8 @@ from __future__ import annotations
 from collections import Counter
 from typing import TYPE_CHECKING
 
+from flagmega.importer.blocks.attention import apply_rotary, scalar_storage, vectorize_storage
+from flagmega.importer.blocks.ffn import native_expert_mlp, scaled_gate_up, scaled_projection
 from flagmega.importer.blocks.recurrent import gated_delta_net, gdn_convolution
 from flagmega.ir import F, Module, TupleType, effect, tensor_type
 
@@ -57,7 +59,7 @@ class _GgmlDecoderGraph(Module):
         n, k = infos[key].shape
         scale = F.builtin.splat_const(tensor_type('float32', ((n + 127) // 128, (k + 127) // 128)), 1.0)
         act_q = {'activation_quantization': activation_quantization} if activation_quantization else self.quantization
-        return F.math.block_scaled_matmul(value, weights[key], scale, weight_block_n=128, weight_block_k=128,
+        return scaled_projection(value, weights[key], scale, weight_block_n=128, weight_block_k=128,
                                           weight_encoding=encoding, output_data_type=output_dtype,
                                           **act_q, name=name)
 
@@ -112,9 +114,9 @@ class _GgmlDecoderGraph(Module):
         if c.qk_norm:
             query = self.normalize(query, weights['self_attn.q_norm.weight'], name + '_q_norm')
             key = self.normalize(key, weights['self_attn.k_norm.weight'], name + '_k_norm')
-        query, key = (F.nn.rope(x, cosine, sine, rotary_dim=c.rotary_dim, name=name + '_' + part + '_rope')
+        query, key = (apply_rotary(x, cosine, sine, rotary_dim=c.rotary_dim, name=name + '_' + part + '_rope')
                       for part, x in (('q', query), ('k', key)))
-        packed_q, packed_k, packed_v = (F.tensors.pack(x, 8, axis=-1) for x in (query, key, val))
+        packed_q, packed_k, packed_v = (vectorize_storage(x, 8, axis=-1) for x in (query, key, val))
         no_advance = F.builtin.scalar_const(tensor_type('bool', ()), False)
         layout = ('seq', 'head', 'dim')
         state = F.nn.update_paged_attention_kv_cache(packed_k, state, layer_id, no_advance, cache_kind='key',
@@ -126,7 +128,7 @@ class _GgmlDecoderGraph(Module):
             'softmax_block_size': numerics.attention_softmax_block}
         attended = F.nn.paged_attention(packed_q, state, layer_id, scale=c.head_dim**-0.5, layout=layout,
                                         hidden_size=c.query_size, **rounding)
-        attended = F.tensors.unpack(attended, axis=-1)
+        attended = scalar_storage(attended, axis=-1)
         if gate is not None:
             gate = F.math.sigmoid(gate)
             attended = F.math.mul(self.cast(attended, gate.type.dtype.value, name + '_attention_result'), gate)
@@ -167,24 +169,23 @@ class _GgmlDecoderGraph(Module):
             scale = F.builtin.splat_const(tensor_type(
                 'float32', ((c.shared_expert_intermediate_size + 127) // 128, (c.hidden_size + 127) // 128)
             ), 1.0)
-            shared = F.nn.matmul_glu(normalized, weights[gate_key], weights[up_key], scale, scale,
+            shared = scaled_gate_up(normalized, weights[gate_key], weights[up_key], scale, scale,
                                      activation='silu', weight_block_n=128, weight_block_k=128,
                                      gate_weight_encoding=infos[gate_key].quant_type,
                                      up_weight_encoding=infos[up_key].quant_type, **self.quantization,
                                      name=name + '_shared_gate_up')
             shared = self.project(shared, weights, infos, 'mlp.shared_expert.down_proj.weight',
                                   name=name + '_shared_down')
-            mlp = F.nn.routed_experts(
+            mlp = native_expert_mlp(
                 normalized, weights['mlp.gate.weight'], weights['mlp.experts.gate_proj'],
-                weights['mlp.experts.up_proj'], weights['mlp.experts.down_proj'], shared,
-                weights['mlp.shared_expert_gate.weight'] if c.shared_expert_gated else None,
-                weights['mlp.gate.e_score_correction_bias'] if c.router_bias else None,
+                weights["mlp.experts.up_proj"], weights["mlp.experts.down_proj"], shared=shared,
+                shared_router=weights["mlp.shared_expert_gate.weight"] if c.shared_expert_gated else None,
+                bias=weights["mlp.gate.e_score_correction_bias"] if c.router_bias else None,
                 top_k=c.num_experts_per_tok,
-                intermediate_size=c.moe_intermediate_size,
                 gate_encoding=infos['mlp.experts.gate_proj'].quant_type,
                 up_encoding=infos['mlp.experts.up_proj'].quant_type,
                 down_encoding=infos['mlp.experts.down_proj'].quant_type,
-                activation_quantization=numerics.moe_quantization,
+
                 normalize=c.norm_topk_prob,
                 scoring=c.router_scoring,
                 scaling=c.routed_scaling_factor,
@@ -192,7 +193,7 @@ class _GgmlDecoderGraph(Module):
         elif infos[gate_key].quant_type is not None and infos[up_key].quant_type is not None:
             scale = F.builtin.splat_const(
                 tensor_type('float32', ((c.intermediate_size + 127) // 128, (c.hidden_size + 127) // 128)), 1.0)
-            mlp = F.nn.matmul_glu(normalized, weights[gate_key], weights[up_key], scale, scale,
+            mlp = scaled_gate_up(normalized, weights[gate_key], weights[up_key], scale, scale,
                                   activation='silu', weight_block_n=128, weight_block_k=128,
                                   gate_weight_encoding=infos[gate_key].quant_type,
                                   up_weight_encoding=infos[up_key].quant_type, **self.quantization,

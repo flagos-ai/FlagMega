@@ -36,12 +36,27 @@ class MatMul(OpDefinition):
     output_data_type = attribute_parameter(default=None)
     reduction_order = attribute_parameter(default="relaxed")
     round_product = attribute_parameter(default=False)
+    activation_quantization = attribute_parameter(default="none")
 
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
         attrs = super().normalize_attrs(attributes)
         if any(not isinstance(attrs[name], bool) for name in ("transpose_a", "transpose_b")):
             raise IRSchemaError("F.math.matmul transpose flags must be bool.")
+        mode = attrs["activation_quantization"]
+        if mode == "none":
+            attrs.pop("activation_quantization")
+        else:
+            from flagmega.ir.formats.block_scaled import (
+                NATIVE_ACTIVATION_QUANTIZATIONS,
+                is_reciprocal_fp8_quantization,
+            )
+
+            if mode not in NATIVE_ACTIVATION_QUANTIZATIONS | {
+                "dynamic_fp8", "fp16_operands", "ggml_q8_1", "ggml_q8_1_ds4", "ggml_q8_1_fp32",
+                "q8_0_rne_f32", "q8_1_rne", "q8_1_rne_hp",
+            } and not is_reciprocal_fp8_quantization(mode):
+                raise IRSchemaError(f"Unknown activation quantization {mode!r}.")
         rounded = attrs.get("round_product", False)
         if type(rounded) is not bool:
             raise IRSchemaError("MatMul round_product must be a bool.")
@@ -62,6 +77,8 @@ class MatMul(OpDefinition):
         rounded = attrs.get("round_product", False)
         floats = {DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32}
         compatible = lhs.dtype == rhs.dtype or (rounded and lhs.dtype == DType.FLOAT32 and rhs.dtype in floats)
+        if attrs.get("activation_quantization") and not isinstance(rhs_type, QuantizedTensorType):
+            raise IRSchemaError("Activation quantization requires quantized weights.")
         if quantized:
             if rounded or attrs.get("reduction_order") not in (None, "relaxed"):
                 raise IRSchemaError("Quantized matmul requires the default reduction contract.")

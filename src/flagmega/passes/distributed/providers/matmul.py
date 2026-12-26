@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from flagmega.ir import SBP, DistributedType, SBPSplit, VectorType, is_distributable, scale_split_units
+from flagmega.ir import SBP, SBPSplit, VectorType
 from flagmega.ir.ops.math.matmul import SPLIT_K4_REDUCTION_ORDER
 from flagmega.ir.ops.tensors.k_major import parse_k_major_layout
 from flagmega.ir.types.distributed_inference import broadcast_type, split_type, tensor_of
@@ -32,13 +32,7 @@ from flagmega.passes.distributed.search.candidates import (
 
 
 class MatMulCandidateProvider(DistributedCandidateProviderBase):
-    op_names = frozenset({
-        "math.block_scaled_matmul",
-        "math.packed_block_scaled_matmul",
-        "math.packed_dense_matmul",
-        "math.matmul",
-        "math.vectorized_matmul",
-    })
+    op_names = frozenset({'math.matmul'})
     allows_partial_inputs = True
     is_exhaustive = True
 
@@ -187,81 +181,3 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
             values = [candidate for candidate in values
                       if candidate.input_types[0].axis_policies[value_k_axis] == SBP.broadcast()]
         return tuple(_cost_candidate(context, candidate, preserve_unit_heuristic=True) for candidate in values)
-
-
-class MatMulGluCandidateProvider(DistributedCandidateProviderBase):
-    op_names = frozenset({
-        "nn.dense_matmul_glu",
-        "nn.packed_dense_matmul_glu",
-        "nn.matmul_glu",
-        "nn.packed_matmul_glu",
-        "nn.swiglu_block_scaled_matmul",
-    })
-    allows_partial_inputs = False
-    is_exhaustive = True
-
-    def _enumerate_candidates(self, context: DistributedCandidateContext) -> tuple[DistributedCandidate, ...]:
-        node = context.source_call
-        replicated = _replicated(context, 0)
-        if node.op == "nn.swiglu_block_scaled_matmul":
-            # The Triton renderer requires a dense output row of logical width.
-            return (_cost_candidate(context, replicated),)
-        module = context.module
-        value = tensor_of(module.node_map[node.inputs[0]].type)
-        output = tensor_of(node.type)
-        placement = context.placement
-        original_inputs = [module.node_map[value_id].type for value_id in node.inputs]
-        gate = tensor_of(original_inputs[1])
-        up = tensor_of(original_inputs[2])
-        weight_n_axis = 1 if node.op == "nn.packed_dense_matmul_glu" else 0
-        n_lane = (
-            parse_k_major_layout(str(node.attrs["packed_layout"]))[0]
-            if node.op == "nn.packed_dense_matmul_glu"
-            else 1
-        )
-        values = [replicated]
-        split_index = 0
-        for hierarchy_axes in _mesh_axis_combinations(placement):
-            for output_policy in context.split_candidates(
-                output,
-                output.rank - 1,
-                hierarchy_axes,
-                purpose="output",
-            ):
-                weight_n_policy = scale_split_units(output_policy, 1, n_lane)
-                if weight_n_policy is None:
-                    continue
-                weight_policies = [SBP.broadcast() for _ in gate.shape]
-                weight_policies[weight_n_axis] = weight_n_policy
-                if not is_distributable(gate, tuple(weight_policies), placement):
-                    continue
-                inputs = list(original_inputs)
-                inputs[0] = broadcast_type(value, placement)
-                inputs[1] = DistributedType(
-                    gate, tuple(weight_policies), placement
-                )
-                inputs[2] = DistributedType(
-                    up, tuple(weight_policies), placement
-                )
-                for index in range(3, len(inputs)):
-                    inputs[index] = broadcast_type(
-                        tensor_of(inputs[index]), placement
-                    )
-                output_policies = [SBP.broadcast() for _ in output.shape]
-                output_policies[output.rank - 1] = output_policy
-                values.append(DistributedCandidate(
-                    _candidate_id(
-                        node.id,
-                        f"variant_{split_index}.output_split",
-                        hierarchy_axes,
-                        placement,
-                    ),
-                    DistributedType(
-                        output, tuple(output_policies), placement
-                    ),
-                    tuple(inputs),
-                    0,
-                    "matmul-glu-output-sbp",
-                ))
-                split_index += 1
-        return tuple(_cost_candidate(context, candidate) for candidate in values)

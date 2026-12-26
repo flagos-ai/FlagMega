@@ -62,8 +62,8 @@ class UpdatePagedAttentionKVCache(OpDefinition):
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
         attrs = super().normalize_attrs(attributes)
         cache_kind = str(attrs["cache_kind"]).lower()
-        if cache_kind not in {"key", "value"}:
-            raise IRSchemaError("UpdatePagedAttentionKVCache cache_kind must be key or value.")
+        if cache_kind not in {"key", "value", "index"}:
+            raise IRSchemaError("UpdatePagedAttentionKVCache cache_kind must be key, value or index.")
         return {
             "cache_kind": cache_kind,
             "layout": normalize_attention_layout(attrs["layout"]),
@@ -79,6 +79,17 @@ class UpdatePagedAttentionKVCache(OpDefinition):
             raise IRSchemaError(
                 "UpdatePagedAttentionKVCache requires materialized slots.")
         state = cls.state.type_of(inputs)
+        is_index = getattr(state, "name", None) == "dsa_indexer_state"
+        if is_index != (attrs["cache_kind"] == "index"):
+            raise IRSchemaError("Index slots require a sparse index cache state.")
+        if is_index:
+            from flagmega.ir.schemas.states.dsa_indexer import dsa_indexer_state_config_from_type
+
+            config = dsa_indexer_state_config_from_type(state)
+            slots = tensor_of(slots_type)
+            shape = tuple(slots.shape[attrs["layout"].index(axis)] for axis in ("seq", "head", "dim"))
+            if shape[1].value != 1 or shape[2].value != 2 * config.index_head_dim + 1:
+                raise IRSchemaError("Sparse index cache slots must store keys, gate logits and validity.")
         if is_ragged_paged_type(state):
             verify_ragged_slots(slots_type, state, attrs["layout"], fields=1)
         return state
@@ -94,7 +105,8 @@ class UpdatePagedAttentionKVCache(OpDefinition):
 
     @classmethod
     def infer_effect(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> Effect:
-        return effect("read_write", "paged_attention_kv_cache")
+        domain = "dsa_indexer_state" if attrs["cache_kind"] == "index" else "paged_attention_kv_cache"
+        return effect("read_write", domain)
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

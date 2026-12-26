@@ -8,12 +8,6 @@ from flagmega.codegen.triton.catalogs.attention.portable import (
 from flagmega.codegen.triton.catalogs.attention.portable import (
     portable_attention_preferences as portable_attention_preferences,
 )
-from flagmega.codegen.triton.catalogs.moe.portable import (
-    portable_sparse_experts_implementations as portable_sparse_experts_implementations,
-)
-from flagmega.codegen.triton.catalogs.moe.portable import (
-    portable_staged_routing_implementations as portable_staged_routing_implementations,
-)
 from flagmega.codegen.triton.catalogs.tensor.portable import (
     portable_axis_reduction_implementations as portable_axis_reduction_implementations,
 )
@@ -28,12 +22,10 @@ from flagmega.codegen.triton.families.elementwise import (
 )
 
 __all__ = [
-    "portable_sparse_experts_implementations",
-    "portable_axis_reduction_implementations",
-    "portable_tensor_transform_implementations",
-    "portable_gather_implementations",
-    "portable_staged_routing_implementations",
-    "portable_router_elementwise_implementations",
-    "portable_attention_implementations",
-    "portable_attention_preferences",
+    'portable_axis_reduction_implementations',
+    'portable_tensor_transform_implementations',
+    'portable_gather_implementations',
+    'portable_router_elementwise_implementations',
+    'portable_attention_implementations',
+    'portable_attention_preferences',
 ]

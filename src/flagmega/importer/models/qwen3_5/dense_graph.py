@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from collections import Counter
 
+from flagmega.importer.blocks.attention import apply_rotary, scalar_storage, vectorize_storage
+from flagmega.importer.blocks.ffn import scaled_gate_up, scaled_projection
 from flagmega.importer.blocks.recurrent import gated_delta_net, gdn_convolution
 from flagmega.ir import DType, F, Module, TupleType, VectorType, effect, tensor_type
 
@@ -31,7 +33,7 @@ class _Qwen35DenseGraph(Module):
                                  name=name)
         n, k = infos[key].shape
         scale = F.builtin.splat_const(tensor_type('float32', ((n + 127) // 128, (k + 127) // 128)), 1.0)
-        return F.math.block_scaled_matmul(value, weights[key], scale, weight_block_n=128, weight_block_k=128,
+        return scaled_projection(value, weights[key], scale, weight_block_n=128, weight_block_k=128,
                                           weight_encoding=encoding, output_data_type=output_dtype, name=name)
 
     def linear_attention(self, value, state, layer_id, weights, infos, name, state_out=None):
@@ -106,11 +108,11 @@ class _Qwen35DenseGraph(Module):
         key = rms_norm(key, weights['self_attn.k_norm.weight'], c.epsilon,
                        name=name + '_k_norm', zero_bias=key_bias)
         if not importer.mtp_kv_sync:
-            query = F.nn.rope(query, cosine, sine, rotary_dim=c.rotary_dim, name=name + '_q_rope')
-        key = F.nn.rope(key, cosine, sine, rotary_dim=c.rotary_dim, name=name + '_k_rope')
+            query = apply_rotary(query, cosine, sine, rotary_dim=c.rotary_dim, name=name + '_q_rope')
+        key = apply_rotary(key, cosine, sine, rotary_dim=c.rotary_dim, name=name + '_k_rope')
         if not importer.mtp_kv_sync:
-            packed_q = F.tensors.pack(query, 8, axis=-1)
-        packed_k, packed_v = (F.tensors.pack(x, 8, axis=-1) for x in (key, val))
+            packed_q = vectorize_storage(query, 8, axis=-1)
+        packed_k, packed_v = (vectorize_storage(x, 8, axis=-1) for x in (key, val))
         no_advance = F.builtin.scalar_const(tensor_type('bool', ()), False)
         layout = ('seq', 'head', 'dim')
         state = F.nn.update_paged_attention_kv_cache(packed_k, state, layer_id, no_advance, cache_kind='key',
@@ -121,7 +123,7 @@ class _Qwen35DenseGraph(Module):
             return key, state
         attended = F.nn.paged_attention(packed_q, state, layer_id, scale=c.head_dim**-0.5, layout=layout,
                                         hidden_size=c.query_size)
-        gated = F.math.mul(F.tensors.unpack(attended, axis=-1), F.math.sigmoid(gate))
+        gated = F.math.mul(scalar_storage(attended, axis=-1), F.math.sigmoid(gate))
         gated = F.tensors.reshape(gated, (leading, c.query_size))
         output = self.project(gated, weights, infos, 'self_attn.o_proj.weight', name=name + '_attention_output')
         return output, state
@@ -175,7 +177,7 @@ class _Qwen35DenseGraph(Module):
         if infos[gate_key].quant_type is not None and infos[up_key].quant_type is not None:
             scale = F.builtin.splat_const(
                 tensor_type('float32', ((c.intermediate_size + 127) // 128, (c.hidden_size + 127) // 128)), 1.0)
-            mlp = F.nn.matmul_glu(normalized, weights[gate_key], weights[up_key], scale, scale,
+            mlp = scaled_gate_up(normalized, weights[gate_key], weights[up_key], scale, scale,
                                   activation='silu', weight_block_n=128, weight_block_k=128,
                                   gate_weight_encoding=infos[gate_key].quant_type,
                                   up_weight_encoding=infos[up_key].quant_type, name=name + '_mlp_gate_up')
@@ -324,7 +326,7 @@ class _Qwen35DenseGraph(Module):
         h_type = (tensor_type('bfloat16', (tokens, c.hidden_size)) if lanes == 1 else
                   tensor_type(VectorType(DType.BFLOAT16, (lanes,)), (tokens, c.hidden_size // lanes)))
         h_input = self.input('hidden_input', h_type, id='hidden_input')
-        h_value = h_input if lanes == 1 else F.tensors.unpack(h_input, axis=-1)
+        h_value = h_input if lanes == 1 else scalar_storage(h_input, axis=-1)
         e_norm = rms_norm(hidden, self.weight_at(mtp_prefix + 'enorm.weight', (c.hidden_size,)),
                           c.epsilon, name='mtp_enorm')
         h_norm = rms_norm(h_value, self.weight_at(mtp_prefix + 'hnorm.weight', (c.hidden_size,)),

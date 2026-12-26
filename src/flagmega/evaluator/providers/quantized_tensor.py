@@ -17,6 +17,9 @@ class QuantizedValue:
 
     data: object
     type: QuantizedTensorType
+    packed: object = None
+    scales: object = None
+    attrs: object = None
 
     @property
     def device(self):
@@ -141,3 +144,30 @@ def _block_fp8(torch, blocks, bits):
     scale = blocks.abs().amax(dim=-1, keepdim=True) / limit
     units = (blocks / _nonzero(torch, scale)).clamp(-limit, limit)
     return units.to(torch.float8_e4m3fn).float() * scale
+
+
+def bind_preencoded(torch, codes, scales, result_type, attrs, *, tensor_scale=None):
+    width = attrs["logical_width"]
+    native = attrs.get("native_encoding")
+    if native is not None:
+        from flagmega.ir.formats.quantized import decode_native_rows
+
+        rows = codes.reshape(-1, codes.shape[-1])
+        decoded = decode_native_rows(rows, native, logical_k=width).reshape(*codes.shape[:-1], width)
+    elif result_type.encoding.name == "nvfp4":
+        from flagmega.ir.formats.nvfp4 import decode_operands
+        from flagmega.ir.formats.weight_storage import NVFP4_GLOBAL_SCALE
+
+        rows = codes.reshape(-1, codes.shape[-1])
+        decoded = decode_operands(rows, scales.reshape(-1, scales.shape[-1]))
+        decoded = decoded.reshape(*codes.shape[:-1], width)
+        decoded = decoded * (NVFP4_GLOBAL_SCALE if tensor_scale is None else tensor_scale.float())
+    else:
+        block_n, block_k = attrs["scale_block"]
+        if codes.dtype == torch.uint8:
+            codes = codes.view(torch.int8)
+        scale = scales.float().repeat_interleave(block_n, dim=-2).repeat_interleave(block_k, dim=-1)
+        decoded = codes.float() * scale[..., :codes.shape[-2], :width]
+        if "dequant_dtype" in attrs:
+            decoded = decoded.to(getattr(torch, attrs["dequant_dtype"])).float()
+    return QuantizedValue(decoded * attrs.get("global_scale", 1.0), result_type, codes, scales, attrs)

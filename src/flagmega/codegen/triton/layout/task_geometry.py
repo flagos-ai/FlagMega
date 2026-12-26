@@ -72,21 +72,6 @@ def _plan_amd_block_fp8_wmma(self, request):
     return (tiles, params["compute_num_warps"]), "wmma_tiles"
 
 
-def _plan_amd_routed_wmma(self, request):
-    from flagmega.ir import DistributedType, local_tensor_type
-    from flagmega.ir.ops.nn.moe.group_routes import group_layout
-
-    params = request.params
-    bank = request.input_types[2]
-    bank = local_tensor_type(bank) if isinstance(bank, DistributedType) else bank
-    experts, rows = bank.shape[0].fixed_value, bank.shape[1].fixed_value
-    result_type = request.result_type
-    value = local_tensor_type(result_type) if isinstance(result_type, DistributedType) else result_type
-    tiles = group_layout(value.shape[0].fixed_value, experts, request.semantic_attrs["group_rows"])[3]
-    tasks = tiles * (rows // params["tile_n"] if self.family == "routed_bank_gate_up" else params["column_splits"])
-    return (tasks, params["compute_num_warps"]), "wmma_tiles"
-
-
 def _plan_dsa_prefill_rows(self, request):
     from flagmega.ir import DistributedType, local_tensor_type
 
@@ -189,35 +174,6 @@ def _plan_greedy_sample(self, request):
             return None
         owner_ctas, _, partials_warps, _ = phased
         geometry, kind = (owner_ctas, partials_warps), "greedy_sample"
-    return geometry, kind
-
-
-def _plan_rms_norm_rope(self, request):
-    result_type = request.result_type
-    params = request.params
-
-    from flagmega.ir.ops.nn.attention.rms_norm_rope import scalar_tensor
-
-    shape = scalar_tensor(result_type).shape
-    if shape[0].value != 1 or not shape[1].is_fixed:
-        return None
-    heads = shape[1].fixed_value
-    geometry, kind = (min(heads, params.get("vector_cores", heads)), params["num_warps"]), "rms_norm_rope"
-    return geometry, kind
-
-
-def _plan_dsa_split_kv(self, request):
-    semantic_attrs = request.semantic_attrs
-    input_types = request.input_types
-    topology = request.topology
-    params = request.params
-
-    from flagmega.codegen.triton.catalogs.attention.dsa_paged_attention import dsa_decode_geometry
-
-    split = dsa_decode_geometry(semantic_attrs, input_types, params, topology)
-    if split is None:
-        return None
-    geometry, kind = (split.combine_grid, params["num_warps"]), "gqa_split_kv"
     return geometry, kind
 
 

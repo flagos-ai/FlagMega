@@ -14,6 +14,7 @@ from flagmega.ir.bufferization.contracts import expert_pack_layer_encodings as e
 from flagmega.ir.bufferization.memory_pool import (
     I64_MAX,
     NVFP4_PACK_SCHEMA,
+    STAGE_SLOT_BYTES,
     NVFP4ExpertLayout,
 )
 
@@ -27,11 +28,12 @@ def validate_expert_bank_tables(manifest, layer_desc, expert_offsets):
         if (layer_desc, expert_offsets) != expected:
             raise ArtifactError("ModelOpt expert descriptors or tier offsets differ from the verified layout.")
         return
-    from flagmega.ir.ops.nn.moe.routed_experts import BLOCK_BYTES, ENCODING_IDS, STAGE_SLOT_BYTES
+    encoding_ids = {"IQ3_S": 21, "IQ4_XS": 23, "Q6_K": 14}
+    block_bytes = {"IQ3_S": 110, "IQ4_XS": 136, "Q6_K": 210}
 
     try:
         _validate_expert_bank_tables(manifest, layer_desc, expert_offsets,
-                                     BLOCK_BYTES, ENCODING_IDS, STAGE_SLOT_BYTES)
+                                     block_bytes, encoding_ids, STAGE_SLOT_BYTES)
     except (KeyError, IndexError, TypeError, ValueError, struct.error) as error:
         raise ArtifactError(f"Malformed expert bank layout: {error}") from error
 

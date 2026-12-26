@@ -90,16 +90,10 @@ def portable_attention_preferences() -> Mapping[str, tuple[str, ...]]:
 
     return {
         "rotary_embedding": ("tir.rotary_embedding.decode",),
-        "rope": ("tir.rope.decode",),
         "update_paged_attention_kv_cache": (
             "tir.update_paged_attention_kv_cache.decode",
         ),
         # decode_t16 stays first: it is the measured best at short context,
         # which is what batch-one decode serves. The rest are ordered so a
         # target that filters out earlier entries still lands on a legal tile.
-        "update_paged_attention_kv_cache_pair": ("tir.update_paged_attention_kv_cache_pair.decode",),
-        "qsa_indexer": ("tir.qsa_indexer.decode",),
-        "dsa_indexer": ("tir.dsa_indexer.decode",),
-        "dsa_paged_attention": ("tir.dsa_paged_attention.decode",),
-        "qkv_rope_with_cache": ("tir.qkv_rope_with_cache.decode",),
     }

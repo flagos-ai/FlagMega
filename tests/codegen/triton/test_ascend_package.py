@@ -272,29 +272,6 @@ def test_ascend_qsa_ranking_matches_reference(tmp_path):
     _run_ascend_package(tmp_path, graph, (query, *fields, norm), reference)
 
 
-@pytest.mark.gpu
-@pytest.mark.parametrize("op", ["nn.sparse_experts_gate_up", "nn.sparse_experts_down"])
-def test_ascend_dense_sparse_experts(tmp_path, op):
-    import torch
-
-    from flagmega import ir
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-    from tests.codegen.triton.kernels.sparse_experts.helpers import stage_module
-
-    graph = stage_module(ir.get_definition(op), tokens=1, dtype="float32", hidden=64, intermediate=32)
-    generator = torch.Generator().manual_seed(1793)
-    values = {}
-    for name in graph.function_map[graph.entry].parameters:
-        tensor = graph.node_map[name].type
-        shape = tuple(dim.fixed_value for dim in tensor.shape)
-        if name == "router_expert_ids":
-            values[name] = torch.arange(3, dtype=torch.int32).reshape(shape)
-        elif name.endswith("_scale"):
-            values[name] = torch.full(shape, 0.5)
-        else:
-            values[name] = torch.randn(shape, generator=generator) / 8
-    expected = TorchEvaluator(DictWeightResolver({})).run(graph, values)
-    _run_ascend_package(tmp_path, graph, tuple(values.values()), expected, placement=ir.Placement((1,), "b", "b"))
 
 
 @pytest.mark.gpu

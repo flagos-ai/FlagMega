@@ -16,7 +16,7 @@ def vector_lane_count(dtype: DataType) -> int:
 def unpack_dim_to_scalar(value, value_type: TensorType, dim_axis: int):
     if not isinstance(value_type.dtype, VectorType):
         return value
-    from flagmega.ir.ops.tensors.unpack import unpack_physical
+    from flagmega.ir.types.vector_storage import unpack_physical
 
     return unpack_physical(
         value,
@@ -29,7 +29,7 @@ def unpack_dim_to_scalar(value, value_type: TensorType, dim_axis: int):
 def pack_dim_from_scalar(value, dtype: DataType, dim_axis: int):
     if not isinstance(dtype, VectorType):
         return value
-    from flagmega.ir.ops.tensors.pack import pack_physical
+    from flagmega.ir.types.vector_storage import pack_physical
 
     return pack_physical(
         value,

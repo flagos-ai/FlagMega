@@ -58,7 +58,7 @@ def _find_native_vector_dependencies(module, native_vector_ops, node_map, native
         )
         or (
             node.metadata.get("vectorized_from") is not None
-            and node.op in {"tensors.unpack", "tensors.bitcast"}
+            and node.op in {"tensors.repack", "tensors.bitcast"}
         )
     ]
     # Retained result/layout boundaries (e.g. Concat of a native result and
@@ -129,10 +129,9 @@ def _find_specialized_vector_boundaries(module, node_map):
                     or value.metadata.get("vectorization_role") == "compute" or value.op not in {
                         "distributed.sharded_view",
                         "tensors.bitcast",
-                        "tensors.pack",
+                        "tensors.repack",
                         "tensors.pad",
                         "tensors.slice_to_shape",
-                        "tensors.unpack",
                     } or input_id in specialized_vector_inputs):
                 continue
             specialized_vector_inputs.add(input_id)

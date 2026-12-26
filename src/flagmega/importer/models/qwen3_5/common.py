@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from flagmega.errors import ImporterError
+from flagmega.importer.blocks.ffn import scaled_gate_up, scaled_projection
 from flagmega.importer.core.checkpoint import Checkpoint, TensorInfo, checkpoint_from_path
 from flagmega.importer.core.ragged import DEFAULT_RAGGED_BATCH, RaggedBatch
 from flagmega.importer.core.source import attach_import_source_locations
@@ -17,7 +18,6 @@ from flagmega.ir import (
     DType,
     IRBuilder,
     IRModule,
-    get_definition,
     tensor_type,
     verify_module,
 )
@@ -245,7 +245,7 @@ class Qwen35Layer0Importer:
             id="post_attention_norm",
             attrs={"epsilon": config.epsilon, "weight_bias": 1.0},
         )
-        intermediate_type = tensor_type(DType.BFLOAT16, [tokens, config.intermediate_size])
+        tensor_type(DType.BFLOAT16, [tokens, config.intermediate_size])
         gate_weight = weight("mlp.gate_proj.weight", (config.intermediate_size, config.hidden_size),
                              expected_dtype=(DType.FLOAT8_E4M3FN, DType.BFLOAT16, DType.UINT8))
         gate_scale = weight(
@@ -262,24 +262,18 @@ class Qwen35Layer0Importer:
                        config.weight_block_n), _ceil_div(config.hidden_size, config.weight_block_k)),
             expected_dtype=(DType.BFLOAT16, DType.FLOAT32),
         )
-        gated_mlp = builder.call(
-            "nn.matmul_glu",
-            [mlp_input, gate_weight, up_weight, gate_scale, up_scale],
-            intermediate_type,
-            id="mlp_gate_up",
-            attrs=get_definition("nn.matmul_glu").ir_attrs(get_definition("nn.matmul_glu").normalize_attrs({
-                "activation":
-                "silu",
-                "weight_block_n":
-                config.weight_block_n,
-                "weight_block_k":
-                config.weight_block_k,
+        from flagmega.ir.functional import construction_scope
+
+        with construction_scope(builder):
+            gated_mlp = scaled_gate_up(
+                mlp_input, gate_weight, up_weight, gate_scale, up_scale,
+                weight_block_n=config.weight_block_n, weight_block_k=config.weight_block_k,
                 **encoding_attrs(
                     gate_weight_encoding=f"{self.layer_prefix}mlp.gate_proj.weight",
                     up_weight_encoding=f"{self.layer_prefix}mlp.up_proj.weight",
                 ),
-            })),
-        )
+                name="mlp_gate_up",
+            )
         down_weight = weight("mlp.down_proj.weight", (config.hidden_size, config.intermediate_size),
                              expected_dtype=(DType.FLOAT8_E4M3FN, DType.BFLOAT16, DType.UINT8))
         down_scale = weight(
@@ -288,16 +282,12 @@ class Qwen35Layer0Importer:
                        config.weight_block_n), _ceil_div(config.intermediate_size, config.weight_block_k)),
             expected_dtype=(DType.BFLOAT16, DType.FLOAT32),
         )
-        mlp_output = builder.call(
-            "math.block_scaled_matmul",
-            [gated_mlp, down_weight, down_scale],
-            hidden_type,
-            id="mlp_down",
-            attrs={
-                "weight_block_n": config.weight_block_n, "weight_block_k": config.weight_block_k,
-                **encoding_attrs(weight_encoding=f"{self.layer_prefix}mlp.down_proj.weight")
-            },
-        )
+        with construction_scope(builder):
+            mlp_output = scaled_projection(
+                gated_mlp, down_weight, down_scale,
+                weight_block_n=config.weight_block_n, weight_block_k=config.weight_block_k,
+                **encoding_attrs(weight_encoding=f"{self.layer_prefix}mlp.down_proj.weight"), name="mlp_down",
+            )
         output = builder.call("math.add", [after_gdn, mlp_output], hidden_type, id="output")
         builder.function("main", [input_ids, state], [output, updated_state])
         return verify_module(

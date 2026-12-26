@@ -142,17 +142,6 @@ class NvidiaSm120Target(ConfiguredTarget):
         if self.fp32_residual_fusions:
             registry.add("FormDsaAttention", self.graph_rewrite("form-dsa-attention"))
 
-    def form_dsa_attention(self, module):
-        from flagmega.passes.graph.attention.form_dsa_attention import form_dsa_attention_blocks
-
-        return form_dsa_attention_blocks(module, batched_query=True) if self.fp32_residual_fusions else module
-
-    def prepare_tir_lowering(self, module):
-        if module.metadata.get("sm120_nvfp4_overlap_gather"):
-            from flagmega.passes.graph.moe.plan_expert_gather import schedule_expert_gather
-
-            module = schedule_expert_gather(module)
-        return module
 
     def prepare_pre_vectorize(self, module):
         module = replace(module, nodes=tuple(

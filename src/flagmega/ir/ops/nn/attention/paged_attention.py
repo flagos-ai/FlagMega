@@ -17,6 +17,7 @@ from flagmega.ir.ops.core import (
     attribute_parameter,
     input_parameter,
     op_definition,
+    variadic_input_parameter,
 )
 from flagmega.ir.ops.nn.attention.attention_layout import normalize_attention_layout
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type, paged_attention_state_config_from_type
@@ -42,6 +43,7 @@ class PagedAttention(OpDefinition):
         is_tensor() & has_rank(0) & has_dtype(DType.INT32),
         parameter_kind=ParameterKind.ATTRIBUTE,
     )
+    indices = variadic_input_parameter(is_tensor() & has_rank(2) & has_dtype(DType.INT32))
     scale = attribute_parameter()
     layout = attribute_parameter()
     hidden_size = attribute_parameter()
@@ -69,6 +71,10 @@ class PagedAttention(OpDefinition):
     def _infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object], *, singleton_split=False) -> IRType:
         query_type = cls.q.type_of(inputs)
         query = tensor_of(query_type)
+        if len(inputs) > 4 or len(inputs) == 4 and tensor_of(inputs[3].type).shape[0] != query.shape[
+            tuple(attrs["layout"]).index("seq")
+        ]:
+            raise IRSchemaError("PagedAttention accepts one sparse index row per query token.")
         scalar = query.dtype.elem_type if isinstance(query.dtype, VectorType) else query.dtype
         if attrs.get("probability_rounding", "normalized") == "online_bf16" and scalar != DType.BFLOAT16:
             raise IRSchemaError("PagedAttention online BF16 probabilities require BF16 queries.")

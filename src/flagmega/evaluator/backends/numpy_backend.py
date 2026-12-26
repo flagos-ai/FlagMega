@@ -142,7 +142,7 @@ class NumpyMaterializationContext:
     def pack(self, value, outer_rank, lanes, axes, old_lanes=()):
         from collections import defaultdict
 
-        from flagmega.ir.ops.tensors.pack import normalize_axes
+        from flagmega.ir.types.vector_storage import normalize_axes
 
         normalized = normalize_axes(axes, outer_rank)
         by_axis = defaultdict(list)

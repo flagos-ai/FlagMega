@@ -69,17 +69,15 @@ def register_builtin_providers(registry: EvaluateProviderRegistry) -> None:
         attention,
         elementwise,
         embedding,
-        matmul,
-        moe,
+        moe_primitives,
         norm,
-        quantized,
         recurrent,
         sampling,
     )
 
     for module in (
         builtin, distributed, math, shapes, tensors, tir,
-        attention, elementwise, embedding, matmul, moe, norm, quantized, recurrent, sampling,
+        attention, elementwise, embedding, moe_primitives, norm, recurrent, sampling,
     ):
         for op_name, handler in module.HANDLERS.items():
             registry.register(_FunctionProvider(op_name, handler))

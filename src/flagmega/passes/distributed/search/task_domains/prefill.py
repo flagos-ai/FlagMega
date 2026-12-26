@@ -8,7 +8,6 @@ from math import prod
 from flagmega.ir import DType, IRModule, RefType, TensorType, logical_type
 from flagmega.ir.formats.quantized import supports_batched_q6_k
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
-from flagmega.ir.ops.math.block_scaled_matmul import is_batched_hc8_projection
 from flagmega.ir.schemas.execution_mesh import node_execution_mesh, with_execution_mesh
 from flagmega.ir.schemas.states.gdn import is_ragged_gdn_type, is_singleton_ragged_gdn
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
@@ -78,7 +77,7 @@ def _prefill_task_domain(node, module, *, verify=False):
         if not shape or shape[0].is_fixed or not is_bounded_rows(shape[0], min_rows=1 if verify else 2):
             return False
         return shape[0].maximum is not None and all(dim.is_fixed for dim in shape[1:])
-    return is_batched_hc8_projection(node, module)
+    return False
 
 
 def _is_head_parallel_prefill_task(node, module: IRModule, head_tasks: bool) -> bool:

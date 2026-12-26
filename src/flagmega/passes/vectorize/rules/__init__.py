@@ -4,20 +4,14 @@
 
 from flagmega.passes.vectorize.rules.base import VectorizeCandidate, VectorizeRule, VectorizeRuleRegistry
 from flagmega.passes.vectorize.rules.binary import VectorizeBinary
-from flagmega.passes.vectorize.rules.matmul import VectorizeMatMul
 from flagmega.passes.vectorize.rules.policy import FttVectorizationPolicy
-from flagmega.passes.vectorize.rules.propagation import propagation_rules
-from flagmega.passes.vectorize.rules.qkv_rope_with_cache import VectorizeQKVRoPEWithCache
 from flagmega.passes.vectorize.rules.unary import VectorizeUnary
 
 __all__ = [
-    "FttVectorizationPolicy",
-    "VectorizeBinary",
-    "VectorizeCandidate",
-    "VectorizeMatMul",
-    "VectorizeQKVRoPEWithCache",
-    "VectorizeRule",
-    "VectorizeRuleRegistry",
-    "VectorizeUnary",
-    "propagation_rules",
+    'FttVectorizationPolicy',
+    'VectorizeBinary',
+    'VectorizeCandidate',
+    'VectorizeRule',
+    'VectorizeRuleRegistry',
+    'VectorizeUnary',
 ]

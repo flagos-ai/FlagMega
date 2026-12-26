@@ -17,13 +17,10 @@ from flagmega.codegen.triton.layout.lowering_launch import _apply_task_mapping_c
 from flagmega.codegen.triton.layout.lowering_resources import (
     _materialize_direct_implementation_resources as _materialize_direct_implementation_resources,
 )
-from flagmega.codegen.triton.layout.lowering_views import _is_zero_copy_pack as _is_zero_copy_pack
 from flagmega.codegen.triton.layout.lowering_views import _is_zero_copy_reshape as _is_zero_copy_reshape
-from flagmega.codegen.triton.layout.lowering_views import _is_zero_copy_unpack as _is_zero_copy_unpack
 from flagmega.codegen.triton.layout.lowering_views import _lower_structural_node as _lower_structural_node
 from flagmega.codegen.triton.layout.single_owner import COREX_ELEMENTWISE_IR_OPS
 from flagmega.codegen.triton.programs.verify_projections import fuse_projections
-from flagmega.codegen.triton.renderers.moe.sparse_common import COREX_EXPERT_OPS, COREX_ROUTE_OPS
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, Node, Placement, kernel_dispatch_of
 from flagmega.ir.schemas.entry_abi import redirect_entry_abi
@@ -31,20 +28,19 @@ from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_executio
 from flagmega.ir.types.distributed_type import placement_from_data
 
 _VECTORIZABLE_SEMANTIC_OPS = frozenset({
-    "math.add",
-    "math.matmul",
-    "math.mul",
-    "math.vectorized_matmul",
-    "math.div",
-    "math.sigmoid",
-    "math.signed_root_sigmoid",
-    "math.scale",
-    "math.packed_dense_matmul",
-    "math.silu",
-    "math.vectorized_binary",
-    "math.vectorized_unary",
-    "nn.rms_norm",
-    "tensors.cast"})
+    'math.add',
+    'math.matmul',
+    'math.mul',
+    'math.div',
+    'math.sigmoid',
+    'math.signed_root_sigmoid',
+    'math.scale',
+    'math.silu',
+    'math.vectorized_binary',
+    'math.vectorized_unary',
+    'nn.rms_norm',
+    'tensors.cast',
+})
 
 
 def _apply_corex_task_launch(module, node, target, placement_data, parameters, launch_metadata):
@@ -53,29 +49,23 @@ def _apply_corex_task_launch(module, node, target, placement_data, parameters, l
         and placement_data is not None
         and placement_from_data(placement_data) == Placement((1,), "x", "b")
     )
-    corex_expert = node.op in (COREX_EXPERT_OPS | COREX_ROUTE_OPS) and "task_mapping" in parameters
     corex_projection = (
         getattr(target, "single_cta_diagnostic", False)
         and (node.op, parameters.get("variant")) in {
-            ("math.vectorized_matmul", "gemv"),
+            ("math.matmul", "gemv"),
         }
         and "task_mapping" in parameters
     )
     corex_hc = node.op == "math.reduce_sum" and parameters.get("corex_hc_tiles") is True
     corex_gdn = (node.op == "nn.gdn_convolution"
                  and parameters.get("corex_gdn_tiles") is True)
-    corex_dsa = node.op == "nn.dsa_paged_attention" and parameters.get("corex_decode_heads") is True
     corex_tensor = (node.op in ("tensors.broadcast_to", "tensors.concat", "tensors.slice")
                     and parameters.get("corex_tensor_tiles") is True)
     corex_elementwise = (node.op in COREX_ELEMENTWISE_IR_OPS
                          and parameters.get("corex_elementwise_tiles") is True)
-    corex_staged_routing = (
-        node.op == "nn.staged_routing" and parameters.get("corex_staged_routing_tiles") is True
-    )
     if not (
-        corex_expert or corex_projection or corex_hc
-        or corex_gdn or corex_dsa or corex_tensor or corex_elementwise
-        or corex_staged_routing
+        corex_projection or corex_hc
+        or corex_gdn or corex_tensor or corex_elementwise
     ):
         return
     mesh = effective_execution_mesh(module, node)

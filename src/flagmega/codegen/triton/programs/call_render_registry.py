@@ -9,27 +9,14 @@ from flagmega.codegen.triton.families.elementwise import (
 )
 from flagmega.codegen.triton.families.embedding import _embedding_call
 from flagmega.codegen.triton.families.layout import gather_rows_call
-from flagmega.codegen.triton.families.moe_route import group_routes_call
 from flagmega.codegen.triton.families.reduce import reduce_sum_call, softmax_call, top_k_call
 from flagmega.codegen.triton.renderers.attention.attention import (
     _cache_update_call,
-    _dsa_indexer_call,
-    _dsa_paged_attention_call,
-    _gqa_decode_attn_call,
     _ordinary_paged_attention_call,
     _paged_attention_combine_call,
-    _paged_attention_gated_combine_call,
     _paged_attention_partial_call,
-    _qkv_rope_with_cache_call,
-    _qsa_indexer_call,
-    _rms_norm_rope_call,
-    _rope_call,
     _rotary_embedding_call,
 )
-from flagmega.codegen.triton.renderers.attention.attention import (
-    _encode_qkv_rope_with_cache as _encode_qkv_rope_with_cache,
-)
-from flagmega.codegen.triton.renderers.attention.mla import mla_projection_call
 from flagmega.codegen.triton.renderers.attention.ragged import (
     ragged_kv_update_call,
     ragged_paged_attention_call,
@@ -129,48 +116,12 @@ from flagmega.codegen.triton.renderers.distributed.boxing import (
 from flagmega.codegen.triton.renderers.distributed.boxing import (
     _physical_component_owner as _physical_component_owner,
 )
-from flagmega.codegen.triton.renderers.matmul.interleaved_projection import interleaved_projection_call
-from flagmega.codegen.triton.renderers.matmul.matmul import (
-    _dense_matmul_call,
-    _dense_matmul_glu_call,
-)
+from flagmega.codegen.triton.renderers.matmul.matmul import _dense_matmul_call
 from flagmega.codegen.triton.renderers.matmul.matmul import (
     _k_major_n8_k16_k_contiguity as _k_major_n8_k16_k_contiguity,
 )
-from flagmega.codegen.triton.renderers.matmul.partitioned_linear import partitioned_linear_call
-from flagmega.codegen.triton.renderers.moe import (
-    fp32_router_logits_call,
-    routed_bank_down_call,
-    routed_bank_gate_up_call,
-    routing_call,
-    sparse_experts_down_call,
-    sparse_experts_gate_up_call,
-    sparse_experts_routes_call,
-)
-from flagmega.codegen.triton.renderers.moe.native_routed_experts import routed_experts_call
-from flagmega.codegen.triton.renderers.moe.quantized_decode import _quantized_moe_decode_call
 from flagmega.codegen.triton.renderers.norm.l2_normalization import l2_normalization_call
 from flagmega.codegen.triton.renderers.norm.norm import _rms_norm_call
-from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
-    _block_fp8_call,
-    _gated_block_fp8_call,
-    _matmul_glu_call,
-)
-from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
-    _iq4_projection_alignment as _iq4_projection_alignment,
-)
-from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
-    _iq4_schedule_context as _iq4_schedule_context,
-)
-from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
-    _scaled_accumulation_mode as _scaled_accumulation_mode,
-)
-from flagmega.codegen.triton.renderers.quantized.block_fp8.partitioned_linear import (
-    partitioned_block_scaled_linear_call,
-)
-from flagmega.codegen.triton.renderers.quantized.block_fp8.swiglu import (
-    swiglu_block_scaled_matmul_call,
-)
 from flagmega.codegen.triton.renderers.recurrent import (
     _gdn_convolution_call,
 )
@@ -189,33 +140,18 @@ from flagmega.errors import CodegenError
 
 _FAMILY_ENCODERS.update({
     "l2_normalization": l2_normalization_call,
-    "pack": vector_relayout_call,
     "concat": concat_call,
     "broadcast_to": broadcast_to_call,
     "softmax": softmax_call,
     "reduce_sum": reduce_sum_call,
-    "fp32_router_logits": fp32_router_logits_call,
-    "routed_bank_gate_up": routed_bank_gate_up_call,
-    "routed_bank_down": routed_bank_down_call,
-    "routed_experts": routed_experts_call,
     "top_k": top_k_call,
-    "staged_routing": lambda raw: group_routes_call(raw) if raw["variant"] == "group_routes" else routing_call(raw),
-    "sparse_experts_gate_up": sparse_experts_gate_up_call,
-    "sparse_experts_down": sparse_experts_down_call,
-    "partitioned_sparse_experts_down": sparse_experts_down_call,
-    "sparse_experts_dispatch": sparse_experts_routes_call,
-    "sparse_experts_weighted_sum": sparse_experts_routes_call,
-    "unpack": vector_relayout_call,
+    "repack": vector_relayout_call,
     "pad": tensor_transform_call,
     "permute": tensor_transform_call,
     "slice": tensor_transform_call,
     "gather": gather_call,
     "embedding": _embedding_call,
     "rms_norm": _rms_norm_call,
-    "block_fp8": _block_fp8_call,
-    "gated_block_fp8": _gated_block_fp8_call,
-    "swiglu_block_scaled_matmul": swiglu_block_scaled_matmul_call,
-    "interleaved_projection": interleaved_projection_call,
     "distributed_boxing": _boxing_call,
     "rotary_positions": rotary_positions_call,
     "ragged_kv_update": ragged_kv_update_call,
@@ -225,28 +161,13 @@ _FAMILY_ENCODERS.update({
     "gdn_convolution": _gdn_convolution_call,
     "gated_delta_net": gated_delta_net_call,
     "depthwise_state_convolution": depthwise_state_convolution_call,
-    "matmul_glu": _matmul_glu_call,
-    "quantized_moe_decode": _quantized_moe_decode_call,
     "elementwise": _elementwise_call,
     "dense_matmul": _dense_matmul_call,
-    "dense_matmul_glu": _dense_matmul_glu_call,
-    "qkv_rope_with_cache": _qkv_rope_with_cache_call,
     "rotary_embedding": _rotary_embedding_call,
-    "rope": _rope_call,
     "update_paged_attention_kv_cache": _cache_update_call,
-    "update_paged_attention_kv_cache_pair": _cache_update_call,
-    "gqa_decode_attn": _gqa_decode_attn_call,
     "paged_attention_split": _ordinary_paged_attention_call,
     "paged_attention_partial": _paged_attention_partial_call,
     "paged_attention_combine": _paged_attention_combine_call,
-    "paged_attention_gated_combine": _paged_attention_gated_combine_call,
-    "qsa_indexer": _qsa_indexer_call,
-    "dsa_indexer": _dsa_indexer_call,
-    "dsa_paged_attention": _dsa_paged_attention_call,
-    "rms_norm_rope": _rms_norm_rope_call,
-    "mla_projection": mla_projection_call,
-    "partitioned_linear": partitioned_linear_call,
-    "partitioned_block_scaled_linear": partitioned_block_scaled_linear_call,
     "greedy_sample": _greedy_sample_call,
 })
 
@@ -266,9 +187,6 @@ def prepare_kernel_calls(
     for ordinal, raw in enumerate(raw_calls):
         call = call_metadata(raw, function_name, ordinal)
         family = call["family"]
-        if family.startswith("routed_experts_"):
-            from flagmega.codegen.triton.renderers.moe.routed import register
-            register()
         encoder = _FAMILY_ENCODERS.get(family)
         if encoder is None:
             raise CodegenError(f"TIR call {call['call']!r} has no renderer for {family}/{call['variant']}.")

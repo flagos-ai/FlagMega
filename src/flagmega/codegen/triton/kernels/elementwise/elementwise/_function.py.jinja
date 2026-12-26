@@ -55,6 +55,10 @@ tl.store(
     lhs_value * rhs_value,
 {% elif call.variant == "div" %}
     {% if platform | default("") == "ascend" %}lhs_value.to(tl.float32) / rhs_value.to(tl.float32){% else %}tl.div_rn(lhs_value.to(tl.float32), rhs_value.to(tl.float32)){% endif %},
+{% elif call.variant == "clamp" %}
+    tl.minimum(tl.maximum(lhs_value, {{ call.minimum }}), {{ call.maximum }}),
+{% elif call.variant == "scale" %}
+    lhs_value.to(tl.float32) * {{ call.scale }},
 {% elif call.variant == "sigmoid" %}
     tl.sigmoid(lhs_value.to(tl.float32)),
 {% elif call.variant == "signed_root_sigmoid" %}

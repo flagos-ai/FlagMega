@@ -16,31 +16,8 @@ from flagmega.passes.distributed.providers.core import _tensor_bytes as _tensor_
 from flagmega.passes.distributed.providers.elementwise import BinaryCandidateProvider as BinaryCandidateProvider
 from flagmega.passes.distributed.providers.elementwise import BroadcastCandidateProvider as BroadcastCandidateProvider
 from flagmega.passes.distributed.providers.matmul import MatMulCandidateProvider as MatMulCandidateProvider
-from flagmega.passes.distributed.providers.matmul import MatMulGluCandidateProvider as MatMulGluCandidateProvider
 from flagmega.passes.distributed.providers.matmul import (
     _is_scale_group_aligned_reduction as _is_scale_group_aligned_reduction,
-)
-from flagmega.passes.distributed.providers.moe import (
-    GatedBlockScaledMatMulCandidateProvider as GatedBlockScaledMatMulCandidateProvider,
-)
-from flagmega.passes.distributed.providers.moe import (
-    PartitionedSparseExpertsDownCandidateProvider as PartitionedSparseExpertsDownCandidateProvider,
-)
-from flagmega.passes.distributed.providers.moe import RoutedBankDownCandidateProvider as RoutedBankDownCandidateProvider
-from flagmega.passes.distributed.providers.moe import (
-    RoutedBankGateUpCandidateProvider as RoutedBankGateUpCandidateProvider,
-)
-from flagmega.passes.distributed.providers.moe import (
-    SparseExpertsCombineCandidateProvider as SparseExpertsCombineCandidateProvider,
-)
-from flagmega.passes.distributed.providers.moe import (
-    SparseExpertsDispatchCandidateProvider as SparseExpertsDispatchCandidateProvider,
-)
-from flagmega.passes.distributed.providers.moe import (
-    SparseExpertsDownCandidateProvider as SparseExpertsDownCandidateProvider,
-)
-from flagmega.passes.distributed.providers.moe import (
-    SparseExpertsGateUpCandidateProvider as SparseExpertsGateUpCandidateProvider,
 )
 from flagmega.passes.distributed.providers.recurrent import (
     GdnConvolutionCandidateProvider as GdnConvolutionCandidateProvider,
@@ -60,5 +37,4 @@ __all__ = [
     "GdnConvolutionCandidateProvider",
     "GdnRecurrentCandidateProvider",
     "MatMulCandidateProvider",
-    "MatMulGluCandidateProvider",
 ]

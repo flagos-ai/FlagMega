@@ -17,12 +17,12 @@ from flagmega.codegen.triton.layout.single_owner import (
 from flagmega.codegen.triton.renderers.common import _active_prefix_size, _tensor_type
 from flagmega.errors import CodegenError, IRSchemaError
 from flagmega.ir import SBP, DistributedType, Node, get_definition
-from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.ir.ops.tensors.slice import Slice
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, ExecutionMeshKind, effective_execution_mesh
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.types.axis import normalize_axis
 from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.vector_storage import normalize_axes
 
 # Transform families whose C++ body is one strided loop over result elements (tensor_transform).
 TASK_LOOP_FAMILIES = frozenset({"slice", "pad", "concat", "broadcast_to"})
@@ -31,13 +31,21 @@ TASK_TILE = 4096
 
 class TensorTransformCandidateProvider:
     op_names = frozenset({
-        "tensors.pad", "tensors.slice", "tensors.slice_to_shape", "tensors.pack", "tensors.unpack", "tensors.concat",
-        "tensors.broadcast_to", "tensors.gather", "tensors.permute",
+        "tensors.repack",
+        'tensors.pad',
+        'tensors.slice',
+        'tensors.slice_to_shape',
+        'tensors.concat',
+        'tensors.broadcast_to',
+        'tensors.gather',
+        'tensors.permute',
     })
 
     def propose(self, node, context):
         from flagmega.codegen.triton.candidates.core import TritonCandidateProposal, propose_ragged
 
+        if node.op == "tensors.repack" and not {"lanes", "axis", "axes"}.intersection(node.attrs):
+            return None
         family = "slice" if node.op in {"tensors.slice", "tensors.slice_to_shape"} else node.op.removeprefix("tensors.")
         if family == "gather":
             source, indices = (tensor_of(context.module.node_map[value].type) for value in node.inputs)
@@ -304,7 +312,7 @@ def vector_relayout_call(raw):
     actual_type = definition.infer_type((Node("source", "builtin.var", (), source_type), ), attrs)
     if actual_type != result_type:
         raise CodegenError("Pack/Unpack call ABI disagrees with its inferred vector/layout contract.")
-    packing = raw["semantic_op"] == "tensors.pack"
+    packing = "lanes" in attrs
     input_lanes = tuple(input_abi["scalar_lane_shape"])
     output_lanes = tuple(output_abi["scalar_lane_shape"])
     lane_count = len(attrs["lanes"]) if packing else len(input_lanes)

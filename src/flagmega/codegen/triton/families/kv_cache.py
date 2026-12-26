@@ -23,35 +23,9 @@ from flagmega.codegen.triton.renderers.distributed.boxing import (
 )
 from flagmega.codegen.triton.synthesizer import TemplateRecipe, native_call_recipe
 from flagmega.errors import CodegenError
-from flagmega.ir import Candidate, Node
 
 if TYPE_CHECKING:
-    from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
-
-
-class QKVRoPEWithCacheSemanticTIRCandidateProvider:
-    """Preserve the fused operator until target microkernel selection."""
-
-    op_names = frozenset({"nn.qkv_rope_with_cache",
-})
-
-    def propose(
-        self,
-        node: Node,
-        context: TritonCandidateContext | None,
-    ) -> TritonCandidateProposal | None:
-        from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
-
-        del context
-        if node.op not in self.op_names:
-            return None
-        candidate = Candidate(f"semantic.{node.op}", {}, {})
-        return TritonCandidateProposal(
-            (candidate,), candidate.id, selection_kind="semantic_tir"
-        )
-
-
-__all__ = ["QKVRoPEWithCacheSemanticTIRCandidateProvider"]
+    pass
 
 
 def _cache_update_call(raw) -> dict[str, object]:
@@ -181,10 +155,6 @@ _BASE = "kernels/attention"
 
 def template_recipes() -> dict[str, TemplateRecipe]:
     return {
-        f"{_BASE}/qkv_rope_with_cache/decode.py.jinja": TemplateRecipe(
-            "families/templates/qkv_rope_cache.py.jinja", {},
-            header="qkv_rope_with_cache/decode platform=generic", requires_calls=True,
-        ),
         f"{_BASE}/update_paged_attention_kv_cache/platforms/nvidia/sm120/verify_kv.py.jinja": native_call_recipe(
             "update_paged_attention_kv_cache", "verify_kv", "nvidia.sm120.verify_state", "_verify_kv",
             prefix="arguments", header="update_paged_attention_kv_cache/verify_kv platform=nvidia architecture=sm120",

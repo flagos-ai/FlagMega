@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from flagmega.evaluator.providers.math import evaluate_pack_int8_projection_weight
 from flagmega.evaluator.providers.nn.quantized import (
     evaluate_pack_int8_weight,
@@ -12,16 +14,15 @@ from flagmega.evaluator.providers.nn.quantized import (
     evaluate_pack_q6_k_weight,
     evaluate_requantize_block_scaled_fp8,
 )
-from flagmega.evaluator.providers.quantized_tensor import QuantizedValue, reference_quantize
+from flagmega.evaluator.providers.quantized_tensor import QuantizedValue, bind_preencoded, reference_quantize
+from flagmega.ir.formats.weight_storage import swap_nibbles, unswizzle_block_scale
 from flagmega.ir.ops.tensors.broadcast_to import _input_physical_shape
-from flagmega.ir.ops.tensors.pack import _pack_axes
-from flagmega.ir.ops.tensors.transform_weight_storage import swap_nibbles, unswizzle_block_scale
-from flagmega.ir.ops.tensors.unpack import _unpack_axes
 from flagmega.ir.types import DType, VectorType
 from flagmega.ir.types.axis import normalize_axis
 from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.types.tensor_geometry import pack_physical as pack_physical
 from flagmega.ir.types.tensor_geometry import unpack_physical as unpack_physical
+from flagmega.ir.types.vector_storage import _pack_axes, _unpack_axes
 
 
 def evaluate_bitcast(cls, node, arguments, context):
@@ -81,7 +82,7 @@ _WEIGHT_TRANSFORMS = {
 }
 
 
-def evaluate_transform_weight_storage(cls, node, arguments, context):
+def evaluate_weight_storage_recipe(cls, node, arguments, context):
     transform = node.attrs["transform"]
     if transform == "swap_nibbles":
         return swap_nibbles(arguments[0])
@@ -111,8 +112,8 @@ def evaluate_gather(cls, node, arguments, context):
 
 
 def evaluate_pack(cls, node, arguments, context):
-    value = cls.value.read(arguments)
-    input_type = tensor_of(context.types[cls.value.read(node.inputs)])
+    value = arguments[0]
+    input_type = tensor_of(context.types[node.inputs[0]])
     lanes = tuple(int(item) for item in node.attrs["lanes"])
     axes = _pack_axes(node.attrs, len(lanes), input_type.rank)
     old_lanes = input_type.dtype.lanes if isinstance(input_type.dtype, VectorType) else ()
@@ -189,14 +190,19 @@ def evaluate_top_k(cls, node, arguments, context):
 
 
 def evaluate_unpack(cls, node, arguments, context):
-    value = cls.value.read(arguments)
-    input_type = tensor_of(context.types[cls.value.read(node.inputs)])
+    value = arguments[0]
+    input_type = tensor_of(context.types[node.inputs[0]])
     assert isinstance(input_type.dtype, VectorType)
     axes = _unpack_axes(node.attrs, input_type)
     return unpack_physical(value, input_type.rank, input_type.dtype.lanes, axes)
 
 
 def evaluate_quantize(cls, node, arguments, context):
+    if "logical_width" in node.attrs:
+        return bind_preencoded(
+            context.torch, arguments[0], arguments[1] if len(arguments) >= 2 else None, node.type, node.attrs,
+            tensor_scale=arguments[2] if len(arguments) == 3 else None,
+        )
     return reference_quantize(context.torch, arguments[0], node.type)
 
 
@@ -205,9 +211,19 @@ def evaluate_dequantize(cls, node, arguments, context):
 
 
 def evaluate_repack(cls, node, arguments, context):
+    if "transform" in node.attrs:
+        return evaluate_weight_storage_recipe(cls, node, arguments, context)
+    if "dtype" in node.attrs:
+        from flagmega.ir.ops.tensors.bitcast import Bitcast
+
+        return evaluate_bitcast(Bitcast, node, arguments, context)
+    if "lanes" in node.attrs:
+        return evaluate_pack(cls, node, arguments, context)
+    if "axes" in node.attrs or "axis" in node.attrs:
+        return evaluate_unpack(cls, node, arguments, context)
     value = arguments[0]
     if isinstance(value, QuantizedValue):
-        return QuantizedValue(value.data, node.type)
+        return replace(value, type=node.type)
     if node.type.layout.storage.kind == "col_major" and value.ndim >= 2:
         order = tuple(reversed(range(node.type.rank))) + tuple(range(node.type.rank, value.ndim))
         inverse = tuple(order.index(i) for i in range(value.ndim))
@@ -223,14 +239,11 @@ HANDLERS = {
     "tensors.broadcast_to": evaluate_broadcast_to,
     "tensors.cast": evaluate_cast,
     "tensors.concat": evaluate_concat,
-    "tensors.transform_weight_storage": evaluate_transform_weight_storage,
     "tensors.gather": evaluate_gather,
-    "tensors.pack": evaluate_pack,
     "tensors.pad": evaluate_pad,
     "tensors.permute": evaluate_permute,
     "tensors.reshape": evaluate_reshape,
     "tensors.slice": evaluate_slice,
     "tensors.slice_to_shape": evaluate_slice_to_shape,
     "tensors.top_k": evaluate_top_k,
-    "tensors.unpack": evaluate_unpack,
 }

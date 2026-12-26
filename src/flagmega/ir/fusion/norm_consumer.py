@@ -25,10 +25,7 @@ _TRANSPARENT_ADAPTERS = frozenset({
     "distributed.boxing",
     "distributed.sharded_view",
 })
-_SUPPORTED_CONSUMERS = frozenset({
-    "nn.dense_matmul_glu",
-    "nn.packed_dense_matmul_glu",
-})
+_SUPPORTED_CONSUMERS = frozenset(set())
 
 
 def find_norm_consumer_matches(module: IRModule) -> dict[str, NormConsumerMatch]:

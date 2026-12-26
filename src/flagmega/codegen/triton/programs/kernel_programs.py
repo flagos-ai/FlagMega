@@ -325,9 +325,6 @@ from flagmega.codegen.triton.programs.projection.kernel_launch_geometry import (
     _incoming_completion as _incoming_completion,
 )
 from flagmega.codegen.triton.programs.projection.kernel_launch_geometry import (
-    _task_owner_partition as _task_owner_partition,
-)
-from flagmega.codegen.triton.programs.projection.kernel_launch_geometry import (
     greedy_sample_chunk as greedy_sample_chunk,
 )
 from flagmega.codegen.triton.programs.projection.kernel_launch_geometry import (
@@ -339,14 +336,8 @@ from flagmega.codegen.triton.programs.projection.kernel_launch_geometry import (
 from flagmega.codegen.triton.programs.projection.kernel_launch_geometry import (
     iq4_v2_geometry_supported as iq4_v2_geometry_supported,
 )
-from flagmega.codegen.triton.programs.projection.kernel_launch_geometry import (
-    native_gemv_task_geometry as native_gemv_task_geometry,
-)
 from flagmega.codegen.triton.programs.projection.kernel_program_partition import (
     _describe_program_partition as _describe_program_partition,
-)
-from flagmega.codegen.triton.programs.projection.program_phases import (
-    _expand_phased_programs as _expand_phased_programs,
 )
 from flagmega.codegen.triton.programs.projection.program_phases import (
     _reuse_screened_candidates as _reuse_screened_candidates,

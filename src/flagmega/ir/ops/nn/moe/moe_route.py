@@ -6,7 +6,13 @@ import math
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import TupleType, tensor_type
-from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
+from flagmega.ir.ops.core import (
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    variadic_input_parameter,
+)
 from flagmega.ir.ops.tensors.quantize import dense_tensor
 from flagmega.ir.types import DType
 
@@ -14,9 +20,11 @@ from flagmega.ir.types import DType
 @op_definition("nn.moe_route", namespace="nn", functional_name="moe_route")
 class MoeRoute(OpDefinition):
     logits = input_parameter(dense_tensor)
+    correction_bias = variadic_input_parameter(dense_tensor)
     topk = attribute_parameter()
     group_count = attribute_parameter(default=1)
     topk_group = attribute_parameter(default=None)
+    group_score = attribute_parameter(default="max")
     score_fn = attribute_parameter(default="softmax")
     normalize = attribute_parameter(default=True)
     weight_scale = attribute_parameter(default=1.0)
@@ -30,6 +38,8 @@ class MoeRoute(OpDefinition):
             raise IRSchemaError("Router topk and group sizes must be positive with topk_group <= group_count.")
         if attrs["score_fn"] not in {"softmax", "sigmoid", "identity"} or type(attrs["normalize"]) is not bool:
             raise IRSchemaError("Invalid router scoring or normalization contract.")
+        if attrs["group_score"] not in {"max", "top2_sum"}:
+            raise IRSchemaError("Router group_score must be max or top2_sum.")
         scale = attrs["weight_scale"]
         if type(scale) not in (int, float) or not math.isfinite(scale):
             raise IRSchemaError("Router weight_scale must be finite.")
@@ -42,6 +52,14 @@ class MoeRoute(OpDefinition):
             raise IRSchemaError("MoE routing expects floating-point logits [tokens, experts].")
         experts = logits.shape[-1]
         groups = attrs["group_count"]
+        if len(inputs) > 2:
+            raise IRSchemaError("MoE routing accepts one correction bias.")
+        if len(inputs) == 2:
+            bias = inputs[1].type
+            if bias.shape not in {(experts,), (logits.shape[0], experts)} or bias.dtype not in {
+                DType.FLOAT32, DType.FLOAT16, DType.BFLOAT16,
+            }:
+                raise IRSchemaError("Router correction bias must match the expert axis.")
         if not experts.is_fixed or experts.fixed_value % groups:
             raise IRSchemaError("The fixed expert count must divide evenly into routing groups.")
         if attrs["topk"] > experts.fixed_value // groups * attrs["topk_group"]:

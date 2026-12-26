@@ -119,8 +119,7 @@ def _propagate(module, requirements):
                     # by the buffer planner.  Propagate the stricter alignment
                     # across them so a vectorized view cannot alias a scalar
                     # allocation with an under-aligned base address.
-                    "tensors.pack",
-                    "tensors.unpack",
+                    "tensors.repack",
                     "tensors.permute",
                     "tensors.reshape",
                     "tensors.bitcast",

@@ -30,7 +30,7 @@ def apply_qwen3_vllm_profile(module):
     required = {"decode_layer_input_norm", "decode_layer_after_attention", "decode_layer_output",
                 "decode_layer_mlp_gate_up", "decode_layer_query_norm", "decode_layer_key_norm"}
     if (not required.issubset(original) or original["decode_layer_input_norm"].op != "nn.rms_norm"
-            or original["decode_layer_mlp_gate_up"].op != "nn.dense_matmul_glu"):
+            or original["decode_layer_mlp_gate_up"].op != "math.mul"):
         raise IRSchemaError("Unexpected decode-layer topology for the pinned vLLM numerical contract")
     hidden_id = decode.parameters[0]
     hidden_type = original[hidden_id].type
@@ -106,21 +106,10 @@ def _rewrite_qwen3_numerics(
         result = replace(source, inputs=tuple(arguments), type=TupleType(fields))
     elif source.op == "nn.rms_norm":
         result = norm(source, inputs, wide_output=source.id in {"decode_layer_query_norm", "decode_layer_key_norm"})
-    elif source.op == "nn.rope":
-        value, cosine, sine = inputs
-        tables = tuple(cast(cast(table, DType.BFLOAT16, source.id + f".table_{index}.bf16"),
-                            DType.FLOAT32, source.id + f".table_{index}.f32")
-                       for index, table in enumerate((cosine, sine)))
-        rotated = emit("nn.rope", source.id + ".wide", (value, *tables))
-        result = cast(rotated, DType.BFLOAT16, source.id)
-    elif source.op == "nn.dense_matmul_glu":
-        value, gate_weight, up_weight = inputs
-        gate = emit("math.matmul", source.id + ".gate", (value, gate_weight), {"transpose_b": True})
-        up = emit("math.matmul", source.id + ".up", (value, up_weight), {"transpose_b": True})
-        activation = emit("math.silu", source.id + ".silu", (cast(gate, DType.FLOAT32, source.id + ".gate_wide"),))
-        product = emit(
-            "math.mul", source.id + ".product", (activation, cast(up, DType.FLOAT32, source.id + ".up_wide"))
-        )
+    elif source.id == "decode_layer_mlp_gate_up":
+        wide_up = cast(inputs[1], DType.FLOAT32, source.id + ".up_wide")
+        activation = cast(inputs[0], DType.FLOAT32, source.id + ".activation_wide")
+        product = emit("math.mul", source.id + ".product", (activation, wide_up))
         result = cast(product, DType.BFLOAT16, source.id)
     elif source.id == "decode_layer_after_attention":
         # The residual is materialized at the attention boundary. The

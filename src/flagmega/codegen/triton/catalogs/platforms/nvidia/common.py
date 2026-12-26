@@ -23,17 +23,6 @@ def _ordinary_decode_implementations():
         TritonImplementation("tir.update_paged_attention_kv_cache.decode_local",
                             "update_paged_attention_kv_cache", "decode_local", {"elements_per_program": 128},
                             {"mode": "decode", "single_owner_ordinary": True}, facts={"internal_grid_barriers": 0}),
-        TritonImplementation("tir.update_paged_attention_kv_cache_pair.decode_local",
-                            "update_paged_attention_kv_cache_pair", "decode_local", {"elements_per_program": 128},
-                            {"mode": "decode", "single_owner_ordinary": True}, facts={"internal_grid_barriers": 0}),
-        *(TritonImplementation(f"tir.{family}.decode_local", family, "decode_local",
-                               {"elements_per_program": 128}, {"mode": "decode", "single_owner_ordinary": True},
-                               facts={"internal_grid_barriers": 0})
-          for family in ("qkv_rope_with_cache",)),
-        TritonImplementation("tir.qsa_indexer.decode_phased", "qsa_indexer", "decode_phased",
-                            {"groups_per_tile": 2, "score_tasks": 64, "compute_num_warps": 8},
-                            {"mode": "decode", "single_owner_ordinary": True},
-                            requires=("ptx",), facts={"internal_grid_barriers": 0, "phased_qsa": True}),
     )
 
 

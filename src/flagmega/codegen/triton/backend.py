@@ -12,6 +12,9 @@ from flagmega.abi.programs.contracts import PROGRAM_SOURCE_KIND, program_source_
 from flagmega.codegen.artifact_sections import program_source_sections, verify_program_source_sections
 from flagmega.codegen.backend_options import validate_builtin_options
 from flagmega.codegen.package_diagnostics import dump_schedules
+from flagmega.codegen.triton.candidates.platforms.nvidia.decode import sm120_selection_policy
+from flagmega.codegen.triton.catalogs.platforms.nvidia.sm90 import _sm90_implementation_model
+from flagmega.codegen.triton.catalogs.platforms.nvidia.sm120 import sm120_catalog
 from flagmega.codegen.triton.layout.platforms.nvidia.readonly_layout import validate_layout_section
 from flagmega.codegen.triton.renderer import render_triton_package
 from flagmega.contracts.codegen import ArtifactSectionSpec, CodegenRenderRequest
@@ -118,9 +121,6 @@ class TritonCodegenBackend:
 @cache
 def builtin_tir_backend_services():
     """Compose the TIR policies used by the built-in target families."""
-    from flagmega.codegen.triton.candidates.platforms.nvidia.decode import (
-        sm120_selection_policy,
-    )
     from flagmega.codegen.triton.candidates.workspaces import attach_workspace_requirements
     from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
     from flagmega.codegen.triton.catalogs.platforms.amd.gfx1151 import gfx1151_catalog
@@ -130,8 +130,6 @@ def builtin_tir_backend_services():
     from flagmega.codegen.triton.catalogs.platforms.hexagon.common import hexagon_implementation_model
     from flagmega.codegen.triton.catalogs.platforms.iluvatar.bi_v150 import iluvatar_triton_implementation_model
     from flagmega.codegen.triton.catalogs.platforms.nvidia.common import _ordinary_portable_model
-    from flagmega.codegen.triton.catalogs.platforms.nvidia.sm90 import _sm90_implementation_model
-    from flagmega.codegen.triton.catalogs.platforms.nvidia.sm120 import sm120_catalog
     from flagmega.codegen.triton.catalogs.platforms.spacemit.k3 import K3BufferPlanningSelection, bootstrap_catalog
     from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
         ascend_inline_f16_projection_geometry,

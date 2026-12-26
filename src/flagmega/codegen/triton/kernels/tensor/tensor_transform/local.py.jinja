@@ -1,4 +1,4 @@
-{% set families = ("pack", "unpack", "pad", "permute", "slice") %}
+{% set families = ("repack", "pad", "permute", "slice") %}
 {% set selected = render_calls | default(()) | selectattr("family", "in", families)
    | selectattr("variant", "equalto", "local") | list %}
 {% set used_families = selected | map(attribute="family") | unique | list %}

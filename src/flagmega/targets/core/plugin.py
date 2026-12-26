@@ -191,42 +191,6 @@ class ConfiguredTarget(BaseTargetPlugin):
 
         return self.form_dsa_attention(module)
 
-    def prepare_before_hoist(self, module):
-        from flagmega.targets.core.graph_policies import fuse_routed_expert_banks
-
-        return self.pack_sibling_projections(fuse_routed_expert_banks(module, self))
-
-    def pack_sibling_projections(self, module):
-        return module
-
-    def form_dsa_attention(self, module):
-        return module
-
-    def graph_rewrite(self, name):
-        from flagmega.passes.graph.matmul.form_dense_linear import form_dense_linear
-        from flagmega.passes.graph.matmul.form_interleaved_projection import form_interleaved_projection
-        from flagmega.targets.core.graph_policies import fuse_routed_expert_banks
-
-        transforms = {
-            "form-dsa-attention": self.form_dsa_attention,
-            "form-interleaved-projection": lambda value: form_interleaved_projection(value, allow_q8_fp32=True),
-            "form-dense-linear": form_dense_linear,
-            "fuse-routed-expert-banks": lambda value: fuse_routed_expert_banks(value, self),
-        }
-        return transforms[name]
-
-    def prepare_pre_tir_proposal(self, module):
-        from flagmega.passes.graph.moe.form_router_staged_topk import form_router_staged_topk
-
-        catalog = self.implementation_catalog()
-        if module.metadata.get("router_topk_fusion", True) and catalog is not None:
-            shapes = {
-                (impl.parameters["elements_per_program"], impl.parameters["router_k"])
-                for impl in catalog.find("staged_routing", indexing="local", fused_projection=True)
-            }
-            if shapes:
-                return form_router_staged_topk(module, shapes)
-        return module
 
     def prepare_constant_cse(self, module):
         return module
@@ -317,6 +281,7 @@ class ConfiguredTarget(BaseTargetPlugin):
 
     def plan_execution_programs(self, module, kernels):
         from flagmega.targets.core.execution_programs import plan_execution_programs
+
 
         return plan_execution_programs(module, self, kernels)
 

@@ -145,22 +145,6 @@ class TritonImplementation:
         from flagmega.codegen.triton.candidates.attention.attention_primitives import attention_prefill_work
         return attention_prefill_work(node, module, corex=self.variant == "bi_v150_prefill")
 
-    def matches_whole_head_domain(self, node, module) -> bool:
-        if self.facts.get("whole_head_cta") is not True:
-            return False
-        if self.family == "dsa_paged_attention" and node.op in (
-            "nn.dsa_paged_attention",
-            "nn.dsa_paged_attention_gated",
-        ):
-            from flagmega.codegen.triton.catalogs.attention.dsa_paged_attention import dsa_decode_extents
-
-            return dsa_decode_extents(node.attrs, tuple(module.node_map[arg].type for arg in node.inputs)) is not None
-        if self.family == "rms_norm_rope" and node.op == "nn.rms_norm_rope":
-            from flagmega.ir.ops.nn.attention.rms_norm_rope import scalar_tensor
-
-            shape = scalar_tensor(node.type).shape
-            return shape[0].value == 1 and all(dim.is_fixed for dim in shape)
-        return False
 
     def plan_task_launch(
         self,

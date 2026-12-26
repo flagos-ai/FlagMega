@@ -9,9 +9,6 @@ is intentionally independent of a GPU vendor or architecture generation.
 from __future__ import annotations
 
 from flagmega.passes.vectorize.rules.binary import VectorizeBinary
-from flagmega.passes.vectorize.rules.matmul import VectorizeMatMul
-from flagmega.passes.vectorize.rules.propagation import propagation_rules
-from flagmega.passes.vectorize.rules.qkv_rope_with_cache import VectorizeQKVRoPEWithCache
 from flagmega.passes.vectorize.rules.unary import VectorizeUnary
 from flagmega.rules.vectorize import VectorizeRuleRegistry
 
@@ -39,11 +36,6 @@ class FttVectorizationPolicy:
                 f"(lane_bytes={self.lane_bytes},max_axes={self.max_axes})")
 
     def register_rules(self, registry: VectorizeRuleRegistry) -> None:
-        registry.add(VectorizeMatMul(
-            lane_bytes=self.lane_bytes,
-            max_axes=self.max_axes,
-        ))
-        registry.add(VectorizeQKVRoPEWithCache())
         registry.add(VectorizeBinary(
             lane_bytes=self.lane_bytes,
             max_axes=self.max_axes,
@@ -54,8 +46,7 @@ class FttVectorizationPolicy:
         ))
 
     def register_propagation_rules(self, registry: VectorizeRuleRegistry) -> None:
-        for rule in propagation_rules():
-            registry.add_propagation(rule)
+        return None
 
 
 __all__ = ["FttVectorizationPolicy"]

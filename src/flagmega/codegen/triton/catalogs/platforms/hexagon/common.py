@@ -83,7 +83,6 @@ def hexagon_implementation_model(capability):
         family: tuple(candidate for candidate in candidates if candidate in supported)
         for family, candidates in model.preferences.items()
     }
-    preferences["routed_experts"] = ("tir.routed_experts.hvx",)
     dense = preferences["dense_matmul"]
     scalar = dense.index("tir.dense_matmul.gemv")
     preferences["dense_matmul"] = (*dense[:scalar], "tir.dense_matmul.gemv_tn32", *dense[scalar:])

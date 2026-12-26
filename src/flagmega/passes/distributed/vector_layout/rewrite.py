@@ -106,7 +106,7 @@ def _rewrite_vectorized_nodes(
             continue
         if (
             node.metadata.get("vectorized_from") is not None
-            and node.op in {"tensors.unpack", "tensors.bitcast"}
+            and node.op in {"tensors.repack", "tensors.bitcast"}
         ):
             # These are explicit scalar/vector representation boundaries in
             # the selected expression. Reconstructing the producer semantic
@@ -154,10 +154,10 @@ def _rewrite_partition_adapter(node, compute_roots, internal, node_map, prepared
     # coordinate contract through each removed Pack; Unpack inference
     # scales every split unit, retaining the collective/view itself.
     source_id = node.inputs[0] if len(node.inputs) == 1 else None
-    while source_id in internal and node_map[source_id].op == "tensors.pack":
+    while source_id in internal and node_map[source_id].op == "tensors.repack" and "lanes" in node_map[source_id].attrs:
         pack = node_map[source_id]
         axes = pack.attrs.get("axes", (pack.attrs.get("axis", -1), ))
-        target_type = get_definition("tensors.unpack").infer_type((prepared, ), {"axes": axes})
+        target_type = get_definition("tensors.repack").infer_type((prepared, ), {"axes": axes})
         source_id = pack.inputs[0]
         actual = prepared_input(compute_roots.get(source_id, source_id))
         definition = get_definition(node.op)
@@ -192,14 +192,14 @@ def _rewrite_partition_adapter(node, compute_roots, internal, node_map, prepared
                 source_tensor.rank - len(target_tensor.dtype.lanes),
                 source_tensor.rank,
             ))
-            pack_definition = get_definition("tensors.pack")
+            pack_definition = get_definition("tensors.repack")
             packed = pack_definition.prepare(
                 (source,), {"axes": axes, "lanes": target_tensor.dtype.lanes}
             )
             pack_id = f"{prepared.id}.semantic_input.pack"
             pack = Node(
                 pack_id,
-                "tensors.pack",
+                "tensors.repack",
                 (source.id,),
                 packed.result_type,
                 packed.effect,
@@ -250,12 +250,12 @@ def _rewrite_unmarked_vector_node(large_model, node, compute_roots, nodes, prepa
                     actual_tensor.rank - len(actual_tensor.dtype.lanes),
                     actual_tensor.rank,
                 ))
-            definition = get_definition("tensors.unpack")
+            definition = get_definition("tensors.repack")
             unpacked = definition.prepare((actual,), {"axes": axes})
             boundary_id = f"{node.id}.semantic_input{input_index}.unpack"
             boundary = Node(
                 boundary_id,
-                "tensors.unpack",
+                "tensors.repack",
                 (actual.id,),
                 unpacked.result_type,
                 unpacked.effect,

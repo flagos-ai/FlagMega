@@ -10,7 +10,6 @@ from flagmega.abi.package.distribution import dense_matmul_distribution_contract
 from flagmega.abi.package.vectorization import (
     vectorization_contract,
 )
-from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.synthesizer import TemplateRecipe
 from flagmega.contracts.dense_projection import _supports_local_rows as _supports_local_rows
 from flagmega.contracts.dense_projection import (
@@ -44,9 +43,7 @@ def _projection_norm_match(context, node):
 
 
 class DenseMatmulCandidateProvider:
-    op_names = frozenset({
-        "math.matmul", "math.packed_dense_matmul", "math.vectorized_matmul",
-})
+    op_names = frozenset({'math.matmul'})
 
     def propose(
         self,
@@ -114,24 +111,10 @@ class DenseMatmulCandidateProvider:
         compact = _propose_contiguous_matmul(node, context, vector_contract, distribution_contract)
         if compact is not None:
             return compact
-        if node.op == "math.vectorized_matmul":
-            # Survivors of the offline N-major weight pack lower through the
-            # reviewed logical GEMV path; their attrs own the output lanes.
-            return self._propose_logical(
-                node, context, vector_contract, distribution_contract
-            )
-        if node.op in {"math.packed_dense_matmul"}:
-            return self._propose_packed(
-                node, context, vector_contract, distribution_contract
-            )
         return self._propose_logical(
             node, context, vector_contract, distribution_contract
         )
 
-    def _propose_packed(self, *args, **kwargs):
-        from flagmega.codegen.triton.candidates.matmul.dense_packed import _propose_packed
-
-        return _propose_packed(*args, **kwargs)
 
     def _propose_logical(self, *args, **kwargs):
         from flagmega.codegen.triton.candidates.matmul.dense_logical import _propose_logical
@@ -158,69 +141,22 @@ def _propose_contiguous_matmul(node, context, vector_contract, distribution_cont
     return None
 
 
-def packed_mma_prefetch_implementations():
-    """Keep K32 MMA accumulation while batching global operand fetches."""
-    return (
-        TritonImplementation(
-            "tir.dense_matmul.packed_k_major_mma_prefetch",
-            "dense_matmul",
-            "packed_k_major_mma_prefetch",
-            {"block_k": 32, "tile_n": 16, "compute_num_warps": 8, "prefetch_elements": 16384, "prefetch_max_k": 2048},
-            {
-                "supports_local_row_loop": True,
-                "input_kind": "packed",
-                "epilogue": "none",
-                "vectorization_kind": "output_axis",
-                "distribution_kind": "canonical",
-                "packed_layout": "k_major_n8_k16",
-                "required_input_dtype": "bfloat16",
-                "required_output_dtype": "bfloat16",
-                "required_weight_dtype": "bfloat16",
-                "requires_unpartitioned_reduction": True,
-                "supports_masked_tiles": True,
-            },
-            requires=("mma_v3",),
-            facts={"portable_triton": False, "ordered_mma_accumulation": True},
-        ),
-    )
-
-
-def ordered_mma_glu_implementations():
-    """Fuse two ordered projections while retaining their BF16 stores."""
-    return tuple(TritonImplementation(
-        "tir.dense_matmul_glu.ordered_mma_" + kind, "dense_matmul_glu", "ordered_mma",
-        {"block_k": 128, "tile_n": 16, "compute_num_warps": 8, "accumulation_splits": 1},
-        {"input_kind": kind, "fusion": "none", **({"packed_layout": "k_major_n8_k16"} if kind == "packed" else {})},
-        requires=("mma_v3",), facts={"ordered_mma_accumulation": True},
-    ) for kind in ("logical", "packed"))
-
-
 _DENSE = "kernels/matmul/dense_matmul"
-_GLU = "kernels/matmul/dense_matmul_glu"
 _GEMV = "families/templates/gemv.py.jinja"
 
 
 def template_recipes() -> dict[str, TemplateRecipe]:
-    recipes = {
-        f"{directory}/_local_accumulate.py.jinja": TemplateRecipe(
-            _GEMV, {"gemv_helper_only": True, "paired_weights": paired},
-        )
-        for directory, paired in ((_DENSE, False), (_GLU, True))
-    }
+    recipes = {f"{_DENSE}/_local_accumulate.py.jinja": TemplateRecipe(_GEMV, {"gemv_helper_only": True})}
     for variant in ("gemv", "packed_k_major_gemv", "split_k_gemv",
                     "split_k_n_packed_k_major_gemv", "split_k_packed_k_major_gemv"):
         neutral_label = variant in {"split_k_gemv", "split_k_packed_k_major_gemv"}
         label = "(platform-neutral)" if neutral_label else "platform=generic"
         recipes[f"{_DENSE}/{variant}.py.jinja"] = TemplateRecipe(
-            _GEMV, {"gemv_variant": variant, "gemv_label": label, "paired_weights": False},
-        )
-    for variant in ("gemv", "packed_k_major_gemv"):
-        recipes[f"{_GLU}/{variant}.py.jinja"] = TemplateRecipe(
-            _GEMV, {"gemv_variant": variant, "gemv_label": "platform=generic", "paired_weights": True},
+            _GEMV, {"gemv_variant": variant, "gemv_label": label},
         )
     recipes[f"{_DENSE}/platforms/amd/split_k_n_packed_k_major_gemv.py.jinja"] = TemplateRecipe(
         _GEMV, {
-            "gemv_variant": "split_k_n_packed_k_major_gemv", "gemv_label": "platform=amd", "paired_weights": False,
+            "gemv_variant": "split_k_n_packed_k_major_gemv", "gemv_label": "platform=amd",
             # The renderer proves the contiguous run before asserting it in
             # the kernel and plans prefetch only on supported hardware.
             "dense_matmul_weight_k_hint": True, "dense_matmul_weight_prefetch": True,

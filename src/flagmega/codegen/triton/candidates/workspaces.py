@@ -5,17 +5,6 @@
 from dataclasses import replace
 from math import prod
 
-from flagmega.abi.programs.prefill_projection import (
-    HC8_VERIFY_SPLITS,
-    hc8_verify_split_k,
-    q6_k_affine_projection,
-    q6_k_affine_row_bytes,
-)
-from flagmega.abi.programs.routed_experts import (
-    GROUPED_FAMILY,
-    compact_grouped_workspace_shapes,
-    grouped_workspace_shapes,
-)
 from flagmega.ir import (
     Candidate,
     DistributedType,
@@ -23,16 +12,10 @@ from flagmega.ir import (
     IRModule,
     Node,
     TupleType,
-    ceil_div,
     local_tensor_type,
     tensor_type,
 )
-from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout
 from flagmega.ir.ops.nn.sampling.greedy_sample import GreedySample
-from flagmega.ir.schemas.shape_bucket import BINDING_KEY, SPECULATIVE_VERIFY_ROLE
-from flagmega.ir.schemas.states.speculative_verify import MAX_SMALL_T
-from flagmega.ir.types.data_type import VectorType
-from flagmega.ir.types.dim_expr import is_bounded_rows
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
@@ -76,24 +59,8 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
             "lifetime": lifetime,
         })
 
-    if family == GROUPED_FAMILY:
-        for name, (dtype, shape) in _grouped_shapes(module, node).items():
-            workspace(name, dtype, shape)
-
     _reserve_attention_workspaces(family, variant, module, node, topology, candidate, workspace)
 
-    if family == "mhc_pre" and variant in {"cooperative_stream_fma", "cooperative_contiguous_tf32"}:
-        streams = tensor_of(module.node_map[node.inputs[0]].type)
-        hc = streams.shape[1].fixed_value
-        splits = int(node.attrs.get("projection_splits", 1))
-        # Coefficient and square partials are indexed by logical split. The
-        # last hc entries publish pre coefficients for the collapse phase.
-        workspace("projection_partials", DType.FLOAT32,
-                  (streams.shape[0], (hc * (hc + 2) + 1) * splits + hc))
-
-    _reserve_wgmma_workspaces(family, variant, module, node, workspace)
-
-    _reserve_block_scaled_workspaces(family, variant, node, module, workspace, candidate)
 
     if family == "greedy_sample" and variant in ("distributed_argmax", "sm120_two_pass"):
         logits = module.node_map[GreedySample.logits.read(node.inputs)].type
@@ -194,177 +161,3 @@ def _reserve_attention_workspaces(family, variant, module, node, topology, candi
         workspace("partial_max", DType.FLOAT32, stats)
         workspace("partial_sum", DType.FLOAT32, stats)
         workspace("partial_acc", DType.FLOAT32, (*stats, config.head_dim))
-
-    if family == "dsa_paged_attention" and variant == "gqa_split_kv":
-        from flagmega.codegen.triton.catalogs.attention.dsa_paged_attention import (
-            dsa_decode_extents,
-            dsa_decode_geometry,
-        )
-
-        inputs = tuple(module.node_map[value].type for value in node.inputs)
-        geometry = dsa_decode_geometry(node.attrs, inputs, candidate.parameters, topology)
-        extents = dsa_decode_extents(node.attrs, inputs)
-        stats = (extents["num_query_heads"], geometry.num_splits)
-        workspace("partial_max", DType.FLOAT32, stats)
-        workspace("partial_sum", DType.FLOAT32, stats)
-        workspace("partial_acc", DType.FLOAT32, (*stats, extents["head_dim"]))
-
-    if family == "dsa_paged_attention" and variant == "bi_v150_decode_phased":
-        query = tensor_of(module.node_map[node.inputs[0]].type)
-        topk = tensor_of(module.node_map[node.inputs[1]].type)
-        layout = tuple(node.attrs["layout"])
-        heads = query.shape[layout.index("head")].fixed_value
-        lanes = getattr(query.dtype, "lane_count", 1)
-        head_dim = query.shape[layout.index("dim")].fixed_value * lanes
-        topk_width = topk.shape[-1].fixed_value
-        token_tile = int(candidate.parameters["token_tile"])
-        num_tiles = (topk_width + token_tile - 1) // token_tile
-        workspace("scores", DType.FLOAT32, (heads, topk_width))
-        workspace("slot_base", DType.INT64, (topk_width,))
-        workspace("softmax_stats", DType.FLOAT32, (heads, 2))
-        workspace("tile_acc", DType.FLOAT32, (heads, num_tiles, head_dim))
-
-    if family == "dsa_paged_attention" and variant == "sm120_paged_flash":
-        from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
-
-        query = tensor_of(module.node_map[node.inputs[0]].type)
-        config = paged_attention_state_config_from_type(module.node_map[node.inputs[2]].type)
-        max_tokens = query.shape[0].maximum
-        if config.max_sequence_length > 2048 and max_tokens is not None and max_tokens > 1:
-            n_tiles = ceil_div(query.shape[0], 4)
-            workspace("union_blocks", DType.INT32, (n_tiles, 2048))
-            workspace("union_masks", DType.UINT8, (n_tiles, 2048))
-            workspace("union_counts", DType.INT32, (n_tiles,))
-            if not query.shape[0].is_fixed and (splits := candidate.parameters.get("verify_kv_splits")):
-                heads = query.shape[-2].fixed_value
-                lanes = query.dtype.lane_count if isinstance(query.dtype, VectorType) else 1
-                width = query.shape[-1].fixed_value * lanes
-                workspace("verify_kv_partials", DType.FLOAT32, (query.shape[0], splits, heads, width + 2))
-
-
-def _reserve_wgmma_workspaces(family, variant, module, node, workspace):
-    if family == "sparse_experts_gate_up" and variant == "cooperative_wgmma":
-        from flagmega.codegen.triton.renderers.moe.cooperative_geometry import cooperative_gate_geometry
-        from flagmega.ir.ops.core import get_definition
-
-        geometry = cooperative_gate_geometry({
-            parameter.name: module.node_map[node.inputs[index]].type
-            for index, parameter in enumerate(get_definition(node.op).input_parameters)
-        }, node.type)
-        if geometry is None:
-            raise ValueError("Cooperative FP8 expert workspace requires a proven chip owner domain.")
-        workspace("projection_partials", DType.FLOAT32, geometry.partial_shape)
-        workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
-
-    if family == "sparse_experts_gate_up" and variant == "complete_k_wgmma":
-        from flagmega.codegen.triton.renderers.moe.cooperative_geometry import cooperative_gate_geometry
-        from flagmega.ir.ops.core import get_definition
-
-        geometry = cooperative_gate_geometry({
-            parameter.name: module.node_map[node.inputs[index]].type
-            for index, parameter in enumerate(get_definition(node.op).input_parameters)
-        }, node.type)
-        if geometry is None:
-            raise ValueError("Complete-K experts require a proven chip owner domain.")
-        workspace("quantized_activations", DType.FLOAT8_E4M3FN,
-                  (geometry.tokens, geometry.chip_routes, geometry.reduction))
-        workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
-
-    if family == "matmul_glu" and variant == "cooperative_wgmma":
-        from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul_glu_geometry import cooperative_glu_geometry
-        from flagmega.ir.ops.core import get_definition
-
-        geometry = cooperative_glu_geometry({
-            parameter.name: module.node_map[node.inputs[index]].type
-            for index, parameter in enumerate(get_definition(node.op).input_parameters)
-        }, node.type, node.attrs)
-        if geometry is None:
-            raise ValueError("Cooperative FP8 GLU requires matching complete chip owner domains.")
-        workspace("gate_partials", DType.FLOAT32, geometry.partial_shape)
-        workspace("up_partials", DType.FLOAT32, geometry.partial_shape)
-        workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
-
-    if family == "block_fp8" and variant == "cooperative_wgmma":
-        from flagmega.codegen.triton.renderers.quantized.block_fp8.geometry import cooperative_block_geometry
-
-        geometry = cooperative_block_geometry(dict(zip(
-            ("value", "weight", "weight_scale"),
-            (module.node_map[value].type for value in node.inputs), strict=True,
-        )), node.type, node.attrs)
-        if geometry is None:
-            raise ValueError("Cooperative FP8 projection requires a proven complete chip owner domain.")
-        workspace("projection_partials", DType.FLOAT32, geometry.partial_shape)
-        workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
-
-
-def _grouped_shapes(module, node):
-    offsets, ids, hidden = (tensor_of(module.node_map[node.inputs[index]].type) for index in (3, 4, 6))
-    tokens, top_k = ids.shape[0], ids.shape[1].fixed_value
-    layers, experts = (dim.fixed_value for dim in offsets.shape[:2])
-    width, intermediate = hidden.shape[1].fixed_value, node.attrs["intermediate_dim"]
-    binding = module.metadata.get(BINDING_KEY, {})
-    if (binding.get("role") == SPECULATIVE_VERIFY_ROLE and is_bounded_rows(tokens, max_rows=MAX_SMALL_T)
-            and (top_k, experts, width, intermediate) == (8, 256, 2048, 512)):
-        layout = NVFP4ExpertLayout(layers, experts, top_k, width, intermediate, 0)
-        shapes = compact_grouped_workspace_shapes(layout.slot_bytes, tokens.maximum)
-    else:
-        shapes = grouped_workspace_shapes(tokens, top_k, experts, width, intermediate)
-    if node.attrs.get("return_parts") or node.attrs.get("fixed_point"):
-        del shapes["parts"]
-    return shapes
-
-
-def _reserve_block_scaled_workspaces(family, variant, node, module, workspace, candidate):
-    if family == "hc_pre_collapse" and (rows := candidate.parameters.get("hc8_pre_mix_rows")):
-        capacity = tensor_of(module.node_map[node.inputs[0]].type).shape[0].maximum
-        groups = -(-capacity // 8)
-        workspace("mix_norm", DType.FLOAT32, (capacity, 8192))
-        workspace("mix_codes", DType.INT32, (groups * 64, 256))
-        workspace("mix_scales", DType.FLOAT32, (groups * 256, 8))
-        workspace("mix_partials", DType.FLOAT32, (groups * 32, 260))
-        workspace("mix_head", DType.FLOAT32, (capacity, 256))
-        if rows == 256:
-            workspace("mix_gates", DType.FLOAT32, (capacity, 4))
-    if family == "hc_pre_collapse" and candidate.parameters.get("hc8_verify_m8"):
-        workspace("head_q8_codes", DType.INT32, (8, 64))
-        workspace("head_q8_scales", DType.FLOAT32, (8, 8))
-    if family == "block_fp8" and candidate.parameters.get("verify_m8"):
-        k = tensor_of(module.node_map[node.inputs[0]].type).shape[1].fixed_value
-        rows = tensor_of(module.node_map[node.inputs[0]].type).shape[0].maximum
-        capacity = -(-rows // 8) * 8
-        workspace("q8_words", DType.INT32, (capacity, k // 4))
-        workspace("q8_scales", DType.FLOAT32, (capacity, k // 32))
-        workspace("q8_bias", DType.INT32, (capacity, k // 4))
-    elif family == "block_fp8" and variant in ("prefill_mma", "hc8_mma"):
-        activation = tensor_of(module.node_map[node.inputs[0]].type)
-        packed = tensor_of(module.node_map[node.inputs[1]].type)
-        rows, k = activation.shape
-        width = packed.shape[0].fixed_value
-        if variant == "hc8_mma" and hc8_verify_split_k(module.metadata, rows, width, k.fixed_value):
-            workspace("split_partials", DType.FLOAT32, (HC8_VERIFY_SPLITS, 8, width))
-        else:
-            paired = node.attrs.get("paired_swiglu", False)
-            if (variant == "prefill_mma" and node.attrs.get("weight_encoding") == "Q6_K"
-                    and rows.maximum >= 256
-                    and q6_k_affine_projection(width // (2 if paired else 1), k.fixed_value, paired)):
-                workspace("dense_value", DType.UINT8, (rows, q6_k_affine_row_bytes(k.fixed_value)), 16)
-            else:
-                workspace("dense_value", DType.BFLOAT16, (rows, k))
-            workspace("dense_weight", DType.BFLOAT16, (packed.shape[0], k))
-
-    if family == "block_fp8" and node.attrs.get("int8_plane_screen"):
-        n = tensor_of(node.type).shape[-1].fixed_value
-        tile = 8
-        lower = -(-n // tile)
-        workspace("screen_upper", DType.FLOAT32, (n,))
-        workspace("screen_lower", DType.FLOAT32, (lower,))
-        workspace("screen_max", DType.FLOAT32, (-(-lower // 1024),))
-        workspace("screen_threshold", DType.FLOAT32, (1,))
-        workspace("screen_candidates", DType.INT32, (n,))
-        workspace("screen_count", DType.INT32, (1,))
-        if module.metadata.get("sm120_decode_tuning") == "seeded":
-            workspace("screen_final_candidates", DType.INT32, (n,))
-            workspace("screen_final_count", DType.INT32, (1,))
-
-
-__all__ = ["attach_workspace_requirements"]

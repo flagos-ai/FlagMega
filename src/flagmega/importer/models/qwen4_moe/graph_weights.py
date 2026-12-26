@@ -5,14 +5,13 @@
 from __future__ import annotations
 
 from flagmega.errors import ImporterError
+from flagmega.importer.blocks.ffn import expert_mlp, top_k_routes
 from flagmega.importer.models.qwen3_5.decoder import build_moe
 from flagmega.importer.models.qwen4_moe.decoder import (
     INT8_BLOCK_K,
     dense_shared_expert,
     hyper_inject,
     linear,
-    nvfp4_route_apply,
-    nvfp4_route_plan,
     packed_moe,
 )
 from flagmega.importer.models.qwen4_moe.profiles import _HYBRID_BA_GROUP, _HYBRID_BF16_PROJECTIONS, _HYBRID_QKV_GROUP
@@ -63,7 +62,7 @@ class _GraphWeights:
         if encoding == "Q4_0X8":
             source = self.weight(key, value_type, key=key, source=info.source, id="w_" + key.replace(".", "_"),
                                  metadata={"gguf_encoding": "Q4_0"})
-            return F.tensors.transform_weight_storage(
+            return F.tensors.repack(
                 source, transform="q4_0x8", name=f"{key}.q4_0x8", metadata=metadata)
         return self.weight(key, value_type, key=key, source=info.source, id="w_" + key.replace(".", "_"),
                            metadata=metadata)
@@ -79,15 +78,15 @@ class _GraphWeights:
             metadata = {"gguf_encoding": "Q6_K"}
             if group is not None:
                 metadata["rdata_group"] = {**group, "sources_by_position": True}
-            return F.tensors.transform_weight_storage(source, transform="q6_k", name=f"{key}.q6_k", metadata=metadata)
+            return F.tensors.repack(source, transform="q6_k", name=f"{key}.q6_k", metadata=metadata)
         if importer.nvfp4_projection(name, value_type):
-            packed = F.tensors.transform_weight_storage(source, transform="nvfp4")
+            packed = F.tensors.repack(source, transform="nvfp4")
         else:
             head = name == "lm_head.weight"
             rounding = "default"
             if importer.hybrid_q6k_q8:
                 rounding = "ggml_q8_0" if head else "hc8"
-            packed = F.tensors.transform_weight_storage(source, transform="int8", options={
+            packed = F.tensors.repack(source, transform="int8", options={
                 "block_k": 32 if importer.hybrid_q6k_q8 else INT8_BLOCK_K,
                 "scale_dtype": importer.int8_scale_dtype, "rounding": rounding,
                 "bit_planes": self._screen_head_mode if head else False,
@@ -103,46 +102,47 @@ class _GraphWeights:
     def _mlp_weight(key):
         return key.startswith("mlp.")
 
-    def _build_shared_mlp(self, mixed, weights, roots):
-        name = "mlp_layer"
-        params = []
+    def _modelopt_expert_weights(self, layer_prefix):
+        checkpoint = self.importer.checkpoint
+        config = self.config
 
-        def parameter(key, source_type, metadata=None):
-            value = self.input(key, source_type, id=f"{name}_{key.replace('.', '_')}",
-                               metadata={"function_parameter": name, **(metadata or {})})
-            params.append(value)
-            return value
+        def weight(key):
+            info = checkpoint.tensor_info(key)
+            return self.weight(key, info.storage_type, key=key, source=info.source,
+                               id="w_" + key.replace(".", "_"))
 
-        layer = parameter("layer_id", tensor_type("int32", ()))
-        mixed = parameter("mixed", mixed.type)
-        bank = {key: parameter(key, value.type) for key, value in roots.items()}
-        formals = {}
-        for key, weight in weights.items():
-            parts = weight if isinstance(weight, tuple) else (weight,)
-            local = tuple(parameter(
-                f"{key}_{index}" if len(parts) > 1 else key, part.type,
-                {field: part.metadata[field] for field in ("gguf_encoding", "bf16_weight_fp32_gemv")
-                 if field in part.metadata},
-            ) for index, part in enumerate(parts))
-            formals[key] = local if isinstance(weight, tuple) else local[0]
-        result = self._staged_mlp_delta(mixed, formals, bank, layer, prefix=name)
-        self.function(name, params, (result,), attrs={
-            "calling_convention": "device", "noinline": True, "reusable": True,
-            "inline_single_token": True,
-        })
-        return result.type
+        def bank(part, rows, width):
+            projections = [f"{layer_prefix}mlp.experts.{expert}.{part}_proj."
+                           for expert in range(config.num_experts)]
 
-    def _staged_mlp_delta(self, mixed, weights, roots, layer, *, prefix, shared=None):
-        importer = self.importer
+            def stack(suffix, shape):
+                return F.tensors.concat(*(
+                    F.tensors.reshape(weight(stem + suffix), (1, *shape)) for stem in projections
+                ), axis=0)
+
+            return F.tensors.quantize(
+                stack("weight", (rows, width // 2)),
+                stack("weight_scale", (rows, width // 16)),
+                stack("weight_scale_2", (1, 1)),
+                encoding="nvfp4", logical_dtype="bfloat16", logical_width=width, scale_block=(1, 16),
+            )
+
+        return {
+            "mlp.experts.gate_proj": bank("gate", config.intermediate_size, config.hidden_size),
+            "mlp.experts.up_proj": bank("up", config.intermediate_size, config.hidden_size),
+            "mlp.experts.down_proj": bank("down", config.hidden_size, config.intermediate_size),
+        }
+
+    def _modelopt_mlp_delta(self, mixed, weights, *, prefix, shared=None):
         if shared is None:
             shared_gate = F.math.sigmoid(linear(mixed, weights["mlp.shared_expert_gate.weight"]))
             shared = dense_shared_expert(mixed, weights, shared_gate, prefix=prefix)
-        route_plan = nvfp4_route_plan(mixed, weights["mlp.gate.weight"], self.config, importer.expert_bank,
-                                      roots, layer, fp32_router=importer.int8_fp32_streams)
-        routed = nvfp4_route_apply(mixed, route_plan, importer.expert_bank.nvfp4, layer,
-                                   preactivated=self._preactivate_experts)
-        routed = F.tensors.cast(routed, shared.type.dtype)
-        return F.math.add(shared, routed) if importer.hybrid_q6k_q8 else F.math.add(routed, shared)
+        logits = linear(mixed, weights["mlp.gate.weight"], output_dtype="float32")
+        scores, ids = top_k_routes(logits, self.config.num_experts_per_tok)
+        routed = expert_mlp(
+            mixed, ids, scores, *(weights[f"mlp.experts.{part}_proj"] for part in ("gate", "up", "down")),
+        )
+        return F.math.add(shared, F.tensors.cast(routed, shared.type.dtype))
 
     def _inline_experts(self, mixed, weights, native_types, name):
         c = self.config
@@ -169,29 +169,16 @@ class _GraphWeights:
             decoders[signature] = self.decoder(kind, rotary, deferred=deferred)
         decoder, weight_keys, result_types = decoders[signature]
         return decoder, weight_keys, result_types, self.dense_layer_weights(kind, layer_prefix, ordinal, layer)
-    def _layer_mlp(self, fields, weights, roots, layer, mlp_type):
+    def _layer_mlp(self, fields, weights, layer):
         importer = self.importer
-        pending = ()
-        if self._share_mlp:
-            streams, mixed, injection, *states = fields
-            mlp_weights = {key: weight for key, weight in weights.items() if self._mlp_weight(key)}
-            if mlp_type is None:
-                mlp_type = self._build_shared_mlp(mixed, mlp_weights, roots)
-            expert_layer = F.builtin.scalar_const(tensor_type("int32", ()), layer)
-            mlp_args = [expert_layer, mixed, *roots.values()]
-            for weight in mlp_weights.values():
-                mlp_args.extend(weight if isinstance(weight, tuple) else (weight,))
-            delta = F.builtin.call(*mlp_args, callee="mlp_layer", result_type=mlp_type,
-                                   name=f"layer_{layer}_mlp", metadata={"inline_prefix": f"layer_{layer}"})
-            pending = (delta, injection)
-        elif importer.expert_bank:
-            streams, mixed, injection, *rest = fields
-            shared, states = (None, rest) if importer.int8_fp32_streams else (rest[0], rest[1:])
-            delta = self._staged_mlp_delta(mixed, weights, roots, layer, prefix=f"layer_{layer}", shared=shared)
-            streams = hyper_inject(streams, delta, injection, self.config)
-        else:
+        if not importer.expert_bank:
             streams, *states = fields
-        return streams, states, pending, mlp_type
+            return streams, states
+        streams, mixed, injection, *rest = fields
+        shared, states = (None, rest) if importer.int8_fp32_streams else (rest[0], rest[1:])
+        delta = self._modelopt_mlp_delta(mixed, weights, prefix=f"layer_{layer}", shared=shared)
+        return hyper_inject(streams, delta, injection, self.config), states
+
     def dense_layer_weights(self, kind, layer_prefix, ordinal, layer):
         importer = self.importer
         c = self.config
@@ -258,4 +245,6 @@ class _GraphWeights:
             for part, start, end in (("q", 0, split), ("k", split, None)):
                 weights[f"self_attn.indexer.{part}_proj.weight"] = F.tensors.slice(
                     index_qk, starts=(start,), ends=(end,), axes=(0,))
+        if importer.expert_bank:
+            weights.update(self._modelopt_expert_weights(layer_prefix))
         return weights

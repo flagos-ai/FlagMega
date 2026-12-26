@@ -7,8 +7,6 @@ from __future__ import annotations
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
 from flagmega.codegen.triton.renderers.common import (
     _buffer,
-    _buffers,
-    _checked_native_views,
     _pointer,
     _scalar_expression,
     _static_shape,
@@ -16,60 +14,7 @@ from flagmega.codegen.triton.renderers.common import (
 )
 from flagmega.errors import (
     CodegenError,
-    IRSchemaError,
 )
-
-
-def _gqa_decode_attn_call(raw):
-    from flagmega.ir import DType, VectorType
-    from flagmega.ir.ops.nn.attention.gqa_decode_attn import operands_for_rows, valid_geometry
-
-    query_shape = _static_shape(_buffer(raw, "inputs", "query")["abi"], "logical_shape")
-    state = _buffers(raw, "inputs", "state")
-    cache_shape = _static_shape(state[0]["abi"], "logical_shape")
-    if len(query_shape) != 3 or len(cache_shape) != 6:
-        raise CodegenError("SM120 GQA requires rank-three queries and a rank-six paged cache.")
-    rows, query_heads, head_dim = query_shape
-    pages, layers, kv_fields, block_size, kv_heads, groups = cache_shape
-    rotary_dim = _static_shape(_buffer(raw, "inputs", "cosine")["abi"], "logical_shape")[-1]
-    params = raw["parameters"]
-    if (kv_fields != 2 or groups * 8 != head_dim or params["block_n"] < 1
-            or block_size % params["block_n"]
-            or not valid_geometry(rows, query_heads, kv_heads, head_dim, rotary_dim, block_size)):
-        raise CodegenError("Invalid SM120 GQA head, rotary or KV page geometry.")
-    if rows > 1:
-        heads = params["heads_per_cta"]
-        row_tile = params["rows_per_cta"]
-        if (heads < 1 or (query_heads // kv_heads) % heads or not 1 <= heads * row_tile <= 6
-                or params["block_n"] != params["num_warps"] * params["kv_unroll"]):
-            raise CodegenError("Invalid SM120 GQA multirow tile.")
-    operands = operands_for_rows(rows, num_q_heads=query_heads, num_kv_heads=kv_heads,
-                                 head_dim=head_dim, rotary_dim=rotary_dim)
-    from flagmega.ir.ops.nn.attention.gqa_decode_attn import GqaDecodeAttention
-
-    try:
-        attrs = GqaDecodeAttention.normalize_attrs(raw["semantic_attrs"])
-    except IRSchemaError as error:
-        raise CodegenError("Invalid SM120 GQA arithmetic parameters.") from error
-    state_views = {
-        "cache": (VectorType(DType.BFLOAT16, (8,)), cache_shape),
-        "query_start_loc": (DType.INT32, (2,)),
-        "seq_lens": (DType.INT32, (1,)),
-        "slot_mapping": (DType.INT64, (1,)),
-        "block_table": (DType.INT32, (1, pages)),
-    }
-    views = {name: (_buffer(raw, "inputs", name), spec) for name, spec in operands.items()}
-    views.update({name: (binding, spec)
-                  for (name, spec), binding in zip(state_views.items(), state, strict=True)})
-    views["result"] = (_buffer(raw, "outputs", "result_0"), operands["query"])
-    pointers = _checked_native_views(raw, views, writable=("result", *state_views.keys() - {"block_table"}),
-                                     label="SM120 GQA", alignment=1)
-    return {**pointers, "num_pages": pages, "num_layers": layers, "rows": rows,
-            "num_q_heads": query_heads, "num_kv_heads": kv_heads, "head_dim": head_dim,
-            "rotary_dim": rotary_dim, "block_size": block_size,
-            "scale": attrs.get("scale") or head_dim ** -0.5, "epsilon": attrs.get("epsilon", 1e-6),
-            "layer_id": _scalar_expression(_buffer(raw, "inputs", "layer_id")),
-            "advance": _scalar_expression(_buffer(raw, "inputs", "advance_sequence"))}
 
 
 def _ordinary_paged_attention_call(raw) -> dict[str, object]:

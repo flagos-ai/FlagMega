@@ -39,6 +39,9 @@ def _strip_views(nodes, node):
             return None
         if node.op in {"builtin.weight", "tensors.concat"}:
             return node
+        if node.op == "tensors.repack" and "dtype" in node.attrs:
+            node = nodes[node.inputs[0]]
+            continue
         contracts = get_definition(node.op).byte_preserving_input_parameters
         if len(contracts) != 1:
             return None
@@ -61,7 +64,7 @@ def _output_source(nodes, node):
             return None, []
         if node.op in {"builtin.weight", "tensors.concat"}:
             return node, transforms
-        if node.op in {"tensors.pack", "tensors.permute"}:
+        if node.op == "tensors.permute" or (node.op == "tensors.repack" and "lanes" in node.attrs):
             source = nodes[node.inputs[0]]
             tensor = tensor_of(source.type)
             input_shape = _physical_byte_shape(source.type)
@@ -69,7 +72,7 @@ def _output_source(nodes, node):
                 permutation = [*node.attrs["axes"], *range(tensor.rank, len(input_shape))]
                 expanded = input_shape
             else:
-                from flagmega.ir.ops.tensors.pack import _pack_axes
+                from flagmega.ir.types.vector_storage import _pack_axes
                 lanes = tuple(node.attrs["lanes"])
                 axes = _pack_axes(node.attrs, len(lanes), tensor.rank)
                 expanded, outer, lane_positions = [], [], {}
@@ -88,6 +91,9 @@ def _output_source(nodes, node):
             transforms.append({"shape": _physical_byte_shape(node.type),
                                "source_strides": [strides[axis] for axis in permutation]})
             node = source
+            continue
+        if node.op == "tensors.repack" and "dtype" in node.attrs:
+            node = nodes[node.inputs[0]]
             continue
         contracts = get_definition(node.op).byte_preserving_input_parameters
         if len(contracts) != 1:

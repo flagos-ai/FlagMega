@@ -12,14 +12,14 @@ from flagmega.importer.blocks.norm import rms_norm
 from flagmega.ir import (
     PURE,
     DType,
+    F,
     IRBuilder,
-    NoneType,
     TupleType,
+    VectorType,
     effect,
     tensor_type,
 )
-from flagmega.ir.ops.tensors.pack import Pack
-from flagmega.ir.ops.tensors.unpack import Unpack
+from flagmega.ir.functional import construction_scope
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 
 
@@ -124,92 +124,21 @@ def build_paged_attention(
     if getattr(tokens, "is_fixed", False):
         tokens = tokens.fixed_value
 
-    if encodings is None:
-        def transpose_weight(role: str, weight, output_size: int):
-            return builder.call(
-                "tensors.permute",
-                [weight],
-                tensor_type(DType.BFLOAT16, (config.hidden_size, output_size)),
-                id=node_id(f"{role}_weight_kn"),
-                attrs={"axes": (1, 0)},
-            )
-
-        q_weight_kn = transpose_weight("q", q_weight, config.query_size)
-        k_weight_kn = transpose_weight("k", k_weight, config.kv_size)
-        v_weight_kn = transpose_weight("v", v_weight, config.kv_size)
-        none = builder.call("builtin.none", [], NoneType(), id=node_id("qkv_none"))
-        projected_type = TupleType((
-            tensor_type(DType.BFLOAT16, (tokens, config.query_size)),
-            tensor_type(DType.BFLOAT16, (tokens, config.kv_size)),
-            tensor_type(DType.BFLOAT16, (tokens, config.kv_size)),
-        ))
-        projected = builder.call(
-            "nn.qkv_parallel_linear",
-            [
-                value,
-                q_weight_kn,
-                k_weight_kn,
-                v_weight_kn,
-                none,
-                none,
-                none,
-                none,
-                none,
-                none,
-                none,
-                none,
-                none,
-            ],
-            projected_type,
-            id=node_id("qkv_projection"),
-            attrs={
-                "num_heads": config.num_attention_heads,
-                "num_kv_heads": config.num_key_value_heads,
-                "output_data_type": DType.BFLOAT16.value,
-            },
+    def projection(role: str, weight, heads: int):
+        flat = linear_projection(
+            builder, value, weight, None if encodings is None else encodings[role],
+            node_id=node_id(f"{role}_flat"),
+            output_type=tensor_type(DType.BFLOAT16, (tokens, heads * config.head_dim)),
+        )
+        return builder.call(
+            "tensors.reshape", [flat],
+            tensor_type(DType.BFLOAT16, (tokens, heads, config.head_dim)),
+            id=node_id(role), attrs={"shape": (tokens, heads, config.head_dim)},
         )
 
-        def projection(role: str, index: int, heads: int):
-            flat = builder.call(
-                "builtin.get_item",
-                [projected],
-                projected_type.fields[index],
-                id=node_id(f"{role}_flat"),
-                attrs={"index": index},
-            )
-            return builder.call(
-                "tensors.reshape",
-                [flat],
-                tensor_type(DType.BFLOAT16, (tokens, heads, config.head_dim)),
-                id=node_id(role),
-                attrs={"shape": (tokens, heads, config.head_dim)},
-            )
-
-        query = projection("query", 0, config.num_attention_heads)
-        key = projection("key", 1, config.num_key_value_heads)
-        value_slots = projection("value", 2, config.num_key_value_heads)
-    else:
-
-        def projection(role: str, weight, heads: int):
-            flat = linear_projection(
-                builder,
-                value,
-                weight,
-                encodings[role],
-                node_id=node_id(f"{role}_flat"),
-                output_type=tensor_type(DType.BFLOAT16, (tokens, heads * config.head_dim)),
-            )
-            return builder.call(
-                "tensors.reshape",
-                [flat],
-                tensor_type(DType.BFLOAT16, (tokens, heads, config.head_dim)),
-                id=node_id(role),
-                attrs={"shape": (tokens, heads, config.head_dim)},
-            )
-
-        query = projection("query", q_weight, config.num_attention_heads)
-        key = projection("key", k_weight, config.num_key_value_heads)
-        value_slots = projection("value", v_weight, config.num_key_value_heads)
+    query = projection("query", q_weight, config.num_attention_heads)
+    key = projection("key", k_weight, config.num_key_value_heads)
+    value_slots = projection("value", v_weight, config.num_key_value_heads)
     if q_norm_weight is not None:
         query = rms_norm(
             builder, query, q_norm_weight, query.type, epsilon=config.epsilon, name=node_id("query_norm"),
@@ -223,31 +152,15 @@ def build_paged_attention(
                                 inverse_frequencies=inverse_frequencies)
         if position_embeddings is None else position_embeddings
     )
-    query = builder.call(
-        "nn.rope", [query, cosine, sine], query.type, id=node_id("query_rope"))
-    key = builder.call(
-        "nn.rope", [key, cosine, sine], key.type, id=node_id("key_rope"))
-
     cache_config = paged_attention_state_config_from_type(state.type)
     attention_layout = ("seq", "head", "dim")
-    cache_pack_attrs = {
-        "lanes": (cache_config.lanes,),
-        "axes": (attention_layout.index("dim"),),
-    }
-
-    def cache_pack(role: str, tensor):
-        packed_type = Pack.infer_type((tensor,), cache_pack_attrs)
-        return builder.call(
-            "tensors.pack",
-            [tensor],
-            packed_type,
-            id=node_id(f"{role}_cache_pack"),
-            attrs=cache_pack_attrs,
+    with construction_scope(builder):
+        query = apply_rotary(query, cosine, sine, name=node_id("query_rope"))
+        key = apply_rotary(key, cosine, sine, name=node_id("key_rope"))
+        packed_query, packed_key, packed_value = (
+            vectorize_storage(tensor, cache_config.lanes, name=node_id(f"{role}_cache_pack"))
+            for role, tensor in (("query", query), ("key", key), ("value", value_slots))
         )
-
-    packed_query = cache_pack("query", query)
-    packed_key = cache_pack("key", key)
-    packed_value = cache_pack("value", value_slots)
     do_not_advance = builder.call(
         "builtin.scalar_const",
         [],
@@ -283,14 +196,8 @@ def build_paged_attention(
             "hidden_size": config.query_size,
         },
     )
-    unpack_attrs = {"axes": (attention_layout.index("dim"),)}
-    attended = builder.call(
-        "tensors.unpack",
-        [attended],
-        Unpack.infer_type((attended,), unpack_attrs),
-        id=node_id("paged_attention_unpacked"),
-        attrs=unpack_attrs,
-    )
+    with construction_scope(builder):
+        attended = scalar_storage(attended, name=node_id("paged_attention_unpacked"))
     merged = builder.call(
         "tensors.reshape",
         [attended],
@@ -307,3 +214,45 @@ def build_paged_attention(
         output_type=tensor_type(DType.BFLOAT16, (tokens, config.hidden_size)),
     )
     return output, updated_state
+
+def vectorize_storage(value, lanes, *, axis=-1, name=None):
+    if axis not in (-1, value.type.rank - 1):
+        raise ValueError("Vector storage requires the contiguous feature axis.")
+    if lanes == 1:
+        return value
+    return F.tensors.repack(value, dtype=VectorType(value.type.dtype, (lanes,)), name=name)
+
+
+def scalar_storage(value, *, axis=-1, name=None):
+    if axis not in (-1, value.type.rank - 1):
+        raise ValueError("Scalar storage requires the contiguous feature axis.")
+    if not isinstance(value.type.dtype, VectorType):
+        return value
+    return F.tensors.repack(value, dtype=value.type.dtype.elem_type, name=name)
+
+
+def apply_rotary(value, cosine, sine, *, rotary_dim=None, name=None):
+    """Apply a split-half rotary table to the leading features in FP32."""
+    head_dim = value.type.shape[-1].fixed_value
+    extent = head_dim if rotary_dim is None else rotary_dim
+    if extent <= 0 or extent % 2 or extent > head_dim:
+        raise ValueError("Rotary features must be positive, even and fit within a head.")
+
+    def part(tensor, start, stop):
+        return F.tensors.slice(tensor, starts=(start,), ends=(stop,), axes=(-1,))
+
+    left = F.tensors.cast(part(value, 0, extent // 2), DType.FLOAT32)
+    right = F.tensors.cast(part(value, extent // 2, extent), DType.FLOAT32)
+    prefix = F.tensors.concat(left, right, axis=-1)
+    rotated = F.tensors.concat(F.math.scale(right, scale=-1), left, axis=-1)
+
+    def table(tensor):
+        tensor = F.tensors.cast(tensor, DType.FLOAT32)
+        if tensor.type.rank == 2:
+            tensor = F.tensors.reshape(tensor, (tensor.type.shape[0], 1, extent))
+        return F.tensors.broadcast_to(tensor, shape=prefix.type.shape)
+
+    result = F.math.add(F.math.mul(prefix, table(cosine)), F.math.mul(rotated, table(sine)))
+    if extent == head_dim:
+        return F.tensors.cast(result, value.type.dtype, name=name)
+    return F.tensors.concat(F.tensors.cast(result, value.type.dtype), part(value, extent, head_dim), axis=-1, name=name)
