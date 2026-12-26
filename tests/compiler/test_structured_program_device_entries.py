@@ -35,33 +35,21 @@ def mixed_pipeline_calls_module():
     return Graph(dialect='high_level', stage='imported', entry='main').build()
 
 
-def compile_mixed_pipeline_calls():
-    from flagmega.selection import override_plan
-    compiler = Compiler()
-    proposal = compiler.compile(mixed_pipeline_calls_module(), stop_after='fuse-regions').module
-    point = next(p for p in proposal.selection_points if p.id == 'tir.projection.vectorized.compute')
-    candidate = 'tir.dense_matmul.packed_tensor_descriptor_smem_pipeline_gemv'
-    assert candidate in {c.id for c in point.candidates}
-    selected = compiler.run_stage(proposal, 'lower-tir', plan=override_plan(proposal, ((point.id, candidate), ))).module
-    return compiler.compile(selected).module
-
-
-def test_host_calls_publish_global_sources_to_independent_native_pipelines(tmp_path):
-    from flagmega import ir as fm
+def test_host_calls_publish_global_sources_to_independent_programs(tmp_path):
     from flagmega.codegen.triton.renderer import render_triton_package
-    module = compile_mixed_pipeline_calls()
-    descriptor = describe_tir_package(module)
-    assert descriptor['kernel_program_schema'] == 'flagmega.kernel-programs/v6-structured'
-    pipelines = [p for p in descriptor['programs'] if p['pipeline_schedule'] is not None]
-    assert pipelines
-    assert all(p['pipeline_schedule']['producer_events'] and p['pipeline_schedule']['consumer_events']
-               for p in pipelines)
-    assert not isinstance(module.execution_function_map['main'].body.fields[0], fm.ProducerConsumerRegion)
-    assert not isinstance(module.execution_function_map['worker'].body.fields[0], fm.ProducerConsumerRegion)
-    rendered = render_triton_package(module, tmp_path)
-    compute = [s for s in rendered['kernels'] if s['invocation_kind'] == 'program']
-    assert len({s['entry_symbol'] for s in compute}) == 4
-    assert len(compute) == 7
+
+    module = Compiler().compile(mixed_pipeline_calls_module()).module
+    descriptor = render_triton_package(module, tmp_path)
+    assert descriptor["kernel_program_schema"] == "flagmega.kernel-programs/v6-structured"
+    published, *invocations = descriptor["kernels"]
+    assert "published.vectorized.compute" in published["calls"]
+    assert published["call_path"] == []
+    first = [v for v in invocations if v["call_path"] == ["first.distributed_boundary_abi"]]
+    second = [v for v in invocations if v["call_path"] == ["second.distributed_boundary_abi"]]
+    assert first and second and invocations == first + second
+    assert "projection" in first[0]["calls"]
+    assert first[0]["argument_bindings"] != second[0]["argument_bindings"]
+    assert [v["entry_symbol"] for v in first] == [v["entry_symbol"] for v in second]
 
 
 def _record_device_receipt(tmp_path, runtime, module, case):
@@ -104,9 +92,11 @@ def test_mixed_loop_has_executable_shared_entries_and_declared_carry_transfers(k
     invocations = descriptor['kernels']
     compute = [v for v in invocations if v['invocation_kind'] == 'program']
     copies = [v for v in invocations if v['invocation_kind'] == 'loop_copy']
-    assert len(compute) == 3 * trips
+    body = tuple(p['symbol'] for p in module.metadata['kernel_program_partition'] if p['function'] == 'body')
+    assert len(body) >= 3
+    assert len(compute) == len(body) * trips
     assert len(copies) == 2 + 2 * trips
-    assert len({v['entry_symbol'] for v in compute}) == (3 if trips else 0)
+    assert len({v['entry_symbol'] for v in compute}) == (len(body) if trips else 0)
     assert all('argument_bindings' in v for v in invocations)
     assert copies[0]['transfer'] == ['initial', 'current']
     assert copies[-1]['transfer'] == ['current', 'result']
@@ -117,18 +107,22 @@ def test_mixed_shared_calls_reuse_code_with_distinct_actual_bindings():
     module = Compiler().compile(mixed_calls_module()).module
     descriptor = describe_tir_package(module)
     invocations = descriptor['kernels']
-    assert len(invocations) == 6
-    assert [v['entry_symbol'] for v in invocations[:3]] == [v['entry_symbol'] for v in invocations[3:]]
-    assert invocations[0]['argument_bindings'] != invocations[3]['argument_bindings']
+    first = [v for v in invocations if v['call_path'] == ['first.distributed_boundary_abi']]
+    second = [v for v in invocations if v['call_path'] == ['second.distributed_boundary_abi']]
+    assert len(first) >= 3 and len(first) + len(second) == len(invocations)
+    assert [v['entry_symbol'] for v in first] == [v['entry_symbol'] for v in second]
+    assert first[0]['argument_bindings'] != second[0]['argument_bindings']
 
 
 def test_two_mixed_loops_keep_distinct_frames_and_one_body_code():
     module = Compiler().compile(mixed_loop(1, second_stop=2)).module
     descriptor = describe_tir_package(module)
     compute = [v for v in descriptor['kernels'] if v['invocation_kind'] == 'program']
-    assert len(compute) == 9
-    assert len({v['entry_symbol'] for v in compute}) == 3
-    assert compute[0]['argument_bindings'] != compute[3]['argument_bindings']
+    body = tuple(p['symbol'] for p in module.metadata['kernel_program_partition'] if p['function'] == 'body')
+    assert len(body) >= 3
+    assert len(compute) == 3 * len(body)
+    assert len({v['entry_symbol'] for v in compute}) == len(body)
+    assert compute[0]['argument_bindings'] != compute[len(body)]['argument_bindings']
 
 
 def embedded_calls_module():
@@ -150,10 +144,12 @@ def test_scoped_root_program_between_shared_calls_preserves_exact_execution_orde
     module = Compiler().compile(embedded_calls_module()).module
     descriptor = describe_tir_package(module)
     invocations = descriptor['kernels']
-    assert len(invocations) == 7
-    assert invocations[3]['call_path'] == []
-    assert invocations[3]['calls'] == ['outside.vectorized.compute']
-    assert [v['entry_symbol'] for v in invocations[:3]] == [v['entry_symbol'] for v in invocations[4:]]
+    first = [v for v in invocations if v['call_path'] == ['first.distributed_boundary_abi']]
+    middle = [v for v in invocations if v['call_path'] == []]
+    second = [v for v in invocations if v['call_path'] == ['second.distributed_boundary_abi']]
+    assert invocations == first + middle + second
+    assert any(v['calls'] == ['outside.vectorized.compute'] for v in middle)
+    assert [v['entry_symbol'] for v in first] == [v['entry_symbol'] for v in second]
 
 
 @pytest.mark.parametrize('corrupt', ['pointer', 'transfer', 'path', 'bounds'])

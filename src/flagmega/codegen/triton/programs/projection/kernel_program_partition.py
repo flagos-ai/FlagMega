@@ -347,6 +347,8 @@ def _resolve_task_owner_geometry(
     request, descriptor, pipeline, visited_events, module, selected, segment, function_name, corex_local
 ):
 
+    from flagmega.codegen.triton.programs.projection.vector_core_partitions import _ascend_sibling_partition
+
     mesh_context = {}
     if corex_local or ("execution_mesh" in request and descriptor.get("platform") == "ascend"):
         from flagmega.codegen.triton.tir_package import _local_mesh
@@ -358,7 +360,8 @@ def _resolve_task_owner_geometry(
             or pipeline is not None
         ):
             raise CodegenError(
-                "Local Triton programs require a single data owner and no transfer pipeline or grid wait."
+                f"Local Triton program {request['symbol']!r} requires a single data owner "
+                "and no transfer pipeline or grid wait."
             )
         mesh_context.update(
             distributed_entry=False,
@@ -379,10 +382,20 @@ def _resolve_task_owner_geometry(
             visited_events, None, mesh_context
         )
     task_descriptor = {**descriptor, **mesh_context}
-    task_owner = _task_owner_partition(
-        request, task_descriptor, list(selected.values()), events=segment,
-        target_capability=module.metadata.get("target_capability"),
-    )
+    if (
+        descriptor.get("platform") == "ascend"
+        and request.get("tasks_per_owner", 1) > 1
+        and len(request["calls"]) > 1
+    ):
+        task_owner = _ascend_sibling_partition(module, request, task_descriptor, selected, segment, function_name)
+    else:
+        task_owner = _task_owner_partition(
+            request,
+            task_descriptor,
+            list(selected.values()),
+            events=segment,
+            target_capability=module.metadata.get("target_capability"),
+        )
     contiguous_gdn = next(
         (
             call

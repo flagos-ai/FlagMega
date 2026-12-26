@@ -170,3 +170,55 @@ def _ascend_projection_task_extents(call):
     else:
         raise CodegenError("Unsupported Ascend row partition.")
     return width, tile, strided_convolution
+
+
+def _ascend_sibling_partition(module, request, descriptor, selected, events, function):
+    from flagmega.abi.programs.composition import independent_vector_core_tasks
+    from flagmega.codegen.triton.programs.projection.kernel_launch_geometry import _task_owner_partition
+    from flagmega.codegen.triton.programs.projection.structured_epilogues import _hc_buffers
+
+    tasks = request["tasks_per_owner"]
+    call_tasks = independent_vector_core_tasks(module, request["calls"], module.function_map[function])
+    mesh = request.get("execution_mesh", {})
+    if (
+        descriptor.get("target_architecture") != "c220"
+        or request.get("program_kind") != "ordinary"
+        or request.get("requires_grid_wide_sync") is not False
+        or mesh.get("kind") != "fixed"
+        or mesh.get("mapping") != "row_major"
+        or tuple(mesh.get("shape", ())) != (1,)
+        or "launch_recipe" in request
+        or tuple(request["grid"]) != (tasks, 1, 1)
+        or call_tasks is None
+        or max(call_tasks) != tasks
+        or tuple(selected) != tuple(request["calls"])
+        or len(events) != len(selected)
+        or any(
+            event["kind"] != "tir.kernel_call"
+            or event.get("barrier_before")
+            or event.get("participation_active", "True") != "True"
+            for event in events
+        )
+        or any(
+            int(buffer.get("abi", {}).get("pool_scope_stride_bytes", 0))
+            for call in selected.values()
+            for side in ("inputs", "outputs")
+            for buffer in _hc_buffers(call, side)
+        )
+    ):
+        raise CodegenError("Ascend sibling tasks require two independent, barrier-free AIV calls.")
+
+    partition = None
+    for event, count in zip(events, call_tasks, strict=True):
+        if count > 1:
+            part = _task_owner_partition(
+                {**request, "tasks_per_owner": count, "grid": (count, 1, 1)},
+                descriptor,
+                [selected[event["call"]]],
+                target_capability=module.metadata.get("target_capability"),
+            )
+            if count == tasks:
+                partition = part
+        if count < tasks:
+            event["participation_active"] = f"_flagmega_task_index < {count}"
+    return partition

@@ -70,4 +70,12 @@ def test_change_level_resumes_complete_before_directory(tmp_path, monkeypatch, i
     # The repeated worker remains a reusable graph function after either plan.
     calls = [node for node in resumed.nodes if node.op == "tir.call" and node.attrs.get("callee") == "worker"]
     assert len(calls) == 2
-    assert any(first.id in second.inputs for first in calls for second in calls if first is not second)
+    first, second = calls
+    inputs = list(second.inputs)
+    visited = set()
+    while inputs:
+        value = inputs.pop()
+        if value not in visited:
+            visited.add(value)
+            inputs.extend(resumed.node_map[value].inputs)
+    assert first.id in visited

@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from flagmega import CompileOptions, Compiler
 from flagmega.hosting import CompilerHost
+from flagmega.targets import NvidiaSm90Target
 
 
 def compiler_for_target(target, options=None):
@@ -63,3 +64,10 @@ def layout_before_distribution(compiler, module, *, freeze=False):
     hooks = TargetHooks(compiler.target)
     result = finish_boundary_layouts(packed, compiler.target, hooks)
     return prepare_distribution(result, compiler.target, hooks) if freeze else result
+
+
+class ScalarSm90Target(NvidiaSm90Target):
+    """Use scalar storage in tests that isolate program partitioning."""
+
+    def prefer_scalar_vectorization(self, node, module):
+        return True
