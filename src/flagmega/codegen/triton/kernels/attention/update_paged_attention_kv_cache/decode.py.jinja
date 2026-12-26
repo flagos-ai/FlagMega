@@ -2,10 +2,22 @@
 {% if render_calls is defined %}
 {% set cache_update_family = "update_paged_attention_kv_cache" %}
 {% import "entrypoints/_common.py.jinja" as entry with context %}
+{% if pack_int8_template | default(none) %}
+{% from pack_int8_template import pack_int8 %}
+{% else %}
+{% macro pack_int8(head_dim) -%}
+units = x / scale.to(tl.float32)[:, None]
+units = tl.clamp(tl.where(units == units, units, 0.0), -128.0, 127.0)
+lower = tl.floor(units)
+fraction = units - lower
+round_up = (fraction > 0.5) | ((fraction == 0.5) & ((lower.to(tl.int32) & 1) != 0))
+q = (lower + round_up.to(tl.float32)).to(tl.int8).to(tl.uint8, bitcast=True).reshape({{ head_dim }})
+{%- endmacro %}
+{% endif %}
 {% for call in render_calls %}
 {% if call.family in ("update_paged_attention_kv_cache", "update_paged_attention_kv_cache_pair") and call.variant in ("decode", "decode_local") %}
 {% set cache_value = "cache_value" if call.shared_kv else "_fm_cache_value" %}
-{{ "@triton.jit" if platform | default("") == "ascend" else "@triton.jit(noinline=True)" }}
+{{ triton_noinline_jit | default("@triton.jit(noinline=True)") }}
 def {{ call.symbol }}__write({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
     cache_position = tl.load({{ call.sequence_lengths }}).to(tl.int64)
@@ -48,10 +60,7 @@ def {{ call.symbol }}__write({{ call.signature }}):
                     x = tl.load(src).to(tl.float32).reshape({{ call.head_dim // 64 }}, 64)
                     amax = tl.maximum(tl.max(tl.abs(x), axis=1), 1e-12)
                     scale = (amax / 127.0).to(tl.float16)
-                    q = tl.inline_asm_elementwise(
-                        "cvt.rni.sat.s8.f32 $0, $1;", "=r,f", [x / scale.to(tl.float32)[:, None]],
-                        dtype=tl.int32, is_pure=True, pack=1,
-                    ).to(tl.int8).to(tl.uint8, bitcast=True).reshape({{ call.head_dim }})
+{{ pack_int8(call.head_dim) | indent(20, true) }}
                     plane = kind_base + k_idx * {{ call.cache_strides[2] }}
                     tl.store({{ call.kv_cache }} + plane + tok_in_pg * {{ call.cache_strides[3] }} + h * {{ call.head_dim }} + d, q)
                     sc_ptr = ({{ call.kv_cache }} + plane + {{ call.scales_row_offset }}).to(tl.pointer_type(tl.float16))
@@ -61,10 +70,7 @@ def {{ call.symbol }}__write({{ call.signature }}):
                 x = tl.load(src).to(tl.float32).reshape({{ call.head_dim // 64 }}, 64)
                 amax = tl.maximum(tl.max(tl.abs(x), axis=1), 1e-12)
                 scale = (amax / 127.0).to(tl.float16)
-                q = tl.inline_asm_elementwise(
-                    "cvt.rni.sat.s8.f32 $0, $1;", "=r,f", [x / scale.to(tl.float32)[:, None]],
-                    dtype=tl.int32, is_pure=True, pack=1,
-                ).to(tl.int8).to(tl.uint8, bitcast=True).reshape({{ call.head_dim }})
+{{ pack_int8(call.head_dim) | indent(16, true) }}
                 plane = kind_base + {{ call.cache_index }} * {{ call.cache_strides[2] }}
                 tl.store({{ call.kv_cache }} + plane + tok_in_pg * {{ call.cache_strides[3] }} + h * {{ call.head_dim }} + d, q)
                 sc_ptr = ({{ call.kv_cache }} + plane + {{ call.scales_row_offset }}).to(tl.pointer_type(tl.float16))
@@ -128,7 +134,7 @@ def {{ call.symbol }}__write({{ call.signature }}):
         tl.store({{ call.query_start_loc }} + 1, {{ call.num_tokens }})
 
 
-{{ "@triton.jit" if platform | default("") == "ascend" else "@triton.jit(noinline=True)" }}
+{{ triton_noinline_jit | default("@triton.jit(noinline=True)") }}
 def {{ call.symbol }}__advance({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
     if {{ call.metadata_writer_active }}:

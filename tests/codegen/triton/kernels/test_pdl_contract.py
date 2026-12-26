@@ -84,7 +84,8 @@ def test_program_0_embedding_store_policy(launch_pdl):
 def test_program_0_rotary_embedding_inline_and_store_policy(launch_pdl):
     from flagmega.codegen.triton.templates import TritonTemplateRegistry
 
-    call = dict(family="rotary_embedding", variant="decode", symbol="rotary", signature="position, table, cos, sin",
+    call = dict(family="rotary_embedding", variant="decode", uses_decode_template=True, prefill_tile=False,
+                symbol="rotary", signature="position, table, cos, sin",
                 sequence_lengths="position", local_capacity=32, tile=32, active=True,
                 dimension_coordinate="rotary_offsets", cache_table="table",
                 cache_offsets=("rotary_offsets", "32 + rotary_offsets"), cosine="cos", sine="sin",

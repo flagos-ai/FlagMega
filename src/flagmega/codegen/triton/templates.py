@@ -75,6 +75,55 @@ class RenderedKernelTemplate:
 COUNTER_SLOT_ARGUMENT = "_flagmega_counters"
 
 
+def _target_template_context(context: Mapping[str, object]) -> dict[str, object]:
+    """Translate target identities to the capabilities and helpers used by templates."""
+    platform = context.get("platform")
+    defaults: dict[str, object] = {
+        "dense_mma_use_selected_tile": "target_architecture" in context,
+        "weight_prefetch_symbol": "_flagmega_amd_prefetch_slab",
+        "convolution_accumulate_symbol": "_flagmega_amd_gdn_convolution_accumulate",
+    }
+    if platform == "ascend":
+        header = " platform=ascend architecture=c220"
+        defaults.update(
+            triton_import_libdevice=False,
+            triton_use_libdevice=False,
+            triton_supports_noinline=False,
+            triton_noinline_jit="@triton.jit",
+            triton_use_div_rn=False,
+            triton_math_module="tl",
+            triton_emit_task_loop=True,
+            triton_explicit_i32_task_index=True,
+            triton_scalar_broadcast_splat=True,
+            triton_explicit_i32_byte_loads=True,
+            triton_avoid_u16_pointer_load=True,
+            embedding_small_block_encodings=("Q4_0", "Q8_0"),
+            embedding_row_tasks=True,
+            warp_gemv_tiled=True,
+            warp_gemv_header_suffix=header,
+            greedy_tiled_single_owner=True,
+            greedy_header_suffix=header,
+        )
+    elif platform == "nvidia":
+        attention = "kernels/attention"
+        defaults.update(
+            launch_helpers_template="entrypoints/platforms/nvidia/launch_helpers.py.jinja",
+            bounded_trig_template=f"{attention}/rotary_embedding/platforms/nvidia/bounded_trig.py.jinja",
+            pack_int8_template=f"{attention}/update_paged_attention_kv_cache/platforms/nvidia/pack_int8.py.jinja",
+        )
+        if context.get("target_architecture") == "sm120":
+            defaults["embedding_codebook_template"] = "kernels/_shared/ggml/platforms/nvidia/iq4_codebook.py.jinja"
+    elif platform == "amd":
+        defaults.update(
+            embedding_kernel_header_suffix=" platform=amd",
+            embedding_native_helpers_template="kernels/_shared/ggml/platforms/amd/native_gguf.py.jinja",
+            embedding_iq4_lookup_expr="_flagmega_amd_signed_byte(_flagmega_amd_iq4_nl_lookup(code.to(tl.uint32)), 0)",
+        )
+    if context.get("amd_prefetch") or context.get("amd_uniform_parameters"):
+        defaults["scalar_parameters_template"] = "entrypoints/platforms/amd/scalar_parameters.py.jinja"
+    return {**defaults, **context}
+
+
 @cache
 def _family_sources() -> dict[str, str]:
     from flagmega.codegen.triton.families import distributed, elementwise, kv_cache, matmul, template_profiles
@@ -196,6 +245,8 @@ class TritonTemplateRegistry:
 
     def render(self, template_name: str, context: Mapping[str, object]) -> str:
         try:
+            if not self._is_custom_root:
+                context = _target_template_context(context)
             self.prepare(template_name, context)
             return self.environment.get_template(template_name).render(**context)
         except TemplateError as error:

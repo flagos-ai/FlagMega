@@ -243,7 +243,7 @@ def _dense_matmul_core(raw) -> dict[str, object]:
         and all(abi["scalar_dtype"] == "bfloat16" for abi in (source_abi, weight_abi, result_abi))
         and not (result.get("fusion_post_lines") or descriptor_requests)
     ):
-        result["corex_prefill_bf16"] = True
+        result["prefill_body_template"] = "kernels/matmul/dense_matmul/platforms/iluvatar/bi_v150/prefill_body.py.jinja"
     if variant == "gemv" and "task_mapping" in raw["parameters"]:
         _configure_corex_router_launch(raw, result, source_abi, weight_abi, result_abi)
     return result

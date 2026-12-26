@@ -188,6 +188,8 @@ def _expand_whole_head_phases(program, launch):
         if phase == "core" and "whole_head_core_operands" in call:
             event, = program["entry_events"]
             core = {**event["whole_head_core_operands"], "grid": tasks, "warps": warps,
+                    "state_load_symbol": "whole_head_sm90_state_load_v5",
+                    "core_symbol": "whole_head_sm90_core_v5",
                     "load_modifier": call["state_load_modifier"], "store_modifier": call["state_store_modifier"],
                     "grouped_value_heads": call["grouped_value_heads"],
                     **{key: call[key] for key in ("key_heads", "value_heads", "key_dim", "value_dim")}}

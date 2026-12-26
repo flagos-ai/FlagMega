@@ -17,7 +17,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% for input in call.entries %}
 {{ copy_tile(input, call) | indent(4, true) }}
 {% endfor %}
-{% elif platform | default("") == "ascend" and tasks_per_owner | default(1) > 1 %}
+{% elif triton_emit_task_loop | default(false) and tasks_per_owner | default(1) > 1 %}
     for _fm_tile in tl.range(_flagmega_task_index.to(tl.int32), {{ call.total_tiles }}, {{ tasks_per_owner }}):
 {% for input in call.entries %}
         {{ "if" if loop.first else "elif" }} _fm_tile < {{ input.tile_end }}:

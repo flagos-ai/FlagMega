@@ -6,21 +6,21 @@
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
-{% if call.corex_tensor_tiles | default(false) %}
+{% if call.flat_tensor_tiles | default(false) %}
     _fm_start = tl.program_id(0) * {{ call.tile }}
 {% elif call.tile_task | default(false) %}
     for _fm_start in tl.range(tl.program_id(0) * {{ call.tile }}, (tl.program_id(0) + 1) * {{ call.tile }}, {{ call.tile }}):
-{% elif platform | default("") == "ascend" and tasks_per_owner | default(1) > 1 %}
+{% elif triton_emit_task_loop | default(false) and tasks_per_owner | default(1) > 1 %}
     for _fm_start in tl.range(_flagmega_task_index.to(tl.int32) * {{ call.tile }}, {{ call.capacity }}, {{ tasks_per_owner * call.tile }}):
 {% else %}
     for _fm_start in tl.range(0, {{ call.capacity }}, {{ call.tile }}):
 {% endif %}
-{% filter indent(4 if call.corex_tensor_tiles | default(false) else 8, true) %}
+{% filter indent(4 if call.flat_tensor_tiles | default(false) else 8, true) %}
 _fm_offsets = _fm_start + tl.arange(0, {{ call.tile }})
 _fm_mask = (_fm_offsets < {{ call.capacity }}){{ entry.and_mask(call.active) }}
 {% if call.scalar_value is not none %}
 _fm_value = {{ call.scalar_value }}
-{% elif platform | default("") == "ascend" and "_fm_offsets" not in call.source_offset %}
+{% elif triton_scalar_broadcast_splat | default(false) and "_fm_offsets" not in call.source_offset %}
 _fm_value = tl.load({{ call.source }} + ({{ call.source_offset }}))
 {% elif "_fm_offsets" in call.source_offset %}
 _fm_value = tl.load({{ call.source }} + ({{ call.source_offset }}), mask=_fm_mask, other=0.0)

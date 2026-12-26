@@ -58,7 +58,10 @@ def _rotary_embedding_call(raw) -> dict[str, object]:
         position = f"(rotary_base_position + ({domain['logical_coordinates'][0]}))"
         cache_offsets = tuple(_owner_local_operand_offset(abi, (position, str(index), cache_dimension), cache_lane)
                               for index in range(2))
+    prefill_tile = raw["variant"] in ("sm120_prefill", "bi_v150_prefill")
     return {
+        "uses_decode_template": raw["variant"] == "decode" or prefill_tile,
+        "prefill_tile": prefill_tile,
         "sequence_lengths": _pointer(state[2]),
         "bounded_accurate": bounded_accurate,
         "cache_table": None if cache_table is None else _pointer(cache_table),

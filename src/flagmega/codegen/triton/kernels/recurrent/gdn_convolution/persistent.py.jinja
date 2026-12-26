@@ -1,7 +1,7 @@
 # flagmega-kernel: gdn_convolution/persistent
 {% if gdn_convolution_local_tile is defined %}
 @triton.jit
-def _flagmega_amd_gdn_convolution_accumulate(accumulator, value, coefficient, ROUND_PRODUCTS: tl.constexpr):
+def {{ convolution_accumulate_symbol }}(accumulator, value, coefficient, ROUND_PRODUCTS: tl.constexpr):
     if ROUND_PRODUCTS:
         accumulator += (value * coefficient).to(tl.bfloat16).to(tl.float32)
     else:
@@ -49,18 +49,18 @@ def _flagmega_gdn_convolution_local_tile(
             accumulator = (current * current_coefficient).to(tl.bfloat16).to(tl.float32)
         else:
             accumulator = current * current_coefficient
-    accumulator = _flagmega_amd_gdn_convolution_accumulate(
+    accumulator = {{ convolution_accumulate_symbol }}(
         accumulator, history_0.to(tl.float32), coefficient_0, ROUND_PRODUCTS)
     if HISTORY > 1:
-        accumulator = _flagmega_amd_gdn_convolution_accumulate(
+        accumulator = {{ convolution_accumulate_symbol }}(
             accumulator, history_1.to(tl.float32), coefficient_1, ROUND_PRODUCTS)
         tl.store(conv_state + state_base, history_1, mask=active)
     if HISTORY > 2:
-        accumulator = _flagmega_amd_gdn_convolution_accumulate(
+        accumulator = {{ convolution_accumulate_symbol }}(
             accumulator, history_2.to(tl.float32), coefficient_2, ROUND_PRODUCTS)
         tl.store(conv_state + state_base + 8, history_2, mask=active)
     if HISTORY > 3:
-        accumulator = _flagmega_amd_gdn_convolution_accumulate(
+        accumulator = {{ convolution_accumulate_symbol }}(
             accumulator, history_3.to(tl.float32), coefficient_3, ROUND_PRODUCTS)
         tl.store(conv_state + state_base + 16, history_3, mask=active)
     tl.store(conv_state + state_base + (HISTORY - 1) * 8, current.to(tl.bfloat16), mask=active)
@@ -150,7 +150,7 @@ def _flagmega_gdn_convolution_local_tile(
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
-{% set channel_tile_cta = call.channel_tile_cta | default(false) or call.corex_gdn_tiles | default(false) %}
+{% set channel_tile_cta = call.channel_tile_cta | default(false) %}
 {% if channel_tile_cta %}
     channel_start = tl.program_id(0) * {{ call.tile }}
 {% else %}

@@ -132,7 +132,7 @@ def {{ call.symbol }}({{ call.signature }}):
    noinline=True call boundary (0.119ms), but does when the same callee is
    force-inlinable (0.098ms) -- a ~17% win on that operator alone, with the
    two forms measured bitwise-identical in output. #}
-{% if (call.internal_grid_barriers | default(0)) == 0 and not prefer_inline and platform | default("") != "ascend" %}
+{% if (call.internal_grid_barriers | default(0)) == 0 and not prefer_inline and triton_supports_noinline | default(true) %}
 @triton.jit(noinline=True)
 {% else %}
 @triton.jit

@@ -6,9 +6,9 @@
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
-{% if call.corex_hc_tile is defined %}
-    _fm_row_start = tl.program_id(0) * {{ call.corex_hc_tile }}
-    for _fm_row in tl.range(_fm_row_start, _fm_row_start + {{ call.corex_hc_tile }}):
+{% if call.row_tile_size is defined %}
+    _fm_row_start = tl.program_id(0) * {{ call.row_tile_size }}
+    for _fm_row in tl.range(_fm_row_start, _fm_row_start + {{ call.row_tile_size }}):
         _fm_row_active = {{ call.outer_active }}
 {% elif call.identity and call.identity_tile > 1 %}
     for _fm_row_start in tl.range(0, {{ call.rows }}, {{ call.identity_tile }}):

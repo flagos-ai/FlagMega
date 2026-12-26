@@ -56,7 +56,7 @@ def _corex_gdn_tiles(raw, family, result, operand_views, writable):
         "convolution": (_buffer(raw, "inputs", "state", 0), (VectorType(DType.BFLOAT16, (8,)), (1, 1024, 3))),
         "recurrent": (_buffer(raw, "inputs", "state", 1), (VectorType(DType.FLOAT32, (4,)), (1, 32, 128, 32))),
     }, writable=writable, label="CoreX GDN", alignment=1, layer_slices={"convolution", "recurrent"})
-    return {"corex_gdn_tiles": True, "task_launch_recipe": recipe.to_data(), "requires_task_launch": True}
+    return {"channel_tile_cta": True, "task_launch_recipe": recipe.to_data(), "requires_task_launch": True}
 
 
 def _token_state_pointers(raw, field: int) -> tuple[str, ...]:

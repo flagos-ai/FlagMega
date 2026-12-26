@@ -1,5 +1,5 @@
-{% set tiled = platform | default("") == "ascend" %}
-# flagmega-kernel: dense_matmul/warp_gemv{{ " platform=ascend architecture=c220" if tiled else "" }}
+{% set tiled = warp_gemv_tiled | default(false) %}
+# flagmega-kernel: dense_matmul/warp_gemv{{ warp_gemv_header_suffix | default("") }}
 {% for call in render_calls if call.family == "dense_matmul" and call.variant == "warp_gemv" %}
 {% if not tiled %}
 {{ call.symbol }}__layout = tl.constexpr(tle.gpu.BlockEncoding([1, 4], [1, 32], [4, 1], [1, 0]))

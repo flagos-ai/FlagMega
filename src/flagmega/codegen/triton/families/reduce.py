@@ -184,7 +184,7 @@ def reduce_sum_call(raw):
                 result_tensor.shape[0], *(axis.fixed_value for axis in result_tensor.shape[1:])
             ))),
         }, writable={"result"}, label="CoreX HC", alignment=1, state_aliases=False)
-        tiled = {"corex_hc_tile": recipe.tile_size, "task_launch_recipe": recipe.to_data(),
+        tiled = {"row_tile_size": recipe.tile_size, "task_launch_recipe": recipe.to_data(),
                  "requires_task_launch": True}
     domain = local_reduction_domain(source["abi"], axes, maximum_tile, lane_wise=True,
                                     dynamic_rows=bool(axes) and raw["variant"] == "local"

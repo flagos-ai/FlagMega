@@ -21,20 +21,9 @@
 {# The entrypoint owns only call/event scheduling and shared pipeline resource
    construction.  Selected TIR templates own every algorithm wrapper. #}
 {% import "entrypoints/_common.py.jinja" as entry with context %}
-{% if platform | default("") == "nvidia" %}
-{% for call in render_calls if call.prefetch_weights is defined %}
-{% set prefetch = call.prefetch_weights %}
-@triton.jit
-def {{ call.symbol }}__prefetch({{ call.signature }}):
-    columns = tl.program_id(0) * {{ prefetch.cols }} + tl.arange(0, {{ prefetch.cols }})
-    offset = columns * {{ prefetch.row_bytes }}
-{% for weight in prefetch.weights %}
-    tl.inline_asm_elementwise(
-        "{ .reg .pred p; setp.lt.u32 p, $1, {{ prefetch.n }}; @p prefetch.global.L2 [$2]; @p prefetch.global.L2 [$3]; mov.u32 $0, 0; }",
-        constraints="=r,r,l,l", args=[columns, {{ weight }} + offset, {{ weight }} + offset + 128],
-        dtype=tl.int32, is_pure=False, pack=1)
-{% endfor %}
-{% endfor %}
+{% if launch_helpers_template | default(none) %}
+{% import launch_helpers_template as launch_helpers %}
+{{ launch_helpers.prefetch_helpers(render_calls) -}}
 {% endif %}
 {% from "entrypoints/_call_graph_events.py.jinja" import stage_barrier, runtime_device_context, scoped_barrier, pipeline_role_events with context %}
 {% for definition in device_functions | default(()) %}
@@ -217,13 +206,12 @@ def {{ symbol }}(
 {% set wrap_pdl = launch_pdl | default(false) and not (handles_pdl | default(false))
     and not (render_calls | selectattr("native_phase", "defined") | list) %}
 {% if wrap_pdl %}
-{% import "entrypoints/platforms/nvidia/_pdl.py.jinja" as pdl %}
-{{ pdl.wait() }}
+{{ launch_helpers.wait() }}
 {% endif %}
 {{ entry.mesh_coordinates() }}
 {{ pipeline_role_events(entry_events) }}
 {% if wrap_pdl %}
-{{ pdl.launch_dependents() }}
+{{ launch_helpers.launch_dependents() }}
 {% endif %}
 {% endif %}
 {% if render_calls | length == 1 and render_calls[0].cold_stage_phase is defined and not scoped_entry_arguments | default(()) %}

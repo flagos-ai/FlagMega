@@ -318,7 +318,7 @@ def test_corex_elementwise_synthetic_compile_and_admission(bucket, tmp_path):
         recipe = parameters.pop("task_mapping")
         parameters.pop("corex_elementwise_tiles")
         encoded = _elementwise_call(raw)
-        assert encoded.pop("corex_elementwise_tiles") is True
+        assert encoded.pop("flat_elementwise_tiles") is True
         assert encoded.pop("requires_task_launch") is True
         assert encoded.pop("task_launch_recipe") == recipe
         assert _elementwise_call({**raw, "parameters": parameters}) == encoded
