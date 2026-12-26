@@ -20,9 +20,10 @@ namespace ftt::detail {
 template <class Shape, bool Fixed = Shape::is_fixed()> class shape_storage {
   public:
     FTT_HOST_DEVICE constexpr shape_storage(Shape shape) noexcept : shape_(shape) {}
-    FTT_HOST_DEVICE static constexpr auto rank() noexcept { return Shape::rank; }
+    inline static constexpr auto rank = Shape::rank;
     FTT_HOST_DEVICE constexpr const Shape &shape() const noexcept { return shape_; }
     FTT_HOST_DEVICE constexpr size_t size() const noexcept { return shape_.length(); }
+    FTT_HOST_DEVICE constexpr dim_t extent(dim_t axis) const noexcept { return shape_.at(axis); }
   private:
     Shape shape_;
 };
@@ -30,14 +31,16 @@ template <class Shape> class shape_storage<Shape, true> {
   public:
     FTT_HOST_DEVICE constexpr shape_storage() noexcept = default;
     FTT_HOST_DEVICE constexpr shape_storage(Shape) noexcept {}
-    FTT_HOST_DEVICE static constexpr auto rank() noexcept { return Shape::rank; }
+    inline static constexpr auto rank = Shape::rank;
     FTT_HOST_DEVICE static constexpr Shape shape() noexcept { return {}; }
     FTT_HOST_DEVICE static constexpr size_t size() noexcept { return Shape{}.length(); }
+    FTT_HOST_DEVICE static constexpr dim_t extent(dim_t axis) noexcept { return Shape{}.at(axis); }
 };
 template <class Strides, bool Fixed = Strides::is_fixed()> class strides_storage {
   public:
     FTT_HOST_DEVICE constexpr strides_storage(Strides strides) noexcept : strides_(strides) {}
     FTT_HOST_DEVICE constexpr const Strides &strides() const noexcept { return strides_; }
+    FTT_HOST_DEVICE constexpr dim_t stride(dim_t axis) const noexcept { return strides_.at(axis); }
   private:
     Strides strides_;
 };
@@ -46,6 +49,7 @@ template <class Strides> class strides_storage<Strides, true> {
     FTT_HOST_DEVICE constexpr strides_storage() noexcept = default;
     FTT_HOST_DEVICE constexpr strides_storage(Strides) noexcept {}
     FTT_HOST_DEVICE static constexpr Strides strides() noexcept { return {}; }
+    FTT_HOST_DEVICE static constexpr dim_t stride(dim_t axis) noexcept { return Strides{}.at(axis); }
 };
 template <class Shape, class Strides>
 struct tensor_size_impl : shape_storage<Shape>, strides_storage<Strides> {

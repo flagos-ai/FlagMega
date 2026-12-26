@@ -52,3 +52,8 @@
 #include "arch/cpu/packed_dot.h"
 #include "arch/cpu/packed_int8_dot.h"
 #endif
+
+// Opt in from existing codegen, or include <ftt/ftt_v2.h> directly.
+#if defined(FTT_ENABLE_V2)
+#include "ftt_v2.h"
+#endif

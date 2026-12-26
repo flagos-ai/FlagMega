@@ -41,6 +41,9 @@ template <dim_t... Strides> struct fixed_strides : fixed_strides_t<Strides...> {
     template <dim_t Axis> FTT_HOST_DEVICE static constexpr auto at(fixed_dim<Axis>) { return at<Axis>(); }
 };
 
+template <dim_t... I> struct empty_dims_alike_type<fixed_shape<I...>> { using type = shape_t<>; };
+template <dim_t... I> struct empty_dims_alike_type<fixed_strides<I...>> { using type = strides_t<>; };
+
 namespace detail {
 
 // Row-major stride for `axis` is the product of all extents to its right.
@@ -74,6 +77,11 @@ template <class TShape>
 using row_major_strides_t =
     typename detail::make_row_major<TShape,
                                     detail::make_index_sequence<TShape::rank>>::type;
+
+template <dim_t... Dims>
+FTT_HOST_DEVICE constexpr auto default_strides(const fixed_shape<Dims...> &) noexcept {
+    return row_major_strides_t<fixed_shape<Dims...>>{};
+}
 
 // Linearize an index tuple against a stride set.
 template <class TStrides, class... TIndices>

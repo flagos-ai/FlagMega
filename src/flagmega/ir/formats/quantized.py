@@ -4,17 +4,18 @@
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import tensor_type
+from flagmega.ir.formats.quant_specs import QUANT_FORMAT_SPECS
 from flagmega.ir.types import DType, VectorType
 
 # Encoding -> (bytes, logical elements) of one GGML quantization block.
-BLOCK_BYTES = {
-    "IQ4_NL": 18, "IQ4_XS": 136, "Q4_0": 18, "Q4_0X8": 144, "Q4_1": 20, "Q4_K": 144,
-    "Q5_0": 22, "Q5_K": 176, "Q6_K": 210, "Q8_0": 34,
+_NATIVE_BLOCK_SPECS = {
+    name.upper(): QUANT_FORMAT_SPECS[name]
+    for name in ("iq4_xs", "q4_0", "q4_k", "q5_k", "q6_k", "q8_0")
 }
-BLOCK_ELEMENTS = {
-    "IQ4_NL": 32, "IQ4_XS": 256, "Q4_0": 32, "Q4_0X8": 256, "Q4_1": 32, "Q4_K": 256,
-    "Q5_0": 32, "Q5_K": 256, "Q6_K": 256, "Q8_0": 32,
-}
+BLOCK_BYTES = {"IQ4_NL": 18, "Q4_0X8": 144, "Q4_1": 20, "Q5_0": 22}
+BLOCK_BYTES.update({name: spec.block_bytes for name, spec in _NATIVE_BLOCK_SPECS.items()})
+BLOCK_ELEMENTS = {"IQ4_NL": 32, "Q4_0X8": 256, "Q4_1": 32, "Q5_0": 32}
+BLOCK_ELEMENTS.update({name: spec.block_elements for name, spec in _NATIVE_BLOCK_SPECS.items()})
 
 
 def block_elements(encoding):
