@@ -5,10 +5,27 @@ from __future__ import annotations
 
 import torch
 
+from flagmega.evaluator import create_paged_attention_state
 from flagmega.importer import MemoryCheckpoint, TensorInfo
 from flagmega.ir import DType
 
 PREFIX = "model.layers.0."
+
+
+def first_token_reference_inputs(state_config, input_ids):
+    device = input_ids.device
+    state = create_paged_attention_state(state_config, device=device).bind_batch(
+        query_start_loc=torch.tensor([0, 1], dtype=torch.int32, device=device),
+        seq_lens=torch.ones(1, dtype=torch.int32, device=device),
+        slot_mapping=torch.zeros(1, dtype=torch.int64, device=device),
+        block_table=torch.arange(state_config.max_blocks_per_seq, dtype=torch.int32, device=device).unsqueeze(0),
+    )
+    return {
+        "input_ids": input_ids,
+        "positions": torch.zeros_like(input_ids),
+        "logits_indices": torch.zeros_like(input_ids),
+        "paged_attention_kv_cache": state,
+    }
 
 
 def config() -> dict[str, object]:

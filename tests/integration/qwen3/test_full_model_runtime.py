@@ -9,12 +9,12 @@ from flagmega.compiler import Compiler
 from flagmega.evaluator import (
     CheckpointWeightResolver,
     TorchEvaluator,
-    create_paged_attention_state,
 )
 from flagmega.importer import import_qwen3_model
+from flagmega.options import CompileOptions
 from flagmega.runtime import load as load_runtime
 
-from tests.integration.qwen3.helpers import full_checkpoint
+from tests.integration.qwen3.helpers import first_token_reference_inputs, full_checkpoint
 from tests.devices import is_nvidia_sm90
 
 torch = pytest.importorskip("torch")
@@ -26,7 +26,7 @@ def test_two_layer_call_graph_runtime_matches_evaluator_on_h800(tmp_path):
         pytest.skip("SM90 CUDA is required")
     checkpoint = full_checkpoint(num_hidden_layers=2)
     imported = import_qwen3_model(checkpoint)
-    compiled = Compiler().compile(imported).module
+    compiled = Compiler(CompileOptions(target="nvidia-sm90", shape_bucket_segment=0)).compile(imported).module
     artifact = write_artifact(
         compiled,
         tmp_path / "two-layer-call-graph",
@@ -41,15 +41,11 @@ def test_two_layer_call_graph_runtime_matches_evaluator_on_h800(tmp_path):
     # CUDA caching allocator's previous occupant.
     runtime._pool_values["workspace"].fill_(0xA5)
     state = runtime.create_state()
-    reference_state = create_paged_attention_state(runtime.state_config, device="cuda:0")
     input_ids = torch.tensor([3], dtype=torch.int32, device="cuda:0")
     evaluator = TorchEvaluator(CheckpointWeightResolver(checkpoint, device="cuda:0"))
-    expected_logits, expected_token, _ = evaluator.run(
+    expected_logits, expected_token, reference_state = evaluator.run(
         imported,
-        {
-            "input_ids": input_ids,
-            "paged_attention_kv_cache": reference_state,
-        },
+        first_token_reference_inputs(runtime.state_config, input_ids),
     )
     logits, next_token = runtime.create_outputs()
 
@@ -57,7 +53,11 @@ def test_two_layer_call_graph_runtime_matches_evaluator_on_h800(tmp_path):
     runtime.run_into(logits, next_token, input_ids, state)
     torch.cuda.synchronize()
 
-    assert runtime.resource_report["spill_bytes"] == 0
+    reports = runtime.resource_report
+    if isinstance(reports, dict):
+        reports = (reports,)
+    assert reports
+    assert all(report["spill_bytes"] == 0 for report in reports)
     torch.testing.assert_close(logits, expected_logits, atol=0.15, rtol=0.04)
     assert next_token.item() == expected_token.item()
     assert torch.isfinite(state.kv_caches.float()).all()

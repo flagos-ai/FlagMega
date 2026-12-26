@@ -20,12 +20,13 @@ from flagmega.options import CompileOptions
 from flagmega.evaluator import (
     CheckpointWeightResolver,
     TorchEvaluator,
-    create_paged_attention_state,
 )
 from flagmega.importer import import_qwen3_model
+from flagmega.runtime import GeneratedTirPagedAttentionModelModule
 from flagmega.runtime import load as load_runtime
+from flagmega.runtime.entries.entry_adapters import tir_runtime_type
 
-from tests.integration.qwen3.helpers import full_checkpoint
+from tests.integration.qwen3.helpers import first_token_reference_inputs, full_checkpoint
 
 torch = pytest.importorskip("torch")
 
@@ -45,7 +46,8 @@ def _compiler_for(target_name, *, supplied_model):
     """Build the Compiler for an AMD target. When ``supplied_model`` is set, feed
     an implementation model *through the target* -- the path the amd-rdna recipe
     uses -- instead of letting the machine build its own."""
-    compiler = Compiler(CompileOptions(target=target_name))
+    # This test runs one decode token through the single-token runtime adapter.
+    compiler = Compiler(CompileOptions(target=target_name, shape_bucket_segment=0))
     if supplied_model:
         from flagmega.targets.amd.gfx1100.target import AmdGfx1100Target
         from flagmega.targets.amd.gfx1201.target import AmdGfx1201Target
@@ -55,6 +57,14 @@ def _compiler_for(target_name, *, supplied_model):
         target_cls = {"amd-gfx1100": AmdGfx1100Target, "amd-gfx1201": AmdGfx1201Target}[target_name]
         compiler = compiler_for_target(target_cls(triton_implementation_model=portable_triton_implementation_model()), compiler.options)
     return compiler
+
+
+@pytest.mark.parametrize("supplied_model", [False, True], ids=["default-distribution", "recipe-supplied-model"])
+def test_amd_qwen3_decode_compiles_with_single_token_runtime(supplied_model):
+    imported = import_qwen3_model(full_checkpoint(num_hidden_layers=2))
+    compiled = _compiler_for("amd-gfx1201", supplied_model=supplied_model).compile(imported).module
+
+    assert tir_runtime_type(compiled) is GeneratedTirPagedAttentionModelModule
 
 
 @pytest.mark.parametrize("supplied_model", [False, True], ids=["default-distribution", "recipe-supplied-model"])
@@ -80,13 +90,12 @@ def test_two_layer_qwen3_runs_on_amd_rdna(tmp_path, supplied_model):
     runtime._pool_values["workspace"].fill_(0xA5)
 
     state = runtime.create_state()
-    reference_state = create_paged_attention_state(runtime.state_config, device="cuda:0")
     input_ids = torch.tensor([3], dtype=torch.int32, device="cuda:0")
 
     evaluator = TorchEvaluator(CheckpointWeightResolver(checkpoint, device="cuda:0"))
     expected_logits, expected_token, _ = evaluator.run(
         imported,
-        {"input_ids": input_ids, "paged_attention_kv_cache": reference_state},
+        first_token_reference_inputs(runtime.state_config, input_ids),
     )
 
     logits, next_token = runtime.create_outputs()

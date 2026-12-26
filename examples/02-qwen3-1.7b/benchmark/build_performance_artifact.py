@@ -97,7 +97,7 @@ def build_artifact(artifact, target):
         checkpoint = Path(temporary) / "checkpoint"
         print(f"Generating Qwen3-1.7B BF16 weights with seed {WEIGHT_SEED}.", flush=True)
         generate_checkpoint(checkpoint, MODEL_CONFIG)
-        run_cli("compile", "--model", checkpoint, "--full-model", "--mode", "decode-1",
+        run_cli("compile", "--model", checkpoint, "--full-model", "--bucket", "decode",
                 "--numerical-profile", PROFILE, "--target", target, "--emit-executable",
                 "--no-rdata-cache", "--output", artifact)
     run_cli("verify", artifact / "ir" / "final.py", "--expect-stage", "bufferized_tir",

@@ -45,6 +45,18 @@ def test_generates_reproducible_bf16_checkpoint(tmp_path):
     assert weights.unique(dim=0).shape[0] == model_config["vocab_size"]
 
 
+def test_build_performance_artifact_selects_single_token_decode(tmp_path, monkeypatch):
+    from flagmega.runtime import GeneratedTirPagedAttentionModelModule, load
+
+    build_artifact = producer["build_artifact"]
+    monkeypatch.setitem(build_artifact.__globals__, "MODEL_CONFIG", config())
+    artifact = tmp_path / "artifact"
+
+    build_artifact(artifact, "nvidia-sm90")
+
+    assert isinstance(load(artifact), GeneratedTirPagedAttentionModelModule)
+
+
 def test_gate_measures_only_the_candidate(tmp_path, monkeypatch, capsys):
     run_gate = gate["run_gate"]
     namespace = run_gate.__globals__

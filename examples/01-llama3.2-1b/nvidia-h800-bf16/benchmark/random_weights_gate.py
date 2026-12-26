@@ -143,7 +143,7 @@ def measure(work):
     with tempfile.TemporaryDirectory(dir=work) as weights:
         checkpoint = Path(weights) / "checkpoint"
         write_checkpoint(checkpoint, MODEL_CONFIG)
-        run_cli("compile", "--model", checkpoint, "--full-model", "--mode", "decode-1",
+        run_cli("compile", "--model", checkpoint, "--full-model", "--bucket", "decode",
                 "--target", TARGET, "--codegen-backend", "triton", "--emit-executable",
                 "--no-rdata-cache", "--dump-stages", "none", "--output", artifact)
     run_cli("verify", artifact / "ir" / "final.py", "--expect-stage", "bufferized_tir",

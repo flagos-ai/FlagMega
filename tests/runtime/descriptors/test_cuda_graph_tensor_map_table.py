@@ -9,7 +9,6 @@ import pytest
 
 from flagmega.runtime.programs import call_graph_runtime
 from flagmega.runtime import GeneratedTirCallGraphModule
-from flagmega.runtime.core import module as runtime_module
 from tests.devices import is_nvidia_sm90
 
 from .helpers import table_spec
@@ -90,10 +89,10 @@ def test_cuda_graph_replays_external_tensor_map_bindings_on_sm90(monkeypatch):
             torch.testing.assert_close(output, weight + 1, rtol=0, atol=0)
         assert len(runtime._step_graphs) == 2
         assert tables[a.data_ptr()]() is not None
-        graphs = {id(graph) for graph, _, _ in runtime._step_graphs.values()}
+        graphs = {id(entry.graph) for entry in runtime._step_graphs.values()}
         a.add_(8)
         runtime.run_into(a, output)
         torch.testing.assert_close(output, a + 1, rtol=0, atol=0)
-        assert {id(graph) for graph, _, _ in runtime._step_graphs.values()} == graphs
+        assert {id(entry.graph) for entry in runtime._step_graphs.values()} == graphs
     finally:
         runtime.close()

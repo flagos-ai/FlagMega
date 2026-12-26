@@ -109,12 +109,12 @@ def test_sm90_fresh_outputs_stay_eager_and_stable_outputs_replay(tmp_path):
         runtime.run_into(output, activation)
         assert not runtime._step_graphs
         runtime.run_into(output, activation)
-        (graph, _, _), = runtime._step_graphs.values()
+        captured, = runtime._step_graphs.values()
         activation.fill_(2)
         output.zero_()
         runtime.run_into(output, activation)
-        (replayed, _, _), = runtime._step_graphs.values()
-        assert replayed is graph
+        replayed, = runtime._step_graphs.values()
+        assert replayed.graph is captured.graph
         torch.testing.assert_close(output.float(), torch.nn.functional.silu(activation.float()) * activation,
                                    rtol=1e-3, atol=1e-4)
 
