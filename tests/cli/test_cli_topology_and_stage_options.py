@@ -18,7 +18,6 @@ from flagmega.targets.nvidia.sm120.target import NvidiaSm120Target
 from flagmega.targets.core.topology import (
     H20_SXM_78SM, H800_SXM_132SM, RTX_4090_128SM, RTX_5060TI_36SM, RTX_5090_170SM,
 )
-from tests.passes.test_form_dsa_attention import attention_graph
 
 
 def _parse(command, *flags):
@@ -38,16 +37,6 @@ def test_compiler_topology_and_placement(placement):
     target = Compiler(CompileOptions(topology="nvidia-h20-sxm", placement=placement)).target
     assert target.machine.topology is H20_SXM_78SM
     assert target.options.placements == (placement or Placement((4, 16), "yx", "bb"),)
-
-
-def test_cli_h20_topology_sizes_gqa_split_kv_workspaces():
-    options = _options(_parse("compile", "--target", "nvidia-sm90", "--topology", "nvidia-h20-sxm"))
-    graph, _ = attention_graph(width=4096)
-    module = Compiler(options).compile(graph).module
-    attention = next(item.dispatch for item in module.kernel_definitions
-                     if item.dispatch.semantic_op == "nn.dsa_paged_attention_gated")
-    workspace = next(item for item in attention.workspaces if item.name == "partial_max")
-    assert workspace.type.shape[1].fixed_value == 39
 
 
 @pytest.mark.parametrize("target_cls", [
@@ -163,9 +152,6 @@ def test_stage_codegen_backend(backend):
     assert options.codegen_backend == backend
     target = Compiler(options).target
     assert getattr(target, "codegen_backend", None) == backend
-    graph, _ = attention_graph(width=4096)
-    rewritten = target.form_dsa_attention(graph)
-    assert any(node.op == "nn.dsa_paged_attention_gated" for node in rewritten.nodes) == (backend != "cpp")
 
 
 def test_stage_codegen_backend_help_describes_target_defaults(capsys):

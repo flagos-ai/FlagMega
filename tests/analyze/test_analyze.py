@@ -186,7 +186,7 @@ def test_collects_facts_from_a_real_executable_artifact(tmp_path):
     from flagmega.artifacts import write_artifact
     from tests.codegen.triton.test_program_source_cache import compile_pair
 
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair()
     artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
 
     facts = collect_artifact_facts(artifact)
@@ -270,7 +270,7 @@ def test_cli_prints_the_analysis_envelope(tmp_path, capsys):
     from flagmega.cli import main
     from tests.codegen.triton.test_program_source_cache import compile_pair
 
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair()
     artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
 
     assert main(["analyze", "--artifact", str(artifact), "--json"]) == 0
