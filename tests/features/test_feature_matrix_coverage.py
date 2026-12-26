@@ -33,3 +33,21 @@ def test_feature_matrix_docs_and_tests_stay_in_bijection():
     }
     untracked = sorted(on_disk - set(en_refs))
     assert untracked == [], f"Feature tests not recorded in docs/reference/features*.md: {untracked}"
+
+
+def test_every_feature_row_links_to_design_doc_anchor():
+    row_link_re = re.compile(r"^\| \[\*\*[^*]+\*\*\]\(\.\./[^)#]+#[^)]+\)")
+    for doc in (EN_DOC, ZH_DOC):
+        lines = doc.read_text(encoding="utf-8").splitlines()
+        in_sec = False
+        rows = []
+        for line in lines:
+            if line.startswith("## 1. "):
+                in_sec = True
+            elif line.startswith(("## Related Documentation", "## 相关文档")):
+                in_sec = False
+            elif in_sec and line.startswith("| ") and not line.startswith(("| Feature |", "| --- |")):
+                rows.append(line)
+        assert len(rows) == 45, f"{doc.name}: expected 45 feature rows, found {len(rows)}"
+        unlinked = [row[:80] for row in rows if not row_link_re.match(row)]
+        assert unlinked == [], f"{doc.name}: feature rows missing design doc anchor links: {unlinked}"

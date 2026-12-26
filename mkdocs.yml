@@ -74,6 +74,10 @@ nav:
       - Targets, codegen, and microkernels: design/03-targets-and-codegen.md
       - ABI, artifacts, and runtime: design/04-abi-artifacts-and-runtime.md
       - Numerical contracts, lint, and query: design/05-numerics-and-gates.md
+      - Shape, batching, and serving: design/06-shape-batching-and-serving.md
+      - Execution and hardware acceleration: design/07-execution-and-acceleration.md
+      - Memory, offloading, and speculative decoding: design/08-memory-offloading-and-speculative.md
+      - Quantization and checkpoint formats: design/09-quantization-and-formats.md
       - Code Atlas:
           - atlas/index.md
           - Review Radar: atlas/radar.md
@@ -135,6 +139,10 @@ nav:
           - 目标、代码生成与微内核: design/03-targets-and-codegen.zh-CN.md
           - ABI、Artifact 与运行时: design/04-abi-artifacts-and-runtime.zh-CN.md
           - 数值契约、Lint 与查询: design/05-numerics-and-gates.zh-CN.md
+          - Shape、批处理与在线服务: design/06-shape-batching-and-serving.zh-CN.md
+          - 执行模型与硬件加速: design/07-execution-and-acceleration.zh-CN.md
+          - 内存、Offloading 与推测解码: design/08-memory-offloading-and-speculative.zh-CN.md
+          - 量化格式与权重导入: design/09-quantization-and-formats.zh-CN.md
       - 参考手册:
           - 特性支持矩阵: reference/features.zh-CN.md
           - CLI 命令参考: reference/cli.zh-CN.md

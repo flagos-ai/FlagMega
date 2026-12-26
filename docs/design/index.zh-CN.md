@@ -76,6 +76,10 @@ flowchart TD
 | [Target、代码生成后端与微内核](03-targets-and-codegen.zh-CN.md) | [Targets](../atlas/subsystems/targets.md) · [Shared codegen](../atlas/subsystems/codegen.md) · [Triton](../atlas/subsystems/codegen-triton.md) · [C++](../atlas/subsystems/codegen-cpp.md) |
 | [ABI、自验证 v2 Artifact 与运行时隔离](04-abi-artifacts-and-runtime.zh-CN.md) | [ABI](../atlas/subsystems/abi.md) · [Artifacts](../atlas/subsystems/artifacts.md) · [Runtime](../atlas/subsystems/runtime.md) |
 | [数值契约、Lint 门禁与 Agent 查询](05-numerics-and-gates.zh-CN.md) | [Hosts and tooling](../atlas/subsystems/tooling.md) · [Review Radar](../atlas/radar.md) |
+| [Shape、批处理与在线服务](06-shape-batching-and-serving.zh-CN.md) | [特性支持矩阵](../reference/features.zh-CN.md) · [推理服务指南](../guides/serving.zh-CN.md) |
+| [执行模型与硬件加速](07-execution-and-acceleration.zh-CN.md) | [特性支持矩阵](../reference/features.zh-CN.md) · [Targets](../atlas/subsystems/targets.md) |
+| [内存、Offloading 与推测解码](08-memory-offloading-and-speculative.zh-CN.md) | [特性支持矩阵](../reference/features.zh-CN.md) · [Runtime](../atlas/subsystems/runtime.md) |
+| [量化格式与权重导入](09-quantization-and-formats.zh-CN.md) | [特性支持矩阵](../reference/features.zh-CN.md) · [Weight quantization](../atlas/subsystems/weight_quantization.md) |
 
 <a id="published-benchmark-gallery"></a>
 ## 已发布基准测试图集

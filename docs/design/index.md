@@ -85,6 +85,10 @@ different models and targets, so review each comparison within its own example.
 | [Targets, codegen, and microkernels](03-targets-and-codegen.md) | [Targets](../atlas/subsystems/targets.md) · [Shared codegen](../atlas/subsystems/codegen.md) · [Triton](../atlas/subsystems/codegen-triton.md) · [C++](../atlas/subsystems/codegen-cpp.md) |
 | [ABI, artifacts, and runtime](04-abi-artifacts-and-runtime.md) | [ABI](../atlas/subsystems/abi.md) · [Artifacts](../atlas/subsystems/artifacts.md) · [Runtime](../atlas/subsystems/runtime.md) |
 | [Numerical contracts, lint, and query](05-numerics-and-gates.md) | [Hosts and tooling](../atlas/subsystems/tooling.md) · [Review Radar](../atlas/radar.md) |
+| [Shape, batching, and serving](06-shape-batching-and-serving.md) | [Feature matrix](../reference/features.md) · [Serving guide](../guides/serving.md) |
+| [Execution and hardware acceleration](07-execution-and-acceleration.md) | [Feature matrix](../reference/features.md) · [Targets](../atlas/subsystems/targets.md) |
+| [Memory, offloading, and speculative decoding](08-memory-offloading-and-speculative.md) | [Feature matrix](../reference/features.md) · [Runtime](../atlas/subsystems/runtime.md) |
+| [Quantization and checkpoint formats](09-quantization-and-formats.md) | [Feature matrix](../reference/features.md) · [Weight quantization](../atlas/subsystems/weight_quantization.md) |
 
 ## Published benchmark gallery
 
