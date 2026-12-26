@@ -13,8 +13,8 @@ def depthwise_state_convolution_call(raw):
     weight = _buffer(raw, "inputs", "conv_weight")
     history = _buffer(raw, "inputs", "state")
     output = _buffer(raw, "outputs", "result_0")
-    state_type = next(item["type"] for item in raw["inputs"] if item["formal"] == "state")
-    reference = isinstance(type_from_data(state_type), RefType)
+    state_type = next(item.get("type") for item in raw["inputs"] if item["formal"] == "state")
+    reference = state_type is not None and isinstance(type_from_data(state_type), RefType)
     updated = history if reference else _buffer(raw, "outputs", "result_1")
     strides = history["abi"]["scalar_storage_strides"][-2:]
     out_strides = updated["abi"]["scalar_storage_strides"][-2:]

@@ -202,13 +202,13 @@ def _boxing_leaf(source, result, transition: str, raw, *, target_type=None) -> d
         if (
             not source_is_scalar
             or result_is_scalar
-            or transition != "tensor_load"
+            or transition not in {"tensor_load", "tensor_store"}
             or source_lanes != 1
             or _static_shape(source_abi, "logical_shape")
             or _static_shape(result_abi, "logical_shape")
         ):
             raise CodegenError(
-                "Scalar Boxing only supports tensor_load from one rank-zero "
+                "Scalar Boxing requires one rank-zero "
                 "runtime/compile-time value into a materialized rank-zero tensor."
             )
         result_offset = (

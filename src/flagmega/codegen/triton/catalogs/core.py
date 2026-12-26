@@ -42,7 +42,9 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
     ragged = tuple(
         TritonImplementation(f"tir.{family}.local", family, "local", facts={"required_codegen_backend": "triton"})
         for family in ("rotary_positions", "ragged_kv_update", "ragged_paged_attention", "sparse_index_select",
-                       "ragged_gdn_convolution", "gated_delta_net", "depthwise_state_convolution", "gather_rows")
+                       "paged_sparse_index_select",
+                       "ragged_gdn_convolution", "gated_delta_net", "depthwise_state_convolution", "gather_rows",
+                       "symbolic_matmul")
     )
     implementations = (
         *ragged,

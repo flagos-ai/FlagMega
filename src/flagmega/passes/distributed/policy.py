@@ -84,6 +84,7 @@ class FttDistributionPolicy:
                     "tensors.permute",
                     "tensors.slice_to_shape",
                     "math.div",
+                    "math.clamp",
                     "math.exp",
                     "math.sigmoid",
                     "math.signed_root_sigmoid",

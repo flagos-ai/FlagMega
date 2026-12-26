@@ -17,8 +17,8 @@ def gated_delta_net_call(raw):
     kda = attrs.get("variant") == "kda"
     deferred = attrs.get("deferred_updates", False)
     state = _buffer(raw, "inputs", "state", 0 if kda else 1)
-    state_type = next(item["type"] for item in raw["inputs"] if item["formal"] == "state")
-    ragged = is_ragged_gdn_type(type_from_data(state_type))
+    state_type = next(item.get("type") for item in raw["inputs"] if item["formal"] == "state")
+    ragged = state_type is not None and is_ragged_gdn_type(type_from_data(state_type))
     target = _buffer(raw, "outputs", "result_1") if kda else state
     state_out = next((item["buffers"] for item in raw["inputs"] if item["formal"] == "state_out"), ())
     if state_out and not deferred:

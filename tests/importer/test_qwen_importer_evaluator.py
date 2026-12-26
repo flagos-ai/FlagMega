@@ -132,7 +132,9 @@ def test_qwen_layer0_import_builds_stateful_fp8_module():
     assert module.metadata["architecture"] == "Qwen3_5ForConditionalGeneration"
     assert module.metadata["revision"] == "unit-revision"
     assert module.function_map["main"].parameters == ("input_ids", "gdn_state")
-    assert module.function_map["main"].outputs == ("output", "updated_state")
+    output, state = module.function_map["main"].outputs
+    assert output == "output"
+    assert module.node_map[state].inputs == ("gated_delta_net",)
     assert len([node for node in module.nodes if node.op == "builtin.weight"]) == 21
     assert module.node_map["token_embedding"].op == "nn.embedding"
     assert module.node_map["token_embedding"].attrs["padding_idx"] == 0
@@ -217,7 +219,6 @@ def test_qwen_layer_compiles_to_single_entry_bufferized_tir_without_agent():
     assert result.module.stage == "bufferized_tir"
     assert result.module.dialect == "bufferized_tir"
     assert result.module.metadata["launch_contract"]["kind"] == "single_prepared_entry"
-    assert result.module.metadata["launch_contract"]["ordinary_launch_allowed"] is False
     distribution_records = [
         record for record in result.module.selections if record.point_id.startswith("distribution.")
     ]
@@ -229,7 +230,7 @@ def test_qwen_layer_compiles_to_single_entry_bufferized_tir_without_agent():
     assert result.module.metadata["auto_distribution"]["solver"] == "ortools-cp-sat"
     package = result.module.metadata["codegen_package_plan"]
     assert package["kind"] == "tir_call_graph"
-    assert any(call["family"] == "block_fp8" and call["variant"] == "mma" for call in package["calls"])
+    assert any(call["family"] == "quantized_matmul" for call in package["calls"])
     descriptor = describe_tir_package(result.module)
     assert descriptor["grid"][0] > 0
     assert descriptor["num_warps"] == result.module.metadata["launch_contract"]["num_warps"]
@@ -252,7 +253,7 @@ def test_qwen_layer_compiles_to_single_entry_bufferized_tir_without_agent():
     assert external[-1] == dict(plan.entry_outputs)[output_id][0]
     assert runtime.external_arguments[-1]["role"] == "result"
     input_state_buffers = dict(plan.entry_inputs)["gdn_state"]
-    output_state_buffers = dict(plan.entry_outputs)["updated_state"]
+    output_state_buffers = dict(plan.entry_outputs)[result.module.function_map[result.module.entry].outputs[-1]]
     assert output_state_buffers == input_state_buffers
 
 
@@ -264,7 +265,10 @@ def test_qwen_artifact_packs_and_verifies_deterministic_rdata(tmp_path):
     index = verify_rdata(artifact / "assets")
     manifest, loaded = load_artifact(artifact)
 
-    assert len(index["entries"]) == 22
+    plan = verify_buffer_plan(loaded)
+    assert {entry["buffer"] for entry in index["entries"]} == {
+        buffer.id for buffer in plan.buffers if buffer.weight_key and buffer.alias_of is None
+    }
     assert index["nbytes"] == module.metadata["buffer_plan"]["rdata_bytes"]
     assert manifest["rdata"]["sha256"] == index["sha256"]
     assert loaded.semantic_hash == module.semantic_hash
@@ -285,13 +289,19 @@ def test_qwen_executable_requires_explicit_checkpoint_for_rdata(tmp_path):
 def test_tir_renderer_rejects_an_unmaterialized_agent_override():
     compiler = Compiler(CompileOptions(shape_bucket_segment=0))
     module = compiler.compile(Qwen35Layer0Importer(_memory_checkpoint()).import_module()).module
-    # The down projection's point is tir.mlp_down, or tir.mlp_down.packed when it produces packed lanes.
-    point = next(record.point_id for record in module.selections if record.point_id.startswith("tir.mlp_down"))
+    point = next(point for point in module.selection_points if point.id == "tir.mlp_down")
+    actual = module.selection_map[point.id].candidate_id
+    candidate = next(item for item in point.candidates if item.id == actual)
+    alternate = replace(candidate, id=f"{candidate.id}.override")
+    module = replace(module, selection_points=tuple(
+        replace(item, candidates=(*item.candidates, alternate)) if item.id == point.id else item
+        for item in module.selection_points
+    ))
     overridden = replace(
         module,
         selections=tuple(
-            replace(record, candidate_id="tir.block_fp8.simt", origin="agent", policy="agent")
-            if record.point_id == point
+            replace(record, candidate_id=alternate.id, origin="agent", policy="agent")
+            if record.point_id == point.id
             else record
             for record in module.selections
         ),

@@ -59,9 +59,12 @@ def test_hybrid_q6k_q8_projection_formats_and_lowering():
 
     module = Projections(dialect="high_level", stage="imported", entry="main").build()
     projection, small_projection = (module.node_map[key] for key in module.function_map["main"].outputs)
-    assert projection.attrs["weight_block_k"] == 32
-    assert small_projection.op == "nn.fp32_router_logits"
-    assert module.node_map[small_projection.inputs[1]].type.dtype.value == "bfloat16"
+    assert module.node_map[projection.inputs[1]].attrs["scale_block"] == (1, 32)
+    assert small_projection.op == "math.matmul"
+    assert small_projection.type.dtype.value == "float32"
+    storage = module.node_map[small_projection.inputs[1]]
+    assert storage.op == "tensors.cast"
+    assert module.node_map[storage.inputs[0]].type.dtype.value == "bfloat16"
 
 
 def test_q8_0_host_cache_and_runtime(tmp_path, monkeypatch):

@@ -62,6 +62,12 @@ class DenseMatmulCandidateProvider:
 
             return propose_quantized_matmul(node, context)
 
+        if node.op == "math.matmul":
+            from flagmega.codegen.triton.families.symbolic_matmul import propose_symbolic_matmul
+
+            if (proposal := propose_symbolic_matmul(node, context)) is not None:
+                return proposal
+
         tiles = [item for item in context.implementations("dense_matmul") if item.variant == "split_wmma"]
         if tiles and (shape := split_wmma_shape(node, context.module)) is not None:
             mesh = effective_execution_mesh(context.module, node)

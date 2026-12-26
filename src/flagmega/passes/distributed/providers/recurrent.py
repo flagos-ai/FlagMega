@@ -134,7 +134,7 @@ class GdnRecurrentCandidateProvider(DistributedCandidateProviderBase):
         placement = context.placement
         logical_inputs = [module.node_map[value].type for value in node.inputs]
         replicated = _replicated(context, 0)
-        if node.attrs.get("variant") == "kda":
+        if node.attrs.get("variant") == "kda" or node.attrs.get("preprojected_gates"):
             return (_cost_candidate(context, replicated),)
         if len(logical_inputs) == 10 or (is_ragged_gdn_type(logical_inputs[0]) and (
             module.metadata.get("pinned_readonly")

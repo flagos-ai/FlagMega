@@ -36,7 +36,8 @@ def test_native_buckets(native):
         assert graph.node_map["input_ids"].type.shape[0].is_fixed == (name == "decode")
         assert graph.node_map["ple_rows_0"].type.shape[0] == graph.node_map["input_ids"].type.shape[0]
         assert graph.node_map["logits"].type.shape[0].fixed_value == 1
-        assert any(n.op == "nn.sparse_experts_gate_up" and n.attrs["weight_encoding"] == "Q4_0" for n in graph.nodes)
+        assert any(n.op == "nn.grouped_matmul" and
+                   graph.node_map[n.inputs[1]].attrs.get("native_encoding") == "Q4_0" for n in graph.nodes)
 
 
 @pytest.mark.parametrize("chunk", [2, 4, 6, 9])

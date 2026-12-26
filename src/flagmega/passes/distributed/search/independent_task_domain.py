@@ -6,7 +6,7 @@ from collections import defaultdict
 from dataclasses import replace
 from math import prod
 
-from flagmega.ir import DType, IRModule, TensorType, logical_type
+from flagmega.ir import DType, IRModule, QuantizedTensorType, TensorType, logical_type
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
 from flagmega.ir.schemas.execution_mesh import node_execution_mesh
 from flagmega.ir.schemas.paged_attention_layout import (
@@ -51,6 +51,17 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
     cost = getattr(target, "distributed_operation_cost_model", None)
     lookup = getattr(target, "implementation_catalog", None)
     catalog = None if lookup is None else lookup()
+    if catalog is not None and catalog.find("quantized_matmul", standalone_tasks=True):
+        nodes = tuple(
+            _ordinary(node, dynamic=True)
+            if (node.op == "math.matmul" and node_execution_mesh(node) is None
+                and node.metadata.get("kernel_program_kind") in (None, "ordinary")
+                and isinstance(module.node_map[node.inputs[1]].type, QuantizedTensorType))
+            else node
+            for node in module.nodes
+        )
+        if nodes != module.nodes:
+            module = replace(module, nodes=nodes)
     if topology is None:
         module = _topology_free_prefill(module, catalog)
         return _annotate_standalone_tasks(module, {}, False, False, False)

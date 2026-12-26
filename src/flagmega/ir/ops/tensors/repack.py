@@ -23,6 +23,7 @@ from flagmega.ir.ops.core import (
 )
 from flagmega.ir.ops.tensors.bitcast import Bitcast
 from flagmega.ir.types import data_type, data_type_from_data, data_type_to_data
+from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.types.quantized_type import QuantizedTensorType, StorageLayout
 from flagmega.ir.types.type_pattern import is_tensor, is_type
 from flagmega.ir.types.vector_storage import Pack, Unpack, _pack_axes, _unpack_axes
@@ -124,13 +125,13 @@ class Repack(OpDefinition):
         if "dtype" in node.attrs:
             return Bitcast.materialize_numpy(node, arguments, context)
         if "lanes" in node.attrs:
-            source = context.types[node.inputs[0]]
+            source = tensor_of(context.types[node.inputs[0]])
             lanes = tuple(node.attrs["lanes"])
             axes = _pack_axes(node.attrs, len(lanes), source.rank)
             return context.pack(arguments[0], source.rank, lanes, axes, getattr(source.dtype, "lanes", ()))
         if "axes" in node.attrs or "axis" in node.attrs:
             from flagmega.ir.types.vector_storage import unpack_physical
 
-            source = context.types[node.inputs[0]]
+            source = tensor_of(context.types[node.inputs[0]])
             return unpack_physical(arguments[0], source.rank, source.dtype.lanes, _unpack_axes(node.attrs, source))
         return arguments[0]

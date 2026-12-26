@@ -104,6 +104,7 @@ def plan_function_memory(
                 if input_id in local_ids:
                     users.setdefault(input_id, []).append((user, index))
         outputs = set(function.outputs)
+        remaining = block_space.maximum_bytes
         for node in local_nodes:
             if tiled_programs:
                 program = programs_by_call.get(node.id)
@@ -118,7 +119,10 @@ def plan_function_memory(
                     outputs,
                     programs_by_call,
             ):
-                promoted.append(node.id)
+                size = _block_local_capacity(node.type, block_space.granularity)
+                if size is not None and size <= remaining:
+                    remaining -= size
+                    promoted.append(node.id)
 
     promoted_set = set(promoted)
     rewritten = tuple(
@@ -133,6 +137,14 @@ def plan_function_memory(
     return _record_placement(
         replace(module, nodes=rewritten), options, tuple(promoted)
     )
+
+
+def _block_local_capacity(value_type, alignment):
+    if isinstance(value_type, TupleType):
+        sizes = tuple(_block_local_capacity(value, alignment) for value in value_type.fields)
+        return None if None in sizes else sum(sizes)
+    size = _local_storage_nbytes(value_type).maximum
+    return None if size is None else -(-size // alignment) * alignment
 
 
 def _can_place_block_local(module, node, users_by_value, function_outputs, programs_by_call) -> bool:

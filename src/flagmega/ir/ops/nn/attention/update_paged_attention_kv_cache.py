@@ -83,12 +83,12 @@ class UpdatePagedAttentionKVCache(OpDefinition):
         if is_index != (attrs["cache_kind"] == "index"):
             raise IRSchemaError("Index slots require a sparse index cache state.")
         if is_index:
-            from flagmega.ir.schemas.states.dsa_indexer import dsa_indexer_state_config_from_type
-
-            config = dsa_indexer_state_config_from_type(state)
+            fields = dict(state.fields)
+            packed = fields.get("indexer_cache_pool", fields.get("packed_states"))
             slots = tensor_of(slots_type)
             shape = tuple(slots.shape[attrs["layout"].index(axis)] for axis in ("seq", "head", "dim"))
-            if shape[1].value != 1 or shape[2].value != 2 * config.index_head_dim + 1:
+            if (packed is None or not packed.shape or shape[1].value != 1
+                    or shape[2] != packed.shape[-1]):
                 raise IRSchemaError("Sparse index cache slots must store keys, gate logits and validity.")
         if is_ragged_paged_type(state):
             verify_ragged_slots(slots_type, state, attrs["layout"], fields=1)

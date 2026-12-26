@@ -1,52 +1,55 @@
+# flagmega-kernel: quantized_matmul/local platform=generic
 {% for call in render_calls if call.family == "quantized_matmul" %}
 {{ call.quant_helper }}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
-    _fm_task = tl.program_id(0)
-    _fm_token = _fm_task // {{ call.tiles }}
-    _fm_col = (_fm_task % {{ call.tiles }}) * {{ call.tile }} + tl.arange(0, {{ call.tile }})
-    _fm_lane = tl.arange(0, {{ call.tile_k }})
-    _fm_acc = tl.zeros(({{ call.tile }}, {{ call.tile_k }}), tl.float32)
-    for _fm_start in tl.range(0, {{ call.k }}, {{ call.step_k }}):
-        _fm_k = _fm_start + _fm_lane
-        _fm_valid = (_fm_k < {{ call.k }}) & (_fm_lane < {{ call.step_k }})
-        _fm_live = (_fm_col[:, None] < {{ call.width }}) & _fm_valid[None, :]
-        _fm_x = tl.load({{ call.source }}, _fm_valid, other=0).to(tl.float32)
-        _fm_weight = ({{ call.weight_load }}).to(tl.float32)
+    _fm_base = tl.program_id(0) + tl.num_programs(0) * (tl.program_id(1) + tl.num_programs(1) * tl.program_id(2))
+    _fm_stride = tl.num_programs(0) * tl.num_programs(1) * tl.num_programs(2)
+    for _fm_task in tl.range(_fm_base, ({{ call.tokens }}) * {{ call.tiles }}, _fm_stride):
+        _fm_token = _fm_task // {{ call.tiles }}
+        _fm_col = (_fm_task % {{ call.tiles }}) * {{ call.tile }} + tl.arange(0, {{ call.tile }})
+        _fm_lane = tl.arange(0, {{ call.tile_k }})
+        _fm_acc = tl.zeros(({{ call.tile }}, {{ call.tile_k }}), tl.float32)
+        for _fm_start in tl.range(0, {{ call.k }}, {{ call.step_k }}):
+            _fm_k = _fm_start + _fm_lane
+            _fm_valid = (_fm_k < {{ call.k }}) & (_fm_lane < {{ call.step_k }})
+            _fm_live = (_fm_col[:, None] < {{ call.width }}) & _fm_valid[None, :]
+            _fm_x = tl.load({{ call.source }}, _fm_valid, other=0).to(tl.float32)
+            _fm_weight = ({{ call.weight_load }}).to(tl.float32)
 {% if call.mode in ("fp16_operands", "fp16_hmx") %}
-        _fm_x = _fm_x.to(tl.float16).to(tl.float32)
+            _fm_x = _fm_x.to(tl.float16).to(tl.float32)
 {% elif call.mode == "dynamic_fp8" %}
-        _fm_max = tl.max(tl.abs(_fm_x), 0)
-        _fm_scale = tl.where(_fm_max > 0, tl.div_rn(_fm_max, 448.0), 1.0)
-        _fm_x = tl.clamp(tl.div_rn(_fm_x, _fm_scale), -448.0, 448.0).to(tl.float8e4nv).to(tl.float32) * _fm_scale
+            _fm_max = tl.max(tl.abs(_fm_x), 0)
+            _fm_scale = tl.where(_fm_max > 0, tl.div_rn(_fm_max, 448.0), 1.0)
+            _fm_x = tl.clamp(tl.div_rn(_fm_x, _fm_scale), -448.0, 448.0).to(tl.float8e4nv).to(tl.float32) * _fm_scale
 {% elif call.mode != "none" %}
-        _fm_max = tl.max(tl.abs(_fm_x), 0)
-        _fm_limit = {{ 32767.0 if call.mode == "int16_block32" else 127.0 }}
-        _fm_scale = tl.div_rn(_fm_max, _fm_limit)
+            _fm_max = tl.max(tl.abs(_fm_x), 0)
+            _fm_limit = {{ 32767.0 if call.mode == "int16_block32" else 127.0 }}
+            _fm_scale = tl.div_rn(_fm_max, _fm_limit)
 {% if call.mode in ("ggml_q8_1", "int8_block32", "int16_block32", "q8_1_rne_hp") %}
-        _fm_units = tl.div_rn(_fm_x, tl.where(_fm_scale > 0, _fm_scale, 1.0))
+            _fm_units = tl.div_rn(_fm_x, tl.where(_fm_scale > 0, _fm_scale, 1.0))
 {% else %}
-        _fm_inv = tl.div_rn(_fm_limit, tl.where(_fm_max > 0, _fm_max, 1.0))
-        _fm_units = _fm_x * _fm_inv
+            _fm_inv = tl.div_rn(_fm_limit, tl.where(_fm_max > 0, _fm_max, 1.0))
+            _fm_units = _fm_x * _fm_inv
 {% if call.mode != "q8_1_rne" %}
-        _fm_scale = tl.where(_fm_max > 0, tl.div_rn(1.0, _fm_inv), 0.0)
+            _fm_scale = tl.where(_fm_max > 0, tl.div_rn(1.0, _fm_inv), 0.0)
 {% endif %}
 {% endif %}
 {% if call.mode in ("ggml_q8_1", "q8_1_rne") %}
-        _fm_scale = _fm_scale.to(tl.float16).to(tl.float32)
+            _fm_scale = _fm_scale.to(tl.float16).to(tl.float32)
 {% endif %}
 {% if call.mode in ("int8_block32", "int16_block32", "q8_1_rne", "q8_1_rne_hp") %}
-        _fm_floor = tl.floor(_fm_units)
-        _fm_delta = _fm_units - _fm_floor
-        _fm_code = _fm_floor + ((_fm_delta > 0.5) | ((_fm_delta == 0.5) & (_fm_floor.to(tl.int32) % 2 != 0)))
+            _fm_floor = tl.floor(_fm_units)
+            _fm_delta = _fm_units - _fm_floor
+            _fm_code = _fm_floor + ((_fm_delta > 0.5) | ((_fm_delta == 0.5) & (_fm_floor.to(tl.int32) % 2 != 0)))
 {% else %}
-        _fm_abs = tl.abs(_fm_units)
-        _fm_floor = tl.floor(_fm_abs)
-        _fm_code = tl.where(_fm_units < 0, -1.0, 1.0) * (_fm_floor + (_fm_abs - _fm_floor >= 0.5))
+            _fm_abs = tl.abs(_fm_units)
+            _fm_floor = tl.floor(_fm_abs)
+            _fm_code = tl.where(_fm_units < 0, -1.0, 1.0) * (_fm_floor + (_fm_abs - _fm_floor >= 0.5))
 {% endif %}
-        _fm_x = tl.clamp(_fm_code, -_fm_limit, _fm_limit) * _fm_scale
+            _fm_x = tl.clamp(_fm_code, -_fm_limit, _fm_limit) * _fm_scale
 {% endif %}
-        _fm_acc += _fm_x[None, :] * _fm_weight
-    tl.store({{ call.output }}, tl.sum(_fm_acc, 1), _fm_col < {{ call.width }})
+            _fm_acc += _fm_x[None, :] * _fm_weight
+        tl.store({{ call.output }}, tl.sum(_fm_acc, 1), _fm_col < {{ call.width }})
 
 {% endfor %}

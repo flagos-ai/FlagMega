@@ -23,6 +23,8 @@ from flagmega.codegen.triton.renderers.distributed.boxing import (
 )
 from flagmega.codegen.triton.synthesizer import TemplateRecipe, native_call_recipe
 from flagmega.errors import CodegenError
+from flagmega.ir import type_from_data
+from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 
 if TYPE_CHECKING:
     pass
@@ -77,7 +79,8 @@ def _cache_update_call(raw) -> dict[str, object]:
         token_row = {"width": width, "slots_offset": slots_offset, "tile": _next_power_of_two(width)}
     cache_dtype = state[0]["abi"]["scalar_dtype"]
     kv_quant = "int8_g64" if cache_dtype == "uint8" else None
-    pooled_ratio = 4 if cache_shape[2] == 1 else None
+    state_type = next(value["type"] for value in raw["inputs"] if value["formal"] == "state")
+    pooled_ratio = paged_attention_state_config_from_type(type_from_data(state_type)).pooled_ratio
     storage_rows = cache_shape[3]
     if kv_quant == "int8_g64":
         block_size = storage_rows * 32 // 33

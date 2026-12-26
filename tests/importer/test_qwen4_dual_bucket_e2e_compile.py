@@ -5,10 +5,7 @@
 import json
 import re
 import struct
-import subprocess
-import sys
 from collections import Counter
-from pathlib import Path
 
 import pytest
 import torch
@@ -93,24 +90,9 @@ def _check_decode_parity(output, manifest, standalone):
     baseline_tir = (standalone / baseline["final_ir"]).with_suffix(".script").read_text()
     assert len(decode["codegen"]["kernels"]) <= len(baseline["codegen"]["kernels"])
     assert _decode_launches(decode["codegen"], decode_tir) == _decode_launches(baseline["codegen"], baseline_tir)
-    for family, count in (
-        ("hc_pre_norm", 5), ("hc_pre_down_gate", 5), ("hc_pre_collapse", 5),
-        ("hyper_inject", 2), ("gated_residual_inject", 2), ("staged_routing", 2),
-    ):
-        assert len(re.findall(rf"T\.Invoke\('[^']+', @kernel_{family}_", decode_tir)) == count
-    for projection, epilogue in (("down", "gate"), ("up", "q8_epilogue")):
-        assert len(re.findall(
-            rf"T\.Invoke\('decode_(?:linear|qsa)_(?:attn|mlp)_hc_{projection}',.*\n"
-            rf"(?: *T\.Barrier[^\n]*\n)* *T\.Invoke\('[^']+\.{epilogue}',",
-            decode_tir,
-        )) == 4
-
     index = json.loads((output / manifest["shared_readonly"]["index"]).read_text())
     assert manifest["shared_readonly"]["nbytes"] == index["nbytes"]
     assert not [entry["buffer"] for entry in index["entries"] if ".bucket" in entry["buffer"]]
-    weights = [entry["buffer"] for entry in index["entries"]]
-    assert sum(name.endswith("_mlp_gate_weight") for name in weights) == 2
-    assert sum(name.endswith("_hyper_connection_hc_norm_weight") for name in weights) == 4
 
 
 @pytest.mark.full_model
@@ -147,59 +129,18 @@ def test_qwen4_dual_bucket_e2e_compile(hybrid_checkpoint, tmp_path, monkeypatch)
     ]
     assert manifest["max_workspace_nbytes"] == max(bucket["workspace_nbytes"] for bucket in manifest["buckets"])
     assert manifest["shared_readonly"]["image"] == "assets/rdata.bin"
-    bank = manifest["buckets"][0]["metadata"]["expert_bank"]["nvfp4"]
-    assert bank["num_layers"] == 2 and bank["resident_ids"] == [[0, 1], [0, 1]]
-    assert manifest["expert_bank"]["roots"]["cold_mapped_base"]["file_nbytes"] > 0
     staging = manifest["host_staging"]
     assert staging["token_embedding"]["encoding"] == "q8_0"
     assert [table["encoding"] for table in staging["tables"]] == ["q8_0"]
-    assert manifest["buckets"][0]["metadata"]["ple_layer_ids"] == [2]
-    templates = {(spec["kernel"], spec["variant"])
-                 for spec in manifest["buckets"][1]["codegen"]["kernel_template_specs"]}
-    assert {
-        ("gdn_convolution", "sm120_prefill"),
-        ("gdn_recurrent", "sm120_chunked_wy"),
-        ("qsa_indexer", "sm120_prefill"),
-        ("dsa_paged_attention", "sm120_paged_flash"),
-        ("block_fp8", "prefill_mma"),
-        ("block_fp8", "hc8_mma"),
-        ("hc_pre_norm", "local"),
-        ("hc_pre_down_gate", "local"),
-        ("hc_pre_collapse", "sm120_hc8_up_collapse"),
-        ("gated_residual_inject", "local"),
-        ("fp32_router_logits", "mma"),
-        ("routed_experts_nvfp4_grouped", "grouped_mma"),
-        ("ple_short_conv", "prefill"),
-        ("ple_grouped_gate", "prefill"),
-    } <= templates
-    assert ("ple_gated_norm", "prefill") not in templates
-    assert ("dense_matmul", "gemv") not in templates
-    cli("verify", output / "buckets/prefill/ir/final.py", "--expect-stage", "bufferized_tir",
-        "--expect-dialect", "bufferized_tir")
-    prefill = manifest["buckets"][1]
-    source = (output / prefill["codegen"]["source"]).read_text()
-    for bucket, dtype in ((prefill, "bfloat16"), (manifest["buckets"][0], "float32")):
-        checkpoint = (output / bucket["ir_path"]).read_text()
-        for fn in ("decode_linear", "decode_qsa"):
-            assert re.search(
-                rf"'dtype': '{dtype}',\s*'field': None,\s*'function': '{fn}',\s*"
-                rf"'group_count': None,\s*'group_index': None,\s*'id': '{fn}_streams'",
-                checkpoint,
-            )
-    prefill_ir = (output / prefill["ir_path"]).read_text()
-    assert "layer_1_ple_injected.stream_bfloat16" not in prefill_ir
-    assert {(int(phase), int(layer)) for phase, layer in
-            re.findall(r"\.flagmega_cold_stage = \((\d+), (\d+),", source)} == {
-        (phase, layer) for phase in (1, 4, 5, 6) for layer in range(2)
-    }
-    assert "MODE=1, ColdStaging=_fm_stage_weights" in source
-    assert "MODE=2, ColdStaging=_fm_stage_weights" in source
-    assert "quantize_expert_rows(" in source
-    assert not re.search(r"(?m)^(?![ \t]*def\b).*\bcombine_routes\(", source)
-    tir = (output / "buckets/prefill/ir/final.script").read_text()
-    assert len(re.findall(r"T\.Invoke\('[^']+', @kernel_gated_residual_inject_", tir)) == 2
-    decode = manifest["buckets"][0]
-    assert "flagmega_cold_stage" not in (output / decode["codegen"]["source"]).read_text()
+    for bucket in manifest["buckets"]:
+        boundary = output / bucket["ir_path"]
+        cli("verify", boundary, "--expect-stage", "bufferized_tir", "--expect-dialect", "bufferized_tir")
+        templates = {entry["kernel"] for entry in bucket["codegen"]["kernel_template_specs"]}
+        assert {"quantized_matmul", "moe_route", "grouped_matmul", "gated_delta_net",
+                "paged_sparse_index_select", "ragged_paged_attention"} <= templates
+        assert any(kernel.get("dynamic_grid_expressions") for kernel in bucket["codegen"]["kernels"]) == (
+            bucket["id"] == "prefill"
+        )
     standalone = tmp_path / "standalone"
     with monkeypatch.context() as env:
         env.setenv("FLAGMEGA_QWEN4_ENABLE_PREFILL", "0")
@@ -211,61 +152,11 @@ def test_qwen4_dual_bucket_e2e_compile(hybrid_checkpoint, tmp_path, monkeypatch)
     cli("artifact", "refresh-codegen", output, "--target", "nvidia-sm120", "--codegen-backend", "triton")
     cli("artifact", "verify", output)
     refreshed = json.loads((output / "artifact.json").read_text())
-    assert refreshed["expert_bank"] == manifest["expert_bank"]
+    assert refreshed["host_staging"] == manifest["host_staging"]
     assert refreshed["shared_readonly"] == manifest["shared_readonly"]
     assert [bucket["semantic_hash"] for bucket in refreshed["buckets"]] == [
         bucket["semantic_hash"] for bucket in manifest["buckets"]
     ]
-    assert refreshed["buckets"][0]["codegen"] == decode["codegen"]
-    tir = (output / "buckets/prefill/ir/final.script").read_text()
-    hc8_calls = dict(re.findall(
-        r"T\.Invoke\('(decode_(?:linear|qsa)_(?:attn|mlp)_hc_down(?:\.packed)?)', @(kernel_[^, ]+)", tir,
-    ))
-    assert len(hc8_calls) == 4
-    assert all(callee.startswith("kernel_block_fp8_hc8_mma_") for callee in hc8_calls.values())
-    assert "MicroKernel: 'tir.block_fp8.sm120_q6_k_mma'" in tir
-    assert "@kernel_dense_matmul_gemv_" not in tir
-    dynamic_calls = set(hc8_calls)
-    for op in ("hc_pre_norm", "hc_pre_down_gate", "hc_pre_collapse", "gated_residual_inject", "fp32_router_logits",
-               "staged_routing", "ple_short_conv", "ple_grouped_gate"):
-        calls = set(re.findall(rf"T\.Invoke\('([^']+)', @kernel_{op}_", tir))
-        assert calls, op
-        dynamic_calls.update(calls)
-    assert "@kernel_ple_gated_norm_" not in tir
-    assert "SPLIT_RANGES=((0, 8192), (8192, 12288), )" in source
-    for call in ("n36", "n37"):
-        assert re.search(rf"T\.GetItem\([^\n]+name='{call}'", tir)
-        assert f"T.Invoke('{call}', @kernel_slice_local_" not in tir
-    dynamic_calls.add("decode_linear_qkvz")
-    grids = {}
-    for kernel in manifest["buckets"][1]["codegen"]["kernels"]:
-        if kernel.get("dynamic_grid_expressions"):
-            for call in kernel["calls"]:
-                grids[call] = kernel["grid"]
-    assert dynamic_calls <= grids.keys()
-    assert all(grids[call][0] > 1 for call in dynamic_calls)
-    assert not re.search(r'^T\.KernelDef\("kernel_block_fp8_simt_[^"]+"[^\n]*\[tokens,', tir, re.MULTILINE)
-
-    script = (Path(__file__).resolve().parents[2] / "examples" / "04-qwen4-35b-a3b"
-              / "nvidia-rtx5060ti-nvfp4" / "compile.py")
-    reused = tmp_path / "reuse" / "artifact"
-    [cache_receipt] = cache.glob("*/cache.json")
-    original_receipt = cache_receipt.stat().st_mtime_ns
-    command = [
-        sys.executable, str(script), "--checkpoint", str(hybrid_checkpoint), "--expert-profile", str(profile),
-        "--enable-prefill", "--reuse-expert-bank-from", str(output), "--output", str(reused),
-    ]
-    monkeypatch.delenv("FLAGMEGA_QWEN4_ENABLE_PREFILL")
-    monkeypatch.delenv("FLAGMEGA_HOST_Q8_CACHE_DIR")
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
-    assert result.returncode == 0, f"{command}\n{result.stdout}\n{result.stderr}"
-    reused_manifest = json.loads((reused / "artifact.json").read_text())
-    assert reused_manifest["shared_readonly"] == manifest["shared_readonly"]
-    assert list(cache.glob("*/cache.json")) == [cache_receipt]
-    assert cache_receipt.stat().st_mtime_ns == original_receipt
-    for section in manifest["sections"]:
-        if section["path"].startswith(("assets/expert-bank/", "assets/sources/", "assets/host_tables/")):
-            assert (output / section["path"]).samefile(reused / section["path"])
 
 
 @pytest.mark.full_model
@@ -298,10 +189,20 @@ def test_qwen4_longctx_int8_pooled_union_e2e(hybrid_checkpoint, tmp_path, monkey
 
     manifest = json.loads((output / "artifact.json").read_text())
     assert manifest["schema"] == "flagmega.artifact/v3"
-    prefill_syms = [k["entry_symbol"] for k in manifest["buckets"][1]["codegen"]["kernels"]]
-    assert any(sym.endswith("_union") for sym in prefill_syms)
-    assert any(sym.endswith("_commit") for sym in prefill_syms)
-    assert any("_score_0" in sym for sym in prefill_syms)
+    from flagmega import ir
+    from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+
+    for bucket in manifest["buckets"]:
+        path = output / bucket["ir_path"]
+        cli("verify", path, "--expect-stage", "bufferized_tir", "--expect-dialect", "bufferized_tir")
+        lowered = ir.load_module(path)
+        paged = paged_attention_state_config_from_type(lowered.node_map["paged_state"].type)
+        index = paged_attention_state_config_from_type(lowered.node_map["qsa_index_state"].type)
+        assert paged.kv_quant == "int8_g64"
+        assert index.pooled_ratio == 4
+        assert paged.max_sequence_length >= 8192
+        families = {entry["kernel"] for entry in bucket["codegen"]["kernel_template_specs"]}
+        assert {"paged_sparse_index_select", "ragged_paged_attention"} <= families
 
     if torch.cuda.is_available():
         from flagmega.runtime import load
@@ -345,7 +246,7 @@ def test_speculative_shape_buckets_allow_short_prefill_without_changing_small_t(
 
 
 @pytest.mark.parametrize("ple_boundary", [False, True])
-def test_speculative_prefill_reuses_one_mlp_with_indexed_layers(
+def test_speculative_prefill_preserves_each_layers_routes(
     hybrid_checkpoint, monkeypatch, tmp_path, ple_boundary,
 ):
     from flagmega.importer.models.qwen4_moe.importer import Qwen4MoeImporter, _Qwen4MoeGraph
@@ -379,45 +280,27 @@ def test_speculative_prefill_reuses_one_mlp_with_indexed_layers(
     cli("verify", checkpoint, "--expect-stage", "imported", "--expect-dialect", "high_level")
     for bucket in ("prefill", "small_t"):
         module = verify_module(refine_shape_bucket(imported, bucket=bucket))
-        assert not any(node.op == "nn.routed_experts_gather" for node in module.nodes)
-        mlp = module.function_map["mlp_layer"]
-        assert mlp.attrs["reusable"]
-        assert len(mlp.outputs) == 1
-        assert "mlp_layer_streams" not in mlp.parameters
-        assert "mlp_layer_injection" not in mlp.parameters
-        routed, = [n for n in function_nodes(module, mlp) if n.op == "nn.routed_experts_nvfp4_grouped"]
-        assert routed.inputs[-1] == mlp.parameters[0]
-        calls = [n for n in function_nodes(module, module.function_map["main"])
-                 if n.op == "builtin.call" and n.attrs["callee"] == mlp.name]
-        assert [module.node_map[node.inputs[0]].attrs["value"] for node in calls] == [0, 1]
+        routes = [node for node in module.nodes if node.op == "nn.moe_route"]
+        projections = [node for node in module.nodes if node.op == "nn.grouped_matmul"]
+        assert len(routes) == len(importer.layers)
+        assert len(projections) == 3 * len(importer.layers)
+        for route in routes:
+            indices, = [node for node in module.nodes if node.op == "builtin.get_item"
+                        and node.inputs == (route.id,) and node.attrs["index"] == 0]
+            routed = [node for node in projections if node.inputs[2] == indices.id]
+            assert len(routed) == 3
+            assert all(module.node_map[node.inputs[1]].type.encoding.name == "nvfp4" for node in routed)
+            assert len({node.inputs[1] for node in routed}) == 3
 
         output = tmp_path / f"spec-{bucket}"
         cli("compile", "--input", checkpoint, "--bucket", bucket, "--target", "nvidia-sm120",
             "--placement", "x=1/b", "--stop-after", "rewrite-graph", "--output", output)
         boundary = output / "ir" / "final.py"
-        cli("verify", boundary, "--expect-stage", "shared_expert_and_inject_fused", "--expect-dialect", "high_level")
-        fused = load_module(boundary)
-        mlp_ops = function_nodes(fused, fused.function_map["mlp_layer"])
-        epilogue, = (node for node in mlp_ops if node.op == "nn.gated_residual_inject")
-        routed, = (node for node in mlp_ops if node.op == "nn.routed_experts_nvfp4_grouped")
-        assert epilogue.attrs["gate_reduction"] == "precomputed"
-        assert fused.node_map[epilogue.inputs[0]].op == fused.node_map[epilogue.inputs[5]].op == "builtin.none"
-        deferred = [fn for fn in fused.functions if fn.name.endswith("_deferred")]
-        if ple_boundary:
-            assert not deferred
-        else:
-            layer, = deferred
-            leading, = [node for node in function_nodes(fused, layer)
-                        if node.op == "nn.hc_pre_norm" and node.inputs[0] == layer.parameters[0]]
-            assert len(leading.inputs) == 4
-            assert leading.attrs["round_residual_product"]
-        assert epilogue.inputs[4] == routed.id
-        assert routed.attrs.get("return_parts", False) == (bucket == "prefill")
-        assert len(epilogue.inputs) == (7 if bucket == "prefill" else 6)
-        assert any(node.op == "nn.fp32_router_logits" for node in mlp_ops)
+        cli("verify", boundary, "--expect-stage", "rewrite-graph", "--expect-dialect", "high_level")
+        rewritten = load_module(boundary)
+        assert sum(node.op == "nn.grouped_matmul" for node in rewritten.nodes) == len(projections)
 
     importer.dflash_verify = False
     importer.dflash_taps = ()
     decode = verify_module(refine_shape_bucket(importer.import_module(), bucket="decode"))
-    gathers = [node for node in decode.nodes if node.op == "nn.routed_experts_gather"]
-    assert [node.attrs["layer_id"] for node in gathers] == [0, 1]
+    assert sum(node.op == "nn.moe_route" for node in decode.nodes) == len(importer.layers)

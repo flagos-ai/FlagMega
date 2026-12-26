@@ -248,27 +248,6 @@ class _ProjectionPolicy:
         if self.w4a16:
             return "qwen4-gguf-w4a16-g32"
         return "qwen4-gguf-decode" if self.gguf else "qwen4-bf16-decode"
-    def _describe_expert_overlap(self, metadata):
-        metadata.update(sm120_nvfp4_overlap_gather=True, sm120_nvfp4_overlap_hits=True,
-                        decode_only_metadata=("sm120_nvfp4_overlap_gather", "sm120_nvfp4_overlap_hits"))
-        if (slots := os.environ.get("FLAGMEGA_QWEN4_DYNAMIC_EXPERT_SLOTS")) is not None:
-            try:
-                slots = int(slots)
-                if not 0 <= slots <= 256:
-                    raise ValueError
-                if self.dflash_verify and slots > 128:
-                    raise ImporterError("DFlash2 verification supports at most 128 dynamic expert slots.")
-            except ValueError as error:
-                raise ImporterError("FLAGMEGA_QWEN4_DYNAMIC_EXPERT_SLOTS must be between 0 and 256.") from error
-            metadata["nvfp4_dynamic_slots"] = slots
-            profile = os.environ.get("FLAGMEGA_QWEN4_EXPERT_PROFILE")
-            if slots and profile and self.expert_bank is not None:
-                layout = self.expert_bank.nvfp4
-                total = sum(len(layout.resident_experts(layer)) for layer in range(layout.num_layers))
-                total += sum(map(len, self.extra_resident_experts or ()))
-                ranked = ranked_resident_experts(profile, layout.num_layers, layout.num_experts, total,
-                                                 preserve_rank=True)
-                metadata["nvfp4_cache_victims"] = tuple(tuple(reversed(layer[-slots:])) for layer in ranked)
 
     def _describe_expert_bank(self, metadata):
         if self.expert_bank is not None:

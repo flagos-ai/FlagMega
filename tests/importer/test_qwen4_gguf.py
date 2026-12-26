@@ -143,7 +143,7 @@ def test_qwen4_imports_and_evaluates_mixed_q4_0_q8_0_gguf(tmp_path, capsys, ple_
                      "--json"]) == 0, capsys.readouterr()
     graph = load_module(imported)
     assert graph.node_map["token_embedding"].attrs["weight_encoding"] == "Q4_0"
-    assert graph.node_map["logits"].attrs["weight_encoding"] == "Q8_0"
+    assert graph.node_map[graph.node_map["logits"].inputs[1]].attrs["native_encoding"] == "Q8_0"
     ple_embeddings = [node for node in graph.nodes if node.op == "nn.embedding" and node.id != "token_embedding"
                       and node.attrs.get("weight_encoding")]
     assert [node.attrs["weight_encoding"] for node in ple_embeddings] == [ple_quant]
@@ -192,7 +192,13 @@ def test_qwen4_imports_and_evaluates_mixed_q4_0_q8_0_gguf(tmp_path, capsys, ple_
     np.testing.assert_array_equal(trace["token_embedding"].numpy(), expected_embedding)
     head = gguf.dequantize(weights["lm_head.weight"].numpy(), gguf.GGMLQuantizationType.Q8_0)
     hidden = trace[graph.node_map["logits"].inputs[0]]
-    torch.testing.assert_close(logits, hidden @ torch.from_numpy(head).T, rtol=0, atol=0)
+    assert graph.node_map["logits"].attrs["activation_quantization"] == "dynamic_fp8"
+    groups = hidden.float().reshape(-1, 32)
+    maxima = groups.abs().amax(-1, keepdim=True)
+    scales = torch.where(maxima == 0, 1.0, maxima / 448.0)
+    codes = (groups / scales).clamp(-448, 448).to(torch.float8_e4m3fn)
+    quantized = (codes.float() * scales).reshape_as(hidden)
+    torch.testing.assert_close(logits, quantized @ torch.from_numpy(head).T, rtol=0, atol=0)
 
 
 @pytest.mark.full_model
@@ -202,8 +208,8 @@ def test_qwen4_packed_experts_reach_verified_artifact(split_checkpoint, tmp_path
     graph = import_model(checkpoint)
     assert graph.node_map["ple_rows_0"].type.dtype == DType.UINT8
     assert graph.node_map["token_embedding"].attrs["weight_encoding"] == "IQ4_XS"
-    assert {node.attrs.get("weight_encoding") for node in graph.nodes
-            if node.op == "math.block_scaled_matmul"} >= {"IQ4_XS", "Q5_K", "Q6_K"}
+    assert {node.attrs["native_encoding"] for node in graph.nodes
+            if node.op == "tensors.quantize" and "native_encoding" in node.attrs} >= {"IQ4_XS", "Q5_K", "Q6_K"}
 
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.delenv("FLAGMEGA_JOB_DIR", raising=False)
@@ -243,12 +249,12 @@ def test_qwen4_packed_experts_reach_verified_artifact(split_checkpoint, tmp_path
 def test_qwen4_packed_projections_select_q8_1_activations(split_checkpoint):
     shards, _, _ = split_checkpoint
     graph = import_model(GGUFCheckpoint(shards[0]))
-    projections = [node for node in graph.nodes
-                   if node.op == "math.block_scaled_matmul" and node.attrs.get("weight_encoding")]
-    assert {node.attrs["weight_encoding"] for node in projections} == {"IQ4_XS", "Q5_K", "Q6_K"}
+    projections = [(node, graph.node_map[node.inputs[1]]) for node in graph.nodes if node.op == "math.matmul"]
+    projections = [(node, weight.attrs["native_encoding"]) for node, weight in projections
+                   if weight.op == "tensors.quantize" and "native_encoding" in weight.attrs]
+    assert {encoding for _, encoding in projections} == {"IQ4_XS", "Q5_K", "Q6_K"}
     expected = {"IQ4_XS": "ggml_q8_1_fp32", "Q5_K": "ggml_q8_1_ds4", "Q6_K": "ggml_q8_1"}
-    assert all(node.attrs.get("activation_quantization") == expected[node.attrs["weight_encoding"]]
-               for node in projections)
+    assert all(node.attrs.get("activation_quantization") == expected[encoding] for node, encoding in projections)
 
 
 def test_qwen4_gguf_preserves_reference_activation_types(split_checkpoint):

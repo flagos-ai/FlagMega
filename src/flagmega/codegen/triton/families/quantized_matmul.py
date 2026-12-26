@@ -5,7 +5,7 @@
 from flagmega.abi.package.vectorization import configured_vector_schedule, vectorization_contract
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.layout.operand_bindings import _buffer, _next_power_of_two, _pointer, _static_shape
-from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
+from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.codegen.triton.traits.quant_dequant import quant_dequant_trait
 from flagmega.errors import CodegenError
 from flagmega.ir import logical_type
@@ -21,6 +21,7 @@ _INTEGER_MODES = frozenset({
 def implementation():
     return TritonImplementation(
         "tir.quantized_matmul.local", "quantized_matmul", "local", {"tile_n": _TILE_N},
+        contract={"standalone_tasks": True},
         facts={"required_codegen_backend": "triton"},
     )
 
@@ -31,6 +32,7 @@ def quantized_weight_parameters(weight):
     encoding = weight.attrs.get("native_encoding", weight.type.encoding.name).lower()
     return {
         "encoding": encoding,
+        "block_elements": weight.type.encoding.block_elements,
         "scale_block": weight.attrs.get("scale_block"),
         "dequant_dtype": weight.attrs.get("dequant_dtype"),
         "global_scale": weight.attrs.get("global_scale", 1.0),
@@ -52,13 +54,26 @@ def propose_quantized_matmul(node, context):
         raise CodegenError(f"Unsupported quantized matmul activation rounding {mode!r}.", node_id=node.id)
     tokens, width = logical_type(node.type).shape
     candidates = context.implementations("quantized_matmul", node=node)
-    if candidates:
-        params["vector_schedule"] = configured_vector_schedule(
-            vectorization_contract(node), lowering="output_tile", tile_n=_TILE_N)
+    params["vector_schedule"] = configured_vector_schedule(
+        vectorization_contract(node), lowering="output_tile", tile_n=_TILE_N)
+    if context.codegen_backend == "cpp":
+        return _propose_native_cpu(node, context, params, mode)
     return propose_ragged(
         node, context, "quantized_matmul", tokens * -(-width.fixed_value // _TILE_N),
         implementations=candidates, semantic_parameters=params,
     )
+
+
+def _propose_native_cpu(node, context, params, mode):
+    from flagmega.codegen.triton.candidates.core import _proposal
+
+    if (context.target.codegen_platform != "cpu" or params["scale_block"] is not None or mode != "none"
+            or params["encoding"] not in {"iq4_xs", "q4_k", "q4_0", "q4_1", "q5_0", "q5_k", "q6_k", "q8_0"}):
+        raise CodegenError("C++ has no native packed matmul for this operand contract.", node_id=node.id)
+    native = context.implementation_model.implementation("tir.quantized_matmul.cpu_native")
+    if native is None:
+        return None
+    return _proposal((context.configure_implementation(native, semantic_parameters=params),))
 
 
 def _address(buffer, coordinates):
@@ -117,11 +132,19 @@ def quantized_matmul_call(raw):
     tile = params["tile_n"]
     mode = raw["semantic_attrs"].get("activation_quantization", "none")
     step = 32 if mode in _INTEGER_MODES else (
-        (params["scale_block"] or (1, 128))[1] if mode == "dynamic_fp8" else min(k, 128)
+        (params["scale_block"] or (1, params["block_elements"]))[1] if mode == "dynamic_fp8" else min(k, 128)
     )
+    if raw["variant"] == "cpu_native":
+        codes = _buffer(raw, "inputs", "rhs")
+        return {
+            "width": width, "k": k, "tokens": _static_shape(result["abi"], "local_capacity_shape")[0],
+            "encoding": params["encoding"].upper(), "weight": _address(codes, ("column", "0")),
+            "source": _address(source, ("token", "0")), "output": _address(result, ("token", "column")),
+        }
     load, helper = weight_load(raw, "rhs", width, k)
     return {
         "width": width, "k": k, "tile": tile, "tiles": -(-width // tile),
+        "tokens": emit_active_extent(result["abi"], 0),
         "step_k": step, "tile_k": _next_power_of_two(step), "mode": mode,
         "source": _address(source, ("_fm_token", "_fm_k")), "weight_load": load, "quant_helper": helper,
         "output": _address(result, ("_fm_token", "_fm_col")),

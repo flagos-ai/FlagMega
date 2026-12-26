@@ -284,9 +284,6 @@ class Qwen4MoeImporter(_ProjectionPolicy):
                 self.model_prefix + "embed_tokens.weight" if c.tie_word_embeddings else "lm_head.weight"
             )
         self._describe_expert_bank(metadata)
-        overlap_gather = self.dflash_verify or (
-            self.int8_fp32_streams and os.environ.get("FLAGMEGA_QWEN4_OVERLAP_GATHER") == "1"
-        )
         screen_head = self.dflash_verify or (
             self.int8_fp32_streams and (c.vocab_size, c.hidden_size) == (248320, 2048)
             and os.environ.get("FLAGMEGA_QWEN4_SCREEN_INT8_HEAD") == "1"
@@ -296,8 +293,6 @@ class Qwen4MoeImporter(_ProjectionPolicy):
             metadata["int8_head_weight_layout"] = "int8_dp4a_3_3_2" if dp4a3 else "int8_hi4_mid2_lo2"
         if screen_head and os.environ.get("FLAGMEGA_QWEN4_SM120_DECODE_TUNING") == "1":
             metadata["sm120_decode_tuning"] = "seeded"
-        if overlap_gather:
-            self._describe_expert_overlap(metadata)
         if self.int8_fp32_streams and os.environ.get("FLAGMEGA_QWEN4_BF16_RESIDUALS") == "1":
             metadata["sm120_bf16_residual_rounding"] = True
         if (self.int8_fp32_streams and self.enable_prefill

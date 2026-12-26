@@ -23,6 +23,7 @@ from flagmega.abi.native.host_worker_policy import (
     default_host_worker_count,
     validate_host_execution_policy,
 )
+from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import CodegenError, IRSchemaError, IRVerificationError
 from flagmega.ir import Placement
 from flagmega.targets.core.geometry import FttGeometryMachine
@@ -92,9 +93,9 @@ def cpu_triton_implementation_model():
         )
         for family, candidates in model.preferences.items()
     }
-    return replace(
-        model, implementations=(*implementations, *native), preferences=preferences
-    )
+    return default_tir_backend().catalog("cpu-aarch64", replace(
+        model, implementations=(*implementations, *native), preferences=preferences,
+    ))
 
 
 @dataclass(frozen=True)

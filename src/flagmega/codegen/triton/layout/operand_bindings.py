@@ -374,14 +374,16 @@ def _bounded_vector_tile(value: object, capacity: int, *, name: str) -> int:
 
 
 def _scalar_expression(binding: Mapping[str, object]) -> str:
-    if str(binding["abi"].get("storage")) != "scalar":
-        raise CodegenError(
-            f"TIR formal {binding.get('formal')!r} is not a scalar ABI value."
-        )
     value = binding.get("runtime_argument")
     if not isinstance(value, str):
         raise CodegenError("TIR scalar binding has no runtime expression.")
-    return value
+    abi = binding["abi"]
+    if abi.get("storage") == "scalar":
+        return value
+    if not _static_shape(abi, "logical_shape") and int(abi["scalar_lane_count"]) == 1:
+        offset = emit_local_scalar_offset(abi, ())
+        return f"tl.load({_pointer(binding)} + ({offset}))"
+    raise CodegenError(f"TIR formal {binding.get('formal')!r} is not a rank-zero ABI value.")
 
 
 def _triton_dtype(dtype: str) -> str:
