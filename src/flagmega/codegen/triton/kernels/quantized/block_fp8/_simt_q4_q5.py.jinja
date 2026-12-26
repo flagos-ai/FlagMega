@@ -1,0 +1,143 @@
+@triton.jit
+def _flagmega_q4_q5_k_linear_local_tile(
+    source, weight, destination, weight_row_offsets, destination_offsets,
+    n_mask, K: tl.constexpr, Q5: tl.constexpr, Q8_1: tl.constexpr = False, Q8_1_FP32: tl.constexpr = False,
+    Q8_1_DS4: tl.constexpr = False, TN: tl.constexpr = {{ tn | default(16) }},
+):
+    """GEMV over packed Q4_K or Q5_K super-blocks."""
+    block_bytes: tl.constexpr = 176 if Q5 else 144
+    low_offset: tl.constexpr = 48 if Q5 else 16
+    weight_u8 = weight.to(tl.pointer_type(tl.uint8))
+    weight_f16 = weight.to(tl.pointer_type(tl.float16))
+{% if use_q45_tle %}
+    if TN <= 16:
+        layout_weight_rows = tle.gpu.set_layout(weight_row_offsets, _flagmega_q45_row_layout)
+        layout_destination_offsets = tle.gpu.set_layout(destination_offsets, _flagmega_q45_row_layout)
+        layout_mask = tle.gpu.set_layout(n_mask, _flagmega_q45_row_layout)
+        accumulator = tle.gpu.set_layout(tl.zeros((TN,), tl.float32), _flagmega_q45_row_layout)
+        lane = tle.gpu.set_layout(tl.arange(0, 32), _flagmega_q45_k32_layout)
+        for k_start in tl.range(0, K, 128):
+            strip_sum = tle.gpu.set_layout(tl.zeros((TN,), tl.float32), _flagmega_q45_row_layout)
+            for step in tl.static_range(4):
+                # The DS4 DP4A kernels sum (g0 + g2) + (g1 + g3) per K128.
+                sub = step // 2 + 2 * (step % 2) if Q5 and Q8_1_DS4 else step
+                k_sub = k_start + sub * 32
+                group = (k_sub % 256) // 32
+                k = k_sub + lane
+                km = k < K
+                row_active = layout_mask & (k_sub < K)
+                base = layout_weight_rows + (k_sub // 256) * block_bytes
+                d = tle.gpu.set_layout(
+                    tl.load(weight_f16 + base // 2, mask=row_active, other=0.0), _flagmega_q45_row_layout,
+                ).to(tl.float32)
+                dmin = tle.gpu.set_layout(
+                    tl.load(weight_f16 + (base + 2) // 2, mask=row_active, other=0.0), _flagmega_q45_row_layout,
+                ).to(tl.float32)
+                scales = weight_u8 + base + 4 + group % 4
+                s0 = tle.gpu.set_layout(tl.load(scales, mask=row_active, other=0), _flagmega_q45_row_layout)
+                s1 = tle.gpu.set_layout(tl.load(scales + 4, mask=row_active, other=0), _flagmega_q45_row_layout)
+                s2 = tle.gpu.set_layout(tl.load(scales + 8, mask=row_active, other=0), _flagmega_q45_row_layout)
+                sc = tl.where(group < 4, s0 & 0x3F, (s2 & 0xF) | ((s0 >> 2) & 0x30))
+                mn = tl.where(group < 4, s1 & 0x3F, (s2 >> 4) | ((s1 >> 2) & 0x30))
+                weight_scale = d * sc.to(tl.float32)
+                weight_min = dmin * mn.to(tl.float32)
+
+                active = layout_mask[:, None] & km[None, :]
+                packed = tle.gpu.set_layout(
+                    tl.load(weight_u8 + base[:, None] + low_offset + (group // 2) * 32 + lane[None, :],
+                            mask=active, other=0), _flagmega_q45_tile32_layout,
+                )
+                code = tl.where(group % 2 == 0, packed & 0xF, packed >> 4)
+                if Q5:
+                    high = tle.gpu.set_layout(
+                        tl.load(weight_u8 + base[:, None] + 16 + lane[None, :], mask=active, other=0),
+                        _flagmega_q45_tile32_layout,
+                    )
+                    code |= ((high >> group) & 1) << 4
+                x = tle.gpu.set_layout(tl.load(source + k, mask=km, other=0.0), _flagmega_q45_k32_layout)
+                x = x.to(tl.float32)
+                if Q8_1_FP32 or Q8_1_DS4:
+                    maximum = tl.max(tl.abs(x), axis=0)
+                    inverse = tl.div_rn(127.0, tl.where(maximum > 0.0, maximum, 1.0))
+                    act_scale = tl.where(maximum > 0.0, tl.div_rn(1.0, inverse), 0.0)
+                    codes = libdevice.round(x * inverse).to(tl.int32)
+                    group_sum = tl.sum(codes, axis=0).to(tl.float32) * act_scale
+                    if Q8_1_DS4:
+                        # DS4 rounds the two header fields independently to FP16.
+                        act_scale = act_scale.to(tl.float16).to(tl.float32)
+                        group_sum = group_sum.to(tl.float16).to(tl.float32)
+                    dot = tl.sum(code.to(tl.int32) * codes[None, :], axis=1)
+                    contribution = weight_scale * (dot.to(tl.float32) * act_scale) - weight_min * group_sum
+                else:
+                    if Q8_1:
+                        maximum = tl.max(tl.abs(x), axis=0)
+                        act_scale = maximum * (1.0 / 127.0)
+                        normalized = x / tl.where(act_scale > 0.0, act_scale, 1.0)
+                        x = libdevice.round(normalized) * act_scale.to(tl.float16).to(tl.float32)
+                    products = (weight_scale[:, None] * code.to(tl.float32) - weight_min[:, None]) * x[None, :]
+                    contribution = tl.sum(products, axis=1)
+                if step % 2 == 0:
+                    first_in_pair = contribution
+                else:
+                    strip_sum += first_in_pair + contribution
+            accumulator += strip_sum
+        tl.store(destination + layout_destination_offsets, accumulator.to(destination.dtype.element_ty), mask=layout_mask)
+    else:
+{% endif %}
+{% filter indent(4 if use_q45_tle else 0, first=True) %}
+    accumulator = tl.zeros((TN,), tl.float32)
+    for k_start in tl.range(0, K, 128):
+        k = k_start + tl.arange(0, 128)
+        km = k < K
+        block = k // 256
+        inside = k % 256
+        group = inside // 32
+        lane = inside % 32
+        base = weight_row_offsets[:, None] + block[None, :] * block_bytes
+        active = n_mask[:, None] & km[None, :]
+        d = tl.load(weight_f16 + base // 2, mask=active, other=0.0).to(tl.float32)
+        dmin = tl.load(weight_f16 + (base + 2) // 2, mask=active, other=0.0).to(tl.float32)
+        scales = weight_u8 + base + 4
+        s0 = tl.load(scales + group[None, :] % 4, mask=active, other=0){{ ".to(tl.int32)" if platform | default("") == "ascend" else "" }}
+        s1 = tl.load(scales + 4 + group[None, :] % 4, mask=active, other=0){{ ".to(tl.int32)" if platform | default("") == "ascend" else "" }}
+        s2 = tl.load(scales + 8 + group[None, :] % 4, mask=active, other=0){{ ".to(tl.int32)" if platform | default("") == "ascend" else "" }}
+        lo = group[None, :] < 4
+        sc = tl.where(lo, s0 & 0x3F, (s2 & 0xF) | ((s0 >> 2) & 0x30)).to(tl.float32)
+        mn = tl.where(lo, s1 & 0x3F, (s2 >> 4) | ((s1 >> 2) & 0x30)).to(tl.float32)
+        packed = tl.load(weight_u8 + base + low_offset + (group[None, :] // 2) * 32 + lane[None, :], mask=active, other=0){{ ".to(tl.int32)" if platform | default("") == "ascend" else "" }}
+        code = tl.where(group[None, :] % 2 == 0, packed & 0xF, packed >> 4)
+        if Q5:
+            high = tl.load(weight_u8 + base + 16 + lane[None, :], mask=active, other=0){{ ".to(tl.int32)" if platform | default("") == "ascend" else "" }}
+            code |= ((high >> group[None, :]) & 1) << 4
+        source_value = tl.load(source + k, mask=km, other=0.0).to(tl.float32)
+        if Q8_1_FP32 or Q8_1_DS4:
+            # The affine minimum uses the code sum times the original FP32
+            # activation scale, independently of the integer dot product.
+            codes, scale = _flagmega_ggml_q8_1_quantize(source_value, 128, True)
+            codes = codes.to(tl.int32)
+            weights = tl.reshape(code.to(tl.int32), (TN, 4, 32))
+            dot = tl.sum(weights * codes[None, :, :], axis=2)
+            group_sum = tl.sum(codes, axis=1).to(tl.float32) * scale
+            if Q8_1_DS4:
+                # DS4 rounds the two header fields independently to FP16.
+                scale = scale.to(tl.float16).to(tl.float32)
+                group_sum = group_sum.to(tl.float16).to(tl.float32)
+            weight_scale = tl.max(tl.reshape(d * sc, (TN, 4, 32)), axis=2)
+            weight_min = tl.max(tl.reshape(dmin * mn, (TN, 4, 32)), axis=2)
+            accumulator += tl.sum(weight_scale * (dot.to(tl.float32) * scale[None, :])
+                                  - weight_min * group_sum[None, :], axis=1)
+        else:
+            if Q8_1:
+                source_value = _flagmega_ggml_q8_1_dequantize(source_value, 128)
+            accumulator += tl.sum((d * sc * code.to(tl.float32) - dmin * mn) * source_value[None, :], axis=1)
+    tl.store(destination + destination_offsets, accumulator.to(destination.dtype.element_ty), mask=n_mask)
+{% endfilter %}
+
+
+@triton.jit
+def _flagmega_q4_k_linear_local_tile(
+    source, weight, destination, weight_row_offsets, destination_offsets, n_mask, K: tl.constexpr,
+):
+    _flagmega_q4_q5_k_linear_local_tile(
+        source, weight, destination, weight_row_offsets, destination_offsets, n_mask, K, False,
+    )

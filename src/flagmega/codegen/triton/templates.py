@@ -12,11 +12,26 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, TemplateError
 
 from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
+from flagmega.codegen.triton.families.template_profiles import (
+    IQ4_JIT_BINDINGS,
+    IQ4_JIT_PREFIX,
+    ROUTED_JIT_BINDINGS,
+    shared_template,
+)
 from flagmega.errors import CodegenError
 from flagmega.ir import IRModule
 
 _SNAKE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 _DIGIT_STEM_WORDS = {"2": "two"}
+
+_PAGED_DECODE_VARIANTS = frozenset({
+    "decode", "decode_t16", "decode_t32", "decode_t64", "decode_t128", "decode_t256",
+    "decode_layout4", "decode_layout32", "decode_t128_layout32",
+})
+_GDN_WHOLE_HEAD_VARIANTS = frozenset({
+    "whole_head_sm90_direct256_w4_v3", "whole_head_sm90_phased_v4", "whole_head_sm90_phased_v5",
+})
+_ROUTED_DOWN_VARIANTS = frozenset({"simt_iq4_xs_v4", "dp4a_iq4_xs_v4", "dp4a_q5_k_v4"})
 
 
 def _require_codegen(condition: bool, message: str) -> None:
@@ -91,7 +106,8 @@ class TritonTemplateRegistry:
         from .programs.pipeline_geometry import PREFETCH_PROGRESS_SLOTS, phase_alignment
 
         self.environment.globals.update(require_codegen=_require_codegen, phase_alignment=phase_alignment,
-                                        prefetch_slots=PREFETCH_PROGRESS_SLOTS)
+                                        prefetch_slots=PREFETCH_PROGRESS_SLOTS, iq4_jit_prefix=IQ4_JIT_PREFIX,
+                                        iq4_jit_bindings=IQ4_JIT_BINDINGS, routed_jit_bindings=ROUTED_JIT_BINDINGS)
 
     def counter_slots(self, platform: str, architecture: str) -> int:
         """int64 device counters each call of ``counter_families`` may use.
@@ -121,6 +137,15 @@ class TritonTemplateRegistry:
             spec.platform,
             spec.architecture,
         )
+        if not self._is_custom_root:
+            if spec.kernel == "paged_attention_partial" and spec.variant in _PAGED_DECODE_VARIANTS:
+                return self._paged_decode_candidates(spec)
+            if (spec.kernel == "gdn_recurrent" and spec.variant in _GDN_WHOLE_HEAD_VARIANTS
+                    and spec.platform == "nvidia" and spec.architecture in {"sm90", "sm120"}):
+                return ("kernels/recurrent/gdn_recurrent/platforms/nvidia/sm90/whole_head.py.jinja",)
+            if (spec.kernel == "routed_bank_down" and spec.variant in _ROUTED_DOWN_VARIANTS
+                    and spec.platform == "nvidia" and spec.architecture == "sm90"):
+                return ("kernels/moe/routed_bank_down/platforms/nvidia/sm90/packed.py.jinja",)
         category = KERNEL_FAMILY_CATEGORIES.get(spec.kernel)
         bases = [f"kernels/{category}/{spec.kernel}"] if category is not None else []
         if self._is_custom_root:
@@ -144,9 +169,21 @@ class TritonTemplateRegistry:
                 locations.append((common, platform_stems))
             locations.append((f"platforms/{spec.platform}/", platform_stems))
         locations.append(("", (spec.variant,)))
-        return tuple(
+        paths = tuple(
             f"{base}/{prefix}{stem}.py.jinja" for prefix, stems in locations for stem in stems for base in bases
         )
+
+        alias = None if self._is_custom_root else shared_template(
+            spec.kernel, spec.variant, spec.platform, spec.architecture,
+        )
+        return (*paths, alias) if alias else paths
+
+    @staticmethod
+    def _paged_decode_candidates(spec: KernelTemplateSpec) -> tuple[str, ...]:
+        base = "kernels/attention/paged_attention_partial"
+        if spec.platform == "iluvatar" and spec.architecture == "bi_v150" and spec.variant == "decode_t16":
+            return (f"{base}/platforms/iluvatar/bi_v150/decode.py.jinja",)
+        return (f"{base}/decode.py.jinja",)
 
     def resolve(self, spec: KernelTemplateSpec) -> str:
         candidates = self.candidates(spec)
@@ -164,11 +201,10 @@ class TritonTemplateRegistry:
         context: Mapping[str, object],
     ) -> RenderedKernelTemplate:
         template_name = self.resolve(spec)
-        return RenderedKernelTemplate(
-            spec,
-            template_name,
-            self.render(template_name, context),
-        )
+        target = {"platform": spec.platform, "target_architecture": spec.architecture}
+        defaults = {key: value for key, value in target.items() if value is not None}
+        parameters = {**defaults, "template_family": spec.kernel, "template_variant": spec.variant, **context}
+        return RenderedKernelTemplate(spec, template_name, self.render(template_name, parameters))
 
     def prepare(self, template_name: str, context: Mapping[str, object]) -> None:
         """Compose context and loader changes before evaluating the template."""

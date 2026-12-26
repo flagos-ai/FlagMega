@@ -1,6 +1,6 @@
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% for call in render_calls %}
-{% if call.family == cache_update_family and call.variant in ("decode", "decode_local") %}
+{% if call.family in ("update_paged_attention_kv_cache", "update_paged_attention_kv_cache_pair") and call.variant in ("decode", "decode_local") %}
 {% set cache_value = "cache_value" if call.shared_kv else "_fm_cache_value" %}
 {{ "@triton.jit" if platform | default("") == "ascend" else "@triton.jit(noinline=True)" }}
 def {{ call.symbol }}__write({{ call.signature }}):

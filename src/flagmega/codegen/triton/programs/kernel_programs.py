@@ -84,7 +84,9 @@ def _project_inline_f16_arguments(projected):
 def describe_kernel_programs(module, plan, descriptor):
     """Bind complete entries or project cuts without changing buffer ownership."""
     from flagmega.codegen.triton.programs.projection.structured_epilogues import _fuse_structured_hc_epilogues
+    from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.continuous_stream import validate_stream_request
 
+    validate_stream_request(module.metadata)
     raw = plan.get("programs")
     if module.metadata.get("kernel_program_execution") is not None:
         from .structured_programs import describe_structured_programs, enable_bounded_pdl

@@ -1,0 +1,126 @@
+    HEAD_DIM: tl.constexpr = {{ call.head_dim }}
+    ROTARY_DIM: tl.constexpr = {{ call.rotary_dim }}
+    HEAD_GROUP: tl.constexpr = {{ call.num_q_heads }} // {{ call.num_kv_heads }}
+    BLOCK_N: tl.constexpr = {{ call.block_n | default(call.parameters.block_n) }}
+    {% if not fused %}
+    HEADS_PER_CTA: tl.constexpr = {{ call.q_heads_per_cta | default(1) }}
+    {% endif %}
+    {% if not adaptive %}
+    PREFETCH_N: tl.constexpr = {{ call.prefetch_n | default(call.block_n) }}
+    {% endif %}
+
+    PAGE_SIZE: tl.constexpr = {{ call.block_size }}
+    STRIDE: tl.constexpr = {{ call.num_kv_heads }} * HEAD_DIM
+    VALUE_STRIDE: tl.constexpr = PAGE_SIZE * STRIDE
+    THREADS_D: tl.constexpr = min(32, HEAD_DIM // 8)
+    THREADS_N: tl.constexpr = 32 // THREADS_D
+    layout: tl.constexpr = tle.gpu.BlockEncoding([1, 8], [THREADS_N, THREADS_D], [{{ num_warps }}, 1], [1, 0])
+    dim = tle.gpu.set_layout(tl.arange(0, HEAD_DIM), tle.gpu.SlicedEncoding(0, layout))
+    {% if not chunked %}
+    rows = tle.gpu.set_layout(tl.arange(0, BLOCK_N), tle.gpu.SlicedEncoding(1, layout))
+    {% endif %}
+    {% if split_kv > 1 %}
+    SPLIT_KV: tl.constexpr = {{ split_kv }}
+        {% if not fused %}
+    NUM_Q_HEADS: tl.constexpr = {{ call.num_q_heads }}
+        {% endif %}
+    SPLIT_PREFETCH_N: tl.constexpr = PREFETCH_N // SPLIT_KV
+    SPLIT_STRIDE: tl.constexpr = HEAD_DIM + 4
+        {% if not fused %}
+    pid = tl.program_id(0)
+        {% endif %}
+    head = (pid // SPLIT_KV) * HEADS_PER_CTA
+    split = pid % SPLIT_KV
+    split_base = split * SPLIT_PREFETCH_N
+    {% else %}
+    head = {{ "pid" if fused else "tl.program_id(0)" }} * HEADS_PER_CTA
+        {% if sliced %}
+    split_base: tl.constexpr = 0
+        {% endif %}
+    {% endif %}
+    kv_head = head // HEAD_GROUP
+    kv_dims = kv_head * HEAD_DIM + dim
+    {% if launch_pdl | default(false) and not call.prefetch_history | default(true) %}
+{{ pdl.wait() }}
+    {% endif %}
+    {% if not adaptive %}
+    pos = tl.load({{ call.seq_lens }})
+    {% endif %}
+    first = tl.load({{ call.block_table }}, eviction_policy="evict_last")
+    first_base = (first.to(tl.int64) * {{ call.num_layers }} + {{ call.layer_id }}) * (2 * VALUE_STRIDE)
+    {% if not defer_current %}
+{{ current_pointer(call) }}
+    {% endif %}
+    {% if sliced %}
+    SLICE_N: tl.constexpr = {{ call.slice_n }}
+    NUM_SLICES: tl.constexpr = {{ "SPLIT_PREFETCH_N" if split_kv > 1 else "PREFETCH_N" }} // SLICE_N
+    LOG2E: tl.constexpr = 1.4426950408889634
+    slice_rows = tle.gpu.set_layout(tl.arange(0, SLICE_N), tle.gpu.SlicedEncoding(1, layout))
+    {% if split_kv > 1 %}
+    if split == 0 or split_base < pos:
+    {% endif %}
+    {% filter indent(8 if split_kv > 1 else 4, true) %}
+prefetched_k, prefetched_v = (), ()
+for s in tl.static_range(NUM_SLICES):
+    tokens = split_base + s * SLICE_N + slice_rows
+    slice_ptr = {{ call.cache }} + first_base + tokens[:, None] * STRIDE + kv_dims[None, :]
+    mask = tokens[:, None] < pos
+    prefetched_k += (tl.load(slice_ptr, mask, 0, eviction_policy="evict_last"),)
+    prefetched_v += (tl.load(slice_ptr + VALUE_STRIDE, mask, 0, eviction_policy="evict_last"),)
+    {% endfilter %}
+    {% if split_kv > 1 %}
+    else:
+        empty = tle.gpu.set_layout(tl.full((SLICE_N, HEAD_DIM), 0, tl.bfloat16), layout)
+        prefetched_k, prefetched_v = (), ()
+        for s in tl.static_range(NUM_SLICES):
+            prefetched_k += (empty,)
+            prefetched_v += (empty,)
+    {% endif %}
+    {% elif chunked %}
+    CHUNK_N: tl.constexpr = {{ call.chunk_n }}
+    NUM_CHUNKS: tl.constexpr = PREFETCH_N // CHUNK_N
+    SUB_CHUNKS: tl.constexpr = BLOCK_N // CHUNK_N
+    chunk_rows = tle.gpu.set_layout(tl.arange(0, CHUNK_N), tle.gpu.SlicedEncoding(1, layout))
+    prefetched_k, prefetched_v = (), ()
+    for chunk in tl.static_range(NUM_CHUNKS):
+        tokens = chunk * CHUNK_N + chunk_rows
+        ptr = {{ call.cache }} + first_base + tokens[:, None] * STRIDE + kv_dims[None, :]
+        mask = tokens[:, None] < pos
+        prefetched_k += (tl.load(ptr, mask, 0, eviction_policy="evict_last"),)
+        prefetched_v += (tl.load(ptr + VALUE_STRIDE, mask, 0, eviction_policy="evict_last"),)
+    {% else %}
+    {% if adaptive %}
+    FIRST_N: tl.constexpr = 128 if PREFETCH_N == 192 else PREFETCH_N
+    {% endif %}
+    prefix_rows = tle.gpu.set_layout(tl.arange(0, {{ "FIRST_N" if adaptive else "PREFETCH_N" }}), tle.gpu.SlicedEncoding(1, layout))
+    first_ptr = {{ call.cache }} + first_base + prefix_rows[:, None] * STRIDE + kv_dims[None, :]
+    first_keys = tl.load(first_ptr, prefix_rows[:, None] < pos, 0, eviction_policy="evict_last")
+    {% if not late_prefix_values %}
+    first_values = tl.load(first_ptr + VALUE_STRIDE, prefix_rows[:, None] < pos, 0,
+                           eviction_policy="evict_last")
+    {% endif %}
+    {% if adaptive %}
+    if PREFETCH_N == 192:
+        prefix_rows_1 = 128 + tle.gpu.set_layout(tl.arange(0, 64), tle.gpu.SlicedEncoding(1, layout))
+        first_ptr_1 = {{ call.cache }} + first_base + prefix_rows_1[:, None] * STRIDE + kv_dims[None, :]
+        first_keys_1 = tl.load(first_ptr_1, prefix_rows_1[:, None] < pos, 0, eviction_policy="evict_last")
+        first_values_1 = tl.load(first_ptr_1 + VALUE_STRIDE, prefix_rows_1[:, None] < pos, 0,
+                                 eviction_policy="evict_last")
+    {% endif %}
+    {% endif %}
+
+    {% if launch_pdl | default(false) and release_before_wait %}
+{{ pdl.launch_dependents() }}
+    {% endif %}
+    {% if launch_pdl | default(false) and call.prefetch_history | default(true) %}
+{{ pdl.wait() }}
+    {% endif %}
+    {% if fused %}
+{{ sliced_queries(call) | trim | indent(4, true) }}
+        {% set mask = ", split == 0, 0" if split_kv > 1 else "" %}
+    key = tl.load(current_ptr{{ mask }}, eviction_policy="evict_last")
+    value = tl.load(current_ptr + VALUE_STRIDE{{ mask }}, eviction_policy="evict_last")
+    {% endif %}
+    {% if launch_pdl | default(false) and not release_before_wait %}
+{{ pdl.launch_dependents() }}
+    {% endif %}

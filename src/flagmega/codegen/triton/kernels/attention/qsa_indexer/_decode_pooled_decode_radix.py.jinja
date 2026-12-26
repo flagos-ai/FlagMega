@@ -1,0 +1,52 @@
+    length = tl.load({{ call.position }}).to(tl.int32) + 1
+    n_groups = length // {{ call.ratio }}
+    if n_groups * {{ call.ratio }} <= {{ call.budget }}:
+        if {{ call.writer_active }}:
+            output = tl.arange(0, {{ call.output_tile }})
+            tl.store({{ call.result }} + output, tl.where(output < length, output, -1), mask=output < {{ call.width }})
+        return
+    k_groups: tl.constexpr = {{ call.budget // call.ratio }}
+    s_base = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint8))
+    bins = tl.arange(0, 128)
+    hist = tl.zeros((128,), tl.int32)
+    for off in range(0, n_groups, 1024):
+        g = off + tl.arange(0, 1024)
+        valid = g < n_groups
+        k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
+        hist += tl.histogram(k, 128, mask=valid)
+    tot = tl.sum(hist, axis=0)
+    sa = tot - tl.cumsum(hist, axis=0)
+    thresh = tl.maximum(tl.max(tl.where(sa + hist >= k_groups, bins, -1), axis=0), 0)
+    above = tl.sum(tl.where(bins == thresh, sa, 0), axis=0)
+    tie_budget = k_groups - above
+    if {{ call.writer_active }}:
+        written = tl.zeros((), tl.int32)
+        ties_used = tl.zeros((), tl.int32)
+        for off in range(0, n_groups, 1024):
+            g = off + tl.arange(0, 1024)
+            valid = g < n_groups
+            k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
+            is_gt = valid & (k > thresh)
+            is_eq = valid & (k == thresh)
+            packed = (is_gt.to(tl.int32) << 16) | is_eq.to(tl.int32)
+            cs = tl.cumsum(packed, axis=0)
+            gt_cs = cs >> 16
+            eq_cs = cs & 0xFFFF
+            rem_ties = tl.maximum(tie_budget - ties_used, 0)
+            keep = is_gt | (is_eq & (eq_cs <= rem_ties))
+            dst = written + gt_cs + tl.minimum(eq_cs, rem_ties) - 1
+            emit_mask = keep & (dst < k_groups)
+            for tok in tl.static_range({{ call.ratio }}):
+                tl.store({{ call.result }} + dst * {{ call.ratio }} + tok, g * {{ call.ratio }} + tok, mask=emit_mask)
+            tot_packed = tl.sum(packed, axis=0)
+            tot_gt = tot_packed >> 16
+            tot_eq = tot_packed & 0xFFFF
+            used_eq = tl.minimum(tot_eq, rem_ties)
+            written += tot_gt + used_eq
+            ties_used += used_eq
+{% if call.ratio > 1 %}
+        token = tl.arange(0, {{ call.ratio_tile }})
+        tail = n_groups * {{ call.ratio }} + token
+        tl.store({{ call.result }} + {{ call.budget }} + token, tl.where(tail < length, tail, -1),
+                 mask=token < {{ call.ratio - 1 }})
+{% endif %}

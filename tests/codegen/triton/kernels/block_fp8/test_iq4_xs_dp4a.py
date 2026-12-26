@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from functools import lru_cache
-from importlib.util import module_from_spec, spec_from_file_location
+import inspect
 import re
 import subprocess
 from types import SimpleNamespace
@@ -15,7 +15,6 @@ import triton.language as tl
 
 from flagmega import ir as fm
 from flagmega.codegen.triton import render_triton_package
-from flagmega.codegen.triton.templates import TritonTemplateRegistry
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.ops.nn.quantized.gated_block_scaled_matmul import GatedBlockScaledMatMul
@@ -114,22 +113,30 @@ def test_iq4_v2_renders_inline_row_tasks(tmp_path, gated, suffix, tile, warps):
     assert kernel["maxnreg"] == 56
     assert not kernel["requires_grid_wide_sync"]
     source = (tmp_path / package["source"]).read_text()
-    assert "\n    @triton.jit\n    def _flagmega_iq4_xs_dp4a_v2(" in source
+    from flagmega.codegen.triton.kernels._shared.jit.nvidia.common import (
+        iq4_exact_dot,
+        iq4_exact_packets,
+        iq4_packed_dot,
+    )
+
+    assert "iq4_packed_dot import" in source
     entry = "_flagmega_iq4_v2_fp32_simt" if gated else "_flagmega_iq4_xs_dp4a_v2"
-    assert source.count(f"{entry}(") == 2
+    assert source.count(f"{entry}(") == 1
     assert "@triton.jit(noinline=True)" not in source
-    assert "tl.div_rn(127.0, safe_max)" in source
-    assert "tl.div_rn(1.0, inverse)" in source
-    assert source.count("libdevice.round(") == 4
-    assert "dot += _flagmega_iq4_v2_xor(dot, 1)" in source
+    helpers = inspect.getsource(iq4_packed_dot) + inspect.getsource(iq4_exact_packets)
+    assert "tl.div_rn(127.0, safe_max)" in helpers
+    assert "tl.div_rn(1.0, inverse)" in helpers
+    assert helpers.count("libdevice.round(") == 4
+    assert "dot += _flagmega_iq4_v2_xor(dot, 1)" in helpers
     if gated:
-        assert '"mul.rn.f32 $0, $1, $2;"' in source
-        assert "st.shared.b32" in source
-        assert "ld.shared.v4.f32" in source
-        assert "@leader div.rn.f32" in source
-        assert "ld.global.nc.v2.u32" in source
-        assert "stripe_pack: tl.constexpr" in source
-        assert "if pair + 1 < pairs:" in source
+        helpers += inspect.getsource(iq4_exact_dot)
+        assert '"mul.rn.f32 $0, $1, $2;"' in helpers
+        assert "st.shared.b32" in helpers
+        assert "ld.shared.v4.f32" in helpers
+        assert "@leader div.rn.f32" in helpers
+        assert "ld.global.nc.v2.u32" in helpers
+        assert "stripe_pack: tl.constexpr" in helpers
+        assert "if pair + 1 < pairs:" in helpers
 
 
 @triton.jit
@@ -154,12 +161,7 @@ def _compare_q8_parameters(
 @pytest.mark.parametrize("pack", [1, 2, 4])
 def test_gated_iq4_subwarp_q8_parameters_match_reference_bits(tmp_path, pack):
     _require_sm90()
-    template = TritonTemplateRegistry().root / "kernels/_shared/ggml/_iq4_xs_dp4a_v2.py.jinja"
-    source = tmp_path / "q8_parameters.py"
-    source.write_text("import triton\nimport triton.language as tl\n" + template.read_text())
-    spec = spec_from_file_location(source.stem, source)
-    module = module_from_spec(spec)
-    spec.loader.exec_module(module)
+    from flagmega.codegen.triton.kernels._shared.jit.nvidia.common import iq4_exact_packets, iq4_packed_dot
     rng = torch.Generator().manual_seed(35)
     random = torch.randint(0, 0x7f800000, (4096,), generator=rng, dtype=torch.int32).view(torch.float32)
     edge_cases = torch.tensor(
@@ -172,8 +174,8 @@ def test_gated_iq4_subwarp_q8_parameters_match_reference_bits(tmp_path, pack):
     expected = torch.empty(programs * 64, device="cuda")
     actual = torch.empty_like(expected)
     _compare_q8_parameters[(programs,)](
-        maxima, expected, actual, module._flagmega_iq4_v2_q8_parameters,
-        module._flagmega_iq4_v2_q8_parameters_subwarp, module._flagmega_iq4_v2_shfl_idx_reg,
+        maxima, expected, actual, iq4_packed_dot._flagmega_iq4_v2_q8_parameters,
+        iq4_exact_packets._flagmega_iq4_v2_q8_parameters_subwarp, module._flagmega_iq4_v2_shfl_idx_reg,
         pack, num_warps=1,
     )
     assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
@@ -248,8 +250,12 @@ def test_gated_iq4_magic_float_row_tasks(tmp_path):
     assert kernel["num_warps"] == 16
     assert kernel["maxnreg"] == 48
     source = (tmp_path / package["source"]).read_text()
-    assert "0x4b400000" in source and "12583040.0" in source
-    assert "_flagmega_iq4_v2_lookup_and_fma_one" in source
+    from flagmega.codegen.triton.kernels._shared.jit.nvidia.common import iq4_exact_dot
+
+    assert "_flagmega_iq4_v2_fp32_simt(" in source
+    helper = inspect.getsource(iq4_exact_dot)
+    assert "0x4b400000" in helper and "12583040.0" in helper
+    assert "_flagmega_iq4_v2_lookup_and_fma_one(" in inspect.getsource(iq4_exact_dot)
 
 
 @pytest.mark.parametrize(("suffix", "tile", "warps"), V2_GEOMETRIES)
@@ -273,8 +279,8 @@ def test_gated_iq4_int8_selection(tmp_path, suffix, tile, warps, rounding):
     assert kernel["num_warps"] == warps
     assert kernel["maxnreg"] == 48
     source = (tmp_path / package["source"]).read_text()
-    assert source.count("_flagmega_iq4_xs_dp4a_v2(") == (2 if int8 else 1)
-    assert source.count("_flagmega_iq4_v2_fp32_simt(") == (1 if int8 else 2)
+    assert source.count("_flagmega_iq4_xs_dp4a_v2(") == int(int8)
+    assert source.count("_flagmega_iq4_v2_fp32_simt(") == int(not int8)
     if int8:
         assert f"False, {rounding == 'even'}," in source.split("_flagmega_iq4_xs_dp4a_v2(")[-1]
 
@@ -291,14 +297,7 @@ def _run_int8_rows(
 @pytest.mark.parametrize(("tile", "warps"), [(t, w) for _, t, w in V2_GEOMETRIES])
 def test_gated_iq4_int8_geometry(tmp_path, tile, warps):
     _require_sm90()
-    template = TritonTemplateRegistry().root / "kernels/_shared/ggml/_iq4_xs_dp4a_v2.py.jinja"
-    source = tmp_path / "int8_rows.py"
-    source.write_text("import triton\nimport triton.language as tl\n"
-                      "import triton.experimental.tle.language as tle\n"
-                      "from triton.language.extra import libdevice\n" + template.read_text())
-    spec = spec_from_file_location(source.stem, source)
-    module = module_from_spec(spec)
-    spec.loader.exec_module(module)
+    from flagmega.codegen.triton.kernels._shared.jit.nvidia.common import iq4_packed_dot
 
     values = _values(4096)
     values["value"][0, :32] = 0
@@ -306,7 +305,7 @@ def test_gated_iq4_int8_geometry(tmp_path, tile, warps):
     actual = torch.empty((1, 8192), device="cuda")
     compiled = _run_int8_rows[(2048 // tile,)](
         values["value"].cuda(), values["weight"].cuda(), actual, values["gate"].cuda(),
-        module._flagmega_iq4_xs_dp4a_v2, tile, warps, num_warps=warps,
+        iq4_packed_dot._flagmega_iq4_xs_dp4a_v2, tile, warps, num_warps=warps,
     )
     similarity = torch.nn.functional.cosine_similarity(actual.cpu().double(), expected.double())
     assert similarity.item() > 0.99999

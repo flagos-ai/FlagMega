@@ -365,24 +365,3 @@ def glu(raw):
 def interleaved(raw):
     _require(raw.get("family") == FAMILIES[3], "wrong interleaved encoder family")
     return materialize(raw)
-
-
-TRANSPORT_VARIANT_PREFIX = "r006_glu_transport_t"
-OCCUPANCY_VARIANT = 'r047_glu_occupancy_v1'
-PIPELINE_VARIANT = 'q8_r006_consumer_barrier_v3'
-PERSISTENT_VARIANT = 'r006_glu_persistent_v1'
-TRANSPORT_T1 = 'r006_glu_transport_t1'
-TRANSPORT_T2 = 'r006_glu_transport_t2'
-TRANSPORT_T3 = 'r006_glu_transport_t3'
-PERSISTENT_BARRIER_ABIS = (
-    'H003ConsumerPartial-f32-3x32/bar3-count128/v26-global-pf2',
-    'H003ConsumerPartial-f32-3x32/bar3-count128/v10-bounded-prefetch',
-    'H003ConsumerPartial-f32-3x32/bar3-count128/v11-bounded-continuous',
-    'H003ConsumerPartial-f32-3x32/bar3-count128/v8-padding-prefetch',
-    'H003ConsumerPartial-f32-3x32/bar3-count128/v4-compact-padding',
-    'H003ConsumerPartial-f32-3x32/bar3-count128/v5-producer64-padding2',
-    'H003ConsumerPartial-f32-3x32/bar3-count128/v6-dual-independent',
-    'H003ConsumerPartial-f32-3x32/bar5-count128/v7-named-transport160',
-    'H003ConsumerPartial-f32-3x32/bar5-count128/v3-persistent-recycle',
-)
-PIPELINE_BARRIER_ABI = 'H003ConsumerPartial-f32-3x32/bar5-count128/v2'

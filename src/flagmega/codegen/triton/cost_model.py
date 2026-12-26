@@ -2,125 +2,30 @@
 # SPDX-License-Identifier: Apache-2.0
 """Deterministic roofline estimates for applicable Triton implementations."""
 
-from dataclasses import dataclass
 from math import ceil, inf, isfinite, prod, sqrt
 
+from flagmega.codegen.triton.families.legacy_cost_estimates import (
+    _adjust_family_cycles,
+    _estimate_compute_cycles,
+    _estimate_memory_cycles,
+)
+from flagmega.codegen.triton.families.legacy_workload import CostContext as CostContext
+from flagmega.codegen.triton.families.legacy_workload import Workload as Workload
+from flagmega.codegen.triton.families.legacy_workload import _shape, _workload
 from flagmega.codegen.triton.implementation import implementation_catalog_for
+from flagmega.codegen.triton.scheduler import (
+    legacy_fidelity_tier,
+    legacy_launch_resources,
+    score_catalog_matmul,
+)
 from flagmega.contracts.requirements import candidate_requirements
 from flagmega.ir import (
-    Candidate,
-    IRModule,
     LaunchGeometry,
-    Node,
-    RefType,
-    TensorType,
-    TupleType,
-    local_tensor_type,
     logical_type,
 )
-from flagmega.ir.schemas.decode_geometry import entry_token_dimension
 from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
-from flagmega.ir.schemas.shape_bucket import interval_cost_point
 from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_of
-from flagmega.ir.tir.kernels.microkernel_registry import MicroKernelCostContext
-
-
-@dataclass(frozen=True)
-class CostContext:
-    module: IRModule
-    target: object
-    node: Node
-    candidates: tuple[Candidate, ...]
-
-
-@dataclass(frozen=True)
-class Workload:
-    read_bytes: int
-    write_bytes: int
-    macs: int
-    rows: int = 1
-    width: int = 1
-    reduction: int = 1
-    routes: int = 1
-    activation_bytes: int = 0
-    weight_bytes: int = 0
-
-
-def _shape(value, default_rows=1):
-    value = logical_type(value)
-    if not isinstance(value, TensorType):
-        return ()
-    shape = tuple(dim.fixed_value if dim.is_fixed else default_rows for dim in value.shape)
-    lanes = getattr(value.dtype, "lane_count", 1)
-    return (*shape[:-1], shape[-1] * lanes) if shape else ()
-
-
-def _bytes(value, rows):
-    value = logical_type(value)
-    if isinstance(value, TupleType):
-        return sum(_bytes(field, rows) for field in value.fields)
-    if not isinstance(value, TensorType):
-        return 0
-    dtype = getattr(value.dtype, "elem_type", value.dtype)
-    return prod(_shape(value, rows)) * dtype.itemsize
-
-
-def _workload(context, family):
-    axis = entry_token_dimension(context.module)
-    rows = 1 if axis is None or axis.maximum is None else interval_cost_point(axis.minimum or 1, axis.maximum)
-    if isinstance(context, CostContext):
-        node = context.node
-        inputs = tuple(context.module.node_map[name].type for name in node.inputs)
-        outputs = (node.type,)
-        attrs = node.attrs
-    else:
-        dispatch = kernel_dispatch_of(context.function)
-        params = context.function.parameter_map
-        inputs = tuple(params[name].type for name in dispatch.arguments)
-        outputs = tuple(params[name].type for name in dispatch.outputs)
-        attrs = dispatch.semantic_attrs
-    read_bytes = sum(_bytes(value, rows) for value in inputs)
-    write_bytes = sum(_bytes(value, rows) for value in outputs)
-    shape = _shape(outputs[0], rows) if outputs else ()
-    width = shape[-1] if shape else max(1, write_bytes // 4)
-    if family in ("block_fp8", "gated_block_fp8", "interleaved_projection", "dense_matmul",
-                  "dense_matmul_glu", "swiglu_block_scaled_matmul", "qkv_parallel_linear",
-                  "partitioned_linear", "partitioned_block_scaled_linear", "kda_input_projection",
-                  "routed_bank_gate_up", "routed_bank_down") and len(inputs) >= 2:
-        lhs = _shape(inputs[0], rows)
-        weight = _shape(inputs[1], rows)
-        reduction = (lhs[-2] if attrs.get("transpose_a") else lhs[-1]) if lhs else 1
-        rows = prod(lhs[:-1]) if lhs else 1
-        routes = 1
-        activation = _bytes(inputs[0], rows)
-        weight_bytes = _bytes(inputs[1], rows)
-        if family.startswith("routed_bank") and len(shape) >= 2:
-            gate_up = family == "routed_bank_gate_up"
-            routes = shape[0] if gate_up else (lhs[0] if lhs else 1)
-            rows = 1
-            banks = _shape(inputs[2], rows)[0]
-            bank_weights = inputs[2:4] if gate_up else inputs[2:3]
-            weight_bytes = sum(_bytes(value, rows) for value in bank_weights) * routes // max(1, banks)
-            read_bytes = weight_bytes + activation
-        elif attrs.get("weight_encoding") and len(weight) >= 2:
-            width = weight[-2]
-        elif family == "dense_matmul_glu" and len(inputs) > 2:
-            weight_bytes += _bytes(inputs[2], rows)
-        projections = 2 if (
-            family in ("routed_bank_gate_up", "dense_matmul_glu", "swiglu_block_scaled_matmul")
-            or attrs.get("paired_swiglu")
-        ) else 1
-        return Workload(read_bytes, write_bytes, rows * width * reduction * routes * projections,
-                        rows, width, reduction, routes, activation, weight_bytes)
-    if family == "gdn_recurrent" and inputs and isinstance(inputs[0], RefType):
-        recurrent = dict(inputs[0].fields).get("recurrent")
-        if recurrent is not None:
-            state = _bytes(recurrent, rows)
-            return Workload(read_bytes + state, write_bytes + state, state * 3 // 4, width=width)
-    if family == "greedy_sample" and inputs:
-        width = _shape(inputs[0])[-1]
-    return Workload(read_bytes, write_bytes, max(1, (read_bytes + write_bytes) // 4), width=width)
 
 
 def static_shared_memory_bytes(implementation):
@@ -138,24 +43,17 @@ def shared_memory_legal_candidates(target, candidates):
 
 
 def _fidelity_tier(implementation, candidate, candidates):
-    params = candidate.parameters
-    if candidate.facts.get("activation_requantization") == "lossy_q8_1":
-        return 2
+    facts = candidate.facts
     if implementation.family == "routed_bank_down" and implementation.variant.startswith("dp4a_iq4_xs"):
-        return 2
-    for key in ("iq4_exact_div", "exact_div", "iq4_round_to_even"):
-        if params.get(key) is not False:
-            continue
-        if key == "exact_div" and implementation.variant == "dp4a_q5_k_v4":
-            continue
-        # Division and rounding alternatives share execution tiles.
-        geometry = ("tile_n", "dp4a_tile_n", "dp4a_warps", "compute_num_warps", "pre_load", "weight_cache")
-        if any(other.parameters.get(key) is True
-               and all(other.parameters.get(field) == params.get(field) for field in geometry)
-               for other in candidates):
-            return 2
-    # Reviewed rounded activation schedules compete with unrounded schedules.
-    return 0
+        facts = {**facts, "activation_requantization": "lossy_q8_1"}
+    rounding = ("iq4_exact_div", "iq4_round_to_even")
+    if not (implementation.family == "routed_bank_down" and implementation.variant.startswith("dp4a_q5_k")):
+        rounding += ("exact_div",)
+    return legacy_fidelity_tier(
+        candidate.parameters, facts, tuple(other.parameters for other in candidates),
+        comparable_fields=("tile_n", "dp4a_tile_n", "dp4a_warps", "compute_num_warps", "pre_load", "weight_cache"),
+        rounding_fields=rounding,
+    )
 
 
 def _grid(context, impl, params, work, topology, geometry):
@@ -250,8 +148,24 @@ def _topology(target):
     return getattr(machine, "topology", None) or getattr(machine, "roofline_topology", None)
 
 
+def _analytical_fallback(context, implementation, params, geometry, work):
+    """Rank concrete catalog tiles when a target only declares a HardwareModel."""
+    hardware = getattr(context.target, "hardware", None)
+    if hardware is None or not isinstance(context, CostContext) or context.node.op != "math.matmul":
+        return inf
+    lhs, rhs = (logical_type(context.module.node_map[name].type) for name in context.node.inputs)
+    output = logical_type(context.node.type)
+    if any(getattr(value, "dtype", None) is None for value in (lhs, rhs, output)):
+        return inf
+    return score_catalog_matmul(
+        hardware, (work.rows, work.width, work.reduction),
+        (lhs.dtype, rhs.dtype, output.dtype), params, geometry,
+        matrix_instructions="mma" in implementation.variant,
+    )
+
+
 def score_implementation(context, implementation, *, candidate=None, geometry=None, workload=None):
-    """Estimate cycles for one implementation and optional launch geometry."""
+    """Estimate cycles for legacy targets or microseconds for analytical profiles."""
     target = context.target
     capability = target.capability
     topology = _topology(target)
@@ -262,11 +176,11 @@ def score_implementation(context, implementation, *, candidate=None, geometry=No
     shared = static_shared_memory_bytes(implementation)
     if not capability.supports(requires) or shared > capability.max_shared_memory_bytes:
         return inf
-    if topology is None:
-        return inf
     params = implementation.parameters if candidate is None else {**implementation.parameters, **candidate.parameters}
     facts = implementation.facts
     work = workload or _workload(context, implementation.family)
+    if topology is None:
+        return _analytical_fallback(context, implementation, params, geometry, work)
     sm_count = topology.sm_count
     amd = getattr(target, "codegen_platform", None) == "amd"
     hopper = getattr(capability, "compute_capability", ()) == (9, 0)
@@ -302,14 +216,11 @@ def score_implementation(context, implementation, *, candidate=None, geometry=No
                  or (48 if dp4a else 160 if facts.get("phased_whole_head")
                      and implementation.family == "gdn_recurrent" else 96 if facts.get("whole_head_cta") else 64))
     spill = 1 + 0.35 * max(0, floor - registers) / 8
-    allocated = ceil(registers / 8) * 8
     if params.get("pre_load") and dp4a:
         shared += ceil(work.reduction / 32) * 36
-    if shared > capability.max_shared_memory_bytes:
+    resident = legacy_launch_resources(capability, warps=warps, registers=registers, shared=shared, max_ctas=max_ctas)
+    if not resident:
         return inf
-    resident = max(1, min(max_ctas, capability.max_threads_per_sm // threads,
-                          capability.max_registers_per_sm // (allocated * threads),
-                          capability.max_shared_memory_bytes // shared if shared else max_ctas))
     grid = _grid(context, implementation, params, work, topology, geometry)
     capacity = sm_count * resident
     waves = ceil(grid / capacity)
@@ -375,185 +286,6 @@ def score_implementation(context, implementation, *, candidate=None, geometry=No
     fusion = _fusion_credit(context, params, work, l2, topology.ordinary_launch_cycles)
     return (max(mem, compute) + 0.15 * min(mem, compute)
             + sync * topology.grid_sync_cycles + phases * 0.15 * topology.ordinary_launch_cycles - fusion)
-
-
-def _estimate_memory_cycles(
-    topology,
-    work,
-    tc,
-    grid,
-    params,
-    implementation,
-    requires,
-    pipelined,
-    q6_prepared,
-    coverage,
-    occupancy,
-    wave_efficiency,
-    spill,
-    sm_count,
-    warps,
-    waves,
-    context,
-):
-    dram = topology.dram_bandwidth_gbps * 1000 / topology.clock_mhz
-    l2 = 4 * dram
-    read_bytes = work.read_bytes
-    if work.rows > 1 and not tc:
-        read_bytes += (work.rows - 1) * work.weight_bytes
-    working_set = read_bytes + work.write_bytes
-    reused_activation = work.activation_bytes * (grid - 1)
-    cache = (params.get("cache") or params.get("weight_cache") or params.get("cache_modifier")
-             or params.get("dp4a_cache") or params.get("iq4_weight_cache") or params.get("state_load_modifier"))
-    evict = (cache in (".cs", 1) or params.get("eviction_policy") == "evict_first"
-             or params.get("iq4_schedule") == "pipelined_cs")
-    streaming = evict or cache == ".L2::256B"
-    l2_fraction = (0.85 if working_set <= topology.l2_cache_bytes / 2 and not evict
-                   else 0.35 if topology.l2_cache_bytes / 2 < working_set <= topology.l2_cache_bytes else 0.0)
-    if implementation.family.startswith("routed_bank") or params.get("iq4_schedule"):
-        # Routed populations and layer-local streaming projections rotate
-        # their weights between steps. Repeated activation reads still hit L2.
-        l2_fraction = 0
-    elif params.get("dp4a_pipeline"):
-        l2_fraction *= 0.15
-
-    cache_factor = 0.94 if streaming and working_set > topology.l2_cache_bytes / 4 else 1
-    bandwidth = l2_fraction * l2 + (1 - l2_fraction) * dram
-    efficiency = (
-        0.96
-        if "tma" in requires and "warp_specialize" in requires
-        else 0.92
-        if pipelined
-        else 0.82
-        if params.get("prefetch")
-        or tc
-        or params.get("coalesced128")
-        or params.get("iq4_schedule")
-        or params.get("iq4_int8_dp4a")
-        or q6_prepared
-        or implementation.variant == "split_n_gemv"
-        else 0.55
-    )
-    bandwidth_factor = coverage * occupancy * efficiency * wave_efficiency
-    mem = cache_factor * working_set / (bandwidth * bandwidth_factor) * spill
-    if work.activation_bytes and work.activation_bytes <= topology.l2_cache_bytes:
-        # Per-CTA activation reads come from L2 once the first tile has
-        # populated it. Hopper also coalesces operand reads within each tile.
-        mem += reused_activation / (l2 * bandwidth_factor)
-    if q6_prepared:
-        # Q6 applies one reduction per output row. An additional warp level
-        # requires a shared-memory exchange and a CTA barrier for each tile.
-        mem += ceil(grid / sm_count) * 80 * (warps.bit_length() - 1)
-    if implementation.variant == "split_n_gemv":
-        # Each warp issues its share of a reduction tile. Spread the fixed
-        # instruction and reduction cost over the N rows owned by that CTA.
-        mem += waves * ceil(work.reduction / params["block_k"]) * (32 + 4 * warps)
-    if implementation.family == "paged_attention_gated_combine" and isinstance(context, MicroKernelCostContext):
-        dispatch = kernel_dispatch_of(context.function)
-        out = local_tensor_type(context.function.parameter_map[dispatch.outputs[0]].type)
-        extent = prod(_shape(out))
-        tile = params["elements_per_program"]
-        mem *= ceil(extent / tile) * tile / extent
-    if implementation.family == "staged_routing":
-        # The single-warp tile avoids CTA-wide reductions over sorted routes.
-        if implementation.variant == "warp":
-            mem /= max(1, 4 / warps) * 4
-        mem *= params["elements_per_program"]
-    return mem, l2, streaming
-
-
-def _estimate_compute_cycles(
-    topology,
-    tc,
-    amd,
-    capability,
-    implementation,
-    hopper,
-    work,
-    dp4a,
-    params,
-    grid,
-    sm_count,
-    context,
-    active,
-    wave_efficiency,
-    spill,
-):
-    simt = topology.simt_fma_per_sm_cycle
-    throughput = simt
-    dequant = quantize = 0
-    if tc:
-        tensor_macs = 512 if amd else 2048 if getattr(capability, "supports_mma_v3", False) else 1024
-        if implementation.family == "block_fp8" and hopper:
-            tensor_macs *= 2
-        throughput = tensor_macs * min(1, work.rows / 16)
-    elif dp4a:
-        throughput *= 4
-        if not params.get("prequantize_q8_1"):
-            quantize = grid * work.reduction * 3 / (sm_count * simt)
-    elif implementation.contract.get("weight_encoding") or (isinstance(context, CostContext)
-            and context.node.attrs.get("weight_encoding") in ("IQ4_XS", "Q5_K", "Q6_K")):
-        dequant = 1.5 if params.get("iq4_schedule") == "fp32_simt" or "v4" in implementation.variant else 6
-    compute = work.macs * (1 + dequant) / (active * throughput * wave_efficiency) * spill + quantize
-    return compute
-
-
-def _adjust_family_cycles(
-    params, mem, warps, compute, implementation, facts, topology, dp4a, tile, streaming, registers, floor, work
-):
-    if params.get("dp4a_vector_header"):
-        # Four vector lanes share each scale and minimum load. The aligned
-        # header pipeline also overlaps decode with the next K block load.
-        mem *= 0.55 if params.get("dp4a_tile_n", 0) >= warps else 1
-        compute *= 0.8
-    if implementation.family == "gdn_recurrent" and facts.get("whole_head_cta"):
-        # The direct entries duplicate the input preparation and output
-        # normalization across state tiles. Phased entries materialize both.
-        if not facts.get("phased_whole_head"):
-            compute *= 4
-            # Direct kernels join state tiles inside a head through global
-            # scratch, even when there is no grid-wide barrier.
-            compute += 2 * topology.grid_sync_cycles
-        elif warps == 1:
-            # Warp-only state slices issue twice as many loads and stores for
-            # their narrow value columns and share fewer contiguous sectors.
-            compute *= 4
-            mem *= 1.3
-    if implementation.variant == "wgmma" and implementation.family in ("kda_input_projection", "partitioned_linear"):
-        # A dedicated producer warpgroup reserves CTA resources in every
-        # stage of the fused entry, including the unrelated SIMT stages.
-        mem += topology.grid_sync_cycles
-    if implementation.family == "gated_block_fp8" and dp4a:
-        if warps > tile:
-            # Split-K adds a CTA reduction and rereads the activation tile.
-            compute *= warps / tile
-            mem *= warps / tile
-        if params.get("iq4_int8_dp4a"):
-            compute *= 0.75
-        if warps > 16:
-            mem *= warps / 16
-            compute *= warps / 16
-    if implementation.family in ("routed_bank_gate_up", "routed_bank_down"):
-        # Staging amortizes activation/header loads over the output tile.
-        # Streaming weights leave cache capacity available for that staging.
-        if params.get("pre_load"):
-            if streaming:
-                mem *= 0.86
-        else:
-            mem *= 1.18
-        if warps > 16:
-            compute *= warps / 16
-            mem *= warps / 16
-        if registers >= floor:
-            mem *= 1 + (registers - floor) / 256
-    if implementation.family == "gated_residual_inject" and warps > 4:
-        penalty = (warps / 4) ** 2
-        compute *= penalty
-        mem *= penalty
-    if implementation.family == "dense_matmul" and implementation.variant == "mma" and work.rows > 1:
-        # Unpacked tiled TC loads reuse the same K tile over the local rows.
-        compute *= 0.75
-    return mem, compute
 
 
 def choose_best_implementation(model, family, available, context):

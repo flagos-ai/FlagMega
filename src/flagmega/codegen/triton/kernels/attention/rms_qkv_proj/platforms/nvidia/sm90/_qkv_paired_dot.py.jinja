@@ -1,0 +1,108 @@
+{% macro paired_dot(call, final, indent, release_mode, tile_expr, register_norm) %}
+{{ indent }}acc0 = tle.gpu.set_layout(tl.full((PAIRS_PER_TILE, BLOCK_K), 0, tl.float32), layout)
+{{ indent }}acc1 = tle.gpu.set_layout(tl.full((PAIRS_PER_TILE, BLOCK_K), 0, tl.float32), layout)
+{% if call.parameters.prefetch_k | default(1) > 2 %}
+{{ indent }}for step in tl.static_range(FIRST_STEP):
+{{ paired_fma(call, "prefetched[step]", "step", indent ~ "    ", register_norm) }}
+{{ release_mid_k(final, release_mode, "step", indent ~ "    ") }}
+{{ indent }}current = prefetched[FIRST_STEP]
+{{ indent }}if PREFETCH_K < K_STEPS:
+{{ indent }}    for step in tl.range(FIRST_STEP, K_STEPS - 1, loop_unroll_factor={{ call.parameters.unroll | default(1) }}):
+{{ paired_weights("following", "(step + 1)", indent ~ "        ") }}
+{{ paired_fma(call, "current", "step", indent ~ "        ", register_norm) }}
+{{ release_mid_k(final, release_mode, "step", indent ~ "        ") }}
+{{ indent }}        current = following
+{% if final and launch_pdl | default(false) and release_mode == "late" %}
+{{ pdl.launch_dependents() }}
+{% endif %}
+{{ paired_fma(call, "current", "(K_STEPS - 1)", indent, register_norm) }}
+{{ release_mid_k(final, release_mode, "K_STEPS - 1", indent) }}
+{% else %}
+{% if call.parameters.prefetch_k | default(1) == 2 %}
+{{ indent }}if K_STEPS > 1:
+{{ paired_fma(call, "current", "0", indent ~ "    ", register_norm) }}
+{{ release_mid_k(final, release_mode, "0", indent ~ "    ") }}
+{{ indent }}    current = second
+{% endif %}
+{{ indent }}for step in tl.range(FIRST_STEP, K_STEPS - 2, loop_unroll_factor={{ call.parameters.unroll | default(1) }}):
+{{ paired_weights("following", "(step + 1)", indent ~ "    ") }}
+{{ paired_fma(call, "current", "step", indent ~ "    ", register_norm) }}
+{{ release_mid_k(final, release_mode, "step", indent ~ "    ") }}
+{{ indent }}    current = following
+{{ indent }}if K_STEPS - FIRST_STEP >= 2:
+{{ paired_weights("following", "(K_STEPS - 1)", indent ~ "    ") }}
+{% if final and launch_pdl | default(false) and release_mode == "late" %}
+{{ pdl.launch_dependents() }}
+{% endif %}
+{{ indent }}if K_STEPS - FIRST_STEP >= 2:
+{{ paired_fma(call, "current", "(K_STEPS - 2)", indent ~ "    ", register_norm) }}
+{{ release_mid_k(final, release_mode, "K_STEPS - 2", indent ~ "    ") }}
+{{ indent }}    current = following
+{{ paired_fma(call, "current", "(K_STEPS - 1)", indent, register_norm) }}
+{{ release_mid_k(final, release_mode, "K_STEPS - 1", indent) }}
+{% endif %}
+{% if call.single_round_qkv | default(false) %}
+{{ indent }}y0 = tl.sum(acc0, 1)
+{{ indent }}y1 = tl.sum(acc1, 1)
+{% else %}
+{{ indent }}y0 = tl.sum(acc0, 1).to(tl.bfloat16).to(tl.float32)
+{{ indent }}y1 = tl.sum(acc1, 1).to(tl.bfloat16).to(tl.float32)
+{% endif %}
+{% if tile_expr == "tl.program_id(0)" %}
+{# Reload the CTA index after the reduction so LLVM cannot reuse the weight indices. #}
+{{ indent }}out_tile = tl.inline_asm_elementwise("mov.u32 $0, %ctaid.x;", constraints="=r", args=[],
+{{ indent }}                                     dtype=tl.int32, is_pure=False, pack=1)
+{{ indent }}out_row = out_tile * TILE_N
+{% else %}
+{{ indent }}out_row = {{ tile_expr }} * TILE_N
+{% endif %}
+{{ indent }}out_section = tl.where(out_row < N_Q, 0, tl.where(out_row < N_Q + N_K, 1, 2))
+{{ indent }}out_pair = tl.where(out_section == 0, out_row, tl.where(out_section == 1, out_row - N_Q, out_row - N_Q - N_K)) // 2
+{{ indent }}out_pair = out_pair + local_row
+{{ indent }}out_head_base = out_pair // PAIRS_PER_HEAD * HEAD_DIM
+{{ indent }}out_p = out_pair % PAIRS_PER_HEAD
+{{ indent }}if ROTARY_DIM == HEAD_DIM:
+{{ indent }}    out_d0 = out_p
+{{ indent }}    out_d1 = out_p + HALF
+{{ indent }}else:
+{{ indent }}    out_d0 = tl.where(out_p < HALF, out_p, ROTARY_DIM + 2 * (out_p - HALF))
+{{ indent }}    out_d1 = tl.where(out_p < HALF, out_p + HALF, out_d0 + 1)
+{{ indent }}out_row0, out_row1 = out_head_base + out_d0, out_head_base + out_d1
+{{ indent }}pos = tl.load({{ call.seq_lens }}, eviction_policy="evict_last")
+{{ indent }}is_rotary = (out_section < 2) & (out_p < HALF)
+{% if call.startup_embedding is defined %}
+{{ indent }}position = pos.to(tl.float32)
+{{ indent }}frequency = tl.full((PAIRS_PER_TILE,), {{ call.startup_rotary.inverse_frequencies[0] }}, tl.float32)
+{% for frequency in call.startup_rotary.inverse_frequencies[1:] %}
+{{ indent }}frequency = tl.where(out_p == {{ loop.index }}, {{ frequency }}, frequency)
+{% endfor %}
+{% if call.startup_rotary.bounded_accurate %}
+{{ indent }}cos0, sin0 = {{ call.symbol }}__bounded_sincos(tl.where(is_rotary, position * frequency, 0.0))
+{% elif call.startup_rotary.math_mode == "accurate" %}
+{{ indent }}cos0, sin0 = libdevice.cos(position * frequency), libdevice.sin(position * frequency)
+{% else %}
+{{ indent }}cos0, sin0 = libdevice.fast_cosf(position * frequency), libdevice.fast_sinf(position * frequency)
+{% endif %}
+{{ indent }}cos0 *= {{ call.startup_rotary.attention_scaling }}
+{{ indent }}sin0 *= {{ call.startup_rotary.attention_scaling }}
+{{ indent }}cos1, sin1 = cos0, sin0
+{{ indent }}publish = (out_section == 0) & (out_row0 < HEAD_DIM)
+{{ indent }}tl.store({{ call.cosine }} + out_d0, cos0, publish, eviction_policy="evict_last")
+{{ indent }}tl.store({{ call.sine }} + out_d0, sin0, publish, eviction_policy="evict_last")
+{{ indent }}tl.store({{ call.cosine }} + out_d1, cos1, publish, eviction_policy="evict_last")
+{{ indent }}tl.store({{ call.sine }} + out_d1, sin1, publish, eviction_policy="evict_last")
+{% else %}
+{{ indent }}cos0 = tl.load({{ call.cosine }} + out_d0, is_rotary, 1.0, eviction_policy="evict_last")
+{{ indent }}sin0 = tl.load({{ call.sine }} + out_d0, is_rotary, 0.0, eviction_policy="evict_last")
+{{ indent }}cos1 = tl.load({{ call.cosine }} + out_d1, is_rotary, 1.0, eviction_policy="evict_last")
+{{ indent }}sin1 = tl.load({{ call.sine }} + out_d1, is_rotary, 0.0, eviction_policy="evict_last")
+{% endif %}
+{{ indent }}page = tl.load({{ call.block_table }} + pos // PAGE_SIZE, eviction_policy="evict_last")
+{{ indent }}cache_slot = {{ call.cache }} + (page.to(tl.int64) * {{ call.num_layers }} + {{ call.layer_id }}) * (2 * VALUE_STRIDE)
+{{ indent }}cache_slot += pos % PAGE_SIZE * N_K
+{{ indent }}dst = tl.where(out_section == 0, {{ call.q }}, tl.where(out_section == 1, cache_slot, cache_slot + VALUE_STRIDE))
+{{ indent }}out0 = tl.where(is_rotary, y0 * cos0 - y1 * sin0, y0)
+{{ indent }}out1 = tl.where(is_rotary, y1 * cos1 + y0 * sin1, y1)
+{{ indent }}tl.store(dst + out_row0, out0.to(tl.bfloat16), eviction_policy="evict_last")
+{{ indent }}tl.store(dst + out_row1, out1.to(tl.bfloat16), eviction_policy="evict_last")
+{% endmacro %}

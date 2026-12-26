@@ -51,7 +51,7 @@ def _flagmega_silu(value):
 {% endif %}
 
 
-{% for kernel_template in kernel_templates %}
+{% for kernel_template in kernel_templates | unique %}
 {% include kernel_template %}
 {% endfor %}
 {% include entry_template %}

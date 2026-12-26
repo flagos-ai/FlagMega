@@ -1,0 +1,44 @@
+# flagmega-kernel: paged_attention_partial/decode
+{% if paged_attention_partial_variant == "decode_layout4" %}
+# The BI-V150 experiment keeps the entry launch contract unchanged, but maps
+# each [token, head_dim] tile to four logical warps.  With a 128-wide head,
+# one warp owns a complete reduction row (two values per lane); the remaining
+# 28 entry warps are not introduced into this tensor's reduction tree.
+{{ reduction_layout }} = tl.constexpr(
+    tle.gpu.BlockEncoding(
+        [4, 2], [1, 64], [4, 1], [1, 0],
+    )
+)
+{% endif %}
+{% if paged_attention_partial_variant in ("decode_layout32", "decode_t128_layout32") %}
+# The legal counterpart of the failed four-warp experiment: keep the 32-warp
+# launch contract, assign one warp to each token row, and keep head_dim inside
+# that warp (two values per lane).  There is therefore no cross-warp reduction
+# along head_dim while the encoding still covers the complete [32, 128] tile.
+{{ reduction_layout }} = tl.constexpr(
+    tle.gpu.BlockEncoding(
+        [1, 2], [1, 64], [32, 1], [1, 0],
+    )
+)
+{% endif %}
+{% if paged_attention_partial_variant == "decode_t16" and target_architecture | default("") == "sm120" and num_warps | default(0) == 4 and use_tle | default(false) %}
+# The 16x256 FP32 attention reduction uses this four-warp tile layout.
+# Only the matching accumulator store index is pinned below.
+{{ reduction_layout }} = tl.constexpr(
+    tle.gpu.BlockEncoding([1, 8], [1, 32], [4, 1], [1, 0])
+)
+{% endif %}
+
+{% set amd_short = platform | default(none) == "amd" and paged_attention_partial_variant == "decode_t16" %}
+{% set paged_attention_partial_value_with_key = amd_short or
+    (platform | default(none) == "amd" and paged_attention_partial_variant == "decode_t32") %}
+{% set paged_attention_partial_row_softmax = amd_short %}
+{% set paged_attention_partial_clamped_tiles = amd_short and target_architecture | default("") == "gfx1100" %}
+{% set paged_attention_partial_next_block_ids = paged_attention_partial_clamped_tiles %}
+{% set paged_attention_partial_loads_after_score = paged_attention_partial_value_with_key %}
+{% from "kernels/attention/paged_attention_partial/_decode_value.py.jinja" import
+    paged_attention_partial_value_load with context %}
+{% include "kernels/attention/paged_attention_partial/_decode_tiles.py.jinja" %}
+{% if render_calls is defined %}
+{% include "kernels/attention/paged_attention_partial/_function.py.jinja" %}
+{% endif %}

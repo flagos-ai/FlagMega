@@ -7,16 +7,7 @@ from collections.abc import Mapping
 from flagmega.codegen.triton.renderers.common import register_family_encoder
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.projection import (
     FAMILIES,
-    OCCUPANCY_VARIANT,
-    PERSISTENT_BARRIER_ABIS,
-    PERSISTENT_VARIANT,
-    PIPELINE_BARRIER_ABI,
-    PIPELINE_VARIANT,
     SCHEMA,
-    TRANSPORT_T1,
-    TRANSPORT_T2,
-    TRANSPORT_T3,
-    TRANSPORT_VARIANT_PREFIX,
     VARIANT,
     materialize,
     validate_raw,
@@ -47,26 +38,6 @@ def _dispatch_validate(raw):
         from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.lm_head import validate_raw as check
 
         return check(raw)
-    if raw.get("variant") in ("four_rows_native_v1", "four_rows_native_v2"):
-        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.four_rows import validate_raw as check
-
-        return check(raw)
-    if raw.get("variant") == OCCUPANCY_VARIANT:
-        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.occupancy import validate_raw as check
-
-        return check(raw)
-    if str(raw.get("variant", "")).startswith(TRANSPORT_VARIANT_PREFIX):
-        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.transport import validate_raw as check
-
-        return check(raw)
-    if raw.get("variant") == PERSISTENT_VARIANT:
-        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.persistent import validate_raw as encode
-
-        return encode(raw)
-    if raw.get("variant") == PIPELINE_VARIANT:
-        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.pipeline import validate_raw as check
-
-        return check(raw)
     return validate_raw(raw)
 
 
@@ -87,32 +58,6 @@ def _dispatch(raw):
         from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.lm_head import materialize as encode
 
         return encode(raw)
-    if raw.get("variant") in ("four_rows_native_v1", "four_rows_native_v2"):
-        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.four_rows import materialize as encode
-
-        return {**encode(raw), "schema": SCHEMA}
-    if raw.get("variant") == OCCUPANCY_VARIANT:
-        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.occupancy import materialize as encode
-
-        result = encode(raw)
-        return {**result, "schema": SCHEMA, "transfer_schema": result["schema"]}
-    if str(raw.get("variant", "")).startswith(TRANSPORT_VARIANT_PREFIX):
-        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.transport import materialize as encode
-
-        result = encode(raw)
-        return {**result, "schema": SCHEMA, "transfer_schema": result["schema"]}
-    if raw.get("variant") == PERSISTENT_VARIANT:
-        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.persistent import materialize as encode
-
-        result = encode(raw)
-        return {**result, "schema": SCHEMA, "transfer_schema": result["schema"]}
-    if raw.get("variant") == PIPELINE_VARIANT:
-        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.pipeline import materialize as encode
-
-        result = encode(raw)
-        # The family dispatcher carries the original registry schema; the
-        # independently versioned transfer identity remains in the result.
-        return {**result, "schema": SCHEMA, "transfer_schema": result["schema"]}
     return materialize(raw)
 
 
@@ -128,16 +73,6 @@ def q8_program_options(selected, launch):
     call = calls[0]
     if _verify_warp_row_program_options(options, launch, calls, call):
         return
-    # A transport lowering may tighten the accepted per-node register upper
-    # bound. Keep the selected native call and generated program in agreement.
-    if calls[0].get("variant") == OCCUPANCY_VARIANT:
-        if type(launch.get("maxnreg")) is not int or options["maxnreg"] > launch["maxnreg"]:
-            raise CodegenError("Occupancy register budget exceeds TIR upper bound.")
-        launch["maxnreg"] = options["maxnreg"]
-    if calls[0].get("variant") == TRANSPORT_T3 and options.get("maxnreg") in (40, 48, 56, 64):
-        if type(launch.get("maxnreg")) is not int or options["maxnreg"] > launch["maxnreg"]:
-            raise CodegenError("Transport register budget exceeds TIR upper bound.")
-        launch["maxnreg"] = options["maxnreg"]
     if calls[0].get("variant") == VARIANT:
         constants = calls[0].get("constexprs", {})
         rows = constants.get("ROWS", 1)
@@ -275,41 +210,6 @@ def _verify_warp_row_program_options(options, launch, calls, call):
 
 
 def _verify_native_row_program_options(calls, launch, expected_keys, call, options):
-    if calls[0].get("variant") == "four_rows_native_v1":
-        c = calls[0]["constexprs"]
-        if (
-            c.get("ROWS") != 4
-            or c.get("COLS") != 2
-            or c.get("MODE") != 0
-            or calls[0]["grid"] != [c["N"] // 2, 1, 1]
-            or launch["grid"] != [c["N"] // 2, 1, 1]
-            or options["maxnreg"] != 80
-            or options["num_warps"] != 4
-            or options["ptx_options"] != "--minnctapersm=6"
-        ):
-            raise CodegenError("Four-row native consumer launch recipe mismatch.")
-    if calls[0].get("variant") == "four_rows_native_v2":
-        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.four_rows import (
-            V2_STATIC_SHARED_BYTES,
-            v2_parameters,
-        )
-        from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
-
-        params = v2_parameters(calls[0]["family"])
-        mapping = TaskLaunchRecipe(5120, 1, "ordinary")
-        grid = list(mapping.grid_upper_bound)
-        if (
-            calls[0]["constexprs"] != {"N": 5120, "K": 17408, "ROWS": 4, "MODE": 0, "COLS": 1}
-            or calls[0]["grid"] != grid
-            or launch.get("grid") != grid
-            or launch.get("launch_recipe") != mapping.to_data()
-            or calls[0]["logical_static_shared_bytes"] != V2_STATIC_SHARED_BYTES
-            or any(options[key] != params[key] for key in expected_keys)
-            or type(launch.get("maxnreg")) is not int
-            or launch["maxnreg"] < params["maxnreg"]
-        ):
-            raise CodegenError("Four-row v2 consumer launch recipe mismatch.")
-        launch["maxnreg"] = params["maxnreg"]
     from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import mlp_down as down
 
     if call.get("variant") in down.ALL_VARIANTS:
@@ -339,13 +239,7 @@ def _validate_q8_program_options(selected, launch, calls):
     if (
         len(selected) != 1
         or len(calls) != 1
-        or launch.get("program_kind")
-        != (
-            "persistent"
-            if calls[0].get("variant")
-            in (OCCUPANCY_VARIANT, PERSISTENT_VARIANT, TRANSPORT_T1, TRANSPORT_T2, TRANSPORT_T3)
-            else "ordinary"
-        )
+        or launch.get("program_kind") != "ordinary"
     ):
         raise CodegenError("Q8 requires one independent ordinary call per program.")
     options = calls[0].get("compile_options")
@@ -358,51 +252,6 @@ def _validate_q8_program_options(selected, launch, calls):
         "enable_static_shared",
         "ptx_options",
     }
-    if calls[0].get("variant") == "four_rows_native_v1":
-        expected_keys.add("consumer_barrier_abi")
-    if calls[0].get("variant") in (
-        OCCUPANCY_VARIANT,
-        PIPELINE_VARIANT,
-        PERSISTENT_VARIANT,
-        TRANSPORT_T1,
-        TRANSPORT_T2,
-        TRANSPORT_T3,
-    ):
-        expected_keys.add("consumer_barrier_abi")
-        if calls[0].get("variant") == OCCUPANCY_VARIANT:
-            from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.occupancy import (
-                PTX_OPTIONS,
-                barrier_abi,
-                recipe,
-            )
-
-            params = calls[0]["parameters"]
-            occupancy = recipe(params["token_rows"], config=params["staging_config"])
-            grid = occupancy.max_ctas
-            if (
-                options.get("consumer_barrier_abi")
-                != barrier_abi(occupancy.cta_warps, explicit_split=occupancy.explicit_split)
-                or options.get("ptx_options") != PTX_OPTIONS
-                or options.get("maxnreg") != occupancy.register_budget
-                or options.get("num_stages") != occupancy.capacity
-                or options.get("num_warps") != occupancy.compile_warps
-                or occupancy.explicit_split
-                and options.get("enable_static_shared") is not False
-                or calls[0].get("grid") != [grid, 1, 1]
-                or launch.get("grid") != [grid, 1, 1]
-            ):
-                raise CodegenError("Occupancy launch/compile recipe mismatch.")
-        elif calls[0].get("variant") == PERSISTENT_VARIANT and calls[0].get("constexprs", {}).get("ROWS", 1) > 1:
-            from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.persistent import MULTIROW_ABI
-
-            if options.get("consumer_barrier_abi") != MULTIROW_ABI:
-                raise CodegenError("Persistent multirow reduction ABI mismatch.")
-        elif options.get("consumer_barrier_abi") not in (
-            PERSISTENT_BARRIER_ABIS
-            if calls[0].get("variant") in (PERSISTENT_VARIANT, TRANSPORT_T1, TRANSPORT_T2, TRANSPORT_T3)
-            else (PIPELINE_BARRIER_ABI,)
-        ):
-            raise CodegenError("Consumer barrier ABI mismatch.")
     if not isinstance(options, Mapping) or set(options) != expected_keys:
         raise CodegenError("Q8 checked compile options missing from native call.")
     return options, expected_keys

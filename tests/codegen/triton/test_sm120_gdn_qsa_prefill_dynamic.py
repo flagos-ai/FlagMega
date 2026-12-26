@@ -608,7 +608,7 @@ def test_verify_pooled_rank_launch_abi_checks_order_and_grid(monkeypatch):
     from types import SimpleNamespace
 
     from flagmega.abi.package.call_abi import dynamic_grid_expressions
-    from flagmega.abi.programs import validation
+    from flagmega.abi.programs.checks import structured_validation as validation
     from flagmega.errors import ArtifactError
     from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
     from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig

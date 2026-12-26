@@ -85,7 +85,7 @@ def test_sm120_resolves_explicit_sm90_ptx_template():
         TritonTemplateRegistry().resolve(
             KernelTemplateSpec("gdn_recurrent", "whole_head_sm90_phased_v5", "nvidia", "sm120")
         )
-        == "kernels/recurrent/gdn_recurrent/platforms/nvidia/sm90/whole_head_phased_v5.py.jinja"
+        == "kernels/recurrent/gdn_recurrent/platforms/nvidia/sm90/whole_head.py.jinja"
     )
 
 
