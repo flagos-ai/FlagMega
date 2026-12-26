@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass
 from math import prod
 
@@ -36,6 +37,23 @@ from flagmega.ir import IRModule, execution_calls_of
 COUNTER_SLOT_ARGUMENT = "_flagmega_counters"
 
 
+def _source_binding_signature(binding):
+    return tuple(str(value) for value in binding.get("source_signature", binding["signature"]))
+
+
+def _annotate_platform_source_bindings(services, platform, bindings):
+    if services.collect_source_roots is None:
+        return ()
+    from flagmega.abi.package.source_roots import annotate_source_binding
+
+    views = tuple(services.collect_source_roots(platform, bindings))
+    if not views:
+        return ()
+    for binding in bindings.values():
+        annotate_source_binding(binding, views)
+    return views
+
+
 @dataclass(frozen=True)
 class SourcePackageServices:
     prepare_kernel_calls: Callable
@@ -52,6 +70,10 @@ class SourcePackageServices:
     plan_readonly_layout: Callable
     finish_layout_data: Callable
     select_iluvatar_readonly_layouts: Callable
+    # Optional: (platform, runtime bindings) -> derived source-root views.
+    # Backends that expose typed pointer roots register their collector here so
+    # shared packaging never branches on a platform name.
+    collect_source_roots: Callable | None = None
 
 
 def default_source_services() -> SourcePackageServices:
@@ -80,6 +102,8 @@ def project_source_package(
     root_schedule = abi["root_schedule"]
     function_names = [abi["entry"], *abi["reachable_functions"]]
     bindings = abi["runtime_bindings"]
+    runtime_root_binding = deepcopy(bindings[module.entry])
+    source_root_views = _annotate_platform_source_bindings(services, platform, bindings)
     encoded_calls, nvidia_readonly_plan = _project_kernel_calls(
         module, abi, services, bindings, function_names, platform, readonly_layout_policy
     )
@@ -116,7 +140,7 @@ def project_source_package(
         and pool.get("scope_index") == "program_id_x"
         for pool in root_binding["pools"]
     )
-    root_signature = [str(value) for value in root_binding["signature"]]
+    root_signature = list(_source_binding_signature(root_binding))
     dimension_names = list(runtime_dimension_arguments(root_binding).values())
     generated_descriptor_specs = DescriptorResources()
     source_schedule, pipeline_schedule, entry_events = _project_entry_schedule(
@@ -222,12 +246,15 @@ def project_source_package(
         # Only the generated entry expands it into two runtime scalar handles.
         "runtime_binding": plain_package_value(
             {
-                **root_binding,
+                **runtime_root_binding,
                 "signature": [
-                    name for name in root_binding["signature"] if name not in {"device_dptr", COUNTER_SLOT_ARGUMENT}
+                    name for name in runtime_root_binding["signature"]
+                    if name not in {"device_dptr", COUNTER_SLOT_ARGUMENT}
                 ],
+                **({"source_root_views": list(source_root_views)} if source_root_views else {}),
             }
         ),
+        **({"source_root_views": list(source_root_views)} if source_root_views else {}),
         "replicated_block_runtime_pool": replicated_block_runtime_pool,
         "render_calls": wrappers,
         "mtp_state_snapshots": bool(module.metadata.get("mtp_state_snapshots", False)),
@@ -251,6 +278,12 @@ def project_source_package(
         "kernel_templates": kernel_templates,
         "kernel_template_specs": plain_package_value(raw_templates),
         "platform": platform,
+        "singleton_mesh_axis_is_static": bool(
+            module.metadata.get("target_capability", {}).get("singleton_mesh_axis_is_static", False)
+        ),
+        "supports_device_barrier": bool(
+            module.metadata.get("target_capability", {}).get("supports_device_barrier", True)
+        ),
         "target_architecture": architecture,
         "distributed_entry": cooperative,
         "distributed_device_dptr": needs_device_dptr,
@@ -441,11 +474,13 @@ def _project_entry_schedule(
     architecture,
     mesh,
 ):
-    if runtime_dimension_arguments(bindings[module.entry]):
-        bindings = {
-            name: {**binding, "signature": [*binding["signature"], *runtime_dimension_arguments(binding).values()]}
-            for name, binding in bindings.items()
+    bindings = {
+        name: {
+            **binding,
+            "signature": [*_source_binding_signature(binding), *runtime_dimension_arguments(binding).values()],
         }
+        for name, binding in bindings.items()
+    }
     root_signature = bindings[module.entry]["signature"]
     root_actuals = {str(name): str(name) for name in root_signature}
     root_storage = {str(name): (str(name), 0) for name in root_signature}

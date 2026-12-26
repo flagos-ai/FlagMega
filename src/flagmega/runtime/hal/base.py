@@ -28,6 +28,9 @@ class DeviceProperties:
 
 class DeviceHal(Protocol):
     platform: str
+    # Element dtypes a backend can expose as derived source roots, mapped to
+    # their byte width. Empty means the backend derives no source roots.
+    source_root_dtypes: Mapping[str, int]
 
     def supports_target(self, target: str) -> bool: ...
     def prepare_process_environment(self, target: str) -> None: ...
@@ -52,6 +55,9 @@ class DeviceHal(Protocol):
     def triton_program_options(self, module: Any, target: str, device: Any, spec: Mapping, grid: tuple,
                                contract: ResourceContract, context: Any) -> tuple[ResourceContract, dict]: ...
     def verify_triton_program_resources(self, spec: Mapping, instance: Any, context: Any) -> None: ...
+    def materialize_source_roots(
+        self, torch: Any, pool_values: Mapping[str, object], views: Any,
+    ) -> tuple[object, ...]: ...
     def compilation_knobs(self, target: str) -> Any: ...
     def verify_joint_dag_device(self, device: Any, target: str) -> DeviceProperties: ...
     def configure_joint_shared_carveout(
@@ -63,6 +69,10 @@ class BaseDeviceHal:
     platform = ""
     shared_memory_limits: Mapping[str, int] = {}
     warp_size = 32
+    source_root_dtypes: Mapping[str, int] = {}
+
+    def source_root_dtype_itemsize(self, dtype: str) -> int | None:
+        return self.source_root_dtypes.get(dtype)
 
     def supports_target(self, target: str) -> bool:
         return target in self.shared_memory_limits
@@ -155,6 +165,11 @@ class BaseDeviceHal:
 
     def verify_triton_program_resources(self, spec, instance, context):
         pass
+
+    def materialize_source_roots(self, torch, pool_values, views):
+        raise RuntimeContractError(
+            f"Target platform {self.platform or 'unknown'} does not support source pointer roots."
+        )
 
     @contextmanager
     def compilation_knobs(self, target: str) -> Iterator[None]:
