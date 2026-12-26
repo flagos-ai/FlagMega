@@ -228,7 +228,7 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
         raise CodegenError("Expert bank programs require a verified function projection and dependency DAG.")
     if any(p.get("tasks_per_owner", 1) > 1 and p.get("scoped_entry_arguments") for p in programs):
         raise CodegenError("Task-to-owner programs cannot share writable CTA-private entry frames.")
-    result = {
+    return {
         "kernel_program_schema": KERNEL_PROGRAM_MESH_DAG_SCHEMA
         if has_mesh and streams is not None
         else KERNEL_PROGRAM_MESH_SCHEMA
@@ -242,11 +242,6 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
         "programs": programs,
         **({"q8_schedule": plain_package_value(schedule)} if schedule is not None else {}),
     }
-    if module.metadata.get("continuous_iq4_stream") is True:
-        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.continuous_stream import fuse_programs
-
-        result = fuse_programs(module, result)
-    return result
 
 
 def _verify_program_stream_channels(streams, program_ancestors, raw, device_channels, seen_vectorized, vectorized):

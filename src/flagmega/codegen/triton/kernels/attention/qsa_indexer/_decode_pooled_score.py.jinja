@@ -1,0 +1,80 @@
+    q_start: tl.constexpr = {{ call.strip_start }}
+    tokens = {{ call.active_tokens }}
+    if q_start >= tokens:
+        return
+    t_strip = tl.minimum({{ call.pooled_strip }}, tokens - q_start)
+    base_pos = tl.load({{ call.position }}).to(tl.int32)
+    max_total_groups = (base_pos + tokens) // {{ call.ratio }}
+    if max_total_groups * {{ call.ratio }} <= {{ call.budget }}:
+        return
+    pid = tl.program_id(0)
+    query_tile: tl.constexpr = {{ call.query_tile }}
+{% if call.pooled_split_heads | default(false) %}
+    page_tile = tl.where(base_pos + q_start + t_strip >= 65536, {{ call.page_tile }}, 4)
+{% else %}
+    page_tile: tl.constexpr = {{ call.page_tile }}
+{% endif %}
+    tiles_m: tl.constexpr = ({{ call.pooled_strip }} + query_tile - 1) // query_tile
+    pid_m = pid % tiles_m
+    pid_n = pid // tiles_m
+    q_idx = pid_m * query_tile + tl.arange(0, query_tile)
+    q_valid = q_idx < t_strip
+    max_q_pos = base_pos + q_start + tl.minimum(pid_m * query_tile + query_tile - 1, t_strip - 1)
+    max_q_groups = (max_q_pos + 1) // {{ call.ratio }}
+    page_start = pid_n * page_tile
+    if page_start * 64 >= max_q_groups or max_q_groups * {{ call.ratio }} <= {{ call.budget }}:
+        return
+    d = tl.arange(0, 128)
+{% if call.pooled_split_heads | default(false) %}
+{% for h in range(4) %}
+{{ pooled_query_head(call, h, "_" ~ h) }}
+{% endfor %}
+{% else %}
+    q_row = tl.arange(0, query_tile * 4)
+    q_tok = pid_m * query_tile + q_row // 4
+    q_head = q_row % 4
+    qf = tl.load(
+        {{ call.query }} + (q_start + q_tok[:, None]) * {{ call.query_stride }}
+        + q_head[:, None] * {{ call.query_head_stride }} + d[None, :],
+        mask=(q_tok[:, None] < t_strip), other=0.0,
+    ).to(tl.float32)
+    qsc = tl.maximum(tl.max(tl.abs(qf), axis=1) / 127.0, 1e-12)
+    qi = libdevice.rint(qf / qsc[:, None]).to(tl.int8)
+{% endif %}
+    q_groups = (base_pos + q_start + q_idx + 1) // {{ call.ratio }}
+    gn = tl.arange(0, 64)
+    score_u8 = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint8))
+    groups_per_page: tl.constexpr = {{ call.page_size // call.ratio }}
+    row_byte_stride: tl.constexpr = {{ call.dim }}
+    scale_byte_offset: tl.constexpr = (groups_per_page + {{ call.ratio - 1 }}) * {{ call.cache_strides[3] * 2 }}
+{% if call.pooled_split_heads | default(false) %}
+    for it in tl.range(tl.minimum(page_tile, tl.cdiv(max_q_groups, 64) - page_start), num_stages=2):
+{% else %}
+    for it in tl.range(page_tile, num_stages=2):
+{% endif %}
+        pg_idx = page_start + it
+        g_start = pg_idx * 64
+        if g_start < max_total_groups and g_start < max_q_groups:
+            g_idx = g_start + gn
+            g_valid = g_idx < max_total_groups
+            page = tl.load({{ call.table }} + pg_idx).to(tl.int64)
+            k_base = page * {{ call.cache_strides[0] }} + {{ call.layer }} * {{ call.cache_strides[1] }}
+            k_i8_base = ({{ call.cache }} + k_base).to(tl.pointer_type(tl.int8))
+            ki = tl.load(k_i8_base + gn[:, None] * row_byte_stride + d[None, :], mask=g_valid[:, None], other=0)
+            ksc = tl.load((k_i8_base + scale_byte_offset).to(tl.pointer_type(tl.float32)) + gn,
+                          mask=g_valid, other=0.0)
+{% if call.pooled_split_heads | default(false) %}
+{% for h in range(4) %}
+            dots_{{ h }} = tl.dot(qi_{{ h }}, tl.trans(ki), out_dtype=tl.int32).to(tl.float32)
+            head_{{ h }} = tl.maximum(dots_{{ h }} * (qsc_{{ h }}[:, None] * ksc[None, :]), 0.0)
+{% endfor %}
+            acc = ((head_0 + head_1) + (head_2 + head_3)) * {{ call.scale }}
+{% else %}
+            dots = tl.dot(qi, tl.trans(ki), out_dtype=tl.int32).to(tl.float32) * (qsc[:, None] * ksc[None, :])
+            acc = tl.sum(tl.maximum(dots, 0.0).reshape(query_tile, 4, 64), axis=1) * {{ call.scale }}
+{% endif %}
+            causal_ok = g_idx[None, :] < q_groups[:, None]
+            bits = acc.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.int32)
+            key7 = tl.where(causal_ok, tl.maximum(tl.minimum((bits - 0x3D00) >> 4, 127), 0), 0).to(tl.uint8)
+            tl.store(score_u8 + q_idx[:, None] * {{ call.groups }} + g_idx[None, :],
+                     key7, mask=q_valid[:, None] & g_valid[None, :])

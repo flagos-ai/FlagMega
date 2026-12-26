@@ -1,0 +1,8 @@
+{# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
+{% for call in render_calls if (call.family, call.variant) in routed_jit_bindings %}
+from {{ call.jit_module }} import {{ call.jit_entry }} as _flagmega_{{ call.family }}
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _flagmega_{{ call.family }}({{ call.pointers | join(", ") }}{% for name, value in call.constexprs.items() %}, {{ name }}={{ value }}{% endfor %})
+{% endfor %}

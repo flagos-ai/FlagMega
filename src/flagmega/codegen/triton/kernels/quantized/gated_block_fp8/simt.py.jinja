@@ -9,7 +9,12 @@ from flagmega.codegen.triton.kernels._shared.jit.portable.ggml_dequant import sm
 {% include "kernels/_shared/ggml/_iq4_xs_dp4a.py.jinja" %}
 {% endif %}
 {% if iq4_calls | selectattr("iq4_xs_dp4a_v2", "defined") | list %}
-{% include "kernels/_shared/ggml/_iq4_xs_dp4a_v2.py.jinja" %}
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.common.iq4_packed_dot import (
+    _flagmega_iq4_xs_dp4a_v2,
+)
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.common.iq4_exact_dot import (
+    _flagmega_iq4_v2_fp32_simt,
+)
 {% endif %}
 {% endif %}
 {% set gated_iq4 = true %}

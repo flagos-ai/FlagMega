@@ -30,7 +30,13 @@ def test_attention_catalog_is_target_neutral_and_has_real_generic_templates():
             "sm90",
         )
         category = KERNEL_FAMILY_CATEGORIES[implementation.family]
-        assert registry.resolve(spec) == f"kernels/{category}/{implementation.family}/{implementation.variant}.py.jinja"
+        family = implementation.family
+        folder, variant = family, implementation.variant
+        if family == "paged_attention_partial":
+            variant = "decode"
+        elif family == "update_paged_attention_kv_cache_pair":
+            folder = "update_paged_attention_kv_cache"
+        assert registry.resolve(spec) == f"kernels/{category}/{folder}/{variant}.py.jinja"
         rendered = registry.render_kernel(spec, {"render_calls": ()}).source
         compile(rendered, f"{implementation.family}.py", "exec")
 

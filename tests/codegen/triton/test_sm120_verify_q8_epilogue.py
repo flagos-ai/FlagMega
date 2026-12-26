@@ -98,10 +98,12 @@ def _rint(value):
 
 
 def _compare_hc8_row_pairs():
+    from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import verify_hc8_m8
+
     libdevice.rint = _rint
     # A layout conversion preserves logical indices in the CPU interpreter.
-    verify_dense_m8.gpu.set_layout = lambda value, layout: value
-    verify_dense_m8._dp4a = _interpret_dp4a
+    verify_hc8_m8.gpu.set_layout = lambda value, layout: value
+    verify_hc8_m8._dp4a = _interpret_dp4a
 
     def allocate(shape, dtype, **kwargs):
         return np.empty(shape, dtype=np.float32)
@@ -110,8 +112,8 @@ def _compare_hc8_row_pairs():
         pointer = tl.pointer_type(tl.float32)
         return tl.tensor(TensorHandle(np.array([buffer.ctypes.data], dtype=np.uint64), pointer), pointer)
 
-    verify_dense_m8.gpu.alloc = allocate
-    verify_dense_m8.gpu.local_ptr = local_ptr
+    verify_hc8_m8.gpu.alloc = allocate
+    verify_hc8_m8.gpu.local_ptr = local_ptr
     rng = torch.Generator().manual_seed(23)
     norm = torch.randn((8, 8192), generator=rng)
     partials = torch.randn((4, 8, 260), generator=rng)

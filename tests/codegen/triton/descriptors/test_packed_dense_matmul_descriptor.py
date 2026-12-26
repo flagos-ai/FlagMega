@@ -119,7 +119,11 @@ def test_packed_descriptor_pipeline_template_maps_physical_tile_to_local_nk():
         "sm90",
     )
     source = registry.render_kernel(spec, {}).source
-    template = Path(registry.root, registry.resolve(spec)).read_text()
+    path = Path(registry.root, registry.resolve(spec))
+    template = "\n".join(
+        (path.parent / name).read_text()
+        for name in (path.name, "_descriptor_producer.py.jinja", "_descriptor_gemv_consumer.py.jinja")
+    )
 
     compile(source, "packed_tensor_descriptor_smem_pipeline_gemv.py", "exec")
     assert "tle.gpu.copy(" in template

@@ -1,0 +1,194 @@
+@triton.jit(noinline=True)
+def {{ call.symbol }}__consumer(
+    {{ (call.pipeline_consumer_parameters + (call.signature,)) | join(", ") }}{% if call.trip_scoped_pipe | default(false) %}, _flagmega_pipe_trip_base{% endif %}
+):
+{{ entry.mesh_coordinates() }}
+{% set reader = call.pipeline_channels[0].reader_parameter %}
+{% if call.pipeline_consumer_workspaces %}
+{% if call.lhs_copy_kind == "async" and call.lhs_copy_tile == call.lhs_stage_extent == call.local_k_capacity == call.global_k_size %}
+    dense_local_k_offsets = tle.gpu.set_layout(
+        tl.arange(0, {{ call.lhs_copy_tile }})[None, :],
+        {{ call.symbol }}__input_copy_layout,
+    )
+    tle.gpu.copy(
+        {{ call.source }} + ({{ call.source_offset }}),
+        {{ call.pipeline_consumer_workspaces[0].parameter }},
+        [1, {{ call.lhs_copy_tile }}],
+        is_async=True,
+    )
+{% else %}
+    # Bounded tiles keep copy registers independent of the workspace capacity.
+    # Shared capacity is an allocation bound, not a request to initialize
+    # padding which the reduction never reads. The last logical tile remains
+    # masked, and its rounded extent is within the verified stage capacity.
+    for dense_copy_start in tl.{{ "static_range" if call.lhs_copy_kind == "async" else "range" }}(0, {{ call.local_k_capacity }}, {{ call.lhs_copy_tile }}):
+        dense_local_k_offsets = dense_copy_start + tle.gpu.set_layout(
+            tl.arange(0, {{ call.lhs_copy_tile }})[None, :],
+            {{ call.symbol }}__input_copy_layout,
+        )
+{% if call.lhs_copy_kind == "async" %}
+        tle.gpu.copy(
+            {{ call.source }} + ({{ call.source_offset }}),
+            {{ call.pipeline_consumer_workspaces[0].parameter }}.subslice(
+                [0, dense_copy_start], [1, {{ call.lhs_copy_tile }}],
+            ),
+            [1, {{ call.lhs_copy_tile }}],
+            is_async=True,
+        )
+{% else %}
+        dense_copy_row = tle.gpu.set_layout(
+            tl.zeros((1, {{ call.lhs_copy_tile }}), tl.int32),
+            {{ call.symbol }}__input_copy_layout,
+        )
+        dense_copy_value = tl.load(
+            {{ call.source }} + ({{ call.source_offset }}),
+            mask=(dense_local_k_offsets < {{ call.local_k_capacity }}) & ({{ call.source_active }}),
+            other=0.0,
+            eviction_policy="evict_last",
+        )
+        dense_copy_pointer = tle.gpu.local_ptr(
+            {{ call.pipeline_consumer_workspaces[0].parameter }},
+            (dense_copy_row, dense_local_k_offsets),
+            [1, {{ call.lhs_copy_tile }}],
+        )
+        tl.store(dense_copy_pointer, dense_copy_value)
+{% endif %}
+{% endif %}
+{% if call.lhs_copy_kind == "async" %}
+    tle.gpu.async_commit_group()
+{% else %}
+    tl.debug_barrier()
+{% endif %}
+{% endif %}
+    dense_stats_square_sum = tle.gpu.set_layout(
+        tl.zeros((1,), tl.float32),
+        {{ call.symbol }}__stats_output_layout,
+    )
+    for dense_local_n_start in tl.range(
+        0,
+        {{ call.local_n_capacity }},
+        {{ call.tile_n }},
+    ):
+        dense_local_n_offsets = dense_local_n_start + tle.gpu.set_layout(
+            tl.arange(0, {{ call.tile_n }}),
+            {{ call.symbol }}__output_layout,
+        )
+        dense_n_mask = ({{ call.result_active }}){% if call.local_n_capacity % call.tile_n %} & (dense_local_n_offsets < {{ call.local_n_capacity }}){% endif %}
+
+{% set hoist_residual = call.retain_activations or call.local_n_capacity == call.tile_n %}
+{% if hoist_residual %}
+        dense_residual = tl.load(
+            {{ call.residual }} + ({{ call.residual_offset }}),
+            mask=dense_n_mask,
+            other=0.0,
+            eviction_policy="evict_last",
+        )
+{% endif %}
+{% if call.accumulation_mode | default("simt") == "split_k4_mma" %}
+        dense_accumulator = tle.gpu.set_layout(tl.zeros((4, 16, 16), tl.float32), {{ call.symbol }}__split_mma_layout)
+{% elif call.accumulation_mode | default("simt") == "ordered_mma" %}
+        dense_accumulator = tle.gpu.set_layout(tl.zeros((16, {{ call.tile_n }}), tl.float32), {{ call.symbol }}__mma_layout)
+{% else %}
+        dense_partial = tle.gpu.set_layout(
+            tl.zeros(
+                ({{ call.tile_n }}, {{ call.reduction_group }}), tl.float32,
+            ),
+            {{ call.symbol }}__weight_layout,
+        )
+{% endif %}
+        for dense_local_k_start in tl.range(
+            0, {{ call.local_k_capacity }}, {{ call.block_k }}
+        ):
+            dense_pipeline_sequence = (
+                {% if call.trip_scoped_pipe | default(false) %}_flagmega_pipe_trip_base +{% endif %}
+                (dense_local_n_start // {{ call.tile_n }})
+                * ({{ call.local_k_capacity }} // {{ call.block_k }})
+                + dense_local_k_start // {{ call.block_k }}
+            ).to(tl.int32)
+            dense_pipeline_ready = {{ reader }}.wait(dense_pipeline_sequence)
+{% if call.pipeline_consumer_workspaces and call.lhs_copy_kind == "async" %}
+            if dense_local_n_start == 0 and dense_local_k_start == 0:
+                tle.gpu.async_wait_group(0)
+                tl.debug_barrier()
+{% endif %}
+{% if call.accumulation_mode | default("simt") == "split_k4_mma" %}
+            dense_accumulator = {{ call.symbol }}__split_k4_stage(
+                dense_pipeline_ready.slot.weight, dense_local_k_start,
+                {{ call.pipeline_consumer_workspaces[0].parameter }}, dense_accumulator)
+{% elif call.accumulation_mode | default("simt") == "ordered_mma" %}
+            dense_accumulator = {{ call.symbol }}__ordered_mma_stage(
+                dense_pipeline_ready.slot.weight, dense_local_k_start,
+{% if call.pipeline_consumer_workspaces %}
+                {{ call.pipeline_consumer_workspaces[0].parameter }},
+{% else %}
+                {{ call.source }} + ({{ call.source_owner_offset }}),
+{% endif %}
+                {{ call.source_owner_active }}, {{ call.source_active_extent }}, dense_accumulator,
+                dense_source_shared={{ "True" if call.pipeline_consumer_workspaces else "False" }})
+{% else %}
+            dense_partial += {{ call.symbol }}__consumer_stage(
+                dense_pipeline_ready.slot.weight,
+{% if call.pipeline_consumer_workspaces %}
+                {{ call.pipeline_consumer_workspaces[0].parameter }},
+{% endif %}
+                dense_local_k_start,
+                {{ call.signature }},
+            )
+{% endif %}
+            {{ reader }}.release(dense_pipeline_sequence)
+{% if call.accumulation_mode | default("simt") == "split_k4_mma" %}
+        dense_accumulator = {{ call.symbol }}__split_k4_finalize(dense_accumulator)
+{% elif call.accumulation_mode | default("simt") == "ordered_mma" %}
+        dense_matrix = tle.gpu.set_layout(tl.trans(dense_accumulator), {{ call.symbol }}__weight_layout)
+        dense_mma_rows = tle.gpu.set_layout(tl.arange(0, 16), {{ call.symbol }}__lhs_layout)
+        dense_accumulator = tl.sum(tl.where(dense_mma_rows[None, :] == 0, dense_matrix, 0.0), axis=1)
+{% else %}
+        dense_accumulator = tl.sum(dense_partial, axis=1)
+{% endif %}
+{% if not hoist_residual %}
+        dense_residual = tl.load(
+            {{ call.residual }} + ({{ call.residual_offset }}),
+            mask=dense_n_mask,
+            other=0.0,
+        )
+{% endif %}
+{% for dtype in call.addend_cast_types %}
+        dense_residual = dense_residual.to({{ dtype }})
+{% endfor %}
+        # Convert only to the matmul's declared output precision before Add.
+        dense_projection = dense_accumulator.to({{ call.projection_type }}).to(tl.float32)
+        dense_value = (dense_projection + dense_residual).to(
+            {{ call.output_type }}
+        )
+        tl.store(
+            {{ call.result }} + ({{ call.result_offset }}),
+            dense_value,
+            mask=dense_n_mask,
+{% if hoist_residual %}
+            eviction_policy="evict_last",
+{% endif %}
+        )
+        # TritonGPU reductions require the SliceEncoding parent to have rank
+        # at least two.  Lift the local N vector into the existing rank-2 MMA
+        # layout before reducing its N axis; the singleton K axis then carries
+        # exactly one owner-local partial to the scalar statistics slot.
+        dense_stats_value = tle.gpu.set_layout(
+            tl.where(
+                dense_n_mask, dense_value.to(tl.float32), 0.0,
+            )[:, None],
+            {{ call.symbol }}__weight_layout,
+        )
+        dense_stats_square_sum += tl.sum(
+            dense_stats_value * dense_stats_value,
+            axis=0,
+        )
+    dense_stats_offset = tle.gpu.set_layout(
+        tl.arange(0, 1),
+        {{ call.symbol }}__stats_output_layout,
+    )
+    tl.store(
+        {{ call.stats }} + ({{ call.stats_offset }}) + dense_stats_offset,
+        dense_stats_square_sum,
+        mask=dense_stats_offset == 0,
+        eviction_policy="evict_last",
+    )

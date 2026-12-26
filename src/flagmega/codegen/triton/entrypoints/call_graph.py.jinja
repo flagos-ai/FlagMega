@@ -22,7 +22,6 @@
    construction.  Selected TIR templates own every algorithm wrapper. #}
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% import "entrypoints/platforms/amd/_prefetch.py.jinja" as amd_prefetch %}
-
 {% if platform | default("") == "nvidia" %}
 {% for call in render_calls if call.prefetch_weights is defined %}
 {% set prefetch = call.prefetch_weights %}
@@ -38,135 +37,7 @@ def {{ call.symbol }}__prefetch({{ call.signature }}):
 {% endfor %}
 {% endfor %}
 {% endif %}
-{% macro stage_barrier(axis_group_key=none, census=none) -%}{{ entry.stage_barrier(axis_group_key, census) }}{%- endmacro %}
-
-{% macro runtime_device_context() -%}
-{% if device_context_abi | default(none) in ("runtime-handles/v1", "runtime-handles/v2") %}
-    device_dptr = (device_mem_ptr, device_comm_ptr)
-{% endif %}
-{%- endmacro %}
-
-{% macro scoped_barrier(scope, axis_group_key=none, census=none) -%}
-{% if scope == "device" %}{{ entry.device_barrier() }}
-{% elif scope == "grid" %}{{ stage_barrier(axis_group_key, census) }}
-{% else %}    tl.debug_barrier()
-{% endif %}{%- endmacro %}
-
-{% macro pipeline_role_events(events, producer_bank=none) -%}
-{% if not events %}
-    pass
-{% else %}
-{% for event in events %}
-{% if event.kind == "barrier" %}
-{{ scoped_barrier(event.scope, event.barrier_axis_group_key | default(none), event.census_occurrence | default(none)) }}
-{% elif event.kind == "handoff" %}
-{% if event.acquire | default(false) %}
-    {# A reusable slot must be acquired before it is committed: with capacity
-       1 the next trip's commit has to wait for the previous trip's release,
-       and only `acquire` performs that wait. #}
-    {{ event.endpoint }}.acquire({{ event.index | default("0") }})
-{% endif %}
-    {{ event.endpoint }}.{{ event.action }}({{ event.index | default("0") }})
-{% if event.acquire_global | default(false) %}
-    tl.inline_asm_elementwise(
-        "fence.acq_rel.gpu; mov.u32 $0, 0;", constraints="=r,~{memory}", args=[],
-        dtype=tl.int32, is_pure=False, pack=1,
-    )
-{% endif %}
-{% if event.release | default(false) %}
-    {{ event.endpoint }}.release({{ event.index | default("0") }})
-{% endif %}
-{% elif event.kind == "pipe_close" %}
-    {{ event.endpoint }}.close({{ event.iteration }})
-{% elif event.kind == "drain" %}
-{% for endpoint in event.endpoints %}
-    {{ endpoint }}.pipe.wait_drained({% if event.drain_epoch is defined %}{{ event.drain_epoch }}{% if event.drain_terminal is not none %}, {{ event.drain_terminal }}{% endif %}{% endif %})
-{% endfor %}
-{% if event.census_occurrence is defined %}
-    tle.gpu.census_mark({{ event.census_occurrence }}, 3)
-{% endif %}
-{% elif event.kind == "function_call" %}
-    # tir.call {{ event.call }} -> @{{ event.callee }}
-{% if event.trace_site is defined %}
-    tle.gpu.trace_event(272, {{ event.trace_site }}, {{ event.trace_layer }})
-{% endif %}
-{% if event.participation_active | default("True") != "True" %}    if {{ event.participation_active }}:
-        {{ event.symbol }}{% if producer_bank is not none %}_{{ producer_bank }}{% endif %}({{ event.arguments }}{% if bounded_prefetch %}, _prefetch_progress{% endif %})
-{% else %}    {{ event.symbol }}{% if producer_bank is not none %}_{{ producer_bank }}{% endif %}({{ event.arguments }}{% if bounded_prefetch %}, _prefetch_progress{% endif %})
-{% endif %}
-{% if event.trace_site is defined %}
-    tle.gpu.trace_event(273, {{ event.trace_site }}, {{ event.trace_layer }})
-{% endif %}
-{% elif event.whole_head_core is defined %}
-{% set core = event.whole_head_core %}
-    _fm_state_ptr, _fm_previous = whole_head_sm90_state_load_v5(
-        {{ core.recurrent }}, _flagmega_task_index, {{ core.grid }}, {{ core.warps }}, {{ core.load_modifier }}, KEY_DIM={{ core.key_dim }},
-        VALUE_HEADS={{ core.value_heads }}, VALUE_DIM={{ core.value_dim }})
-    whole_head_sm90_core_v5(
-        {{ core.qkv }}, {{ core.qk_norm_scratch }}, {{ core.gate_scratch }}, {{ core.core_scratch }},
-        _fm_state_ptr, _fm_previous, _flagmega_task_index, {{ core.grid }}, {{ core.warps }}, {{ core.store_modifier }},
-        KEY_HEADS={{ core.key_heads }}, VALUE_HEADS={{ core.value_heads }},
-        KEY_DIM={{ core.key_dim }}, VALUE_DIM={{ core.value_dim }}, GROUPED={{ core.grouped_value_heads }})
-{% elif event.cooperative_tasks is defined %}
-{% if event.cooperative_prefetch is defined %}
-    # Issue the next projection's first K256 weight tile while preparing Q8.
-    {{ event.cooperative_prefetch.symbol }}({{ event.cooperative_prefetch.arguments }})
-{% endif %}
-    for _fm_task in range(tl.program_id(0), {{ event.cooperative_tasks }}, tl.num_programs(0)):
-        {{ event.symbol }}({{ event.arguments }}, _fm_task)
-{% elif event.kind == "prefetch" %}
-{{ amd_prefetch.prefetch_event(event) }}
-{% elif event.kind == "loop" %}
-{% if event.prologue_events | default(()) %}
-{{ pipeline_role_events(event.prologue_events | default(())) }}
-{% endif %}
-    # control.for @{{ event.body_function }} over [{{ event.start }}, {{ event.stop }}) step {{ event.step }}
-    for {{ event.loop_var }} in tl.range({{ event.start }}, {{ event.stop }}, {{ event.step }}):
-{{ pipeline_role_events(event.events, producer_bank) | indent(4, true) }}
-{% if event.epilogue_events | default(()) %}
-{{ pipeline_role_events(event.epilogue_events | default(())) }}
-{% endif %}
-{% elif event.kind == "loop_copy" %}
-    # Physical transfer declared by TIR LoopCarry; no graph adapter is synthesized.
-    for _fm_loop_start in tl.range(0, {{ event.capacity }}, {{ event.tile }}):
-        _fm_loop_offsets = _fm_loop_start + tl.arange(0, {{ event.tile }})
-        _fm_loop_mask = (_fm_loop_offsets < {{ event.capacity }}) & ({{ event.active }})
-{% if event.source is not none %}
-        _fm_loop_value = tl.load({{ event.source }} + ({{ event.source_offset }}), mask=_fm_loop_mask, other=0)
-{% else %}
-        _fm_loop_value = {{ event.value }}
-{% endif %}
-        tl.store({{ event.result }} + ({{ event.result_offset }}), _fm_loop_value, mask=_fm_loop_mask & ({{ event.writer_active }}))
-{% else %}
-{% if event.barrier_before %}
-{{ scoped_barrier(event.barrier_scope | default("grid"), event.barrier_axis_group_key | default(none)) }}
-{% endif %}
-    # tir.call {{ event.call }} -> {{ event.family }}/{{ event.variant }} ({{ event.execution_kind }})
-{% if event.trace_site is defined and event.participation_active | default("True") != "True" %}
-{% if event.trace_execution_domain is not defined %}
-{{ require_codegen(false, "Nonuniform caller markers require a checked execution domain.") }}
-{% endif %}
-    if {{ event.participation_active }}:
-        tle.gpu.trace_event(272, {{ event.trace_site }}, {{ event.trace_layer }})
-        {{ event.symbol }}{% if producer_bank is not none %}_{{ producer_bank }}{% endif %}({{ event.arguments }}{% if bounded_prefetch %}, _prefetch_progress{% endif %})
-        tle.gpu.trace_event(273, {{ event.trace_site }}, {{ event.trace_layer }})
-{% else %}
-{% if event.trace_site is defined %}
-    tle.gpu.trace_event(272, {{ event.trace_site }}, {{ event.trace_layer }})
-{% endif %}
-{% if event.participation_active | default("True") != "True" %}    if {{ event.participation_active }}:
-        {{ event.symbol }}{% if producer_bank is not none %}_{{ producer_bank }}{% endif %}({{ event.arguments }}{% if bounded_prefetch %}, _prefetch_progress{% endif %})
-{% else %}    {{ event.symbol }}{% if producer_bank is not none %}_{{ producer_bank }}{% endif %}({{ event.arguments }}{% if bounded_prefetch %}, _prefetch_progress{% endif %})
-{% endif %}
-{% if event.trace_site is defined %}
-    tle.gpu.trace_event(273, {{ event.trace_site }}, {{ event.trace_layer }})
-{% endif %}
-{% endif %}
-{% endif %}
-{% endfor %}
-{% endif %}
-{%- endmacro %}
-
+{% from "entrypoints/_call_graph_events.py.jinja" import stage_barrier, runtime_device_context, scoped_barrier, pipeline_role_events with context %}
 {% for definition in device_functions | default(()) %}
 @triton.jit(noinline={{ definition.function != (entry_inline_function | default(none)) }})
 def {{ definition.symbol }}__consumer(
@@ -174,7 +45,6 @@ def {{ definition.symbol }}__consumer(
 ):
 {{ entry.mesh_coordinates() }}
 {{ pipeline_role_events(definition.schedule.consumer_events) }}
-
 
 {% if definition.schedule.producer_events %}
 {% for bank in (definition.schedule.producer_partitions | default([none])) %}
@@ -185,7 +55,6 @@ def {{ definition.symbol }}__producer{% if bank is not none %}_{{ bank }}{% endi
 {{ entry.mesh_coordinates() }}
 {{ pipeline_role_events(definition.schedule.producer_events, bank) }}
 
-
 {% endfor %}
 {% endif %}
 {% if definition.schedule.auxiliary_events %}
@@ -195,7 +64,6 @@ def {{ definition.symbol }}__auxiliary_consumer(
 ):
 {{ entry.mesh_coordinates() }}
 {{ pipeline_role_events(definition.schedule.auxiliary_events) }}
-
 
 {% endif %}
 {% endfor %}
@@ -214,7 +82,6 @@ def {{ symbol }}__consumer(
     tle.gpu.census_mapping(0, 1)
 {% endif %}
 
-
 {% for bank in producer_partitions %}
 @triton.jit
 def {{ symbol }}__producer{% if bank is not none %}_{{ bank }}{% endif %}(
@@ -229,7 +96,6 @@ def {{ symbol }}__producer{% if bank is not none %}_{{ bank }}{% endif %}(
 {% if triton_trace is defined and triton_trace.schema == 'flagmega.triton-census/v1' %}
     tle.gpu.census_mapping(1, 1)
 {% endif %}
-
 
 {% endfor %}
 {% if padding_prefetch %}
@@ -250,7 +116,6 @@ def {{ symbol }}__auxiliary_consumer(
 {{ runtime_device_context() }}
 {{ entry.mesh_coordinates() }}
 {{ pipeline_role_events(pipeline_schedule.auxiliary_events) }}
-
 
 {% endif %}
 {% if scalar_arguments | default(()) %}
@@ -273,122 +138,12 @@ def {{ symbol }}(
 {% for argument in scoped_entry_arguments | default(()) %}
     {{ argument.name }} = _flagmega_block_scope_base({{ argument.name }}.to(tl.pointer_type(tl.uint8)), {{ argument.stride }}).to(tl.pointer_type({{ argument.dtype }}))
 {% endfor %}
-{% if no_shared %}
-{% for stage in pipeline_schedule.stages %}{% for channel in stage.channels %}
-    {{ channel.reader_name }} = tl.full((),0,tl.int32)
-    {{ channel.writer_name }} = tl.full((),0,tl.int32)
-{% endfor %}{% endfor %}
-{% else %}
-    _flagmega_shared_arena = tle.gpu.alloc(
-        [{{ pipeline_schedule.shared_arena_nbytes + (arena_phase_pad_bytes if cp_phase else 0) }}],
-        dtype=tl.uint8,
-        layout=None,
-        scope=tle.gpu.smem,
-        nv_mma_shared_layout=False,
-        alignment_bytes={{ pipeline_schedule.shared_arena_alignment_bytes }},
-    )
-{% for stage in pipeline_schedule.stages %}
-{% for workspace in stage.workspaces %}
-{% if workspace.reuse_view is defined and not cp_aligned and not cp_phase %}
-    {{ workspace.variable }} = {{ workspace.reuse_view }}
-{% else %}
-{% if cp_aligned %}
-    {{ workspace.variable }}__raw = tle.gpu.alloc(
-        [{{ workspace.shape | join(", ") }}], dtype={{ workspace.dtype }},
-        layout=None, scope=tle.gpu.smem, alias=_flagmega_shared_arena,
-        alias_offset_bytes={{ workspace.offset_bytes }}, nv_mma_shared_layout=True,
-    )
-{% endif %}
-{% if cp_phase and phase_count > 1 and workspace.shape[-2] != 32 %}
-    # Match the global row's shared-memory bank phase.
-{% for phase in range(phase_count) %}
-    {{ 'else:' if loop.last else ('if' if loop.first else 'elif') ~ ' (tl.program_id(0) * ' ~ cp_phase[0].rows_per_transaction ~ ') % ' ~ phase_count ~ ' == ' ~ phase ~ ':' }}
-        {{ workspace.variable }} = tle.gpu.alloc(
-            [{{ workspace.shape | join(", ") }}],
-            dtype={{ workspace.dtype }},
-            layout=None,
-            scope=tle.gpu.smem,
-            alias=_flagmega_shared_arena,
-            alias_offset_bytes={{ workspace.offset_bytes + phase * phase_step_bytes }},
-            nv_mma_shared_layout={{ "True" if workspace.matrix_compatible else "False" }},
-        )
-{% endfor %}
-{% else %}
-    {{ workspace.variable }} = tle.gpu.alloc(
-        [{{ workspace.shape | join(", ") }}],
-        dtype={{ workspace.dtype }},
-        layout=None,
-        scope=tle.gpu.smem,
-        alias=_flagmega_shared_arena,
-        alias_offset_bytes={{ workspace.offset_bytes }},
-        nv_mma_shared_layout={{ "True" if workspace.matrix_compatible else "False" }},
-    )
-{% endif %}
-{% endif %}
-{% endfor %}
-{% if single_epoch %}
-    _paired_pipe_{{ stage.id | replace("-", "_") }} = tle.pipe(
-        capacity={{ stage.channels[0].capacity }}, scope="cta", name="{{ stage.id }}/{{ stage.channels | map(attribute='name') | join('_') }}",
-{% for channel in stage.channels %}{% for field in channel.fields %}
-        {{ field.name }}={{ field.workspace.variable }},
-{% endfor %}{% endfor %}
-    )
-{% for channel in stage.channels %}
-    {{ channel.reader_name }} = tle.gpu.types.paired_bank_endpoint(_paired_pipe_{{ stage.id | replace("-", "_") }}, "{{ channel.name }}")
-    {{ channel.writer_name }} = (tle.gpu.types.paired_bank_endpoint(_paired_pipe_{{ stage.id | replace("-", "_") }}, "{{ channel.name }}", writer=True), {{ channel.fields[0].workspace.variable }}__raw)
-{% endfor %}
-{% else %}
-{% for channel in stage.channels %}
-{% if named_transport %}
-{% if loop.first %}
-    _transport_ready = tle.gpu.alloc_barrier(arrive_count={{ channel.arrive_count | default(pipeline_schedule.transport_arrive_count | default((num_warps + (pipeline_schedule.producer_warps | default(1))) * 32)) }})
-    _transport_free = tle.gpu.alloc_barrier(arrive_count={{ channel.arrive_count | default(pipeline_schedule.transport_arrive_count | default((num_warps + (pipeline_schedule.producer_warps | default(1))) * 32)) }})
-{% endif %}
-    {{ channel.reader_name }} = ({{ channel.fields[0].workspace.variable }}, _transport_ready, _transport_free)
-    {{ channel.writer_name }} = {{ channel.reader_name }}
-{% elif not channel.omit_reused_pipe | default(false) %}
-    {{ channel.pipe_name }} = tle.pipe(
-        capacity={{ channel.capacity }},
-        scope="cta",
-        name="{{ stage.id }}/{{ channel.name }}",
-{% for field in channel.fields %}
-        {{ field.name }}={{ field.workspace.variable }},
-{% endfor %}
-    )
-    {{ channel.reader_name }} = {{ channel.pipe_name }}.reader()
-{% if cp_aligned %}
-    {{ channel.writer_name }} = ({{ channel.pipe_name }}.writer(), {{ channel.fields[0].workspace.variable }}__raw)
-{% else %}
-    {{ channel.writer_name }} = {{ channel.pipe_name }}.writer()
-{% endif %}
-{% endif %}
-{% endfor %}
-{% endif %}
-{% endfor %}
-{% endif %}
-{% for handoff in pipeline_schedule.handoffs if not handoff.omit_reused_pipe | default(false) %}
-{# A wrap-around handoff's wait and commit are one index apart: the trip's
-   producer waits on index i while its consumer commits index i+1 for the
-   next trip.  With capacity 1 both indices map to slot 0, so the commit
-   overwrites the slot being waited on; two slots keep them apart. #}
-    {{ handoff.pipe_name }} = tle.pipe(
-        capacity={{ handoff.capacity | default(2 if handoff.wrap_around | default(false) else 1) }},
-        scope="cta",
-        name="{{ handoff.id }}",
-{% if handoff.repeated | default(false) %}
-    )
-{% else %}
-        one_shot=True,
-    )
-{% endif %}
-    {{ handoff.reader_name }} = {{ handoff.pipe_name }}.reader()
-    {{ handoff.writer_name }} = {{ handoff.pipe_name }}.writer()
-{% endfor %}
+{% include "entrypoints/_call_graph_shared_arena.py.jinja" %}
 {% if bounded_prefetch %}
     _prefetch_progress = tle.gpu.alloc(({{ 32 if no_shared or render_calls | selectattr("cross_layers","defined") | list else 8 }},),tl.int32,layout=None,nv_mma_shared_layout=False,alignment_bytes=4)
     tl.store(tle.gpu.local_ptr(_prefetch_progress,(tl.full((),{{ prefetch_slots.next_row }},tl.int32),)),0)
 {% endif %}
-{% if no_shared and not render_calls | selectattr('continuous_stream','defined') | selectattr('continuous_stream') | list %}
+{% if no_shared %}
     tl.store(tle.gpu.local_ptr(_prefetch_progress,(tl.full((),{{ prefetch_slots.cross_layer }},tl.int32),)),0)
 {% else %}
 {% if bounded_prefetch %}

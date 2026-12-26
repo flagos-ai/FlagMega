@@ -20,12 +20,12 @@ _RULE = "arch/module-hygiene"
 _TRITON = "codegen/triton"
 _TRITON_FILES = {
     "__init__.py", "backend.py", "cost_model.py", "implementation.py", "kernel_call_renderers.py",
-    "lowering.py", "module.py.jinja", "programs.py.jinja", "registry.py", "renderer.py",
-    "selection.py", "templates.py", "tir_package.py",
+    "lowering.py", "module.py.jinja", "program_emitter.py", "programs.py.jinja", "registry.py",
+    "renderer.py", "scheduler.py", "selection.py", "synthesizer.py", "templates.py", "tir_package.py",
 }
 _TRITON_PACKAGES = {
-    "assets", "candidates", "catalogs", "descriptors", "entrypoints", "families", "formats",
-    "kernels", "layout", "microkernels", "programs", "renderers",
+    "candidates", "catalogs", "descriptors", "entrypoints", "families", "formats",
+    "kernels", "layout", "microkernels", "programs", "renderers", "traits",
 }
 _RENDERERS = "flagmega.codegen.triton.renderers"
 _LEVELS = {

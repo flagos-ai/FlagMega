@@ -11,7 +11,7 @@ max_op_definitions = 231
 max_nn_op_definitions = 137
 max_stages = 12
 max_target_methods = 8
-max_jinja_templates = 623
+max_jinja_templates = 560
 
 [exemptions."arch/abi-and-core-purity"]
 files = [
@@ -60,84 +60,17 @@ files = [
 files = []
 
 [exemptions."arch/no-cross-backend-templates"]
-files = [
-  "src/flagmega/codegen/triton/assets/cuda/nvidia/sm120/iq4_xs_q8_1_four_rows.cu",
-  "src/flagmega/codegen/triton/kernels/attention/dsa_paged_attention/platforms/iluvatar/mr100/qsa_prefill.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/dsa_paged_attention/platforms/iluvatar/mr100/qsa_prefill_mma.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/dsa_paged_attention/platforms/iluvatar/mr100/qsa_pv.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/dsa_paged_attention/platforms/iluvatar/mr100/qsa_score_flash.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/qsa_indexer/platforms/iluvatar/mr100/decfast_mma.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/qsa_indexer/platforms/iluvatar/mr100/qsa_topk.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/rope/platforms/iluvatar/mr100/rope_prefill.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/matmul/dense_matmul/platforms/iluvatar/mr100/big.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/matmul/dense_matmul/platforms/iluvatar/mr100/compact_gemv_mma.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/matmul/dense_matmul/platforms/iluvatar/mr100/dense_mma.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/matmul/dense_matmul/platforms/iluvatar/mr100/hcup.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/matmul/dense_matmul/platforms/iluvatar/mr100/q4_dense_exact.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/matmul/dense_matmul_glu/platforms/iluvatar/mr100/shared_mma.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/moe/sparse_experts_gate_up/platforms/iluvatar/mr100/decmoe_packed.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/moe/sparse_experts_gate_up/platforms/iluvatar/mr100/fl_packed_mma.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/moe/sparse_experts_gate_up/platforms/iluvatar/mr100/gate_up.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/moe/sparse_experts_gate_up/platforms/iluvatar/mr100/q4_grouped_exact.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/platforms/iluvatar/mr100/gdn_decode.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/platforms/iluvatar/mr100/gdn_prefill.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/platforms/iluvatar/mr100/gdn_prefill_mma.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/residual/hc_pre_norm/platforms/iluvatar/mr100/hc_decfuse_mma.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/residual/hc_pre_norm/platforms/iluvatar/mr100/hc_decode.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/residual/hc_pre_norm/platforms/iluvatar/mr100/hc_prefill_mma.cu.jinja",
-  "src/flagmega/codegen/triton/kernels/residual/hyper_inject/platforms/iluvatar/mr100/prefill_turbo.cu.jinja",
-]
+files = []
 
 [exemptions."arch/no-hardcoded-model-magic"]
 files = [
 ]
 
 [exemptions."arch/no-opaque-adapters-or-run-artifacts"]
-files = [
-  "src/flagmega/codegen/triton/kernels/_shared/ggml/_iq4_xs_dp4a_v2.py.jinja",
-  "src/flagmega/codegen/triton/kernels/_shared/ggml/_q5_k_dp4a_v2.py.jinja",
-  "src/flagmega/codegen/triton/kernels/_shared/ggml/_q5_k_dp4a_v3.py.jinja",
-  "src/flagmega/codegen/triton/kernels/_shared/ggml/_q5_k_dp4a_v4.py.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/paged_attention_partial/decode_t128.py.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/paged_attention_partial/decode_t16.py.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/paged_attention_partial/decode_t256.py.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/paged_attention_partial/decode_t32.py.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/paged_attention_partial/decode_t64.py.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/paged_attention_partial/platforms/amd/decode_t16.py.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/paged_attention_partial/platforms/amd/decode_t32.py.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/paged_attention_partial/platforms/amd/gfx1100/decode_t16.py.jinja",
-  "src/flagmega/codegen/triton/kernels/attention/paged_attention_partial/platforms/iluvatar/bi_v150/decode_t16.py.jinja",
-  "src/flagmega/codegen/triton/kernels/moe/routed_bank_down/platforms/nvidia/sm90/dp4a_iq4_xs_v4.py.jinja",
-  "src/flagmega/codegen/triton/kernels/moe/routed_bank_down/platforms/nvidia/sm90/dp4a_q5_k_v4.py.jinja",
-  "src/flagmega/codegen/triton/kernels/moe/routed_bank_down/platforms/nvidia/sm90/simt_iq4_xs_v4.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/_r047_accumulate_pair.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/_r047_fixed_columns.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/_r047_multiwarp.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/q8_r003_v2.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/q8_r006_consumer_barrier_v3.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_persistent_v1.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_transport_t1.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_transport_t2.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_transport_t3.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r047_glu_occupancy_v1.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r047_glu_occupancy_ws_v1.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_interleaved/q8_r003_v2.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_interleaved/q8_r006_consumer_barrier_v3.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_projection/four_rows_native_v2.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_projection/q8_r003_v2.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_projection/q8_r006_consumer_barrier_v3.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_projection/r006_glu_transport_t3.py.jinja",
-  "src/flagmega/codegen/triton/kernels/quantized/q8_1_prepare/q8_r003_v2.py.jinja",
-  "src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/platforms/nvidia/sm90/whole_head_direct256_w4_v3.py.jinja",
-  "src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/platforms/nvidia/sm90/whole_head_phased_v4.py.jinja",
-  "src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/platforms/nvidia/sm90/whole_head_phased_v5.py.jinja",
-]
+files = []
 
 [exemptions."arch/no-post-codegen-fusion"]
-files = [
-  "src/flagmega/codegen/triton/programs/structured_programs.py",
-  "src/flagmega/codegen/triton/renderers/quantized/iq4_xs_q8_1/continuous_stream.py",
-]
+files = []
 
 [exemptions."arch/no-runtime-kernels"]
 files = [
@@ -147,66 +80,6 @@ files = [
 [exemptions."budget/file-and-dir-size"]
 "src/flagmega/analyze/facts.py" = 512
 "src/flagmega/analyze/ttgir.py" = 622
-"src/flagmega/codegen/triton/cost_model.py" = 657
-"src/flagmega/codegen/triton/entrypoints/call_graph.py.jinja" = 495
-"src/flagmega/codegen/triton/kernels/_shared/ggml/_iq4_xs_dp4a_v2.py.jinja" = 610
-"src/flagmega/codegen/triton/kernels/_shared/ggml/_q5_k_dp4a_v4.py.jinja" = 329
-"src/flagmega/codegen/triton/kernels/attention/dsa_paged_attention/platforms/iluvatar/mr100/qsa_prefill.cu.jinja" = 638
-"src/flagmega/codegen/triton/kernels/attention/dsa_paged_attention/platforms/iluvatar/mr100/qsa_prefill_mma.cu.jinja" = 459
-"src/flagmega/codegen/triton/kernels/attention/dsa_paged_attention/platforms/iluvatar/mr100/qsa_pv.cu.jinja" = 363
-"src/flagmega/codegen/triton/kernels/attention/dsa_paged_attention/platforms/iluvatar/mr100/qsa_score_flash.cu.jinja" = 611
-"src/flagmega/codegen/triton/kernels/attention/dsa_paged_attention/platforms/nvidia/sm120/paged_flash.py.jinja" = 644
-"src/flagmega/codegen/triton/kernels/attention/paged_attention_partial/decode.py.jinja" = 367
-"src/flagmega/codegen/triton/kernels/attention/paged_attention_partial/platforms/nvidia/sm90/mma_tma_smem_pipeline.py.jinja" = 426
-"src/flagmega/codegen/triton/kernels/attention/qsa_indexer/decode.py.jinja" = 672
-"src/flagmega/codegen/triton/kernels/attention/qsa_indexer/platforms/iluvatar/mr100/decfast_mma.cu.jinja" = 1100
-"src/flagmega/codegen/triton/kernels/attention/qsa_indexer/platforms/iluvatar/mr100/qsa_topk.cu.jinja" = 401
-"src/flagmega/codegen/triton/kernels/attention/rms_qkv_proj/platforms/nvidia/sm90/pdl.py.jinja" = 485
-"src/flagmega/codegen/triton/kernels/attention/rope/platforms/iluvatar/mr100/rope_prefill.cu.jinja" = 367
-"src/flagmega/codegen/triton/kernels/attention/rope_kv_cache_gqa_decode/platforms/nvidia/sm90/pdl.py.jinja" = 1003
-"src/flagmega/codegen/triton/kernels/attention/sequence_attention/platforms/nvidia/sm120/flash.py.jinja" = 271
-"src/flagmega/codegen/triton/kernels/matmul/dense_matmul/packed_tensor_descriptor_smem_pipeline_gemv.py.jinja" = 419
-"src/flagmega/codegen/triton/kernels/matmul/dense_matmul/packed_tensor_descriptor_smem_pipeline_gemv_norm_stats.py.jinja" = 395
-"src/flagmega/codegen/triton/kernels/matmul/dense_matmul/platforms/iluvatar/mr100/big.cu.jinja" = 449
-"src/flagmega/codegen/triton/kernels/matmul/dense_matmul/platforms/iluvatar/mr100/compact_gemv_mma.cu.jinja" = 660
-"src/flagmega/codegen/triton/kernels/matmul/dense_matmul/platforms/iluvatar/mr100/dense_mma.cu.jinja" = 1496
-"src/flagmega/codegen/triton/kernels/matmul/dense_matmul/platforms/iluvatar/mr100/hcup.cu.jinja" = 453
-"src/flagmega/codegen/triton/kernels/matmul/dense_matmul_glu/packed_tensor_descriptor_smem_pipeline_gemv.py.jinja" = 560
-"src/flagmega/codegen/triton/kernels/matmul/dense_matmul_glu/platforms/iluvatar/mr100/shared_mma.cu.jinja" = 286
-"src/flagmega/codegen/triton/kernels/matmul/sm90_pdl_gemv/matmul_residual.py.jinja" = 266
-"src/flagmega/codegen/triton/kernels/moe/sparse_experts_gate_up/platforms/iluvatar/mr100/decmoe_packed.cu.jinja" = 1111
-"src/flagmega/codegen/triton/kernels/moe/sparse_experts_gate_up/platforms/iluvatar/mr100/fl_packed_mma.cu.jinja" = 817
-"src/flagmega/codegen/triton/kernels/moe/sparse_experts_gate_up/platforms/iluvatar/mr100/gate_up.cu.jinja" = 586
-"src/flagmega/codegen/triton/kernels/moe/sparse_experts_gate_up/platforms/iluvatar/mr100/q4_grouped_exact.cu.jinja" = 296
-"src/flagmega/codegen/triton/kernels/quantized/block_fp8/_function.py.jinja" = 506
-"src/flagmega/codegen/triton/kernels/quantized/block_fp8/simt.py.jinja" = 676
-"src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_transport_t3.py.jinja" = 2063
-"src/flagmega/codegen/triton/kernels/quantized/iq4_q8_projection/r006_glu_transport_t3.py.jinja" = 403
-"src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/_helpers.py.jinja" = 285
-"src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/platforms/ascend/c220/contiguous.py.jinja" = 365
-"src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/platforms/iluvatar/mr100/gdn_decode.cu.jinja" = 1403
-"src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/platforms/iluvatar/mr100/gdn_prefill.cu.jinja" = 789
-"src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/platforms/iluvatar/mr100/gdn_prefill_mma.cu.jinja" = 1377
-"src/flagmega/codegen/triton/kernels/residual/hc_pre_norm/platforms/iluvatar/mr100/hc_decfuse_mma.cu.jinja" = 2234
-"src/flagmega/codegen/triton/kernels/residual/hc_pre_norm/platforms/iluvatar/mr100/hc_decode.cu.jinja" = 552
-"src/flagmega/codegen/triton/kernels/residual/hc_pre_norm/platforms/iluvatar/mr100/hc_prefill_mma.cu.jinja" = 394
-"src/flagmega/codegen/triton/kernels/residual/hyper_inject/platforms/iluvatar/mr100/prefill_turbo.cu.jinja" = 1702
-"src/flagmega/codegen/triton/layout/physical_access.py" = 619
-"src/flagmega/codegen/triton/lowering.py" = 862
-"src/flagmega/codegen/triton/microkernels/quantized/platforms/nvidia/sm120/verify_dense_m8.py" = 1247
-"src/flagmega/codegen/triton/programs/pipeline_schedule_builder.py" = 1190
-"src/flagmega/codegen/triton/programs/pipeline_transfer_emit.py" = 1045
-"src/flagmega/codegen/triton/programs/structured_programs.py" = 1199
-"src/flagmega/codegen/triton/programs/verify_projections.py" = 528
-"src/flagmega/codegen/triton/renderers/attention/dsa.py" = 662
-"src/flagmega/codegen/triton/renderers/common.py" = 1415
-"src/flagmega/codegen/triton/renderers/distributed/boxing.py" = 1743
-"src/flagmega/codegen/triton/renderers/matmul/dense.py" = 908
-"src/flagmega/codegen/triton/renderers/matmul/glu.py" = 668
-"src/flagmega/codegen/triton/renderers/norm/norm.py" = 1882
-"src/flagmega/codegen/triton/renderers/quantized/block_fp8/matmul.py" = 1524
-"src/flagmega/codegen/triton/renderers/recurrent/gdn.py" = 906
-"src/flagmega/codegen/triton/renderers/residual/hc_pre.py" = 520
 "src/flagmega/diagnostics/dump.py" = 521
 "src/flagmega/dialects/ftt/rules/promote_packing.py" = 1148
 "src/flagmega/dialects/hardware/spacemit/k3/ops/pack_panel.py" = 551

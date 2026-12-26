@@ -1,0 +1,156 @@
+{% macro tile_pointers(call, tile, indent) %}
+{{ indent }}row = {{ tile }} * TILE_N
+{{ indent }}matrix = tl.where(row < N_Q, {{ call.q_weight }},
+{{ indent }}                  tl.where(row < N_Q + N_K, {{ call.k_weight }}, {{ call.v_weight }}))
+{{ indent }}output = tl.where(row < N_Q, {{ call.q }}, tl.where(row < N_Q + N_K, {{ call.k }}, {{ call.v }}))
+{{ indent }}row = tl.where(row < N_Q, row, tl.where(row < N_Q + N_K, row - N_Q, row - N_Q - N_K))
+{{ indent }}weight_ptr = matrix + (row + local_row[:, None]) * WIDTH
+{% endmacro %}
+
+{% macro weight(name, step, indent) %}
+{{ indent }}cols = k + {{ step }} * BLOCK_K
+{{ indent }}if WIDTH % BLOCK_K == 0:
+{{ indent }}    {{ name }} = tl.load(weight_ptr + cols[None, :], eviction_policy="evict_first")
+{{ indent }}else:
+{{ indent }}    {{ name }} = tl.load(weight_ptr + cols[None, :], cols[None, :] < WIDTH, 0,
+{{ indent }}                       eviction_policy="evict_first")
+{% endmacro %}
+
+{% macro release_mid_k(final, release_mode, step, indent) %}
+{% if final and launch_pdl | default(false) and release_mode == "mid_k" %}
+{# Release after two 512-element chunks, even when the dot uses smaller subtiles. #}
+{{ indent }}if {{ step }} == min(max(1, 1024 // BLOCK_K) - 1, K_STEPS - 1):
+{{ pdl.launch_dependents() | trim | indent(indent | length + 4, true) }}
+{% endif %}
+{% endmacro %}
+
+{% macro dot(call, final, indent, release_mode) %}
+{{ indent }}acc = tle.gpu.set_layout(tl.full((TILE_N, BLOCK_K), 0, tl.float32), layout)
+{% if call.parameters.prefetch_k | default(1) > 2 %}
+{{ indent }}for step in tl.static_range(PREFETCH_K):
+{{ indent }}    norm_tile = tl.load(shared + k + step * BLOCK_K).to(tl.float32)
+{{ indent }}    acc = tl.fma(norm_tile[None, :], prefetched[step].to(tl.float32), acc)
+{{ release_mid_k(final, release_mode, "step", indent ~ "    ") }}
+{% if final and launch_pdl | default(false) and release_mode == "late" %}
+{{ pdl.launch_dependents() }}
+{% endif %}
+{{ indent }}for step in tl.range(PREFETCH_K, K_STEPS, loop_unroll_factor={{ call.parameters.unroll | default(1) }}):
+{{ weight("following", "step", indent ~ "    ") }}
+{{ indent }}    norm_tile = tl.load(shared + k + step * BLOCK_K).to(tl.float32)
+{{ indent }}    acc = tl.fma(norm_tile[None, :], following.to(tl.float32), acc)
+{{ release_mid_k(final, release_mode, "step", indent ~ "    ") }}
+{% else %}
+{% if call.parameters.prefetch_k | default(1) == 2 %}
+{{ indent }}if K_STEPS > 1:
+{{ indent }}    norm_tile = tl.load(shared + k).to(tl.float32)
+{{ indent }}    acc = tl.fma(norm_tile[None, :], current.to(tl.float32), acc)
+{{ release_mid_k(final, release_mode, "0", indent ~ "    ") }}
+{{ indent }}    current = second
+{% endif %}
+{{ indent }}for step in tl.range(FIRST_STEP, K_STEPS - 2, loop_unroll_factor={{ call.parameters.unroll | default(1) }}):
+{{ weight("following", "(step + 1)", indent ~ "    ") }}
+{{ indent }}    norm_tile = tl.load(shared + k + step * BLOCK_K).to(tl.float32)
+{{ indent }}    acc = tl.fma(norm_tile[None, :], current.to(tl.float32), acc)
+{{ release_mid_k(final, release_mode, "step", indent ~ "    ") }}
+{{ indent }}    current = following
+{{ indent }}if K_STEPS - FIRST_STEP >= 2:
+{{ weight("following", "(K_STEPS - 1)", indent ~ "    ") }}
+{% if final and launch_pdl | default(false) and release_mode == "late" %}
+{{ pdl.launch_dependents() }}
+{% endif %}
+{{ indent }}if K_STEPS - FIRST_STEP >= 2:
+{{ indent }}    norm_tile = tl.load(shared + k + (K_STEPS - 2) * BLOCK_K).to(tl.float32)
+{{ indent }}    acc = tl.fma(norm_tile[None, :], current.to(tl.float32), acc)
+{{ release_mid_k(final, release_mode, "K_STEPS - 2", indent ~ "    ") }}
+{{ indent }}    current = following
+{{ indent }}norm_tile = tl.load(shared + k + (K_STEPS - 1) * BLOCK_K).to(tl.float32)
+{{ indent }}acc = tl.fma(norm_tile[None, :], current.to(tl.float32), acc)
+{{ release_mid_k(final, release_mode, "K_STEPS - 1", indent) }}
+{% endif %}
+{{ indent }}tl.store(output + row + local_row, tl.sum(acc, 1).to(tl.bfloat16), eviction_policy="evict_last")
+{% endmacro %}
+
+{% macro prefetch(call, indent) %}
+{% if call.parameters.prefetch_k | default(1) > 2 %}
+{{ indent }}prefetched = ()
+{{ indent }}for step in tl.static_range(PREFETCH_K):
+{{ weight("tile_weight", "step", indent ~ "    ") }}
+{{ indent }}    prefetched += (tile_weight,)
+{% else %}
+{{ weight("current", "0", indent) }}
+{% if call.parameters.prefetch_k | default(1) == 2 %}
+{{ indent }}if K_STEPS > 1:
+{{ weight("second", "1", indent ~ "    ") }}
+{% endif %}
+{% endif %}
+{% endmacro %}
+
+{% macro paired_pointers(call, tile, indent) %}
+{{ indent }}row = {{ tile }} * TILE_N
+{{ indent }}section = tl.where(row < N_Q, 0, tl.where(row < N_Q + N_K, 1, 2))
+{{ indent }}matrix = tl.where(section == 0, {{ call.q_weight }},
+{{ indent }}                  tl.where(section == 1, {{ call.k_weight }}, {{ call.v_weight }}))
+{{ indent }}pair = tl.where(section == 0, row, tl.where(section == 1, row - N_Q, row - N_Q - N_K)) // 2
+{{ indent }}pair = pair + local_row
+{{ indent }}head_base = pair // PAIRS_PER_HEAD * HEAD_DIM
+{{ indent }}p = pair % PAIRS_PER_HEAD
+{{ indent }}if ROTARY_DIM == HEAD_DIM:
+{{ indent }}    d0 = p
+{{ indent }}    d1 = p + HALF
+{{ indent }}else:
+{{ indent }}    d0 = tl.where(p < HALF, p, ROTARY_DIM + 2 * (p - HALF))
+{{ indent }}    d1 = tl.where(p < HALF, p + HALF, d0 + 1)
+{{ indent }}row0, row1 = head_base + d0, head_base + d1
+{{ indent }}weight_ptr0 = matrix + (row0[:, None] * WIDTH + k[None, :])
+{{ indent }}weight_ptr1 = matrix + (row1[:, None] * WIDTH + k[None, :])
+{% endmacro %}
+
+{% macro paired_weights(name, step, indent) %}
+{{ indent }}ptr0 = weight_ptr0 + {{ step }} * BLOCK_K
+{{ indent }}ptr1 = weight_ptr1 + {{ step }} * BLOCK_K
+{{ indent }}if STREAM:
+{{ indent }}    {{ name }} = (_pdl_qkv_weight(ptr0, LOAD_POLICY), _pdl_qkv_weight(ptr1, LOAD_POLICY))
+{{ indent }}elif WIDTH % BLOCK_K == 0:
+{{ indent }}    {{ name }} = (tl.load(ptr0, eviction_policy="evict_first"),
+{{ indent }}                  tl.load(ptr1, eviction_policy="evict_first"))
+{{ indent }}else:
+{{ indent }}    cols = k + {{ step }} * BLOCK_K
+{{ indent }}    {{ name }} = (tl.load(ptr0, cols[None, :] < WIDTH, 0, eviction_policy="evict_first"),
+{{ indent }}                  tl.load(ptr1, cols[None, :] < WIDTH, 0, eviction_policy="evict_first"))
+{% endmacro %}
+
+{% macro paired_prefetch(call, indent) %}
+{% if call.parameters.prefetch_k | default(1) > 2 %}
+{{ indent }}prefetched = ()
+{{ indent }}for step in tl.static_range(PREFETCH_K):
+{{ paired_weights("weights", "step", indent ~ "    ") }}
+{{ indent }}    prefetched += (weights,)
+{% else %}
+{{ paired_weights("current", "0", indent) }}
+{% if call.parameters.prefetch_k | default(1) == 2 %}
+{{ indent }}if K_STEPS > 1:
+{{ paired_weights("second", "1", indent ~ "    ") }}
+{% endif %}
+{% endif %}
+{% endmacro %}
+
+{% macro paired_fma(call, weights, step, indent, register_norm) %}
+{% if register_norm %}
+{{ indent }}nc = k + {{ step }} * BLOCK_K
+{{ indent }}xv = tl.load({{ "embedding_row" if call.startup_embedding is defined else call.hidden }} + nc, nc < WIDTH, 0, eviction_policy="evict_last").to(tl.float32)
+{{ indent }}nw = tl.load({{ call.norm_weight }} + nc, nc < WIDTH, 0, eviction_policy="evict_last").to(tl.float32)
+{{ indent }}norm = xv * inv_rms
+{% if call.single_round_qkv | default(false) %}
+{{ indent }}x = norm * nw
+{% else %}
+{% if call.round_before_scale %}
+{{ indent }}norm = norm.to(tl.bfloat16).to(tl.float32)
+    {% endif %}
+{{ indent }}x = (norm * nw).to(tl.bfloat16).to(tl.float32)
+{% endif %}
+{% else %}
+{{ indent }}x = tl.load(shared + k + {{ step }} * BLOCK_K).to(tl.float32)
+{% endif %}
+{{ indent }}acc0 = tl.fma(x[None, :], {{ weights }}[0].to(tl.float32), acc0)
+{{ indent }}acc1 = tl.fma(x[None, :], {{ weights }}[1].to(tl.float32), acc1)
+{% endmacro %}

@@ -9,8 +9,9 @@ import pytest
 
 from flagmega import ir
 from flagmega.evaluator.backends.torch_backend import DictWeightResolver, TorchEvaluator
+from flagmega.evaluator.providers.tensors import evaluate_transform_weight_storage
 from flagmega.dialects.quantized.nvfp4.ops.ops import decode_operands, quantize_activation
-from flagmega.dialects.quantized.nvfp4.ops.packing import SwapNibbles, UnswizzleBlockScale
+from flagmega.ir.ops.tensors.transform_weight_storage import TransformWeightStorage
 
 BENCHMARK = (Path(__file__).resolve().parents[3] /
              "examples/05-qwen-image-2.1-nvfp4/nvidia-rtx5060ti/benchmark/kernels")
@@ -34,20 +35,20 @@ def test_static_nvfp4_packing():
     torch = pytest.importorskip("torch")
     context = SimpleNamespace(torch=torch, as_contiguous=np.ascontiguousarray)
     raw = np.arange(256, dtype=np.uint8)
-    swap = SimpleNamespace(attrs={})
-    swapped = SwapNibbles.materialize_numpy(swap, (raw,), context)
-    assert SwapNibbles.numpy_materializable
+    swap = SimpleNamespace(attrs={"transform": "swap_nibbles"})
+    swapped = TransformWeightStorage.materialize_numpy(swap, (raw,), context)
+    assert TransformWeightStorage.numpy_materializable
     np.testing.assert_array_equal(swapped, (raw // 16) + (raw % 16) * 16)
-    np.testing.assert_array_equal(SwapNibbles.evaluate(swap, (torch.from_numpy(raw),), context), swapped)
+    np.testing.assert_array_equal(evaluate_transform_weight_storage(TransformWeightStorage, swap, (torch.from_numpy(raw),), context), swapped)
 
     linear = np.arange(256 * 8, dtype=np.int32).reshape(256, 8).astype(np.uint8)
     swizzled = linear.reshape(2, 4, 32, 2, 4).transpose(0, 3, 2, 1, 4).copy().reshape(256, 8)
-    node = SimpleNamespace(attrs={"rows": 131, "groups": 5})
-    assert UnswizzleBlockScale.numpy_materializable
-    actual = UnswizzleBlockScale.materialize_numpy(node, (swizzled,), context)
+    node = SimpleNamespace(attrs={"transform": "unswizzle_block_scale", "options": {"rows": 131, "groups": 5}})
+    assert TransformWeightStorage.numpy_materializable
+    actual = TransformWeightStorage.materialize_numpy(node, (swizzled,), context)
     np.testing.assert_array_equal(actual, linear[:131, :5])
     scale = torch.from_numpy(swizzled).view(torch.float8_e4m3fn)
-    np.testing.assert_array_equal(UnswizzleBlockScale.evaluate(node, (scale,), context), actual)
+    np.testing.assert_array_equal(evaluate_transform_weight_storage(TransformWeightStorage, node, (scale,), context), actual)
 
 
 @pytest.fixture
@@ -115,9 +116,9 @@ def test_sm120_shared_activation_and_generated_programs(graph, tmp_path, monkeyp
     source, checkpoint, values = graph
     boundary = tmp_path / "boundary"
     flagmega("compile", "--input", source, "--target", "nvidia-sm120", "--codegen-backend", "triton",
-             "--stop-after", "constant-cse", "--output", boundary)
+             "--stop-after", "fuse-regions", "--output", boundary)
     path = boundary / "ir/final.py"
-    flagmega("verify", path, "--expect-stage", "canonical_constants", "--expect-dialect", "high_level")
+    flagmega("verify", path, "--expect-stage", "fuse-regions", "--expect-dialect", "high_level")
     module = ir.load_module(path)
     ops = [node.op for node in module.nodes]
     assert ops.count("nn.nvfp4_amax_partials") == ops.count("nn.nvfp4_quantize_activation") == 1
@@ -394,9 +395,9 @@ def test_fused_producer_verified_artifact(family, tmp_path, monkeypatch):
     source = ir.emit_module(module, tmp_path / "source.py")
     boundary = tmp_path / "boundary"
     flagmega("compile", "--input", source, "--target", "nvidia-sm120", "--codegen-backend", "triton",
-             "--stop-after", "constant-cse", "--output", boundary)
+             "--stop-after", "fuse-regions", "--output", boundary)
     path = boundary / "ir/final.py"
-    flagmega("verify", path, "--expect-stage", "canonical_constants", "--expect-dialect", "high_level")
+    flagmega("verify", path, "--expect-stage", "fuse-regions", "--expect-dialect", "high_level")
     lowered = ir.load_module(path)
     evaluator = TorchEvaluator(DictWeightResolver(weights))
     _, baseline_trace = evaluator.run_with_trace(module, inputs)

@@ -12,7 +12,7 @@ def {{ call.symbol }}({{ call.signature }}):
         if {{ call.active }}:
 {% endif %}
 {% filter indent(4 if attention_head_mesh | default(false) else 12, true) %}
-{{ paged_attention_partial_helper | default("_flagmega_paged_attention_partial") }}(
+{{ paged_attention_partial_symbol | default("_flagmega_paged_attention_partial") }}(
     {{ call.query }}, {{ call.kv_cache }},
     {{ call.sequence_lengths | default(call.slot_mapping) }}, {{ call.block_table }},
     {{ call.layer_id }}, {{ call.partial_max }},

@@ -10,6 +10,7 @@ from copy import deepcopy
 import pytest
 
 from flagmega.codegen.triton.renderers.matmul import dense
+from flagmega.codegen.triton.renderers.matmul.platforms.iluvatar.bi_v150 import dense as corex_dense
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, Placement, VectorType, tensor_type
@@ -211,18 +212,18 @@ def test_corex_prefill_gemv_bm_tunable_constant_and_negative_validation(monkeypa
     expected_n_tiles = n // 64
     source, weight, result = _qkvz_types(TOKENS, k=k, n=n)
 
-    monkeypatch.setattr(dense, "_COREX_PREFILL_GEMV_BM", 1)
+    monkeypatch.setattr(corex_dense, "_COREX_PREFILL_GEMV_BM", 1)
     assert dense.corex_packed_projection_tiles(source, weight, result, 64) == (
         TaskLaunchRecipe(TOKENS * expected_n_tiles, 1, "ordinary"), 1, expected_n_tiles,
     )
 
-    monkeypatch.setattr(dense, "_COREX_PREFILL_GEMV_BM", 4)
+    monkeypatch.setattr(corex_dense, "_COREX_PREFILL_GEMV_BM", 4)
     recipe, bm, n_tiles = dense.corex_packed_projection_tiles(source, weight, result, 64)
     assert (bm, n_tiles) == (4, expected_n_tiles)
     assert recipe == TaskLaunchRecipe(ceil_div(TOKENS, 4) * expected_n_tiles, 1, "ordinary")
     assert recipe.grid_upper_bound == (512 * expected_n_tiles, 1, 1)
 
-    monkeypatch.setattr(dense, "_COREX_PREFILL_ROW_GEMV_DIAGNOSTIC", False)
+    monkeypatch.setattr(corex_dense, "_COREX_PREFILL_ROW_GEMV_DIAGNOSTIC", False)
     if (k, n) in dense._COREX_BF16_DOT_SHAPES:
         assert dense.corex_packed_projection_tiles(source, weight, result, 64) == (
             TaskLaunchRecipe(ceil_div(TOKENS, 32) * expected_n_tiles, 1, "ordinary"), 32, expected_n_tiles,
@@ -232,9 +233,9 @@ def test_corex_prefill_gemv_bm_tunable_constant_and_negative_validation(monkeypa
             TaskLaunchRecipe(TOKENS * expected_n_tiles, 1, "ordinary"), 1, expected_n_tiles,
         )
 
-    monkeypatch.setattr(dense, "_COREX_PREFILL_ROW_GEMV_DIAGNOSTIC", True)
+    monkeypatch.setattr(corex_dense, "_COREX_PREFILL_ROW_GEMV_DIAGNOSTIC", True)
     for bad_bm in (0, -2, True, "2"):
-        monkeypatch.setattr(dense, "_COREX_PREFILL_GEMV_BM", bad_bm)
+        monkeypatch.setattr(corex_dense, "_COREX_PREFILL_GEMV_BM", bad_bm)
         with pytest.raises(CodegenError, match="positive integer"):
             dense.corex_packed_projection_tiles(source, weight, result, 64)
 
@@ -407,7 +408,7 @@ def test_prefill_gemv_m_tiled_template_ast_per_shape(k, n):
 def test_prefill_gemv_m_tiled_template_ast_and_n_tail_mask(monkeypatch):
     # Non-divisible N boundary test (8192x264, 264 % 64 == 8): N-only mask on weight load,
     # and N + row masks on both per-row stores.
-    monkeypatch.setattr(dense, "_COREX_PREFILL_GEMV_SHAPES", frozenset({(8192, 264)}))
+    monkeypatch.setattr(corex_dense, "_COREX_PREFILL_GEMV_SHAPES", frozenset({(8192, 264)}))
     tail_call = dense._dense_matmul_core(_raw_packed_call(TOKENS, k=8192, n=264))
     tail_source = _render_iluvatar_packed_gemv(tail_call, num_warps=4)
     tail_tree = ast.parse(tail_source)
@@ -436,8 +437,8 @@ def test_prefill_gemv_m_tiled_template_ast_and_n_tail_mask(monkeypatch):
     assert "dense_local_m_1 < (dim_tokens)" in tail_source
 
     # Setting _COREX_PREFILL_GEMV_BM = 1 restores the single-row template cleanly.
-    monkeypatch.setattr(dense, "_COREX_PREFILL_GEMV_SHAPES", frozenset(BM2_SHAPES))
-    monkeypatch.setattr(dense, "_COREX_PREFILL_GEMV_BM", 1)
+    monkeypatch.setattr(corex_dense, "_COREX_PREFILL_GEMV_SHAPES", frozenset(BM2_SHAPES))
+    monkeypatch.setattr(corex_dense, "_COREX_PREFILL_GEMV_BM", 1)
     for k, n in BM2_SHAPES:
         bm1_call = dense._dense_matmul_core(_raw_packed_call(TOKENS, k=k, n=n))
         bm1_source = _render_iluvatar_packed_gemv(bm1_call, num_warps=4)

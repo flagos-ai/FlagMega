@@ -101,72 +101,7 @@ def {{ flash }}_phase(K, V, q, q_block, row, m, l, acc, k_smem, v_smem, p_smem,
     return m, l, acc
 
 
-@triton.jit
-def {{ flash }}_db_step(K, V, q, m, l, acc, k_cur, v_cur, v_other, p_smem,
-                       tile, kv_col, d, L: tl.constexpr, HK: tl.constexpr, D: tl.constexpr,
-                       BM: tl.constexpr, BN: tl.constexpr, SCALE: tl.constexpr,
-                       MMA: tl.constexpr, CACHE: tl.constexpr,
-                       HAS_NEXT: tl.constexpr, HAS_NEXT2: tl.constexpr):
-    tle.gpu.async_wait_group(2 if HAS_NEXT else 1)
-    # K is ready. All warps have finished reading the previous V and P.
-    tl.debug_barrier()
-    qk_acc = tle.gpu.set_layout(tl.zeros((BM, BN), tl.float32), MMA)
-    scores = tl.dot(q, tl.trans(k_cur.load()), qk_acc)
-    if HAS_NEXT:
-        {{ flash }}_copy(V, v_other, (tile + 1) * BN + kv_col, d, L, HK, D, BN, CACHE)
-    if not HAS_NEXT and L % BN != 0:
-        col = tle.gpu.set_layout(tl.arange(0, BN), tle.gpu.SlicedEncoding(0, MMA))
-        scores = tl.where(tile * BN + col[None, :] < L, scores, float("-inf"))
-    new_m = tl.maximum(m, tl.max(scores, 1))
-    alpha = tl.math.exp2((m - new_m) * SCALE)
-    p = tl.math.exp2(tl.fma(scores, SCALE, -(new_m * SCALE)[:, None]))
-    l = l * alpha + tl.sum(p, 1)
-    p_smem.store(p.to(tl.bfloat16))
-    acc = acc * alpha[:, None]
-
-    tle.gpu.async_wait_group(2 if HAS_NEXT else 0)
-    # V and P are ready. All warps have finished reading K from k_cur.
-    tl.debug_barrier()
-    acc = tl.dot(p_smem.load(), v_cur.load(), acc)
-    if HAS_NEXT2:
-        {{ flash }}_copy(K, k_cur, (tile + 2) * BN + kv_col, d, L, HK, D, BN, CACHE)
-    return new_m, l, acc
-
-
-@triton.jit
-def {{ flash }}_phase_db(K, V, q, m, l, acc, k0, k1, v0, v1, p_smem,
-                        L: tl.constexpr, HK: tl.constexpr, D: tl.constexpr,
-                        BM: tl.constexpr, BN: tl.constexpr, SCALE: tl.constexpr,
-                        MMA: tl.constexpr, KV: tl.constexpr, CACHE: tl.constexpr):
-    d = tle.gpu.set_layout(tl.arange(0, D), tle.gpu.SlicedEncoding(0, KV))
-    kv_col = tle.gpu.set_layout(tl.arange(0, BN), tle.gpu.SlicedEncoding(1, KV))
-    n_tiles: tl.constexpr = (L + BN - 1) // BN
-    {{ flash }}_copy(K, k0, kv_col, d, L, HK, D, BN, CACHE)
-    {{ flash }}_copy(V, v0, kv_col, d, L, HK, D, BN, CACHE)
-    if n_tiles > 1:
-        {{ flash }}_copy(K, k1, BN + kv_col, d, L, HK, D, BN, CACHE)
-
-    main_pairs: tl.constexpr = (n_tiles - 2) // 2 if n_tiles >= 4 else 0
-    for pair in tl.range(main_pairs, num_stages=1):
-        m, l, acc = {{ flash }}_db_step(K, V, q, m, l, acc, k0, v0, v1, p_smem,
-                                       pair * 2, kv_col, d, L, HK, D, BM, BN, SCALE, MMA, CACHE, True, True)
-        m, l, acc = {{ flash }}_db_step(K, V, q, m, l, acc, k1, v1, v0, p_smem,
-                                       pair * 2 + 1, kv_col, d, L, HK, D, BM, BN, SCALE, MMA, CACHE, True, True)
-
-    rem_start: tl.constexpr = main_pairs * 2
-    rem: tl.constexpr = n_tiles - rem_start
-    m, l, acc = {{ flash }}_db_step(K, V, q, m, l, acc, k0, v0, v1, p_smem,
-                                   rem_start, kv_col, d, L, HK, D, BM, BN, SCALE, MMA, CACHE, rem > 1, rem > 2)
-    if rem > 1:
-        m, l, acc = {{ flash }}_db_step(K, V, q, m, l, acc, k1, v1, v0, p_smem,
-                                       rem_start + 1, kv_col, d, L, HK, D, BM, BN, SCALE, MMA, CACHE, rem > 2, False)
-    if rem > 2:
-        m, l, acc = {{ flash }}_db_step(K, V, q, m, l, acc, k0, v0, v1, p_smem,
-                                       rem_start + 2, kv_col, d, L, HK, D, BM, BN, SCALE, MMA, CACHE, False, False)
-    tl.debug_barrier()
-    return m, l, acc
-
-
+{% include "kernels/attention/sequence_attention/platforms/nvidia/sm120/_flash_double_buffer.py.jinja" %}
 @triton.jit
 def {{ flash }}(Q, CK, CV, IK, IV, O, task, writer, LQ: tl.constexpr,
                 LC: tl.constexpr, LI: tl.constexpr, HQ: tl.constexpr, HK: tl.constexpr,

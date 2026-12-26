@@ -1,0 +1,99 @@
+{% macro scan_shard() %}
+{% if phase == "kv_partials" %}
+    # All widths keep the same logical shard boundaries and the serial BF16
+    # probability rounding. Wide batches visit two logical shards per CTA.
+    shard_ids = tl.arange(0, 8)
+    earlier = tl.load(partial_base + shard_ids[None, :] * (8 * 258) + 8 * 256 + row[:, None],
+                      live[:, None] & (shard_ids[None, :] < shard), -float("inf"))
+    m_i = tl.max(earlier, 1)
+{% else %}
+    m_i = tl.full((query_rows,), -float("inf"), tl.float32)
+{% endif %}
+{% if phase != "kv_maximum" %}
+    l_i = tl.zeros((query_rows,), tl.float32)
+{% if split_d %}
+    acc0 = tl.zeros((query_rows, 128), tl.float32)
+    acc1 = tl.zeros((query_rows, 128), tl.float32)
+{% else %}
+    acc = tl.zeros((query_rows, 256), tl.float32)
+{% endif %}
+{% endif %}
+{% if partials %}
+    tiles = tl.cdiv(ucnt, 16)
+    first_group = shard * tiles // 8 * 16
+    last_group = (shard + 1) * tiles // 8 * 16
+{% endif %}
+{% set load_stages = 1 if pair or quad or split_kv else call.parameters.sparse_num_stages | default(1) %}
+    for u_start in tl.range({{ "first_group, last_group" if partials else "0, ucnt" }}, 16, num_stages={{ load_stages }}):
+        u_pos = u_start + g_off
+        u_valid = u_pos < ucnt
+{% if call.verify_query_prefix | default(false) %}
+        # The ranker emits selected groups in index order. Pack each query's
+        # own groups so future queries cannot change its softmax tile boundaries.
+        blk_ids = u_pos
+        if sparse:
+            first = tl.load({{ call.topk }} + query * {{ call.topk_strides[0] }}
+                            + u_pos * 4 * {{ call.topk_strides[1] }}, u_valid & (u_pos < 512), 0)
+            blk_ids = tl.where(u_pos < 512, first // 4, current_group)
+        tok_pos = (blk_ids[:, None] * 4 + sub[None, :]).reshape(64)
+        tok_valid = tl.broadcast_to(u_valid[:, None], (16, 4)).reshape(64) & (tok_pos < length)
+        keep = live[:, None] & tok_valid[None, :]
+{% else %}
+        blk_ids = tl.load({{ call.union_blocks }} + tile * {{ union_stride }} + u_pos, u_valid, 0)
+        blk_mask = tl.load({{ call.union_masks }} + tile * {{ union_stride }} + u_pos, u_valid, 0)
+        tok_pos = (blk_ids[:, None] * 4 + sub[None, :]).reshape(64)
+        tok_valid = tl.broadcast_to(u_valid[:, None], (16, 4)).reshape(64) & (tok_pos < end)
+        tok_mask8 = tl.broadcast_to(blk_mask[:, None], (16, 4)).reshape(64)
+        keep = tok_valid[None, :] & ((tok_mask8[None, :] & q_bit[:, None]) != 0) & (tok_pos[None, :] <= q_causal[:, None])
+{% endif %}
+{% if split_d %}
+        key0 = {{ call.symbol }}__cache({{ call.cache }}, {{ call.table }}, layer, kv_head, tok_pos, d_half, tok_valid, False, 0)
+        scores = tl.dot(q0_tile, tl.trans(key0), out_dtype=tl.float32)
+        key1 = {{ call.symbol }}__cache({{ call.cache }}, {{ call.table }}, layer, kv_head, tok_pos, d_half, tok_valid, False, 1)
+        scores = tl.dot(q1_tile, tl.trans(key1), scores, out_dtype=tl.float32)
+{% else %}
+{% if split_kv %}
+        key = {{ call.symbol }}__cache({{ call.cache }}, {{ call.table }}, layer, kv_head, tok_pos, d, tok_valid, False)
+{% else %}
+        key, value = {{ call.symbol }}__cache({{ call.cache }}, {{ call.table }}, layer, kv_head, tok_pos, d, tok_valid)
+{% endif %}
+        scores = tl.dot(q_tile, tl.trans(key), out_dtype=tl.float32)
+{% endif %}
+        scores = tl.where(keep, scores, -float("inf"))
+        m_new = tl.maximum(m_i, tl.max(scores, axis=1))
+{% if phase != "kv_maximum" %}
+        safe_m = tl.where(m_new == -float("inf"), 0.0, m_new)
+        corr = tl.exp2(m_i - safe_m)
+        p = tl.where(keep, tl.exp2(scores - safe_m[:, None]), 0.0)
+        l_i = l_i * corr + tl.sum(p, axis=1)
+{% if split_d %}
+        probability = p.to(tl.bfloat16)
+        value0 = {{ call.symbol }}__cache({{ call.cache }}, {{ call.table }}, layer, kv_head, tok_pos, d_half, tok_valid, True, 0)
+        acc0 = tl.dot(probability, value0, acc0 * corr[:, None], out_dtype=tl.float32)
+        value1 = {{ call.symbol }}__cache({{ call.cache }}, {{ call.table }}, layer, kv_head, tok_pos, d_half, tok_valid, True, 1)
+        acc1 = tl.dot(probability, value1, acc1 * corr[:, None], out_dtype=tl.float32)
+{% else %}
+{% if split_kv %}
+        value = {{ call.symbol }}__cache({{ call.cache }}, {{ call.table }}, layer, kv_head, tok_pos, d, tok_valid, True)
+{% endif %}
+        acc = tl.dot(p.to(tl.bfloat16), value, acc * corr[:, None], out_dtype=tl.float32)
+{% endif %}
+{% endif %}
+        m_i = m_new
+{% if split_d %}
+    acc = tl.join(acc0, acc1).permute(0, 2, 1).reshape(query_rows, 256)
+{% endif %}
+{% if partials %}
+    dst = partial_base + shard * (8 * 258)
+{% if phase == "kv_maximum" %}
+    tl.store(dst + 8 * 256 + row, m_i, live)
+{% else %}
+    tl.store(dst + row[:, None] * 256 + d[None, :], acc, live[:, None])
+    tl.store(dst + 8 * 257 + row, l_i, live)
+{% endif %}
+{% else %}
+    out_h = kv_head * 8 + row % 8
+    {{ call.symbol }}__store({{ call.result }}, {{ call.gate }}, out_q[:, None], out_h[:, None], d[None, :],
+                            acc / tl.where(l_i > 0, l_i, 1.0)[:, None], live[:, None]{% if call.q8_head_width is defined %}, {{ call.q8_words }}, {{ call.q8_scales }}{% endif %})
+{% endif %}
+{% endmacro %}

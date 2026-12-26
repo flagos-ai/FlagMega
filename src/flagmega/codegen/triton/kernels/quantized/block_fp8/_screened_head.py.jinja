@@ -1,0 +1,71 @@
+{% set bounds = call.int8_plane_screen %}
+{% set phase = call.screen_phase | default("screen") %}
+{% set seeded = call.screen_seed_count is defined %}
+{% set bytes = call.local_n_capacity * call.k %}
+{% if phase == "prep_x" %}
+    _flagmega_head_prep_x_q8({{ call.value_row }}, ({{ bounds.lower }} + 1024), {{ call.k }})
+{% elif phase == "screen3" %}
+    _flagmega_head_screen3_dp4a(
+        ({{ bounds.lower }} + 1024), {{ call.weight }}.to(tl.pointer_type(tl.uint32)),
+        ({{ call.weight }} + {{ bytes // 4 }}).to(tl.pointer_type(tl.uint32)),
+        {{ call.scale }}, {{ call.result }}, {{ bounds.upper }},
+        {{ call.local_n_capacity }}, 8, 8,
+    )
+{% elif phase == "tighten6" %}
+    _flagmega_head_tighten6_dp4a(
+        ({{ bounds.lower }} + 1024),
+        ({{ call.weight }} + {{ 3 * bytes // 8 }}).to(tl.pointer_type(tl.uint32)),
+        ({{ call.weight }} + {{ bytes // 2 }}).to(tl.pointer_type(tl.uint32)),
+        {{ call.scale }}, {{ call.result }}, {{ bounds.upper }}, {{ bounds.lower }},
+        {{ bounds.candidates }}, {{ bounds.count }},
+        {{ call.local_n_capacity }}, 8, 8, {{ call.screen_tighten_ctas }},
+    )
+{% elif phase in ("seed3", "refine3") %}
+    _flagmega_head_exact_dp4a(
+        {{ call.value_row }}, {{ call.weight }}.to(tl.pointer_type(tl.uint32)),
+        ({{ call.weight }} + {{ bytes // 4 }}).to(tl.pointer_type(tl.uint32)),
+        ({{ call.weight }} + {{ 3 * bytes // 8 }}).to(tl.pointer_type(tl.uint32)),
+        ({{ call.weight }} + {{ bytes // 2 }}).to(tl.pointer_type(tl.uint32)),
+        ({{ call.weight }} + {{ 3 * bytes // 4 }}).to(tl.pointer_type(tl.uint32)),
+        {{ call.scale }}, {{ call.result }}, {{ bounds.max if phase == "seed3" else bounds.lower }},
+        {{ bounds.candidates if phase == "seed3" else bounds.final_candidates }},
+        {{ bounds.count if phase == "seed3" else bounds.final_count }},
+        {{ call.local_n_capacity }}, 8, 8, "{{ 'seed' if phase == 'seed3' else 'refine' }}",
+        {{ call.screen_seed_count if phase == "seed3" else call.screen_refine_ctas }},
+    )
+{% elif phase in ("screen", "tighten", "refine", "seed") %}
+{% set mode = {"screen": "screen4", "refine": "refine_tightened"}.get(phase, phase) if call.screen_tighten_ctas is defined else phase %}
+{% if seeded and phase == "refine" %}
+{% set mode = "refine" %}
+{% endif %}
+    _flagmega_head_project(
+        {{ call.value_row }}, {{ call.weight }}.to(tl.pointer_type(tl.uint32)),
+        ({{ call.weight }} + {{ bytes // 2 }}).to(tl.pointer_type(tl.uint32)),
+        ({{ call.weight }} + {{ 3 * bytes // 4 }}).to(tl.pointer_type(tl.uint32)),
+        {{ call.scale }}, {{ call.result }}, {{ bounds.upper }}, {{ bounds.max if phase == "seed" else bounds.lower }},
+        {{ bounds.threshold }}, {{ bounds.final_candidates if seeded and phase == "refine" else bounds.candidates }},
+        {{ bounds.final_count if seeded and phase == "refine" else bounds.count }},
+        {{ call.local_n_capacity }}, {{ call.k }}, 8, "{{ mode }}",
+        {{ call.screen_seed_count if phase == "seed" else call.screen_tighten_ctas if phase == "tighten" else call.screen_refine_ctas | default(0) }},
+        {{ call.block_k }},
+    )
+{% elif phase == "select_seeds" %}
+    _flagmega_head_select_seeds({{ call.result }}, {{ bounds.candidates }}, {{ call.local_n_capacity }}, 1024)
+{% elif phase == "max" %}
+    _flagmega_head_max({{ bounds.lower }}, {{ bounds.max }}, {{ bounds.count }},
+                       {{ call.screen_lower_size }}, 1024)
+{% elif phase == "threshold" %}
+    _flagmega_head_max({{ bounds.max }}, {{ bounds.threshold }}, {{ bounds.count }},
+                       {{ (call.screen_seed_count + 7) // 8 if seeded else call.screen_partial_size }}, 32, True)
+{% elif phase == "compact" %}
+    _flagmega_head_compact({{ bounds.upper }}, {{ bounds.threshold }}, {{ bounds.candidates }},
+                           {{ bounds.count }}, {{ call.local_n_capacity }}, 1024)
+{% elif phase == "tightened_threshold" %}
+    _flagmega_head_max({{ bounds.lower }}, {{ bounds.threshold }}, {{ bounds.final_count if seeded else bounds.count }},
+                       {{ call.screen_tighten_ctas }}, {{ call.screen_tighten_ctas }}, {{ seeded }},
+                       {{ call.int8_plane_screen_layout == "dp4a_3_3_2" }})
+{% elif phase == "compact_final" %}
+    _flagmega_head_compact({{ bounds.upper }}, {{ bounds.threshold }}, {{ bounds.final_candidates }},
+                           {{ bounds.final_count }}, {{ call.local_n_capacity }}, 1024,
+                           {{ bounds.candidates }}, {{ bounds.count }})
+{% endif %}
