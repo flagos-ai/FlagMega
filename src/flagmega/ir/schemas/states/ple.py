@@ -10,7 +10,7 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import RefType, TensorType, tensor_type
 from flagmega.ir.types import DType
 
-PLE_STATE_REF_KIND = "qwen4_ple_state"
+PLE_STATE_REF_KIND = "ple_state"
 
 
 @dataclass(frozen=True)

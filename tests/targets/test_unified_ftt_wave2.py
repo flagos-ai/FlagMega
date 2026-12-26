@@ -66,7 +66,7 @@ def test_ftt_rules_preserve_compute_profile_and_iq4_vector_packing_merges():
     attention = paged.node_map["attention"]
     decompose = decompose_paged_attention_rule(0, 8)
     assert decompose.apply(attention, paged).replacement.op == "ftt.paged_attention_combine"
-    exact_attention = replace(attention, attrs={**attention.attrs, "compute_profile": "ggml_cpu_f16_1t_v1"})
+    exact_attention = replace(attention, attrs={**attention.attrs, "compute_profile": "ggml_f16_1t_v1"})
     assert decompose.apply(exact_attention, paged) is exact_attention
 
     norm_apply = _ApplyModule().build()

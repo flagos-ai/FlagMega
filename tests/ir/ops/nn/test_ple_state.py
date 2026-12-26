@@ -20,7 +20,7 @@ def test_create_ple_state_is_zeroed_f32_history():
     assert state.history.dtype == torch.float32
     assert tuple(state.history.shape) == (2, 9, 16)
     assert torch.all(state.history == 0)
-    assert c.ref_type.name == "qwen4_ple_state"
+    assert c.ref_type.name == "ple_state"
     assert dict(c.ref_type.fields)["history"].shape == c.history_type().shape
 
 

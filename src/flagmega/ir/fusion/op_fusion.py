@@ -297,7 +297,7 @@ def _wrap_factored(cost_factors):
             return None
         arithmetic = {
             key: getattr(metric, key)
-            for key in ("cpu_cycles", "elementwise_operations", "simt_fma_operations",
+            for key in ("host_cycles", "elementwise_operations", "simt_fma_operations",
                         "tensor_core_mac_operations", "dp4a_mac_operations")
         }
         bodies = [(attrs["pre_ops"][parameter.name], parameter.type_of(inputs))

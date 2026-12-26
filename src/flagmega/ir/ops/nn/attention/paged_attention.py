@@ -81,7 +81,7 @@ class PagedAttention(OpDefinition):
             verify_complete_f32(query_type, "PagedAttention")
             config = paged_attention_state_config_from_type(cls.state.type_of(inputs))
             tokens = query.shape[layout.index("seq")].value
-            rowwise = attrs["compute_profile"] == "ggml_cpu_f16_rowwise_1t_v1"
+            rowwise = attrs["compute_profile"] == "ggml_f16_rowwise_1t_v1"
             if (
                 config.cache_dtype != DType.FLOAT16
                 or (tokens not in range(2, 9) if rowwise else tokens != 1)
@@ -150,7 +150,7 @@ def normalize_paged_attention_attrs(
     attributes: Mapping[str, object],
 ) -> dict[str, object]:
     profile = normalize_compute_profile(
-        attributes, "PagedAttention", supported=("ggml_cpu_f16_1t_v1", "ggml_cpu_f16_rowwise_1t_v1")
+        attributes, "PagedAttention", supported=("ggml_f16_1t_v1", "ggml_f16_rowwise_1t_v1")
     )
     scale = float(attributes["scale"])
     hidden_size = attributes["hidden_size"]
@@ -172,7 +172,7 @@ def normalize_paged_attention_attrs(
     if traversal not in {"forward", "reverse"}:
         raise IRSchemaError("PagedAttention softmax_traversal must be forward or reverse.")
     if profile and (rounding != "normalized" or block != 64 or traversal != "forward"):
-        raise IRSchemaError("PagedAttention ggml_cpu_f16_1t_v1 does not use GPU softmax overrides.")
+        raise IRSchemaError("PagedAttention native arithmetic requires the default softmax settings.")
     return {
         **profile,
         "scale": scale,

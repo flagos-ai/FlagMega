@@ -10,7 +10,7 @@ from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
 from flagmega.evaluator import DictWeightResolver, materialize_constant_assets
 from flagmega.passes.core.constants import freeze_constant_islands
-from flagmega.passes.tir.lowering.canonicalize_packed_qkv_weights import (
+from flagmega.passes.tir.lowering.canonicalize_weights import (
     CanonicalizePackedQKVWeightsPass,
     canonicalize_packed_qkv_weights,
 )

@@ -574,7 +574,8 @@ class Qwen4MoeImporter:
             "tokens_per_call": self.num_tokens,
             "rollback_slots": self.num_tokens - 1 if self.num_tokens < PREFILL_MIN_TOKENS else 0,
             **({"prefill_kept_rows": PREFILL_MIN_TOKENS} if self.num_tokens >= PREFILL_MIN_TOKENS else {}),
-            **({"dflash_tap_layers": self.dflash_tap_layers} if self.dflash_tap_layers else {}),
+            **({"dflash_tap_layers": self.dflash_tap_layers, "retain_speculative_taps": True}
+               if self.dflash_tap_layers else {}),
             "checkpoint_path": (str(self.checkpoint.path) if self.gguf else
                                 str(self.checkpoint.root) if hasattr(self.checkpoint, "root") else None),
             "num_hidden_layers": len(self.layers),
@@ -596,7 +597,7 @@ class Qwen4MoeImporter:
             metadata["shape_bucket"] = self._build_shape_bucket_metadata()
         if self.dflash_verify:
             metadata["dflash_tap_layers"] = self.dflash_taps
-            metadata["speculative_state_abi"] = 1
+            metadata.update(speculative_state_abi=1, retain_speculative_taps=True)
             metadata["sm120_lazy_gdn_commit"] = True
             metadata["dflash_head_key"] = (
                 self.model_prefix + "embed_tokens.weight" if c.tie_word_embeddings else "lm_head.weight"
@@ -647,10 +648,9 @@ class Qwen4MoeImporter:
         return verify_module(attach_import_source_locations(graph, architecture=metadata["architecture"],
                                                             revision=self.revision))
 
-
     def _describe_expert_overlap(self, metadata):
-        metadata["sm120_nvfp4_overlap_gather"] = True
-        metadata["sm120_nvfp4_overlap_hits"] = True
+        metadata.update(sm120_nvfp4_overlap_gather=True, sm120_nvfp4_overlap_hits=True,
+                        decode_only_metadata=("sm120_nvfp4_overlap_gather", "sm120_nvfp4_overlap_hits"))
         if (slots := os.environ.get("FLAGMEGA_QWEN4_DYNAMIC_EXPERT_SLOTS")) is not None:
             try:
                 slots = int(slots)
@@ -857,8 +857,9 @@ class _Qwen4MoeGraph(Module):
                         for suffix, storage_type in zip(("codes", "scales"), storage, strict=True)
                     )
         mixed, injection = hyper_mix(streams, weights, c, inject=True, prefix="attn_hyper_connection",
-                                     name=f"{name}_attn_hc", use_hc_pre=importer.use_hc_pre)
-        taps = (F.tensors.cast(mixed, "bfloat16", metadata={"dflash_tap": True}),) if importer.dflash_verify else ()
+                                     name=f"{name}_attn_hc")
+        taps = ((F.tensors.cast(mixed, "bfloat16", metadata={"speculative_hidden_tap": True}),)
+                if importer.dflash_verify else ())
         if is_linear:
             output = linear_attention(mixed, state, layer_id, weights, c, prefix=name,
                                       packed_projection_q8_1=bool(importer.gguf and not importer.w4a16),
@@ -883,7 +884,7 @@ class _Qwen4MoeGraph(Module):
     def _decoder_mlp(self, streams, weights, states, name, native_types):
         importer, c = self.importer, self.config
         mixed, injection = hyper_mix(streams, weights, c, inject=True, prefix="mlp_hyper_connection",
-                                     name=f"{name}_mlp_hc", use_hc_pre=importer.use_hc_pre)
+                                     name=f"{name}_mlp_hc")
         if importer.int8_fp32_streams:
             results = (streams, mixed, injection, *states)
         elif importer.expert_bank:
@@ -1221,13 +1222,12 @@ class _Qwen4MoeGraph(Module):
         self.function("main", params, (logits, token, *state, *auxiliary))
 
     def _head_input(self, streams, prefix, *, pending=()):
-        importer, c = self.importer, self.config
+        c = self.config
         if pending:
             streams = hyper_inject(streams, *pending, c, round_residual_product=True)
         mixer = {key: self.projection_at(prefix + key, type_, name=key)
                  for key, type_ in c.hc_types("hyper_connection_mixer", inject=False).items()}
-        hidden, _ = hyper_mix(streams, mixer, c, inject=False, prefix="hyper_connection_mixer",
-                              use_hc_pre=importer.use_hc_pre)
+        hidden, _ = hyper_mix(streams, mixer, c, inject=False, prefix="hyper_connection_mixer")
         return hidden
 
     def _decode_head(self, streams, prefix, *, mixed=False):

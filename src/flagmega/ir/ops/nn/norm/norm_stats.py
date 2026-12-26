@@ -188,7 +188,7 @@ class NormStats(OpDefinition):
         # needs an outer coordinate, a lane coordinate, an offset and a mask.
         packed_index_work = 4 * input_elements if isinstance(input_tensor.dtype, VectorType) else 0
         return OpCostFactors(
-            cpu_cycles=outer_elements * reduction_work,
+            host_cycles=outer_elements * reduction_work,
             elementwise_operations=input_elements * reduction_work + packed_index_work,
             block_local_memory_load_bytes=_fixed_tensor_nbytes(input_tensor),
             block_local_memory_store_bytes=_fixed_tensor_nbytes(output_tensor),

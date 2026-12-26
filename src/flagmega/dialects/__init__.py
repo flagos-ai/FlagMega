@@ -21,7 +21,6 @@ BUILTIN_DIALECTS = (
     DialectSpec("iq4_xs_q8_1", "flagmega.dialects.quantized.iq4_xs_q8_1.ops"),
     DialectSpec("q6_k_q8_1", "flagmega.dialects.quantized.q6_k_q8_1.ops"),
     DialectSpec("nvfp4", "flagmega.dialects.quantized.nvfp4.ops"),
-    DialectSpec("models", "flagmega.dialects.models.ops"),
 )
 
 

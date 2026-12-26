@@ -1674,31 +1674,6 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def packed_qwen3_paged_attention(
-        value: Node,
-        state: Node,
-        packed_qkv_weight: Node,
-        q_norm_weight: Node,
-        k_norm_weight: Node,
-        output_weight: Node,
-        layer_id: Node,
-        advance_sequence: Node,
-        *,
-        num_attention_heads: Any,
-        num_key_value_heads: Any,
-        head_dim: Any,
-        epsilon: Any,
-        rope_theta: Any,
-        context_mesh_size: Any,
-        head_mesh_size: Any,
-        block_k: Any,
-        n_lane: Any,
-        k_lane: Any,
-        packed_layout: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
     def paged_attention(
         q: Node,
         state: Node,
@@ -1978,44 +1953,6 @@ class _nn:
         shared_gate_weight_encoding: Any = ...,
         shared_up_weight_encoding: Any = ...,
         shared_down_weight_encoding: Any = ...,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def qwen3_paged_attention(
-        value: Node,
-        state: Node,
-        q_weight: Node,
-        k_weight: Node,
-        v_weight: Node,
-        q_norm_weight: Node,
-        k_norm_weight: Node,
-        output_weight: Node,
-        layer_id: Node,
-        advance_sequence: Node,
-        *,
-        num_attention_heads: Any,
-        num_key_value_heads: Any,
-        head_dim: Any,
-        epsilon: Any,
-        rope_theta: Any,
-        name: str | None = ...,
-        metadata: Metadata = ...,
-    ) -> Node: ...
-    @staticmethod
-    def qwen4_hc_pre(
-        streams: Node,
-        norm_weight: Node,
-        down_weight: Node,
-        up_weight: Node,
-        injection_weight: Node,
-        *,
-        hc_count: Any,
-        epsilon: Any,
-        stream_scale: Any,
-        mix_product_cast_dtype: Any,
-        collapsed_dtype: Any,
-        injection_scale: Any,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...

@@ -88,7 +88,7 @@ def test_numpy_materializer_falls_back_one_numeric_recipe_to_torch():
 
 
 def test_constant_recipe_verification_does_not_refreeze_module_metadata(monkeypatch):
-    import flagmega.ir.core.model as model_module
+    import flagmega.ir.core.module as module_impl
 
     module = replace(
         (source := _packed_constant_output()),
@@ -97,13 +97,13 @@ def test_constant_recipe_verification_does_not_refreeze_module_metadata(monkeypa
             "large": tuple({"value": index} for index in range(128)),
         },
     )
-    original = model_module._freeze_mapping
+    original = module_impl._freeze_mapping
 
     def reject_module_metadata(value):
         if value is module.metadata:
             raise AssertionError("recipe verification must not clone full module metadata")
         return original(value)
 
-    monkeypatch.setattr(model_module, "_freeze_mapping", reject_module_metadata)
+    monkeypatch.setattr(module_impl, "_freeze_mapping", reject_module_metadata)
 
     assert fm.verify_module(module) is module

@@ -7,8 +7,8 @@ schema = "flagmega.debt-ledger/v1"
 target_zero_wave = "Wave-6"
 
 [budgets]
-max_op_definitions = 234
-max_nn_op_definitions = 140
+max_op_definitions = 231
+max_nn_op_definitions = 137
 max_stages = 55
 max_target_methods = 51
 max_jinja_templates = 665
@@ -33,22 +33,6 @@ files = [
   "src/flagmega/abi/states/kda.py",
   "src/flagmega/abi/states/paged_attention.py",
   "src/flagmega/abi/states/ple.py",
-  "src/flagmega/ir/formats/quantized.py",
-  "src/flagmega/ir/fusion/op_fusion.py",
-  "src/flagmega/ir/ops/core.py",
-  "src/flagmega/ir/ops/nn/attention/paged_attention.py",
-  "src/flagmega/ir/schemas/host_staging.py",
-  "src/flagmega/ir/schemas/states/gdn.py",
-  "src/flagmega/ir/schemas/states/ple.py",
-  "src/flagmega/passes/core/shape_bucket.py",
-  "src/flagmega/passes/distributed/cost/operation_cost.py",
-  "src/flagmega/passes/distributed/search/independent_task_domain.py",
-  "src/flagmega/passes/distributed/search/search.py",
-  "src/flagmega/passes/functions/boundary_layout/analysis.py",
-  "src/flagmega/passes/functions/propagate_function_boundary_layout.py",
-  "src/flagmega/passes/graph/residual/form_hc_pre.py",
-  "src/flagmega/passes/graph/residual/fuse_shared_expert_and_inject.py",
-  "src/flagmega/passes/graph/residual/rewrite_prefill_streams.py",
 ]
 
 # Preserve only the existing occurrences within each exempt file.
@@ -71,22 +55,6 @@ files = [
 "src/flagmega/abi/states/kda.py" = { "Core or ABI vocabulary: cpu" = 1 }
 "src/flagmega/abi/states/paged_attention.py" = { "Core or ABI vocabulary: cpu" = 1 }
 "src/flagmega/abi/states/ple.py" = { "Core or ABI vocabulary: cpu" = 1 }
-"src/flagmega/ir/formats/quantized.py" = { "Core or ABI vocabulary: cpu" = 3 }
-"src/flagmega/ir/fusion/op_fusion.py" = { "Core or ABI vocabulary: cpu" = 1 }
-"src/flagmega/ir/ops/core.py" = { "Core or ABI vocabulary: cpu" = 1 }
-"src/flagmega/ir/ops/nn/attention/paged_attention.py" = { "Core or ABI vocabulary: cpu" = 3 }
-"src/flagmega/ir/schemas/host_staging.py" = { "Core or ABI vocabulary: cpu" = 1 }
-"src/flagmega/ir/schemas/states/gdn.py" = { "Core or ABI vocabulary: qwen" = 1 }
-"src/flagmega/ir/schemas/states/ple.py" = { "Core or ABI vocabulary: qwen" = 1 }
-"src/flagmega/passes/core/shape_bucket.py" = { "Core or ABI vocabulary: dflash" = 2, "Core or ABI vocabulary: sm120" = 2 }
-"src/flagmega/passes/distributed/cost/operation_cost.py" = { "Core or ABI vocabulary: cpu" = 1 }
-"src/flagmega/passes/distributed/search/independent_task_domain.py" = { "Core or ABI vocabulary: amd" = 6, "Core or ABI vocabulary: gfx1151" = 1, "Core or ABI vocabulary: sm120" = 1 }
-"src/flagmega/passes/distributed/search/search.py" = { "Core or ABI vocabulary: cpu" = 1 }
-"src/flagmega/passes/functions/boundary_layout/analysis.py" = { "Core or ABI vocabulary: cpu" = 1 }
-"src/flagmega/passes/functions/propagate_function_boundary_layout.py" = { "Core or ABI vocabulary: cpu" = 1 }
-"src/flagmega/passes/graph/residual/form_hc_pre.py" = { "Core or ABI vocabulary: amd" = 3, "Core or ABI vocabulary: dflash" = 1 }
-"src/flagmega/passes/graph/residual/fuse_shared_expert_and_inject.py" = { "Core or ABI vocabulary: sm120" = 1 }
-"src/flagmega/passes/graph/residual/rewrite_prefill_streams.py" = { "Core or ABI vocabulary: sm120" = 1 }
 
 [exemptions."arch/ftt-arch-boundary"]
 files = [
@@ -217,7 +185,6 @@ files = [
 ]
 
 [exemptions."budget/file-and-dir-size"]
-"src/flagmega/abi/package/call_abi.py" = 951
 "src/flagmega/analyze/facts.py" = 512
 "src/flagmega/analyze/ttgir.py" = 622
 "src/flagmega/cli.py" = 1431
@@ -336,7 +303,6 @@ files = [
 "src/flagmega/diagnostics/dump.py" = 521
 "src/flagmega/dialects/ftt/rules/promote_packing.py" = 1148
 "src/flagmega/dialects/hardware/spacemit/k3/ops/pack_panel.py" = 551
-"src/flagmega/evaluator/providers/nn/recurrent.py" = 637
 "src/flagmega/importer/core/checkpoint.py" = 530
 "src/flagmega/importer/ggml_decoder.py" = 547
 "src/flagmega/importer/models/glm5_moe/config.py" = 565
@@ -345,16 +311,10 @@ files = [
 "src/flagmega/importer/models/qwen3/importer.py" = 1259
 "src/flagmega/importer/models/qwen3_5/dense.py" = 556
 "src/flagmega/importer/models/qwen4/gguf.py" = 790
-"src/flagmega/importer/models/qwen4_moe/decoder.py" = 624
+"src/flagmega/importer/models/qwen4_moe/decoder.py" = 621
 "src/flagmega/importer/models/qwen4_moe/importer.py" = 1344
 "src/flagmega/importer/qwen4_exp.py" = 901
 "src/flagmega/io/checkpoint_storage.py" = 1027
-"src/flagmega/ir/bufferization/access_analysis.py" = 875
-"src/flagmega/ir/bufferization/verify.py" = 1044
-"src/flagmega/ir/core/verify.py" = 545
-"src/flagmega/ir/ops/core.py" = 1163
-"src/flagmega/ir/ops/nn/attention/qkv_rope_with_cache.py" = 614
-"src/flagmega/ir/ops/nn/residual/hc_pre.py" = 664
 "src/flagmega/optimize/artifacts.py" = 601
 "src/flagmega/optimize/cli.py" = 2064
 "src/flagmega/optimize/figures.py" = 2070
@@ -366,21 +326,4 @@ files = [
 "src/flagmega/optimize/render/workspace.py" = 850
 "src/flagmega/optimize/state.py" = 2476
 "src/flagmega/optimize/task.py" = 594
-"src/flagmega/passes/distributed/materialize/materializer.py" = 512
-"src/flagmega/passes/distributed/policy.py" = 1073
-"src/flagmega/passes/distributed/providers/attention.py" = 1056
-"src/flagmega/passes/distributed/providers/matmul.py" = 703
-"src/flagmega/passes/distributed/search/independent_task_domain.py" = 1033
-"src/flagmega/passes/distributed/search/search.py" = 1612
-"src/flagmega/passes/functions/boundary_layout/rewrite.py" = 979
-"src/flagmega/passes/functions/propagate_function_boundary_layout.py" = 1273
-"src/flagmega/passes/functions/sink_norm_stats_boxing.py" = 697
-"src/flagmega/passes/graph/residual/form_hc_pre.py" = 747
-"src/flagmega/passes/tir/bufferize/allocators/arena.py" = 595
-"src/flagmega/passes/tir/bufferize/analysis/alias_solver.py" = 685
-"src/flagmega/passes/tir/bufferize/plan_builder.py" = 2203
-"src/flagmega/passes/tir/lowering/canonicalize_packed_qkv_weights.py" = 892
-"src/flagmega/passes/tir/lowering/lower_transfer_pipeline_regions.py" = 919
-"src/flagmega/passes/tir/lowering/materialize_execution_functions.py" = 526
 "src/flagmega/stages.py" = 829
-"src/flagmega/targets/nvidia/verifier.py" = 504

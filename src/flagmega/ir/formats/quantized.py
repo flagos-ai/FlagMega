@@ -194,7 +194,7 @@ def decode_native_rows_fp16_hmx(weight, encoding, *, logical_k=None):
     blocks = weight.contiguous().reshape(weight.shape[0], -1, block_bytes)
     group = torch.arange(8, device=weight.device)
     def half(x):
-        return x.cpu().numpy().astype(np.float64).astype(np.float16)
+        return x.numpy(force=True).astype(np.float64).astype(np.float16)
     if encoding == "Q6_K":
         d = blocks[..., 208:210].contiguous().view(torch.float16).float()
         scales = blocks[..., 192:208].contiguous().view(torch.int8).float()
@@ -206,7 +206,7 @@ def decode_native_rows_fp16_hmx(weight, encoding, *, logical_k=None):
         high = (high_bytes[..., part, :] >> (2 * (group % 4))[:, None]) & 3
         codes = ((low | (high << 4)) - 32).reshape(*blocks.shape[:2], 16, 16)
         s = half(d * scales)[..., None].astype(np.float64)  # FP32 d * sc is exact
-        decoded = (codes.cpu().numpy().astype(np.float64) * s).astype(np.float16)
+        decoded = (codes.numpy(force=True).astype(np.float64) * s).astype(np.float16)
     else:
         d = blocks[..., :2].contiguous().view(torch.float16).float()
         dmin = blocks[..., 2:4].contiguous().view(torch.float16).float()
@@ -221,7 +221,7 @@ def decode_native_rows_fp16_hmx(weight, encoding, *, logical_k=None):
             codes = codes | (((blocks[..., 16:48].long()[..., None, :] >> group[:, None]) & 1) << 4)
         s = half(d * scale.float())[..., None].astype(np.float64)
         o = half(dmin * minimum.float())[..., None].astype(np.float64)
-        product = (codes.cpu().numpy().astype(np.float64) * s).astype(np.float16).astype(np.float64)
+        product = (codes.numpy(force=True).astype(np.float64) * s).astype(np.float16).astype(np.float64)
         decoded = (product - o).astype(np.float16)
     return torch.from_numpy(decoded.astype(np.float32)).to(weight.device).reshape(weight.shape[0], k)
 

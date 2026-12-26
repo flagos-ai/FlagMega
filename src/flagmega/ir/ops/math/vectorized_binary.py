@@ -246,7 +246,7 @@ class VectorizedBinary(SameTypePointwiseOp):
         written = tensor_nbytes(local(return_type))
         if elements is None or any(size is None for size in (*reads, written)):
             return None
-        return OpCostFactors(cpu_cycles=elements,
+        return OpCostFactors(host_cycles=elements,
                              block_local_memory_load_bytes=sum(reads),
                              block_local_memory_store_bytes=written)
 

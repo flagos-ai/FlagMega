@@ -49,12 +49,17 @@ class ComputeUnitSpec:
     peak_tops: float | None = None
     peak_tflops: Mapping[str, float] = field(default_factory=dict)
     mma_shapes: Mapping[str, tuple[tuple[int, int, int], ...]] = field(default_factory=dict)
+    max_resident_threads: int | None = None
+    registers_per_unit: int | None = None
 
     def __post_init__(self):
-        for name in ("count", "vector_width_bits", "warp_or_lane_width", "max_threads_per_block"):
+        for name in ("count", "vector_width_bits", "warp_or_lane_width", "max_threads_per_block",
+                     "max_resident_threads", "registers_per_unit"):
             value = getattr(self, name)
             if value is not None:
                 _positive_int(value, name)
+        if self.max_resident_threads is not None and self.max_resident_threads < self.max_threads_per_block:
+            raise ValueError("Resident thread capacity cannot be smaller than the maximum block.")
         if self.peak_tops is not None:
             _positive(self.peak_tops, "Peak TOPS")
         peaks = dict(self.peak_tflops)
@@ -73,6 +78,7 @@ class CostCalibration:
     compute_efficiency: float = 1.0
     bandwidth_efficiency: float = 1.0
     launch_overhead_us: float | None = None
+    dependent_launch_overhead_us: float | None = None
 
     def __post_init__(self):
         for name in ("compute_efficiency", "bandwidth_efficiency"):
@@ -82,6 +88,8 @@ class CostCalibration:
                 raise ValueError(f"{name} must be at most one.")
         if self.launch_overhead_us is not None:
             _positive(self.launch_overhead_us, "Launch overhead")
+        if self.dependent_launch_overhead_us is not None:
+            _positive(self.dependent_launch_overhead_us, "Dependent launch overhead")
 
 
 @dataclass(frozen=True)
@@ -133,10 +141,17 @@ class HardwareModel:
                      if tier.name in {"sram", "smem", "lds", "vtcm", "tcm", "ub", "l2"}), 0)
 
     def peak_tflops_for(self, dtype: object) -> float:
-        name = str(getattr(dtype, "value", dtype))
-        aliases = {"float32": "fp32", "bfloat16": "bf16", "float16": "fp16",
-                   "float8_e4m3fn": "fp8", "float64": "fp64"}
-        return self.compute.peak_tflops.get(aliases.get(name, name), 0.0)
+        return self.compute.peak_tflops.get(_rate_dtype(dtype), 0.0)
+
+    def mma_shapes_for(self, dtype: object) -> tuple[tuple[int, int, int], ...]:
+        return self.compute.mma_shapes.get(_rate_dtype(dtype), ())
 
     def supports(self, feature: str) -> bool:
         return feature in self.features
+
+
+def _rate_dtype(dtype: object) -> str:
+    name = str(getattr(dtype, "value", dtype))
+    aliases = {"float32": "fp32", "bfloat16": "bf16", "float16": "fp16",
+               "float8_e4m3fn": "fp8", "float64": "fp64"}
+    return aliases.get(name, name)

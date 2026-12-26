@@ -100,7 +100,7 @@ def test_split_cost_counts_additions_without_new_global_materialization():
         return PartitionedLinear.cost_factors(tuple(module.node_map[x] for x in node.inputs), node.attrs, node.type)
 
     a, b = cost(one), cost(two)
-    assert b.cpu_cycles - a.cpu_cycles == 128
+    assert b.host_cycles - a.host_cycles == 128
     assert a.chip_aggregate_memory_load_bytes == b.chip_aggregate_memory_load_bytes
     assert a.chip_aggregate_memory_store_bytes == b.chip_aggregate_memory_store_bytes
 

@@ -16,6 +16,8 @@ count = 40
 vector_width_bits = 32
 warp_or_lane_width = 32
 max_threads_per_block = 1024
+max_resident_threads = 2048
+registers_per_unit = 65536
 
 [compute.peak_tflops]
 fp16 = 60

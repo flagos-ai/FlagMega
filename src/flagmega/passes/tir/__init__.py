@@ -30,7 +30,7 @@ from flagmega.passes.tir.lowering.bind_prim_function_buffers import (
     BindPrimFunctionBuffersPass,
     bind_prim_function_buffers,
 )
-from flagmega.passes.tir.lowering.canonicalize_packed_qkv_weights import (
+from flagmega.passes.tir.lowering.canonicalize_weights import (
     CanonicalizePackedQKVWeightsPass,
     canonicalize_packed_qkv_weights,
 )

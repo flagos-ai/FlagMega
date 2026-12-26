@@ -4,16 +4,7 @@
 
 from __future__ import annotations
 
-from collections import (
-    Counter,
-    defaultdict,
-)
-from collections.abc import Sequence
-from itertools import pairwise
-from math import (
-    gcd,
-    prod,
-)
+from math import gcd
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import (
@@ -21,30 +12,35 @@ from flagmega.ir.bufferization import (
     AliasKind,
     AllocationStrategy,
     BufferDescriptor,
-    KernelCallBufferBinding,
     MemoryAllocationScope,
     MemSpan,
     PhysicalBuffer,
 )
 from flagmega.ir.bufferization.allocation_record import AllocationRecord
-from flagmega.ir.core.model import DistributedType, Function, TensorType, logical_type
+from flagmega.ir.core.model import DistributedType
 from flagmega.ir.types.dim_expr import dim
 from flagmega.ir.types.distributed_storage import DistributedBufferStorageKind
-from flagmega.ir.types.distributed_type import block_owner_count, local_shape, placement_owner_count
+from flagmega.ir.types.distributed_type import block_owner_count, placement_owner_count
 from flagmega.passes.tir.analysis.shared_workspace import shared_workspace_buffer_id
-from flagmega.passes.tir.bufferize.allocation import (
-    BufferLifetime,
-    usable_capacity,
+from flagmega.passes.tir.bufferize.allocation import BufferLifetime
+from flagmega.passes.tir.bufferize.allocators.geometry import _align_up as _align_up
+from flagmega.passes.tir.bufferize.allocators.geometry import _component_nbytes as _component_nbytes
+from flagmega.passes.tir.bufferize.allocators.geometry import _component_shape as _component_shape
+from flagmega.passes.tir.bufferize.allocators.geometry import _dense_strides as _dense_strides
+from flagmega.passes.tir.bufferize.allocators.geometry import _is_scalar_constant as _is_scalar_constant
+from flagmega.passes.tir.bufferize.allocators.geometry import _physical_nbytes as _physical_nbytes
+from flagmega.passes.tir.bufferize.allocators.geometry import (
+    _place_shared_pipeline_workspaces as _place_shared_pipeline_workspaces,
 )
+from flagmega.passes.tir.bufferize.allocators.kernel_workspaces import KernelWorkspaceAllocator
 from flagmega.passes.tir.bufferize.analysis.alignment import effective_alignment
-from flagmega.passes.tir.bufferize.analysis.graph import callee_first_functions, function_nodes
 from flagmega.passes.tir.bufferize.analysis.liveness import _distributed_storage_kind as _distributed_storage_kind
 from flagmega.passes.tir.bufferize.analysis.liveness import _dynamic_logical_shape
 from flagmega.passes.tir.bufferize.analysis.liveness import _finite_dimension as _finite_dimension
 from flagmega.passes.tir.bufferize.analysis.liveness import _tensor_type as _tensor_type
 
 
-class ArenaAllocator:
+class ArenaAllocator(KernelWorkspaceAllocator):
     def _plan_prim_function_shared_workspaces(self) -> None:
         """Lay out each kernel's workspaces, then separate neighboring stages."""
 
@@ -133,94 +129,7 @@ class ArenaAllocator:
                 self.descriptors[descriptor_id] = descriptor
                 self.alias_analysis.define_span(descriptor_id, descriptor.mem_span)
 
-    def _shared_pipeline_bases(self, dispatches, allocations):
-        if self.concurrent_programs or self.module.entry not in self.module.function_map:
-            return {}
-        # Keep one aligned layout per callable. Inline the call order for
-        # adjacency only, so a reusable function keeps the same device ABI.
-        orders = {}
-        for function in callee_first_functions(self.module):
-            order = []
-            for node in function_nodes(self.module, function):
-                if node.op == "control.for":
-                    return {}
-                if node.op not in {"tir.call", "builtin.call"}:
-                    continue
-                callee = str(node.attrs.get("callee", ""))
-                if callee in dispatches:
-                    order.append(callee)
-                else:
-                    order.extend(orders.get(callee, ()))
-            orders[function.name] = order
-        sequence = orders[self.module.entry]
-        sizes = {}
-        for name in dict.fromkeys(sequence):
-            dispatch = dispatches[name]
-            pipeline = None if dispatch.microkernel is None else dispatch.microkernel.transfer_pipeline
-            if pipeline is None or pipeline.auxiliary_consumer is not None:
-                return {}
-            lifetimes, allocation = allocations[name]
-            alignment = max(self.shared_space.granularity, *(value.alignment for value in lifetimes))
-            sizes[name] = (allocation.pool_bytes, alignment)
-        # Reserve space for the target's pipe state and CTA handoffs.
-        reserve = 8192 + 96 * len(sequence)
-        return _place_shared_pipeline_workspaces(
-            sizes, pairwise(sequence), usable_capacity(self.shared_space) - reserve,
-            uses=Counter(sequence),
-        )
 
-    def _plan_kernel_workspaces(
-        self,
-        function: Function,
-        node,
-        index: int,
-        function_end: int,
-        *,
-        call_end: int | None = None,
-    ) -> KernelCallBufferBinding | None:
-        from flagmega.ir.tir import WorkspaceLifetime, kernel_dispatch_for_call
-
-        dispatch = kernel_dispatch_for_call(self.module, node)
-        if dispatch is None:
-            return None
-        bindings = []
-        for requirement in dispatch.workspaces:
-            if requirement.memory_space not in self.function_pool_spaces:
-                raise IRVerificationError(
-                    f"Kernel call {node.id!r} requests unsupported caller scratch space "
-                    f"{requirement.memory_space!r}.",
-                    stage=self.module.stage,
-                    node_id=node.id,
-                )
-            persistent = requirement.lifetime is WorkspaceLifetime.PERSISTENT_ZEROED
-            if persistent:
-                self.persistent_workspace_spaces.setdefault(function.name, set()).add(requirement.memory_space)
-            actuals = self._plan_value(
-                function,
-                node.id,
-                requirement.type,
-                0 if persistent else index,
-                (
-                    index if call_end is None else call_end
-                ) if requirement.lifetime is WorkspaceLifetime.INVOCATION else function_end,
-                set(),
-                prefix=f"{node.id}.workspace.{requirement.name}",
-                alignment=requirement.alignment,
-                role=requirement.lifetime.buffer_role,
-                memory_space=self.function_pool_spaces[requirement.memory_space],
-            )
-            if len(actuals) != 1:
-                raise IRVerificationError(
-                    f"Kernel call {node.id!r} workspace {requirement.name!r} "
-                    "must lower to one physical buffer."
-                )
-            bindings.append((requirement.name, actuals[0]))
-        return KernelCallBufferBinding(
-            node.id,
-            function.name,
-            str(node.attrs["callee"]),
-            tuple(bindings),
-        )
 
     def _add_descriptor(
         self, buffer_id, value_type, shape, storage, source_node, *, field=None,
@@ -477,119 +386,3 @@ class ArenaAllocator:
             tuple((objective.name, objective.status, objective.value, objective.best_bound)
                   for objective in result.objectives),
         ))
-
-
-def _place_shared_pipeline_workspaces(sizes, transitions, capacity, *, uses=None):
-    """Place neighboring stages in disjoint aligned byte intervals when they fit."""
-    neighbors = defaultdict(set)
-    for left, right in transitions:
-        if left != right:
-            neighbors[left].add(right)
-            neighbors[right].add(left)
-    offsets = {}
-    uses = uses or {}
-    for name in sorted(sizes, key=lambda value: (-uses.get(value, 1), -sizes[value][0])):
-        size, alignment = sizes[name]
-        occupied = sorted(
-            (offsets[other], offsets[other] + sizes[other][0])
-            for other in neighbors[name] if other in offsets
-        )
-        offset = 0
-        for start, end in occupied:
-            if offset + size <= start:
-                break
-            offset = _align_up(max(offset, end), alignment)
-        offsets[name] = offset if offset + size <= capacity else 0
-    return offsets
-
-
-def _component_shape(
-    value_type,
-    global_shape,
-    storage_kind,
-    *,
-    distributed_backing_type=None,
-):
-    if (
-        isinstance(value_type, DistributedType)
-        and not storage_kind.exposes_logical_coordinates
-    ):
-        storage_type = distributed_backing_type or value_type
-        result = []
-        for dimension in local_shape(storage_type):
-            extent = dimension.fixed_value if dimension.is_fixed else dimension.maximum
-            if extent is None:
-                raise IRVerificationError("Distributed buffer component shape requires finite bounds.")
-            result.append(int(extent))
-        return tuple(result)
-    return tuple(global_shape)
-
-
-def _component_nbytes(
-    value_type,
-    global_shape,
-    storage_kind,
-    *,
-    distributed_backing_type=None,
-):
-    shape = _component_shape(
-        value_type,
-        global_shape,
-        storage_kind,
-        distributed_backing_type=distributed_backing_type,
-    )
-    return prod(shape, start=1) * _tensor_type(value_type).dtype.itemsize
-
-
-def _physical_nbytes(
-    value_type,
-    global_shape,
-    storage,
-    role,
-    *,
-    storage_kind=None,
-    distributed_backing_type=None,
-):
-    kind = (
-        _distributed_storage_kind(value_type, storage, role)
-        if storage_kind is None
-        else DistributedBufferStorageKind(storage_kind)
-    )
-    component = _component_nbytes(
-        value_type,
-        global_shape,
-        kind,
-        distributed_backing_type=distributed_backing_type,
-    )
-    if isinstance(value_type, DistributedType):
-        storage_type = distributed_backing_type or value_type
-        if kind is DistributedBufferStorageKind.COMPACT_PER_OWNER:
-            return component * placement_owner_count(storage_type)
-        if kind is DistributedBufferStorageKind.COMPACT_PER_CHIP:
-            return component * block_owner_count(storage_type)
-    return component
-
-
-def _dense_strides(shape: Sequence[int]):
-    result = []
-    running = 1
-    for value in reversed(shape):
-        result.append(running)
-        running *= value
-    return tuple(reversed(result))
-
-
-def _is_scalar_constant(op, value_type):
-    """Whether a value is a rank-zero scalar carried as an immediate.
-
-    A dimension/logical expression is computed where it is used, exactly like
-    a scalar constant, so it needs no storage and no pointer formal.
-    """
-    value_type = logical_type(value_type)
-    return op in {
-        "builtin.scalar_const", "tir.scalar_const", "shapes.dim_as_tensor",
-    } and (isinstance(value_type, TensorType) and value_type.rank == 0)
-
-
-def _align_up(value, alignment):
-    return (value + alignment - 1) // alignment * alignment

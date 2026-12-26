@@ -15,6 +15,7 @@ from flagmega.ir import (
     Node,
 )
 from flagmega.ir.core.graph_walk import function_nodes
+from flagmega.passes.core.worker_count import default_search_workers
 from flagmega.passes.distributed.materialize.realization import (
     DistributedReshardRealization,
     DistributedReshardSourceKind,
@@ -367,7 +368,7 @@ def _select_layouts(
     solver.parameters.max_time_in_seconds = _positive_env_float(
         "FLAGMEGA_LAYOUT_SOLVE_MAX_TIME", 10.0)
     solver.parameters.num_search_workers = _positive_env_int(
-        "FLAGMEGA_LAYOUT_SOLVE_WORKERS", max((os.cpu_count() or 2) // 2, 1))
+        "FLAGMEGA_LAYOUT_SOLVE_WORKERS", default_search_workers())
     status = solver.Solve(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         raise IRVerificationError(

@@ -286,14 +286,15 @@ def refine_shape_bucket(module: IRModule, *, bucket: int | str | None = None) ->
         refined = _restore_singleton_expert_stages(_inline_single_token_functions(refined))
     elif tokens is not None and (is_transactional_verify(metadata) or tokens.minimum >= 2):
         # Grouped expert dispatch reads both tiers directly, without a decode gather.
-        metadata.pop("sm120_nvfp4_overlap_gather", None)
-        metadata.pop("sm120_nvfp4_overlap_hits", None)
-    if "dflash_tap_layers" in metadata and is_transactional_verify(metadata):
+        for key in metadata.get("decode_only_metadata", ()):
+            metadata.pop(key, None)
+    has_taps = metadata.get("retain_speculative_taps") is True
+    if has_taps and is_transactional_verify(metadata):
         entry = refined.function_map[refined.entry]
         functions = tuple(replace(fn, outputs=fn.outputs[2:]) if fn is entry else fn for fn in refined.functions)
         metadata["verify_external_head"] = True
         refined = DataflowRewriter((), rewrite_constants=False).rewrite(replace(refined, functions=functions))
-    elif ("dflash_tap_layers" in metadata and tokens is not None and tokens.minimum >= 2
+    elif (has_taps and tokens is not None and tokens.minimum >= 2
           and not any(spec.role == SPECULATIVE_VERIFY_ROLE and spec.ranges.get("tokens", (0, 0))[0] == 1
                       for spec in specs)):
         entry = refined.function_map[refined.entry]

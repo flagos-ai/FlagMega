@@ -92,7 +92,7 @@ def test_qkv_apply_cost_uses_target_factors_without_hidden_reduction():
     typed = tuple(replace(value, type=kind) for value, kind in zip(inputs, candidate.input_types))
     factors = fm.get_definition(fused.op).cost_factors(typed, fused.attrs, candidate.return_type)
     assert factors.grid_synchronizations == 0
-    assert factors.cpu_cycles == 0
+    assert factors.host_cycles == 0
     assert factors.elementwise_operations > 0
     assert candidate.operation_cost == context.operation_cost_model.get_latency(factors, candidate.return_type)
 

@@ -347,5 +347,4 @@ def fuse_prefill_expert_norm(module, *, combine_in_norm=False):
             item for node in module.nodes if node.id not in dead
             for item in (*inserts.get(node.id, ()), replacements.get(node.id, node))
         ),
-        metadata={**module.metadata, "sm120_prefill_expert_norm_fused": True},
     ))
