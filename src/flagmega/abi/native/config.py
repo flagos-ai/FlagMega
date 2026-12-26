@@ -70,17 +70,7 @@ class CppCodegenConfig:
         )
 
 
-def validate_cpp_max_registers(
-    value: int | None, *, target: str, codegen_backend: str = "cpp",
-    emit_executable: bool = True,
-) -> None:
-    """Reject unsupported resource requests before compilation or output writes."""
-    if value is None:
-        return
-    if type(value) is not int or not 1 <= value <= 255:
+def validate_register_limit(value: int | None) -> None:
+    """Validate the unsigned register-cap field in a native launch contract."""
+    if value is not None and (type(value) is not int or not 1 <= value <= 255):
         raise CodegenError("cpp_max_registers must be an integer between 1 and 255.")
-    if (codegen_backend != "cpp" or not emit_executable
-            or str(target) not in {"nvidia-sm89", "nvidia-sm90", "nvidia-sm120"}):
-        raise CodegenError(
-            "cpp_max_registers requires an executable NVIDIA C++ artifact."
-        )

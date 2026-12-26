@@ -6,7 +6,6 @@ from __future__ import annotations
 from math import prod
 
 from flagmega.abi.formats.q4_0.planar_layout import is_planar_q4_weight_candidate, planar_q4_0_weight_layout
-from flagmega.abi.platforms.ascend.geometry import ascend_planar_q4_parameters
 from flagmega.abi.programs.prefill_projection import hc8_affine_projection
 from flagmega.codegen.block_scaled_precision import block_scaled_precision_supports_target
 from flagmega.codegen.triton.candidates.core import (
@@ -15,6 +14,7 @@ from flagmega.codegen.triton.candidates.core import (
     _default_proposal,
     _proposal,
 )
+from flagmega.dialects.hardware.ascend.c220.ops.geometry import ascend_planar_q4_parameters
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, Node, TupleType, VectorType
 from flagmega.ir.formats.block_scaled import (

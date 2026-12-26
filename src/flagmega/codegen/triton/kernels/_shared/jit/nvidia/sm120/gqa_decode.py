@@ -9,14 +9,6 @@ import triton.language as tl
 from triton.experimental.tle import language as tle
 from triton.language.extra.cuda import libdevice
 
-from flagmega.abi.platforms.nvidia.gqa_decode_config import (
-    DEFAULT_DECODE_PARAMETERS,
-    MultiRowDecodeConfig,
-    multirow_config,
-)
-from flagmega.abi.platforms.nvidia.gqa_decode_config import (
-    MULTIROW_CONFIGS as _MULTIROW_CONFIGS,
-)
 from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.gqa_single_row import (
     _current_key_offset as _current_key_offset,
 )
@@ -33,6 +25,14 @@ from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.gqa_single_row imp
 )
 from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.gqa_single_row import (
     flagmega_main_gqa_qk_norm_rope_kv_cache as flagmega_main_gqa_qk_norm_rope_kv_cache,
+)
+from flagmega.codegen.triton.layout.platforms.nvidia.sm120.gqa_decode_config import (
+    DEFAULT_DECODE_PARAMETERS,
+    MultiRowDecodeConfig,
+    multirow_config,
+)
+from flagmega.codegen.triton.layout.platforms.nvidia.sm120.gqa_decode_config import (
+    MULTIROW_CONFIGS as _MULTIROW_CONFIGS,
 )
 
 MULTIROW_DEFAULT_CONFIGS = _MULTIROW_CONFIGS

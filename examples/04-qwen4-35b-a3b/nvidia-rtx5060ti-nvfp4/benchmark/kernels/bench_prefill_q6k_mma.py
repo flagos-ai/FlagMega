@@ -20,7 +20,7 @@ import triton
 
 from flagmega import ir
 from flagmega.ir.formats.quantized import decode_native_rows
-from flagmega.ir.ops.nn.quantized.pack_q6_k_weight import PackQ6KWeight
+from flagmega.ir.ops.tensors.transform_weight_storage import TransformWeightStorage
 from flagmega.runtime import load
 
 TARGET = "nvidia-sm120"
@@ -76,7 +76,7 @@ def build_projection(directory, name, n, k, paired):
 
 def validate_projection(runtime, n, k, paired, generator):
     weights = torch.randn((n, k), generator=generator, device="cuda", dtype=torch.bfloat16) / math.sqrt(k)
-    packed = PackQ6KWeight.evaluate(SimpleNamespace(attrs={}), (weights,), SimpleNamespace(torch=torch))
+    packed = TransformWeightStorage.evaluate(SimpleNamespace(attrs={"transform": "q6_k"}), (weights,), SimpleNamespace(torch=torch))
     decoded = decode_native_rows(packed, "Q6_K")
     scale = torch.ones((n, k // 256), device="cuda")
     measurements = {}

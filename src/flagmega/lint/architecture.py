@@ -139,7 +139,7 @@ def check_abi_core_purity(sources: Iterable[PythonSource]) -> Iterator[Finding]:
         rf"(?<![a-z0-9])(?:({hardware})(?![a-z0-9])|(qwen|llama|glm|deepseek|dflash|dreamwaq|g32_))", re.I,
     )
     for source in sources:
-        if source.path.parts[0] not in {"abi", "ir", "contracts", "passes", "stages.py"}:
+        if source.path.parts[0] not in {"abi", "io", "ir", "contracts", "passes", "stages.py"}:
             continue
         for line, text in _purity_terms(source):
             terms = {match.group().lower() for match in vocabulary.finditer(text)}
@@ -150,10 +150,17 @@ def check_abi_core_purity(sources: Iterable[PythonSource]) -> Iterator[Finding]:
 def _purity_terms(source: PythonSource) -> Iterator[tuple[int, str]]:
     yield 1, source.path.as_posix()
     docstrings = set()
+    storage_defaults = set()
     for node in ast.walk(source.tree):
         if isinstance(node, (ast.Module, ast.ClassDef, *_FUNCTIONS)) and ast.get_docstring(node) is not None:
             docstrings.add(node.body[0].value)
-        if node in docstrings:
+        if source.path.parts[0] == "io" and isinstance(node, _FUNCTIONS) and node.name == "load_tensor":
+            # The host default is part of the checkpoint storage API.
+            storage_defaults.update(
+                value for arg, value in zip(node.args.kwonlyargs, node.args.kw_defaults, strict=True)
+                if arg.arg == "device" and isinstance(value, ast.Constant) and value.value == "cpu"
+            )
+        if node in docstrings or node in storage_defaults:
             continue
         if isinstance(node, ast.alias):
             yield node.lineno, f"{node.name} {node.asname or ''}"

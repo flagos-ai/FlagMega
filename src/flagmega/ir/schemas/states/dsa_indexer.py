@@ -1,6 +1,6 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Persistent cache for GLM DSA indexer keys and gate scores."""
+"""Persistent cache for sparse attention indexer keys and gate scores."""
 
 from __future__ import annotations
 

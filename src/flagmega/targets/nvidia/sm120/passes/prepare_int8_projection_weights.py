@@ -71,7 +71,9 @@ class _ConstantWeightPacks:
                 self.packs[key] = packed, consumer.id
             return packed
         name = consumer.id + f".packed_weight_{len(self.packs)}"
-        packed = make_node("math.pack_int8_projection_weight", name, (weight, scale), {}, {})
+        packed = make_node(
+            "tensors.transform_weight_storage", name, (weight, scale), {"transform": "int8_projection"}, {},
+        )
         self.insert[consumer.id].append(packed)
         self.packs[key] = packed, consumer.id
         return packed

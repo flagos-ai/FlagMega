@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from math import prod
 
 from flagmega.abi.package.vectorization import elementwise_work_size
-from flagmega.abi.programs import g32_decode
 from flagmega.ir import (
     DistributedType,
     DType,
@@ -36,10 +35,11 @@ COREX_ELEMENTWISE_IR_OPS = frozenset({
 
 
 def corex_g32_diagnostic(context):
+    contract = context.module.metadata.get("numerical_contract")
     return (getattr(context.target, "name", None) in ("iluvatar-bi-v150", "iluvatar-mr100")
             and getattr(context.target, "single_cta_diagnostic", False)
             and context.codegen_backend in (None, "triton")
-            and context.module.metadata.get("numerical_contract") == g32_decode.REFERENCE
+            and isinstance(contract, str) and contract.endswith("-gguf-w4a16-g32")
             and len(context.module.metadata.get("imported_layer_indices", ())) == 40)
 
 

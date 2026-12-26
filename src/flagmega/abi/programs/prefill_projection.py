@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Launch geometry for SM120 prefill, including codegen refresh."""
+"""Launch geometry for prefill, including codegen refresh."""
 
 from flagmega.ir import ceil_div
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
@@ -166,7 +166,7 @@ def pooled_verify_rank_launches(strip, geometry):
     )
 
 
-def sm120_wy_subchunks(parent, parameters):
+def wy_subchunks(parent, parameters):
     """Enumerate ordered WY launches and the rows each may access."""
     from flagmega.ir.types.dim_expr import Dimension, dim_clamp, dim_max
 

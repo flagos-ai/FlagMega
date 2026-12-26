@@ -59,7 +59,7 @@ def is_runtime_pool_space(space) -> bool:
 # Per-block pool stride padding on AMD. With a stride that is a multiple of
 # 4 KiB every block's private frame starts at the same offset within a 4 KiB
 # page, so the blocks of a persistent megakernel hit the same DRAM channels at
-# once (partition camping). Qwen3.8-27B IQ4 on a W7900 (192 blocks, 12,288-byte
+# once (partition camping). One measured decode configuration (192 blocks, 12,288-byte
 # frames) decoded 2.4% slower than with 12,544-byte frames. The padding keeps
 # the 256-byte frame alignment.
 AMD_BLOCK_SCOPE_STRIDE_PAD_BYTES = 256

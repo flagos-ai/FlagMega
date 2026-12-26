@@ -4,16 +4,16 @@
 
 from functools import cache
 
-from flagmega.abi.programs.contracts import ascend_program_options
+from flagmega.abi.programs.contracts import vector_core_program_options
 from flagmega.ir import DistributedType, local_tensor_type
 
-_ASCEND_SIBLING_KERNELS = {
+_INDEPENDENT_VECTOR_CORE_KERNELS = {
     ("norm_stats", "local"), ("norm_apply", "local"), ("rms_norm", "local"), ("dense_matmul", "warp_gemv"),
 }
-_ASCEND_SIBLING_OPERAND_BYTES = 48 * 1024
+_SIBLING_OPERAND_LIMIT_BYTES = 48 * 1024
 
 
-def _ascend_sibling_accesses(module, node, function):
+def _vector_core_accesses(module, node, function):
     from flagmega.ir import TensorType, kernel_dispatch_for_call
     from flagmega.ir.ops.core import tensor_nbytes
 
@@ -21,7 +21,7 @@ def _ascend_sibling_accesses(module, node, function):
     if dispatch is None or dispatch.microkernel is None:
         return None
     kernel = dispatch.microkernel
-    if ((kernel.family, kernel.variant) not in _ASCEND_SIBLING_KERNELS
+    if ((kernel.family, kernel.variant) not in _INDEPENDENT_VECTOR_CORE_KERNELS
             or dispatch.effect_kind != "pure" or not node.effect.is_pure
             or dispatch.workspaces or dispatch.shared_workspace_buffers
             or dispatch.inplace_alias_candidates is None
@@ -79,19 +79,19 @@ def _ascend_sibling_accesses(module, node, function):
         tasks, tail = divmod(result.shape[-1].fixed_value, parameters["tile_n"])
         if not tasks or tail:
             return None
-    options = ascend_program_options("ascend", ({"parameters": parameters},))
+    options = vector_core_program_options("ascend", ({"parameters": parameters},))
     return set().union(*reads), set().union(*writes), size, tasks, options
 
-def ascend_sibling_tasks(module, calls, function):
+def independent_vector_core_tasks(module, calls, function):
     """Prove the two calls have independent storage and matching launch options."""
     if len(calls) != 2:
         return None
-    a, b = (_ascend_sibling_accesses(module, module.node_map[call], function) for call in calls)
+    a, b = (_vector_core_accesses(module, module.node_map[call], function) for call in calls)
     if a is None or b is None:
         return None
     reads_a, writes_a, bytes_a, tasks_a, options_a = a
     reads_b, writes_b, bytes_b, tasks_b, options_b = b
-    if (bytes_a + bytes_b > _ASCEND_SIBLING_OPERAND_BYTES or options_a != options_b
+    if (bytes_a + bytes_b > _SIBLING_OPERAND_LIMIT_BYTES or options_a != options_b
             or writes_a & (reads_b | writes_b) or writes_b & reads_a):
         return None
     return tasks_a, tasks_b

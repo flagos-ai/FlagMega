@@ -10,7 +10,7 @@ from flagmega.ir.core.model import tensor_type
 
 LEGACY_VERIFY_TOKENS = 8
 MAX_SMALL_T = 16
-DFLASH_TAP_WINDOW = 2048
+MAX_SPECULATIVE_TAP_WINDOW = 2048
 
 GDN_TRACE_LAYOUT = {
     "gdn_conv_qkv": ((30, 8, 8192), "float32"),

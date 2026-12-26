@@ -1,0 +1,33 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "spacemit-k3"
+vendor = "spacemit"
+arch = "k3"
+execution_model = "simd"
+default_backend = "cpp"
+supported_backends = ["cpp"]
+reference_device = "Key Stone K3 A100 cluster"
+sources = ["https://github.com/spacemit-com/docs-chip/blob/main/en/key_stone/k3/k3_docs/root_overview.md", "https://www.aipaipai.wiki/spacemit/K3/user-manual/09_memory_storage"]
+features = ["rvv", "matrix_int8"]
+quant_encodings = ["q4_0", "q8_0", "int4_gs32"]
+
+[compute]
+name = "rvv_core"
+count = 8
+vector_width_bits = 1024
+warp_or_lane_width = 32
+max_threads_per_block = 1
+# Published aggregate AI throughput has no stated precision.
+peak_tops = 60.0
+# No per-dtype throughput figure is available from the cited sources.
+
+[[memory]]
+name = "ddr"
+capacity_bytes = 34359738368
+bandwidth_gbps = 51.2
+alignment_bytes = 128
+
+[[memory]]
+name = "sram"
+capacity_bytes = 524288
+alignment_bytes = 16
+supports_async_dma = false

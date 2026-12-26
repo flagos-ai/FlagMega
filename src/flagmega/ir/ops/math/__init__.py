@@ -7,7 +7,6 @@ from flagmega.ir.ops.math.div import Div
 from flagmega.ir.ops.math.exp import Exp
 from flagmega.ir.ops.math.matmul import MatMul
 from flagmega.ir.ops.math.mul import Mul
-from flagmega.ir.ops.math.pack_int8_projection_weight import PackInt8ProjectionWeight
 from flagmega.ir.ops.math.packed_block_scaled_matmul import PackedBlockScaledMatMul
 from flagmega.ir.ops.math.packed_dense_matmul import PackedDenseMatMul
 from flagmega.ir.ops.math.reduce_sum import ReduceSum
@@ -27,7 +26,6 @@ __all__ = [
     "BlockScaledMatMul",
     "MatMul",
     "Mul",
-    "PackInt8ProjectionWeight",
     "PackedBlockScaledMatMul",
     "PackedDenseMatMul",
     "Silu",

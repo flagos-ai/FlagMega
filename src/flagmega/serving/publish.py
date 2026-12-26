@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 from flagmega._version import __version__
-from flagmega.abi.programs import g32_decode
 from flagmega.artifacts.reader import read_artifact_manifest
 from flagmega.artifacts.serve_package import SERVE_ARTIFACT_SCHEMA, ServeExportResult, verify_serve_artifact
 from flagmega.errors import ArtifactError
@@ -251,7 +250,8 @@ def _check_quantization(manifest: Mapping[str, Any], requested: str) -> None:
         declared = metadata.get("quantization")
         if declared is not None and (not isinstance(declared, str) or normalize_token(declared) != requested):
             raise ArtifactError(f"Artifact quantization {declared!r} does not match --quantization {requested!r}.")
-        contracts = (g32_decode.REFERENCE, g32_decode.BF16_ROUTED, g32_decode.FP32_ROUTED)
+        reference = "qwen4-gguf-w4a16-g32"
+        contracts = (reference, reference + "+bf16-routed-moe", reference + "+fp32-routed-moe")
         if metadata.get("numerical_contract") in contracts and requested != "w4a16":
             raise ArtifactError(f"G32 W4A16 weights do not match --quantization {requested!r}.")
 

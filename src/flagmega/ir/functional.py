@@ -14,6 +14,28 @@ from flagmega.ir.ops.core import construction_scope, definitions, register_op_li
 Metadata = Mapping[str, Any] | None
 
 
+# Keep executable Python checkpoints with the older constructors readable.
+_STORAGE_TRANSFORMS = {
+    ("nn", "pack_int8_weight"): "int8",
+    ("nn", "pack_nvfp4_weight"): "nvfp4",
+    ("nn", "pack_q4_0x8_weight"): "q4_0x8",
+    ("nn", "pack_q6_k_weight"): "q6_k",
+    ("nn", "requantize_block_scaled_fp8"): "fp8_pow2",
+    ("math", "pack_int8_projection_weight"): "int8_projection",
+    ("tensors", "swap_nibbles"): "swap_nibbles",
+    ("tensors", "unswizzle_block_scale"): "unswizzle_block_scale",
+    ("tensors", "encode_u8_as_f16"): "u8_as_f16",
+}
+
+
+def _storage_transform_constructor(transform):
+    def construct(*operands, name=None, metadata=None, **options):
+        return F.tensors.transform_weight_storage(
+            *operands, transform=transform, options=options, name=name, metadata=metadata,
+        )
+    return construct
+
+
 class _FunctionalNamespace(type):
     def __getattr__(owner, name):
         definitions()
@@ -21,6 +43,9 @@ class _FunctionalNamespace(type):
             value = vars(owner)[name]
             return value.__get__(None, owner) if isinstance(value, staticmethod) else value
         except KeyError:
+            transform = _STORAGE_TRANSFORMS.get((owner.__name__.removeprefix("_"), name))
+            if transform is not None:
+                return _storage_transform_constructor(transform)
             raise AttributeError(name) from None
 
 

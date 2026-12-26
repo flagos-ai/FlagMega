@@ -212,10 +212,10 @@ class NvidiaSm120Target(PyFttTarget):
             if wide_prefill:
                 module = narrow_prefill_mixed(module)
         if self.symbolic_prefill and not self.transactional_verify and "dflash_tap_layers" in module.metadata:
-            from flagmega.ir.schemas.states.speculative_verify import DFLASH_TAP_WINDOW
+            from flagmega.ir.schemas.states.speculative_verify import MAX_SPECULATIVE_TAP_WINDOW
             from flagmega.passes.graph.residual.rewrite_prefill_streams import bound_prefill_taps
 
-            module = bound_prefill_taps(module, DFLASH_TAP_WINDOW)
+            module = bound_prefill_taps(module, MAX_SPECULATIVE_TAP_WINDOW)
         return module
 
     def register_pre_vectorize_passes(self, registry) -> None:

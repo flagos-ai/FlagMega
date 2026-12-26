@@ -17,6 +17,7 @@ from flagmega.ir.ops.nn.attention.rms_norm_rope import RMSNormRoPE as RMSNormRoP
 from flagmega.ir.ops.nn.attention.rope import RoPE
 from flagmega.ir.ops.nn.attention.rotary_cache_table import RotaryCacheTable as RotaryCacheTable
 from flagmega.ir.ops.nn.attention.rotary_embedding import RotaryEmbedding
+from flagmega.ir.ops.nn.attention.sparse_index_select import SparseIndexSelect
 from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache import (
     UpdatePagedAttentionKVCache,
 )
@@ -34,6 +35,9 @@ from flagmega.ir.ops.nn.moe import fp32_router_logits as fp32_router_logits
 from flagmega.ir.ops.nn.moe import routed_experts as routed_experts
 from flagmega.ir.ops.nn.moe import sparse_experts_common as sparse_experts_common
 from flagmega.ir.ops.nn.moe.group_routes import GroupRoutes as GroupRoutes
+from flagmega.ir.ops.nn.moe.grouped_matmul import GroupedMatmul
+from flagmega.ir.ops.nn.moe.moe_combine import MoeCombine
+from flagmega.ir.ops.nn.moe.moe_route import MoeRoute
 from flagmega.ir.ops.nn.moe.native_routed_experts import RoutedExperts
 from flagmega.ir.ops.nn.moe.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
 from flagmega.ir.ops.nn.moe.quantized_moe_decode import (
@@ -61,13 +65,8 @@ from flagmega.ir.ops.nn.norm.rms_norm import RMSNorm
 from flagmega.ir.ops.nn.norm.vectorized_rms_norm import VectorizedRMSNorm
 from flagmega.ir.ops.nn.quantized.gated_block_scaled_matmul import GatedBlockScaledMatMul
 from flagmega.ir.ops.nn.quantized.matmul_glu import MatMulGlu
-from flagmega.ir.ops.nn.quantized.pack_int8_weight import PackInt8Weight
-from flagmega.ir.ops.nn.quantized.pack_nvfp4_weight import PackNvfp4Weight
-from flagmega.ir.ops.nn.quantized.pack_q4_0x8_weight import PackQ40X8Weight
-from flagmega.ir.ops.nn.quantized.pack_q6_k_weight import PackQ6KWeight
 from flagmega.ir.ops.nn.quantized.packed_matmul_glu import PackedMatMulGlu
 from flagmega.ir.ops.nn.quantized.partitioned_block_scaled_linear import PartitionedBlockScaledLinear
-from flagmega.ir.ops.nn.quantized.requantize_block_scaled_fp8 import RequantizeBlockScaledFP8
 from flagmega.ir.ops.nn.quantized.swiglu_block_scaled_matmul import SwigluBlockScaledMatMul
 from flagmega.ir.ops.nn.recurrent import gdn_attrs as gdn_attrs
 from flagmega.ir.ops.nn.recurrent.delta_rule_block_update import DeltaRuleBlockUpdate
@@ -241,16 +240,10 @@ from .quantized import (
     matmul_glu as matmul_glu,
 )
 from .quantized import (
-    pack_q4_0x8_weight as pack_q4_0x8_weight,
-)
-from .quantized import (
     packed_matmul_glu as packed_matmul_glu,
 )
 from .quantized import (
     partitioned_block_scaled_linear as partitioned_block_scaled_linear,
-)
-from .quantized import (
-    requantize_block_scaled_fp8 as requantize_block_scaled_fp8,
 )
 from .quantized import (
     swiglu_block_scaled_matmul as swiglu_block_scaled_matmul,
@@ -329,6 +322,7 @@ from .sampling import (
 )
 
 __all__ = [
+    "SparseIndexSelect", "GroupedMatmul", "MoeCombine", "MoeRoute",
     "PleGroupedGate",
     "PleGatedNorm",
     "DeltaRuleGates",
@@ -339,11 +333,6 @@ __all__ = [
     "Elu", "Softmax", "KdaConvolution", "KdaRecurrentCore", "KdaGatedRecurrentCore", "KdaGatedStep", "StagedRouting",
     "MhcPre", "MhcPost", "GatedBlockScaledMatMul", "HyperInject", "GatedResidualInject", "SwigluBlockScaledMatMul",
     "MlaProjection", "KdaInputProjection", "PartitionedLinear", "PartitionedBlockScaledLinear",
-    "PackInt8Weight",
-    "PackNvfp4Weight",
-    "PackQ40X8Weight",
-    "PackQ6KWeight",
-    "RequantizeBlockScaledFP8",
     "Embedding", "InterleavedProjection",
     "DenseMatMulGlu",
     "DsaIndexer",

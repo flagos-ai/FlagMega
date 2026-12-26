@@ -179,7 +179,7 @@ def test_ascend_planar_q4_constant_recipe(tmp_path, capsys, n, k, outlined):
         "builtin.weight", "distributed.sharded_view", "tensors.reshape", "tensors.slice", "tensors.concat",
     }
     if layout == "tiled_transposed_f16_codes":
-        expected_ops.update(("tensors.permute", "tensors.encode_u8_as_f16", "tensors.bitcast"))
+        expected_ops.update(("tensors.permute", "tensors.transform_weight_storage", "tensors.bitcast"))
     elif layout == "tiled_transposed":
         expected_ops.add("tensors.permute")
     if outlined:

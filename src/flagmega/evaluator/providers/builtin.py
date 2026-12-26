@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from flagmega.ir.ops.builtin.parameter_bank import ParameterBankValue
+from flagmega.ir.ops.core import get_definition
 from flagmega.ir.types import VectorType
 from flagmega.ir.types.distributed_inference import tensor_of
 
@@ -67,7 +68,38 @@ def evaluate_weight(cls, node, arguments, context):
     return value
 
 
+def evaluate_fused_region(cls, node, arguments, context):
+    body = node.attrs["region"]
+    from flagmega.evaluator.core.context import EvaluationContext
+
+    context = EvaluationContext(
+        body.module, torch=context.torch, inputs=context.inputs, weights=context.weights,
+        constant_assets=context.constant_assets, retain_values=False,
+    )
+    nodes = body.module.node_map
+    local = dict(zip(body.region.parameters, arguments, strict=True))
+    for parameter, value in local.items():
+        context.validate_value(nodes[parameter], value)
+
+    def value_at(identity):
+        if identity not in local:
+            child = nodes[identity]
+            operands = tuple(value_at(key) for key in child.inputs)
+            with context.call_scope(child, operands, value_at):
+                value = get_definition(child.op).evaluate(child, operands, context)
+            context.validate_value(child, value)
+            local[identity] = value
+        return local[identity]
+
+    try:
+        outputs = tuple(value_at(identity) for identity in body.region.outputs)
+        return outputs[0] if len(outputs) == 1 else outputs
+    finally:
+        value_at = None
+
+
 HANDLERS = {
+    "builtin.fused_region": evaluate_fused_region,
     "builtin.const_asset": evaluate_const_asset,
     "builtin.get_item": evaluate_get_item,
     "builtin.none": evaluate_none_value,

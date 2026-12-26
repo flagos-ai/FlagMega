@@ -1,0 +1,32 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "ascend-910"
+vendor = "ascend"
+arch = "c220"
+execution_model = "npu_tile"
+default_backend = "triton"
+supported_backends = ["triton"]
+reference_device = "Ascend 910B 24 AIC"
+sources = ["src/flagmega/targets/core/topology.py", "https://www.samsungpop.com/common.do?cmd=down&contentType=application%2Fpdf&fileName=1010%2F2025022715464241K_02_01.pdf&inlineYn=Y&saveKey=research.pdf#page=32"]
+features = ["async_dma", "bf16_mma"]
+quant_encodings = ["q4_0", "q8_0", "block_fp8"]
+
+[compute]
+name = "aic"
+count = 24
+warp_or_lane_width = 1
+max_threads_per_block = 1
+
+[compute.peak_tflops]
+fp16 = 320
+
+[[memory]]
+name = "hbm"
+capacity_bytes = 68719476736
+bandwidth_gbps = 1638.4
+alignment_bytes = 128
+
+[[memory]]
+name = "ub"
+capacity_bytes = 196608
+alignment_bytes = 16
+supports_async_dma = true

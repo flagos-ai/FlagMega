@@ -653,7 +653,7 @@ class GgufStorage:
         if sidecar is not None:
             reader = self._read_shard(sidecar)
             if [tensor.name for tensor in reader.tensors] != ["per_layer_token_embd.weight"]:
-                raise ImporterError(f"Qwen4 PLE sidecar must contain only the token embedding table: {sidecar}.")
+                raise ImporterError(f"GGUF PLE sidecar must contain only the token embedding table: {sidecar}.")
             self._readers[sidecar] = reader
             add(sidecar, reader)
         self._digest_sources = frozenset(file.resolve() for file in self._readers)
@@ -690,7 +690,7 @@ class GgufStorage:
         """Allow a typed checkpoint to add aliases and views of storage."""
 
     def _ple_sidecar(self, architecture: str, stem: str) -> Path | None:
-        if (architecture == "qwen4exp" and self._metadata("qwen4exp.ple.layers")
+        if (architecture and self._metadata(f"{architecture}.ple.layers")
                 and "per_layer_token_embd.weight" not in self._raw):
             return self._find_ple_sidecar(stem)
         return None
@@ -923,19 +923,19 @@ class GgufStorage:
     def _build_config(self) -> dict[str, Any]:
         architecture = self._metadata("general.architecture", "")
         gguf = {"architecture": architecture, "path": self.path.name}
-        if architecture != "qwen4exp" or not self._metadata("qwen4exp.ple.layers"):
+        if not architecture or not self._metadata(f"{architecture}.ple.layers"):
             return {"gguf": gguf}
 
         # Older Python IR checkpoints only retain PLE layer IDs. Read the
         # original table geometry from GGUF without a model importer.
         def field(name, default=None):
-            return self._metadata(f"qwen4exp.{name}", default)
+            return self._metadata(f"{architecture}.{name}", default)
 
         ngram = field("ple.ngram_size", 2)
         per_ngram = field("ple.heads_per_ngram", 1)
         row_width = field("embedding_length_per_layer_input", 1)
         if any(type(value) is not int or value <= 0 for value in (ngram, per_ngram, row_width)) or ngram < 2:
-            raise ImporterError("Qwen4 GGUF PLE n-gram dimensions must be positive.")
+            raise ImporterError("GGUF PLE n-gram dimensions must be positive.")
         heads = (ngram - 1) * per_ngram
         return {
             "vocab_size": self.raw_tensor_meta("token_embd.weight").shape[0],
