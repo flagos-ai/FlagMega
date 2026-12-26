@@ -1,24 +1,14 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("qkv_parallel_linear_packed_fused_gemv") == "qkv_parallel_linear_packed_fused_gemv" %}
 // flagmega-kernel: qkv_parallel_linear/packed_fused_gemv platform=generic
 {# Fused Q/K/V projection: one GEMV per output over a shared source vector and
-   one packed weight tensor.
-
-   The weight address arithmetic is spelled out here rather than taken from a
-   `weight_offset` field, exactly as in the Triton template, because the packed
-   layout is the kernel's own contract: a K group stores N rows of `k_lane`
-   contiguous elements, and `weight_group_start` selects which of Q/K/V a row
-   belongs to. The Triton form walks that physical order to avoid a
-   shared-memory transpose into logical (N, K); the scalar form here has no
-   such constraint but keeps the same formula so both backends address
-   identical bytes.
-
-   One thread per N element, reducing its own K axis -- see the note in
-   dense_matmul/_function.cpp.jinja. #}
-{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+   one packed weight tensor. #}
+#include <ftt/kernels/staged_matmul.h>
+#include <ftt/kernels/matmul_partition.h>
 {% if render_calls is defined %}
-{% for call in render_calls %}
-{% if call.family == "qkv_parallel_linear" and call.variant == "packed_fused_gemv" %}
+{% for call in render_calls if call.family == "qkv_parallel_linear" and call.variant == "packed_fused_gemv" %}
 {% if call.cpp_fused_sme | default(false) %}
-{% include "kernels/matmul/qkv_parallel_linear/_fused_sme.cpp.jinja" %}
+{% with cpp_section = "qkv_parallel_linear_fused_sme" %}{% include "kernels/matmul/qkv_parallel_linear/_fused_sme.cpp.jinja" %}{% endwith %}
 {% else %}
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {{ entry.mesh_coordinates() }}
@@ -35,46 +25,13 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {# Chunked payload walk when the layout's own strides prove a whole
    `n_lane x k_lane` tile is contiguous, i.e. the N-group stride is exactly
    `n_lane * k_lane`. Then `chunk` consecutive payload slots are `chunk`
-   consecutive addresses and the weight read is one 16-byte transaction.
-
-   Unlike the dense families this is decided from the explicit strides rather
-   than from an offset expression, because this kernel builds its address
-   inline from `weight_{owner,k_group,n_group}_stride`. Same three-way
-   constraint as dense_matmul_glu: width (one wide load), depth (`kg` groups in
-   flight) and residency (`k_lane / chunk` threads per N) must all hold -- see
-   that template's note for the measurements where dropping any one lost. #}
-{# Disabled: measured a loss on this kernel, unlike the dense families.
-   Tiling the Q/K/V outputs cost 20.30 vs 20.04 ms/token end to end (and 20.74
-   when only K/V qualified under a tighter residency bound). The fused kernel
-   writes three outputs from one K loop, so a chunk of 8 raises its live
-   register count three times over while the scalar walk here is already
-   8x oversubscribed on slots -- residency was never this kernel's constraint.
-   The machinery is kept because it is the same contract the dense families
-   use; flip this to re-measure if the kernel's shape changes. #}
+   consecutive addresses and the weight read is one 16-byte transaction. #}
+{# Disabled: measured a loss on this kernel, unlike the dense families. #}
 {% set tiled = qkv_tiled and call.k_lane >= chunk and call.k_lane % chunk == 0
        and call.weight_n_group_stride == call.n_lane * call.k_lane
        and (output.local_n_capacity * call.k_lane) % chunk == 0
        and output.local_n_capacity * call.k_lane < block_threads * chunk %}
-{# Give each thread an adjacent K *pair* and reduce it with one packed dot.
-
-   The scalar walk advances `qkv_payload` by one thread per step, so a thread's
-   consecutive K elements are `k_lane` apart -- strided, never adjacent -- and
-   the packed dot needs two neighbours. That is why this site alone still
-   emits `to_float(weight) * to_float(source)` per element while every other
-   GEMV family uses `dot2_step`, and it is why it measures lowest: 405 GB/s,
-   49.5% of peak.
-
-   Pairing halves the work items, so it is only legal where the walk can
-   afford it. Here `N * k_lane / 2` is exactly `block_threads`, i.e. one item
-   per thread and residency unchanged at 100%; at a pair of 4 it would drop to
-   50%, which is the residency cliff the notes in dense_matmul_glu record. The
-   guard below demands the halved item count still fill the block.
-
-   Both operands are adjacent in memory: the packed address ends in
-   `(n % n_lane) * k_lane + k % k_lane`, so `k` and `k+1` are consecutive
-   weight addresses within a lane run, and the activation is contiguous in K.
-   An off-device oracle confirms the paired walk multiplies the identical
-   (weight, source) multiset for all 128 outputs with every pair adjacent. #}
+{# Give each thread an adjacent K *pair* and reduce it with one packed dot. #}
 {% set pair = 2 %}
 {% set paired = qkv_pair and (not tiled)
        and call.k_lane % pair == 0
@@ -86,27 +43,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% set step = chunk if tiled else 1 %}
 {% set coop = (call.k_lane // chunk) if tiled else call.k_lane %}
 {# One thread's payload items all land on the same `k_in_lane`, so they read a
-   byte-identical activation element and differ only in N.
-
-   `qkv_payload` advances by `ftt_threads`, which is a whole multiple of
-   `k_lane`, so every item a thread owns has the same `payload % k_lane`. The
-   scalar walk below re-issues that activation load once per item per K group;
-   hoisting it to the N tile's outer level loads it once and reuses it across
-   every item. This is the same fix that took GLU from 10.38 to 10.22 ms/token
-   (see the note in dense_matmul_glu/_function.cpp.jinja), applied to the site
-   that needs it most: QKV runs at 405 GB/s, 49.5% of peak, the lowest of any
-   GEMV site, and every one of its loads counts toward that.
-
-   Not to be confused with the N-direction *weight* tile above (`qkv_tiled`),
-   which was measured twice as a loss -- 9.391 against 9.245 -- because a
-   chunk of 8 triples the live registers of a kernel that writes three fused
-   outputs. This changes no load width and adds no live run, so that objection
-   does not apply: the emitted count per thread per output per layer drops from
-   `items * groups * 2` to `groups * (items + 1)`, i.e. 512 -> 288 at N=512.
-
-   The index algebra is unchanged -- the same `(payload)` base is computed per
-   item and the same `(weight, source)` pair is multiplied -- so the oracle in
-   the round notes reports an identical multiset for all 512 outputs. #}
+   byte-identical activation element and differ only in N. #}
 {% set qkv_items = ((output.local_n_capacity * call.k_lane) // block_threads)
        if ((output.local_n_capacity * call.k_lane) % block_threads == 0)
        else 1 %}
@@ -151,7 +88,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
        and call.weight_n_group_stride == call.n_lane * call.k_lane
        and (warps * (512 + sme_pad) * 2 * sme_slots) <= 114688 %}
 {% if qkv_sme %}
-{% include "kernels/matmul/qkv_parallel_linear/_accumulate_packed_groups.cpp.jinja" %}
+{% with cpp_section = "qkv_parallel_linear_accumulate_packed_groups" %}{% include "kernels/matmul/qkv_parallel_linear/_fused_sme.cpp.jinja" %}{% endwith %}
         ftt_result[{{ output.result_offset | cppexpr }}] =
             ftt::store_as(ftt_result, qkv_accumulator);
     }
@@ -159,43 +96,154 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
    from the shared partials before any warp stages the next output there. #}
     ftt::arch::cta_sync();
         }
-{% elif paired %}
-{% set qkv_pair_batch = 4 %}
-{% set qkv_pair_batched = platform | default("") == "cpu"
-       and (block_threads * pair) % call.k_lane == 0
-       and qkv_pair_batch * kg <= 32 %}
-{% if qkv_pair_batched %}
-{# Fold the paired walk into one rendezvous per V outputs, as the dense
-   scalar tail does: each v keeps the paired partial and fold order, one
-   `lane_group_reduce_sum_v` exchanges all V sums with the same member
-   order, and `ftt_threads * pair` is a multiple of `k_lane`, so every
-   item a thread owns shares one `k_in_lane` and the group's items at one
-   step all belong to the same output -- validity and `output.active` are
-   uniform across the group, so the padded tail steps converge. #}
-        const ftt::dim_t qkv_k_in_lane =
-            (ftt_thread * {{ pair }}LL) % {{ call.k_lane }}LL;
-{% include "kernels/matmul/qkv_parallel_linear/_store_qkv_outputs.cpp.jinja" %}
-        }
 {% else %}
-{% include "kernels/matmul/qkv_parallel_linear/_reduce_qkv_outputs.cpp.jinja" %}
+{% set step = pair if paired else step %}
+{% set coop = coop // pair if paired else coop %}
+{% set batch = 4 %}
+{% set batched = platform | default("") == "cpu" and not tiled
+       and (block_threads * step) % call.k_lane == 0 and batch * kg <= 32 and (paired or coop > 1) %}
+        const auto active = [&](ftt::dim_t qkv_local_n_offsets) { return {{ output.active | cppexpr }}; };
+        const auto weight_offset = [&](ftt::dim_t row, ftt::dim_t k) {
+            return shard_index * {{ call.weight_owner_stride }}LL
+                + (k / {{ call.k_lane }}LL) * {{ call.weight_k_group_stride }}LL
+                + ({{ output.weight_group_start }}LL + row / {{ call.n_lane }}LL) * {{ call.weight_n_group_stride }}LL
+                + (row % {{ call.n_lane }}LL) * {{ call.k_lane }}LL + k % {{ call.k_lane }}LL;
+        };
+        const auto store = [&](ftt::dim_t qkv_local_n_offsets, float sum) {
+            ftt_result[{{ output.result_offset | cppexpr }}] = ftt::store_as(ftt_result, sum);
+        };
+{% if not paired and hoist %}
+        ftt::kernels::hoisted_projection<{{ call.k_lane }}, {{ qkv_items }}, {{ kg }}>(
+            ftt_thread, ftt_threads, {{ output.local_n_capacity * call.k_lane }}LL, {{ groups }}LL, active,
+            [&](ftt::dim_t qkv_local_k_offsets) { return ftt::to_float(ftt_source[{{ call.source_offset | cppexpr }}]); },
+            [&](ftt::dim_t row, ftt::dim_t k) { return ftt::to_float(ftt_weight[weight_offset(row, k)]); },
+{% if coop > 1 %}
+            [](float sum) { return ftt::arch::lane_group_reduce_sum<{{ coop }}>(sum); }, store);
+{% else %}
+            [](float sum) { return sum; }, store);
 {% endif %}
-{% elif hoist %}
-{% include "kernels/matmul/qkv_parallel_linear/_accumulate_qkv_tiles.cpp.jinja" %}
-        }
 {% else %}
-{% set qkv_batch = 4 %}
-{% set qkv_batched = platform | default("") == "cpu" and (not tiled)
-       and coop > 1
-       and block_threads % call.k_lane == 0
-       and qkv_batch * kg <= 32 %}
-{% include "kernels/matmul/qkv_parallel_linear/_stage_qkv_weights.cpp.jinja" %}
+{% if batched %}
+        ftt::kernels::packed_projection_batch<{{ call.k_lane }}, {{ kg }}, {{ batch }}, {{ step }}, true>(
+{% else %}
+        ftt::kernels::packed_projection<{{ call.k_lane }}, {{ step }}, {{ kg }}>(
+{% endif %}
+            ftt_thread, ftt_threads, {{ output.local_n_capacity * call.k_lane // step }}LL, {{ groups }}LL, active,
+            [&](ftt::dim_t row, ftt::dim_t qkv_local_k_offsets, float &sum) {
+{% if not paired and not call.k_predicate_redundant %}
+                if (!({{ call.source_active | cppexpr }})) return;
+{% endif %}
+                const auto *weight = ftt_weight + weight_offset(row, qkv_local_k_offsets);
+                const auto *source = ftt_source + ({{ call.source_offset | cppexpr }});
+{% if tiled %}
+                sum += ftt::dot_run(ftt::load_run<{{ chunk }}>(weight), ftt::load_run<{{ chunk }}>(source), 0.0f);
+{% elif paired %}
+                sum = ftt::pair_dot_step(ftt::load_pair(weight), ftt::load_pair(source), sum);
+{% else %}
+                sum += ftt::to_float(*weight) * ftt::to_float(*source);
+{% endif %}
+            },
+{% if batched and coop > 1 %}
+            [](float (&sums)[{{ batch }}]) { ftt::arch::lane_group_reduce_sum_v<{{ coop }}, {{ batch }}>(sums); }, store);
+{% elif batched %}
+            [](float (&)[{{ batch }}]) {}, store);
+{% elif coop > 1 %}
+            [](float sum) { return ftt::arch::lane_group_reduce_sum<{{ coop }}>(sum); }, store);
+{% else %}
+            [](float sum) { return sum; }, store);
+{% endif %}
+{% endif %}
 {% endif %}
     }
 {% endfor %}
 }
 
-
-{% endif %}
 {% endif %}
 {% endfor %}
+{% endif %}
+{% elif cpp_section == "dense_matmul_glu_accumulate_gated_rows" %}
+    const ftt::dim_t dense_glu_warp = ftt_thread / {{ warp_size }}LL;
+    const ftt::dim_t dense_glu_lane = ftt_thread % {{ warp_size }}LL;
+    const bool dense_glu_active = dense_glu_warp < {{ sme_tiles }}LL;
+{# Group base and stride from the call's own address formula, not the layout
+   name: a differently interleaved layout fails the `weight_group_stride`
+   check above and never reaches here. #}
+    const ftt::dim_t dense_glu_group_stride =
+        {{ call.weight_group_stride }}LL;
+    ftt::dim_t dense_glu_shard_base = 0;
+    {
+        const ftt::dim_t dense_glu_local_n_offsets = 0LL;
+        const ftt::dim_t dense_glu_local_k_offsets = 0LL;
+        const ftt::dim_t dense_glu_global_n = {{ call.global_n | cppexpr }};
+        const ftt::dim_t dense_glu_global_k = {{ call.global_k | cppexpr }};
+        (void)dense_glu_global_k;
+        (void)dense_glu_global_n;
+        dense_glu_shard_base = {{ call.gate_weight_offset | cppexpr }};
+    }
+{% if call.cpp_shard_major_weight | default(false) %}
+{# The layout proof requires the full K axis on every owner. At group zero
+   the canonical origin is within one group, so only its N owner is moved. #}
+    dense_glu_shard_base *= {{ call.weight_layout_k_groups }}LL;
+{% endif %}
+{# This warp's tile offset inside a group, and this lane's run inside it. #}
+    const ftt::dim_t dense_glu_tile_off = dense_glu_warp * 512LL;
+{# Descriptors built once per kernel call. The base folds in the shard offset
+   and this warp's tile, so the loop varies only the K-group byte offset. #}
+    const auto dense_glu_gate_source = ftt::arch::sme_source_for(
+        &ftt_gate_weight[dense_glu_shard_base + dense_glu_tile_off], 64);
+    const auto dense_glu_up_source = ftt::arch::sme_source_for(
+        &ftt_up_weight[dense_glu_shard_base + dense_glu_tile_off], 64);
+    const ftt::dim_t dense_glu_run_off = dense_glu_lane * {{ chunk }}LL;
+    const ftt::dim_t dense_glu_elem =
+        dense_glu_tile_off + dense_glu_run_off;
+    const ftt::dim_t dense_glu_run_n = dense_glu_elem / {{ lane }}LL;
+    const ftt::dim_t dense_glu_k_in_lane = dense_glu_elem % {{ lane }}LL;
+    float dense_glu_gate_acc = 0.0f;
+    float dense_glu_up_acc = 0.0f;
+{# Walk the activation pointer by a constant K step and rotate the two
+   disjoint slot batches. Both transformations preserve the original address
+   and FP32 accumulator order. #}
+{# The base address at group 0: the call's own offset formula evaluated with
+   `local_k_offsets = k_in_lane`, which is what group 0 reduces to. #}
+    const ftt::bfloat16_t *dense_glu_act_ptr;
+    {
+        const ftt::dim_t dense_glu_local_k_offsets = dense_glu_k_in_lane;
+        dense_glu_act_ptr =
+            &ftt_source[{{ call.source_offset | cppexpr }}];
+    }
+    if (dense_glu_active) {
+{% with sme_issuer_lane="dense_glu_lane", sme_buffer="dense_glu_sme_buf", sme_warp="dense_glu_warp",
+        sme_goff="0LL", sme_groups=groups, sme_concurrency=1, sme_lane=lane,
+        sme_stride="dense_glu_group_stride", sme_act="dense_glu_act_ptr",
+        sme_run="dense_glu_run_off", sme_projections=2,
+        sme_sources=["dense_glu_gate_source", "dense_glu_up_source"],
+        sme_accumulators=["dense_glu_gate_acc", "dense_glu_up_acc"],
+        sme_group_copy=("ftt::arch::sme_copy_group_from<" + (call.weight_group_stride | string) + "LL>")
+            if call.cpp_shard_major_weight | default(false) else none %}
+{% with cpp_section = "sme_batches" %}{% include "kernels/matmul/dense_matmul/platforms/hexagon/gemv.cpp.jinja" %}{% endwith %}
+{% endwith %}
+        float dense_glu_gate_sum =
+            ftt::arch::lane_group_reduce_sum<{{ coop }}>(dense_glu_gate_acc);
+        float dense_glu_up_sum =
+            ftt::arch::lane_group_reduce_sum<{{ coop }}>(dense_glu_up_acc);
+        if (dense_glu_k_in_lane == 0) {
+            const ftt::dim_t dense_glu_local_n_offsets = dense_glu_run_n;
+            const ftt::dim_t dense_glu_global_n = {{ call.global_n | cppexpr }};
+            (void)dense_glu_global_n;
+            if ({{ call.result_active | cppexpr }}) {
+                const float dense_glu_gate =
+                    ftt::to_float(ftt::store_as(ftt_result, dense_glu_gate_sum));
+                const float dense_glu_up =
+                    ftt::to_float(ftt::store_as(ftt_result, dense_glu_up_sum));
+                float dense_glu_activated =
+                    dense_glu_gate * ftt::sigmoid(dense_glu_gate);
+{% if call.round_activation | default(true) %}
+                dense_glu_activated = ftt::to_float(
+                    ftt::store_as(ftt_result, dense_glu_activated));
+{% endif %}
+                ftt_result[{{ call.result_offset | cppexpr }}] =
+                    ftt::store_as(ftt_result,
+                                  dense_glu_activated * dense_glu_up);
+            }
+        }
 {% endif %}

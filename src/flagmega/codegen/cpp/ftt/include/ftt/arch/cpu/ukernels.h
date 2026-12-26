@@ -60,23 +60,10 @@ class PackedDot {
 
     FTT_DEVICE_INLINE void scalar_pairs(dim_t row, dim_t begin, dim_t end,
                                         float &accumulator) const {
-        for (dim_t k = begin; k < end; k += 2) {
-            float products[2];
-            int pair_count = 0;
-            for (dim_t element = k; element < k + 2 && element < end; ++element) {
-                if (!source_active_redundant_ && !source_active_(element)) {
-                    continue;
-                }
-                products[pair_count++] = cpu_bf16_mul_rno(
-                    to_float(weight_[weight_at_(row, element)]),
-                    to_float(source_[source_at_(element)]));
-            }
-            if (pair_count == 2) {
-                accumulator = cpu_bf16_dot_pair_rno(accumulator, products[0], products[1]);
-            } else if (pair_count == 1) {
-                accumulator = cpu_bf16_add_rno(accumulator, products[0]);
-            }
-        }
+        accumulator = kernels::scalar_bf16_pairs(begin, end, accumulator,
+            [&](dim_t k) { return source_active_redundant_ || source_active_(k); },
+            [&](dim_t k) { return to_float(weight_[weight_at_(row, k)]); },
+            [&](dim_t k) { return to_float(source_[source_at_(k)]); });
     }
 
     FTT_DEVICE_INLINE void scalar_group(dim_t row, unsigned active, dim_t begin, dim_t end,

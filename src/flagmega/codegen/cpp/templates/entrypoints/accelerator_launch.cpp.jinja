@@ -1,0 +1,168 @@
+{% if cpp_section | default("") == "nvidia_launch" %}
+#include <ftt/arch/nvidia/host_api.h>
+
+extern "C" int flagmega_resource_info(int *values) {
+    return ftt::arch::resource_info((const void *){{ symbol }}, values,
+        {{ launch_resource_limits.compute_capability[0] }}, {{ launch_resource_limits.compute_capability[1] }},
+        {{ warp_size }}, {{ block_threads }}, {{ launch_resource_limits.max_shared_memory_bytes }},
+        {{ launch_resource_limits.max_registers_per_sm }}, {{ grid[0] * grid[1] * grid[2] }}LL,
+        {{ "true" if distributed_entry else "false" }});
+}
+
+extern "C" int flagmega_launch{{ "_dynamic" if dimensions else "" }}(void **arguments, void *stream, void *scratch{{ ", const int64_t *runtime_dims" if dimensions else "" }}) {
+    if (arguments == nullptr) return -1;
+{% if dimensions %}
+{{ bind_runtime_dimensions() }}
+{% endif %}
+    const cudaStream_t launch_stream = (cudaStream_t)stream;
+    int resources[6];
+    const int admission = flagmega_resource_info(resources);
+    if (admission != 0) return admission;
+{% if distributed_entry %}
+    if (scratch == nullptr || reinterpret_cast<uintptr_t>(scratch) % alignof(unsigned int)) return -1;
+    // The reset is on the launch stream and is captured alongside the kernel,
+    // so each replay starts a fresh barrier epoch using this runtime's storage.
+    cudaError_t status = cudaMemsetAsync(scratch, 0, {{ grid_barrier_counter_slots }} * sizeof(unsigned int), launch_stream);
+    if (status != cudaSuccess) return (int)status;
+    // Kernel launch arguments are addresses of pointer values, unlike the
+    // public launch ABI's array of device pointer values.
+    void *launch_arguments[{{ (signature_arguments | length) + 1 }}];
+    for (int index = 0; index < {{ pointer_count }}; ++index)
+        launch_arguments[index] = &arguments[index];
+{% for arg in dimensions %}
+    launch_arguments[{{ pointer_count + loop.index0 }}] = &{{ arg.name }};
+{% endfor %}
+    launch_arguments[{{ signature_arguments | length }}] = &scratch;
+    return (int)cudaLaunchCooperativeKernel(
+        (const void *){{ symbol }}, dim3({{ grid[0] }}, {{ grid[1] }}, {{ grid[2] }}),
+        dim3({{ block_threads }}), launch_arguments, 0, launch_stream);
+{% else %}
+    (void)scratch;
+    {{ symbol }}<<<dim3({{ grid[0] }}, {{ grid[1] }}, {{ grid[2] }}),
+        dim3({{ block_threads }}), 0, launch_stream>>>(
+{% for argument in signature_arguments %}
+{% if loop.index0 < pointer_count %}
+        reinterpret_cast<{{ argument_types[argument].type }} *>(arguments[{{ loop.index0 }}]){{ "," if not loop.last }}
+{% else %}
+        {{ argument }}{{ "," if not loop.last }}
+{% endif %}
+{% endfor %}
+    );
+    return (int)cudaGetLastError();
+{% endif %}
+}
+{% elif cpp_section == "nvidia_profile_launch" %}
+#define FTT_EMIT_PROFILE_CLOCK
+#include <ftt/arch/nvidia/host_api.h>
+
+extern "C" int flagmega_resource_info(int *values) {
+    return ftt::arch::resource_info((const void *){{ symbol }}, values,
+        {{ launch_resource_limits.compute_capability[0] }}, {{ launch_resource_limits.compute_capability[1] }},
+        {{ warp_size }}, {{ block_threads }}, {{ launch_resource_limits.max_shared_memory_bytes }},
+        {{ launch_resource_limits.max_registers_per_sm }}, {{ grid[0] * grid[1] * grid[2] }}LL,
+        {{ "true" if distributed_entry else "false" }});
+}
+
+extern "C" int flagmega_profile_device_info(unsigned char *uuid,int *values) {
+    if(!uuid || !values)return -1;
+    int device=0;cudaError_t status=cudaGetDevice(&device);
+    if(status!=cudaSuccess)return (int)status;
+    cudaDeviceProp properties{};status=cudaGetDeviceProperties(&properties,device);
+    if(status!=cudaSuccess)return (int)status;
+    int driver=0;status=cudaDriverGetVersion(&driver);if(status!=cudaSuccess)return (int)status;
+    for(int i=0;i<16;++i)uuid[i]=(unsigned char)properties.uuid.bytes[i];
+    values[0]=device;values[1]=properties.major;values[2]=properties.minor;values[3]=properties.multiProcessorCount;values[4]=driver;
+    return 0;
+}
+// Ordinary launch is unavailable for this separately instrumented library.
+extern "C" int flagmega_launch(void **, void *, void *) { return (int)cudaErrorNotSupported; }
+static int _flagmega_profile_enqueue(void **arguments, void *stream, void *scratch,
+    void *trace, unsigned long long capacity, unsigned long long epoch,
+    cudaEvent_t total_start, cudaEvent_t kernel_start, cudaEvent_t kernel_end) {
+    if (!arguments || !scratch || !trace || reinterpret_cast<uintptr_t>(trace)%8 ||
+        capacity < {{ operator_profile.trace_nbytes }}ULL || epoch==0) return -1;
+    const bool events=(total_start!=nullptr || kernel_start!=nullptr || kernel_end!=nullptr);
+    if (events && (!total_start || !kernel_start || !kernel_end)) return -1;
+    const cudaStream_t launch_stream=(cudaStream_t)stream;
+    cudaStreamCaptureStatus capture;
+    cudaError_t status=cudaStreamIsCapturing(launch_stream,&capture);
+    if (status!=cudaSuccess) return (int)status;
+    if (capture!=cudaStreamCaptureStatusNone) return (int)cudaErrorNotSupported;
+    int resources[6];const int admission=flagmega_resource_info(resources);
+    if (admission) return admission;
+    if (reinterpret_cast<uintptr_t>(scratch)%alignof(unsigned int)) return -1;
+    if (events) { status=cudaEventRecord(total_start,launch_stream);if(status!=cudaSuccess)return (int)status; }
+    status=cudaMemsetAsync(scratch,0,{{ grid_barrier_counter_slots }}*sizeof(unsigned int),launch_stream);
+    if (status!=cudaSuccess) return (int)status;
+    status=cudaMemsetAsync(trace,0,{{ operator_profile.trace_nbytes }}ULL,launch_stream);
+    if (status!=cudaSuccess) return (int)status;
+    if (events) { status=cudaEventRecord(kernel_start,launch_stream);if(status!=cudaSuccess)return (int)status; }
+    void *launch_arguments[{{ (signature_arguments | length) + 3 }}];
+    for (int i=0;i<{{ signature_arguments | length }};++i) launch_arguments[i]=&arguments[i];
+    launch_arguments[{{ signature_arguments | length }}]=&scratch;
+    launch_arguments[{{ (signature_arguments | length) + 1 }}]=&trace;
+    launch_arguments[{{ (signature_arguments | length) + 2 }}]=&epoch;
+    status=cudaLaunchCooperativeKernel((const void *){{ symbol }},
+        dim3({{ grid[0] }},{{ grid[1] }},{{ grid[2] }}),dim3({{ block_threads }}),launch_arguments,0,launch_stream);
+    if(status!=cudaSuccess)return (int)status;
+    if(events) { status=cudaEventRecord(kernel_end,launch_stream);if(status!=cudaSuccess)return (int)status; }
+    return 0;
+}
+extern "C" int flagmega_launch_profile(void **arguments, void *stream, void *scratch,
+    void *trace, unsigned long long capacity, unsigned long long epoch) {
+    return _flagmega_profile_enqueue(arguments,stream,scratch,trace,capacity,epoch,nullptr,nullptr,nullptr);
+}
+extern "C" int flagmega_launch_profile_events(void **arguments, void *stream, void *scratch,
+    void *trace, unsigned long long capacity, unsigned long long epoch,
+    void *total_start_event, void *kernel_start_event, void *kernel_end_event) {
+    if(!total_start_event || !kernel_start_event || !kernel_end_event)return -1;
+    return _flagmega_profile_enqueue(arguments,stream,scratch,trace,capacity,epoch,
+        (cudaEvent_t)total_start_event,(cudaEvent_t)kernel_start_event,(cudaEvent_t)kernel_end_event);
+}
+extern "C" int flagmega_profile_event_create(void **event) {
+    if(!event)return -1;
+    return (int)cudaEventCreate((cudaEvent_t*)event); // Timing enabled; owned current device.
+}
+extern "C" int flagmega_profile_event_destroy(void *event) { return (int)cudaEventDestroy((cudaEvent_t)event); }
+extern "C" int flagmega_profile_event_elapsed(void *start, void *end, float *milliseconds) {
+    if(!start || !end || !milliseconds)return -1;
+    cudaError_t status=cudaEventQuery((cudaEvent_t)end);
+    if(status!=cudaSuccess)return (int)status;
+    return (int)cudaEventElapsedTime(milliseconds,(cudaEvent_t)start,(cudaEvent_t)end);
+}
+{% elif cpp_section == "hexagon_launch" %}
+// Hexagon: the entry runs on the calling DSP thread; there is no stream.
+extern "C" int flagmega_launch(void **arguments, void *stream) {
+    (void)stream;
+    if (arguments == nullptr) {
+        return -1;
+    }
+{% if grid[0] * grid[1] * grid[2] != 1 %}
+#error "The Hexagon entry runs one participant; the plan asked for a larger grid."
+{% endif %}
+    {{ symbol }}(
+{% for argument in signature_arguments %}
+        reinterpret_cast<{{ argument_types[argument].type }} *>(arguments[{{ loop.index0 }}]){{ "," if not loop.last }}
+{% endfor %}
+    );
+    return 0;
+}
+
+#if defined(FTT_HEXAGON_FASTRPC)
+#include <ftt/arch/hexagon/host_api.h>
+
+extern "C" int main(int argc, char **argv) { (void)argc; (void)argv; return 0; }
+
+extern "C" int hexagon_forward_buffers(const unsigned char *in, int in_len, unsigned char *out, int out_len,
+                                       unsigned long long *us) {
+    return ftt::hexagon::forward_buffers<{{ hexagon_total_args }}>(
+        in, in_len, out, out_len, us, [](void **arguments) { return flagmega_launch(arguments, nullptr); },
+        []( [[maybe_unused]] void **arguments) {
+{% if hexagon_chunk_count > 0 %}
+            for (unsigned int k = 0; k < {{ hexagon_chunk_count }}u; ++k)
+                ftt_rdata_chunk[k] = static_cast<unsigned char *>(arguments[{{ signature_arguments | length }} + k]);
+{% endif %}
+        });
+}
+#endif
+{% endif %}

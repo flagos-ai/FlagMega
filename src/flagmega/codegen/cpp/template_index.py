@@ -43,6 +43,21 @@ def _variants(directory: str, body: str, names: str, *, variant_option: str = ""
 
 TEMPLATE_ALIASES = {
     **_variants(
+        "matmul/dense_matmul/platforms/cpu",
+        "kernels/matmul/dense_matmul/platforms/cpu/packed_k_major_gemv.cpp.jinja",
+        "packed_k_major_gemv_norm_stats", variant_option="packed_variant",
+    ),
+    **_variants(
+        "matmul/dense_matmul/platforms/cpu_worker",
+        "kernels/matmul/dense_matmul/platforms/cpu_worker/packed_k_major_gemv.cpp.jinja",
+        "packed_k_major_gemv_norm_stats", variant_option="packed_variant",
+    ),
+    **_variants(
+        "sampling/greedy_sample/platforms/cpu_worker",
+        "kernels/sampling/greedy_sample/distributed_argmax.cpp.jinja",
+        "distributed_argmax", options=(("sampling_worker", "true"),),
+    ),
+    **_variants(
         "attention/gather_reduce_qkv_rope_with_cache", "shared/attention/qkv_rope_with_cache.cpp.jinja",
         "decode",
         options=(('qkv_rope_family', '"gather_reduce_qkv_rope_with_cache"'),),
@@ -65,8 +80,8 @@ TEMPLATE_ALIASES = {
     ),
     **_variants(
         "attention/paged_attention_combine/platforms/hexagon",
-        "shared/attention/platforms/hexagon/paged_attention_combine.cpp.jinja",
-        "decode",
+        "shared/attention/paged_attention_combine.cpp.jinja",
+        "decode", options=(("attention_combine_hexagon", "true"),),
     ),
     **_variants(
         "attention/paged_attention_gated_combine", "shared/attention/paged_attention_combine.cpp.jinja",
@@ -209,8 +224,8 @@ TEMPLATE_ALIASES = {
         "local",
     ),
     **_variants(
-        "norm/norm_stats/platforms/hexagon", "shared/norm/platforms/hexagon/norm_stats.cpp.jinja",
-        "local",
+        "norm/norm_stats/platforms/hexagon", "shared/norm/norm_stats.cpp.jinja",
+        "local", options=(("hexagon", "true"),),
     ),
     **_variants(
         "tensor/broadcast_to/platforms/cpu_worker", "kernels/tensor/broadcast_to/local.cpp.jinja",

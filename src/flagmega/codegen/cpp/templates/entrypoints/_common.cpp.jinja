@@ -147,12 +147,7 @@
 
 {# A `static_loop` whose tail is drained by whichever workers finish first
    (`ftt::balanced::cursor`, <ftt/balanced_loop.h>): cores binned at
-   different clocks otherwise all wait for the slowest one. FTT_CPU_BALANCE_TAIL
-   (percent, default 0) sizes the tail; 0 is a plain contiguous static split.
-   `site_percent` (0-100) overrides the share for one site while balancing is on.
-   Only for iterations that write disjoint outputs and keep no per-worker
-   partials; the loop must be reached by every worker, `continue` is allowed,
-   and the macro may appear once per induction name in a function. #}
+   different clocks otherwise all wait for the slowest one. #}
 {% macro balanced_loop(induction, capacity, site_percent=-1) %}
 #if defined(_OPENMP)
     static std::atomic<unsigned long long> {{ induction }}_tail_word{0};
@@ -192,31 +187,32 @@
    reduction over one mesh axis, for instance. Those groups each get their own
    counter slot, indexed by the CTA's position outside the group, so two groups
    cannot release each other. A barrier with no key spans the whole grid. #}
-{% import "entrypoints/_barriers.cpp.jinja" as barriers with context %}
+{% import "entrypoints/_kernel_support.cpp.jinja" as support with context %}
 {% macro stage_barrier(axis_group_key=none) -%}
-{{ barriers.stage_barrier(axis_group_key) }}
+{{ support.stage_barrier(axis_group_key) }}
 {%- endmacro %}
 {% macro phase_schedule(call, phases) -%}
-{{ barriers.phase_schedule(call, phases) }}
+{{ support.phase_schedule(call, phases) }}
 {%- endmacro %}
 {% macro barrier_group_slots() -%}
-{{ barriers.barrier_group_slots() }}
+{{ support.barrier_group_slots() }}
 {%- endmacro %}
 
-{% import "entrypoints/_packed_gemv.cpp.jinja" as packed with context %}
 {% macro packed_rows(prefix, n_induction, k_induction, global_n, global_n_expr,
                     global_k, global_k_expr, capacity, k_capacity, lane,
                     result_active, source_active,
                     redundant, source_offset, dots, remap=false,
                     canonical_group_stride=0, group_stride=0) -%}
-{{ packed.packed_rows(strided_loop, parallel_loop, parallel_loop_end, prefix, n_induction, k_induction, global_n, global_n_expr, global_k, global_k_expr, capacity, k_capacity, lane, result_active, source_active, redundant, source_offset, dots, remap, canonical_group_stride, group_stride) }}
+{{ support.packed_rows(prefix, n_induction, k_induction, global_n, global_n_expr, global_k, global_k_expr, capacity, k_capacity, lane, result_active, source_active, redundant, source_offset, dots, remap, canonical_group_stride, group_stride, caller=caller) }}
 {%- endmacro %}
 
 {% macro packed_gemv_multi(prefix, n_induction, k_induction, m_induction, m_capacity,
                     global_n, global_n_expr, global_k, global_k_expr,
                     capacity, k_capacity, lane, result_active, source_active,
                     redundant, source_offset, dots) -%}
-{{ packed.packed_gemv_multi(strided_loop, parallel_loop, parallel_loop_end, prefix, n_induction, k_induction, m_induction, m_capacity, global_n, global_n_expr, global_k, global_k_expr, capacity, k_capacity, lane, result_active, source_active, redundant, source_offset, dots) }}
+{{ support.packed_rows(prefix, n_induction, k_induction, global_n, global_n_expr, global_k, global_k_expr,
+    capacity, k_capacity, lane, result_active, source_active, redundant, source_offset, dots,
+    m_induction=m_induction, m_capacity=m_capacity, caller=caller) }}
 {%- endmacro %}
 
 {% macro native_encoding(encoding) -%}

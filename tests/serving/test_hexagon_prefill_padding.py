@@ -105,15 +105,14 @@ def test_measured_costs_keep_the_exact_plan_when_it_is_cheaper():
 
 
 def test_valid_rows_claimed_only_when_every_kernel_honors_it():
-    from flagmega.codegen.cpp.hexagon_fusion import _valid_rows
+    from flagmega.codegen.cpp.platforms.hexagon.launch import launch_flags
     kernels = [{"family": "norm_apply", "variant": "local"}, {"family": "qkv_rope_with_cache", "variant": "decode"},
                {"family": "gdn_convolution", "variant": "persistent"}, {"family": "gdn_recurrent", "variant": "persistent"},
                {"family": "paged_attention_partial", "variant": "decode_t16"}]
-    assert _valid_rows({"render_calls": kernels})
+    assert launch_flags(kernels) == ["valid-rows/v1"]
     # an unfused cache update advances the sequence by every row of the call
-    assert not _valid_rows({"render_calls": kernels + [{"family": "update_paged_attention_kv_cache",
-                                                                "variant": "decode"}]})
-    assert not _valid_rows({"render_calls": []})
+    assert not launch_flags([*kernels, {"family": "update_paged_attention_kv_cache", "variant": "decode"}])
+    assert not launch_flags([])
 
 
 @pytest.mark.parametrize("rest,padded", [(1000, True), (1023, True), (1024, False), (1500, False)])
@@ -179,23 +178,30 @@ def test_shared_session_wire_and_launch_chain():
     assert int(rest[0][0]) == 5 and float(logits[0, 0]) == 3.0
 
 
-@pytest.mark.parametrize("template", [
-    "attention/paged_attention_combine", "attention/qkv_rope_with_cache", "quantized/block_fp8",
-    "recurrent/gdn_convolution", "recurrent/gdn_recurrent"])
-def test_padded_chunk_keeps_the_fp16_handoffs(template):
-    """A kernel that hands FP16 rows to the next one must not stop doing so for a padded chunk: a chunk four rows short
-    of full once took 150 ms more than a full one that way."""
-    from pathlib import Path
+@pytest.mark.parametrize("templates, binding, store", [
+    (("shared/attention/paged_attention_combine",),
+     "ftt_result = {{ call.result | cppexpr }}", "ftt::store_as(ftt_result, attention_merged)"),
+    (("shared/attention/platforms/hexagon/qkv_rope_with_cache",),
+     "ftt_{{ prefix }}_output = {{ head.output | cppexpr }}", "ftt::store_as(ftt_{{ prefix }}_output"),
+    (("kernels/quantized/block_fp8/platforms/hexagon/simt",),
+     "ftt_result = {{ call.result | cppexpr }}", "ftt::store_as(ftt_result, value)"),
+    (("shared/recurrent/causal_conv1d",),
+     "ftt_conv_result = {{ call.result | cppexpr }}", "ftt::store_as(ftt_conv_result, ftt::silu(accumulator))"),
+    (("kernels/recurrent/gdn_recurrent/platforms/hexagon/persistent",
+      "kernels/recurrent/gdn_recurrent/platforms/hexagon/_recurrent_normalize"),
+     "ftt_gdn_scratch = {{ call.core_scratch | cppexpr }}", "ftt::store_as(ftt_gdn_result, output)"),
+], ids=["attention-combine", "qkv-rope", "quantized-projection", "gdn-convolution", "gdn-recurrence"])
+def test_padded_chunk_uses_materialized_handoffs(templates, binding, store):
+    """The producer and consumer share a planned buffer with typed stores."""
+    from flagmega.codegen.cpp.template_data.sections import TEMPLATE_SECTIONS
+    from flagmega.codegen.cpp.templates import CppTemplateRegistry
 
-    import flagmega.codegen.cpp as cpp
-
-    text = "".join(path.read_text() for path in
-                   (Path(cpp.__file__).parent / "templates" / "kernels" / template / "platforms" / "hexagon").glob("*.jinja"))
-    # The statement that arms the hand-off, with the lines before it that hold its condition.
-    armed = [" ".join(text[:at].split("\n")[-lines:]) + text[at:text.index(";", at)] for name, lines in (
-                 ("g_attn_combine_arm = {", 10), ("want_q_fp16 =", 1), ("g_fp16_out_arm =", 1),
-                 ("g_gdn_conv_fp16_out_arm = true", 3), ("g_gdn_core_fp16_arm = true", 3))
-             for at in [text.find(name)] if at >= 0]
-    assert armed
-    for statement in armed:
-        assert "valid_rows" not in statement and "ftt_tokens ==" not in statement, statement
+    root = CppTemplateRegistry().root
+    logical_names = (f"{template}.cpp.jinja" for template in templates)
+    paths = (TEMPLATE_SECTIONS.get(name, (name, ""))[0] for name in logical_names)
+    sources = "\n".join((root / path).read_text() for path in paths)
+    assert binding in sources
+    assert store in sources
+    for legacy in ("g_attn_combine_arm", "want_q_fp16", "g_fp16_out_arm",
+                   "g_gdn_conv_fp16_out_arm", "g_gdn_core_fp16_arm"):
+        assert legacy not in sources

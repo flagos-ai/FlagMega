@@ -1,12 +1,15 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("gdn_recurrent_hexagon_persistent") == "gdn_recurrent_hexagon_persistent" %}
 // flagmega-kernel: gdn_recurrent/persistent platform=hexagon
 #include <cmath>
 #include <ftt/quantized_ops.h>
 #include <ftt/arch/hexagon/ukernels_projection.h>
 #include <ftt/kernels/ggml_rows.h>
+#include <ftt/arch/hexagon/ukernels_gdn.h>
 #include <ftt/kernels/recurrent_rows.h>
+#include <ftt/kernels/scalar_gdn.h>
 #include <ftt/arch/hexagon/host_api.h>
 {% set ftt_kq_enc_map = {"Q4_K": "ftt::quantized::encoding::q4_k", "Q5_K": "ftt::quantized::encoding::q5_k", "Q6_K": "ftt::quantized::encoding::q6_k"} %}
-{% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {# Gates of value head `value_head` into `beta` and `decay` (FP32), as the
    generic loop and the Hexagon path both compute them; with log_out also
    `log_decay` (decay = exp(log_decay), the same arithmetic). #}
@@ -52,8 +55,7 @@
 {% endif %}
 {%- endmacro %}
 {% if render_calls is defined %}
-{% for call in render_calls %}
-{% if call.family == "gdn_recurrent" and call.variant == "persistent" %}
+{% for call in render_calls if call.family == "gdn_recurrent" and call.variant == "persistent" %}
 {% set ftt_steps = (1 < call.tokens <= 4) %}
 {% set ftt_norm_fuse = ((call.tokens | default(1)) == 1 or ftt_steps) and not (call.head_gate_cache | default(false))
     and not call.round_normalized_qk and not call.round_core and call.key_dim % 32 == 0
@@ -134,12 +136,97 @@ static FTT_DEVICE void {{ call.symbol }}__core({{ entry.device_signature(call) }
         alignas(128) static float ftt_hvx_a[{{ call.value_heads }}];
 {% endif %}
 {% set ftt_wy = call.tokens > 1 and call.key_dim == 128 and call.value_dim == 128 and call.value_heads <= 32 %}
-{% include "kernels/recurrent/gdn_recurrent/platforms/hexagon/_recurrent_decode.cpp.jinja" %}
+{% with cpp_section = "gdn_recurrent_hexagon_recurrent_decode" %}{% include "kernels/recurrent/ple_short_conv/decode.cpp.jinja" %}{% endwith %}
 {% endif %}
-{% include "kernels/recurrent/gdn_recurrent/platforms/hexagon/_recurrent_chunk.cpp.jinja" %}
-{% include "kernels/recurrent/gdn_recurrent/platforms/hexagon/_recurrent_normalize.cpp.jinja" %}
+{% with cpp_section = "gdn_recurrent_hexagon_recurrent_chunk" %}{% include "kernels/recurrent/gdn_recurrent/platforms/hexagon/_recurrent_chunk.cpp.jinja" %}{% endwith %}
+{% with cpp_section = "gdn_recurrent_hexagon_recurrent_normalize" %}{% include "kernels/recurrent/gdn_recurrent/platforms/hexagon/persistent.cpp.jinja" %}{% endwith %}
 // Publish every complete core coordinate before any owner reads its head.
 {{ entry.phase_schedule(call, ("core", "norm")) }}
-{% endif %}
 {% endfor %}
+{% endif %}
+{% elif cpp_section == "gdn_recurrent_hexagon_recurrent_normalize" %}
+{% if call.tokens | default(1) > 1 %}
+    (void)ftt_gdn_scratch;
+{% if call.value_dim % 32 == 0 %}
+    {
+        // Rows of FP32 values, z and results at token * stride + head * value_dim
+        // + v (checked once): every (token, head) on HVX, in place.
+        auto ftt_z_at = [&](ftt::dim_t gdn_token, ftt::dim_t local_values) -> ftt::dim_t {
+            const ftt::dim_t recurrent_token = gdn_token; (void)recurrent_token;
+            const ftt::dim_t global_value = local_values; (void)global_value; return {{ call.z_offset | cppexpr }}; };
+        auto ftt_out_at = [&](ftt::dim_t gdn_token, ftt::dim_t local_values) -> ftt::dim_t {
+            const ftt::dim_t recurrent_token = gdn_token; (void)recurrent_token;
+            const ftt::dim_t global_value = local_values; (void)global_value; return {{ call.result_offset | cppexpr }}; };
+
+        static int ftt_norm_rows;  // 0 unchecked, 1 dense, -1 not
+        static ftt::dim_t ftt_norm_stride;
+        if (!ftt_norm_rows) {
+            bool ok = std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_gdn_result)>>, float>
+                && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_gdn_z)>>, float>
+                && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_gdn_norm_weight)>>, float>;
+            const ftt::dim_t stride = ftt_out_at(1, 0) - ftt_out_at(0, 0);
+            for (ftt::dim_t gdn_token = 0; ok && gdn_token < {{ call.tokens }}LL; ++gdn_token) {
+                const ftt::dim_t core = {{ call.result_token_offset | cppexpr }};
+                for (ftt::dim_t v = 0; ok && v < {{ call.value_heads * call.value_dim }}LL; ++v)
+                    ok = core == gdn_token * stride && ftt_out_at(gdn_token, v) == gdn_token * stride + v
+                        && ftt_z_at(gdn_token, v) == ftt_z_at(0, 0) + gdn_token * stride + v;
+            }
+            ftt_norm_rows = ok ? 1 : -1;
+            ftt_norm_stride = stride;
+        }
+
+        if (ftt_norm_rows > 0) {
+            ftt::kernels::gdn_norm_gate_rows<ftt::arch::hexagon::policy, {{ call.value_dim }}>(reinterpret_cast<float *>(ftt_gdn_result),
+                reinterpret_cast<const float *>(ftt_gdn_z) + ftt_z_at(0, 0), reinterpret_cast<const float *>(ftt_gdn_norm_weight),
+                ftt_norm_stride, {{ call.tokens }}LL, {{ call.value_heads }}LL, {{ call.epsilon | cppfloat }},
+                {{ "true" if call.accurate_norm_silu else "false" }},
+                {{ "true" if call.output_gate == "sigmoid" else "false" }});
+            return;
+        }
+    }
+{% endif %}
+    for (ftt::dim_t gdn_token = 0; gdn_token < {{ call.tokens }}LL; ++gdn_token) {
+        const ftt::dim_t recurrent_token = gdn_token; (void)recurrent_token;
+        const auto *const ftt_gdn_core = ftt_gdn_result + ({{ call.result_token_offset | cppexpr }});
+        ftt::hexagon::parallel_for({{ call.value_heads }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
+            for (ftt::dim_t head = ftt_begin; head < ftt_end; ++head) {
+                // Every value of the head is read before any is overwritten.
+                const float inverse_rms = ftt::kernels::gdn_inverse_rms<{{ call.value_dim }}>(
+                    ftt_gdn_core + head * {{ call.value_dim }}LL, {{ call.epsilon | cppfloat }});
+                for (ftt::dim_t v = 0; v < {{ call.value_dim }}LL; ++v) {
+                    const ftt::dim_t local_values = head * {{ call.value_dim }}LL + v;
+                    const ftt::dim_t global_value = local_values;
+                    const float gate = ftt::to_float(ftt_gdn_z[{{ call.z_offset | cppexpr }}]);
+                const float output = ftt::kernels::gdn_apply_output_gate<
+                    {{ "true" if call.output_gate == "sigmoid" else "false" }}, {{ "true" if call.accurate_norm_silu else "false" }}>(
+                    ftt::to_float(ftt_gdn_core[global_value]), inverse_rms,
+                    ftt::to_float(ftt_gdn_norm_weight[global_value % {{ call.value_dim }}LL]), gate);
+                    ftt_gdn_result[{{ call.result_offset | cppexpr }}] = ftt::store_as(ftt_gdn_result, output);
+                }
+            }
+        });
+    }
+{% else %}
+{{ entry.parallel_loop("local_values", call.local_capacity,
+    "ftt::dim_t ftt_rms_head = -1; float ftt_rms = 0.0f;") }} {
+        if (!(local_values < ({{ call.active_values | cppexpr }})) || !({{ call.writer_active | cppexpr }})) continue;
+        const ftt::dim_t global_value = {{ call.global_value | cppexpr }};
+        const ftt::dim_t head = global_value / {{ call.value_dim }}LL;
+        // One participant runs the heads in order: one inverse RMS per head.
+        if (head != ftt_rms_head) {
+            ftt_rms = ftt::kernels::gdn_inverse_rms<{{ call.value_dim }}>(
+                ftt_gdn_scratch + head * {{ call.value_dim }}LL, {{ call.epsilon | cppfloat }});
+            ftt_rms_head = head;
+        }
+        const float inverse_rms = ftt_rms;
+        const float gate = ftt::to_float(ftt_gdn_z[{{ call.z_offset | cppexpr }}]);
+            const float output = ftt::kernels::gdn_apply_output_gate<
+                {{ "true" if call.output_gate == "sigmoid" else "false" }}, {{ "true" if call.accurate_norm_silu else "false" }}>(
+                ftt::to_float(ftt_gdn_scratch[global_value]), inverse_rms,
+                ftt::to_float(ftt_gdn_norm_weight[global_value % {{ call.value_dim }}LL]), gate);
+        ftt_gdn_result[{{ call.result_offset | cppexpr }}] = ftt::store_as(ftt_gdn_result, output);
+    }
+{{ entry.parallel_loop_end() }}
+{% endif %}
+}
 {% endif %}

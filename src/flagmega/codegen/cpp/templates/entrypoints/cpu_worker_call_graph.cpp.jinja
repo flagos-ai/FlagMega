@@ -1,6 +1,7 @@
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
-
+{% if cpp_section | default("cpu_worker_call_graph") == "cpu_worker_call_graph" %}
 #include <ftt/phase_profile.h>
+#include <ftt/arch/cpu/host_api.h>
 
 static int ftt_selected_workers = {{ worker_count }};
 
@@ -137,76 +138,18 @@ static void {{ symbol }}(
 }
 
 extern "C" int flagmega_launch(void **arguments, void *stream) {
-    if (arguments == nullptr) {
-        return -1;
-    }
     (void)stream;
-    constexpr int ftt_compiled_workers = {{ worker_count }};
-    if (ftt_compiled_workers <= 0
-        || ftt_compiled_workers > ftt::arch::CPU_MAX_TEAM_THREADS) {
-        return -2;
-    }
-    std::lock_guard<std::mutex> ftt_launch_guard(ftt::arch::cpu_detail::launch_mutex);
-    const int ftt_requested_workers = ftt_selected_workers;
-    if (ftt_requested_workers <= 0 || ftt_requested_workers > ftt_compiled_workers) {
-        return -2;
-    }
-    ftt::arch::cpu_detail::prepare_launch();
-    const bool ftt_trace = ftt::arch::cpu_trace_enabled();
-    const auto ftt_t0 = ftt::arch::cpu_trace_clock();
-    if (ftt_trace) {
-        std::fprintf(stderr, "[ftt-cpu-worker] enter {{ symbol }} workers=%d\n",
-                     ftt_requested_workers);
-    }
-#pragma omp parallel num_threads(ftt_requested_workers)
-    {
-    {{ symbol }}(
+    return ftt::arch::launch_workers(arguments, {{ worker_count }}, ftt_selected_workers, "{{ symbol }}", [&] {
+        {{ symbol }}(
 {% for argument in signature_arguments %}
-        reinterpret_cast<{{ argument_types[argument].type }} *>(arguments[{{ loop.index0 }}]){{ "," if not loop.last }}
+            reinterpret_cast<{{ argument_types[argument].type }} *>(arguments[{{ loop.index0 }}]){{ "," if not loop.last }}
 {% endfor %}
-    );
-    }
-    if (ftt_trace) {
-        std::fprintf(stderr, "[ftt-cpu-worker] {{ symbol }} workers=%d %.3fs status=%d\\n",
-                     ftt_requested_workers, ftt::arch::cpu_trace_seconds(ftt_t0),
-                     ftt::arch::cpu_detail::launch_status.load());
-    }
-    return ftt::arch::cpu_detail::launch_status.load();
+        );
+    });
 }
 
 extern "C" void flagmega_cpu_site_profile_dump(void) {
-    if (!ftt_site_enabled) {
-        std::fprintf(stderr, "[ftt-site] profiling disabled (set FTT_CPU_SITE_PROFILE=1)\n");
-        return;
-    }
-    double total = 0.0;
-    for (ftt::dim_t ftt_site = 0; ftt_site < {{ ns.sites | length }}LL; ++ftt_site) {
-        total += ftt_site_seconds[ftt_site];
-    }
-    for (ftt::dim_t ftt_site = 0; ftt_site < {{ ns.sites | length }}LL; ++ftt_site) {
-        if (ftt_site_seconds[ftt_site] <= 0.0) {
-            continue;
-        }
-        std::fprintf(stderr, "[ftt-site] %8.1f ms (%5.1f%%)  %s\n",
-                     ftt_site_seconds[ftt_site] * 1e3,
-                     ftt_site_seconds[ftt_site] / (total > 0.0 ? total : 1.0) * 100.0,
-                     ftt_site_names[ftt_site]);
-    }
-    std::fprintf(stderr, "[ftt-site] total %8.1f ms\n", total * 1e3);
-    for (const ftt::phase_profile::Series *ftt_phase_series =
-             ftt::phase_profile::registry_head.load(std::memory_order_acquire);
-         ftt_phase_series != nullptr; ftt_phase_series = ftt_phase_series->next) {
-        double ftt_phase_total = 0.0;
-        for (int ftt_phase = 0; ftt_phase < ftt_phase_series->phase_count; ++ftt_phase) {
-            ftt_phase_total += ftt_phase_series->seconds[ftt_phase];
-        }
-        std::fprintf(stderr, "[ftt-phase] %8.1f ms  %s", ftt_phase_total * 1e3, ftt_phase_series->symbol);
-        for (int ftt_phase = 0; ftt_phase < ftt_phase_series->phase_count; ++ftt_phase) {
-            std::fprintf(stderr, "  %s %.1f", ftt_phase_series->phase_names[ftt_phase],
-                         ftt_phase_series->seconds[ftt_phase] * 1e3);
-        }
-        std::fprintf(stderr, "\n");
-    }
+    ftt::phase_profile::dump(ftt_site_enabled, {{ ns.sites | length }}, ftt_site_names, ftt_site_seconds);
 }
 
 extern "C" int flagmega_argument_count() { return {{ signature_arguments | length }}; }
@@ -232,3 +175,69 @@ extern "C" int flagmega_selected_worker_count() {
     std::lock_guard<std::mutex> guard(ftt::arch::cpu_detail::launch_mutex);
     return ftt_selected_workers;
 }
+{% elif cpp_section == "cpu_launch" %}
+#include <ftt/arch/cpu/host_api.h>
+
+{% macro snapshot(pool) -%}
+{% if pool %}
+ftt::arch::launch_snapshot{static_cast<unsigned char *>(arguments[{{ pool.argument_index }}]),
+                           static_cast<unsigned char *>(arguments[{{ pool.argument_index }}]) + {{ pool.nbytes }}LL}
+{%- else %}
+ftt::arch::launch_snapshot{}
+{%- endif %}
+{%- endmacro %}
+extern "C" int flagmega_launch(void **arguments, void *stream) {
+    (void)stream;
+    if (arguments == nullptr) return -1;
+    return ftt::arch::launch_grid(
+        arguments, {{ grid[0] * grid[1] * grid[2] }}, {{ block_threads }},
+        {{ "_ftt_grid_barrier_counters" if distributed_entry else "nullptr" }},
+        {{ grid_barrier_counter_slots if distributed_entry else 0 }},
+        {{ snapshot(cpu_diagnostic_pools.get("workspace")) }},
+        {{ snapshot(cpu_diagnostic_pools.get("block_local_data")) }},
+        "{{ symbol }}", [&] {
+{% if sme_arena_elems %}
+            _ftt_sme_arena = _ftt_sme_arena_pool[ftt::arch::block_id()];
+{% endif %}
+            {{ symbol }}(
+{% for argument in signature_arguments %}
+                reinterpret_cast<{{ argument_types[argument].type }} *>(arguments[{{ loop.index0 }}]){{ "," if not loop.last }}
+{% endfor %}
+            );
+        });
+}
+{% elif cpp_section == "cpu_diagnostics" %}
+{% if cpu_attention_diagnostic %}
+extern "C" void *flagmega_attention_diagnostic_data() {
+    return _ftt_attention_diagnostic;
+}
+
+extern "C" unsigned long long flagmega_attention_diagnostic_size() {
+    return {{ cpu_attention_diagnostic.capacity }}ULL;
+}
+
+extern "C" void *flagmega_after_attention_diagnostic_data() {
+    return _ftt_after_attention_diagnostic;
+}
+
+extern "C" unsigned long long flagmega_after_attention_diagnostic_size() {
+    return {{ cpu_attention_diagnostic.capacity }}ULL;
+}
+
+extern "C" void *flagmega_post_norm_diagnostic_data() {
+    return _ftt_post_norm_diagnostic;
+}
+
+extern "C" unsigned long long flagmega_post_norm_diagnostic_size() {
+    return {{ cpu_attention_diagnostic.capacity }}ULL;
+}
+
+extern "C" void *flagmega_gate_up_diagnostic_data() {
+    return _ftt_gate_up_diagnostic;
+}
+
+extern "C" unsigned long long flagmega_gate_up_diagnostic_size() {
+    return {{ cpu_attention_diagnostic.gate_up_capacity }}ULL;
+}
+{% endif %}
+{% endif %}

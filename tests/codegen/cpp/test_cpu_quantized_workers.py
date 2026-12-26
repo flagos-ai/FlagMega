@@ -125,6 +125,10 @@ def test_cpu_worker_weight_stream_prefetch_distance_is_tunable(template, call, t
         'argument_types': {name: {'type': typ, 'pointer': True} for name, typ in types.items()},
         'mesh_hierarchy': [1], 'block_threads': 4, 'distributed_entry': False,
     })
+    if call['family'] == 'quantized_moe_decode':
+        assert 'ftt::kernels::worker_moe_decode<' in body
+        assert '#include <ftt/kernels/worker_moe_decode.h>' in body
+        body = (FTT_INCLUDE / 'ftt/kernels/worker_moe_decode.h').read_text()
     assert 'prefetch_distance()' in body
     assert re.search(r'prefetch_bytes\([^)]*\+ *4096', body) is None
 

@@ -245,9 +245,11 @@ def test_cpu_worker_moe_router_and_shared_expert_use_balanced_loops():
         'argument_types': {name: {'type': typ, 'pointer': True} for name, typ in types.items()},
         'mesh_hierarchy': [1], 'block_threads': 8, 'distributed_entry': False,
     })
-    assert '#include <ftt/balanced_loop.h>' in body
+    assert 'ftt::kernels::worker_moe_decode<' in body
+    assert '#include <ftt/kernels/worker_moe_decode.h>' in body
+    body = (FTT_INCLUDE / 'ftt/kernels/worker_moe_decode.h').read_text()
     for site in ('local_router_group', 'local_shared_group', 'local_shared_hidden_group'):
-        assert f'ftt::balanced::cursor {site}_cursor(' in body, site
+        assert f'balanced::cursor {site}_cursor(' in body, site
     assert re.search(r'local_shared_group_tail_epoch,\s*100\);', body)
 
 
@@ -275,6 +277,9 @@ def test_cpu_worker_moe_slot_local_tail_pool():
         'argument_types': {name: {'type': typ, 'pointer': True} for name, typ in types.items()},
         'mesh_hierarchy': [1], 'block_threads': 8, 'distributed_entry': False,
     })
+    assert 'ftt::kernels::worker_moe_decode<' in body
+    assert '#include <ftt/kernels/worker_moe_decode.h>' in body
+    body = (FTT_INCLUDE / 'ftt/kernels/worker_moe_decode.h').read_text()
     assert 'std::getenv("FTT_MOE_TAIL")' in body
     assert 'ftt_moe_slot_local && !ftt_moe_tailed' in body
     assert 'ftt_moe_tailed = ftt_moe_slot_local &&' in body
@@ -282,4 +287,4 @@ def test_cpu_worker_moe_slot_local_tail_pool():
     assert body.count('ftt_moe_next_c.value.fetch_add') >= 2
     assert body.count('ftt_moe_next_d.value.fetch_add') >= 2
     # the C tail pool runs before the section barrier, the tailed down rows only after it
-    assert body.index('ftt_moe_tail_units') < body.index('FTT_MOE_PHASE_MARK(2)') < body.index('ftt_moe_tail_d_units')
+    assert body.index('ftt_moe_tail_units') < body.index('ftt_moe_phase.mark(2)') < body.index('ftt_moe_tail_d_units')

@@ -1,10 +1,10 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("hc_pre_collapse_local") == "hc_pre_collapse_local" %}
 // flagmega-kernel: hc_pre_collapse/local platform=generic
 {% if platform | default("") == "amd" %}
 #include <ftt/kernels/q4_0x8.h>
 {% endif %}
-{% import "entrypoints/_common.cpp.jinja" as entry with context %}
-{% for call in render_calls %}
-{% if call.family == "hc_pre_collapse" and call.variant == "local" %}
+{% for call in render_calls if call.family == "hc_pre_collapse" and call.variant == "local" %}
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {{ entry.mesh_coordinates() }}
 {{ entry.thread_identity() }}
@@ -37,5 +37,208 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
         }
     }
 }
+{% endfor %}
+{% elif cpp_section == "dense_matmul_glu" %}
+#include <ftt/kernels/staged_matmul.h>
+#include <ftt/kernels/gated_projection.h>
+{% for call in render_calls %}
+{% if call.family == "dense_matmul_glu" and call.variant == dense_matmul_glu_variant %}
+{# Fused gate/up GEMV with the SwiGLU activation. One thread per N element,
+   reducing its own K axis -- see the note in dense_matmul/_function.cpp.jinja
+   on why the Triton form's deferred K reduce does not apply here.
+
+   The rounding boundaries are load-bearing and match the Triton form exactly:
+   both projections are rounded to the output dtype before the activation,
+   and (when `round_activation` is set) the activation is rounded again before
+   multiplying by `up`. Those are the points where this kernel agrees with the
+   reference implementation; collapsing them to one final round changes
+   results. #}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+{% set streams = call.k_streams | default(1) %}
+{% set lane = call.weight_k_lane | default(0) %}
+{% set chunk = 8 %}
+{# `tiled`'s last term is the residency guard described in
+   dense_matmul/_function.cpp.jinja: tiling only pays when one payload slot per
+   thread would leave the block underfilled. #}
+{% set tiled = lane >= chunk and lane % chunk == 0
+       and call.weight_block_n and call.weight_block_k == lane
+       and (call.local_n_capacity * lane) % chunk == 0
+       and ((call.local_k_capacity // lane) % streams == 0)
+       and call.local_n_capacity * lane <= block_threads * chunk %}
+    auto *const ftt_source = {{ call.source | cppexpr }};
+    auto *const ftt_gate_weight = {{ call.gate_weight | cppexpr }};
+    auto *const ftt_up_weight = {{ call.up_weight | cppexpr }};
+    auto *const ftt_result = {{ call.result | cppexpr }};
+    const auto active = [&](ftt::dim_t dense_glu_local_n_offsets) {
+        [[maybe_unused]] const ftt::dim_t dense_glu_global_n = {{ call.global_n | cppexpr }};
+        return {{ call.result_active | cppexpr }};
+    };
+    const auto store = [&](ftt::dim_t dense_glu_local_n_offsets, ftt::kernels::gated_projection sum) {
+        [[maybe_unused]] const ftt::dim_t dense_glu_global_n = {{ call.global_n | cppexpr }};
+        ftt_result[{{ call.result_offset | cppexpr }}] =
+            ftt::kernels::finish_gated_projection<{{ "true" if call.round_activation | default(true) else "false" }}>(ftt_result, sum);
+    };
+{% if not tiled %}
+    const auto accumulate = [&](ftt::dim_t dense_glu_local_n_offsets, ftt::dim_t dense_glu_local_k_offsets,
+                                ftt::kernels::gated_projection &sum) {
+        [[maybe_unused]] const ftt::dim_t dense_glu_global_n = {{ call.global_n | cppexpr }};
+        [[maybe_unused]] const ftt::dim_t dense_glu_global_k = {{ call.global_k | cppexpr }};
+{% if (lane <= 1 and streams == 1) or not call.k_predicate_redundant %}
+        if (!({{ call.source_active | cppexpr }})) return;
+{% endif %}
+        const float value = ftt::to_float(ftt_source[{{ call.source_offset | cppexpr }}]);
+        sum.gate += ftt::to_float(ftt_gate_weight[{{ call.gate_weight_offset | cppexpr }}]) * value;
+        sum.up += ftt::to_float(ftt_up_weight[{{ call.up_weight_offset | cppexpr }}]) * value;
+    };
+{% endif %}
+{% if tiled %}
+{% set chunks = (call.local_n_capacity * lane) // chunk %}
+{% set groups = (call.local_k_capacity // lane) %}
+{% set coop = lane // chunk %}
+{# Each active warp stages and consumes its own 512-element tile. Two FIFO
+   batches overlap global-to-shared transfers with the current batch's BF16
+   dot chain. Count waits retain the newer batch; every lane completes its
+   shared reads before the issuer overwrites the consumed slots.
+   No dedicated producer warps or per-stage CTA barrier are needed. #}
+{# Ring depth comes from the renderer so the arena sizer and the template
+   cannot disagree. #}
+{% set sme_group = call.local_n_capacity * lane %}
+{% set sme_tiles = sme_group // 512 %}
+{% set sme_batch = sme_slots // 2 %}
+{% set sme_stage = sme and sme_slots >= 2 and chunk == 8 and lane
+       and call.weight_group_stride
+       and sme_group % 512 == 0
+       and sme_tiles <= (block_threads // warp_size)
+       and call.weight_block_n and call.weight_block_k == lane
+       and (sme_tiles * (512 + sme_pad) * 2 * sme_slots * 2) <= 114688
+       and groups > sme_slots and groups % sme_batch == 0 %}
+{% set depth = tiled_depth | default(4) %}
+{% set tdepth = depth if groups % depth == 0 else streams %}
+{# Split K across cooperating threads when the payload walk alone cannot fill
+   the block. `chunks` is the number of 16-byte work items in the N x lane
+   payload; when that is less than `block_threads` the strided loop leaves the
+   tail of the block idle on every pass (384 N x 16 lane / 8 = 768 of 1024
+   threads, i.e. 75%). Giving each output element `kslice` threads that own
+   interleaved slices of the K groups multiplies the work items back up.
+
+   `kslice` is the smallest factor that makes the item count a whole multiple
+   of the block -- so every thread gets the same number of items, no tail pass
+   -- while keeping the cooperating group inside one warp so the fold is a
+   shuffle rather than shared memory. `block_threads` divides the item count,
+   so `coop_id` is the same for a thread on every pass and the shuffle
+   partners stay fixed. #}
+{% set ns = namespace(kslice=1) %}
+{% for candidate in [2, 4, 8, 16] %}
+{% if ns.kslice == 1
+      and chunks * candidate >= block_threads
+      and (chunks * candidate) % block_threads == 0
+      and groups % candidate == 0
+      and (groups // candidate) % tdepth == 0
+      and coop * candidate <= warp_size %}
+{% set ns.kslice = candidate %}
 {% endif %}
 {% endfor %}
+{% set kslice = ns.kslice if chunks < block_threads else 1 %}
+{% set coop_width = coop * kslice %}
+{# Vectorized payload walk. The packed layout stores a whole contiguous tile
+   (`weight_block_n` N by `lane` K, N-major), so `chunk` consecutive payload
+   slots are `chunk` consecutive addresses: one 16-byte transaction instead of
+   eight 2-byte loads. #}
+{# Reuse the activation run across the items one thread owns. #}
+{% set items = (chunks * kslice) // block_threads %}
+{% if items > 1 and (chunks * kslice) % block_threads == 0 %}
+{% set ntile = items %}
+{% else %}
+{% set ntile = 1 %}
+{% endif %}
+{% if sme_stage %}
+{# Every active warp owns one contiguous N tile across the entire K walk.
+   The shared ring is [warp][slot][projection][payload]; only that warp reads
+   or replaces its slots. A flat SME transaction preserves the 512-element
+   payload order, so lane*chunk selects the same packed BF16 run as the
+   canonical vector path. Schedule barriers separate this arena's consumers. #}
+    auto *const dense_glu_sme_buf =
+        reinterpret_cast<ftt::bfloat16_t (*)[{{ sme_slots }}][2][512 + {{ sme_pad }}]>(
+            _ftt_sme_arena);
+{% with cpp_section = "dense_matmul_glu_accumulate_gated_rows" %}{% include "kernels/matmul/qkv_parallel_linear/packed_fused_gemv.cpp.jinja" %}{% endwith %}
+    }
+{% else %}
+    ftt::kernels::tile_gated_projection<{{ lane }}, {{ chunk }}, {{ kslice }}, {{ ntile }}, {{ tdepth }}>(
+        ftt_thread, ftt_threads, {{ chunks * kslice }}LL, {{ groups }}LL, active,
+        [&](ftt::dim_t dense_glu_local_k_offsets) {
+            return ftt::{{ run_load }}<{{ chunk }}>(&ftt_source[{{ call.source_offset | cppexpr }}]);
+        },
+        [&](ftt::dim_t dense_glu_local_n_offsets, ftt::dim_t dense_glu_local_k_offsets, auto &weights) {
+            [[maybe_unused]] const ftt::dim_t dense_glu_global_n = {{ call.global_n | cppexpr }};
+            [[maybe_unused]] const ftt::dim_t dense_glu_global_k = {{ call.global_k | cppexpr }};
+            weights[0] = ftt::{{ run_load }}<{{ chunk }}>(&ftt_gate_weight[{{ call.gate_weight_offset | cppexpr }}]);
+            weights[1] = ftt::{{ run_load }}<{{ chunk }}>(&ftt_up_weight[{{ call.up_weight_offset | cppexpr }}]);
+        },
+        []( [[maybe_unused]] ftt::kernels::gated_projection &sum) {
+{% if coop_width > 1 %}
+            sum.gate = ftt::arch::lane_group_reduce_sum<{{ coop_width }}>(sum.gate);
+            sum.up = ftt::arch::lane_group_reduce_sum<{{ coop_width }}>(sum.up);
+{% endif %}
+        }, store);
+{% endif %}{# sme_stage #}
+{% elif lane > 1 %}
+{% set groups = (call.local_k_capacity // lane) %}
+{% set kg = streams if groups % streams == 0 else 1 %}
+{% set glu_batch = 4 %}
+{% set glu_batched = platform | default("") == "cpu" and lane > 1
+       and block_threads % lane == 0
+       and 2 * glu_batch * kg <= 48 %}
+    ftt::kernels::packed_gated_projection<{{ lane }}, {{ kg }}, {{ glu_batch }}, {{ "true" if glu_batched else "false" }}>(
+        ftt_thread, ftt_threads, {{ call.local_n_capacity * lane }}LL, {{ groups }}LL, active, accumulate,
+{% if glu_batched %}
+        [](float (&sums)[{{ 2 * glu_batch }}]) {
+            ftt::arch::lane_group_reduce_sum_v<{{ lane }}, {{ 2 * glu_batch }}>(sums);
+        }, store);
+{% else %}
+        [](ftt::kernels::gated_projection &sum) {
+            sum.gate = ftt::arch::lane_group_reduce_sum<{{ lane }}>(sum.gate);
+            sum.up = ftt::arch::lane_group_reduce_sum<{{ lane }}>(sum.up);
+        }, store);
+{% endif %}
+{% else %}
+{{ entry.strided_loop("dense_glu_local_n_offsets", call.local_n_capacity) }} {
+        if (!active(dense_glu_local_n_offsets)) continue;
+        store(dense_glu_local_n_offsets, ftt::kernels::stream_projection<{{ streams }}, ftt::kernels::gated_projection>(
+            {{ call.local_k_capacity }}LL, [&](ftt::dim_t k, ftt::kernels::gated_projection &sum) {
+                accumulate(dense_glu_local_n_offsets, k, sum);
+            }));
+    }
+{% endif %}
+}
+
+{% endif %}
+{% endfor %}
+{% elif cpp_section == "hc_pre_collapse_amd_q4_wmma" %}
+// flagmega-kernel: hc_pre_collapse/q4_wmma platform=amd
+#include <ftt/kernels/q4_0x8_wmma.h>
+{% for call in render_calls if call.family == "hc_pre_collapse" and call.variant == "q4_wmma" %}
+// {{ call.call }}: up projection, sigmoid and collapse of {{ call.tokens }} rows; one CTA per 64x64 result tile.
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+    auto *const ftt_streams = {{ call.streams | cppexpr }};
+    auto *const ftt_inverse = {{ call.inverse | cppexpr }};
+    auto *const ftt_affine = {{ call.norm_weight | cppexpr }};
+    auto *const ftt_head = {{ call.head | cppexpr }};
+    auto *const ftt_weight = reinterpret_cast<const unsigned char *>({{ call.up_weight | cppexpr }});
+    auto *const ftt_result = {{ call.result | cppexpr }};
+// ftt-shared-body
+    __shared__ _Float16 ftt_tile_shared[ftt::q4_0x8_wmma::kCollapseSharedHalves];
+    const int ftt_tile = (int)ftt::arch::block_id();
+    ftt::q4_0x8_wmma::up_collapse_tile(ftt_head, {{ call.rank }}, ftt_weight, {{ call.row_bytes }}LL, {{ call.width }},
+                                       {{ call.stream_scale | cppfloat }}, ftt_result, {{ call.tokens }},
+                                       ftt_tile / {{ call.width // 64 }} * 64, ftt_tile % {{ call.width // 64 }} * 64, ftt_tile_shared,
+                                       [&](int row, int stream, int column) {
+        // The normalized stream, recomputed with the operations that made the down projection's input.
+        const int at = stream * {{ call.width }} + column;
+        return (ftt_streams[(long long)row * {{ call.packed }} + at] * ftt_inverse[(long long)row * 4 + stream])
+            * (ftt::to_float(ftt_affine[at]) + {{ call.weight_bias | cppfloat }});
+    });
+}
+{% endfor %}
+{% endif %}

@@ -5,6 +5,47 @@
 #include "reduce_softmax.h"
 
 namespace ftt::kernels {
+// Match decode routing's softmax, stable insertion order, and renormalization.
+template <dim_t Experts, dim_t TopK>
+inline void moe_route_top_k(const float (&ftt_logits)[Experts], float (&ftt_scores)[TopK],
+                           dim_t (&ftt_slots)[TopK]) {
+    float ftt_maximum = ftt_logits[0];
+    FTT_NO_UNROLL
+    for (ftt::dim_t ftt_e = 1; ftt_e < Experts; ++ftt_e)
+        ftt_maximum = ftt::max(ftt_maximum, ftt_logits[ftt_e]);
+    float ftt_denominator = 0.0f;
+    FTT_NO_UNROLL
+    for (ftt::dim_t ftt_e = 0; ftt_e < Experts; ++ftt_e)
+        ftt_denominator += expf(ftt_logits[ftt_e] - ftt_maximum);
+    FTT_NO_UNROLL
+    for (ftt::dim_t ftt_s = 0; ftt_s < TopK; ++ftt_s) {
+        ftt_scores[ftt_s] = -1.0f;
+        ftt_slots[ftt_s] = -1;
+    }
+    FTT_NO_UNROLL
+    for (ftt::dim_t ftt_e = 0; ftt_e < Experts; ++ftt_e) {
+        const float ftt_probability = expf(ftt_logits[ftt_e] - ftt_maximum) / ftt_denominator;
+        if (ftt_probability <= ftt_scores[TopK - 1]) {
+            continue;
+        }
+        ftt::dim_t ftt_s = TopK - 1;
+        while (ftt_s > 0 && ftt_scores[ftt_s - 1] < ftt_probability) {
+            ftt_scores[ftt_s] = ftt_scores[ftt_s - 1];
+            ftt_slots[ftt_s] = ftt_slots[ftt_s - 1];
+            --ftt_s;
+        }
+        ftt_scores[ftt_s] = ftt_probability;
+        ftt_slots[ftt_s] = ftt_e;
+    }
+    float ftt_selected = 0.0f;
+    FTT_NO_UNROLL
+    for (ftt::dim_t ftt_s = 0; ftt_s < TopK; ++ftt_s)
+        ftt_selected += ftt_scores[ftt_s];
+    FTT_NO_UNROLL
+    for (ftt::dim_t ftt_s = 0; ftt_s < TopK; ++ftt_s)
+        ftt_scores[ftt_s] /= ftt_selected;
+}
+
 template <class Arch, class Scores, class Weights, class Indices>
 FTT_HOST_DEVICE void moe_route(const exec_context<Arch> &ctx, const Scores &scores, Weights &&weights,
                                Indices &&indices, bool renormalize = true) {

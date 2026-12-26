@@ -12,13 +12,10 @@
 #endif
 #include <vector>
 
-#include <ftt/arch/spacemit/kernels.h>
-#if !defined(FLAGMEGA_BENCH_Q8_ONLY) && !defined(FLAGMEGA_BENCH_Q4_ONLY)
-#include <ftt/arch/spacemit/attention.h>
-#include <ftt/arch/spacemit/recurrent.h>
-#endif
+#include <ftt/ftt_v2.h>
+#include <ftt/arch/spacemit/host_api.h>
 
-using namespace ftt::k3;
+using namespace ftt::kernels::strided;
 
 std::int64_t anon_hugepages_kib() {
 #if defined(__linux__)
@@ -1249,6 +1246,7 @@ void sequence(Fixture &f, Index m, int runs) {
 #endif
 
 int main(int argc, char **argv) {
+    const ftt::arch::spacemit::binding dispatch(ftt::arch::spacemit::host_policy);
     if (argc != 4 && argc != 5) return 2;
     const std::string_view unit = argv[1];
     const int m = std::atoi(argv[2]), runs = std::atoi(argv[3]);

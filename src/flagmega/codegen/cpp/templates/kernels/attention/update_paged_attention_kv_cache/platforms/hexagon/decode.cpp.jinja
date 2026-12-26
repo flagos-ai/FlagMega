@@ -1,7 +1,8 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("update_kv_cache_hexagon") == "update_kv_cache_hexagon" %}
 // flagmega-kernel: update_paged_attention_kv_cache/decode platform=hexagon
 #include <ftt/arch/hexagon/runtime.h>
 #include <ftt/arch/hexagon/vector_ops.h>
-{% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% for call in render_calls %}
 {% if call.family in ("update_paged_attention_kv_cache", "update_paged_attention_kv_cache_pair") and call.variant == "decode" %}
 static FTT_DEVICE void {{ call.symbol }}__write({{ entry.device_signature(call) }}) {
@@ -158,3 +159,79 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 }
 {% endif %}
 {% endfor %}
+{% elif cpp_section == "dsa_paged_attention_amd_decode" %}
+// flagmega-kernel: dsa_paged_attention/decode platform=amd
+#include <ftt/kernels/sparse_attention.h>
+{% for call in render_calls if call.family == "dsa_paged_attention" and call.variant == "decode" %}
+{% set split_axis = call.cpp_split_axis %}
+{% set split = mesh_hierarchy[split_axis] %}
+{% set heads = call.num_query_heads %}
+{% set dim = call.head_dim %}
+{% set tokens = call.tokens | default(1) | int %}
+// The CTAs that hold the same query heads each reduce one contiguous slice of
+// the selected tokens, publish (maximum, sum, weighted values) in launch
+// scratch, then merge every slice.
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+    auto *const ftt_query_rows = {{ call.query | cppexpr }};
+    auto *const ftt_token_rows = {{ call.topk | cppexpr }};
+    auto *const ftt_cache = {{ call.kv_cache | cppexpr }};
+    auto *const ftt_table = {{ call.block_table | cppexpr }};
+    auto *const ftt_result_rows = {{ call.result | cppexpr }};
+    __shared__ float ftt_partial[{{ warps }}][{{ heads }}];
+    auto *const ftt_scores = reinterpret_cast<float *>(_ftt_lds_arena);
+    auto *const ftt_records = reinterpret_cast<float *>(reinterpret_cast<unsigned char *>(ftt_grid_barrier) + {{ call.cpp_scratch_offset }}LL);
+    for (int ftt_row = 0; ftt_row < {{ tokens }}; ++ftt_row) {
+{% if call.cpp_query_offset is defined %}
+    auto *const ftt_tokens = ftt_token_rows + ({{ call.cpp_topk_offset | cppexpr }});
+{% else %}
+    auto *const ftt_tokens = ftt_token_rows + ftt_row * {{ call.topk_token_stride | default(0) }}LL;
+{% endif %}
+    const int position = (int)({{ call.slot_mapping | cppexpr }})[0] + ftt_row;
+    const int limit = ftt::min(position + 1, {{ call.topk_width }});
+    const int slice = (limit + {{ split - 1 }}) / {{ split }};
+    const int begin = ftt::min((int)shard_coord{{ split_axis }} * slice, limit);
+    const int count = ftt::min(slice, limit - begin);
+    [[maybe_unused]] const ftt::dim_t head = 0;
+    const ftt::dim_t kv_head = ({{ call.global_head | cppexpr }}) / {{ call.global_query_heads // call.num_kv_heads }}LL;
+    const ftt::dim_t layer_base = ({{ call.layer_id | cppexpr }}) * {{ call.cache_strides[1] }}LL + kv_head * {{ call.cache_strides[4] }}LL;
+    auto token_base = [&](int token) -> ftt::dim_t {
+        return (ftt::dim_t)ftt_table[token / {{ call.block_size }}] * {{ call.cache_strides[0] }}LL + layer_base
+            + (token % {{ call.block_size }}) * {{ call.cache_strides[3] }}LL;
+    };
+    constexpr int width = {{ dim // 32 }};
+    ftt::kernels::sparse_attention_slice<{{ heads }}, {{ dim }}, {{ warps }}>(
+        ftt_thread, ftt_threads, block_index, {{ grid_total_blocks }}LL, ftt_row, begin, count, position,
+        {{ call.topk_stride }}, {{ call.cache_strides[2] }}LL, {{ call.scale | cppfloat }},
+        ftt_cache, ftt_tokens, ftt_records, ftt_scores, ftt_partial, token_base,
+        [&]( [[maybe_unused]] int h, int lane, int d) {
+{% if call.cpp_query_offset is defined %}
+            return ftt::to_float(ftt_query_rows[({{ call.cpp_query_offset | cppexpr }}) + lane * width + d]);
+{% else %}
+            return ftt::to_float(ftt_query_rows[ftt_row * {{ call.query_token_stride | default(0) }}LL
+                + h * {{ call.query_head_stride }} + lane * width + d]);
+{% endif %}
+        },
+        [](float value) { return ftt::arch::warp_reduce_sum(value); },
+        [] { ftt::arch::cta_sync(); });
+    }
+{{ entry.stage_barrier() }}
+    for (int ftt_row = 0; ftt_row < {{ tokens }}; ++ftt_row) {
+        ftt::kernels::merge_sparse_attention<{{ heads }}, {{ dim }}, {{ split }}>(
+            ftt_thread, ftt_threads, block_index, {{ grid_total_blocks }}LL, ftt_row,
+            shard_coord{{ split_axis }}, {{ mesh_hierarchy[1] if split_axis == 0 else 1 }}, ftt_records,
+            [&](ftt::dim_t element, float value) {
+                auto *const ftt_result = ftt_result_rows + ftt_row * {{ call.result_token_stride | default(0) }}LL;
+                [[maybe_unused]] const int h = int(element) / {{ dim }};
+                if ({{ call.writer_active | cppexpr }})
+{% if call.cpp_result_offset is defined %}
+                    ftt_result_rows[({{ call.cpp_result_offset | cppexpr }}) + element % {{ dim }}] = ftt::store_as(ftt_result, value);
+{% else %}
+                    ftt_result[h * {{ call.result_head_stride }} + element % {{ dim }}] = ftt::store_as(ftt_result, value);
+{% endif %}
+            });
+    }
+}
+{% endfor %}
+{% endif %}

@@ -285,3 +285,178 @@ inline int gdn_spec_commit_segment(int accepted, const int *fds, void *const *ba
 
 }  // namespace hexagon
 }  // namespace ftt
+
+#if defined(FTT_HEXAGON_FASTRPC)
+
+// FastRPC entry used by the device runtime (hexagon_buffer_runner transport).
+// Request: u32 count, then count x {i32 dmabuf fd, u32 0, u64 byte offset}; a
+// negative fd is a null argument. Every fd is mapped into this session by the
+// AP side (fastrpc_mmap) and resolved here with HAP_mmap_get. Reply: i32
+// flagmega_launch status, u32 0, u64 entry microseconds.
+#include "HAP_mem.h"
+#include "HAP_perf.h"
+#include "qurt_memory.h"
+#include "HAP_power.h"
+#if defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
+#include "HAP_dcvs.h"
+#endif
+// Decode streams the weights once per token: run the DSP core and its bus at
+// their maximum corners with sleep disabled for the life of the session (as
+// the bandwidth measurements did), voted once on the first launch.
+#if defined(FTT_HEXAGON_LIBRARY_POWER_VOTE)
+// One power client for the whole DSP library (the op library: ~150 programs).
+// A client per program made the cDSP refuse the apptype request of every
+// program after about the 90th (HAP_power_set fails: launch status 93).
+extern "C" __attribute__((weak)) unsigned ftt_hexagon_power_client = 0;
+extern "C" __attribute__((weak)) int ftt_hexagon_power_voted = 0;
+#endif
+static int _ftt_hexagon_power_vote() {
+#if defined(FTT_HEXAGON_LIBRARY_POWER_VOTE)
+    unsigned &client = ftt_hexagon_power_client;
+    int &voted = ftt_hexagon_power_voted;
+#else
+    static unsigned client;
+    static int voted;
+#endif
+    if (voted) return 0;
+    HAP_power_request_t request;
+    __builtin_memset(&request, 0, sizeof(request));
+    request.type = HAP_power_set_apptype;
+    request.apptype = HAP_POWER_COMPUTE_CLIENT_CLASS;
+    if (HAP_power_set(&client, &request)) return 93;
+    __builtin_memset(&request, 0, sizeof(request));
+    request.type = HAP_power_set_DCVS_v3;
+    request.dcvs_v3.set_dcvs_enable = TRUE;
+    request.dcvs_v3.dcvs_enable = FALSE;
+    request.dcvs_v3.set_bus_params = TRUE;
+    request.dcvs_v3.bus_params.min_corner = HAP_DCVS_VCORNER_MAX;
+    request.dcvs_v3.bus_params.max_corner = HAP_DCVS_VCORNER_MAX;
+    request.dcvs_v3.bus_params.target_corner = HAP_DCVS_VCORNER_MAX;
+    request.dcvs_v3.set_core_params = TRUE;
+    request.dcvs_v3.core_params.min_corner = HAP_DCVS_VCORNER_MAX;
+    request.dcvs_v3.core_params.max_corner = HAP_DCVS_VCORNER_MAX;
+    request.dcvs_v3.core_params.target_corner = HAP_DCVS_VCORNER_MAX;
+    request.dcvs_v3.set_sleep_disable = TRUE;
+    request.dcvs_v3.sleep_disable = TRUE;
+#if defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
+    HAP_set_dcvs_v3_protected_bus_corners(&request, 1);
+    HAP_set_ddr_perf_mode(&request, 1);
+#endif
+    if (HAP_power_set(&client, &request)) return 94;
+    __builtin_memset(&request, 0, sizeof(request));
+    request.type = HAP_power_set_HVX;
+    request.hvx.power_up = TRUE;
+    HAP_power_set(&client, &request);
+    voted = 1;
+    return 0;
+}
+
+extern "C" __attribute__((weak)) int ftt_hexagon_launch_flags;
+extern "C" __attribute__((weak)) int ftt_hexagon_chain_flags = 0;
+extern "C" __attribute__((weak)) unsigned int ftt_hexagon_panel_tag = 0;
+extern "C" __attribute__((weak)) uintptr_t ftt_hexagon_panel_base = 0;
+#ifndef FTT_HEXAGON_PANEL_REGION_DEFINED
+#define FTT_HEXAGON_PANEL_REGION_DEFINED
+struct ftt_hexagon_panel_region {
+    uintptr_t base;
+    uintptr_t end;
+    unsigned int tag;
+};
+#endif
+extern "C" __attribute__((weak)) ftt_hexagon_panel_region ftt_hexagon_panel_regions[16] = {};
+extern "C" __attribute__((weak)) unsigned int ftt_hexagon_panel_region_count = 0;
+
+namespace ftt::hexagon {
+template <unsigned int ArgCount, class Launch, class BindChunks>
+int forward_buffers(const unsigned char *in, int in_len, unsigned char *out, int out_len,
+                    unsigned long long *us, Launch launch, BindChunks bind_chunks) {
+    if (in_len < 4 || out_len < 16) return 90;
+    unsigned int count;
+    __builtin_memcpy(&count, in, 4);
+    if (count != ArgCount || in_len < static_cast<int>(4 + 16 * count)) return 91;
+    void *arguments[ArgCount];
+    int mapped[ArgCount];
+    void *delayed_base[ArgCount] = {};
+    unsigned int delayed_len[ArgCount] = {};
+    int status = 0;
+    unsigned int resolved = 0;
+    unsigned int seg_tag = 0;
+    uintptr_t seg_base = 0;
+    unsigned int seg_regions = 0;
+    const unsigned long long start = HAP_perf_get_time_us();
+    for (; resolved < count; ++resolved) {
+        int fd;
+        unsigned int rsv;
+        unsigned long long offset;
+        __builtin_memcpy(&fd, in + 4 + 16 * resolved, 4);
+        __builtin_memcpy(&rsv, in + 8 + 16 * resolved, 4);
+        __builtin_memcpy(&offset, in + 12 + 16 * resolved, 8);
+        mapped[resolved] = fd;
+        if (fd < 0) { arguments[resolved] = nullptr; continue; }
+        void *base = nullptr;
+        uint64 physical = 0;
+        const unsigned int tag_hi = (resolved > 0) ? static_cast<unsigned int>(offset >> 32) : 0u;
+        const unsigned long long byte_off = (resolved > 0) ? (offset & 0xFFFFFFFFULL) : offset;
+        if (resolved > 0 && rsv > 0) {
+            if ((ftt_hexagon_launch_flags & ftt::hexagon::FTT_SPEC_COMMIT_FLAG) != 0) {
+                mapped[resolved] = -1;
+                arguments[resolved] = nullptr;
+                continue;
+            }
+            base = HAP_mmap(nullptr, static_cast<int>(rsv), HAP_PROT_READ | HAP_PROT_WRITE, 0, fd, 0);
+            if (base == nullptr || base == reinterpret_cast<void *>(-1)) { status = 92; break; }
+            mapped[resolved] = -1;
+            delayed_base[resolved] = base;
+            delayed_len[resolved] = rsv;
+            seg_tag = tag_hi ? (static_cast<unsigned int>(fd) ^ (tag_hi * 2654435761u)) : static_cast<unsigned int>(fd);
+            seg_base = reinterpret_cast<uintptr_t>(base);
+            if (seg_regions < 16u) {
+                ftt_hexagon_panel_regions[seg_regions++] = {seg_base, seg_base + static_cast<uintptr_t>(rsv), seg_tag};
+            }
+        } else if (HAP_mmap_get(fd, &base, &physical) != 0 || base == nullptr) {
+            status = 92; break;
+        } else if (tag_hi != 0u) {
+            seg_tag = static_cast<unsigned int>(fd) ^ (tag_hi * 2654435761u);
+            seg_base = reinterpret_cast<uintptr_t>(base);
+        }
+        arguments[resolved] = static_cast<unsigned char *>(base) + byte_off;
+    }
+    if (status == 0) bind_chunks(arguments);
+    ftt_hexagon_panel_tag = seg_tag;
+    ftt_hexagon_panel_base = seg_base;
+    ftt_hexagon_panel_region_count = seg_regions;
+    // The buffers are dmabuf shared with the CPU, which syncs its side around
+    // the call; the DSP data cache is not coherent with it. Clean and
+    // invalidate the whole DSP data cache (a fixed cost: the cache, not the
+    // buffers) so the entry reads what the CPU wrote and the CPU, and any other
+    // session on this DSP, sees everything the entry wrote.
+    if (status == 0) status = _ftt_hexagon_power_vote();
+    if (status == 0 && !(ftt_hexagon_chain_flags & 1)) {
+        qurt_mem_cache_clean(0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE);
+    }
+    if (status == 0) {
+        if ((ftt_hexagon_launch_flags & ftt::hexagon::FTT_SPEC_COMMIT_FLAG) != 0) {
+            const int accepted = (ftt_hexagon_launch_flags >> 4) & 0x3ff;
+            status = ftt::hexagon::gdn_spec_commit_segment(accepted, mapped, arguments, count);
+        } else {
+            if ((ftt_hexagon_launch_flags & ftt::hexagon::FTT_SPEC_VERIFY_FLAG) != 0)
+                ftt::hexagon::gdn_spec_begin_segment(mapped, arguments, count, !(ftt_hexagon_chain_flags & 1));
+            status = launch(arguments);
+        }
+    }
+    const bool release_end = (status != 0) || !(ftt_hexagon_chain_flags & 2);
+    if (release_end) qurt_mem_cache_clean(0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE);
+    for (unsigned int i = 0; i < resolved; ++i) {
+        if (delayed_base[i] != nullptr) HAP_munmap(delayed_base[i], static_cast<int>(delayed_len[i]));
+        else if (mapped[i] >= 0) HAP_mmap_put(mapped[i]);
+    }
+    const unsigned long long elapsed = HAP_perf_get_time_us() - start;
+    const unsigned int zero = 0;
+    __builtin_memcpy(out, &status, 4);
+    __builtin_memcpy(out + 4, &zero, 4);
+    __builtin_memcpy(out + 8, &elapsed, 8);
+    *us = elapsed;
+    return 0;
+}
+} // namespace ftt::hexagon
+#endif // FTT_HEXAGON_FASTRPC

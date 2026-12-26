@@ -1,7 +1,8 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("reduce_sum_hexagon_local") == "reduce_sum_hexagon_local" %}
 // flagmega-kernel: reduce_sum/local platform=hexagon
 #include <ftt/arch/hexagon/runtime.h>
 #include <ftt/arch/hexagon/vector_ops.h>
-{% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% if render_calls is defined %}
 {% for call in render_calls %}
 {% if call.family == "reduce_sum" and call.variant == "local" %}
@@ -95,4 +96,155 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 }
 {% endif %}
 {% endfor %}
+{% endif %}
+{% elif cpp_section == "update_paged_attention_kv_cache" %}
+{% for call in render_calls if call.family in ("update_paged_attention_kv_cache", "update_paged_attention_kv_cache_pair") and call.variant == "decode" %}
+{% set worker = worker | default(false) %}
+static FTT_DEVICE void {{ call.symbol }}{{ "" if worker else "__write" }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates(worker=worker) }}
+{% if worker %}
+{{ entry.worker_identity() }}
+{% else %}
+{{ entry.thread_identity() }}
+{% endif %}
+    auto *const cache_sequence_lengths = {{ call.sequence_lengths | cppexpr }};
+    auto *const cache_block_table = {{ call.block_table | cppexpr }};
+    auto *const cache_slots = {{ call.slots | cppexpr }};
+    auto *const cache_kv = {{ call.kv_cache | cppexpr }};
+    const ftt::dim_t cache_position = static_cast<ftt::dim_t>(cache_sequence_lengths[0]);
+{# A prefill chunk whose single writer reads shared storage: every CTA can write a part instead. #}
+{% set split_writer = platform | default("") == "amd" and call.num_tokens | int >= 16 and grid_total_blocks | default(1) | int > 1
+    and "workspace" in call.slots and "block_local_data" not in call.slots
+    and call.writer_active | replace("(", "") | replace(")", "") | replace(" ", "") in ("shard_y==0&shard_x==0", "shard_index==0") %}
+{% if split_writer and not worker %}
+    for (ftt::dim_t cache_offsets = ftt::arch::block_id() * ftt_threads + ftt_thread; cache_offsets < {{ call.local_capacity }}LL;
+         cache_offsets += ftt_threads * {{ grid_total_blocks }}LL) {
+        if (!({{ call.active | cppexpr }})) continue;
+{% else %}
+{{ entry.strided_loop("cache_offsets", call.local_capacity) }} {
+        if (!(({{ call.active | cppexpr }}) && ({{ call.writer_active | cppexpr }}))) continue;
+{% endif %}
+        const ftt::dim_t cache_token_position = cache_position + ({{ call.logical_token | cppexpr }});
+        const ftt::dim_t cache_logical_block = cache_token_position / {{ call.block_size }}LL;
+        const ftt::dim_t cache_block_offset = cache_token_position % {{ call.block_size }}LL;
+        const ftt::dim_t cache_physical_block = static_cast<ftt::dim_t>(cache_block_table[cache_logical_block]);
+        const ftt::dim_t cache_head = {{ call.logical_head | cppexpr }};
+        const ftt::dim_t cache_dimension = {{ call.logical_dimension | cppexpr }};
+        const ftt::dim_t cache_destination =
+            (((((cache_physical_block * {{ call.num_layers }}LL + ({{ call.layer_id | cppexpr }}))
+                 * 2LL + ({{ call.cache_index | cppexpr }})) * {{ call.block_size }}LL
+                + cache_block_offset) * {{ call.num_kv_heads }}LL + cache_head)
+              * {{ call.head_dim }}LL + cache_dimension);
+        const float cache_value = ftt::to_float(cache_slots[{{ call.slots_offset | cppexpr }}]);
+        cache_kv[cache_destination] = ftt::store_as(cache_kv, cache_value);
+{% if call.shared_kv %}
+        cache_kv[cache_destination + {{ call.block_size * call.num_kv_heads * call.head_dim }}LL] =
+            ftt::store_as(cache_kv, cache_value);
+{% endif %}
+    }
+    if (({{ call.metadata_writer_active | cppexpr }}) && ftt_thread == 0) {
+        auto *const cache_slot_mapping = {{ call.slot_mapping | cppexpr }};
+        auto *const cache_query_start = {{ call.query_start_loc | cppexpr }};
+        cache_slot_mapping[0] = ftt::store_index(cache_slot_mapping, cache_position);
+        cache_query_start[0] = ftt::store_index(cache_query_start, 0);
+        cache_query_start[1] = ftt::store_index(cache_query_start, {{ call.num_tokens }});
+    }
+{% if worker %}
+    if ({{ call.advance_sequence | cppexpr }}) {
+{{ entry.team_barrier() | indent(8, true) }}
+        if (({{ call.metadata_writer_active | cppexpr }}) && ftt_thread == 0) {
+            cache_sequence_lengths[0] = ftt::store_index(
+                cache_sequence_lengths, cache_position + {{ call.num_tokens }});
+        }
+    }
+{% endif %}
+}
+
+{% if not worker %}
+static FTT_DEVICE void {{ call.symbol }}__advance({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+    if (({{ call.metadata_writer_active | cppexpr }}) && ftt_thread == 0) {
+        auto *const cache_sequence_lengths = {{ call.sequence_lengths | cppexpr }};
+        const ftt::dim_t cache_position = static_cast<ftt::dim_t>(cache_sequence_lengths[0]);
+        cache_sequence_lengths[0] = ftt::store_index(cache_sequence_lengths, cache_position + {{ call.num_tokens }});
+    }
+}
+
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{% if distributed_entry and platform | default("") not in ("nvidia", "amd") %}
+    unsigned int *const ftt_grid_barrier = _ftt_grid_barrier_counters;
+{% endif %}
+{{ entry.mesh_coordinates() }}
+{{ entry.barrier_group_slots() }}
+    {{ call.symbol }}__write({{ call.arguments | join(", ") }}{% if platform | default("") in ("nvidia", "amd") and (barrier_abi | default(distributed_entry)) %}{{ ", " if call.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}, ftt_program_trace{% endif %});
+    if ({{ call.advance_sequence | cppexpr }}) {
+        // Every owner reads the old sequence position before its sole writer
+        // advances it. The rendezvous includes all entry CTAs.
+{{ entry.stage_barrier() | indent(8, true) }}
+        {{ call.symbol }}__advance({{ call.arguments | join(", ") }}{% if platform | default("") in ("nvidia", "amd") and (barrier_abi | default(distributed_entry)) %}{{ ", " if call.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}, ftt_program_trace{% endif %});
+    }
+}
+{% endif %}
+{% endfor %}
+{% elif cpp_section == "qkv_rope_with_cache_rotate_heads" %}
+{% if head.stats is defined %}
+    const float {{ prefix }}_square_sum = ftt::to_float(ftt_{{ prefix }}_stats[{{ head.stats_square_sum_offset | cppexpr }}]);
+{% if head.use_mean %}
+    const float {{ prefix }}_mean_sum = ftt::to_float(ftt_{{ prefix }}_stats[{{ head.stats_sum_offset | cppexpr }}]);
+{% endif %}
+{% else %}
+    const auto {{ prefix }}_reduce_at = [&](ftt::dim_t {{ prefix }}_reduce_offsets) {
+{% if head.partial_reduce is defined %}
+        return {{ merged_input(prefix, head.partial_reduce) }};
+{% else %}
+        return ftt::to_float(ftt_{{ prefix }}_input[{{ head.reduce_input_offset | cppexpr }}]);
+{% endif %}
+    };
+    const auto {{ prefix }}_reduce_active = [&](ftt::dim_t {{ prefix }}_reduce_offsets) {
+        return ({{ head.reduce_active | cppexpr }}) && ({{ head.compute_active | cppexpr }});
+    };
+{% if platform == "cpu" and not head.use_mean %}
+    const float {{ prefix }}_square_sum = ftt::cpu_cascade_sum_squares(
+        {{ head.normalization_size }}LL, [&](ftt::dim_t i) {
+            return {{ prefix }}_reduce_active(i) ? {{ prefix }}_reduce_at(i) : 0.0f;
+        });
+{% else %}
+    const auto {{ prefix }}_sums = ftt::kernels::norm_thread_partial<{{ "true" if head.use_mean else "false" }}>(
+        0, 1, {{ head.reduction_capacity }}LL, {{ prefix }}_reduce_active, {{ prefix }}_reduce_at,
+        [](float value) { return value; });
+    const float {{ prefix }}_square_sum = {{ prefix }}_sums.square;
+{% if head.use_mean %}
+    const float {{ prefix }}_mean_sum = {{ prefix }}_sums.sum;
+{% endif %}
+{% endif %}
+{% endif %}
+    const auto {{ prefix }}_stats = ftt::kernels::norm_from_sums<{{ "true" if head.use_mean else "false" }}>(
+        {{ prefix ~ "_mean_sum" if head.use_mean else "0.0f" }}, {{ prefix }}_square_sum, {{ head.normalization_size }}.0f);
+    const float {{ prefix }}_inverse = ftt::rsqrt({{ prefix }}_stats.variance + {{ head.epsilon }}f);
+{{ entry.strided_loop(prefix ~ "_element_offsets", head.apply_capacity) }} {
+        if (!(({{ head.apply_active | cppexpr }}) && ({{ head.compute_active | cppexpr }}))) continue;
+{% if head.partial_input is defined %}
+        const float {{ prefix }}_value = {{ merged_input(prefix, head.partial_input) }};
+        const float {{ prefix }}_partner = {{ merged_input(prefix, head.partial_partner) }};
+{% else %}
+        const float {{ prefix }}_value = ftt::to_float(ftt_{{ prefix }}_input[{{ head.input_offset | cppexpr }}]);
+        const float {{ prefix }}_partner = ftt::to_float(ftt_{{ prefix }}_input[{{ head.partner_offset | cppexpr }}]);
+{% endif %}
+        const float {{ prefix }}_normalized = ftt::kernels::rounded_affine<{{ "true" if head.round_before_scale else "false" }}>(
+            ftt_{{ prefix }}_input, {{ prefix }}_value, {{ prefix }}_stats.mean, {{ prefix }}_inverse,
+            ftt::to_float(ftt_{{ prefix }}_scale[{{ head.scale_offset | cppexpr }}]),
+            ftt::to_float(ftt_{{ prefix }}_bias[{{ head.bias_offset | cppexpr }}]));
+        const float {{ prefix }}_partner_normalized = ftt::kernels::rounded_affine<{{ "true" if head.round_before_scale else "false" }}>(
+            ftt_{{ prefix }}_input, {{ prefix }}_partner, {{ prefix }}_stats.mean, {{ prefix }}_inverse,
+            ftt::to_float(ftt_{{ prefix }}_scale[{{ head.partner_scale_offset | cppexpr }}]),
+            ftt::to_float(ftt_{{ prefix }}_bias[{{ head.partner_bias_offset | cppexpr }}]));
+        const ftt::dim_t {{ prefix }}_dimension = {{ head.dimension | cppexpr }};
+        const float {{ prefix }}_result = {{ prefix }}_dimension < {{ head.rotary_dim | default(head.head_dim) }}LL
+            ? ftt::kernels::rotate_pair<{{ "true" if platform == "cpu" else "false" }}>(
+                {{ prefix }}_normalized, {{ prefix }}_partner_normalized, {{ prefix }}_dimension,
+                {{ head.rotary_dim | default(head.head_dim) }}LL,
+                ftt::to_float(ftt_{{ prefix }}_cosine[{{ head.cosine_offset | cppexpr }}]),
+                ftt::to_float(ftt_{{ prefix }}_sine[{{ head.sine_offset | cppexpr }}]))
+            : {{ prefix }}_normalized;
 {% endif %}

@@ -447,3 +447,37 @@ inline float hvx_sum_sf(HVX_Vector value) {
 }
 inline int32_t f32_bits(float value) { return hvx_f32_bits(value); }
 } // namespace ftt::hexagon
+
+
+namespace ftt::hexagon {
+struct broadcast_vector {
+    static constexpr dim_t lanes = 32;
+
+    template <class Fn>
+    static void for_ranges(dim_t count, Fn fn) { parallel_for(count, fn); }
+
+    static void fill(float *dst, float value, dim_t count) {
+        const auto vector = hvx_f32(value);
+        for (dim_t i = 0; i < count; i += lanes)
+            *reinterpret_cast<HVX_UVector *>(dst + i) = vector;
+    }
+
+    static void copy(float *dst, const float *src, dim_t count) {
+        dim_t i = 0;
+        for (; i + lanes < count; i += 2 * lanes) {
+            const HVX_Vector first = *reinterpret_cast<const HVX_UVector *>(src + i);
+            const HVX_Vector second = *reinterpret_cast<const HVX_UVector *>(src + i + lanes);
+            *reinterpret_cast<HVX_UVector *>(dst + i) = first;
+            *reinterpret_cast<HVX_UVector *>(dst + i + lanes) = second;
+        }
+        if (i < count)
+            *reinterpret_cast<HVX_UVector *>(dst + i) = *reinterpret_cast<const HVX_UVector *>(src + i);
+    }
+
+    static void prefetch(const float *src, dim_t count) {
+        const uint64_t bytes = uint64_t(count) * sizeof(float);
+        if (bytes <= 0xffffu)
+            Q6_l2fetch_AP(const_cast<float *>(src), (bytes << 32) | (bytes << 16) | 1u);
+    }
+};
+} // namespace ftt::hexagon
