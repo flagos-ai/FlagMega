@@ -9,7 +9,6 @@ import pytest
 from flagmega import ir as fm
 from flagmega.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
-from flagmega.errors import IRVerificationError
 from flagmega.ir.formats.block_formats import require_block_format_trait
 from flagmega.options import CompileOptions
 

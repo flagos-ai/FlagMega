@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dependency, physical lifetime and device acceptance for program fork/join."""
 
-from tests.compiler_host import compiler_for_target
 
 import json
 from copy import deepcopy
@@ -22,7 +21,6 @@ from flagmega.runtime.programs.kernel_programs import verified_kernel_programs
 from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
 from flagmega.runtime.core.prepared import ResourceContract
 from flagmega.runtime.programs.program_dag import verify_joint_resources
-from flagmega.targets import NvidiaSm90Target
 
 from tests.codegen.triton.test_kernel_programs import compile_programs, import_source
 from tests.devices import is_nvidia_sm90

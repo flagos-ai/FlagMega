@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Stage boundaries of repeated functions enter ordinary storage/DAG planning."""
-from tests.compiler_host import compiler_for_target
 
 from dataclasses import replace
 
@@ -15,7 +14,6 @@ from flagmega.errors import CodegenError, IRVerificationError
 from flagmega.passes.functions import outline_function_stages
 from flagmega.runtime import load
 from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
-from flagmega.targets import NvidiaSm90Target
 
 from tests.passes.functions.test_outline_stages import STAGES, reusable_graph
 from tests.devices import is_nvidia_sm90

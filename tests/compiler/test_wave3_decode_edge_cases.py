@@ -7,9 +7,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
-from flagmega.runtime.states.paged_attention import create_paged_attention_state
 from tests.compiler.test_ordinary_decode_regressions import _cli
 
 

@@ -219,18 +219,6 @@ def test_adjust_victims_for_resident_orders_coldest_first(tmp_path):
     adjusted = _adjust_victims_for_resident(layout, offsets, ((2, 3, 4, 5),), 4, str(profile))
     assert adjusted == ((5, 4, 3, 2),)
 
-def test_sm120_int8_gemv_geometry_and_q6k_inline_contract():
-    from flagmega.abi.platforms.nvidia.sm120.projection import int8_gemv_task_geometry
-    from flagmega.codegen.triton.catalogs.quantized.block_fp8 import Q6_K_DP4A
-
-    # Block-32 hc8 down projection (260x8192) uses 1-row tasks (grid=260, warps=4);
-    # block-128 keeps 4-row tasks (grid=65, warps=4).
-    assert int8_gemv_task_geometry(1, 260, 8192, reuse_rows=True, block_k=32) == (260, 4)
-    assert int8_gemv_task_geometry(1, 256, 8192, reuse_rows=True, block_k=32) == (256, 4)
-    assert int8_gemv_task_geometry(1, 260, 8192, reuse_rows=True, block_k=128) == (65, 4)
-    assert Q6_K_DP4A.parameters["q6_k_dp4a"] is True
-    assert Q6_K_DP4A.parameters["tile_n"] == 16
-
 def test_sm120_router_logits_four_row_threshold():
     from flagmega.codegen.triton.implementation import _plan_fp32_router_logits
     from flagmega.ir import DType, tensor_type

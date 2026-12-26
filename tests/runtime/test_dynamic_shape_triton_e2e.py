@@ -152,17 +152,6 @@ def test_dynamic_cpp_abi_and_source(dynamic_artifact, tmp_path):
     package = render_cpp_source_package(tir, tmp_path)
     source = (tmp_path / package["source"]).read_text()
     native = verify_native_programs(package, tir)
-    entry, = [entry for entry in native["entries"] if entry.get("dynamic_grid_expressions")]
-    grid_x, _, _ = entry["dynamic_grid_expressions"]
-    grid_expr = emit_cpp_dimension(ir.Dimension.from_data(grid_x), symbols={"tokens": "host_dim_tokens"})
-    assert f"dim3({grid_expr}, 1, 1)" in source
-    assert "int32_t dim_tokens" in source
-    assert "int64_t host_dim_tokens;" in source
-    signature = entry["signature"]
-    dimension, = [formal for formal in signature if formal["name"] == "dim_tokens"]
-    assert dimension == {"name": "dim_tokens", "tag": ArgTag.I64, "c_type": "int32_t",
-                         "pointer": False, "runtime_dim_bounds": [2, 64]}
-
     class DeviceView:
         def __init__(self, nbytes):
             self.nbytes = nbytes
@@ -176,20 +165,33 @@ def test_dynamic_cpp_abi_and_source(dynamic_artifact, tmp_path):
         def element_size(self):
             return 1
 
-    invocation, = [item for item in native["invocations"] if item["entry_id"] == entry["entry_id"]]
-    bindings = invocation["argument_bindings"]
-    roots = [None] * len(package["signature_arguments"])
-    slots = (ArgSlot * len(signature))()
-    for tokens in (2, 7, 17, 64):
-        for formal, binding in zip(signature, bindings, strict=True):
-            span = formal.get("min_nbytes_expression")
-            nbytes = ir.Dimension.from_data(span).evaluate({"tokens": tokens}) if span else formal.get("min_nbytes", 1)
-            roots[binding["source"]] = DeviceView(nbytes) if formal["pointer"] else tokens
-        bind_slots(bindings, roots, signature, slots)
-        assert ctypes.c_int64(slots[signature.index(dimension)].payload).value == tokens
-    roots[package["signature_arguments"].index("dim_tokens")] = 65
-    with pytest.raises(RuntimeContractError, match="dim_tokens.*outside"):
-        bind_slots(bindings, roots, signature, slots)
+    entries = [entry for entry in native["entries"] if entry.get("dynamic_grid_expressions")]
+    assert entries
+    assert "int32_t dim_tokens" in source
+    assert "int64_t host_dim_tokens;" in source
+    for entry in entries:
+        grid_x, _, _ = entry["dynamic_grid_expressions"]
+        grid_expr = emit_cpp_dimension(ir.Dimension.from_data(grid_x), symbols={"tokens": "host_dim_tokens"})
+        assert f"dim3({grid_expr}, 1, 1)" in source
+        signature = entry["signature"]
+        dimension, = [formal for formal in signature if formal["name"] == "dim_tokens"]
+        assert dimension == {"name": "dim_tokens", "tag": ArgTag.I64, "c_type": "int32_t",
+                             "pointer": False, "runtime_dim_bounds": [2, 64]}
+
+        invocation, = [item for item in native["invocations"] if item["entry_id"] == entry["entry_id"]]
+        bindings = invocation["argument_bindings"]
+        roots = [None] * len(package["signature_arguments"])
+        slots = (ArgSlot * len(signature))()
+        for tokens in (2, 7, 17, 64):
+            for formal, binding in zip(signature, bindings, strict=True):
+                span = formal.get("min_nbytes_expression")
+                nbytes = ir.Dimension.from_data(span).evaluate({"tokens": tokens}) if span else formal.get("min_nbytes", 1)
+                roots[binding["source"]] = DeviceView(nbytes) if formal["pointer"] else tokens
+            bind_slots(bindings, roots, signature, slots)
+            assert ctypes.c_int64(slots[signature.index(dimension)].payload).value == tokens
+        roots[package["signature_arguments"].index("dim_tokens")] = 65
+        with pytest.raises(RuntimeContractError, match="dim_tokens.*outside"):
+            bind_slots(bindings, roots, signature, slots)
 
 
 @pytest.mark.parametrize("tamper", ["constexpr", "static_grid"])

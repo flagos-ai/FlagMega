@@ -10,7 +10,7 @@ import pytest
 from flagmega import ir
 from flagmega.abi.package.call_abi import describe_local_buffer_abi
 from flagmega.codegen.triton.kernel_call_renderers import prepare_kernel_calls
-from flagmega.errors import CodegenError, RuntimeContractError
+from flagmega.errors import RuntimeContractError
 from flagmega.runtime.programs.speculative import SpeculativeStep, speculative_step
 
 

@@ -2,24 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Owner-major device weights retain canonical artifacts and closed readers."""
 
-from copy import deepcopy
 from dataclasses import FrozenInstanceError
-import hashlib
-import json
-from types import SimpleNamespace
 
 import pytest
 
 from flagmega.codegen.readonly_layout_policy import ReadonlyLayoutPolicy
-from flagmega.codegen.triton import describe_tir_package
-from flagmega.codegen.triton.renderer import render_triton_package
-from flagmega.codegen.triton.layout.platforms.nvidia.readonly_layout import (
-    plan_readonly_layout,
-    validate_layout_data,
-)
 from flagmega.errors import ArtifactError, CodegenError
 
-from .conftest import _packed_glu_descriptor_pipeline_module
 
 
 def test_policy_is_immutable_and_typed():

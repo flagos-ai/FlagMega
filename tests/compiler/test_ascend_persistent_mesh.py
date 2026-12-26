@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import replace
 import importlib
 import json
 from pathlib import Path
@@ -10,7 +9,6 @@ import sys
 import pytest
 
 from flagmega import ir
-from flagmega.ir.tir.kernels.kernel_definition import replace_kernel_callables
 
 
 @pytest.fixture(scope="module")
@@ -21,24 +19,6 @@ def bench():
     with pytest.MonkeyPatch.context() as patch:
         patch.syspath_prepend(str(kernels))
         return importlib.import_module("bench_s2_g003_unit1_persistent_mesh")
-
-
-def _select_fp16_codes(bench, directory, source):
-    cli = (sys.executable, "-m", "flagmega")
-    bench.command(directory / "lower.json", *cli, "compile", "--input", source, "--output", directory / "lowered",
-                  "--target", bench.TARGET, "--topology", bench.TOPOLOGY, "--placement", "x=1/b",
-                  "--stop-after", "lower-tir", "--json")
-    lowered = directory / "lowered/ir/final.py"
-    bench.command(directory / "verify-lowered.json", *cli, "verify", lowered,
-                  "--expect-stage", "lower-tir", "--expect-dialect", "semantic_tir", "--json")
-    module = ir.load_module(lowered)
-    ops = {"nn.swiglu_block_scaled_matmul", "nn.gated_residual_inject"}
-    functions = (
-        replace(function, attrs={**function.attrs, "planar_q4_0_layout": "tiled_transposed_f16_codes"})
-        if ir.kernel_dispatch_of(function).semantic_op in ops else function
-        for function in module.kernel_callable_map.values()
-    )
-    return ir.emit_module(replace_kernel_callables(module, functions), directory / "fp16.py")
 
 
 @pytest.mark.full_model

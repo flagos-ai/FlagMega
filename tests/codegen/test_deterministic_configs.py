@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
 import os
-import subprocess
-import sys
 
 import pytest
 

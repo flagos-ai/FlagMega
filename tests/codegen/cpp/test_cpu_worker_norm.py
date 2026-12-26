@@ -11,7 +11,6 @@ from flagmega.codegen.cpp import describe_cpp_package
 from flagmega.evaluator import (
     DictWeightResolver,
     TorchEvaluator,
-    create_paged_attention_state,
 )
 from flagmega.importer import MemoryCheckpoint, TensorInfo
 from flagmega.runtime import load

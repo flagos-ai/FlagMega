@@ -2,13 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Typed diagnostic rendering retains the ordinary model and caller ABI."""
 from types import SimpleNamespace
-import ast
 
 import pytest
 
-from flagmega.codegen.triton import describe_tir_package
 from flagmega.codegen.triton.renderer import render_triton_package
-from flagmega.codegen.triton.programs.trace_config import TracePlan, digest, validate_option
+from flagmega.codegen.triton.programs.trace_config import TracePlan, validate_option
 from flagmega.errors import CodegenError
 from tests.codegen.triton.pipelines.conftest import _compile_pipeline_module
 

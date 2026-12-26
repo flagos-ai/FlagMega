@@ -1,0 +1,30 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+// flagmega-kernel: rms_norm/local
+{% for call in render_calls if call.family == "rms_norm" and call.variant == "local" %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+    if (!({{ call.writer_active | cppexpr }})) return;
+{{ entry.parallel_loop("rms_outer_index", call.active_outer | default(call.outer_capacity)) }} {
+        float square_sum = 0.0f;
+        for (ftt::dim_t rms_reduction_offsets = 0; rms_reduction_offsets < {{ call.reduction_capacity }};
+             ++rms_reduction_offsets) {
+            if (!({{ call.active | cppexpr }})) continue;
+            const float value = ftt::to_float({{ call.value }}[{{ call.value_offset | cppexpr }}]);
+            square_sum += value * value;
+        }
+        const float inverse = ftt::rsqrt(square_sum / {{ call.normalization_size }} + {{ call.epsilon }}f);
+        for (ftt::dim_t rms_reduction_offsets = 0; rms_reduction_offsets < {{ call.reduction_capacity }};
+             ++rms_reduction_offsets) {
+            if (!({{ call.active | cppexpr }})) continue;
+            const float value = ftt::to_float({{ call.value }}[{{ call.value_offset | cppexpr }}]);
+            const float weight = ftt::to_float({{ call.weight }}[{{ call.weight_offset | cppexpr }}]);
+            auto* output = {{ call.result }} + ({{ call.result_offset | cppexpr }});
+            const auto normalized = ftt::store_as(output, value * inverse);
+            const auto scale = ftt::store_as(output, weight + {{ call.weight_bias }}f);
+            *output = ftt::store_as(output, ftt::to_float(normalized) * ftt::to_float(scale));
+        }
+    }
+{{ entry.parallel_loop_end() }}
+}
+{% endfor %}

@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """A peer-reading program closes its device epoch before successor reuse."""
-from tests.compiler_host import compiler_for_target
 
 from copy import deepcopy
 from dataclasses import replace
@@ -15,7 +14,6 @@ from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError
 from flagmega.options import CompileOptions
 from flagmega.runtime.programs.kernel_programs import verified_kernel_programs
-from flagmega.targets import NvidiaSm90Target
 from tests.codegen.triton.test_kernel_programs import import_source
 
 

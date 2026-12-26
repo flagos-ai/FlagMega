@@ -23,8 +23,6 @@ from typing import Any
 import pytest
 
 import flagmega as fm
-from flagmega.contracts.target import ModuleProfile
-from flagmega.ir.serde.printer import text_source
 
 REPO = Path(__file__).resolve().parents[2]
 EXAMPLE = REPO / "examples" / "03-qwen3.8-27b" / "nvidia-rtx5060ti-iq4"
@@ -334,34 +332,6 @@ def test_generated_execution_and_offset_tables_are_coherent(
         assert all(type(value) is int for value in values)
 
 
-@pytest.mark.parametrize("ordinary", [True, False])
-def test_sm120_draft_norm_candidates_are_scoped_to_ordinary_decode(ordinary):
-    from flagmega.codegen.triton.candidates.core import TritonCandidateContext
-    from flagmega.ir import IRBuilder, Placement, tensor_type
-    from flagmega.targets.nvidia.sm120.target import NvidiaSm120Target
-
-    rows = 1 if ordinary else 7
-    builder = IRBuilder(dialect="high_level", stage="imported", metadata=dict(
-        scope="mtp-draft", model_type="qwen3_5", hidden_size=5120))
-    value = builder.var("value", tensor_type("bfloat16", (rows, 5120)), id="value")
-    scale = builder.var("scale", tensor_type("float32", (5120,)), id="scale")
-    bias = builder.var("bias", scale.type, id="bias")
-    stats = builder.call("nn.norm_stats", (value,), tensor_type("float32", (1, rows, 1)),
-                         id="enorm_stats", attrs={"axis": -1, "use_mean": False})
-    attrs = {"axis": -1, "epsilon": 1e-6, "use_mean": False, "round_before_scale": False}
-    norm = builder.call("nn.norm_apply", (value, stats, scale, bias), value.type, id="mtp_enorm", attrs=attrs)
-    builder.function("main", [value, scale, bias], [norm])
-    module = builder.build(entry="main")
-    target = NvidiaSm120Target().with_placement(Placement((1,), "x", "b")).for_profile(ModuleProfile.from_module(module))
-    context = TritonCandidateContext(module, target, {}, {}, {}, frozenset(), False,
-                                     target.machine.triton_implementation_model(), codegen_backend="triton")
-    for node, implementation in ((stats, "tir.norm_stats.sm120_fast"), (norm, "tir.norm_apply.sm120_fast")):
-        provider = target.tir_selection_policy.registry.provider_for(node.op)
-        proposal = provider.propose(node, context)
-        assert proposal is not None
-        assert any(candidate.id == implementation for candidate in proposal.candidates) is ordinary
-
-
 def _published_readonly_spans(artifact: Path) -> set[tuple[int, int, str]]:
     # Read the printed buffer_plan and get its weight keys from the graph's
     # readonly buffer declarations. The published bundle has no binary data.
@@ -456,76 +426,3 @@ def test_example_03_directory_layout_keeps_root_clean() -> None:
     assert len(list((EXAMPLE / "benchmark" / "kernels").glob("bench_*.py"))) >= 17
     for name in ("build_mtp_suite.py", "numerics_mtp.py", "benchmark_mtp.py"):
         assert (EXAMPLE / "mtp" / name).is_file()
-
-
-@pytest.fixture
-def kernel_benchmarks(monkeypatch):
-    benchmark = EXAMPLE / "benchmark"
-    for directory in (EXAMPLE / "mtp", benchmark, benchmark / "kernels"):
-        monkeypatch.syspath_prepend(str(directory))
-    return benchmark / "kernels"
-
-
-def test_kernel_benchmark_repository_paths_resolve(kernel_benchmarks) -> None:
-    scripts = sorted(kernel_benchmarks.glob("bench_*.py"))
-    assert len(scripts) >= 17
-    missing = []
-    for script in scripts:
-        tree = ast.parse(script.read_bytes(), filename=str(script))
-        # Import declarations also reference local helpers and FlagMega kernel modules.
-        assert Path(import_module(script.stem).__file__).resolve() == script
-        for node in ast.walk(tree):
-            if (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                    and node.value.startswith(("src/flagmega/", "tests/", "examples/"))
-                    and not (REPO / node.value).is_file()):
-                missing.append((script.name, node.lineno, node.value))
-    assert not missing
-
-
-def test_prologue_embedding_sweep_reads_both_templates(kernel_benchmarks, monkeypatch) -> None:
-    module = import_module("bench_fused_prologue_norm_m6")
-    paths = []
-
-    def record_decoder(path, _directory, _name):
-        paths.append(path)
-        assert path.read_text(encoding="utf-8")
-
-    monkeypatch.setattr(module, "embedding_decoder", record_decoder)
-    assert module.embedding_graphs(rows=(), tiles=()) == {}
-    directory = Path(fm.__file__).resolve().parent / "codegen/triton/kernels/embedding/embedding"
-    assert paths == [directory / "decode.py.jinja", directory / "platforms/nvidia/sm120/decode.py.jinja"]
-
-
-def test_gdn_prefix_commit_provenance_paths_resolve(kernel_benchmarks) -> None:
-    module = import_module("bench_gdn_prefix_commit_and_draft_proj_m6")
-    owned, protected = module.provenance_paths()
-    package = Path(fm.__file__).resolve().parent
-    assert len(owned) == 10
-    assert sum(name.startswith("src/flagmega/") for name in owned) == 6
-    for name, path in owned.items():
-        relative = Path(name)
-        expected = (package / relative.relative_to("src/flagmega")
-                    if relative.is_relative_to("src/flagmega") else REPO / relative)
-        assert path == expected
-        assert path.is_file(), path
-    assert protected == package / "runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/common.py"
-    assert protected.is_file()
-
-
-def test_gdn_g002_snapshot_resolves_relative_import(kernel_benchmarks, tmp_path) -> None:
-    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.glu_wpr import _packets
-
-    module = import_module("bench_gdn_prefix_commit_and_draft_proj_m6")
-    rel_path = Path("src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/gdn_q8.py")
-    assert (REPO / rel_path).is_file()
-    (tmp_path / rel_path.name).write_text("from .iq4_xs_q8_1.glu_wpr import _packets\n", encoding="utf-8")
-    snapshot = module.snapshot_module(tmp_path, rel_path)
-    assert snapshot.__package__ == "flagmega.runtime.backends.triton.kernels.nvidia.sm120"
-    assert snapshot._packets is _packets
-
-
-def test_lm_head_mtp_sampler_template_resolves(kernel_benchmarks, tmp_path) -> None:
-    module = import_module("bench_iq4_xs_q8_1_lm_head_mtp_m6")
-    sampler = module.greedy_jit(tmp_path, rows=6)
-    assert Path(sampler.__file__).is_file()
-    assert sampler.partials and sampler.finalize

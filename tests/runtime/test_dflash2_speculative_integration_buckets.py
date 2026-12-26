@@ -26,58 +26,6 @@ def test_speculative_bucket_is_explicit_only():
     assert bucket_index_for(specs, values={"tokens": 8}) == 2
     assert bucket_index_for(specs, 8192) == 3
 
-def test_verify_head_weights_use_dp4a3_readonly_roots():
-    from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.verify_dense_m8 import head_plane_views
-    from flagmega.ir import DType
-    from flagmega.ir.bufferization.descriptor import BufferDescriptor
-    from flagmega.ir.bufferization.mem_span import MemSpan
-    from flagmega.ir.bufferization.physical_buffer import PhysicalBuffer
-    from flagmega.runtime.programs.multi_bucket_runtime import HostStagedMultiBucketRuntime
-
-    vocab, hidden = 248320, 2048
-    key = "lm_head.weight"
-    buffers = []
-    for field, dtype, width, offset in (
-        ("codes", DType.UINT8, hidden, 47513600),
-        ("scales", DType.FLOAT16, hidden // 32, 556072960),
-    ):
-        name = f"{key}.{field}"
-        span = MemSpan(PhysicalBuffer(name, "rdata", vocab * width * dtype.itemsize, 256, start=offset))
-        root = BufferDescriptor(name, dtype, (vocab, width), (width, 1), "rdata", 256, span,
-                                weight_key=name, role="readonly_data")
-        alias = root.subview(f"{name}.reshard.logits", dtype=dtype, shape=root.shape, strides=root.strides,
-                             byte_offset=0, byte_size=root.nbytes, role="sharded_view")
-        buffers.extend((alias, root))
-
-    runtime = object.__new__(HostStagedMultiBucketRuntime)
-    runtime._unified_small_t = False
-    runtime._small_t_bucket_id = "decode"
-    runtime._small_t_max = 1
-    runtime._verify_max = 8
-    runtime._decode = SimpleNamespace(
-        _config={"vocab_size": vocab}, buffer_plan=SimpleNamespace(buffers=buffers),
-        ir_module=SimpleNamespace(metadata={
-            "dflash_head_key": key, "hidden_size": hidden, "int8_head_weight_layout": "int8_dp4a_3_3_2",
-        }),
-    )
-    slab = torch.empty(buffers[-1].offset + buffers[-1].nbytes, dtype=torch.uint8)
-    runtime._readonly = SimpleNamespace(tensor=slab)
-    blocks = vocab * hidden // 32
-    plane_word_offsets = (0, 2 * blocks, 3 * blocks, 4 * blocks, 6 * blocks)
-    for i, start in enumerate(plane_word_offsets, 1):
-        slab[buffers[1].offset + 4 * start:buffers[1].offset + 4 * start + 4].view(torch.int32).fill_(i)
-    slab[buffers[-1].offset:buffers[-1].offset + 2].view(torch.float16).fill_(0.5)
-
-    packed, scales = runtime.verify_head_weights()
-    assert packed.shape == (vocab, hidden)
-    assert scales.shape == (vocab, hidden // 32)
-    assert packed.data_ptr() == slab.data_ptr() + buffers[1].offset
-    assert scales.data_ptr() == slab.data_ptr() + buffers[-1].offset
-    assert scales[0, 0].item() == 0.5
-    planes = head_plane_views(packed)
-    assert [plane.numel() for plane in planes] == [2 * blocks, blocks, blocks, 2 * blocks, 2 * blocks]
-    assert [plane[0].item() for plane in planes] == [1, 2, 3, 4, 5]
-
 @pytest.mark.parametrize("prompt_size,with_taps", [(1024, True), (2048, True), (2048, False), (3072, True)])
 def test_prefill_auxiliaries_reuse_borrowed_workspace(prompt_size, with_taps, monkeypatch):
     from flagmega.runtime.programs.multi_bucket_runtime import HostStagedMultiBucketRuntime

@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """One selected TIR graph may require distinct physical launch programs."""
 
-from tests.compiler_host import compiler_for_target
 
 from dataclasses import replace
 import ast
@@ -18,8 +17,6 @@ from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.runtime import load
 from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
-from flagmega.selection import apply_plan, override_plan
-from flagmega.targets import NvidiaSm90Target
 from tests.devices import is_nvidia_sm90
 
 
@@ -150,7 +147,6 @@ def test_rejects_invalid_program_partition(compiled, cause):
 
 
 def test_runtime_prepares_each_entry_with_its_declared_resource_contract(tmp_path, compiled, monkeypatch):
-    import flagmega.runtime.core.module as runtime_module
 
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact)

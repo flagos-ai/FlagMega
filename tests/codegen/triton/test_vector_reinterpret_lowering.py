@@ -1,7 +1,6 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-import pytest
 
 from flagmega import ir as fm
 from tests.codegen.triton.test_reshape_view_lowering import ViewLoweringTarget

@@ -1,14 +1,12 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from flagmega import ir
-from flagmega.evaluator.backends.torch_backend import DictWeightResolver, TorchEvaluator
 from flagmega.evaluator.providers.tensors import evaluate_weight_storage_recipe
 from flagmega.ir.ops.tensors.repack import Repack
 

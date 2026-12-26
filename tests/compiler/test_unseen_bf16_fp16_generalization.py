@@ -10,7 +10,6 @@ from flagmega import ir
 from flagmega.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
 from flagmega.importer.blocks.attention import apply_rotary
-from flagmega.ir.types.distributed_type import SBPSplit
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 from flagmega.targets import NvidiaSm89Target, NvidiaSm90Target, NvidiaSm120Target
 

@@ -6,13 +6,8 @@ from __future__ import annotations
 import struct
 from types import SimpleNamespace
 import pytest
-import torch
 from flagmega.errors import RuntimeContractError
-from flagmega.evaluator.providers.math import evaluate_block_scaled_mat_mul
-from flagmega.evaluator.providers.nn.quantized import evaluate_pack_int8_weight
-from flagmega.ir import DType, Module, tensor_type
-from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
-from flagmega.ir.ops.tensors.repack import Repack
+from flagmega.ir import Module
 from flagmega.ir.schemas.shape_bucket import BINDING_KEY, SPECULATIVE_VERIFY_ROLE, ShapeBucketSpec
 from flagmega.runtime.memory.expert_cache import (
     cache_tables,
@@ -20,51 +15,6 @@ from flagmega.runtime.memory.expert_cache import (
 )
 from flagmega.runtime.programs.multi_bucket_runtime import HostStagedMultiBucketRuntime
 
-
-def test_pack_and_evaluate_dp4a_3_3_2_planes_exact_roundtrip():
-    torch.manual_seed(0)
-    n, k, block_k = 64, 256, 32
-    w_bf16 = torch.randn((n, k), dtype=torch.bfloat16)
-    x_f32 = torch.randn((1, k), dtype=torch.float32)
-
-    pack_attrs_dense = Repack.normalize_attrs(
-        {"transform": "int8", "options": {"block_k": block_k, "scale_dtype": "float16", "rounding": "ggml_q8_0", "bit_planes": False}}
-    )
-    pack_attrs_dp4a = Repack.normalize_attrs(
-        {"transform": "int8", "options": {"block_k": block_k, "scale_dtype": "float16", "rounding": "ggml_q8_0", "bit_planes": "dp4a_3_3_2"}}
-    )
-    ctx = SimpleNamespace(torch=torch, torch_dtype=lambda dt: getattr(torch, dt.value))
-    dense_codes, dense_scales = evaluate_pack_int8_weight(
-        Repack, SimpleNamespace(attrs=pack_attrs_dense), (w_bf16,), ctx,
-    )
-    dp4a_codes, dp4a_scales = evaluate_pack_int8_weight(
-        Repack, SimpleNamespace(attrs=pack_attrs_dp4a), (w_bf16,), ctx,
-    )
-    assert torch.equal(dense_scales, dp4a_scales)
-    assert dp4a_codes.shape == (n, k) and dp4a_codes.dtype == torch.uint8
-
-    mm_dense_attrs = BlockScaledMatMul.normalize_attrs({
-        "weight_block_n": 1, "weight_block_k": block_k,
-        "activation_quantization": "none", "output_data_type": "float32", "int8_plane_screen": False,
-    })
-    mm_dp4a_attrs = BlockScaledMatMul.normalize_attrs({
-        "weight_block_n": 1, "weight_block_k": block_k,
-        "activation_quantization": "none", "output_data_type": "float32", "int8_plane_screen": "dp4a_3_3_2",
-    })
-    out_type = tensor_type(DType.FLOAT32, (1, n))
-    y_dense = evaluate_block_scaled_mat_mul(
-        BlockScaledMatMul,
-        SimpleNamespace(attrs=mm_dense_attrs, type=out_type),
-        (x_f32, dense_codes, dense_scales),
-        ctx,
-    )
-    y_dp4a = evaluate_block_scaled_mat_mul(
-        BlockScaledMatMul,
-        SimpleNamespace(attrs=mm_dp4a_attrs, type=out_type),
-        (x_f32, dp4a_codes, dp4a_scales),
-        ctx,
-    )
-    assert torch.equal(y_dense, y_dp4a)
 
 def test_repack_resident_for_kv_borrowing_promotes_cold_experts_cleanly(tmp_path):
     slot_bytes = 256

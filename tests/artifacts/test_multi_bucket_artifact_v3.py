@@ -152,9 +152,15 @@ def test_verification_rejects_tampered_bucket(
 
         compiled = compiled_buckets.buckets[1]
         pinned = compiled_buckets.pinned_readonly_plan
-        offsets = {owner.buffer.id: owner.buffer.offset for owner in pinned.owners}
-        first, second = [owner.buffer.id for owner in pinned.owners if owner.buffer.nbytes == 256]
-        offsets[first], offsets[second] = offsets[second], offsets[first]
+        offsets = {}
+        cursor = 0
+        for owner in sorted(pinned.owners, key=lambda owner: owner.buffer.offset, reverse=True):
+            alignment = owner.buffer.alignment
+            cursor = -(-cursor // alignment) * alignment
+            offsets[owner.buffer.id] = cursor
+            cursor += owner.buffer.nbytes
+        assert offsets != {owner.buffer.id: owner.buffer.offset for owner in pinned.owners}
+        assert cursor <= pinned.segment_nbytes
         relocated = relocate_readonly(compiled.module, offsets, nbytes=pinned.segment_nbytes)
         changed = replace(compiled, result=replace(compiled.result, module=relocated))
         manifest["buckets"][1] = _write_bucket_package(artifact, changed, TritonCodegenBackend(), "nvidia-sm120", {})
@@ -170,7 +176,7 @@ def test_verification_rejects_tampered_bucket(
 def test_bucket_subset_keeps_declaration_order_and_early_boundary():
     source = imported_model()
     result = Compiler(CompileOptions(target="nvidia-sm120")).compile_buckets(
-        source, buckets=(2, "decode"), stop_after="packed",
+        source, buckets=(2, "decode"), stop_after="plan-layout",
     )
     assert [bucket.spec.id for bucket in result.buckets] == ["decode", "medium"]
     assert all(bucket.module.stage == "plan-layout" for bucket in result.buckets)

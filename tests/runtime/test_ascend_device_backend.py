@@ -211,7 +211,7 @@ def test_ascend_rejects_gpu_barrier_metadata_without_cooperative_flag(barrier):
 
 
 def test_artifact_run_resolves_npu_local_rank(monkeypatch):
-    from flagmega.cli import _artifact_run_device
+    from flagmega.hosting.commands.artifacts import _artifact_run_device
     from flagmega.errors import RuntimeContractError
 
     torch = SimpleNamespace(npu=SimpleNamespace(device_count=lambda: 2))
