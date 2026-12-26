@@ -42,16 +42,16 @@ Paths are relative to `src/flagmega/` unless they start with `examples/` or `tes
 
 | Path | Contents |
 | --- | --- |
-| `targets/hexagon/` | Capability table, machine policies and the target base class |
-| `targets/hexagon_v73.py`, `targets/hexagon_v81.py` | One facade per chip generation |
+| `targets/hexagon/{target,machine,capability}.py` | Shared target base class, machine policies, and capability table |
+| `targets/hexagon/v73/target.py`, `targets/hexagon/v81/target.py` | One target facade per chip generation (with `v73.toml`, `v81.toml`) |
+| `passes/` | IR/TIR operator fusion before bufferization and codegen (enforced by `arch/no-post-codegen-fusion`) |
 | `codegen/cpp/build.py` | Compiler flags per architecture; links many programs into one library |
-| `codegen/cpp/hexagon_fusion.py` | Fusion of neighbouring kernel calls in the generated C++ |
+| `codegen/cpp/platforms/hexagon/chunks.py`, `chunk_projection.py`, `dispatch_source.py`, `launch.py` | Native chunked rdata layout table, chunk-lifetime projection, FastRPC dispatch source, and launch capabilities |
 | `codegen/cpp/templates/kernels/**/platforms/hexagon/` | Kernel templates |
 | `codegen/cpp/ftt/include/ftt/arch/hexagon/` | HVX, HMX and DMA kernels |
 | `importer/ggml_decoder.py`, `importer/models/qwen4/partition.py` | Model graphs |
 | `importer/gguf_in_place.py` | Reads GGUF tensors without changing their bytes |
 | `importer/numerics/dense_decode.py` | Numerical profiles `hexagon-decode`, `hexagon-prefill*` |
-| `codegen/cpp/hexagon_chunks.py` | Native chunked rdata layout table and chunk-lifetime planning |
 | `hosting/hexagon_provider.py`, `hosting/hexagon_build.py` | ggml-flagos manifests and shared multi-part model build orchestration |
 | `runtime/device/hexagon_host/{transport,windows}/` | Linux and Windows ARM64 FastRPC host/DSP transport sources and build scripts |
 | `examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/models/*.json` | Model recipes for X2 Elite Extreme builds |
@@ -61,7 +61,7 @@ Paths are relative to `src/flagmega/` unless they start with `examples/` or `tes
 
 1. **Capability.** Add a `HexagonCapability` value to `targets/hexagon/capability.py`: the architecture name, the
    VTCM size and the operand formats of its matrix unit.
-2. **Facade.** Copy `targets/hexagon_v81.py`, change the names, and register the class in `targets/__init__.py`.
+2. **Facade.** Copy `targets/hexagon/v81/target.py` (along with `v81/__init__.py` and `v81.toml`), change the names, and register the class in `targets/__init__.py`.
 3. **Build defaults.** Add a row to `_HEXAGON_BUILD_DEFAULTS` in `codegen/cpp/build.py`:
 
     | Field | Meaning |
@@ -139,13 +139,12 @@ Break one of these and the kernel still compiles, and often still looks right on
   accumulators in an array indexed by a loop variable, because the compiler keeps those in memory. v73 has no extra
   bits, so a kernel that is correct there can fail on v81.
 - **One deep HMX product takes at most 32 tile pairs** (`hmx_deep_tiles`). Split longer ones.
-- **Choose the kernel when the program is generated.** `hexagon_kernel_plan.py` evaluates each call's index expressions
-  and hands the template constants. A template does not test a layout at run time. For a new kernel family, add its
-  planner to `LAYOUTS`; a call that no planner covers stops the build.
-- **Pair calls by their planned layout, not by their size.** Two broadcasts of the same size can repeat one row for
-  every token or a different row for each. A fused call that finds its partner missing stops the program.
-- **A deferred call must not outlive its inputs.** The memory plan reuses a buffer after its last planned use. If
-  `hexagon_fusion.py` moves a call into a later one, no call in between may write to the buffers it still reads.
+- **Choose the kernel before codegen.** Target catalogs and lowering select every call's kernel family, variant, and
+  compile-time layout parameters before C++ rendering, and `codegen/cpp/platforms/hexagon/launch.py` derives the
+  program's verified launch capabilities. A template never branches on layout at run time.
+- **Fuse in IR/TIR passes before codegen.** All operator fusion happens in `passes/` before bufferization and C++
+  emission, enforced by `arch/no-post-codegen-fusion`. Never reorder or fuse kernel calls in generated C++ after buffer
+  liveness has been planned.
 
 ## Build settings
 

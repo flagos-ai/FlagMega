@@ -96,7 +96,7 @@ flowchart LR
 
 当类型与所有权不变时，私有 cast 可以跨过分片视图与保 lane 的 bitcast 进行交换，但每次转换依然按顺序执行舍入。共享或导出的生产者保留原有行为；后端准入机制会拒绝不受支持的 fusion 主体。
 
-`FTT.PagedAttentionGatedCombine` 显式接收最大值、分母和、累加 partial 以及门控作为操作数，保留两侧 BF16 生产者的舍入以及结果类型。门控与输出具有相同的类型与所有者，被释放的 partial 轴可转为输出切分轴。该融合在资源规划之前、针对私有 attention 结果形成。
+所有内置算子与融合区域均位于核心 `ir/ops/` 词表（`nn.*`、`math.*`、`tensors.*`、`distributed.*`、`tir.*`）中，而 `dialects/` 严格保留给可选的外部或自定义算子插件。面向具体目标的融合与下降均直接基于该共享词表及封闭的 `Fusion` 区域完成，不再维护独立的内置 dialect。
 
 Q、K、V 均使用普通 `math.matmul` 投影。Importer 使用 `tensors.slice` 与 `tensors.reshape` 拆分交错存储的 checkpoint 字段。旋转位置编码表由 `nn.rotary_embedding` 生成；逐元素算子在 FP32 下对偶数宽度前缀执行旋转，随后再转换回激活 dtype。
 
@@ -104,7 +104,7 @@ Q、K、V 均使用普通 `math.matmul` 投影。Importer 使用 `tensors.slice`
 
 MoE 导入路径使用 `math.matmul` 计算路由 logits，并通过 `nn.moe_route` 选择专家索引与合并权重；随后由三次 `nn.grouped_matmul` 投影、`math.silu`、`math.mul` 与 `nn.moe_combine` 组成专家计算。分组投影同时接受稠密或量化专家权重库。
 
-`FTT.AddNormStats` 接收物化值或 Sum-partial 加数，返回舍入后的和与可加统计量；`FTT.MatMulNormStats` 则独立负责投影部分。旧名称 `MatMulNormStatsCombine` 需要从更早边界重新生成。`NormApply.output_dtype` 在输入 dtype 舍入之后执行转换，而 `MatMulNormStats.addend_cast_dtypes` 则规定了加法之前按顺序执行的转换列表。
+归一化与残差融合模式保留在共享的 `nn.*` 与 `math.*` 词表（`nn.rms_norm`、`nn.layer_norm`、`math.matmul`、`math.add` 以及类型化的 PreOp/PostOp `Fusion` 主体）中，并在 TIR 下降阶段转为显式的 `tir.*` 调用，从而在不引入独立 dialect 的前提下保持可观测的舍入边界。
 
 <a id="representation-and-ownership"></a>
 ## 表示形式与所有权

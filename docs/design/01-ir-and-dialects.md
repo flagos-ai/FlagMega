@@ -126,10 +126,11 @@ Private casts can commute through shard views and lane-preserving bitcasts when 
 ownership are unchanged. Every conversion still rounds in order. Shared or exported
 producers retain their original behavior. Backend admission rejects unsupported bodies.
 
-`FTT.PagedAttentionGatedCombine` takes the max, sum, accumulator partials, and gate as
-explicit operands. It preserves both BF16 producer roundings and the result type. The
-gate and output have identical types and owners, and a released partial axis may become
-an output split. Formation applies to private attention results, before resource planning.
+Built-in operators and fused regions live in the core `ir/ops/` vocabulary (`nn.*`,
+`math.*`, `tensors.*`, `distributed.*`, `tir.*`), while `dialects/` is kept strictly for
+optional external/custom operator plugins. Target-specific fusion and lowering operate on
+this shared vocabulary and closed `Fusion` regions rather than introducing a separate
+built-in dialect.
 
 Q, K, and V use ordinary `math.matmul` projections. The importer separates interleaved
 checkpoint fields with `tensors.slice` and `tensors.reshape`. Rotary tables come from
@@ -146,11 +147,10 @@ weights with `nn.moe_route`. Three `nn.grouped_matmul` projections, `math.silu`,
 `math.mul`, and `nn.moe_combine` form the expert computation. The grouped projections
 accept dense or quantized expert banks.
 
-`FTT.AddNormStats` accepts a materialized or Sum-partial addend and returns the rounded
-sum and additive statistics. `FTT.MatMulNormStats` separately owns the projection.
-The older `MatMulNormStatsCombine` name requires regenerating from an earlier boundary.
-`NormApply.output_dtype` converts after input-dtype rounding, and
-`MatMulNormStats.addend_cast_dtypes` specifies ordered conversions before the add.
+Normalization and residual-fusion patterns stay in the shared `nn.*` and `math.*`
+vocabulary (`nn.rms_norm`, `nn.layer_norm`, `math.matmul`, `math.add`, and typed
+PreOp/PostOp `Fusion` bodies) and lower into explicit `tir.*` calls during TIR lowering,
+preserving observable rounding boundaries without requiring a separate dialect.
 
 ## Representation and ownership
 

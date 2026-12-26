@@ -31,16 +31,16 @@ FlagMega 可将 GGUF decoder 模型编译为面向 Hexagon NPU（cDSP）的 C++ 
 
 | 路径 | 内容 |
 | --- | --- |
-| `targets/hexagon/` | 能力表（capability table）、机器策略与 target 基类 |
-| `targets/hexagon_v73.py`, `targets/hexagon_v81.py` | 每代芯片对应的 facade |
+| `targets/hexagon/{target,machine,capability}.py` | 共享 target 基类、机器策略与能力表（capability table） |
+| `targets/hexagon/v73/target.py`, `targets/hexagon/v81/target.py` | 每代芯片对应的 target facade（附 `v73.toml`、`v81.toml`） |
+| `passes/` | 在缓冲区规划与代码生成之前完成的 IR/TIR 算子融合（由 `arch/no-post-codegen-fusion` 强制约束） |
 | `codegen/cpp/build.py` | 各架构的编译选项；将多个 program 链接为单个库 |
-| `codegen/cpp/hexagon_fusion.py` | 生成 C++ 中相邻 kernel 调用的融合 |
+| `codegen/cpp/platforms/hexagon/chunks.py`, `chunk_projection.py`, `dispatch_source.py`, `launch.py` | 原生分块 rdata 布局表、分块生命周期投影、FastRPC 分发源码与启动能力声明 |
 | `codegen/cpp/templates/kernels/**/platforms/hexagon/` | Kernel 模板 |
 | `codegen/cpp/ftt/include/ftt/arch/hexagon/` | HVX、HMX 与 DMA kernel |
 | `importer/ggml_decoder.py`, `importer/models/qwen4/partition.py` | 模型计算图构建 |
 | `importer/gguf_in_place.py` | 原位读取 GGUF 张量，不改变其原始字节 |
 | `importer/numerics/dense_decode.py` | 数值配置 `hexagon-decode`、`hexagon-prefill*` |
-| `codegen/cpp/hexagon_chunks.py` | 原生分块 rdata 布局表与分块生命周期规划 |
 | `hosting/hexagon_provider.py`, `hosting/hexagon_build.py` | ggml-flagos manifest 生成与共享的多 part 模型构建编排 |
 | `runtime/device/hexagon_host/{transport,windows}/` | Linux 与 Windows ARM64 的 FastRPC host/DSP 传输源码与构建脚本 |
 | `examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/models/*.json` | X2 Elite Extreme 构建用模型配方 |
@@ -49,7 +49,7 @@ FlagMega 可将 GGUF decoder 模型编译为面向 Hexagon NPU（cDSP）的 C++ 
 ## 新增一款芯片
 
 1. **能力声明（Capability）。** 在 `targets/hexagon/capability.py` 中新增一个 `HexagonCapability` 条目，声明架构名、VTCM 大小以及矩阵单元的操作数格式。
-2. **Facade。** 复制 `targets/hexagon_v81.py`，修改名称，并在 `targets/__init__.py` 中注册该类。
+2. **Facade。** 复制 `targets/hexagon/v81/target.py`（以及 `v81/__init__.py` 与 `v81.toml`），修改名称，并在 `targets/__init__.py` 中注册该类。
 3. **默认构建配置。** 在 `codegen/cpp/build.py` 的 `_HEXAGON_BUILD_DEFAULTS` 中新增一行：
 
     | 字段 | 含义 |
@@ -108,9 +108,8 @@ flagmega artifact build-hexagon --model /path/to/NAME.json \
 
 - **让 qfloat 值始终停留在 qfloat 算术中。** 从 v79 起，存放 `qf32` 或 `qf16` 结果的 HVX 寄存器带有额外精度位。一旦将其写回内存、拷贝，或经由 `vror`、`valign`、`vshuff`、`vdeal`、`vmux` 传递，这些额外位就会丢失；在发生大数相消（cancellation）后，结果可能偏差数个数量级。请先转换为 IEEE 格式（`Q6_Vsf_equals_Vqf32`、`Q6_Vhf_equals_Vqf16`，或 `math_hvx.h` 中的 `hvx_pack_*` 辅助函数）。这也包括用循环变量索引的数组累加器，因为编译器会将其保存在内存中。v73 不存在这些额外位，因此在 v73 上正确的 kernel 在 v81 上可能会出错。
 - **单次深度 HMX 乘加最多接受 32 对 tile**（`hmx_deep_tiles`）。超过该长度必须拆分。
-- **在代码生成期就确定 kernel。** `hexagon_kernel_plan.py` 会求值每个调用的索引表达式，并将常量传给模板。模板绝不在运行时判断布局。新增 kernel 族时，需将其 planner 注册到 `LAYOUTS`；任何未被 planner 覆盖的调用都会中止构建。
-- **按规划后的布局配对调用，而非按尺寸配对。** 两个尺寸相同的 broadcast，可能一个是所有 token 重复同一行，另一个是每个 token 各取不同行。融合调用若找不到匹配的搭档会直接中止程序。
-- **延迟执行的调用不得超出其输入的生命周期。** 内存规划会在某个 buffer 最后一次计划使用之后复用它。如果 `hexagon_fusion.py` 将某个调用后移并合入后续调用，中间的任何调用都不得覆盖它仍需读取的 buffer。
+- **在代码生成之前确定 kernel。** 目标 catalog 与 lowering 会在 C++ 渲染前确定每次调用的 kernel 族、变体及编译期布局常量，并由 `codegen/cpp/platforms/hexagon/launch.py` 推导经验证的启动能力标志；模板绝不在运行时判断布局。
+- **在代码生成前的 IR/TIR pass 中完成融合。** 所有算子融合都在缓冲区规划与 C++ 生成之前的 `passes/` 中完成，由 `arch/no-post-codegen-fusion` 强制约束；绝不允许在缓冲区生命周期规划完成后于生成的 C++ 中重排或融合 kernel 调用。
 
 ## 构建环境变量
 

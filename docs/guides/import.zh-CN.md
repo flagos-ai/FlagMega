@@ -24,18 +24,22 @@ Decode 计算图会针对原生 IQ4_XS、Q4_K、Q5_K 和 Q6_K 投影，按 32 �
 
 ## 支持的模型家族
 
-| 模型家族 | Importer | 配置键 | 入口函数 |
+FlagMega 共注册 12 个内置模型导入器：
+
+| 模型家族 | Importer | 配置键（`architectures` / `model_type`） | 入口函数 |
 | --- | --- | --- | --- |
 | Llama 3.x | `llama3` | `LlamaForCausalLM` / `llama` | Ragged `main` |
-| Qwen3 | `qwen3` | `Qwen3ForCausalLM` / `qwen3` | Ragged `main` |
+| Qwen3 | `qwen3` | `Qwen3ForCausalLM` / `qwen3` | Ragged `main`（支持原位 GGUF） |
 | Qwen3.5 dense | `qwen3.5` | `Qwen3_5ForConditionalGeneration` / `qwen3_5` | Ragged `main`，可选 NextN `mtp_draft` |
-| Qwen3.5 / Qwen3.8 MoE | `qwen3.5_moe` | `Qwen3_5MoeForConditionalGeneration`, `Qwen3_5MoeForCausalLM` / `qwen3_5_moe` | Ragged `main` |
-| Qwen4 MoE | `qwen4_moe` | `Qwen4MoeForConditionalGeneration` / `qwen4_moe` / GGUF `qwen4exp` | 单 token `main` |
+| Qwen3.5 / Qwen3.8 MoE | `qwen3.5_moe` | `Qwen3_5MoeForConditionalGeneration`, `Qwen3_5MoeForCausalLM` / `qwen3_5_moe`, `qwen3_5_moe_text` | Ragged `main` |
+| Qwen4 dense | `qwen4` | `Qwen4ForConditionalGeneration` / `qwen4` | 整模型 `main`（原生 GGUF） |
+| Qwen4 MoE | `qwen4_moe` | `Qwen4MoeForConditionalGeneration`, `Qwen4MoeForCausalLM`, `Qwen4ExpForConditionalGeneration`, `Qwen4ExpForCausalLM` / `qwen4_moe`, `qwen4_moe_text`, `qwen4_exp`, `qwen4_exp_text`, `qwen4exp` | 单 token / 固定 token / 多分桶 `main` |
 | GLM5 MoE | `glm5_moe` | `Glm5NextForConditionalGeneration` / `glm5_next_text` | 单 token `main` |
-| Qwen3-VL 文本条件编码 | `qwen3_vl` | `Qwen3VLForConditionalGeneration` / `qwen3_vl` | 动态 `main` |
-| Qwen Image 2.1 transformer | `qwen_image_21_dit` | `QwenImage21Transformer2DModel` / `qwen_image_21_dit` | `encode_condition`, `denoise_step` |
-| Qwen Image 2.1 RGBA decoder | `qwen_image_21_vae` | `AutoencoderKLQwenImage21` / `qwen_image_21_vae` | `main` |
-| DFlash | `dflash` | `DFlashForCausalLM` / `dflash` | Checkpoint 导入计划 |
+| MiniCPM5 MoE | `minicpm5_moe` | `MiniCPM5MoEForCausalLM` / `minicpm5_moe` | `main`（经 `ggml_decoder` 原位 GGUF） |
+| DFlash | `dflash` | `DFlashForCausalLM` / `dflash` | Checkpoint 导入计划 / draft `main` |
+| Qwen3-VL 文本条件编码 | `qwen3_vl` | `Qwen3VLForConditionalGeneration` / `qwen3_vl` | 动态 `main`（仅整模型） |
+| Qwen Image 2.1 transformer | `qwen_image_21_dit` | `QwenImage21Transformer2DModel` / `qwen_image_21_dit` | `encode_condition`, `denoise_step`（仅整模型） |
+| Qwen Image 2.1 RGBA decoder | `qwen_image_21_vae` | `AutoencoderKLQwenImage21` / `qwen_image_21_vae` | `main`（仅整模型） |
 
 分发结果必须唯一。若同时匹配多个规格，会抛出 `Importer dispatch is ambiguous`；无匹配时则抛出 `FlagMega has no ... importer for architectures=...`。
 
@@ -51,7 +55,7 @@ flagmega import --model "$CHECKPOINT" --layer 0 --output layer0.py
 flagmega import --model "$CHECKPOINT" --full-model --output full.py
 ```
 
-`--layer` 默认值为 0，适用于快速检查或编译单个 decoder block。
+`--layer` 默认值为 0，适用于快速检查或编译单个 decoder block（注意：`qwen4` 与 Qwen Image 2.1 组件仅支持 `--full-model`；`qwen3.5` 稠密模型的非原位单层导入仅支持 `--layer 0`，而 `--full-model` 支持导入完整 decoder）。
 
 ## 动态 Decoder 形状
 

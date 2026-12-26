@@ -29,7 +29,7 @@ flowchart LR
 | --- | --- | --- |
 | 导入配置档（Import profile） | 源运行时行为、配置档版本以及记录在 IR 中的可观测数值选择 | 跨所有后端和放宽重写的逐比特完全一致 |
 | `MaterializationContract/v2` | 只读数据的版本化存储表示与数值预处理约定 | 推理时的采样策略选择 |
-| `flagmega lint` | 架构、分类法、静态检查与代码风格 | 模型级数值验收 |
+| `flagmega lint` | 架构、分类法、静态检查、代码风格、规模/表面预算与债务棘轮 | 模型级数值验收 |
 | `flagmega opt gate` | 优化运行所需的已验证证据与已记录决策 | 用看似像实测的摘要替代真实证据 |
 | `flagmega query` | 只读的源码与注册表查询，返回精确路径与行号 | 执行 pass、应用选择或认证正确性 |
 
@@ -92,11 +92,11 @@ Token 完全一致用于检验所测 prompt 与配置档下的输出，而 logit
 
 ```sh
 flagmega lint --json
-flagmega lint --pack arch --pack taxonomy --pack static --pack style --json
+flagmega lint --pack arch --pack taxonomy --pack static --pack style --pack budget --pack ratchet --json
 flagmega opt gate --work-dir "$RUN" --stage done --json
 ```
 
-完整 lint 命令运行 4 个规则包中的 16 条规则：`arch` 检查分层与隔离（5 条）、`taxonomy` 检查放置与命名（7 条）、`static` 检查模板、存根与安全性（3 条）、`style` 运行仓库的 Ruff 门禁（1 条）。优化门禁则评估 `RUN` 目录下现有运行所记录的证据。
+完整 lint 命令运行 **6 个规则包中的 27 条规则**：`arch` 检查分层 DAG、隔离与纯净度（13 条，含 `arch/portable-template-purity` 与 `arch/abi-and-core-purity`）、`taxonomy` 检查放置与命名（7 条）、`static` 检查模板、存根与安全性（3 条）、`style` 运行仓库的 Ruff 门禁（1 条）、`budget` 约束文件/目录规模与核心表面积上限（2 条）、`ratchet` 校验债务台账单调性（1 条）。完整规则列表见 [CLI lint 参考](../reference/cli.zh-CN.md#lint)。优化门禁则评估 `RUN` 目录下现有运行所记录的证据。
 
 <a id="progressive-disclosure-for-agents"></a>
 ### 面向 Agent 的渐进式信息披露
