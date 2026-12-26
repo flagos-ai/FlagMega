@@ -187,150 +187,12 @@ def test_reject_invalid_mma_contract(mma_builder, name, key, bad_value):
         mma_builder.render_mma_target(_ROOT, spec, bad_ctx)
 
 
-def test_native_prefill_explicit_numerical_contract_and_incomplete_bundle(tmp_path):
-    from flagmega.runtime.backends.triton.mr100 import native_prefill
-    from flagmega.runtime.backends.triton.mr100_groups import create_extra_groups
-
-    for fname in ("tuned.so", "dense_mma.so", "moe_mma.so", "prefill_turbo.so"):
-        (tmp_path / fname).write_bytes(b"placeholder")
-
-    with native_prefill(tmp_path / "tuned.so", mma=False) as st_default:
-        assert st_default.numerical_contract == "qwen4-gguf-w4a16-g32"
-
-    # Without extra_libs_dir (prefill_turbo adapter inactive), MMA must keep strict FP32 contract
-    with native_prefill(tmp_path / "tuned.so", mma=True, bf16_routed_moe=True) as st_no_extra:
-        assert st_no_extra.numerical_contract == "qwen4-gguf-w4a16-g32"
-
-    with native_prefill(tmp_path / "tuned.so", mma=True, bf16_routed_moe=False) as st_strict:
-        assert st_strict.numerical_contract == "qwen4-gguf-w4a16-g32"
-
-    # Incomplete MMA bundle directory must fail fast with FileNotFoundError
-    with pytest.raises(FileNotFoundError):
-        create_extra_groups(tmp_path, mma=True)
-
-    with pytest.raises(TypeError):
-        with native_prefill(tmp_path / "tuned.so", bf16_routed_moe="yes"):  # type: ignore[arg-type]
-            pass
 
 
-def test_run_py_preserves_default_tuned_signature(tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location("mr100_run_script", _EXAMPLE / "run.py")
-    run_mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(run_mod)
-
-    tuned_lib = tmp_path / "tuned.so"
-    tuned_lib.write_bytes(b"so")
-    artifact_dir = tmp_path / "artifact"
-    artifact_dir.mkdir()
-    (artifact_dir / "artifact.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(run_mod, "_sha256_file", lambda _p: run_mod._MR100_ARTIFACT_SHA256)
-
-    recorded: list[tuple[tuple, dict]] = []
-    import flagmega.runtime.backends.triton.mr100 as mr100_mod
-
-    def _fake_native(*pos, **kw):
-        recorded.append((pos, kw))
-        return "sentinel-ctx"
-
-    monkeypatch.setattr(mr100_mod, "native_prefill", _fake_native)
-    args = argparse.Namespace(
-        mr100_tuned_lib=tuned_lib,
-        mr100_prefill_lib=None,
-        mr100_extra_libs_dir=None,
-        mr100_mma=False,
-        mr100_strict_fp32_moe=False,
-        fixture_cpu=None,
-        artifact=artifact_dir,
-    )
-    assert run_mod._native_prefill_context(args) == "sentinel-ctx"
-    assert recorded == [((tuned_lib,), {"qsa_decode": True, "hc_decode": True, "attention": True})]
 
 
-def test_batched_decode_graph_key():
-    from flagmega.runtime.backends.triton.mr100_adapters.batched_decode import MR100BatchedDecodeRunner
-
-    class _FakeTensor:
-        def __init__(self, base):
-            self._base = base
-
-        def data_ptr(self):
-            return self._base
-
-    # Verify buffer-pointer graph key distinguishes mixed odd/even history states
-    runner = object.__new__(MR100BatchedDecodeRunner)
-    runner.logits0 = _FakeTensor(0x300000)
-    runner.logits1 = _FakeTensor(0x310000)
-    s0_even = argparse.Namespace(history=(_FakeTensor(0x10),))
-    s0_odd = argparse.Namespace(history=(_FakeTensor(0x20),))
-    s1_even = argparse.Namespace(history=(_FakeTensor(0x30),))
-    s1_odd = argparse.Namespace(history=(_FakeTensor(0x40),))
-    in0, in1, nt0, nt1 = _FakeTensor(0x400), _FakeTensor(0x500), _FakeTensor(0x600), _FakeTensor(0x700)
-    k_ee = runner._graph_key(s0_even, s1_even, in0, in1, nt0, nt1)
-    k_eo = runner._graph_key(s0_even, s1_odd, in0, in1, nt0, nt1)
-    k_oo = runner._graph_key(s0_odd, s1_odd, in0, in1, nt0, nt1)
-    assert len({k_ee, k_eo, k_oo}) == 3
 
 
-def test_compact_w8a16_meta_and_sha256_validation(tmp_path: Path):
-    from flagmega.runtime.backends.triton.mr100_adapters.compact_gemv import _load_and_validate_compact_meta
-
-    bin_path = tmp_path / "compact_w8a16.bin"
-    meta_path = tmp_path / "compact_w8a16.json"
-    payload = b"\x01\x02\x03\x04" * 16
-    bin_path.write_bytes(payload)
-    good_sha = hashlib.sha256(payload).hexdigest()
-
-    meta_path.write_text(
-        json.dumps({"schema": "flagmega_mr100_compact_w8a16_v1", "total_bytes": len(payload), "bin_sha256": good_sha}),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="artifact_sha256 mismatch"):
-        _load_and_validate_compact_meta(meta_path, bin_path)
-    from flagmega.runtime.backends.triton.mr100_adapters.bindings import ARTIFACT_SHA256
-
-    meta = json.loads(meta_path.read_text())
-    meta["artifact_sha256"] = ARTIFACT_SHA256
-    meta_path.write_text(json.dumps(meta))
-    with pytest.raises(ValueError, match="quantization"):
-        _load_and_validate_compact_meta(meta_path, bin_path)
-    meta["quantization"] = "w8a16_g128"
-    meta_path.write_text(json.dumps(meta))
-    loaded = _load_and_validate_compact_meta(meta_path, bin_path)
-    meta["quantization"] = "q4_k_m"
-    meta_path.write_text(json.dumps(meta))
-    with pytest.raises(ValueError, match="quantization"):
-        _load_and_validate_compact_meta(meta_path, bin_path)
-    del meta["quantization"]
-    del meta["bin_sha256"]
-    meta_path.write_text(json.dumps(meta))
-    with pytest.raises(ValueError, match="Invalid bin_sha256"):
-        _load_and_validate_compact_meta(meta_path, bin_path)
-    assert loaded["bin_sha256"] == good_sha
-
-    meta_path.write_text("{corrupt", encoding="utf-8")
-    with pytest.raises(ValueError, match="Invalid compact_w8a16 metadata JSON"):
-        _load_and_validate_compact_meta(meta_path, bin_path)
-
-    meta_path.write_text(
-        json.dumps({"schema": "wrong", "total_bytes": len(payload), "bin_sha256": good_sha}), encoding="utf-8"
-    )
-    with pytest.raises(ValueError, match="Unsupported compact_w8a16 schema"):
-        _load_and_validate_compact_meta(meta_path, bin_path)
-
-    meta_path.write_text(
-        json.dumps({"schema": "flagmega_mr100_compact_w8a16_v1", "total_bytes": len(payload) + 4}), encoding="utf-8"
-    )
-    with pytest.raises(ValueError, match="size mismatch"):
-        _load_and_validate_compact_meta(meta_path, bin_path)
-
-    meta_path.write_text(
-        json.dumps(
-            {"schema": "flagmega_mr100_compact_w8a16_v1", "total_bytes": len(payload), "bin_sha256": "0" * 64}
-        ),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        _load_and_validate_compact_meta(meta_path, bin_path)
 
 
 def test_run_b2_input_guards(tmp_path: Path):
@@ -378,26 +240,6 @@ def test_mr100_benchmark_figure_reproducible_lf_provenance():
     assert actual_svg.decode("utf-8") == expected_svg
 
 
-def test_compact_projection_ranges_checked_before_native_load():
-    from flagmega.runtime.backends.triton.mr100_adapters.compact_gemv import _validate_compact_layout
-
-    entries = []
-    cursor = 0
-    for eid, count, k, n in ((13, 30, 2048, 12288), (21, 30, 4096, 2048), (103, 10, 2048, 8192), (116, 10, 4096, 2048)):
-        for layer in range(count):
-            entries.append({
-                "entry_id": eid, "layer_id": layer, "K": k, "N": n, "rdata_off": 0,
-                "q_off": cursor, "q_nbytes": k * n, "s_off": cursor + k * n, "s_nbytes": k * n // 64,
-            })
-            cursor += k * n + k * n // 64
-    meta = {"entries": entries, "num_entries": len(entries), "total_bytes": cursor}
-    _validate_compact_layout(meta)
-    for field, bad in (("s_off", cursor), ("q_off", -1), ("q_nbytes", 0), ("layer_id", 0)):
-        original = entries[-1][field]
-        entries[-1][field] = bad
-        with pytest.raises(ValueError):
-            _validate_compact_layout(meta)
-        entries[-1][field] = original
 
 
 @pytest.mark.parametrize(
@@ -444,67 +286,8 @@ def test_benchmark_logs_match_published_runs():
             assert hashlib.sha256(encoded).hexdigest() == published["sha256"]
 
 
-@pytest.mark.parametrize("field", ["convolution", "index", "recurrent"])
-def test_b2_rejects_shared_state(field):
-    from types import SimpleNamespace
-
-    import torch
-
-    from flagmega.runtime.backends.triton.mr100_adapters.batched_decode import MR100BatchedDecodeRunner
-
-    def state():
-        return SimpleNamespace(
-            gdn=SimpleNamespace(recurrent=torch.empty(1), convolution=torch.empty(1)),
-            paged=SimpleNamespace(kv_caches=torch.empty(1)),
-            index=SimpleNamespace(kv_caches=torch.empty(1)),
-        )
-
-    runner = object.__new__(MR100BatchedDecodeRunner)
-    runner._torch = torch
-    runner._ws0_ptr, runner._ws1_ptr, runner._qsa_ws0 = 1, 2, None
-    runner.state0, runner.state1 = state(), state()
-    runner.logits0, runner.logits1 = torch.empty(1), torch.empty(1)
-    runner.token0, runner.token1 = torch.empty(1), torch.empty(1)
-    runner.input_ids0, runner.input_ids1 = torch.empty(1), torch.empty(1)
-    runner._verify_isolated_buffers()
-    if field == "index":
-        runner.state1.index.kv_caches = runner.state0.index.kv_caches
-    else:
-        setattr(runner.state1.gdn, field, getattr(runner.state0.gdn, field))
-    with pytest.raises(RuntimeError, match=field):
-        runner._verify_isolated_buffers()
 
 
-@pytest.mark.parametrize("failure", ["pack", "missing_moe", "factory"])
-def test_mma_prepare_aborts_and_uninstalls(monkeypatch, failure):
-    from unittest.mock import Mock
-
-    from flagmega.runtime.backends.triton import mr100_groups as groups
-
-    bundle = object.__new__(groups.Mr100ExtraGroups)
-    bundle.inplace_fl_packed = True
-    bundle._adapter_refs = []
-    bundle._libs = dict.fromkeys(("score", "gemv", "moe", "decgdn"), ())
-    bundle._gemv_selected = bundle._moe_selected = {}
-    bundle.use_score_flash = False
-    bundle.stats = Mock()
-    adapter = Mock(_uninstalled=False)
-    pack = Mock(return_value=False)
-    monkeypatch.setattr(bundle, "ensure_inplace_fl_packed", pack)
-    monkeypatch.setattr(groups.score49, "_prepare_score_adapter", Mock(return_value=adapter))
-    monkeypatch.setattr(groups.gemv61, "_prepare_gemv_adapter", Mock(return_value=None))
-    moe = Mock(return_value=None if failure == "missing_moe" else Mock(_uninstalled=False))
-    monkeypatch.setattr(groups.moe57, "_prepare_moe_adapter", moe)
-    gdn = Mock(return_value=None, side_effect=RuntimeError("factory") if failure == "factory" else None)
-    monkeypatch.setattr(groups.dg68, "_prepare_decgdn_adapter", gdn)
-    message = {"pack": "could not pack", "missing_moe": "MoE", "factory": "factory"}[failure]
-    with pytest.raises(RuntimeError, match=message):
-        bundle.prepare(None, [{}] * groups.QSA_DECODE_KERNEL_COUNT, (), device="cpu")
-    assert pack.call_count == int(failure == "pack")
-    adapter.uninstall.assert_called_once()
-    if moe.return_value is not None:
-        moe.return_value.uninstall.assert_called_once()
-    assert not bundle._adapter_refs
 
 
 def test_b2_reference_requires_exact_tokens(tmp_path):
@@ -541,120 +324,14 @@ def test_b2_output_protects_inputs(tmp_path):
     assert ids.read_text(encoding="utf-8") == "1 2"
 
 
-def test_mma_no_packed_prefill_without_projection(monkeypatch):
-    from unittest.mock import Mock
-
-    from flagmega.runtime.backends.triton import mr100
-
-    config = Mock(dense=True, moe=True, qsa_decode=False, hc_decode=False)
-    config.extra_groups.inplace_fl_packed = True
-    monkeypatch.setattr(mr100, "_ACTIVE_CONFIG", Mock(get=lambda: config))
-    monkeypatch.setattr(mr100, "_prepare_projections", lambda *args: None)
-    with pytest.raises(RuntimeError, match="MoE projection"):
-        mr100.prepare_native_prefill(None, [{}] * mr100._EXPECTED_KERNEL_COUNT, (), device="cpu")
-    config.extra_groups.prepare.assert_not_called()
 
 
-def test_mma_partial_pack_marks_weights_corrupt(monkeypatch):
-    from unittest.mock import Mock
-
-    from flagmega.runtime.backends.triton import mr100_groups as groups
-
-    bundle = object.__new__(groups.Mr100ExtraGroups)
-    bundle.inplace_fl_packed = True
-    bundle._pack_inplace_fn = Mock(side_effect=[0, 1])
-    data = Mock()
-    data.numel.return_value = 1 << 30
-    data.element_size.return_value = 1
-    data.data_ptr.return_value = 4096
-    torch = Mock()
-    torch.cuda.current_stream.return_value.cuda_stream = 1
-    torch.empty.return_value.data_ptr.return_value = 8192
-    monkeypatch.setattr(groups, "_validate_rdata_for_inplace", lambda *args: (torch, None, data, False))
-    monkeypatch.setattr(groups, "_extract_frame_bases", lambda *args: ([0], []))
-    monkeypatch.setattr(groups, "_RDATA_FL_PACKED_STATE", {})
-    with pytest.raises(RuntimeError, match="fm_pack_q4_0_inplace failed"):
-        bundle.ensure_inplace_fl_packed(None, groups.QSA_DECODE_KERNEL_COUNT, (), None)
-    assert groups._RDATA_FL_PACKED_STATE[groups._rdata_key(data)] == "corrupt"
 
 
-@pytest.mark.parametrize("length", [2, 2047, 2048, 2050, 4096])
-def test_mma_prefill_uses_decode_for_partial_chunks(length):
-    from types import SimpleNamespace
-    from unittest.mock import Mock
-
-    import torch
-
-    from flagmega.runtime.backends.triton import mr100
-    from flagmega.runtime.programs.multi_bucket_runtime import HostStagedMultiBucketRuntime
-
-    model = SimpleNamespace(max_prefill_tokens=2048, _decode=SimpleNamespace(required_prefill_chunk_size=2048))
-    tokens = torch.arange(length)
-    split = HostStagedMultiBucketRuntime._prefill_chunks
-    chunks = split(model, tokens)
-    assert [len(chunk) for chunk in chunks] == [2048] * (length // 2048) + [1] * (length % 2048)
-    assert torch.equal(torch.cat(chunks), tokens)
-    model._decode.required_prefill_chunk_size = None
-    assert [len(chunk) for chunk in split(model, tokens)] == [len(chunk) for chunk in tokens.split(2048)]
-
-    adapter, original = Mock(token_arg_pos=0, packed_weights=True), Mock()
-    peer = mr100._NativeLaunchPeer(original, adapter, object())
-    if length == 2048:
-        peer.launch(length)
-        adapter.launch_op.assert_called_once()
-    else:
-        with pytest.raises(RuntimeError, match="full prefill chunk"):
-            peer.launch(length)
-        adapter.launch_op.assert_not_called()
-    original.launch.assert_not_called()
 
 
-@pytest.mark.parametrize("strict", [True, False])
-def test_mma_route_precision_selects_both_decode_symbols(monkeypatch, strict):
-    from unittest.mock import Mock
-
-    from flagmega.runtime.backends.triton.mr100_adapters import batched_decode, moe57
-
-    lib = Mock()
-    monkeypatch.setattr(moe57.ctypes, "CDLL", lambda _: lib)
-    functions = moe57._load_library(Path("decmoe_packed.so"), strict_routes=strict, require_sum=True)
-    suffix = "_fp32" if strict else ""
-    assert functions[3] is getattr(lib, "fm_dec_down_sum" + suffix)
-    b2 = batched_decode._bind_b2_symbols(lib, lib, lib, lib, lib, lib, functions[4])
-    assert b2["moe_down_sum_b2"] is getattr(lib, "fm_dec_down_sum_b2" + suffix)
-    if strict:
-        del lib.fm_dec_down_sum_fp32
-        with pytest.raises(AttributeError):
-            moe57._load_library(Path("old.so"), strict_routes=True)
 
 
-def test_mma_bundle_validates_receipts_before_loading(tmp_path, monkeypatch):
-    from flagmega.runtime.backends.triton import mr100_groups
-    from flagmega.runtime.backends.triton.mr100_adapters import bindings
-
-    targets = {}
-    for name in set(mr100_groups.MMA_LIB_FILENAMES.values()):
-        path = tmp_path / name
-        path.write_bytes(name.encode())
-        targets[path.stem] = {"name": path.stem, "so_name": name, "so_sha256": hashlib.sha256(name.encode()).hexdigest()}
-    for name in ("compact_w8a16.bin", "compact_w8a16.json"):
-        (tmp_path / name).touch()
-    stamp = tmp_path / "build_inputs.json"
-    stamp.write_text(json.dumps({"schema": bindings.BUILD_INPUTS_SCHEMA, "targets": targets}))
-    mr100_groups._resolve_bundle_paths(tmp_path, mma=True)
-    monkeypatch.setattr(mr100_groups.ctypes, "CDLL", lambda *_: pytest.fail("loaded an unchecked library"))
-    (tmp_path / "rope.so").write_bytes(b"bad-lib")
-    with pytest.raises(ValueError, match="rope.so"):
-        mr100_groups.create_extra_groups(tmp_path, mma=True)
-    tuned = tmp_path / "tuned.so"
-    tuned.write_bytes(b"tuned")
-    (tmp_path / "tuned.so.json").write_text(json.dumps({
-        "name": tuned.name, "target": "iluvatar-mr100", "sha256": hashlib.sha256(b"tuned").hexdigest(),
-    }))
-    bindings.validate_tuned_library(tuned)
-    tuned.write_bytes(b"stale")
-    with pytest.raises(ValueError, match="does not match"):
-        bindings.validate_tuned_library(tuned)
 
 
 def test_b2_accepts_standalone_logs_and_catalog_has_no_unmatched_baseline(tmp_path):

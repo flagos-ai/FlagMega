@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from flagmega.artifacts import rdata_writer
+
 import json
 from dataclasses import replace
 
@@ -85,13 +87,12 @@ def test_source_snapshots_load_exact_dense_chip_layout(tmp_path, axis, cyclic, r
 
 
 def test_source_recipe_never_materializes_a_global_concat(tmp_path, monkeypatch):
-    import flagmega.artifacts.rdata as rdata
     module, checkpoint, _ = _fixture(tmp_path)
 
     def forbidden(*args, **kwargs):
         pytest.fail("source layout physically materialized its byte-preserving concat")
 
-    monkeypatch.setattr(rdata, "materialize_numpy_recipe", forbidden)
+    monkeypatch.setattr(rdata_writer, "materialize_numpy_recipe", forbidden)
     index = pack_rdata(module, checkpoint, tmp_path / "assets")
     assert index["digest_kind"] == "sha256-source-layout/v1"
 

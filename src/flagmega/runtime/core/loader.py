@@ -239,7 +239,7 @@ def load_with_registry(path, packages, resolve_hal, *, device=None, shared_rdata
         )
 
         shared = {"rdata": manifest["shared_readonly"]}
-        for key in ("host_staging", "expert_bank", "host_kernels"):
+        for key in ("host_staging", "expert_bank"):
             if key in manifest:
                 shared[key] = manifest[key]
         host_staged = "host_staging" in shared

@@ -1,10 +1,10 @@
 # flagmega-kernel: gdn_recurrent/sm120_token_scan platform=nvidia architecture=sm120
 {% import "entrypoints/_common.py.jinja" as entry with context %}
-from flagmega.runtime.backends.triton.kernels.nvidia.sm90.gdn_whole_head_phased import (
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm90.gdn_whole_head_phased import (
     _sm90_load4, _sm90_sigmoid_v5, normalized_qk_v5 as _normalized_qk_v5,
 )
 {% if render_calls | selectattr("verify_trace_k", "defined") | list %}
-from flagmega.runtime.backends.triton.kernels.nvidia.sm120.verify_state import _verify_scan
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_state import _verify_scan
 {% endif %}
 
 {% if render_calls | selectattr("q8_words", "defined") | list %}

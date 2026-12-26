@@ -227,21 +227,12 @@ def precompile_artifact_cubins(
                     if probe <= backend.capacity:
                         backend.reset()
                         backend.prefill((0,) * probe)
-                # Also probe once with CPU cold share disabled so prefill CLOCK warmup helper
-                # kernels are captured when the artifact supports GPU-only large-prompt warmup.
+                # Warm the prefill CLOCK helpers on a long prompt.
                 last_lo, last_hi = (int(v) for v in descriptors[prefill_ids[-1]]["ranges"]["tokens"])
                 clock_probe = min(last_hi, max(last_lo, 2049))
                 if clock_probe <= backend.capacity:
-                    prev_share = os.environ.get("FLAGMEGA_PREFILL_CPU_COLD_SHARE")
-                    os.environ["FLAGMEGA_PREFILL_CPU_COLD_SHARE"] = "0"
-                    try:
-                        backend.reset()
-                        backend.prefill((0,) * clock_probe)
-                    finally:
-                        if prev_share is None:
-                            os.environ.pop("FLAGMEGA_PREFILL_CPU_COLD_SHARE", None)
-                        else:
-                            os.environ["FLAGMEGA_PREFILL_CPU_COLD_SHARE"] = prev_share
+                    backend.reset()
+                    backend.prefill((0,) * clock_probe)
             elif backend.capacity >= 2:
                 backend.reset()
                 backend.prefill((0, 0))

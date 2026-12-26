@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Public frozen specialization dispatch and exact immutable identity checks."""
+
+from flagmega.runtime.backends.triton import triton_preparation
 import inspect
 import copy
 import hashlib
@@ -164,19 +166,32 @@ def test_exact_specialization_mismatches_reject(fixture, change):
     root, manifest, data, kernel = fixture
     data = copy.deepcopy(data)
     entry = data['entries'][0]
-    if change == 'key': entry['native_key'] = 'c' * 64
-    if change == 'symbol': entry['symbol'] = 'foreign'
-    if change == 'ast_hash': entry['ast']['hash'] = 'c' * 64
-    if change == 'signature': entry['ast']['signature']['a'] = '*fp32'
-    if change == 'attrs': entry['ast']['attrs'][0]['value'][0][1] = 8
-    if change == 'constexprs': entry['ast']['constexprs'] = [dict(key=[0], value=1)]
-    if change == 'dynamic': entry['program_binding']['dynamic_argument_indices'] = [1]
-    if change == 'grid': entry['program_binding']['grid'] = [2, 1, 1]
-    if change == 'compute': entry['program_binding']['compute_num_warps'] = 8
-    if change == 'semantic': data['semantic_hash'] = 'c' * 64
-    if change == 'target': data['target'] = 'nvidia-sm120'
-    if change == 'missing': data['entries'] = []
-    if change == 'extra': data['entries'].append(copy.deepcopy(entry))
+    if change == 'key':
+        entry['native_key'] = 'c' * 64
+    if change == 'symbol':
+        entry['symbol'] = 'foreign'
+    if change == 'ast_hash':
+        entry['ast']['hash'] = 'c' * 64
+    if change == 'signature':
+        entry['ast']['signature']['a'] = '*fp32'
+    if change == 'attrs':
+        entry['ast']['attrs'][0]['value'][0][1] = 8
+    if change == 'constexprs':
+        entry['ast']['constexprs'] = [dict(key=[0], value=1)]
+    if change == 'dynamic':
+        entry['program_binding']['dynamic_argument_indices'] = [1]
+    if change == 'grid':
+        entry['program_binding']['grid'] = [2, 1, 1]
+    if change == 'compute':
+        entry['program_binding']['compute_num_warps'] = 8
+    if change == 'semantic':
+        data['semantic_hash'] = 'c' * 64
+    if change == 'target':
+        data['target'] = 'nvidia-sm120'
+    if change == 'missing':
+        data['entries'] = []
+    if change == 'extra':
+        data['entries'].append(copy.deepcopy(entry))
     with pytest.raises((ArtifactError, ValueError, TypeError)):
         value = _bundle(data).bind(root, manifest)
         value.validate_kernels((kernel, ))
@@ -264,7 +279,7 @@ def test_public_runtime_load_and_program_projection_use_frozen_route(fixture, mo
     from flagmega.runtime.backends.triton import runtime as runtime
     root, manifest, data, kernel = fixture
     loader, model = _public_fixture(fixture, monkeypatch)
-    monkeypatch.setattr(runtime, 'prepare_jit_kernel', lambda *args, **kwargs: pytest.fail('selected path called JIT'))
+    monkeypatch.setattr(triton_preparation, 'prepare_jit_kernel', lambda *args, **kwargs: pytest.fail('selected path called JIT'))
     loaded = loader.load(root, frozen_native=_bundle(data))
     _resource_carrier(loaded._frozen_native)
     loaded._prepare_external((Pointer(), Pointer()))
@@ -289,9 +304,12 @@ def test_default_public_route_retains_normal_jit_preparation(fixture, monkeypatc
 def test_unsupported_package_or_program_sequence_rejects_before_factory(fixture, monkeypatch, change):
     from flagmega.runtime.core import loader
     root, manifest, data, kernel = fixture
-    if change == 'cpp': manifest['codegen']['kind'] = 'tir_call_graph_cpp/v1'
-    if change == 'sequence': manifest['codegen']['kernels'] = [dict(symbol='entry')]
-    if change == 'schema': manifest['codegen']['kernel_program_schema'] = 'flagmega.kernel-programs/v4-functions'
+    if change == 'cpp':
+        manifest['codegen']['kind'] = 'tir_call_graph_cpp/v1'
+    if change == 'sequence':
+        manifest['codegen']['kernels'] = [dict(symbol='entry')]
+    if change == 'schema':
+        manifest['codegen']['kernel_program_schema'] = 'flagmega.kernel-programs/v4-functions'
     data['artifact_identity'] = _write(root / 'artifact.json', manifest)
     data['compiler_provenance']['evidence_refs'] = [data['artifact_identity']]
     monkeypatch.setattr(loader, 'load_artifact', lambda *args, **kwargs: (manifest, None, None))

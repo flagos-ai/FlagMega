@@ -9,8 +9,10 @@ import torch
 from flagmega.errors import RuntimeContractError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.runtime import MultiBucketCallGraphRuntime, load
-from tests.artifacts.test_multi_bucket_artifact_v3 import compiled_buckets, multi_bucket_artifact  # noqa: F401
 from tests.runtime.test_dynamic_shape_triton_e2e import HIDDEN
+
+
+pytest_plugins = ("tests.artifacts.test_multi_bucket_artifact_v3",)
 
 
 def test_multi_bucket_cpu_dispatch_contract(multi_bucket_artifact):

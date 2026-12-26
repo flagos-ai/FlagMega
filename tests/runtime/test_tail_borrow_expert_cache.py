@@ -33,7 +33,7 @@ def _synthetic_tables(num_layers=4, num_experts=16, resident_per_layer=12, slot_
     offsets = bytearray()
     res_cursor = 0
     cold_cursor = 0
-    for layer in range(num_layers):
+    for _ in range(num_layers):
         res_size = resident_per_layer * slot_bytes
         cold_size = (num_experts - resident_per_layer) * slot_bytes
         fields = [0] * 18

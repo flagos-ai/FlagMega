@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+pytest_plugins = ("tests.importer.test_qwen4_modelopt",)
+
 import json
 
 import pytest
@@ -14,7 +16,6 @@ from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout, nvfp4_bank
 from flagmega.runtime import load
 from flagmega.runtime.memory import host_staging
 from flagmega.runtime.programs.multi_bucket_runtime import HostStagedMultiBucketRuntime
-from tests.importer.test_qwen4_modelopt import fp8_ple, modelopt_checkpoint
 from tests.runtime.test_dynamic_shape_triton_e2e import cli
 
 

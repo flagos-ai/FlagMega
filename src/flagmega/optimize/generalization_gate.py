@@ -58,7 +58,9 @@ FROZEN_WIRE_SCHEMA_LITERALS: Mapping[str, tuple[str, ...]] = {
     "src/flagmega/abi/formats/iq4_xs_q8_1/launch_recipes.py": (
         PERSISTENT_ROW_SCHEMA, TRANSPORT_ROW_SCHEMA, OCCUPANCY_ROW_SCHEMA,
     ),
-    "src/flagmega/artifacts/source_layout.py": (EXPERT_PACK_SCHEMA, RANKED_EXPERT_PACK_SCHEMA, ROUTE_PROFILE_SCHEMA),
+    "src/flagmega/artifacts/sources/source_contract.py": (
+        EXPERT_PACK_SCHEMA, RANKED_EXPERT_PACK_SCHEMA, ROUTE_PROFILE_SCHEMA,
+    ),
     "src/flagmega/targets/nvidia/sm90/passes/split_k_dense_glu.py": ("qwen3.layer.mlp.paired_gu.weight",),
     "src/flagmega/ir/schemas/states/gdn.py": (GDN_STATE_REF_KIND,),
     "src/flagmega/ir/schemas/states/ple.py": (PLE_STATE_REF_KIND,),

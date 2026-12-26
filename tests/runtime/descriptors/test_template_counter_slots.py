@@ -3,13 +3,13 @@
 """Template counter slots: runtime-owned int64 counters, zeroed at prepare,
 passed after the device context and before descriptors."""
 
+from flagmega.runtime.backends.triton import triton_preparation
+
 from types import SimpleNamespace
 
 import pytest
-import flagmega.runtime.core.module as runtime_module
 from flagmega.errors import ArtifactError
 from flagmega.runtime.programs import call_graph_runtime
-from flagmega.runtime.backends.triton import runtime as triton_runtime
 from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
 from .helpers import single_spec
@@ -39,7 +39,7 @@ def _runtime(monkeypatch, slots, argument):
         captured.update(arguments=arguments, dynamic_indices=dynamic_indices)
         return _Prepared()
 
-    monkeypatch.setattr(triton_runtime, 'prepare_jit_kernel', prepare)
+    monkeypatch.setattr(triton_preparation, 'prepare_jit_kernel', prepare)
     return result, captured
 
 

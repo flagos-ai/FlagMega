@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Checked SM120 down-projection and Q8 preparation variants."""
-from hashlib import sha256
 from pathlib import Path
 
 from flagmega.abi.memory.residency_contracts import MLP_DOWN as _MLP_DOWN
@@ -12,6 +11,7 @@ from flagmega.abi.memory.residency_contracts import MLP_DOWN_PREPARE as _MLP_DOW
 from flagmega.abi.memory.residency_contracts import MLP_DOWN_PREPARE_MULTIROW as _MLP_DOWN_PREPARE_MULTIROW
 from flagmega.abi.memory.residency_contracts import MLP_DOWN_VARIANTS as VARIANTS
 from flagmega.codegen.triton.implementation import TritonImplementation
+from flagmega.codegen.triton.kernels._shared.jit.source_digest import jit_source_digest
 
 DOWN = _MLP_DOWN
 ALL_VARIANTS = _MLP_DOWN_ALL_VARIANTS
@@ -227,12 +227,12 @@ def materialize(raw):
         # The projection op has no residual operand. H003-N-v2 rounds its
         # output to the declared dtype before any downstream residual op.
         pointers = [q, weight, y, y]
-    source = Path(__file__).parents[5] / "runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/mlp_down.py"
+    source = Path(__file__).parents[5] / "codegen/triton/kernels/_shared/jit/nvidia/sm120/iq4_xs_q8_1/mlp_down.py"
     return {
         **old,
-        "jit_module": "flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.mlp_down",
+        "jit_module": "flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.iq4_xs_q8_1.mlp_down",
         "jit_entry": entry,
-        "jit_source_sha256": sha256(source.read_bytes()).hexdigest(),
+        "jit_source_sha256": jit_source_digest(source),
         "pointers": pointers,
         "constexprs": constants,
         "grid": list(recipe(family, rows, **dimensions).grid_upper_bound),

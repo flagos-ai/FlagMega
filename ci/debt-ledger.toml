@@ -181,23 +181,6 @@ files = [
 
 [exemptions."arch/no-hardcoded-model-magic"]
 files = [
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/verify_state.py",
-  "src/flagmega/runtime/backends/triton/mr100.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/common.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/compact_gemv.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/decfast.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/decfuse.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/dg68.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/extra70.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/gemv61.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/hc51.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/hcdown55.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/moe57.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/prefill_turbo.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/shared56.py",
-  "src/flagmega/runtime/backends/triton/mr100_attention.py",
-  "src/flagmega/runtime/backends/triton/mr100_hc.py",
-  "src/flagmega/runtime/backends/triton/mr100_qsa.py",
 ]
 
 [exemptions."arch/no-opaque-adapters-or-run-artifacts"]
@@ -239,16 +222,6 @@ files = [
   "src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/platforms/nvidia/sm90/whole_head_direct256_w4_v3.py.jinja",
   "src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/platforms/nvidia/sm90/whole_head_phased_v4.py.jinja",
   "src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/platforms/nvidia/sm90/whole_head_phased_v5.py.jinja",
-  "src/flagmega/runtime/backends/triton/mr100.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/dg68.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/extra70.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/gemv61.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/hc51.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/hcdown55.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/moe57.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/rope66.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/score49.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/shared56.py",
 ]
 
 [exemptions."arch/no-post-codegen-fusion"]
@@ -264,64 +237,6 @@ files = [
 
 [exemptions."arch/no-runtime-kernels"]
 files = [
-  "src/flagmega/runtime/backends/triton/cpu_nvfp4_experts.c",
-  "src/flagmega/runtime/backends/triton/kernels/ascend/c220/extensions.py",
-  "src/flagmega/runtime/backends/triton/kernels/ascend/c220/hc_prologue.py",
-  "src/flagmega/runtime/backends/triton/kernels/ascend/c220/q4_0_routed.py",
-  "src/flagmega/runtime/backends/triton/kernels/ascend/c220/shared_expert_planar.py",
-  "src/flagmega/runtime/backends/triton/kernels/ascend/c220/small_block_proj.py",
-  "src/flagmega/runtime/backends/triton/kernels/ascend/c220/vocab_gemv.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/common/dp4a.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/common/fp32_router_logits.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/common/iq4_xs_dp4a.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/dflash2/dyn_conv2.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/dflash2/gemm_m8.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/dflash2/ring_attn.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/dflash2/selector.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/gdn_q8.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/gqa_decode.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/batch_reduce.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/common.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/consumer_barrier.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/glu_wpr.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/lm_head.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/mlp_down.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/persistent_reduce.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/warp_row.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/norm_q8.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/prefill_clock.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/q8_dequant.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/small_t_cpu_experts.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/verify_state.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm90/gdn_whole_head_direct.py",
-  "src/flagmega/runtime/backends/triton/kernels/nvidia/sm90/gdn_whole_head_phased.py",
-  "src/flagmega/runtime/backends/triton/kernels/portable/arithmetic.py",
-  "src/flagmega/runtime/backends/triton/kernels/portable/ggml_dequant.py",
-  "src/flagmega/runtime/backends/triton/kernels/portable/ggml_dequant_gpu.py",
-  "src/flagmega/runtime/backends/triton/kernels/portable/hc_collapse_q8.py",
-  "src/flagmega/runtime/backends/triton/kernels/portable/q8_packets.py",
-  "src/flagmega/runtime/backends/triton/kernels/portable/residual_inject.py",
-  "src/flagmega/runtime/backends/triton/kernels/portable/routed_bank_down.py",
-  "src/flagmega/runtime/backends/triton/kernels/portable/routed_bank_gate_up.py",
-  "src/flagmega/runtime/backends/triton/kernels/portable/routed_experts.py",
-  "src/flagmega/runtime/backends/triton/kernels/portable/swiglu_block_scaled.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/batched_decode.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/bindings.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/common.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/compact_gemv.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/decfast.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/decfuse.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/dg68.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/extra70.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/gemv61.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/hc51.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/hcdown55.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/moe57.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/prefill_turbo.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/rope66.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/score49.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/sequence.py",
-  "src/flagmega/runtime/backends/triton/mr100_adapters/shared56.py",
   "src/flagmega/runtime/memory/source_rdata_kernel.py",
 ]
 
@@ -332,12 +247,6 @@ files = [
 "src/flagmega/abi/programs/validation.py" = 1208
 "src/flagmega/analyze/facts.py" = 512
 "src/flagmega/analyze/ttgir.py" = 622
-"src/flagmega/artifacts/materialized_source.py" = 790
-"src/flagmega/artifacts/module.py" = 670
-"src/flagmega/artifacts/rdata.py" = 1798
-"src/flagmega/artifacts/reader.py" = 687
-"src/flagmega/artifacts/serve_package.py" = 1959
-"src/flagmega/artifacts/source_layout.py" = 1136
 "src/flagmega/cli.py" = 1431
 "src/flagmega/codegen/cpp/build.py" = 863
 "src/flagmega/codegen/cpp/expressions.py" = 593
@@ -462,7 +371,6 @@ files = [
 "src/flagmega/evaluator/backends/torch_backend.py" = 531
 "src/flagmega/evaluator/providers/nn/attention.py" = 981
 "src/flagmega/evaluator/providers/nn/recurrent.py" = 637
-"src/flagmega/hosting/hexagon_provider.py" = 550
 "src/flagmega/importer/core/checkpoint.py" = 530
 "src/flagmega/importer/ggml_decoder.py" = 547
 "src/flagmega/importer/models/glm5_moe/config.py" = 565
@@ -515,61 +423,6 @@ files = [
 "src/flagmega/passes/tir/lowering/canonicalize_packed_qkv_weights.py" = 892
 "src/flagmega/passes/tir/lowering/lower_transfer_pipeline_regions.py" = 919
 "src/flagmega/passes/tir/lowering/materialize_execution_functions.py" = 526
-"src/flagmega/runtime/backends/cpp/runtime.py" = 723
-"src/flagmega/runtime/backends/triton/cold_expert_prefill.py" = 912
-"src/flagmega/runtime/backends/triton/cpu_nvfp4_experts.py" = 713
-"src/flagmega/runtime/backends/triton/kernels/ascend/c220/q4_0_routed.py" = 623
-"src/flagmega/runtime/backends/triton/kernels/nvidia/common/iq4_xs_dp4a.py" = 967
-"src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/gdn_q8.py" = 860
-"src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/gqa_decode.py" = 554
-"src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/lm_head.py" = 511
-"src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/mlp_down.py" = 699
-"src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/warp_row.py" = 548
-"src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/verify_state.py" = 622
-"src/flagmega/runtime/backends/triton/kernels/nvidia/sm90/gdn_whole_head_direct.py" = 536
-"src/flagmega/runtime/backends/triton/kernels/nvidia/sm90/gdn_whole_head_phased.py" = 679
-"src/flagmega/runtime/backends/triton/kernels/portable/routed_bank_down.py" = 728
-"src/flagmega/runtime/backends/triton/kernels/portable/routed_bank_gate_up.py" = 847
-"src/flagmega/runtime/backends/triton/kernels/portable/routed_experts.py" = 764
-"src/flagmega/runtime/backends/triton/mr100.py" = 1767
-"src/flagmega/runtime/backends/triton/mr100_adapters/batched_decode.py" = 843
-"src/flagmega/runtime/backends/triton/mr100_adapters/decfast.py" = 519
-"src/flagmega/runtime/backends/triton/mr100_adapters/decfuse.py" = 925
-"src/flagmega/runtime/backends/triton/mr100_adapters/dg68.py" = 1043
-"src/flagmega/runtime/backends/triton/mr100_adapters/extra70.py" = 914
-"src/flagmega/runtime/backends/triton/mr100_adapters/gemv61.py" = 1235
-"src/flagmega/runtime/backends/triton/mr100_adapters/hc51.py" = 1314
-"src/flagmega/runtime/backends/triton/mr100_adapters/hcdown55.py" = 616
-"src/flagmega/runtime/backends/triton/mr100_adapters/moe57.py" = 1017
-"src/flagmega/runtime/backends/triton/mr100_adapters/prefill_turbo.py" = 732
-"src/flagmega/runtime/backends/triton/mr100_adapters/rope66.py" = 572
-"src/flagmega/runtime/backends/triton/mr100_adapters/score49.py" = 537
-"src/flagmega/runtime/backends/triton/mr100_adapters/shared56.py" = 964
-"src/flagmega/runtime/backends/triton/mr100_attention.py" = 1000
-"src/flagmega/runtime/backends/triton/mr100_groups.py" = 689
-"src/flagmega/runtime/backends/triton/mr100_hc.py" = 1120
-"src/flagmega/runtime/backends/triton/mr100_qsa.py" = 1156
-"src/flagmega/runtime/backends/triton/precompiled_cubins.py" = 954
-"src/flagmega/runtime/backends/triton/runtime.py" = 953
-"src/flagmega/runtime/core/prepared.py" = 647
-"src/flagmega/runtime/entries/tensor_descriptor.py" = 532
-"src/flagmega/runtime/hal/nvidia/direct_cubin.py" = 550
-"src/flagmega/runtime/memory/expert_cache.py" = 758
-"src/flagmega/runtime/memory/host_staging.py" = 2364
-"src/flagmega/runtime/memory/source_rdata.py" = 872
-"src/flagmega/runtime/ple_gguf.py" = 562
-"src/flagmega/runtime/programs/call_graph_runtime.py" = 1825
-"src/flagmega/runtime/programs/cpp_programs.py" = 690
-"src/flagmega/runtime/programs/dflash2_drafter.py" = 1006
-"src/flagmega/runtime/programs/multi_bucket_runtime.py" = 1292
-"src/flagmega/serving/backend.py" = 829
-"src/flagmega/serving/hardware.py" = 736
-"src/flagmega/serving/hexagon_backend.py" = 1452
-"src/flagmega/serving/hexagon_ggml.py" = 1161
-"src/flagmega/serving/hub.py" = 993
-"src/flagmega/serving/manager.py" = 902
-"src/flagmega/serving/protocol.py" = 507
-"src/flagmega/serving/server.py" = 1141
 "src/flagmega/stages.py" = 829
 "src/flagmega/targets/core/execution_programs.py" = 645
 "src/flagmega/targets/nvidia/verifier.py" = 504

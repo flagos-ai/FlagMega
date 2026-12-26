@@ -1,13 +1,13 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from flagmega.runtime.backends.triton import triton_preparation
+
 from types import SimpleNamespace
 
 import pytest
 
-import flagmega.runtime.core.module as runtime_module
 from flagmega.runtime.programs import call_graph_runtime
-from flagmega.runtime.backends.triton import runtime as triton_runtime
 from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
 from .helpers import single_spec
@@ -36,7 +36,7 @@ def _runtime(monkeypatch, descriptor_spec):
         return prepared
 
     monkeypatch.setattr(call_graph_runtime, "verify_buffer_plan", lambda module: object())
-    monkeypatch.setattr(triton_runtime, "prepare_jit_kernel", prepare)
+    monkeypatch.setattr(triton_preparation, "prepare_jit_kernel", prepare)
     binding = {
         "arguments": ({
             "name": "source",

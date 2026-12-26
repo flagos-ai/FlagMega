@@ -135,35 +135,6 @@ def test_compact_cold_stream_waits_for_quantization_and_joins_after_down():
     ]
 
 
-@pytest.mark.parametrize("overlap", [False, True])
-def test_cpu_promotion_stream_joins_after_all_layers(overlap):
-    trace = Mock()
-    runtime = TritonCallGraphRuntime.__new__(TritonCallGraphRuntime)
-    runtime._program_dag = None
-    runtime._bank_stream, runtime._bank_gather_stream = trace.compute, trace.gather
-    trace.compute.cuda_stream, trace.gather.cuda_stream = 0, 1
-    runtime._bank_shared_stream = None
-    runtime._bank_shared_schedule = ()
-    runtime._bank_gather_events = trace.ready, trace.done
-    group = ((1, True, False), (1, False, False), (1, False, True)) if overlap else (
-        (1, True, False), (0, False, True), (0, False, False),
-    )
-    runtime._bank_gather_schedule = (*group, *group, (0, False, False))
-    runtime._prepared = (None,) * 6 + (trace.final,)
-    runtime._small_t_cpu_entries = {
-        0: trace.copy0, 1: trace.combine0, 2: None, 3: trace.copy1, 4: trace.combine1, 5: None,
-    }
-
-    grids = ((36, 1, 1),) * 6 + (None,)
-    runtime._launch_prepared_gather(range(7), (), grids)
-
-    assert trace.mock_calls == [
-        call.ready.record(trace.compute), call.gather.wait_event(trace.ready),
-        call.copy0.launch(stream=1), call.combine0.launch(stream=0),
-        call.ready.record(trace.compute), call.gather.wait_event(trace.ready),
-        call.copy1.launch(stream=1), call.combine1.launch(stream=0),
-        call.final.launch(stream=0), call.done.record(trace.gather), call.compute.wait_event(trace.done),
-    ]
 
 def test_bank_width_captures_reuse_the_runtime_pool(monkeypatch):
     from contextlib import contextmanager

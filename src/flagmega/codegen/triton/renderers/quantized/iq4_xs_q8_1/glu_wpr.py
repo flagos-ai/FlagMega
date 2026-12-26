@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Versioned ordinary launch contracts for SM120 warp-per-row Q8 GLU."""
-import hashlib
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -46,6 +45,7 @@ from flagmega.abi.formats.iq4_xs_q8_1.warp_per_row import (
 )
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 from flagmega.codegen.triton.implementation import TritonImplementation
+from flagmega.codegen.triton.kernels._shared.jit.source_digest import jit_source_digest
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import projection as accepted
 from flagmega.dialects.quantized.iq4_xs_q8_1.ops.common import OPS
 from flagmega.errors import CodegenError
@@ -53,9 +53,9 @@ from flagmega.ir.types.distributed_inference import tensor_of
 
 # Warps, pipeline, output rows per warp, weight eviction, maxnreg,
 # minimum CTAs per SM, LD256, Q8 shared staging.
-JIT_MODULE = "flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.glu_wpr"
-_JIT_SOURCE = Path(__file__).parents[5] / "runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/glu_wpr.py"
-JIT_SOURCE_SHA256 = hashlib.sha256(_JIT_SOURCE.read_bytes()).hexdigest()
+JIT_MODULE = "flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.iq4_xs_q8_1.glu_wpr"
+_JIT_SOURCE = Path(__file__).parents[5] / "codegen/triton/kernels/_shared/jit/nvidia/sm120/iq4_xs_q8_1/glu_wpr.py"
+JIT_SOURCE_SHA256 = jit_source_digest(_JIT_SOURCE)
 
 
 def parameters(family, variant=None, *, rows=1):

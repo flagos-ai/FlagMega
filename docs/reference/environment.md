@@ -53,20 +53,13 @@ capture and replay. `run()` submits kernels directly with freshly allocated outp
 | `FLAGMEGA_DISABLE_ASYNC_COLD_STAGE` | `1` | Uses direct mapped-host reads for grouped prefill. Set before runtime preparation to compare against copy-stream staging. |
 | `FLAGMEGA_PREFILL_LOOKAHEAD_THRESHOLD` | positive integer | Starts dense expert copy-ahead at this prefill length. Defaults to 8,192 tokens. |
 | `FLAGMEGA_PREFILL_ADMIT_MAX_TOKENS` | integer | Defaults to 512. Allows sparse prefill admission below this length. |
-| `FLAGMEGA_PREFILL_FINAL_CLOCK_ADMIT` | `0` or `1` | Defaults to `1` on SM120. Admits frequently routed experts from the final staged chunk of longer prompts into CLOCK when prefill CPU offload is disabled. |
+| `FLAGMEGA_PREFILL_FINAL_CLOCK_ADMIT` | `0` or `1` | Defaults to `1` on SM120. Admits frequently routed experts from the final staged chunk of longer prompts into CLOCK. |
 | `FLAGMEGA_DISABLE_PREFILL_EXPERT_ADMIT` | `1` | Disables copying staged prompt experts into the dynamic resident cache. |
-| `FLAGMEGA_PREFILL_CPU_COLD_SHARE` | 0 to 1 | Offloads this fraction of active cold experts to the CPU on supported sparse prefill paths. Gives priority to experts with the fewest routes and caps CPU work at 32 routes per expert. Defaults to 0.55 from 256 tokens and 0 below 256 tokens. |
-| `FLAGMEGA_SMALL_T_CPU_COLD` | `0` or `1` | Defaults to `0` (GPU cold-expert transfer). Set `1` to use native CPU assist for compatible compact SM120 NVFP4 execution with up to 128 dynamic slots. |
-| `FLAGMEGA_SMALL_T_CPU_PROMOTE_PER_LAYER` | `0`–`64` | Defaults to `2`. Caps the cold experts admitted to CLOCK per layer and compact verification launch. The gather stream copies the most-routed candidates into eligible resident slots. Set `0` to disable decode admissions and finish any pending prefill workspace restoration before compact verification. |
 | `FLAGMEGA_PREFILL_COPY_AHEAD` | `1` | Prefetches up to 16 cold experts in the next layer based on its previous prefill routing counts and the available staging slots. Set before runtime preparation. |
 | `FLAGMEGA_PLE_RAM` | `1` | Populates the mapped Q8_0 embedding and lookup tables on open. Locks the pages when the OS permits it and otherwise warms the page cache. |
 | `FLAGMEGA_DFLASH2_ADAPTIVE_WINDOW` | `1` | Chooses a DFlash2 verification width from one to eight rows on artifacts with unified `small_t`. Set to `0` to verify eight rows per round. |
 | `FLAGMEGA_DFLASH2_PDL` | `1` | Enables programmatic dependent launch for SM120 drafter projections. Set to `0` to disable it. |
 | `FLAGMEGA_DFLASH2_DEFER_COMMIT` | `1` | Submits the target state commit after the next draft is enqueued on CUDA. Set to `0` to submit it before the draft for timing comparisons. |
-
-At startup, `flagmega serve` checks any declared NVFP4 host kernel. If the
-source cannot be built or loaded, it reports the native failure once and uses
-GPU cold-expert transfer.
 
 ## SpacemiT K3 C++/FTT runtime
 

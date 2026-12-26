@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Runtime handles precede descriptors and remain static prepared arguments."""
 
+from flagmega.runtime.backends.triton import triton_preparation
+
 from types import SimpleNamespace
 
 import pytest
-import flagmega.runtime.core.module as runtime_module
 from flagmega.errors import ArtifactError
 from flagmega.runtime.programs import call_graph_runtime
-from flagmega.runtime.backends.triton import runtime as triton_runtime
 from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
 from .helpers import single_spec
@@ -51,7 +51,7 @@ def _runtime(monkeypatch, abi, *, lite=False, descriptor_name='weight_descriptor
         captured.update(arguments=arguments, dynamic_indices=dynamic_indices)
         return prepared
 
-    monkeypatch.setattr(triton_runtime, 'prepare_jit_kernel', prepare)
+    monkeypatch.setattr(triton_preparation, 'prepare_jit_kernel', prepare)
     return result, prepared, captured
 
 

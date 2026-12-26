@@ -8,7 +8,7 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.artifacts import pack_rdata, verify_rdata
-from flagmega.artifacts.readonly_layout import relocate_readonly
+from flagmega.artifacts.sources.readonly_layout import relocate_readonly
 from flagmega.errors import ArtifactError
 from flagmega.runtime.memory.shared_readonly import SharedReadonlyPool
 from tests.artifacts.test_source_backed_rdata import _fixture

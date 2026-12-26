@@ -1,6 +1,10 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from flagmega.artifacts import rdata_writer
+
+from flagmega.artifacts.readonly import rdata_cache
+
 import copy
 import json
 import os
@@ -56,7 +60,7 @@ def test_verified_remount_reuses_cache_without_materializing_payload(tmp_path, m
     monkeypatch.setattr(checkpoint, 'load_tensor', forbidden)
     monkeypatch.setattr(checkpoint, 'tensor_byte_range', forbidden)
     monkeypatch.setattr(checkpoint, 'source_file_digest', forbidden)
-    monkeypatch.setattr(rdata, '_pack_rdata_uncached', forbidden)
+    monkeypatch.setattr(rdata_writer, '_pack_rdata_uncached', forbidden)
     key = rebind_rdata_cache_entry(module, checkpoint, cache, historical)
     assert key == rdata._rdata_cache_key(module, checkpoint)
     assert rdata._load_rdata_cache_entry(cache / key, key) is not None
@@ -95,7 +99,7 @@ def test_cache_rebind_rejects_missing_or_changed_proof(tmp_path, monkeypatch, tr
             value['recipes'][0]['fingerprint'] = '0' * 64
             return value
 
-        monkeypatch.setattr(rdata, '_rdata_cache_key_data', changed)
+        monkeypatch.setattr(rdata_cache, '_rdata_cache_key_data', changed)
     elif trigger == 'corrupt_index':
         index_path = cache / old_key / 'rdata.index.json'
         index_path.chmod(0o644)

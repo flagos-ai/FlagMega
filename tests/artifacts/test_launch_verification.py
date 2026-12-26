@@ -52,7 +52,9 @@ def test_verify_cli_invokes_registered_backend(artifact, monkeypatch):
     backend = default_compiler_host().codegen_backends.get("triton")
     calls = []
     for name in ("verify_manifest_codegen", "verify_artifact_module"):
-        def verify(*args, original=getattr(backend, name), name=name):
+        original = getattr(backend, name)
+
+        def verify(*args, original=original, name=name):
             calls.append(name)
             return original(*args)
 

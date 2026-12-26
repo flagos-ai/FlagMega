@@ -1,6 +1,6 @@
 # flagmega-kernel: gdn_recurrent/whole_head_sm90_phased_v4
 {% import "entrypoints/_common.py.jinja" as entry with context %}
-from flagmega.runtime.backends.triton.kernels.nvidia.sm90.gdn_whole_head_phased import (
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm90.gdn_whole_head_phased import (
     whole_head_sm90_prep_v4, whole_head_sm90_core_v4, whole_head_sm90_norm_v4,
 )
 

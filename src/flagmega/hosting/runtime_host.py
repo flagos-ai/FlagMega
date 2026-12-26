@@ -7,6 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from flagmega.errors import ArtifactError
+from flagmega.runtime.backends.cpp.platforms.hexagon.runtime import HexagonCallGraphRuntime, create_hexagon_runtime
 from flagmega.runtime.backends.cpp.platforms.spacemit.k3.runtime import (
     SpacemitK3CallGraphRuntime,
     create_spacemit_k3_runtime,
@@ -48,6 +49,10 @@ class RuntimeHost:
                                configure_host=True, python_source=False)
         host.packages.register("multi_bucket.tir_call_graph_cpp/v1", "spacemit-*", SpacemitK3CallGraphRuntime,
                                configure_host=True, python_source=False)
+        host.packages.register("tir_call_graph_cpp/v1", "hexagon-*", create_hexagon_runtime,
+                               configure_host=True, python_source=False)
+        host.packages.register("multi_bucket.tir_call_graph_cpp/v1", "hexagon-*", HexagonCallGraphRuntime,
+                               configure_host=True, python_source=False)
         return host
 
     def register_hal(self, hal: DeviceHal) -> None:
@@ -58,6 +63,31 @@ class RuntimeHost:
             if hal.supports_target(target):
                 return hal
         raise ArtifactError(f"Runtime has no device HAL for target {target!r}.")
+
+    def triton_helper_family(self, name):
+        """Resolve a compiler-owned helper only on the optional JIT path."""
+        if name == "prefill_clock":
+            from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120 import prefill_clock
+
+            return prefill_clock
+        if name == "q8_dequant":
+            from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120 import q8_dequant
+
+            return q8_dequant
+        if name == "verify_state":
+            from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120 import verify_state
+
+            return verify_state
+        if name == "dflash2":
+            from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.dflash2 import (
+                dyn_conv2,
+                gemm_m8,
+                ring_attn,
+                selector,
+            )
+
+            return dyn_conv2, gemm_m8, ring_attn, selector
+        raise ArtifactError(f"Unknown Triton helper family {name!r}.")
 
     def load(self, path: str | Path, *, device: str | None = None, **kwargs):
         runtime = load_with_registry(path, self.packages, self.resolve_hal, device=device, **kwargs)

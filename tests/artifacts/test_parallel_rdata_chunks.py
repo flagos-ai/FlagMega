@@ -1,6 +1,9 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from flagmega.artifacts import rdata_reader
+
+
 import json
 from dataclasses import replace
 from threading import Barrier
@@ -26,7 +29,7 @@ def test_chip_pack_hashes_written_chunks_without_rescanning(tmp_path, monkeypatc
     def forbidden(*args, **kwargs):
         pytest.fail("packing reread the completed payload to calculate its digest")
 
-    monkeypatch.setattr(rdata, "_segment_digests", forbidden)
+    monkeypatch.setattr(rdata_reader, "_segment_digests", forbidden)
     index = pack_rdata(module, checkpoint, tmp_path)
     assert index["digest_kind"] == "sha256-chunks/v1"
     assert len(index["segment_chunks"]) == 4

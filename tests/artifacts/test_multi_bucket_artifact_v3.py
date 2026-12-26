@@ -147,7 +147,7 @@ def test_verification_rejects_tampered_bucket(
         # Re-emit the modified IR and its codegen to keep all individual
         # sections self-consistent. The cross-bucket comparison must fail.
         from flagmega.artifacts.module import _write_bucket_package
-        from flagmega.artifacts.readonly_layout import relocate_readonly
+        from flagmega.artifacts.sources.readonly_layout import relocate_readonly
         from flagmega.codegen.triton.backend import TritonCodegenBackend
 
         compiled = compiled_buckets.buckets[1]

@@ -1,7 +1,7 @@
 {# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
 # flagmega-kernel: ple_short_conv/prefill
 {% if render_calls | selectattr("transactional_verify", "defined") | selectattr("transactional_verify") | list %}
-from flagmega.runtime.backends.triton.kernels.nvidia.sm120.verify_state import _verify_ple
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_state import _verify_ple
 {% endif %}
 {% macro gated_value(call, row) -%}
 tl.load({{ call.value }} + {{ row }} * {{ call.group_width }} + col, active, 0.0) * tl.load({{ call.gate }} + {{ row }} * {{ call.channel_tiles }} + group)

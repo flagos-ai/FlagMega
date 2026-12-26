@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from flagmega.artifacts import rdata_reader
+
 import pytest
 
 from flagmega.artifacts import rdata
@@ -21,7 +23,7 @@ def test_complete_image_and_each_range_digest_are_preserved(monkeypatch, chunk_b
     # still hash every supplied intersection correctly, including nested ranges.
     data = bytes(range(64))
     image = MemoryImage(data, chunk_bytes)
-    monkeypatch.setattr(rdata, "_HASH_CHUNK_BYTES", chunk_bytes)
+    monkeypatch.setattr(rdata_reader, "_HASH_CHUNK_BYTES", chunk_bytes)
     rdata._verify_image_hashes(image, REAL_SHA256(data).hexdigest(), expected_ranges(data, spans))
     assert b"".join(image.chunks) == data
     assert image.closed
@@ -29,7 +31,7 @@ def test_complete_image_and_each_range_digest_are_preserved(monkeypatch, chunk_b
 
 @pytest.mark.parametrize("spans", [[], [(0, 0)]])
 def test_empty_image_and_empty_ranges(monkeypatch, spans):
-    monkeypatch.setattr(rdata, "_HASH_CHUNK_BYTES", 7)
+    monkeypatch.setattr(rdata_reader, "_HASH_CHUNK_BYTES", 7)
     image = MemoryImage(b"", 7)
     rdata._verify_image_hashes(image, REAL_SHA256(b"").hexdigest(), expected_ranges(b"", spans))
     assert image.reads == 1 and image.closed
@@ -49,7 +51,7 @@ def test_corruption_is_not_hidden_by_parallel_hashing(monkeypatch, invalid):
     if invalid == "padding":
         data[63] ^= 1
     image = MemoryImage(bytes(data), 7)
-    monkeypatch.setattr(rdata, "_HASH_CHUNK_BYTES", 7)
+    monkeypatch.setattr(rdata_reader, "_HASH_CHUNK_BYTES", 7)
     expected = "entry 'weight_0'" if invalid == "entry" else "image hash"
     with pytest.raises(ArtifactError, match=expected):
         rdata._verify_image_hashes(image, image_digest, ranges)

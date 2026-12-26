@@ -2,12 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Keep a verified snapshot's byte proof across normal readonly cache copies."""
 
+from flagmega.artifacts.readonly import rdata_cache
+
+from flagmega.artifacts.sources import source_index
+
 import os
 import shutil
 import time
 
 import pytest
-from flagmega.artifacts import pack_rdata, rdata, source_layout, verify_rdata
+from flagmega.artifacts import pack_rdata, rdata, verify_rdata
 from flagmega.errors import ArtifactError
 
 from tests.artifacts.test_source_backed_rdata import _fixture
@@ -27,8 +31,8 @@ def test_cached_publication_keeps_the_stable_source_copy_proof(tmp_path, monkeyp
             pytest.fail(f"A stable source snapshot was unnecessarily hashed: {path}")
         return original_hash(path)
 
-    monkeypatch.setattr(rdata, "hash_file", no_repeated_bytes)
-    monkeypatch.setattr(source_layout, "hash_file", no_repeated_bytes)
+    monkeypatch.setattr(rdata_cache, "hash_file", no_repeated_bytes)
+    monkeypatch.setattr(source_index, "hash_file", no_repeated_bytes)
     assets = tmp_path / "second"
     pack_rdata(module, checkpoint, assets, cache_dir=cache)
     verify_rdata(assets, module=module, reuse_source_proofs=True)
@@ -72,10 +76,10 @@ def test_unknown_cache_source_is_audited_once_then_its_copies_reuse_proofs(tmp_p
             audits.append(path)
         return original_hash(path)
 
-    monkeypatch.setattr(rdata, "hash_file", audited_hash)
-    monkeypatch.setattr(source_layout, "hash_file", audited_hash)
+    monkeypatch.setattr(rdata_cache, "hash_file", audited_hash)
+    monkeypatch.setattr(source_index, "hash_file", audited_hash)
     # The proof also covers ordinary byte copies on filesystems without reflink.
-    monkeypatch.setattr(rdata, "_clone_file", shutil.copyfile)
+    monkeypatch.setattr(rdata_cache, "_clone_file", shutil.copyfile)
     for name in ("second", "third"):
         assets = tmp_path / name
         pack_rdata(module, checkpoint, assets, cache_dir=cache)
@@ -103,6 +107,6 @@ def test_source_mutation_during_cached_copy_is_rejected(tmp_path, monkeypatch):
                 stream.seek(-1, 2)
                 stream.write(bytes((value ^ 1, )))
 
-    monkeypatch.setattr(rdata, "_clone_file", clone_then_change)
+    monkeypatch.setattr(rdata_cache, "_clone_file", clone_then_change)
     with pytest.raises(ArtifactError, match="source snapshot changed while copying"):
         pack_rdata(module, checkpoint, tmp_path / "second", cache_dir=cache)

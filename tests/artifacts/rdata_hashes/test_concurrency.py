@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from flagmega.artifacts import rdata_reader
+
 import threading
 
 from flagmega.artifacts import rdata
@@ -25,7 +27,7 @@ def test_image_and_entry_hash_updates_overlap_on_the_same_immutable_bytes(monkey
 
     probe = HashProbe(before_update)
     image = MemoryImage(data, 32)
-    monkeypatch.setattr(rdata, "_HASH_CHUNK_BYTES", 32)
+    monkeypatch.setattr(rdata_reader, "_HASH_CHUNK_BYTES", 32)
     monkeypatch.setattr(rdata.hashlib, "sha256", probe.factory)
     rdata._verify_image_hashes(image, REAL_SHA256(data).hexdigest(), ranges)
     image_updates = [payload for identity, payload in probe.updates if identity == 0]
@@ -50,7 +52,7 @@ def test_finishes_current_image_hash_before_reading_the_next_chunk(monkeypatch):
 
     image = MemoryImage(data, 32, before_read=before_read)
     probe = HashProbe(after_update=after_update)
-    monkeypatch.setattr(rdata, "_HASH_CHUNK_BYTES", 32)
+    monkeypatch.setattr(rdata_reader, "_HASH_CHUNK_BYTES", 32)
     monkeypatch.setattr(rdata.hashlib, "sha256", probe.factory)
     rdata._verify_image_hashes(image, REAL_SHA256(data).hexdigest(), expected_ranges(data, [(0, len(data))]))
     assert completed == [32] * 24

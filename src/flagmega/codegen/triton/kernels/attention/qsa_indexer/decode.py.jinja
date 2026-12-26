@@ -10,7 +10,7 @@
 # flagmega-kernel: qsa_indexer/decode
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% if render_calls | selectattr("verify_index_raw", "defined") | list %}
-from flagmega.runtime.backends.triton.kernels.nvidia.sm120.verify_state import _index_pool
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_state import _index_pool
 {% endif %}
 {% for call in render_calls %}
 {% if call.family == "qsa_indexer" and call.variant in ("decode", "decode_phased", "sm120_prefill", "bi_v150_prefill") %}

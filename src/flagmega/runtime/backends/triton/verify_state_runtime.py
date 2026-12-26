@@ -8,6 +8,7 @@ from math import prod
 
 import torch
 
+from flagmega.contracts.runtime import load_runtime_host
 from flagmega.ir.schemas.states.speculative_verify import VERIFY_TRACE_LAYOUT, verify_trace_layout
 from flagmega.runtime.backends.triton.precompiled_cubins import launch_helper_kernel
 
@@ -76,15 +77,11 @@ def _index_inv_freq(rotary_half, theta, device):
 
 
 def _load_commit_kernel():
-    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.verify_state import _commit
-
-    return _commit
+    return load_runtime_host().triton_helper_family("verify_state")._commit
 
 
 def _load_flush_pending_gdn_kernel():
-    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.verify_state import _flush_pending_gdn
-
-    return _flush_pending_gdn
+    return load_runtime_host().triton_helper_family("verify_state")._flush_pending_gdn
 
 
 def verify_commit_fused_960cta(

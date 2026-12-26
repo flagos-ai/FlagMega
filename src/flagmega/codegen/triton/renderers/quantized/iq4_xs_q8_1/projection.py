@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from math import prod
+from pathlib import Path
 
+from flagmega.codegen.triton.kernels._shared.jit.source_digest import jit_source_digest
 from flagmega.errors import CodegenError
 
 SCHEMA = "flagmega.iq4-q8-native/r003-v2"
@@ -46,8 +48,10 @@ def implementation_parameters(family):
                 ptx_options="--minnctapersm=1")
 
 VARIANT = "q8_r003_v2"
-JIT_MODULE = "flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.common"
-JIT_SOURCE_SHA256 = "5f9dd5a6370273f62d8b4906754b252f634d7e63083912e89ba455d4931885eb"
+JIT_MODULE = "flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.iq4_xs_q8_1.common"
+JIT_SOURCE_SHA256 = jit_source_digest(
+    Path(__file__).parents[5] / "codegen/triton/kernels/_shared/jit/nvidia/sm120/iq4_xs_q8_1/common.py"
+)
 
 
 def _require(ok, message):

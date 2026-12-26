@@ -23,7 +23,7 @@ from flagmega.artifacts.materialized_source import (
     RecipeGraph,
 )
 from flagmega.artifacts.source_layout import content_digest
-from flagmega.artifacts.source_verification import file_identity
+from flagmega.artifacts.sources.source_verification import file_identity
 from flagmega.errors import ArtifactError
 from flagmega.passes.core.constants import freeze_constant_islands
 from flagmega.passes.tir.bufferize.planner import BufferizationOptions
@@ -190,7 +190,8 @@ def test_writer_loader_cache_and_move(example, tmp_path):
     manifest, loaded = load_artifact(moved)
     actual = load_source_rdata(moved / 'assets', index, loaded, chip=0, device='cpu').numpy()
     for buffer in fm.verify_buffer_plan(loaded).buffers:
-        if buffer.storage != 'rdata': continue
+        if buffer.storage != 'rdata':
+            continue
         expected = np.zeros(16, dtype=np.float32) if buffer.id.removesuffix('.owner').endswith(
             ('z1', 'z2')) else cp.values['w'] + (1 if buffer.id.removesuffix('.owner').endswith('affine') else 0)
         assert actual[buffer.offset:buffer.offset + buffer.nbytes].tobytes() == expected.tobytes()
@@ -232,12 +233,18 @@ def test_metadata_mutation_rejects_even_without_bytes(example, tmp_path, mutatio
     assets = tmp_path / 'assets'
     index = pack_rdata(current, cp, assets, readonly_source=source)
     altered = copy.deepcopy(index)
-    if mutation == 'prior_output': altered['materialized_sources'][0]['bindings'][0]['prior_output'] = 'absent'
-    elif mutation == 'source_offset': altered['programs'][0]['operands'][0]['offset'] += 1
-    elif mutation == 'target_offset': altered['programs'][0]['ranges'][0][0] += 1
-    elif mutation == 'recipe': altered['materialized_sources'][0]['recipes'][0]['nodes'][0]['attrs']['key'] = 'other'
-    elif mutation == 'index': altered['materialized_sources'][0]['index']['entries'][0]['offset'] += 1
-    elif mutation == 'missing': altered['programs'].pop()
+    if mutation == 'prior_output':
+        altered['materialized_sources'][0]['bindings'][0]['prior_output'] = 'absent'
+    elif mutation == 'source_offset':
+        altered['programs'][0]['operands'][0]['offset'] += 1
+    elif mutation == 'target_offset':
+        altered['programs'][0]['ranges'][0][0] += 1
+    elif mutation == 'recipe':
+        altered['materialized_sources'][0]['recipes'][0]['nodes'][0]['attrs']['key'] = 'other'
+    elif mutation == 'index':
+        altered['materialized_sources'][0]['index']['entries'][0]['offset'] += 1
+    elif mutation == 'missing':
+        altered['programs'].pop()
     else:
         altered['nbytes'] += 16
         altered['segment_nbytes'] += 16

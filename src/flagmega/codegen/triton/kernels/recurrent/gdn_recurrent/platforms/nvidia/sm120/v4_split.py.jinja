@@ -1,5 +1,5 @@
 # flagmega-kernel: gdn_recurrent/sm120_v4_split
-from flagmega.runtime.backends.triton.kernels.nvidia.sm120.gdn_q8 import _ab_gates, _normalize_qk, _gdn_state_core_kernel, _rms_silu
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.gdn_q8 import _ab_gates, _normalize_qk, _gdn_state_core_kernel, _rms_silu
 
 {% for call in render_calls if call.variant == "sm120_v4_split" and call.native_phase is defined %}
 @triton.jit

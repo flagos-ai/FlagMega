@@ -4,45 +4,42 @@
 
 Preparation is the only path that queries resources or allocates slot arrays.
 Enqueue consumes prepared arrays on one caller stream; CUDA graph ownership is
-explicit and no tensor scalar is ever converted into a host value.
-"""
+explicit and no tensor scalar is ever converted into a host value."""
+
 import ctypes
 import hashlib
 import json
-import threading
-import weakref
 from collections import OrderedDict
-from contextlib import contextmanager
 from math import prod
 from pathlib import Path
 
-from flagmega.abi.native.program_validation import verify_native_programs as _compat_verify_native_programs
-from flagmega.errors import ArtifactError, RuntimeContractError
-from flagmega.ir.types.dim_expr import Dimension, evaluate_dim
-
-verified_cpp_programs = _compat_verify_native_programs
 from flagmega.abi.native.program_abi import (
     ABI_VERSION,
     PROGRAM_SCHEMA,
-    SCALAR_TAGS,
     ArgSlot,
-    ArgTag,
     PlanResult,
     PlanStage,
     ProgramRow,
     ResourceRecord,
     canonical_json,
     identity,
-    runtime_dimension_values,
-    slot,
     validate_slots,
 )
+from flagmega.abi.native.program_validation import verify_native_programs as _compat_verify_native_programs
+from flagmega.errors import ArtifactError, RuntimeContractError
+from flagmega.runtime.programs.execution.cpp_counter_epoch import CounterEpochLaunchError as CounterEpochLaunchError
+from flagmega.runtime.programs.execution.cpp_counter_epoch import CppCounterEpochFrame as CppCounterEpochFrame
+from flagmega.runtime.programs.execution.cpp_slots import _epoch_pending_holds as _epoch_pending_holds
+from flagmega.runtime.programs.execution.cpp_slots import _epoch_registry_lock as _epoch_registry_lock
+from flagmega.runtime.programs.execution.cpp_slots import _epoch_scratch_leases as _epoch_scratch_leases
+from flagmega.runtime.programs.execution.cpp_slots import _pointer as _pointer
+from flagmega.runtime.programs.execution.cpp_slots import bind_slots as bind_slots
 
+verified_cpp_programs = _compat_verify_native_programs
 
 class ProgramTrace(ctypes.Structure):
     _fields_ = [('buffer', ctypes.c_uint64), ('capacity', ctypes.c_uint64), ('epoch', ctypes.c_uint64),
                 ('entry_id', ctypes.c_uint32), ('invocation', ctypes.c_uint32)]
-
 
 def _hash_file(path, expected):
     if (
@@ -51,7 +48,6 @@ def _hash_file(path, expected):
         or hashlib.sha256(Path(path).read_bytes()).hexdigest() != expected
     ):
         raise ArtifactError("Native source/library identity mismatch: " + str(path))
-
 
 class CppProgramLibrary:
     def __init__(
@@ -245,79 +241,7 @@ class CppProgramLibrary:
             raise RuntimeContractError('Native whole-plan completion result is inconsistent.')
 
 
-class CounterEpochLaunchError(RuntimeContractError):
-    def __init__(self, status, result):
-        super().__init__(f'Counter epoch plan stopped at ordinal {result.ordinal}, stage {result.stage}: {status}.')
-        self.status, self.ordinal, self.stage, self.submitted = status, result.ordinal, result.stage, result.submitted
-
-
-def _pointer(value):
-    if not callable(getattr(value, 'data_ptr', None)):
-        raise RuntimeContractError('Native pointer requires a physical tensor root.')
-    address = value.data_ptr()
-    nbytes = value.numel() * value.element_size()
-    if type(address) is not int or type(nbytes) is not int or address <= 0 or nbytes < 0:
-        raise RuntimeContractError('Invalid native tensor root metadata.')
-    return address, nbytes
-
-
-def bind_slots(bindings, roots, signature, output):
-    if len(bindings) != len(signature) or len(output) != len(signature):
-        raise RuntimeContractError('Native binding count mismatch.')
-    dims = {}
-    if any("runtime_dim_bounds" in formal for formal in signature):
-        dims = runtime_dimension_values(
-            (roots[binding["source"]] if "runtime_dim_bounds" in formal else None
-             for binding, formal in zip(bindings, signature, strict=True)), signature,
-        )
-    for i, (binding, formal) in enumerate(zip(bindings, signature, strict=True)):
-        kind = binding.get("kind")
-        fields = {
-            "argument": {"kind", "source"},
-            "pointer": {"kind", "source", "dtype", "byte_offset", "scope_stride_bytes"},
-            "immediate": {"kind", "dtype", "value"},
-            "scalar_argument": {"kind", "source", "dtype", "add"},
-        }
-        if kind not in fields or set(binding) - fields[kind]:
-            raise RuntimeContractError("Unknown native binding schema/fields.")
-        if kind in {"immediate", "scalar_argument"} and SCALAR_TAGS.get(binding.get("dtype")) != formal["tag"]:
-            raise RuntimeContractError("Native binding scalar dtype differs from signature tag.")
-        if kind == "pointer" and (
-            type(binding.get("scope_stride_bytes", 0)) is not int or binding.get("scope_stride_bytes", 0) < 0
-        ):
-            raise RuntimeContractError("Invalid native pointer scope stride.")
-        if kind == "immediate":
-            value = binding["value"]
-        else:
-            source = binding.get('source')
-            if type(source) is not int or not 0 <= source < len(roots):
-                raise RuntimeContractError('Native binding root index is invalid.')
-            value = roots[source]
-        if formal['tag'] == ArgTag.POINTER:
-            if kind not in {'argument', 'pointer'}:
-                raise RuntimeContractError('Native pointer needs a root-addressable binding.')
-            address, nbytes = _pointer(value)
-            offset = binding.get('byte_offset', 0)
-            required = formal.get('min_nbytes', 1)
-            if "min_nbytes_expression" in formal:
-                required = evaluate_dim(Dimension.from_data(formal["min_nbytes_expression"]), dims)
-            alignment = formal.get('alignment', 1)
-            if (type(offset) is not int or offset < 0 or offset + required > nbytes or
-                    (address + offset) % alignment):
-                raise RuntimeContractError('Native pointer binding exceeds its root span/alignment.')
-            value = address + offset
-        elif kind not in {'argument', 'immediate', 'scalar_argument'}:
-            raise RuntimeContractError('Native scalar cannot read a device pointer.')
-        elif kind == 'scalar_argument' and binding.get('add', 0):
-            if type(value) not in (int, float) or type(binding['add']) not in (int, float):
-                raise RuntimeContractError('Native scalar arithmetic requires host immediate operands.')
-            value += binding['add']
-        output[i] = slot(formal['tag'], value)
-    validate_slots(output, signature)
-
-
 _BOUND_ROOT_SETS = 4
-
 
 class CppProgramFrame:
     """Runtime-owned typed cells/scratch retained until declared completion.
@@ -414,277 +338,5 @@ class CppProgramFrame:
         if self.pending or self.captured or self.trace_pending:
             raise RuntimeContractError('Program frame resources retained until declared completion.')
 
-
 # Weak leases exclude scratch aliases even between quiescent prepared frames.
 # Strong holds prevent Python finalization from freeing pending CUDA resources.
-_epoch_registry_lock = threading.Lock()
-_epoch_scratch_leases = weakref.WeakValueDictionary()
-_epoch_pending_holds = {}
-
-
-class CppCounterEpochFrame:
-    """Runtime-owned normal plan, with atomic bind/submission and owned graphs.
-
-    This internal class receives real streams/roots from _CppLaunchMixin. Raw
-    native callers and externally created graphs are outside its ownership API.
-    A scratch lease never grants concurrent access to shared model state.
-    """
-    def __init__(self, library, roots, *, device, scratch, scratch_bytes, keepalive):
-        plan = library.counter_epoch_plan
-        if (plan is None or type(scratch) is not int or type(scratch_bytes) is not int or
-                scratch_bytes != plan['frame_nbytes'] or not 0 < scratch <= 2**64 - scratch_bytes or scratch % 4):
-            raise RuntimeContractError('Counter epoch frame requires its exact aligned capacity.')
-        self.library, self.device = library, device
-        self.entries, self.invocations = library.manifest['entries'], library.manifest['invocations']
-        self.scratch, self.scratch_bytes = scratch, scratch_bytes
-        self.cells = [(ArgSlot * len(self.entries[v['entry_id']]['signature']))() for v in self.invocations]
-        self.rows = (ProgramRow * len(self.cells))(*(ProgramRow(v, len(v), 0) for v in self.cells))
-        self.result = PlanResult(1, ctypes.sizeof(PlanResult), 0, 0, 0, 0, 0, 0)
-        self._lock = threading.Lock()
-        self._stream = None
-        self.stream = None
-        self.pending = self.captured = self.trace_pending = False
-        self.poisoned = None
-        self.cleanup_failures = []
-        self.released = False
-        self._graphs = []
-        self._capture_in_progress = False
-        self.roots = ()
-        self.retained = {}
-        self._keepalive = tuple(keepalive)
-        self._bind(roots)
-        with _epoch_registry_lock:
-            for frame in list(_epoch_scratch_leases.values()):
-                if (
-                    frame.device == device
-                    and scratch < frame.scratch + frame.scratch_bytes
-                    and frame.scratch < scratch + scratch_bytes
-                ):
-                    raise RuntimeContractError("Counter epoch scratch aliases another prepared frame.")
-            _epoch_scratch_leases[id(self)] = self
-
-    @contextmanager
-    def _exclusive(self):
-        if not self._lock.acquire(blocking=False):
-            raise RuntimeContractError('Counter epoch frame is busy or reentered.')
-        try:
-            if self.released:
-                raise RuntimeContractError('Counter epoch frame has been released.')
-            yield
-        finally:
-            self._lock.release()
-
-    def _healthy(self):
-        if self.poisoned is not None:
-            raise RuntimeContractError(
-                "Failed counter epoch frame is quarantined; prepare a fresh frame."
-            ) from self.poisoned
-
-    def _own_stream(self, stream):
-        handle = int(stream.cuda_stream)
-        if self.stream is not None and self.stream != handle:
-            raise RuntimeContractError('Counter epoch frame is bound to one owned stream.')
-        if self._stream is None:
-            self._stream, self.stream = stream, handle
-
-    def _hold(self):
-        with _epoch_registry_lock:
-            _epoch_pending_holds[id(self)] = self
-
-    def _drop_hold_if_complete(self):
-        if not self.pending and not self._graphs:
-            with _epoch_registry_lock:
-                _epoch_pending_holds.pop(id(self), None)
-            self.retained = {id(v): v for v in self.roots}
-            # Preserve poison/type/message/stage, but completed failures must
-            # not keep captured callback tensors alive through Python frames.
-            errors, seen = [self.poisoned, *(error for _, error in self.cleanup_failures)], set()
-            while errors:
-                error = errors.pop()
-                if error is None or id(error) in seen:
-                    continue
-                seen.add(id(error))
-                error.__traceback__ = None
-                errors.extend((error.__cause__, error.__context__))
-
-    def _bind(self, roots):
-        self._healthy()
-        roots = tuple(roots)
-        if self._graphs and (
-            len(roots) != len(self.roots) or any(a is not b for a, b in zip(roots, self.roots, strict=True))
-        ):
-            raise RuntimeContractError("Captured frame roots remain pinned through graph retirement.")
-        for root in roots:
-            if callable(getattr(root, 'data_ptr', None)):
-                address, size = _pointer(root)
-                if address < self.scratch + self.scratch_bytes and self.scratch < address + size:
-                    raise RuntimeContractError('Counter scratch overlaps a model root.')
-        for invocation, cells in zip(self.invocations, self.cells, strict=True):
-            bind_slots(invocation['argument_bindings'], roots, self.entries[invocation['entry_id']]['signature'], cells)
-        self.roots = roots
-        self.retained.update({id(v): v for v in roots})
-
-    def _submit(self):
-        self.pending = True
-        self._hold()
-        try:
-            self.library.launch_counter_epoch_plan(self.cells, self.rows, self.result, self.stream,
-                device=self.device, scratch=self.scratch, scratch_bytes=self.scratch_bytes)
-        except BaseException as error:
-            self.poisoned = error
-            raise
-
-    def submit(self, roots, stream, *, capturing=False):
-        with self._exclusive():
-            self._healthy()
-            if capturing:
-                raise RuntimeContractError(
-                    "Use capture_cpp_programs; unmanaged graph capture is unsupported for counter epoch plans."
-                )
-            self._own_stream(stream)
-            self._bind(roots)
-            self._submit()
-
-    def capture(self, roots, stream, torch, *, before=None, after=None, keepalive=()):
-        """Capture original prefix, complete plan, and feedback on the owned stream.
-
-        Callbacks are trusted runtime integration operations. Their additional
-        tensor roots must be retained explicitly; callbacks themselves stay
-        alive as well. The plan never exposes its scratch to these operations.
-        """
-        with self._exclusive():
-            self._healthy()
-            self._own_stream(stream)
-            if self._graphs or self._capture_in_progress:
-                raise RuntimeContractError('Retire the existing owned graph before capturing another.')
-            if any(callback is not None and not callable(callback) for callback in (before, after)):
-                raise RuntimeContractError('Capture prefix/feedback must be callable.')
-            self._bind(roots)
-            self.library.validate_counter_epoch_plan(self.cells, self.rows, device=self.device,
-                scratch=self.scratch, scratch_bytes=self.scratch_bytes)
-            keepalive = tuple(keepalive)
-            retained = (before, after, *keepalive)
-            for value in keepalive:
-                if callable(getattr(value, 'data_ptr', None)):
-                    address, size = _pointer(value)
-                    if address < self.scratch + self.scratch_bytes and self.scratch < address + size:
-                        raise RuntimeContractError('Capture feedback root overlaps counter scratch.')
-            graph = _CppCounterEpochGraph(self, torch.cuda.CUDAGraph(), retained)
-            self._graphs.append(graph)
-            self.pending = self.captured = self._capture_in_progress = True
-            self._hold()
-            try:
-                with torch.cuda.graph(graph._graph, stream=stream):
-                    if before is not None:
-                        before()
-                    self._submit()
-                    if after is not None:
-                        after()
-            except BaseException as error:
-                self.poisoned = error
-                raise
-            finally:
-                self._capture_in_progress = False
-            return graph
-
-    def _quarantine_cleanup_failure(self, error, stage):
-        # Cleanup may be retried, but its failure must never reopen submission.
-        # Keep the first failure (including its native ordinal/stage) intact.
-        if self.poisoned is None:
-            self.poisoned = error
-        self.cleanup_failures.append((stage, error))
-        if hasattr(error, 'add_note'):
-            error.add_note(f'Counter epoch {stage} failed; the frame remains quarantined.')
-        self.pending = True
-        self._hold()
-
-    def synchronize(self):
-        """Use the actual owned stream; callers cannot certify completion."""
-        with self._exclusive():
-            if self._capture_in_progress:
-                raise RuntimeContractError('Cannot synchronize during capture.')
-            try:
-                if self._stream is not None:
-                    self._stream.synchronize()
-            except BaseException as error:
-                self._quarantine_cleanup_failure(error, 'completion stream synchronize')
-                raise
-            self.pending = False
-            self._drop_hold_if_complete()
-
-    def retire_graphs(self):
-        """Wait for all replays, then actually reset graphs, including failed capture."""
-        with self._exclusive():
-            if self._capture_in_progress:
-                raise RuntimeContractError('Cannot retire a graph during capture.')
-            stage = 'retirement stream synchronize'
-            try:
-                if self._stream is not None:
-                    self._stream.synchronize()
-                # A failed reset keeps the remaining owner and every strong hold.
-                for graph in list(self._graphs):
-                    stage = 'retirement graph reset'
-                    graph._graph.reset()
-                    graph._closed = True
-                    graph._graph = None
-                    graph._keepalive = ()
-                    self._graphs.remove(graph)
-            except BaseException as error:
-                self._quarantine_cleanup_failure(error, stage)
-                raise
-            self.pending = self.captured = False
-            self._drop_hold_if_complete()
-
-    def require_releasable(self):
-        with self._exclusive():
-            if self.pending or self._graphs or self._capture_in_progress:
-                raise RuntimeContractError(
-                    "Counter epoch resources retained until actual completion and graph retirement."
-                )
-
-    def release(self):
-        with self._exclusive():
-            if self.pending or self._graphs:
-                raise RuntimeContractError('Counter epoch resources remain pending.')
-            with _epoch_registry_lock:
-                _epoch_scratch_leases.pop(id(self), None)
-                _epoch_pending_holds.pop(id(self), None)
-            self.released = True
-            self._keepalive = ()
-            self.retained.clear()
-
-
-class _CppCounterEpochGraph:
-    """Only this wrapper's replay is supported; no public raw graph escape."""
-    def __init__(self, frame, graph, keepalive=()):
-        self._frame, self._graph, self._closed = frame, graph, False
-        self._keepalive = tuple(keepalive)
-
-    def replay(self, *, stream=None):
-        frame = self._frame
-        with frame._exclusive():
-            frame._healthy()
-            if self._closed or self not in frame._graphs:
-                raise RuntimeContractError('Owned counter epoch graph is retired.')
-            if stream is not None and int(stream.cuda_stream) != frame.stream:
-                raise RuntimeContractError('Owned graph replay cannot switch streams.')
-            # Torch graph replay uses the current stream, so select the retained
-            # owned stream even when the caller's current stream is different.
-            import torch
-            if torch.cuda.is_current_stream_capturing():
-                raise RuntimeContractError('Owned replay cannot be embedded in an unmanaged graph capture.')
-            frame.pending = True
-            frame._hold()
-            try:
-                with torch.cuda.stream(frame._stream):
-                    self._graph.replay()
-            except BaseException as error:
-                frame.poisoned = error
-                raise
-
-    def close(self):
-        if not self._closed:
-            import torch
-            if torch.cuda.is_current_stream_capturing():
-                raise RuntimeContractError('Owned graph close requires execution outside capture.')
-            self._frame.retire_graphs()

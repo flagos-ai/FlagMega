@@ -11,16 +11,28 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from flagmega.serving.http.anthropic_protocol import _flatten_content_blocks as _flatten_content_blocks
+from flagmega.serving.http.anthropic_protocol import anthropic_error_payload as anthropic_error_payload
+from flagmega.serving.http.anthropic_protocol import anthropic_message_response as anthropic_message_response
+from flagmega.serving.http.anthropic_protocol import anthropic_stop_reason as anthropic_stop_reason
+from flagmega.serving.http.anthropic_protocol import anthropic_to_chat_messages as anthropic_to_chat_messages
+from flagmega.serving.http.anthropic_protocol import anthropic_usage as anthropic_usage
+
 _CONTROL_TOKEN_RE = re.compile(r"<\|(?:im_end|im_start|endoftext|eot_id)\|>.*$", re.DOTALL)
+
 _TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
+
 _XML_FUNCTION_RE = re.compile(r"<function=([^>\s]+)>\s*(.*?)\s*</function>", re.DOTALL)
+
 _XML_PARAM_RE = re.compile(r"<parameter=([^>\s]+)>\s*(.*?)\s*</parameter>", re.DOTALL)
 
 _THINK_OPEN = "<think>"
-_THINK_CLOSE = "</think>"
-_TOOL_OPEN = "<tool_call>"
-_TOOL_CLOSE = "</tool_call>"
 
+_THINK_CLOSE = "</think>"
+
+_TOOL_OPEN = "<tool_call>"
+
+_TOOL_CLOSE = "</tool_call>"
 
 @dataclass(frozen=True)
 class ParsedToolCall:
@@ -56,7 +68,6 @@ class ParsedToolCall:
             "input": dict(self.arguments),
         }
 
-
 @dataclass(frozen=True)
 class ParsedAssistantOutput:
     """Structured assistant turn split into thinking, visible content, and tool calls."""
@@ -64,7 +75,6 @@ class ParsedAssistantOutput:
     content: str
     thinking: str = ""
     tool_calls: tuple[ParsedToolCall, ...] = ()
-
 
 def _coerce_xml_value(raw: str) -> Any:
     text = raw.strip()
@@ -76,7 +86,6 @@ def _coerce_xml_value(raw: str) -> Any:
         except ValueError:
             return text
     return text
-
 
 def _parse_single_tool_call(body: str, *, id_prefix: str = "toolu_") -> ParsedToolCall | None:
     stripped = body.strip()
@@ -118,7 +127,6 @@ def _parse_single_tool_call(body: str, *, id_prefix: str = "toolu_") -> ParsedTo
             raw_args = {"raw": raw_args}
     args_dict = dict(raw_args) if isinstance(raw_args, Mapping) else {}
     return ParsedToolCall(id=f"{id_prefix}{uuid.uuid4().hex[:20]}", name=name, arguments=args_dict)
-
 
 def parse_assistant_output(
     raw_text: str,
@@ -166,7 +174,6 @@ def parse_assistant_output(
     thinking = "\n".join(part for part in thinking_parts if part)
     return ParsedAssistantOutput(content=visible, thinking=thinking, tool_calls=tuple(tool_calls))
 
-
 def _trailing_tag_prefix_len(text: str, tags: Sequence[str]) -> int:
     hold = 0
     for tag in tags:
@@ -176,7 +183,6 @@ def _trailing_tag_prefix_len(text: str, tags: Sequence[str]) -> int:
                 hold = max(hold, length)
                 break
     return hold
-
 
 class StreamingOutputSplitter:
     """Incrementally split raw model text into ('thinking'|'text', delta) while buffering tool calls."""
@@ -267,7 +273,6 @@ class StreamingOutputSplitter:
                 self._buf = self._buf[safe:]
             return
 
-
 def normalize_tools(raw_tools: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
     """Normalize Anthropic, OpenAI, or bare tool definitions into standard function schemas."""
     if not raw_tools:
@@ -294,25 +299,6 @@ def normalize_tools(raw_tools: Sequence[Mapping[str, Any]] | None) -> list[dict[
         }
         result.append({"type": "function", "function": fn_def})
     return result
-
-
-def _flatten_content_blocks(content: Any) -> str:
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, Sequence) and not isinstance(content, (bytes, bytearray)):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, Mapping):
-                if item.get("type") == "text":
-                    parts.append(str(item.get("text") or ""))
-                elif "content" in item:
-                    parts.append(_flatten_content_blocks(item["content"]))
-        return "\n".join(part for part in parts if part)
-    return json.dumps(content, ensure_ascii=False)
 
 
 def normalize_chat_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -347,151 +333,6 @@ def normalize_chat_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict[
             entry["content"] = ""
         normalized.append(entry)
     return normalized
-
-
-def _anthropic_assistant_message(content: Sequence[Any]) -> dict[str, Any]:
-    text_parts: list[str] = []
-    thinking_parts: list[str] = []
-    tool_calls: list[dict[str, Any]] = []
-    for block in content:
-        if isinstance(block, str):
-            text_parts.append(block)
-            continue
-        if not isinstance(block, Mapping):
-            continue
-        btype = str(block.get("type") or "")
-        if btype == "text":
-            text_parts.append(str(block.get("text") or ""))
-        elif btype == "thinking":
-            thinking_parts.append(str(block.get("thinking") or ""))
-        elif btype == "tool_use":
-            raw_input = block.get("input")
-            args = dict(raw_input) if isinstance(raw_input, Mapping) else {}
-            tool_calls.append(
-                {
-                    "id": str(block.get("id") or f"toolu_{uuid.uuid4().hex[:20]}"),
-                    "type": "function",
-                    "function": {
-                        "name": str(block.get("name") or ""),
-                        "arguments": args,
-                    },
-                }
-            )
-    assistant_msg: dict[str, Any] = {"role": "assistant", "content": "".join(text_parts)}
-    if thinking_parts:
-        assistant_msg["reasoning_content"] = "\n".join(thinking_parts)
-    if tool_calls:
-        assistant_msg["tool_calls"] = tool_calls
-    return assistant_msg
-
-
-def _anthropic_user_messages(role: str, content: Sequence[Any]) -> list[dict[str, Any]]:
-    messages_out: list[dict[str, Any]] = []
-    user_text_parts: list[str] = []
-    for block in content:
-        if isinstance(block, str):
-            user_text_parts.append(block)
-            continue
-        if not isinstance(block, Mapping):
-            continue
-        btype = str(block.get("type") or "")
-        if btype == "tool_result":
-            tool_text = _flatten_content_blocks(block.get("content"))
-            if block.get("is_error"):
-                tool_text = f"Error: {tool_text}" if tool_text else "Error"
-            tool_msg: dict[str, Any] = {"role": "tool", "content": tool_text}
-            if block.get("tool_use_id"):
-                tool_msg["tool_call_id"] = str(block["tool_use_id"])
-            messages_out.append(tool_msg)
-        elif btype == "text":
-            user_text_parts.append(str(block.get("text") or ""))
-    if user_text_parts:
-        messages_out.append({"role": role, "content": "\n".join(user_text_parts)})
-    return messages_out
-
-
-def anthropic_to_chat_messages(
-    system: Any,
-    messages: Sequence[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
-    """Convert Anthropic Messages API system + messages into Jinja-compatible chat messages."""
-    result: list[dict[str, Any]] = []
-    sys_text = _flatten_content_blocks(system).strip()
-    if sys_text:
-        result.append({"role": "system", "content": sys_text})
-
-    for msg in messages:
-        if not isinstance(msg, Mapping):
-            continue
-        role = str(msg.get("role") or "user")
-        content = msg.get("content")
-        if isinstance(content, str) or content is None:
-            result.append({"role": role, "content": "" if content is None else content})
-        elif not isinstance(content, Sequence):
-            result.append({"role": role, "content": _flatten_content_blocks(content)})
-        elif role == "assistant":
-            result.append(_anthropic_assistant_message(content))
-        else:
-            result.extend(_anthropic_user_messages(role, content))
-    return result
-
-
-def anthropic_stop_reason(done_reason: str, has_tool_calls: bool) -> str:
-    if has_tool_calls:
-        return "tool_use"
-    if done_reason == "length":
-        return "max_tokens"
-    if done_reason == "stop":
-        return "stop_sequence"
-    return "end_turn"
-
-
-def anthropic_usage(input_tokens: int, output_tokens: int, cached_tokens: int = 0) -> dict[str, int]:
-    usage = {"input_tokens": int(input_tokens - cached_tokens), "output_tokens": int(output_tokens)}
-    if cached_tokens:
-        usage["cache_read_input_tokens"] = int(cached_tokens)
-    return usage
-
-
-def anthropic_message_response(
-    msg_id: str,
-    model: str,
-    parsed: ParsedAssistantOutput,
-    *,
-    done_reason: str,
-    input_tokens: int,
-    output_tokens: int,
-    cached_tokens: int = 0,
-) -> dict[str, Any]:
-    """Build a complete Anthropic Messages API non-streaming response."""
-    blocks: list[dict[str, Any]] = []
-    if parsed.thinking:
-        blocks.append({"type": "thinking", "thinking": parsed.thinking})
-    if parsed.content or not parsed.tool_calls:
-        blocks.append({"type": "text", "text": parsed.content})
-    for call in parsed.tool_calls:
-        blocks.append(call.to_anthropic())
-    return {
-        "id": msg_id,
-        "type": "message",
-        "role": "assistant",
-        "model": model,
-        "content": blocks,
-        "stop_reason": anthropic_stop_reason(done_reason, bool(parsed.tool_calls)),
-        "stop_sequence": None,
-        "usage": anthropic_usage(input_tokens, output_tokens, cached_tokens),
-    }
-
-
-def anthropic_error_payload(error_type: str, message: str) -> dict[str, Any]:
-    return {
-        "type": "error",
-        "error": {
-            "type": error_type,
-            "message": message,
-        },
-    }
-
 
 __all__ = [
     "ParsedAssistantOutput",
