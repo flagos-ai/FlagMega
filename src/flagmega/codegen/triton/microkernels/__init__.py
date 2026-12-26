@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Target-neutral semantic-TIR to target-microkernel selection."""
 
-from .attention.attention_primitives import AttentionPrimitiveMicroKernelProvider
+from flagmega.codegen.triton.families.attention import AttentionPrimitiveMicroKernelProvider
+
 from .core import (
     TIRMicroKernelContext,
     TIRMicroKernelProposal,

@@ -20,14 +20,14 @@ def test_direct_final_axis_pack_is_a_shared_bitcast(axis, folds):
     class Graph(fm.Module):
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (2, 128)))
-            packed = fm.F.tensors.pack(value, (2 if axis == 0 else 8,), axes=(axis,), name="packed")
+            packed = fm.F.tensors.repack(value, lanes=(2 if axis == 0 else 8,), axes=(axis,), name="packed")
             total = fm.F.math.add(packed, packed, name="total")
             product = fm.F.math.mul(packed, packed, name="product")
             self.function("main", (value,), (total, product))
 
     source = Graph(dialect="ftt", stage="boundary_layout_propagated", entry="main").build()
     result = DataflowRewriter((pack_to_bitcast_rule(),)).rewrite(source)
-    assert result.node_map["packed"].op == ("tensors.bitcast" if folds else "tensors.pack")
+    assert result.node_map["packed"].op == ("tensors.bitcast" if folds else "tensors.repack")
     assert result.node_map["total"].inputs == ("packed", "packed")
     assert result.node_map["product"].inputs == ("packed", "packed")
     evaluator = TorchEvaluator(DictWeightResolver({}))
@@ -44,7 +44,7 @@ class _PackBitcast(fm.Module):
         vector = fm.VectorType(fm.DType.FLOAT32, (4, ))
         value = self.input("value", fm.tensor_type(vector, (2, 4)))
         logical = fm.F.tensors.bitcast(value, fm.DType.FLOAT32, name="logical")
-        result = fm.F.tensors.pack(logical, (4, ), axes=(1, ), name="result")
+        result = fm.F.tensors.repack(logical, lanes=(4, ), axes=(1, ), name="result")
         self.function("main", (value, ), (result, ))
 
 
@@ -53,7 +53,7 @@ def test_pack_of_inverse_bitcast_folds_to_original_storage():
 
     main = rewritten.function_map["main"]
     assert main.outputs == main.parameters
-    assert not any(node.op in {"tensors.pack", "tensors.bitcast"} for node in rewritten.nodes)
+    assert not any(node.op in {"tensors.repack", "tensors.bitcast"} for node in rewritten.nodes)
 
 
 @pytest.mark.parametrize("axes,lanes,folds", [((1, ), (2, ), True), ((-1, ), (8, ), True), ((1, 1), (2, 4), True),
@@ -65,12 +65,12 @@ def test_repacking_contiguous_final_axis_is_a_view_not_a_copy(axes, lanes, folds
         def forward(self):
             value = self.input("value", fm.tensor_type(fm.vector_type("float32", (4, )), (2, 4)))
             scalar = fm.F.tensors.bitcast(value, fm.DType.FLOAT32)
-            output = fm.F.tensors.pack(scalar, lanes, axes=axes, name="output")
+            output = fm.F.tensors.repack(scalar, lanes=lanes, axes=axes, name="output")
             self.function("main", (value, ), (output, ))
 
     source = Graph(dialect="ftt", stage="boundary_layout_propagated", entry="main").build()
     result = DataflowRewriter((fold_pack_bitcast_rule(), )).rewrite(source)
-    assert result.node_map["output"].op == ("tensors.bitcast" if folds else "tensors.pack")
+    assert result.node_map["output"].op == ("tensors.bitcast" if folds else "tensors.repack")
     evaluator = TorchEvaluator(DictWeightResolver({}))
     feeds = {"value": torch.arange(32).float().reshape(2, 4, 4)}
     torch.testing.assert_close(evaluator.run(result, feeds), evaluator.run(source, feeds), rtol=0, atol=0)
@@ -85,7 +85,7 @@ def test_pack_restores_a_partially_unpacked_vector_without_copy(view_lanes, axis
         def forward(self):
             value = self.input("value", fm.tensor_type(fm.vector_type("float32", (4, *view_lanes)), (2, 2)))
             view = fm.F.tensors.bitcast(value, fm.vector_type("float32", view_lanes))
-            packed = fm.F.tensors.pack(view, (4, ) if axis != 0 else (2, ), axes=(axis, ))
+            packed = fm.F.tensors.repack(view, lanes=(4, ) if axis != 0 else (2, ), axes=(axis, ))
             self.function("main", (value, ), (packed, ))
 
     original = Graph(dialect="ftt", stage="plan-layout", entry="main").build()
@@ -93,7 +93,7 @@ def test_pack_restores_a_partially_unpacked_vector_without_copy(view_lanes, axis
     if axis != 0:
         assert rewritten.functions[0].outputs == rewritten.functions[0].parameters
     else:
-        assert any(node.op == "tensors.pack" for node in rewritten.nodes)
+        assert any((node.op == "tensors.repack" and "lanes" in node.attrs) for node in rewritten.nodes)
     evaluator = TorchEvaluator(DictWeightResolver({}))
     feeds = {"value": torch.arange(16 * prod(view_lanes)).float().reshape(2, 2, 4, *view_lanes)}
     torch.testing.assert_close(evaluator.run(rewritten, feeds), evaluator.run(original, feeds), rtol=0, atol=0)

@@ -27,7 +27,7 @@ class _InputUnpackLayer(fm.Module):
         packed_type = fm.tensor_type(fm.VectorType(fm.DType.FLOAT32, (4, )), (4, 4))
         logical_type = fm.tensor_type("float32", (4, 16))
         parameter = self.input("parameter", packed_type, id="parameter")
-        unpacked = fm.F.tensors.unpack(parameter, axes=(1, ), name="unpacked")
+        unpacked = fm.F.tensors.repack(parameter, axes=(1, ), name="unpacked")
         computed = fm.F.math.silu(unpacked, name="computed")
         value = self.input("value", packed_type, id="value")
         call = fm.F.builtin.call(value, result_type=logical_type, callee="layer", name="call")
@@ -44,7 +44,7 @@ class _InputAndOutputUnpackLayer(fm.Module):
         packed_type = fm.tensor_type(fm.VectorType(fm.DType.FLOAT32, (4, )), (4, 4))
         logical_type = fm.tensor_type("float32", (4, 16))
         parameter = self.input("both_parameter", packed_type, id="both_parameter")
-        unpacked = fm.F.tensors.unpack(parameter, axes=(1, ), name="both_unpacked")
+        unpacked = fm.F.tensors.repack(parameter, axes=(1, ), name="both_unpacked")
         value = self.input("both_value", packed_type, id="both_value")
         call = fm.F.builtin.call(
             value,
@@ -64,7 +64,7 @@ def test_input_unpack_is_propagated_as_a_logical_function_abi():
     assert rewritten.node_map[layer.parameters[0]].type.dtype == fm.DType.FLOAT32
     assert "unpacked" not in rewritten.node_map
     boundary = rewritten.node_map["call.arg0.boundary_pack"]
-    assert boundary.op == "tensors.unpack"
+    assert (boundary.op == "tensors.repack" and "lanes" not in boundary.attrs and ("axis" in boundary.attrs or "axes" in boundary.attrs))
     assert rewritten.node_map["call"].inputs == (boundary.id, )
 
     _assert_same(original, rewritten, {"value": torch.randn(4, 4, 4)})
@@ -77,7 +77,7 @@ def test_same_unpack_at_input_and_output_restores_original_value_inside_callee()
     layer = rewritten.function_map["both_layer"]
     assert rewritten.node_map[layer.parameters[0]].type.dtype == fm.DType.FLOAT32
     output = rewritten.node_map[layer.outputs[0]]
-    assert output.op == "tensors.pack"
+    assert (output.op == "tensors.repack" and "lanes" in output.attrs)
     assert output.metadata["boundary_layout"] == "raw_parameter_restore"
     assert "both_unpacked" not in rewritten.node_map
 

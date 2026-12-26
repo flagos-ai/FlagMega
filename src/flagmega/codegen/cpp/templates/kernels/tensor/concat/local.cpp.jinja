@@ -232,13 +232,13 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     ftt::kernels::transform_indexed(ftt_context, ftt_start, ftt_end,
         [&]([[maybe_unused]] ftt::dim_t offsets) { return {{ call.active | cppexpr }}; },
         [&]([[maybe_unused]] ftt::dim_t offsets) {
-            if (!({{ call.input_active | cppexpr }})) return {{ call.pad_value | cppfloat }};
             const auto *const ftt_source = {{ call.source | cppexpr }};
-            return ftt::to_float(ftt_source[{{ call.source_offset | cppexpr }}]);
+            if (!({{ call.input_active | cppexpr }})) return {% if transform_family == "repack" %}ftt::store_as(ftt_source, {{ call.pad_value | cppfloat }}){% else %}{{ call.pad_value | cppfloat }}{% endif %};
+            return {% if transform_family != "repack" %}ftt::to_float({% endif %}ftt_source[{{ call.source_offset | cppexpr }}]{% if transform_family != "repack" %}){% endif %};
         },
-        [&]([[maybe_unused]] ftt::dim_t offsets, float ftt_value) {
+        [&]([[maybe_unused]] ftt::dim_t offsets, {{ "auto" if transform_family == "repack" else "float" }} ftt_value) {
             auto *const ftt_result = {{ call.result | cppexpr }};
-            ftt_result[{{ call.result_offset | cppexpr }}] = ftt::store_as(ftt_result, ftt_value);
+            ftt_result[{{ call.result_offset | cppexpr }}] = {% if transform_family == "repack" %}ftt_value{% else %}ftt::store_as(ftt_result, ftt_value){% endif %};
         },
         ftt::post_ops::identity{});
 }

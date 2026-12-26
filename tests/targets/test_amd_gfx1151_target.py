@@ -101,7 +101,7 @@ def test_q5_0_and_q4_0x8_block_traits_and_decode():
     class PackGraph(fm.Module):
         def forward(self):
             w = self.weight("w", fm.tensor_type("uint8", (1, 8 * 18)), source="test", key="w")
-            packed = fm.F.tensors.transform_weight_storage(w, transform="q4_0x8", name="packed")
+            packed = fm.F.tensors.repack(w, transform="q4_0x8", name="packed")
             self.function("main", (), (packed,))
 
     pack_mod = PackGraph(dialect="high_level", stage="imported", entry="main").build()

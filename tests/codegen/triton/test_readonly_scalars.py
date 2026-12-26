@@ -53,7 +53,7 @@ def test_value_preserving_recipe_views_keep_uniformity(transform):
     lambda x: fm.F.tensors.cast(x, "bfloat16"),
     lambda x: fm.F.tensors.cast(fm.F.tensors.cast(x, "bfloat16"), "float32"),
     lambda x: fm.F.math.add(x, x),
-    lambda x: fm.F.tensors.pack(x, (2, ), axes=(1, )),
+    lambda x: fm.F.tensors.repack(x, lanes=(2, ), axes=(1, )),
     lambda x: fm.F.tensors.pad(x, (0, 1), pad_value=0.0),
 ])
 def test_arithmetic_cast_and_packed_storage_are_not_assumed_transparent(transform):

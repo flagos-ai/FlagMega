@@ -26,12 +26,12 @@ def {{ call.symbol }}({{ call.signature }}):
 {% filter indent(4 if call.corex_tensor_tiles | default(false) else 8, true) %}
 offsets = start + tl.arange(0, {{ call.tile }})
 mask = (offsets < {{ call.capacity }}){{ entry.and_mask(call.active) }}
-value = tl.load(
+_fm_transformed = tl.load(
     {{ call.source }} + ({{ entry.vector_offset(call.source_offset, "offsets") }}),
     mask=mask{{ entry.and_mask(call.input_active) }},
     other={{ call.pad_value }},
 )
-tl.store({{ call.result }} + ({{ entry.vector_offset(call.result_offset, "offsets") }}), value, mask=mask)
+tl.store({{ call.result }} + ({{ entry.vector_offset(call.result_offset, "offsets") }}), _fm_transformed, mask=mask)
 {% endfilter %}
 
 

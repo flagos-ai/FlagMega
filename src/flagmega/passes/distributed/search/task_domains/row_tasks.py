@@ -136,7 +136,7 @@ def _qsa_domains(module, row_impls, catalog):
     by_id = module.node_map
     supported_updates = any(impl.variant == "decode_local" for impl in catalog.find("update_paged_attention_kv_cache"))
     ordinary = set()
-    row_tiles = tuple(impl for impl in row_impls["math.block_scaled_matmul"]
+    row_tiles = tuple(impl for impl in row_impls.get("math.block_scaled_matmul", ())
                       if (impl.parameters.get("dp4a_tile_n"), impl.parameters.get("dp4a_warps")) == (4, 4)
                       and (impl.parameters.get("iq4_schedule") or impl.parameters.get("q5_k_dp4a_v4")))
 

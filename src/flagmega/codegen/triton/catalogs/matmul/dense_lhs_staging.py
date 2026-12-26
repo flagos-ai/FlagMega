@@ -4,6 +4,7 @@
 
 from dataclasses import replace
 
+from flagmega.contracts.shared_workspace import NVMMA_SHARED_ALIGNMENT_BYTES
 from flagmega.ir import tensor_type
 from flagmega.ir.tir import TIRSharedWorkspaceDescriptor
 
@@ -11,7 +12,7 @@ from flagmega.ir.tir import TIRSharedWorkspaceDescriptor
 def dense_lhs_staging_implementations(plain_gemv):
     """Reuse ordinary arithmetic with a consumer-owned typed row workspace."""
     lhs_workspace = TIRSharedWorkspaceDescriptor(
-        "lhs_stage", tensor_type("bfloat16", (1, 8192)), 128, matrix_compatible=True,
+        "lhs_stage", tensor_type("bfloat16", (1, 8192)), NVMMA_SHARED_ALIGNMENT_BYTES, matrix_compatible=True,
     )
     return (replace(
         plain_gemv,

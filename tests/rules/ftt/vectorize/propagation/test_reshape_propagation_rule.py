@@ -30,7 +30,7 @@ def test_vectorize_reshape_maps_equal_row_major_stride(materialize_rewrite):
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (2, 4, 8)), id="value")
             reshaped = fm.F.tensors.reshape(value, (2, 32), name="reshaped")
-            root = fm.F.tensors.pack(reshaped, (8, ), axes=(1, ), name="root")
+            root = fm.F.tensors.repack(reshaped, lanes=(8, ), axes=(1, ), name="root")
             self.function("main", (value, ), (root, ))
 
     module = Graph().build()
@@ -60,7 +60,7 @@ def test_reshape_devectorize_maps_equal_row_major_stride(materialize_rewrite):
                 fm.tensor_type(fm.vector_type("bfloat16", (8, )), (2, 4, 1)),
                 id="value",
             )
-            unpacked = fm.F.tensors.unpack(value, axes=(2, ), name="unpacked")
+            unpacked = fm.F.tensors.repack(value, axes=(2, ), name="unpacked")
             root = fm.F.tensors.reshape(unpacked, (2, 32), name="root")
             self.function("main", (value, ), (root, ))
 
@@ -69,7 +69,7 @@ def test_reshape_devectorize_maps_equal_row_major_stride(materialize_rewrite):
 
     assert result is not None
     assert result.prefix_nodes[0].attrs["shape"] == (2, 4)
-    assert result.replacement.op == "tensors.unpack"
+    assert (result.replacement.op == "tensors.repack" and "lanes" not in result.replacement.attrs and ("axis" in result.replacement.attrs or "axes" in result.replacement.attrs))
     assert result.replacement.attrs["axes"] == (1, )
     rewritten = materialize_rewrite(module, result)
     _assert_equivalent(
@@ -89,7 +89,7 @@ def test_vectorize_reshape_rejects_lane_that_crosses_row_major_strides():
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (4, 8)), id="value")
             reshaped = fm.F.tensors.reshape(value, (8, 4), name="reshaped")
-            root = fm.F.tensors.pack(reshaped, (2, ), axes=(0, ), name="root")
+            root = fm.F.tensors.repack(reshaped, lanes=(2, ), axes=(0, ), name="root")
             self.function("main", (value, ), (root, ))
 
     module = Graph().build()
@@ -110,7 +110,7 @@ def test_reshape_devectorize_rejects_lane_that_crosses_row_major_strides():
                 fm.tensor_type(fm.vector_type("bfloat16", (2, )), (2, 8)),
                 id="value",
             )
-            unpacked = fm.F.tensors.unpack(value, axes=(0, ), name="unpacked")
+            unpacked = fm.F.tensors.repack(value, axes=(0, ), name="unpacked")
             root = fm.F.tensors.reshape(unpacked, (8, 4), name="root")
             self.function("main", (value, ), (root, ))
 

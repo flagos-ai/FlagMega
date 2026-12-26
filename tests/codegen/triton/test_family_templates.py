@@ -6,7 +6,6 @@ import ast
 import pytest
 
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
-from flagmega.targets.nvidia.sm120.target import NvidiaSm120Machine
 
 
 @pytest.mark.parametrize("variant", ("add", "div", "mul", "cast", "silu", "sigmoid", "exp"))
@@ -24,11 +23,16 @@ def test_elementwise_variants_share_a_source_template(variant):
     assert "tl.arange(0, 128)" in rendered.source
 
 
-def test_sm120_qkv_default_keeps_register_headroom_and_the_packed_k_layout():
-    model = NvidiaSm120Machine().triton_implementation_model()
-    legacy = model.implementation("tir.qkv_parallel_linear.packed_fused_gemv_tn256")
-    bounded = model.implementation("tir.qkv_parallel_linear.packed_layout_gemv_bounded")
-    assert legacy.parameters["tile_n"] == 256
-    assert bounded.parameters == {**legacy.parameters, "tile_n": 128}
-    assert bounded.contract == legacy.contract
-    assert model.choose_default("qkv_parallel_linear", (legacy.id, bounded.id)) == bounded.id
+@pytest.mark.parametrize(("platform", "architecture", "helper"), [
+    ("amd", "gfx1151", "_flagmega_amd_iq4_nl_lookup"),
+    ("nvidia", "sm120", "prmt.b32"),
+    ("ascend", "c220", "scale_high_lo"),
+])
+def test_embedding_platforms_share_the_row_and_format_loads(platform, architecture, helper):
+    registry = TritonTemplateRegistry()
+    spec = KernelTemplateSpec("embedding", "decode", platform, architecture)
+    result = registry.render_kernel(spec, {"mesh_size": 1})
+    assert result.template == "kernels/embedding/embedding/decode.py.jinja"
+    assert helper in result.source
+    definitions = {node.name for node in ast.parse(result.source).body if isinstance(node, ast.FunctionDef)}
+    assert {"_flagmega_embedding", "_flagmega_iq4_xs_embedding", "_flagmega_q8_0_embedding"} <= definitions

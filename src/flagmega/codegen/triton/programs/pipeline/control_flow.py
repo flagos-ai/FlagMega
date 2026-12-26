@@ -154,7 +154,7 @@ class PipelineControlFlow:
         # The region marker's own body is empty: the loop's calls live
         # in the body function's ExecutionFunction. Visit that body so
         # the generated loop actually executes one iteration's work.
-        from .loop_carry import loop_copy
+        from ..loop_carry import loop_copy
         buffers = self.bindings[context.function_name]['call_abi'].get('loop_buffers', {})
         def copies(source_field, result_field, statement=statement, buffers=buffers):
             events = []

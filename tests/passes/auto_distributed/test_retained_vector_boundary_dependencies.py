@@ -72,7 +72,7 @@ def test_native_consumer_retains_authoritative_vector_reshape_bitcast_chain():
     result = fm.verify_module(lower_vectorization_contracts(original))
     assert result.node_map["flatten"].op == "tensors.bitcast"
     assert result.node_map["flatten.physical"] == original.node_map["flatten.physical"]
-    assert not any(node.op == "tensors.unpack" for node in result.nodes)
+    assert not any((node.op == "tensors.repack" and "lanes" not in node.attrs and ("axis" in node.attrs or "axes" in node.attrs)) for node in result.nodes)
 
 
 def test_unannotated_native_consumer_keeps_concat_reshape_across_boxing():
@@ -126,7 +126,7 @@ def test_unannotated_native_consumer_keeps_concat_reshape_across_boxing():
     result = fm.verify_module(lower_vectorization_contracts(original))
     assert result.node_map["pair.physical"].type == original.node_map["pair.physical"].type
     assert result.node_map["heads.physical"].type == original.node_map["heads.physical"].type
-    assert not any(node.op == "tensors.pack" for node in result.nodes)
+    assert not any((node.op == "tensors.repack" and "lanes" in node.attrs) for node in result.nodes)
 
 
 def test_native_consumer_retains_vector_reshape_through_propagated_broadcast():

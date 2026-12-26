@@ -2,12 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Portable implementations shared by the target catalogs."""
 
-from flagmega.codegen.triton.catalogs.attention.portable import (
-    portable_attention_implementations as portable_attention_implementations,
-)
-from flagmega.codegen.triton.catalogs.attention.portable import (
-    portable_attention_preferences as portable_attention_preferences,
-)
 from flagmega.codegen.triton.catalogs.tensor.portable import (
     portable_axis_reduction_implementations as portable_axis_reduction_implementations,
 )
@@ -16,6 +10,12 @@ from flagmega.codegen.triton.catalogs.tensor.portable import (
 )
 from flagmega.codegen.triton.catalogs.tensor.portable import (
     portable_tensor_transform_implementations as portable_tensor_transform_implementations,
+)
+from flagmega.codegen.triton.families.attention import (
+    portable_attention_implementations as portable_attention_implementations,
+)
+from flagmega.codegen.triton.families.attention import (
+    portable_attention_preferences as portable_attention_preferences,
 )
 from flagmega.codegen.triton.families.elementwise import (
     portable_router_elementwise_implementations as portable_router_elementwise_implementations,

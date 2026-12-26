@@ -17,8 +17,8 @@ class _PackedIdentity(fm.Module):
     def forward(self):
         logical_type = fm.tensor_type("float32", (2, 16))
         parameter = self.input("parameter", logical_type, id="parameter")
-        packed = fm.F.tensors.pack(parameter, (8, ), axes=(1, ), name="packed")
-        restored = fm.F.tensors.unpack(packed, axes=(1, ), name="restored")
+        packed = fm.F.tensors.repack(parameter, lanes=(8, ), axes=(1, ), name="packed")
+        restored = fm.F.tensors.repack(packed, axes=(1, ), name="restored")
         value = self.input("value", logical_type, id="value")
         call = fm.F.builtin.call(
             value,
@@ -40,8 +40,8 @@ def test_pack_unpack_identity_becomes_a_typed_vector_function_boundary():
         rewritten.node_map[identity.parameters[0]].type.dtype,
         fm.VectorType,
     )
-    assert sum(node.op == "tensors.pack" for node in rewritten.nodes) == 1
-    assert sum(node.op == "tensors.unpack" for node in rewritten.nodes) == 1
+    assert sum((node.op == "tensors.repack" and "lanes" in node.attrs) for node in rewritten.nodes) == 1
+    assert sum((node.op == "tensors.repack" and "lanes" not in node.attrs and ("axis" in node.attrs or "axes" in node.attrs)) for node in rewritten.nodes) == 1
 
     value = torch.randn(2, 16)
     evaluator = TorchEvaluator(DictWeightResolver({}))

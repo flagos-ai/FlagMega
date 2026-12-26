@@ -1,7 +1,17 @@
-{% import "kernels/_shared/_static_tensor_tasks.py.jinja" as kernel with context %}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% macro header(call) %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+{% if tasks_per_owner | default(1) > 1 %}
+    for task in tl.range(_flagmega_task_index, {{ call.active_tasks | default(call.tasks) }}, {{ tasks_per_owner }}):
+{% else %}
+    for task in tl.range(0, {{ call.active_tasks | default(call.tasks) }}):
+{% endif %}
+{%- endmacro %}
 {% for call in render_calls | default(()) if call.family == "block_scaled_fp4_matmul"
    and call.variant == "local" %}
-{{ kernel.header(call) }}
+{{ header(call) }}
         m = (task // {{ call.tiles_n }}) * 16 + tl.arange(0, 16)
         n = (task % {{ call.tiles_n }}) * 32 + tl.arange(0, 32)
         global_scale = tl.load({{ call.tensor_scale }}).to(tl.bfloat16).to(tl.float32)

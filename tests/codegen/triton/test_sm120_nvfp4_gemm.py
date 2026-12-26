@@ -9,8 +9,8 @@ import pytest
 
 from flagmega import ir
 from flagmega.evaluator.backends.torch_backend import DictWeightResolver, TorchEvaluator
-from flagmega.evaluator.providers.tensors import evaluate_transform_weight_storage
-from flagmega.ir.ops.tensors.transform_weight_storage import TransformWeightStorage
+from flagmega.evaluator.providers.tensors import evaluate_weight_storage_recipe
+from flagmega.ir.ops.tensors.repack import Repack
 
 BENCHMARK = (Path(__file__).resolve().parents[3] /
              "examples/05-qwen-image-2.1-nvfp4/nvidia-rtx5060ti/benchmark/kernels")
@@ -21,19 +21,19 @@ def test_static_nvfp4_packing():
     context = SimpleNamespace(torch=torch, as_contiguous=np.ascontiguousarray)
     raw = np.arange(256, dtype=np.uint8)
     swap = SimpleNamespace(attrs={"transform": "swap_nibbles"})
-    swapped = TransformWeightStorage.materialize_numpy(swap, (raw,), context)
-    assert TransformWeightStorage.numpy_materializable
+    swapped = Repack.materialize_numpy(swap, (raw,), context)
+    assert Repack.numpy_materializable
     np.testing.assert_array_equal(swapped, (raw // 16) + (raw % 16) * 16)
-    np.testing.assert_array_equal(evaluate_transform_weight_storage(TransformWeightStorage, swap, (torch.from_numpy(raw),), context), swapped)
+    np.testing.assert_array_equal(evaluate_weight_storage_recipe(Repack, swap, (torch.from_numpy(raw),), context), swapped)
 
     linear = np.arange(256 * 8, dtype=np.int32).reshape(256, 8).astype(np.uint8)
     swizzled = linear.reshape(2, 4, 32, 2, 4).transpose(0, 3, 2, 1, 4).copy().reshape(256, 8)
     node = SimpleNamespace(attrs={"transform": "unswizzle_block_scale", "options": {"rows": 131, "groups": 5}})
-    assert TransformWeightStorage.numpy_materializable
-    actual = TransformWeightStorage.materialize_numpy(node, (swizzled,), context)
+    assert Repack.numpy_materializable
+    actual = Repack.materialize_numpy(node, (swizzled,), context)
     np.testing.assert_array_equal(actual, linear[:131, :5])
     scale = torch.from_numpy(swizzled).view(torch.float8_e4m3fn)
-    np.testing.assert_array_equal(evaluate_transform_weight_storage(TransformWeightStorage, node, (scale,), context), actual)
+    np.testing.assert_array_equal(evaluate_weight_storage_recipe(Repack, node, (scale,), context), actual)
 
 
 @pytest.fixture

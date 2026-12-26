@@ -14,7 +14,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.abi.package.call_abi import describe_local_buffer_abi
-from flagmega.codegen.triton.descriptors.tensor_descriptor_planner import (
+from flagmega.codegen.triton.families.layout.tensor_map import (
     packed_distributed_tensor_map_table_request, )
 from flagmega.errors import CodegenError
 from flagmega.passes.tir.bufferize.planner import BufferizationOptions

@@ -171,14 +171,14 @@ def test_wide_q6k_projection_affine_parity(tmp_path):
         pytest.skip("SM120 CUDA is required")
     from types import SimpleNamespace
 
-    from flagmega.ir.ops.tensors.transform_weight_storage import TransformWeightStorage
+    from flagmega.ir.ops.tensors.repack import Repack
 
     n, k = 2048, 4096
     artifact = _compile(tmp_path, False, width=n, k=k)
     assert "AFFINE=True" in (artifact / "generated_kernels.py").read_text()
     rng = torch.Generator(device="cuda").manual_seed(621)
     source_weight = torch.randn(n, k, device="cuda", generator=rng, dtype=torch.bfloat16) / k**.5
-    weight = TransformWeightStorage.evaluate(SimpleNamespace(attrs={"transform": "q6_k"}), (source_weight,), SimpleNamespace(torch=torch))
+    weight = Repack.evaluate(SimpleNamespace(attrs={"transform": "q6_k"}), (source_weight,), SimpleNamespace(torch=torch))
     decoded = decode_native_rows(weight, "Q6_K")
     scale = torch.ones(n, k // 256, device="cuda")
     current_precision = torch.get_float32_matmul_precision()

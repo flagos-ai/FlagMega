@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from flagmega.codegen.triton.descriptors.tensor_descriptor_planner import packed_distributed_tensor_map_table_request
+from flagmega.codegen.triton.families.layout.tensor_map import packed_distributed_tensor_map_table_request
 from flagmega.codegen.triton.renderers.common import _static_shape
 from flagmega.codegen.triton.renderers.matmul.weight_access import (
     _verify_k_major_n8_k16_weight as _verify_k_major_n8_k16_weight,

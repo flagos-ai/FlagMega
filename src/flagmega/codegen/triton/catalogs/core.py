@@ -8,7 +8,6 @@ from flagmega.codegen.triton.catalogs.matmul.dense_descriptor import dense_descr
 from flagmega.codegen.triton.catalogs.matmul.dense_lhs_staging import dense_lhs_staging_implementations
 from flagmega.codegen.triton.catalogs.matmul.dense_logical import dense_logical_implementations
 from flagmega.codegen.triton.catalogs.matmul.dense_packed import dense_packed_implementations
-from flagmega.codegen.triton.catalogs.norm.tile import tile_implementations as norm_tile_implementations
 from flagmega.codegen.triton.catalogs.portable import (
     portable_attention_implementations,
     portable_attention_preferences,
@@ -26,6 +25,8 @@ from flagmega.codegen.triton.catalogs.specification import (
 from flagmega.codegen.triton.families.distributed import tile_implementations as distributed_tile_implementations
 from flagmega.codegen.triton.families.elementwise import tile_implementations as elementwise_tile_implementations
 from flagmega.codegen.triton.families.embedding import tile_implementations as embedding_tile_implementations
+from flagmega.codegen.triton.families.moe import tile_implementations as moe_tile_implementations
+from flagmega.codegen.triton.families.norm import tile_implementations as norm_tile_implementations
 from flagmega.codegen.triton.implementation import (
     TritonImplementation as TritonImplementation,
 )
@@ -39,7 +40,7 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
 
     ragged = tuple(
         TritonImplementation(f"tir.{family}.local", family, "local", facts={"required_codegen_backend": "triton"})
-        for family in ("rotary_positions", "ragged_kv_update", "ragged_paged_attention",
+        for family in ("rotary_positions", "ragged_kv_update", "ragged_paged_attention", "sparse_index_select",
                        "ragged_gdn_convolution", "gated_delta_net", "depthwise_state_convolution", "gather_rows")
     )
     implementations = (
@@ -51,6 +52,7 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         *portable_attention_implementations(),
         *elementwise_tile_implementations(),
         *embedding_tile_implementations(),
+        *moe_tile_implementations(),
         *sampling_tile_implementations(),
         *norm_tile_implementations(),
         *recurrent_tile_implementations(),

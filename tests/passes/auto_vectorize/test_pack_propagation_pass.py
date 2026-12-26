@@ -20,8 +20,8 @@ def test_pack_propagation_reaches_fixpoint_across_two_devectorized_operands():
             value_type = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (2, 2))
             lhs = self.input("lhs", value_type, id="lhs")
             rhs = self.input("rhs", value_type, id="rhs")
-            lhs_scalar = fm.F.tensors.unpack(lhs, axes=(1, ), name="lhs_scalar")
-            rhs_scalar = fm.F.tensors.unpack(rhs, axes=(1, ), name="rhs_scalar")
+            lhs_scalar = fm.F.tensors.repack(lhs, axes=(1, ), name="lhs_scalar")
+            rhs_scalar = fm.F.tensors.repack(rhs, axes=(1, ), name="rhs_scalar")
             root = fm.F.math.add(lhs_scalar, rhs_scalar, name="root")
             self.function("main", (lhs, rhs), (root, ))
 
@@ -31,7 +31,7 @@ def test_pack_propagation_reaches_fixpoint_across_two_devectorized_operands():
         "builtin.var",
         "builtin.var",
         "math.vectorized_binary",
-        "tensors.unpack",
+        "tensors.repack",
     ]
     assert result.node_map["root.propagated.compute"].inputs == ("lhs", "rhs")
     assert result.node_map["root"].inputs == ("root.propagated.compute", )
@@ -54,8 +54,8 @@ def test_pack_propagation_folds_inverse_boundary_and_updates_function_output():
 
         def forward(self):
             source = self.input("source", fm.tensor_type("bfloat16", (2, 16)), id="source")
-            packed = fm.F.tensors.pack(source, (8, ), axes=(1, ), name="packed")
-            root = fm.F.tensors.unpack(packed, axes=(1, ), name="root")
+            packed = fm.F.tensors.repack(source, lanes=(8, ), axes=(1, ), name="packed")
+            root = fm.F.tensors.repack(packed, axes=(1, ), name="root")
             self.function("main", (source, ), (root, ))
 
     result = DataflowPass("PackPropagation", propagation_rules()).run(Graph().build())

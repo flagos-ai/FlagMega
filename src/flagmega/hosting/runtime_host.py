@@ -91,5 +91,9 @@ class RuntimeHost:
         runtime = load_with_registry(path, self.packages, self.resolve_hal, device=device, **kwargs)
         return runtime
 
+
+_default_host = RuntimeHost.create_default(packages=package_registry)
+
+
 def default_runtime_host() -> RuntimeHost:
-    return RuntimeHost.create_default(packages=package_registry)
+    return _default_host

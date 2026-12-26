@@ -46,13 +46,6 @@ class AmdGfx1151Target(ConfiguredTarget):
             return 256
         return None
 
-    def register_post_decompose_passes(self, registry) -> None:
-        super().register_post_decompose_passes(registry)
-        registry.add("FormHyperInject", self.graph_rewrite("form-hyper-inject"))
-        registry.add("FormDenseLinear", self.graph_rewrite("form-dense-linear"))
-        registry.add("FuseRoutedExpertBanks", self.graph_rewrite("fuse-routed-expert-banks"))
-        registry.add("FormHcPre", self.graph_rewrite("form-hc-pre"))
-
     def with_placement(self, placement: Placement) -> AmdGfx1151Target:
         """Return the same RDNA policy with one explicit block placement."""
         if not isinstance(placement, Placement):

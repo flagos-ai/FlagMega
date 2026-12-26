@@ -144,7 +144,7 @@ def test_transactional_verify_emits_state_and_inline_tap_kernels(tmp_path, bucke
             stored = []
             for src, state, name in ((index_key, index, "index_snapshot"), (cache_rows, cache, "kv_update")):
                 stored.append(f.nn.update_paged_attention_kv_cache(
-                    f.tensors.pack(src, 8, axis=-1), state, layer, advance, cache_kind="key",
+                    f.tensors.repack(src, lanes=8, axis=-1), state, layer, advance, cache_kind="key",
                     layout=("seq", "head", "dim"), name=name,
                 ))
             topk = f.nn.qsa_indexer(index_query, stored[0], layer, index_norm,

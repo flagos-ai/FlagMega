@@ -153,14 +153,11 @@ class ConfiguredTarget(BaseTargetPlugin):
 
     def register_graph_rewrites(self, registry):
         for name in (
-            "prepare_pre_vectorize", "prepare_distribution_domains",
+            "prepare_pre_vectorize",
             "prepare_distribution_search", "prepare_tir_lowering",
         ):
             registry.add(name, getattr(self, name))
-        names = registry.add_rewrites("post_decompose", self.register_post_decompose_passes)
-        prepared_banks = {"FuseRoutedExpertBanks", "FormHcPre", "FuseSharedExpertAndInject"}.intersection(names)
-        before_hoist = self.pack_sibling_projections if prepared_banks else self.prepare_before_hoist
-        registry.add("prepare_before_hoist", before_hoist)
+        registry.add_rewrites("post_decompose", self.register_post_decompose_passes)
         rewrite = getattr(self.machine, "pre_vectorization_rewrite", None)
         if rewrite is not None:
             registry.add("pre_vectorization", rewrite)
@@ -170,7 +167,6 @@ class ConfiguredTarget(BaseTargetPlugin):
         registry.add("prepare_constant_cse", self.prepare_constant_cse)
 
     def register_schedule_rules(self, registry):
-        registry.add("prepare_pre_tir_proposal", self.prepare_pre_tir_proposal)
         registry.add("canonicalize_tir_weights", self.canonicalize_tir_weights)
         registry.add("tiling_policy", self.microkernel_selection_policy)
         registry.add("packing_policy", self.packing_policy)
@@ -186,11 +182,6 @@ class ConfiguredTarget(BaseTargetPlugin):
 
     def prepare_pre_vectorize(self, module):
         return module
-
-    def prepare_distribution_domains(self, module):
-
-        return self.form_dsa_attention(module)
-
 
     def prepare_constant_cse(self, module):
         return module

@@ -28,7 +28,7 @@ def test_pack_broadcast_emits_vector_broadcast_and_only_packs_nonbroadcast_sourc
             dtype = fm.vector_type("bfloat16", old_lanes) if old_lanes else "bfloat16"
             value = self.input("value", fm.tensor_type(dtype, shape), id="value")
             expanded = fm.F.tensors.broadcast_to(value, shape=target)
-            result = fm.F.tensors.pack(expanded, lanes, axes=axes, name="result")
+            result = fm.F.tensors.repack(expanded, lanes=lanes, axes=axes, name="result")
             self.function("main", (value, ), (result, expanded))
 
     original = Graph(dialect="ftt", stage="plan-layout", entry="main").build()

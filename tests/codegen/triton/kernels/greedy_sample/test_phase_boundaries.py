@@ -26,7 +26,7 @@ def test_argmax_phases_keep_grid_scratch_in_entry(
         "name": "abc"[:len(hierarchy)],
     })
     source = TritonTemplateRegistry().render(
-        "kernels/sampling/greedy_sample/_function.py.jinja",
+        "kernels/sampling/greedy_sample/distributed_argmax.py.jinja",
         {
             **mesh,
             "distributed_entry":

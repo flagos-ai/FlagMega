@@ -23,8 +23,8 @@ def test_pack_reshard_keeps_communication_and_matmul_results(adapter, axis):
     lhs = b.var("lhs", lhs_type, id="lhs")
     rhs = b.var("rhs", rhs_type, id="rhs")
     metadata = {"vectorization_root": "result", "vectorization_internal": True, "vectorization_role": "pack"}
-    pack_type = fm.get_definition("tensors.pack").infer_type((rhs, ), {"lanes": (4, ), "axes": (0, )})
-    pack = b.call("tensors.pack", (rhs, ), pack_type, id="pack", attrs={"lanes": (4, ), "axes": (0, )},
+    pack_type = fm.get_definition("tensors.repack").infer_type((rhs, ), {"lanes": (4, ), "axes": (0, )})
+    pack = b.call("tensors.repack", (rhs, ), pack_type, id="pack", attrs={"lanes": (4, ), "axes": (0, )},
                   metadata=metadata)
     broadcast = fm.DistributedType(pack_type.tensor, (fm.SBP.broadcast(), ) * 2, mesh)
     bridge = b.call(adapter, (pack, ), broadcast, id="bridge", attrs={"new_type": broadcast})
@@ -39,7 +39,7 @@ def test_pack_reshard_keeps_communication_and_matmul_results(adapter, axis):
             "lhs_axes": (), "rhs_axes": (0, ), "output_axes": (1, ), "output_lanes": (4, ), "transpose_a": False,
             "transpose_b": True
         }, metadata={**metadata, **semantic, "vectorization_role": "compute"})
-    result = b.call("tensors.unpack", (compute, ), lhs_type, id="result", attrs={"axes": (1, )}, metadata=semantic)
+    result = b.call("tensors.repack", (compute, ), lhs_type, id="result", attrs={"axes": (1, )}, metadata=semantic)
     b.function("main", (lhs, rhs), (result, ))
     original = fm.verify_module(b.build(entry="main"))
     lowered = fm.verify_module(lower_vectorization_contracts(original))

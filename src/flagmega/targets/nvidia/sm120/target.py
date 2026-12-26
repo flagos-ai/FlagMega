@@ -136,13 +136,6 @@ class NvidiaSm120Target(ConfiguredTarget):
             )
         return ordinary, selection
 
-    def register_post_decompose_passes(self, registry) -> None:
-        super().register_post_decompose_passes(registry)
-
-        if self.fp32_residual_fusions:
-            registry.add("FormDsaAttention", self.graph_rewrite("form-dsa-attention"))
-
-
     def prepare_pre_vectorize(self, module):
         module = replace(module, nodes=tuple(
             replace(node, metadata={**node.metadata, "kernel_program_kind": "ordinary"})
@@ -170,14 +163,6 @@ class NvidiaSm120Target(ConfiguredTarget):
         if (self.options.placements == (Placement((1,), "x", "b"),)
                 and self.tir_selection_policy.registry.provider_for("nn.gqa_decode_attn") is not None):
             registry.add(GqaDecodeDistribution(frozenset({"nn.gqa_decode_attn"})))
-
-    def launch_geometry_candidates(self, module, node, candidates, default_candidate):
-        from functools import partial
-
-        launch_geometries = partial(default_tir_backend().launch_geometries, "nvidia-sm120")
-
-        return (*super().launch_geometry_candidates(module, node, candidates, default_candidate),
-                *(geometry for candidate in candidates for geometry in launch_geometries(candidate)))
 
     def with_placement(self, placement: Placement) -> "NvidiaSm120Target":
         """Reconfigure distribution before proposal, retaining installed kernels."""

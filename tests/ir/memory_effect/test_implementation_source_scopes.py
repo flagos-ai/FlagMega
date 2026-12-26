@@ -12,7 +12,7 @@ from flagmega.codegen.triton.microkernels import (
 )
 from flagmega.errors import IRVerificationError
 from flagmega.ir.core.memory_effect import implementation_memory_effect
-from flagmega.passes.tir import materialize_kernel_prim_functions
+from flagmega.passes.tir import materialize_kernel_definitions
 
 from tests.codegen.triton.microkernels.helpers import StubTarget
 from tests.passes.tir.test_materialize_kernel_functions import _two_add_kernels

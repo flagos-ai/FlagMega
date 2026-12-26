@@ -13,7 +13,7 @@ from flagmega.errors import IRSchemaError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.ops.math.vectorized_binary import VectorizedBinary
 from flagmega.ir.ops.tensors.pack import axis_lane_products
-from flagmega.ir.ops.tensors.pack import pack_physical
+from flagmega.ir.types.tensor_geometry import pack_physical
 from tests.ir.ops.primitive_helpers import primitive_module
 
 
@@ -95,7 +95,7 @@ def test_shared_vector_output_survives_the_result_lane_rewrite():
         def forward(self):
             x = self.input('x', fm.tensor_type(fm.vector_type('float32', (4, )), (16, )))
             vector = fm.F.math.vectorized_binary(x, x, binary_op='add', name='vector')
-            scalar = fm.F.tensors.unpack(vector, axes=(0, ))
+            scalar = fm.F.tensors.repack(vector, axes=(0, ))
             exact = fm.F.tensors.slice_to_shape(scalar, shape=(63, ), name='exact')
             self.function('main', (x, ), (vector, exact))
 

@@ -10,7 +10,7 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.bufferization.memory import (
     AllocationPolicy, AllocationStrategy, MemoryAllocationScope, MemorySharingScope, MemorySpace,
 )
-from flagmega.passes.tir import materialize_kernel_prim_functions
+from flagmega.passes.tir import materialize_kernel_definitions
 from flagmega.passes.tir.bufferize import BufferizationOptions, BufferPlanner
 
 
@@ -38,7 +38,7 @@ def test_registered_auxiliary_workspace_is_planned():
         "facts": {}, "semantic_attrs": {},
     })
     builder.function("main", (x,), (value,))
-    module = materialize_kernel_prim_functions(builder.build(entry="main"))
+    module = materialize_kernel_definitions(builder.build(entry="main"))
     planner = BufferPlanner(module, BufferizationOptions.generic())
     assert planner.options.memory_space_map[space.name] == space
     plan = planner.run()

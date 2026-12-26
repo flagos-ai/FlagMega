@@ -53,12 +53,3 @@ class Ascend910Target(ConfiguredTarget):
         return replace(module, nodes=nodes)
 
     prepare_distribution_search = _ordinary_domains
-
-
-    def register_post_decompose_passes(self, registry) -> None:
-        if getattr(self, "codegen_backend", None) not in (None, "triton"):
-            return
-        registry.add("FormDsaAttention", self.graph_rewrite("form-dsa-attention"))
-        registry.add("FormInterleavedProjection", self.graph_rewrite("form-interleaved-projection"))
-        registry.add("FormDenseLinear", self.graph_rewrite("form-dense-linear"))
-        registry.add("FuseRoutedExpertBanks", self.graph_rewrite("fuse-routed-expert-banks"))

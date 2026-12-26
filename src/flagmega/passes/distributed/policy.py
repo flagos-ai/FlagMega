@@ -9,9 +9,6 @@ from flagmega.passes.distributed.materialize.realization import (
     DistributedReshardRealizationPolicy,
     FttDistributedReshardRealizationPolicy,
 )
-from flagmega.passes.distributed.providers.attention import (
-    RaggedPagedAttentionCandidateProvider,
-)
 from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
 from flagmega.passes.distributed.providers.registry import (
     BinaryCandidateProvider,
@@ -79,7 +76,6 @@ class FttDistributionPolicy:
         registry.add(GreedySampleCandidateProvider())
         registry.add(GdnConvolutionCandidateProvider())
         registry.add(GdnRecurrentCandidateProvider())
-        registry.add(RaggedPagedAttentionCandidateProvider())
         registry.add(
             TypeInferenceCandidateProvider(
                 frozenset({
@@ -100,6 +96,7 @@ class FttDistributionPolicy:
                     "nn.l2_normalization",
                     "nn.gdn_state_slice",
                     "nn.rms_norm",
+                    "nn.paged_attention",
                     "nn.update_paged_attention_kv_cache",
                     "tensors.bitcast",
                     "tensors.broadcast_to",
@@ -112,12 +109,11 @@ class FttDistributionPolicy:
                 })))
 
         registry.add(BroadcastCandidateProvider(frozenset({
-            # The mHC stages contract the hidden axis inside the Sinkhorn
-            # normalization and reject any non-broadcast operand in their own
-            # inference, so replication is the only legal layout today.
-            # The qwen4 hyper-connection gate scale broadcasts both operands and
-            # writes a replicated output; splits are rejected in its own inference.
             "nn.rotary_embedding",
+            "nn.sparse_index_select",
+            "nn.moe_route",
+            "nn.grouped_matmul",
+            "nn.moe_combine",
         })))
 
     def reshard_realization_policy(self) -> DistributedReshardRealizationPolicy:

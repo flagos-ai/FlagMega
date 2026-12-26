@@ -91,10 +91,10 @@ def test_program_0_rotary_embedding_inline_and_store_policy(launch_pdl):
                 cosine_offset="rotary_offsets", sine_offset="rotary_offsets",
                 cosine_writer_active=True, sine_writer_active=True, bounded_accurate=False)
     source = TritonTemplateRegistry().render(
-        "kernels/attention/rotary_embedding/_function.py.jinja",
+        "kernels/attention/rotary_embedding/decode.py.jinja",
         dict(render_calls=[call], launch_pdl=launch_pdl, mesh_size=1, mesh_hierarchy=(), distributed_entry=False),
     )
-    assert source.partition("def rotary")[0].strip() == (
+    assert source.partition("def rotary")[0].strip().splitlines()[-1] == (
         "@triton.jit" if launch_pdl else "@triton.jit(noinline=True)")
     assert source.count('eviction_policy="evict_last"') == (2 if launch_pdl else 0)
 

@@ -30,7 +30,7 @@ def _module(view, packing=PACK):
             hidden = self.input("hidden", VECTOR, id="hidden")
             update = self.input("update", fm.tensor_type("bfloat16", (1, 32)), id="update")
             if view == "unpack":
-                restored = fm.F.tensors.unpack(hidden, axes=(1, ), name="restore")
+                restored = fm.F.tensors.repack(hidden, axes=(1, ), name="restore")
             else:
                 restored = fm.F.tensors.bitcast(hidden, "bfloat16", name="restore")
             output = fm.F.math.vectorized_binary(restored, update, binary_op="add", lhs_pack=packing,

@@ -123,9 +123,19 @@ def _op_sources(graph: CodebaseGraph, root: Path, pattern: re.Pattern) -> dict:
     prefix = SOURCE_DIRECTORY.as_posix() + "/"
     for module in graph.modules.values():
         relative = module.path.removeprefix(prefix)
+        family_roles = set()
+        if relative.startswith("codegen/triton/families/"):
+            if any(cls.name.endswith("MicroKernelProvider") for cls in module.classes):
+                family_roles.add("microkernels")
+            if any(cls.name.endswith("CandidateProvider") for cls in module.classes):
+                family_roles.add("candidates")
+            if any(fn.name.endswith("implementations") for fn in module.functions):
+                family_roles.add("catalogs")
+            if any(fn.name.endswith("_call") for fn in module.functions):
+                family_roles.add("renderers")
         for key, roots, markers in _OP_DOMAINS:
-            if (relative.startswith(roots) and any(marker in "/" + relative for marker in markers)
-                    and (hit := source_mention(root, module.path, pattern))):
+            path_role = relative.startswith(roots) and any(marker in "/" + relative for marker in markers)
+            if (key in family_roles or path_role) and (hit := source_mention(root, module.path, pattern)):
                 evidence[key].append(hit)
     evidence["templates"] = [hit for path in sorted((root / SOURCE_DIRECTORY / "codegen").rglob("*.jinja"))
                              if (hit := source_mention(root, path.relative_to(root).as_posix(), pattern))]

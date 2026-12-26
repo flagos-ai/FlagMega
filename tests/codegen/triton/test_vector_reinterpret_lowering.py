@@ -25,7 +25,7 @@ def _unpack_module(*, axis):
     value = builder.var("value", packed_type, id="value")
     unpacked_type = fm.tensor_type("bfloat16", (2, 32)) if axis == 1 else (fm.tensor_type("bfloat16", (16, 4)))
     unpacked = builder.call(
-        "tensors.unpack",
+        "tensors.repack",
         (value, ),
         unpacked_type,
         id="unpacked",
@@ -61,7 +61,7 @@ def test_last_axis_unpack_lowers_to_explicit_zero_copy_tir_view():
     view = lowered.node_map["unpacked"]
     assert view.op == "tir.buffer_view"
     assert view.attrs == {"alias_kind": "vector_reinterpret"}
-    assert view.metadata["lowered_from"] == "tensors.unpack"
+    assert view.metadata["lowered_from"] == "tensors.repack"
 
 
 def test_unpack_requiring_lane_permutation_is_not_silently_made_a_view():

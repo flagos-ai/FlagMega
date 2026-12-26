@@ -21,7 +21,6 @@
 {# The entrypoint owns only call/event scheduling and shared pipeline resource
    construction.  Selected TIR templates own every algorithm wrapper. #}
 {% import "entrypoints/_common.py.jinja" as entry with context %}
-{% import "entrypoints/platforms/amd/_prefetch.py.jinja" as amd_prefetch %}
 {% if platform | default("") == "nvidia" %}
 {% for call in render_calls if call.prefetch_weights is defined %}
 {% set prefetch = call.prefetch_weights %}

@@ -85,10 +85,10 @@ def module(*, current=False, weight='w', literal=1.0, zero=0.0):
     affine = b.call('tensors.bitcast', (affine, ), bt,
                     attrs={'dtype': {'kind': 'vector', 'elem_type': 'float32', 'lanes': (8, )}}, id=prefix + 'affine')
     z = b.call('builtin.splat_const', (), t, attrs={'value': zero}, id=prefix + 'zero')
-    z1 = b.call('tensors.pack', (z, ), v8, attrs={'axes': (0, ), 'lanes': (8, )}, id=prefix + 'z1')
+    z1 = b.call('tensors.repack', (z, ), v8, attrs={'axes': (0, ), 'lanes': (8, )}, id=prefix + 'z1')
     outputs = [w, affine, z1]
     if current:
-        outputs.append(b.call('tensors.pack', (z, ), v8, attrs={'axes': (0, ), 'lanes': (8, )}, id=prefix + 'z2'))
+        outputs.append(b.call('tensors.repack', (z, ), v8, attrs={'axes': (0, ), 'lanes': (8, )}, id=prefix + 'z2'))
     from flagmega.ir.types.distributed_inference import tensor_of
     owned = []
     for out in outputs:

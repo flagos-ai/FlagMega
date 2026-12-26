@@ -8,7 +8,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir import materialize_kernel_prim_functions
+from flagmega.passes.tir import materialize_kernel_definitions
 from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
 from flagmega.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
 
@@ -152,7 +152,7 @@ def test_materialization_preserves_effect_resource_order_without_data_edge():
         attrs=kernel_attrs("tir.silu.reader"),
     )
     builder.function("main", (source, ), (writer, reader))
-    selected = materialize_kernel_prim_functions(builder.build(entry="main"))
+    selected = materialize_kernel_definitions(builder.build(entry="main"))
     plan = fm.make_buffer_plan(selected)
     bound = bind_prim_function_buffers(selected, plan=plan)
     allocated = replace(
@@ -226,7 +226,7 @@ def _scheduled_nested_module_with_a_nonempty_callee_pool():
         attrs={"callee": "worker"},
     )
     builder.function("main", (source, ), (nested, ))
-    selected = materialize_kernel_prim_functions(builder.build(entry="main"))
+    selected = materialize_kernel_definitions(builder.build(entry="main"))
     plan = fm.make_buffer_plan(selected)
     bound = bind_prim_function_buffers(selected, plan=plan)
     allocated = replace(

@@ -71,14 +71,6 @@ class NvidiaSm90Target(ConfiguredTarget):
         )
 
 
-    def register_post_decompose_passes(self, registry) -> None:
-        super().register_post_decompose_passes(registry)
-        registry.add("FormDsaAttention", self.graph_rewrite("form-dsa-attention"))
-        registry.add("FormInterleavedProjection", self.graph_rewrite("form-interleaved-projection"))
-        if getattr(self, "codegen_backend", None) in (None, "triton"):
-            registry.add("FormDenseLinear", self.graph_rewrite("form-dense-linear"))
-            registry.add("FuseRoutedExpertBanks", self.graph_rewrite("fuse-routed-expert-banks"))
-
     def with_placement(self, placement: Placement) -> NvidiaSm90Target:
         """Return the same SM90 policy with one explicit physical placement.
 

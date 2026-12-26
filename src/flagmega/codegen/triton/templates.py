@@ -22,15 +22,6 @@ from flagmega.ir import IRModule
 _SNAKE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 _DIGIT_STEM_WORDS = {"2": "two"}
 
-_PAGED_DECODE_VARIANTS = frozenset({
-    "decode", "decode_t16", "decode_t32", "decode_t64", "decode_t128", "decode_t256",
-    "decode_layout4", "decode_layout32", "decode_t128_layout32",
-})
-_GDN_WHOLE_HEAD_VARIANTS = frozenset({
-    "whole_head_sm90_direct256_w4_v3", "whole_head_sm90_phased_v4", "whole_head_sm90_phased_v5",
-})
-
-
 def _require_codegen(condition: bool, message: str) -> None:
     if not condition:
         raise CodegenError(message)
@@ -86,9 +77,9 @@ COUNTER_SLOT_ARGUMENT = "_flagmega_counters"
 
 @cache
 def _family_sources() -> dict[str, str]:
-    from flagmega.codegen.triton.families import distributed, elementwise, kv_cache, matmul
+    from flagmega.codegen.triton.families import distributed, elementwise, kv_cache, matmul, template_profiles
 
-    families = (distributed, elementwise, kv_cache, matmul)
+    families = (distributed, elementwise, kv_cache, matmul, template_profiles)
     return {path: recipe.source() for family in families
             for path, recipe in family.template_recipes().items()}
 
@@ -147,14 +138,6 @@ class TritonTemplateRegistry:
             spec.platform,
             spec.architecture,
         )
-        if not self._is_custom_root:
-            if spec.kernel == "paged_attention_partial" and spec.variant in _PAGED_DECODE_VARIANTS:
-                return self._paged_decode_candidates(spec)
-            if (spec.kernel == "gdn_recurrent" and spec.variant in _GDN_WHOLE_HEAD_VARIANTS
-                    and spec.platform == "nvidia" and spec.architecture in {"sm90", "sm120"}):
-                return ("kernels/recurrent/gdn_recurrent/platforms/nvidia/sm90/whole_head.py.jinja",)
-        if spec.kernel == "repack" and spec.variant == "local" and not self._is_custom_root:
-            return ("kernels/tensor/tensor_transform/local.py.jinja",)
         category = KERNEL_FAMILY_CATEGORIES.get(spec.kernel)
         bases = [f"kernels/{category}/{spec.kernel}"] if category is not None else []
         if self._is_custom_root:
@@ -186,13 +169,6 @@ class TritonTemplateRegistry:
             spec.kernel, spec.variant, spec.platform, spec.architecture,
         )
         return (*paths, alias) if alias else paths
-
-    @staticmethod
-    def _paged_decode_candidates(spec: KernelTemplateSpec) -> tuple[str, ...]:
-        base = "kernels/attention/paged_attention_partial"
-        if spec.platform == "iluvatar" and spec.architecture == "bi_v150" and spec.variant == "decode_t16":
-            return (f"{base}/platforms/iluvatar/bi_v150/decode.py.jinja",)
-        return (f"{base}/decode.py.jinja",)
 
     def resolve(self, spec: KernelTemplateSpec) -> str:
         candidates = self.candidates(spec)

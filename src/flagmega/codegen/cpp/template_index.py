@@ -43,6 +43,10 @@ def _variants(directory: str, body: str, names: str, *, variant_option: str = ""
 
 TEMPLATE_ALIASES = {
     **_variants(
+        "tensor/repack", "shared/tensor/tensor_transform.cpp.jinja", "local",
+        options=(("transform_family", '"repack"'),),
+    ),
+    **_variants(
         "sampling/greedy_sample/platforms/cpu_worker",
         "kernels/sampling/greedy_sample/distributed_argmax.cpp.jinja",
         "distributed_argmax", options=(("sampling_worker", "true"),),

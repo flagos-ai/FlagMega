@@ -3,7 +3,7 @@
 
 from flagmega import ir as fm
 from flagmega.passes.functions import callee_first_functions
-from flagmega.passes.tir import materialize_kernel_prim_functions
+from flagmega.passes.tir import materialize_kernel_definitions
 
 
 def _two_add_kernels(*, second_candidate: str = "tir.add.vector") -> fm.IRModule:
@@ -31,7 +31,7 @@ def _two_add_kernels(*, second_candidate: str = "tir.add.vector") -> fm.IRModule
 
 
 def test_equivalent_selected_kernels_share_one_definition_not_a_function():
-    result = materialize_kernel_prim_functions(_two_add_kernels())
+    result = materialize_kernel_definitions(_two_add_kernels())
 
     assert not [node for node in result.nodes if node.op == "tir.kernel"]
     calls = [node for node in result.nodes if node.op == "tir.call"]
@@ -52,7 +52,7 @@ def test_equivalent_selected_kernels_share_one_definition_not_a_function():
 
 
 def test_candidate_change_creates_a_distinct_prim_function():
-    result = materialize_kernel_prim_functions(_two_add_kernels(second_candidate="tir.add.scalar"))
+    result = materialize_kernel_definitions(_two_add_kernels(second_candidate="tir.add.scalar"))
 
     calls = [node for node in result.nodes if node.op == "tir.call"]
     assert len(result.kernel_definitions) == 2
@@ -69,7 +69,7 @@ def test_single_program_implementation_materializes_its_access_domain():
                 **node.attrs,
                 "facts": {**node.attrs["facts"], "participant_scope": "single_program"},
             }) if node.op == "tir.kernel" else node for node in module.nodes))
-    result = materialize_kernel_prim_functions(module)
+    result = materialize_kernel_definitions(module)
     dispatch = fm.kernel_dispatch_for_call(result, result.node_map["first"])
     for name in (*dispatch.reads, *dispatch.writes):
         assert dispatch.memory_effect_map[name].access_domain == (fm.MemoryAccessDomain.fixed_block(0))
@@ -105,7 +105,7 @@ def test_boxing_sites_do_not_share_a_prim_function_before_buffer_layout_binding(
     second = builder.call("tir.kernel", (second_input, ), broadcast, id="second", attrs=attrs)
     builder.function("main", (first_input, second_input), (first, second))
 
-    result = materialize_kernel_prim_functions(builder.build(entry="main"))
+    result = materialize_kernel_definitions(builder.build(entry="main"))
     calls = tuple(node for node in result.nodes if node.op == "tir.call")
 
     assert len(result.kernel_definitions) == 2
@@ -132,7 +132,7 @@ def test_semantic_tir_candidate_materializes_without_a_target_microkernel():
     )
     builder.function("main", (lhs, rhs), (result, ))
 
-    lowered = materialize_kernel_prim_functions(builder.build(entry="main"))
+    lowered = materialize_kernel_definitions(builder.build(entry="main"))
     dispatch = fm.kernel_dispatch_for_call(lowered, lowered.node_map["result"])
 
     assert dispatch.semantic_candidate == "semantic.math.add"
@@ -141,7 +141,7 @@ def test_semantic_tir_candidate_materializes_without_a_target_microkernel():
 
 
 def test_prim_function_calls_are_leaves_for_graph_call_order_and_bufferize():
-    result = materialize_kernel_prim_functions(_two_add_kernels())
+    result = materialize_kernel_definitions(_two_add_kernels())
 
     assert [value.name for value in callee_first_functions(result)] == ["main"]
     plan = fm.make_buffer_plan(result)
@@ -149,7 +149,7 @@ def test_prim_function_calls_are_leaves_for_graph_call_order_and_bufferize():
 
 
 def test_materialized_kernel_python_checkpoint_round_trips(tmp_path):
-    result = materialize_kernel_prim_functions(_two_add_kernels())
+    result = materialize_kernel_definitions(_two_add_kernels())
 
     path = fm.emit_module(result, tmp_path / "selected.py")
     loaded = fm.load_module(path)
@@ -189,7 +189,7 @@ def test_read_write_parameter_becomes_explicit_inout_abi():
     )
     builder.function("main", arguments, (output, ))
 
-    result = materialize_kernel_prim_functions(builder.build(entry="main"))
+    result = materialize_kernel_definitions(builder.build(entry="main"))
     function = result.kernel_definitions[0]
     dispatch = fm.kernel_dispatch_for_call(result, result.node_map["attention"])
 

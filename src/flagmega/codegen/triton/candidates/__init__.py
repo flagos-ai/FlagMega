@@ -2,17 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """Reviewed Triton candidate-family providers."""
 
-from flagmega.codegen.triton.candidates.norm.rms_norm import RmsNormCandidateProvider
 from flagmega.codegen.triton.candidates.sampling.greedy_sample import GreedySampleCandidateProvider
+from flagmega.codegen.triton.families.attention import AttentionPrimitiveSemanticTIRCandidateProvider
 from flagmega.codegen.triton.families.distributed import DistributedBoxingCandidateProvider
 from flagmega.codegen.triton.families.elementwise import ElementwiseCandidateProvider
 from flagmega.codegen.triton.families.embedding import EmbeddingCandidateProvider
 from flagmega.codegen.triton.families.layout import TensorTransformCandidateProvider
 from flagmega.codegen.triton.families.matmul import DenseMatmulCandidateProvider
+from flagmega.codegen.triton.families.moe import MoeCandidateProvider
+from flagmega.codegen.triton.families.norm import RmsNormCandidateProvider
 from flagmega.codegen.triton.families.recurrent import GdnCandidateProvider
 from flagmega.codegen.triton.families.reduce import ReductionCandidateProvider
+from flagmega.codegen.triton.families.sparse_attention import SparseIndexCandidateProvider
 
-from .attention.attention_primitives import AttentionPrimitiveSemanticTIRCandidateProvider
 from .core import (
     TritonCandidateContext as TritonCandidateContext,
 )
@@ -38,7 +40,9 @@ def default_triton_candidate_registry() -> TritonCandidateProviderRegistry:
             GreedySampleCandidateProvider(),
             RmsNormCandidateProvider(),
             AttentionPrimitiveSemanticTIRCandidateProvider(),
+            SparseIndexCandidateProvider(),
             DenseMatmulCandidateProvider(),
+            MoeCandidateProvider(),
             GdnCandidateProvider(),
             DistributedBoxingCandidateProvider(),
     ):

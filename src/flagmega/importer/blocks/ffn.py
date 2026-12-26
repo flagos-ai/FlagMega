@@ -130,7 +130,8 @@ def scaled_projection(
     )
     mode = activation_quantization
     if mode is None:
-        mode = "none" if weight_encoding in BLOCK_BYTES or weight_encoding == "NVFP4" else "dynamic_fp8"
+        dynamic_fp8 = scales is not None and weight_encoding not in BLOCK_BYTES and weight_encoding != "NVFP4"
+        mode = "dynamic_fp8" if dynamic_fp8 else "none"
     return F.math.matmul(
         value,
         rhs,

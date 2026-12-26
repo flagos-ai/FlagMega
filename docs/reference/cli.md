@@ -469,10 +469,9 @@ package size, source extensions, and Jinja partial references.
 
 The budget pack checks file and FTT vendor directory sizes, operator and stage
 counts, target methods and properties, and codegen templates.
-The debt ledger at `ci/debt-ledger.toml` records measured ceilings and
-existing exemptions while they are being removed. Tighten ceilings as counts
-fall and remove exemptions once the source passes its rule. The ratchet
-compares the ledger with Git HEAD locally and with the pull request base in CI.
+FlagMega 2.0 uses the permanent ceilings and runs all source rules without
+exemptions. The ratchet also validates historical debt ledgers against Git HEAD
+locally and against the pull request base in CI.
 
 The `flagmega.cli/v1` JSON envelope includes the selected rules and findings.
 Each finding has a repository-relative path, line, rule ID, and message.

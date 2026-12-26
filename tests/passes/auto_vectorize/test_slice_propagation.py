@@ -23,7 +23,7 @@ def test_pack_moves_before_lane_aligned_slice_to_shape():
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (2, 24)), id="value")
             sliced = fm.F.tensors.slice_to_shape(value, (2, 16), name="sliced")
-            output = fm.F.tensors.pack(sliced, (8, ), axes=(1, ), name="output")
+            output = fm.F.tensors.repack(sliced, lanes=(8, ), axes=(1, ), name="output")
             self.function("main", (value, ), (output, ))
 
     original = Graph().build()
@@ -49,7 +49,7 @@ def test_slice_moves_before_unpack_when_shape_is_lane_aligned():
         def forward(self):
             value_type = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (2, 3))
             value = self.input("value", value_type, id="value")
-            scalar = fm.F.tensors.unpack(value, axes=(1, ), name="scalar")
+            scalar = fm.F.tensors.repack(value, axes=(1, ), name="scalar")
             output = fm.F.tensors.slice_to_shape(scalar, (2, 16), name="output")
             self.function("main", (value, ), (output, ))
 
@@ -57,7 +57,7 @@ def test_slice_moves_before_unpack_when_shape_is_lane_aligned():
     result = _run(original)
 
     assert result.node_map["output.propagated.slice_to_shape"].attrs["shape"] == (2, 2)
-    assert result.node_map["output"].op == "tensors.unpack"
+    assert (result.node_map["output"].op == "tensors.repack" and "lanes" not in result.node_map["output"].attrs and ("axis" in result.node_map["output"].attrs or "axes" in result.node_map["output"].attrs))
     value = torch.randn(2, 3, 8, dtype=torch.bfloat16)
     evaluator = TorchEvaluator(DictWeightResolver({}))
     torch.testing.assert_close(

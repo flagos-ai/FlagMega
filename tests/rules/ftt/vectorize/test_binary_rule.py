@@ -39,10 +39,10 @@ def test_binary_rule_rewrite_is_structural_and_numerically_equivalent(
     module = make_op_module(op, (value_type, value_type))
     candidate, result, rewritten = rewrite_candidate(module, VectorizeBinary(), candidate_id)
 
-    assert result.replacement.op == "tensors.unpack"
+    assert (result.replacement.op == "tensors.repack" and "lanes" not in result.replacement.attrs and ("axis" in result.replacement.attrs or "axes" in result.replacement.attrs))
     assert [node.op for node in result.prefix_nodes] == [
-        "tensors.pack",
-        "tensors.pack",
+        "tensors.repack",
+        "tensors.repack",
         "math.vectorized_binary",
     ]
     compute = result.prefix_nodes[-1]
@@ -67,11 +67,11 @@ def test_binary_rule_rewrite_materializes_pad_and_slice(make_op_module, rewrite_
     assert candidate.facts["padding"] == [0, 6]
     assert [node.op for node in result.prefix_nodes] == [
         "tensors.pad",
-        "tensors.pack",
+        "tensors.repack",
         "tensors.pad",
-        "tensors.pack",
+        "tensors.repack",
         "math.vectorized_binary",
-        "tensors.unpack",
+        "tensors.repack",
     ]
     assert result.replacement.op == "tensors.slice_to_shape"
     assert result.replacement.attrs["shape"] == (3, 10)

@@ -99,7 +99,7 @@ def test_projection_reshape_pair_pipeline_keeps_packed_output_on_device(tmp_path
             state = self.input('state', config.ref_type, id='state')
             kv = fm.F.math.packed_block_scaled_matmul(value, weight, scale, k_pack=2, k_vector=16, weight_block_n=16,
                                                       weight_block_k=128, name='projection')
-            slots = fm.F.tensors.pack(fm.F.tensors.reshape(kv, (1, 2, 64)), 8, axis=-1)
+            slots = fm.F.tensors.repack(fm.F.tensors.reshape(kv, (1, 2, 64)), lanes=8, axis=-1)
             layer = fm.F.builtin.scalar_const(fm.tensor_type('int32', ()), 0)
             advance = fm.F.builtin.scalar_const(fm.tensor_type('bool', ()), True)
             updated = fm.F.nn.update_paged_attention_kv_cache_pair(slots, state, layer, advance,

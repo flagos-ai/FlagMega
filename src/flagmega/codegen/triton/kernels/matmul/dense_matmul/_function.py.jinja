@@ -34,10 +34,8 @@ def {{ call.symbol }}({{ call.signature }}):
     _flagmega_amd_prefetch_slab({{ call.weight }} + ({{ dense_prefetch.base }} + {{ (tile % dense_prefetch.k_tiles) * dense_prefetch.k_tile_stride + (tile // dense_prefetch.k_tiles) * dense_prefetch.n_tile_stride }}), {{ dense_prefetch.chunks }})
 {% endfor %}
 {% endif %}
-{% if call.corex_prefill_bf16 | default(false) %}
-{% include "kernels/matmul/dense_matmul/platforms/iluvatar/bi_v150/_prefill_bf16.py.jinja" %}
-{% elif call.corex_prefill_gemv_bm | default(1) > 1 %}
-{% include "kernels/matmul/dense_matmul/platforms/iluvatar/bi_v150/_prefill_gemv_m_tiled.py.jinja" %}
+{% if call.corex_prefill_bf16 | default(false) or call.corex_prefill_gemv_bm | default(1) > 1 %}
+{% include "kernels/matmul/dense_matmul/platforms/iluvatar/bi_v150/_prefill.py.jinja" %}
 {% else %}
 {% if call.corex_projection_n_tiles is defined %}
     dense_pid = tl.program_id(0)

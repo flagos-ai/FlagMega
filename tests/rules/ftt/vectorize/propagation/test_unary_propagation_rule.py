@@ -22,13 +22,13 @@ def test_vectorize_unary_propagation_pushes_pack_to_operand(materialize_rewrite)
         def forward(self):
             value = self.input("value", fm.tensor_type("bfloat16", (2, 16)), id="value")
             scalar = fm.F.math.silu(value, name="scalar")
-            root = fm.F.tensors.pack(scalar, (8, ), axes=(1, ), name="root")
+            root = fm.F.tensors.repack(scalar, lanes=(8, ), axes=(1, ), name="root")
             self.function("main", (value, ), (root, ))
 
     module = Graph().build()
     result = _rule("VectorizeUnaryPropagation").apply(module.node_map["root"], module)
     assert result is not None
-    assert [node.op for node in result.prefix_nodes] == ["tensors.pack"]
+    assert [node.op for node in result.prefix_nodes] == ["tensors.repack"]
     assert result.replacement.op == "math.vectorized_unary"
     rewritten = materialize_rewrite(module, result)
 
@@ -53,7 +53,7 @@ def test_unary_devectorize_propagation_moves_unpack_after_unary(materialize_rewr
                 fm.tensor_type(fm.vector_type("bfloat16", (8, )), (2, 2)),
                 id="vector",
             )
-            unpacked = fm.F.tensors.unpack(vector, axes=(1, ), name="unpacked")
+            unpacked = fm.F.tensors.repack(vector, axes=(1, ), name="unpacked")
             root = fm.F.math.silu(unpacked, name="root")
             self.function("main", (vector, ), (root, ))
 
@@ -61,7 +61,7 @@ def test_unary_devectorize_propagation_moves_unpack_after_unary(materialize_rewr
     result = _rule("UnaryDevectorizePropagation").apply(module.node_map["root"], module)
     assert result is not None
     assert [node.op for node in result.prefix_nodes] == ["math.vectorized_unary"]
-    assert result.replacement.op == "tensors.unpack"
+    assert (result.replacement.op == "tensors.repack" and "lanes" not in result.replacement.attrs and ("axis" in result.replacement.attrs or "axes" in result.replacement.attrs))
     rewritten = materialize_rewrite(module, result)
 
     vector = torch.randn(2, 2, 8, dtype=torch.bfloat16)

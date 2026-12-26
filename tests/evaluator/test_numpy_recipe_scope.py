@@ -53,7 +53,7 @@ def test_closed_recipe_type_names_do_not_shadow_other_recipes(backend):
         weight = builder.weight("weight", fm.tensor_type("float32", shape), source="memory", key=f"w{index}",
                                 id="weight")
         output_type = fm.tensor_type(fm.vector_type("float32", (2, )), (2, 2) if index == 0 else (4, ))
-        output = builder.call("tensors.pack", (weight, ), output_type, id=f"out{index}",
+        output = builder.call("tensors.repack", (weight, ), output_type, id=f"out{index}",
                               attrs={"lanes": (2, ), "axes": (len(shape) - 1, )})
         builder.function("main", (), (output, ))
         recipe = fm.ConstantRecipe(f"recipe{index}", builder.build(entry="main").nodes, (output.id, ))

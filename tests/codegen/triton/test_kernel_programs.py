@@ -25,7 +25,7 @@ from tests.devices import is_nvidia_sm90
 
 @pytest.mark.parametrize('cause', ['flattened', 'wrong_mesh', 'private_pool', 'missing_mapping'])
 def test_split_glu_grid_requires_the_matching_global_owner_abi(cause):
-    from flagmega.codegen.triton.programs.kernel_programs import _task_owner_partition
+    from flagmega.codegen.triton.programs.projection.kernel_launch_geometry import _task_owner_partition
     mesh = fm.ExecutionMesh.fixed((48, 2)).to_data()
     request = {
         'grid': [48, 2, 1], 'execution_mesh': mesh, 'data_placement': fm.Placement((48, 2), 'xy', 'bb').to_data()

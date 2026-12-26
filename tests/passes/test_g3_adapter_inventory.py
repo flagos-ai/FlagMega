@@ -26,9 +26,9 @@ def adapter_graph(family, *, constant=False):
                 "source", value_type))
             if family == "Unpack":
                 packed = self.input("packed", fm.tensor_type(fm.vector_type("float32", (2,)), (4, 2)))
-                result = fm.F.tensors.unpack(packed, axes=(0, ), name="adapter")
+                result = fm.F.tensors.repack(packed, axes=(0, ), name="adapter")
             elif family == "Pack":
-                result = fm.F.tensors.pack(value, (2, ), axes=(1, ), name="adapter")
+                result = fm.F.tensors.repack(value, lanes=(2, ), axes=(1, ), name="adapter")
             elif family == "Cast":
                 result = fm.F.tensors.cast(value, "bfloat16", name="adapter")
             elif family == "Slice":

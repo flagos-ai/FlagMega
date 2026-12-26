@@ -44,13 +44,13 @@ def test_unpack_and_reshape_propagate_a_qkv_output_split_to_the_head_axis():
     packed = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (1, 256))
     logical = fm.tensor_type("bfloat16", (1, 2048))
     packed_node = _var("packed", packed)
-    unpack_module, unpack = _single_call_module("tensors.unpack", (packed_node, ), logical, attrs={"axes": (1, )})
+    unpack_module, unpack = _single_call_module("tensors.repack", (packed_node, ), logical, attrs={"axes": (1, )})
     packed_split = fm.DistributedType(
         packed,
         (fm.SBP.broadcast(), fm.SBP.split_contiguous((1, ), 16)),
         PLACEMENT,
     )
-    provider = TypeInferenceCandidateProvider(frozenset({"tensors.unpack", "tensors.reshape"}))
+    provider = TypeInferenceCandidateProvider(frozenset({"tensors.repack", "tensors.reshape"}))
 
     unpack_candidates = provider.get_candidates(
         DistributedCandidateContext(

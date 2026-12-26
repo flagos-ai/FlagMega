@@ -17,9 +17,9 @@ class _RepeatedPackedLayer(fm.Module):
     def forward(self):
         logical_type = fm.tensor_type("float32", (4, 16))
         layer_input = self.input("layer_input", logical_type, id="layer_input")
-        packed = fm.F.tensors.pack(layer_input, (4, ), axes=(1, ), name="layer_pack")
+        packed = fm.F.tensors.repack(layer_input, lanes=(4, ), axes=(1, ), name="layer_pack")
         computed = fm.F.math.vectorized_unary(packed, unary_op="silu", name="layer_compute")
-        layer_output = fm.F.tensors.unpack(computed, axes=(1, ), name="layer_unpack")
+        layer_output = fm.F.tensors.repack(computed, axes=(1, ), name="layer_unpack")
 
         value = self.input("value", logical_type, id="value")
         call0 = fm.F.builtin.call(
@@ -50,8 +50,8 @@ def test_repeated_calls_share_one_packed_boundary_without_intermediate_repack():
     layer = rewritten.function_map["layer"]
     assert isinstance(rewritten.node_map[layer.parameters[0]].type.dtype, fm.VectorType)
     assert isinstance(rewritten.node_map[layer.outputs[0]].type.dtype, fm.VectorType)
-    assert sum(node.op == "tensors.pack" for node in rewritten.nodes) == 1
-    assert sum(node.op == "tensors.unpack" for node in rewritten.nodes) == 1
+    assert sum((node.op == "tensors.repack" and "lanes" in node.attrs) for node in rewritten.nodes) == 1
+    assert sum((node.op == "tensors.repack" and "lanes" not in node.attrs and ("axis" in node.attrs or "axes" in node.attrs)) for node in rewritten.nodes) == 1
 
     value = torch.randn(4, 16)
     evaluator = TorchEvaluator(DictWeightResolver({}))

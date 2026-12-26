@@ -9,6 +9,7 @@ from flagmega.ir import DType, IRModule, RefType, TensorType, logical_type
 from flagmega.ir.formats.quantized import supports_batched_q6_k
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
 from flagmega.ir.schemas.execution_mesh import node_execution_mesh, with_execution_mesh
+from flagmega.ir.schemas.paged_attention_layout import direct_paged_attention_supported
 from flagmega.ir.schemas.states.gdn import is_ragged_gdn_type, is_singleton_ragged_gdn
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
 from flagmega.ir.types.dim_expr import dim_upper_bound, is_bounded_rows
@@ -23,7 +24,13 @@ from flagmega.passes.distributed.search.task_domains.types import (
 
 
 def _ragged_task_domain(node, module):
-    if node.op in {"nn.paged_attention", "nn.update_paged_attention_kv_cache",
+    if node.op == "nn.sparse_index_select":
+        return not isinstance(module.node_map[node.inputs[1]].type, RefType)
+    if node.op in {"nn.moe_route", "nn.grouped_matmul", "nn.moe_combine"}:
+        return True
+    if node.op == "nn.paged_attention":
+        return direct_paged_attention_supported(node, module)
+    if node.op in {"nn.update_paged_attention_kv_cache",
                    "nn.update_paged_attention_kv_cache_pair"}:
         return is_ragged_paged_type(module.node_map[node.inputs[1]].type)
     if node.op == "nn.rotary_embedding":

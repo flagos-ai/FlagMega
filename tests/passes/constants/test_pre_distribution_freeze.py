@@ -183,7 +183,7 @@ def test_vector_contract_lowering_preserves_offline_physical_expressions():
 
         def forward(self):
             weight = self.weight("w", fm.tensor_type("float32", (8, 16)), source="memory", key="w", id="w")
-            packed = fm.F.tensors.pack(
+            packed = fm.F.tensors.repack(
                 weight, lanes=(4, ), axes=(1, ), name="packed", metadata={
                     "vectorization_internal": True,
                     "vectorization_role": "pack",
@@ -201,7 +201,7 @@ def test_vector_contract_lowering_preserves_offline_physical_expressions():
                     "vectorization_attrs": {"axis": 0},
                     "vectorized_from": "tensors.concat",
                 })
-            output = fm.F.tensors.unpack(concat, axes=(1, ), name="logical")
+            output = fm.F.tensors.repack(concat, axes=(1, ), name="logical")
             self.function("main", (), (output, ))
 
     source = Graph(dialect="ftt", stage="distribute", entry="main").build()

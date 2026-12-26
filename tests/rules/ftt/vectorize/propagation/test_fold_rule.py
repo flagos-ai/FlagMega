@@ -19,8 +19,8 @@ def test_fold_unpack_pack_redirects_to_scalar_source():
 
         def forward(self):
             source = self.input("source", fm.tensor_type("bfloat16", (2, 16)), id="source")
-            packed = fm.F.tensors.pack(source, (8, ), axes=(1, ), name="packed")
-            root = fm.F.tensors.unpack(packed, axes=(1, ), name="root")
+            packed = fm.F.tensors.repack(source, lanes=(8, ), axes=(1, ), name="packed")
+            root = fm.F.tensors.repack(packed, axes=(1, ), name="root")
             self.function("main", (source, ), (root, ))
 
     module = Graph().build()
@@ -41,8 +41,8 @@ def test_fold_pack_unpack_redirects_to_vector_source():
                 fm.tensor_type(fm.vector_type("bfloat16", (8, )), (2, 2)),
                 id="source",
             )
-            unpacked = fm.F.tensors.unpack(source, axes=(1, ), name="unpacked")
-            root = fm.F.tensors.pack(unpacked, (8, ), axes=(1, ), name="root")
+            unpacked = fm.F.tensors.repack(source, axes=(1, ), name="unpacked")
+            root = fm.F.tensors.repack(unpacked, lanes=(8, ), axes=(1, ), name="root")
             self.function("main", (source, ), (root, ))
 
     module = Graph().build()
@@ -63,8 +63,8 @@ def test_fold_pack_unpack_rejects_lane_mismatch():
                 fm.tensor_type(fm.vector_type("bfloat16", (2, 4)), (4, )),
                 id="source",
             )
-            unpacked = fm.F.tensors.unpack(source, axes=(0, ), name="unpacked")
-            root = fm.F.tensors.pack(unpacked, (4, ), axes=(0, ), name="root")
+            unpacked = fm.F.tensors.repack(source, axes=(0, ), name="unpacked")
+            root = fm.F.tensors.repack(unpacked, lanes=(4, ), axes=(0, ), name="root")
             self.function("main", (source, ), (root, ))
 
     module = Graph().build()
@@ -80,8 +80,8 @@ def test_fold_unpack_pack_preserves_vectorization_semantic_root():
 
         def forward(self):
             source = self.input("source", fm.tensor_type("bfloat16", (16, )), id="source")
-            packed = fm.F.tensors.pack(source, (8, ), axes=(0, ), name="packed")
-            root = fm.F.tensors.unpack(
+            packed = fm.F.tensors.repack(source, lanes=(8, ), axes=(0, ), name="packed")
+            root = fm.F.tensors.repack(
                 packed,
                 axes=(0, ),
                 name="root",
@@ -102,8 +102,8 @@ def test_fold_rules_accept_singular_axis_spelling():
 
         def forward(self):
             source = self.input("source", fm.tensor_type("bfloat16", (16, )), id="source")
-            packed = fm.F.tensors.pack(source, (8, ), axis=0, name="packed")
-            root = fm.F.tensors.unpack(packed, axis=0, name="root")
+            packed = fm.F.tensors.repack(source, lanes=(8, ), axis=0, name="packed")
+            root = fm.F.tensors.repack(packed, axis=0, name="root")
             self.function("main", (source, ), (root, ))
 
     module = Graph().build()

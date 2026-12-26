@@ -12,7 +12,7 @@ from flagmega.evaluator.providers.math import evaluate_block_scaled_mat_mul
 from flagmega.evaluator.providers.nn.quantized import evaluate_pack_int8_weight
 from flagmega.ir import DType, Module, tensor_type
 from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
-from flagmega.ir.ops.tensors.transform_weight_storage import TransformWeightStorage
+from flagmega.ir.ops.tensors.repack import Repack
 from flagmega.ir.schemas.shape_bucket import BINDING_KEY, SPECULATIVE_VERIFY_ROLE, ShapeBucketSpec
 from flagmega.runtime.memory.expert_cache import (
     cache_tables,
@@ -27,18 +27,18 @@ def test_pack_and_evaluate_dp4a_3_3_2_planes_exact_roundtrip():
     w_bf16 = torch.randn((n, k), dtype=torch.bfloat16)
     x_f32 = torch.randn((1, k), dtype=torch.float32)
 
-    pack_attrs_dense = TransformWeightStorage.normalize_attrs(
+    pack_attrs_dense = Repack.normalize_attrs(
         {"transform": "int8", "options": {"block_k": block_k, "scale_dtype": "float16", "rounding": "ggml_q8_0", "bit_planes": False}}
     )
-    pack_attrs_dp4a = TransformWeightStorage.normalize_attrs(
+    pack_attrs_dp4a = Repack.normalize_attrs(
         {"transform": "int8", "options": {"block_k": block_k, "scale_dtype": "float16", "rounding": "ggml_q8_0", "bit_planes": "dp4a_3_3_2"}}
     )
     ctx = SimpleNamespace(torch=torch, torch_dtype=lambda dt: getattr(torch, dt.value))
     dense_codes, dense_scales = evaluate_pack_int8_weight(
-        TransformWeightStorage, SimpleNamespace(attrs=pack_attrs_dense), (w_bf16,), ctx,
+        Repack, SimpleNamespace(attrs=pack_attrs_dense), (w_bf16,), ctx,
     )
     dp4a_codes, dp4a_scales = evaluate_pack_int8_weight(
-        TransformWeightStorage, SimpleNamespace(attrs=pack_attrs_dp4a), (w_bf16,), ctx,
+        Repack, SimpleNamespace(attrs=pack_attrs_dp4a), (w_bf16,), ctx,
     )
     assert torch.equal(dense_scales, dp4a_scales)
     assert dp4a_codes.shape == (n, k) and dp4a_codes.dtype == torch.uint8

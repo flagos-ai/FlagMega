@@ -23,9 +23,9 @@ def test_sigmoid_propagates_without_changing_fp32_compute_and_output_rounding(dt
                 typ = fm.DistributedType(typ, (fm.SBP.split_contiguous((0, )), fm.SBP.broadcast()),
                                          fm.Placement((2, 2), "yx", "bb"))
             value = self.input("value", typ, id="value")
-            source = fm.F.tensors.unpack(value, axes=(1, )) if unpack else value
+            source = fm.F.tensors.repack(value, axes=(1, )) if unpack else value
             sigmoid = fm.F.math.sigmoid(source)
-            result = sigmoid if unpack else fm.F.tensors.pack(sigmoid, (8, ), axes=(1, ))
+            result = sigmoid if unpack else fm.F.tensors.repack(sigmoid, lanes=(8, ), axes=(1, ))
             self.function("main", (value, ), (result, ))
 
     original = Graph(dialect="ftt", stage="plan-layout", entry="main").build()
