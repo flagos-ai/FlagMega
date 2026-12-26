@@ -73,7 +73,7 @@ def _greedy_jit(tmp_path, rows):
 @pytest.mark.gpu
 @pytest.mark.parametrize("rows", range(1, 7))
 def test_greedy_two_pass_matches_argmax(tmp_path, monkeypatch, sm120, rows):
-    example = Path(__file__).resolve().parents[2] / "examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4"
+    example = Path(__file__).resolve().parents[3] / "examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4"
     monkeypatch.syspath_prepend(str(example / "benchmark/kernels"))
     from bench_iq4_xs_q8_1_lm_head_mtp_m6 import validate_sampler
 

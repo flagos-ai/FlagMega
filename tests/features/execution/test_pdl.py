@@ -101,5 +101,5 @@ def test_program_0_rotary_embedding_inline_and_store_policy(launch_pdl):
 
 
 def test_hygiene():
-    report = scan_source_hygiene(Path(__file__).resolve().parents[4])
+    report = scan_source_hygiene(Path(__file__).resolve().parents[3])
     assert not report["violations"]

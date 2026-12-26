@@ -9,7 +9,7 @@ import pytest
 from flagmega.cli import main
 from flagmega.lint import evaluate_lint_gate
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 
 
 def test_cli_clean(monkeypatch, capsys):

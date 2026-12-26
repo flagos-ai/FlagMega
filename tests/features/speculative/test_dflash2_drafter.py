@@ -206,7 +206,7 @@ def bench():
         pytest.skip("DFlash2 Triton kernels require nvidia-sm120")
     pytest.importorskip("safetensors")
     return runpy.run_path(str(
-        Path(__file__).resolve().parents[2] / "examples/04-qwen4-35b-a3b/nvidia-rtx5060ti-nvfp4"
+        Path(__file__).resolve().parents[3] / "examples/04-qwen4-35b-a3b/nvidia-rtx5060ti-nvfp4"
         / "benchmark/kernels/bench_dflash2_drafter.py",
     ))
 

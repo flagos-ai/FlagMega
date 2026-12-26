@@ -15,7 +15,7 @@ from tests.devices import is_nvidia_sm90
 pytestmark = pytest.mark.requires_flagcx
 
 
-_REPO_ROOT = Path(__file__).resolve().parents[4]
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 _PROBE_MODULE = 'tests.codegen.triton.distribution.test_context_handle_abi'
 
 
