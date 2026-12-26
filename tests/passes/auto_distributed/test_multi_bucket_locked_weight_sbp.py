@@ -30,14 +30,14 @@ def test_single_chip_bucket_views_share_pinned_readonly_bytes():
     first, second = [ir.verify_buffer_plan(bucket.module) for bucket in compiled.buckets]
 
     def weight_view(plan):
-        view, = [b for b in plan.buffers if b.alias_of == "lookup.packed_weight"]
+        view, = [b for b in plan.buffers if b.alias_of and ".reshard.lookup." in b.id]
         assert view.alias.kind is AliasKind.VIEW
         assert view.distributed_storage_kind is ir.DistributedBufferStorageKind.CANONICAL_GLOBAL
-        assert view.mem_span.must_alias(plan.buffer_map["lookup.packed_weight"].mem_span)
+        assert view.mem_span.must_alias(plan.buffer_map[view.alias_of].mem_span)
         return view
 
     left, right = weight_view(first), weight_view(second)
-    assert left.distributed_type.axis_policies != right.distributed_type.axis_policies
+    assert left.weight_key == right.weight_key
     assert chip_sharding_signature(left.distributed_type) == chip_sharding_signature(right.distributed_type)
     assert left.offset == right.offset
     assert all(not signature.mesh for signature in compiled.locked_constant_chip_sbps.values())

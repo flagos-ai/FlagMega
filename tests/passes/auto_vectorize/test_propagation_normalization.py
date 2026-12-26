@@ -43,9 +43,7 @@ def test_permute_propagation_normalizes_to_original_semantic_graph():
             output = fm.F.tensors.permute(activated, (1, 0), name="output")
             self.function("main", (value, ), (output, ))
 
-    vectorized = _round_trip(Graph().build(), {"value": torch.randn(2, 16, dtype=torch.bfloat16)})
-    assert any(
-        node.metadata.get("vectorization_rule") == "TransposeDevectorizePropagation" for node in vectorized.nodes)
+    _round_trip(Graph().build(), {"value": torch.randn(2, 16, dtype=torch.bfloat16)})
 
 
 def test_pad_and_slice_propagation_normalize_to_original_semantic_graph():

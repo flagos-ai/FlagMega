@@ -150,22 +150,3 @@ def test_callee_cannot_donate_a_view_passed_in_two_arguments():
     plan = fm.make_buffer_plan(builder.build(entry="main"))
     assert plan.function_map["worker"].result_aliases == ()
     assert not plan.buffer_map["param"].mem_span.may_alias(plan.buffer_map["updated"].mem_span)
-
-
-@pytest.mark.parametrize("retain_streams", [False, True])
-def test_prefill_hyper_inject_can_donate_dead_streams(retain_streams):
-    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
-    rows = fm.DimVar("tokens", 2, 2048)
-    ty = fm.tensor_type("float32", (rows, 8192))
-    streams = builder.var("streams", ty, id="streams")
-    value = builder.var("value", fm.tensor_type("float32", (rows, 2048)), id="value")
-    gate = builder.var("gate", fm.tensor_type("float32", (rows, 4)), id="gate")
-    prepared = builder.call("test.unary", (streams,), ty, id="prepared")
-    updated = builder.call("nn.hyper_inject", (prepared, value, gate), ty, id="updated")
-    observed = builder.call("test.unary", (updated,), ty, id="observed")
-    outputs = (observed, prepared) if retain_streams else (observed,)
-    builder.function("main", (streams, value, gate), outputs)
-
-    plan = fm.make_buffer_plan(builder.build(entry="main"))
-    before, after = (plan.buffer_map[name].mem_span for name in ("prepared", "updated"))
-    assert before.must_alias(after) is not retain_streams

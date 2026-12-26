@@ -11,11 +11,11 @@ from flagmega.passes.distributed import (
 from flagmega import ir as fm
 from flagmega.targets import NvidiaSm90Target
 
-from .helpers import packed_matmul_module
+from .helpers import matmul_module
 
 
 def test_cp_sat_selects_explicit_reshard_programs_consumed_by_materializer():
-    module = packed_matmul_module()
+    module = matmul_module()
     target = NvidiaSm90Target()
     registry = DistributedCandidateProviderRegistry()
     target.register_auto_distributed_candidate_providers(registry)
@@ -40,7 +40,7 @@ def test_cp_sat_selects_explicit_reshard_programs_consumed_by_materializer():
 
 
 def test_equal_cost_search_keeps_block_cyclic_candidates_but_prefers_contiguous():
-    module = packed_matmul_module(size=1024)
+    module = matmul_module(size=1024)
     target = NvidiaSm90Target()
     registry = DistributedCandidateProviderRegistry()
     target.register_auto_distributed_candidate_providers(registry)

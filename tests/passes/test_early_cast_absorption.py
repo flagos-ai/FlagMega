@@ -1,16 +1,9 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Early numeric boundaries retain BF16 rounding and shape-only references."""
-import pytest
-import torch
-from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator, PagedAttentionStateConfig, create_paged_attention_state
-from flagmega.passes.functions.propagate_post_boundary_pack import post_function_boundary_pack_propagation
-from flagmega.targets import NvidiaSm90Target
 from flagmega.ir.ops.core import get_definition
-from flagmega.ir.core.memory_effect import MemoryEffect
 
 
 def test_no_fusion_relations_delegate_to_original_protocols():

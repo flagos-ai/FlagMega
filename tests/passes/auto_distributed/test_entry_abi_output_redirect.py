@@ -19,11 +19,11 @@ from flagmega.ir.schemas.entry_abi import redirect_entry_abi
 from flagmega.passes.distributed import AutoDistributedPass
 from flagmega.targets import NvidiaSm90Target
 
-from .helpers import packed_matmul_module
+from .helpers import matmul_module
 
 
 def _module_with_abi() -> fm.IRModule:
-    module = packed_matmul_module()
+    module = matmul_module()
     return replace(
         module, metadata={
             **module.metadata,
@@ -62,7 +62,7 @@ def test_materialization_redirects_entry_abi_onto_the_reshard_output():
 
 
 def test_redirect_is_a_no_op_without_an_abi():
-    module = packed_matmul_module()
+    module = matmul_module()
     assert redirect_entry_abi(module.metadata, {"output": "output.reshard1"}) is module.metadata
 
 

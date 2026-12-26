@@ -5,14 +5,14 @@ from flagmega.diagnostics import DumpFlags, DumpManager, DumpScope
 from flagmega.passes.distributed import AutoDistributedPass
 from flagmega.targets import NvidiaSm90Target
 
-from .helpers import packed_matmul_module
+from .helpers import matmul_module
 
 
 def test_search_emits_reference_graph_solve_cost_and_pick_dumps(tmp_path):
     root = DumpManager(tmp_path, DumpFlags.COMPILE | DumpFlags.EGRAPH_COST).root
 
     with DumpScope(root):
-        AutoDistributedPass.run(packed_matmul_module(), NvidiaSm90Target())
+        AutoDistributedPass.run(matmul_module(), NvidiaSm90Target())
 
     graph = (tmp_path / "Proposal" / "DistributedSearchGraph.dot").read_text(encoding="utf-8")
     assert "shape=diamond" in graph

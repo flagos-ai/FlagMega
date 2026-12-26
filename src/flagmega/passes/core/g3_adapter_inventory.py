@@ -8,7 +8,10 @@ from flagmega.ir.core.graph_walk import function_nodes
 from flagmega.ir.fusion.model import iter_fusions
 from flagmega.passes.core.constants import ConstantPhase, constant_phase, freeze_constant_islands
 
-ADAPTERS = {'Slice': ('tensors.slice',), 'Cast': ('tensors.cast',), 'Concat': ('tensors.concat',)}
+ADAPTERS = {
+    'Slice': ('tensors.slice',), 'Cast': ('tensors.cast',), 'Concat': ('tensors.concat',),
+    'Pack': (), 'Unpack': (),
+}
 
 _ALIASES = {"tir.buffer_view", "tir.buffer_subspan", "distributed.sharded_view",
             "builtin.get_item", "builtin.tuple"}
@@ -49,6 +52,15 @@ def _is_zero_copy_view(module, node) -> bool:
     return True
 
 
+def _adapter_family(node):
+    if node.op == "tensors.repack":
+        if "lanes" in node.attrs:
+            return "Pack"
+        if "axes" in node.attrs or "axis" in node.attrs:
+            return "Unpack"
+    return next((name for name, ops in ADAPTERS.items() if node.op in ops), None)
+
+
 def g3_adapter_inventory(module, *, checkpoint):
     """Inspect reachable functions/lexical regions and immutable recipe proofs.
 
@@ -75,7 +87,7 @@ def g3_adapter_inventory(module, *, checkpoint):
     for node in module.nodes:
         if node.id not in owners:
             continue
-        family = next((name for name, ops in ADAPTERS.items() if node.op in ops), None)
+        family = _adapter_family(node)
         if family is not None:
             recipe = recipes.get(node.id)
             view = family == "Slice" and recipe is None and _is_zero_copy_view(module, node)

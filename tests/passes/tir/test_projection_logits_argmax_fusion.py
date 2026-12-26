@@ -132,33 +132,3 @@ def test_scalar_agent_choice_on_cast_disables_vector_fused_epilogue():
     proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
     assert all(candidate.parameters.get("epilogue") != "cast_logits_argmax" for candidate in point.candidates)
-
-
-def test_packed_large_n_projection_separates_compute_tiles_from_packing():
-    module = _packed_projection_boundary()
-    match = find_projection_logits_argmax_matches(module)["projection"]
-    assert match.logits == "logits"
-
-    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
-    point = next(point for point in proposed.selection_points if point.id == "tir.projection")
-    selected = proposed.selection_map[point.id]
-    implementation = next(candidate for candidate in point.candidates if candidate.id == selected.candidate_id)
-
-    assert implementation.id == "tir.dense_matmul.packed_k_major_gemv_tn64_bk256"
-    assert implementation.parameters["tile_n"] == 64
-    assert implementation.parameters["block_k"] == 256
-    assert implementation.parameters["packed_layout"] == "k_major_n8_k16"
-    assert implementation.parameters.get("epilogue") is None
-
-
-def test_mesh_interleaved_projection_fails_instead_of_selecting_a_fake_kernel():
-    module = _mesh_interleaved_packed_projection_boundary()
-    target = NvidiaSm90Target()
-    proposed = target.tir_selection_policy.propose(module, target)
-
-    assert "tir.projection" not in {point.id for point in proposed.selection_points}
-    with pytest.raises(
-            IRVerificationError,
-            match="No reviewed Triton TIR candidate.*math.packed_dense_matmul",
-    ):
-        target.tir_lowering_policy.lower(proposed, target)

@@ -3,35 +3,11 @@
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-
-
-def _packed_matmul_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
-    value_type = fm.tensor_type("bfloat16", [1, 1024])
-    weight_type = fm.tensor_type(fm.vector_type("float8_e4m3fn", (2, 16)), [1024, 32])
-    scale_type = fm.tensor_type("float32", [8, 8])
-    value = builder.var("value", value_type, id="value")
-    weight = builder.weight("weight", weight_type, source="unit.safetensors", key="weight", id="weight")
-    scale = builder.weight("scale", scale_type, source="unit.safetensors", key="scale", id="scale")
-    output = builder.call(
-        "math.packed_block_scaled_matmul",
-        (value, weight, scale),
-        value_type,
-        id="output",
-        attrs={
-            "weight_block_n": 128,
-            "weight_block_k": 128,
-            "k_pack": 2,
-            "k_vector": 16,
-            "packed_layout": "n_major_k_packed",
-        },
-    )
-    builder.function("main", (value, ), (output, ))
-    return fm.verify_module(builder.build(entry="main"))
+from tests.passes.auto_distributed.helpers import matmul_module
 
 
 def test_lower_tir_preserves_mesh_kernel_types_and_reshard_program():
-    result = Compiler().compile(_packed_matmul_module()).module
+    result = Compiler().compile(matmul_module()).module
     launch = result.metadata["launch_contract"]
     distribution = result.metadata["tir_distribution"]
     kernel = result.node_map["output"]
@@ -51,7 +27,7 @@ def test_lower_tir_preserves_mesh_kernel_types_and_reshard_program():
 
 
 def test_distribution_lowering_round_trips_as_editable_python_ir(tmp_path):
-    result = Compiler().compile(_packed_matmul_module()).module
+    result = Compiler().compile(matmul_module()).module
     checkpoint = fm.emit_module(result, tmp_path / "bufferized.py")
 
     loaded = fm.load_module(checkpoint)

@@ -4,24 +4,8 @@
 
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler import Compiler
 from flagmega.passes.tir.bufferize.planner import _distributed_storage_kind
 from tests.codegen.triton.distribution.test_rank_generic_mesh import _writers_per_shard
-
-from tests.ir.ops.nn.test_partitioned_linear import graph
-
-
-def test_complete_chip_partial_is_stored_once_in_each_device_pool():
-    module = Compiler().compile(
-        graph(k=2048, n=128, lanes=(2, 4), input_lanes=(2, 4), placement=fm.Placement((4, 8, 16), "cyx", "cbb"),
-              k_policy=fm.SBP.split_contiguous((0, )), materialize=True)).module
-    plan = fm.verify_buffer_plan(module)
-    result = plan.buffer_map["projection"]
-    assert result.distributed_type.partial == fm.SBPPartial((0, ))
-    assert result.storage == "workspace"
-    assert result.distributed_storage_kind == fm.DistributedBufferStorageKind.COMPACT_PER_CHIP
-    assert result.component_shape == (1, 16)
-    assert result.nbytes == 256
 
 
 @pytest.mark.parametrize("scope,partial_axis,role,chip_images,expected", [

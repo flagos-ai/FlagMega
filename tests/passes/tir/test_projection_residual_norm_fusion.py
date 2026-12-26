@@ -63,38 +63,9 @@ def _tir_candidates():
     ).module
 
 
-def test_packed_dense_projection_is_a_direct_residual_norm_producer():
-
-    class Graph(fm.Module):
-
-        def __init__(self):
-            super().__init__(dialect="ftt", stage="distribute", entry="main")
-
-        def forward(self):
-            lhs = self.input("lhs", fm.tensor_type("bfloat16", (1, 512)), id="lhs")
-            weight = self.input(
-                "weight",
-                fm.tensor_type("bfloat16", (32, 64, 8, 16)),
-                id="weight",
-            )
-            residual = self.input("residual", fm.tensor_type("bfloat16", (1, 512)), id="residual")
-            norm_weight = self.input("norm_weight", fm.tensor_type("bfloat16", (512, )), id="norm_weight")
-            projection = fm.F.math.packed_dense_matmul(lhs, weight, name="projection")
-            value = fm.F.math.add(projection, residual, name="value")
-            norm = fm.F.nn.rms_norm(value, norm_weight, epsilon=1e-6, name="norm")
-            self.function("main", (lhs, weight, residual, norm_weight), (value, norm))
-
-    match = find_projection_residual_norm_matches(Graph().build())["projection"]
-
-    assert match.projection_value == "projection"
-    assert match.residual_add == "value"
-    assert match.residual_input == "residual"
-    assert match.norm_consumer == "norm"
-
-
 def test_final_lm_head_has_no_residual_norm_fusion_candidate():
     module = _tir_candidates()
-    point, = (point for point in module.selection_points if point.id.startswith("tir.logits.") and any(
+    point, = (point for point in module.selection_points if point.owner == "lm_head" and any(
         candidate.parameters.get("family") == "dense_matmul" for candidate in point.candidates))
 
     assert all(candidate.parameters.get("epilogue") != "residual_norm_stats" for candidate in point.candidates)

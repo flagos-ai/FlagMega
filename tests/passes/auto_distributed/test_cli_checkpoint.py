@@ -10,11 +10,11 @@ from flagmega.compiler import Compiler
 from flagmega.passes.distributed import AutoDistributedPass
 from flagmega.targets import NvidiaSm90Target
 
-from .helpers import packed_matmul_module
+from .helpers import matmul_module
 
 
 def test_cli_inspect_serializes_frozen_distributed_metadata(tmp_path, capsys):
-    module = AutoDistributedPass.run(packed_matmul_module(), NvidiaSm90Target())
+    module = AutoDistributedPass.run(matmul_module(), NvidiaSm90Target())
     checkpoint = fm.emit_module(module, tmp_path / "distributed.py")
 
     assert main(["inspect", str(checkpoint), "--json"]) == 0
@@ -27,12 +27,12 @@ def test_cli_inspect_serializes_frozen_distributed_metadata(tmp_path, capsys):
         "name": "yx",
     }
     point = next(value for value in result["selection_points"] if value["id"] == "distribution.output")
-    assert all(value["parameters"]["target_op"] == "math.packed_block_scaled_matmul" for value in point["alternatives"])
+    assert all(value["parameters"]["target_op"] == "math.matmul" for value in point["alternatives"])
 
 
 def test_cli_can_edit_proposal_then_apply_distribution(tmp_path, capsys):
     compiler = Compiler()
-    current = replace(packed_matmul_module(), stage="plan-layout")
+    current = replace(matmul_module(), stage="plan-layout")
     proposed = compiler.run_stage(
         current,
         "distribute",

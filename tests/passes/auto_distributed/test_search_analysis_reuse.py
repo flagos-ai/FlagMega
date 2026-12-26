@@ -8,7 +8,7 @@ from flagmega.passes.distributed import AutoDistributedPass
 from flagmega.passes.distributed.search import search
 from flagmega.targets import NvidiaSm90Target
 
-from .helpers import packed_matmul_module
+from .helpers import matmul_module
 
 
 def test_one_search_computes_each_exact_reshard_problem_once(monkeypatch):
@@ -20,7 +20,7 @@ def test_one_search_computes_each_exact_reshard_problem_once(monkeypatch):
         return original(source, target, policy, source_kind, usage)
 
     monkeypatch.setattr(search, "_reshard_plans", counted)
-    AutoDistributedPass._build_graph(packed_matmul_module(), NvidiaSm90Target())
+    AutoDistributedPass._build_graph(matmul_module(), NvidiaSm90Target())
     assert counts
     assert max(counts.values()) == 1
 
@@ -38,7 +38,7 @@ def test_realization_proofs_are_shared_by_planning_costing_and_extraction():
         return classify(context)
 
     policy.classify = measure
-    module = packed_matmul_module()
+    module = matmul_module()
     registry = DistributedCandidateProviderRegistry()
     target.register_auto_distributed_candidate_providers(registry)
     graph = search.build_search_graph(module, target.distributed_placements(module)[0], registry, policy)
@@ -48,7 +48,7 @@ def test_realization_proofs_are_shared_by_planning_costing_and_extraction():
 
 
 def test_pick_graph_contains_only_selected_candidates_and_plans():
-    graph = AutoDistributedPass._build_graph(packed_matmul_module(), NvidiaSm90Target())
+    graph = AutoDistributedPass._build_graph(matmul_module(), NvidiaSm90Target())
     result = search.solve_search_graph(graph)
     full = search.graph_dot(graph)
     picked = search.graph_dot(graph, result.selected, result.selected_reshards)
@@ -70,7 +70,7 @@ def test_cost_queries_are_shared_by_solve_and_dump_but_not_replaced_graph(monkey
         return original(self, context, realization)
 
     monkeypatch.setattr(DistributedReshardCostModel, "realization_cost", counted)
-    graph = AutoDistributedPass._build_graph(packed_matmul_module(), NvidiaSm90Target())
+    graph = AutoDistributedPass._build_graph(matmul_module(), NvidiaSm90Target())
     result = search.solve_search_graph(graph)
     search.graph_dot(graph)
     count = len(calls)

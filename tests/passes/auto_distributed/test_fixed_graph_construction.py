@@ -11,7 +11,7 @@ from flagmega.passes.distributed import AutoDistributedPass
 from flagmega.passes.distributed.search import search
 from flagmega.targets import NvidiaSm90Target
 
-from .helpers import packed_matmul_module
+from .helpers import matmul_module
 
 
 def test_apply_does_not_plan_edges_for_excluded_candidates(monkeypatch):
@@ -24,7 +24,7 @@ def test_apply_does_not_plan_edges_for_excluded_candidates(monkeypatch):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(search, "_reshard_plans", count)
-    module = packed_matmul_module()
+    module = matmul_module()
     graph = AutoDistributedPass._build_graph(module, target)
     full_count = len(calls)
     proposed = AutoDistributedPass._propose_from_graph(module, target, graph)
@@ -37,7 +37,7 @@ def test_apply_does_not_plan_edges_for_excluded_candidates(monkeypatch):
 @pytest.mark.parametrize("structural", [False, True])
 def test_constrained_graph_preserves_surface_and_optimum(output_index, structural):
     target = NvidiaSm90Target()
-    module = packed_matmul_module()
+    module = matmul_module()
     if structural:
         value_type = module.node_map["output"].type
         pair = fm.Node("pair", "builtin.tuple", ("output", "value"), fm.TupleType((value_type, value_type)))
@@ -60,7 +60,7 @@ def test_constrained_graph_preserves_surface_and_optimum(output_index, structura
 
 def test_constrained_graph_cannot_be_solved_after_relaxing_choices():
     target = NvidiaSm90Target()
-    module = packed_matmul_module()
+    module = matmul_module()
     full = AutoDistributedPass._build_graph(module, target)
     candidates = full.bucket_map["output"].candidates
     fixed = {"output": candidates[0].id}
@@ -81,4 +81,4 @@ def test_invalid_construction_choices_fail_before_adapter_proofs(monkeypatch, fi
 
     monkeypatch.setattr(search, "_reshard_plans", forbidden)
     with pytest.raises(IRVerificationError, match=message):
-        AutoDistributedPass._build_graph(packed_matmul_module(), NvidiaSm90Target(), fixed_selections=fixed)
+        AutoDistributedPass._build_graph(matmul_module(), NvidiaSm90Target(), fixed_selections=fixed)

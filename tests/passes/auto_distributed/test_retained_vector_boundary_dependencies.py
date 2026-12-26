@@ -65,7 +65,7 @@ def test_native_consumer_retains_authoritative_vector_reshape_bitcast_chain():
             reshaped = fm.F.tensors.reshape(product, (1, 512), name="flatten.physical",
                                             metadata={**metadata, "vectorization_internal": True})
             flat = fm.F.tensors.bitcast(reshaped, "bfloat16", name="flatten", metadata=metadata)
-            stats = fm.F.nn.norm_stats(flat, axis=1, use_mean=False, name="stats")
+            stats = fm.F.math.reduce_sum(flat, axes=(1,), keep_dims=True, name="stats")
             self.function("main", (x, ), (stats, ))
 
     original = Graph(dialect="ftt", stage="distribute", entry="main").build()
@@ -119,7 +119,7 @@ def test_unannotated_native_consumer_keeps_concat_reshape_across_boxing():
                     "vectorization_attrs": {"shape": (1, 1, 64)},
                 })
             boxed = fm.F.distributed.force_boxing(reshaped, reshaped.type, name="boxed")
-            output = fm.F.nn.norm_stats(boxed, axis=2, use_mean=False, name="stats")
+            output = fm.F.math.reduce_sum(boxed, axes=(2,), keep_dims=True, name="stats")
             self.function("main", (x, ), (output, ))
 
     original = Graph(dialect="ftt", stage="distribute", entry="main").build()
@@ -149,7 +149,7 @@ def test_native_consumer_retains_vector_reshape_through_propagated_broadcast():
                 view, shape=(1, 2, 16), output_lanes=(8,), name="broadcast",
                 metadata={"vectorization_propagated": "VectorizeBroadcastPropagation"},
             )
-            stats = fm.F.nn.norm_stats(broadcast, axis=-1, use_mean=False, name="stats")
+            stats = fm.F.math.reduce_sum(broadcast, axes=(-1,), keep_dims=True, name="stats")
             self.function("main", (value,), (stats,))
 
     source = Graph(dialect="ftt", stage="distribute", entry="main").build()

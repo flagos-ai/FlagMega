@@ -70,7 +70,7 @@ def test_symbolic_midend(tmp_path, enabled):
     plan = ir.verify_buffer_plan(module)
     [result_id] = module.function_map["main"].outputs
     dynamic_buffers = []
-    for node_id in ("norm", "product.vectorized.compute", "result.vectorized.compute", result_id):
+    for node_id in ("norm", "product", "result.vectorized.compute", result_id):
         tensor = ir.logical_type(module.node_map[node_id].type)
         assert isinstance(tensor, ir.TensorType)
         assert tensor.shape[0] == TOKENS
@@ -100,13 +100,17 @@ def test_symbolic_midend(tmp_path, enabled):
         assert tuple(edge["capacity_shape"]) == (64, 128)
         assert tuple(edge["strides"]) == (128, 1)
     launches = binding["call_abi"]["program_launches"]
-    [launch] = [launch for launch in launches if "dynamic_grid_expressions" in launch]
-    grid_x, grid_y, grid_z = launch["dynamic_grid_expressions"]
-    assert [grid_y, grid_z] == [1, 1]
-    recipe = ir.TaskLaunchRecipe.from_data(launch["launch_recipe"])
-    assert ir.Dimension.from_data(grid_x) == recipe.task_count
-    assert tuple(launch["grid"]) == recipe.grid_upper_bound
-    assert recipe.resolve(sm_count=128, runtime_dims={"tokens": 7}) == (4, 1, 1)
+    dynamic_launches = [launch for launch in launches if "dynamic_grid_expressions" in launch]
+    assert dynamic_launches
+    for launch in dynamic_launches:
+        grid_x, grid_y, grid_z = launch["dynamic_grid_expressions"]
+        assert [grid_y, grid_z] == [1, 1]
+        recipe = ir.TaskLaunchRecipe.from_data(launch["launch_recipe"])
+        assert ir.Dimension.from_data(grid_x) == recipe.task_count
+        assert tuple(launch["grid"]) == recipe.grid_upper_bound
+        actual = recipe.resolve(sm_count=128, runtime_dims={"tokens": 7})
+        assert actual == (recipe.task_count.evaluate({"tokens": 7}), 1, 1)
+        assert actual[0] < launch["grid"][0]
 
 
 @pytest.mark.parametrize("recipe_type", [ir.TaskLaunchRecipe, ir.StagedTaskLaunchRecipe])

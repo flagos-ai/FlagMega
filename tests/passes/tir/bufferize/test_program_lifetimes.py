@@ -44,14 +44,16 @@ def compile_private_frames(*, ordered=True):
 
     class Target(NvidiaSm90Target):
 
-        def prepare_pre_tir_proposal(self, module):
-            proposed = super().prepare_pre_tir_proposal(module)
-            return replace(
-                proposed, metadata={
-                    **proposed.metadata, "kernel_program_partition":
-                    (dict(symbol="first", calls=("call0", ), num_warps=4, depends_on=()),
-                     dict(symbol="second", calls=("call1", ), num_warps=4, depends_on=("first", ) if ordered else ()))
-                })
+        def register_fusion_policies(self, registry):
+            super().register_fusion_policies(registry)
+            registry.add("prepare_pre_tir_proposal", partition)
+
+    def partition(module):
+        programs = (
+            dict(symbol="first", calls=("call0",), num_warps=4, depends_on=()),
+            dict(symbol="second", calls=("call1",), num_warps=4, depends_on=("first",) if ordered else ()),
+        )
+        return replace(module, metadata={**module.metadata, "kernel_program_partition": programs})
 
     compiler = compiler_for_target(Target())
     return compiler.compile(repeated_private_frame_graph()).module

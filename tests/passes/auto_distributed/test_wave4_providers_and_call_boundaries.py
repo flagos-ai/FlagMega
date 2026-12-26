@@ -79,45 +79,6 @@ def _native_iq4_cases():
     }
 
 
-@pytest.mark.parametrize("op,types", _native_iq4_cases().items())
-def test_native_iq4_providers_only_offer_calibrated_replication(op, types):
-    mesh = fm.Placement((2, 1), "cx", "cb")
-    provider, context = _context(op, types, {}, mesh)
-    candidate, = provider.get_candidates(context)
-    for value in (*candidate.input_types, candidate.return_type):
-        assert value.axis_policies == (fm.SBP.broadcast(),) * value.tensor.rank
-        assert value.partial is None and value.exclusive is None
-    assert _assert_calibrated(context, candidate).dp4a_mac_operations > 0
-
-
-def test_native_iq4_explicit_shards_keep_inference_and_cost_factors():
-    mesh = fm.Placement((2, 2), "cx", "cb")
-    broad = fm.SBP.broadcast()
-    feature = fm.SBP.split_contiguous((1,), 512)
-    rows = fm.SBP.split_contiguous((0,), 4)
-    cases = (
-        ("nn.swiglu_block_scaled_matmul",
-         ((broad, broad), (feature, broad), (broad, broad), (feature, broad), (broad, broad)),
-         (broad, feature), None, 2 * 512 * 1024),
-        ("nn.gated_block_scaled_matmul",
-         ((rows, feature), (broad, fm.SBP.split_contiguous((1,), 272)), (broad, broad), (rows, broad)),
-         (rows, broad), fm.SBP.partial((1,)), 4 * 1024 * 512),
-        ("nn.routed_bank_gate_up",
-         ((broad, broad), (broad, rows), (broad, feature, broad), (broad, feature, broad)),
-         (rows, feature), None, 2 * 4 * 512 * 1024),
-    )
-    types = _native_iq4_cases()
-    for op, inputs, output_policies, partial, dp4a in cases:
-        definition = fm.get_definition(op)
-        attrs = definition.normalize_attrs({})
-        operands = tuple(fm.Node(f"x{i}", "builtin.var", (), fm.DistributedType(tensor, policies, mesh))
-                         for i, (tensor, policies) in enumerate(zip(types[op], inputs, strict=True)))
-        output = definition.infer_type(operands, attrs)
-        assert output.axis_policies == output_policies
-        assert output.partial == partial
-        assert definition.cost_factors(operands, attrs, output).dp4a_mac_operations == dp4a
-
-
 @pytest.mark.parametrize("op", ["nn.gdn_convolution", "nn.gated_delta_net"])
 def test_gdn_stage_provider_prices_replicated_grid_barrier(op):
     mesh = fm.Placement((4,), "x", "b")
