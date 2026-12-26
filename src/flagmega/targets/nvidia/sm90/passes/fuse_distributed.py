@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Hopper distributed kernel fusions."""
 
-from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
+from flagmega.contracts.dense_projection import (
     dense_glu_implementation_applicable,
     supports_rms_partial_placement,
 )

@@ -28,7 +28,8 @@ def test_import_cli_rejects_legacy_mode(command, capsys, tmp_path):
 
 
 @pytest.mark.full_model
-def test_llama_dynamic_import_and_multi_bucket_executable(tmp_path, capsys):
+@pytest.mark.parametrize("target", ["nvidia-sm90", "nvidia-sm120"])
+def test_llama_dynamic_import_and_multi_bucket_executable(tmp_path, capsys, target):
     import json
 
     from safetensors.torch import save_file
@@ -56,11 +57,12 @@ def test_llama_dynamic_import_and_multi_bucket_executable(tmp_path, capsys):
     assert not is_exact_single_token(module)
 
     output = tmp_path / "artifact"
-    assert main(["compile", *model_args, "--target", "nvidia-sm120", "--emit-executable",
+    assert main(["compile", *model_args, "--target", target, "--emit-executable",
                  "--output", str(output), "--json"]) == 0, capsys.readouterr()
     assert main(["artifact", "verify", str(output), "--json"]) == 0, capsys.readouterr()
     manifest = json.loads((output / "artifact.json").read_text())
     assert manifest["schema"] == "flagmega.artifact/v3"
+    assert manifest["target"] == target
     assert [bucket["ranges"]["tokens"] for bucket in manifest["buckets"]] == [[1, 1], [2, 16]]
 
 

@@ -8,8 +8,8 @@ from flagmega.abi.package.vectorization import configured_vector_schedule, vecto
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 from flagmega.codegen.triton.candidates.norm.add_norm_stats import AddNormStatsCandidateProvider
 from flagmega.codegen.triton.candidates.norm.normalization import NormApplyCandidateProvider, NormStatsCandidateProvider
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.native_phases import native_norm_entry as native_norm_entry
 from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.dialects.hardware.nvidia.sm120.ops.norm_q8_symbols import native_norm_entry as native_norm_entry
 from flagmega.dialects.quantized.iq4_xs_q8_1.ops.norm_q8_types import (
     activation_geometry,
     complete_operands,

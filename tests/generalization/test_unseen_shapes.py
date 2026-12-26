@@ -51,10 +51,10 @@ def _decoder_module(hidden, intermediate):
                                                    causal=True, name="attention")
             attention_rows = ir.F.tensors.reshape(attention, (tokens, hidden), name="attention_rows")
             mlp_input = ir.F.math.add(nodes["residual"], attention_rows, name="mlp_input")
-            gate = ir.F.nn.dense_projection(mlp_input, nodes["gate_weight"], name="gate")
-            up = ir.F.nn.dense_projection(mlp_input, nodes["up_weight"], name="up")
+            gate = ir.F.math.matmul(mlp_input, nodes["gate_weight"], transpose_b=True, name="gate")
+            up = ir.F.math.matmul(mlp_input, nodes["up_weight"], transpose_b=True, name="up")
             activated = ir.F.math.mul(ir.F.math.silu(gate), up, name="activated")
-            mlp = ir.F.nn.dense_projection(activated, nodes["down_weight"], name="mlp")
+            mlp = ir.F.math.matmul(activated, nodes["down_weight"], transpose_b=True, name="mlp")
             decoder = ir.F.math.add(mlp_input, mlp, name="decoder")
             self.function("main", tuple(nodes.values()), (attention, mlp, decoder))
 

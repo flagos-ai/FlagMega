@@ -51,3 +51,13 @@ def nvfp4_gemv_task_geometry(rows, width, k):
     if rows == 1 and width > tile and width % tile == 0:
         return width // tile, 1
     return None
+
+
+
+def weight_only_gemv_geometry(rows, width, k, owners, parameters, attrs):
+    if parameters.get("nvfp4_gemv"):
+        return nvfp4_gemv_task_geometry(rows, width, k)
+    return int8_gemv_task_geometry(rows, width, k, owners,
+                                  shape_tuning=parameters.get("int8_shape_tuning", False),
+                                  reuse_rows=parameters.get("int8_reuse_rows", False),
+                                  block_k=attrs.get("weight_block_k", 128))

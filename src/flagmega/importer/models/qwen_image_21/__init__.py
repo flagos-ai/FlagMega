@@ -79,7 +79,7 @@ class _Component(ir.Module):
             return F.nn.block_scaled_fp4_matmul(
                 value, weight, self.parameter(layout.block_scale), self.parameter(layout.tensor_scale),
                 swizzled=layout.swizzled)
-        return F.nn.dense_projection(value, weight)
+        return F.math.matmul(value, weight, transpose_b=True)
 
     def rms(self, value, path, epsilon, **attrs):
         return F.nn.row_normalize(value, self.parameter(path + ".weight"), mode="rms", epsilon=epsilon, **attrs)

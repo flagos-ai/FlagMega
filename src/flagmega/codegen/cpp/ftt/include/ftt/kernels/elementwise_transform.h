@@ -7,7 +7,7 @@
 
 namespace ftt::kernels {
 enum class elementwise_op {
-    add, mul, div, sigmoid, ple_gate_arm, signed_root_sigmoid, scale, silu, silu_worker, silu_accurate, elu, cast
+    add, mul, div, sigmoid, signed_root_sigmoid, scale, silu, silu_worker, silu_accurate, elu, cast
 };
 
 template <elementwise_op Op>
@@ -16,12 +16,8 @@ FTT_DEVICE_INLINE float elementwise_value(float lhs, float rhs = 0.0f) {
     if constexpr (Op == elementwise_op::mul || Op == elementwise_op::scale) return lhs * rhs;
     if constexpr (Op == elementwise_op::div) return lhs / rhs;
     if constexpr (Op == elementwise_op::sigmoid) return ftt::sigmoid(lhs);
-    if constexpr (Op == elementwise_op::ple_gate_arm) {
-        const float sign = lhs > 0.0f ? 1.0f : (lhs < 0.0f ? -1.0f : 0.0f);
-        return ftt::sigmoid(sign * __builtin_sqrtf(__builtin_fmaxf(__builtin_fabsf(lhs), rhs)));
-    }
     if constexpr (Op == elementwise_op::signed_root_sigmoid) {
-        const float root = __builtin_sqrtf(__builtin_fmaxf(__builtin_fabsf(lhs), 1e-6f));
+        const float root = __builtin_sqrtf(__builtin_fmaxf(__builtin_fabsf(lhs), rhs));
         return ftt::sigmoid(lhs > 0.0f ? root : (lhs < 0.0f ? -root : 0.0f));
     }
     if constexpr (Op == elementwise_op::silu) return lhs * ftt::sigmoid(lhs);

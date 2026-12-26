@@ -215,40 +215,6 @@ class SpatialUpsample(OpDefinition):
         return tensor_type(DType.BFLOAT16, (h * f, w * f, c if out is None else out))
 
 
-@op_definition("nn.dense_projection", namespace="nn", functional_name="dense_projection")
-class DenseProjection(OpDefinition):
-    value = input_parameter(is_tensor())
-    weight = input_parameter(is_tensor())
-    apply_silu = attribute_parameter(default=False)
-
-    @classmethod
-    def normalize_attrs(cls, attributes):
-        attrs = super().normalize_attrs(attributes)
-        if attrs["apply_silu"] is False:
-            del attrs["apply_silu"]
-        return attrs
-
-    @classmethod
-    def infer_type(cls, inputs, attrs):
-        m, k = _fixed(inputs[0], rank=2, dynamic_rows=True)
-        n, weight_k = _fixed(inputs[1], rank=2)
-        if k != weight_k:
-            raise IRSchemaError("DenseProjection input and weight widths must match.")
-        if type(attrs.get("apply_silu", False)) is not bool:
-            raise IRSchemaError("DenseProjection apply_silu must be a boolean.")
-        return tensor_type(DType.BFLOAT16, (m, n))
-
-
-@op_definition("nn.channels_first_image", namespace="nn", functional_name="channels_first_image")
-class ChannelsFirstImage(OpDefinition):
-    value = input_parameter(is_tensor())
-
-    @classmethod
-    def infer_type(cls, inputs, attrs):
-        h, w, c = _fixed(inputs[0], rank=3)
-        return tensor_type(DType.BFLOAT16, (1, c, h, w))
-
-
 def _static_result(inputs, result):
     placement = placement_of(*(node.type for node in inputs))
     return result if placement is None else broadcast_ir_type(result, placement)
@@ -444,8 +410,6 @@ class GatedResidualAdd(OpDefinition):
 
 OP_NAMES = frozenset(definition.op_name for definition in (
     BlockScaledFP4MatMul,
-    DenseProjection,
-    ChannelsFirstImage,
     RowNormalize,
     PointwiseActivation,
     RotaryPairs,

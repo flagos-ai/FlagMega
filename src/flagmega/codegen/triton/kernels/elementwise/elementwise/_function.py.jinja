@@ -57,7 +57,7 @@ tl.store(
     {% if platform | default("") == "ascend" %}lhs_value.to(tl.float32) / rhs_value.to(tl.float32){% else %}tl.div_rn(lhs_value.to(tl.float32), rhs_value.to(tl.float32)){% endif %},
 {% elif call.variant == "sigmoid" %}
     tl.sigmoid(lhs_value.to(tl.float32)),
-{% elif call.variant == "ple_gate_arm" %}
+{% elif call.variant == "signed_root_sigmoid" %}
     tl.sigmoid(
         tl.sign(lhs_value.to(tl.float32))
         * tl.sqrt(tl.maximum(tl.abs(lhs_value.to(tl.float32)), {{ call.floor_epsilon | default(1e-6) }}))

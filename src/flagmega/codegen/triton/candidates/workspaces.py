@@ -100,13 +100,6 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
         workspace("partial_max", DType.FLOAT32, (1, mesh_size), 128)
         workspace("partial_index", DType.INT32, (1, mesh_size), 128)
 
-    if family == "sm90_pdl_gemv":
-        from flagmega.codegen.triton.catalogs.matmul.platforms.nvidia.sm90.pdl_gemv import sm90_pdl_gemv_workspaces
-
-        result = node.type.fields[0] if isinstance(node.type, TupleType) else node.type
-        n = tensor_of(result).shape[-1].fixed_value
-        return sm90_pdl_gemv_workspaces(variant, n, candidate.parameters, topology)
-
     if family == "greedy_sample" and variant in ("distributed_argmax", "sm120_two_pass"):
         logits = module.node_map[GreedySample.logits.read(node.inputs)].type
         local = local_tensor_type(logits) if isinstance(logits, DistributedType) else logits

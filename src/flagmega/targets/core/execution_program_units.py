@@ -6,8 +6,7 @@ from math import prod
 from flagmega.abi.formats.iq4_xs_q8_1.contract import ORDINARY_VARIANTS
 from flagmega.abi.package.package_plan import task_recipe as task_recipe
 from flagmega.abi.programs.routed_experts import NATIVE_FAMILIES, launch_grid
-from flagmega.dialects.hardware.nvidia.sm120.ops.gdn_programs import VARIANTS
-from flagmega.dialects.hardware.nvidia.sm120.ops.norm_q8_symbols import native_norm_entry
+from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import IRVerificationError
 from flagmega.ir import DistributedType, TupleType, local_tensor_type
 from flagmega.ir.schemas.execution_mesh import (
@@ -106,7 +105,7 @@ def _isolated_native(node):
     parameters = node.attrs.get("parameters", {})
     return (parameters.get("family") == "block_fp8" and parameters.get("variant") in ("prefill_mma", "hc8_mma")
              or parameters.get("variant") in (
-                 *VARIANTS, "sm120_two_pass", "sm120_prefill",
+                 "sm120_two_pass", "sm120_prefill",
                  "sm120_chunked_wy", "sm120_token_scan", "sm120_paged_flash",
                  "sm120_hc8_up_collapse",
                  "q4_wmma", "sequence", "prefill_rows", "prefill_tiles", "split_wmma",
@@ -115,17 +114,12 @@ def _isolated_native(node):
              )
              or parameters.get("family") in {
                  "gqa_decode_attn", "gdn_fused_q8", "paged_attention_split",
-                 "rms_qkv_proj", "rope_kv_cache_gqa_decode", "sm90_pdl_gemv",
              }
              or parameters.get("family") in NATIVE_FAMILIES
-            or native_norm_entry(parameters) is not None)
+            or default_tir_backend().launch_geometries("native-phase", parameters))
 
 
 def _has_tiled_weight_only_gemv(module, members):
-    from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import (
-        int8_gemv_task_geometry,
-        nvfp4_gemv_task_geometry,
-    )
     from flagmega.ir import VectorType
 
     for node in members:
@@ -142,11 +136,9 @@ def _has_tiled_weight_only_gemv(module, members):
         lanes = output.dtype.lanes if isinstance(output.dtype, VectorType) else ()
         rows, width = (dim.fixed_value for dim in output.shape)
         k, width = source.shape[-1].fixed_value, width * prod(lanes)
-        if (nvfp4_gemv_task_geometry(rows, width, k) if nvfp4
-                else int8_gemv_task_geometry(rows, width, k, owners,
-                                             shape_tuning=parameters.get("int8_shape_tuning", False),
-                                             reuse_rows=parameters.get("int8_reuse_rows", False),
-                                             block_k=node.attrs.get("weight_block_k", 128))):
+        if default_tir_backend().launch_geometries(
+            "weight-only-gemv", rows, width, k, owners, parameters, node.attrs,
+        ):
             return True
     return False
 

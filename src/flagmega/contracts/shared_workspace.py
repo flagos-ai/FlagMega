@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""NVIDIA Shared storage contracts, separate from graph rules and SAT.
+"""Alignment contract for matrix-compatible shared workspaces.
 
 nncase's TritonTIRMicroKernelSelector uses 1024-byte NVMMA Shared alignment.
 This is the complete 128B-swizzle period, not the 128-byte transfer width:
@@ -28,7 +28,7 @@ def verify_shared_workspaces(model):
         for value in implementation.shared_workspaces:
             if value.matrix_compatible and value.alignment_bytes % NVMMA_SHARED_ALIGNMENT_BYTES:
                 raise IRVerificationError(
-                    f"NVIDIA Shared workspace {implementation.id!r}/{value.name!r} "
+                    f"Matrix-compatible Shared workspace {implementation.id!r}/{value.name!r} "
                     f"requires {NVMMA_SHARED_ALIGNMENT_BYTES}-byte NVMMA alignment."
                 )
 

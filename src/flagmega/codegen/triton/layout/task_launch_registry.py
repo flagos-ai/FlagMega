@@ -4,6 +4,27 @@
 
 from __future__ import annotations
 
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
+    ASCEND_BYTE_EMBEDDING_TILE as ASCEND_BYTE_EMBEDDING_TILE,
+)
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
+    ASCEND_GDN_CORE_ROWS_PER_LINE as ASCEND_GDN_CORE_ROWS_PER_LINE,
+)
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
+    ascend_gdn_v_split_geometry as ascend_gdn_v_split_geometry,
+)
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
+    ascend_inline_f16_projection_geometry as ascend_inline_f16_projection_geometry,
+)
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
+    ascend_small_block_tile_n as ascend_small_block_tile_n,
+)
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
+    ascend_split_k_vocab_geometry as ascend_split_k_vocab_geometry,
+)
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
+    ascend_wide_proj_geometry as ascend_wide_proj_geometry,
+)
 from flagmega.codegen.triton.layout.target_task_geometry import (
     _plan_ascend_gdn_convolution,
     _plan_ascend_hyper_inject,
@@ -31,27 +52,6 @@ from flagmega.codegen.triton.layout.task_geometry import (
     _plan_sm120_projection,
     _plan_token_rows,
     _plan_weight_only_gemv,
-)
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
-    ASCEND_BYTE_EMBEDDING_TILE as ASCEND_BYTE_EMBEDDING_TILE,
-)
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
-    ASCEND_GDN_CORE_ROWS_PER_LINE as ASCEND_GDN_CORE_ROWS_PER_LINE,
-)
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
-    ascend_gdn_v_split_geometry as ascend_gdn_v_split_geometry,
-)
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
-    ascend_inline_f16_projection_geometry as ascend_inline_f16_projection_geometry,
-)
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
-    ascend_small_block_tile_n as ascend_small_block_tile_n,
-)
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
-    ascend_split_k_vocab_geometry as ascend_split_k_vocab_geometry,
-)
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
-    ascend_wide_proj_geometry as ascend_wide_proj_geometry,
 )
 
 _TASK_LAUNCH_PLANNERS = {

@@ -5,10 +5,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from types import SimpleNamespace
 
-from flagmega.contracts.tir_backend import default_tir_backend
-from flagmega.ir import DType, Placement, tensor_type
+from flagmega.ir import Placement
 from flagmega.targets.core.options import FttTargetOptions
 from flagmega.targets.core.plugin import ConfiguredTarget
 from flagmega.targets.core.topology import (
@@ -45,9 +43,7 @@ class NvidiaSm90Target(ConfiguredTarget):
         triton_implementation_model=None,
         codegen_backend=None,
         bufferize_opt_level=None,
-        module_profile=None,
         explicit_placement=None,
-        sm90_pdl_ordinary_decode=None,
     ) -> None:
         self._explicit_placement = options is not None if explicit_placement is None else explicit_placement
         machine = NvidiaSm90Machine(
@@ -56,19 +52,6 @@ class NvidiaSm90Target(ConfiguredTarget):
             implementation_model=triton_implementation_model,
         )
         active_options = options or machine.default_ftt_options()
-        from flagmega.targets.nvidia.sm90.pdl_policy import supports_sm90_pdl_ordinary_decode
-
-        eligibility = SimpleNamespace(
-            capability=machine.capability, options=active_options, codegen_backend=codegen_backend,
-            codegen_architecture=self.codegen_architecture, _explicit_placement=self._explicit_placement,
-        )
-        self._pdl_decode_override = sm90_pdl_ordinary_decode
-        self.sm90_pdl_ordinary_decode = (
-            module_profile is not None and supports_sm90_pdl_ordinary_decode(module_profile.module, eligibility)
-            if sm90_pdl_ordinary_decode is None else sm90_pdl_ordinary_decode
-        )
-        if self.sm90_pdl_ordinary_decode:
-            tir_selection_policy = self._pdl_selection_policy()
         super().__init__(
             machine,
             target_name=self.name,
@@ -87,25 +70,6 @@ class NvidiaSm90Target(ConfiguredTarget):
             bufferize_opt_level=bufferize_opt_level,
         )
 
-    def _pdl_selection_policy(self):
-        return default_tir_backend().selection_policy("nvidia-sm90-pdl", self._annotate_pdl_workspaces)
-
-    def for_profile(self, profile):
-        return type(self)(
-            self.capability, topology=self.machine.topology, options=self.options,
-            module_profile=profile, explicit_placement=self._explicit_placement,
-            sm90_pdl_ordinary_decode=self._pdl_decode_override, **self._configured_policies(),
-        )
-
-    @property
-    def execution_domain_policy(self):
-        if not self.sm90_pdl_ordinary_decode:
-            return super().execution_domain_policy
-        from flagmega.targets.nvidia.sm90.pdl_policy import Sm90PdlExecutionDomainPolicy
-
-        return Sm90PdlExecutionDomainPolicy(self)
-
-
     def fuse_target_distributed_ops(self, module):
         if self.implementation_catalog() is None:
             return super().fuse_target_distributed_ops(module)
@@ -122,63 +86,6 @@ class NvidiaSm90Target(ConfiguredTarget):
         from flagmega.targets.nvidia.sm120.passes.insert_iq4_xs_q8_1_preparation import prepare_iq4_q8
 
         return prepare_iq4_q8(module, self.implementation_catalog())
-
-    def _annotate_pdl_workspaces(self, node, candidates, module, *, mesh_hierarchy):
-        candidates = self.machine.annotate_workspaces(node, candidates, module, mesh_hierarchy=mesh_hierarchy)
-        kinds = {node.op for node in module.nodes}
-        if {"nn.rms_qkv_proj", "nn.matmul_residual", "nn.rms_dense_matmul_glu"} <= kinds:
-            scratch = {"name": "norm_sum_sq_shards", "type": tensor_type(DType.FLOAT32, (64,)),
-                       "memory_space": "workspace", "alignment": 128, "lifetime": "persistent_zeroed"}
-            candidates = tuple(
-                replace(candidate, parameters={**candidate.parameters, "workspaces": (
-                    *candidate.parameters.get("workspaces", ()), scratch)})
-                if (candidate.parameters.get("family"), candidate.parameters.get("variant")) ==
-                ("sm90_pdl_gemv", "rms_lm_head_argmax") else candidate
-                for candidate in candidates
-            )
-        counter = {"name": "gqa_arrival_counter", "type": tensor_type(DType.INT32, (1,)),
-                   "memory_space": "workspace", "alignment": 128, "lifetime": "persistent_zeroed"}
-
-        def annotate_gqa(candidate):
-            parameters = candidate.parameters
-            if (parameters.get("family"), parameters.get("variant")) != ("rope_kv_cache_gqa_decode", "sm90_pdl"):
-                return candidate
-            workspaces = (*parameters.get("workspaces", ()), counter)
-            split_kv = parameters.get("split_kv", 1)
-            if split_kv > 1:
-                from flagmega.ir import logical_type
-
-                _, heads, width = logical_type(module.node_map[node.inputs[0]].type).shape
-                workspaces += (
-                    {"name": "gqa_split_partials", "type": tensor_type(DType.FLOAT32, (heads, split_kv, width + 4)),
-                     "memory_space": "workspace", "alignment": 128, "lifetime": "invocation"},
-                    {"name": "gqa_split_arrival", "type": tensor_type(DType.INT32, (heads,)),
-                     "memory_space": "workspace", "alignment": 128, "lifetime": "persistent_zeroed"},
-                )
-            if (parameters.get("fuse_output_projection", False) and not parameters.get("small_cache_fallback")
-                    and "nn.matmul_residual" in kinds):
-                workspaces += tuple(
-                    {"name": name, "type": tensor_type(DType.INT64, (size,)),
-                     "memory_space": "workspace", "alignment": 128, "lifetime": "persistent_zeroed"}
-                    for name, size in (("pdl_layer_epoch", 1), ("gqa_oproj_ready", 4))
-                )
-            return replace(candidate, parameters={**parameters, "workspaces": workspaces})
-
-        return tuple(annotate_gqa(candidate) for candidate in candidates)
-
-    def register_auto_distributed_candidate_providers(self, registry):
-        from flagmega.passes.distributed.providers.registry import BroadcastCandidateProvider
-        from flagmega.targets.nvidia.distributed_providers import (
-            RmsQkvProjDistribution,
-            RopeKvCacheGqaDecodeDistribution,
-        )
-
-        super().register_auto_distributed_candidate_providers(registry)
-        registry.add(BroadcastCandidateProvider(frozenset({
-            "nn.matmul_residual", "nn.rms_dense_matmul_glu", "nn.rms_lm_head_argmax",
-        })))
-        registry.add(RmsQkvProjDistribution(frozenset({"nn.rms_qkv_proj"})))
-        registry.add(RopeKvCacheGqaDecodeDistribution(frozenset({"nn.rope_kv_cache_gqa_decode"})))
 
     def form_dsa_attention(self, module):
         from flagmega.passes.graph.attention.form_dsa_attention import form_dsa_attention_blocks

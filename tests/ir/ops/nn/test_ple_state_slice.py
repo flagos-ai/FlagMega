@@ -11,7 +11,7 @@ from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.abi.states.ple import create_ple_state
 from flagmega.ir.schemas.states.ple import PleStateConfig
-from flagmega.ir.ops.nn.recurrent.ple_state_slice import PleStateSlice
+from flagmega.ir.ops.nn.recurrent.gdn_state_slice import GatedDeltaNetStateSlice
 from tests.ir.ops.primitive_helpers import primitive_module
 
 
@@ -22,7 +22,7 @@ def config():
 @pytest.mark.parametrize("layer", [0, 1, 2])
 def test_state_slice_is_an_alias_of_exactly_one_layer(layer):
     c = config()
-    module = primitive_module(PleStateSlice, (c.ref_type, fm.tensor_type("int32", ())))
+    module = primitive_module(GatedDeltaNetStateSlice, (c.ref_type, fm.tensor_type("int32", ())))
     state = create_ple_state(c)
     view = TorchEvaluator(DictWeightResolver({})).run(
         module, {"state": state, "layer_id": torch.tensor(layer, dtype=torch.int32)})[0]
@@ -37,14 +37,14 @@ def test_state_slice_is_an_alias_of_exactly_one_layer(layer):
 @pytest.mark.parametrize("layer", [-1, 3])
 def test_state_slice_rejects_out_of_bounds_layer(layer):
     c = config()
-    module = primitive_module(PleStateSlice, (c.ref_type, fm.tensor_type("int32", ())))
+    module = primitive_module(GatedDeltaNetStateSlice, (c.ref_type, fm.tensor_type("int32", ())))
     with pytest.raises(EvaluationError, match="outside"):
         TorchEvaluator(DictWeightResolver({})).run(
             module, {"state": create_ple_state(c), "layer_id": torch.tensor(layer, dtype=torch.int32)})
 
 
 def test_state_slice_python_resume_preserves_reference_type():
-    module = primitive_module(PleStateSlice, (config().ref_type, fm.tensor_type("int32", ())))
+    module = primitive_module(GatedDeltaNetStateSlice, (config().ref_type, fm.tensor_type("int32", ())))
     namespace = {}
     exec(fm.module_source(module), namespace)
     assert namespace["MODULE"].semantic_hash == module.semantic_hash
@@ -53,4 +53,4 @@ def test_state_slice_python_resume_preserves_reference_type():
 @pytest.mark.parametrize("state_type", [fm.RefType("opaque", ()), fm.RefType("qwen3_5_gated_delta_net_state", ())])
 def test_state_slice_rejects_unconfigured_reference(state_type):
     with pytest.raises(IRSchemaError):
-        primitive_module(PleStateSlice, (state_type, fm.tensor_type("int32", ())))
+        primitive_module(GatedDeltaNetStateSlice, (state_type, fm.tensor_type("int32", ())))

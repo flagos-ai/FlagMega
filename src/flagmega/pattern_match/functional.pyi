@@ -786,6 +786,7 @@ class _math:
     def is_signed_root_sigmoid(
         value: PatternInput = ...,
         *,
+        floor_epsilon: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -909,14 +910,6 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_channels_first_image(
-        value: PatternInput = ...,
-        *,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_delta_rule_block_update(
         query: PatternInput = ...,
         key: PatternInput = ...,
@@ -1024,16 +1017,6 @@ class _nn:
         gate_clamp_max: Any = ...,
         up_clamp: Any = ...,
         reduction_order: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_dense_projection(
-        value: PatternInput = ...,
-        weight: PatternInput = ...,
-        *,
-        apply_silu: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -1718,17 +1701,6 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_matmul_residual(
-        value: PatternInput = ...,
-        weight: PatternInput = ...,
-        residual: PatternInput = ...,
-        *,
-        prefetch_residual: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_mhc_post(
         value: PatternInput = ...,
         residual: PatternInput = ...,
@@ -2020,15 +1992,6 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_ple_gate_arm(
-        value: PatternInput = ...,
-        *,
-        floor_epsilon: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_ple_gated_norm(
         gate: PatternInput = ...,
         value: PatternInput = ...,
@@ -2076,15 +2039,6 @@ class _nn:
         weight: PatternInput = ...,
         *residuals: PatternInput,
         dilation: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_ple_state_slice(
-        state: PatternInput = ...,
-        layer_id: PatternInput = ...,
-        *,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -2259,34 +2213,6 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_rms_dense_matmul_glu(
-        value: PatternInput = ...,
-        norm_weight: PatternInput = ...,
-        gate_weight: PatternInput = ...,
-        up_weight: PatternInput = ...,
-        *,
-        epsilon: Any = ...,
-        weight_bias: Any = ...,
-        round_activation: Any = ...,
-        gate_clamp_max: Any = ...,
-        up_clamp: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_rms_lm_head_argmax(
-        value: PatternInput = ...,
-        norm_weight: PatternInput = ...,
-        weight: PatternInput = ...,
-        *,
-        epsilon: Any = ...,
-        weight_bias: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_rms_norm(
         value: PatternInput = ...,
         weight: PatternInput = ...,
@@ -2322,46 +2248,12 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_rms_qkv_proj(
-        hidden: PatternInput = ...,
-        norm_weight: PatternInput = ...,
-        q_weight: PatternInput = ...,
-        k_weight: PatternInput = ...,
-        v_weight: PatternInput = ...,
-        cosine: PatternInput = ...,
-        sine: PatternInput = ...,
-        state: PatternInput = ...,
-        layer_id: PatternInput = ...,
-        *,
-        epsilon: Any = ...,
-        round_before_scale: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
     def is_rope(
         input: PatternInput = ...,
         cos: PatternInput = ...,
         sin: PatternInput = ...,
         *,
         rotary_dim: Any = ...,
-        target_name: str | None = ...,
-        call_name: str | None = ...,
-        condition: Condition = ...,
-    ) -> CallPattern: ...
-    @staticmethod
-    def is_rope_kv_cache_gqa_decode(
-        query: PatternInput = ...,
-        key: PatternInput = ...,
-        value: PatternInput = ...,
-        cosine: PatternInput = ...,
-        sine: PatternInput = ...,
-        state: PatternInput = ...,
-        layer_id: PatternInput = ...,
-        advance_sequence: PatternInput = ...,
-        *,
-        scale: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,

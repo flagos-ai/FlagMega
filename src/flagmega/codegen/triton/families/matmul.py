@@ -15,8 +15,8 @@ from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.layout.single_owner import corex_complete_view, corex_g32_diagnostic
 from flagmega.codegen.triton.scheduler import ScheduleConfig, packed_gemv_register_tile
 from flagmega.codegen.triton.synthesizer import TemplateRecipe
-from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import _supports_local_rows as _supports_local_rows
-from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
+from flagmega.contracts.dense_projection import _supports_local_rows as _supports_local_rows
+from flagmega.contracts.dense_projection import (
     _supports_reduction_order as _supports_reduction_order,
 )
 from flagmega.errors import CodegenError
@@ -118,6 +118,9 @@ class DenseMatmulCandidateProvider:
         distribution_contract = dense_matmul_distribution_contract(
             node, context.module
         )
+        compact = _propose_contiguous_matmul(node, context, vector_contract, distribution_contract)
+        if compact is not None:
+            return compact
         if node.op == "math.vectorized_matmul":
             # Survivors of the offline N-major weight pack lower through the
             # reviewed logical GEMV path; their attrs own the output lanes.
@@ -141,6 +144,25 @@ class DenseMatmulCandidateProvider:
         from flagmega.codegen.triton.candidates.matmul.dense_logical import _propose_logical
 
         return _propose_logical(*args, **kwargs)
+
+
+def _propose_contiguous_matmul(node, context, vector_contract, distribution_contract):
+    from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
+    from flagmega.codegen.triton.candidates.matmul.dense_predicates import _configure_dense_implementation
+    from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection import contiguous_dense_parameters
+
+    if context.codegen_backend not in (None, "triton"):
+        return None
+    implementations = tuple(
+        item for item in context.implementations("dense_matmul", node=node)
+        if item.variant == "sm120_contiguous"
+    )
+    if implementations and (parameters := contiguous_dense_parameters(node, context.module)) is not None:
+        candidate = _configure_dense_implementation(
+            context, implementations[0], vector_contract, distribution_contract, semantic_parameters=parameters,
+        )
+        return TritonCandidateProposal((candidate,), candidate.id)
+    return None
 
 
 def _corex_hc_down_decode_default(
@@ -314,7 +336,7 @@ def ordered_mma_glu_implementations():
 
 def packed_projection_argmax_implementations():
     """SM90 descriptor pipelines with a full staged activation row."""
-    from flagmega.dialects.hardware.nvidia.sm90.ops.shared_layout import NVMMA_SHARED_ALIGNMENT_BYTES
+    from flagmega.contracts.shared_workspace import NVMMA_SHARED_ALIGNMENT_BYTES
     from flagmega.ir import (
         TIRSharedWorkspaceDescriptor,
         TIRTransferPipelineChannel,

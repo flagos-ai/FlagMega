@@ -239,8 +239,13 @@ def test_compile_components(component, entry, tokens, checkpoints, tmp_path, cap
                    for k in weights)
     assert (artifact / "generated_kernels.py").is_file()
     if component == "dit":
+        assert any(n.op == "math.matmul" and n.attrs["transpose_b"] for n in module.nodes)
         assert set(module.function_map) == {"encode_condition", "denoise_step"}
         assert module.entry == entry
+    if component == "vae":
+        rgba = module.node_map[module.function_map[entry].outputs[0]]
+        assert rgba.op == "tensors.reshape"
+        assert module.node_map[rgba.inputs[0]].op == "tensors.permute"
     if component != "vae":
         assert "_scale_2" in " ".join(weights)
         source = (artifact / "generated_kernels.py").read_text()

@@ -119,7 +119,6 @@ class TritonCodegenBackend:
 def builtin_tir_backend_services():
     """Compose the TIR policies used by the built-in target families."""
     from flagmega.codegen.triton.candidates.platforms.nvidia.decode import (
-        sm90_pdl_selection_policy,
         sm120_selection_policy,
     )
     from flagmega.codegen.triton.candidates.quantized.iq4_xs_q8_1_warp_row import launch_geometries
@@ -135,6 +134,13 @@ def builtin_tir_backend_services():
     from flagmega.codegen.triton.catalogs.platforms.nvidia.sm90 import _sm90_implementation_model
     from flagmega.codegen.triton.catalogs.platforms.nvidia.sm120 import sm120_catalog
     from flagmega.codegen.triton.catalogs.platforms.spacemit.k3 import K3BufferPlanningSelection, bootstrap_catalog
+    from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
+        ascend_inline_f16_projection_geometry,
+        ascend_split_k_vocab_geometry,
+    )
+    from flagmega.codegen.triton.families.platforms.nvidia.sm120.native_phases import uses_native_phase
+    from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection import contiguous_dense_parameters
+    from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import weight_only_gemv_geometry
     from flagmega.codegen.triton.layout.fusion import fusion_rules
     from flagmega.codegen.triton.lowering import TritonTirLoweringPolicy
     from flagmega.codegen.triton.microkernels import (
@@ -164,10 +170,16 @@ def builtin_tir_backend_services():
         rebind_selection=rebind_selection_policy,
         selection_policies={
             "spacemit-k3": K3BufferPlanningSelection,
-            "nvidia-sm90-pdl": sm90_pdl_selection_policy,
             "nvidia-sm120": sm120_selection_policy,
         },
-        geometry_providers={"nvidia-sm120": launch_geometries},
+        geometry_providers={
+            "nvidia-sm120": launch_geometries,
+            "ascend-inline-f16-projection": ascend_inline_f16_projection_geometry,
+            "ascend-split-k-vocab": ascend_split_k_vocab_geometry,
+            "native-phase": uses_native_phase,
+            "contiguous-matmul": contiguous_dense_parameters,
+            "weight-only-gemv": weight_only_gemv_geometry,
+        },
         annotate_workspaces=attach_workspace_requirements,
         fusion_rules=fusion_rules,
     )

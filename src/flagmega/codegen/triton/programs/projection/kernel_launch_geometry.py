@@ -8,18 +8,20 @@ from flagmega.abi.formats.q8_0.schedule import q8_k256_tile as q8_k256_tile
 from flagmega.abi.package.package_plan import plain_package_value
 from flagmega.abi.programs.contracts import KERNEL_PROGRAM_DAG_SCHEMA as KERNEL_PROGRAM_DAG_SCHEMA
 from flagmega.abi.programs.launch import target_kernel_programs as target_kernel_programs
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
+    int8_gemv_task_geometry as int8_gemv_task_geometry,
+)
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
+    nvfp4_gemv_schedule as nvfp4_gemv_schedule,
+)
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
+    nvfp4_gemv_task_geometry as nvfp4_gemv_task_geometry,
+)
 from flagmega.codegen.triton.programs.owner_task_partition import (
     verify_owner_local_task_writes as _verify_owner_local_task_writes,
 )
 from flagmega.codegen.triton.programs.owner_task_partition import (
     verify_whole_head_partition as _verify_whole_head_partition,
-)
-from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import (
-    int8_gemv_task_geometry as int8_gemv_task_geometry,
-)
-from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import nvfp4_gemv_schedule as nvfp4_gemv_schedule
-from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import (
-    nvfp4_gemv_task_geometry as nvfp4_gemv_task_geometry,
 )
 from flagmega.errors import CodegenError
 from flagmega.ir.formats.block_formats import (

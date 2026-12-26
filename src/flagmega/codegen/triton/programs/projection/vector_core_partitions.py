@@ -6,14 +6,16 @@
 from flagmega.abi.formats.q8_0.schedule import q8_k256_tile as q8_k256_tile
 from flagmega.abi.programs.contracts import KERNEL_PROGRAM_DAG_SCHEMA as KERNEL_PROGRAM_DAG_SCHEMA
 from flagmega.abi.programs.launch import target_kernel_programs as target_kernel_programs
-from flagmega.codegen.triton.implementation import ascend_wide_proj_geometry
-from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import (
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
     int8_gemv_task_geometry as int8_gemv_task_geometry,
 )
-from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import nvfp4_gemv_schedule as nvfp4_gemv_schedule
-from flagmega.dialects.hardware.nvidia.sm120.ops.projection_geometry import (
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
+    nvfp4_gemv_schedule as nvfp4_gemv_schedule,
+)
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
     nvfp4_gemv_task_geometry as nvfp4_gemv_task_geometry,
 )
+from flagmega.codegen.triton.implementation import ascend_wide_proj_geometry
 from flagmega.errors import CodegenError
 from flagmega.ir.formats.block_formats import (
     iq4_schedule_supports_k as iq4_schedule_supports_k,

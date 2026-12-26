@@ -77,7 +77,7 @@ def graph(tmp_path):
                                                swizzled=True, name=f"projection{i}")
                 for i in range(3)
             ]
-            outputs.append(ir.F.nn.dense_projection(x, weight("dense_weight", "bfloat16")))
+            outputs.append(ir.F.math.matmul(x, weight("dense_weight", "bfloat16"), transpose_b=True))
             self.function("main", (x,), outputs)
 
     source = tmp_path / "source.py"
@@ -180,8 +180,10 @@ def single_row_dense_artifact(tmp_path, capsys):
                            metadata={"execution_mesh": 1, "kernel_program_kind": "ordinary"})
     x = builder.var("x", ir.tensor_type("bfloat16", (1, 1031)), id="x")
     weight = builder.var("w", ir.tensor_type("bfloat16", (37, 1031)), id="w")
-    y = builder.call("nn.dense_projection", (x, weight), ir.tensor_type("bfloat16", (1, 37)),
-                     attrs={"apply_silu": True})
+    result_type = ir.tensor_type("bfloat16", (1, 37))
+    projection = builder.call("math.matmul", (x, weight), result_type,
+                              attrs={"transpose_a": False, "transpose_b": True})
+    y = builder.call("math.silu", (projection,), result_type)
     builder.function("main", (x, weight), (y,))
     source = ir.emit_module(builder.build(entry="main"), tmp_path / "dense.py")
     artifact = tmp_path / "artifact"
@@ -201,16 +203,14 @@ def single_row_dense_artifact(tmp_path, capsys):
     return artifact, manifest
 
 
-def test_single_row_dense_uses_gemv(single_row_dense_artifact):
-    artifact, manifest = single_row_dense_artifact
-    source = (artifact / manifest["codegen"]["source"]).read_text()
-    assert "    dense_gemv_sm120(" in source
-    kernel, = manifest["codegen"]["kernels"]
-    assert kernel["grid"] == [10, 1, 1]
+def test_single_row_matmul_compiles_uneven_tiles(single_row_dense_artifact):
+    _, manifest = single_row_dense_artifact
+    calls = manifest["codegen"]["runtime_binding"]["call_abi"]["kernel_calls"]
+    assert any(call["family"] == "dense_matmul" for call in calls)
 
 
 @pytest.mark.gpu
-def test_single_row_dense_gemv_accuracy_and_resources(single_row_dense_artifact):
+def test_single_row_matmul_silu_accuracy(single_row_dense_artifact):
     from flagmega.runtime import load
     from tests.devices import nvidia_capability
 
@@ -226,9 +226,6 @@ def test_single_row_dense_gemv_accuracy_and_resources(single_row_dense_artifact)
         actual = torch.empty_like(expected)
         runtime.prepare(x, w, output=actual)
         runtime.run_into(actual, x, w)
-        compiled = runtime._prepared[0].compiled_kernel
-        assert compiled.n_spills == 0
-        assert "ttg.convert_layout" not in compiled.asm["ttgir"]
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 

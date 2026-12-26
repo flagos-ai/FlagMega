@@ -98,10 +98,8 @@ def plan_execution_programs(module, target, kernels):
     if 'kernel_program_partition' in module.metadata:
         return _tile_one_owner_programs(module, target, kernels)
     ordinary_decode = getattr(target, "ordinary_decode", False)
-    sm90_pdl = bool(module.metadata.get("sm90_pdl_ordinary_decode")
-                    or getattr(target, "sm90_pdl_ordinary_decode", False))
     single_cta_diagnostic = getattr(target, "single_cta_diagnostic", False)
-    ordinary = ordinary_decode or sm90_pdl or single_cta_diagnostic
+    ordinary = ordinary_decode or single_cta_diagnostic
     isolated = {node.id for node in kernels if _isolated_native(node)}
     if (
         not ordinary
@@ -135,7 +133,7 @@ def plan_execution_programs(module, target, kernels):
     functions, active = {}, set()
     structured = ordinary or bool(isolated)
 
-    emit_group = _group_program_emitter(placement, isolated, target, module, programs, sm90_pdl, ProgramInvocation)
+    emit_group = _group_program_emitter(placement, isolated, target, module, programs, ProgramInvocation)
 
     def plan_function(name):
         nonlocal structured
@@ -175,7 +173,6 @@ def plan_execution_programs(module, target, kernels):
         kernels,
         module,
         ordinary_decode,
-        sm90_pdl,
         launch,
         ordinary,
         isolated,
@@ -195,7 +192,6 @@ def _finish_program_plan_metadata(
     kernels,
     module,
     ordinary_decode,
-    sm90_pdl,
     launch,
     ordinary,
     isolated,
@@ -221,8 +217,6 @@ def _finish_program_plan_metadata(
         metadata.update(nvfp4_expert_cache=True, nvfp4_routed_full_k=True)
     if ordinary_decode:
         metadata['sm120_ordinary_decode'] = True
-    if sm90_pdl:
-        metadata['sm90_pdl_ordinary_decode'] = True
     if launch.get('grid_mesh') is None and (ordinary or isolated):
         metadata['launch_contract'] = {**launch, 'grid_mesh': data}
     if structured:
@@ -233,7 +227,7 @@ def _finish_program_plan_metadata(
     return metadata
 
 
-def _group_program_emitter(placement, isolated, target, module, programs, sm90_pdl, invocation_type):
+def _group_program_emitter(placement, isolated, target, module, programs, invocation_type):
     def emit_group(function, group):
         mesh, nodes = group['mesh'], group['nodes']
         domain = placement_for_execution_mesh(placement, mesh)
@@ -258,7 +252,6 @@ def _group_program_emitter(placement, isolated, target, module, programs, sm90_p
             'grid': recipe.grid_upper_bound if recipe else group['key'][4] or (domain.physical_level_size('b'), 1, 1),
             'execution_mesh': mesh.to_data(),
             'program_kind': group['kind'].value,
-            **({'launch_pdl': True} if sm90_pdl else {}),
             'data_placement': domain.to_data(),
             **({'maxnreg': maxnreg} if maxnreg is not None else {}),
             **({'launch_recipe': recipe.to_data()} if recipe is not None else {}),

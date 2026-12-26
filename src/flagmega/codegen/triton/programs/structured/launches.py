@@ -14,24 +14,12 @@ from flagmega.errors import CodegenError
 
 class StructuredLaunches:
     def invoke(self, name, program, launch, environment, *, kind='program', transfer=None, path=()):
-        if self.module.metadata.get("sm90_pdl_ordinary_decode"):
-            if launch["requires_grid_wide_sync"]:
-                raise CodegenError("PDL programs cannot require grid-wide synchronization.")
-            launch = {**launch, "launch_pdl": launch.get("launch_pdl", True), "program_kind": "ordinary"}
-            program = {**program, "launch_pdl": launch["launch_pdl"], "program_kind": "ordinary"}
-            if {call["family"] for call in program["render_calls"]} == {"embedding", "rotary_embedding"}:
-                # The next projection can prefetch its immutable weights while the prologue runs.
-                program["pdl_release_before_events"] = True
-            if not program["symbol"].startswith(f"flagmega_{self.module.entry}_"):
-                program["symbol"] = program["symbol"].replace(
-                    "flagmega_", f"flagmega_{self.module.entry}_", 1)
         bindings = [dict(environment[value]) for value in program['signature_arguments']]
         scoped = tuple((value, b['scope_stride_bytes'], b['dtype'])
                        for value, b in zip(program['signature_arguments'], bindings, strict=True)
                        if program.get('tasks_per_owner', 1) == 1 and name != self.module.entry
                        and b['kind'] == 'pointer' and b['scope_stride_bytes'])
-        prefetch = tuple(c.get("prefetch_history") for c in program["render_calls"])
-        key = (program['symbol'], scoped, prefetch)
+        key = (program['symbol'], scoped)
         symbol = self.variants.get(key)
         if symbol is None:
             program = _bind_cold_stage_layer(program)
@@ -56,10 +44,7 @@ class StructuredLaunches:
         ]
         prefix = (
             f"flagmega_{self.module.entry}_invocation_"
-            if (
-                self.module.metadata.get("sm120_ordinary_decode")
-                or self.module.metadata.get("sm90_pdl_ordinary_decode")
-            )
+            if self.module.metadata.get("sm120_ordinary_decode")
             else "flagmega_invocation_"
         )
         self.launches.append(

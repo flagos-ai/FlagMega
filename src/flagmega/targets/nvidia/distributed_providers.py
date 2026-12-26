@@ -9,22 +9,6 @@ from flagmega.errors import CodegenError
 from flagmega.passes.distributed.providers.registry import BroadcastCandidateProvider
 
 
-class RopeKvCacheGqaDecodeDistribution(BroadcastCandidateProvider):
-    def _enumerate_candidates(self, context):
-        candidate, = super()._enumerate_candidates(context)
-        layer, advance = (context.module.node_map[key].type for key in context.source_call.inputs[-2:])
-        return (replace(candidate, input_types=(*candidate.input_types[:-2], layer, advance)),)
-
-
-class RmsQkvProjDistribution(BroadcastCandidateProvider):
-    def _enumerate_candidates(self, context):
-        candidate, = super()._enumerate_candidates(context)
-        if len(context.source_call.inputs) == 9:
-            layer = context.module.node_map[context.source_call.inputs[-1]].type
-            candidate = replace(candidate, input_types=(*candidate.input_types[:-1], layer))
-        return (candidate,)
-
-
 class GqaDecodeDistribution(BroadcastCandidateProvider):
     def _enumerate_candidates(self, context):
         candidate, = super()._enumerate_candidates(context)

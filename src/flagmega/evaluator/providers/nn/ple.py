@@ -1,10 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Evaluate token-sideband gating, convolution, and state slicing."""
+"""Evaluate token-sideband gating and convolution."""
 
 from __future__ import annotations
-
-from dataclasses import replace
 
 from flagmega.abi.states.ple import PleState
 from flagmega.errors import EvaluationError
@@ -108,13 +106,3 @@ def ple_convolution(
         outputs.append(activated.to(dtype=normalized.dtype))
     state.update_history_layer(history_state, 0)
     return torch.stack(outputs), state
-
-
-def evaluate_ple_state_slice(cls, node, arguments, context):
-    state = cls.state.read(arguments)
-    if not isinstance(state, PleState):
-        raise EvaluationError("PleStateSlice requires PleState backing.")
-    layer_id = int(cls.layer_id.read(arguments).item())
-    state._validate_layer(layer_id)
-    return PleState(state.history[layer_id:layer_id + 1],
-                    replace(state.config, num_layers=1))

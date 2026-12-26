@@ -106,28 +106,3 @@ def test_scaled_norm_with_silu_preserves_the_activation():
     original = builder.build(entry="main")
     fused = target_independent.decompose_complex_ops(original)
     assert fused.node_map[norm.id].attrs["apply_silu"] is True
-
-
-@pytest.mark.parametrize("shared", (False, True))
-def test_dense_projection_silu_fuses_only_single_user(shared):
-    builder = ir.IRBuilder(dialect="high_level", stage="imported")
-    x = builder.var("x", ir.tensor_type("bfloat16", (1, 16)))
-    weight = builder.var("weight", ir.tensor_type("bfloat16", (8, 16)))
-    with construction_scope(builder):
-        dense = F.nn.dense_projection(x, weight)
-        silu = F.math.silu(dense)
-        builder.function("main", [x, weight], [silu, dense] if shared else [silu])
-
-    original = builder.build(entry="main")
-    fused = target_independent.decompose_complex_ops(original)
-    if shared:
-        assert fused.node_map[silu.id].op == "math.silu"
-    else:
-        assert dense.id not in fused.node_map
-        assert fused.node_map[silu.id].op == "nn.dense_projection"
-        assert fused.node_map[silu.id].attrs["apply_silu"] is True
-    generator = torch.Generator().manual_seed(11)
-    inputs = {"x": torch.randn((1, 16), generator=generator).bfloat16(),
-              "weight": torch.randn((8, 16), generator=generator).bfloat16()}
-    evaluator = TorchEvaluator(DictWeightResolver({}))
-    torch.testing.assert_close(evaluator.run(fused, inputs), evaluator.run(original, inputs), rtol=0, atol=0)

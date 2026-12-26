@@ -10,7 +10,7 @@ from flagmega.abi.package.vectorization import (
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
 from flagmega.codegen.triton.layout.single_owner import corex_g32_diagnostic
 from flagmega.codegen.triton.renderers.matmul.dense import corex_router_recipe
-from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
+from flagmega.contracts.dense_projection import (
     _supports_local_rows,
     _supports_reduction_order,
 )

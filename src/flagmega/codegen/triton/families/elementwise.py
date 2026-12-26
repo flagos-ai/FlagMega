@@ -192,18 +192,6 @@ def portable_router_elementwise_implementations() -> tuple[TritonImplementation,
     )
 
 
-def portable_ple_gate_arm_implementations() -> tuple[TritonImplementation, ...]:
-    """ARM PLE elementwise gate; the typed lane is derived in core."""
-    return (
-        TritonImplementation(
-            "tir.elementwise.ple_gate_arm.scalar", "elementwise", "ple_gate_arm",
-            {"elements_per_program": 256},
-            {"semantic_op": "nn.ple_gate_arm", "vectorization_kind": "scalar"},
-            facts={"portable_triton": True},
-        ),
-    )
-
-
 def _elementwise_call(raw) -> dict[str, object]:
     from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_tensor_partition
 
@@ -352,14 +340,10 @@ _POINTWISE = {
     "exp": ("source", "", ("tl.exp(value)",)),
     "sigmoid": ("source", "", ("tl.sigmoid(value)",)),
     "silu": ("source", "", ("value * tl.sigmoid(value)",)),
-    "signed_root_sigmoid": ("source", "", (
-        "mag = tl.sqrt(tl.maximum(tl.abs(value), 1e-6))",
+    "signed_root_sigmoid": ("source", ", floor_epsilon: tl.constexpr = 1e-6", (
+        "mag = tl.sqrt(tl.maximum(tl.abs(value), floor_epsilon))",
         "signed = tl.where(value > 0.0, mag, tl.where(value < 0.0, -mag, 0.0))",
         "tl.sigmoid(signed)",
-    )),
-    "ple_gate_arm": ("source", ", EPSILON: tl.constexpr", (
-        "gate = tl.sigmoid(tl.sign(value) * tl.sqrt(tl.maximum(tl.abs(value), EPSILON)))",
-        "gate",
     )),
 }
 

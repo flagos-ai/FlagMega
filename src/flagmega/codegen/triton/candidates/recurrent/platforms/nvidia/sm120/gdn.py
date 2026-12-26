@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shape, ownership and arithmetic contracts for the SM120 GDN templates."""
 
-from flagmega.dialects.hardware.nvidia.sm120.ops.gdn_programs import CONVOLUTION
-from flagmega.dialects.hardware.nvidia.sm120.ops.gdn_programs import RECURRENT as RECURRENT
-from flagmega.dialects.hardware.nvidia.sm120.ops.gdn_programs import VARIANTS as VARIANTS
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.native_phases import CONVOLUTION
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.native_phases import RECURRENT as RECURRENT
+from flagmega.codegen.triton.families.platforms.nvidia.sm120.native_phases import VARIANTS as VARIANTS
 from flagmega.ir import DistributedType, DType, RefType, TensorType, VectorType
 from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 

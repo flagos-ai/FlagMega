@@ -217,6 +217,10 @@ def _dense_matmul_norm_stats_call(raw) -> dict[str, object]:
 
 
 def _dense_matmul_call(raw) -> dict[str, object]:
+    if raw["variant"] == "sm120_contiguous":
+        from flagmega.codegen.triton.renderers.quantized.platforms.nvidia.sm120.projection import sm120_projection_call
+
+        return sm120_projection_call(raw)
     if raw["variant"] != "warp_gemv" and raw.get("semantic_op") == "ftt.matmul_norm_stats":
         return _dense_matmul_norm_stats_call(raw)
     return _dense_matmul_core(raw)

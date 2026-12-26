@@ -61,7 +61,6 @@ from flagmega.codegen.triton.catalogs.specification import (
     without_untemplated_fp8_mma,
 )
 from flagmega.codegen.triton.families.distributed import tile_implementations as distributed_tile_implementations
-from flagmega.codegen.triton.families.elementwise import portable_ple_gate_arm_implementations
 from flagmega.codegen.triton.families.elementwise import tile_implementations as elementwise_tile_implementations
 from flagmega.codegen.triton.families.embedding import tile_implementations as embedding_tile_implementations
 from flagmega.codegen.triton.families.static_tensor import implementations as static_tensor_implementations
@@ -105,7 +104,6 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         *sparse_experts_wgmma_implementations(),
         *portable_axis_reduction_implementations(),
         *portable_router_elementwise_implementations(),
-        *portable_ple_gate_arm_implementations(),
         *portable_quantized_moe_decode_implementations(),
         *portable_ple_convolution_implementations(),
         *portable_hc_gate_scale_implementations(),

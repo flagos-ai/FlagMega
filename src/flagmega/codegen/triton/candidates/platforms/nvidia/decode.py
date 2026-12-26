@@ -2,20 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native NVIDIA decode candidate registries."""
 
-def sm90_pdl_selection_policy(workspace_annotator):
-    from flagmega.codegen.triton.candidates import default_triton_candidate_registry
-    from flagmega.codegen.triton.candidates.attention.platforms.nvidia.sm90.pdl_frontend import (
-        RmsQkvProjCandidateProvider,
-        RopeKvCacheGqaDecodeCandidateProvider,
-    )
-    from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
-
-    registry = default_triton_candidate_registry()
-    registry.add(RmsQkvProjCandidateProvider())
-    registry.add(RopeKvCacheGqaDecodeCandidateProvider())
-    return TritonTirSelectionPolicy(workspace_annotator, registry)
-
-
 def sm120_selection_policy(workspace_annotator, *, ordinary, has_fused_norm, has_gqa, has_gdn_fused):
     from flagmega.codegen.triton.candidates import default_triton_candidate_registry
     from flagmega.codegen.triton.candidates.attention.gqa_decode_attn import GqaDecodeCandidateProvider

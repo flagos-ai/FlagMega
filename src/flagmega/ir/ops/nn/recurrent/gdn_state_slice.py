@@ -1,6 +1,6 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""A one-layer, non-owning view of persistent Gated DeltaNet state.
+"""A one-layer, non-owning view of persistent recurrent state.
 
 The dynamic layer operand is part of the reusable decoder ABI. Both result
 fields alias the corresponding input field: field byte offset equals layer_id
@@ -22,6 +22,7 @@ from flagmega.ir.schemas.states.gdn import (
     gdn_state_config_from_type,
     is_ragged_gdn_type,
 )
+from flagmega.ir.schemas.states.ple import PLE_STATE_REF_KIND
 from flagmega.ir.schemas.states.speculative_verify import GDN_TRACE_LAYOUT, split_verify_trace
 from flagmega.ir.types import VectorType
 from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor
@@ -38,6 +39,8 @@ class GatedDeltaNetStateSlice(OpDefinition):
     @classmethod
     def infer_type(cls, inputs, attrs):
         source = cls.state.type_of(inputs)
+        if source.name == PLE_STATE_REF_KIND:
+            return _slice_history(source)
         if source.name == GDN_UPDATES_REF:
             fields = dict(source.fields)
             recurrent = fields.get("recurrent")
@@ -77,3 +80,14 @@ class GatedDeltaNetStateSlice(OpDefinition):
     @classmethod
     def cost(cls, node):
         return OpCost(flops=0, bytes_read=0, bytes_written=0, notes=("non-owning-state-layer-view", ))
+
+
+def _slice_history(source):
+    fields = dict(source.fields)
+    field = fields.get("history")
+    if (set(fields) != {"history"} or not isinstance(field, TensorType) or field.rank != 3
+            or field.dtype != DType.FLOAT32
+            or any(not dim.is_fixed or dim.fixed_value <= 0 for dim in field.shape)):
+        raise IRSchemaError("State slice history requires a static F32 layer buffer.")
+    result = tensor_type(field.dtype, (1, *field.shape[1:]), layout=field.layout)
+    return RefType(source.name, (("history", result),))

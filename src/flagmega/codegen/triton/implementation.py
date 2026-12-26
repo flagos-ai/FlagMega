@@ -10,25 +10,25 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
     ASCEND_BYTE_EMBEDDING_TILE as ASCEND_BYTE_EMBEDDING_TILE,
 )
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
     ASCEND_GDN_CORE_ROWS_PER_LINE as ASCEND_GDN_CORE_ROWS_PER_LINE,
 )
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
     ascend_gdn_v_split_geometry as ascend_gdn_v_split_geometry,
 )
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
     ascend_inline_f16_projection_geometry as ascend_inline_f16_projection_geometry,
 )
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
     ascend_small_block_tile_n as ascend_small_block_tile_n,
 )
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
     ascend_split_k_vocab_geometry as ascend_split_k_vocab_geometry,
 )
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
     ascend_wide_proj_geometry as ascend_wide_proj_geometry,
 )
 from flagmega.errors import CodegenError
@@ -190,22 +190,6 @@ class TritonImplementation:
         cap = self.facts.get("default_maxnreg")
         if self.facts.get("internal_grid_barriers") or "grid_sync" in self.requires:
             return None
-        if self.family == "sm90_pdl_gemv":
-            from flagmega.codegen.triton.catalogs.matmul.platforms.nvidia.sm90.pdl_gemv import (
-                plan_sm90_pdl_gemv_task_launch,
-            )
-
-            return plan_sm90_pdl_gemv_task_launch(
-                self,
-                semantic_attrs=semantic_attrs,
-                resolved_parameters=resolved_parameters,
-                result_type=result_type,
-                input_types=input_types,
-                capability=capability,
-                topology=topology,
-                requested_warps=requested_warps,
-                workspaces=workspaces,
-            )
         request = _TaskLaunchRequest(
             semantic_attrs,
             resolved_parameters,

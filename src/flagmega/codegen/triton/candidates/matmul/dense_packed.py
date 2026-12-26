@@ -9,7 +9,7 @@ from flagmega.abi.package.vectorization import (
 )
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
 from flagmega.codegen.triton.renderers.matmul.dense import corex_packed_projection_tiles
-from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
+from flagmega.contracts.dense_projection import (
     _supports_local_rows,
     _supports_reduction_order,
     supports_descriptor_weight_storage,

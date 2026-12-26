@@ -10,7 +10,6 @@ from heapq import heapify, heappop, heappush
 from flagmega.ir import DType, TensorLayout, TensorType, verify_module
 from flagmega.ir.fusion.op_fusion import has_ops
 from flagmega.ir.ops.tensors.slice import Slice
-from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 from flagmega.rules.neutral.helpers.utility import make_node
 
 
@@ -178,13 +177,6 @@ def fuse_static_tensor_blocks(module):
 
     for original in module.nodes:
         node = nodes[original.id]
-        if _matches(node, "math.silu") and node.attrs.get("math_mode", "fast") == "fast":
-            projection = nodes[node.inputs[0]]
-            if (_matches(projection, "nn.dense_projection") and not projection.attrs.get("apply_silu")
-                    and uses[projection.id] == 1 and _shape(projection)
-                    and effective_execution_mesh(module, projection) == effective_execution_mesh(module, node)):
-                form("dense_projection", node, tuple(nodes[value] for value in projection.inputs),
-                     (projection,), {**projection.attrs, "apply_silu": True})
         swiglu = _swiglu(node, nodes, uses)
         if swiglu is not None:
             form("strided_swiglu", node, *swiglu)

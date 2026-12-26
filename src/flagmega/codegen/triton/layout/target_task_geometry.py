@@ -6,25 +6,25 @@ from __future__ import annotations
 
 from math import prod
 
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
     ASCEND_BYTE_EMBEDDING_TILE as ASCEND_BYTE_EMBEDDING_TILE,
 )
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
     ASCEND_GDN_CORE_ROWS_PER_LINE as ASCEND_GDN_CORE_ROWS_PER_LINE,
 )
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
     ascend_gdn_v_split_geometry as ascend_gdn_v_split_geometry,
 )
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
     ascend_inline_f16_projection_geometry as ascend_inline_f16_projection_geometry,
 )
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
     ascend_small_block_tile_n as ascend_small_block_tile_n,
 )
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
     ascend_split_k_vocab_geometry as ascend_split_k_vocab_geometry,
 )
-from flagmega.dialects.hardware.ascend.c220.ops.geometry import (
+from flagmega.codegen.triton.families.platforms.ascend.c220.geometry import (
     ascend_wide_proj_geometry as ascend_wide_proj_geometry,
 )
 from flagmega.errors import CodegenError

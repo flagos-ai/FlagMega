@@ -38,10 +38,6 @@ from flagmega.codegen.triton.renderers.attention.attention import (
     _encode_qkv_rope_with_cache as _encode_qkv_rope_with_cache,
 )
 from flagmega.codegen.triton.renderers.attention.mla import mla_projection_call
-from flagmega.codegen.triton.renderers.attention.platforms.nvidia.sm90.pdl_frontend import (
-    rms_qkv_proj_call,
-    rope_kv_cache_gqa_decode_call,
-)
 from flagmega.codegen.triton.renderers.attention.ragged import (
     ragged_kv_update_call,
     ragged_paged_attention_call,
@@ -154,7 +150,6 @@ from flagmega.codegen.triton.renderers.matmul.matmul import (
     _k_major_n8_k16_k_contiguity as _k_major_n8_k16_k_contiguity,
 )
 from flagmega.codegen.triton.renderers.matmul.partitioned_linear import partitioned_linear_call
-from flagmega.codegen.triton.renderers.matmul.platforms.nvidia.sm90.pdl_gemv import sm90_pdl_gemv_call
 from flagmega.codegen.triton.renderers.matmul.split_k_dense_glu import split_k_dense_glu_call
 from flagmega.codegen.triton.renderers.moe import (
     fp32_router_logits_call,
@@ -203,7 +198,6 @@ from flagmega.codegen.triton.renderers.quantized.block_fp8.swiglu import (
     swiglu_block_scaled_matmul_call,
 )
 from flagmega.codegen.triton.renderers.quantized.platforms.nvidia.sm120.projection import (
-    dense_projection_call,
     sm120_projection_call,
 )
 from flagmega.codegen.triton.renderers.recurrent import (
@@ -259,8 +253,6 @@ def _with_token_rows(renderer):
 
 
 _FAMILY_ENCODERS.update({
-    "dense_projection": dense_projection_call,
-    "sm90_pdl_gemv": sm90_pdl_gemv_call,
     "split_k_dense_glu": split_k_dense_glu_call,
     "delta_rule_coefficients": delta_rule_coefficients_call,
     "delta_rule_log_prefix": delta_rule_log_prefix_call,
@@ -293,6 +285,7 @@ _FAMILY_ENCODERS.update({
     "sparse_experts_weighted_sum": sparse_experts_routes_call,
     "unpack": vector_relayout_call,
     "pad": tensor_transform_call,
+    "permute": tensor_transform_call,
     "slice": tensor_transform_call,
     "gather": gather_call,
     "embedding": _embedding_call,
@@ -344,8 +337,6 @@ _FAMILY_ENCODERS.update({
     "update_paged_attention_kv_cache_pair": _cache_update_call,
     "gdn_fused_q8": _gdn_fused_q8_call,
     "gqa_decode_attn": _gqa_decode_attn_call,
-    "rms_qkv_proj": rms_qkv_proj_call,
-    "rope_kv_cache_gqa_decode": rope_kv_cache_gqa_decode_call,
     "paged_attention_split": _ordinary_paged_attention_call,
     "paged_attention_partial": _paged_attention_partial_call,
     "paged_attention_combine": _paged_attention_combine_call,
