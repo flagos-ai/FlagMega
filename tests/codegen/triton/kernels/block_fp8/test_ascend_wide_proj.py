@@ -60,7 +60,7 @@ def test_ascend_projection_above_width_limit_excludes_wide_proj():
 
 
 def test_planar_projection_traces_only_direct_readonly_arguments():
-    from flagmega.passes.tir.lowering.canonicalize_planar_q4_weights import is_planar_q4_weight_candidate
+    from flagmega.passes.tir.lowering.canonicalize_weights import is_planar_q4_weight_candidate
 
     builder = ir.IRBuilder(dialect="high_level", stage="imported")
     wide = ir.tensor_type("uint8", (16, 18))

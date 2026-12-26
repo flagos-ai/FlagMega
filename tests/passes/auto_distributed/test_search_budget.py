@@ -17,7 +17,7 @@ from ortools.sat.python import cp_model
 
 from flagmega.errors import IRVerificationError
 from flagmega.passes.distributed import AutoDistributedPass, solve_search_graph
-from flagmega.passes.distributed.search import search as search_module
+from flagmega.passes.distributed.search import solve as search_module
 from flagmega.targets import NvidiaSm90Target
 
 from .helpers import packed_matmul_module

@@ -232,7 +232,7 @@ class MatMulNormStats(OpDefinition):
             return None
         return replace(
             matmul,
-            cpu_cycles=matmul.cpu_cycles + epilogue.cpu_cycles,
+            host_cycles=matmul.host_cycles + epilogue.host_cycles,
             elementwise_operations=matmul.elementwise_operations + epilogue.elementwise_operations,
             block_local_memory_load_bytes=matmul.block_local_memory_load_bytes + addend_bytes,
             block_local_memory_store_bytes=epilogue.block_local_memory_store_bytes,

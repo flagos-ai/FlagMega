@@ -145,7 +145,7 @@ class AddNormStats(OpDefinition):
                   if isinstance(input_type, DistributedType) and input_type.partial is not None else 1)
         value_bytes = _fixed_tensor_nbytes(value_tensor)
         return OpCostFactors(
-            cpu_cycles=value_elements * (4 if attrs["use_mean"] else 3),
+            host_cycles=value_elements * (4 if attrs["use_mean"] else 3),
             elementwise_operations=value_elements * getattr(value_tensor.dtype, "lane_count", 1) * (fan_in - 1),
             block_local_memory_load_bytes=(value_bytes * fan_in + value_bytes + _fixed_tensor_nbytes(addend_tensor)),
             block_local_memory_store_bytes=sum(_fixed_tensor_nbytes(tensor) for tensor in (value_tensor, stats_tensor)),

@@ -39,8 +39,8 @@ from pathlib import Path
 from flagmega.abi.native.ggml import MANIFEST_HEADER
 
 DTYPE_BYTES = {"bfloat16": 2, "float16": 2, "float32": 4, "int32": 4, "int64": 8, "uint8": 1, "bool": 1}
-STATE_ROLES = {"qwen3_5_gated_delta_net_state": "gdn", "paged_attention_kv_cache": "kv",
-               "qwen4_ple_state": "ple"}
+STATE_ROLES = {"qwen3_5_gated_delta_net_state": "gdn", "gated_delta_net_state": "gdn", "paged_attention_kv_cache": "kv",
+               "qwen4_ple_state": "ple", "ple_state": "ple"}
 STATE_BUFFERS = {"gdn": "gdn_state", "kv": "paged_state", "ple": "ple_state"}
 
 

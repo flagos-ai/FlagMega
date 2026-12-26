@@ -326,13 +326,8 @@ def evaluate_paged_attention_split(cls, node, arguments, context):
 
 from flagmega.evaluator.providers.nn.attention_decode import (  # noqa: E402
     evaluate_gqa_decode_attn,
-    evaluate_packed_qwen3_paged_attention,
-    evaluate_qwen3_paged_attention,
     evaluate_sm90_pdl_frontend_rms_qkv_proj,
     evaluate_sm90_pdl_frontend_rope_kv_cache_gqa_decode,
-)
-from flagmega.evaluator.providers.nn.attention_decode import (
-    qwen3_paged_attention as qwen3_paged_attention,
 )
 from flagmega.evaluator.providers.nn.attention_rotary import (  # noqa: E402
     evaluate_qkv_rope_with_cache,
@@ -358,11 +353,9 @@ HANDLERS = {
     "nn.dsa_indexer": evaluate_dsa_indexer,
     "nn.dsa_paged_attention": evaluate_dsa_paged_attention,
     "nn.gqa_decode_attn": evaluate_gqa_decode_attn,
-    "nn.packed_qwen3_paged_attention": evaluate_packed_qwen3_paged_attention,
     "nn.paged_attention": evaluate_paged_attention,
     "nn.qkv_rope_with_cache": evaluate_qkv_rope_with_cache,
     "nn.qsa_indexer": evaluate_qsa_indexer,
-    "nn.qwen3_paged_attention": evaluate_qwen3_paged_attention,
     "nn.rms_qkv_proj": evaluate_sm90_pdl_frontend_rms_qkv_proj,
     "nn.rope_kv_cache_gqa_decode": evaluate_sm90_pdl_frontend_rope_kv_cache_gqa_decode,
     "nn.rotary_cache_table": evaluate_rotary_cache_table,

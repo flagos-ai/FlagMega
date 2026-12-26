@@ -14,7 +14,7 @@ from flagmega.ir.schemas.states.speculative_verify import GDN_TRACE_LAYOUT, spli
 from flagmega.ir.types import DType, VectorType
 from flagmega.ir.types.dim_expr import Dimension
 
-GDN_STATE_REF_KIND = "qwen3_5_gated_delta_net_state"
+GDN_STATE_REF_KIND = "gated_delta_net_state"
 GDN_UPDATES_REF = "gated_delta_net_updates"
 
 

@@ -80,7 +80,7 @@ class VectorizedUnary(SameTypePointwiseOp):
         outer_elements = prod(dimension.fixed_value for dimension in tensor.shape)
         # All supported vectorized unary operations use a transcendental instruction.
         return OpCostFactors(
-            cpu_cycles=outer_elements * 8,
+            host_cycles=outer_elements * 8,
             elementwise_operations=tensor_elements(tensor) * 4,
             block_local_memory_load_bytes=size,
             block_local_memory_store_bytes=size,

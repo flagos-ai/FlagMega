@@ -523,5 +523,5 @@ def test_shared_preparation_accepts_unseen_projections(tmp_path, rows):
     module = graph(build, rows=rows)
     module = replace(module, metadata={**module.metadata, "iq4_q8_share_same_source": True})
     package, source = render(module, tmp_path)
-    assert "from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.warp_row import " in source
+    assert "from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.iq4_xs_q8_1.warp_row import " in source
     assert len(package["kernels"]) == 3

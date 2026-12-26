@@ -92,7 +92,6 @@ def register_builtin_providers(registry: EvaluateProviderRegistry) -> None:
         tensor_helpers.norm_stats_value,
         tensor_helpers.scaled_projection,
         attention.paged_attention_scalar_value,
-        attention.qwen3_paged_attention,
         recurrent.delta_rule_log_prefix,
         recurrent.gated_delta_net_convolution,
         recurrent.gated_delta_net_recurrent_core,

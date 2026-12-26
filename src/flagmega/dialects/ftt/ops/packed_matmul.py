@@ -256,7 +256,7 @@ class PackedMatMul(OpDefinition):
                 inter_chip_sync = 1
 
         return OpCostFactors(
-            cpu_cycles=addend_cycles + all_reduce_cycles,
+            host_cycles=addend_cycles + all_reduce_cycles,
             simt_fma_operations=padded_m * padded_n * padded_k if m <= 1 else 0,
             tensor_core_mac_operations=padded_m * padded_n * padded_k if m > 1 else 0,
             inter_chip_load_bytes=remote,

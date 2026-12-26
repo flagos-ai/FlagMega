@@ -44,7 +44,7 @@ def test_default_factors_and_non_dense_reshape():
     tensor = fm.tensor_type("float32", (4, 4))
     factors = fm.get_definition("math.silu").cost_factors((_node(tensor),), {}, tensor)
     assert factors.elementwise_operations > 0
-    assert factors.cpu_cycles == 0
+    assert factors.host_cycles == 0
     assert factors.chip_global_memory_load_bytes == factors.chip_global_memory_store_bytes == 64
     assert factors.block_local_memory_load_bytes == factors.block_local_memory_store_bytes == 0
 
@@ -177,7 +177,7 @@ def test_vectorized_unary_prices_local_vectors_and_counts_each_lane_once():
     sharded = fm.DistributedType(tensor, (fm.SBP.broadcast(), fm.SBP.split_contiguous((0,), 4)), mesh)
     unary = fm.get_definition("math.vectorized_unary")
     assert unary.cost_factors((_node(sharded),), {"unary_op": "silu"}, sharded) == fm.OpCostFactors(
-        cpu_cycles=8 * 8,
+        host_cycles=8 * 8,
         elementwise_operations=8 * 4 * 4,
         block_local_memory_load_bytes=64,
         block_local_memory_store_bytes=64,

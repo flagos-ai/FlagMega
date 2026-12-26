@@ -7,7 +7,7 @@ from itertools import product
 
 import pytest
 from flagmega.passes.distributed import AutoDistributedPass, solve_search_graph
-from flagmega.passes.distributed.search import search
+from flagmega.passes.distributed.search import solve as solver
 from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
 from flagmega.targets import NvidiaSm90Target
 
@@ -41,7 +41,7 @@ def test_same_layout_implementation_variants_share_reshard_solver_variables(monk
     graph = AutoDistributedPass._build_graph(packed_matmul_module(), NvidiaSm90Target())
     reference = solve_search_graph(graph)
     expanded = _variants(graph, 6)
-    solve = search._solve_distribution_model
+    solve = solver._solve_distribution_model
 
     def measure(cp_model, model, graph):
         # Candidate choices remain distinct. Adapters grow with layouts,
@@ -50,7 +50,7 @@ def test_same_layout_implementation_variants_share_reshard_solver_variables(monk
         assert len(model.Proto().variables) <= candidate_count + 8 * len(reference.graph.reshard_sites)
         return solve(cp_model, model, graph)
 
-    monkeypatch.setattr(search, "_solve_distribution_model", measure)
+    monkeypatch.setattr(solver, "_solve_distribution_model", measure)
     constraints = {"output": reference.selected["output"].id + ":variant5"} if fixed else None
     result = solve_search_graph(expanded, fixed_selections=constraints)
     assert result.objective == reference.objective
@@ -70,13 +70,13 @@ def test_zero_cost_independent_adapter_paths_need_no_solver_decisions(monkeypatc
 
     graph = AutoDistributedPass._build_graph(packed_matmul_module(), NvidiaSm90Target())
     graph = replace(graph, reshard_cost_model=OfflineCost())
-    solve = search._solve_distribution_model
+    solve = solver._solve_distribution_model
 
     def measure(cp_model, model, graph):
         assert len(model.Proto().variables) == sum(len(bucket.candidates) for bucket in graph.buckets)
         return solve(cp_model, model, graph)
 
-    monkeypatch.setattr(search, "_solve_distribution_model", measure)
+    monkeypatch.setattr(solver, "_solve_distribution_model", measure)
     result = solve_search_graph(graph)
     assert result.objective == sum(candidate.operation_cost for candidate in result.selected.values())
     assert result.selected_reshards

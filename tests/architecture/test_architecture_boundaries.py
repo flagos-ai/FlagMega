@@ -489,7 +489,7 @@ def test_op_categorized_directory_taxonomy():
     categorized("ir/ops/nn", {"__init__.py"})
     assert not _has_live_files(SOURCE / "ir/ops/ftt")
     assert not _has_live_files(SOURCE / "rules/ftt")
-    assert contents("dialects") == ({"ftt", "models", "hardware", "quantized"}, {"__init__.py"})
+    assert contents("dialects") == ({"ftt", "hardware", "quantized"}, {"__init__.py"})
     dialect_ops = {
         "ftt": """
             matmul_promotion paged_attention_split_common add_norm_stats gather_reduce_add_norm_apply
@@ -500,7 +500,6 @@ def test_op_categorized_directory_taxonomy():
             rms_packed_dense_matmul_glu sparse_experts split_k_dense_glu vectorized_add_norm_stats
             vectorized_cast vectorized_rope
         """,
-        "models": "packed_qwen3_paged_attention qwen3_paged_attention qwen4_hc_pre",
         "hardware/nvidia/sm90": "dense_projection quantization shared_layout pdl_backend pdl_frontend",
         "hardware/nvidia/sm120": "gdn_programs norm_q8_symbols",
         "quantized/iq4_xs_q8_1": """
@@ -516,7 +515,7 @@ def test_op_categorized_directory_taxonomy():
     assert dirs == {"sm89", "sm90", "sm120"}
     assert files == {
         "__init__.py", "capability.py", "launch.py", "machine.py", "memory.py",
-        "distributed_providers.py", "package.py", "shared_layout.py", "verifier.py", "workspaces.py",
+        "distributed_providers.py", "package.py", "shared_layout.py", "verification.py", "verifier.py", "workspaces.py",
     }
     assert not _has_live_files(SOURCE / "targets/nvidia/ops")
     assert contents("targets/nvidia/sm89") == (set(), {"__init__.py", "target.py"})

@@ -136,7 +136,7 @@ def test_four_bucket_hc8_verify_fuses_injection_and_projections(tmp_path):
             mixed, gate = mix("first", streams, 260)
             injected = f.nn.hyper_inject(streams, mixed, gate, name="residual_injection")
             final, _ = mix("final", injected, 256)
-            tap = f.tensors.cast(final, "bfloat16", name="final_tap", metadata={"dflash_tap": True})
+            tap = f.tensors.cast(final, "bfloat16", name="final_tap", metadata={"speculative_hidden_tap": True})
             self.function("main", parameters, (mixed, gate, final, injected, tap))
 
     buckets = [

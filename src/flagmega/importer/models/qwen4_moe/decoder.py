@@ -348,7 +348,7 @@ def _grouped_norm(value, weight, count, hidden, epsilon, *, name):
     return F.tensors.cast(F.math.mul(normalized, scale), value.type.dtype, name=name)
 
 
-def hyper_mix(streams, weights, config, *, inject, prefix, name=None, use_hc_pre=False):
+def hyper_mix(streams, weights, config, *, inject, prefix, name=None):
     def w(key):
         return weights[f"{prefix}.{key}.weight"]
     merged = weights.get(f"{prefix}.input_mix_weight_down_inject.weight")
@@ -357,9 +357,6 @@ def hyper_mix(streams, weights, config, *, inject, prefix, name=None, use_hc_pre
     attrs = dict(hc_count=config.hc_count, epsilon=config.epsilon, stream_scale=1 / config.hc_count,
                  mix_product_cast_dtype="float32", collapsed_dtype=streams.type.dtype.value, injection_scale=2)
     name = name or prefix
-    if use_hc_pre:
-        pre = F.nn.qwen4_hc_pre(*args, **attrs, name=name)
-        return F.tensors.get_items(pre, 0, 1, name_prefix=name) if inject else (pre, None)
     return hyper_mix_primitives(*args, **attrs, name=name,
                                 down_rows=config.hc_lowrank if merged is not None else None)
 

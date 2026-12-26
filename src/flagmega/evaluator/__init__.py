@@ -23,7 +23,6 @@ from flagmega.evaluator.core.cost import CostCoverage, CostCoverageEntry, inspec
 from flagmega.evaluator.core.result import EvaluationResult
 from flagmega.evaluator.core.support import EvaluationHandlerGap, EvaluationSupport, inspect_evaluation_support
 from flagmega.evaluator.providers import default_evaluate_registry
-from flagmega.evaluator.providers.nn.attention import qwen3_paged_attention
 from flagmega.evaluator.providers.nn.recurrent import gated_delta_net_convolution
 from flagmega.evaluator.providers.quantized_tensor import QuantizedValue
 from flagmega.ir.formats.block_scaled import block_scaled_linear, dynamic_block_quant_dequant
@@ -85,5 +84,4 @@ __all__ = [
     "materialize_constant_recipe",
     "materialize_constant_assets",
     "rms_norm",
-    "qwen3_paged_attention",
 ]

@@ -63,7 +63,7 @@ class GreedySample(OpDefinition):
             return None
         elements = prod(dimension.fixed_value for dimension in local.shape)
         return OpCostFactors(
-            cpu_cycles=elements * 2,
+            host_cycles=elements * 2,
             block_local_memory_load_bytes=elements * local.dtype.itemsize,
             block_local_memory_store_bytes=tensor_nbytes(output) or 0,
         )

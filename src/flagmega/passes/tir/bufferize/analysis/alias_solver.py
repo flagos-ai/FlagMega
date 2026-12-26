@@ -5,21 +5,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import replace
-from math import (
-    prod,
-)
+from math import prod
 
 from flagmega.errors import IRVerificationError
-from flagmega.ir.bufferization import (
-    AliasKind,
-    BufferDescriptor,
-    MemoryAllocationScope,
-    MemorySharingScope,
-    MemSpan,
-    PhysicalBuffer,
-)
-from flagmega.ir.core.model import DistributedType, Function, RefType, TensorType, logical_type
+from flagmega.ir.bufferization import BufferDescriptor, MemoryAllocationScope, MemorySharingScope
+from flagmega.ir.core.model import DistributedType, TensorType, logical_type
 from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
 from flagmega.ir.types.distributed_storage import DistributedBufferStorageKind
 from flagmega.ir.types.distributed_type import (
@@ -31,14 +21,15 @@ from flagmega.ir.types.distributed_type import (
 )
 from flagmega.passes.tir.bufferize.allocators.arena import _component_shape as _component_shape
 from flagmega.passes.tir.bufferize.allocators.arena import _dense_strides as _dense_strides
+from flagmega.passes.tir.bufferize.analysis.alias_reconciliation import AliasReconciliation
 from flagmega.passes.tir.bufferize.analysis.liveness import _descriptor_matches_type as _descriptor_matches_type
-from flagmega.passes.tir.bufferize.analysis.liveness import _dynamic_logical_shape
 from flagmega.passes.tir.bufferize.analysis.liveness import _leaf_types as _leaf_types
 from flagmega.passes.tir.bufferize.analysis.liveness import _maximum_shape as _maximum_shape
 from flagmega.passes.tir.bufferize.analysis.liveness import _tensor_type as _tensor_type
+from flagmega.passes.tir.bufferize.analysis.view_aliases import ViewAliases
 
 
-class AliasSolver:
+class AliasSolver(AliasReconciliation, ViewAliases):
     def _ensure_sharded_view_backing(
         self,
         source_id: str,
@@ -121,215 +112,9 @@ class AliasSolver:
         self._promote_alias_group_to_canonical(source_id, view_node_id)
         return DistributedBufferStorageKind.CANONICAL_GLOBAL, None
 
-    def _promote_alias_group_to_canonical(self, source_id: str, use_node_id: str) -> None:
-        """Constrain every producer/view in a MemSpan group before codegen."""
-        source = self.descriptors[source_id]
-        physical_id = source.physical_id
-        aliases = [
-            (buffer_id, descriptor)
-            for buffer_id, descriptor in self.descriptors.items()
-            if descriptor.physical_id == physical_id
-        ]
-        if not aliases:
-            raise IRVerificationError(
-                f"Canonical backing source {source_id!r} has no physical alias group.",
-                stage=self.module.stage,
-                node_id=use_node_id,
-            )
-        for buffer_id, descriptor in aliases:
-            if descriptor.distributed_type is None:
-                raise IRVerificationError(
-                    f"Canonical backing cannot promote storage shared with non-distributed "
-                    f"buffer {buffer_id!r}.",
-                    stage=self.module.stage,
-                    node_id=use_node_id,
-                )
 
-        old_physical = source.mem_span.buffer
-        aliases_by_id = dict(aliases)
-        canonical_offsets = {}
 
-        def canonical_offset(buffer_id):
-            if buffer_id in canonical_offsets:
-                return canonical_offsets[buffer_id]
-            descriptor = aliases_by_id[buffer_id]
-            parent_id = descriptor.alias_of
-            if parent_id in aliases_by_id:
-                offset = canonical_offset(parent_id)
-                node = self.module.node_map.get(descriptor.source_node)
-                if node is not None and node.op == "tir.buffer_subspan":
-                    from flagmega.ir.ops.tir.buffer_subspan import dense_subspan_offset
-                    offset += dense_subspan_offset(aliases_by_id[parent_id].shape, descriptor.shape,
-                                                    node.attrs["offsets"], descriptor.dtype.itemsize)
-                elif descriptor.mem_span.start != aliases_by_id[parent_id].mem_span.start:
-                    raise IRVerificationError(
-                        "Canonical promotion requires a typed subspan offset.", node_id=use_node_id
-                    )
-            else:
-                offset = descriptor.byte_offset
-            canonical_offsets[buffer_id] = offset
-            return offset
 
-        required_size = max(
-            canonical_offset(buffer_id)
-            + prod(descriptor.shape, start=1) * descriptor.dtype.itemsize
-            for buffer_id, descriptor in aliases
-        )
-        promoted_physical = replace(
-            old_physical,
-            size=max(old_physical.nbytes, required_size),
-        )
-        self.physical_buffers[physical_id] = promoted_physical
-        for buffer_id, descriptor in aliases:
-            logical_nbytes = (
-                prod(descriptor.shape, start=1) * descriptor.dtype.itemsize
-            )
-            promoted_span = MemSpan(
-                promoted_physical,
-                canonical_offsets[buffer_id],
-                logical_nbytes,
-            )
-            promoted = replace(
-                descriptor,
-                strides=_dense_strides(descriptor.shape),
-                mem_span=promoted_span,
-                distributed_storage_kind=(
-                    DistributedBufferStorageKind.CANONICAL_GLOBAL
-                ),
-                distributed_backing_type=None,
-                owner_stride_bytes=None,
-            )
-            self.descriptors[buffer_id] = promoted
-            self.alias_analysis.replace_span(buffer_id, promoted_span)
-
-    def _readonly_view_path(self, result: str, parameter: str) -> bool:
-        """Reuse a callee's verified full-span view proof at the call boundary."""
-        current, visited = result, set()
-        while current != parameter:
-            if current in visited:
-                return False
-            visited.add(current)
-            alias = self.descriptors[current].alias
-            if alias is None or alias.kind not in {AliasKind.VIEW, AliasKind.IDENTITY}:
-                return False
-            current = alias.source
-        return self.descriptors[result].mem_span.must_alias(self.descriptors[parameter].mem_span)
-
-    def _reconcile_call_argument_storage_abi(
-        self,
-        formal_id: str,
-        actual_id: str,
-    ) -> None:
-        """Promote a chip-local boundary value when the callee needs global coordinates.
-
-        A callee parameter can become canonical after its body exposes a
-        sharded view that changes the physical owner axes.  The caller's
-        boundary reshard is planned before the call itself and would
-        otherwise retain the compact chip-local component selected from its
-        role.  Promote that caller alias group before ABI verification so the
-        boundary allocation and the finalized formal use one physical
-        representation.  This is driven by the formal storage contract and
-        applies to every reusable function, independent of model names or
-        layer indices.
-        """
-        formal = self.descriptors[formal_id]
-        actual = self.descriptors[actual_id]
-        if (
-            formal.distributed_storage_kind
-            is not DistributedBufferStorageKind.CANONICAL_GLOBAL
-            or actual.distributed_storage_kind
-            not in {
-                DistributedBufferStorageKind.COMPACT_PER_OWNER,
-                DistributedBufferStorageKind.COMPACT_PER_CHIP,
-            }
-            or formal.distributed_type != actual.distributed_type
-        ):
-            return
-        self._promote_alias_group_to_canonical(actual.id, actual.source_node)
-
-    def _promote_workspace_alias_group_to_result(
-        self,
-        function: Function,
-        source: BufferDescriptor,
-        result_buffer_id: str,
-    ) -> None:
-        """Make a view-valued function result caller-owned storage.
-
-        A result can be a zero-copy ``ShardedView``/``BufferView`` of a value
-        that was allocated before the planner knew the alias would escape the
-        function.  Leaving the physical root in the SAT workspace makes the
-        runtime bind the result to the workspace pool and silently ignore the
-        caller's output pointer.  Result ownership is a constraint on the
-        complete MemSpan alias group: promote every descriptor to one external
-        physical root so the producer writes directly into caller storage.
-        """
-
-        if (
-            source.distributed_type is not None
-            and source.distributed_type.partial is None
-            and source.distributed_storage_kind
-            is not DistributedBufferStorageKind.CANONICAL_GLOBAL
-        ):
-            # Escaping a function constrains both ownership and coordinates.
-            # A local alias may have dense per-owner strides; retaining those
-            # after making the allocation caller-owned disagrees with formal
-            # parameter ABIs. Refine the complete group so earlier producers
-            # write canonical coordinates directly, without a runtime copy or
-            # abandoning their in-place alias. Partial components stay distinct.
-            self._promote_alias_group_to_canonical(source.id, source.source_node)
-            source = self.descriptors[source.id]
-        old_physical = source.mem_span.buffer
-        if old_physical.memory_space not in self.function_pool_spaces:
-            raise IRVerificationError(
-                f"Result alias {result_buffer_id!r} cannot promote non-pool "
-                f"storage {old_physical.memory_space!r}.",
-                stage=self.module.stage,
-                node_id=source.source_node,
-            )
-        aliases = [
-            (buffer_id, descriptor)
-            for buffer_id, descriptor in self.descriptors.items()
-            if descriptor.function == function.name
-            and descriptor.physical_id == old_physical.id
-        ]
-        if not aliases:
-            raise IRVerificationError(
-                f"Result alias {result_buffer_id!r} has no physical alias group.",
-                stage=self.module.stage,
-                node_id=source.source_node,
-            )
-        storage = "output" if function.name == self.module.entry else "return"
-        physical = PhysicalBuffer(
-            id=f"external:{function.name}:result:{result_buffer_id}",
-            memory_space="external",
-            size=old_physical.size,
-            alignment=old_physical.alignment,
-            function=function.name,
-            role="function_result",
-        )
-        if physical.id in self.physical_buffers:
-            raise IRVerificationError(
-                f"Duplicate result PhysicalBuffer {physical.id!r}.",
-                stage=self.module.stage,
-                node_id=source.source_node,
-            )
-        self.physical_buffers.pop(old_physical.id)
-        self.physical_buffers[physical.id] = physical
-        for buffer_id, descriptor in aliases:
-            span = MemSpan(
-                physical,
-                descriptor.mem_span.byte_offset,
-                descriptor.mem_span.size,
-            )
-            promoted = replace(
-                descriptor,
-                storage=storage,
-                mem_span=span,
-                live_start=None,
-                live_end=None,
-            )
-            self.descriptors[buffer_id] = promoted
-            self.alias_analysis.replace_span(buffer_id, span)
 
     def _named_inplace_alias(
         self,
@@ -568,118 +353,3 @@ class AliasSolver:
             attrs = getattr(dispatch, "semantic_attrs", None) or attrs
         attrs = dict(attrs)
         return any(node.attrs.get(name) or attrs.get(name) for name in ("token_states", "deferred_updates"))
-
-    def _ref_alias(self, node, field_type):
-        if not isinstance(logical_type(field_type), RefType):
-            return None
-        candidates = [
-            input_id
-            for input_id in node.inputs
-            if isinstance(logical_type(self.module.node_map[input_id].type), RefType)
-        ]
-        gdn = self._semantic_op(node) in {
-            "nn.gdn_convolution", "nn.gdn_recurrent_core", "nn.gdn_fused_q8",
-        }
-        if gdn and self._token_states(node):
-            candidates = candidates[:1]
-        elif len(candidates) == 2 and gdn:
-            candidates = [node.inputs[-1]]
-        if len(candidates) > 1:
-            # A loop may capture readonly parameter-bank storage alongside the
-            # state it carries. Only a Ref of the same kind can be the identity
-            # source, so a captured bank never competes with the carried state.
-            matching = [
-                input_id for input_id in candidates
-                if logical_type(self.module.node_map[input_id].type) == logical_type(field_type)
-            ]
-            if len(matching) == 1:
-                candidates = matching
-        if len(candidates) != 1:
-            raise IRVerificationError("A Ref result requires exactly one Ref operand.")
-        source = candidates[0]
-        if logical_type(self.module.node_map[source].type) != logical_type(field_type):
-            raise IRVerificationError(
-                "A Ref identity result must preserve its input type; use an explicit reference view.")
-        return self.bindings[source]
-
-    def _plan_ref_slice(self, function, node):
-        from math import gcd
-
-        from flagmega.ir.types.dim_expr import DimVar, dim
-
-        source_id, index_id = node.inputs
-        source_type = self.module.node_map[source_id].type
-        index = self.module.node_map[index_id]
-        length = int(node.attrs["length"])
-        passthrough = set(node.attrs.get("passthrough_fields", ()))
-        extent = next(field.shape[0].fixed_value for name, field in source_type.fields if name not in passthrough)
-        offset_bindings = ()
-        if index.op in {"builtin.scalar_const", "tir.scalar_const"}:
-            coordinate = dim(int(index.attrs["value"]))
-        else:
-            bound = self.bindings[index_id]
-            if len(bound) != 1 or self.descriptors[bound[0]].storage != "scalar":
-                raise IRVerificationError("RefSlice index requires a scalar buffer binding.", node_id=node.id)
-            if extent == length:
-                # A full-length slice starts at zero, so its offset has no runtime symbol.
-                coordinate = dim(0)
-            else:
-                symbol = "ref_index_" + bound[0].encode("utf-8").hex()
-                coordinate = DimVar(symbol, 0, extent - length)
-                offset_bindings = ((symbol, bound[0]), )
-        views = []
-        leaves = _leaf_types(node.id, node.type)
-        for source_buffer_id, (buffer_id, value_type, field) in zip(self.bindings[source_id], leaves, strict=True):
-            if buffer_id.rsplit(".", 1)[-1] in passthrough:
-                views.append(source_buffer_id)
-                continue
-            source = self.descriptors[source_buffer_id]
-            shape = _maximum_shape(value_type, self.module.stage, node.id)
-            row_bytes = source.strides[0] * source.dtype.itemsize
-            view = source.subview(buffer_id, dtype=source.dtype, shape=shape, strides=source.strides,
-                                  byte_offset=coordinate * row_bytes, byte_size=length * row_bytes,
-                                  alignment=gcd(source.alignment, row_bytes), source_node=node.id, field=field,
-                                  role="reference_view", offset_bindings=offset_bindings,
-                                  logical_shape=_dynamic_logical_shape(value_type))
-            self.descriptors[buffer_id] = view
-            self.alias_analysis.add_alias(buffer_id, source_buffer_id, byte_offset=coordinate * row_bytes,
-                                          nbytes=length * row_bytes, kind=AliasKind.VIEW)
-            views.append(buffer_id)
-        self.bindings[node.id] = tuple(views)
-
-    def _plan_tensor_subspan(self, function, node, index, live_end):
-        from math import gcd
-
-        from flagmega.ir.ops.tir.buffer_subspan import dense_subspan_offset
-
-        [source_id] = self.bindings[node.inputs[0]]
-        source = self.descriptors[source_id]
-        shape = _maximum_shape(node.type, self.module.stage, node.id)
-        backing = source.distributed_backing_type
-        if backing is not None:
-            backing = replace(backing, tensor=_tensor_type(node.type))
-        component = _component_shape(node.type, shape, source.distributed_storage_kind,
-                                     distributed_backing_type=backing)
-        if source.strides != _dense_strides(source.component_shape):
-            raise IRVerificationError("Tensor subspan requires contiguous source storage.", node_id=node.id)
-        offset = dense_subspan_offset(source.component_shape, component, node.attrs["offsets"], source.dtype.itemsize)
-        size = prod(component) * source.dtype.itemsize
-        alignment = gcd(source.alignment, offset)
-        if alignment < self._required_alignment(node.id):
-            raise IRVerificationError("Tensor subspan does not satisfy consumer alignment.", node_id=node.id)
-        view = source.subview(node.id, dtype=source.dtype, shape=shape, strides=_dense_strides(component),
-                              byte_offset=offset, byte_size=size, alignment=alignment, source_node=node.id,
-                              role="tensor_subspan")
-        view = replace(view, distributed_type=node.type if isinstance(node.type, DistributedType) else None,
-                       logical_shape=_dynamic_logical_shape(node.type),
-                       distributed_storage_kind=source.distributed_storage_kind, distributed_backing_type=backing,
-                       owner_stride_bytes=(source.component_stride_bytes if source.distributed_storage_kind
-                                           in {
-                                               DistributedBufferStorageKind.COMPACT_PER_OWNER,
-                                               DistributedBufferStorageKind.COMPACT_PER_CHIP,
-                                           } else None),
-                       live_start=index if self._is_function_pool_storage(source.storage) else None,
-                       live_end=live_end if self._is_function_pool_storage(source.storage) else None)
-        self.descriptors[node.id] = view
-        self.alias_analysis.add_alias(node.id, source_id, byte_offset=offset, nbytes=size, kind=AliasKind.VIEW)
-        self.bindings[node.id] = (node.id,)

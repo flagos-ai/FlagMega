@@ -213,7 +213,7 @@ class NormApply(OpDefinition):
         input_tensor, stats_tensor, scale_tensor, bias_tensor, output_tensor = tensors
         input_elements = prod(dimension.fixed_value for dimension in input_tensor.shape)
         return OpCostFactors(
-            cpu_cycles=input_elements * (7 if attrs["use_mean"] else 5),
+            host_cycles=input_elements * (7 if attrs["use_mean"] else 5),
             block_local_memory_load_bytes=sum(
                 _fixed_tensor_nbytes(tensor)
                 for tensor in (input_tensor, stats_tensor, scale_tensor, bias_tensor)

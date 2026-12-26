@@ -340,11 +340,12 @@ def test_ranked_modelopt_bank_packs_global_top_experts(modelopt_checkpoint, tmp_
     from dataclasses import replace
 
     from flagmega.artifacts.source_layout import (
-        nvfp4_bank, pack_modelopt_expert_bank, read_expert_bank_assets, validate_expert_bank_tables,
+        pack_modelopt_expert_bank, read_expert_bank_assets, validate_expert_bank_tables,
     )
     from flagmega.errors import ArtifactError, ImporterError
     from flagmega.importer.models.qwen4_moe.importer import Qwen4MoeImporter
     from flagmega.importer.models.qwen4_moe.modelopt import ranked_resident_experts
+    from flagmega.ir.bufferization.memory_pool import nvfp4_bank
 
     profile = tmp_path / "experts.prof"
     ranked = [(1, 2), (1, 0), (1, 1), (0, 2), (0, 0), (0, 1)]

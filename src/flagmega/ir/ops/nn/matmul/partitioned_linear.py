@@ -203,7 +203,7 @@ class PartitionedLinear(OpDefinition):
         split_additions = parts * (attrs.get("accumulation_splits", 1) - 1) * w.shape[0].fixed_value
         m = x.shape[0].fixed_value
         macs = m * prod(d.fixed_value for d in w.shape)
-        return OpCostFactors(cpu_cycles=split_additions,
+        return OpCostFactors(host_cycles=split_additions,
                              simt_fma_operations=macs if m == 1 else 0,
                              tensor_core_mac_operations=macs if m > 1 else 0,
                              chip_aggregate_memory_load_bytes=tensor_nbytes(x) + tensor_nbytes(w),

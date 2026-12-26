@@ -180,7 +180,7 @@ class DistributedOperationCostModel:
             + (self.chip_global_latency_cycles if chip_read_bytes + chip_write_bytes > 0 else 0)
         )
         compute_cycles = (
-            factors.cpu_cycles
+            factors.host_cycles
             + ceil(
                 factors.elementwise_operations
                 / self.elementwise_elements_per_cycle

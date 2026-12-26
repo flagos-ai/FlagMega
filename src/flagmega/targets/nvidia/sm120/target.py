@@ -44,6 +44,7 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
     name = "nvidia-sm120"
     policy_version = "nvidia-sm120-machine/v1"
     codegen_architecture = "sm120"
+    enable_verify_row_tasks = True
 
     def __init__(
         self, capability=None, *, topology: DeviceTopologyProfile | str | None = None,
@@ -67,6 +68,7 @@ class NvidiaSm120Target(PyFttTarget):
     policy_version = "pyftt-nvidia-sm120/v1"
     codegen_platform = "nvidia"
     codegen_architecture = "sm120"
+    enable_verify_row_tasks = True
 
     def __init__(
         self, capability=None, *, topology: DeviceTopologyProfile | str | None = None, options=None,
@@ -190,7 +192,9 @@ class NvidiaSm120Target(PyFttTarget):
 
         if not self.fp32_residual_fusions:
             return module
-        module = fuse_shared_expert_and_inject(module, grouped_parts=True)
+        module = fuse_shared_expert_and_inject(
+            module, grouped_parts=True, fuse_routes=bool(module.metadata.get("sm120_decode_tuning")),
+        )
         if self.transactional_verify and self.codegen_backend == "triton":
             module = replace(module, metadata={**module.metadata, "compact_shared_expert_overlap": True})
         if (self.symbolic_prefill and not self.transactional_verify
@@ -208,7 +212,10 @@ class NvidiaSm120Target(PyFttTarget):
             module = narrow_shared_expert_output(narrow_prefill_streams(module))
             token_range = module.metadata.get("shape_bucket_binding", {}).get("ranges", {}).get("tokens")
             wide_prefill = token_range is not None and token_range[1] >= 16384
-            module = stripe_prefill_ple_keys(fuse_prefill_expert_norm(module, combine_in_norm=wide_prefill))
+            fused = fuse_prefill_expert_norm(module, combine_in_norm=wide_prefill)
+            if fused is not module:
+                fused = replace(fused, metadata={**fused.metadata, "sm120_prefill_expert_norm_fused": True})
+            module = stripe_prefill_ple_keys(fused)
             if wide_prefill:
                 module = narrow_prefill_mixed(module)
         if self.symbolic_prefill and not self.transactional_verify and "dflash_tap_layers" in module.metadata:

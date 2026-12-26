@@ -37,12 +37,12 @@ def test_hierarchical_target_cost_matches_reference_norm_apply_pick_values():
     )
 
     broadcast_factors = fm.OpCostFactors(
-        cpu_cycles=1280,
+        host_cycles=1280,
         block_local_memory_load_bytes=12292,
         block_local_memory_store_bytes=4096,
     )
     split_factors = fm.OpCostFactors(
-        cpu_cycles=10,
+        host_cycles=10,
         block_local_memory_load_bytes=100,
         block_local_memory_store_bytes=32,
     )
@@ -59,7 +59,7 @@ def test_target_cost_overlaps_compute_and_memory_then_adds_synchronization():
         fm.Placement((8, 16), "yx", "bb"),
     )
     factors = fm.OpCostFactors(
-        cpu_cycles=2000,
+        host_cycles=2000,
         block_local_memory_load_bytes=1024,
         block_local_memory_store_bytes=1024,
         block_synchronizations=2,
@@ -87,7 +87,7 @@ def test_hierarchical_target_cost_matches_reference_packed_matmul_pick_value():
     factors = fm.OpCostFactors(
         # Padded SIMT GEMV work is target-scaled, while the vector addend's
         # two outer elements are already expressed as evaluator CPU cycles.
-        cpu_cycles=2,
+        host_cycles=2,
         simt_fma_operations=65_536,
         block_local_memory_load_bytes=69_664,
         block_local_memory_store_bytes=32,
@@ -105,7 +105,7 @@ def test_replicated_chip_work_has_one_chip_bandwidth_budget(chips, level):
         fm.Placement((chips, 8, 16), "cyx", level + "bb"),
     )
     factors = fm.OpCostFactors(
-        cpu_cycles=1280,
+        host_cycles=1280,
         block_local_memory_load_bytes=12292,
         block_local_memory_store_bytes=4096,
     )
@@ -180,7 +180,7 @@ def _block_type(blocks):
     (9, 3),
 ))
 def test_block_work_is_quantized_into_resident_waves(blocks, waves):
-    factors = fm.OpCostFactors(cpu_cycles=10)
+    factors = fm.OpCostFactors(host_cycles=10)
 
     assert _wave_model().get_latency(factors, _block_type(blocks)) == 10 * waves
 
@@ -204,19 +204,19 @@ def test_chip_global_traffic_is_aggregate_across_waves():
 
 
 def test_resident_ctas_per_sm_reduce_wave_count():
-    factors = fm.OpCostFactors(cpu_cycles=10)
+    factors = fm.OpCostFactors(host_cycles=10)
 
     assert _wave_model(resident_ctas_per_sm=2).get_latency(factors, _block_type(8)) == 10
 
 
 def test_wave_launch_cycles_are_serialized_per_wave():
-    factors = fm.OpCostFactors(cpu_cycles=10)
+    factors = fm.OpCostFactors(host_cycles=10)
 
     assert _wave_model(wave_launch_cycles=3).get_latency(factors, _block_type(5)) == 26
 
 
 def test_zero_physical_sm_count_disables_wave_quantization():
-    factors = fm.OpCostFactors(cpu_cycles=10)
+    factors = fm.OpCostFactors(host_cycles=10)
 
     assert _wave_model(physical_sm_count=0).get_latency(factors, _block_type(9)) == 10
 

@@ -245,7 +245,7 @@ def _absorb_grouped_combine(epilogue, nodes, uses, *, verify):
 
 
 def fuse_shared_expert_and_inject(module, *, encoding="IQ4_XS", readonly=None, keep_precomputed_gate=False,
-                                  grouped_parts=False):
+                                  grouped_parts=False, fuse_routes=False):
     uses = Counter(value for node in module.nodes for value in node.inputs)
     uses.update(value for fn in module.functions for value in fn.outputs)
     nodes = dict(module.node_map)
@@ -254,7 +254,6 @@ def fuse_shared_expert_and_inject(module, *, encoding="IQ4_XS", readonly=None, k
         name += "_"
     no_weight = make_node("builtin.none", name, (), {}, {})
     changed = uses_none = False
-    fuse_routes = bool(module.metadata.get("sm120_decode_tuning"))
     reusable_outputs = {value for fn in module.functions if fn.attrs.get("reusable") for value in fn.outputs}
     for node in module.nodes:
         delta = node.id in reusable_outputs and _plain(node, "math.add")

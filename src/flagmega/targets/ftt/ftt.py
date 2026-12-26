@@ -157,7 +157,7 @@ class FttTarget(HardwareModelTarget, ABC):
             "form-hc-pre": lambda value: form_hc_pre(
                 value,
                 cofusion=self._supports_hc_pre_cofusion(value),
-                amd_prefill_fusions=(getattr(self, "codegen_architecture", None) == "gfx1151"),
+                prefill_row_fusions=(getattr(self, "codegen_architecture", None) == "gfx1151"),
                 verify_m8=getattr(self, "codegen_architecture", None) == "sm120" and self.codegen_backend != "cpp",
                 narrow_query_norm=value.metadata.get("sm120_prefill_bf16_streams", False),
             ),

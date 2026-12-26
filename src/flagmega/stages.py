@@ -54,7 +54,7 @@ from flagmega.passes.graph.residual.form_hyper_inject import hoist_gated_project
 from flagmega.passes.tir.fusion.fuse_attention_gate import fuse_attention_gate
 from flagmega.passes.tir.fusion.fuse_bank_qkv_weights import fuse_bank_qkv_weights
 from flagmega.passes.tir.fusion.fuse_distributed_ops import fuse_distributed_ops
-from flagmega.passes.tir.lowering.canonicalize_packed_qkv_weights import canonicalize_packed_qkv_weights
+from flagmega.passes.tir.lowering.canonicalize_weights import canonicalize_packed_qkv_weights
 from flagmega.passes.tir.lowering.lower_tensor_subspans import lower_tensor_subspans
 from flagmega.passes.tir.lowering.lower_transfer_pipeline_regions import lower_transfer_pipeline_regions
 from flagmega.passes.tir.lowering.lower_tuple_boxing import lower_tuple_boxing
