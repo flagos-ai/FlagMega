@@ -405,3 +405,20 @@ def test_sm120_schedules_wide_int8_logits_as_independent_tiles(tmp_path, capsys)
     assert program["grid"] == [2048, 1, 1]
     source = (output / "generated_kernels.py").read_text()
     assert "# flagmega-kernel: quantized_matmul/local" in source
+
+
+def enlarge_mini_experts(checkpoint):
+    from safetensors.torch import load_file, save_file
+
+    config_path = checkpoint / "config.json"
+    config = json.loads(config_path.read_text())
+    config["text_config"]["moe_intermediate_size"] = 128
+    config_path.write_text(json.dumps(config))
+    source_path = checkpoint / "model.safetensors"
+    weights = load_file(source_path)
+    weights["first"] = torch.zeros(1, dtype=torch.int32)
+    for name, value in weights.items():
+        if ".mlp.experts." in name and value.ndim == 2:
+            shape = (1, 4) if ".down_proj." in name else (4, 1)
+            weights[name] = value.view(torch.uint8).repeat(*shape).view(value.dtype)
+    save_file(weights, source_path)

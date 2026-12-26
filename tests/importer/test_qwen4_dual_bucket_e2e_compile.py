@@ -11,8 +11,7 @@ import torch
 from safetensors.torch import load_file, save_file
 
 from flagmega.importer.models.qwen4_moe.config import Qwen4MoeConfig
-from tests.artifacts.test_multi_bucket_host_staged_expert_bank import enlarge_mini_experts
-from tests.importer.test_qwen4_modelopt import PREFIX, fp8_ple, modelopt_checkpoint  # noqa: F401
+from tests.importer.test_qwen4_modelopt import PREFIX, enlarge_mini_experts, fp8_ple, modelopt_checkpoint  # noqa: F401
 from tests.runtime.test_dynamic_shape_triton_e2e import cli
 
 

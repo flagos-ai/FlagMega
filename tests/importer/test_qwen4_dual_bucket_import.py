@@ -6,8 +6,7 @@ import pytest
 from flagmega import ir
 from flagmega.importer.models.qwen4_moe.importer import Qwen4MoeImporter
 from flagmega.passes.core.shape_bucket import refine_shape_bucket
-from tests.artifacts.test_multi_bucket_host_staged_expert_bank import enlarge_mini_experts
-from tests.importer.test_qwen4_modelopt import fp8_ple, modelopt_checkpoint  # noqa: F401
+from tests.importer.test_qwen4_modelopt import enlarge_mini_experts, fp8_ple, modelopt_checkpoint  # noqa: F401
 
 
 @pytest.mark.usefixtures("fp8_ple")
