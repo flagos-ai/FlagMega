@@ -8,7 +8,7 @@ from flagmega.codegen.triton.families.static_tensor import NVFP4_FAMILIES, _ceil
 from flagmega.dialects.quantized.nvfp4.ops.layout import SM120_PROJECTION_TILES, nvfp4_tile_bucket
 from flagmega.dialects.quantized.nvfp4.ops.ops import AMAX_TILE
 from flagmega.ir import DistributedType, DType, TensorLayout
-from flagmega.ir.schemas.execution_mesh import ExecutionMeshKind, effective_execution_mesh
+from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
 
 
@@ -47,7 +47,7 @@ def contiguous_dense_parameters(node, module):
             or node.attrs.get("round_product") or node.attrs.get("reduction_order", "relaxed") != "relaxed"):
         return None
     mesh = effective_execution_mesh(module, node)
-    if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
+    if mesh is None or mesh.fixed_size != 1:
         return None
     types = tuple(module.node_map[value].type for value in node.inputs) + (node.type,)
     for value_type in types:
