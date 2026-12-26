@@ -25,7 +25,7 @@ from flagmega.contracts.hardware_model import (
     MemoryTierSpec as MemoryTierSpec,
 )
 
-_SPEC_ROOT = Path(__file__).resolve().parents[1] / "specs"
+_SPEC_ROOT = Path(__file__).resolve().parents[1]
 _TARGET_ALIASES = {"ascend-910": "ascend/c220", "iluvatar-bi-v150": "iluvatar/bi_v150"}
 
 

@@ -7,9 +7,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from flagmega.errors import IRSchemaError
-from flagmega.io.legacy_state_names import SHORT_CONV_STATE_KIND as PLE_STATE_REF_KIND
 from flagmega.ir.core.model import RefType, TensorType, tensor_type
 from flagmega.ir.types import DType
+
+PLE_STATE_REF_KIND = "qwen4_ple_state"
 
 
 @dataclass(frozen=True)

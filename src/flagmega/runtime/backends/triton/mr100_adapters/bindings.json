@@ -30,5 +30,6 @@
     "QSA_VALUE_VECTORIZED_COMPUTE": "decode_qsa_gguf_3_value.vectorized.compute"
   },
   "decode_semantic_hash": "ff4bcd43765fa61754a2690147d45657f2e27696f69c74a8725fda022d8f831e",
+  "numerical_contract": "qwen4-gguf-w4a16-g32",
   "prefill_semantic_hash": "d1df4659156896fe95dc76b1f87415bb628d9d4c188416517f05132d8c1605d3"
 }

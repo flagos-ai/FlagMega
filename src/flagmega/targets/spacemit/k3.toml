@@ -2,7 +2,7 @@
 target_name = "spacemit-k3"
 vendor = "spacemit"
 arch = "k3"
-execution_model = "simd_cpu"
+execution_model = "simd"
 default_backend = "cpp"
 supported_backends = ["cpp"]
 reference_device = "Key Stone K3 A100 cluster"

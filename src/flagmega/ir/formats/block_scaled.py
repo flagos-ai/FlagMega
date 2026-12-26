@@ -276,7 +276,7 @@ def block_scaled_linear(value, weight, weight_scale_inv, *, block_n: int, block_
         raise EvaluationError("Block-scaled linear requires value rank >=2 and rank-2 weight/scale.")
     if weight_encoding == "NVFP4":
         from flagmega.ir.formats.nvfp4 import decode_operands
-        from flagmega.ir.ops.nn.quantized.pack_nvfp4_weight import NVFP4_GLOBAL_SCALE
+        from flagmega.ir.ops.tensors.transform_weight_storage import NVFP4_GLOBAL_SCALE
 
         decoded = decode_operands(weight, weight_scale_inv)
         return ((value.float() @ decoded.T) * NVFP4_GLOBAL_SCALE).to(output_dtype or value.dtype)

@@ -552,7 +552,7 @@ def _configure_weight_only_gemv(
 ):
     if encoding == "NVFP4":
         from flagmega.codegen.triton.programs.kernel_programs import nvfp4_gemv_schedule
-        from flagmega.ir.ops.nn.quantized.pack_nvfp4_weight import NVFP4_GLOBAL_SCALE
+        from flagmega.ir.ops.tensors.transform_weight_storage import NVFP4_GLOBAL_SCALE
 
         weight_abi = weight["abi"]
         if (not raw["parameters"].get("nvfp4_gemv") or raw["variant"] != "simt"

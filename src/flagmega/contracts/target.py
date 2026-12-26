@@ -6,32 +6,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol
 
-from flagmega.contracts.hardware_model import CostCalibration, HardwareModel
 from flagmega.contracts.pass_api import PipelinePassRegistryProtocol
 from flagmega.ir.core.model import IRModule, Node, SelectionPoint, canonical_attributes
 from flagmega.ir.schemas.decode_geometry import entry_token_dimension
 from flagmega.ir.schemas.pinned_readonly import PinnedReadonlyPlan
-from flagmega.ir.types import StorageLayout
 from flagmega.ir.types.chip_sharding import ChipShardingSignature
 from flagmega.ir.types.dim_expr import Dimension
 from flagmega.ir.types.distributed_type import Placement
-
-
-@runtime_checkable
-class TargetPlugin(Protocol):
-    """Target data and extension points consumed by the staged compiler."""
-
-    @property
-    def hardware(self) -> HardwareModel: ...
-    def supported_quant_encodings(self) -> frozenset[str]: ...
-    def preferred_weight_layout(self, encoding: str, op_kind: str, shape: tuple[int, ...]) -> StorageLayout: ...
-    def register_graph_rewrites(self, registry: Any) -> None: ...
-    def register_fusion_policies(self, registry: Any) -> None: ...
-    def register_schedule_rules(self, registry: Any) -> None: ...
-    def cost_calibration(self) -> CostCalibration: ...
-    def verify_ir(self, module: IRModule) -> None: ...
 
 
 class TargetCapability(Protocol):

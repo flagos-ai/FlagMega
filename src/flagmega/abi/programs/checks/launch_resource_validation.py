@@ -10,14 +10,11 @@ from flagmega.abi.package.runtime_binding import (
     runtime_dimension_arguments,
 )
 from flagmega.errors import ArtifactError
-from flagmega.io.legacy_launch_names import (
-    DSP_PLATFORM,
-)
 
 
 def verify_launch_resources(codegen, abi, *, backend):
     """Compare the manifest's root launch geometry and signature to the typed plan."""
-    from flagmega.abi.programs.validation import verify_runtime_binding
+    from flagmega.abi.programs.validation import _verify_cpp_root_threads, verify_runtime_binding
 
     launch = abi.package_plan["launch"]
     for key in ("grid", "num_warps"):
@@ -49,23 +46,6 @@ def verify_launch_resources(codegen, abi, *, backend):
         for size, level in zip(mesh.get("hierarchy", ()), mesh.get("hierarchy_levels", ""), strict=True)
     )
     _verify_root_signature(codegen, binding, device_context=device_context)
-
-
-def _verify_cpp_root_threads(codegen, abi):
-    from flagmega.abi.native.config import CppCodegenConfig
-
-    config = CppCodegenConfig.from_data(codegen["cpp_codegen_config"]) if "cpp_codegen_config" in codegen else None
-    planned = abi.package_plan["launch"]["num_warps"]
-    warp_size = abi.capability_snapshot.get("warp_size", codegen.get("warp_size"))
-    expected = config.block_threads if config and config.block_threads is not None else (
-        1024 if abi.target_platform == "iluvatar"
-        else warp_size if abi.target_platform == "cpu"
-        else 1 if abi.target_platform == DSP_PLATFORM
-        else max(planned * warp_size, 256) if abi.target_platform == "amd"
-        else planned * warp_size
-    )
-    if type(codegen.get("block_threads")) is not int or codegen["block_threads"] != expected:
-        raise ArtifactError("Executable block_threads differs from the typed TIR package plan.")
 
 
 def _verify_root_signature(codegen, binding, *, device_context):

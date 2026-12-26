@@ -24,12 +24,13 @@ from flagmega.abi.programs.routed_experts import (
     compact_grouped_streams,
     compact_register_limit,
 )
-from flagmega.errors import ArtifactError, CodegenError
-from flagmega.io.legacy_launch_names import (
+from flagmega.abi.programs.validation import (
+    _STRUCTURED_GPU_PLATFORM,
     LEGACY_PREFILL_ARCH,
     PAGED_FLASH,
     PREPARED_PREFILL,
 )
+from flagmega.errors import ArtifactError, CodegenError
 from flagmega.ir import ceil_div
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.schemas.shape_bucket import BINDING_KEY, SPECULATIVE_VERIFY_ROLE
@@ -194,7 +195,7 @@ def _verify_compact_grouped(raw, index, request, phase_count, parameters, *, ret
 
 
 def _is_pooled_qsa_indexer(request, selected, platform, module):
-    if platform != "nvidia" or len(request["calls"]) != 1:
+    if platform != _STRUCTURED_GPU_PLATFORM or len(request["calls"]) != 1:
         return False
     params = selected.get(request["calls"][0], {})
     if params.get("family") != "qsa_indexer":

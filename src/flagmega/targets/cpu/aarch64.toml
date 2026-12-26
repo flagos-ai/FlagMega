@@ -2,7 +2,7 @@
 target_name = "cpu-aarch64"
 vendor = "cpu"
 arch = "aarch64"
-execution_model = "simd_cpu"
+execution_model = "simd"
 default_backend = "cpp"
 supported_backends = ["cpp"]
 reference_device = "Raspberry Pi 5 Cortex-A76"

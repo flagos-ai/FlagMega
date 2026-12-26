@@ -226,7 +226,7 @@ class FttDistributionPolicy:
         from flagmega.ir.ops.nn.tensor import image_primitives
 
         registry.add(BroadcastCandidateProvider(image_primitives.OP_NAMES | nvfp4_op_names))
-        registry.add(BroadcastCandidateProvider(frozenset({"tensors.swap_nibbles", "tensors.unswizzle_block_scale"})))
+        registry.add(BroadcastCandidateProvider(frozenset({"tensors.transform_weight_storage"})))
         registry.add(BroadcastCandidateProvider(frozenset(ROUTED_STAGES)))
         registry.add(BroadcastCandidateProvider(frozenset({"nn.ple_gated_short_conv"})))
         registry.add(BroadcastCandidateProvider(frozenset({

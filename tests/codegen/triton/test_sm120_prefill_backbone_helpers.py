@@ -144,7 +144,7 @@ def _compare_fused_hc8_and_split_stores():
     from triton.language.extra import libdevice
     from triton.runtime.interpreter import TensorHandle
 
-    from flagmega.ir.ops.math.pack_int8_projection_weight import PackInt8ProjectionWeight
+    from flagmega.ir.ops.tensors.transform_weight_storage import TransformWeightStorage
 
     def rint(value):
         return tl.tensor(TensorHandle(np.rint(value.handle.data), tl.float32), value.type)
@@ -223,8 +223,8 @@ def _compare_fused_hc8_and_split_stores():
         weight = torch.randint(0, 256, (3, 8192), generator=rng, dtype=torch.uint8)
         weight_scale = torch.rand((3, 256), generator=rng).half()
         weight_scale[0] = 0
-        packed = PackInt8ProjectionWeight.materialize_numpy(
-            SimpleNamespace(attrs={}), (weight.numpy(), weight_scale.numpy()), SimpleNamespace(numpy=np),
+        packed = TransformWeightStorage.materialize_numpy(
+            SimpleNamespace(attrs={"transform": "int8_projection"}), (weight.numpy(), weight_scale.numpy()), SimpleNamespace(numpy=np),
         )
         unpack = render(folder, "unpack_weights",
                         "kernels/quantized/block_fp8/platforms/nvidia/sm120/hc8_mma.py.jinja",

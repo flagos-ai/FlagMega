@@ -74,7 +74,9 @@ class DistributedCandidateContext:
         if (
             getattr(self.split_candidate_provider, "keep_multi_token_rows_whole", False)
             and not is_weight
-            and self.source_call.op not in ("builtin.const", "builtin.param", "nn.pack_q4_0x8_weight")
+            and self.source_call.op not in ("builtin.const", "builtin.param")
+            and not (self.source_call.op == "tensors.transform_weight_storage"
+                     and self.source_call.attrs.get("transform") == "q4_0x8")
             and isinstance(tokens, int)
             and not isinstance(tokens, bool)
             and tokens > 1

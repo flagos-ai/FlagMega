@@ -381,7 +381,7 @@ def _make_planar_weights(source, layout, tile_n, occupied):
         codes = emit("tensors.permute", "transposed_codes", (codes,), axes=(0, 2, 3, 1))
         scales = emit("tensors.permute", "transposed_scales", (scales,), axes=(0, 2, 1, 3))
     if layout == _FP16_CODES:
-        codes = emit("tensors.encode_u8_as_f16", "f16_codes", (codes,))
+        codes = emit("tensors.transform_weight_storage", "f16_codes", (codes,), transform="u8_as_f16")
         codes = emit("tensors.bitcast", "f16_code_bytes", (codes,), dtype="uint8")
         code_bytes *= 2
     if layout in {"matrix", *_TILED}:

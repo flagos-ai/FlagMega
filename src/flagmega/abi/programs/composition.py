@@ -5,11 +5,6 @@
 from functools import cache
 
 from flagmega.abi.programs.contracts import vector_core_program_options
-from flagmega.io.legacy_launch_names import (
-    PERSISTENT_VECTOR_CORE,
-    VECTOR_CORE_COMPILE_OPTIONS,
-    VECTOR_CORE_PLATFORM,
-)
 from flagmega.ir import DistributedType, local_tensor_type
 
 _INDEPENDENT_VECTOR_CORE_KERNELS = {
@@ -76,7 +71,7 @@ def _vector_core_accesses(module, node, function):
             return None
         size += nbytes
     parameters = dispatch.resolved_parameters
-    if parameters.get(PERSISTENT_VECTOR_CORE) or VECTOR_CORE_COMPILE_OPTIONS in parameters:
+    if parameters.get("persistent_ascend") or "ascend_npu_options" in parameters:
         return None
     tasks = 1
     if (kernel.family, kernel.variant) == ("dense_matmul", "warp_gemv"):
@@ -84,7 +79,7 @@ def _vector_core_accesses(module, node, function):
         tasks, tail = divmod(result.shape[-1].fixed_value, parameters["tile_n"])
         if not tasks or tail:
             return None
-    options = vector_core_program_options(VECTOR_CORE_PLATFORM, ({"parameters": parameters},))
+    options = vector_core_program_options("ascend", ({"parameters": parameters},))
     return set().union(*reads), set().union(*writes), size, tasks, options
 
 def independent_vector_core_tasks(module, calls, function):

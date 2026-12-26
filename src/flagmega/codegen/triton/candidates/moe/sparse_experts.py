@@ -23,7 +23,6 @@ from flagmega.codegen.triton.renderers.moe.sparse_common import (
     corex_expert_task_recipe,
     corex_route_task_recipe,
 )
-from flagmega.contracts import legacy_decode
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, VectorType, local_shard_descriptor, local_tensor_type, logical_type
 from flagmega.ir.ops.core import get_definition
@@ -126,14 +125,12 @@ class SparseExpertsCandidateProvider:
 
 def _corex_expert_parameters(implementation, node, context):
     if node.op in COREX_ROUTE_OPS:
-        if (implementation.variant != "simt" or context.module.metadata.get("model_type") != legacy_decode.MODEL_TYPE
-                or not corex_g32_diagnostic(context)):
+        if implementation.variant != "simt" or not corex_g32_diagnostic(context):
             return None
         source, routing = (context.module.node_map[arg].type for arg in node.inputs)
         recipe = corex_route_task_recipe(node.op, node.attrs, source, routing, node.type)
         return {"task_mapping": recipe.to_data()} if recipe is not None else None
     if (node.op not in COREX_EXPERT_OPS or implementation.variant != "simt"
-            or context.module.metadata.get("model_type") != legacy_decode.MODEL_TYPE
             or not getattr(context.target, "single_cta_diagnostic", False)):
         return None
     activation, ids = (context.module.node_map[arg].type for arg in node.inputs[:2])

@@ -10,7 +10,6 @@ import re
 from flagmega.abi.memory.pool_abi import block_scope_stride, is_runtime_pool_space, memory_scope_count
 from flagmega.abi.package.dim_format import emit_dimension, emit_logical
 from flagmega.errors import CodegenError
-from flagmega.io.legacy_launch_names import WHOLE_HEAD_VARIANTS
 from flagmega.ir import IRModule
 from flagmega.ir.types.dim_expr import Dimension, iter_dim_vars
 from flagmega.ir.types.distributed_storage import DistributedBufferStorageKind
@@ -279,7 +278,6 @@ _GENERATED_CODE_NAMES = frozenset({
     "q6_k_dp4a_m8", "q6_k_q8_1_prepare_m8", "quantize_activated_m8", "route_compact_plan_m8",
     "gated_residual_inject", "iq4_swiglu_rows", "routed_down", "routed_down_v4",
     "routed_gate_up_v2", "routed_gate_up_v3", "routed_gate_up_v4",
-    *WHOLE_HEAD_VARIANTS,
 })
 # The same names are parameters of generated C++ functions, where a C++
 # keyword or alternative token is not a valid parameter name.
@@ -299,7 +297,10 @@ _RESERVED_ARGUMENT_PATTERN = re.compile(r"shard_coord[0-9]+|ftt_[a-z0-9_]*")
 
 
 def _reserved_argument_name(value: str) -> bool:
-    return value in _RESERVED_ARGUMENT_NAMES or _RESERVED_ARGUMENT_PATTERN.fullmatch(value) is not None
+    from flagmega.abi.package.runtime_binding import _WHOLE_HEAD_VARIANTS
+
+    return (value in _RESERVED_ARGUMENT_NAMES or value in _WHOLE_HEAD_VARIANTS
+            or _RESERVED_ARGUMENT_PATTERN.fullmatch(value) is not None)
 
 
 def _argument_stem(value: str) -> str:

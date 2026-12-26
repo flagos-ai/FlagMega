@@ -9,7 +9,6 @@ from flagmega.abi.package.vectorization import (
 )
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
 from flagmega.codegen.triton.renderers.matmul.dense import corex_packed_projection_tiles
-from flagmega.contracts import legacy_decode
 from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
     _supports_local_rows,
     _supports_reduction_order,
@@ -82,7 +81,6 @@ def _propose_packed(
             node.op == "ftt.packed_matmul"
             and implementation.variant == "packed_k_major_gemv"
             and packed_layout == "k_major_n8_k16"
-            and context.module.metadata.get("model_type") == legacy_decode.MODEL_TYPE
             and getattr(context.target, "single_cta_diagnostic", False)
             and not (node.attrs.get("fused_reduce") or node.attrs.get("post_ops"))
             and all(isinstance(context.module.node_map[arg].type, NoneType) for arg in node.inputs[2:])

@@ -12,8 +12,12 @@ from flagmega.ir.formats.block_scaled import block_scaled_linear
 from flagmega.ir.formats.nvfp4 import quantize_activation
 from flagmega.ir.formats.quantized import BLOCK_BYTES
 from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
-from flagmega.ir.ops.nn.quantized.pack_nvfp4_weight import NVFP4_BLOCK_K, NVFP4_GLOBAL_SCALE
-from flagmega.ir.ops.nn.quantized.pack_q6_k_weight import Q6_K_BYTES, Q6_K_ELEMENTS
+from flagmega.ir.ops.tensors.transform_weight_storage import (
+    NVFP4_BLOCK_K,
+    NVFP4_GLOBAL_SCALE,
+    Q6_K_BYTES,
+    Q6_K_ELEMENTS,
+)
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
@@ -46,12 +50,13 @@ def quantize_int8_blocks(values, scale_dtype, rounding):
 
 def evaluate_pack_int8_weight(cls, node, arguments, context):
     torch = context.torch
-    weight = cls.weight.read(arguments)
+    options = node.attrs.get("options", node.attrs)
+    weight = arguments[0]
     n, k = weight.shape
-    block = node.attrs["block_k"]
+    block = options["block_k"]
     groups = -(-k // block)
     codes = torch.empty((n, k), dtype=torch.uint8, device=weight.device)
-    scales = torch.empty((n, groups), dtype=getattr(torch, node.attrs.get("scale_dtype", "float32")),
+    scales = torch.empty((n, groups), dtype=getattr(torch, options.get("scale_dtype", "float32")),
                          device=weight.device)
     rows = max(1, (1 << 20) // (groups * block))
     for first in range(0, n, rows):
@@ -60,10 +65,10 @@ def evaluate_pack_int8_weight(cls, node, arguments, context):
         if k % block:
             source = torch.nn.functional.pad(source, (0, groups * block - k))
         values = source.reshape(last - first, groups, block)
-        quantized, scale = quantize_int8_blocks(values, scales.dtype, node.attrs.get("rounding", "default"))
+        quantized, scale = quantize_int8_blocks(values, scales.dtype, options.get("rounding", "default"))
         codes[first:last].copy_(quantized.view(torch.uint8).reshape(last - first, -1)[:, :k])
         scales[first:last].copy_(scale.squeeze(-1))
-    bit_planes = node.attrs.get("bit_planes")
+    bit_planes = options.get("bit_planes")
     if bit_planes == "dp4a_3_3_2":
         nb = k // 32
         u = codes.to(torch.int32).reshape(n, nb, 8, 4)
@@ -153,8 +158,9 @@ def _pack_min_error(weight, torch):
 
 def evaluate_pack_nvfp4_weight(cls, node, arguments, context):
     torch = context.torch
-    weight = cls.weight.read(arguments)
-    if node.attrs.get("scale_policy") == "mse":
+    options = node.attrs.get("options", node.attrs)
+    weight = arguments[0]
+    if options.get("scale_policy") == "mse":
         return _pack_min_error(weight, torch)
     n, k = weight.shape
     codes = torch.empty((n, k // 2), dtype=torch.uint8, device=weight.device)
@@ -184,7 +190,7 @@ def _least_squares_group_scales(values, torch):
 
 def evaluate_pack_q4_0x8_weight(cls, node, arguments, context):
     torch = context.torch
-    weight = cls.weight.read(arguments)
+    weight = arguments[0]
     packed = torch.empty_like(weight)
     rows, output = weight.reshape(-1, weight.shape[-1]), packed.reshape(-1, weight.shape[-1])
     step = max(1, (1 << 26) // weight.shape[-1])
@@ -200,7 +206,7 @@ def evaluate_pack_q4_0x8_weight(cls, node, arguments, context):
 
 def evaluate_pack_q6_k_weight(cls, node, arguments, context):
     torch = context.torch
-    weight = cls.weight.read(arguments)
+    weight = arguments[0]
     n, k = weight.shape
     groups = k // Q6_K_ELEMENTS
     packed = torch.empty((n, groups, Q6_K_BYTES), dtype=torch.uint8, device=weight.device)
@@ -306,8 +312,9 @@ def evaluate_partitioned_block_scaled_linear(cls, node, arguments, context):
 
 def evaluate_requantize_block_scaled_fp8(cls, node, arguments, context):
     torch = context.torch
-    weight, old_scale = (parameter.read(arguments) for parameter in cls.input_parameters)
-    bn, bk = int(node.attrs["block_n"]), int(node.attrs["block_k"])
+    options = node.attrs.get("options", node.attrs)
+    weight, old_scale = arguments
+    bn, bk = int(options["block_n"]), int(options["block_k"])
     n, k = weight.shape[-2:]
     ng, kg = (n + bn - 1) // bn, (k + bk - 1) // bk
     new_weight = torch.empty(weight.shape, dtype=weight.dtype, device=weight.device)
@@ -330,8 +337,8 @@ def evaluate_requantize_block_scaled_fp8(cls, node, arguments, context):
             wide = source[batch, begin:end].float() * expanded[:end - begin, :k]
             wide = torch.nn.functional.pad(wide, (0, kg * bk - k, 0, (last - first) * bn - (end - begin)))
             blocks = wide.reshape(last - first, bn, kg, bk)
-            amax = blocks.abs().amax(dim=(1, 3), keepdim=True).clamp_min(node.attrs["minimum_amax"])
-            if node.attrs.get("scale_division", "rn") == "reciprocal_multiply":
+            amax = blocks.abs().amax(dim=(1, 3), keepdim=True).clamp_min(options["minimum_amax"])
+            if options.get("scale_division", "rn") == "reciprocal_multiply":
                 linear_scale = amax * amax.new_tensor(1. / 448.)
             else:
                 # A device tensor divisor preserves true FP32 division.
@@ -352,15 +359,10 @@ def evaluate_swiglu_block_scaled_mat_mul(cls, node, arguments, context):
 
 
 HANDLERS = {
-    "nn.pack_int8_weight": evaluate_pack_int8_weight,
-    "nn.pack_nvfp4_weight": evaluate_pack_nvfp4_weight,
-    "nn.pack_q4_0x8_weight": evaluate_pack_q4_0x8_weight,
-    "nn.pack_q6_k_weight": evaluate_pack_q6_k_weight,
 
     "nn.gated_block_scaled_matmul": evaluate_gated_block_scaled_mat_mul,
     "nn.matmul_glu": evaluate_mat_mul_glu,
     "nn.packed_matmul_glu": evaluate_packed_mat_mul_glu,
     "nn.partitioned_block_scaled_linear": evaluate_partitioned_block_scaled_linear,
-    "nn.requantize_block_scaled_fp8": evaluate_requantize_block_scaled_fp8,
     "nn.swiglu_block_scaled_matmul": evaluate_swiglu_block_scaled_mat_mul,
 }

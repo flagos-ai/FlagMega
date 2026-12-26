@@ -4,7 +4,8 @@
 
 from __future__ import annotations
 
-from flagmega.contracts.target import Target, TargetPlugin
+from flagmega.contracts import TargetPlugin
+from flagmega.contracts.target import Target
 from flagmega.ir import IRModule, StorageLayout, verify_module
 from flagmega.targets.core.hardware_model import CostCalibration, HardwareModel, load_hardware_model
 

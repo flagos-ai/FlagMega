@@ -13,6 +13,7 @@ _BINDING = json.loads(files(__package__).joinpath("bindings.json").read_text(enc
 ARTIFACT_SHA256 = _BINDING["artifact_sha256"]
 DECODE_HASH = _BINDING["decode_semantic_hash"]
 PREFILL_HASH = _BINDING["prefill_semantic_hash"]
+NUMERICAL_CONTRACT = _BINDING["numerical_contract"]
 CALLS = MappingProxyType(_BINDING["calls"])
 
 BUILD_INPUTS_SCHEMA = "flagmega.mr100-mma-build-inputs/v1"

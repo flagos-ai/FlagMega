@@ -4,6 +4,7 @@
 
 from collections.abc import Mapping
 
+from flagmega.abi.native.config import CppCodegenConfig
 from flagmega.abi.package.call_abi import dynamic_grid_expressions
 from flagmega.abi.package.package_plan import plain_package_value, verify_program_mesh
 from flagmega.abi.programs.contracts import (
@@ -23,18 +24,37 @@ from flagmega.abi.programs.contracts import (
 from flagmega.abi.programs.dependencies import verify_program_dependencies
 from flagmega.abi.programs.shared_expert import shared_expert_launch_options
 from flagmega.errors import ArtifactError, CodegenError
-from flagmega.io.legacy_launch_names import (
-    CHUNKED_WY,
-    PAGED_FLASH,
-    PERSISTENT_VECTOR_CORE,
-    TOKEN_SCAN,
-    VECTOR_CORE_PLATFORM,
-    VECTOR_CORE_STAGE_COUNT,
-)
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.schemas.program_execution import CallInvocation, LoopInvocation, verify_program_execution
 from flagmega.ir.schemas.program_order import program_stream_indices
 from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
+
+# Wire tags for launches emitted by legacy providers.
+CHUNKED_WY = "sm120_chunked_wy"
+TOKEN_SCAN = "sm120_token_scan"
+PAGED_FLASH = "sm120_paged_flash"
+PREPARED_PREFILL = "sm120_prefill"
+PHASED_MMA = "sm120_mma"
+LEGACY_PREFILL_ARCH = "sm120"
+PERSISTENT_VECTOR_CORE = "persistent_ascend"
+VECTOR_CORE_PLATFORM = "ascend"
+VECTOR_CORE_STAGE_COUNT = "ascend_num_stages"
+_STRUCTURED_GPU_PLATFORM = "nvidia"
+
+
+def _verify_cpp_root_threads(codegen, abi):
+    config = CppCodegenConfig.from_data(codegen["cpp_codegen_config"]) if "cpp_codegen_config" in codegen else None
+    planned = abi.package_plan["launch"]["num_warps"]
+    warp_size = abi.capability_snapshot.get("warp_size", codegen.get("warp_size"))
+    expected = config.block_threads if config and config.block_threads is not None else (
+        1024 if abi.target_platform == "iluvatar"
+        else warp_size if abi.target_platform == "cpu"
+        else 1 if abi.target_platform == "hexagon"
+        else max(planned * warp_size, 256) if abi.target_platform == "amd"
+        else planned * warp_size
+    )
+    if type(codegen.get("block_threads")) is not int or codegen["block_threads"] != expected:
+        raise ArtifactError("Executable block_threads differs from the typed TIR package plan.")
 
 
 def verify_structured_schedule(module, execution, launches, *, message):

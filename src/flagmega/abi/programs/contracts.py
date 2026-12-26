@@ -8,10 +8,6 @@ from pathlib import PurePath
 
 from flagmega.abi.package.package_plan import plain_package_value
 from flagmega.errors import ArtifactError, CodegenError
-from flagmega.io.legacy_launch_names import (
-    VECTOR_CORE_PARAMETER_PREFIX,
-    VECTOR_CORE_PLATFORM,
-)
 from flagmega.ir.schemas.shape_bucket import BINDING_KEY, SPECULATIVE_VERIFY_ROLE
 from flagmega.ir.schemas.states.speculative_verify import MAX_SMALL_T
 
@@ -163,14 +159,14 @@ def verify_source_program_literals(codegen, raw, kernels):
 
 
 def vector_core_program_options(platform, calls):
-    if platform != VECTOR_CORE_PLATFORM:
+    if platform != "ascend":
         return {}
     options = {}
     for call in calls:
         parameters = call["parameters"]
         selected = vector_core_launch_options({
-            key: parameters[VECTOR_CORE_PARAMETER_PREFIX + key] for key in VECTOR_CORE_PROGRAM_OPTIONS
-            if VECTOR_CORE_PARAMETER_PREFIX + key in parameters
+            key: parameters["ascend_" + key] for key in VECTOR_CORE_PROGRAM_OPTIONS
+            if "ascend_" + key in parameters
         })
         for key, value in selected.items():
             if key in options and options[key] != value:

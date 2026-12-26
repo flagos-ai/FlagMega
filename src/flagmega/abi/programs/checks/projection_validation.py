@@ -23,13 +23,14 @@ from flagmega.abi.programs.prefill_projection import (
     q6_k_prefill_tile,
     q6_k_unpack_tasks,
 )
-from flagmega.errors import ArtifactError
-from flagmega.io.legacy_launch_names import (
+from flagmega.abi.programs.validation import (
+    _STRUCTURED_GPU_PLATFORM,
     CHUNKED_WY,
     PAGED_FLASH,
     PHASED_MMA,
     PREPARED_PREFILL,
 )
+from flagmega.errors import ArtifactError
 from flagmega.ir import ceil_div
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.schemas.states.speculative_verify import MAX_SMALL_T
@@ -39,7 +40,7 @@ from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def _is_prefill_cache_update(request, selected, platform):
-    if platform != "nvidia" or len(request["calls"]) != 1:
+    if platform != _STRUCTURED_GPU_PLATFORM or len(request["calls"]) != 1:
         return False
     params = selected.get(request["calls"][0], {})
     return (
@@ -49,7 +50,7 @@ def _is_prefill_cache_update(request, selected, platform):
 
 
 def _block_unpack_geometry(request, selected, platform):
-    if platform != "nvidia" or len(request["calls"]) != 1:
+    if platform != _STRUCTURED_GPU_PLATFORM or len(request["calls"]) != 1:
         return None
     params = selected.get(request["calls"][0], {})
     warps = {"prefill_mma": 8, PHASED_MMA: 8, "hc8_mma": 4}.get(params.get("variant"))
@@ -270,7 +271,7 @@ def _verify_hc8_pre_mix(
 
 
 def _wy_parameters(request, selected, platform):
-    if platform != "nvidia" or len(request["calls"]) != 1:
+    if platform != _STRUCTURED_GPU_PLATFORM or len(request["calls"]) != 1:
         return None
     params = selected.get(request["calls"][0], {})
     return params if params.get("variant") == CHUNKED_WY and params.get("wy_chunk_recipe") else None
@@ -350,7 +351,7 @@ def _verify_prefill_cache_update(raw, index, request, phase_count, module=None):
 
 
 def _is_paged_flash_union(request, selected, platform, module):
-    if platform != "nvidia" or len(request["calls"]) != 1:
+    if platform != _STRUCTURED_GPU_PLATFORM or len(request["calls"]) != 1:
         return False
     params = selected.get(request["calls"][0], {})
     if params.get("family") != "dsa_paged_attention" or params.get("variant") != PAGED_FLASH:

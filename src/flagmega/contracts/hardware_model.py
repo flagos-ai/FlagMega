@@ -108,7 +108,7 @@ class HardwareModel:
         object.__setattr__(self, "memory_hierarchy", tuple(self.memory_hierarchy))
         if self.default_backend not in self.supported_backends:
             raise ValueError("Hardware model has inconsistent backend support.")
-        if self.execution_model not in {"simt", "simd_cpu", "vliw_dsp", "npu_tile", "mcu"}:
+        if self.execution_model not in {"simt", "simd", "vliw_dsp", "npu_tile", "mcu"}:
             raise ValueError(f"Unknown execution model {self.execution_model!r}.")
         names = tuple(tier.name for tier in self.memory_hierarchy)
         if not names or len(names) != len(set(names)):

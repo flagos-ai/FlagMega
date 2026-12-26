@@ -12,6 +12,12 @@ from flagmega.ir import IRModule, verify_buffer_plan
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.types.dim_expr import Dimension, DimVar, dim, dim_variable_bounds, iter_dim_vars
 
+# Legacy runtime-binding operand orders remain part of the artifact wire format.
+_WHOLE_HEAD_VARIANTS = frozenset({
+    "whole_head_sm90_core_v4", "whole_head_sm90_norm_v4", "whole_head_sm90_prep_v4",
+    "whole_head_sm90_core_v5", "whole_head_sm90_norm_v5", "whole_head_sm90_prep_v5", "whole_head_sm90_state_load_v5",
+})
+
 FUNCTION_RUNTIME_BINDING_SCHEMA = "flagmega.function-runtime-binding/v1"
 DEVICE_CONTEXT_ABI = "runtime-handles/v2"
 DEVICE_CONTEXT_HANDLES = ("device_mem_ptr", "device_comm_ptr")

@@ -285,7 +285,6 @@ def evaluate_signed_root_sigmoid(cls, node, arguments, context):
 HANDLERS = {
     "math.add": evaluate_add,
     "math.block_scaled_matmul": evaluate_block_scaled_mat_mul,
-    "math.pack_int8_projection_weight": evaluate_pack_int8_projection_weight,
     "math.div": evaluate_div,
     "math.exp": evaluate_exp,
     "math.matmul": evaluate_mat_mul,

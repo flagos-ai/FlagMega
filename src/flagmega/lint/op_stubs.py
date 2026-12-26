@@ -8,7 +8,6 @@ import inspect
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from flagmega.dialects import BUILTIN_DIALECTS
 from flagmega.ir.core.model import Node
 from flagmega.ir.functional import F as Constructors
 from flagmega.ir.ops.core import definitions
@@ -82,77 +81,24 @@ def write_method(lines: list[str], name: str, function: Callable) -> None:
     lines.append(stub_signature(name, function))
 
 
-def _methods(facade: type, namespace: str) -> dict[str, list[str]]:
-    groups: dict[str, list[str]] = {"core": [], "dialect": []}
-    owner = getattr(facade, namespace)
-    for name, member in sorted(vars(owner).items()):
-        if name.startswith("_") or not isinstance(member, staticmethod):
-            continue
-        definition = getattr(member.__func__, "__flagmega_op_definition__", None)
-        if definition is not None and not _built_in(definition):
-            continue
-        group = "dialect" if definition and definition.__module__.startswith("flagmega.dialects.") else "core"
-        lines: list[str] = []
-        write_method(lines, name, member.__func__)
-        groups[group].append("\n".join(lines))
-    return groups
-
-
-def _partition_methods(methods: list[str]) -> Iterator[list[str]]:
-    """Keep each generated class under the source file size limit."""
-    rows: list[str] = []
-    length = 0
-    for method in methods:
-        size = method.count("\n") + 1
-        if length + size > 460:
-            yield rows
-            rows, length = [], 0
-        rows.append(method)
-        length += size
-    if rows:
-        yield rows
-
-
-def _render_stubs(package: str, facade: type, namespaces: list[str], imports: str) -> Iterator[tuple[Path, bytes]]:
-    header = HEADER.strip() + "\n" + imports.rstrip() + "\n"
-    dialect_packages = {dialect.name: dialect.ops_module.removeprefix("flagmega.") for dialect in BUILTIN_DIALECTS}
-    root_imports: list[str] = []
-    root_classes: list[str] = []
-    root_fields: list[str] = []
-    dialect_imports: list[str] = []
-    dialect_classes: list[str] = []
-    dialect_fields: list[str] = []
+def render(facade: type, namespaces: list[str], imports: str) -> bytes:
+    lines = [HEADER.strip(), imports.rstrip()]
     for namespace in namespaces:
-        parents: list[str] = []
-        groups = _methods(facade, namespace)
-        dialect_only = not groups["core"]
-        namespace_imports = dialect_imports if dialect_only else root_imports
-        namespace_classes = dialect_classes if dialect_only else root_classes
-        namespace_fields = dialect_fields if dialect_only else root_fields
-        for group, methods in groups.items():
-            for index, subset in enumerate(_partition_methods(methods), 1):
-                owner_package = package if group == "core" else dialect_packages.get(namespace, "dialects")
-                stem = f"_{package}_ops_{namespace}_{index}"
-                name = f"_{namespace}_{group}_{index}"
-                code = "\n".join((header, "", f"class {name}:", *subset, ""))
-                relative = Path(*owner_package.split(".")) / (stem + ".pyi")
-                yield SOURCE_DIRECTORY / relative, code.encode()
-                namespace_imports.append(f"from flagmega.{owner_package}.{stem} import {name}")
-                parents.append(name)
-        base = "(" + ", ".join(parents) + ")" if parents else ""
-        namespace_classes.append(f"class _{namespace}{base}: ...")
-        namespace_fields.append(f"    {namespace}: type[_{namespace}]")
-    dialect_module = f"_{package}_ops_namespaces"
-    dialect_lines = [
-        *sorted(dialect_imports), "", *dialect_classes, "", "", "class DialectNamespaces:", *dialect_fields, "",
-    ]
-    yield SOURCE_DIRECTORY / "dialects" / (dialect_module + ".pyi"), "\n".join(dialect_lines).encode()
-    root_imports.append(f"from flagmega.dialects.{dialect_module} import DialectNamespaces")
-    lines = [header, *sorted(root_imports), "", *root_classes, "", "", "class F(DialectNamespaces):", *root_fields]
+        lines.extend(("", "", f"class _{namespace}:"))
+        owner = getattr(facade, namespace)
+        for name, member in sorted(vars(owner).items()):
+            if name.startswith("_") or not isinstance(member, staticmethod):
+                continue
+            definition = getattr(member.__func__, "__flagmega_op_definition__", None)
+            if definition is None or _built_in(definition):
+                write_method(lines, name, member.__func__)
+    lines.extend(("", "", "class F:"))
+    for namespace in namespaces:
+        lines.append(f"    {namespace}: type[_{namespace}]")
     if facade is Constructors:
         lines.append("")
         write_method(lines, "with_ops", facade.with_ops)
-    yield SOURCE_DIRECTORY / package / "functional.pyi", ("\n".join(lines) + "\n").encode()
+    return ("\n".join(lines) + "\n").encode()
 
 
 def _built_in(definition: type) -> bool:
@@ -169,4 +115,4 @@ def expected_stubs() -> Iterator[tuple[Path, bytes]]:
     for package, facade, imports in (
         ("ir", Constructors, CONSTRUCTOR_IMPORTS), ("pattern_match", Patterns, PATTERN_IMPORTS),
     ):
-        yield from _render_stubs(package, facade, namespaces, imports)
+        yield SOURCE_DIRECTORY / package / "functional.pyi", render(facade, namespaces, imports)

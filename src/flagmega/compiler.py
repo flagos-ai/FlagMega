@@ -9,7 +9,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from flagmega.contracts import legacy_decode
 from flagmega.diagnostics import DiagnosticSession, DumpFlags, StageReport
 from flagmega.errors import IRVerificationError, ReviewRequired, StageError
 from flagmega.hosting import CompilerHost, default_compiler_host
@@ -247,7 +246,7 @@ class Compiler:
             and (
                 (self.options.target == "nvidia-sm120" and module.metadata.get("fp32_residual_fusions") is True)
                 or (self.options.target in ("iluvatar-bi-v150", "iluvatar-mr100")
-                    and module.metadata.get("numerical_contract") == legacy_decode.REFERENCE)
+                    and module.metadata.get("numerical_contract") == "qwen4-gguf-w4a16-g32")
             )
             and any(spec.id == "prefill" and not spec.is_static_point for spec in specs)
         )

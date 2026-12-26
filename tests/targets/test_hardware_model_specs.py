@@ -8,12 +8,12 @@ import pytest
 
 import flagmega.targets
 from flagmega import ir
-from flagmega.contracts.target import TargetPlugin
+from flagmega.contracts import TargetPlugin
 from flagmega.targets import get_target, target_names
 from flagmega.targets.core.hardware_model import ComputeUnitSpec, HardwareModel, MemoryTierSpec, load_hardware_model
 from flagmega.targets.core.plugin import BaseTargetPlugin
 
-_SPEC_ROOT = Path(flagmega.targets.__file__).parent / "specs"
+_SPEC_ROOT = Path(flagmega.targets.__file__).parent
 _SPEC_FILES = sorted(_SPEC_ROOT.glob("*/*.toml"))
 
 
@@ -76,3 +76,14 @@ def test_hardware_model_rejects_invalid_quantities():
     with pytest.raises(KeyError, match="missing"):
         model.memory_tier("missing")
     assert model.peak_tflops_for(ir.DType.BFLOAT16) == model.peak_tflops_for("bf16") > 0
+
+
+def test_sm120_gqa_compiler_and_runtime_launch_defaults_agree():
+    from flagmega.codegen.triton.layout.platforms.nvidia.sm120 import gqa_decode_config
+    from flagmega.runtime.backends.triton.kernels.nvidia import sm120
+
+    assert sm120.DEFAULT_DECODE_PARAMETERS == gqa_decode_config.DEFAULT_DECODE_PARAMETERS
+    assert sm120.MULTIROW_CONFIGS == gqa_decode_config.MULTIROW_CONFIGS
+    for rows in range(1, 8):
+        for geometry in ((24, 4, 256, 256), (8, 2, 128, 32)):
+            assert sm120.multirow_config(rows, *geometry) == gqa_decode_config.multirow_config(rows, *geometry)

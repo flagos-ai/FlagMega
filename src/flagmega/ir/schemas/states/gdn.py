@@ -8,13 +8,13 @@ from dataclasses import dataclass
 from enum import Enum
 
 from flagmega.errors import IRSchemaError
-from flagmega.io.legacy_state_names import DELTA_STATE_KIND as GDN_STATE_REF_KIND
 from flagmega.ir.core.model import RefType, TensorType, tensor_type
 from flagmega.ir.schemas.states.ragged import batch_axis, field_shape, slot_metadata
 from flagmega.ir.schemas.states.speculative_verify import GDN_TRACE_LAYOUT, split_verify_trace
 from flagmega.ir.types import DType, VectorType
 from flagmega.ir.types.dim_expr import Dimension
 
+GDN_STATE_REF_KIND = "qwen3_5_gated_delta_net_state"
 GDN_UPDATES_REF = "gated_delta_net_updates"
 
 

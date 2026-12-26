@@ -89,6 +89,8 @@ def findings(root, *rules, **options):
      FTT_ARCH + "hexagon/host_api.h", ""),
     (PURITY, "abi/memory/probe.py", 'variant = "sm120"\nfrom foo import qwen',
      "abi/memory/layout.py", 'variant = "linear"\n# qwen and sm120'),
+    (PURITY, "io/wire_names.py", 'tag = "sm120_qwen4"\n',
+     "io/wire_format.py", 'def load_tensor(key, *, device="cpu"): pass'),
     (PURITY, "passes/probe.py", 'def choose():\n    return "Qwen4"\n',
      "targets/vendor/probe.py", 'variant = "Qwen4"'),
     (PURITY, "ir/g32_decode.py", "", "ir/layout.py", 'name = "common"'),
