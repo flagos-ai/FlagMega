@@ -131,7 +131,7 @@ def test_publish_cpp_rejects_tampered_payload(tmp_path, cpp_artifact, section_na
     payload.write_bytes(tampered)
     if section_name == "codegen.library":
         # Keep the generic artifact hashes consistent so the backend must reject the runner.
-        from flagmega.abi.native.cpu_policy import codegen_content_sha256
+        from flagmega.abi.native.host_worker_policy import codegen_content_sha256
 
         section["sha256"] = hashlib.sha256(tampered).hexdigest()
         document["codegen"]["library_sha256"] = section["sha256"]

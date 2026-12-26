@@ -290,7 +290,7 @@ class PipelineCallEvents:
             ) from error
         actual_by_formal = context.actual_by_formal
         if "census_layer_actual" in encoded:
-            from .trace_config import CENSUS_LAYER_ARGUMENT
+            from flagmega.codegen.triton.programs.trace_config import CENSUS_LAYER_ARGUMENT
             actual_by_formal = {**actual_by_formal, CENSUS_LAYER_ARGUMENT:
                                _substitute(str(encoded["census_layer_actual"]), actual_by_formal)}
         event = self.kernel_event_factory(
