@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from math import prod
 
-from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_storage_pointer
 from flagmega.codegen.triton.renderers.common import (
     _active_prefix_size,
     _bounded_vector_tile,
@@ -18,7 +17,6 @@ from flagmega.codegen.triton.renderers.common import (
     _static_shape,
     _triton_dtype,
 )
-from flagmega.codegen.triton.renderers.distributed.boxing import _partial_group_owner_expression_for_axes
 from flagmega.codegen.triton.renderers.matmul.dense_descriptors import (
     _dense_weight_descriptors as _dense_weight_descriptors,
 )
@@ -53,16 +51,10 @@ from flagmega.codegen.triton.renderers.matmul.platforms.iluvatar.bi_v150.dense i
     _COREX_ROUTER_TILES as _COREX_ROUTER_TILES,
 )
 from flagmega.codegen.triton.renderers.matmul.platforms.iluvatar.bi_v150.dense import (
-    _configure_corex_packed_launch as _configure_corex_packed_launch,
-)
-from flagmega.codegen.triton.renderers.matmul.platforms.iluvatar.bi_v150.dense import (
     _configure_corex_router_launch as _configure_corex_router_launch,
 )
 from flagmega.codegen.triton.renderers.matmul.platforms.iluvatar.bi_v150.dense import (
     _corex_prefill_gemv_bm as _corex_prefill_gemv_bm,
-)
-from flagmega.codegen.triton.renderers.matmul.platforms.iluvatar.bi_v150.dense import (
-    corex_packed_projection_tiles as corex_packed_projection_tiles,
 )
 from flagmega.codegen.triton.renderers.matmul.platforms.iluvatar.bi_v150.dense import (
     corex_router_recipe as corex_router_recipe,
@@ -84,23 +76,6 @@ def _dense_matmul_core(raw) -> dict[str, object]:
         return _split_wmma_call(raw)
     from flagmega.codegen.triton.layout.fusion import producer_post_program
 
-    # A split carry is a different mathematical order, never an implementation
-    # choice for relaxed or complete-K MMA semantics (including direct TIR).
-    split_order = "split_k4_k32_mma_k16_pairtree"
-    split_mode = raw.get("parameters", {}).get("accumulation_mode") == "split_k4_mma"
-    if (
-        split_mode
-        or raw.get("semantic_attrs", {}).get("reduction_order") == split_order
-        or raw.get("facts", {}).get("split_k4_ordered_mma_accumulation") is True
-    ) and (
-        not split_mode
-        or raw.get("semantic_attrs", {}).get("reduction_order") != split_order
-        or raw.get("variant") != "packed_tensor_descriptor_smem_pipeline_gemv"
-        or raw.get("semantic_op") != "ftt.packed_matmul"
-        or raw.get("facts", {}).get("split_k4_ordered_mma_accumulation") is not True
-        or raw.get("facts", {}).get("ordered_mma_accumulation", False)
-    ):
-        raise CodegenError("Split-K4 descriptor MMA requires its exact semantic order, variant, and unique fact.")
     variant = str(raw["variant"])
     if variant == "split_n_gemv":
         return _split_n_gemv_call(raw)
@@ -114,10 +89,9 @@ def _dense_matmul_core(raw) -> dict[str, object]:
         raise CodegenError(f"DenseMatMul variant {variant!r} has no BF16 projection widening epilogue.")
     if str(raw["variant"]) == "mma":
         return _dense_matmul_mma_call(raw)
-    greedy_epilogue = raw["parameters"].get("epilogue") == "cast_logits_argmax"
     source = _buffer(raw, "inputs", "lhs")
     weight = _buffer_from_formals(raw, "inputs", ("rhs", "weight"))
-    result = _buffer(raw, "outputs", "result_0" if greedy_epilogue else "result")
+    result = _buffer(raw, "outputs", "result")
     source_abi = source["abi"]
     weight_abi = weight["abi"]
     result_abi = result["abi"]
@@ -267,79 +241,9 @@ def _dense_matmul_core(raw) -> dict[str, object]:
         and (global_k, global_n) in _COREX_BF16_DOT_SHAPES
         and source_domain["capacity"] == global_k and result_domain["capacity"] >= 64
         and all(abi["scalar_dtype"] == "bfloat16" for abi in (source_abi, weight_abi, result_abi))
-        and not (greedy_epilogue or result.get("fusion_post_lines") or descriptor_requests)
+        and not (result.get("fusion_post_lines") or descriptor_requests)
     ):
         result["corex_prefill_bf16"] = True
-    if (raw.get("platform") == "iluvatar" and variant == "packed_k_major_gemv"
-            and "task_mapping" in raw["parameters"]):
-        _configure_corex_packed_launch(raw, result, source_abi, weight_abi, result_abi)
     if variant == "gemv" and "task_mapping" in raw["parameters"]:
         _configure_corex_router_launch(raw, result, source_abi, weight_abi, result_abi)
-    if greedy_epilogue:
-        _configure_projection_argmax(raw, result, source_abi, result_abi)
     return result
-
-
-def _configure_projection_argmax(raw, call, source_abi, logits_abi):
-    if (
-        raw["variant"] != "packed_tensor_descriptor_smem_pipeline_gemv"
-        or call.get("lhs_stage_extent") != call["local_k_capacity"]
-        or call["local_m_capacity"] != 1
-        or logits_abi["scalar_dtype"] != "float32"
-    ):
-        raise CodegenError("Packed projection argmax requires FP32 logits and one fully staged BF16 row.")
-    attrs = raw["semantic_attrs"]
-    token = _buffer(raw, "outputs", "result_1")
-    partial_max = _buffer(raw, "workspaces", "partial_max")
-    partial_index = _buffer(raw, "workspaces", "partial_index")
-    scratch_shape = _static_shape(partial_max["abi"], "logical_shape")
-    owners = scratch_shape[-1]
-    if (
-        scratch_shape != (1, owners)
-        or _static_shape(partial_index["abi"], "logical_shape") != scratch_shape
-        or owners != logits_abi["placement_owner_count"]
-        or token["abi"]["scalar_dtype"] != "int32"
-        or _static_shape(token["abi"], "logical_shape") != (1,)
-    ):
-        raise CodegenError("Packed projection argmax requires one maximum and index per mesh owner.")
-    call["greedy_epilogue"] = {
-        "round_logits": attrs["round_logits"],
-        "owners": owners,
-        "partial_max": _pointer(partial_max),
-        "partial_index": _pointer(partial_index),
-        "token": _pointer(token),
-        "token_offset": emit_local_scalar_offset(token["abi"], ("0",)),
-    }
-
-    norm = attrs["norm"]
-    if not norm:
-        return
-    extent = call["lhs_stage_extent"]
-    domain = _scalar_last_axis_domain(source_abi, "norm_k", owner="Packed projection RMS input")
-    stage = {**norm, "source_offset": domain["offset"], "extent": extent}
-    for role in ("scale", "bias") if norm.get("has_bias") else ("scale",):
-        binding = _buffer(raw, "inputs", role)
-        affine = _scalar_last_axis_domain(binding["abi"], "norm_k", owner=f"Packed projection RMS {role}")
-        if affine["capacity"] != extent:
-            raise CodegenError(f"Packed projection RMS {role} must cover the staged row.")
-        stage[role] = _pointer(binding)
-        stage[f"{role}_offset"] = affine["offset"]
-    if norm["kind"] == "partial":
-        partial = _buffer(raw, "inputs", "partial_stats")
-        abi = partial["abi"]
-        if (
-            abi["scalar_dtype"] != "float32"
-            or abi["storage_kind"] != "compact_per_owner"
-            or abi["placement_owner_count"] != owners
-            or _static_shape(abi, "local_capacity_shape") != (1, 1, 1)
-        ):
-            raise CodegenError("Packed projection RMS requires one compact FP32 statistic per mesh owner.")
-        axes = tuple(abi["distributed_type"]["partial"]["axes"])
-        stage.update(
-            partial_stats=emit_storage_pointer(abi, str(partial["runtime_argument"])),
-            partial_owner=_partial_group_owner_expression_for_axes(abi, axes, "norm_owner"),
-            partial_offset=emit_local_scalar_offset(abi, ("0", "0", "0")),
-            partial_stride=abi["component_stride_scalar_elements"],
-            owners=owners,
-        )
-    call["projection_norm_stage"] = stage

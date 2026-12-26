@@ -4,17 +4,16 @@
 
 from math import prod
 
-from flagmega.codegen.triton.families.static_tensor import FAMILIES, NVFP4_FAMILIES, _result_shapes, conv_tile
+from flagmega.codegen.triton.families.static_tensor import FAMILIES, _result_shapes, conv_tile
 from flagmega.ir import TupleType
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
 class StaticTensorCandidateProvider:
-    op_names = frozenset("nn." + name for name in (*FAMILIES, *NVFP4_FAMILIES))
+    op_names = frozenset("nn." + name for name in FAMILIES)
 
     def propose(self, node, context):
         from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
-        from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection import candidate_parameters
 
         family = node.op.removeprefix("nn.")
         out = _result_shapes(node.type)[0]
@@ -45,12 +44,6 @@ class StaticTensorCandidateProvider:
                 }
                 if long_seq and not short and out[-1] == 128 and not node.attrs.get("causal"):
                     parameters.update(block_n=64, hoist_acc_scale=True)
-            elif item.facts.get("sm120_projection"):
-                if context.codegen_backend not in (None, "triton"):
-                    continue
-                parameters = candidate_parameters(family, node, context.module)
-                if parameters is None:
-                    continue
             elif item.variant == "sm120_implicit_gemm":
                 if node.attrs.get("weight_layout") != "hwio":
                     continue
@@ -70,8 +63,5 @@ class StaticTensorCandidateProvider:
             options.append(context.configure_implementation(item, semantic_parameters=parameters))
         if options:
             candidates = tuple(options)
-            default = next((candidate.id for candidate in candidates if candidate.facts.get("sm120_projection")),
-                           None)
-            if default is None:
-                default = context.choose_default(family, candidates, portable_fallback=f"tir.{family}.local")
+            default = context.choose_default(family, candidates, portable_fallback=f"tir.{family}.local")
             return TritonCandidateProposal(candidates, default)

@@ -159,40 +159,6 @@ def test_materialized_kernel_python_checkpoint_round_trips(tmp_path):
         result, result.node_map["first"]))
 
 
-def test_tuple_result_alias_contract_uses_named_kernel_abi():
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
-    matrix = fm.tensor_type("bfloat16", (1, 16))
-    stats = fm.tensor_type("float32", (1, 1, 1))
-    lhs = builder.var("lhs", matrix, id="lhs")
-    rhs = builder.var("rhs", matrix, id="rhs")
-    addend = builder.var("addend", matrix, id="addend")
-    result_type = fm.TupleType((matrix, stats))
-    result = builder.call(
-        "tir.kernel",
-        (lhs, rhs, addend),
-        result_type,
-        id="result",
-        attrs={
-            "semantic_op": "ftt.matmul_norm_stats",
-            "semantic_candidate": "semantic.ftt.matmul_norm_stats",
-            "semantic_parameters": {},
-            "semantic_facts": {},
-            "semantic_attrs": {
-                "transpose_a": False,
-                "transpose_b": False,
-                "axis": 1,
-                "use_mean": False,
-            },
-        },
-    )
-    builder.function("main", (lhs, rhs, addend), (result, ))
-
-    lowered = materialize_kernel_prim_functions(builder.build(entry="main"))
-    dispatch = fm.kernel_dispatch_for_call(lowered, lowered.node_map["result"])
-
-    assert dispatch.inplace_alias_candidates == (fm.InplaceAliasCandidate(output="result_0", input="addend"), )
-
-
 def test_read_write_parameter_becomes_explicit_inout_abi():
     builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))

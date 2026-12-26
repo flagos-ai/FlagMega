@@ -98,8 +98,3 @@ class Ascend910Target(ConfiguredTarget):
         from flagmega.passes.tir.lowering.canonicalize_weights import canonicalize_planar_weights
 
         return canonicalize_planar_weights(module, include_routed=not final)
-
-    def fuse_target_distributed_ops(self, module):
-        from flagmega.targets.nvidia.sm120.passes.fuse_norm_q8 import fuse_sm120_norm_q8
-
-        return fuse_sm120_norm_q8(super().fuse_target_distributed_ops(module))

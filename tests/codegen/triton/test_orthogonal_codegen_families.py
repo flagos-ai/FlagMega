@@ -56,16 +56,6 @@ def test_routed_bank_geometry():
     assert bank.stage_bytes >= 4 * bank.expert_bytes
 
 
-def test_routed_hidden_q8_shape():
-    from types import SimpleNamespace
-    from flagmega.ir import tensor_type
-    from flagmega.ir.ops.nn.moe.routed_experts import RoutedExpertsHiddenQ8
-
-    assert RoutedExpertsHiddenQ8.infer_type(
-        (SimpleNamespace(type=tensor_type("float32", (1, 2048))),), {}
-    ) == tensor_type("uint8", (1, 64, 36))
-
-
 def test_nvfp4_routed_stages_share_one_buffer_owner_on_sm120():
     from flagmega import ir
     from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout

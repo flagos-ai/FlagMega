@@ -8,7 +8,6 @@ from math import prod
 import pytest
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir.fusion.fuse_partial_rms_packed_dense_matmul_glu import fuse_partial_rms_packed_dense_matmul_glu
 
 
 def graph(*, extra=None, norm_attrs=None, vector=True, raw_dtype='float32', statistics_axes=(0, 1)):
@@ -54,37 +53,6 @@ def graph(*, extra=None, norm_attrs=None, vector=True, raw_dtype='float32', stat
     return replace(module, metadata={'auto_distribution': {'placement': p.to_data()}})
 
 
-@pytest.mark.parametrize('vector', (False, True))
-def test_local_stats_retained_with_explicit_partial_and_raw_late_reader(vector, tmp_path):
-    before = graph(extra='raw', vector=vector)
-    after = fuse_partial_rms_packed_dense_matmul_glu(before, partial_group_size=32)
-    assert after.node_map['stats'] == before.node_map['stats']
-    assert after.node_map['raw'] == before.node_map['raw']
-    assert after.function_map['main'].outputs[-1] == 'raw'
-    fused = after.node_map['glu']
-    assert fused.op == 'ftt.partial_rms_packed_dense_matmul_glu'
-    assert len(fused.inputs) == 6 and fused.inputs[-1] == 'stats'
-    assert {'materialized', 'norm', 'broad', 'scalar'}.isdisjoint(after.node_map)
-    assert after.node_map['stats'].type.partial.axes == (0, 1)
-    assert fm.load_module(fm.emit_module(after, tmp_path / 'partial.py')).semantic_hash == after.semantic_hash
-
-
-@pytest.mark.parametrize('extra', ('stats', 'materialized', 'norm', 'scalar'))
-def test_shared_intermediate_is_not_silently_absorbed(extra):
-    before = graph(extra=extra)
-    assert fuse_partial_rms_packed_dense_matmul_glu(before, partial_group_size=32) is before
-
-
-def test_late_placement_rejected():
-    before = graph()
-    late = replace(
-        before, nodes=tuple(
-            replace(n, metadata={'bufferization.memory_space': 'block_local_data'}) if n.id == 'raw' else n
-            for n in before.nodes))
-    with pytest.raises(IRVerificationError, match='late memory placement'):
-        fuse_partial_rms_packed_dense_matmul_glu(late, partial_group_size=32)
-
-
 def explicit_target():
     from flagmega.targets import NvidiaSm90Target
     model = NvidiaSm90Target().triton_implementation_model
@@ -103,69 +71,12 @@ def explicit_target():
         }, name='explicit-partial-rms-test'))
 
 
-@pytest.fixture(scope='module')
-def compiled_partial():
-    from flagmega.compiler import Compiler
-    compiler = compiler_for_target(explicit_target())
-    return compiler.compile(fuse_partial_rms_packed_dense_matmul_glu(graph(extra='raw'), partial_group_size=32)).module
-
-
-def test_normal_planner_has_real_raw_and_partial_chip_backing(compiled_partial):
-    from flagmega.codegen.triton import describe_tir_package
-    plan = fm.verify_buffer_plan(compiled_partial)
-    raw, stats = (plan.buffer_map[name] for name in ('raw', 'stats'))
-    for buffer in (raw, stats):
-        assert plan.memory_space_map[buffer.mem_span.buffer.memory_space].sharing_scope.value == 'chip'
-    assert raw.mem_span.nbytes == 8192
-    assert raw.distributed_storage_kind.value == 'canonical_global'
-    assert stats.mem_span.nbytes == 4  # One logical owner, not the whole allocation.
-    assert plan.physical_buffer_map[stats.physical_id].size.fixed_value == 512
-    assert stats.distributed_storage_kind.value == 'compact_per_owner'
-    assert not stats.mem_span.may_alias(raw.mem_span)
-    package = describe_tir_package(compiled_partial)
-    call, = [c for c in package['render_calls'] if c['family'] == 'dense_matmul_glu']
-    norm = call['norm_stage']
-    assert norm['schema'] == 'flagmega.rms-glu-stage/v2'
-    assert norm['partial_owner_count'] == 128
-    assert 'dense_glu_norm_partial_lane' in norm['partial_stats_offset']
-    assert tuple(call['pipeline_contract']['channels'][0]['source_argument_indices']) == (3, 4)
-
-
-@pytest.mark.parametrize('field,value', [('memory_sharing_scope', 'block'), ('owner_count', 1),
-                                         ('component_stride_scalar_elements', 0), ('storage_kind', 'canonical_global'),
-                                         ('scalar_dtype', 'bfloat16'), ('pool_scope_local', True)])
-def test_encoder_rejects_invalid_partial_backing(compiled_partial, field, value):
-    from copy import deepcopy
-    from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
-    from flagmega.codegen.triton.kernel_call_renderers import _dense_matmul_glu_call
-    from flagmega.errors import CodegenError
-    binding = describe_function_runtime_binding(compiled_partial)
-    raw = deepcopy(next(c for c in binding['call_abi']['kernel_calls'] if c['family'] == 'dense_matmul_glu'))
-    raw['inputs'][5]['buffers'][0]['abi'][field] = value
-    with pytest.raises(CodegenError, match='partial statistics'):
-        _dense_matmul_glu_call(raw)
-
-
 def test_partial_variant_not_offered_to_three_input_glu():
     from flagmega.compiler import Compiler
     compiler = compiler_for_target(explicit_target())
     proposed = compiler.compile(graph(extra='norm'), stop_after='fuse-regions').module
     point = next(p for p in proposed.selection_points if p.owner == 'glu')
     assert 'tir.dense_matmul_glu.test_explicit_partial_rms' not in {c.id for c in point.candidates}
-
-
-def test_sm90_fuses_bf16_rms_with_rounding_before_scale():
-    from flagmega.compiler import Compiler
-    from flagmega.targets import NvidiaSm90Target
-
-    compiler = compiler_for_target(NvidiaSm90Target())
-    source = graph(raw_dtype='bfloat16', norm_attrs={'round_before_scale': True})
-    fused = compiler.compile(source, stop_after='fuse-regions').module
-    glu = fused.node_map['glu']
-    assert glu.op == 'ftt.partial_rms_packed_dense_matmul_glu'
-    assert glu.attrs['round_before_scale'] is True
-    assert fused.node_map[glu.inputs[0]].type.tensor.dtype == fm.DType.BFLOAT16
-    assert glu.inputs[-1] == 'stats'
 
 
 def test_partial_rms_gathers_only_the_normalized_axes():

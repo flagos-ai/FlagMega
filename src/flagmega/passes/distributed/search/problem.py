@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 
 from flagmega.ir import IRModule, IRType, Placement
-from flagmega.passes.distributed.cost.fusion_cost import CandidateFusion, candidate_fusions
+from flagmega.passes.distributed.cost.fusion_cost import CandidateFusion
 from flagmega.passes.distributed.cost.operation_cost import DistributedOperationCostModel
 from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
 from flagmega.passes.distributed.materialize.call_boundaries import call_output_boundary_id
@@ -90,7 +90,7 @@ class SearchGraph:
 
     @cached_property
     def fusions(self) -> tuple[CandidateFusion, ...]:
-        return candidate_fusions(self)
+        return ()
 
     @cached_property
     def realization_analysis(self):

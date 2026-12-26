@@ -11,23 +11,8 @@ from flagmega.codegen.triton.renderers.moe.sparse_common import _axis_capacity_i
 from flagmega.compiler import Compiler
 from flagmega.ir.ops.nn.moe.sparse_experts_gate_up import SparseExpertsGateUp
 from flagmega.ir.ops.nn.moe.sparse_experts_down import SparseExpertsDown
-from flagmega.dialects.ftt.ops.sparse_experts import SparseExpertsDownCombine
 from tests.codegen.triton.kernels.sparse_experts.helpers import stage_module
 from tests.codegen.triton.kernels.sparse_experts.test_routes import route_module
-
-
-@pytest.mark.parametrize("definition", [SparseExpertsGateUp, SparseExpertsDown, SparseExpertsDownCombine, None])
-@pytest.mark.parametrize("cyclic", [False, True])
-def test_route_loop_masks_only_owner_padding(tmp_path, definition, cyclic):
-    module = stage_module(definition, tokens=1) if definition is not None else route_module(cyclic=cyclic)
-    compiled = Compiler().compile(module).module
-    render_triton_package(compiled, tmp_path / "generated")
-    tree = ast.parse((tmp_path / "generated" / "generated_kernels.py").read_text())
-    route_comparisons = [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "_fm_route"
-    ]
-    assert bool(route_comparisons) == (definition is None and cyclic)
 
 
 @pytest.mark.parametrize("routes,policy,expected", [

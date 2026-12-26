@@ -121,7 +121,6 @@ def builtin_tir_backend_services():
     from flagmega.codegen.triton.candidates.platforms.nvidia.decode import (
         sm120_selection_policy,
     )
-    from flagmega.codegen.triton.candidates.quantized.iq4_xs_q8_1_warp_row import launch_geometries
     from flagmega.codegen.triton.candidates.workspaces import attach_workspace_requirements
     from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
     from flagmega.codegen.triton.catalogs.platforms.amd.gfx1151 import gfx1151_catalog
@@ -173,7 +172,6 @@ def builtin_tir_backend_services():
             "nvidia-sm120": sm120_selection_policy,
         },
         geometry_providers={
-            "nvidia-sm120": launch_geometries,
             "ascend-inline-f16-projection": ascend_inline_f16_projection_geometry,
             "ascend-split-k-vocab": ascend_split_k_vocab_geometry,
             "native-phase": uses_native_phase,

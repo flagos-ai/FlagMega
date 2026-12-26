@@ -14,8 +14,6 @@ from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, Stri
 
 from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
 from flagmega.codegen.triton.families.template_profiles import (
-    IQ4_JIT_BINDINGS,
-    IQ4_JIT_PREFIX,
     ROUTED_JIT_BINDINGS,
     shared_template,
 )
@@ -129,8 +127,8 @@ class TritonTemplateRegistry:
         from .programs.pipeline_geometry import PREFETCH_PROGRESS_SLOTS, phase_alignment
 
         self.environment.globals.update(require_codegen=_require_codegen, phase_alignment=phase_alignment,
-                                        prefetch_slots=PREFETCH_PROGRESS_SLOTS, iq4_jit_prefix=IQ4_JIT_PREFIX,
-                                        iq4_jit_bindings=IQ4_JIT_BINDINGS, routed_jit_bindings=ROUTED_JIT_BINDINGS,
+                                        prefetch_slots=PREFETCH_PROGRESS_SLOTS,
+                                        routed_jit_bindings=ROUTED_JIT_BINDINGS,
                                         next_power_of_two=_next_power_of_two)
 
     def counter_slots(self, platform: str, architecture: str) -> int:

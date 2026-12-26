@@ -81,13 +81,7 @@ from flagmega.codegen.triton.renderers.attention.qkv_cache import (
     _encode_qkv_rope_with_cache as _encode_qkv_rope_with_cache,
 )
 from flagmega.codegen.triton.renderers.attention.qkv_cache import (
-    _gather_reduce_qkv_statistics_call as _gather_reduce_qkv_statistics_call,
-)
-from flagmega.codegen.triton.renderers.attention.qkv_cache import (
     _qkv_rope_with_cache_call as _qkv_rope_with_cache_call,
-)
-from flagmega.codegen.triton.renderers.attention.qkv_cache import (
-    packed_qkv_cache_front_call as packed_qkv_cache_front_call,
 )
 from flagmega.codegen.triton.renderers.attention.rope import (
     _rms_norm_rope_call as _rms_norm_rope_call,

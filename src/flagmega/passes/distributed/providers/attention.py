@@ -4,18 +4,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import replace
-from itertools import product
 from math import prod
 
-from flagmega.errors import IRSchemaError
-from flagmega.ir import SBP, DistributedType, IRType, Node, get_definition, is_distributable
+from flagmega.ir import SBP, DistributedType, is_distributable
 from flagmega.ir.formats.quantized import matrix_width
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
 from flagmega.ir.types.distributed_inference import broadcast_ir_type, broadcast_type, tensor_of
 from flagmega.passes.distributed.materialize.rotary_layouts import rotary_layouts
-from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider, memory_cost_factors
+from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
 from flagmega.passes.distributed.providers.core import _candidate_id as _candidate_id
 from flagmega.passes.distributed.providers.core import _cost_candidate as _cost_candidate
 from flagmega.passes.distributed.providers.core import _matmul_work as _matmul_work
@@ -26,27 +23,6 @@ from flagmega.passes.distributed.providers.core import _tensor_bytes as _tensor_
 from flagmega.passes.distributed.providers.qkv_cache import (
     QKVRoPEWithCacheCandidateProvider as QKVRoPEWithCacheCandidateProvider,
 )
-from flagmega.passes.distributed.providers.qkv_layouts import _PACKED_QKV_OBJECTIVE as _PACKED_QKV_OBJECTIVE
-from flagmega.passes.distributed.providers.qkv_layouts import (
-    PackedQKVParallelLinearCombineCandidateProvider as PackedQKVParallelLinearCombineCandidateProvider,
-)
-from flagmega.passes.distributed.providers.qkv_layouts import (
-    _have_coupled_qkv_output_policies as _have_coupled_qkv_output_policies,
-)
-from flagmega.passes.distributed.providers.qkv_layouts import _packed_qkv_combine_cost as _packed_qkv_combine_cost
-from flagmega.passes.distributed.providers.qkv_layouts import (
-    _packed_qkv_local_shape_cost as _packed_qkv_local_shape_cost,
-)
-from flagmega.passes.distributed.providers.qkv_layouts import (
-    _packed_qkv_materialized_type as _packed_qkv_materialized_type,
-)
-from flagmega.passes.distributed.providers.qkv_layouts import _qkv_tail_types as _qkv_tail_types
-from flagmega.passes.distributed.providers.qkv_layouts import _same_tuple_tensors as _same_tuple_tensors
-from flagmega.passes.distributed.providers.qkv_layouts import _target_qkv_cost as _target_qkv_cost
-from flagmega.passes.distributed.providers.qkv_parallel import (
-    PackedQKVParallelLinearCandidateProvider as PackedQKVParallelLinearCandidateProvider,
-)
-from flagmega.passes.distributed.search.candidate_identity import distributed_candidate_id
 from flagmega.passes.distributed.search.candidates import (
     DistributedCandidate,
     DistributedCandidateContext,
@@ -157,107 +133,7 @@ class RaggedPagedAttentionCandidateProvider(TypeInferenceCandidateProvider):
         return super()._enumerate_candidates(context)
 
 
-class PagedAttentionPartialCandidateProvider(TypeInferenceCandidateProvider):
-    """Infer partial-state candidates from available query layouts."""
-
-    def __init__(self) -> None:
-        super().__init__(frozenset({"ftt.paged_attention_partial"}))
-
-
-class PagedAttentionCombineCandidateProvider(DistributedCandidateProviderBase):
-    """Enumerate legal materialization/reduce-scatter output contracts."""
-
-    op_names = frozenset({"ftt.paged_attention_combine", "ftt.paged_attention_gated_combine"})
-    allows_partial_inputs = True
-    is_exhaustive = True
-
-    def _enumerate_candidates(
-        self,
-        context: DistributedCandidateContext,
-    ) -> tuple[DistributedCandidate, ...]:
-        node = context.source_call
-        gated = node.op == 'ftt.paged_attention_gated_combine'
-        if len(context.available_input_types) != (4 if gated else 3):
-            return ()
-        expected = node.attrs.get("output_type")
-        if not isinstance(expected, IRType):
-            return ()
-        expected_tensor = tensor_of(expected)
-        definition = get_definition(node.op)
-        outputs = () if gated else context.leaf_candidate_types(expected_tensor)
-        candidates: list[DistributedCandidate] = []
-        seen: set[tuple[IRType, tuple[IRType, ...]]] = set()
-        for input_types in product(*context.available_input_types):
-            typed_inputs = tuple(
-                Node(
-                    f"<{node.id}.input.{index}>",
-                    "builtin.var",
-                    (),
-                    value_type,
-                    attrs={"name": f"<{node.id}.input.{index}>"},
-                )
-                for index, value_type in enumerate(input_types)
-            )
-            # A materialized gate already fixes the output ownership. Do not
-            # discard valid producer layouts absent from the leaf generator.
-            for output_type in ((input_types[3],) if gated else outputs):
-                normalized = definition.normalize_attrs({
-                    **dict(node.attrs),
-                    "output_type": output_type,
-                })
-                try:
-                    inferred = definition.infer_type(typed_inputs, normalized)
-                except (IRSchemaError, AssertionError, ValueError):
-                    continue
-                if inferred != output_type:
-                    continue
-                relation = (output_type, tuple(input_types))
-                if relation in seen:
-                    continue
-                seen.add(relation)
-                attrs = definition.ir_attrs(normalized)
-                model = context.operation_cost_model
-                factors = model.cost_factors(definition, typed_inputs, attrs, output_type)
-                candidates.append(DistributedCandidate(
-                    distributed_candidate_id(
-                        node.id,
-                        "paged_attention_combine",
-                        output_type,
-                        tuple(input_types),
-                    ),
-                    output_type,
-                    tuple(input_types),
-                    model.get_latency(
-                        factors if factors is not None else memory_cost_factors(
-                            output_type, input_types, dim_bindings=model.dim_bindings),
-                        output_type),
-                    "paged-attention-combine-sbp",
-                    target_op=node.op,
-                    objective_kind="analytic" if factors is not None else "heuristic",
-                    objective_model=model.identity,
-                    objective_evidence=(
-                        "matching-p-max-p-sum-p-sum-states",
-                        "output-type-rebuild",
-                    ),
-                    target_attrs=attrs,
-                ))
-        return tuple(candidates)
-
-    def create_candidate_attrs(
-        self,
-        context: DistributedCandidateContext,
-        return_type: IRType,
-    ) -> Mapping[str, object]:
-        definition = get_definition(context.source_call.op)
-        return definition.ir_attrs(definition.normalize_attrs({
-            **dict(context.source_call.attrs),
-            "output_type": return_type,
-        }))
-
-
 __all__ = [
-    "PagedAttentionCombineCandidateProvider",
-    "PagedAttentionPartialCandidateProvider",
 ]
 
 
@@ -266,7 +142,7 @@ __all__ = ["QKVRoPEWithCacheCandidateProvider"]
 
 class RoPECandidateProvider(TypeInferenceCandidateProvider):
     def __init__(self):
-        super().__init__(frozenset({"nn.rope", "ftt.vectorized_rope"}))
+        super().__init__(frozenset({"nn.rope"}))
 
     def _enumerate_candidates(self, context):
         results = {candidate.id: candidate for candidate in super()._enumerate_candidates(context)}

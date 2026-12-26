@@ -4,9 +4,15 @@
 
 from dataclasses import replace
 
+from flagmega.ir import tensor_type
+from flagmega.ir.tir import TIRSharedWorkspaceDescriptor
 
-def dense_lhs_staging_implementations(plain_gemv, lhs_workspace):
-    """Reuse the ordinary arithmetic and the existing typed row workspace."""
+
+def dense_lhs_staging_implementations(plain_gemv):
+    """Reuse ordinary arithmetic with a consumer-owned typed row workspace."""
+    lhs_workspace = TIRSharedWorkspaceDescriptor(
+        "lhs_stage", tensor_type("bfloat16", (1, 8192)), 128, matrix_compatible=True,
+    )
     return (replace(
         plain_gemv,
         id=plain_gemv.id + "_lhs8192_async",

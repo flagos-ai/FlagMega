@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Post-function-boundary equality propagation for vector layouts."""
 
-from flagmega.contracts.ftt_rules import builtin_ftt_rules
 from flagmega.diagnostics import DumpScope
 from flagmega.errors import IRVerificationError
 from flagmega.ir import DistributedType, IRModule, Node, TensorType, TupleType
@@ -11,6 +10,17 @@ from flagmega.passes.core.manager import FunctionalPass, PassManager
 from flagmega.passes.core.rewriter import DataflowPass, EGraphRulesPass
 from flagmega.passes.functions.canonicalize_rotary_output_cast import absorb_rotary_output_casts
 from flagmega.passes.functions.propagate_function_boundary_layout import propagate_function_boundary_layouts
+from flagmega.passes.vectorize.rules.producers.block_scaled_matmul import block_scaled_matmul_producer_rule
+from flagmega.passes.vectorize.rules.producers.embedding import embedding_producer_rule
+from flagmega.passes.vectorize.rules.producers.interleaved_projection import interleaved_projection_producer_rule
+from flagmega.passes.vectorize.rules.producers.kda import kda_recurrent_producer_rule
+from flagmega.passes.vectorize.rules.producers.kda_input_projection import (
+    kda_input_projection_input_rule,
+    kda_input_projection_producer_rule,
+)
+from flagmega.passes.vectorize.rules.producers.mhc_pre import mhc_pre_producer_rule
+from flagmega.passes.vectorize.rules.producers.reduce_sum import reduce_sum_producer_rule
+from flagmega.passes.vectorize.rules.producers.rotary_embedding import rotary_embedding_producer_rule
 from flagmega.rules.neutral import post_boundary_auto_packing_neutral_rules
 from flagmega.rules.neutral.fusion.fuse_norm_stats_input_cast import fuse_norm_stats_input_cast_rule
 from flagmega.rules.vectorize import VectorizeRuleRegistry
@@ -64,15 +74,15 @@ def _propagation_round(module, rules, boundary_rules, dumper):
         current = DataflowPass(
             "PackResultProducers",
             (
-            builtin_ftt_rules().embedding_producer_rule(),
-            builtin_ftt_rules().interleaved_projection_producer_rule(),
-            builtin_ftt_rules().rotary_embedding_producer_rule(),
-            builtin_ftt_rules().mhc_pre_producer_rule(),
-            builtin_ftt_rules().block_scaled_matmul_producer_rule(),
-            builtin_ftt_rules().kda_recurrent_producer_rule(),
-            builtin_ftt_rules().reduce_sum_producer_rule(),
-            builtin_ftt_rules().kda_input_projection_input_rule(),
-            builtin_ftt_rules().kda_input_projection_producer_rule()
+            embedding_producer_rule(),
+            interleaved_projection_producer_rule(),
+            rotary_embedding_producer_rule(),
+            mhc_pre_producer_rule(),
+            block_scaled_matmul_producer_rule(),
+            kda_recurrent_producer_rule(),
+            reduce_sum_producer_rule(),
+            kda_input_projection_input_rule(),
+            kda_input_projection_producer_rule()
             ),
         ).run(current)
         return DataflowPass(
@@ -105,15 +115,15 @@ def _propagation_round(module, rules, boundary_rules, dumper):
         DataflowPass(
             "PackResultProducers",
             (
-            builtin_ftt_rules().embedding_producer_rule(),
-            builtin_ftt_rules().interleaved_projection_producer_rule(),
-            builtin_ftt_rules().rotary_embedding_producer_rule(),
-            builtin_ftt_rules().mhc_pre_producer_rule(),
-            builtin_ftt_rules().block_scaled_matmul_producer_rule(),
-            builtin_ftt_rules().kda_recurrent_producer_rule(),
-            builtin_ftt_rules().reduce_sum_producer_rule(),
-            builtin_ftt_rules().kda_input_projection_input_rule(),
-            builtin_ftt_rules().kda_input_projection_producer_rule()
+            embedding_producer_rule(),
+            interleaved_projection_producer_rule(),
+            rotary_embedding_producer_rule(),
+            mhc_pre_producer_rule(),
+            block_scaled_matmul_producer_rule(),
+            kda_recurrent_producer_rule(),
+            reduce_sum_producer_rule(),
+            kda_input_projection_input_rule(),
+            kda_input_projection_producer_rule()
             ),
         )
     ).add(

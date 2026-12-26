@@ -350,8 +350,7 @@ def choose_best_implementation(model, family, available, context):
     # producer/consumer overlap are already tuned for the persistent entry.
     if (family in ("dense_matmul", "dense_matmul_glu", "qkv_parallel_linear")
             and preferences and isinstance(context, CostContext)
-            and (context.node.op in ("math.packed_dense_matmul", "ftt.packed_matmul",
-                                     "ftt.matmul_norm_stats")
+            and (context.node.op == "math.packed_dense_matmul"
                  or any(c.parameters.get("packed_layout") for c in context.candidates))):
         return min(preferences)[-1]
     within_tie = (score for score in scored if score[0] == tier

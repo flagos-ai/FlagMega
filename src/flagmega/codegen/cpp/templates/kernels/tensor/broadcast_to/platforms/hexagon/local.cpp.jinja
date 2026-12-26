@@ -127,7 +127,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     const ftt::dim_t ftt_state0 = ftt_row * {{ call.num_query_heads }}LL;
 {% endif %}
     {
-{% with cpp_section = "dense_attention_hexagon" %}{% include "shared/attention/paged_attention_combine.cpp.jinja" %}{% endwith %}
+{% with cpp_section = "dense_attention_hexagon" %}{% include "shared/attention/attention_epilogues.cpp.jinja" %}{% endwith %}
 {% endif %}
 {% endif %}
 }

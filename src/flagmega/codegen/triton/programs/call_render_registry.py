@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Register builtin encoders and lower bufferized Triton call operands."""
 
-from functools import partial
 
 from flagmega.abi.package.call_encoding import call_metadata, encoder_arguments
 from flagmega.codegen.triton.families.conv1d import _ple_convolution_call
@@ -11,17 +10,13 @@ from flagmega.codegen.triton.families.elementwise import (
 )
 from flagmega.codegen.triton.families.embedding import _embedding_call
 from flagmega.codegen.triton.families.layout import gather_rows_call
-from flagmega.codegen.triton.families.layout.elementwise import (
-    _repack_vector_coordinates as _repack_vector_coordinates,
-)
 from flagmega.codegen.triton.families.moe_route import group_routes_call
 from flagmega.codegen.triton.families.reduce import reduce_sum_call, softmax_call, top_k_call
-from flagmega.codegen.triton.families.static_tensor import FAMILIES, NVFP4_FAMILIES
+from flagmega.codegen.triton.families.static_tensor import FAMILIES
 from flagmega.codegen.triton.renderers.attention.attention import (
     _cache_update_call,
     _dsa_indexer_call,
     _dsa_paged_attention_call,
-    _gather_reduce_qkv_statistics_call,
     _gqa_decode_attn_call,
     _ordinary_paged_attention_call,
     _paged_attention_combine_call,
@@ -32,7 +27,6 @@ from flagmega.codegen.triton.renderers.attention.attention import (
     _rms_norm_rope_call,
     _rope_call,
     _rotary_embedding_call,
-    packed_qkv_cache_front_call,
 )
 from flagmega.codegen.triton.renderers.attention.attention import (
     _encode_qkv_rope_with_cache as _encode_qkv_rope_with_cache,
@@ -141,16 +135,11 @@ from flagmega.codegen.triton.renderers.matmul.interleaved_projection import inte
 from flagmega.codegen.triton.renderers.matmul.matmul import (
     _dense_matmul_call,
     _dense_matmul_glu_call,
-    _qkv_parallel_linear_call,
-)
-from flagmega.codegen.triton.renderers.matmul.matmul import (
-    _dense_matmul_norm_stats_call as _dense_matmul_norm_stats_call,
 )
 from flagmega.codegen.triton.renderers.matmul.matmul import (
     _k_major_n8_k16_k_contiguity as _k_major_n8_k16_k_contiguity,
 )
 from flagmega.codegen.triton.renderers.matmul.partitioned_linear import partitioned_linear_call
-from flagmega.codegen.triton.renderers.matmul.split_k_dense_glu import split_k_dense_glu_call
 from flagmega.codegen.triton.renderers.moe import (
     fp32_router_logits_call,
     routed_bank_down_call,
@@ -164,23 +153,16 @@ from flagmega.codegen.triton.renderers.moe.native_routed_experts import routed_e
 from flagmega.codegen.triton.renderers.moe.quantized_decode import _quantized_moe_decode_call
 from flagmega.codegen.triton.renderers.norm.l2_normalization import l2_normalization_call
 from flagmega.codegen.triton.renderers.norm.norm import (
-    _add_norm_stats_call,
     _canonical_norm_stats_execution_active,
     _gated_norm_apply_call,
-    _gather_reduce_add_norm_apply_call,
-    _gather_reduce_add_norm_stats_call,
-    _gather_reduce_norm_apply_call,
     _norm_apply_call,
     _norm_stats_call,
     _rms_norm_call,
-    _sm120_norm_q8_call,
 )
-from flagmega.codegen.triton.renderers.norm.vectorized_add_norm_stats import vectorized_add_norm_stats_call
 from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
     _block_fp8_call,
     _gated_block_fp8_call,
     _matmul_glu_call,
-    _q6_k_q8_1_prepare_call,
 )
 from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
     _iq4_projection_alignment as _iq4_projection_alignment,
@@ -197,12 +179,8 @@ from flagmega.codegen.triton.renderers.quantized.block_fp8.partitioned_linear im
 from flagmega.codegen.triton.renderers.quantized.block_fp8.swiglu import (
     swiglu_block_scaled_matmul_call,
 )
-from flagmega.codegen.triton.renderers.quantized.platforms.nvidia.sm120.projection import (
-    sm120_projection_call,
-)
 from flagmega.codegen.triton.renderers.recurrent import (
     _gdn_convolution_call,
-    _gdn_fused_q8_call,
     _gdn_recurrent_call,
     _ple_gate_call,
     _ple_gated_norm_call,
@@ -244,7 +222,6 @@ from flagmega.codegen.triton.renderers.tensor.static_tensor import static_tensor
 from flagmega.errors import CodegenError
 
 _FAMILY_ENCODERS.update(dict.fromkeys(FAMILIES, static_tensor_call))
-_FAMILY_ENCODERS.update(dict.fromkeys(NVFP4_FAMILIES, sm120_projection_call))
 
 
 def _with_token_rows(renderer):
@@ -253,7 +230,6 @@ def _with_token_rows(renderer):
 
 
 _FAMILY_ENCODERS.update({
-    "split_k_dense_glu": split_k_dense_glu_call,
     "delta_rule_coefficients": delta_rule_coefficients_call,
     "delta_rule_log_prefix": delta_rule_log_prefix_call,
     "delta_rule_block_update": delta_rule_block_update_call,
@@ -291,7 +267,6 @@ _FAMILY_ENCODERS.update({
     "embedding": _embedding_call,
     "rms_norm": _rms_norm_call,
     "block_fp8": _block_fp8_call,
-    "q6_k_q8_1_prepare": _q6_k_q8_1_prepare_call,
     "gated_block_fp8": _gated_block_fp8_call,
     "hc_pre_norm": hc_pre_norm_call,
     "hc_pre_down_gate": hc_pre_down_gate_call,
@@ -311,14 +286,6 @@ _FAMILY_ENCODERS.update({
     "ple_convolution": _ple_convolution_call,
     "hc_gate_scale": _hc_gate_scale_call,
     "gdn_recurrent": _gdn_recurrent_call,
-    "add_norm_stats": _add_norm_stats_call,
-    "add_rms_norm_q8": _sm120_norm_q8_call,
-    "norm_apply_q8": _sm120_norm_q8_call,
-    "dual_rms_norm_q8": _sm120_norm_q8_call,
-    "vectorized_add_norm_stats": vectorized_add_norm_stats_call,
-    "gather_reduce_add_norm_stats": _gather_reduce_add_norm_stats_call,
-    "gather_reduce_add_norm_apply": _gather_reduce_add_norm_apply_call,
-    "gather_reduce_norm_apply": _gather_reduce_norm_apply_call,
     "norm_apply": _norm_apply_call,
     "gated_norm_apply": _gated_norm_apply_call,
     "matmul_glu": _matmul_glu_call,
@@ -327,15 +294,11 @@ _FAMILY_ENCODERS.update({
     "norm_stats": _norm_stats_call,
     "dense_matmul": _dense_matmul_call,
     "dense_matmul_glu": _dense_matmul_glu_call,
-    "qkv_parallel_linear": _qkv_parallel_linear_call,
     "qkv_rope_with_cache": _qkv_rope_with_cache_call,
-    "packed_qkv_cache_front": packed_qkv_cache_front_call,
-    "gather_reduce_qkv_rope_with_cache": _gather_reduce_qkv_statistics_call,
     "rotary_embedding": _rotary_embedding_call,
     "rope": _rope_call,
     "update_paged_attention_kv_cache": _cache_update_call,
     "update_paged_attention_kv_cache_pair": _cache_update_call,
-    "gdn_fused_q8": _gdn_fused_q8_call,
     "gqa_decode_attn": _gqa_decode_attn_call,
     "paged_attention_split": _ordinary_paged_attention_call,
     "paged_attention_partial": _paged_attention_partial_call,
@@ -372,18 +335,10 @@ def prepare_kernel_calls(
     for ordinal, raw in enumerate(raw_calls):
         call = call_metadata(raw, function_name, ordinal)
         family = call["family"]
-        if family in {"q8_1_prepare", "iq4_q8_projection", "iq4_q8_glu", "iq4_q8_interleaved"}:
-            from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.dispatch import register
-            register()
         if family.startswith("routed_experts_"):
             from flagmega.codegen.triton.renderers.moe.routed import register
             register()
         encoder = _FAMILY_ENCODERS.get(family)
-        if encoder is None and family in {
-            "iq4_streaming_projection", "iq4_streaming_glu", "iq4_streaming_interleaved"
-        }:
-            from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.streaming import encode_default
-            encoder = partial(encode_default, interleaved_call=interleaved_projection_call)
         if encoder is None:
             raise CodegenError(f"TIR call {call['call']!r} has no renderer for {family}/{call['variant']}.")
         encoder_raw = encoder_arguments(raw, family, owned_pool_origins, readonly_device_views)

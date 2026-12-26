@@ -24,10 +24,6 @@ from flagmega.passes.distributed.providers.matmul_candidates import (
 from flagmega.passes.distributed.providers.matmul_layouts import (
     align_rhs_reduction_policy as align_rhs_reduction_policy,
 )
-from flagmega.passes.distributed.providers.packed_matmul import PackedMatMul as PackedMatMul
-from flagmega.passes.distributed.providers.packed_matmul import (
-    PackedMatMulCandidateProvider as PackedMatMulCandidateProvider,
-)
 from flagmega.passes.distributed.search.candidates import (
     DistributedCandidate,
     DistributedCandidateContext,

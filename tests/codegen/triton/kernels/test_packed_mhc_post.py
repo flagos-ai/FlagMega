@@ -77,18 +77,6 @@ def test_mhc_post_packet_evaluation_and_roundtrip(tmp_path, case):
 
 
 @pytest.mark.parametrize("case", CASES)
-def test_packed_value_reaches_generated_kernel_without_an_adapter(tmp_path, case):
-    from flagmega.artifacts import write_artifact
-    from flagmega.compiler import Compiler
-
-    compiled = Compiler().compile(graph(*case)).module
-    assert not any(node.op in {"tensors.pack", "tensors.unpack", "tensors.cast", "ftt.vectorized_cast"}
-                   for node in compiled.nodes)
-    fm.verify_buffer_plan(compiled)
-    write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
-
-
-@pytest.mark.parametrize("case", CASES)
 @pytest.mark.gpu
 def test_device_mhc_post_reads_packed_value_without_materializing_it(tmp_path, case):
     from flagmega.artifacts import write_artifact

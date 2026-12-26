@@ -14,8 +14,8 @@ from flagmega.errors import CodegenError
 class QKVRoPEWithCacheMicroKernelProvider:
     """Map target-neutral fused semantics through an injected target catalog."""
 
-    op_names = frozenset({"nn.qkv_rope_with_cache", "ftt.gather_reduce_qkv_rope_with_cache",
-                          "ftt.packed_qkv_cache_front"})
+    op_names = frozenset({"nn.qkv_rope_with_cache",
+})
     family = "qkv_rope_with_cache"
 
     def propose(
@@ -24,14 +24,7 @@ class QKVRoPEWithCacheMicroKernelProvider:
         dispatch = context.dispatch
         if dispatch.semantic_op not in self.op_names:
             return None
-        if dispatch.semantic_op == "ftt.packed_qkv_cache_front":
-            implementations = context.implementations("packed_qkv_cache_front", mode="decode")
-            candidates = tuple(context.candidate(value) for value in implementations)
-            return TIRMicroKernelProposal(
-                candidates, context.choose_default("packed_qkv_cache_front", candidates, function=context.function),
-            )
-        fused_stats = dispatch.semantic_op == 'ftt.gather_reduce_qkv_rope_with_cache'
-        argument_count = 10 if fused_stats else 12
+        argument_count = 12
         if len(dispatch.arguments) != argument_count or len(dispatch.outputs) != 2:
             raise CodegenError(
                 f"QKVRoPEWithCache semantic TIR requires {argument_count} arguments and 2 "
@@ -39,7 +32,7 @@ class QKVRoPEWithCacheMicroKernelProvider:
                 f"{len(dispatch.outputs)}."
             )
         _validate_contract(dispatch.semantic_attrs)
-        family = "gather_reduce_qkv_rope_with_cache" if fused_stats else self.family
+        family = self.family
         implementations = context.implementations(family, mode="decode")
         if not implementations:
             raise CodegenError(

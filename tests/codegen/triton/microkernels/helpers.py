@@ -13,64 +13,6 @@ from flagmega.codegen.triton.microkernels import (
 )
 
 
-def semantic_packed_qkv_module(*, op: str = "ftt.packed_qkv_parallel_linear_fused_rhs") -> fm.IRModule:
-    input_type = fm.tensor_type("bfloat16", (1, 2048))
-    weight_type = fm.tensor_type(fm.VectorType(fm.DType.BFLOAT16, (8, 2, 8)), (128, 32))
-    output_types = (
-        fm.tensor_type(fm.VectorType(fm.DType.BFLOAT16, (8, )), (1, 256)),
-        fm.tensor_type(fm.VectorType(fm.DType.BFLOAT16, (8, )), (1, 128)),
-        fm.tensor_type(fm.VectorType(fm.DType.BFLOAT16, (8, )), (1, 128)),
-    )
-    outputs = ("q_output", "k_output", "v_output")
-    dispatch = fm.T.kernel_dispatch(
-        semantic_op=op,
-        semantic_candidate="ftt.packed_qkv_parallel_linear",
-        arguments=("input", "fused_weight"),
-        outputs=outputs,
-        semantic_attrs={
-            "rhs_layout": "k_major",
-            "projection_n_capacities": (2048, 1024, 1024),
-        },
-        reads=("input", "fused_weight"),
-        writes=outputs,
-    )
-    parameters = (
-        fm.T.prim_parameter("input", input_type, fm.T.PrimParameterRole.INPUT),
-        fm.T.prim_parameter("fused_weight", weight_type, fm.T.PrimParameterRole.INPUT),
-        *(fm.T.prim_parameter(name, value_type, fm.T.PrimParameterRole.OUTPUT)
-          for name, value_type in zip(outputs, output_types)),
-    )
-    function = fm.T.prim_function(
-        "packed_qkv",
-        "triton",
-        parameters,
-        fm.T.sequential((dispatch, )),
-        fm.T.return_(
-            tuple(
-                fm.T.return_binding(fm.T.value_ref(name, value_type), name)
-                for name, value_type in zip(outputs, output_types))),
-    )
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="tir_canonicalized")
-    source = builder.var("source", input_type, id="source")
-    weight = builder.weight(
-        "fused_weight",
-        weight_type,
-        source="weights.safetensors",
-        key="qkv",
-        id="fused_weight",
-    )
-    builder.prim_function(function)
-    result = builder.call(
-        "tir.call",
-        (source, weight),
-        fm.TupleType(output_types),
-        id="result",
-        attrs={"callee": function.name},
-    )
-    builder.function("main", (source, ), (result, ))
-    return fm.verify_module(builder.build(entry="main"))
-
-
 def implementation_model() -> TritonImplementationModel:
     implementations = (
         TritonImplementation(

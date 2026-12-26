@@ -96,10 +96,6 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
     _reserve_block_scaled_workspaces(family, variant, node, module, workspace, candidate)
     _reserve_recurrent_workspaces(family, node, module, workspace, variant, candidate)
 
-    if family == "dense_matmul" and candidate.parameters.get("epilogue") == "cast_logits_argmax":
-        workspace("partial_max", DType.FLOAT32, (1, mesh_size), 128)
-        workspace("partial_index", DType.INT32, (1, mesh_size), 128)
-
     if family == "greedy_sample" and variant in ("distributed_argmax", "sm120_two_pass"):
         logits = module.node_map[GreedySample.logits.read(node.inputs)].type
         local = local_tensor_type(logits) if isinstance(logits, DistributedType) else logits
@@ -179,36 +175,6 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
             else (local_rows, components, collective_owner_count)
         )
         workspace("norm_stats_partials", DType.FLOAT32, partials_shape, 128)
-
-    if family == "add_norm_stats" and variant == "rms":
-        # One RMS partial per (outer row, block owner): the dimensions before
-        # the normalized axis are independent per-token statistics. A single
-        # outer row keeps the flat (mesh_size,) layout.
-        value = tensor_of(node.type.fields[0]) if isinstance(node.type, TupleType) else None
-        outer_rows = 1
-        if value is not None:
-            axis = int(node.attrs.get("axis", -1))
-            axis = axis + len(value.shape) if axis < 0 else axis
-            if value.shape[:axis]:
-                outer_rows = prod(dim.fixed_value for dim in value.shape[:axis])
-        partials_shape = (mesh_size,) if outer_rows == 1 else (outer_rows, mesh_size)
-        workspace("norm_stats_partials", DType.FLOAT32, partials_shape, 128)
-
-    if (
-        node.op == 'ftt.matmul_norm_stats'
-        and family == "dense_matmul"
-        and candidate.parameters.get("distribution_schedule", {}).get("kind")
-        == "reduction_split"
-    ):
-        if not isinstance(node.type, TupleType) or len(node.type.fields) != 2:
-            return ()
-        value = tensor_of(node.type.fields[0])
-        workspace(
-            "matmul_partial",
-            value.dtype,
-            (mesh_size, *value.shape),
-        )
-        workspace("norm_stats_partials", DType.FLOAT32, (mesh_size,), 128)
 
     return tuple(values)
 
@@ -403,14 +369,6 @@ def _reserve_block_scaled_workspaces(family, variant, node, module, workspace, c
 
 
 def _reserve_recurrent_workspaces(family, node, module, workspace, variant, candidate):
-    if family == "gdn_fused_q8":
-        from flagmega.codegen.triton.candidates.recurrent.gdn_fused_q8 import geometry_for_node, workspaces_for
-
-        geometry = geometry_for_node(node, module)
-        for name, (dtype, shape) in workspaces_for(
-            geometry.rows, geometry.conv_channels, geometry.num_value_heads, geometry.value_dim
-        ).items():
-            workspace(name, dtype, shape, 128 if name == "core_scratch" else 16)
 
     if family == "gdn_recurrent" and variant == "sm120_chunked_wy":
         shape = tensor_of(node.type.fields[0]).shape

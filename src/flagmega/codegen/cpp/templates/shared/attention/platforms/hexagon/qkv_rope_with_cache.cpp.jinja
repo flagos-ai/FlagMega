@@ -181,7 +181,7 @@
                         float *const out = reinterpret_cast<float *>(ftt_{{ prefix }}_output) + (linear ? (dst0 + row * dst_step) : ftt_dst[row]);
                         ftt_rotate.store(out, n, ftt_q_nt);
 {% else %}
-{% with cpp_section = "bind_rotary_inputs_hexagon" %}{% include "shared/attention/paged_attention_combine.cpp.jinja" %}{% endwith %}
+{% with cpp_section = "bind_rotary_inputs_hexagon" %}{% include "shared/attention/attention_epilogues.cpp.jinja" %}{% endwith %}
 {% endif %}
                     }
                 });

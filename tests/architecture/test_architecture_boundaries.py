@@ -142,45 +142,6 @@ def test_numerical_contract_matches_head_and_verifies_materialized_artifact(
     _verify_cli(historical, error="numerical implementation contract changed")
 
 
-def test_iq4_streaming_registers_its_encoders():
-    from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import streaming as streaming
-    from flagmega.codegen.triton.renderers.common import _FAMILY_ENCODERS, _LOCAL_FAMILY_ENCODERS
-
-    from flagmega.codegen.triton.renderers.matmul.interleaved_projection import interleaved
-    encoders = _FAMILY_ENCODERS.copy()
-    local_encoders = _LOCAL_FAMILY_ENCODERS.copy()
-    try:
-        streaming.register(interleaved)
-        for family, encoder in zip(streaming.FAMILIES, (streaming.projection, streaming.glu, interleaved), strict=True):
-            assert family in _FAMILY_ENCODERS
-            assert _LOCAL_FAMILY_ENCODERS[family] == (encoder, streaming.SCHEMA, streaming.validate_raw)
-    finally:
-        _FAMILY_ENCODERS.clear()
-        _FAMILY_ENCODERS.update(encoders)
-        _LOCAL_FAMILY_ENCODERS.clear()
-        _LOCAL_FAMILY_ENCODERS.update(local_encoders)
-
-
-def test_iq4_streaming_default_encoding(monkeypatch):
-    from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import streaming as streaming
-    from flagmega.codegen.triton.renderers.matmul import interleaved_projection as interleaved_projection_renderer
-
-    raw = {
-        "family": "iq4_streaming_interleaved",
-        "parameters": {"tile_n": 4, "num_warps": 4},
-        "semantic_attrs": {"weight_encoding": "IQ4_XS"},
-    }
-
-    def encode_interleaved(value):
-        assert value is raw
-        return {"output_lanes": [[8], [8]]}
-
-    monkeypatch.setattr(interleaved_projection_renderer, "interleaved_projection_call", encode_interleaved)
-    assert streaming.encode_default(raw, interleaved_call=interleaved_projection_renderer.interleaved_projection_call) == {
-        "schema": "flagmega.iq4-streaming-native/v4", "output_lanes": [[8], [8]],
-    }
-
-
 _TEMPLATE_IMPORT = re.compile(
     r"^[ \t]*((?:from[ \t]+[\w.]+[ \t]+import|import)[ \t]+(?:\([^)]*\)|(?:\\\n|[^\n;#])+))",
     re.MULTILINE,
@@ -489,28 +450,7 @@ def test_op_categorized_directory_taxonomy():
     categorized("ir/ops/nn", {"__init__.py"})
     assert not _has_live_files(SOURCE / "ir/ops/ftt")
     assert not _has_live_files(SOURCE / "rules/ftt")
-    assert contents("dialects") == ({"ftt", "hardware", "quantized"}, {"__init__.py"})
-    dialect_ops = {
-        "ftt": """
-            matmul_promotion paged_attention_split_common add_norm_stats gather_reduce_add_norm_apply
-            gather_reduce_norm_apply gather_reduce_qkv_rope_with_cache matmul_norm_stats packed_matmul
-            packed_projection_argmax packed_qkv_cache_front packed_qkv_parallel_linear
-            packed_qkv_parallel_linear_combine paged_attention_combine paged_attention_gated_combine
-            paged_attention_partial paged_attention_split partial_rms_packed_dense_matmul_glu
-            rms_packed_dense_matmul_glu sparse_experts split_k_dense_glu vectorized_add_norm_stats
-            vectorized_cast vectorized_rope
-        """,
-        "quantized/iq4_xs_q8_1": """
-            add_rms_norm_q8_prepare common dual_rms_norm_q8_prepare gdn_fused_q8 glu
-            interleaved_projection matmul norm_apply_q8_prepare norm_q8_types q8_1_prepare
-        """,
-        "quantized/q6_k_q8_1": "prepare",
-        "quantized/nvfp4": "layout ops packing",
-    }
-    for dialect, modules in dialect_ops.items():
-        assert contents(f"dialects/{dialect}/ops") == (set(), {"__init__.py", *(f"{name}.py" for name in modules.split())})
-    for dialect in ("nvidia/sm90", "nvidia/sm120", "ascend/c220"):
-        assert not _has_live_files(SOURCE / "dialects/hardware" / dialect)
+    assert contents("dialects") == (set(), {"__init__.py"})
     dirs, files = contents("targets/nvidia")
     assert dirs == {"sm89", "sm90", "sm120"}
     assert files == {
@@ -521,12 +461,9 @@ def test_op_categorized_directory_taxonomy():
     assert contents("targets/nvidia/sm89") == (set(), {"__init__.py", "target.py"})
     assert contents("targets/nvidia/sm90") == ({"passes"}, {"__init__.py", "target.py"})
     assert contents("targets/nvidia/sm120") == ({"passes"}, {"__init__.py", "target.py", "decode_policy.py"})
-    assert contents("targets/nvidia/sm90/passes") == (set(), {
-        "__init__.py", "fuse_distributed.py", "split_k_dense_glu.py",
-    })
+    assert contents("targets/nvidia/sm90/passes") == (set(), {"__init__.py"})
     assert contents("targets/nvidia/sm120/passes") == (set(), {
-        "__init__.py", "fuse_gdn_q8.py", "fuse_gqa_decode.py", "fuse_norm_q8.py",
-        "insert_iq4_xs_q8_1_preparation.py", "lower_nvfp4.py", "prepare_int8_projection_weights.py",
+        "__init__.py", "fuse_gqa_decode.py", "prepare_int8_projection_weights.py",
     })
     categorized("passes/graph", {"__init__.py"})
     _, files = contents("passes")
@@ -630,12 +567,12 @@ def test_kernel_call_renderers_is_a_thin_facade():
         _exclusive_participation_active _linear_owner_expression _mesh_coordinate
         _partial_group_owner_expression _partial_group_owner_expression_for_axes
         _physical_component_owner _block_fp8_call _dense_matmul_call _dense_matmul_glu_call
-        _dense_matmul_norm_stats_call _iq4_projection_alignment _iq4_schedule_context
-        _k_major_n8_k16_k_contiguity _matmul_glu_call _qkv_parallel_linear_call
-        _scaled_accumulation_mode _add_norm_stats_call _elementwise_call _encode_qkv_rope_with_cache
-        _gather_reduce_add_norm_apply_call _gather_reduce_add_norm_stats_call _norm_stats_call
-        _paged_attention_combine_call _paged_attention_gated_combine_call
-        _paged_attention_partial_call _repack_vector_coordinates
+        _iq4_projection_alignment _iq4_schedule_context
+        _k_major_n8_k16_k_contiguity _matmul_glu_call
+        _scaled_accumulation_mode _elementwise_call _encode_qkv_rope_with_cache
+        _norm_stats_call
+
+
     """.split()
     assert not [name for name in required if not hasattr(facade, name)]
 
@@ -670,7 +607,7 @@ def test_functional_and_pattern_match_match_op_definitions():
                     assert definition is functional[(namespace, name.removeprefix(prefix))]
 
 
-def test_loading_dialect_checkpoint_and_binding_late_ops_keeps_ir_isolated(tmp_path):
+def test_loading_core_checkpoint_and_binding_late_ops_keeps_ir_isolated(tmp_path):
     checkpoint = tmp_path / "dialect.py"
     checkpoint.write_text("""
 from flagmega import ir as fm
@@ -685,7 +622,7 @@ class Graph(fm.Module):
 
     def forward(self):
         value = self.input("x", fm.tensor_type(fm.vector_type("bfloat16", (2,)), [1, 8]))
-        output = fm.F.ftt.vectorized_cast(value, fm.vector_type("bfloat16", (4,)), -1)
+        output = fm.F.tensors.cast(value, fm.vector_type("float32", (2,)))
         self.function("main", (value,), (output,))
 
 MODULE = Graph().build()
@@ -699,11 +636,11 @@ from flagmega.ir.ops.core import OpDefinition, op_definition
 
 assert not any(name.startswith("flagmega.dialects.") for name in sys.modules)
 module = ir.load_module(sys.argv[1], expected_stage="imported", expected_dialect="high_level")
-assert module.nodes[-1].op == "ftt.vectorized_cast"
-assert "vectorized_cast" in vars(ir.F.ftt)
-assert "is_vectorized_cast" in vars(pattern_match.F.ftt)
+assert module.nodes[-1].op == "tensors.cast"
+assert "cast" in vars(ir.F.tensors)
+assert "is_cast" in vars(pattern_match.F.tensors)
 assert not any(name.startswith((
-    "flagmega.dialects.ftt.rules", "flagmega.passes", "flagmega.targets", "flagmega.codegen",
+    "flagmega.dialects.", "flagmega.passes", "flagmega.targets", "flagmega.codegen",
 )) for name in sys.modules)
 
 @op_definition("example.identity", namespace="example", functional_name="identity")

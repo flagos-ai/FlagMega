@@ -7,7 +7,6 @@ from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
     _iq4_projection_alignment,
     _iq4_schedule_context,
     _matmul_glu_call,
-    _q6_k_q8_1_prepare_call,
     _scaled_accumulation_mode,
 )
 from flagmega.codegen.triton.renderers.quantized.block_fp8.partitioned_linear import (
@@ -21,7 +20,6 @@ __all__ = [
     "_iq4_projection_alignment",
     "_iq4_schedule_context",
     "_matmul_glu_call",
-    "_q6_k_q8_1_prepare_call",
     "_scaled_accumulation_mode",
     "partitioned_block_scaled_linear_call",
     "swiglu_block_scaled_matmul_call",

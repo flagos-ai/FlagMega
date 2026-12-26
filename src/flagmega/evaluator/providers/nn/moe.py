@@ -493,8 +493,7 @@ HANDLERS = {
     "nn.sparse_experts_gate_up": evaluate_sparse_experts_gate_up,
     "nn.staged_routing": evaluate_staged_routing,
     **dict.fromkeys(
-    ("nn.routed_experts_hidden_q8", "nn.routed_experts_gather", "nn.routed_experts_gate_up",
-     "nn.routed_experts_swiglu_q8", "nn.routed_experts_down", "nn.routed_experts_combine"),
+    ("nn.routed_experts_gather", "nn.routed_experts_combine"),
     evaluate_routed_experts,
     ),
 }

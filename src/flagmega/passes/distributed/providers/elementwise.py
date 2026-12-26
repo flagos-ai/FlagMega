@@ -44,6 +44,6 @@ class BinaryCandidateProvider(TypeInferenceCandidateProvider):
         "math.add",
         "math.mul",
         "math.vectorized_binary",
-        "ftt.vectorized_add_norm_stats"})
+})
     def __init__(self):
         super().__init__(self.op_names)

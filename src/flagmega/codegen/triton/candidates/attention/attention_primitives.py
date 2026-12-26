@@ -50,7 +50,7 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         "nn.dsa_paged_attention",
         "nn.dsa_paged_attention_gated",
         "nn.rms_norm_rope",
-        "ftt.vectorized_rope"})
+})
 
     def _propose_dynamic_attention(
         self,
@@ -74,7 +74,7 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
                     return TritonCandidateProposal(candidates, context.choose_default(family, candidates, node=node))
         if getattr(context.target, "codegen_platform", None) != "amd":
             return None
-        if node.op in {"nn.rope", "ftt.vectorized_rope"}:
+        if node.op in {"nn.rope"}:
             mesh = node_execution_mesh(node)  # set by the prefill task marking
             if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
                 result = tensor_of(node.type)

@@ -1,6 +1,5 @@
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% import "kernels/attention/qkv_rope_with_cache/_cache_position.py.jinja" as cache %}
-{% import "kernels/attention/gather_reduce_qkv_rope_with_cache/_headwise_partial.py.jinja" as headwise with context %}
 {% set qkv_rope_family = qkv_rope_family | default("qkv_rope_with_cache") %}
 {% for call in render_calls %}
 {% if call.family == qkv_rope_family and call.variant in ("decode", "decode_local") %}
@@ -8,9 +7,6 @@
 def {{ call.symbol }}__write({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
     qkv_cache_position = tl.load({{ call.slot_mapping if call.ragged_cache | default(false) else call.sequence_lengths }}).to(tl.int64)
-{% if call.headwise_partial %}
-{{ headwise.run(call) }}
-{% else %}
 {% for head in (call.q, call.k) %}
 {% set intermediate_type = head.intermediate_type | default(head.input_type) %}
 {% set prefix = "qkv_q" if loop.first else "qkv_k" %}
@@ -42,15 +38,11 @@ def {{ call.symbol }}__write({{ call.signature }}):
                 & ({{ head.reduce_active }})
                 & ({{ head.compute_active }})
             )
-{% if head.partial_reduce is defined %}
-{{ headwise.load_partial(head.partial_reduce, prefix ~ "_reduce", prefix ~ "_reduce_mask", "            ") }}
-{% else %}
             {{ prefix }}_reduce_value = tl.load(
                 {{ head.input }} + ({{ head.reduce_input_offset }}),
                 mask={{ prefix }}_reduce_mask,
                 other=0.0,
             ).to(tl.float32)
-{% endif %}
 {% if head.use_mean %}
             {{ prefix }}_mean_sum += tl.sum(
                 tl.where(
@@ -94,11 +86,6 @@ def {{ call.symbol }}__write({{ call.signature }}):
                 & ({{ head.apply_active }})
                 & ({{ head.compute_active }})
             )
-{% if head.partial_input is defined %}
-{{ headwise.load_partial(head.partial_input, prefix, prefix ~ "_mask", "            ") }}
-{{ headwise.load_partial(head.partial_partner, prefix ~ "_partner", prefix ~ "_mask", "            ") }}
-            {{ prefix }}_partner = {{ prefix }}_partner_value
-{% else %}
             {{ prefix }}_value = tl.load(
                 {{ head.input }} + ({{ head.input_offset }}),
                 mask={{ prefix }}_mask, other=0.0,
@@ -107,7 +94,6 @@ def {{ call.symbol }}__write({{ call.signature }}):
                 {{ head.input }} + ({{ head.partner_offset }}),
                 mask={{ prefix }}_mask, other=0.0,
             ).to(tl.float32)
-{% endif %}
             {{ prefix }}_scale = tl.load(
                 {{ head.scale }} + ({{ head.scale_offset }}),
                 mask={{ prefix }}_mask, other=0.0,
@@ -181,21 +167,16 @@ def {{ call.symbol }}__write({{ call.signature }}):
             (qkv_v_offsets < {{ call.v.capacity }}) & ({{ call.v.active }})
             & ({{ call.v.compute_active }})
         )
-{% if call.v.partial_input is defined %}
-{{ headwise.load_partial(call.v.partial_input, "qkv_v", "qkv_v_mask", "        ") }}
-{% else %}
         qkv_v_value = tl.load(
             {{ call.v.input }} + ({{ call.v.input_offset }}),
             mask=qkv_v_mask, other=0.0,
         )
-{% endif %}
 {{ cache.position(call, "qkv_v", call.v.cache_token, "qkv_v_mask", "        ") }}
         tl.store(
             {{ call.kv_cache }} + ({{ call.v.cache_offset }}),
             qkv_v_value,
             mask=qkv_v_mask & ({{ call.v.writer_active }}),
         )
-{% endif %}
 {% if not call.ragged_cache | default(false) %}
     if shard_index == 0:
         tl.store({{ call.slot_mapping }}, qkv_cache_position)

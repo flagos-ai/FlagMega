@@ -8,12 +8,10 @@ from functools import lru_cache
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.microkernels.matmul.packed_qkv import _applicable
 from flagmega.codegen.triton.tir_package import describe_tir_package
 from flagmega.targets import NvidiaSm90Target
 
 from .conftest import _packed_qkv_mma_pipeline_module
-from .test_packed_qkv_mma_candidate import _context
 from .test_packed_qkv_n_tiles import check_exact_coordinates_and_partials, implementation_id, tiled_module
 
 
@@ -38,17 +36,6 @@ def direct_module(kind, descriptor, input_extent):
         model, implementations=tuple(candidate if value.id == identity else value for value in model.implementations))
     return _packed_qkv_mma_pipeline_module(identity, target=target, input_extent=input_extent,
                                            projection_widths=(2048, 384, 384), num_kv_heads=3)
-
-
-def test_partial_axis_proof_is_independent_of_full_tile_proof():
-    module = tiled_module("mma", "table", (4096, 512, 512), 2)
-    context = _context(module)
-    contract = dict(context.implementation_model.implementation(implementation_id("mma", "table")).contract)
-    del contract["requires_uniform_full_input_reduction_tiles"]
-    assert _applicable(context, contract)
-    output = context.dispatch.outputs[0]
-    wrong = replace(context.function.parameter_map[output].type, partial=fm.SBP.partial((1, ), fm.ReduceOp.SUM))
-    assert not _applicable(_context(module, parameter_types={output: wrong}), contract)
 
 
 @pytest.mark.parametrize("kind", ("gemv", "mma"))
@@ -80,34 +67,3 @@ def test_direct_pipeline_describes_k_tail_without_padding_storage(kind, descript
 def test_direct_pipeline_exact_k_tiles_and_empty_owners(kind, descriptor, input_extent, tmp_path):
     module = direct_module(kind, descriptor, input_extent)
     check_exact_coordinates_and_partials(module, direct_id(kind, descriptor), (2048, 384, 384), input_extent, tmp_path)
-
-
-@pytest.mark.parametrize(
-    "violation", ("rows", "reduction", "output_dtype", "partial_axes", "missing_partial", "weight_k", "weight_n"))
-def test_direct_candidate_rejects_incompatible_physical_abi(violation):
-    from .test_packed_qkv_mma_candidate import _candidate_ids
-
-    module = direct_module("mma", "table", 1536)
-    context = _context(module)
-    if violation in {"rows", "reduction"}:
-        name = context.dispatch.arguments[0]
-    elif violation.startswith("weight_"):
-        name = context.dispatch.arguments[1]
-    else:
-        name = context.dispatch.outputs[1]
-    original = context.function.parameter_map[name].type
-    if violation in {"rows", "reduction"}:
-        changed = replace(original, tensor=fm.tensor_type("bfloat16", (2, 1536) if violation == "rows" else (1, 2048)))
-    elif violation.startswith("weight_"):
-        shape = list(original.shape)
-        shape[1 if violation == "weight_k" else 2] += 1
-        changed = replace(original, shape=tuple(shape))
-    elif violation == "output_dtype":
-        changed = replace(original, tensor=replace(original.tensor, dtype=fm.VectorType(fm.DType.FLOAT16, (8, ))))
-    else:
-        changed = replace(original, partial=None if violation == "missing_partial" else fm.SBP.partial(
-            (1, ), fm.ReduceOp.SUM))
-    ids = _candidate_ids(_context(module, parameter_types={name: changed}))
-    assert not {direct_id(kind, descriptor)
-                for kind in ("gemv", "mma")
-                for descriptor in ("single", "table")}.intersection(ids)

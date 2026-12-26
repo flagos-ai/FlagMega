@@ -24,7 +24,6 @@ from flagmega.evaluator.providers.nn.delta_rule import evaluate_delta_rule_gates
 from flagmega.evaluator.providers.nn.delta_rule import evaluate_delta_rule_log_prefix as evaluate_delta_rule_log_prefix
 from flagmega.evaluator.providers.nn.delta_rule import evaluate_gated_delta_net as evaluate_gated_delta_net
 from flagmega.evaluator.providers.nn.delta_rule import evaluate_gdn_convolution as evaluate_gdn_convolution
-from flagmega.evaluator.providers.nn.delta_rule import evaluate_gdn_fused_q8 as evaluate_gdn_fused_q8
 from flagmega.evaluator.providers.nn.delta_rule import evaluate_gdn_recurrent_core as evaluate_gdn_recurrent_core
 from flagmega.evaluator.providers.nn.delta_rule import evaluate_gdn_state_slice as evaluate_gdn_state_slice
 from flagmega.evaluator.providers.nn.delta_rule import gated_delta_net_convolution as gated_delta_net_convolution
@@ -65,7 +64,6 @@ HANDLERS = {
     "nn.delta_rule_gates": evaluate_delta_rule_gates,
     "nn.delta_rule_log_prefix": evaluate_delta_rule_log_prefix,
     "nn.gdn_convolution": evaluate_gdn_convolution,
-    "nn.gdn_fused_q8": evaluate_gdn_fused_q8,
     "nn.gdn_recurrent_core": evaluate_gdn_recurrent_core,
     "nn.gdn_state_slice": evaluate_gdn_state_slice,
 }

@@ -26,23 +26,6 @@ def test_nvfp4_pack_known_codes(attrs):
     assert scales.tolist() == [[0x38]]
 
 
-def test_nvfp4_mse_scale_improves_block_reconstruction():
-    from types import SimpleNamespace
-
-    from flagmega.dialects.quantized.nvfp4.ops.ops import decode_operands
-    from flagmega.ir.ops.tensors.transform_weight_storage import TransformWeightStorage
-
-    weight = torch.randn((48, 512), generator=torch.Generator().manual_seed(42)).bfloat16()
-
-    def error(policy):
-        codes, scales = TransformWeightStorage.evaluate(
-            SimpleNamespace(attrs={"transform": "nvfp4", "options": {"scale_policy": policy}}), (weight,), SimpleNamespace(torch=torch),
-        )
-        return (weight.float() - decode_operands(codes, scales) * 2**-10).square().mean()
-
-    assert error("mse") < error("amax")
-
-
 @pytest.mark.parametrize(("rows", "width"), [(64, 544), (256, 8192)])
 @pytest.mark.gpu
 def test_nvfp4_gemv_artifact_matches_decoded_weights(tmp_path, rows, width):

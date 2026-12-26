@@ -53,7 +53,7 @@ def test_spacemit_k3_target():
         SpacemitK3Target(codegen_backend="triton")
 
 
-def test_k3_standard_rdata_v4_packing_and_tamper_rejection(tmp_path):
+def test_k3_standard_rdata_v4_and_tamper_rejection(tmp_path):
     import torch
 
     builder = ir.IRBuilder(dialect="high_level", stage="imported")
@@ -68,16 +68,10 @@ def test_k3_standard_rdata_v4_packing_and_tamper_rejection(tmp_path):
     assert main(["compile", "--input", str(imported), "--target", "spacemit-k3", "--stop-after", "bufferize",
                  "--output", str(staged), "--json"]) == 0
     module = ir.load_module(staged / "ir" / "final.py")
-    # K3 lowers eligible weights into IR constant_recipes via spacemit_k3.pack_panel.
-    assert any(
-        node.op == "spacemit_k3.pack_panel"
-        for recipe in module.constant_recipes
-        for node in recipe.nodes
-    )
-    assert any(
-        node.op == "tir.call" and "packed_matmul" in str(node.attrs.get("callee", ""))
-        for node in module.nodes
-    )
+    assert any(node.op == "tensors.cast" for recipe in module.constant_recipes for node in recipe.nodes)
+    assert any(ir.kernel_dispatch_of(function).semantic_op == "math.matmul"
+               for function in module.kernel_callable_map.values()
+               if ir.kernel_dispatch_of(function) is not None)
 
     rng = np.random.default_rng(11)
     raw_u16 = (rng.uniform(-1.0, 1.0, size=(128, 2048)).astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
@@ -102,56 +96,6 @@ def test_k3_standard_rdata_v4_packing_and_tamper_rejection(tmp_path):
     (assets / "rdata.bin").write_bytes(b"\x00" * index["nbytes"])
     with pytest.raises(ArtifactError):
         verify_rdata(assets, module=module, verify_image_bytes=True)
-
-
-def test_k3_pack_panel_lifts_across_subfunctions_into_standard_rdata(tmp_path):
-    import torch
-
-    from flagmega.compiler import Compiler
-    from flagmega.options import CompileOptions
-
-    builder = ir.IRBuilder(dialect="high_level", stage="imported")
-    lx = builder.var("lx", ir.tensor_type("float32", (1, 2048)))
-    lw = builder.var("lw", ir.tensor_type("float32", (256, 2048)))
-    ly = builder.call("math.matmul", (lx, lw), ir.tensor_type("float32", (1, 256)),
-                      attrs={"transpose_a": False, "transpose_b": True})
-    builder.function("router_block", (lx, lw), (ly,))
-
-    x = builder.var("x", ir.tensor_type("float32", (1, 2048)))
-    w0 = builder.weight("w0", ir.tensor_type("bfloat16", (256, 2048)), key="w0", source="memory")
-    w1 = builder.weight("w1", ir.tensor_type("bfloat16", (256, 2048)), key="w1", source="memory")
-    w0_f32 = builder.call("tensors.cast", (w0,), ir.tensor_type("float32", (256, 2048)), attrs={"dtype": "float32"})
-    w1_f32 = builder.call("tensors.cast", (w1,), ir.tensor_type("float32", (256, 2048)), attrs={"dtype": "float32"})
-    y0 = builder.call("builtin.call", (x, w0_f32), ir.tensor_type("float32", (1, 256)), attrs={"callee": "router_block"})
-    y1 = builder.call("builtin.call", (x, w1_f32), ir.tensor_type("float32", (1, 256)), attrs={"callee": "router_block"})
-    out = builder.call("math.add", (y0, y1), ir.tensor_type("float32", (1, 256)))
-    builder.function("main", (x,), (out,))
-
-    compiled = Compiler(CompileOptions(target="spacemit-k3", codegen_backend="cpp")).compile(
-        builder.build(entry="main"), stop_after="bufferize",
-    ).module
-    pack_nodes = [
-        node for recipe in compiled.constant_recipes for node in recipe.nodes
-        if node.op == "spacemit_k3.pack_panel"
-    ]
-    assert len(pack_nodes) == 2
-    assert all(node.attrs["panel_kind"] == "bf16_panel_v2" for node in pack_nodes)
-    # Redundant cast(bf16 -> f32) nodes were eliminated before freezing.
-    assert not any(
-        node.op == "tensors.cast" for recipe in compiled.constant_recipes for node in recipe.nodes
-    )
-
-    rng = np.random.default_rng(13)
-    raw0 = (rng.uniform(-1.0, 1.0, size=(256, 2048)).astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
-    raw1 = (rng.uniform(-1.0, 1.0, size=(256, 2048)).astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
-    ckpt = _memory_storage({
-        "w0": torch.from_numpy(raw0.view(np.int16)).view(torch.bfloat16),
-        "w1": torch.from_numpy(raw1.view(np.int16)).view(torch.bfloat16),
-    })
-    assets = tmp_path / "assets"
-    index = pack_rdata(compiled, ckpt, assets, source_layout=False)
-    assert index["schema"] in {RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3}
-    assert verify_rdata(assets, module=compiled) == index
 
 
 def test_k3_gguf_host_staging_packs_self_contained_tables(tmp_path):
@@ -309,66 +253,6 @@ def test_routed_banks_keep_token_routes_separate():
     torch.testing.assert_close(result, expected)
 
 
-def test_k3_pack_weights_preserves_output_lanes_on_q8_block_scaled_matmul():
-    from flagmega.targets.spacemit.k3.passes.pack_weights import pack_k3_weights
-
-    class Q8VectorOut(ir.Module):
-        def forward(self):
-            x = self.input("x", ir.tensor_type("float32", (1, 2048)))
-            w = self.weight("v_proj", ir.tensor_type("uint8", (512, 2176)), source="memory", key="v_proj")
-            scale = ir.F.builtin.splat_const(ir.tensor_type("float32", (512, 64)), 1.0)
-            y = ir.F.math.block_scaled_matmul(
-                x, w, scale,
-                weight_block_n=1, weight_block_k=32, weight_encoding="Q8_0",
-                activation_quantization="q8_0_rne_f32", output_lanes=(8,),
-            )
-            self.function("main", (x,), (y,))
-
-    module = ir.verify_module(Q8VectorOut(dialect="high_level", stage="imported", entry="main").build())
-    packed = ir.verify_module(pack_k3_weights(module))
-    packed_ops = [n for n in packed.nodes if n.op == "spacemit_k3.packed_block_scaled_matmul"]
-    assert len(packed_ops) == 1
-    node = packed_ops[0]
-    assert node.attrs["panel_kind"] == "q8_panel_v2"
-    assert node.attrs["output_lanes"] == (8,)
-    assert node.type == ir.tensor_type(ir.VectorType(ir.DType.FLOAT32, (8,)), (1, 64))
-
-
-def test_k3_pack_weights_packs_fixed_m1_bf16_reduce_sum_gemv(monkeypatch):
-    from flagmega.targets.spacemit.k3.passes.pack_weights import pack_k3_weights
-
-    class FinalHcGemv(ir.Module):
-        def forward(self):
-            x = self.input("x", ir.tensor_type("float32", (1, 8192)))
-            w_down = self.weight("hc_down", ir.tensor_type("bfloat16", (256, 8192)), source="memory", key="hc_down")
-            w_up = self.weight("hc_up", ir.tensor_type("bfloat16", (8192, 256)), source="memory", key="hc_up")
-            d_f32 = ir.F.tensors.cast(w_down, "float32")
-            d_out = ir.F.tensors.reshape(
-                ir.F.math.reduce_sum(
-                    ir.F.math.mul(ir.F.tensors.broadcast_to(x, shape=(256, 8192)), d_f32),
-                    axes=(-1,), keep_dims=False,
-                ),
-                (1, 256),
-            )
-            u_f32 = ir.F.tensors.cast(w_up, "float32")
-            u_out = ir.F.tensors.reshape(
-                ir.F.math.reduce_sum(
-                    ir.F.math.mul(ir.F.tensors.broadcast_to(d_out, shape=(8192, 256)), u_f32),
-                    axes=(-1,), keep_dims=False,
-                ),
-                (1, 8192),
-            )
-            self.function("main", (x,), (u_out,))
-
-    monkeypatch.setenv("FLAGMEGA_K3_Q8_BF16_PANELS", "1")
-    module = ir.verify_module(FinalHcGemv(dialect="high_level", stage="imported", entry="main").build())
-    packed = ir.verify_module(pack_k3_weights(module))
-    packed_mm = [n for n in packed.nodes if n.op == "spacemit_k3.packed_matmul"]
-    assert len(packed_mm) == 2
-    assert {n.attrs["panel_kind"] for n in packed_mm} == {"dense_q8", "bf16_ime2_dual_q8"}
-    assert not any(n.op == "math.reduce_sum" for n in packed.nodes)
-
-
 def test_k3_machine_page_aligns_rdata_entries():
     from flagmega.targets.spacemit.k3.machine import SpacemitK3Machine
 
@@ -376,4 +260,3 @@ def test_k3_machine_page_aligns_rdata_entries():
     spaces = {space.name: space for space in options.memory_spaces}
     assert spaces["workspace"].granularity == 64
     assert spaces["rdata"].granularity == 4096
-

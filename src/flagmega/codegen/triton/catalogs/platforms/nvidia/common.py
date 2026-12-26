@@ -29,7 +29,7 @@ def _ordinary_decode_implementations():
         *(TritonImplementation(f"tir.{family}.decode_local", family, "decode_local",
                                {"elements_per_program": 128}, {"mode": "decode", "single_owner_ordinary": True},
                                facts={"internal_grid_barriers": 0})
-          for family in ("qkv_rope_with_cache", "gather_reduce_qkv_rope_with_cache")),
+          for family in ("qkv_rope_with_cache",)),
         TritonImplementation("tir.qsa_indexer.decode_phased", "qsa_indexer", "decode_phased",
                             {"groups_per_tile": 2, "score_tasks": 64, "compute_num_warps": 8},
                             {"mode": "decode", "single_owner_ordinary": True},

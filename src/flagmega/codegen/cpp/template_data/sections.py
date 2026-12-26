@@ -17,6 +17,27 @@ def _sections(template: str, routes: str) -> dict[str, tuple[str, str]]:
 
 
 TEMPLATE_SECTIONS = {
+    **_sections("shared/matmul/dense_glu_payload", """
+        dense_matmul_glu_accumulate_gated_rows kernels/matmul/dense_matmul_glu/_accumulate_gated_rows
+    """),
+    **_sections("shared/matmul/dense_gemv_payload", """
+        dense_matmul_amd_gemv kernels/matmul/dense_matmul/platforms/amd/gemv
+        dense_matmul_scalar_payload kernels/matmul/dense_matmul/_scalar_payload
+    """),
+    **_sections("shared/attention/attention_epilogues", """
+        bind_rotary_inputs_hexagon kernels/attention/qkv_rope_with_cache/platforms/hexagon/_bind_rotary_inputs
+        gated_attention_amd kernels/attention/paged_attention_gated_combine/platforms/amd/gated_attention
+    """),
+    **_sections("shared/elementwise/row_reductions", """
+        reduce_sum shared/elementwise/reduce_sum
+    """),
+    **_sections("shared/norm/norm_kernels", """
+        norm_stats_cpu_worker_local kernels/norm/norm_stats/platforms/cpu_worker/local
+        norm_stats shared/norm/norm_stats
+    """),
+    **_sections("shared/distributed/boxing_kernels", """
+        distributed_boxing shared/distributed/distributed_boxing
+    """),
     **_sections("entrypoints/accelerator_launch", """
         hexagon_launch entrypoints/platforms/hexagon/_launch
         nvidia_launch entrypoints/platforms/nvidia/_launch
@@ -34,7 +55,6 @@ TEMPLATE_SECTIONS = {
         spacemit_k3_launch entrypoints/platforms/spacemit/k3/launch
     """),
     **_sections("kernels/attention/qsa_indexer/platforms/amd/_score_candidates", """
-        paged_attention_partial shared/attention/paged_attention_partial
     """),
     **_sections("kernels/attention/rope/platforms/hexagon/decode", """
         qsa_indexer_amd_decode kernels/attention/qsa_indexer/platforms/amd/decode
@@ -51,12 +71,8 @@ TEMPLATE_SECTIONS = {
         embedding_hexagon shared/embedding/platforms/hexagon/embedding
         routed_bank_gate_up_amd_amd_dp4a_q4_0x8 kernels/moe/routed_bank_gate_up/platforms/amd/amd_dp4a_q4_0x8
     """),
-    **_sections("kernels/matmul/dense_matmul/packed_k_major_gemv_norm_stats", """
-        dense_matmul_sme_payload kernels/matmul/dense_matmul/_sme_payload
-    """),
     **_sections("kernels/matmul/dense_matmul/platforms/cpu_worker/packed_k_major_gemv", """
         dense_matmul_finish_packed_rows kernels/matmul/dense_matmul/_finish_packed_rows
-        qkv_parallel_linear_packed shared/matmul/qkv_parallel_linear_packed
     """),
     **_sections("kernels/matmul/dense_matmul/platforms/hexagon/gemv", """
         dense_matmul_espressif_esp32p4_gemv kernels/matmul/dense_matmul/platforms/espressif/esp32p4/gemv
@@ -65,14 +81,6 @@ TEMPLATE_SECTIONS = {
     **_sections("kernels/matmul/interleaved_projection/platforms/hexagon/simt", """
         dense_matmul_glu_packed shared/matmul/dense_matmul_glu_packed
         interleaved_projection_simt kernels/matmul/interleaved_projection/simt
-    """),
-    **_sections("kernels/matmul/qkv_parallel_linear/_fused_sme", """
-        dense_matmul_amd_gemv kernels/matmul/dense_matmul/platforms/amd/gemv
-        dense_matmul_scalar_payload kernels/matmul/dense_matmul/_scalar_payload
-        qkv_parallel_linear_accumulate_packed_groups kernels/matmul/qkv_parallel_linear/_accumulate_packed_groups
-    """),
-    **_sections("kernels/matmul/qkv_parallel_linear/packed_fused_gemv", """
-        dense_matmul_glu_accumulate_gated_rows kernels/matmul/dense_matmul_glu/_accumulate_gated_rows
     """),
     **_sections("kernels/moe/quantized_moe_decode/gemv", """
         quantized_moe_decode_cpu_worker_gemv kernels/moe/quantized_moe_decode/platforms/cpu_worker/gemv
@@ -87,19 +95,6 @@ TEMPLATE_SECTIONS = {
     **_sections("kernels/moe/staged_routing/local", """
         routed_bank_gate_up_amd_q4_wmma kernels/moe/routed_bank_gate_up/platforms/amd/q4_wmma
         staged_routing_amd_local kernels/moe/staged_routing/platforms/amd/local
-    """),
-    **_sections("kernels/norm/add_norm_stats/rms", """
-        add_norm_stats_cpu_worker_rms kernels/norm/add_norm_stats/platforms/cpu_worker/rms
-        distributed_boxing shared/distributed/distributed_boxing
-    """),
-    **_sections("kernels/norm/gather_reduce_add_norm_apply/sum", """
-        norm_stats_cpu_worker_local kernels/norm/norm_stats/platforms/cpu_worker/local
-    """),
-    **_sections("kernels/norm/gather_reduce_add_norm_stats/sum_rms", """
-        norm_stats shared/norm/norm_stats
-    """),
-    **_sections("kernels/norm/gather_reduce_norm_apply/sum", """
-        reduce_sum shared/elementwise/reduce_sum
     """),
     **_sections("kernels/quantized/block_fp8/platforms/hexagon/simt", """
         block_fp8_amd_simt kernels/quantized/block_fp8/platforms/amd/simt
@@ -146,7 +141,6 @@ TEMPLATE_SECTIONS = {
         hc_pre_collapse_amd_q4_wmma kernels/residual/hc_pre_collapse/platforms/amd/q4_wmma
     """),
     **_sections("kernels/residual/hc_pre_down_gate/local", """
-        add_norm_stats_cpu_worker_local_rows_rms kernels/norm/add_norm_stats/platforms/cpu_worker/local_rows_rms
         norm_apply shared/norm/norm_apply
     """),
     **_sections("kernels/residual/hc_pre_norm/local", """
@@ -167,9 +161,6 @@ TEMPLATE_SECTIONS = {
     """),
     **_sections("kernels/tensor/broadcast_to/platforms/hexagon/local", """
         broadcast_to_local kernels/tensor/broadcast_to/local
-        paged_attention_partial_hexagon shared/attention/platforms/hexagon/paged_attention_partial
-        paged_attention_partial_staged kernels/attention/paged_attention_partial/_staged
-        paged_attention_partial_worker kernels/attention/paged_attention_partial/_worker
     """),
     **_sections("kernels/tensor/concat/local", """
         append_value_cache_hexagon kernels/attention/qkv_rope_with_cache/platforms/hexagon/_append_value_cache
@@ -178,11 +169,6 @@ TEMPLATE_SECTIONS = {
     """),
     **_sections("module", """
         program_launch entrypoints/program_launch
-    """),
-    **_sections("shared/attention/paged_attention_combine", """
-        bind_rotary_inputs_hexagon kernels/attention/qkv_rope_with_cache/platforms/hexagon/_bind_rotary_inputs
-        dense_attention_hexagon kernels/attention/paged_attention_partial/platforms/hexagon/_dense_attention
-        gated_attention_amd kernels/attention/paged_attention_gated_combine/platforms/amd/gated_attention
     """),
     **_sections("shared/attention/platforms/hexagon/qkv_rope_with_cache", """
         rotate_decode_rows_hexagon kernels/attention/qkv_rope_with_cache/platforms/hexagon/_rotate_decode_rows

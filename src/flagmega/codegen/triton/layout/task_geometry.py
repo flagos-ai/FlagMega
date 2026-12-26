@@ -37,7 +37,7 @@ def _plan_sm120_projection(self, request):
 
     from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection import task_geometry
 
-    tasks, _ = task_geometry(self.family, {**params, **semantic_attrs}, input_types)
+    tasks, _ = task_geometry({**params, **semantic_attrs}, input_types)
     if tasks <= 1:
         return None
     geometry, kind = (tasks, params["num_warps"]), "tensor"

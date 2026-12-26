@@ -7,8 +7,6 @@ from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
 from flagmega.passes.distributed import (
     DistributedCandidateProviderRegistry,
-    PagedAttentionCombineCandidateProvider,
-    PagedAttentionPartialCandidateProvider,
     TypeInferenceCandidateProvider,
     build_search_graph,
 )
@@ -71,54 +69,3 @@ def test_unknown_compute_op_cannot_use_silent_broadcast_fallback():
             _registry(target),
             target.distributed_reshard_realization_policy(),
         )
-
-
-def test_all_current_semantic_families_are_explicitly_classified():
-    registry = _registry(NvidiaSm90Target())
-    names = set(registry.op_names)
-
-    assert {
-        "math.add",
-        "math.block_scaled_matmul",
-        "math.matmul",
-        "math.mul",
-        "math.silu",
-        "nn.embedding",
-        "nn.gdn_convolution",
-        "nn.gdn_recurrent_core",
-        "nn.greedy_sample",
-        "nn.mhc_post",
-        "nn.mhc_pre",
-        "nn.rms_norm",
-        "tensors.cast",
-        "tensors.bitcast",
-        "tensors.concat",
-        "tensors.pad",
-        "tensors.permute",
-        "tensors.reshape",
-        "tensors.slice_to_shape",
-    }.issubset(names)
-    for op_name in (
-            "nn.rms_norm",
-            "nn.rope",
-            "nn.update_paged_attention_kv_cache",
-            "ftt.vectorized_cast",
-            "ftt.vectorized_rope",
-            "tensors.pack",
-            "tensors.bitcast",
-            "tensors.reshape",
-            "tensors.unpack",
-    ):
-        assert isinstance(registry.try_get(op_name), TypeInferenceCandidateProvider)
-    assert isinstance(
-        registry.try_get("nn.paged_attention"),
-        RaggedPagedAttentionCandidateProvider,
-    )
-    assert isinstance(
-        registry.try_get("ftt.paged_attention_partial"),
-        PagedAttentionPartialCandidateProvider,
-    )
-    assert isinstance(
-        registry.try_get("ftt.paged_attention_combine"),
-        PagedAttentionCombineCandidateProvider,
-    )

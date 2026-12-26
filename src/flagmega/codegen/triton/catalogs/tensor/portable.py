@@ -4,8 +4,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-
 from flagmega.codegen.triton.implementation import TritonImplementation
 
 
@@ -54,42 +52,3 @@ def portable_gather_implementations() -> tuple[TritonImplementation, ...]:
         {"indexing": "local"},
         facts={"portable_triton": True},
     ),)
-
-
-def portable_local_reduction_implementations() -> tuple[TritonImplementation, ...]:
-    """Return owner-local value/statistics implementations.
-
-    These kernels consume only the current owner's local shard.  Distributed
-    partial materialization, when required, remains an explicit Boxing call;
-    the implementation therefore has no target or mesh-size dependency.
-    """
-
-    return (
-        *(TritonImplementation(
-            "tir.add_norm_stats.local_rows_rms_" + layout,
-            "add_norm_stats", "local_rows_rms", {"tile": 128},
-            {"input_kind": "materialized", "axis_kind": "last", "use_mean": False,
-             "outer_rows": "multiple", "output_layout": layout},
-            facts={"portable_triton": True, "owner_local_stats": True},
-        ) for layout in ("broadcast", "distributed")),
-        TritonImplementation(
-            "tir.add_norm_stats.local_partial_rms",
-            "add_norm_stats",
-            "local_partial_rms",
-            {"tile": 128},
-            {
-                "input_kind": "materialized",
-                "axis_kind": "last",
-                "use_mean": False,
-                "output_layout": "distributed",
-            },
-            facts={"portable_triton": True, "owner_local_stats": True},
-        ),
-    )
-
-
-def portable_local_reduction_preferences() -> Mapping[str, tuple[str, ...]]:
-    return {
-        "add_norm_stats": ("tir.add_norm_stats.local_partial_rms", "tir.add_norm_stats.local_rows_rms_distributed",
-                           "tir.add_norm_stats.local_rows_rms_broadcast"),
-    }

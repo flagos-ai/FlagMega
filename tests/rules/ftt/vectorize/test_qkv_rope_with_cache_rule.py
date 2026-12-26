@@ -14,7 +14,7 @@ from flagmega.evaluator import (
 )
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 from flagmega.rules import DataflowRewriter, RewriteRule
-from flagmega.dialects.ftt.rules.vectorize import VectorizeQKVRoPEWithCache
+from flagmega.passes.vectorize.rules import VectorizeQKVRoPEWithCache
 
 
 class _FusedModule(fm.Module):

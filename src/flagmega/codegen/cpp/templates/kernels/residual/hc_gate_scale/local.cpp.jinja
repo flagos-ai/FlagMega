@@ -63,7 +63,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
        and warps * sme_slots * (512 + sme_pad) * 2 <= 114688 %}
 {% if sme_payload %}
 {% set sme_keep_streams = kg_streams %}
-{% with cpp_section = "dense_matmul_sme_payload" %}{% include "kernels/matmul/dense_matmul/packed_k_major_gemv_norm_stats.cpp.jinja" %}{% endwith %}
+{% include "shared/matmul/_sme_payload.cpp.jinja" %}
 {% else %}
 
     ftt::kernels::packed_projection<{{ lane }}, {{ chunk }}, {{ kg_streams }}>(
@@ -117,11 +117,11 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% endif %}
 {% if sme_payload %}
 {% set sme_keep_streams = 0 %}
-{% with cpp_section = "dense_matmul_sme_payload" %}{% include "kernels/matmul/dense_matmul/packed_k_major_gemv_norm_stats.cpp.jinja" %}{% endwith %}
+{% include "shared/matmul/_sme_payload.cpp.jinja" %}
 {% endif %}
 
 {% if not tail_overlap %}
-{% with cpp_section = "dense_matmul_scalar_payload" %}{% include "kernels/matmul/qkv_parallel_linear/_fused_sme.cpp.jinja" %}{% endwith %}
+{% with cpp_section = "dense_matmul_scalar_payload" %}{% include "shared/matmul/dense_gemv_payload.cpp.jinja" %}{% endwith %}
 {% endif %}
 {% if call.local_m_capacity != 1 %}
     }

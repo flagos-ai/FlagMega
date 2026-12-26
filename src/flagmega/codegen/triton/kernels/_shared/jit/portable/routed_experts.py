@@ -6,7 +6,6 @@ import triton as tr
 import triton.language as tl
 from triton.experimental.tle.language import gpu
 
-from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.iq4_xs_q8_1.common import E as WARP_ROWS
 from flagmega.codegen.triton.kernels._shared.jit.portable.expert_cache_plan import _COPY_LAYOUT as _COPY_LAYOUT
 from flagmega.codegen.triton.kernels._shared.jit.portable.expert_cache_plan import (
     _PERSISTENT_COPY_LAYOUT as _PERSISTENT_COPY_LAYOUT,
@@ -41,30 +40,6 @@ from flagmega.codegen.triton.kernels._shared.jit.portable.expert_cache_plan impo
     plan_expert_cache as plan_expert_cache,
 )
 from flagmega.codegen.triton.kernels._shared.jit.portable.expert_cache_plan import routed_combine as routed_combine
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import add_rn as add_rn
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import b2_word as b2_word
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import group_integer as group_integer
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import group_product as group_product
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import half_scale as half_scale
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import (
-    hidden_q8_cuda_v1 as hidden_q8_cuda_v1,
-)
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import iq3_signed as iq3_signed
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import mul_rn as mul_rn
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import packet_group as packet_group
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import (
-    store_q8_1_cuda_v1 as store_q8_1_cuda_v1,
-)
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import (
-    swiglu_cuda_fast as swiglu_cuda_fast,
-)
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import (
-    swiglu_q8_cuda_v1 as swiglu_q8_cuda_v1,
-)
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import u32 as u32
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import warp_add as warp_add
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_quantization import warp_coords as warp_coords
-from flagmega.ir.bufferization.memory_pool import STAGE_SLOT_BYTES as DEFAULT_STAGE_SLOT_BYTES
 
 _NVFP4_WORD_K256 = tl.constexpr(gpu.BlockEncoding([1, 1], [1, 32], [4, 1], [1, 0]))
 
@@ -80,47 +55,8 @@ _NVFP4_GATE_SUM = tl.constexpr(gpu.BlockEncoding([1, 1], [1, 32], [1, 4], [1, 0]
 
 _NVFP4_DOWN_SUM = tl.constexpr(gpu.BlockEncoding([1, 1], [4, 8], [1, 4], [0, 1]))
 
-@tr.jit
-def routed_project(Resident, Stage, Layers, Offsets, Ids, Q, LUT, Y,
-                   LAYER: tl.constexpr, GATE_UP: tl.constexpr, FORMAT: tl.constexpr,
-                   TOP_K: tl.constexpr = 8, HIDDEN_DIM: tl.constexpr = 2048,
-                   INTERMEDIATE_DIM: tl.constexpr = 512, NUM_EXPERTS: tl.constexpr = 256,
-                   STAGE_SLOT_BYTES: tl.constexpr = DEFAULT_STAGE_SLOT_BYTES):
-    warp, lane = warp_coords()
-    route = tl.program_id(1).to(tl.int64)
-    expert = tl.load(Ids + route).to(tl.int64)
-    if (expert >= 0) & (expert < NUM_EXPERTS):
-        layer = Layers + 18 * LAYER
-        pair = Offsets + 2 * (NUM_EXPERTS * LAYER + expert)
-        resident_offset = tl.load(pair)
-        cold_offset = tl.load(pair + 1)
-        if resident_offset >= 0:
-            bank = Resident + tl.load(layer + 2) + resident_offset
-        else:
-            bank = Stage + route * STAGE_SLOT_BYTES
-        if (resident_offset >= 0) | (cold_offset >= 0):
-            if GATE_UP:
-                plane = tl.program_id(2).to(tl.int64)
-                packets = Q
-                out = Y + (plane * TOP_K + route) * INTERMEDIATE_DIM
-                groups: tl.constexpr = HIDDEN_DIM // 32
-            else:
-                plane = 2
-                groups: tl.constexpr = INTERMEDIATE_DIM // 32
-                packets = Q + route * groups * 36
-                out = Y + route * HIDDEN_DIM
-            row = 4 * tl.program_id(0).to(tl.int64) + warp
-            component = layer + 6 + 4 * plane
-            address = bank + tl.load(component) + row * tl.load(component + 2)
-            value = group_product(address, packets, lane, LUT, lane < groups, FORMAT)
-            value = tl.where(lane < groups, value, 0.0)
-            for start in tl.static_range(32, groups, 32):
-                index = lane + start
-                partial = group_product(address, packets, index, LUT, index < groups, FORMAT)
-                value = tl.where(index < groups, add_rn(value, partial), value)
-            for i in tl.static_range(5):
-                value = warp_add(gpu.set_layout(value, WARP_ROWS), 16 >> i, False)
-            tl.store(out + row, value, lane == 0)
+
+
 
 @tr.jit
 def decode_e2m1(code):

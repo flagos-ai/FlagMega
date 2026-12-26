@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from math import prod
 
-from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_storage_pointer
 from flagmega.codegen.triton.renderers.common import (
     _active_prefix_size,
     _bounded_vector_tile,
@@ -19,7 +18,6 @@ from flagmega.codegen.triton.renderers.common import (
 )
 from flagmega.codegen.triton.renderers.distributed.boxing import (
     _canonical_writer_active,
-    _partial_group_owner_expression_for_axes,
 )
 from flagmega.codegen.triton.renderers.matmul.gemv import _bf16_row_vector_width as _bf16_row_vector_width
 from flagmega.codegen.triton.renderers.matmul.gemv import _split_n_gemv_call as _split_n_gemv_call
@@ -44,11 +42,7 @@ def _dense_matmul_glu_call(raw) -> dict[str, object]:
     variant = str(raw["variant"])
     if variant == "split_n_gemv":
         return _split_n_gemv_call(raw)
-    explicit_rms = raw.get("semantic_op") in {
-        "ftt.partial_rms_packed_dense_matmul_glu",
-        "ftt.rms_packed_dense_matmul_glu",
-    }
-    source = _buffer(raw, "inputs", "raw" if explicit_rms else "value")
+    source = _buffer(raw, "inputs", "value")
     gate_weight = _buffer(raw, "inputs", "gate_weight")
     up_weight = _buffer(raw, "inputs", "up_weight")
     result = _buffer(raw, "outputs", "result")
@@ -223,122 +217,4 @@ def _dense_matmul_glu_call(raw) -> dict[str, object]:
             consumer_warps,
             worker_width,
         )
-    if explicit_rms:
-        result["norm_stage"] = _explicit_rms_glu_stage(raw, source, result)
-        # Keep the reshape-based reduction order of the direct RMS ABI.
-        result["norm_vector_width"] = (
-            _bf16_row_vector_width(result["norm_stage"]["extent"], consumer_warps * worker_width)
-            if result["norm_stage"]["schema"] == "flagmega.rms-glu-stage/v2"
-            and result["norm_stage"]["input_dtype"] == "bfloat16"
-            else 1
-        )
-    return result
-
-
-def _explicit_rms_glu_stage(raw, source, call):
-    """Serialize explicit normalization from actual planned buffer views."""
-    partial_input = raw.get("semantic_op") == 'ftt.partial_rms_packed_dense_matmul_glu'
-    formals = ("raw", "scale", "bias", "gate_weight", "up_weight")
-    if partial_input:
-        formals += ("partial_stats",)
-    attrs, parameters = raw.get("semantic_attrs", {}), raw["parameters"]
-    pipeline = raw.get("transfer_pipeline", {})
-    channels = pipeline.get("channels", ())
-    extent = call.get("lhs_stage_extent")
-    tree_group = attrs.get("norm_tree_group_size")
-    partial_group = attrs.get("norm_partial_group_size")
-    round_before_scale = attrs.get("round_before_scale", False)
-    if (str(raw["variant"]) != "packed_tensor_descriptor_smem_pipeline_gemv"
-            or tuple(value["formal"] for value in raw["inputs"]) != formals
-            or call.get("descriptor_kind") != "table" or not call.get("paired_weight_fields")
-            or call.get("local_m_capacity") != 1
-            or len(channels) != 1 or tuple(channels[0].get("source_argument_indices", ())) != (3, 4)
-            or tuple(pipeline.get("consumer_shared_workspace_indices", ())) != (2,)
-            or any(type(group) is not int or group <= 0 or group & (group - 1)
-                   for group in (extent, tree_group, partial_group))
-            or extent % (tree_group * partial_group)
-            or attrs.get("norm_math_mode", "fast") != "fast"
-            or type(round_before_scale) is not bool
-            or type(parameters.get("norm_bias_is_zero")) is not bool):
-        raise CodegenError("Explicit RMS GLU requires its explicit-input, full-row staging contract.")
-    workspaces = raw.get("shared_workspaces", ())
-    if (len(workspaces) != 3 or workspaces[2].get("dtype") != "bfloat16"
-            or tuple(workspaces[2].get("shape", ())) != (1, extent)):
-        raise CodegenError("Explicit RMS GLU requires a complete BF16 LHS workspace.")
-    bindings = {"raw": source, "scale": _buffer(raw, "inputs", "scale"),
-                "bias": _buffer(raw, "inputs", "bias")}
-    input_dtype = source["abi"].get("scalar_dtype")
-    result = {"schema": "flagmega.rms-glu-stage/v1", "extent": extent,
-              "tree_group_size": tree_group, "tree_groups": extent // tree_group,
-              "partial_group_size": partial_group, "final_groups": extent // (tree_group * partial_group),
-              "epsilon": float(attrs["epsilon"]), "math_mode": "fast",
-              "round_before_scale": round_before_scale, "input_dtype": input_dtype,
-              "normalized_dtype": "bfloat16", "bias_is_zero": parameters["norm_bias_is_zero"]}
-    for role, binding in bindings.items():
-        abi = binding["abi"]
-        expected_shape = (1, extent) if role == "raw" else (extent,)
-        allowed_dtypes = {"float32": 4, "bfloat16": 2} if role == "raw" else {"bfloat16": 2}
-        dtype = abi.get("scalar_dtype")
-        if (
-            dtype not in allowed_dtypes
-            or abi.get("scalar_itemsize") != allowed_dtypes[dtype]
-            or abi.get("scalar_lane_count", 1) != 1
-            or _static_shape(abi, "logical_shape") != expected_shape
-            or _static_shape(abi, "local_capacity_shape") != expected_shape
-            or tuple(abi.get("scalar_storage_strides", ())) != ((extent, 1) if role == "raw" else (1,))
-            or abi.get("coordinate_space") != "canonical_global"
-            or abi.get("storage_kind") != "canonical_global"
-            or abi.get("memory_sharing_scope") != "chip"
-            or abi.get("pool_scope_local", False)
-        ):
-            raise CodegenError(
-                f"Explicit RMS GLU {role} must expose a scalar, complete canonical row in shared global storage."
-            )
-        domain = _scalar_last_axis_domain(abi, "dense_glu_norm_k", owner=f"Explicit RMS GLU {role}")
-        result[role] = _pointer(binding)
-        result[role + "_offset"] = domain["offset"]
-    if partial_input:
-        partial = _buffer(raw, "inputs", "partial_stats")
-        abi = partial["abi"]
-        distributed = abi.get("distributed_type", {})
-        placement = distributed.get("placement", {})
-        description = distributed.get("partial", {})
-        axes = tuple(description.get("axes", ()))
-        hierarchy = tuple(placement.get("hierarchy", ()))
-        owners = extent // tree_group
-        placement_owners = prod(hierarchy)
-        source_placement = source["abi"].get("distributed_type", {}).get("placement")
-        if (
-            abi.get("scalar_dtype") != "float32"
-            or abi.get("scalar_itemsize") != 4
-            or abi.get("scalar_lane_count", 1) != 1
-            or _static_shape(abi, "logical_shape") != (1, 1, 1)
-            or _static_shape(abi, "local_capacity_shape") != (1, 1, 1)
-            or abi.get("coordinate_space") != "local"
-            or abi.get("storage_kind") != "compact_per_owner"
-            or abi.get("component_stride_scalar_elements") != 1
-            or abi.get("owner_count") != placement_owners
-            or abi.get("placement_owner_count") != placement_owners
-            or abi.get("memory_sharing_scope") != "chip"
-            or abi.get("pool_scope_local", False)
-            or tuple(abi.get("scalar_storage_strides", ())) != (1, 1, 1)
-            or description.get("reduce_op") != "sum"
-            or not axes
-            or tuple(sorted(set(axes))) != axes
-            or any(axis < 0 or axis >= len(hierarchy) for axis in axes)
-            or prod(hierarchy[axis] for axis in axes) != owners
-            or (axes != tuple(range(len(hierarchy))) and placement != source_placement)
-            or placement.get("hierarchy_levels") != "b" * len(hierarchy)
-            or tuple(p.get("kind") for p in distributed.get("axis_policies", ())) != ("broadcast",) * 3
-        ):
-            raise CodegenError(
-                "Explicit RMS GLU partial statistics require one compact FP32 Sum value per owner in chip-visible "
-                "storage."
-            )
-        owner = _partial_group_owner_expression_for_axes(abi, axes, "dense_glu_norm_partial_lane")
-        local = emit_local_scalar_offset(abi, ("0", "0", "0"))
-        result.update(schema="flagmega.rms-glu-stage/v2", statistics_source="partial_owners",
-                      partial_owner_count=owners, partial_scalar_dtype="float32",
-                      partial_stats=emit_storage_pointer(abi, str(partial["runtime_argument"])),
-                      partial_stats_offset=f"({owner}) + ({local})")
     return result

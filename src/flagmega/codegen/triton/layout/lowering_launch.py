@@ -68,15 +68,6 @@ def _apply_launch_geometry(module, node, point, selections, candidate_id, parame
         updates["kernel_num_warps"] = geometry.num_warps
     if geometry.maxnreg is not None:
         updates["kernel_maxnreg"] = geometry.maxnreg
-    if parameters.get("variant") in ("warp_row_v1", "warp_row_m_v1"):
-        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.warp_row import parameters as warp_row_parameters
-
-        parameters.update(warp_row_parameters(
-            parameters["family"], node.attrs, rows=parameters.get("token_rows", 1),
-            variant=parameters["variant"],
-            num_warps=geometry.num_warps or parameters["num_warps"],
-            maxnreg=geometry.maxnreg or parameters["maxnreg"],
-        ))
     for key, value in updates.items():
         if key in node.metadata and node.metadata[key] != value:
             raise IRVerificationError(

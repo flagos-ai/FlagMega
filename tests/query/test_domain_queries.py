@@ -38,8 +38,8 @@ def test_operator_definitions_and_references(graph):
     assert any(row["path"].endswith("candidates/norm/rms_norm.py") for row in result["candidates"])
     assert any(row["path"].endswith("kernels/norm/rms_norm/local.py.jinja") for row in result["templates"])
     assert result["tests"]
-    packed = query_op(graph, ROOT, "ftt.packed_matmul")
-    assert packed["definitions"][0]["path"].startswith("src/flagmega/dialects/ftt/ops/")
+    packed = query_op(graph, ROOT, "math.packed_dense_matmul")
+    assert packed["definitions"][0]["path"].startswith("src/flagmega/ir/ops/math/")
     assert any(op["id"] == "nn.rms_norm" for op in query_op(graph, ROOT, "rms_norm")["definitions"])
 
 

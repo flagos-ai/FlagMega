@@ -126,8 +126,6 @@ def _elementwise_semantic_op(node: Node) -> str:
         return f"math.{node.attrs['binary_op']}"
     if node.op == "math.vectorized_unary":
         return f"math.{node.attrs['unary_op']}"
-    if node.op == 'ftt.vectorized_cast':
-        return "tensors.cast"
     return node.op
 
 

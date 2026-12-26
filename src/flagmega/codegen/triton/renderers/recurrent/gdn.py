@@ -24,7 +24,6 @@ from flagmega.codegen.triton.renderers.recurrent.gdn_decode import (
 )
 from flagmega.codegen.triton.renderers.recurrent.gdn_decode import _gdn_sequence_call as _gdn_sequence_call
 from flagmega.codegen.triton.renderers.recurrent.gdn_decode import _gdn_sm120_split_call as _gdn_sm120_split_call
-from flagmega.codegen.triton.renderers.recurrent.gdn_q8 import _gdn_fused_q8_call as _gdn_fused_q8_call
 from flagmega.codegen.triton.renderers.recurrent.gdn_state_views import (
     _bind_contiguous_gdn_state as _bind_contiguous_gdn_state,
 )

@@ -16,10 +16,8 @@ from flagmega.evaluator import (
 )
 from flagmega.importer import MemoryCheckpoint, TensorInfo
 from flagmega.passes.core.rewriter import DataflowPass
-from flagmega.passes.tir.fusion.fuse_distributed_ops import fuse_distributed_ops
 from flagmega.rules.neutral import decompose_rms_norm_rule
 from flagmega.runtime import load
-from tests.passes.test_fuse_qkv_statistics import qkv_statistics_graph
 from tests.codegen.cpp.test_cpu_artifact_runtime import torch as torch
 from tests.codegen.cpp.test_cpu_artifact_runtime import pytestmark as pytestmark
 from tests.codegen.cpp.test_cpu_artifact_runtime import TARGET as TARGET
@@ -69,99 +67,6 @@ def test_cpu_rms_norm_2048_matches_pytorch_reduction_exactly(
     )[0]
     assert torch.equal(stats, expected_stats)
     assert torch.equal(output, expected)
-
-
-@pytest.mark.parametrize("head_dim", [24, 128, 136])
-def test_cpu_inline_qkv_rms_matches_evaluator_emulation_and_worker_counts(tmp_path, head_dim):
-    source, config = qkv_statistics_graph(
-        head_dim=head_dim, use_mean=False, heads_tuple=(4, 2, 2), mesh_shape=(1, 1),
-    )
-    fused_source = fuse_distributed_ops(source)
-    compiled = {
-        workers: _compile(
-            fused_source,
-            execution_policy="cpu-worker/v1" if workers is not None else None,
-            worker_count=workers,
-        )
-        for workers in (None, 1, 4)
-    }
-    for module in compiled.values():
-        calls = describe_cpp_package(module)["render_calls"]
-        fused = [call for call in calls if call["family"] == "gather_reduce_qkv_rope_with_cache"]
-        assert len(fused) == 1
-        assert "stats" not in fused[0]["q"] and "stats" not in fused[0]["k"]
-        assert fused[0]["q"]["normalization_size"] == head_dim
-        assert fused[0]["k"]["normalization_size"] == head_dim
-    artifacts = {
-        workers: _write(
-            module, tmp_path / f"qkv-{head_dim}-worker-{workers or 'emulated'}"
-        )
-        for workers, module in compiled.items()
-    }
-
-    generator = torch.Generator().manual_seed(9100 + head_dim)
-    partials = tuple(
-        torch.randn((1, heads, head_dim), generator=generator).bfloat16()
-        for heads in (4, 2, 2)
-    )
-    values = {
-        "partials": partials,
-        "scale": torch.linspace(0.5, 1.5, steps=head_dim).bfloat16(),
-        "bias": torch.zeros(head_dim, dtype=torch.bfloat16),
-        "cos": torch.ones((1, 1, head_dim), dtype=torch.float32),
-        "sin": torch.zeros((1, 1, head_dim), dtype=torch.float32),
-    }
-    evaluator = TorchEvaluator(DictWeightResolver({}))
-    results = {}
-    for workers, artifact in artifacts.items():
-        module = compiled[workers]
-        runtime = load(artifact, device="cpu")
-        state = create_paged_attention_state(config, device="cpu")
-        state.block_table.copy_(torch.tensor([[1, 0]], dtype=torch.int32))
-        query = torch.full((1, 4, head_dim), torch.nan, dtype=torch.bfloat16)
-        try:
-            for name, pool in runtime._pool_values.items():
-                if name in {"workspace", "block_local_data"}:
-                    pool.fill_(0xA5)
-            bound = {}
-            for node_id, buffers in runtime.buffer_plan.function_map[module.entry].parameters:
-                node = module.node_map[node_id]
-                if node_id == "partials":
-                    bound.update(zip(buffers, partials, strict=True))
-                elif isinstance(node.type, fm.RefType):
-                    bound.update(
-                        (buffer, getattr(state, field))
-                        for buffer, (field, _) in zip(buffers, node.type.fields, strict=True)
-                    )
-                else:
-                    assert len(buffers) == 1
-                    bound[buffers[0]] = values[node.attrs["name"]]
-            for argument in runtime.external_arguments:
-                if argument["role"] == "result":
-                    bound[argument["buffer"]] = query
-            arguments = [bound[argument["buffer"]] for argument in runtime.external_arguments]
-            runtime.prepare(*arguments)
-            runtime.run_into(*arguments)
-        finally:
-            runtime.close()
-
-        expected_state = create_paged_attention_state(config, device="cpu")
-        expected_state.block_table.copy_(torch.tensor([[1, 0]], dtype=torch.int32))
-        logical_partials = tuple(
-            value.reshape(1, -1, 8) for value in partials
-        )
-        expected = evaluator.run(
-            source, {**values, "partials": logical_partials, "state": expected_state},
-        )[0][0]
-        torch.testing.assert_close(query, expected.reshape(query.shape), atol=0, rtol=0)
-        torch.testing.assert_close(state.kv_caches, expected_state.kv_caches, atol=0, rtol=0)
-        assert state.sequence_length == expected_state.sequence_length == 1
-        assert state.slot_mapping.item() == expected_state.slot_mapping.item() == 0
-        results[workers] = (query.clone(), state.kv_caches.clone())
-    assert torch.equal(results[1][0], results[4][0])
-    assert torch.equal(results[1][1], results[4][1])
-    assert torch.equal(results[None][0], results[1][0])
-    assert torch.equal(results[None][1], results[1][1])
 
 
 def _reusable_rms_modules(shape):

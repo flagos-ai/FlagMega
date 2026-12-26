@@ -225,42 +225,6 @@ def evaluate_l2_normalization(cls, node, arguments, context):
     return result.to(value.dtype)
 
 
-def evaluate_add_rms_norm_q8_prepare(cls, node, arguments, context):
-    from flagmega.evaluator.math_ref.quantized.iq4_xs_q8_1 import evaluate_prepare
-
-    source, addend, scale = arguments
-    residual = (source + addend).to(addend.dtype)
-    stats = residual.reshape(-1, node.attrs["logical_k"]).float().square().sum(dim=1)
-    norm = normalized_bf16(residual, stats, scale, node.attrs["epsilon"])
-    return residual, evaluate_prepare(node, norm, context)
-
-
-def evaluate_dual_rms_norm_q8_prepare(cls, node, arguments, context):
-    import torch
-
-    from flagmega.evaluator.math_ref.quantized.iq4_xs_q8_1 import evaluate_prepare
-
-    left, left_scale, right, right_scale = arguments
-    epsilon = node.attrs["epsilon"]
-    width = node.attrs["logical_k"] // 2
-
-    def normalize(value, scale):
-        stats = value.reshape(-1, width).float().square().sum(dim=1)
-        return normalized_bf16(value, stats, scale, epsilon)
-
-    return evaluate_prepare(node, torch.cat((normalize(left, left_scale), normalize(right, right_scale)), dim=1),
-                            context)
-
-
-def evaluate_norm_apply_q8_prepare(cls, node, arguments, context):
-    from flagmega.evaluator.math_ref.quantized.iq4_xs_q8_1 import evaluate_prepare
-
-    value, stats, scale = arguments
-    norm = normalized_bf16(value, stats, scale, node.attrs["epsilon"])
-    packed = evaluate_prepare(node, norm, context)
-    return (norm.reshape_as(value), packed) if node.attrs["dual_output"] else packed
-
-
 def normalized_bf16(value, stats, scale, epsilon, width=None):
     width = scale.numel() if width is None else width
     wide = value.reshape(-1, width).float()
@@ -275,9 +239,6 @@ HANDLERS = {
     "nn.norm_apply": evaluate_norm_apply,
     "nn.rms_norm": evaluate_rms_norm,
     "nn.vectorized_rms_norm": evaluate_vectorized_rms_norm,
-    "nn.add_rms_norm_q8_prepare": evaluate_add_rms_norm_q8_prepare,
-    "nn.dual_rms_norm_q8_prepare": evaluate_dual_rms_norm_q8_prepare,
     "nn.l2_normalization": evaluate_l2_normalization,
-    "nn.norm_apply_q8_prepare": evaluate_norm_apply_q8_prepare,
     "nn.norm_stats": evaluate_norm_stats,
 }

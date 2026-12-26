@@ -8,11 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega.codegen.triton.families.matmul import _supports_reduction_order
-from flagmega.codegen.triton.microkernels import PackedQKVMicroKernelProvider
 from flagmega.errors import CodegenError
 from flagmega.ir import kernel_dispatch_of
-from tests.codegen.triton.microkernels.test_packed_qkv_provider import _context
-from tests.codegen.triton.microkernels.helpers import semantic_packed_qkv_module
 
 ORDER = "split_k4_k32_mma_k16_pairtree"
 
@@ -45,13 +42,3 @@ def test_full_k_order_still_rejects_accumulation_splits():
     old = implementation("old")
     old.parameters["accumulation_splits"] = 2
     assert not _supports_reduction_order(old, {"reduction_order": "mma_k16"})
-
-
-def test_direct_tir_packed_qkv_rejects_new_order_before_implementation_selection():
-    module = semantic_packed_qkv_module()
-    function = module.prim_functions[0]
-    dispatch = kernel_dispatch_of(function)
-    changed = replace(dispatch, semantic_attrs={**dispatch.semantic_attrs, "reduction_order": ORDER})
-    module = replace(module, prim_functions=(replace(function, body=replace(function.body, fields=(changed, ))), ))
-    with pytest.raises(CodegenError, match="reduction_order"):
-        PackedQKVMicroKernelProvider().propose(_context(module))

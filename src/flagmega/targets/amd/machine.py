@@ -18,10 +18,8 @@ from dataclasses import replace
 
 # T0 placeholders — reused from the NVIDIA machine until RDNA policies land.
 from flagmega.contracts.tir_backend import default_tir_backend
-from flagmega.dialects.ftt.rules.decompose_paged_attention import head_divisible_paged_attention_split_plan
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, Placement
-from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.passes.distributed.cost.operation_cost import DistributedOperationCostModel
 from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
 from flagmega.passes.distributed.materialize.realization import SameChipParameterViewReshardRealizationPolicy
@@ -89,27 +87,6 @@ class _AmdRdnaMachine:
             packing_k_pack=2,
         )
 
-    def paged_attention_split_plan(self, module, placements):
-        """Split decode attention context on the smallest axis that keeps heads sharded.
-
-        RDNA decode keeps every query head count divisible by the blocks left
-        after the context split. For 24 heads this selects x on an 8x16 mesh
-        and y on an 8x24 mesh. Prefill and meshes with no shardable axis fall
-        back to the workload plan.
-        """
-
-        query_heads = []
-        for node in module.nodes:
-            if node.op != "nn.paged_attention":
-                continue
-            layout = tuple(node.attrs["layout"])
-            shape = tensor_of(node.type).shape
-            seq = shape[layout.index("seq")]
-            heads = shape[layout.index("head")]
-            if not (seq.is_fixed and seq.fixed_value == 1 and heads.is_fixed):
-                return None
-            query_heads.append(heads.fixed_value)
-        return head_divisible_paged_attention_split_plan(placements, query_heads)
 
     # RDNA runs the whole model as ONE cooperative megakernel: every workgroup
     # in the launch grid must be co-resident for the grid barriers to make

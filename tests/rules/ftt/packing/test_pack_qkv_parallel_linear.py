@@ -5,7 +5,7 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.dialects.ftt.rules.promote_packing import FttPackingPolicy
+from flagmega.passes.vectorize.packing import FttPackingPolicy
 from flagmega.targets import NvidiaSm90Target
 
 
@@ -49,41 +49,6 @@ def _pack(module):
     policy = FttPackingPolicy(vector_bytes=16, k_pack=2)
     target = NvidiaSm90Target()
     return policy.apply(policy.propose(module, target), target)
-
-
-def test_qkv_k_major_rule_keeps_three_vector_weights_and_no_machine_tile():
-    packed = _pack(QKVModule().build())
-    root = packed.node_map["qkv"]
-    projection = next(node for node in packed.nodes if node.op == "ftt.packed_qkv_parallel_linear")
-    combine = next(node for node in packed.nodes if node.op == "ftt.packed_qkv_parallel_linear_combine")
-
-    assert root.op == "builtin.tuple"
-    assert combine.inputs == (projection.id, )
-    packed_items = tuple(packed.node_map[packed.node_map[value].inputs[0]] for value in root.inputs)
-    assert tuple(item.inputs[0] for item in packed_items) == (combine.id, ) * 3
-    assert projection.attrs == {
-        "num_heads": 8,
-        "num_kv_heads": 4,
-        "output_data_type": "bfloat16",
-        "rhs_layout": "k_major",
-    }
-    assert len(projection.inputs) == 13
-    for weight_id in projection.inputs[1:4]:
-        weight = packed.node_map[weight_id]
-        assert isinstance(weight.type, fm.TensorType)
-        assert weight.type.dtype == fm.VectorType(fm.DType.BFLOAT16, (8, 2, 8))
-    assert not {
-        "block_k",
-        "mesh",
-        "mesh_x",
-        "mesh_y",
-        "context_mesh_size",
-        "head_mesh_size",
-        "num_stages",
-        "num_warps",
-    }.intersection(projection.attrs)
-    selection = packed.selection_map["packing.qkv"]
-    assert selection.policy.startswith("pyftt-auto-packing/")
 
 
 def test_qkv_k_major_rule_is_evaluator_equivalent_and_python_round_trips(tmp_path):

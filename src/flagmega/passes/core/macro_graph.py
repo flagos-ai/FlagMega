@@ -26,7 +26,6 @@ from flagmega.passes.functions import (
     remove_unused_functions,
     thread_norm_stats_across_function_boundaries,
 )
-from flagmega.passes.functions.form_function_add_norm_stats import form_add_norm_stats
 from flagmega.passes.functions.pack_entry_parameter_views import view_entry_parameter_packs
 from flagmega.passes.graph.moe.form_dense_routing import form_dense_routing
 from flagmega.passes.graph.recurrent.form_parallel_ple import form_parallel_ple, mark_parallel_ple_domains
@@ -102,9 +101,6 @@ def finish_boundary_layouts(module, target, hooks):
     module = propagate_function_boundary_layouts(module)
     module = post_function_boundary_pack_propagation(module, target)
     module = thread_norm_stats_across_function_boundaries(module)
-    module = hooks.run("post_auto_packing", module)
-    if getattr(target, "combines_add_norm_stats", True):
-        module = form_add_norm_stats(module)
     module = remove_unused_functions(module)
     return view_entry_parameter_packs(module) if getattr(target, "entry_parameter_pack_views", False) else module
 

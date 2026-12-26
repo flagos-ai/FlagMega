@@ -15,21 +15,14 @@ from flagmega.passes.functions import (
     propagate_post_auto_distributed_function_boundary_layouts,
     sink_norm_stats_boxing_across_function_boundaries,
 )
-from flagmega.passes.graph.matmul.combine_packed_qkv import (
-    fold_materialized_packed_qkv_parallel_linear_combine,
-    lower_packed_qkv_parallel_linear_combine,
-)
+from flagmega.passes.functions.canonicalize_reduction_rounding import fuse_materialized_reduction_rounding
 from flagmega.passes.graph.norm.form_norm_stats import (
     finalize_norm_stats_bindings,
     fuse_norm_stats_apply,
-    lower_add_norm_stats,
 )
 from flagmega.passes.graph.residual.form_hyper_inject import hoist_gated_projection_gates
 from flagmega.passes.graph.tensor.fuse_regions import fuse_regions as form_regions
-from flagmega.passes.tir.fusion.fuse_attention_gate import fuse_attention_gate
 from flagmega.passes.tir.fusion.fuse_bank_qkv_weights import fuse_bank_qkv_weights
-from flagmega.passes.tir.fusion.fuse_distributed_ops import fuse_distributed_ops
-from flagmega.passes.tir.lowering.canonicalize_weights import canonicalize_packed_qkv_weights
 from flagmega.passes.tir.lowering.lower_tensor_subspans import lower_tensor_subspans
 from flagmega.passes.tir.lowering.lower_transfer_pipeline_regions import lower_transfer_pipeline_regions
 from flagmega.passes.tir.lowering.lower_tuple_boxing import lower_tuple_boxing
@@ -39,32 +32,28 @@ from flagmega.passes.tir.lowering.plan_storage_alignments import plan_storage_al
 
 def finalize_distributed_layouts(module, target):
     module = thaw_distribution(module)
-    module = fold_materialized_packed_qkv_parallel_linear_combine(module)
-    module = lower_packed_qkv_parallel_linear_combine(module)
     module = sink_norm_stats_boxing_across_function_boundaries(module)
     module = propagate_post_auto_distributed_function_boundary_layouts(
         module, target.distributed_reshard_realization_policy(),
     )
     module = finalize_norm_stats_bindings(module)
     module = sink_norm_stats_boxing_across_function_boundaries(module)
-    return lower_vectorization_contracts(lower_add_norm_stats(module))
+    return lower_vectorization_contracts(module)
 
 
 def fuse_regions(module, target, hooks, *, preserve_sharded_views=False, require_adapter_free=False):
     module = finalize_distributed_layouts(module, target)
+    module = fuse_materialized_reduction_rounding(module)
     rules = hooks.get("fusion_rules", tuple)()
     module = DataflowPass(
         "AbsorbSupportedNumericBoundariesAfterDistribution", rules, rewrite_constants=False,
-    ).run(fuse_attention_gate(module))
+    ).run(module)
     if require_adapter_free:
         check_g3_adapters(module, checkpoint="03_AutoDistributedPass/After")
     module = fuse_norm_stats_apply(module)
     module = ConstantCSEPass().run(hooks.run("prepare_constant_cse", module))
     module = lift_constant_parameter_expressions(module)
     module = FreezeConstantIslandsPass().run(module, preserve_sharded_views=preserve_sharded_views)
-    fuse = hooks.get("fuse_distributed_ops")
-    module = (fuse(module) if fuse else
-              fuse_distributed_ops(module, fusion_rules=rules, fuse_qkv_cache_front=False))
     policy = hooks.get("region_fusion_policy")
     if policy is not None:
         module = form_regions(module, target.hardware, policy=policy)
@@ -76,7 +65,7 @@ def fuse_regions(module, target, hooks, *, preserve_sharded_views=False, require
 def lower_tir(module, target, hooks):
     module = hooks.require("tir_lowering").lower(hooks.run("prepare_tir_lowering", module), target)
     module = replace(module, dialect="semantic_tir")
-    return fuse_bank_qkv_weights(canonicalize_packed_qkv_weights(module))
+    return fuse_bank_qkv_weights(module)
 
 
 def align_storage(module, target, policy):

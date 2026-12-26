@@ -3,13 +3,13 @@
 """Typed inventory of representation boundaries at the two early G3 gates."""
 
 from flagmega.errors import IRVerificationError
-from flagmega.ir import verify_module
+from flagmega.ir import TensorType, VectorType, logical_type, verify_module
 from flagmega.ir.core.graph_walk import function_nodes
 from flagmega.ir.fusion.model import iter_fusions
 from flagmega.passes.core.constants import ConstantPhase, constant_phase, freeze_constant_islands
 
 ADAPTERS = {"Pack": ("tensors.pack",), "Slice": ("tensors.slice",),
-            "Cast": ("tensors.cast", 'ftt.vectorized_cast'),
+            "Cast": ("tensors.cast",),
             "Concat": ("tensors.concat",), "Unpack": ("tensors.unpack",)}
 
 _ALIASES = {"tir.buffer_view", "tir.buffer_subspan", "distributed.sharded_view",
@@ -102,6 +102,10 @@ def g3_adapter_inventory(module, *, checkpoint):
                                                "type": value.type.to_data(),
                                                "rounding_contract": value.attrs.get("rounding_contract")}
                                               for value in body.nodes if value.op in ADAPTERS["Cast"]]})
+    runtime_casts = tuple(logical_type(module.node_map[row["id"]].type) for row in rows
+                          if _is_runtime(row) and row["op"] == "tensors.cast")
+    vector_casts = sum(isinstance(kind, TensorType) and isinstance(kind.dtype, VectorType)
+                       for kind in runtime_casts)
     return {"schema": "flagmega.typed-g3-inventory/v1", "checkpoint": checkpoint,
             "stage": module.stage, "semantic_hash": module.semantic_hash,
             "entry": module.entry, "reachable_functions": sorted(visited),
@@ -110,9 +114,8 @@ def g3_adapter_inventory(module, *, checkpoint):
             "zero_copy_views": sum(row["zero_copy_view"] for row in rows),
             "offline_counts": {name: sum(row["family"] == name and row["offline_recipe"] is not None
                                          for row in rows) for name in ADAPTERS},
-            "scalar_casts": sum(_is_runtime(row) and row["op"] == "tensors.cast" for row in rows),
-            "numeric_vector_casts": sum(_is_runtime(row) and row["op"] == "ftt.vectorized_cast"
-                                        for row in rows),
+            "scalar_casts": len(runtime_casts) - vector_casts,
+            "numeric_vector_casts": vector_casts,
             "adapters": rows, "supported_fusions": fused}
 
 

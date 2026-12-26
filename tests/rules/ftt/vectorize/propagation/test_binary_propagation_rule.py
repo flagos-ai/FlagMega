@@ -6,7 +6,7 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.dialects.ftt.rules.vectorize.propagation import binary_propagation_rules
+from flagmega.passes.vectorize.rules.propagation import binary_propagation_rules
 
 
 def _rule(name):

@@ -35,7 +35,7 @@ placement and launch decisions.
 | --- | --- | --- |
 | L1 `ir/` | Typed SSA, builders, verification, neutral ops, and checkpoint source | Chip backends, kernel scheduling policy, and reference evaluator dispatch implementations |
 | `pattern_match/` | Typed matching against the operator vocabulary | Selection cost and rewrite scheduling |
-| L4 `dialects/` | FTT, hardware, and quantized operator extensions using the shared schema | Edges from L1 into plugin packages |
+| L4 `dialects/` | Extension registration for external operator plugins | Edges from L1 into plugin packages |
 | L2 evaluator providers | Reference behavior for registered operations | Which hardware candidate will implement a call |
 
 ## Key trade-offs and invariants
@@ -78,7 +78,8 @@ call sites. The stub check catches a declaration whose generated surface was lef
 A dialect can add a typed extension when the operation represents semantics specific to
 its vector or hardware vocabulary. Dialect operator modules can use the neutral IR and
 compose operators within their own dialect. L1 stays independent of the extension by
-exposing registration contracts. Concrete dialect installation happens at composition.
+exposing registration contracts. Concrete dialect installation happens at composition. Built-in targets use the shared
+operators in `ir/ops/`. Backend implementation choices live in the target catalogs.
 
 Partitioning the vocabulary this way makes a neutral operator reusable across importers,
 evaluator paths, and backends. A dialect operator still has a precise type and verifier

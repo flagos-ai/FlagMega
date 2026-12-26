@@ -4,7 +4,6 @@
 add + statistics formation applies; other targets keep the cast."""
 
 from flagmega import ir as fm
-from flagmega.passes.functions.form_function_add_norm_stats import form_add_norm_stats
 from flagmega.passes.graph.norm.form_norm_stats import fold_widening_norm_stats_casts
 from flagmega.targets import get_target
 
@@ -26,15 +25,6 @@ class _ResidualNorm(fm.Module):
                                     output_dtype="bfloat16", name="output")
         outputs = (output, residual, widened) if self.shared_cast else (output, residual)
         self.function("main", (hidden, delta, weight), outputs)
-
-
-def test_fold_lets_the_residual_add_and_statistics_form_one_combine():
-    module = _ResidualNorm().build()
-    assert not any(node.op.endswith(".add_norm_stats") for node in form_add_norm_stats(module).nodes)
-    folded = fold_widening_norm_stats_casts(module)
-    assert "widened" not in folded.node_map
-    assert folded.node_map["stats"].inputs[0] == "residual"
-    assert any(node.op.endswith(".add_norm_stats") for node in form_add_norm_stats(folded).nodes)
 
 
 def test_fold_keeps_a_cast_with_other_users():

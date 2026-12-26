@@ -9,9 +9,6 @@ from dataclasses import replace
 from flagmega.contracts.hardware_model import CostCalibration, HardwareModel
 from flagmega.contracts.target import ImplementationCatalog, TargetPlugin
 from flagmega.contracts.tir_backend import default_tir_backend
-from flagmega.dialects.ftt.rules.promote_packing import FttPackingPolicy
-from flagmega.dialects.ftt.rules.vectorize import VectorizeRuleRegistry
-from flagmega.dialects.ftt.rules.vectorize.policy import FttVectorizationPolicy
 from flagmega.ir import IRModule, Placement, SelectionPoint, StorageLayout, verify_module
 from flagmega.passes.distributed import DistributedCandidateProviderRegistry
 from flagmega.passes.distributed.materialize.realization import (
@@ -20,6 +17,9 @@ from flagmega.passes.distributed.materialize.realization import (
 )
 from flagmega.passes.distributed.policy import FttDistributionPolicy
 from flagmega.passes.tir.bufferize import FttBufferizationPolicy
+from flagmega.passes.vectorize.packing import FttPackingPolicy
+from flagmega.passes.vectorize.rules.policy import FttVectorizationPolicy
+from flagmega.rules.vectorize import VectorizeRuleRegistry
 from flagmega.targets.core.hardware_model import load_hardware_model
 from flagmega.targets.core.launch_geometry import launch_geometry_candidates
 from flagmega.targets.core.machine import FttTargetMachine
@@ -161,7 +161,6 @@ class ConfiguredTarget(BaseTargetPlugin):
         prepared_banks = {"FuseRoutedExpertBanks", "FormHcPre", "FuseSharedExpertAndInject"}.intersection(names)
         before_hoist = self.pack_sibling_projections if prepared_banks else self.prepare_before_hoist
         registry.add("prepare_before_hoist", before_hoist)
-        registry.add_rewrites("post_auto_packing", self.register_post_auto_packing_passes)
         rewrite = getattr(self.machine, "pre_vectorization_rewrite", None)
         if rewrite is not None:
             registry.add("pre_vectorization", rewrite)
@@ -169,7 +168,6 @@ class ConfiguredTarget(BaseTargetPlugin):
     def register_fusion_policies(self, registry):
         registry.add("fusion_rules", self.pre_post_ops_rules)
         registry.add("prepare_constant_cse", self.prepare_constant_cse)
-        registry.add("fuse_distributed_ops", self.fuse_target_distributed_ops)
 
     def register_schedule_rules(self, registry):
         registry.add("prepare_pre_tir_proposal", self.prepare_pre_tir_proposal)
@@ -208,13 +206,8 @@ class ConfiguredTarget(BaseTargetPlugin):
     def fuse_shared_expert_and_inject(self, module):
         return module
 
-    def iq4_q8_preparation_policy(self, module):
-        from flagmega.passes.graph.quantized.insert_iq4_xs_q8_1_preparation import insert_iq4_q8_preparation
-
-        return insert_iq4_q8_preparation(module)
 
     def graph_rewrite(self, name):
-        from flagmega.dialects.ftt.passes.decompose_paged_attention import decompose_paged_attention
         from flagmega.passes.graph.matmul.form_dense_linear import form_dense_linear
         from flagmega.passes.graph.matmul.form_interleaved_projection import form_interleaved_projection
         from flagmega.passes.graph.residual.form_hc_pre import form_hc_pre
@@ -222,7 +215,6 @@ class ConfiguredTarget(BaseTargetPlugin):
         from flagmega.targets.core.graph_policies import fuse_routed_expert_banks
 
         transforms = {
-            "decompose-paged-attention": lambda value: decompose_paged_attention(value, self),
             "form-hyper-inject": form_hyper_inject,
             "form-dsa-attention": self.form_dsa_attention,
             "form-interleaved-projection": lambda value: form_interleaved_projection(value, allow_q8_fp32=True),
@@ -236,7 +228,6 @@ class ConfiguredTarget(BaseTargetPlugin):
             ),
             "fuse-routed-expert-banks": lambda value: fuse_routed_expert_banks(value, self),
             "fuse-shared-expert-and-inject": self.fuse_shared_expert_and_inject,
-            "insert-iq4-q8-preparation": self.iq4_q8_preparation_policy,
         }
         return transforms[name]
 
@@ -262,10 +253,6 @@ class ConfiguredTarget(BaseTargetPlugin):
     def prepare_constant_cse(self, module):
         return module
 
-    def fuse_target_distributed_ops(self, module):
-        from flagmega.passes.tir.fusion.fuse_distributed_ops import fuse_distributed_ops
-
-        return fuse_distributed_ops(module, fusion_rules=self.pre_post_ops_rules(), fuse_qkv_cache_front=False)
 
     def canonicalize_tir_weights(self, module, *, final=False):
         return module
@@ -364,6 +351,3 @@ class ConfiguredTarget(BaseTargetPlugin):
             target_options=self.options,
             implementation_model=self.triton_implementation_model,
         )
-
-    def register_post_auto_packing_passes(self, registry) -> None:
-        registry.add("DecomposePagedAttention", self.graph_rewrite("decompose-paged-attention"))

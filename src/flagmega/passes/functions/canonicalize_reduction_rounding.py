@@ -45,7 +45,7 @@ def _widening_path(node, nodes):
     if node.op != "tensors.bitcast" or _scalar_kind(node.type) != DType.FLOAT32:
         return None
     cast = nodes[node.inputs[0]]
-    if cast.op != 'ftt.vectorized_cast':
+    if cast.op != 'tensors.cast':
         return None
     source = nodes[cast.inputs[0]]
     original, widened = tensor_of(source.type), tensor_of(cast.type)

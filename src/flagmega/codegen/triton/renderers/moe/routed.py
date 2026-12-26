@@ -29,11 +29,7 @@ SCHEMA = "flagmega.routed-expert-program/v1"
 JIT_MODULE = "flagmega.codegen.triton.kernels._shared.jit.portable.routed_experts"
 
 PROGRAMS = {
-    "routed_experts_hidden_q8": ("cuda_q8_v1", "hidden_q8_cuda_v1"),
     "routed_experts_gather": ("mapped_simt_v1", "gather_mapped_experts"),
-    "routed_experts_gate_up": ("dp4a_q8_v1", "routed_project"),
-    "routed_experts_swiglu_q8": ("cuda_q8_v1", "swiglu_q8_cuda_v1"),
-    "routed_experts_down": ("dp4a_q8_v1", "routed_project"),
     "routed_experts_nvfp4_gate_up": ("nvfp4_simt_v1", "routed_project_nvfp4"),
     "routed_experts_nvfp4_down": ("nvfp4_simt_v1", "routed_project_nvfp4"),
     "routed_experts_combine": ("ordered_fp32_v1", "routed_combine"),
@@ -154,8 +150,6 @@ def _encode(raw):
     grid, constants = routed_launch(family, attrs, {name: _shape(arg) for name, arg in inputs.items()}, _shape(output),
                               raw["parameters"])
     pointers = [_pointer(arg["buffers"][0]) for arg in inputs.values()]
-    if family == "routed_experts_down":
-        pointers.append("None")
     pointers.append(_pointer(output["buffers"][0]))
     return {"schema": SCHEMA, "jit_module": JIT_MODULE, "jit_entry": entry,
             "pointers": pointers, "constexprs": constants, "routed_grid": list(grid),

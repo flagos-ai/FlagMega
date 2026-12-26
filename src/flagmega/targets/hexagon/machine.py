@@ -12,11 +12,11 @@ from __future__ import annotations
 from dataclasses import replace
 
 from flagmega.contracts.tir_backend import default_tir_backend
-from flagmega.dialects.ftt.rules.promote_packing import FttPackingPolicy
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, Placement
 from flagmega.passes.distributed.cost.operation_cost import DistributedOperationCostModel
 from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.passes.vectorize.packing import FttPackingPolicy
 from flagmega.targets.core.options import FttTargetOptions
 from flagmega.targets.core.selection import CapabilitySelectionPolicy
 from flagmega.targets.hexagon.capability import HexagonCapability

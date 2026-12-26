@@ -11,10 +11,6 @@ from flagmega.codegen.triton.programs.projection.verify_binding import _is_q6_ve
 from flagmega.codegen.triton.programs.projection.verify_binding import _parameters as _parameters
 from flagmega.codegen.triton.programs.projection.verify_binding import _rows as _rows
 from flagmega.codegen.triton.programs.projection.verify_binding import _semantic as _semantic
-from flagmega.codegen.triton.programs.projection.verify_prepare import _fuse_prepares as _fuse_prepares
-from flagmega.codegen.triton.programs.projection.verify_prepare import _pack_producer as _pack_producer
-from flagmega.codegen.triton.programs.projection.verify_prepare import _PrepareFusion as _PrepareFusion
-from flagmega.codegen.triton.programs.projection.verify_prepare import _q8_producer as _q8_producer
 from flagmega.ir import DistributedType, NoneType, TupleType, ceil_div, tensor_type
 from flagmega.ir.fusion.op_fusion import has_ops
 from flagmega.ir.ops.tensors.slice import Slice
@@ -288,7 +284,7 @@ def fuse_projections(nodes, functions, entry, *, verify, hc8_tensor_cores=False)
             users[output].append(None)
     replacements = {}
     if verify:
-        replacements, functions = _fuse_prepares(by_id, users, functions, entry)
+        replacements = {}
     _split_projections(by_id, users, replacements, verify=verify)
     if not verify:
         _fuse_hc8_prepares(by_id, users, replacements)

@@ -318,12 +318,6 @@ def _evaluate_qsa_row(torch, query, state, layer, norm, attrs, length, *, rank_l
     return output
 
 
-
-def evaluate_paged_attention_split(cls, node, arguments, context):
-    return _evaluate_paged_attention(cls,node, arguments, context, probability_rounding="none")
-
-
-
 from flagmega.evaluator.providers.nn.attention_decode import (  # noqa: E402
     evaluate_gqa_decode_attn,
 )
@@ -347,7 +341,6 @@ HANDLERS = {
     "nn.mla_projection": evaluate_mla_projection,
     "nn.rms_norm_rope": evaluate_rms_norm_ro_pe,
     "nn.rope": evaluate_ro_pe,
-    "ftt.paged_attention_split": evaluate_paged_attention_split,
     "nn.dsa_indexer": evaluate_dsa_indexer,
     "nn.dsa_paged_attention": evaluate_dsa_paged_attention,
     "nn.gqa_decode_attn": evaluate_gqa_decode_attn,

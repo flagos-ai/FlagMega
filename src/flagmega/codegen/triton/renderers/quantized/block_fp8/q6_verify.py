@@ -31,39 +31,6 @@ from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.types.dim_expr import ceil_div
 
 
-def _q6_k_q8_1_prepare_call(raw):
-    value = _buffer(raw, "inputs", "value")
-    result = _buffer(raw, "outputs", "result")
-    k = raw["semantic_attrs"]["k"]
-    if type(k) is not int or k <= 0 or k % 512:
-        raise CodegenError("Q6_K activation preparation requires complete K512 pairs.")
-    for binding, width, dtype, alignment in (
-        (value, k, "float32", 4),
-        (result, k // 32 * 36, "uint8", 16),
-    ):
-        abi = binding["abi"]
-        if (
-            _static_shape(abi, "logical_shape") != (1, width)
-            or _static_shape(abi, "local_capacity_shape") != (1, width)
-            or abi["scalar_dtype"] != dtype
-            or tuple(abi["scalar_storage_strides"]) != (width, 1)
-            or abi["alignment_bytes"] < alignment
-            or abi["pool_byte_offset"] % alignment
-        ):
-            raise CodegenError("Q6_K activation preparation requires dense aligned scalar input and output.")
-    return {
-        "value": _pointer(value),
-        "result": _pointer(result),
-        "k": k,
-        "task_partition": {
-            "tasks_per_owner": k // 128,
-            "disjoint_writes": True,
-            "owner_extent": k // 32,
-            "task_extent": 4,
-        },
-    }
-
-
 def _batched_q6_k_call(raw):
     value = _buffer(raw, "inputs", "value")
     weight = _buffer(raw, "inputs", "weight")

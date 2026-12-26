@@ -54,13 +54,6 @@ _OPERATIONS = {
     "tensors.slice": ("slice", ("axes", "starts", "steps")),
     "tensors.cast": ("broadcast", ()),
 }
-_PACKED_OP_CANONICAL = {
-    "spacemit_k3.packed_matmul": ("math.matmul", (1,)),
-    "spacemit_k3.packed_block_scaled_matmul": ("math.block_scaled_matmul", (1,)),
-    "spacemit_k3.packed_routed_bank_gate_up": ("nn.routed_bank_gate_up", (2, 3)),
-    "spacemit_k3.packed_routed_bank_down": ("nn.routed_bank_down", (2,)),
-    "spacemit_k3.packed_gdn_convolution": ("nn.gdn_convolution", (2,)),
-}
 _PANEL_KIND_CPP = {
     "q4_panel_v2": "Direct",
     "q8_panel_v2": "Direct",
@@ -82,48 +75,6 @@ _DTYPES = {
     "float32": "f32", "bfloat16": "bf16", "float16": "f16", "int32": "i32",
     "int64": "i64", "uint8": "u8", "bool": "boolean",
 }
-
-
-def _dense_strides(shape):
-    stride = 1
-    strides = []
-    for extent in reversed(shape):
-        strides.insert(0, stride)
-        stride *= int(extent)
-    return strides
-
-
-def _normalize_packed_call(call):
-    """Map spacemit_k3.packed_* calls to their canonical op + logical weight ABI."""
-    op = call["semantic_op"]
-    mapping = _PACKED_OP_CANONICAL.get(op)
-    if mapping is None:
-        return call
-    canonical_op, weight_indices = mapping
-    attrs = dict(call["semantic_attrs"])
-    panel_kind = attrs["panel_kind"]
-    logical_shape = attrs.get("weight_shape")
-    logical_dtype = attrs.get("weight_dtype")
-    if logical_dtype is None:
-        logical_dtype = "float32" if canonical_op == "nn.gdn_convolution" else "uint8"
-    inputs = list(call["inputs"])
-    for idx in weight_indices:
-        param = dict(inputs[idx])
-        buffers = []
-        for edge in param["buffers"]:
-            abi = dict(edge["abi"], panel_kind=panel_kind)
-            if logical_shape is not None:
-                shape_ints = [int(d) for d in logical_shape]
-                abi.update(
-                    active_shape_expressions=[str(d) for d in shape_ints],
-                    scalar_storage_strides=_dense_strides(shape_ints),
-                    scalar_lane_shape=[],
-                    scalar_dtype=logical_dtype,
-                )
-            buffers.append({**edge, "abi": abi})
-        param["buffers"] = buffers
-        inputs[idx] = param
-    return {**call, "semantic_op": canonical_op, "semantic_attrs": attrs, "inputs": inputs}
 
 
 def runner_layout(module, descriptor, plan):
@@ -209,8 +160,7 @@ def _operators(bindings, name, path, result):
             _operators(bindings, event["callee"], site, result)
         else:
             call = calls[event["call"]]
-            canonical = _PACKED_OP_CANONICAL.get(call["semantic_op"])
-            op = canonical[0] if canonical is not None else call["semantic_op"]
+            op = call["semantic_op"]
             result.append({"call": "/".join(site), "op": op, "kernel": call["implementation"]})
 
 
@@ -227,7 +177,7 @@ _A100_TEAM_KERNELS = frozenset({
 def _function(name, bindings, dimensions, referenced_buffers=None, *, admits_decode=True):
     binding = bindings[name]
     abi = binding["call_abi"]
-    calls = {call["call"]: _normalize_packed_call(call) for call in abi["kernel_calls"]}
+    calls = {call["call"]: call for call in abi["kernel_calls"]}
     statements = []
     slots = {}
     events = abi["events"]

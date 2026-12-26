@@ -11,41 +11,6 @@ from flagmega.ir.functional import construction_scope
 from flagmega.passes.core import target_independent
 
 
-def test_static_tensor_block_fusions_preserve_bf16_boundaries():
-    builder = ir.IRBuilder(dialect="high_level", stage="imported")
-    x = builder.var("x", ir.tensor_type("bfloat16", (3, 10)))
-    update = builder.var("update", x.type)
-    weight = builder.var("weight", ir.tensor_type("bfloat16", (1, 10)))
-    packed = builder.var("packed", ir.tensor_type("bfloat16", (3, 20)))
-
-    with construction_scope(builder):
-        broadcast = F.tensors.broadcast_to(weight, shape=(3, 10))
-        norm = F.nn.row_normalize(x, mode="layer", epsilon=1e-5)
-        offset = F.builtin.splat_const(weight.type, 1.)
-        affine = F.tensors.broadcast_to(F.math.add(weight, offset), shape=(3, 10))
-        scaled = F.math.mul(affine, norm)
-        residual = F.math.add(F.math.mul(broadcast, update), x)
-        hidden = F.math.mul(F.nn.row_normalize(residual, mode="layer", epsilon=1e-5), affine)
-        trailing = F.math.add(hidden, F.math.mul(residual, broadcast))
-        gate = F.tensors.slice(packed, starts=(0,), ends=(10,), axes=(-1,))
-        up = F.tensors.slice(packed, starts=(10,), ends=(20,), axes=(1,))
-        swiglu = F.math.mul(up, F.math.silu(gate))
-        separate = F.math.mul(F.math.silu(x), update)
-        builder.function("main", [x, update, weight, packed], [scaled, residual, hidden, trailing, swiglu, separate])
-
-    module = builder.build(entry="main")
-    fused = target_independent.decompose_complex_ops(module)
-    assert {node.op for node in fused.nodes if node.op.startswith("nn.")} == {
-        "nn.row_norm_scale", "nn.gated_residual_norm_scale", "nn.gated_residual_add", "nn.strided_swiglu",
-    }
-    assert [len(node.inputs) for node in fused.nodes if node.op == "nn.strided_swiglu"] == [1, 2]
-    assert not any(node.op.startswith(("math.", "tensors.")) for node in fused.nodes)
-    generator = torch.Generator().manual_seed(22)
-    inputs = {node.attrs["name"]: torch.randn(tuple(d.fixed_value for d in node.type.shape), generator=generator).bfloat16()
-              for node in (x, update, weight, packed)}
-    torch.testing.assert_close(TorchEvaluator(DictWeightResolver({})).run(fused, inputs), TorchEvaluator(DictWeightResolver({})).run(module, inputs), atol=0, rtol=0)
-
-
 @pytest.mark.parametrize("interleaved", (True, False))
 @pytest.mark.parametrize("fuse_prefix", (False, True))
 def test_qk_fusion_orders_prefix_concat_after_late_query(interleaved, fuse_prefix):

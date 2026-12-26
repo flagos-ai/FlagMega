@@ -13,18 +13,13 @@ from flagmega.ir import (
     DistributedType,
     IRType,
     Node,
-    TupleType,
     local_tensor_type,
 )
-from flagmega.ir.ops.core import get_definition
 from flagmega.ir.ops.nn.norm.gated_norm_apply import GatedNormApply
 from flagmega.ir.ops.nn.norm.norm_apply import NormApply
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
-from flagmega.ir.schemas.partial_materialization import can_materialize_sum_partial
 from flagmega.ir.types.dim_cost import shape_cost_elements
 from flagmega.ir.types.distributed_inference import tensor_of
-
-AddNormStats = get_definition("ftt.add_norm_stats")
 from flagmega.passes.distributed.search.candidate_identity import distributed_candidate_id
 from flagmega.passes.distributed.search.candidates import (
     DistributedCandidate,
@@ -280,126 +275,6 @@ class BindNormStatsCandidateProvider(DistributedCandidateProviderBase):
         return tuple(results)
 
 
-class AddNormStatsCandidateProvider(DistributedCandidateProviderBase):
-    """Search partial materialization and both normalization outputs together."""
-
-    op_names = frozenset({"ftt.add_norm_stats"})
-    allows_partial_inputs = True
-    is_exhaustive = True
-
-    def _enumerate_candidates(
-        self,
-        context: DistributedCandidateContext,
-    ) -> tuple[DistributedCandidate, ...]:
-        node = context.source_call
-        if len(context.available_input_types) != 2 or not isinstance(node.type, TupleType):
-            return ()
-        expected_tensors = tuple(tensor_of(field) for field in node.type.fields)
-        results: list[DistributedCandidate] = []
-        seen: set[tuple[IRType, IRType]] = set()
-        addend_types = list(context.available_input_types[1])
-        # A requested value layout may originate at the projection, not just
-        # the addend. Preserve its exact staged N policy when materializing
-        # partials; the selected edge still proves the addend reshard.
-        for projection in context.available_input_types[0]:
-            if isinstance(projection, DistributedType) and projection.placement == context.placement:
-                materialized = replace(projection, partial=None)
-                if materialized not in addend_types:
-                    addend_types.append(materialized)
-        # A materialized addend may always be narrowed from Broadcast to a
-        # storage-only Split view.  This is essential for a projection whose
-        # output-N is split: the fused kernel must preserve that split and
-        # publish owner-local normalization statistics instead of gathering
-        # the whole value only to split it again at NormApply.  The reshard
-        # realization policy remains responsible for proving that the chosen
-        # view is physically legal.
-        for candidate in context.leaf_candidate_types(expected_tensors[0]):
-            if candidate not in addend_types:
-                addend_types.append(candidate)
-        input_types = list(context.available_input_types[0])
-        # The projection may require both a partial reduction and a change
-        # of row/column owners. Expose the materialized operand explicitly so
-        # the edge realization inserts and costs Boxing before the local
-        # add/statistics fusion. Its private residual is owner-local.
-        for value in addend_types:
-            if (isinstance(value, DistributedType) and value.placement == context.placement
-                    and value.partial is None and tensor_of(value) == expected_tensors[0]
-                    and value not in input_types):
-                input_types.append(value)
-        for addend_type in addend_types:
-            if tensor_of(addend_type) != expected_tensors[0]:
-                continue
-            try:
-                stats_type = NormStats.infer_type(
-                    (_typed_node("<combine_addend>", addend_type), ),
-                    {
-                        "axis": int(node.attrs["axis"]),
-                        "use_mean": bool(node.attrs["use_mean"]),
-                    },
-                )
-            except IRSchemaError:
-                continue
-            if tensor_of(stats_type) != expected_tensors[1]:
-                continue
-            for input_type in input_types:
-                relation = (input_type, addend_type)
-                if relation in seen or not can_materialize_sum_partial(input_type, addend_type):
-                    continue
-                if (isinstance(input_type, DistributedType) and input_type.partial is not None
-                        and replace(input_type, partial=None) != addend_type):
-                    # The collective fusion reads its residual in the
-                    # projection's owner domain. Staged split units and row
-                    # ownership must match, not just hierarchy-axis numbers.
-                    # Other legal materializations use the explicit edge above.
-                    continue
-                seen.add(relation)
-                output_type = TupleType((addend_type, stats_type))
-                typed_inputs = (
-                    _typed_node("<combine_input>", input_type),
-                    _typed_node("<combine_addend>", addend_type),
-                )
-                factors = context.operation_cost_model.cost_factors(AddNormStats, typed_inputs, node.attrs, output_type)
-                if factors is None:
-                    local_work = _type_local_elements(addend_type, context.operation_cost_model.dim_bindings)
-                    communication = (
-                        _type_local_elements(input_type, context.operation_cost_model.dim_bindings)
-                        if isinstance(input_type, DistributedType) and input_type.partial is not None else 0
-                    )
-                    operation_cost = min(
-                        local_work * (4 if node.attrs["use_mean"] else 3) + communication +
-                        (context.reshard_cost_model.grid_synchronization_cost if input_type != addend_type else 0),
-                        2_000_000_000,
-                    )
-                    objective_model = ("flagmega.add-norm-stats-distribution/v1")
-                else:
-                    operation_cost = context.operation_cost_model.get_latency(factors, output_type)
-                    objective_model = context.operation_cost_model.identity
-                results.append(
-                    DistributedCandidate(
-                        distributed_candidate_id(
-                            node.id,
-                            "add_norm_stats",
-                            output_type,
-                            relation,
-                        ),
-                        output_type,
-                        relation,
-                        operation_cost,
-                        "sum-partial-materialize-add-norm-stats-sbp",
-                        objective_kind="analytic",
-                        objective_model=objective_model,
-                        objective_evidence=(
-                            "sum-partial-materialization",
-                            "collective-grid-synchronization",
-                            "addend-defines-materialized-layout",
-                            "additive-statistics-output",
-                            "op-definition-cost-factors",
-                            "hierarchical-target-latency",
-                        ),
-                    ))
-        return tuple(results)
-
-
 def _typed_node(node_id: str, value_type) -> Node:
     return Node(node_id, "builtin.var", (), value_type, attrs={"name": node_id})
 
@@ -479,7 +354,6 @@ def _type_local_elements(value: IRType, dim_bindings) -> int:
 
 __all__ = [
     "BindNormStatsCandidateProvider",
-    "AddNormStatsCandidateProvider",
     "GatedNormApplyCandidateProvider",
     "NormApplyCandidateProvider",
     "NormStatsCandidateProvider",

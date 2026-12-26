@@ -50,21 +50,3 @@ def test_cli_placement_reaches_the_rdna_target():
     assert Compiler(options).target.options.placements == (WIDE, )
     assert Compiler(CompileOptions(target="amd-gfx1100")).target.options.placements == (
         DEFAULT, )
-
-
-def test_rdna_split_plan_on_the_wide_mesh_keeps_heads_sharded():
-    checkpoint = full_checkpoint_wmma(
-        num_hidden_layers=1,
-        hidden=24 * 8,
-        intermediate=128,
-        num_attention_heads=24,
-        num_key_value_heads=4,
-        head_dim=8,
-        vocab=64,
-    )
-    options = CompileOptions(target="amd-gfx1100", placement=parse_placement("yx=8x24/bb"), shape_bucket_segment=0)
-    module = layout_before_distribution(Compiler(options), import_qwen3_model(checkpoint))
-    partials = [node for node in module.nodes if node.op == "ftt.paged_attention_partial"]
-    assert partials
-    # 24 heads divide the x extent 24, so the default y context split already keeps them sharded.
-    assert {(node.attrs["split_hierarchy_axis"], node.attrs["split_count"]) for node in partials} == {(0, 8)}

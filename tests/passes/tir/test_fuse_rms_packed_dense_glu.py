@@ -7,10 +7,6 @@ from dataclasses import replace
 import pytest
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir.fusion.fuse_rms_packed_dense_glu import (
-    find_complete_rms_glu_matches,
-    fuse_rms_packed_dense_glu,
-)
 
 
 def graph(*, extra=None, norm_attrs=None, vector=True):
@@ -55,46 +51,6 @@ def graph(*, extra=None, norm_attrs=None, vector=True):
     return replace(module, metadata={'auto_distribution': {'placement': p.to_data()}})
 
 
-@pytest.mark.parametrize('vector', (False, True))
-def test_closed_rms_chain_has_explicit_full_row_operands_and_retains_raw(vector, tmp_path):
-    before = graph(extra='raw', vector=vector)
-    match, = find_complete_rms_glu_matches(before)
-    assert match.tree_group_size == 16
-    after = fuse_rms_packed_dense_glu(before, partial_group_size=32)
-    fused = after.node_map['glu']
-    assert fused.op == 'ftt.rms_packed_dense_matmul_glu'
-    assert len(fused.inputs) == 5
-    assert fused.attrs['norm_partial_group_size'] == 32
-    assert after.node_map['raw'] == before.node_map['raw']
-    assert after.function_map['main'].outputs[-1] == 'raw'
-    assert {'stats', 'materialized', 'norm', 'broad', 'scalar'}.isdisjoint(after.node_map)
-    for key, shape, dtype in zip(fused.inputs[:3], ((1, 2048), (2048, ), (2048, )),
-                                 ('float32', 'bfloat16', 'bfloat16')):
-        value = after.node_map[key].type
-        assert value.tensor == fm.tensor_type(dtype, shape)
-        assert value.axis_policies == (fm.SBP.broadcast(), ) * len(shape)
-    loaded = fm.load_module(fm.emit_module(after, tmp_path / 'fused.py'))
-    assert loaded.semantic_hash == after.semantic_hash
-
-
-@pytest.mark.parametrize('extra', ('stats', 'materialized', 'norm', 'scalar'))
-def test_shared_or_escaping_norm_intermediates_are_not_removed(extra):
-    before = graph(extra=extra)
-    assert fuse_rms_packed_dense_glu(before, partial_group_size=32) is before
-
-
-def test_converted_numerator_and_late_placement_are_not_silently_rewritten():
-    before = graph(norm_attrs={'input_dtype': 'bfloat16'})
-    assert fuse_rms_packed_dense_glu(before, partial_group_size=32) is before
-    before = graph()
-    late = replace(
-        before, nodes=tuple(
-            replace(n, metadata={'bufferization.memory_space': 'block_local_data'}) if n.id == 'raw' else n
-            for n in before.nodes))
-    with pytest.raises(IRVerificationError, match='late memory placement'):
-        fuse_rms_packed_dense_glu(late, partial_group_size=32)
-
-
 def explicit_target():
     from flagmega.targets import NvidiaSm90Target
     model = NvidiaSm90Target().triton_implementation_model
@@ -110,54 +66,6 @@ def explicit_target():
         model, implementations=(*model.implementations, variant), preferences={
             **model.preferences, 'dense_matmul_glu': (variant.id, *model.preferences.get('dense_matmul_glu', ()))
         }, name='explicit-rms-test'))
-
-
-@pytest.fixture(scope='module')
-def compiled_fused():
-    from flagmega.compiler import Compiler
-    compiler = compiler_for_target(explicit_target())
-    return compiler.compile(fuse_rms_packed_dense_glu(graph(extra='raw'), partial_group_size=32)).module
-
-
-def test_real_planner_publishes_complete_raw_and_retains_live_residual(compiled_fused):
-    from flagmega.codegen.triton import describe_tir_package
-    plan = fm.verify_buffer_plan(compiled_fused)
-    raw = plan.buffer_map['raw']
-    assert raw.mem_span.nbytes == 8192
-    assert plan.memory_space_map[raw.mem_span.buffer.memory_space].sharing_scope.value == 'chip'
-    assert raw.distributed_storage_kind.value == 'canonical_global'
-    for name in ('glu.rms_raw.broadcast', 'glu.rms_raw.scalar'):
-        assert plan.buffer_map[name].mem_span.must_alias(raw.mem_span)
-    package = describe_tir_package(compiled_fused)
-    call, = [c for c in package['render_calls'] if c['family'] == 'dense_matmul_glu']
-    assert call['norm_stage']['partial_group_size'] == 32
-    assert call['norm_stage']['final_groups'] == 4
-    assert call['norm_stage']['bias_is_zero'] is True
-    assert tuple(call['pipeline_contract']['channels'][0]['source_argument_indices']) == (3, 4)
-    assert call['lhs_stage_extent'] * 2 == 4096
-
-
-@pytest.mark.parametrize('mutation', ('group', 'partial_group', 'math', 'round', 'input_dtype', 'raw_scope',
-                                      'raw_chip_scope', 'scale_stride', 'workspace_dtype', 'transfer_sources'))
-def test_encoder_rejects_invalid_explicit_rms_abi(compiled_fused, mutation):
-    from copy import deepcopy
-    from flagmega.codegen.triton.kernel_call_renderers import _dense_matmul_glu_call
-    from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
-    from flagmega.errors import CodegenError
-    binding = describe_function_runtime_binding(compiled_fused)
-    raw = deepcopy(next(c for c in binding['call_abi']['kernel_calls'] if c['family'] == 'dense_matmul_glu'))
-    if mutation == 'group': raw['semantic_attrs']['norm_tree_group_size'] = 3
-    elif mutation == 'partial_group': raw['semantic_attrs']['norm_partial_group_size'] = 256
-    elif mutation == 'math': raw['semantic_attrs']['norm_math_mode'] = 'accurate'
-    elif mutation == 'round': raw['semantic_attrs']['round_before_scale'] = 'true'
-    elif mutation == 'input_dtype': raw['inputs'][0]['buffers'][0]['abi']['scalar_dtype'] = 'bfloat16'
-    elif mutation == 'raw_scope': raw['inputs'][0]['buffers'][0]['abi']['pool_scope_local'] = True
-    elif mutation == 'raw_chip_scope': raw['inputs'][0]['buffers'][0]['abi']['memory_sharing_scope'] = 'block'
-    elif mutation == 'scale_stride': raw['inputs'][1]['buffers'][0]['abi']['scalar_storage_strides'] = (2, )
-    elif mutation == 'workspace_dtype': raw['shared_workspaces'][2]['dtype'] = 'float32'
-    elif mutation == 'transfer_sources': raw['transfer_pipeline']['channels'][0]['source_argument_indices'] = (1, 2)
-    with pytest.raises(CodegenError, match='Explicit RMS GLU'):
-        _dense_matmul_glu_call(raw)
 
 
 def test_explicit_variant_is_never_offered_to_the_ordinary_three_input_glu():

@@ -5,37 +5,6 @@ from flagmega import ir as fm
 from flagmega.passes.distributed.policy import lower_vectorization_contracts
 
 
-def test_scalar_slice_bitcast_remains_a_boundary_before_packed_matmul():
-    mesh = fm.Placement((8, 16), "yx", "bb")
-    b = fm.SBP.broadcast()
-    value_type = fm.DistributedType(fm.tensor_type(fm.vector_type("bfloat16", (4, )), (1, 32)), (b, b), mesh)
-    rhs_type = fm.DistributedType(fm.tensor_type(fm.vector_type("bfloat16", (8, 2, 8)), (4, 8)), (b, b), mesh)
-
-    class Graph(fm.Module):
-
-        def forward(self):
-            value = self.input("value", value_type, id="value")
-            rhs = self.input("rhs", rhs_type, id="rhs")
-            metadata = {
-                "vectorized_from": "tensors.slice", "vectorization_root": "value", "vectorization_semantic_id": "slice",
-                "vectorization_candidate": "vectorization.last_axis", "vector_axes": (1, ), "vector_lanes": (4, ),
-                "vectorization_inputs": ("value", ), "vectorization_attrs":
-                {"starts": (0, ), "ends": (64, ), "axes": (1, ), "steps": (1, )}
-            }
-            sliced = fm.F.tensors.slice(value, starts=(0, ), ends=(16, ), axes=(1, ), name="slice.physical",
-                                        metadata={**metadata, "vectorization_internal": True})
-            scalar = fm.F.tensors.bitcast(sliced, "bfloat16", name="slice", metadata=metadata)
-            none = fm.F.builtin.none(name="none")
-            output = fm.F.ftt.packed_matmul(scalar, rhs, none, none, name="projection")
-            self.function("main", (value, rhs), (output, ))
-
-    original = Graph(dialect="ftt", stage="distribute", entry="main").build()
-    result = fm.verify_module(lower_vectorization_contracts(original))
-    assert result.node_map["slice"].op == "tensors.bitcast"
-    assert result.node_map["slice.physical"] == original.node_map["slice.physical"]
-    assert result.node_map["projection"].inputs[0] == "slice"
-
-
 def test_retained_result_boundary_keeps_its_physical_slice_dependency():
 
     class Graph(fm.Module):

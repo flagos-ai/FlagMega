@@ -41,8 +41,6 @@ class SparseExpertsCandidateProvider:
             "nn.partitioned_sparse_experts_down",
             "nn.sparse_experts_dispatch",
             "nn.sparse_experts_weighted_sum",
-            "ftt.dispatched_experts_gate_up",
-            "ftt.sparse_experts_down_combine",
         }
     ) | frozenset(ROUTED_STAGES)
 
@@ -78,8 +76,6 @@ class SparseExpertsCandidateProvider:
             candidate = context.configure_implementation(matches[0], semantic_parameters=params)
             return TritonCandidateProposal((candidate,), candidate.id)
         family = {
-            "ftt.dispatched_experts_gate_up": "sparse_experts_gate_up",
-            "ftt.sparse_experts_down_combine": "sparse_experts_down",
         }.get(node.op, node.op.removeprefix("nn."))
         facts = {}
         if family == "partitioned_sparse_experts_down":
