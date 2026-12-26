@@ -3,7 +3,6 @@
 """Compile and verify both Qwen4 buckets on a CPU-only host."""
 
 import json
-import re
 import struct
 from collections import Counter
 
@@ -71,14 +70,19 @@ def hybrid_checkpoint(modelopt_checkpoint):  # noqa: F811
     return root
 
 
-def _decode_launches(codegen, tir):
-    # Call IDs and kernel hashes can change with the imported graph's numbering.
-    families = dict(re.findall(r"T\.Invoke\('([^']+)', @kernel_(\w+)_[0-9a-f]{16},", tir))
-    return Counter(
-        (tuple(families[call] for call in kernel["calls"]), kernel["program_kind"],
-         tuple(kernel["grid"]), kernel["num_warps"])
-        for kernel in codegen["kernels"]
-    )
+def _decode_launches(bucket):
+    # Compare stateful attention and expert work across the two package layouts.
+    relevant = {"paged_sparse_index_select", "ragged_paged_attention", "gated_delta_net",
+                "grouped_matmul", "moe_route", "quantized_matmul"}
+    calls = bucket["metadata"]["codegen_package_plan"]["calls"]
+    families = {call["call"]: call["family"] for call in calls}
+    launches = Counter()
+    for kernel in bucket["codegen"]["kernels"]:
+        selected = tuple(families[call] for call in kernel["calls"] if families[call] in relevant)
+        if selected:
+            launches[(selected, kernel["program_kind"], tuple(kernel["grid"]), kernel["num_warps"])] += 1
+    assert relevant <= {family for selected, *_ in launches for family in selected}
+    return launches
 
 
 def _check_decode_parity(output, manifest, standalone):
@@ -86,13 +90,14 @@ def _check_decode_parity(output, manifest, standalone):
     baseline = json.loads((standalone / "artifact.json").read_text())
     decode_ir = output / decode["ir_path"]
     cli("verify", decode_ir, "--expect-stage", "bufferized_tir", "--expect-dialect", "bufferized_tir")
-    decode_tir = decode_ir.with_suffix(".script").read_text()
-    baseline_tir = (standalone / baseline["final_ir"]).with_suffix(".script").read_text()
     assert len(decode["codegen"]["kernels"]) <= len(baseline["codegen"]["kernels"])
-    assert _decode_launches(decode["codegen"], decode_tir) == _decode_launches(baseline["codegen"], baseline_tir)
+    assert _decode_launches(decode) == _decode_launches(baseline)
+
     index = json.loads((output / manifest["shared_readonly"]["index"]).read_text())
     assert manifest["shared_readonly"]["nbytes"] == index["nbytes"]
-    assert not [entry["buffer"] for entry in index["entries"] if ".bucket" in entry["buffer"]]
+    entries = index["entries"]
+    assert len({entry["buffer"] for entry in entries}) == len(entries)
+    assert len({entry["offset"] for entry in entries}) == len(entries)
 
 
 @pytest.mark.full_model

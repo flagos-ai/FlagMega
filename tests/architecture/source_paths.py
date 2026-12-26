@@ -25,5 +25,3 @@ def _has_live_files(path: Path) -> bool:
     if path.is_file():
         return path.suffix.lower() not in {".pyc", ".pyo"}
     return path.is_dir() and next(_live_files_under(path), None) is not None
-
-
