@@ -12,11 +12,13 @@ from flagmega.errors import FlagMegaError, LintError
 from flagmega.lint import PACKS, RULES, evaluate_lint_gate
 
 CLI_SCHEMA = "flagmega.cli/v1"
-HELP = "Check source architecture, static analysis, and coding style"
+HELP = "Check source architecture, static analysis, style, and debt budgets"
 
 
 def add_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--changed-only", action="store_true", help="Report findings in git-changed files")
+    parser.add_argument(
+        "--changed-only", action="store_true", help="Limit path-specific findings to git changes",
+    )
     parser.add_argument("--pack", action="append", choices=PACKS, help="Select a lint pack (repeatable)")
     parser.add_argument("--rule", action="append", choices=RULES, help="Select a lint rule (repeatable)")
     parser.add_argument("--json", action="store_true", dest="json_output")

@@ -201,3 +201,9 @@ def find_repo_root(start: Path | None = None) -> Path:
         if (candidate / SOURCE_DIRECTORY).is_dir():
             return candidate
     return origin
+
+
+def line_count(path: Path) -> int:
+    """Count physical source lines, including an unterminated final line."""
+    with path.open("rb") as source:
+        return sum(1 for _ in source)

@@ -20,13 +20,21 @@ def test_cli_clean(monkeypatch, capsys):
     assert report["command"] == "lint"
     assert report["ok"] is True
     assert report["findings"] == []
-    assert len(report["rules"]) == 16
+    assert len(report["rules"]) == 26
 
     assert main(["lint", "--pack", "taxonomy", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["ok"] is True
     assert report["findings"] == []
     assert len(report["rules"]) == 7
+
+    assert main(["lint", "--pack", "budget", "--pack", "ratchet", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is True
+    assert report["findings"] == []
+    assert report["rules"] == [
+        "budget/file-and-dir-size", "budget/core-surface-cap", "ratchet/debt-ledger-monotonic",
+    ]
 
 
 @pytest.mark.parametrize(
