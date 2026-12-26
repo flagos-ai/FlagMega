@@ -1383,6 +1383,95 @@ def test_long_tool_call_scans_linearly_and_handles_split_delimiters(monkeypatch)
 
 
 @pytest.mark.parametrize("starts_in_thinking", (False, True))
+def test_xml_tool_call_preserves_literal_close_tool_call_across_split_chunks(starts_in_thinking, monkeypatch):
+    import flagmega.serving.protocol as proto
+
+    old_val = '_TOOL_CLOSE = "</tool_call>"\nraw = "</function></tool_call>"'
+    xml_body = (
+        "\n<function=Edit>\n"
+        f"<parameter=old_string>\n{old_val}\n</parameter>\n"
+        "<parameter=new_string>\nx\n</parameter>\n"
+        "</function>\n"
+    )
+    if starts_in_thinking:
+        raw = f"Plan edit\n<tool_call>{xml_body}</tool_call>"
+        expected_thinking = "Plan edit"
+        expected_content = ""
+    else:
+        raw = f"Editing now.<tool_call>{xml_body}</tool_call>Done."
+        expected_thinking = ""
+        expected_content = "Editing now.Done."
+
+    parsed = parse_assistant_output(raw, starts_in_thinking=starts_in_thinking)
+    assert parsed.thinking == expected_thinking
+    assert parsed.content == expected_content
+    assert len(parsed.tool_calls) == 1
+    assert parsed.tool_calls[0].name == "Edit"
+    assert parsed.tool_calls[0].arguments == {"old_string": old_val, "new_string": "x"}
+
+    # Every 2-chunk split offset (including splits crossing embedded </tool_call>, </parameter>, </function>, outer </tool_call>).
+    for cut in range(1, len(raw)):
+        sp = StreamingOutputSplitter(lambda _k, _d: None, starts_in_thinking=starts_in_thinking)
+        sp.feed(raw[:cut])
+        sp.feed(raw[cut:])
+        sp.finish()
+        assert sp.parsed().thinking == expected_thinking
+        assert sp.parsed().content == expected_content
+        assert len(sp.parsed().tool_calls) == 1
+        assert sp.parsed().tool_calls[0].name == "Edit"
+        assert sp.parsed().tool_calls[0].arguments == {"old_string": old_val, "new_string": "x"}
+
+    # 1-char-at-a-time streaming parity.
+    sp_ch = StreamingOutputSplitter(lambda _k, _d: None, starts_in_thinking=starts_in_thinking)
+    for ch in raw:
+        sp_ch.feed(ch)
+    sp_ch.finish()
+    assert sp_ch.parsed().thinking == expected_thinking
+    assert sp_ch.parsed().content == expected_content
+    assert sp_ch.parsed().tool_calls[0].arguments == {"old_string": old_val, "new_string": "x"}
+
+    # Closed thinking example containing XML Edit with literal </tool_call> and </think> stays verbatim.
+    if starts_in_thinking:
+        closed_raw = f"Example: <tool_call>{xml_body}</tool_call> end.</think>Visible."
+        parsed_closed = parse_assistant_output(closed_raw, starts_in_thinking=True)
+        assert parsed_closed.thinking == f"Example: <tool_call>{xml_body}</tool_call> end."
+        assert parsed_closed.content == "Visible."
+        assert parsed_closed.tool_calls == ()
+        deltas: list[tuple[str, str]] = []
+        sp_cl = StreamingOutputSplitter(lambda k, d: deltas.append((k, d)), starts_in_thinking=True)
+        for ch in closed_raw:
+            sp_cl.feed(ch)
+        sp_cl.finish()
+        assert "".join(d for k, d in deltas if k == "thinking") == parsed_closed.thinking
+        assert "".join(d for k, d in deltas if k == "text") == "Visible."
+        assert sp_cl.parsed().tool_calls == ()
+
+    # Single-chunk O(N) scan work check for XML Edit containing 500 literal </tool_call> tags.
+    if not starts_in_thinking:
+        orig_find = proto._find_first_tag
+        total_chars_scanned = 0
+
+        def _recording_find(text, tags):
+            nonlocal total_chars_scanned
+            total_chars_scanned += len(text)
+            return orig_find(text, tags)
+
+        monkeypatch.setattr(proto, "_find_first_tag", _recording_find)
+        long_old = ("line </tool_call> " + ("x" * 64) + "\n") * 500
+        long_xml = (
+            f"Pre<tool_call>\n<function=Edit>\n<parameter=old_string>\n{long_old}\n</parameter>\n"
+            "<parameter=new_string>\nok\n</parameter>\n</function>\n</tool_call>Post"
+        )
+        sp_one = StreamingOutputSplitter(lambda _k, _d: None, starts_in_thinking=False)
+        sp_one.feed(long_xml)
+        sp_one.finish()
+        assert total_chars_scanned <= 2 * len(long_xml)
+        assert len(sp_one.parsed().tool_calls) == 1
+        assert sp_one.parsed().tool_calls[0].arguments == {"old_string": long_old, "new_string": "ok"}
+        assert sp_one.parsed().content == "PrePost"
+
+
+@pytest.mark.parametrize("starts_in_thinking", (False, True))
 def test_json_tool_call_quote_aware_closing_delimiter_and_split_chunks(starts_in_thinking, monkeypatch):
     import flagmega.serving.protocol as proto
 
@@ -1456,15 +1545,18 @@ def test_json_tool_call_quote_aware_closing_delimiter_and_split_chunks(starts_in
         assert "".join(d for k, d in deltas if k == "text") == "Visible."
         assert sp.parsed().tool_calls == ()
 
-    # Long JSON Edit payload containing embedded </tool_call> still scans with bounded window.
+    # Long JSON Edit payload containing embedded </tool_call> still scans with bounded window
+    # in small chunks AND strictly O(N) cumulative scan work when fed as a single chunk.
     if not starts_in_thinking:
         orig_find = proto._find_first_tag
         max_window_seen = 0
+        total_chars_scanned = 0
         chunk_size = 16
 
         def _recording_find(text, tags):
-            nonlocal max_window_seen
+            nonlocal max_window_seen, total_chars_scanned
             max_window_seen = max(max_window_seen, len(text))
+            total_chars_scanned += len(text)
             return orig_find(text, tags)
 
         monkeypatch.setattr(proto, "_find_first_tag", _recording_find)
@@ -1479,6 +1571,16 @@ def test_json_tool_call_quote_aware_closing_delimiter_and_split_chunks(starts_in
         assert len(sp.parsed().tool_calls) == 1
         assert sp.parsed().tool_calls[0].arguments == {"old_string": long_old, "new_string": "ok"}
         assert sp.parsed().content == "PrePost"
+
+        # Same payload in a single chunk must scan each portion once (no O(k*N) repeated suffix scans).
+        total_chars_scanned = 0
+        sp_one = StreamingOutputSplitter(lambda _k, _d: None, starts_in_thinking=False)
+        sp_one.feed(long_raw)
+        sp_one.finish()
+        assert total_chars_scanned <= 2 * len(long_raw)
+        assert len(sp_one.parsed().tool_calls) == 1
+        assert sp_one.parsed().tool_calls[0].arguments == {"old_string": long_old, "new_string": "ok"}
+        assert sp_one.parsed().content == "PrePost"
 
     # Split control tokens or </tool_call> in non-string JSON phases must match batch parity identically,
     # and trailing Unicode whitespace after } must behave symmetrically with leading whitespace.
@@ -1587,6 +1689,8 @@ def test_http_parity_for_thinking_examples_recovery_schema_and_strict_ndjson(tmp
         213: "<function=search><parameter=limit>3.0</parameter><parameter=label>42</parameter></function>",
         214: '{"name": "Edit", "arguments": {"old_string": "</tool_',
         215: 'call>", "new_string": "x"}}',
+        216: "<function=Edit>\n<parameter=old_string>\n</tool_",
+        217: "call>\n</parameter>\n<parameter=new_string>\nx\n</parameter>\n</function>",
     }
     scripts = [
         # Turn 1 & 2: closed thinking containing a complete <tool_call> example (non-stream + stream)
@@ -1616,6 +1720,9 @@ def test_http_parity_for_thinking_examples_recovery_schema_and_strict_ndjson(tmp
         # Turn 16 & 17: JSON Edit with split literal </tool_call> inside string (non-stream + stream /v1/messages)
         [101, 102, 214, 215, 103, 104],
         [101, 102, 214, 215, 103, 104],
+        # Turn 18 & 19: XML Edit with split literal </tool_call> inside <parameter=old_string> (non-stream + stream)
+        [101, 102, 216, 217, 103, 104],
+        [101, 102, 216, 217, 103, 104],
     ]
     artifact = _make_fake_executable_artifact(
         tmp_path / "qwen4_art3", target="nvidia-sm120", hardware="nvidia-rtx5060ti", quantization="nvfp4",
@@ -1961,7 +2068,37 @@ def test_http_parity_for_thinking_examples_recovery_schema_and_strict_ndjson(tmp
         )
         assert _strict_loads(q_sse_json) == {"old_string": "</tool_call>", "new_string": "x"}
 
-        # 11. Incoming HTTP bodies with non-finite JSON (1e999 / NaN / Infinity) must return HTTP 400 (never 500).
+        # 11. /v1/messages non-streaming vs streaming parity for XML Edit containing split </tool_call>
+        status, _, raw_xq_batch = _http_request(
+            f"{base}/v1/messages",
+            body={"model": "qwen4-parity", "messages": [{"role": "user", "content": "xqedit"}], "max_tokens": 64},
+        )
+        assert status == 200, raw_xq_batch
+        xq_batch = _strict_loads(raw_xq_batch)
+        assert xq_batch["stop_reason"] == "tool_use"
+        xq_tool = next(b for b in xq_batch["content"] if b["type"] == "tool_use")
+        assert xq_tool["name"] == "Edit"
+        assert xq_tool["input"] == {"old_string": "</tool_call>", "new_string": "x"}
+
+        status, _, raw_xq_sse = _http_request(
+            f"{base}/v1/messages",
+            body={
+                "model": "qwen4-parity",
+                "messages": [{"role": "user", "content": "xqedit"}],
+                "max_tokens": 64,
+                "stream": True,
+            },
+        )
+        assert status == 200, raw_xq_sse
+        xq_sse_events = _parse_anthropic_sse(raw_xq_sse)
+        xq_sse_json = "".join(
+            ev["delta"]["partial_json"]
+            for name, ev in xq_sse_events
+            if name == "content_block_delta" and ev["delta"]["type"] == "input_json_delta"
+        )
+        assert _strict_loads(xq_sse_json) == {"old_string": "</tool_call>", "new_string": "x"}
+
+        # 12. Incoming HTTP bodies with non-finite JSON (1e999 / NaN / Infinity) must return HTTP 400 (never 500).
         for route, raw_payload in (
             ("/v1/messages", '{"model": "qwen4-parity", "max_tokens": 1e999, "messages": [{"role": "user", "content": "x"}]}'),
             ("/api/chat", '{"model": "qwen4-parity", "keep_alive": NaN, "messages": [{"role": "user", "content": "x"}]}'),
@@ -1980,3 +2117,122 @@ def test_http_parity_for_thinking_examples_recovery_schema_and_strict_ndjson(tmp
         server.server_close()
         manager.close()
         thread.join(timeout=5)
+
+
+def test_ggml_bridge_streaming_v1_messages_uses_shared_splitter(tmp_path):
+    from http import HTTPStatus
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from flagmega.serving.ggml import LlamaServerSession
+
+    scripted_sse_events = [
+        {"choices": [{"index": 0, "delta": {"reasoning_content": "Need to patch protocol.py."}, "finish_reason": None}]},
+        {"choices": [{"index": 0, "delta": {"content": "Updating file now.\n<tool_"}, "finish_reason": None}]},
+        {"choices": [{"index": 0, "delta": {"content": "call>\n<function=Edit>\n<parameter=old_string>\n</tool_"}, "finish_reason": None}]},
+        {"choices": [{"index": 0, "delta": {"content": "call>\n</parameter>\n<parameter=new_string>\nx\n</parameter>\n</function>\n</tool_call>"}, "finish_reason": None}]},
+        {
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 24},
+            "timings": {"prompt_n": 12, "prompt_ms": 10.0, "predicted_n": 24, "predicted_ms": 40.0},
+        },
+    ]
+
+    class _FakeLlamaHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            payload = "".join(f"data: {json.dumps(ev)}\n\n" for ev in scripted_sse_events) + "data: [DONE]\n\n"
+            raw = payload.encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    fake_llama = ThreadingHTTPServer(("127.0.0.1", 0), _FakeLlamaHandler)
+    fake_url = f"http://127.0.0.1:{fake_llama.server_port}"
+    llama_thread = threading.Thread(target=fake_llama.serve_forever, daemon=True)
+    llama_thread.start()
+
+    artifact = _make_fake_executable_artifact(
+        tmp_path / "qwen4_ggml_art", target="nvidia-sm120", hardware="nvidia-rtx5060ti", quantization="nvfp4",
+    )
+    tok_dir = _make_tokenizer_dir(tmp_path / "tok_ggml")
+    store = ModelStore(tmp_path / "models_ggml", strict_full_verify=False)
+    profile = resolve_hardware(hardware="nvidia-rtx5060ti")
+    store.pull_model(str(artifact), profile, name="qwen4-ggml-bridge", checkpoint=tok_dir)
+
+    manager = ModelManager(
+        store,
+        ServeConfig(hardware=profile, device="cpu", cuda_graph=False, warmups=0),
+        backend_loader=lambda _r, _c: LlamaServerSession(
+            backend="ggml-test", target="cpu", capacity=4096, base_url=fake_url,
+        ),
+    )
+    server = OllamaServer(("127.0.0.1", 0), manager, default_model="qwen4-ggml-bridge")
+    port = server.server_address[1]
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        req_body = {
+            "model": "qwen4-ggml-bridge",
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": "Update protocol.py"}],
+        }
+        # 1. Non-streaming /v1/messages
+        status, _, raw_batch = _http_request(f"{base}/v1/messages", body=req_body)
+        assert status == 200, raw_batch
+        batch = json.loads(raw_batch)
+        assert batch["stop_reason"] == "tool_use"
+        assert next(b["thinking"] for b in batch["content"] if b["type"] == "thinking") == "Need to patch protocol.py."
+        assert next(b["text"] for b in batch["content"] if b["type"] == "text") == "Updating file now."
+        batch_tool = next(b for b in batch["content"] if b["type"] == "tool_use")
+        assert batch_tool["name"] == "Edit"
+        assert batch_tool["input"] == {"old_string": "</tool_call>", "new_string": "x"}
+
+        # 2. Streaming /v1/messages must NOT leak raw <tool_call>...</tool_call> into text deltas
+        status, _, raw_sse = _http_request(f"{base}/v1/messages", body={**req_body, "stream": True})
+        assert status == 200, raw_sse
+        events = _parse_anthropic_sse(raw_sse)
+        sse_thinking = "".join(
+            ev["delta"]["thinking"]
+            for name, ev in events
+            if name == "content_block_delta" and ev["delta"]["type"] == "thinking_delta"
+        )
+        sse_text = "".join(
+            ev["delta"]["text"]
+            for name, ev in events
+            if name == "content_block_delta" and ev["delta"]["type"] == "text_delta"
+        )
+        sse_tool_starts = [
+            ev["content_block"]
+            for name, ev in events
+            if name == "content_block_start" and ev["content_block"]["type"] == "tool_use"
+        ]
+        sse_tool_json = "".join(
+            ev["delta"]["partial_json"]
+            for name, ev in events
+            if name == "content_block_delta" and ev["delta"]["type"] == "input_json_delta"
+        )
+        assert sse_thinking == "Need to patch protocol.py."
+        assert sse_text.strip() == "Updating file now."
+        assert "<tool_call>" not in sse_text
+        assert "</tool_call>" not in sse_text
+        assert "<function=" not in sse_text
+        assert len(sse_tool_starts) == 1
+        assert sse_tool_starts[0]["name"] == "Edit"
+        assert json.loads(sse_tool_json) == {"old_string": "</tool_call>", "new_string": "x"}
+        msg_delta = next(ev for name, ev in events if name == "message_delta")
+        assert msg_delta["delta"]["stop_reason"] == "tool_use"
+    finally:
+        server.shutdown()
+        server.server_close()
+        manager.close()
+        srv_thread.join(timeout=5)
+        fake_llama.shutdown()
+        fake_llama.server_close()
+        llama_thread.join(timeout=5)

@@ -25,7 +25,6 @@ from flagmega.serving.protocol import (
     StreamingOutputSplitter,
     normalize_chat_messages,
     normalize_tools,
-    parse_assistant_output,
 )
 from flagmega.serving.sampling import SamplingConfig
 from flagmega.serving.store import InstalledModel, ModelStore
@@ -770,6 +769,76 @@ class ModelManager:
                 self._apply_keep_alive_post(loaded, keep_alive)
             return output
 
+    def _chat_via_text_bridge(
+        self,
+        loaded: LoadedModel,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tools: Sequence[Mapping[str, Any]] | None,
+        options: Mapping[str, Any] | None,
+        on_chunk: Callable[[str], None],
+        on_delta: Callable[[str, str], None] | None,
+        tool_id_prefix: str,
+        load_ns: int,
+    ) -> CompletionOutput:
+        def _dispatch_delta(kind: str, delta: str) -> None:
+            if on_delta is not None:
+                on_delta(kind, delta)
+            elif kind == "text":
+                on_chunk(delta)
+
+        splitter = StreamingOutputSplitter(
+            _dispatch_delta,
+            starts_in_thinking=False,
+            id_prefix=tool_id_prefix,
+            tools=tools,
+        )
+        bridge_thinking: list[str] = []
+        saw_bridge_content = False
+
+        def _bridge_chunk(chunk: str) -> None:
+            nonlocal saw_bridge_content
+            if chunk:
+                saw_bridge_content = True
+                splitter.feed(chunk)
+
+        def _bridge_delta(kind: str, delta: str) -> None:
+            if kind == "thinking":
+                if delta:
+                    bridge_thinking.append(delta)
+                    _dispatch_delta("thinking", delta)
+            else:
+                _bridge_chunk(delta)
+
+        raw_text, raw_thinking, reason, result = loaded.backend.chat_text(
+            messages,
+            tools=tools,
+            options=options,
+            on_chunk=_bridge_chunk,
+            on_delta=_bridge_delta,
+        )
+        if not bridge_thinking and raw_thinking:
+            _dispatch_delta("thinking", raw_thinking)
+        if not saw_bridge_content and raw_text:
+            splitter.feed(raw_text)
+        splitter.finish()
+        parsed = splitter.parsed()
+        explicit_thinking = ("".join(bridge_thinking) or raw_thinking).strip()
+        if explicit_thinking and parsed.thinking:
+            combined_thinking = f"{explicit_thinking}\n{parsed.thinking}"
+        else:
+            combined_thinking = explicit_thinking or parsed.thinking
+        return CompletionOutput(
+            model=loaded.record.name,
+            text=parsed.content,
+            done_reason=reason,
+            context=(),
+            load_duration_ns=load_ns,
+            result=result,
+            thinking=combined_thinking,
+            tool_calls=parsed.tool_calls,
+        )
+
     def chat(
         self,
         model_name: str,
@@ -823,28 +892,15 @@ class ModelManager:
             )
             try:
                 if getattr(loaded.backend, "is_text_bridge", False):
-                    text, thinking, reason, result = loaded.backend.chat_text(
+                    output = self._chat_via_text_bridge(
+                        loaded,
                         messages,
                         tools=tools,
                         options=options,
                         on_chunk=on_chunk,
                         on_delta=on_delta,
-                    )
-                    parsed = parse_assistant_output(
-                        text,
-                        starts_in_thinking=False,
-                        id_prefix=tool_id_prefix,
-                        tools=tools,
-                    )
-                    output = CompletionOutput(
-                        model=loaded.record.name,
-                        text=parsed.content,
-                        done_reason=reason,
-                        context=(),
-                        load_duration_ns=load_ns,
-                        result=result,
-                        thinking=thinking or parsed.thinking,
-                        tool_calls=parsed.tool_calls,
+                        tool_id_prefix=tool_id_prefix,
+                        load_ns=load_ns,
                     )
                 else:
                     started = time.perf_counter()

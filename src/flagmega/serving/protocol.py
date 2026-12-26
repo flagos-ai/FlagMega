@@ -17,6 +17,9 @@ _CONTROL_TOKENS = ("<|im_end|>", "<|im_start|>", "<|endoftext|>", "<|eot_id|>")
 _XML_FUNCTION_RE = re.compile(r"<function=([^<>/\s]+)>\s*(.*)\s*</function>", re.DOTALL)
 _XML_PARAM_RE = re.compile(r"<parameter=([^<>\s]+)>(.*?)</parameter>", re.DOTALL)
 _XML_FN_PREFIX = "<function="
+_XML_FN_CLOSE = "</function>"
+_XML_PARAM_PREFIX = "<parameter="
+_XML_PARAM_CLOSE = "</parameter>"
 _JSON_WHITESPACE = " \t\r\n"
 _JSON_DIGITS = "0123456789"
 _JSON_NUM_CONT = ".eE+"
@@ -524,20 +527,19 @@ def _scan_json_string_states(
 def _find_first_json_delimiter(
     window: str,
     window_in_string: Sequence[bool],
-    tags: Sequence[str],
 ) -> tuple[int, str] | None:
-    """Find the first control token or ``</tool_call>`` that begins outside a JSON string."""
+    """Find the first control token or ``</tool_call>`` outside a JSON string in one pass."""
+    ctrl = _find_first_tag(window, _CONTROL_TOKENS)
+    limit = ctrl[0] if ctrl is not None else len(window)
     offset = 0
-    while offset < len(window):
-        match = _find_first_tag(window[offset:], tags)
-        if match is None:
-            return None
-        rel_pos, tag = match
-        pos = offset + rel_pos
-        if tag != _TOOL_CLOSE or not window_in_string[pos]:
-            return pos, tag
-        offset = pos + len(tag)
-    return None
+    while offset < limit:
+        pos = window.find(_TOOL_CLOSE, offset, limit)
+        if pos == -1:
+            break
+        if not window_in_string[pos]:
+            return pos, _TOOL_CLOSE
+        offset = pos + len(_TOOL_CLOSE)
+    return ctrl
 
 
 class StreamingOutputSplitter:
@@ -545,7 +547,9 @@ class StreamingOutputSplitter:
 
     _THINKING_TAGS = (_THINK_CLOSE, _TOOL_OPEN, *_CONTROL_TOKENS)
     _TOOL_TAGS = (_TOOL_CLOSE, *_CONTROL_TOKENS)
-    _TOOL_SCAN_OVERLAP = max(len(tag) for tag in _TOOL_TAGS) - 1
+    _XML_BETWEEN_TAGS = (_XML_PARAM_PREFIX, _XML_FN_CLOSE, *_CONTROL_TOKENS)
+    _XML_PARAM_TAGS = (_XML_PARAM_CLOSE, *_CONTROL_TOKENS)
+    _TOOL_SCAN_OVERLAP = max(len(tag) for tag in (*_TOOL_TAGS, _XML_PARAM_CLOSE)) - 1
     _TEXT_TAGS = (_THINK_OPEN, _TOOL_OPEN, *_CONTROL_TOKENS)
 
     def __init__(
@@ -566,8 +570,11 @@ class StreamingOutputSplitter:
         self._tool_tail = ""
         self._tool_tail_in_string: list[bool] = []
         self._tool_kind: str | None = None
-        self._tool_opener_buf = ""
         self._tool_opener_confirmed = False
+        self._xml_phase = ""
+        self._xml_tag_buf = ""
+        self._xml_name_len = 0
+        self._xml_param_tail = ""
         self._json_phase = ""
         self._json_depth = 0
         self._json_bracket_depth = 0
@@ -588,8 +595,11 @@ class StreamingOutputSplitter:
         self._tool_tail = ""
         self._tool_tail_in_string = []
         self._tool_kind = None
-        self._tool_opener_buf = ""
         self._tool_opener_confirmed = False
+        self._xml_phase = ""
+        self._xml_tag_buf = ""
+        self._xml_name_len = 0
+        self._xml_param_tail = ""
         self._json_phase = ""
         self._json_depth = 0
         self._json_bracket_depth = 0
@@ -599,24 +609,131 @@ class StreamingOutputSplitter:
         self._json_word = ""
         self._json_tag_buf = ""
 
-    def _advance_xml_opener(self, chunk: str) -> bool:
-        """Update XML tool-opener check incrementally; return False if text cannot open ``<function=``."""
-        if self._tool_opener_confirmed or not chunk:
-            return True
-        if not self._tool_opener_buf:
-            chunk = chunk.lstrip()
-            if not chunk:
-                return True
-        need = len(_XML_FN_PREFIX) - len(self._tool_opener_buf)
-        if need > 0:
-            self._tool_opener_buf += chunk[:need]
-        if self._tool_opener_buf.startswith(_XML_FN_PREFIX):
-            self._tool_opener_confirmed = True
-            return True
-        return (
-            len(self._tool_opener_buf) < len(_XML_FN_PREFIX)
-            and _XML_FN_PREFIX.startswith(self._tool_opener_buf)
-        )
+    def _advance_xml_name_char(self, ch: str, *, forbid_slash: bool) -> str:
+        if ch == ">":
+            if self._xml_name_len == 0:
+                return "invalid"
+            self._xml_phase = "between_params" if forbid_slash else "in_param"
+            self._xml_param_tail = ""
+            return "ok"
+        if ch == "<":
+            self._xml_phase = "ctrl_only"
+            self._xml_tag_buf = "<"
+            return "ok"
+        if ch.isspace() or (forbid_slash and ch == "/"):
+            return "invalid"
+        self._xml_name_len += 1
+        return "ok"
+
+    def _advance_xml_tag_char(self, ch: str) -> str:
+        phase = self._xml_phase
+        if phase == "fn_open":
+            if not self._xml_tag_buf and ch.isspace():
+                return "ok"
+            self._xml_tag_buf += ch
+            if self._xml_tag_buf == _XML_FN_PREFIX:
+                self._tool_opener_confirmed = True
+                self._xml_tag_buf = ""
+                self._xml_name_len = 0
+                self._xml_phase = "fn_name"
+                return "ok"
+            return "ok" if _XML_FN_PREFIX.startswith(self._xml_tag_buf) else "invalid"
+        if phase == "fn_name":
+            return self._advance_xml_name_char(ch, forbid_slash=True)
+        if phase == "param_name":
+            return self._advance_xml_name_char(ch, forbid_slash=False)
+        if phase == "between_params":
+            if not self._xml_tag_buf and ch.isspace():
+                return "ok"
+            self._xml_tag_buf += ch
+            if self._xml_tag_buf == _XML_PARAM_PREFIX:
+                self._xml_tag_buf = ""
+                self._xml_name_len = 0
+                self._xml_phase = "param_name"
+                return "ok"
+            if self._xml_tag_buf == _XML_FN_CLOSE:
+                self._xml_tag_buf = ""
+                self._xml_phase = "after_fn"
+                return "ok"
+            if self._xml_tag_buf in _CONTROL_TOKENS:
+                return "hit"
+            return "ok" if any(t.startswith(self._xml_tag_buf) for t in self._XML_BETWEEN_TAGS) else "invalid"
+        if phase == "after_fn":
+            if not self._xml_tag_buf and ch.isspace():
+                return "ok"
+            self._xml_tag_buf += ch
+            if self._xml_tag_buf in self._TOOL_TAGS:
+                return "hit"
+            return "ok" if any(t.startswith(self._xml_tag_buf) for t in self._TOOL_TAGS) else "invalid"
+        # phase == "ctrl_only"
+        self._xml_tag_buf += ch
+        if self._xml_tag_buf in _CONTROL_TOKENS:
+            return "hit"
+        return "ok" if any(t.startswith(self._xml_tag_buf) for t in _CONTROL_TOKENS) else "invalid"
+
+    def _scan_xml_param_body(
+        self,
+        chunk: str,
+        cursor: int,
+        ctrl_state: list[tuple[int, str] | None],
+    ) -> tuple[str, int, tuple[str, str, str] | None]:
+        """Scan XML parameter body in O(N) for ``</parameter>`` or control tokens, ignoring ``</tool_call>``."""
+        if cursor == 0:
+            tail_len = len(self._xml_param_tail)
+            window = self._xml_param_tail + chunk
+            match = _find_first_tag(window, self._XML_PARAM_TAGS)
+            if match is None:
+                self._xml_param_tail = window[-self._TOOL_SCAN_OVERLAP:]
+                return "pending", len(chunk), None
+            pos, tag = match
+            if tag != _XML_PARAM_CLOSE:
+                full = "".join(self._tool_chunks) + chunk
+                abs_pos = len(full) - len(window) + pos
+                return "hit", len(chunk), (full[:abs_pos], tag, full[abs_pos + len(tag):])
+            self._xml_param_tail = ""
+            self._xml_phase = "between_params"
+            return "continue", pos + len(_XML_PARAM_CLOSE) - tail_len, None
+        if not ctrl_state:
+            ctrl_state.append(_find_first_tag(chunk, _CONTROL_TOKENS))
+        ctrl = ctrl_state[0]
+        limit = ctrl[0] if (ctrl is not None and ctrl[0] >= cursor) else len(chunk)
+        ppos = chunk.find(_XML_PARAM_CLOSE, cursor, limit)
+        if ppos != -1:
+            self._xml_param_tail = ""
+            self._xml_phase = "between_params"
+            return "continue", ppos + len(_XML_PARAM_CLOSE), None
+        if ctrl is not None and ctrl[0] >= cursor:
+            full = "".join(self._tool_chunks) + chunk
+            abs_pos = len(full) - len(chunk) + ctrl[0]
+            return "hit", len(chunk), (full[:abs_pos], ctrl[1], full[abs_pos + len(ctrl[1]):])
+        self._xml_param_tail = chunk[cursor:][-self._TOOL_SCAN_OVERLAP:]
+        return "pending", len(chunk), None
+
+    def _process_xml_chunk(self, chunk: str) -> tuple[str, tuple[str, str, str] | None]:
+        """Incremental XML tool-call scanner; recognizes ``</tool_call>`` only after ``</function>``."""
+        cursor = 0
+        chunk_len = len(chunk)
+        ctrl_state: list[tuple[int, str] | None] = []
+        while cursor < chunk_len:
+            if self._xml_phase == "in_param":
+                step, cursor, hit = self._scan_xml_param_body(chunk, cursor, ctrl_state)
+                if step == "hit":
+                    return "hit", hit
+                if step == "pending":
+                    break
+                continue
+            step = self._advance_xml_tag_char(chunk[cursor])
+            if step == "invalid":
+                return "invalid", None
+            if step == "hit":
+                tag = self._xml_tag_buf
+                full = "".join(self._tool_chunks) + chunk
+                abs_end = len(full) - chunk_len + cursor + 1
+                abs_start = abs_end - len(tag)
+                return "hit", (full[:abs_start], tag, full[abs_end:])
+            cursor += 1
+        self._tool_chunks.append(chunk)
+        return "pending", None
 
     def _advance_json_string_char(self, ch: str) -> bool:
         if ord(ch) < 0x20:
@@ -716,21 +833,6 @@ class StreamingOutputSplitter:
             return True
         return False
 
-    def _scan_tool_chunk(self, chunk: str) -> tuple[str, str, str] | None:
-        """Scan only the delimiter overlap plus ``chunk`` for ``</tool_call>`` or control tokens."""
-        if not chunk:
-            return None
-        window = self._tool_tail + chunk
-        match = _find_first_tag(window, self._TOOL_TAGS)
-        if match is None:
-            self._tool_chunks.append(chunk)
-            self._tool_tail = window[-self._TOOL_SCAN_OVERLAP:]
-            return None
-        pos, tag = match
-        full = "".join(self._tool_chunks) + chunk
-        abs_pos = len(full) - len(window) + pos
-        return full[:abs_pos], tag, full[abs_pos + len(tag):]
-
     def _process_json_chunk(self, chunk: str) -> tuple[str, tuple[str, str, str] | None]:
         """Quote-aware linear scan + incremental syntax validation for a JSON tool-call chunk."""
         char_in_string = _scan_json_string_states(
@@ -738,7 +840,7 @@ class StreamingOutputSplitter:
         )
         window = self._tool_tail + chunk
         window_in_string = self._tool_tail_in_string + char_in_string
-        match = _find_first_json_delimiter(window, window_in_string, self._TOOL_TAGS)
+        match = _find_first_json_delimiter(window, window_in_string)
         valid_len = len(chunk) if match is None else max(0, match[0] - len(self._tool_tail))
         for ch in chunk[:valid_len]:
             if not self._advance_json_char(ch):
@@ -773,14 +875,12 @@ class StreamingOutputSplitter:
                 self._tool_tail_in_string = [False] * len(self._tool_tail)
             elif first == "<":
                 self._tool_kind = "xml"
+                self._xml_phase = "fn_open"
             else:
                 return "invalid", None
         if self._tool_kind == "json":
             return self._process_json_chunk(chunk)
-        if not self._advance_xml_opener(chunk):
-            return "invalid", None
-        hit = self._scan_tool_chunk(chunk)
-        return ("hit", hit) if hit is not None else ("pending", None)
+        return self._process_xml_chunk(chunk)
 
     @property
     def tool_calls(self) -> tuple[ParsedToolCall, ...]:
