@@ -58,6 +58,10 @@ class Quantize(OpDefinition):
 
             if attrs["native_encoding"] not in BLOCK_BYTES or attrs["scale_block"] is not None:
                 raise IRSchemaError("Native quantization uses its embedded scale blocks.")
+            native = attrs["native_encoding"]
+            logical_encoding = "q4_0" if native == "Q4_0X8" else native.lower()
+            if encoding.name != logical_encoding:
+                raise IRSchemaError("Native weight blocks must match the logical quantization encoding.")
             normalized["native_encoding"] = attrs["native_encoding"]
         else:
             block = attrs["scale_block"]

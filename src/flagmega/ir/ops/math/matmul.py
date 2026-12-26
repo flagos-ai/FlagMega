@@ -79,6 +79,11 @@ class MatMul(OpDefinition):
         compatible = lhs.dtype == rhs.dtype or (rounded and lhs.dtype == DType.FLOAT32 and rhs.dtype in floats)
         if attrs.get("activation_quantization") and not isinstance(rhs_type, QuantizedTensorType):
             raise IRSchemaError("Activation quantization requires quantized weights.")
+        if attrs.get("activation_quantization") == "q8_1_rne":
+            if rhs_type.encoding.name != "iq4_xs":
+                raise IRSchemaError("q8_1_rne activation quantization requires native IQ4_XS weights.")
+            if lhs.dtype != DType.BFLOAT16 or isinstance(lhs_type, QuantizedTensorType):
+                raise IRSchemaError("q8_1_rne activation quantization requires scalar BF16 activations.")
         if quantized:
             if rounded or attrs.get("reduction_order") not in (None, "relaxed"):
                 raise IRSchemaError("Quantized matmul requires the default reduction contract.")

@@ -210,7 +210,11 @@ def _project_native_program_entry(
         s for s in descriptor["kernel_template_specs"] if (s["kernel"], s["variant"]) in used
     ]
     # Addressing remains distributed; barrier ABI is a separate fact.
-    if dynamic and any(
+    single_cta_repack = (
+        not recipe and launch["grid"] == [1, 1, 1] and len(context["render_calls"]) == 1
+        and context["render_calls"][0]["family"] == "repack"
+    )
+    if dynamic and not single_cta_repack and any(
         c["family"] not in _TASK_LOOP_FAMILIES and c["family"] not in _INDEPENDENT_TASK_FAMILIES
         and c.get("cpp_task_mapping") != "independent-cta"
         for c in context["render_calls"]

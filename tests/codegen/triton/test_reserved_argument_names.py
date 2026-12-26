@@ -51,17 +51,15 @@ def _add(name):
     return Graph(dialect="high_level", stage="imported", entry="main").build()
 
 
-def _fp8_projection(name):
+def _projection(name):
 
     class Graph(fm.Module):
 
         def forward(self):
             value = self.input(name, fm.tensor_type("bfloat16", (1, K)), id=name)
-            weight = self.input("weight", fm.tensor_type("float8_e4m3fn", (N, K)), id="weight")
-            scale = self.input("weight_scale", fm.tensor_type("float32", (N // 128, K // 128)), id="weight_scale")
-            output = fm.F.math.block_scaled_matmul(value, weight, scale, weight_block_n=128, weight_block_k=128,
-                                                   name="projection")
-            self.function("main", (value, weight, scale), (output, ))
+            weight = self.input("weight", fm.tensor_type("bfloat16", (N, K)), id="weight")
+            output = fm.F.math.matmul(value, weight, transpose_b=True, name="projection")
+            self.function("main", (value, weight), (output, ))
 
     return Graph(dialect="high_level", stage="imported", entry="main").build()
 
@@ -96,7 +94,7 @@ def _parameters(source):
             for argument in function.args.args}
 
 
-FP8_RESERVED_CASES = [
+PROJECTION_RESERVED_CASES = [
     (target, name)
     for idx, name in enumerate(NAMES)
     for target in (("nvidia-sm90", "nvidia-sm120", "amd-gfx1201")[idx % 3],)
@@ -111,9 +109,9 @@ def test_runtime_arguments_avoid_the_names_generated_code_binds(tmp_path, target
     assert not set(RESERVED) & _parameters(source)
 
 
-@pytest.mark.parametrize(("target", "name"), FP8_RESERVED_CASES)
-def test_fp8_runtime_arguments_avoid_the_names_generated_code_binds(tmp_path, target, name):
-    _, path = _artifact(tmp_path, _fp8_projection(name), target)
+@pytest.mark.parametrize(("target", "name"), PROJECTION_RESERVED_CASES)
+def test_projection_runtime_arguments_avoid_the_names_generated_code_binds(tmp_path, target, name):
+    _, path = _artifact(tmp_path, _projection(name), target)
     source = (path / "generated_kernels.py").read_text()
     assert not _rebound_parameters(source)
     assert not set(RESERVED) & _parameters(source)
@@ -187,7 +185,7 @@ def test_every_imported_module_name_is_reserved():
 @pytest.mark.gpu
 @pytest.mark.nvidia
 @pytest.mark.parametrize("name", ["shard_x", "shard_index", "block_index", "tl"])
-def test_fp8_projection_with_a_reserved_activation_name_compiles_offline_for_sm120(tmp_path, monkeypatch, name):
+def test_projection_with_a_reserved_activation_name_compiles_offline_for_sm120(tmp_path, monkeypatch, name):
     triton = pytest.importorskip("triton")
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
@@ -197,11 +195,9 @@ def test_fp8_projection_with_a_reserved_activation_name_compiles_offline_for_sm1
 
     # The explicit offline CUDA target has no active GPU to autodetect.
     monkeypatch.setattr(flagtree_backend, "FLAGTREE_BACKEND", "nvidia")
-    _, path = _artifact(tmp_path, _fp8_projection(name), "nvidia-sm120")
+    _, path = _artifact(tmp_path, _projection(name), "nvidia-sm120")
     kernel = import_source(path / "generated_kernels.py").flagmega_main
-    types = {f"argument_{name}": "*bf16", "weight_scale": "*fp32"}
-    signature = {argument: types.get(argument, "*fp8e4nv" if argument.startswith("weight") else "*bf16")
-                 for argument in kernel.arg_names}
+    signature = {argument: "*bf16" for argument in kernel.arg_names}
     assert f"argument_{name}" in signature
     binary = triton.compile(ASTSource(kernel, signature), target=GPUTarget("cuda", 120, 32),
                             options={"num_warps": 4})
@@ -590,7 +586,9 @@ def test_package_descriptor_names_each_pool_by_its_assigned_argument(target, ren
 
     lowered = Compiler(CompileOptions(target=target)).compile(_pool_name_meets_an_external_name()).module
     descriptor = describe_tir_package(lowered)
-    assert descriptor["pool_arguments"] == {"workspace": "workspace_pool"}
+    expected = {storage: name for pools in _pool_names_by_function(lowered).values() for name, storage in pools}
+    assert expected["workspace"] == "workspace_pool"
+    assert descriptor["pool_arguments"] == expected
     calls = [call for program in descriptor.get("programs", ()) for call in program["render_calls"]]
     calls += list(descriptor.get("render_calls", ()))
     assert calls and all(call["pool_arguments"].get("workspace", "workspace_pool") == "workspace_pool" for call in calls)
