@@ -21,7 +21,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "kernels.h"
+#include "host_api.h"
 
 // Use json-c's stable C ABI. Bianbu provides the runtime library on the
 // board without its development header package.

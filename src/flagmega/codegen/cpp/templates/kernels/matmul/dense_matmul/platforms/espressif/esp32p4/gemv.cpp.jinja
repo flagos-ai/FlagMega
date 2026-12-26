@@ -2,7 +2,7 @@
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% macro scalar_gemv(call) %}
 {% with render_calls = [call], dense_matmul_variant = "gemv" %}
-{% include "kernels/matmul/dense_matmul/_function.cpp.jinja" %}
+{% include "shared/matmul/dense_matmul.cpp.jinja" %}
 {% endwith %}
 {% endmacro %}
 {% for call in render_calls if call.family == "dense_matmul" and call.variant == "gemv" %}

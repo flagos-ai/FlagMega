@@ -12,7 +12,7 @@
 #include <type_traits>
 #include <utility>
 
-#include "panels.h"
+#include "quant_codec_panels.h"
 #include "ukernels_ime.h"
 #include "memory.h"
 

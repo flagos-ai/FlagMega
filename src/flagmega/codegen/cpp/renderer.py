@@ -27,21 +27,21 @@ from flagmega.codegen.cpp.launch import (
     _grid_barrier_counter_slots,
     _grid_total_blocks,
 )
-from flagmega.codegen.cpp.packed_layout import _gemv_k_streams
-from flagmega.codegen.cpp.packed_layout import _weight_block as _weight_block
-from flagmega.codegen.cpp.packed_layout import _weight_group_stride as _weight_group_stride
-from flagmega.codegen.cpp.packed_layout import _weight_k_lane as _weight_k_lane
-from flagmega.codegen.cpp.platforms.amd import amd_compute_capability, configure_amd_entry
-from flagmega.codegen.cpp.platforms.hexagon.chunk_projection import (
-    attach_hexagon_rdata_chunks as attach_hexagon_rdata_chunks,
-)
-from flagmega.codegen.cpp.platforms.hexagon.launch import require_vector_kernels
-from flagmega.codegen.cpp.sme import (
+from flagmega.codegen.cpp.layout.packed import _gemv_k_streams
+from flagmega.codegen.cpp.layout.packed import _weight_block as _weight_block
+from flagmega.codegen.cpp.layout.packed import _weight_group_stride as _weight_group_stride
+from flagmega.codegen.cpp.layout.packed import _weight_k_lane as _weight_k_lane
+from flagmega.codegen.cpp.layout.sme import (
     _apply_sme_call_hints,
     _mark_shared_exit_barriers,
     _select_attention_staging,
     _sme_arena_elems,
 )
+from flagmega.codegen.cpp.platforms.amd import amd_compute_capability, configure_amd_entry
+from flagmega.codegen.cpp.platforms.hexagon.chunk_projection import (
+    attach_hexagon_rdata_chunks as attach_hexagon_rdata_chunks,
+)
+from flagmega.codegen.cpp.platforms.hexagon.launch import require_vector_kernels
 from flagmega.codegen.cpp.templates import CppKernelTemplateSpec, CppTemplateRegistry
 from flagmega.codegen.cpp.worker import (
     _attention_capture_diagnostic,
@@ -212,7 +212,7 @@ def _describe_cpp_entry(module, descriptor, *, config: CppCodegenConfig, capabil
         and getattr(capability, "supports_flat_sme_count_wait", False)
     )
     if use_sme:
-        from flagmega.codegen.cpp.readonly_layout import select_readonly_layouts
+        from flagmega.codegen.cpp.layout.readonly import select_readonly_layouts
 
         descriptor.update(block_threads=block_threads, warp_size=warp_size,
                           sme_slots=config.sme_slots, sme_pad=config.sme_pad)

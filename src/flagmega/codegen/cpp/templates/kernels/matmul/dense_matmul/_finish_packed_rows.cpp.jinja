@@ -11,7 +11,7 @@
         const float dense_value_fp32 = ftt::to_float(dense_value);
         dense_stats_square_sum += dense_value_fp32 * dense_value_fp32;
     }
-{# Two-stage tree reduction; see kernels/norm/norm_stats/_function.cpp.jinja for the
+{# Two-stage tree reduction; see shared/norm/norm_stats.cpp.jinja for the
    measurement. Thread 0 walking all `ftt_threads` shared slots serially is
    1023 dependent shared reads per statistic; folding inside each warp first
    leaves only `ftt_threads / warp_size` slots to merge. #}

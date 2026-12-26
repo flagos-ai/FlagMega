@@ -239,7 +239,7 @@ int main() {
 def test_dense_q8_panel_tag(tmp_path):
     _compile(tmp_path, """
 #include <cassert>
-#include <ftt/arch/spacemit/panels.h>
+#include <ftt/arch/spacemit/quant_codec_panels.h>
 
 int main() {
     using namespace ftt::k3;

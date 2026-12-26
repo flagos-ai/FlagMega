@@ -16,7 +16,7 @@
 
 #include "../../ftt.h"
 #include "bf16_kernels.h"
-#include "panels.h"
+#include "quant_codec_panels.h"
 #include "q8_kernels.h"
 #include "memory.h"
 

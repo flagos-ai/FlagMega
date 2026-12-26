@@ -103,7 +103,7 @@ def test_k3_native_quantized_blocks_match_reference(tmp_path):
         """
 #include <cstdio>
 #include <cstdlib>
-#include <ftt/arch/spacemit/panels.h>
+#include <ftt/arch/spacemit/quant_codec_panels.h>
 static_assert(sizeof(ftt::k3::Q4PanelV2) * 100 <= 105 * 144 * ftt::k3::q4_panel_n);
 using namespace ftt::quantized;
 template <GGML E> void decode() {
@@ -591,7 +591,7 @@ def test_k3_python_panel_packers_match_cpp_bit_exact(tmp_path):
 #include <fstream>
 #include <string>
 #include <vector>
-#include <ftt/arch/spacemit/panels.h>
+#include <ftt/arch/spacemit/quant_codec_panels.h>
 
 using namespace ftt::k3;
 
@@ -1131,7 +1131,7 @@ def test_k3_hybrid_pool_visits_every_task_and_recovers_after_exception(tmp_path)
 
     source = tmp_path / "hybrid_pool.cc"
     source.write_text("""
-#include <ftt/arch/spacemit/thread_pool.h>
+#include <ftt/arch/spacemit/primitive_ops_threads.h>
 
 int main() {
     std::array<std::atomic<int>, 33> counts{};

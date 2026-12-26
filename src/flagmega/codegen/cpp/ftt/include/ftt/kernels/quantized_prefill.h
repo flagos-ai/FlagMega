@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #pragma once
-#include "../ukernels/u_quant_bf16.h"
+#include "../arch/cpu/ukernels_bf16.h"
 
 namespace ftt::quantized {
 

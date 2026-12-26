@@ -207,7 +207,7 @@
 {% if ftt_binary %}
                     const float rhs_value = ftt::to_float(ftt_rhs[ftt_index]);
 {% endif %}
-{{ ftt_value_code(call) | indent(12) }}
+{{ elementwise_value(call) | indent(12) }}
                     ftt_result[ftt_index] = ftt::store_as(ftt_result, ftt_value);
                 }
             });
@@ -217,24 +217,3 @@
             return;
         }
     }
-{{ entry.parallel_loop("local_offsets", call.local_capacity) }} {
-        if (!({{ call.active | cppexpr }})) {
-            continue;
-        }
-        const float lhs_value = ({{ call.lhs_read_active | default('True') | cppexpr }})
-            ? ftt::to_float(({{ call.lhs | cppexpr }})[{{ call.lhs_offset | cppexpr }}])
-            : ftt::to_float(ftt::store_as({{ call.lhs | cppexpr }}, {{ call.lhs_other | default(0.0) }}));
-{% if call.variant in ("add", "mul", "div") %}
-        const float rhs_value = ({{ call.rhs_read_active | default('True') | cppexpr }})
-            ? ftt::to_float(({{ call.rhs | cppexpr }})[{{ call.rhs_offset | cppexpr }}])
-            : ftt::to_float(ftt::store_as({{ call.rhs | cppexpr }}, {{ call.rhs_other | default(0.0) }}));
-{% endif %}
-{{ ftt_value_code(call) }}
-        auto *const ftt_result = {{ call.result | cppexpr }};
-        ftt_result[{{ call.result_offset | cppexpr }}] =
-            ftt::store_as(ftt_result, ftt_value);
-    }
-{{ entry.parallel_loop_end() }}
-}
-
-

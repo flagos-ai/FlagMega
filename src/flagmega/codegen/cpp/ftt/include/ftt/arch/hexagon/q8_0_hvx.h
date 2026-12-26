@@ -39,7 +39,7 @@
 // the life of its rdata buffer.
 #include <hexagon_types.h>
 #include <hvx_hexagon_protos.h>
-#include <ftt/arch/hexagon/runtime.h>
+#include <ftt/arch/hexagon/memory.h>
 #include <ftt/arch/hexagon/vector_ops.h>
 #include "HAP_compute_res.h"
 #include <stdint.h>
@@ -390,31 +390,9 @@ inline void q8_0_panel_row_pool(const unsigned char *base, int64_t k, int64_t ro
     q8_0_panel_row(base, k, row, out);
 }
 
-// ---- UDMA streaming into VTCM ----------------------------------------------
-struct alignas(64) udma_descriptor {  // v73 2D UDMA descriptor (16-bit fields)
-    void *next;
-    uint32_t reserved0 : 24, desc_size : 2, dst_comp : 1, src_comp : 1, dst_bypass : 1, src_bypass : 1, order : 1,
-        done : 1;
-    const void *src;
-    void *dst;
-    uint32_t desc_type : 8, reserved1 : 24;
-    uint32_t row_size : 16, nrows : 16;
-    uint32_t src_stride : 16, dst_stride : 16;
-    uint32_t src_offset : 16, dst_offset : 16;
-};
-static_assert(sizeof(udma_descriptor) == 64, "UDMA descriptor");
-#ifndef FTT_HEXAGON_UDMA_IN_FLIGHT
-#if defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
-#define FTT_HEXAGON_UDMA_IN_FLIGHT 5
-#else
-#define FTT_HEXAGON_UDMA_IN_FLIGHT 3
-#endif
-#endif
 #ifndef FTT_HEXAGON_CHUNK_PAIRS
 #define FTT_HEXAGON_CHUNK_PAIRS 16
 #endif
-constexpr unsigned udma_in_flight = FTT_HEXAGON_UDMA_IN_FLIGHT;
-constexpr unsigned udma_ring_size = udma_in_flight + 1 < 32 ? 32 : udma_in_flight + 1;  // shared across kernels on one HW thread
 constexpr unsigned q8_0_chunk_pairs_max = FTT_HEXAGON_CHUNK_PAIRS;  // tile pairs per UDMA chunk at most
 static_assert(q8_0_chunk_pairs_max * q8_0_pair_bytes <= 0xffff, "one UDMA row (16-bit row_size)");
 constexpr unsigned q8_0_slot_bytes = udma_in_flight * q8_0_chunk_pairs_max * q8_0_pair_bytes;
@@ -424,118 +402,6 @@ static_assert(q8_0_vtcm_bytes <= 4 * 1024 * 1024, "VTCM slots of one session");
 #else
 static_assert(q8_0_vtcm_bytes <= 2 * 1024 * 1024, "VTCM slots of one session");
 #endif
-
-struct alignas(128) udma_ring {
-    udma_descriptor descriptors[udma_ring_size];
-    udma_descriptor *tail;  // null: the ring starts at its last (zero) descriptor
-    unsigned next;
-};
-inline udma_ring g_udma_rings[pool_parts];
-
-inline udma_descriptor *udma_push(udma_ring &ring, const void *source, void *target, unsigned bytes) {
-    unsigned nrows = 1, row_size = bytes;
-    while (row_size > 0xffffu) {
-        if (row_size & 1u) __builtin_trap();
-        row_size >>= 1;
-        nrows <<= 1;
-    }
-    if (nrows > 0xffffu) __builtin_trap();
-    if (!ring.tail) ring.tail = &ring.descriptors[udma_ring_size - 1];
-    udma_descriptor *descriptor = &ring.descriptors[ring.next++ % udma_ring_size];
-    memset(descriptor, 0, sizeof(*descriptor));
-    descriptor->desc_size = 1;  // 2D transfer (nrows=1 when bytes <= 0xffff)
-    descriptor->src_bypass = 1; // stream past L2
-    descriptor->dst_bypass = 1;
-    descriptor->src = source;
-    descriptor->dst = target;
-    descriptor->row_size = row_size;
-    descriptor->nrows = nrows;
-    descriptor->src_stride = row_size;
-    descriptor->dst_stride = row_size;
-    __asm__ __volatile__(" release(%0):at" : : "r"(descriptor) : "memory");
-    __asm__ __volatile__(" dmlink(%0, %1)" : : "r"(ring.tail), "r"(descriptor) : "memory");
-    ring.tail = descriptor;
-    return descriptor;
-}
-
-// n transfers of `bytes` consecutive bytes through descriptors of the caller's, which outlive the ring's reuse of its
-// own, linked as one chain.
-inline void udma_push_chain(udma_ring &ring, udma_descriptor *d, unsigned n, const unsigned char *source,
-                            unsigned char *target, unsigned bytes) {
-    if (bytes > 0xffffu) __builtin_trap();
-    if (!n) return;
-    if (!ring.tail) ring.tail = &ring.descriptors[udma_ring_size - 1];
-    for (unsigned i = 0; i < n; ++i) {
-        memset(&d[i], 0, sizeof(d[i]));
-        d[i].next = i + 1 < n ? &d[i + 1] : nullptr;
-        d[i].desc_size = 1;
-        d[i].src_bypass = 1;
-        d[i].dst_bypass = 1;
-        d[i].src = source + i * bytes;
-        d[i].dst = target + i * bytes;
-        d[i].row_size = bytes;
-        d[i].nrows = 1;
-        d[i].src_stride = bytes;
-        d[i].dst_stride = bytes;
-    }
-    __asm__ __volatile__(" release(%0):at" : : "r"(d) : "memory");
-    __asm__ __volatile__(" dmlink(%0, %1)" : : "r"(ring.tail), "r"(d) : "memory");
-    ring.tail = &d[n - 1];
-}
-// One transfer through a descriptor of the caller's: `rows` rows of `bytes` bytes, packed at the target.
-__attribute__((always_inline)) inline void udma_push_at(udma_ring &ring, udma_descriptor *descriptor, const void *source, void *target, unsigned bytes,
-                                                        unsigned rows = 1, unsigned source_stride = 0) {
-    if (bytes > 0xffffu) __builtin_trap();
-    if (!ring.tail) ring.tail = &ring.descriptors[udma_ring_size - 1];
-    memset(descriptor, 0, sizeof(*descriptor));
-    descriptor->desc_size = 1;
-    descriptor->src_bypass = 1;
-    descriptor->dst_bypass = 1;
-    descriptor->src = source;
-    descriptor->dst = target;
-    descriptor->row_size = bytes;
-    descriptor->nrows = rows;
-    descriptor->src_stride = rows > 1 ? source_stride : bytes;
-    descriptor->dst_stride = bytes;
-    __asm__ __volatile__(" release(%0):at" : : "r"(descriptor) : "memory");
-    __asm__ __volatile__(" dmlink(%0, %1)" : : "r"(ring.tail), "r"(descriptor) : "memory");
-    ring.tail = descriptor;
-}
-
-// L2-coherent UDMA transfer (src_bypass=0, dst_bypass=0): safe for activations recently written by HVX/HMX.
-inline udma_descriptor *udma_push_l2(udma_ring &ring, const void *source, void *target, unsigned bytes) {
-    unsigned nrows = 1, row_size = bytes;
-    while (row_size > 0xffffu) {
-        if (row_size & 1u) __builtin_trap();
-        row_size >>= 1;
-        nrows <<= 1;
-    }
-    if (nrows > 0xffffu) __builtin_trap();
-    if (!ring.tail) ring.tail = &ring.descriptors[udma_ring_size - 1];
-    udma_descriptor *descriptor = &ring.descriptors[ring.next++ % udma_ring_size];
-    memset(descriptor, 0, sizeof(*descriptor));
-    descriptor->desc_size = 1;
-    descriptor->src_bypass = 0;
-    descriptor->dst_bypass = 0;
-    descriptor->src = source;
-    descriptor->dst = target;
-    descriptor->row_size = row_size;
-    descriptor->nrows = nrows;
-    descriptor->src_stride = row_size;
-    descriptor->dst_stride = row_size;
-    __asm__ __volatile__(" release(%0):at" : : "r"(descriptor) : "memory");
-    __asm__ __volatile__(" dmlink(%0, %1)" : : "r"(ring.tail), "r"(descriptor) : "memory");
-    ring.tail = descriptor;
-    return descriptor;
-}
-
-inline void udma_wait(const udma_descriptor *descriptor) {
-    while (!static_cast<const volatile udma_descriptor *>(descriptor)->done) {
-        unsigned status;
-        __asm__ __volatile__(" %0 = dmpoll" : "=r"(status) : : "memory");
-        (void)status;
-    }
-}
 
 // This session's VTCM for the matrix-vector slots (acquired on first use in a
 // call, released at the end of the call by q8_0_vtcm_release so the other

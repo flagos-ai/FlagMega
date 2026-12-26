@@ -150,10 +150,6 @@ __attribute__((always_inline)) inline float hexagon_libm_expf(float x) {
     return f(bits);
 }
 
-inline float gdn_norm_silu(float gate, bool accurate) {
-    if (accurate) return gate / (1.0f + expf(-gate));
-    return ftt::silu(gate);
-}
 
 // silu of n values as the norm phase computes it, gate / (1 + expf(-gate)) (both of its forms on this
 // target), eight at a time: the library expf inline (hexagon_libm_expf, the same operations), so the

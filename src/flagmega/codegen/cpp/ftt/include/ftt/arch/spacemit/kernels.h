@@ -14,10 +14,12 @@
 #include <functional>
 
 #include "../../ftt.h"
-#include "host_api.h"
-#include "thread_pool.h"
+#include "primitive_ops_threads.h"
+#include "ukernels_rvv.h"
+#include "../../kernels/reduce_softmax.h"
+#include "../../kernels/elementwise_transform.h"
 #include "memory.h"
-#include "panels.h"
+#include "quant_codec_panels.h"
 #include "bf16_kernels.h"
 #include "q4_kernels.h"
 #include "q8_kernels.h"
@@ -134,20 +136,6 @@ struct Tensor {
 using Args = std::initializer_list<Tensor>;
 
 inline const Tensor &arg(Args values, unsigned index) { return values.begin()[index]; }
-
-inline constexpr std::uint64_t compact_readonly_tag = std::uint64_t{1} << 63;
-inline constexpr std::uint64_t panel_readonly_tag = std::uint64_t{1} << 62;
-
-inline constexpr std::uint64_t pointer_readonly_tag = std::uint64_t{1} << 61;
-
-inline Tensor readonly_tensor(LaunchContext &context, std::uint64_t offset, Type type,
-                              std::initializer_list<Index> shape, std::initializer_list<Index> stride) {
-    auto *data = context.readonly_at(offset);
-    if (type == Type::f32 && context.readonly_at(offset | compact_readonly_tag)) type = Type::bf16;
-    const auto *panel = (type == Type::u8 || type == Type::bf16 || type == Type::f32)
-        ? context.readonly_at(offset | panel_readonly_tag) : nullptr;
-    return Tensor(data, type, shape, stride, panel);
-}
 
 #if defined(FTT_RVV)
 inline vfloat32m4_t load_bf16(const std::uint16_t *source, std::size_t vl) {
@@ -348,55 +336,9 @@ template <class Fn>
 
 [[gnu::noinline]] inline void add(Args inputs, Args outputs) { binary(inputs, outputs, std::plus<float>{}); }
 [[gnu::noinline]] inline void mul(Args inputs, Args outputs) { binary(inputs, outputs, std::multiplies<float>{}); }
-#if defined(FTT_RVV)
-// Evaluate exp(-magnitude) for magnitudes in [0, 87].
-inline vfloat32m4_t exp_negative_rvv(vfloat32m4_t magnitude, std::size_t vl) {
-    const auto log2 = __riscv_vfmul_vf_f32m4(magnitude, 1.4426950408889634f, vl);
-    const auto whole = __riscv_vfcvt_rtz_x_f_v_i32m4(__riscv_vfadd_vf_f32m4(log2, .5f, vl), vl);
-    const auto n = __riscv_vfcvt_f_x_v_f32m4(whole, vl);
-    const auto t = __riscv_vfmacc_vf_f32m4(__riscv_vfneg_v_f32m4(magnitude, vl), .6931471805599453f, n, vl);
-    const auto exponent = __riscv_vsll_vx_i32m4(__riscv_vrsub_vx_i32m4(whole, 127, vl), 23, vl);
-    // Relative-error minimax for exp(t) on [-ln(2)/2, ln(2)/2].
-    auto polynomial = __riscv_vfmv_v_f_f32m4(.04145860672f, vl);
-    for (const float coefficient : {.16790907085f, .50004357100f, .99996340275f, .99999928474f}) {
-        polynomial = __riscv_vfmadd_vv_f32m4(polynomial, t, __riscv_vfmv_v_f_f32m4(coefficient, vl), vl);
-    }
-    return __riscv_vfmul_vv_f32m4(polynomial, __riscv_vreinterpret_v_i32m4_f32m4(exponent), vl);
-}
-
-inline vfloat32m4_t sigmoid_rvv(vfloat32m4_t x, std::size_t vl) {
-    const auto magnitude = __riscv_vfmin_vf_f32m4(__riscv_vfabs_v_f32m4(x, vl), 87.f, vl);
-    const auto exp = exp_negative_rvv(magnitude, vl);
-    const auto denom = __riscv_vfadd_vf_f32m4(exp, 1.f, vl);
-    const auto estimate = __riscv_vfrec7_v_f32m4(denom, vl);
-    const auto correction = __riscv_vfnmsac_vv_f32m4(__riscv_vfmv_v_f_f32m4(2.f, vl), denom, estimate, vl);
-    const auto refined = __riscv_vfmul_vv_f32m4(estimate, correction, vl);
-    const auto residual = __riscv_vfnmsac_vv_f32m4(__riscv_vfmv_v_f_f32m4(1.f, vl), denom, refined, vl);
-    const auto inv = __riscv_vfmacc_vv_f32m4(refined, refined, residual, vl);
-    const auto signed_result = __riscv_vmerge_vvm_f32m4(
-        inv, __riscv_vfmul_vv_f32m4(exp, inv, vl), __riscv_vmflt_vf_f32m4_b8(x, 0.f, vl), vl);
-    return __riscv_vmerge_vvm_f32m4(signed_result, x, __riscv_vmfne_vv_f32m4_b8(x, x, vl), vl);
-}
-#endif
-
 template<bool Silu>
 inline void sigmoid_range(const float *source, float *target, Index count, const float *gate = nullptr) {
-#if defined(FTT_RVV)
-    for (Index i = 0; i < count;) {
-        const auto vl = __riscv_vsetvl_e32m4(count - i);
-        const auto x = __riscv_vle32_v_f32m4(source + i, vl);
-        auto y = sigmoid_rvv(x, vl);
-        if constexpr (Silu) y = __riscv_vfmul_vv_f32m4(x, y, vl);
-        if (gate) y = __riscv_vfmul_vv_f32m4(y, __riscv_vle32_v_f32m4(gate + i, vl), vl);
-        __riscv_vse32_v_f32m4(target + i, y, vl);
-        i += vl;
-    }
-#else
-    for (Index i = 0; i < count; ++i) {
-        const float y = Silu ? ftt::silu(source[i]) : ftt::sigmoid(source[i]);
-        target[i] = gate ? y * gate[i] : y;
-    }
-#endif
+    ftt::kernels::sigmoid_span<Silu, ftt::arch::spacemit_k3>(source, target, count, gate);
 }
 
 template<bool Silu>
@@ -879,8 +821,6 @@ inline std::span<ActivationBlock> quantize(const Tensor &x, bool q4, std::string
     });
 }
 
-inline void empty_operator() {}
-
 [[gnu::noinline]] inline void hc_projection(Args inputs, Args outputs) {
     auto x = arg(inputs, 0), w = arg(inputs, 1), out = *outputs.begin();
     const Index width = x.width(), cols = out.width(), rows = x.size() / width;
@@ -1256,39 +1196,6 @@ inline bool project_q8_pair(Args inputs, std::string_view encoding, std::string_
     quantized_matmul({x, arg(inputs, 3), arg(inputs, 4)}, {second}, encoding, mode);
 }
 
-inline Scratch<float> &q8_pair_value_storage() {
-    thread_local Scratch<float> storage;
-    return storage;
-}
-
-[[gnu::noinline]] inline void quantized_matmul_pair_staged(Args inputs, Args outputs, std::string_view encoding,
-                                                          std::string_view mode) {
-    const auto &x = arg(inputs, 0), &first = arg(outputs, 0);
-    const Index rows = x.size() / x.width(), cols = arg(inputs, 3).shape[0];
-    if (rows >= prefill_rows) {
-        quantized_matmul({x, arg(inputs, 1), arg(inputs, 2)}, {first}, encoding, mode);
-        return;
-    }
-    auto *worker = arch::a100_team();
-    auto value = worker ? worker->team->shared_scratch<float>(rows * cols, 2)
-                        : q8_pair_value_storage().get(rows * cols);
-    const Tensor second(reinterpret_cast<Byte *>(value.data()), Type::f32, {rows, cols}, {cols, 1});
-    quantized_matmul_pair(inputs, {first, second}, encoding, mode);
-}
-
-[[gnu::noinline]] inline void quantized_matmul_pair_finish(Args inputs, Args outputs, std::string_view encoding,
-                                                          std::string_view mode) {
-    const auto &x = arg(inputs, 0), &out = arg(outputs, 0);
-    const Index rows = x.size() / x.width();
-    if (rows >= prefill_rows) quantized_matmul(inputs, outputs, encoding, mode);
-    else if (auto *worker = arch::a100_team()) {
-        auto value = worker->team->shared_scratch<float>(out.size(), 2);
-        worker->run_single([&] { std::copy_n(value.data(), out.size(), out.floats()); });
-    } else {
-        std::copy_n(q8_pair_value_storage().get(out.size()).data(), out.size(), out.floats());
-    }
-}
-
 [[gnu::noinline]] inline void embedding(Args inputs, Args outputs, std::string_view encoding) {
     const auto &ids = arg(inputs, 0), &weight = arg(inputs, 1), &out = *outputs.begin();
     const Index width = out.size() / ids.size();
@@ -1313,29 +1220,7 @@ inline Scratch<float> &q8_pair_value_storage() {
 }
 
 inline Index argmax_f32(const float *values, Index count) {
-    Index best = 0;
-    float maximum = values[0];
-#if defined(FTT_RVV)
-    for (Index i = 0; i < count;) {
-        const auto vl = __riscv_vsetvl_e32m4(count - i);
-        const auto v = __riscv_vle32_v_f32m4(values + i, vl);
-        const auto seed = __riscv_vfmv_v_f_f32m1(maximum, 1);
-        const float peak = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredmax_vs_f32m4_f32m1(v, seed, vl));
-        if (peak > maximum) {
-            maximum = peak;
-            best = i + __riscv_vfirst_m_b8(__riscv_vmfeq_vf_f32m4_b8(v, peak, vl), vl);
-        }
-        i += vl;
-    }
-#else
-    for (Index i = 1; i < count; ++i) {
-        if (values[i] > maximum) {
-            maximum = values[i];
-            best = i;
-        }
-    }
-#endif
-    return best;
+    return ftt::kernels::ordered_argmax<ftt::arch::spacemit_k3>(values, count);
 }
 
 [[gnu::noinline]] inline void greedy(Args inputs, Args outputs) {

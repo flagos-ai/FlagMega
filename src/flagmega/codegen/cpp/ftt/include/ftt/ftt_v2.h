@@ -24,11 +24,13 @@
 #include "kernels/quantized_matmul.h"
 #include "kernels/grouped_matmul.h"
 #include "kernels/norm.h"
+#include "kernels/elementwise_transform.h"
 #include "kernels/reduce_softmax.h"
 #include "kernels/gated_delta_rule.h"
 #include "kernels/conv1d.h"
 #include "kernels/kv_cache.h"
 #include "kernels/ragged_attention.h"
+#include "kernels/buffered_attention.h"
 #include "kernels/moe_route.h"
 #include "kernels/tensor_ops_kernels.h"
 

@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #pragma once
-#include "panels.h"
+#include "quant_codec_panels.h"
 
 namespace ftt::k3 {
 

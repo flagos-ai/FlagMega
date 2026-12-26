@@ -10,6 +10,7 @@
 // run serially on the caller. Global state is trivial and zero-initialized
 // (static storage): the DSP library has no C++ runtime for guarded dynamic
 // initialization.
+#include <hexagon_protos.h>
 #include <qurt.h>
 #include <stdint.h>
 #include "HAP_perf.h"
@@ -246,6 +247,24 @@ inline void parallel_for(int64_t n, Body &&body) {
         const int64_t begin = range.n * part / parts, end = range.n * (part + 1) / parts;
         if (begin < end) (*range.body)(begin, end);
     }, &job);
+}
+
+// Prefetch two source rows ahead within each worker's contiguous range.
+template <class T, class Body>
+inline void parallel_for_prefetched_rows(int64_t rows, const T *source, int64_t columns, Body &&body) {
+    const uint64_t bytes = uint64_t(columns) * sizeof(T);
+    parallel_for(rows, [&](int64_t begin, int64_t end) {
+        auto fetch = [&](int64_t row) {
+            if (row < end && bytes <= 0xffff)
+                Q6_l2fetch_AP(const_cast<T *>(source + row * columns), (bytes << 32) | (bytes << 16) | 1u);
+        };
+        fetch(begin);
+        fetch(begin + 1);
+        for (int64_t row = begin; row < end; ++row) {
+            fetch(row + 2);
+            body(row);
+        }
+    });
 }
 
 } // namespace hexagon

@@ -432,18 +432,6 @@ inline void hvx_transpose32_sf(HVX_Vector *r) {
 
 // The sums of ``rows`` (<= 32) rows of ``terms`` (a multiple of 32) values, one lane per row. Each lane adds its row
 // from the first value to the last, as the scalar loop does: the same bits.
-inline HVX_Vector hvx_row_sums_in_order_sf(const float *src, int64_t stride, int rows, int64_t terms) {
-    HVX_Vector acc = Q6_V_vzero(), block[32];
-    for (int64_t k = 0; k < terms; k += 32) {
-        if ((k & 255) == 0 && k + 256 < terms && stride * 4 <= 0xffff)  // the next 1 KB of every row
-            Q6_l2fetch_AP(const_cast<float *>(src + k + 256), (uint64_t(stride * 4) << 32) | (uint64_t(1024) << 16) | uint64_t(rows));
-        for (int r = 0; r < 32; ++r)
-            block[r] = r < rows ? *reinterpret_cast<const HVX_UVector *>(src + r * stride + k) : Q6_V_vzero();
-        hvx_transpose32_sf(block);
-        for (int i = 0; i < 32; ++i) acc = Q6_Vsf_vadd_VsfVsf(acc, block[i]);
-    }
-    return acc;
-}
 
 } // namespace hexagon
 } // namespace ftt

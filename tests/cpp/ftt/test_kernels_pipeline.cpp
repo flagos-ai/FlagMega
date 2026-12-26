@@ -34,6 +34,97 @@ struct deferred_dma {
     }
 };
 
+static void test_affine_normalization() {
+    const auto layer = norm_from_sums<true>(4.0f, 20.0f, 2.0f);
+    near(layer.mean, 2.0f);
+    near(layer.variance, 6.0f);
+    const auto rms = norm_from_sums<false>(4.0f, 20.0f, 2.0f);
+    near(rms.mean, 0.0f);
+    near(rms.variance, 10.0f);
+    near(norm_from_sums<true>(4.0f, 7.999f, 2.0f).variance, 0.0f);
+
+    const auto truncate = [](float value) { return float(static_cast<int>(value)); };
+    near(affine_normalization<true>(5.5f, 3.0f, -1.0f, layer.mean, 0.5f, truncate), 2.0f);
+    near(affine_normalization<false>(5.5f, 3.0f, -1.0f, layer.mean, 0.5f, truncate), 4.25f);
+
+    using Policy = ukernels::u_affine_norm_row<generic_arch>;
+    const float x[] = {2.0f, 3.5f}, scale[] = {2.0f, 4.0f}, bias[] = {1.0f, 3.0f};
+    float output[2]{};
+    Policy::apply<2>(x, scale, bias, output, layer.mean, 0.5f);
+    near(output[0], 1.0f);
+    near(output[1], 6.0f);
+}
+
+struct test_cache_geometry {
+    static constexpr dim_t value_offset = 6;
+
+    static const float *key(const float *cache, const int *pages, dim_t, dim_t, dim_t token) {
+        return cache + pages[token] * 2;
+    }
+
+    static void prefetch(const float *, const int *, dim_t, dim_t, dim_t, dim_t, dim_t) {}
+};
+
+static void test_buffered_attention() {
+    const float query[] = {1.0f, 2.0f};
+    const float cache[] = {1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f,
+                           1.0f, 3.0f, 4.0f, 2.0f, 6.0f, 5.0f};
+    const int pages[] = {2, 0, 1};
+    float maximum, sum, values[2];
+    const auto query_at = [&](dim_t d) { return &query[d]; };
+    const auto value_at = [&](dim_t d) { return &values[d]; };
+    const auto run = [&](dim_t begin, dim_t end) {
+        return buffered_attention<generic_arch, 2, 3, test_cache_geometry>(
+            query_at, cache, pages, 0, 0, begin, end, 1.0f, &maximum, &sum, value_at);
+    };
+    assert(run(0, 3));
+    const float small = __builtin_expf(-2.0f), middle = __builtin_expf(-1.0f);
+    near(maximum, 3.0f);
+    near(sum, 1.0f + small + middle);
+    near(values[0], 6.0f + small + 4.0f * middle);
+    near(values[1], 5.0f + 3.0f * small + 2.0f * middle);
+    assert(run(1, 1));
+    assert(maximum == -__builtin_huge_valf());
+    near(sum, 0.0f);
+    near(values[0], 0.0f);
+    near(values[1], 0.0f);
+}
+
+static void test_argmax_partitions() {
+    const auto dispatch = [](auto run) {
+        for (int part = 3; part >= 0; --part) run(part);
+    };
+    const float values[] = {1.0f, 5.0f, 5.0f, __builtin_nanf(""), 7.0f, __builtin_nanf("")};
+    const auto best = argmax_partitions<generic_arch, 4>(values, 6, dispatch);
+    assert(best.value != best.value && best.index == 3);
+    const auto tied = argmax_partitions<generic_arch, 4>(values, 3, dispatch);
+    assert(tied.value == 5.0f && tied.index == 1);
+
+    dense_argmax_layout layout;
+    float maximum = -__builtin_huge_valf();
+    dim_t index = 3;
+    const auto present = [](dim_t) { return true; };
+    const auto logical = [](dim_t i) { return i; };
+    const auto at = [&](dim_t i) { return values + i; };
+    assert((try_argmax_dense<generic_arch, 3, 4>(present, at, logical, maximum, index, dispatch, layout)));
+    assert(maximum == 5.0f && index == 1);
+    assert(layout.base == values && layout.valid);
+
+}
+
+static void test_causal_conv1d_step() {
+    const auto identity = [](float value) { return value; };
+    float history[] = {1.0f, 99.0f, 2.0f, 99.0f, 3.0f, 99.0f};
+    const float coefficients[] = {1.0f, 2.0f, 3.0f};
+    const auto result = causal_conv1d_step<3, 3, 2, false, false>(
+        4.0f, history, 2, coefficients, 1, identity, identity, identity);
+    near(result, 19.0f);
+    near(history[0], 2.0f);
+    near(history[2], 3.0f);
+    near(history[4], 4.0f);
+    near(history[3], 99.0f);
+}
+
 static void test_pipeline() {
     memory::double_buffer_pipeline<3, int> pipe;
     for (size_t n : {size_t{0}, size_t{1}, size_t{7}}) {
@@ -333,6 +424,10 @@ static void test_indexed_transform() {
 }
 
 extern "C" int main() {
+    test_affine_normalization();
+    test_buffered_attention();
+    test_argmax_partitions();
+    test_causal_conv1d_step();
     test_pipeline();
     test_matmul();
     test_quantized_and_grouped();

@@ -11,8 +11,9 @@
         for (ftt::dim_t attention_state_offsets = ftt_begin{{ " + ftt_state0" if ftt_steps }}; attention_state_offsets < ftt_end{{ " + ftt_state0" if ftt_steps }};
              ++attention_state_offsets) {
 {{ head_setup(call) }}
-            const bool ftt_done = ftt::hexagon::attention_partial_head<{{ call.head_dim }}, {{ call.block_size }},
-                {{ call.num_kv_heads }}, {{ call.num_layers }}, {{ call.num_blocks }}, {{ call.num_blocks * call.block_size }}>(
+            const bool ftt_done = ftt::kernels::buffered_attention<ftt::arch::current, {{ call.head_dim }}, {{ ftt_max_context }},
+                ftt::hexagon::attention_geometry<{{ call.head_dim }}, {{ call.block_size }},
+                    {{ call.num_kv_heads }}, {{ call.num_layers }}, {{ call.num_blocks }}, {{ ftt_max_context }}>>(
                 [&](ftt::dim_t dimension) {
                     return &ftt_query[(dimension / {{ call.query_lanes }}LL) * {{ call.query_dim_stride }}LL
                                       + dimension % {{ call.query_lanes }}LL]; },

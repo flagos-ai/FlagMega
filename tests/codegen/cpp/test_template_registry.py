@@ -80,3 +80,58 @@ int main() {
     subprocess.run([compiler, "-std=c++20", "-DFTT_ARCH_CPU", "-fno-exceptions", "-fno-rtti",
                     "-Wall", "-Wextra", "-Werror", "-I", str(FTT_INCLUDE_DIR), str(cpp), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+
+
+def test_render_causal_convolution_for_grid_and_worker(tmp_path):
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
+
+    compiler = shutil.which("g++")
+    if compiler is None:
+        pytest.skip("g++ unavailable")
+    registry = CppTemplateRegistry()
+    args = {name: {"type": "float", "pointer": True} for name in ("input", "history", "weight", "output")}
+    call = {
+        "family": "ple_convolution", "variant": "persistent", "arguments": list(args),
+        "normalized": "input", "state": "history", "weight": "weight", "result": "output",
+        "local_capacity": 2, "active_channels": "2", "writer_active": "True", "history": 2,
+        "tokens": 2, "weight_offset": "local_channels * 3", "state_base": "local_channels",
+        "state_history_stride": 2, "source_offset": "token_index * 2 + local_channels",
+        "result_offset": "token_index * 2 + local_channels", "kernel": 3, "dilation": 1,
+        "weight_kernel_stride": 1,
+    }
+    source = ["#include <ftt/ftt.h>"]
+    for platform, symbol in (("cpu", "run_grid"), ("cpu_worker", "run_worker")):
+        template = registry.resolve(CppKernelTemplateSpec("ple_convolution", "persistent", platform))
+        context = {
+            "platform": "cpu", "distributed_entry": False, "block_threads": 1,
+            "mesh_hierarchy": (1,), "argument_types": args,
+            "render_calls": [dict(call, symbol=symbol)],
+        }
+        source.append(registry.render(template, context))
+    source.append("""
+int main() {
+    float input[] = {1, 2, 3, 4}, weight[] = {1, 2, 3, 3, 2, 1};
+    float grid_state[] = {1, 2, 3, 4}, worker_state[] = {1, 2, 3, 4};
+    float grid_output[4]{}, worker_output[4]{};
+    run_grid(input, grid_state, weight, grid_output);
+    run_worker(input, worker_state, weight, worker_output);
+    const float sums[] = {10, 16, 14, 20};
+    for (int i = 0; i < 4; ++i) {
+        if (grid_state[i] != input[i] || worker_state[i] != input[i]) return 1;
+        if (grid_output[i] != ftt::silu(sums[i]) || worker_output[i] != grid_output[i]) return 2;
+    }
+    return 0;
+}
+""")
+    source_file = tmp_path / "convolution.cc"
+    executable = tmp_path / "convolution"
+    source_file.write_text("\n".join(source))
+    subprocess.run([compiler, "-std=c++20", "-DFTT_ARCH_CPU", "-fno-exceptions", "-fno-rtti",
+                    "-Wall", "-Wextra", "-Werror", "-I", str(FTT_INCLUDE_DIR),
+                    str(source_file), "-o", str(executable)], check=True)
+    subprocess.run([str(executable)], check=True)

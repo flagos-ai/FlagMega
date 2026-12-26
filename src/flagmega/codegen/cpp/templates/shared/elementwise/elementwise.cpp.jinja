@@ -1,0 +1,87 @@
+#include <ftt/kernels/elementwise_transform.h>
+{% if hexagon | default(false) %}
+#include <ftt/arch/hexagon/vector_ops.h>
+#include <ftt/arch/hexagon/gdn_hvx.h>
+#include <ftt/arch/hexagon/hmx_q8_0.h>
+{% endif %}
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% macro elementwise_value(call) -%}
+{% if call.fusion_lines | default(()) %}
+{% set program = call | cppfusion %}
+{% for line in program.lines %}
+        {{ line }}
+{% endfor %}
+        const float ftt_value = {{ program.value }};
+{% elif esp32p4_elu | default(false) %}
+        const float ftt_value = lhs_value < 0.0f ? __builtin_expf(lhs_value) - 1.0f : lhs_value;
+{% else %}
+{% set op = call.variant %}
+{% set rhs = "rhs_value" if op in ("add", "mul", "div") else "0.0f" %}
+{% if op == "scale" %}
+{% set rhs = "float(" ~ ("%.9g" | format(call.scale)) ~ ")" %}
+{% elif op == "ple_gate_arm" %}
+{% set rhs = call.floor_epsilon | default(1e-6) | cppfloat %}
+{% elif op == "silu" and worker | default(false) %}
+{% set op = "silu_worker" %}
+{% elif op == "silu" and call.math_mode | default("fast") == "accurate" %}
+{% set op = "silu_accurate" %}
+{% endif %}
+        const float ftt_value = ftt::kernels::elementwise_value<ftt::kernels::elementwise_op::{{ op }}>(lhs_value, {{ rhs }});
+{% endif %}
+{%- endmacro %}
+{% for call in render_calls %}
+{% if call.family == "elementwise" and call.variant == elementwise_variant %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates(worker=worker | default(false)) }}
+{% if worker | default(false) %}
+{{ entry.worker_identity() }}
+{% else %}
+{{ entry.thread_identity() }}
+{% endif %}
+{% if hexagon | default(false) %}
+{% set ftt_binary = call.variant in ("add", "mul", "div") %}
+    {
+        // Every element active and every operand at base + index (checked
+        // once): the loop reads and writes through plain pointers.
+        auto ftt_lhs_at = [&](ftt::dim_t local_offsets) -> ftt::dim_t { return {{ call.lhs_offset | cppexpr }}; };
+{% if ftt_binary %}
+        auto ftt_rhs_at = [&](ftt::dim_t local_offsets) -> ftt::dim_t { return {{ call.rhs_offset | cppexpr }}; };
+{% endif %}
+        auto ftt_out_at = [&](ftt::dim_t local_offsets) -> ftt::dim_t { return {{ call.result_offset | cppexpr }}; };
+{% include "kernels/elementwise/elementwise/platforms/hexagon/_apply_vectors.cpp.jinja" %}
+{% endif %}
+{% if worker | default(false) %}
+{{ entry.strided_loop("local_offsets", call.local_capacity) }} {
+{% else %}
+{{ entry.parallel_loop("local_offsets", call.local_capacity if hexagon | default(false) else call.active_elements | default(call.local_capacity)) }} {
+{% endif %}
+        if (!({{ call.active | cppexpr }})) {
+            continue;
+        }
+        const float lhs_value = ({{ call.lhs_read_active | default('True') | cppexpr }})
+            ? ftt::to_float(({{ call.lhs | cppexpr }})[{{ call.lhs_offset | cppexpr }}])
+            : ftt::to_float(ftt::store_as({{ call.lhs | cppexpr }}, {{ call.lhs_other | default(0.0) }}));
+{% if call.variant in ("add", "mul", "div") %}
+        const float rhs_value = ({{ call.rhs_read_active | default('True') | cppexpr }})
+            ? ftt::to_float(({{ call.rhs | cppexpr }})[{{ call.rhs_offset | cppexpr }}])
+            : ftt::to_float(ftt::store_as({{ call.rhs | cppexpr }}, {{ call.rhs_other | default(0.0) }}));
+{% endif %}
+{{ elementwise_value(call) }}
+        auto *const ftt_result = {{ call.result | cppexpr }};
+        ftt_result[{{ call.result_offset | cppexpr }}] =
+            ftt::store_as(ftt_result, ftt_value);
+{% if not worker | default(false) and not hexagon | default(false) and cpu_attention_diagnostic and call.call == cpu_attention_diagnostic.after_attention_call %}
+        if (_ftt_attention_diagnostic_active) {
+            _ftt_after_attention_diagnostic[{{ call.result_offset | cppexpr }}] =
+                ftt_result[{{ call.result_offset | cppexpr }}];
+        }
+{% endif %}
+    }
+{% if not worker | default(false) %}
+{{ entry.parallel_loop_end() }}
+{% endif %}
+}
+
+
+{% endif %}
+{% endfor %}

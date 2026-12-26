@@ -4,7 +4,6 @@
 #pragma once
 #include "../../quant/codec.h"
 #include <cstdint>
-#include <utility>
 
 namespace ftt::quantized {
 enum class GGML { Q4_K, Q8_0, Q6_K, Q5_K, IQ4_NL, Q4_0 };
@@ -20,14 +19,6 @@ template <GGML Encoding> using ggml_encoding = typename ggml_codec<Encoding>::ty
 
 template <GGML Encoding> inline constexpr int block_elements = ggml_encoding<Encoding>::block_elements;
 template <GGML Encoding> inline constexpr int block_bytes = ggml_encoding<Encoding>::block_bytes;
-
-inline std::pair<int, int> k_scale_min(const std::uint8_t *scales, int group) {
-    if (group < 4) return {scales[group] & 63, scales[group + 4] & 63};
-    return {
-        (scales[group + 4] & 15) | ((scales[group - 4] >> 6) << 4),
-        (scales[group + 4] >> 4) | ((scales[group] >> 6) << 4),
-    };
-}
 
 template <GGML Encoding>
 inline void decode_block(const std::uint8_t *source, float *destination) {

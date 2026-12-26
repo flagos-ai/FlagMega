@@ -26,9 +26,9 @@ from flagmega.abi.native.cpu_policy import (
     CPU_SVE_RNO_DOT,
 )
 from flagmega.codegen.backend_options import validate_cpp_max_registers as validate_cpp_max_registers
-from flagmega.codegen.cpp.hexagon_dispatch_source import _HEXAGON_DISPATCH as _HEXAGON_DISPATCH
+from flagmega.codegen.cpp.build_support.toolchain import _HEXAGON_BUILD_DEFAULTS, CppToolchain
+from flagmega.codegen.cpp.platforms.hexagon.dispatch_source import _HEXAGON_DISPATCH as _HEXAGON_DISPATCH
 from flagmega.codegen.cpp.platforms.spacemit.k3.package import TARGET as K3_TARGET
-from flagmega.codegen.cpp.toolchain import _HEXAGON_BUILD_DEFAULTS, CppToolchain
 from flagmega.errors import CodegenError
 
 
@@ -61,7 +61,7 @@ def build_cpp_package(
 ) -> Path:
     """Compile one generated source into a shared library and return its path."""
 
-    from flagmega.codegen.cpp.toolchain import FTT_INCLUDE_DIR
+    from flagmega.codegen.cpp.build_support.toolchain import FTT_INCLUDE_DIR
 
     validate_cpp_max_registers(max_registers_per_thread, target=target)
     source_path = Path(source).resolve()
@@ -164,12 +164,12 @@ def _link_hexagon_programs(toolchain, sources, output, work, extra_flags, extra_
                            extra_objects=()) -> Path:
     from concurrent.futures import ThreadPoolExecutor
 
-    from flagmega.codegen.cpp.hexagon_dispatch_source import (
+    from flagmega.codegen.cpp.build_support.toolchain import FTT_INCLUDE_DIR
+    from flagmega.codegen.cpp.platforms.hexagon.dispatch_source import (
         _HEXAGON_MAP_CALLS,
         _HEXAGON_MAP_WINDOW,
         _HEXAGON_PROGRAM_SYMBOLS,
     )
-    from flagmega.codegen.cpp.toolchain import FTT_INCLUDE_DIR
     objects, declarations, cases, commands = [], [], [], []
     for index, source in enumerate(sources):
         obj = work / f"program{index}.o"
@@ -232,43 +232,43 @@ def toolchain_available(target: str) -> bool:
     return compiler.is_file()
 
 
-from flagmega.codegen.cpp.cpu_toolchain import (
+from flagmega.codegen.cpp.build_support.cpu_toolchain import (
     CPU_GENERIC_ARCH_FLAG as CPU_GENERIC_ARCH_FLAG,
 )
-from flagmega.codegen.cpp.cpu_toolchain import (
+from flagmega.codegen.cpp.build_support.cpu_toolchain import (
     CPU_SVE_ARCH_FLAG as CPU_SVE_ARCH_FLAG,
 )
-from flagmega.codegen.cpp.cpu_toolchain import (
+from flagmega.codegen.cpp.build_support.cpu_toolchain import (
     cpu_aarch64_toolchain as cpu_aarch64_toolchain,
 )
-from flagmega.codegen.cpp.cpu_toolchain import (
+from flagmega.codegen.cpp.build_support.cpu_toolchain import (
     cpu_compiler_family as cpu_compiler_family,
 )
-from flagmega.codegen.cpp.cpu_toolchain import (
+from flagmega.codegen.cpp.build_support.cpu_toolchain import (
     cpu_execution_contract as cpu_execution_contract,
 )
-from flagmega.codegen.cpp.cpu_toolchain import (
+from flagmega.codegen.cpp.build_support.cpu_toolchain import (
     validate_cpu_dot_model as validate_cpu_dot_model,
 )
-from flagmega.codegen.cpp.toolchain import (
+from flagmega.codegen.cpp.build_support.toolchain import (
     ESP32P4_TARGET as ESP32P4_TARGET,
 )
-from flagmega.codegen.cpp.toolchain import (
+from flagmega.codegen.cpp.build_support.toolchain import (
     FTT_INCLUDE_DIR as FTT_INCLUDE_DIR,
 )
-from flagmega.codegen.cpp.toolchain import (
+from flagmega.codegen.cpp.build_support.toolchain import (
     HexagonBuildDefaults as HexagonBuildDefaults,
 )
-from flagmega.codegen.cpp.toolchain import (
+from flagmega.codegen.cpp.build_support.toolchain import (
     amd_toolchain as amd_toolchain,
 )
-from flagmega.codegen.cpp.toolchain import (
+from flagmega.codegen.cpp.build_support.toolchain import (
     hexagon_toolchain as hexagon_toolchain,
 )
-from flagmega.codegen.cpp.toolchain import (
+from flagmega.codegen.cpp.build_support.toolchain import (
     iluvatar_bi_v150_toolchain as iluvatar_bi_v150_toolchain,
 )
-from flagmega.codegen.cpp.toolchain import (
+from flagmega.codegen.cpp.build_support.toolchain import (
     nvidia_toolchain as nvidia_toolchain,
 )
 

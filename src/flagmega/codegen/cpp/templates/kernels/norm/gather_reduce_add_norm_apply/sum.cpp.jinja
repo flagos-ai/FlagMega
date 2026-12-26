@@ -83,7 +83,7 @@ static FTT_DEVICE void {{ call.symbol }}__partials({{ entry.device_signature(cal
         }
     }
 {# Combine the threads' partials, then one thread publishes this CTA's slot. #}
-{# Two-stage tree reduction; see kernels/norm/norm_stats/_function.cpp.jinja for the
+{# Two-stage tree reduction; see shared/norm/norm_stats.cpp.jinja for the
    measurement behind it. #}
     gather_square_sum = ftt::arch::warp_reduce_sum(gather_square_sum);
 {% if call.use_mean %}

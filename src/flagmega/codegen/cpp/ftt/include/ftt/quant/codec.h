@@ -43,6 +43,23 @@ FTT_HOST_DEVICE constexpr int iq4_level(unsigned index) noexcept {
     return levels[index];
 }
 
+struct group_scale_min {
+    int scale;
+    int minimum;
+};
+
+FTT_HOST_DEVICE constexpr group_scale_min decode_group_scale_min(const uint8_t *scales,
+                                                                  size_t group) noexcept {
+    const auto pair = group % 4;
+    const int low_scale = scales[pair];
+    const int low_min = scales[4 + pair];
+    const int high = scales[8 + pair];
+    return {
+        group < 4 ? low_scale & 63 : (high & 15) | ((low_scale >> 2) & 48),
+        group < 4 ? low_min & 63 : (high >> 4) | ((low_min >> 2) & 48),
+    };
+}
+
 template <class Encoding>
 FTT_HOST_DEVICE inline float decode(const uint8_t *b, size_t i) noexcept {
     if constexpr (std::is_same_v<Encoding, q4_0>) {
@@ -55,13 +72,7 @@ FTT_HOST_DEVICE inline float decode(const uint8_t *b, size_t i) noexcept {
     } else if constexpr (std::is_same_v<Encoding, q4_k> || std::is_same_v<Encoding, q5_k>) {
         const auto group = i / 32;
         const auto lane = i % 32;
-        const auto *scales = b + 4;
-        const auto pair = group % 4;
-        const int low_scale = scales[pair];
-        const int low_min = scales[4 + pair];
-        const int high = scales[8 + pair];
-        const int scale = group < 4 ? low_scale & 63 : (high & 15) | ((low_scale >> 2) & 48);
-        const int minimum = group < 4 ? low_min & 63 : (high >> 4) | ((low_min >> 2) & 48);
+        const auto [scale, minimum] = decode_group_scale_min(b + 4, group);
         constexpr bool q5 = std::is_same_v<Encoding, q5_k>;
         int code = nibble(b[(q5 ? 48 : 16) + i / 64 * 32 + lane], group % 2);
         if constexpr (q5) {

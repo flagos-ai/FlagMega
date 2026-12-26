@@ -6,6 +6,7 @@
 #include "../post_ops.h"
 #include "../shape_infer/reduce.h"
 #include "../ukernels/u_reduce_norm.h"
+#include "../ukernels/u_argmax.h"
 
 namespace ftt::kernels {
 template <dim_t Axis = -1, class Arch, class In, class Out, class T, class Combine, class Post = identity_post_op>
@@ -71,6 +72,59 @@ FTT_HOST_DEVICE dim_t argmax(const In &input) {
         }
     }
     return best;
+}
+
+template <class Arch>
+FTT_HOST_DEVICE dim_t ordered_argmax(const float *values, dim_t count) {
+    return ukernels::u_ordered_argmax<Arch>::scan(values, count);
+}
+
+// The partition scheduler is synchronous, so each worker writes its own
+// slot and the caller folds the results in the same order on every launch.
+template <class Arch, int Parts, class Dispatch>
+FTT_HOST_DEVICE ukernels::argmax_candidate argmax_partitions(const float *values, dim_t count, Dispatch dispatch) {
+    ukernels::argmax_candidate partials[Parts];
+    dispatch([&](int part) {
+        const dim_t begin = count * part / Parts, end = count * (part + 1) / Parts;
+        partials[part] = ukernels::u_argmax<Arch>::scan(values, begin, end);
+    });
+    ukernels::argmax_candidate best{-__builtin_huge_valf(), count};
+    for (const auto &partial : partials) {
+        if (partial.index < count) argmax_combine(best.value, best.index, partial.value, partial.index);
+    }
+    return best;
+}
+
+// Geometry proven at a generated site is cached while its base is stable.
+// Supply this only for a fixed layout and fixed access predicates.
+struct dense_argmax_layout {
+    const float *base = nullptr;
+    bool valid = false;
+    bool checked = false;
+};
+
+template <class Arch, dim_t Count, int Parts, class Active, class At, class Logical, class Index, class Dispatch>
+FTT_HOST_DEVICE bool try_argmax_dense(Active active, At at, Logical logical, float &value, Index &index,
+                                      Dispatch dispatch, dense_argmax_layout &layout) {
+    using element = std::remove_cv_t<std::remove_pointer_t<decltype(at(0))>>;
+    if constexpr (Count <= 0 || !std::is_same_v<element, float>) {
+        return false;
+    } else {
+        const float *base = at(0);
+        if (!layout.checked || layout.base != base) {
+            layout = {base, true, true};
+            for (dim_t i = 0; i < Count; ++i) {
+                if (!active(i) || at(i) != base + i || static_cast<dim_t>(logical(i)) != i) {
+                    layout.valid = false;
+                    break;
+                }
+            }
+        }
+        if (!layout.valid) return false;
+        const auto best = argmax_partitions<Arch, Parts>(base, Count, dispatch);
+        argmax_combine(value, index, best.value, best.index);
+        return true;
+    }
 }
 
 // Inverse CDF sampling with a caller-supplied draw in [0, 1).

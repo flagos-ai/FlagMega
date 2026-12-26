@@ -790,7 +790,6 @@ inline const unsigned char *kq_plan_tail(RowAt row_at, Active active, int64_t ca
 // vunpack and -32 vsub (3x fewer VMPY/VPERM ops -> saturates 151 GB/s DDR bandwidth).
 inline panel_set g_kq_q6k_i8_set;
 
-inline bool kq_q6k_is_i8(const unsigned char *base) { return g_kq_q6k_i8_set.has(base); }
 
 inline void kq_q6k_relayout_i8_units(unsigned char *base, int64_t u0, int64_t u1) {
     using fmt = kq_format<kq_encoding::q6_k>;
@@ -906,36 +905,6 @@ __attribute__((always_inline)) inline HVX_Vector kq_unit_dot_q6k_i8(const kq_mat
 #endif
 
 // out[n] = row n . source on HVX (q8_0_rows for K-quant weights); false: nothing written.
-template <kq_encoding F, int64_t K, class T, class RowAt, class Active>
-inline bool kq_rows(const T *source, RowAt row_at, Active active, int64_t capacity, float *out) {
-    int64_t aligned_rows = 0, total_rows = 0;
-    const unsigned char *base = kq_plan_tail<F, K>(row_at, active, capacity, aligned_rows, total_rows);
-#if defined(FTT_HEXAGON_OPLIB_STAGE_WEIGHTS)
-    if (!base) return false;
-    const int64_t staged_bytes = total_rows * kq_row_bytes<F>(K);  // the GGUF tail rows are read from the copy too
-    unsigned char *staged = oplib_stage(base, staged_bytes, [&](const unsigned char *c) { return prepare_kq<F>(c, aligned_rows, K); });
-    if (!staged) return false;
-    base = staged;
-#else
-    if (!base || !prepare_kq<F>(base, aligned_rows, K)) return false;
-#endif
-    const uint32_t *words;
-    const float *scales, *sums;
-    const int32_t *bias16;
-    kq_activation<F, K>(source, words, scales, sums, bias16);
-    kq_matvec_job job{base, aligned_rows / 32, K, words, scales, sums, out, q8_0_vtcm(), bias16};
-    parallel_parts(kq_matvec_part<F>, &job);
-    if (total_rows > aligned_rows) {
-        const ftt::quantized::int16_block32_activation<K> act_tail(source);
-        const int64_t row_bytes = kq_row_bytes<F>(K);
-        for (int64_t r = aligned_rows; r < total_rows; ++r)
-            out[r] = ftt::quantized::dot<F>(act_tail.values, base + r * row_bytes, K);
-    }
-#if defined(FTT_HEXAGON_OPLIB_STAGE_WEIGHTS)
-    oplib_unstage(staged, staged_bytes);
-#endif
-    return true;
-}
 
 // A GLU's gate and up (both K-quant of format F) against one activation (q8_0_rows_pair).
 template <kq_encoding F, int64_t K, class T, class RowAtA, class RowAtB, class Active>

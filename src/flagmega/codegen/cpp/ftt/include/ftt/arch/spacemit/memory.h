@@ -10,7 +10,7 @@
 
 #include "../../compiler_defs.h"
 #include "../../memory/host_scratch.h"
-#include "thread_pool.h"
+#include "primitive_ops_threads.h"
 
 namespace ftt::k3 {
 template <class T> using Scratch = memory::host_scratch<T>;
