@@ -190,9 +190,6 @@ def template_recipes() -> dict[str, TemplateRecipe]:
             "families/templates/qkv_rope_cache.py.jinja", {},
             header="qkv_rope_with_cache/decode platform=generic", requires_calls=True,
         ),
-        f"{_BASE}/rms_norm_rope/decode.py.jinja": TemplateRecipe(
-            "families/templates/rms_norm_rope.py.jinja", {},
-        ),
         f"{_BASE}/update_paged_attention_kv_cache/platforms/nvidia/sm120/verify_kv.py.jinja": native_call_recipe(
             "update_paged_attention_kv_cache", "verify_kv", "nvidia.sm120.verify_state", "_verify_kv",
             prefix="arguments", header="update_paged_attention_kv_cache/verify_kv platform=nvidia architecture=sm120",

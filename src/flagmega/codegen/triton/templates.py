@@ -95,14 +95,13 @@ def _family_sources() -> dict[str, str]:
         conv1d,
         distributed,
         elementwise,
-        embedding,
         kv_cache,
         matmul,
         norm,
         recurrent,
     )
 
-    families = (attention, conv1d, distributed, elementwise, embedding, kv_cache, matmul, norm, recurrent)
+    families = (attention, conv1d, distributed, elementwise, kv_cache, matmul, norm, recurrent)
     return {path: recipe.source() for family in families
             for path, recipe in family.template_recipes().items()}
 

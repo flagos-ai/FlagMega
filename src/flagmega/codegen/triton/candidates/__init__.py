@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Reviewed Triton candidate-family providers."""
 
+from flagmega.codegen.triton.candidates.norm.rms_norm import RmsNormCandidateProvider
 from flagmega.codegen.triton.candidates.quantized.block_scaled import (
     BlockFp8CandidateProvider,
     GatedBlockFp8CandidateProvider,
@@ -32,7 +33,6 @@ from flagmega.codegen.triton.families.kv_cache import QKVRoPEWithCacheSemanticTI
 from flagmega.codegen.triton.families.layout import TensorTransformCandidateProvider
 from flagmega.codegen.triton.families.matmul import DenseMatmulCandidateProvider
 from flagmega.codegen.triton.families.moe_route import GroupRoutesCandidateProvider, StagedRoutingCandidateProvider
-from flagmega.codegen.triton.families.norm import RmsNormCandidateProvider
 from flagmega.codegen.triton.families.recurrent import GdnCandidateProvider
 from flagmega.codegen.triton.families.reduce import ReductionCandidateProvider
 

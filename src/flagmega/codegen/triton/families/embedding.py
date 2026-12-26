@@ -24,7 +24,6 @@ from flagmega.codegen.triton.renderers.distributed.boxing import (
     _owner_local_operand_offset,
     _tensor_output_writer_active,
 )
-from flagmega.codegen.triton.synthesizer import TemplateRecipe
 from flagmega.errors import CodegenError
 from flagmega.ir import Node
 from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
@@ -214,12 +213,3 @@ def tile_implementations():
             facts={"portable_triton": True},
         ),
     )
-
-def template_recipes() -> dict[str, TemplateRecipe]:
-    base = "kernels/embedding/embedding"
-    return {
-        f"{base}/{prefix}decode.py.jinja": TemplateRecipe(
-            "families/templates/embedding.py.jinja", {"embedding_lookup": lookup},
-        )
-        for prefix, lookup in (("", "portable"), ("platforms/amd/", "permute"), ("platforms/nvidia/sm120/", "prmt"))
-    }
