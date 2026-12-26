@@ -59,11 +59,9 @@ class DFlash2SpeculativeSession:
 
             with safe_open(str(target_head_path), framework="pt", device="cpu") as storage:
                 head = storage.get_tensor(metadata["dflash_head_key"])
-        native = getattr(target_runtime, "native_draft_submission", None)
         drafter = DFlash2DrafterRuntime.load(
             checkpoint, None, head, draft_vocab_path=draft_vocab_path, device=target_runtime.device,
             host_embedding=target_runtime.gather_token_embeddings,
-            native_submission=native() if native is not None else None,
         )
         session = cls(target_runtime, drafter, max_context=max_context)
         for _, taps in session._verify_outputs.values():
@@ -148,7 +146,7 @@ class DFlash2SpeculativeSession:
         return first, visible_at
 
     def _stage_anchor(self, anchor):
-        if not getattr(self.drafter, "has_native_draft", False) and hasattr(self.drafter, "stage_anchor"):
+        if hasattr(self.drafter, "stage_anchor"):
             if hasattr(self.target, "gather_token_embedding_into"):
                 self.drafter.stage_anchor(anchor, gather_row_into=self.target.gather_token_embedding_into)
             elif hasattr(self.target, "gather_token_embeddings"):

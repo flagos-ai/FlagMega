@@ -59,7 +59,7 @@ def test_detect_nvidia_rtx5060ti_and_h800():
 
 
 def test_detect_amd_rocm_iluvatar_ascend_and_cpu(monkeypatch):
-    monkeypatch.setattr("flagmega.serving.hardware.platform.machine", lambda: "x86_64")
+    monkeypatch.setattr("flagmega.serving.models.hardware_detection.platform.machine", lambda: "x86_64")
     torch_amd = _fake_cuda_torch(
         name="AMD Radeon AI PRO R9700", major=12, minor=0, sm_count=64, hip="6.4.0", gcn_arch="gfx1201:sramecc+:xnack-"
     )

@@ -1,6 +1,10 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Exact byte transport and loader selection; CPU tests do not qualify CUDA."""
+
+from flagmega.runtime.memory import source_bank_storage
+
+from flagmega.runtime.memory import source_rdata_gather
 from contextlib import nullcontext
 import copy
 from math import prod
@@ -43,8 +47,10 @@ def test_direct_plan_keeps_wide_integer_offsets():
 @pytest.mark.parametrize('field', ['concat', 'component'])
 def test_boolean_extent_does_not_alias_integer_one(field):
     p, layouts, sources, size = geometry((1, 3, 4))
-    if field == 'concat': p['concat_shape'][0] = True
-    else: layouts[0][1][0] = True
+    if field == 'concat':
+        p['concat_shape'][0] = True
+    else:
+        layouts[0][1][0] = True
     assert loader._contiguous_source_copy(p, layouts, sources, size) is None
 
 
@@ -77,31 +83,56 @@ def test_boolean_extent_does_not_alias_integer_one(field):
 ])
 def test_noncontiguous_or_invalid_geometry_never_gets_a_direct_copy(change):
     p, layouts, sources, size = geometry()
-    if change == 'operands': p['operands'].append(copy.deepcopy(p['operands'][0]))
-    elif change == 'transpose': p['transforms'] = [dict(shape=[2, 3, 4], source_strides=[4, 8, 1])]
-    elif change == 'identity_transform': p['transforms'] = [dict(shape=[2, 3, 4], source_strides=[12, 4, 1])]
-    elif change == 'split': layouts[0][2].append((2, [(0, 0, 2, 2)]))
-    elif change == 'cyclic': layouts[0][2].append((2, [(0, 1, 2, 2)]))
-    elif change == 'active_tail': layouts[0][2].append((1, []))
-    elif change == 'components': layouts.append(copy.deepcopy(layouts[0]))
-    elif change == 'component_shape': layouts[0][1][:] = [3, 2, 4]
-    elif change == 'concat_shape': p['concat_shape'] = [3, 2, 4]
-    elif change == 'range_offset': p['ranges'][0][0] += 1
-    elif change == 'range_length': p['ranges'][0][1] -= 1
-    elif change == 'source_index': p['operands'][0]['source'] = 1
-    elif change == 'source_negative': p['operands'][0]['source'] = -1
-    elif change == 'source_bool': p['operands'][0]['source'] = False
-    elif change == 'source_end': sources[0]['nbytes'] = 13 + 23
-    elif change == 'negative_offset': p['operands'][0]['offset'] = -1
-    elif change == 'float_offset': p['operands'][0]['offset'] = 13.0
-    elif change == 'destination_end': size = 7 + 23
-    elif change == 'destination_negative': layouts[0] = (-1, layouts[0][1], [])
-    elif change == 'nbytes': p['operands'][0]['nbytes'] -= 1
-    elif change == 'extent': p['operands'][0]['extent'] -= 1
-    elif change == 'axis': p['axis'] = 3
-    elif change == 'axis_bool': p['axis'] = False
-    elif change == 'dimension_bool': p['shape'][0] = True
-    elif change == 'empty_shape': p['shape'] = []
+    if change == 'operands':
+        p['operands'].append(copy.deepcopy(p['operands'][0]))
+    elif change == 'transpose':
+        p['transforms'] = [dict(shape=[2, 3, 4], source_strides=[4, 8, 1])]
+    elif change == 'identity_transform':
+        p['transforms'] = [dict(shape=[2, 3, 4], source_strides=[12, 4, 1])]
+    elif change == 'split':
+        layouts[0][2].append((2, [(0, 0, 2, 2)]))
+    elif change == 'cyclic':
+        layouts[0][2].append((2, [(0, 1, 2, 2)]))
+    elif change == 'active_tail':
+        layouts[0][2].append((1, []))
+    elif change == 'components':
+        layouts.append(copy.deepcopy(layouts[0]))
+    elif change == 'component_shape':
+        layouts[0][1][:] = [3, 2, 4]
+    elif change == 'concat_shape':
+        p['concat_shape'] = [3, 2, 4]
+    elif change == 'range_offset':
+        p['ranges'][0][0] += 1
+    elif change == 'range_length':
+        p['ranges'][0][1] -= 1
+    elif change == 'source_index':
+        p['operands'][0]['source'] = 1
+    elif change == 'source_negative':
+        p['operands'][0]['source'] = -1
+    elif change == 'source_bool':
+        p['operands'][0]['source'] = False
+    elif change == 'source_end':
+        sources[0]['nbytes'] = 13 + 23
+    elif change == 'negative_offset':
+        p['operands'][0]['offset'] = -1
+    elif change == 'float_offset':
+        p['operands'][0]['offset'] = 13.0
+    elif change == 'destination_end':
+        size = 7 + 23
+    elif change == 'destination_negative':
+        layouts[0] = (-1, layouts[0][1], [])
+    elif change == 'nbytes':
+        p['operands'][0]['nbytes'] -= 1
+    elif change == 'extent':
+        p['operands'][0]['extent'] -= 1
+    elif change == 'axis':
+        p['axis'] = 3
+    elif change == 'axis_bool':
+        p['axis'] = False
+    elif change == 'dimension_bool':
+        p['shape'][0] = True
+    elif change == 'empty_shape':
+        p['shape'] = []
     assert loader._contiguous_source_copy(p, layouts, sources, size) is None
 
 
@@ -127,7 +158,7 @@ def test_real_file_copy_exact_tail_and_sentinels(tmp_path, monkeypatch):
 
             return Slice()
 
-    monkeypatch.setattr(loader, 'SOURCE_COPY_CHUNK_BYTES', 8)
+    monkeypatch.setattr(source_bank_storage, 'SOURCE_COPY_CHUNK_BYTES', 8)
     loader._copy_source_bytes(Destination(), host, 13, 7, 29)
     assert counts == [(7, 8), (15, 8), (23, 8), (31, 5)]
     assert actual[7:36].tolist() == list(raw[13:42])
@@ -194,6 +225,7 @@ def simulated_cuda_loader(tmp_path, monkeypatch):
     layouts = dict(a=layout, b=[(40, [29], [])], physical=[(0, [4], [])])
     monkeypatch.setattr(fm, 'verify_buffer_plan', lambda _: SimpleNamespace(buffer_map={k: k for k in layouts}))
     monkeypatch.setattr(loader, 'component_layouts', lambda name, _: iter(layouts[name]))
+    monkeypatch.setattr(source_rdata_gather, 'component_layouts', lambda name, _: iter(layouts[name]))
     opened = []
 
     def from_file(path, **kwargs):
@@ -218,7 +250,7 @@ def simulated_cuda_loader(tmp_path, monkeypatch):
     def unavailable(*args, **kwargs):
         raise ArtifactError('GPU cannot register readonly source pages: driver status 801.')
 
-    monkeypatch.setattr(loader, '_RegisteredFile', unavailable)
+    monkeypatch.setattr(source_bank_storage, '_RegisteredFile', unavailable)
     return tmp_path, index, layouts, opened
 
 
@@ -248,9 +280,12 @@ def test_selected_shared_pool_preserves_unselected_and_padding(simulated_cuda_lo
     result = loader.load_source_rdata(root, index, object(), chip=0, device='cuda', pool=pool, buffer_ids=selected)
     expected = torch.full((80, ), 229, dtype=torch.uint8)
     wanted = set(['a', 'b', 'physical'] if selected is None else selected)
-    if 'a' in wanted: expected[7:36] = torch.arange(13, 42, dtype=torch.uint8)
-    if 'b' in wanted: expected[40:69] = torch.arange(13, 42, dtype=torch.uint8)
-    if 'physical' in wanted: expected[:4] = 211
+    if 'a' in wanted:
+        expected[7:36] = torch.arange(13, 42, dtype=torch.uint8)
+    if 'b' in wanted:
+        expected[40:69] = torch.arange(13, 42, dtype=torch.uint8)
+    if 'physical' in wanted:
+        expected[:4] = 211
     assert result is pool and torch.equal(result.value, expected)
     assert 'source.bin' not in opened if not wanted & {'a', 'b'} else opened.count('source.bin') == 1
 
@@ -322,7 +357,7 @@ def test_permuted_source_stages_when_readonly_registration_is_unsupported(
         assert device == _Device()
         pending()
 
-    monkeypatch.setattr(loader, '_RegisteredFile', unsupported)
+    monkeypatch.setattr(source_bank_storage, '_RegisteredFile', unsupported)
     monkeypatch.setattr(fake_torch, 'empty', empty)
     monkeypatch.setattr(fake_torch.cuda, 'synchronize', synchronize)
     kernel = sys.modules['flagmega.runtime.memory.source_rdata_kernel']
@@ -343,6 +378,6 @@ def test_direct_copy_error_propagates(simulated_cuda_loader, monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError('copy failed')
 
-    monkeypatch.setattr(loader, '_copy_source_bytes', fail)
+    monkeypatch.setattr(source_bank_storage, '_copy_source_bytes', fail)
     with pytest.raises(RuntimeError, match='copy failed'):
         loader.load_source_rdata(root, index, object(), chip=0, device='cuda')

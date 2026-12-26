@@ -78,7 +78,8 @@ def _artifact_target(artifact):
 
 def _load_chat_backend(args, parser, sampling, *, workers):
     parts = [Path(part) for part in str(args.artifact).split(",")]
-    if str(_artifact_target(parts[0])).startswith("hexagon-"):
+    is_hexagon = str(_artifact_target(parts[0])).startswith("hexagon-")
+    if is_hexagon and (len(parts) > 1 or args.prefill_artifact):
         from .hexagon_backend import HexagonPipelineBackend
         prefill = [Path(part) for part in args.prefill_artifact.split(",")] if args.prefill_artifact else []
         return HexagonPipelineBackend.load(parts, prefill=prefill, sampling=sampling)
@@ -86,9 +87,9 @@ def _load_chat_backend(args, parser, sampling, *, workers):
         parser.error("Several artifacts form a pipeline only for a Hexagon target")
     from .backend import ArtifactBackend
     load_options = {
-        "device": args.device,
+        "device": "hexagon:0" if is_hexagon and args.device == "cuda:0" else args.device,
         "sampling": sampling,
-        "cuda_graph": args.cuda_graph,
+        "cuda_graph": args.cuda_graph and not is_hexagon,
         "warmups": args.warmups,
     }
     if args.fast_load:

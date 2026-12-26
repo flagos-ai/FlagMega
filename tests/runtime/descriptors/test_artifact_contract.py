@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import flagmega.runtime.core.module as runtime_module
 from flagmega.errors import ArtifactError
 from flagmega.runtime.programs import call_graph_runtime
 from flagmega.runtime.core.module import GeneratedTirCallGraphModule

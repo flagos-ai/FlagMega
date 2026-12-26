@@ -12,7 +12,7 @@ from safetensors.numpy import save_file
 
 from flagmega import ir as fm
 from flagmega.artifacts import pack_rdata, verify_rdata
-from flagmega.artifacts.readonly_layout import relocate_readonly
+from flagmega.artifacts.sources.readonly_layout import relocate_readonly
 from flagmega.artifacts.source_layout import component_layouts
 from flagmega.errors import ArtifactError
 from flagmega.importer import DirectoryCheckpoint

@@ -136,7 +136,10 @@ def test_host_staging_npu_graph_or_eager(monkeypatch, mode):
         graph=graph,
     )
     torch = SimpleNamespace(npu=npu, device=lambda name: SimpleNamespace(type="npu"))
+    from flagmega.runtime.memory.host_tables import host_staged_graphs
+
     monkeypatch.setattr(host_staging, "_torch", lambda: torch)
+    monkeypatch.setattr(host_staged_graphs, "_torch", lambda: torch)
 
     runtime = object.__new__(host_staging.GeneratedHostStagedDecodeModule)
     runtime._device = "npu:0"

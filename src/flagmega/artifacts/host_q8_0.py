@@ -10,7 +10,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from flagmega.artifacts.manifest import hash_file
-from flagmega.artifacts.source_verification import file_identity, remember_snapshot_digest, verified_source_digest
+from flagmega.artifacts.sources.source_verification import (
+    file_identity,
+    remember_snapshot_digest,
+    verified_source_digest,
+)
 from flagmega.errors import ArtifactError
 
 

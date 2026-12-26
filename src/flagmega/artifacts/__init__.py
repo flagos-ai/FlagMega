@@ -1,7 +1,6 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.artifacts.cache_admission import rebind_rdata_cache_entry
 from flagmega.artifacts.manifest import ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V3, ArtifactSection, module_abi
 from flagmega.artifacts.rdata import (
     RDATA_INDEX_SCHEMA,
@@ -15,7 +14,9 @@ from flagmega.artifacts.reader import (
     verify_artifact,
     verify_multi_bucket_artifact,
 )
+from flagmega.artifacts.readonly.cache_admission import rebind_rdata_cache_entry
 from flagmega.artifacts.serve_package import SERVE_ARTIFACT_SCHEMA, ServeExportResult, verify_serve_artifact
+from flagmega.artifacts.sources import source_verification as source_verification
 
 __all__ = [
     "ARTIFACT_SCHEMA",

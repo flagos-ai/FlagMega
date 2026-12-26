@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The SM120 warp-row schedule, selected independently of the Q8_1 byte ABI."""
 from dataclasses import replace
-from hashlib import sha256
 from pathlib import Path
 
 from flagmega.abi.formats.iq4_xs_q8_1.contract import supports_projection_shape as supports_projection_shape
@@ -75,11 +74,12 @@ from flagmega.codegen.triton.candidates.quantized.iq4_xs_q8_1_warp_row import (
 from flagmega.codegen.triton.candidates.quantized.iq4_xs_q8_1_warp_row import (
     variant_for as variant_for,
 )
+from flagmega.codegen.triton.kernels._shared.jit.source_digest import jit_source_digest
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import projection as accepted
 from flagmega.errors import CodegenError
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
-JIT_MODULE = "flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.warp_row"
+JIT_MODULE = "flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.iq4_xs_q8_1.warp_row"
 
 
 def token_rows(raw):
@@ -152,9 +152,9 @@ def materialize(raw):
             constants.update(ROWS=rows, **config.constexprs())
             entry = config.entry
     recipe = TaskLaunchRecipe.from_data(p["task_mapping"])
-    source = Path(__file__).parents[5] / "runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/warp_row.py"
+    source = Path(__file__).parents[5] / "codegen/triton/kernels/_shared/jit/nvidia/sm120/iq4_xs_q8_1/warp_row.py"
     return {**previous, "jit_module": JIT_MODULE, "jit_entry": entry,
-            "jit_source_sha256": sha256(source.read_bytes()).hexdigest(),
+            "jit_source_sha256": jit_source_digest(source),
             "constexprs": constants, "pointers": pointers, "grid": list(recipe.grid_upper_bound),
             "compile_options": {key: p[key] for key in previous["compile_options"]},
             "logical_static_shared_bytes": config.shared_bytes}

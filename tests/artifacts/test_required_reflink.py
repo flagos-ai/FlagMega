@@ -1,6 +1,10 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Synthetic payload tests for explicit clone policy across real writer threads."""
+
+from flagmega.artifacts import relocate
+
+from flagmega.artifacts import rdata_writer
 from dataclasses import replace
 import errno
 import os
@@ -125,7 +129,7 @@ def test_writer_strict_policy_reaches_segment_assembly(tmp_path, monkeypatch, ca
             no_copy()
         return original(target, raw)
 
-    monkeypatch.setattr(rdata, "_write_all", allow_only_materialization)
+    monkeypatch.setattr(relocate, "_write_all", allow_only_materialization)
     monkeypatch.setattr(rdata.shutil, "copyfile", no_copy)
     output, cache = tmp_path / "artifact", tmp_path / "cache"
     with pytest.raises(OSError) as failure:
@@ -163,7 +167,7 @@ def test_cache_hit_still_requires_reflink_for_each_payload(tmp_path, monkeypatch
     monkeypatch.setattr(file_integrity, "_overlay_clone_source", lambda *a, **k: None)
     monkeypatch.setattr(file_integrity, "_bind_clone_destination", lambda *a, **k: None)
     monkeypatch.setattr(rdata.shutil, "copyfile", no_copy)
-    monkeypatch.setattr(rdata, "_pack_rdata_uncached", lambda *a, **k: pytest.fail("cache hit repacked"))
+    monkeypatch.setattr(rdata_writer, "_pack_rdata_uncached", lambda *a, **k: pytest.fail("cache hit repacked"))
     output = tmp_path / "artifact"
     with pytest.raises(OSError) as failure:
         write_artifact(module, output, target="test", checkpoint=checkpoint, rdata_cache_dir=cache,

@@ -1,6 +1,12 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from flagmega.artifacts import rdata_reader
+
+from flagmega.artifacts import rdata_writer
+
+
+
 import hashlib
 import json
 from dataclasses import replace
@@ -51,8 +57,8 @@ def test_cached_repack_neither_reads_nor_hashes_payload(tmp_path, monkeypatch):
         pytest.fail("immutable cache hit accessed weight payload")
 
     monkeypatch.setattr(source, "load_tensor", forbidden)
-    monkeypatch.setattr(rdata, "_pack_rdata_uncached", forbidden)
-    monkeypatch.setattr(rdata, "_segment_digests", forbidden)
+    monkeypatch.setattr(rdata_writer, "_pack_rdata_uncached", forbidden)
+    monkeypatch.setattr(rdata_reader, "_segment_digests", forbidden)
     second = pack_rdata(module, source, tmp_path / "second", cache_dir=tmp_path / "cache")
     assert second == first
     assert (tmp_path / "second/rdata.bin").read_bytes() == (tmp_path / "first/rdata.bin").read_bytes()
@@ -132,7 +138,7 @@ def test_segment_digests_cover_unaligned_windows_once(tmp_path, monkeypatch, chu
     payload = bytes(range(35))
     image = tmp_path / "rdata.bin"
     image.write_bytes(payload)
-    monkeypatch.setattr(rdata, "_HASH_CHUNK_BYTES", chunk_bytes)
+    monkeypatch.setattr(rdata_reader, "_HASH_CHUNK_BYTES", chunk_bytes)
     assert rdata._segment_digests(image, 7,
                                   5) == [hashlib.sha256(payload[i:i + 7]).hexdigest() for i in range(0, 35, 7)]
 
@@ -179,7 +185,7 @@ def test_segment_digest_worker_failure_propagates(tmp_path, monkeypatch):
     def broken(window):
         raise RuntimeError("digest failed")
 
-    monkeypatch.setattr(rdata, "_stream_digest", broken)
+    monkeypatch.setattr(rdata_reader, "_stream_digest", broken)
     with pytest.raises(RuntimeError, match="digest failed"):
         rdata._segment_digests(image, 2, 2)
 

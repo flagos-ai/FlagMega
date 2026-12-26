@@ -1,13 +1,15 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.runtime.test_self_contained_host_staging_and_dag import host_staged_artifact as _host_staged_artifact  # noqa: F401
+
 import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from tests.runtime.test_self_contained_host_staging_and_dag import _artifact_cli, host_staged_artifact
+from tests.runtime.test_self_contained_host_staging_and_dag import _artifact_cli
 
 
 def test_read_next_token_reuses_completed_host_copy_until_input_mutation():

@@ -1,6 +1,6 @@
 {# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
 # flagmega-kernel: gdn_convolution/verify_conv platform=nvidia architecture=sm120
-from flagmega.runtime.backends.triton.kernels.nvidia.sm120.verify_state import _verify_conv
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_state import _verify_conv
 
 {% for call in render_calls if call.family == "gdn_convolution" and call.variant == "verify_conv" %}
 @triton.jit

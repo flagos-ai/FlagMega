@@ -324,7 +324,7 @@ def test_verify_vectorized_q8_artifact_rejects_tampering(tmp_path, capsys, tampe
     schedule = codegen["q8_schedule"]
     assert schedule["resolved"] == "vectorized"
     [launch] = [kernel for kernel in codegen["kernels"] if kernel["calls"] == schedule["vectorized_calls"]]
-    current_import = b"from flagmega.runtime.backends.triton.kernels.portable.ggml_dequant import "
+    current_import = b"from flagmega.codegen.triton.kernels._shared.jit.portable.ggml_dequant import "
     [program] = [record for record in codegen["program_sources"] if record["symbol"] == launch["symbol"]]
     assert (root / program["source"]).read_bytes().count(current_import) >= 2
 

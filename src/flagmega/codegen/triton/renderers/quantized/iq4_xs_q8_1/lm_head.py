@@ -3,16 +3,16 @@
 """Native launch contract for the SM120 warp-local vocabulary projection."""
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from hashlib import sha256
 from pathlib import Path
 
+from flagmega.codegen.triton.kernels._shared.jit.source_digest import jit_source_digest
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import projection as accepted
 from flagmega.errors import CodegenError
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
 VARIANT = "lm_head_warp_row_v1"
 FAMILY = "iq4_q8_projection"
-JIT_MODULE = "flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.lm_head"
+JIT_MODULE = "flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.iq4_xs_q8_1.lm_head"
 JIT_ENTRY = "iq4_q8_lm_head_warp_row"
 PTX_OPTIONS = "--minnctapersm=1"
 DEFAULT_CONFIG = (4, 2, 1, 0, 128, "no_allocate")
@@ -193,8 +193,8 @@ def materialize(raw):
     variant = raw["variant"]
     warps, registers = _geometry(params, variant)
     recipe = TaskLaunchRecipe.from_data(params["task_mapping"])
-    source = Path(__file__).parents[5] / "runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/lm_head.py"
-    source_hash = sha256(source.read_bytes()).hexdigest()
+    source = Path(__file__).parents[5] / "codegen/triton/kernels/_shared/jit/nvidia/sm120/iq4_xs_q8_1/lm_head.py"
+    source_hash = jit_source_digest(source)
     if variant == MULTIROW_VARIANT:
         config = replace(MULTIROW_CONFIG, warps=warps, registers=registers)
         return {

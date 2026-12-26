@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Copy-based assembly must consume staging extents within a bounded disk budget."""
 
+from flagmega.artifacts import relocate
+
 import errno
 from pathlib import Path
 
@@ -29,7 +31,7 @@ def test_copy_assembly_needs_only_one_extra_extent(tmp_path, monkeypatch):
                 staging = sum(path.stat().st_size for path in Path(image.directory.name).glob("*.bin"))
                 assert staging + target.tell() <= total + extent_bytes
 
-            monkeypatch.setattr(rdata, "_write_all", bounded_write)
+            monkeypatch.setattr(relocate, "_write_all", bounded_write)
             image.assemble()
         stream.seek(0)
         assert stream.read() == payload

@@ -6,7 +6,6 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.importer import MemoryCheckpoint, TensorInfo
 from flagmega.options import CompileOptions

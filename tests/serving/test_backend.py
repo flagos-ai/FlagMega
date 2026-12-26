@@ -1,5 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
+
+from flagmega.serving.models import device_affinity
 import os
 from types import SimpleNamespace
 
@@ -110,7 +112,7 @@ def test_pcie_affinity_binds_gpu_local_cpus(pcie_affinity, monkeypatch, node_tex
     if node_text is not None:
         local.with_name("numa_node").write_text(node_text)
     nodes = []
-    monkeypatch.setattr(serving, "_bind_numa_memory", nodes.append)
+    monkeypatch.setattr(device_affinity, "_bind_numa_memory", nodes.append)
     assert _bind_pcie_local_cpu_affinity(device, sysfs_root=online.parents[3])
     assert calls == [(0, {0, 1, 2, 3})]
     assert nodes == expected
@@ -123,7 +125,7 @@ def test_pcie_affinity_skips_unavailable_or_unsuitable_binding(case, pcie_affini
 
     device, online, local, calls = pcie_affinity
     local.with_name("numa_node").write_text("0")
-    monkeypatch.setattr(serving, "_bind_numa_memory", lambda node: pytest.fail("NUMA binding must be skipped"),
+    monkeypatch.setattr(device_affinity, "_bind_numa_memory", lambda node: pytest.fail("NUMA binding must be skipped"),
                         raising=False)
     if case == "restricted":
         monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {1, 2})

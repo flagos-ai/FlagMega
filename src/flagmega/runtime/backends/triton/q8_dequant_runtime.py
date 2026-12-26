@@ -4,13 +4,12 @@
 
 from __future__ import annotations
 
+from flagmega.contracts.runtime import load_runtime_host
 from flagmega.runtime.backends.triton.precompiled_cubins import launch_helper_kernel
 
 
 def _load_unpack_q8_rows():
-    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.q8_dequant import _unpack_q8_rows
-
-    return _unpack_q8_rows
+    return load_runtime_host().triton_helper_family("q8_dequant")._unpack_q8_rows
 
 
 def q8_0_rows_to_bf16(packed, output):

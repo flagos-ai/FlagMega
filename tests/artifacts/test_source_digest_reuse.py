@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Reuse a proven snapshot digest only while the exact file version survives."""
 
+from flagmega.runtime.programs.execution import call_graph_pools
+from flagmega.artifacts.sources import source_index
+
+from flagmega.artifacts import rdata_reader
+
 import json
 import os
 import shutil
@@ -37,7 +42,7 @@ def test_publication_proof_avoids_hashing_the_unchanged_clone_again(tmp_path, mo
     def repeated_hash(path):
         pytest.fail(f"An unchanged verified snapshot was read again: {path}")
 
-    monkeypatch.setattr(source_layout, "hash_file", repeated_hash)
+    monkeypatch.setattr(source_index, "hash_file", repeated_hash)
     verify_rdata(assets, module=module)
     verify_rdata(assets, module=module)
 
@@ -49,7 +54,7 @@ def test_publication_proof_survives_a_changed_jit_cache_directory(tmp_path, monk
     def repeated_hash(path):
         pytest.fail(f"Rotating the JIT cache must not invalidate unchanged asset bytes: {path}")
 
-    monkeypatch.setattr(source_layout, "hash_file", repeated_hash)
+    monkeypatch.setattr(source_index, "hash_file", repeated_hash)
     verify_rdata(assets, module=module)
 
 
@@ -140,7 +145,7 @@ def test_a_copied_snapshot_is_hashed_once_then_reused(tmp_path, monkeypatch):
         calls.append(path)
         return original(path)
 
-    monkeypatch.setattr(source_layout, "hash_file", audit)
+    monkeypatch.setattr(source_index, "hash_file", audit)
     verify_rdata(copied, module=module)
     assert len(calls) == len(index["sources"])
     verify_rdata(copied, module=module)
@@ -158,7 +163,7 @@ def test_concurrent_verifiers_share_one_hash_of_an_unknown_copy(tmp_path, monkey
         calls.append(path)
         return original(path)
 
-    monkeypatch.setattr(source_layout, "hash_file", audit)
+    monkeypatch.setattr(source_index, "hash_file", audit)
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(lambda _: verify_rdata(copied), range(4)))
     assert len(calls) == len(index["sources"])
@@ -183,7 +188,7 @@ def test_explicit_audit_still_reads_bytes_after_a_successful_runtime_verificatio
         calls.append(path)
         return original(path)
 
-    monkeypatch.setattr(source_layout, "hash_file", audit)
+    monkeypatch.setattr(source_index, "hash_file", audit)
     audit_rdata(assets, module=module)
     audit_rdata(assets, module=module)
     assert len(calls) == 2 * len(index["sources"])
@@ -204,10 +209,10 @@ def test_a_source_changed_during_its_hash_is_never_cached(tmp_path, monkeypatch)
             out.write(bytes((value ^ 1, )))
         return digest
 
-    monkeypatch.setattr(source_layout, "hash_file", changed_during_hash)
+    monkeypatch.setattr(source_index, "hash_file", changed_during_hash)
     with pytest.raises(ArtifactError, match="source changed.*hash"):
         verify_rdata(copied)
-    monkeypatch.setattr(source_layout, "hash_file", original)
+    monkeypatch.setattr(source_index, "hash_file", original)
     with pytest.raises(ArtifactError, match="source.*hash"):
         verify_rdata(copied)
 
@@ -220,15 +225,16 @@ def test_four_processes_share_one_unknown_snapshot_audit(tmp_path, monkeypatch):
     worker = '''
 import os, sys, time
 from pathlib import Path
-from flagmega.artifacts import source_layout, verify_rdata
+from flagmega.artifacts import verify_rdata
+from flagmega.artifacts.sources import source_index
 root, log = map(Path, sys.argv[1:3])
-original = source_layout.hash_file
+original = source_index.hash_file
 def audit(path):
     with log.open("ab", buffering=0) as out:
         out.write(b"hash\\n")
     time.sleep(.1)
     return original(path)
-source_layout.hash_file = audit
+source_index.hash_file = audit
 (log.parent / ("ready-" + sys.argv[3])).touch()
 deadline = time.monotonic() + 30
 while len(list(log.parent.glob("ready-*"))) < 4:
@@ -255,7 +261,6 @@ verify_rdata(root, reuse_source_proofs=True)
 
 def test_runtime_maps_a_proven_source_and_still_audits_its_physical_chunks(tmp_path, monkeypatch):
     import torch
-    from flagmega.runtime.programs import call_graph_runtime
     from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime
     from flagmega.artifacts import rdata
 
@@ -270,9 +275,9 @@ def test_runtime_maps_a_proven_source_and_still_audits_its_physical_chunks(tmp_p
     def repeated_source_hash(_path):
         pytest.fail("Runtime hashed an unchanged published source again")
 
-    monkeypatch.setattr(source_layout, "hash_file", repeated_source_hash)
-    monkeypatch.setattr(rdata, "_verify_chunk_hashes", fresh_chunks)
-    monkeypatch.setattr(call_graph_runtime, "_runtime_chip_index", lambda _count: 0)
+    monkeypatch.setattr(source_index, "hash_file", repeated_source_hash)
+    monkeypatch.setattr(rdata_reader, "_verify_chunk_hashes", fresh_chunks)
+    monkeypatch.setattr(call_graph_pools, "_runtime_chip_index", lambda _count: 0)
     instance = TritonCallGraphRuntime.__new__(TritonCallGraphRuntime)
     instance.artifact, instance.manifest, instance.ir_module, instance.codegen = assets.parent, {"rdata": index}, module, {}
     result = instance._load_rdata(torch, "cpu", index["segment_nbytes"])

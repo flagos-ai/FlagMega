@@ -1,7 +1,7 @@
 # flagmega-kernel: gdn_convolution/sm120_prefill platform=nvidia architecture=sm120
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% if render_calls | selectattr("verify_conv_trace", "defined") | list %}
-from flagmega.runtime.backends.triton.kernels.nvidia.sm120.verify_state import _verify_conv
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_state import _verify_conv
 {% endif %}
 {% for call in render_calls if call.family == "gdn_convolution" and call.variant == "sm120_prefill" %}
 {{ entry.kernel_decorator(call) }}

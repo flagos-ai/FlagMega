@@ -11,6 +11,8 @@ the index metadata it already cross-checks.
 
 from __future__ import annotations
 
+from flagmega.artifacts import rdata_reader
+
 import json
 
 import pytest
@@ -63,13 +65,13 @@ def _count_payload_digests(monkeypatch):
         passes.append(getattr(image, "name", str(image)))
         return original(image, expected_image_hash, ranges)
 
-    monkeypatch.setattr(rdata_module, "_verify_image_hashes", observe)
+    monkeypatch.setattr(rdata_reader, "_verify_image_hashes", observe)
 
     def observe_stream(image):
         passes.append(image.name)
         return original_stream(image)
 
-    monkeypatch.setattr(rdata_module, "_stream_digest", observe_stream)
+    monkeypatch.setattr(rdata_reader, "_stream_digest", observe_stream)
     return passes
 
 

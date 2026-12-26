@@ -1,5 +1,5 @@
 # flagmega-kernel: gdn_fused_q8/sm120_2launch_q8
-from flagmega.runtime.backends.triton.kernels.nvidia.sm120.gdn_q8 import _gdn_prep_fused_q8_kernel, _gdn_state_core_q8_kernel
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.gdn_q8 import _gdn_prep_fused_q8_kernel, _gdn_state_core_q8_kernel
 
 {% for call in render_calls if call.family == "gdn_fused_q8" and call.native_phase is defined %}
 @triton.jit

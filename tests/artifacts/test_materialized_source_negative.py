@@ -33,9 +33,12 @@ def test_typed_graph_changes_reject(example, mutation):
         nodes = []
         for n in recipe.nodes:
             if n.op == 'math.vectorized_binary':
-                if mutation == 'operand_order': n = replace(n, inputs=tuple(reversed(n.inputs)))
-                elif mutation == 'operation': n = replace(n, attrs={**n.attrs, 'binary_op': 'mul'})
-                elif mutation == 'lanes': n = replace(n, attrs={**n.attrs, 'lhs_pack': {'axes': (0, ), 'lanes': (8, )}})
+                if mutation == 'operand_order':
+                    n = replace(n, inputs=tuple(reversed(n.inputs)))
+                elif mutation == 'operation':
+                    n = replace(n, attrs={**n.attrs, 'binary_op': 'mul'})
+                elif mutation == 'lanes':
+                    n = replace(n, attrs={**n.attrs, 'lhs_pack': {'axes': (0, ), 'lanes': (8, )}})
                 elif mutation == 'dtype':
                     n = replace(n, type=fm.tensor_type(fm.VectorType(fm.DType.FLOAT16, (4, )), (4, )))
                 elif mutation == 'metadata':
@@ -54,7 +57,8 @@ def test_noncanonical_physical_bytes_reject(example, mutation):
     source = example[3]
     b = source.owners[0]
     with pytest.raises((ArtifactError, IRVerificationError, IRSchemaError, ValueError)):
-        if mutation == 'stride': changed = replace(b, strides=tuple(s * 2 for s in b.strides))
+        if mutation == 'stride':
+            changed = replace(b, strides=tuple(s * 2 for s in b.strides))
         elif mutation == 'offset':
             # A one-byte moved owner is no longer aligned, even with equal shape.
             changed = replace(b, mem_span=replace(b.mem_span, start=b.mem_span.start + 1))

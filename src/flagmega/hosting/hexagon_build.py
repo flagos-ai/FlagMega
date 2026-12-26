@@ -322,7 +322,7 @@ def split_weights(spec: ModelSpec, gguf, out: Path, prefill: list[int],
     """``(chunked C++ sources in program order, chunk list of each part)``."""
     from flagmega.codegen.cpp.hexagon_chunks import chunks_of
     from flagmega.codegen.cpp.renderer import render_hexagon_chunked_source
-    from flagmega.hosting.hexagon_provider import coalesce_declared, declared_names, rdata_entries
+    from flagmega.export.ggml_provider import coalesce_declared, declared_names, rdata_entries
 
     work = out / ".ggml"
     sources, chunk_files = [], []
@@ -349,8 +349,8 @@ def build(spec: ModelSpec, gguf_path: Path, out: Path, *, target: str, context: 
           force: bool = False, keep_weights: bool = False) -> Path:
     """Build ``out/<library>`` and the manifests beside it; returns the library."""
     from flagmega.codegen.cpp.build import build_hexagon_program_library
+    from flagmega.export.ggml_provider import GgufFile, export_part, record_library
     from flagmega.hosting.compiler_host import default_compiler_host
-    from flagmega.hosting.hexagon_provider import GgufFile, export_part, record_library
     from flagmega.importer import InPlaceGGUFCheckpoint
 
     context = context or spec.context

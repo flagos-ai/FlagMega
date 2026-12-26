@@ -3,7 +3,7 @@
 
 import pytest
 
-from flagmega.runtime.backends.triton.cold_expert_prefill import (
+from flagmega.runtime.memory.host_offload import (
     LOOKAHEAD_TOKEN_THRESHOLD,
     STAGE_SLOTS,
     cold_chunks,
@@ -43,7 +43,7 @@ def test_cold_stage_disable_flag(monkeypatch):
 
 @pytest.mark.parametrize(("tokens", "waves"), [(32, 1), (4096, 1), (4097, 2), (16384, 4)])
 def test_stager_skips_empty_activation_waves(tokens, waves):
-    from flagmega.runtime.backends.triton.cold_expert_prefill import ColdExpertPrefillStager
+    from flagmega.runtime.memory.host_offload import ColdExpertPrefillStager
 
     stager = ColdExpertPrefillStager.__new__(ColdExpertPrefillStager)
     stager._active_tokens = tokens
@@ -72,7 +72,7 @@ def test_stage_submission_overlaps_copy_and_reuses_safely(count):
     import ctypes
     from types import SimpleNamespace
 
-    from flagmega.runtime.backends.triton.cold_expert_prefill import ColdExpertPrefillStager
+    from flagmega.runtime.memory.host_offload import ColdExpertPrefillStager
 
     operations = []
 
@@ -184,7 +184,7 @@ def test_lookahead_prefill_prefetches_across_layers_without_mid_sync(monkeypatch
     import ctypes
     from types import SimpleNamespace
 
-    from flagmega.runtime.backends.triton.cold_expert_prefill import ColdExpertPrefillStager
+    from flagmega.runtime.memory.host_offload import ColdExpertPrefillStager
 
     operations = []
 
@@ -333,7 +333,7 @@ def test_lookahead_prefill_prefetches_across_layers_without_mid_sync(monkeypatch
 def test_reused_cold_stage_resolves_layer_from_the_invocation(projections):
     from types import SimpleNamespace
 
-    from flagmega.runtime.backends.triton.cold_expert_prefill import cold_stage_groups
+    from flagmega.runtime.memory.host_offload import cold_stage_groups
 
     empty = SimpleNamespace()
     marker = {
@@ -356,7 +356,7 @@ def test_reused_cold_stage_resolves_layer_from_the_invocation(projections):
 def test_sparse_copy_ahead_waits_and_reuses_matching_slots(monkeypatch):
     from types import SimpleNamespace
 
-    from flagmega.runtime.backends.triton.cold_expert_prefill import ColdExpertPrefillStager
+    from flagmega.runtime.memory.host_offload import ColdExpertPrefillStager
 
     operations = []
     stager = object.__new__(ColdExpertPrefillStager)
@@ -458,7 +458,7 @@ def test_prefill_clock_warmup_preserves_staging_and_publishes_only_copied_expert
     (32768, 65, False),
 ])
 def test_packed_cold_projections_respect_activation_capacity(bank_routes, expert_count, packed):
-    from flagmega.runtime.backends.triton.cold_expert_prefill import ColdExpertPrefillStager
+    from flagmega.runtime.memory.host_offload import ColdExpertPrefillStager
 
     stager = ColdExpertPrefillStager.__new__(ColdExpertPrefillStager)
     stager._active_tokens = 16384

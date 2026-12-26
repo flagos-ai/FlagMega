@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-from flagmega.runtime.backends.triton.kernels.nvidia.sm120.gqa_decode import (
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.gqa_decode import (
     flagmega_main_gqa_decode_attn_fused as _gqa_decode,
     flagmega_main_gqa_decode_attn_fused_m as _gqa_decode_m,
     flagmega_main_gqa_advance_seq as _gqa_advance,

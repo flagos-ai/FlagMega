@@ -50,9 +50,9 @@ def _flagmega_routing_warp_pair(a, ai, av, b, bi, bv):
 {% if call.family == "staged_routing" and call.variant == "warp" %}
 {% if call.expert_cache_plan is defined %}
 {% if call.expert_cache_plan.slot_tile %}
-from flagmega.runtime.backends.triton.kernels.portable.routed_experts import _flagmega_plan_dynamic_experts
+from flagmega.codegen.triton.kernels._shared.jit.portable.routed_experts import _flagmega_plan_dynamic_experts
 {% else %}
-from flagmega.runtime.backends.triton.kernels.portable.routed_experts import _flagmega_plan_static_experts
+from flagmega.codegen.triton.kernels._shared.jit.portable.routed_experts import _flagmega_plan_static_experts
 {% endif %}
 {% endif %}
 {{ entry.kernel_decorator(call) }}

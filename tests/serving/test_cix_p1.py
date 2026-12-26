@@ -1,5 +1,10 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
 from flagmega.serving import hardware
 
+
+from flagmega.serving.models import hardware_detection
 
 def _make_env(tmp_path, board="CIX Phecda Board", cpuinfo="CPU part\t: 0xd80\nCPU part : 0xd81\n"):
     board_path = tmp_path / "board_name"
@@ -45,5 +50,5 @@ def test_non_target_returns_none(tmp_path):
 
 def test_detect_hardware_cpu_routes_to_cix_p1(monkeypatch):
     expected = hardware.resolve_hardware(hardware="cix-p1")
-    monkeypatch.setattr(hardware, "_detect_cix_p1", lambda: expected)
+    monkeypatch.setattr(hardware_detection, "_detect_cix_p1", lambda: expected)
     assert hardware.detect_hardware("cpu") is expected

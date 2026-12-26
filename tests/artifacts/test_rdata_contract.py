@@ -3,6 +3,12 @@
 
 from __future__ import annotations
 
+from flagmega.artifacts import relocate
+
+from flagmega.artifacts import rdata_writer
+
+from flagmega.artifacts import rdata_reader
+
 from functools import lru_cache
 import hashlib
 import json
@@ -86,7 +92,7 @@ def test_rdata_packing_streams_recipes_with_an_uncached_weight_resolver(tmp_path
         observed.append((source, frozenset(outputs or ())))
         yield from original(module, source, outputs=outputs)
 
-    monkeypatch.setattr(rdata_module, "iter_numpy_materialized_constant_assets", observe)
+    monkeypatch.setattr(rdata_writer, "iter_numpy_materialized_constant_assets", observe)
     root, _ = _write_rdata_artifact(tmp_path)
 
     assert root.is_dir()
@@ -149,7 +155,7 @@ def test_canonical_rdata_plan_hashes_once_while_writing(tmp_path, monkeypatch):
     def reject_second_image_scan(_path):
         raise AssertionError("canonical rdata packing must hash during its write pass")
 
-    monkeypatch.setattr(rdata_module, "hash_file", reject_second_image_scan)
+    monkeypatch.setattr(relocate, "_pack_with_post_hash", reject_second_image_scan)
     index = pack_rdata(module, source, tmp_path / "assets")
 
     assert index["nbytes"] > 0
@@ -192,7 +198,7 @@ def test_stable_checkpoint_rdata_cache_packs_once_and_clones_independent_images(
         misses.append(1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(rdata_module, "_pack_rdata_uncached", observe)
+    monkeypatch.setattr(rdata_writer, "_pack_rdata_uncached", observe)
     cache = tmp_path / "cache"
     first_root = tmp_path / "first"
     second_root = tmp_path / "second"
@@ -249,7 +255,7 @@ def test_failed_rdata_pack_removes_its_temporary_sparse_image(tmp_path, monkeypa
         raise RuntimeError("injected recipe failure")
         yield  # pragma: no cover - preserve generator call semantics
 
-    monkeypatch.setattr(rdata_module, "iter_numpy_materialized_constant_assets", fail_materialization)
+    monkeypatch.setattr(rdata_writer, "iter_numpy_materialized_constant_assets", fail_materialization)
     assets = tmp_path / "assets"
 
     with pytest.raises(RuntimeError, match="injected recipe failure"):
@@ -275,13 +281,13 @@ def test_artifact_load_hashes_rdata_image_once_in_the_rdata_verifier(tmp_path, m
         return original_verify_image_hashes(image, expected_image_hash, ranges)
 
     monkeypatch.setattr(manifest_module, "hash_file", observe_manifest_hash)
-    monkeypatch.setattr(rdata_module, "_verify_image_hashes", observe_rdata_hash)
+    monkeypatch.setattr(rdata_reader, "_verify_image_hashes", observe_rdata_hash)
 
     def observe_stream_digest(image):
         verified_images.append(image)
         return original_stream_digest(image)
 
-    monkeypatch.setattr(rdata_module, "_stream_digest", observe_stream_digest)
+    monkeypatch.setattr(rdata_reader, "_stream_digest", observe_stream_digest)
 
     _, loaded = load_artifact(root)
 

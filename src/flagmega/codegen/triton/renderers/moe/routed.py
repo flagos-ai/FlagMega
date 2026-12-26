@@ -26,7 +26,7 @@ from flagmega.ir.ops.nn.moe.routed_experts import (
 from flagmega.ir.types import DType
 
 SCHEMA = "flagmega.routed-expert-program/v1"
-JIT_MODULE = "flagmega.runtime.backends.triton.kernels.portable.routed_experts"
+JIT_MODULE = "flagmega.codegen.triton.kernels._shared.jit.portable.routed_experts"
 
 PROGRAMS = {
     "routed_experts_hidden_q8": ("cuda_q8_v1", "hidden_q8_cuda_v1"),

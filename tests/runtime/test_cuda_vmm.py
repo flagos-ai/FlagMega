@@ -56,9 +56,9 @@ def test_vmm_buffer_fixed_va_cuda_graph_growth_and_zero_copy_tail_remap():
         free_before, _ = torch.cuda.mem_get_info(0)
         lent = []
 
-        def borrow(count: int):
-            pages = arena.peek_high_pages(count)
-            items = arena.lend_pages(pages)
+        def borrow(count: int, resident=arena):
+            pages = resident.peek_high_pages(count)
+            items = resident.lend_pages(pages)
             lent.extend(items)
             return items
 
@@ -94,6 +94,6 @@ def test_vmm_buffer_fixed_va_cuda_graph_growth_and_zero_copy_tail_remap():
         buf.close()
         arena.close()
 
-    del view_f32, buf, arena, graph
+    del view_f32, buf, arena, graph, borrow
     gc.collect()
     assert len(_DLPACK_OWNERS) == 0

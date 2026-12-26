@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from flagmega.abi.package.package_plan import plain_package_value
 from flagmega.artifacts.manifest import record_section, resolve_artifact_path
-from flagmega.artifacts.source_verification import (
+from flagmega.artifacts.sources.source_verification import (
     remember_snapshot_digest,
     verified_source_digest,
 )

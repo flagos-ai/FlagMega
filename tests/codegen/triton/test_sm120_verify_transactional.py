@@ -12,6 +12,8 @@ from flagmega.codegen.triton.programs.structured_programs import enable_bounded_
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.runtime.backends.triton.kernels.nvidia.sm120 import verify_state as verify
 
+from flagmega.runtime.backends.triton.verify_state_runtime import VerifyTraceArena
+
 
 def test_shared_expert_stream_is_excluded_from_pdl():
     ordinary = {"program_kind": "ordinary", "invocation_kind": "program"}
@@ -39,7 +41,7 @@ def test_shared_expert_stream_is_excluded_from_pdl():
 
 
 def test_trace_layout():
-    arena = verify.VerifyTraceArena(device="cpu")
+    arena = VerifyTraceArena(device="cpu")
     assert arena.gdn_conv_qkv.shape == (30, 8, 8192)
     assert arena.gdn_trace_k.shape == arena.gdn_trace_delta.shape == (30, 8, 32, 128)
     assert arena.gdn_trace_decay.shape == (30, 8, 32)
@@ -68,7 +70,7 @@ def test_trace_layout():
     next_start = min(offset for offset, _ in spans if offset > arena.gdn_pending_keep.data_ptr() - base)
     assert next_start >= arena.gdn_pending_keep.data_ptr() - base + arena.gdn_trace_decay.nbytes
     with pytest.raises(ValueError, match="arena storage"):
-        verify.VerifyTraceArena(storage=arena.buffer[:-1])
+        VerifyTraceArena(storage=arena.buffer[:-1])
 
 
 @pytest.mark.gpu
@@ -89,7 +91,7 @@ def test_ple_transaction_ring(tokens, keep):
     normalized = torch.randn((tokens, 8192), device=device)
     weight = torch.randn((8192, 4), device=device)
     output = torch.empty_like(normalized)
-    trace = verify.VerifyTraceArena(device=device, tokens=16, ple_output=True, ple_ring=True)
+    trace = VerifyTraceArena(device=device, tokens=16, ple_output=True, ple_ring=True)
     expected = torch.cat((history, normalized[:keep]))[-9:]
     verify._verify_ple[(tokens * 32,)](
         history, normalized, weight, output, trace.ple_output, None, None,
@@ -285,7 +287,7 @@ def test_commit_grid_and_keep_abi(monkeypatch):
     conv = torch.empty((30, 8192, 3), device="meta")
     ple = torch.empty((9, 8192), device="meta")
     lengths = torch.zeros(1, dtype=torch.int32, device="meta")
-    operands = (state, conv, ple, lengths, None, lengths, None, None, verify.VerifyTraceArena(device="meta"))
+    operands = (state, conv, ple, lengths, None, lengths, None, None, VerifyTraceArena(device="meta"))
     verify.verify_commit_fused_960cta(*operands, n_keep=4)
     keep_ptr = torch.empty((), device="meta", dtype=torch.int32)
     verify.verify_commit_fused_960cta(*operands, n_keep_ptr=keep_ptr)
@@ -339,7 +341,7 @@ def test_gpu_lazy_gdn_matches_eager_commit_and_flush(benchmark, capacity):
         pytest.skip("Requires an SM120 CUDA device")
     eager, lazy = (benchmark.Workload("cuda:0", 253) for _ in range(2))
     for workload in (eager, lazy):
-        workload.trace = verify.VerifyTraceArena(device="cuda:0", tokens=capacity)
+        workload.trace = VerifyTraceArena(device="cuda:0", tokens=capacity)
 
     def forward(workload, *, lazy_gdn):
         w = workload
@@ -442,8 +444,8 @@ def test_gdn_q8_epilogue_matches_float_prepare_bitwise():
     a_log, bias = (torch.randn((32,), generator=generator, device=device) for _ in range(2))
     norm = torch.ones(128, device=device)
     out = torch.empty_like(z)
-    baseline_trace = verify.VerifyTraceArena(device=device)
-    fused_trace = verify.VerifyTraceArena(device=device)
+    baseline_trace = VerifyTraceArena(device=device)
+    fused_trace = VerifyTraceArena(device=device)
 
     def scan(result, trace, epilogue=()):
         verify._verify_scan[(32, 1)](
