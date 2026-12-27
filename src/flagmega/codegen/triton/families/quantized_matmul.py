@@ -3,15 +3,20 @@
 """Owner-local matmul over explicit packed codes and scale buffers."""
 
 from flagmega.abi.package.vectorization import configured_vector_schedule, vectorization_contract
+from flagmega.codegen.triton.families.selection.dispatch import (
+    bind_dp4a_schedule,
+    bind_gemv_schedule,
+    bind_mma_schedule,
+    is_portable_variant,
+    select_scheduled_implementation,
+)
 from flagmega.codegen.triton.layout.operand_bindings import _buffer, _next_power_of_two, _pointer, _static_shape
 from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.codegen.triton.traits.quant_dequant import quant_dequant_trait
 from flagmega.contracts.schedule_solver import ScheduleProblem
-from flagmega.contracts.schedule_tuning import lookup_schedule_rule
 from flagmega.errors import CodegenError
-from flagmega.ir import DType, QuantizedTensorType, logical_type
+from flagmega.ir import QuantizedTensorType, logical_type
 from flagmega.ir.formats.weight_storage import NVFP4_GLOBAL_SCALE
-from flagmega.ir.types.dim_expr import ceil_div
 
 _TILE_N = 16
 _INTEGER_MODES = frozenset({
@@ -34,82 +39,48 @@ def quantized_weight_parameters(weight):
     }
 
 
-def _legal_hardware_variants(candidates, hardware, params, mode, lhs, k):
-    encoding = params["encoding"]
-    legal: list[str] = []
-    for impl in candidates:
-        scheme = impl.contract.get("kernel_scheme")
-        req = impl.contract.get("requires_feature")
-        if req is not None and not hardware.supports(req):
-            continue
-        is_dp4a = (
-            scheme == "dp4a"
-            and encoding == "iq4_xs"
-            and params["scale_block"] is None
-            and params["dequant_dtype"] is None
-            and params["global_scale"] == 1.0
-            and mode in ("none", "ggml_q8_1", "q8_1_rne")
-            and lhs.dtype in (DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32)
-            and k % 256 == 0
-        )
-        is_nvfp4 = (
-            encoding == "nvfp4"
-            and params["scale_block"] == (1, 16)
-            and params["dequant_dtype"] in (None, "bfloat16")
-            and mode == "none"
-            and (scheme == "nvfp4_mma" and k % 64 == 0 or scheme == "nvfp4_gemv" and k % 16 == 0)
-        )
-        if is_dp4a or is_nvfp4 or impl.variant in ("local", "portable"):
-            legal.append(impl.variant)
-    return legal
+def _weight_contract_matches(impl, params, mode) -> bool:
+    contract = impl.contract
+    if contract.get("weight_encoding") != params["encoding"]:
+        return False
+    if contract.get("activation_encoding") is not None or contract.get("fusion_role") is not None:
+        return False
+    allowed_modes = contract.get("allowed_activation_modes")
+    if allowed_modes is not None:
+        if mode not in allowed_modes or params["global_scale"] != 1.0:
+            return False
+    elif mode != "none":
+        return False
+    req_scale_block = contract.get("scale_block")
+    if req_scale_block is not None:
+        if params["scale_block"] != tuple(req_scale_block):
+            return False
+    elif params["scale_block"] is not None:
+        return False
+    allowed_dequant = contract.get("allowed_dequant_dtypes")
+    if allowed_dequant is not None:
+        if params["dequant_dtype"] not in (None, *allowed_dequant):
+            return False
+    elif params["dequant_dtype"] is not None:
+        return False
+    return True
 
 
-def _select_quantized_lhs_variant(lhs_node, hardware, params, candidates, tokens, width, k, m_max):
-    act_enc = lhs_node.type.encoding.name
-    lhs_dtype = lhs_node.type.logical_dtype
-    encoding = params["encoding"]
-    matching = tuple(
-        impl for impl in candidates
-        if impl.contract.get("weight_encoding") == encoding
-        and impl.contract.get("activation_encoding") == act_enc
-        and impl.contract.get("fusion_role") is None
-        and (impl.contract.get("requires_feature") is None or hardware.supports(impl.contract["requires_feature"]))
-    )
-    if not matching:
-        return None
-    by_var = {impl.variant: impl for impl in matching}
-    rule = lookup_schedule_rule(
-        hardware,
-        ScheduleProblem("matmul", m=m_max, n=width, k=k, dtype=lhs_dtype,
-                        weight_encoding=encoding, activation_encoding=act_enc),
-        allowed_variants=tuple(by_var),
-    )
-    if rule is None or rule.variant not in by_var:
-        return None
-    impl = by_var[rule.variant]
+def _bind_quantized_rule(impl, rule, tokens, width, k, params, *, lhs_node=None):
     scheme = impl.contract.get("kernel_scheme")
-    if scheme == "nvfp4_mma_w4a4":
-        bm, bn, bk = rule.candidate.tile_m, rule.candidate.tile_n, rule.candidate.tile_k
-        if k % bk != 0:
-            return None
-        per_tensor = bool((lhs_node.attrs.get("schedule_hint") or {}).get("per_tensor_scale", False))
-        return impl, ceil_div(tokens, bm) * -(-width // bn), {
-            **params, "kernel_scheme": scheme, "mma_tile_m": bm, "mma_tile_n": bn, "mma_tile_k": bk,
-            "compute_num_warps": rule.candidate.num_warps, "mma_num_stages": rule.candidate.num_stages,
-            "has_act_global_scale": per_tensor,
-        }
+    if scheme == "dp4a":
+        return bind_dp4a_schedule(impl, rule, tokens, width, k, params)
     if scheme == "dp4a_q8":
-        req_tile, num_warps = rule.candidate.tile_n, rule.candidate.num_warps
-        tile_n = next((t for t in (req_tile, 8, 4, 2, 1) if width % t == 0 and t <= req_tile and t >= num_warps), None)
-        if tile_n is None or tile_n % num_warps != 0:
-            return None
-        q8_params = {
-            **params, "kernel_scheme": scheme, "dp4a_tile_n": tile_n, "dp4a_num_warps": num_warps,
-            "compute_num_warps": num_warps, "simt_k128_order": bool(rule.extra_param("simt_k128_order", k <= 6144)),
-        }
-        if rule.candidate.maxnreg is not None:
-            q8_params["maxnreg"] = rule.candidate.maxnreg
-        return impl, tokens * (width // tile_n), q8_params
+        return bind_dp4a_schedule(impl, rule, tokens, width, k, params, require_full_warps=True)
+    if scheme == "nvfp4_mma":
+        return bind_mma_schedule(impl, rule, tokens, width, k, params)
+    if scheme == "nvfp4_mma_w4a4":
+        per_tensor = bool((lhs_node.attrs.get("schedule_hint") or {}).get("per_tensor_scale", False))
+        return bind_mma_schedule(
+            impl, rule, tokens, width, k, params, extra_params={"has_act_global_scale": per_tensor},
+        )
+    if scheme == "nvfp4_gemv":
+        return bind_gemv_schedule(impl, rule, tokens, width, k, params)
     return None
 
 
@@ -122,73 +93,37 @@ def _select_hardware_variant(node, context, params, mode, candidates):
     tokens, width_dim = out.shape
     width = width_dim.fixed_value
     m_max = tokens.fixed_value if tokens.is_fixed else (tokens.maximum or 1)
+    encoding = params["encoding"]
     if isinstance(lhs_node.type, QuantizedTensorType):
         k = lhs_node.type.shape[-1].fixed_value
-        return _select_quantized_lhs_variant(lhs_node, hardware, params, candidates, tokens, width, k, m_max)
-    by_variant = {impl.variant: impl for impl in candidates}
+        act_enc = lhs_node.type.encoding.name
+        problem = ScheduleProblem(
+            "matmul", m=m_max, n=width, k=k, dtype=lhs_node.type.logical_dtype,
+            weight_encoding=encoding, activation_encoding=act_enc,
+        )
+        impl, rule = select_scheduled_implementation(
+            hardware, candidates, problem,
+            predicate=lambda c: (
+                c.contract.get("weight_encoding") == encoding
+                and c.contract.get("activation_encoding") == act_enc
+                and c.contract.get("fusion_role") is None
+            ),
+            allow_portable=False,
+        )
+        if impl is None or rule is None:
+            return None
+        return _bind_quantized_rule(impl, rule, tokens, width, k, params, lhs_node=lhs_node)
+
     lhs = logical_type(lhs_node.type)
     k = lhs.shape[-1].fixed_value
-    encoding = params["encoding"]
-
-    legal = _legal_hardware_variants(candidates, hardware, params, mode, lhs, k)
-    if not legal:
-        return None
-
-    rule = lookup_schedule_rule(
-        hardware,
-        ScheduleProblem("matmul", m=m_max, n=width, k=k, dtype=lhs.dtype, weight_encoding=encoding),
-        allowed_variants=legal,
+    problem = ScheduleProblem("matmul", m=m_max, n=width, k=k, dtype=lhs.dtype, weight_encoding=encoding)
+    impl, rule = select_scheduled_implementation(
+        hardware, candidates, problem,
+        predicate=lambda c: _weight_contract_matches(c, params, mode),
     )
-    if rule is None or rule.variant in (None, "local", "portable") or rule.variant not in by_variant:
+    if impl is None or rule is None or is_portable_variant(impl.variant):
         return None
-
-    impl = by_variant[rule.variant]
-    scheme = impl.contract.get("kernel_scheme")
-    if scheme == "dp4a":
-        req_tile = rule.candidate.tile_n
-        tile_n = next((t for t in (req_tile, 8, 4, 2, 1) if width % t == 0 and t <= req_tile), None)
-        num_warps = rule.candidate.num_warps
-        if tile_n is not None and (tile_n >= num_warps or k % (512 * (num_warps // tile_n)) == 0):
-            dp4a_params = {
-                **params, "kernel_scheme": scheme,
-                "dp4a_tile_n": tile_n, "dp4a_num_warps": num_warps, "compute_num_warps": num_warps,
-            }
-            if rule.candidate.maxnreg is not None:
-                dp4a_params["maxnreg"] = rule.candidate.maxnreg
-            if (sched := rule.extra_param("dp4a_schedule")) is not None:
-                dp4a_params["dp4a_schedule"] = sched
-            if (simt_order := rule.extra_param("simt_k128_order")) is not None:
-                dp4a_params["simt_k128_order"] = bool(simt_order)
-            if (exact_div := rule.extra_param("exact_div")) is not None:
-                dp4a_params["exact_div"] = bool(exact_div)
-            return impl, tokens * (width // tile_n), dp4a_params
-
-    if scheme == "nvfp4_mma":
-        bm, bn, bk = rule.candidate.tile_m, rule.candidate.tile_n, rule.candidate.tile_k
-        if k % bk == 0:
-            work = ceil_div(tokens, bm) * -(-width // bn)
-            return (
-                impl, work,
-                {
-                    **params, "kernel_scheme": scheme,
-                    "mma_tile_m": bm, "mma_tile_n": bn, "mma_tile_k": bk,
-                    "compute_num_warps": rule.candidate.num_warps, "mma_num_stages": rule.candidate.num_stages,
-                },
-            )
-
-    if scheme == "nvfp4_gemv":
-        tile_n = rule.candidate.tile_n
-        tile_k = min(256, rule.candidate.tile_k)
-        if k % tile_k != 0:
-            tile_k = 64 if k % 64 == 0 else 16
-        return (
-            impl, tokens * -(-width // tile_n),
-            {
-                **params, "kernel_scheme": scheme,
-                "gemv_tile_n": tile_n, "gemv_tile_k": tile_k, "compute_num_warps": rule.candidate.num_warps,
-            },
-        )
-    return None
+    return _bind_quantized_rule(impl, rule, tokens, width, k, params)
 
 
 def propose_quantized_matmul(node, context):

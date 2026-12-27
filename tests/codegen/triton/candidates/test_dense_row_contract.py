@@ -38,9 +38,15 @@ def test_dense_single_row_contract_uses_capacity_not_global_token_count():
 
 @pytest.mark.parametrize("policy", ["emulated-grid/v1", "cpu-worker/v1"])
 def test_cpu_projection_norm_fusion_waits_for_semantic_lowering(policy):
+    from flagmega.targets.core.hardware_model import load_hardware_model
+
     node = fm.Node("projection", "builtin.none", (), fm.NoneType())
     context = SimpleNamespace(
-        target=SimpleNamespace(name="cpu-aarch64", execution_policy=policy),
+        target=SimpleNamespace(
+            name="cpu-aarch64",
+            hardware=load_hardware_model("cpu-aarch64"),
+            execution_policy=policy,
+        ),
         projection_norm_matches={node.id: object()},
         is_reusable=lambda value: True,
     )

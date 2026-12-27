@@ -30,13 +30,10 @@ if TYPE_CHECKING:
     from flagmega.codegen.triton.families.selection.core import TritonCandidateContext, TritonCandidateProposal
 
 
-# Guarded BI-V150 x=1/b decode HC_down (M=1, K=8192, N=264) tile_n=8 toggle.
-_COREX_HC_DOWN_DECODE_TN8 = True
-
-
 def _projection_norm_match(context, node):
+    hardware = getattr(context.target, "hardware", None)
     if (
-        getattr(context.target, "name", None) == "cpu-aarch64"
+        (hardware is not None and hardware.execution_model == "simd")
         or not context.is_reusable(node)
     ):
         return None
@@ -99,7 +96,22 @@ class DenseMatmulCandidateProvider:
                     return None
                 preferred = options[0].id
                 if multi_tile:
-                    want_tile = 64 if (out_n >= 4096 and in_k <= 512 and out_n % 64 == 0) else 4
+                    from flagmega.contracts.hardware_model import PolicyThresholds
+
+                    thresholds = (
+                        getattr(getattr(context.target, "hardware", None), "policy_thresholds", None)
+                        or PolicyThresholds()
+                    )
+                    wide_tile = thresholds.rounded_gemv_wide_tile
+                    want_tile = (
+                        wide_tile
+                        if (
+                            out_n >= thresholds.rounded_gemv_wide_min_n
+                            and in_k <= thresholds.rounded_gemv_wide_max_k
+                            and out_n % wide_tile == 0
+                        )
+                        else thresholds.rounded_gemv_default_tile
+                    )
                     for opt in options:
                         if opt.parameters.get("tile_n") == want_tile:
                             preferred = opt.id

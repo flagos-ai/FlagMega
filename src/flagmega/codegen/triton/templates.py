@@ -13,11 +13,45 @@ from pathlib import Path
 from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, StrictUndefined, TemplateError
 
 from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
-from flagmega.codegen.triton.families.template_profiles import (
-    shared_template,
-)
+from flagmega.codegen.triton.families.selection.loader import _load_portable_doc
 from flagmega.errors import CodegenError
 from flagmega.ir import IRModule
+
+
+@cache
+def _shared_template_map() -> dict[tuple[str, str, str | None, str | None], str]:
+    doc = _load_portable_doc()
+    return {
+        (entry["family"], entry["variant"], entry.get("platform"), entry.get("architecture")): entry["template"]
+        for entry in doc.get("shared_templates", ())
+    }
+
+
+def shared_template(family, variant, platform, architecture):
+    table = _shared_template_map()
+    key = (family, variant)
+    return (
+        table.get((*key, platform, architecture))
+        or table.get((*key, platform, None))
+        or table.get((*key, None, None))
+    )
+
+
+def _declarative_template_recipes():
+    from flagmega.codegen.triton.synthesizer import TemplateRecipe, native_call_recipe
+
+    doc = _load_portable_doc()
+    recipes = {}
+    for entry in doc.get("template_recipes", ()):
+        path = entry["path"]
+        if entry.get("kind") == "native_call":
+            recipes[path] = native_call_recipe(
+                entry["family"], entry["variant"], entry["module"], entry["symbol"],
+                prefix=entry.get("prefix", "arguments"), header=entry["header"],
+            )
+        else:
+            recipes[path] = TemplateRecipe(entry["template"], dict(entry.get("params", {})))
+    return recipes
 
 _SNAKE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 _DIGIT_STEM_WORDS = {"2": "two"}
@@ -126,11 +160,14 @@ def _target_template_context(context: Mapping[str, object]) -> dict[str, object]
 
 @cache
 def _family_sources() -> dict[str, str]:
-    from flagmega.codegen.triton.families import distributed, elementwise, kv_cache, matmul, template_profiles
+    from flagmega.codegen.triton.families import distributed, elementwise, kv_cache, matmul
 
-    families = (distributed, elementwise, kv_cache, matmul, template_profiles)
-    return {path: recipe.source() for family in families
-            for path, recipe in family.template_recipes().items()}
+    families = (distributed, elementwise, kv_cache, matmul)
+    sources = {path: recipe.source() for family in families
+               for path, recipe in family.template_recipes().items()}
+    for path, recipe in _declarative_template_recipes().items():
+        sources[path] = recipe.source()
+    return sources
 
 
 class TritonTemplateRegistry:

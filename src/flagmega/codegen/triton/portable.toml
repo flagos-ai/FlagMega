@@ -776,3 +776,208 @@ tiles = [1, 2, 4, 8]
 block_ks = [256, 512, 1024, 2048]
 warps = [1, 2, 4, 8]
 evicts = [false, true]
+
+# --- Declarative shared template aliases & synthesized recipes ---
+
+[[shared_templates]]
+family = "conv2d"
+variant = "portable"
+template = "kernels/elementwise/reduce_sum/portable.py.jinja"
+
+[[shared_templates]]
+family = "conv2d"
+variant = "sm120_implicit_gemm"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/dense_matmul/platforms/nvidia/sm120/contiguous.py.jinja"
+
+[[shared_templates]]
+family = "gather_rows"
+variant = "portable"
+template = "kernels/tensor/gather/portable.py.jinja"
+
+[[shared_templates]]
+family = "gated_residual_add"
+variant = "portable"
+template = "kernels/norm/rms_norm/portable.py.jinja"
+
+[[shared_templates]]
+family = "gated_residual_norm"
+variant = "portable"
+template = "kernels/norm/rms_norm/portable.py.jinja"
+
+[[shared_templates]]
+family = "layer_norm"
+variant = "portable"
+template = "kernels/norm/rms_norm/portable.py.jinja"
+
+[[shared_templates]]
+family = "norm_rope"
+variant = "portable"
+template = "kernels/attention/rotary_positions/portable.py.jinja"
+
+[[shared_templates]]
+family = "swiglu"
+variant = "portable"
+template = "kernels/elementwise/reduce_sum/portable.py.jinja"
+
+[[shared_templates]]
+family = "quantized_matmul"
+variant = "nvidia_dp4a_q8"
+platform = "nvidia"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/dp4a.py.jinja"
+
+[[shared_templates]]
+family = "quantized_matmul"
+variant = "nvidia_dp4a_q8_glu"
+platform = "nvidia"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/dp4a.py.jinja"
+
+[[shared_templates]]
+family = "quantize_q8_1"
+variant = "sm120_dynamic"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/dp4a.py.jinja"
+
+[[shared_templates]]
+family = "quantize_q8_1"
+variant = "sm120_rms_norm_q8"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/dp4a.py.jinja"
+
+[[shared_templates]]
+family = "quantize_q8_1"
+variant = "sm120_add_rms_norm_q8"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/dp4a.py.jinja"
+
+[[shared_templates]]
+family = "quantized_matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_mma.py.jinja"
+
+[[shared_templates]]
+family = "quantize_nvfp4"
+variant = "sm120_dynamic"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_mma.py.jinja"
+
+[[shared_templates]]
+family = "sparse_index_select"
+variant = "portable"
+template = "families/templates/sparse_attention.py.jinja"
+
+[[shared_templates]]
+family = "grouped_matmul"
+variant = "portable"
+template = "families/templates/moe.py.jinja"
+
+[[shared_templates]]
+family = "moe_route"
+variant = "portable"
+template = "families/templates/moe.py.jinja"
+
+[[shared_templates]]
+family = "moe_combine"
+variant = "portable"
+template = "families/templates/moe.py.jinja"
+
+[[shared_templates]]
+family = "block_scaled_fp4_matmul"
+variant = "portable"
+template = "kernels/_shared/static_projection.py.jinja"
+
+[[shared_templates]]
+family = "pad"
+variant = "portable"
+template = "kernels/tensor/tensor_transform/portable.py.jinja"
+
+[[shared_templates]]
+family = "permute"
+variant = "portable"
+template = "kernels/tensor/tensor_transform/portable.py.jinja"
+
+[[shared_templates]]
+family = "repack"
+variant = "portable"
+template = "kernels/tensor/tensor_transform/portable.py.jinja"
+
+[[shared_templates]]
+family = "slice"
+variant = "portable"
+template = "kernels/tensor/tensor_transform/portable.py.jinja"
+
+[[shared_templates]]
+family = "rotary_embedding"
+variant = "bi_v150_prefill"
+platform = "iluvatar"
+architecture = "bi_v150"
+template = "kernels/attention/rotary_embedding/decode.py.jinja"
+
+[[shared_templates]]
+family = "rotary_embedding"
+variant = "sm120_prefill"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/attention/rotary_embedding/decode.py.jinja"
+
+[[shared_templates]]
+family = "update_paged_attention_kv_cache"
+variant = "decode_local"
+template = "kernels/attention/update_paged_attention_kv_cache/decode.py.jinja"
+
+[[template_recipes]]
+path = "kernels/matmul/dense_matmul/platforms/amd/split_k_n_packed_k_major_gemv.py.jinja"
+template = "families/templates/gemv.py.jinja"
+params = { gemv_variant = "split_k_n_packed_k_major_gemv", gemv_label = "platform=amd", dense_matmul_weight_k_hint = true, dense_matmul_weight_prefetch = true }
+
+[[template_recipes]]
+path = "kernels/matmul/dense_matmul/platforms/nvidia/sm90/packed_k_major_mma.py.jinja"
+template = "kernels/matmul/dense_matmul/platforms/nvidia/sm90/packed_mma.py.jinja"
+params = { packed_mma_variant = "packed_k_major_mma" }
+
+[[template_recipes]]
+path = "kernels/matmul/dense_matmul/platforms/nvidia/sm90/packed_k_major_mma_accumulator.py.jinja"
+template = "kernels/matmul/dense_matmul/platforms/nvidia/sm90/packed_mma.py.jinja"
+params = { packed_mma_variant = "packed_k_major_mma_accumulator" }
+
+[[template_recipes]]
+path = "kernels/matmul/dense_matmul/platforms/nvidia/sm90/packed_k_major_mma_prefetch.py.jinja"
+template = "kernels/matmul/dense_matmul/platforms/nvidia/sm90/packed_mma.py.jinja"
+params = { packed_mma_variant = "packed_k_major_mma_prefetch" }
+
+[[template_recipes]]
+path = "kernels/matmul/dense_matmul/platforms/iluvatar/bi_v150/packed_k_major_gemv.py.jinja"
+template = "kernels/matmul/dense_matmul/platforms/iluvatar/bi_v150/sme_gemv.py.jinja"
+params = { gemv_family_variant = "packed_k_major_gemv" }
+
+[[template_recipes]]
+path = "kernels/matmul/dense_matmul/platforms/iluvatar/bi_v150/split_k_n_packed_k_major_gemv.py.jinja"
+template = "kernels/matmul/dense_matmul/platforms/iluvatar/bi_v150/sme_gemv.py.jinja"
+params = { gemv_family_variant = "split_k_n_packed_k_major_gemv" }
+
+[[template_recipes]]
+path = "kernels/attention/rope/portable.py.jinja"
+template = "kernels/attention/rotary_positions/portable.py.jinja"
+params = {}
+
+[[template_recipes]]
+kind = "native_call"
+path = "kernels/attention/update_paged_attention_kv_cache/platforms/nvidia/sm120/verify_kv.py.jinja"
+family = "update_paged_attention_kv_cache"
+variant = "verify_kv"
+module = "nvidia.sm120.verify_state"
+symbol = "_verify_kv"
+prefix = "arguments"
+header = "update_paged_attention_kv_cache/verify_kv platform=nvidia architecture=sm120"
+
+[[template_recipes]]
+path = "kernels/sampling/greedy_sample/platforms/nvidia/sm120/two_pass.py.jinja"
+template = "kernels/sampling/greedy_sample/distributed_argmax.py.jinja"
+params = { sampling_two_pass = true }

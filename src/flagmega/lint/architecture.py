@@ -270,9 +270,7 @@ def _is_portable_schedule_source(path: Path) -> bool:
     if path in _PORTABLE_SCHEDULE_FILES:
         return True
     parts = path.parts
-    if parts[:3] == ("codegen", "triton", "families") and "platforms" not in parts:
-        return path.name not in {"template_profiles.py", "kv_cache.py"}
-    return False
+    return parts[:3] == ("codegen", "triton", "families") and "platforms" not in parts
 
 
 _CATALOG_FORBIDDEN_SCHEDULE_KEYS = frozenset({

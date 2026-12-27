@@ -61,11 +61,14 @@ class ElementwiseCandidateProvider:
         verify = (getattr(context.target, "enable_verify_row_tasks", False)
                   and context.module.metadata.get(BINDING_KEY, {}).get("role") == SPECULATIVE_VERIFY_ROLE
                   and shape and shape[0].value == 8 and all(dim.is_fixed for dim in shape))
+        from flagmega.contracts.hardware_model import PolicyThresholds
+
+        thresholds = getattr(getattr(context.target, "hardware", None), "policy_thresholds", None) or PolicyThresholds()
         work_size = elementwise_work_size(tensor_of(node.type), contract) if verify else 0
-        verify_tasks = dynamic and work_size >= 2048
-        verify_add = single_owner and semantic_op == "math.add" and work_size == 8 * 2048
-        fixed_tile = 256 if verify_add else default_tensor_tile(context) if fixed else None
-        task_mapping = (TaskLaunchRecipe(work_size, 256, "ordinary").to_data() if verify_tasks else {
+        verify_tasks = dynamic and work_size >= thresholds.verify_row_task_min_elements
+        verify_add = single_owner and semantic_op == "math.add" and work_size == thresholds.verify_add_elements
+        fixed_tile = thresholds.verify_tile if verify_add else default_tensor_tile(context) if fixed else None
+        task_mapping = (TaskLaunchRecipe(work_size, thresholds.verify_tile, "ordinary").to_data() if verify_tasks else {
             "schema": "flagmega.independent-linear-tiles/v1",
             "program_kind": node.metadata.get("kernel_program_kind", "ordinary"),
             "max_ctas": node.metadata.get("kernel_max_ctas"),
@@ -81,7 +84,7 @@ class ElementwiseCandidateProvider:
         input_types = tuple(context.module.node_map[value].type for value in node.inputs) if corex_eligible else ()
         candidates = []
         wide_scalar_tile = (
-            1024
+            thresholds.wide_scalar_tile
             if (
                 single_owner
                 and fixed_tile is None
@@ -90,7 +93,7 @@ class ElementwiseCandidateProvider:
                 and not verify_tasks
                 and contract["kind"] == "scalar"
                 and all(dim.is_fixed for dim in shape)
-                and elementwise_work_size(tensor_of(node.type), contract) >= 1024
+                and elementwise_work_size(tensor_of(node.type), contract) >= thresholds.wide_scalar_min_elements
             )
             else None
         )
@@ -101,7 +104,7 @@ class ElementwiseCandidateProvider:
         ):
             schedule = _elementwise_vector_schedule(
                 contract, implementation.parameters,
-                tile=256 if verify_add or verify_tasks else wide_scalar_tile,
+                tile=thresholds.verify_tile if verify_add or verify_tasks else wide_scalar_tile,
             )
             recipe = (
                 corex_elementwise_recipe(

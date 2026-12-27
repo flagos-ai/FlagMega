@@ -241,7 +241,7 @@ def prepare_kernel_calls(
             call["arguments"].extend(runtime_dimensions.values())
             call["signature"] = ", ".join(call["arguments"])
         if platform == "iluvatar" and runtime_dimensions:
-            encoder_raw = {**encoder_raw, "corex_dynamic": True}
+            encoder_raw = {**encoder_raw, "corex_dynamic": True, "dynamic_active_prefix": True}
         if family in {
             "sparse_experts_gate_up", "sparse_experts_down", "sparse_experts_dispatch", "sparse_experts_weighted_sum",
         } and "task_mapping" in raw["parameters"]:
@@ -260,7 +260,11 @@ def prepare_kernel_calls(
         ):
             encoder_raw = {**encoder_raw, "platform": platform}
         if platform == "ascend":
-            encoder_raw = _ascend_encoder_arguments(encoder_raw)
+            encoder_raw = {
+                **_ascend_encoder_arguments(encoder_raw),
+                "kv_cache_token_row_fastpath": True,
+                "kv_cache_round_f32_slots": True,
+            }
         elif platform is not None:
             encoder_raw = {**encoder_raw, "platform": platform}
         call.update(encoder(encoder_raw))

@@ -21,7 +21,6 @@ from flagmega.codegen.triton.families.norm import _single_owner_multi_cta
 from flagmega.codegen.triton.families.quantized_matmul import quantized_weight_parameters
 from flagmega.codegen.triton.layout.physical_access import emit_active_extent
 from flagmega.contracts.schedule_solver import ScheduleProblem
-from flagmega.contracts.schedule_tuning import lookup_schedule_rule
 from flagmega.ir import DType, Node, QuantizedTensorType, TupleType, logical_type
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.types.dim_expr import ceil_div
@@ -175,6 +174,11 @@ class Conv2dCandidateProvider:
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
         from flagmega.codegen.triton.families.selection.core import propose_ragged
+        from flagmega.codegen.triton.families.selection.dispatch import (
+            bind_conv2d_schedule,
+            is_portable_variant,
+            select_scheduled_implementation,
+        )
 
         val = tensor_of(context.module.node_map[node.inputs[0]].type)
         weight = tensor_of(context.module.node_map[node.inputs[1]].type)
@@ -184,41 +188,15 @@ class Conv2dCandidateProvider:
         m = out_h * out_w
         k_total = kh * kw * cin
         candidates = context.implementations("conv2d", node=node)
-        by_variant = {impl.variant: impl for impl in candidates}
         hardware = getattr(context.target, "hardware", None)
-        legal: list[str] = []
-        for impl in candidates:
-            if impl.variant in ("portable", "local"):
-                continue
-            req = impl.contract.get("requires_feature")
-            if hardware is not None and (req is None or hardware.supports(req)) and val.dtype == DType.BFLOAT16:
-                legal.append(impl.variant)
-        portable_impl = by_variant.get("portable") or by_variant.get("local")
-        if portable_impl is not None:
-            legal.append(portable_impl.variant)
-        rule = (
-            lookup_schedule_rule(
-                hardware,
-                ScheduleProblem("conv2d", m=m, n=cout, k=k_total, dtype=val.dtype),
-                allowed_variants=tuple(legal),
-            )
-            if hardware is not None and legal
-            else None
+        impl, rule = select_scheduled_implementation(
+            hardware, candidates, ScheduleProblem("conv2d", m=m, n=cout, k=k_total, dtype=val.dtype),
         )
-        if rule is not None and rule.variant in by_variant and rule.variant not in ("portable", "local"):
-            bm = rule.candidate.tile_m
-            bn = rule.candidate.tile_n
-            bk = 32 if (rule.candidate.tile_k >= 32 and cin % 32 == 0) else 16
-            work = -(-m // bm) * -(-cout // bn)
-            return propose_ragged(
-                node, context, "conv2d", work,
-                implementations=(by_variant[rule.variant],),
-                semantic_parameters={
-                    "conv_bm": bm, "conv_bn": bn, "conv_bk": bk,
-                    "conv_num_stages": rule.candidate.num_stages,
-                    "compute_num_warps": rule.candidate.num_warps,
-                },
-            )
+        if impl is not None and rule is not None and not is_portable_variant(impl.variant):
+            bound_impl, work, params = bind_conv2d_schedule(impl, rule, m, cout, cin)
+            return propose_ragged(node, context, "conv2d", work, implementations=(bound_impl,),
+                                  semantic_parameters=params)
+        portable_impl = next((c for c in candidates if is_portable_variant(c.variant)), None)
         if portable_impl is None:
             return None
         bm, bn = 32, min(64, _next_power_of_two(cout))
@@ -276,10 +254,13 @@ class FusedRegionCandidateProvider:
             return self._propose_rms_norm_region(node, context)
         if kind == "norm_rope":
             return self._propose_row_region(node, context, "norm_rope")
+        from flagmega.contracts.hardware_model import PolicyThresholds
+
+        thresholds = getattr(getattr(context.target, "hardware", None), "policy_thresholds", None) or PolicyThresholds()
         if kind == "swiglu":
-            return self._propose_tiled_region(node, context, "swiglu", 2048)
+            return self._propose_tiled_region(node, context, "swiglu", thresholds.swiglu_max_tile)
         if kind == "gated_residual_add":
-            return self._propose_tiled_region(node, context, "gated_residual_add", 1024)
+            return self._propose_tiled_region(node, context, "gated_residual_add", thresholds.gated_residual_max_tile)
         if kind == "gated_residual_norm":
             return self._propose_row_region(node, context, "gated_residual_norm", tuple_out=True)
         if kind == "paired_glu":
@@ -343,13 +324,13 @@ class FusedRegionCandidateProvider:
 
     def _propose_paired_glu(self, node: Node, context: TritonCandidateContext):
         from flagmega.codegen.triton.families.selection.core import propose_ragged
+        from flagmega.codegen.triton.families.selection.dispatch import (
+            bind_dp4a_schedule,
+            select_scheduled_implementation,
+        )
 
         hardware = getattr(context.target, "hardware", None)
-        if hardware is None or not hardware.supports("dp4a"):
-            return None
-        impls = context.implementations("quantized_matmul", node=node)
-        glu_impl = next((impl for impl in impls if "paired_glu" in impl.contract.get("fusion_kinds", ())), None)
-        if glu_impl is None:
+        if hardware is None:
             return None
         x_node, wg_node = context.module.node_map[node.inputs[0]], context.module.node_map[node.inputs[1]]
         lhs_shape = (
@@ -359,32 +340,26 @@ class FusedRegionCandidateProvider:
         tokens_dim, width_dim = out.shape
         k, width = lhs_shape[1].fixed_value, width_dim.fixed_value
         m_max = tokens_dim.fixed_value if tokens_dim.is_fixed else (tokens_dim.maximum or 1)
-        glu_rule = lookup_schedule_rule(
-            hardware,
-            ScheduleProblem(
-                "matmul", m=m_max, n=width, k=k, dtype=DType.BFLOAT16,
-                weight_encoding="iq4_xs", activation_encoding="q8_1", fusion_role="gate_up_glu",
-            ),
-            allowed_variants=(glu_impl.variant,),
+        weight_params = quantized_weight_parameters(wg_node)
+        act_enc = x_node.type.encoding.name if isinstance(x_node.type, QuantizedTensorType) else None
+        problem = ScheduleProblem(
+            "matmul", m=m_max, n=width, k=k, dtype=DType.BFLOAT16,
+            weight_encoding=weight_params["encoding"], activation_encoding=act_enc, fusion_role="gate_up_glu",
         )
-        if glu_rule is None or glu_rule.variant != glu_impl.variant:
+        impl, rule = select_scheduled_implementation(
+            hardware, context.implementations("quantized_matmul", node=node), problem,
+            predicate=lambda c: "paired_glu" in c.contract.get("fusion_kinds", ()),
+            allow_portable=False,
+        )
+        if impl is None or rule is None:
             return None
-        req_tile, num_warps = glu_rule.candidate.tile_n, glu_rule.candidate.num_warps
-        tile_n = next((t for t in (req_tile, 8, 4, 2, 1) if width % t == 0 and t <= req_tile and t >= num_warps), None)
-        if tile_n is None or tile_n % num_warps != 0:
+        bound = bind_dp4a_schedule(impl, rule, tokens_dim, width, k, weight_params, require_full_warps=True)
+        if bound is None:
             return None
-        params = {
-            **quantized_weight_parameters(wg_node),
-            "kernel_scheme": glu_impl.contract.get("kernel_scheme", "dp4a_q8_glu"),
-            "dp4a_tile_n": tile_n, "dp4a_num_warps": num_warps, "compute_num_warps": num_warps,
-            "simt_k128_order": bool(glu_rule.extra_param("simt_k128_order", k <= 6144)),
-            "task_mapping": TaskLaunchRecipe(tokens_dim * (width // tile_n), 1, "ordinary").to_data(),
-        }
-        if glu_rule.candidate.maxnreg is not None:
-            params["maxnreg"] = glu_rule.candidate.maxnreg
+        bound_impl, work, params = bound
+        params["task_mapping"] = TaskLaunchRecipe(work, 1, "ordinary").to_data()
         return propose_ragged(
-            node, context, "quantized_matmul", tokens_dim * (width // tile_n),
-            implementations=(glu_impl,), semantic_parameters=params,
+            node, context, "quantized_matmul", work, implementations=(bound_impl,), semantic_parameters=params,
         )
 
     def _propose_quantize_nvfp4(self, node: Node, context: TritonCandidateContext, hint: Mapping[str, object]):

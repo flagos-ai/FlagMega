@@ -40,7 +40,7 @@ def _estimate_memory_cycles(
              or params.get("dp4a_cache") or params.get("iq4_weight_cache") or params.get("state_load_modifier"))
     evict = (cache in (".cs", 1) or params.get("eviction_policy") == "evict_first"
              or params.get("iq4_schedule") == "pipelined_cs")
-    streaming = evict or cache == ".L2::256B"
+    streaming = bool(evict or params.get("streaming_load") or (isinstance(cache, str) and cache.startswith(".L2::")))
     l2_fraction = (0.85 if working_set <= topology.l2_cache_bytes / 2 and not evict
                    else 0.35 if topology.l2_cache_bytes / 2 < working_set <= topology.l2_cache_bytes else 0.0)
     if implementation.family.startswith("routed_bank") or params.get("iq4_schedule"):
@@ -95,6 +95,43 @@ def _estimate_memory_cycles(
     return mem, l2, streaming
 
 
+def _tensor_macs_per_sm_cycle(topology, capability, max_ctas, implementation, context) -> float:
+    mma_v3 = bool(getattr(capability, "supports_mma_v3", False))
+    target = getattr(context, "target", None)
+    hardware = getattr(target, "hardware", None)
+    if hardware is not None and (peak := hardware.peak_tflops_for("bfloat16")) > 0 and topology.clock_mhz > 0:
+        unit_count = hardware.compute.count or topology.sm_count
+        if unit_count > 0:
+            # 1 MAC = 2 FLOPs; TFLOPS / (SMs * MHz) * 1e6 = FLOPs/SM/cycle.
+            derived = (peak * 1e6) / (2.0 * unit_count * topology.clock_mhz)
+            if implementation.family == "block_fp8" and mma_v3:
+                derived *= 2.0
+            return derived
+    tensor_macs = 512 if max_ctas == 16 else 2048 if mma_v3 else 1024
+    if implementation.family == "block_fp8" and mma_v3:
+        tensor_macs *= 2
+    return float(tensor_macs)
+
+
+def _dequant_overhead(implementation, params, context) -> float:
+    if (explicit := params.get("dequant_overhead")) is not None:
+        return float(explicit)
+    encoding = implementation.contract.get("weight_encoding")
+    if encoding is None and isinstance(context, CostContext):
+        encoding = context.node.attrs.get("weight_encoding")
+    if not encoding:
+        return 0.0
+    if params.get("iq4_schedule") == "fp32_simt" or "v4" in implementation.variant:
+        return 1.5
+    from flagmega.ir.types.quantized_type import quant_encoding
+
+    try:
+        spec = quant_encoding(str(encoding).lower())
+        return 6.0 if spec.bits_per_weight < 8 else 2.0
+    except Exception:
+        return 6.0
+
+
 def _estimate_compute_cycles(
     topology,
     tc,
@@ -115,18 +152,14 @@ def _estimate_compute_cycles(
     throughput = simt
     dequant = quantize = 0
     if tc:
-        mma_v3 = bool(getattr(capability, "supports_mma_v3", False))
-        tensor_macs = 512 if max_ctas == 16 else 2048 if mma_v3 else 1024
-        if implementation.family == "block_fp8" and mma_v3:
-            tensor_macs *= 2
+        tensor_macs = _tensor_macs_per_sm_cycle(topology, capability, max_ctas, implementation, context)
         throughput = tensor_macs * min(1, work.rows / 16)
     elif dp4a:
         throughput *= 4
         if not params.get("prequantize_q8_1"):
             quantize = grid * work.reduction * 3 / (sm_count * simt)
-    elif implementation.contract.get("weight_encoding") or (isinstance(context, CostContext)
-            and context.node.attrs.get("weight_encoding") in ("IQ4_XS", "Q5_K", "Q6_K")):
-        dequant = 1.5 if params.get("iq4_schedule") == "fp32_simt" or "v4" in implementation.variant else 6
+    else:
+        dequant = _dequant_overhead(implementation, params, context)
     compute = work.macs * (1 + dequant) / (active * throughput * wave_efficiency) * spill + quantize
     return compute
 

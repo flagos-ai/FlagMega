@@ -179,15 +179,17 @@ def _rms_norm_call(raw) -> dict[str, object]:
         "logical_coordinates": logical_coordinates,
     }
     from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_partition
+    from flagmega.contracts.hardware_model import PolicyThresholds
 
+    defaults = PolicyThresholds()
     outer_capacity = prod(outer_shape, start=1)
     reduction_capacity = local_shape[-1] * lane_count
     row_tile = raw["parameters"].get("fixed_row_tile")
     base_block = int(raw["parameters"]["block_size"])
-    if reduction_capacity <= 8192:
+    if reduction_capacity <= defaults.norm_single_pass_max_elements:
         block_size = max(base_block, 1 << (reduction_capacity - 1).bit_length())
     elif row_tile is not None:
-        block_size = max(base_block, 1024)
+        block_size = max(base_block, defaults.norm_tiled_min_block)
     else:
         block_size = base_block
     row_partition = (
@@ -266,10 +268,14 @@ def l2_normalization_call(raw):
         raise CodegenError("L2Normalization result ABI disagrees with its reduction contract.")
     axes = tuple(normalize_axis(axis, len(source["abi"]["local_capacity_shape"])) for axis in attrs["axes"])
     base_tile = int(raw["parameters"]["elements_per_program"])
-    domain = local_reduction_domain(source["abi"], axes, base_tile,
-                                    dynamic_rows=raw.get("corex_dynamic", False))
+    domain = local_reduction_domain(
+        source["abi"], axes, base_tile,
+        dynamic_rows=bool(raw.get("dynamic_active_prefix") or raw.get("corex_dynamic", False)),
+    )
     capacity = int(domain["capacity"])
-    if capacity <= 8192:
+    from flagmega.contracts.hardware_model import PolicyThresholds
+
+    if capacity <= PolicyThresholds().norm_single_pass_max_elements:
         tile = max(base_tile, 1 << (max(capacity, 1) - 1).bit_length())
         domain = {**domain, "tile": tile}
     row_tile = raw["parameters"].get("fixed_row_tile")
@@ -352,14 +358,17 @@ def _layer_norm_call(raw) -> dict[str, object]:
         f"(({c}) < ({emit_active_extent(result_abi, ax)}))" for ax, c in enumerate(local_coordinates)
     ) or "True"
     domain = {"local_coordinates": local_coordinates, "logical_coordinates": logical_coordinates}
+    from flagmega.contracts.hardware_model import PolicyThresholds
+
+    defaults = PolicyThresholds()
     outer_capacity = prod(outer_shape, start=1)
     reduction_capacity = local_shape[-1] * lane_count
     row_tile = raw["parameters"].get("fixed_row_tile")
     base_block = int(raw["parameters"]["block_size"])
-    if reduction_capacity <= 8192:
+    if reduction_capacity <= defaults.norm_single_pass_max_elements:
         block_size = max(base_block, 1 << (reduction_capacity - 1).bit_length())
     elif row_tile is not None:
-        block_size = max(base_block, 1024)
+        block_size = max(base_block, defaults.norm_tiled_min_block)
     else:
         block_size = base_block
     row_partition = (

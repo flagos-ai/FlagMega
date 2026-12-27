@@ -106,12 +106,24 @@ class PolicyThresholds:
 
     multi_cta_min_bytes: int | None = None
     default_tensor_tile: int = 1024
+    wide_scalar_min_elements: int = 1024
+    wide_scalar_tile: int = 1024
+    verify_row_task_min_elements: int = 2048
+    verify_add_elements: int = 16384
+    verify_tile: int = 256
     row_tile_min_rows: int = 8
     row_tile_single_max_rows: int = 4096
     row_tile_target_tasks: int = 1024
+    norm_single_pass_max_elements: int = 8192
+    norm_tiled_min_block: int = 1024
+    rounded_gemv_wide_min_n: int = 4096
+    rounded_gemv_wide_max_k: int = 512
+    rounded_gemv_wide_tile: int = 64
+    rounded_gemv_default_tile: int = 4
+    swiglu_max_tile: int = 2048
+    gated_residual_max_tile: int = 1024
     scalar_vectorize_min_bytes: int | None = None
     repack_avoid_min_bytes: int | None = None
-    verify_row_task_min_elements: int = 2048
     ordinary_launch_amortization: float = 0.15
     ordinary_weight_stream_overhead: float = 0.22
     ordinary_wave_drain_factor: float = 0.8
@@ -120,12 +132,24 @@ class PolicyThresholds:
         for name in (
             "multi_cta_min_bytes",
             "default_tensor_tile",
+            "wide_scalar_min_elements",
+            "wide_scalar_tile",
+            "verify_row_task_min_elements",
+            "verify_add_elements",
+            "verify_tile",
             "row_tile_min_rows",
             "row_tile_single_max_rows",
             "row_tile_target_tasks",
+            "norm_single_pass_max_elements",
+            "norm_tiled_min_block",
+            "rounded_gemv_wide_min_n",
+            "rounded_gemv_wide_max_k",
+            "rounded_gemv_wide_tile",
+            "rounded_gemv_default_tile",
+            "swiglu_max_tile",
+            "gated_residual_max_tile",
             "scalar_vectorize_min_bytes",
             "repack_avoid_min_bytes",
-            "verify_row_task_min_elements",
         ):
             value = getattr(self, name)
             if value is not None:

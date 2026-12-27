@@ -63,7 +63,7 @@ def _cache_update_call(raw) -> dict[str, object]:
     token_row = {}
     width = shape[head_axis] * cache_head_dim
     identity = tuple(f"local_coord_{axis}" for axis in range(len(shape)))
-    if (raw.get("platform") == "ascend" and local and (not pair or shared_kv) and width <= 4096
+    if (raw.get("kv_cache_token_row_fastpath") and local and (not pair or shared_kv) and width <= 4096
             and tuple(slots_abi["logical_coordinate_expressions"]) == identity):
         coordinates = [""] * len(shape)
         coordinates[seq_axis] = "cache_token"
@@ -89,7 +89,7 @@ def _cache_update_call(raw) -> dict[str, object]:
     else:
         block_size = storage_rows
     cache_strides = tuple(int(v) for v in state[0]["abi"]["scalar_storage_strides"])
-    round_cache = (raw.get("platform") == "ascend" and slots_abi["scalar_dtype"] == "float32"
+    round_cache = (bool(raw.get("kv_cache_round_f32_slots")) and slots_abi["scalar_dtype"] == "float32"
                    and cache_dtype in ("bfloat16", "float16"))
     transactional = bool(raw["parameters"].get("transactional_verify"))
     parallel_rows = transactional and raw["parameters"].get("verify_parallel_rows", False)
@@ -139,7 +139,8 @@ def _cache_update_call(raw) -> dict[str, object]:
         "active": domain["active"],
         "writer_active": "True" if local else _chip_local_unique_writer_active(slots_abi),
         "metadata_writer_active": "True" if local else f"({_chip_local_owner_group(slots_abi, 1)[0]} == 0)",
-        "num_tokens": (_active_prefix_size(slots_abi, 1) if raw.get("corex_dynamic") and seq_axis == 0
+        "num_tokens": (_active_prefix_size(slots_abi, 1)
+                       if (raw.get("dynamic_active_prefix") or raw.get("corex_dynamic")) and seq_axis == 0
                        else shape[seq_axis]),
         "token_row": token_row,
         "logical_token": domain["logical_coordinates"][seq_axis],

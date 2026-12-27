@@ -51,8 +51,7 @@ def _target(*, source_index=1):
     implementation = _implementation(source_index=source_index)
     target.triton_implementation_model = TritonImplementationModel(
         (implementation, ),
-        {"qkv_parallel_linear": (implementation.id, )},
-        "test-workspace-machine/v1",
+        name="test-workspace-machine/v1",
     )
     return target
 
@@ -74,9 +73,8 @@ def test_implementation_snapshot_includes_typed_workspace_contract():
     second = dict(
         TritonImplementationModel(
             (modified, ),
-            {"qkv_parallel_linear": (modified.id, )},
-            "test-workspace-machine/v1",
+            name="test-workspace-machine/v1",
         ).snapshot())
 
-    assert first["schema"] == "flagmega.triton-implementation-model/v3"
+    assert first["schema"] == "flagmega.triton-implementation-model/v4"
     assert first["sha256"] != second["sha256"]

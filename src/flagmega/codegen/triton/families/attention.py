@@ -91,123 +91,78 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
 
 def _propose_sdpa(node, context):
     from flagmega.codegen.triton.families.selection.core import propose_ragged
+    from flagmega.codegen.triton.families.selection.dispatch import (
+        bind_flash_attention_schedule,
+        implementation_matches_hardware,
+        is_portable_variant,
+        select_scheduled_implementation,
+    )
     from flagmega.contracts.schedule_solver import ScheduleProblem
-    from flagmega.contracts.schedule_tuning import lookup_schedule_rule
-    from flagmega.ir.types.dim_expr import ceil_div
 
     query = tensor_of(context.module.node_map[node.inputs[0]].type)
     tokens_dim, heads_dim, head_dim_val = query.shape[0], query.shape[1], query.shape[2]
     m_max = tokens_dim.fixed_value if tokens_dim.is_fixed else (tokens_dim.maximum or 1)
     head_dim = head_dim_val.fixed_value
     candidates = context.implementations("sdpa", node=node)
-    by_variant = {impl.variant: impl for impl in candidates}
-    flash_impl = next(
-        (impl for impl in candidates if impl.contract.get("kernel_scheme") == "flash_attention"), None,
-    )
     hardware = getattr(context.target, "hardware", None)
-    legal: list[str] = []
-    if (
-        flash_impl is not None
-        and hardware is not None
-        and (
-            flash_impl.contract.get("requires_feature") is None
-            or hardware.supports(flash_impl.contract["requires_feature"])
-        )
-        and query.dtype == DType.BFLOAT16
-        and head_dim >= 32
-        and head_dim % 16 == 0
-    ):
-        legal.append(flash_impl.variant)
-    for impl in candidates:
-        if impl.variant in ("local", "portable"):
-            legal.append(impl.variant)
-    rule = (
-        lookup_schedule_rule(
-            hardware,
-            ScheduleProblem("attention", m=m_max, n=head_dim, k=head_dim, dtype=query.dtype),
-            allowed_variants=legal,
-        )
-        if hardware is not None and legal
-        else None
+    impl, rule = select_scheduled_implementation(
+        hardware,
+        candidates,
+        ScheduleProblem("attention", m=m_max, n=head_dim, k=head_dim, dtype=query.dtype),
+        predicate=lambda c: (
+            c.contract.get("kernel_scheme") == "flash_attention"
+            and implementation_matches_hardware(c, hardware, dtype=query.dtype, head_dim=head_dim)
+        ),
     )
-    if flash_impl is not None and rule is not None and rule.variant == flash_impl.variant:
-        bm = rule.candidate.tile_m
-        bn = rule.candidate.tile_n
-        tiles_d = -(-head_dim // 128) if head_dim > 256 else 1
-        work = ceil_div(tokens_dim, bm) * (heads_dim.fixed_value * tiles_d)
-        return propose_ragged(
-            node, context, "sdpa", work,
-            implementations=(by_variant[flash_impl.variant],),
-            semantic_parameters={
-                "flash_tile_m": bm,
-                "flash_tile_n": bn,
-                "compute_num_warps": rule.candidate.num_warps,
-                "flash_num_stages": 1 if head_dim > 256 else rule.candidate.num_stages,
-            },
+    if impl is not None and rule is not None and not is_portable_variant(impl.variant):
+        bound_impl, work, params = bind_flash_attention_schedule(
+            impl, rule, tokens_dim, heads_dim.fixed_value, head_dim,
         )
-    fallback = tuple(impl for impl in candidates if impl.variant in ("local", "portable")) or candidates
+        return propose_ragged(node, context, "sdpa", work, implementations=(bound_impl,), semantic_parameters=params)
+    fallback = tuple(impl for impl in candidates if is_portable_variant(impl.variant)) or candidates
     return propose_ragged(node, context, "sdpa", tokens_dim * heads_dim.fixed_value, implementations=fallback)
 
 
 def _propose_flash_paged_attention(node, context, query, seq_axis, head_axis):
     from flagmega.codegen.triton.families.selection.core import propose_ragged
+    from flagmega.codegen.triton.families.selection.dispatch import (
+        bind_flash_attention_schedule,
+        implementation_matches_hardware,
+        is_portable_variant,
+        select_scheduled_implementation,
+    )
     from flagmega.contracts.schedule_solver import ScheduleProblem
-    from flagmega.contracts.schedule_tuning import lookup_schedule_rule
-    from flagmega.ir.types.dim_expr import ceil_div
 
     hardware = getattr(context.target, "hardware", None)
-    if hardware is None:
-        return None
-    if len(node.inputs) > 3 or node.attrs.get("softmax_traversal") == "reverse":
-        return None
-    all_impls = context.implementations("ragged_paged_attention", node=node)
-    flash_impl = next(
-        (impl for impl in all_impls if impl.contract.get("kernel_scheme") == "flash_attention"), None,
-    )
-    if flash_impl is None:
-        return None
-    req = flash_impl.contract.get("requires_feature")
-    if req is not None and not hardware.supports(req):
+    if hardware is None or len(node.inputs) > 3 or node.attrs.get("softmax_traversal") == "reverse":
         return None
     state_type = context.module.node_map[node.inputs[1]].type
     if not is_ragged_paged_type(state_type):
         return None
     config = paged_attention_state_config_from_type(state_type)
+    if config.num_seqs.maximum != 1 or config.cache_dtype != DType.BFLOAT16:
+        return None
     tokens_dim = query.shape[seq_axis]
     m_max = tokens_dim.fixed_value if tokens_dim.is_fixed else (tokens_dim.maximum or 1)
-    dim_axis = node.attrs["layout"].index("dim")
-    head_dim = query.shape[dim_axis].fixed_value
-    if (
-        config.num_seqs.maximum != 1
-        or config.cache_dtype != DType.BFLOAT16
-        or head_dim not in (64, 128, 256)
-    ):
-        return None
-    legal = [
-        flash_impl.variant,
-        *(impl.variant for impl in all_impls if impl.variant in ("local", "portable")),
-    ]
-    rule = lookup_schedule_rule(
+    head_dim = query.shape[node.attrs["layout"].index("dim")].fixed_value
+    impl, rule = select_scheduled_implementation(
         hardware,
+        context.implementations("ragged_paged_attention", node=node),
         ScheduleProblem("attention", m=m_max, n=head_dim, k=head_dim, dtype=DType.BFLOAT16),
-        allowed_variants=legal,
+        predicate=lambda c: (
+            c.contract.get("kernel_scheme") == "flash_attention"
+            and implementation_matches_hardware(c, hardware, dtype=DType.BFLOAT16, head_dim=head_dim)
+        ),
     )
-    if rule is None or rule.variant != flash_impl.variant:
+    if impl is None or rule is None or is_portable_variant(impl.variant):
         return None
-    bm = rule.candidate.tile_m
-    bn = rule.candidate.tile_n
-    if config.block_size % bn != 0:
+    if config.block_size % rule.candidate.tile_n != 0:
         return None
-    work = ceil_div(tokens_dim, bm) * query.shape[head_axis].fixed_value
+    bound_impl, work, params = bind_flash_attention_schedule(
+        impl, rule, tokens_dim, query.shape[head_axis].fixed_value, head_dim,
+    )
     return propose_ragged(
-        node, context, "ragged_paged_attention", work,
-        implementations=(flash_impl,),
-        semantic_parameters={
-            "flash_tile_m": bm,
-            "flash_tile_n": bn,
-            "compute_num_warps": rule.candidate.num_warps,
-            "flash_num_stages": rule.candidate.num_stages,
-        },
+        node, context, "ragged_paged_attention", work, implementations=(bound_impl,), semantic_parameters=params,
     )
 
 

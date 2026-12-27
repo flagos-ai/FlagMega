@@ -172,7 +172,7 @@ def test_op_categorized_directory_taxonomy():
     triton_categories = OP_CATEGORY_SET | {"platforms"}
     categorized(f"{triton}/families/bindings", {"__init__.py", "common.py"}, allowed_dirs=triton_categories)
     categorized(
-        f"{triton}/families/selection", {"__init__.py", "core.py", "loader.py", "workspaces.py"},
+        f"{triton}/families/selection", {"__init__.py", "core.py", "dispatch.py", "loader.py", "workspaces.py"},
         allowed_dirs=triton_categories,
     )
     categorized(f"{triton}/families/microkernel", {"__init__.py", "core.py", "materialization.py", "selection.py"},

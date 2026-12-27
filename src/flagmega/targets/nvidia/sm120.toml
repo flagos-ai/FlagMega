@@ -73,6 +73,7 @@ requires = ["ptx"]
 standalone_tasks = true
 weight_encoding = "iq4_xs"
 kernel_scheme = "dp4a"
+contract = { k_alignment = 256, tile_n_ladder = [8, 4, 2, 1], supported_dtypes = ["bfloat16", "float16", "float32"], allowed_activation_modes = ["none", "ggml_q8_1", "q8_1_rne"] }
 
 [[implementations]]
 family = "quantized_matmul"
@@ -83,6 +84,7 @@ standalone_tasks = true
 weight_encoding = "iq4_xs"
 activation_encoding = "q8_1"
 kernel_scheme = "dp4a_q8"
+contract = { tile_n_ladder = [8, 4, 2, 1] }
 
 [[implementations]]
 family = "quantized_matmul"
@@ -95,6 +97,7 @@ activation_encoding = "q8_1"
 fusion_role = "gate_up_glu"
 fusion_kinds = ["paired_glu"]
 kernel_scheme = "dp4a_q8_glu"
+contract = { tile_n_ladder = [8, 4, 2, 1] }
 
 [[implementations]]
 family = "quantize_q8_1"
@@ -131,6 +134,7 @@ requires = ["ptx", "wmma"]
 standalone_tasks = true
 weight_encoding = "nvfp4"
 kernel_scheme = "nvfp4_mma"
+contract = { k_alignment = 64, scale_block = [1, 16], allowed_dequant_dtypes = ["bfloat16"] }
 
 [[implementations]]
 family = "quantized_matmul"
@@ -159,6 +163,7 @@ requires = ["ptx"]
 standalone_tasks = true
 weight_encoding = "nvfp4"
 kernel_scheme = "nvfp4_gemv"
+contract = { k_alignment = 16, scale_block = [1, 16], allowed_dequant_dtypes = ["bfloat16"], max_tile_k = 256 }
 
 [[implementations]]
 family = "ragged_paged_attention"
@@ -167,6 +172,7 @@ requires_feature = "bf16_mma"
 requires = ["wmma"]
 standalone_tasks = true
 kernel_scheme = "flash_attention"
+contract = { supported_head_dims = [64, 128, 256], supported_dtypes = ["bfloat16"] }
 
 [[implementations]]
 family = "sdpa"
@@ -175,6 +181,7 @@ requires_feature = "bf16_mma"
 requires = ["wmma"]
 standalone_tasks = true
 kernel_scheme = "flash_attention"
+contract = { min_head_dim = 32, head_dim_alignment = 16, max_single_pass_head_dim = 256, split_head_dim_tile = 128, supported_dtypes = ["bfloat16"] }
 
 [[implementations]]
 family = "conv2d"
@@ -183,6 +190,7 @@ requires_feature = "bf16_mma"
 requires = ["wmma"]
 standalone_tasks = true
 kernel_scheme = "implicit_gemm"
+contract = { supported_dtypes = ["bfloat16"] }
 
 [[schedule_rules]]
 op_kind = "matmul"

@@ -42,7 +42,7 @@ _LEVELS = {
 }
 _CATEGORY_ROOTS = {
     f"{_TRITON}/families/bindings": {"__init__.py", "common.py"},
-    f"{_TRITON}/families/selection": {"__init__.py", "core.py", "loader.py", "workspaces.py"},
+    f"{_TRITON}/families/selection": {"__init__.py", "core.py", "dispatch.py", "loader.py", "workspaces.py"},
     f"{_TRITON}/families/microkernel": {"__init__.py", "core.py", "materialization.py", "selection.py"},
     "ir/ops/nn": {"__init__.py"},
     "passes/graph": {"__init__.py"},
