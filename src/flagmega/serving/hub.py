@@ -132,6 +132,7 @@ class DownloadedArtifact:
     source_ref: ParsedModelRef
     manifest: Mapping[str, Any]
     arm_pin: str | None = None
+    cix_digest: str | None = None
 
 
 def _default_hub() -> str:
@@ -759,6 +760,17 @@ def verify_artifact_directory(
             )
     if is_hexagon_ggml_manifest(manifest):
         return verify_hexagon_ggml_artifact(artifact_dir, verify_payloads=strict_full_verify)
+    from flagmega.serving.cix_image import has_cix_image, verify_cix_image
+
+    if has_cix_image(artifact_dir):
+        if expected_profile is not None and (
+            expected_profile.hardware != "armv9-cix-p1"
+            or expected_profile.device != "cpu"
+            or (expected_profile.target and expected_profile.target not in {"cpu", "cpu-aarch64"})
+        ):
+            raise ArtifactError("CIX artifact requires armv9-cix-p1 with device cpu.")
+        verify_cix_image(artifact_dir)
+        return dict(manifest)
     if strict_full_verify:
         verified_manifest, _ = load_artifact(artifact_dir)
         return dict(verified_manifest)
@@ -899,6 +911,25 @@ def _resolve_remote_tokenizer(
     return None
 
 
+def _verify_cix_variant(chosen: ArtifactVariant, root: Path) -> str | None:
+    from flagmega.serving.cix_image import TRUSTED_PIN, has_cix_image
+
+    expects_cix = (
+        chosen.backend == "cpp"
+        and chosen.hardware == ("armv9-cix-p1",)
+        and chosen.quantization == "q4_0"
+        and chosen.target == "cpu-aarch64"
+    )
+    has_cix = has_cix_image(root)
+    if expects_cix and not has_cix:
+        raise ArtifactError("CIX cpp variant requires cix-p1.json in artifact payload.")
+    if not has_cix:
+        return None
+    if not expects_cix:
+        raise ArtifactError("CIX variant selection does not match artifact payload.")
+    return TRUSTED_PIN
+
+
 def _verify_arm_variant(chosen: ArtifactVariant, profile: HardwareProfile, root: Path) -> str | None:
     from flagmega.serving.arm_ggml import ARM_GGML_BACKEND, ARM_GGML_HARDWARE, has_arm_ggml, verify_configured_arm_ggml
 
@@ -1002,6 +1033,7 @@ def download_hub_artifact(
     if progress is not None:
         progress("verifying artifact", None, None, None)
     arm_pin = _verify_arm_variant(chosen, profile, artifact_dest)
+    cix_digest = _verify_cix_variant(chosen, artifact_dest)
     manifest = verify_artifact_directory(
         artifact_dest, expected_profile=profile, strict_full_verify=strict_full_verify,
     )
@@ -1010,7 +1042,9 @@ def download_hub_artifact(
         record_download(ref.repo_id, revision=index_revision)
     if progress is not None:
         progress("success", None, None, None)
-    return DownloadedArtifact(artifact_dest, tok_dir, chosen, ref, manifest, arm_pin=arm_pin)
+    return DownloadedArtifact(
+        artifact_dest, tok_dir, chosen, ref, manifest, arm_pin=arm_pin, cix_digest=cix_digest,
+    )
 
 
 __all__ = [

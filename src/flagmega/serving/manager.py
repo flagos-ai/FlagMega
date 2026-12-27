@@ -253,6 +253,7 @@ class CompletionOutput:
 
 def _default_backend_loader(record: InstalledModel, config: ServeConfig) -> Any:
     from flagmega.serving.arm_ggml import ARM_GGML_BACKEND, ARM_GGML_HARDWARE, has_arm_ggml
+    from flagmega.serving.cix_image import TRUSTED_PIN, has_cix_image, verify_cix_image
 
     if (
         record.backend == ARM_GGML_BACKEND
@@ -263,6 +264,17 @@ def _default_backend_loader(record: InstalledModel, config: ServeConfig) -> Any:
         if config.hardware.hardware != ARM_GGML_HARDWARE or (config.device or config.hardware.device) != "cpu":
             raise ArtifactError(f"ARM ggml bundle requires {ARM_GGML_HARDWARE} with device cpu.")
         return ArmGgmlSession(record.artifact_dir, ctx_size=config.ctx_size)
+    if has_cix_image(record.artifact_dir) or record.digest == f"sha256:{TRUSTED_PIN}":
+        from flagmega.serving.cix_backend import CixBackend
+
+        if (
+            config.hardware.hardware != "armv9-cix-p1"
+            or (config.device or config.hardware.device) != "cpu"
+            or (config.hardware.target and config.hardware.target not in {"cpu", "cpu-aarch64"})
+        ):
+            raise ArtifactError("CIX artifact requires armv9-cix-p1 with device cpu.")
+        verify_cix_image(record.artifact_dir)
+        return CixBackend(record.artifact_dir)
     if record.backend == HEXAGON_GGML_BACKEND:
         return HexagonGgmlServerSession.load(
             record.artifact_dir,
