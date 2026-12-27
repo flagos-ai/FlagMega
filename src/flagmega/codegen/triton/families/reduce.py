@@ -50,10 +50,6 @@ class ReductionCandidateProvider:
         if (getattr(context.target, "codegen_platform", None) == "amd"
                 and family == "reduce_sum" and mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC):
             # A dynamic reduction walks its output rows as independent tiles; a warp reduces a row.
-            from math import prod
-
-            from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
-            from flagmega.ir.types.distributed_inference import tensor_of
             out_tensor = tensor_of(node.type)
             in_tensor = tensor_of(context.module.node_map[node.inputs[0]].type)
             if all(dim.is_fixed for dim in out_tensor.shape) and all(dim.is_fixed for dim in in_tensor.shape):
@@ -66,10 +62,19 @@ class ReductionCandidateProvider:
                     "task_mapping": TaskLaunchRecipe(rows, 8 if extent >= 256 else 256, "ordinary").to_data(),
                 }
         semantic = amd_semantic or (verify_row_task_mapping(node, context) if family == "reduce_sum" else {})
+        if not semantic and family == "reduce_sum" and node.attrs.get("axes"):
+            from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_tile, uses_fixed_tensor_tiles
+
+            if uses_fixed_tensor_tiles(node, context):
+                out_tensor = tensor_of(node.type)
+                if getattr(out_tensor.dtype, "lane_count", 1) == 1 and all(dim.is_fixed for dim in out_tensor.shape):
+                    row_tile = fixed_row_tile(prod(dim.fixed_value for dim in out_tensor.shape))
+                    if row_tile is not None:
+                        semantic = {"fixed_row_tile": row_tile}
         candidates = tuple(
             context.configure_implementation(implementation, semantic_parameters=semantic)
             for implementation in context.implementations(family, indexing="local")
-            if not amd_semantic or implementation.variant == "local")
+            if not (amd_semantic or "fixed_row_tile" in semantic) or implementation.variant == "local")
         if not candidates:
             return None
         return TritonCandidateProposal(
@@ -158,7 +163,10 @@ def reduce_sum_call(raw):
         raise CodegenError("ReduceSum result ABI disagrees with its local/partial reduction contract.")
     rank = len(source["abi"]["local_capacity_shape"])
     axes = tuple(normalize_axis(axis, rank) for axis in attrs["axes"])
+    row_tile = raw["parameters"].get("fixed_row_tile")
     maximum_tile = int(raw["parameters"]["elements_per_program"])
+    if row_tile is not None and axes:
+        maximum_tile = max(maximum_tile, 1024)
     tiled = {}
     if "corex_hc_tiles" in raw["parameters"] or (
         raw["variant"] == "local" and "task_mapping" in raw["parameters"]
@@ -236,6 +244,10 @@ def reduce_sum_call(raw):
         program = {"fusion_pre_lines": pre, "fusion_pre_value": value,
                    "fusion_identity_lines": identity, "fusion_identity_value": identity_value,
                    "fusion_post_lines": post, "fusion_post_value": post_value}
+    if row_tile is not None and axes and domain["rows"] > row_tile:
+        from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_partition
+
+        tiled = {**tiled, "task_partition": fixed_row_partition(domain["rows"], row_tile)}
     return {
         **program,
         **domain,

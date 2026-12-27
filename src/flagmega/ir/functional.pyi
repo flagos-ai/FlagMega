@@ -338,6 +338,16 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def rope(
+        value: Node,
+        table: Node,
+        *,
+        interleaved: Any = ...,
+        round_products: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def rotary_cache_table(
         *,
         positions: Any,

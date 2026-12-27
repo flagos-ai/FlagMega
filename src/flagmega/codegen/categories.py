@@ -62,6 +62,7 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "iq4_streaming_interleaved": "quantized",
     "iq4_streaming_projection": "quantized",
     "matmul_glu": "quantized",
+    "quantize_nvfp4": "quantized",
     "partitioned_block_scaled_linear": "quantized",
     "swiglu_block_scaled_matmul": "quantized",
 
@@ -86,6 +87,7 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "dual_rms_norm_q8": "norm",
     "gather_reduce_add_norm_stats": "norm",
     "l2_normalization": "norm",
+    "layer_norm": "norm",
     "norm_apply_q8": "norm",
     "rms_norm": "norm",
 

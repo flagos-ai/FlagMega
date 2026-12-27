@@ -20,7 +20,7 @@ def _iq4_activation_half(packed, group, half):
     return tl.inline_asm_elementwise(
         "ld.shared.v4.u32 {$0, $1, $2, $3}, [$4];", "=r,=r,=r,=r,l",
         [packed + group * 8 + half * 4],
-        dtype=(tl.uint32, tl.uint32, tl.uint32, tl.uint32), is_pure=True, pack=1,
+        dtype=(tl.uint32, tl.uint32, tl.uint32, tl.uint32), is_pure=False, pack=1,
     )
 
 @triton.jit

@@ -48,7 +48,10 @@ def _execution_policy(module, node, default):
         or parameters.get('persistent_grid', False)
     )
     phased_qsa = dispatch is not None and dispatch.facts.get('phased_qsa') is True
-    default_warps = parameters.get('compute_num_warps') if standalone_geometry or phased_qsa else None
+    dynamic_warps = mesh.kind is ExecutionMeshKind.DYNAMIC and 'compute_num_warps' in parameters
+    default_warps = (
+        parameters.get('compute_num_warps') if (standalone_geometry or phased_qsa or dynamic_warps) else None
+    )
     if parameters.get("variant") in (
         "sm120_prefill", "sm120_chunked_wy", "sm120_token_scan", "sm120_paged_flash", "sm120_hc8_up_collapse",
     ):

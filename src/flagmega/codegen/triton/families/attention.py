@@ -36,7 +36,7 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
     """
 
     op_names = frozenset({
-        'nn.rotary_embedding', 'nn.paged_attention', 'nn.scaled_dot_product_attention',
+        'nn.rotary_embedding', 'nn.rope', 'nn.paged_attention', 'nn.scaled_dot_product_attention',
         'nn.update_paged_attention_kv_cache',
     })
 
@@ -55,6 +55,11 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
             source = context.module.node_map[node.inputs[1]].type
             if not isinstance(source, RefType):
                 return propose_ragged(node, context, "rotary_positions", tensor_of(source).shape[0])
+        if node.op == "nn.rope":
+            if context is None:
+                return None
+            value = tensor_of(context.module.node_map[node.inputs[0]].type)
+            return propose_ragged(node, context, "rope", value.shape[0])
         if node.op == "nn.scaled_dot_product_attention":
             if context is None:
                 return None
@@ -98,26 +103,39 @@ def _propose_sdpa(node, context):
     candidates = context.implementations("sdpa", node=node)
     by_variant = {impl.variant: impl for impl in candidates}
     hardware = getattr(context.target, "hardware", None)
+    legal: list[str] = []
     if (
         "sm120_flash" in by_variant
         and hardware is not None
         and hardware.supports("bf16_mma")
         and query.dtype == DType.BFLOAT16
-        and m_max >= 16
         and head_dim in (64, 128, 256)
     ):
-        rule = lookup_schedule_rule(
+        legal.append("sm120_flash")
+    if "local" in by_variant:
+        legal.append("local")
+    rule = (
+        lookup_schedule_rule(
             hardware,
-            ScheduleProblem("attention", m=m_max, n=head_dim, k=head_dim, dtype=DType.BFLOAT16),
-            variant="sm120_flash",
+            ScheduleProblem("attention", m=m_max, n=head_dim, k=head_dim, dtype=query.dtype),
+            allowed_variants=legal,
         )
-        bm = rule.candidate.tile_m if rule is not None else 32
-        bn = rule.candidate.tile_n if rule is not None else 64
+        if hardware is not None and legal
+        else None
+    )
+    if rule is not None and rule.variant == "sm120_flash":
+        bm = rule.candidate.tile_m
+        bn = rule.candidate.tile_n
         work = ceil_div(tokens_dim, bm) * heads_dim.fixed_value
         return propose_ragged(
             node, context, "sdpa", work,
             implementations=(by_variant["sm120_flash"],),
-            semantic_parameters={"flash_tile_m": bm, "flash_tile_n": bn},
+            semantic_parameters={
+                "flash_tile_m": bm,
+                "flash_tile_n": bn,
+                "compute_num_warps": rule.candidate.num_warps,
+                "flash_num_stages": rule.candidate.num_stages,
+            },
         )
     local = tuple(impl for impl in candidates if impl.variant == "local") or candidates
     return propose_ragged(node, context, "sdpa", tokens_dim * heads_dim.fixed_value, implementations=local)
@@ -147,25 +165,33 @@ def _propose_flash_paged_attention(node, context, query, seq_axis, head_axis):
     dim_axis = node.attrs["layout"].index("dim")
     head_dim = query.shape[dim_axis].fixed_value
     if (
-        m_max < 16
-        or config.num_seqs.maximum != 1
+        config.num_seqs.maximum != 1
         or config.cache_dtype != DType.BFLOAT16
         or head_dim not in (64, 128, 256)
     ):
         return None
+    legal = ["sm120_flash", *(["local"] if "local" in candidates else [])]
     rule = lookup_schedule_rule(
         hardware,
         ScheduleProblem("attention", m=m_max, n=head_dim, k=head_dim, dtype=DType.BFLOAT16),
-        variant="sm120_flash",
+        allowed_variants=legal,
     )
-    bm = rule.candidate.tile_m if rule is not None else 64
-    bn = rule.candidate.tile_n if rule is not None else 64
+    if rule is None or rule.variant != "sm120_flash":
+        return None
+    bm = rule.candidate.tile_m
+    bn = rule.candidate.tile_n
     if config.block_size % bn != 0:
         return None
     work = ceil_div(tokens_dim, bm) * query.shape[head_axis].fixed_value
     return propose_ragged(
         node, context, "ragged_paged_attention", work,
-        implementations=(flash_impl,), semantic_parameters={"flash_tile_m": bm, "flash_tile_n": bn},
+        implementations=(flash_impl,),
+        semantic_parameters={
+            "flash_tile_m": bm,
+            "flash_tile_n": bn,
+            "compute_num_warps": rule.candidate.num_warps,
+            "flash_num_stages": rule.candidate.num_stages,
+        },
     )
 
 
@@ -364,6 +390,14 @@ def portable_attention_implementations() -> tuple[TritonImplementation, ...]:
     portable = {"portable_triton": True}
     return (
         TritonImplementation(
+            "tir.rope.local",
+            "rope",
+            "local",
+            {},
+            contract={"standalone_tasks": True},
+            facts=portable,
+        ),
+        TritonImplementation(
             "tir.rotary_embedding.decode",
             "rotary_embedding",
             "decode",
@@ -387,6 +421,7 @@ def portable_attention_preferences() -> Mapping[str, tuple[str, ...]]:
     """Return deterministic fallbacks for the portable attention families."""
 
     return {
+        "rope": ("tir.rope.local",),
         "rotary_embedding": ("tir.rotary_embedding.decode",),
         "update_paged_attention_kv_cache": (
             "tir.update_paged_attention_kv_cache.decode",

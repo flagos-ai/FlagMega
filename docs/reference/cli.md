@@ -340,7 +340,7 @@ Run from a FlagMega source checkout on CPU (stdlib only). Add `--json` after any
 | `query artifact DIR [--kernel NAME] [--section summary\|source\|ir] [--max-lines N]` | Inspect executable artifacts or `published.json` bundles; `source`/`ir` require `--kernel` (`--max-lines` defaults to 200; 0 = unlimited). |
 | `query kernel NAME [--artifact DIR]` | Trace a kernel/hotspot/op to compiler definitions, passes, policies, codegen, templates, tests, and benchmarks. |
 | `query target [NAME]` | List built-in targets or inspect one target's hardware TOML profile (`compute`, `calibration`, `schedule_rules`), policies, catalogs, passes, HAL, kernels/assets, and tests. |
-| `query schedule [--target TARGET] [--variant VARIANT] [--op-kind OP] [--weight-encoding ENC]` | Inspect bundled target TOML hardware limits, calibration, and `[[schedule_rules]]` (plus `FLAGMEGA_SCHEDULE_TUNING_FILE` external overrides). |
+| `query schedule [--target TARGET] [--variant VARIANT] [--op-kind OP] [--weight-encoding ENC] [--dtype DT] [--m M] [--n N] [--k K] [--allowed-variants V1,V2]` | Inspect bundled target TOML hardware limits, calibration, and `[[schedule_rules]]` (plus `FLAGMEGA_SCHEDULE_TUNING_FILE` external overrides), or resolve the winning variant + tile rule for a concrete shape. |
 | `query fusion [--target TARGET] [--pattern PATTERN] [--action ACTION]` | Inspect bundled target TOML `[fusion]` policies, `disabled_graph_rewrites`, and `[[fusion_rules]]` (plus `FLAGMEGA_FUSION_TUNING_FILE` external overrides). |
 | `query stage [NAME]` | Ordered pipeline stages, or details for one stage/alias (states, dialects, selections, pass refs). |
 | `query ext [PROTOCOL]` | Extension protocols, signatures, concrete/structural implementations, and built-in registrations. |
@@ -355,7 +355,7 @@ Run from a FlagMega source checkout on CPU (stdlib only). Add `--json` after any
 ```sh
 flagmega query op nn.rms_norm --json
 flagmega query target nvidia-sm120 --json
-flagmega query schedule --target nvidia-sm120 --variant nvfp4_gemv --json
+flagmega query schedule --target nvidia-sm120 --op-kind matmul --weight-encoding nvfp4 --m 64 --n 4096 --k 4096 --allowed-variants sm120_nvfp4_mma,sm120_nvfp4_gemv,local --json
 flagmega query fusion --target amd-gfx1151 --json
 flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
 flagmega query deps targets.nvidia.sm120 --json

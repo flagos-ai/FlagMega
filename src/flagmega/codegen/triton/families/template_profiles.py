@@ -5,9 +5,13 @@
 from flagmega.codegen.triton.synthesizer import TemplateRecipe
 
 _ROTARY = "kernels/attention/rotary_embedding/decode.py.jinja"
+_SM120_NVFP4 = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_mma.py.jinja"
 
 _SHARED_TEMPLATES = {
     ("gather_rows", "local", None, None): "kernels/tensor/gather/local.py.jinja",
+    ("layer_norm", "local", None, None): "kernels/norm/rms_norm/local.py.jinja",
+    ("quantized_matmul", "sm120_nvfp4_mma_w4a4", "nvidia", "sm120"): _SM120_NVFP4,
+    ("quantize_nvfp4", "sm120_dynamic", "nvidia", "sm120"): _SM120_NVFP4,
     ("sparse_index_select", "local", None, None): "families/templates/sparse_attention.py.jinja",
     **{(family, "local", None, None): "families/templates/moe.py.jinja"
        for family in ("grouped_matmul", "moe_route", "moe_combine")},
@@ -42,6 +46,9 @@ def template_recipes() -> dict[str, TemplateRecipe]:
         **{f"{bi_v150}/{variant}.py.jinja": TemplateRecipe(
             f"{bi_v150}/sme_gemv.py.jinja", {"gemv_family_variant": variant},
         ) for variant in ("packed_k_major_gemv", "split_k_n_packed_k_major_gemv")},
+        "kernels/attention/rope/local.py.jinja": TemplateRecipe(
+            "kernels/attention/rotary_positions/local.py.jinja", {},
+        ),
         "kernels/sampling/greedy_sample/platforms/nvidia/sm120/two_pass.py.jinja": TemplateRecipe(
             "kernels/sampling/greedy_sample/distributed_argmax.py.jinja", {"sampling_two_pass": True},
         ),

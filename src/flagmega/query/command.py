@@ -55,6 +55,14 @@ def add_query_subparser(subparsers) -> None:
     schedule.add_argument("--variant", help="Filter by rule variant (exact or substring)")
     schedule.add_argument("--op-kind", help="Filter by schedule problem op_kind (e.g. matmul, grouped_matmul)")
     schedule.add_argument("--weight-encoding", help="Filter by quantization encoding (e.g. q6_k, nvfp4, q4_0, q8_0)")
+    schedule.add_argument("--dtype", help="Resolve a shape with this element dtype (e.g. bfloat16)")
+    schedule.add_argument("--m", type=int, help="Resolve a shape with this M dimension")
+    schedule.add_argument("--n", type=int, help="Resolve a shape with this N dimension")
+    schedule.add_argument("--k", type=int, help="Resolve a shape with this K dimension")
+    schedule.add_argument(
+        "--allowed-variants",
+        help="Comma-separated legal variants for TOML variant+tile resolution",
+    )
     fusion = queries.add_parser(
         "fusion", help="Inspect target TOML [fusion] policies, disabled rewrites, and [[fusion_rules]]"
     )
@@ -75,12 +83,22 @@ def _result(args: argparse.Namespace) -> dict:
         return query_artifact(args.artifact_dir, kernel=args.kernel, section=args.section, max_lines=args.max_lines)
     root = find_repo_root()
     if command == "schedule":
+        allowed = (
+            tuple(item.strip() for item in args.allowed_variants.split(",") if item.strip())
+            if args.allowed_variants
+            else None
+        )
         return domain.query_schedule(
             root,
             target=args.target,
             variant=args.variant,
             op_kind=args.op_kind,
             weight_encoding=args.weight_encoding,
+            dtype=args.dtype,
+            m=args.m,
+            n=args.n,
+            k=args.k,
+            allowed_variants=allowed,
         )
     if command == "fusion":
         return domain.query_fusion(root, target=args.target, pattern=args.pattern, action=args.action)

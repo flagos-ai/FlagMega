@@ -45,7 +45,13 @@ _TASK_LAUNCH_PLANNERS = {
         _plan_sm120_projection,
     ),
     "fixed_tensor": (
-        lambda self, request: self.family in {"elementwise", "slice"} and "fixed_tensor_tile" in request.params,
+        lambda self, request: (
+            (
+                self.family in {"elementwise", "slice", "broadcast_to", "concat"}
+                and "fixed_tensor_tile" in request.params
+            )
+            or (self.family in {"rms_norm", "layer_norm", "reduce_sum"} and "fixed_row_tile" in request.params)
+        ),
         _plan_fixed_tensor,
     ),
     "amd_split_wmma": (

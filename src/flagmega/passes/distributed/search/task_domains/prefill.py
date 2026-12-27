@@ -30,6 +30,8 @@ def _ragged_task_domain(node, module):
         return True
     if node.op == "nn.paged_attention":
         return direct_paged_attention_supported(node, module)
+    if node.op in {"nn.scaled_dot_product_attention", "nn.rope"}:
+        return True
     if node.op in {"nn.update_paged_attention_kv_cache",
                    "nn.update_paged_attention_kv_cache_pair"}:
         return is_ragged_paged_type(module.node_map[node.inputs[1]].type)

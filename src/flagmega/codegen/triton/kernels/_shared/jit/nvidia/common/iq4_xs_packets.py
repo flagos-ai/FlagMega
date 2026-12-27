@@ -126,7 +126,8 @@ def _iq4_quantize_word(source, group, lane, K: tl.constexpr, WIDE_SOURCE: tl.con
 
 @triton.jit
 def _iq4_quantize(source, packed, scales, first, GROUPS: tl.constexpr, WARPS: tl.constexpr,
-                  K: tl.constexpr, WIDE_SOURCE: tl.constexpr, EXACT_DIV: tl.constexpr = True):
+                  K: tl.constexpr, WIDE_SOURCE: tl.constexpr, EXACT_DIV: tl.constexpr = True,
+                  LOCAL_STORE: tl.constexpr = False):
     layout: tl.constexpr = tle.gpu.BlockEncoding([1, 1], [4, 8], [WARPS, 1], [1, 0])
     slots: tl.constexpr = max(GROUPS, 4 * WARPS)
     group_local = tle.gpu.set_layout(tl.arange(0, slots), tle.gpu.SlicedEncoding(1, layout))[:, None]
@@ -135,13 +136,14 @@ def _iq4_quantize(source, packed, scales, first, GROUPS: tl.constexpr, WARPS: tl
     lane = tle.gpu.set_layout(tl.arange(0, 8), tle.gpu.SlicedEncoding(0, layout))[None, :]
     word, scale, slot = _iq4_quantize_word(source, group, lane, K, WIDE_SOURCE, valid, EXACT_DIV)
     other = _iq4_xor(word, 1)
+    store_group = group_local if LOCAL_STORE else group
     tl.inline_asm_elementwise(
         """{ .reg .pred p; setp.ne.u32 p, $4, 0;
         @p st.shared.v2.u32 [$1], {$2, $3}; mov.u32 $0, 0; }""",
-        "=r,l,r,r,r", [packed + group * 8 + slot, word, other, (valid & ((lane & 1) == 0)).to(tl.int32)],
+        "=r,l,r,r,r", [packed + store_group * 8 + slot, word, other, (valid & ((lane & 1) == 0)).to(tl.int32)],
         dtype=tl.int32, is_pure=False, pack=1,
     )
-    tl.store(scales + group + lane * 0, scale, valid & (lane == 0))
+    tl.store(scales + store_group + lane * 0, scale, valid & (lane == 0))
 
 @triton.jit
 def _iq4_load_pair(weight, offset, active, ALIGNMENT: tl.constexpr):

@@ -54,23 +54,7 @@ def sequence_attention(query, key, value, *prefix, causal=False, name=None):
 
 
 def apply_rotary(value, table, *, interleaved, round_products=False):
-    rows, heads, width = _extent(value)
-    half = width // 2
-    dtype = value.type.dtype
-    if interleaved:
-        pairs = F.tensors.reshape(value, (rows, heads, half, 2))
-        a, b = (F.tensors.reshape(_slice(pairs, index, index + 1), (rows, heads, half)) for index in range(2))
-    else:
-        a, b = _matrix_chunks(value, 2)
-    work_dtype = dtype if round_products else table.type.dtype
-    a, b = (F.tensors.cast(part, work_dtype) for part in (a, b))
-    cosine, sine = (_broadcast(F.tensors.cast(_slice(table, index, index + 1, 1), work_dtype), a)
-                    for index in range(2))
-    real = F.math.add(F.math.mul(a, cosine), F.math.scale(F.math.mul(b, sine), scale=-1.0))
-    imag = F.math.add(F.math.mul(b, cosine), F.math.mul(a, sine))
-    if interleaved:
-        real, imag = (F.tensors.reshape(part, (rows, heads, half, 1)) for part in (real, imag))
-    return F.tensors.cast(F.tensors.reshape(F.tensors.concat(real, imag, axis=-1), (rows, heads, width)), dtype)
+    return F.nn.rope(value, table, interleaved=interleaved, round_products=round_products)
 
 
 def tanh(value):
@@ -272,13 +256,14 @@ class _DiT(_Component):
         g1, g2 = (tanh(g) for g in (g1, g2))
 
         def modulate(value, scale):
-            wide = F.tensors.cast(value, "float32")
-            mean = F.math.scale(F.math.reduce_sum(wide, axes=(-1,), keep_dims=True), scale=-1.0 / self.width)
-            centered = F.math.add(wide, _broadcast(mean, wide))
-            normalized = F.nn.rms_norm(centered, _splat((self.width,), 1.0, "float32"),
-                                       epsilon=self.epsilon, weight_bias=0.0)
-            normalized = F.tensors.cast(normalized, value.type.dtype)
-            return F.math.mul(normalized, _broadcast(scale, normalized))
+            return F.nn.layer_norm(
+                value,
+                F.tensors.reshape(scale, (self.width,)),
+                _splat((self.width,), 0.0, value.type.dtype.value),
+                axis=-1,
+                epsilon=self.epsilon,
+                round_before_scale=True,
+            )
 
         keys, values = [], []
         for layer in range(self.layers):

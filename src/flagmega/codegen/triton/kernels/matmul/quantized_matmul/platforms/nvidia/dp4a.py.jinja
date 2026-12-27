@@ -20,8 +20,8 @@ def {{ call.symbol }}({{ call.signature }}):
             {{ call.num_warps }},
             {{ call.weight_alignment }},
             {{ call.wide_source }},
-            True,
-            True,
+            {{ call.simt_k128_order }},
+            {{ call.exact_div }},
             {{ call.schedule | tojson }},
         )
 

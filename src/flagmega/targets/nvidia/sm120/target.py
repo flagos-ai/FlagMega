@@ -75,6 +75,20 @@ class NvidiaSm120Target(ConfiguredTarget):
         self._explicit_placement = options is not None if explicit_placement is None else explicit_placement
         machine = NvidiaSm120Machine(capability, topology=topology)
         active_options = options or machine.default_ftt_options()
+        sb = module_profile.metadata_flags.get("shape_bucket", {}) if module_profile is not None else {}
+        binding = module_profile.metadata_flags.get("shape_bucket_binding", {}) if module_profile is not None else {}
+        is_prefill_bucket = (
+            str(sb.get("bucket") or "").startswith("prefill")
+            or binding.get("is_static_point") is False
+            or binding.get("role") == "speculative_verify"
+        )
+        if (
+            module_profile is not None
+            and not self._explicit_placement
+            and policies.get("codegen_backend") in (None, "triton")
+            and self._prefers_single_owner_programs(module_profile, is_prefill_bucket)
+        ):
+            active_options = replace(active_options, placements=(Placement((1,), "x", "b"),))
         self._ordinary_decode_override = ordinary_decode
         ordinary = False
         if (module_profile is not None
@@ -84,13 +98,6 @@ class NvidiaSm120Target(ConfiguredTarget):
             if selection is not None:
                 policies = {**policies, "tir_selection_policy": selection}
         self.ordinary_decode = ordinary if ordinary_decode is None else ordinary_decode
-        sb = module_profile.metadata_flags.get("shape_bucket", {}) if module_profile is not None else {}
-        binding = module_profile.metadata_flags.get("shape_bucket_binding", {}) if module_profile is not None else {}
-        is_prefill_bucket = (
-            str(sb.get("bucket") or "").startswith("prefill")
-            or binding.get("is_static_point") is False
-            or binding.get("role") == "speculative_verify"
-        )
         self.symbolic_prefill = (
             module_profile is not None
             and active_options.placements == (Placement((1,), "x", "b"),)
@@ -123,6 +130,18 @@ class NvidiaSm120Target(ConfiguredTarget):
         )
 
     @staticmethod
+    def _prefers_single_owner_programs(profile, is_prefill_bucket: bool) -> bool:
+        from flagmega.targets.nvidia.sm120.decode_policy import supports_sm120_ordinary_decode
+
+        if (
+            is_prefill_bucket
+            or "nn.quantized_matmul" in profile.ops
+            or bool(profile.metadata_flags.get("shape_bucket"))
+        ):
+            return True
+        return not profile.has_kernel_program_partition and supports_sm120_ordinary_decode(profile.module)
+
+    @staticmethod
     def _decode_configuration(profile, machine):
         from flagmega.targets.nvidia.sm120.decode_policy import supports_sm120_ordinary_decode
 
@@ -136,6 +155,20 @@ class NvidiaSm120Target(ConfiguredTarget):
             )
         return ordinary, selection
 
+    def rewrite_lowered_tir(self, module):
+        if self.codegen_backend in (None, "triton"):
+            from flagmega.passes.tir.lowering.lower_nvfp4 import lower_nvfp4_activations
+
+            module = lower_nvfp4_activations(
+                module,
+                self.hardware,
+                fused_variant="sm120_nvfp4_mma",
+                w4a4_variant="sm120_nvfp4_mma_w4a4",
+                quant_variant="sm120_dynamic",
+                policy_version=self.policy_version,
+            )
+        return module
+
     def prepare_pre_vectorize(self, module):
         module = replace(module, nodes=tuple(
             replace(node, metadata={**node.metadata, "kernel_program_kind": "ordinary"})
@@ -146,10 +179,36 @@ class NvidiaSm120Target(ConfiguredTarget):
         return module
 
     def prefer_scalar_vectorization(self, node, module):
+        from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
+        from flagmega.ir.ops.core import tensor_nbytes
+        from flagmega.ir.types.distributed_inference import tensor_of
+
+        if self.codegen_backend not in (None, "triton"):
+            return False
+        if node.op in ELEMENTWISE_OP_NAMES:
+            nbytes = tensor_nbytes(tensor_of(node.type))
+            if nbytes is not None and nbytes >= 32_768:
+                # Triton elementwise kernels emit wide coalesced vector loads directly on
+                # large multi-CTA scalar tensors; VectorType packing adds repack copies.
+                return True
+            if nbytes is not None and nbytes >= 1024:
+                boundary_ops = ELEMENTWISE_OP_NAMES | {
+                    "builtin.var", "builtin.weight", "builtin.constant",
+                    "builtin.scalar_const", "builtin.tensor_const",
+                }
+                inputs_scalar = any(
+                    module.node_map[inp].op not in boundary_ops
+                    for inp in node.inputs
+                    if inp in module.node_map
+                )
+                if inputs_scalar or any(
+                    consumer.op not in boundary_ops and node.id in consumer.inputs
+                    for consumer in module.nodes
+                ):
+                    return True
         catalog = self.implementation_catalog()
         return (
             node.op == "math.matmul"
-            and self.codegen_backend in (None, "triton")
             and catalog is not None
             and catalog.implementation("tir.dense_matmul.sm120_contiguous") is not None
             and default_tir_backend().launch_geometries("contiguous-matmul", node, module) is not None

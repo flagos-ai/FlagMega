@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -104,11 +104,21 @@ class ScheduleTuningRule:
                 return value
         return default
 
-    def matches(self, target_name: str, problem: ScheduleProblem, *, variant: str | None = None) -> bool:
-        if variant is None:
-            if self.variant is not None:
+    def matches(
+        self,
+        target_name: str,
+        problem: ScheduleProblem,
+        *,
+        variant: str | None = None,
+        allowed_variants: Collection[str] | None = None,
+    ) -> bool:
+        if variant is not None:
+            if self.variant != variant:
                 return False
-        elif self.variant != variant:
+        elif allowed_variants is not None:
+            if self.variant is not None and self.variant not in allowed_variants:
+                return False
+        elif self.variant is not None:
             return False
         m, n, k = problem.dimensions
         return (
@@ -223,22 +233,37 @@ class ScheduleTuningTable:
     schema: str = SCHEDULE_TUNING_SCHEMA
 
     def lookup_rules(
-        self, target_name: str, problem: ScheduleProblem, *, variant: str | None = None,
+        self,
+        target_name: str,
+        problem: ScheduleProblem,
+        *,
+        variant: str | None = None,
+        allowed_variants: Collection[str] | None = None,
     ) -> tuple[ScheduleTuningRule, ...]:
         if not self.rules:
             return ()
         matched = [
             (rule.specificity(), -index, rule)
             for index, rule in enumerate(self.rules)
-            if rule.matches(target_name, problem, variant=variant)
+            if rule.matches(target_name, problem, variant=variant, allowed_variants=allowed_variants)
         ]
         matched.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return tuple(item[2] for item in matched)
 
     def lookup(
-        self, target_name: str, problem: ScheduleProblem, *, variant: str | None = None,
+        self,
+        target_name: str,
+        problem: ScheduleProblem,
+        *,
+        variant: str | None = None,
+        allowed_variants: Collection[str] | None = None,
     ) -> tuple[ScheduleCandidate, ...]:
-        return tuple(rule.candidate for rule in self.lookup_rules(target_name, problem, variant=variant))
+        return tuple(
+            rule.candidate
+            for rule in self.lookup_rules(
+                target_name, problem, variant=variant, allowed_variants=allowed_variants,
+            )
+        )
 
     def to_data(self) -> dict[str, Any]:
         return {"schema": self.schema, "rules": [rule.to_data() for rule in self.rules]}
@@ -306,9 +331,17 @@ def lookup_schedule_rule(
     problem: ScheduleProblem,
     *,
     variant: str | None = None,
+    allowed_variants: Collection[str] | None = None,
     tuning: ScheduleTuningTable | None = None,
 ) -> ScheduleTuningRule | None:
-    """Return the highest-specificity external or bundled rule matching ``problem``."""
+    """Return the highest-specificity external or bundled rule matching ``problem``.
+
+    When ``variant`` is set, only rules targeting that exact variant match.
+    When ``allowed_variants`` is set (and ``variant`` is None), rules whose
+    ``variant`` is in ``allowed_variants`` (or wildcard ``None``) compete by
+    specificity, letting TOML ``[[schedule_rules]]`` select both the variant
+    and its tile/warp parameters in one lookup.
+    """
     if hardware_or_target is None:
         return None
     if isinstance(hardware_or_target, str):
@@ -318,12 +351,12 @@ def lookup_schedule_rule(
         target_name = hardware_or_target.target_name
         builtin_rules = hardware_or_target.schedule_rules or _REGISTERED_RULES.get(target_name, ())
     table = default_tuning_table() if tuning is None else tuning
-    external = table.lookup_rules(target_name, problem, variant=variant)
+    external = table.lookup_rules(target_name, problem, variant=variant, allowed_variants=allowed_variants)
     if external:
         return external[0]
     if builtin_rules:
         builtin = ScheduleTuningTable(rules=builtin_rules).lookup_rules(
-            target_name, problem, variant=variant,
+            target_name, problem, variant=variant, allowed_variants=allowed_variants,
         )
         if builtin:
             return builtin[0]

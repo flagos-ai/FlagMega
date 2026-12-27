@@ -19,7 +19,7 @@ def uses_fixed_tensor_tiles(node, context):
     sizes = (tensor_nbytes(tensor_of(context.module.node_map[value].type))
              for value in (node.id, *node.inputs)
              if isinstance(context.module.node_map[value].type, (TensorType, DistributedType)))
-    return any(size is not None and size >= 1_000_000 for size in sizes)
+    return any(size is not None and size >= 32_768 for size in sizes)
 
 
 def fixed_tensor_tile_count(value, tile, schedule=None):
@@ -35,7 +35,33 @@ def fixed_tensor_tile_count(value, tile, schedule=None):
     return -(-(prod(shape) * lanes) // tile)
 
 
+def fixed_concat_tile_count(input_types, tile, schedule=None):
+    total = 0
+    for value in input_types:
+        count = fixed_tensor_tile_count(value, tile, schedule)
+        if count <= 0:
+            tensor = tensor_of(value)
+            if any(not dim.is_fixed for dim in tensor.shape):
+                return 0
+        total += count
+    return total
+
+
+def fixed_row_tile(outer_rows):
+    if outer_rows < 8:
+        return None
+    if outer_rows <= 4096:
+        return 1
+    return -(-outer_rows // 1024)
+
+
 def fixed_tensor_partition(capacity, tile):
     tasks = -(-capacity // tile)
     return {"tasks_per_owner": tasks, "disjoint_writes": True,
             "owner_extent": tasks * tile, "task_extent": tile}
+
+
+def fixed_row_partition(outer_rows, row_tile):
+    tasks = -(-outer_rows // row_tile)
+    return {"tasks_per_owner": tasks, "disjoint_writes": True,
+            "owner_extent": tasks * row_tile, "task_extent": row_tile}

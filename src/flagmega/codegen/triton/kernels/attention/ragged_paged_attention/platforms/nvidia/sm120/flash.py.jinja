@@ -3,65 +3,66 @@
 {% for call in render_calls | default([]) if call.family == "ragged_paged_attention" and call.variant == "sm120_flash" %}
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
-    task = tl.program_id(0)
-    head = task % {{ call.query_heads }}
-    q_block = task // {{ call.query_heads }}
-    kv_head = head // {{ call.query_heads // call.heads }}
     tokens = {{ call.tokens }}
-    q_rows = q_block * {{ call.tile_m }} + tl.arange(0, {{ call.tile_m }})
-    q_valid = q_rows < tokens
-    # Locate the owning sequence for the leading token of this Q tile.
-    q_lead = tl.minimum(q_block * {{ call.tile_m }}, tl.maximum(tokens - 1, 0))
-    lo = 0
-    hi = {{ call.sequences }}
-    while lo + 1 < hi:
-        mid = (lo + hi) // 2
-        split = tl.load({{ call.offsets }} + mid)
-        lo = tl.where(split <= q_lead, mid, lo)
-        hi = tl.where(split <= q_lead, hi, mid)
-    q_start = tl.load({{ call.offsets }} + lo)
-    q_end = tl.load({{ call.offsets }} + lo + 1)
-    kv_length = tl.load({{ call.lengths }} + lo)
-    # Every row in the tile checks its own causal prefix within sequence lo.
-    row_seq_mask = q_valid & (q_rows >= q_start) & (q_rows < q_end)
-    prefix_rows = kv_length - q_end + q_rows + 1
-    max_prefix = tl.minimum(kv_length, kv_length - q_end + tl.minimum((q_block + 1) * {{ call.tile_m }}, q_end))
-
+    total_tasks = tl.cdiv(tokens, {{ call.tile_m }}) * {{ call.query_heads }}
     dim = tl.arange(0, {{ call.tile_d }})
-    q_ptr = {{ call.query }} + ({{ call.flash_query_offset }})
-    q = tl.load(q_ptr, row_seq_mask[:, None] & (dim[None, :] < {{ call.width }}), other=0).to(tl.bfloat16)
-
-    scale_log2: tl.constexpr = {{ call.scale }} * 1.4426950408889634
-    m = tl.full(({{ call.tile_m }},), -float("inf"), tl.float32)
-    l = tl.zeros(({{ call.tile_m }},), tl.float32)
-    acc = tl.zeros(({{ call.tile_m }}, {{ call.tile_d }}), tl.float32)
     col = tl.arange(0, {{ call.tile_n }})
-    for kv_tile in tl.range(0, tl.cdiv(max_prefix, {{ call.tile_n }})):
-        begin = kv_tile * {{ call.tile_n }}
-        pos = begin + col
-        k_valid = pos < max_prefix
-        # When block_size is a multiple of tile_n, the entire KV tile resides in one page.
-        page = tl.load({{ call.pages }} + lo * {{ call.page_width }} + begin // {{ call.block }}, begin < max_prefix, other=0)
-        plane = (page.to(tl.int64) * {{ call.layers }} + {{ call.layer }}) * 2 * {{ call.storage_rows * call.heads * call.width }}
-        row_in_page = (pos % {{ call.block }}) * {{ call.heads }} + kv_head
-        k_addr = plane + row_in_page[:, None] * {{ call.width }} + dim[None, :]
-        kv_mask = k_valid[:, None] & (dim[None, :] < {{ call.width }})
-        k = tl.load({{ call.cache }} + k_addr, kv_mask, other=0).to(tl.bfloat16)
-        v = tl.load({{ call.cache }} + k_addr + {{ call.storage_rows * call.heads * call.width }}, kv_mask, other=0).to(tl.bfloat16)
+    scale_log2: tl.constexpr = {{ call.scale }} * 1.4426950408889634
+    for task in tl.range(tl.program_id(0), total_tasks, tl.num_programs(0)):
+        head = task % {{ call.query_heads }}
+        q_block = task // {{ call.query_heads }}
+        kv_head = head // {{ call.query_heads // call.heads }}
+        q_rows = q_block * {{ call.tile_m }} + tl.arange(0, {{ call.tile_m }})
+        q_valid = q_rows < tokens
+        # Locate the owning sequence for the leading token of this Q tile.
+        q_lead = tl.minimum(q_block * {{ call.tile_m }}, tl.maximum(tokens - 1, 0))
+        lo = 0
+        hi = {{ call.sequences }}
+        while lo + 1 < hi:
+            mid = (lo + hi) // 2
+            split = tl.load({{ call.offsets }} + mid)
+            lo = tl.where(split <= q_lead, mid, lo)
+            hi = tl.where(split <= q_lead, hi, mid)
+        q_start = tl.load({{ call.offsets }} + lo)
+        q_end = tl.load({{ call.offsets }} + lo + 1)
+        kv_length = tl.load({{ call.lengths }} + lo)
+        # Every row in the tile checks its own causal prefix within sequence lo.
+        row_seq_mask = q_valid & (q_rows >= q_start) & (q_rows < q_end)
+        prefix_rows = kv_length - q_end + q_rows + 1
+        max_prefix = tl.minimum(kv_length, kv_length - q_end + tl.minimum((q_block + 1) * {{ call.tile_m }}, q_end))
 
-        scores = tl.dot(q, tl.trans(k)) * scale_log2
-        causal_mask = (pos[None, :] < prefix_rows[:, None]) & row_seq_mask[:, None] & k_valid[None, :]
-        scores = tl.where(causal_mask, scores, -float("inf"))
-        new_m = tl.maximum(m, tl.max(scores, 1))
-        safe_m = tl.where(new_m == -float("inf"), 0.0, new_m)
-        alpha = tl.where(m == -float("inf"), 0.0, tl.math.exp2(m - safe_m))
-        p = tl.where(causal_mask, tl.math.exp2(scores - safe_m[:, None]), 0.0)
-        l = l * alpha + tl.sum(p, 1)
-        acc = tl.dot(p.to(tl.bfloat16), v, acc * alpha[:, None])
-        m = new_m
+        q_ptr = {{ call.query }} + ({{ call.flash_query_offset }})
+        q = tl.load(q_ptr, row_seq_mask[:, None] & (dim[None, :] < {{ call.width }}), other=0).to(tl.bfloat16)
 
-    inv_l = tl.where(l > 0.0, 1.0 / l, 0.0)
-    out_ptr = {{ call.output }} + ({{ call.flash_output_offset }})
-    tl.store(out_ptr, (acc * inv_l[:, None]).to({{ call.query_dtype }}), row_seq_mask[:, None] & (dim[None, :] < {{ call.width }}))
+        m = tl.full(({{ call.tile_m }},), -float("inf"), tl.float32)
+        l = tl.zeros(({{ call.tile_m }},), tl.float32)
+        acc = tl.zeros(({{ call.tile_m }}, {{ call.tile_d }}), tl.float32)
+        for kv_tile in tl.range(0, tl.cdiv(max_prefix, {{ call.tile_n }}), num_stages={{ call.num_stages }}):
+            begin = kv_tile * {{ call.tile_n }}
+            pos = begin + col
+            k_valid = pos < max_prefix
+            # When block_size is a multiple of tile_n, the entire KV tile resides in one page.
+            page = tl.load({{ call.pages }} + lo * {{ call.page_width }} + begin // {{ call.block }}, begin < max_prefix, other=0)
+            plane = (page.to(tl.int64) * {{ call.layers }} + {{ call.layer }}) * 2 * {{ call.storage_rows * call.heads * call.width }}
+            row_in_page = (pos % {{ call.block }}) * {{ call.heads }} + kv_head
+            k_addr = plane + row_in_page[:, None] * {{ call.width }} + dim[None, :]
+            kv_mask = k_valid[:, None] & (dim[None, :] < {{ call.width }})
+            k = tl.load({{ call.cache }} + k_addr, kv_mask, other=0).to(tl.bfloat16)
+            v = tl.load({{ call.cache }} + k_addr + {{ call.storage_rows * call.heads * call.width }}, kv_mask, other=0).to(tl.bfloat16)
+
+            scores = tl.dot(q, tl.trans(k)) * scale_log2
+            causal_mask = (pos[None, :] < prefix_rows[:, None]) & row_seq_mask[:, None] & k_valid[None, :]
+            scores = tl.where(causal_mask, scores, -float("inf"))
+            new_m = tl.maximum(m, tl.max(scores, 1))
+            safe_m = tl.where(new_m == -float("inf"), 0.0, new_m)
+            alpha = tl.where(m == -float("inf"), 0.0, tl.math.exp2(m - safe_m))
+            p = tl.where(causal_mask, tl.math.exp2(scores - safe_m[:, None]), 0.0)
+            l = l * alpha + tl.sum(p, 1)
+            acc = tl.dot(p.to(tl.bfloat16), v, acc * alpha[:, None])
+            m = new_m
+
+        inv_l = tl.where(l > 0.0, 1.0 / l, 0.0)
+        out_ptr = {{ call.output }} + ({{ call.flash_output_offset }})
+        tl.store(out_ptr, (acc * inv_l[:, None]).to({{ call.query_dtype }}), row_seq_mask[:, None] & (dim[None, :] < {{ call.width }}))
 
 {% endfor %}

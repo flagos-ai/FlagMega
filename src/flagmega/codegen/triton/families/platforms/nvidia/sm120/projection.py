@@ -56,7 +56,7 @@ def contiguous_dense_parameters(node, module, *, hardware=None):
             return None
     m, n = _shape(node.type)
     _, k = _shape(types[0])
-    if m <= 1 or n % 8 or k % 16:
+    if m < 1 or (m == 1 and n < 256) or n % 8 or k % 16:
         return None
     rule = lookup_schedule_rule(
         hardware or "nvidia-sm120",

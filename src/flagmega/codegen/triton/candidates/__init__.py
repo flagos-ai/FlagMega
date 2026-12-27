@@ -10,7 +10,7 @@ from flagmega.codegen.triton.families.embedding import EmbeddingCandidateProvide
 from flagmega.codegen.triton.families.layout import TensorTransformCandidateProvider
 from flagmega.codegen.triton.families.matmul import DenseMatmulCandidateProvider
 from flagmega.codegen.triton.families.moe import MoeCandidateProvider
-from flagmega.codegen.triton.families.norm import RmsNormCandidateProvider
+from flagmega.codegen.triton.families.norm import LayerNormCandidateProvider, RmsNormCandidateProvider
 from flagmega.codegen.triton.families.recurrent import GdnCandidateProvider
 from flagmega.codegen.triton.families.reduce import ReductionCandidateProvider
 from flagmega.codegen.triton.families.sparse_attention import SparseIndexCandidateProvider
@@ -39,6 +39,7 @@ def default_triton_candidate_registry() -> TritonCandidateProviderRegistry:
             EmbeddingCandidateProvider(),
             GreedySampleCandidateProvider(),
             RmsNormCandidateProvider(),
+            LayerNormCandidateProvider(),
             AttentionPrimitiveSemanticTIRCandidateProvider(),
             SparseIndexCandidateProvider(),
             DenseMatmulCandidateProvider(),

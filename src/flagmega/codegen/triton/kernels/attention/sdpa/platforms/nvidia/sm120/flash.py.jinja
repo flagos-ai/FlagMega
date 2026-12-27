@@ -3,54 +3,86 @@
 {% for call in render_calls | default([]) if call.family == "sdpa" and call.variant == "sm120_flash" %}
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
-    task = tl.program_id(0)
-    head = task % {{ call.query_heads }}
-    q_block = task // {{ call.query_heads }}
-    kv_head = head // {{ call.query_heads // call.kv_heads }}
     m_len = {{ call.q_tokens }}
     n_len = {{ call.kv_tokens }}
-    q_rows = q_block * {{ call.tile_m }} + tl.arange(0, {{ call.tile_m }})
-    q_mask = q_rows < m_len
+    tiles_q = tl.cdiv(m_len, {{ call.tile_m }})
+    total_tasks = tiles_q * {{ call.query_heads }}
     dim = tl.arange(0, {{ call.tile_d }})
     d_mask = dim < {{ call.head_dim }}
-    q_addr = (q_rows * {{ call.query_heads }} + head)[:, None] * {{ call.head_dim }} + dim[None, :]
-    q = tl.load({{ call.query }} + q_addr, q_mask[:, None] & d_mask[None, :], other=0).to(tl.bfloat16)
-
-    scale_log2: tl.constexpr = {{ call.scale }} * 1.4426950408889634
-    m = tl.full(({{ call.tile_m }},), -float("inf"), tl.float32)
-    l = tl.zeros(({{ call.tile_m }},), tl.float32)
-    acc = tl.zeros(({{ call.tile_m }}, {{ call.tile_d }}), tl.float32)
     col = tl.arange(0, {{ call.tile_n }})
-{% if call.causal %}
-    max_kv = tl.minimum(n_len, n_len - m_len + (q_block + 1) * {{ call.tile_m }})
-{% else %}
-    max_kv = n_len
-{% endif %}
-    for kv_tile in tl.range(0, tl.cdiv(max_kv, {{ call.tile_n }})):
-        pos = kv_tile * {{ call.tile_n }} + col
-        k_valid = pos < max_kv
-        kv_addr = (pos * {{ call.kv_heads }} + kv_head)[:, None] * {{ call.head_dim }} + dim[None, :]
-        kv_mask = k_valid[:, None] & d_mask[None, :]
-        k = tl.load({{ call.key }} + kv_addr, kv_mask, other=0).to(tl.bfloat16)
-        v = tl.load({{ call.value }} + kv_addr, kv_mask, other=0).to(tl.bfloat16)
+    scale_log2: tl.constexpr = {{ call.scale }} * 1.4426950408889634
+    mma_layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [{{ call.mma_warps_m }}, {{ call.mma_warps_n }}], [16, 8])
+    for task in tl.range(tl.program_id(0), total_tasks, tl.num_programs(0)):
+        head = task // tiles_q
+        q_block = task % tiles_q
+        kv_head = head // {{ call.query_heads // call.kv_heads }}
+        q_rows = q_block * {{ call.tile_m }} + tl.arange(0, {{ call.tile_m }})
+        q_mask = q_rows < m_len
+        q_addr = (q_rows * {{ call.query_heads }} + head)[:, None] * {{ call.head_dim }} + dim[None, :]
+        q = (tl.load({{ call.query }} + q_addr, q_mask[:, None] & d_mask[None, :], other=0).to(tl.float32) * scale_log2).to(tl.bfloat16)
 
-        scores = tl.dot(q, tl.trans(k)) * scale_log2
+        m = tl.full(({{ call.tile_m }},), -float("inf"), tl.float32)
+        l = tl.zeros(({{ call.tile_m }},), tl.float32)
+        acc = tle.gpu.set_layout(tl.zeros(({{ call.tile_m }}, {{ call.tile_d }}), tl.float32), mma_layout)
 {% if call.causal %}
-        valid = (pos[None, :] <= (n_len - m_len) + q_rows[:, None]) & q_mask[:, None] & k_valid[None, :]
+        max_kv = tl.minimum(n_len, n_len - m_len + (q_block + 1) * {{ call.tile_m }})
+        for kv_tile in tl.range(0, tl.cdiv(max_kv, {{ call.tile_n }}), num_stages={{ call.num_stages }}):
+            pos = kv_tile * {{ call.tile_n }} + col
+            k_valid = pos < max_kv
+            kv_addr = (pos * {{ call.kv_heads }} + kv_head)[:, None] * {{ call.head_dim }} + dim[None, :]
+            kv_mask = k_valid[:, None] & d_mask[None, :]
+            k = tl.load({{ call.key }} + kv_addr, kv_mask, other=0).to(tl.bfloat16)
+            qk_acc = tle.gpu.set_layout(tl.zeros(({{ call.tile_m }}, {{ call.tile_n }}), tl.float32), mma_layout)
+            scores = tl.dot(q, tl.trans(k), qk_acc)
+            valid = (pos[None, :] <= (n_len - m_len) + q_rows[:, None]) & q_mask[:, None] & k_valid[None, :]
+            scores = tl.where(valid, scores, -float("inf"))
+            new_m = tl.maximum(m, tl.max(scores, 1))
+            safe_m = tl.where(new_m == -float("inf"), 0.0, new_m)
+            alpha = tl.where(m == -float("inf"), 0.0, tl.math.exp2(m - safe_m))
+            p = tl.where(valid, tl.math.exp2(scores - safe_m[:, None]), 0.0)
+            l = l * alpha + tl.sum(p, 1)
+            acc = acc * alpha[:, None]
+            v = tl.load({{ call.value }} + kv_addr, kv_mask, other=0).to(tl.bfloat16)
+            acc = tl.dot(p.to(tl.bfloat16), v, acc)
+            m = new_m
 {% else %}
-        valid = q_mask[:, None] & k_valid[None, :]
+        full_tiles = n_len // {{ call.tile_n }}
+        for kv_tile in tl.range(0, full_tiles, num_stages={{ call.num_stages }}):
+            pos = kv_tile * {{ call.tile_n }} + col
+            kv_addr = (pos * {{ call.kv_heads }} + kv_head)[:, None] * {{ call.head_dim }} + dim[None, :]
+            k = tl.load({{ call.key }} + kv_addr).to(tl.bfloat16)
+            qk_acc = tle.gpu.set_layout(tl.zeros(({{ call.tile_m }}, {{ call.tile_n }}), tl.float32), mma_layout)
+            scores = tl.dot(q, tl.trans(k), qk_acc)
+            new_m = tl.maximum(m, tl.max(scores, 1))
+            alpha = tl.math.exp2(m - new_m)
+            p = tl.math.exp2(scores - new_m[:, None])
+            l = l * alpha + tl.sum(p, 1)
+            acc = acc * alpha[:, None]
+            v = tl.load({{ call.value }} + kv_addr).to(tl.bfloat16)
+            acc = tl.dot(p.to(tl.bfloat16), v, acc)
+            m = new_m
+        if n_len % {{ call.tile_n }} != 0:
+            pos = full_tiles * {{ call.tile_n }} + col
+            k_valid = pos < n_len
+            kv_addr = (pos * {{ call.kv_heads }} + kv_head)[:, None] * {{ call.head_dim }} + dim[None, :]
+            kv_mask = k_valid[:, None] & d_mask[None, :]
+            k = tl.load({{ call.key }} + kv_addr, kv_mask, other=0).to(tl.bfloat16)
+            qk_acc = tle.gpu.set_layout(tl.zeros(({{ call.tile_m }}, {{ call.tile_n }}), tl.float32), mma_layout)
+            scores = tl.where(k_valid[None, :], tl.dot(q, tl.trans(k), qk_acc), -float("inf"))
+            new_m = tl.maximum(m, tl.max(scores, 1))
+            alpha = tl.math.exp2(m - new_m)
+            p = tl.where(k_valid[None, :], tl.math.exp2(scores - new_m[:, None]), 0.0)
+            l = l * alpha + tl.sum(p, 1)
+            acc = acc * alpha[:, None]
+            v = tl.load({{ call.value }} + kv_addr, kv_mask, other=0).to(tl.bfloat16)
+            acc = tl.dot(p.to(tl.bfloat16), v, acc)
+            m = new_m
 {% endif %}
-        scores = tl.where(valid, scores, -float("inf"))
-        new_m = tl.maximum(m, tl.max(scores, 1))
-        safe_m = tl.where(new_m == -float("inf"), 0.0, new_m)
-        alpha = tl.where(m == -float("inf"), 0.0, tl.math.exp2(m - safe_m))
-        p = tl.where(valid, tl.math.exp2(scores - safe_m[:, None]), 0.0)
-        l = l * alpha + tl.sum(p, 1)
-        acc = tl.dot(p.to(tl.bfloat16), v, acc * alpha[:, None])
-        m = new_m
 
-    inv_l = tl.where(l > 0.0, 1.0 / l, 0.0)
-    out_addr = (q_rows * {{ call.query_heads }} + head)[:, None] * {{ call.head_dim }} + dim[None, :]
-    tl.store({{ call.output }} + out_addr, (acc * inv_l[:, None]).to({{ call.dtype }}), q_mask[:, None] & d_mask[None, :])
+        inv_l = tl.where(l > 0.0, 1.0 / l, 0.0)
+        ro = q_block * {{ call.tile_m }} + tle.gpu.set_layout(tl.arange(0, {{ call.tile_m }}), tle.gpu.SlicedEncoding(1, mma_layout))
+        do = tle.gpu.set_layout(tl.arange(0, {{ call.tile_d }}), tle.gpu.SlicedEncoding(0, mma_layout))
+        out_addr = (ro * {{ call.query_heads }} + head)[:, None] * {{ call.head_dim }} + do[None, :]
+        tl.store({{ call.output }} + out_addr, (acc * inv_l[:, None]).to({{ call.dtype }}), (ro < m_len)[:, None] & (do < {{ call.head_dim }})[None, :])
 
 {% endfor %}

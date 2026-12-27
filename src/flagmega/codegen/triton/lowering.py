@@ -264,6 +264,9 @@ class TritonTirLoweringPolicy:
         selected = _fuse_sm120_projections(
             replace(module, nodes=lowered, functions=functions, metadata=metadata), target,
         )
+        rewrite_lowered = getattr(target, "rewrite_lowered_tir", None)
+        if rewrite_lowered is not None:
+            selected = rewrite_lowered(selected)
         selected = materialize_kernel_definitions(selected)
         selected = _materialize_direct_implementation_resources(selected, target)
         dispatches = tuple(

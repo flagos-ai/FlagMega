@@ -343,7 +343,7 @@ flagmega lint [--changed-only] [--pack arch|taxonomy|static|style|budget|ratchet
 | `query artifact DIR [--kernel NAME] [--section summary\|source\|ir] [--max-lines N]` | 检查可执行 artifact 或 `published.json` 轻量包；`source`/`ir` 需 `--kernel`（`--max-lines` 默认 200，0 为不限）。 |
 | `query kernel NAME [--artifact DIR]` | 将 kernel/热点/算子追踪至编译器定义、pass、策略、codegen、模板、测试与基准。 |
 | `query target [NAME]` | 列出内置目标或查看单目标硬件 TOML 档案（`compute`、`calibration`、`schedule_rules`）、策略、catalog、pass、HAL、平台 kernel/资产与测试。 |
-| `query schedule [--target TARGET] [--variant VARIANT] [--op-kind OP] [--weight-encoding ENC]` | 按目标/变体/算子/量化格式查询各目标 TOML 硬件上限、标定参数及 `[[schedule_rules]]`（含 `FLAGMEGA_SCHEDULE_TUNING_FILE` 外部覆写规则）。 |
+| `query schedule [--target TARGET] [--variant VARIANT] [--op-kind OP] [--weight-encoding ENC] [--dtype DT] [--m M] [--n N] [--k K] [--allowed-variants V1,V2]` | 按目标/变体/算子/量化格式查询各目标 TOML 硬件上限、标定参数及 `[[schedule_rules]]`（含 `FLAGMEGA_SCHEDULE_TUNING_FILE` 外部覆写规则），或对指定形状求解命中的 `variant` 与 tile 规则。 |
 | `query fusion [--target TARGET] [--pattern PATTERN] [--action ACTION]` | 按目标/模式/动作查询各目标 TOML `[fusion]` 策略、`disabled_graph_rewrites` 及 `[[fusion_rules]]`（含 `FLAGMEGA_FUSION_TUNING_FILE` 外部覆写规则）。 |
 | `query stage [NAME]` | 按序展示管线阶段，或查看单阶段/别名详情（状态、方言、决策标志、pass 引用）。 |
 | `query ext [PROTOCOL]` | 扩展协议、方法签名、具体/结构化实现与内置注册项。 |
@@ -358,7 +358,7 @@ flagmega lint [--changed-only] [--pack arch|taxonomy|static|style|budget|ratchet
 ```sh
 flagmega query op nn.rms_norm --json
 flagmega query target nvidia-sm120 --json
-flagmega query schedule --target nvidia-sm120 --variant nvfp4_gemv --json
+flagmega query schedule --target nvidia-sm120 --op-kind matmul --weight-encoding nvfp4 --m 64 --n 4096 --k 4096 --allowed-variants sm120_nvfp4_mma,sm120_nvfp4_gemv,local --json
 flagmega query fusion --target amd-gfx1151 --json
 flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
 flagmega query deps targets.nvidia.sm120 --json

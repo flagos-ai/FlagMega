@@ -117,6 +117,11 @@ def query_schedule(
     variant: str | None = None,
     op_kind: str | None = None,
     weight_encoding: str | None = None,
+    dtype: str | None = None,
+    m: int | None = None,
+    n: int | None = None,
+    k: int | None = None,
+    allowed_variants: tuple[str, ...] | None = None,
 ) -> dict:
     """Inspect bundled target TOML hardware limits, calibration, and schedule rules."""
     root = Path(repo_root)
@@ -168,15 +173,42 @@ def query_schedule(
     filters = {
         key: value
         for key, value in (
-            ("target", target), ("variant", variant), ("op_kind", op_kind), ("weight_encoding", weight_encoding),
+            ("target", target), ("variant", variant), ("op_kind", op_kind),
+            ("weight_encoding", weight_encoding), ("dtype", dtype),
+            ("m", m), ("n", n), ("k", k), ("allowed_variants", list(allowed_variants) if allowed_variants else None),
         )
         if value is not None
     }
+    resolved = None
+    if target is not None and op_kind is not None and any(dim is not None for dim in (m, n, k)):
+        from flagmega.contracts.schedule_solver import ScheduleProblem
+        from flagmega.contracts.schedule_tuning import ScheduleTuningRule, ScheduleTuningTable
+        from flagmega.ir.types.data_type import DType
+
+        problem = ScheduleProblem(
+            op_kind,
+            m=m or 1,
+            n=n or 1,
+            k=k or 1,
+            dtype=DType(dtype or "bfloat16"),
+            weight_encoding=weight_encoding,
+        )
+        target_rules = tuple(
+            ScheduleTuningRule.from_data(rule)
+            for rule in all_rules
+            if rule.get("target") in (None, target)
+        )
+        hits = ScheduleTuningTable(rules=target_rules).lookup_rules(
+            target, problem, variant=variant, allowed_variants=allowed_variants,
+        )
+        if hits:
+            resolved = hits[0].to_data()
     return {
         "filters": filters,
         "external_tuning_file": ext_file,
         "profiles": profiles,
         "rules": matched,
+        **({"resolved": resolved} if resolved is not None else {}),
     }
 
 

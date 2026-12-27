@@ -10,7 +10,12 @@
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
+{% if call.task_partition is defined and tasks_per_owner | default(1) > 1 %}
+    _rms_row_start = _flagmega_task_index.to(tl.int32) * {{ call.task_partition.task_extent }}
+    for rms_outer_index in tl.range(_rms_row_start, tl.minimum(_rms_row_start + {{ call.task_partition.task_extent }}, {{ call.active_outer | default(call.outer_capacity) }})):
+{% else %}
     for rms_outer_index in tl.range(0, {{ call.active_outer | default(call.outer_capacity) }}):
+{% endif %}
         rms_square_sum = 0.0
         for rms_reduction_start in tl.range(
             0, {{ call.reduction_capacity }}, {{ call.tile }}
@@ -59,6 +64,50 @@ def {{ call.symbol }}({{ call.signature }}):
                 (rms_normalized * rms_scale).to({{ call.output_type }}),
                 mask=rms_mask & ({{ call.writer_active }}),
             )
+
+
+{% elif call.family == "layer_norm" and call.variant == "local" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+{% if call.task_partition is defined and tasks_per_owner | default(1) > 1 %}
+    _ln_row_start = _flagmega_task_index.to(tl.int32) * {{ call.task_partition.task_extent }}
+    for ln_outer_index in tl.range(_ln_row_start, tl.minimum(_ln_row_start + {{ call.task_partition.task_extent }}, {{ call.active_outer | default(call.outer_capacity) }})):
+{% else %}
+    for ln_outer_index in tl.range(0, {{ call.active_outer | default(call.outer_capacity) }}):
+{% endif %}
+{% if call.use_mean %}
+        ln_sum = 0.0
+        for ln_start in tl.range(0, {{ call.reduction_capacity }}, {{ call.tile }}):
+            ln_offsets = ln_start + tl.arange(0, {{ call.tile }})
+            ln_mask = (ln_offsets < {{ call.reduction_capacity }}) & ({{ call.active }})
+            ln_val = tl.load({{ call.value }} + ({{ call.value_offset }}), mask=ln_mask, other=0.0).to(tl.float32)
+            ln_sum += tl.sum(tl.where(ln_mask, ln_val, 0.0), axis=0)
+        ln_mean = ln_sum / {{ call.normalization_size }}
+{% else %}
+        ln_mean = 0.0
+{% endif %}
+        ln_var_sum = 0.0
+        for ln_start in tl.range(0, {{ call.reduction_capacity }}, {{ call.tile }}):
+            ln_offsets = ln_start + tl.arange(0, {{ call.tile }})
+            ln_mask = (ln_offsets < {{ call.reduction_capacity }}) & ({{ call.active }})
+            ln_val = tl.load({{ call.value }} + ({{ call.value_offset }}), mask=ln_mask, other=0.0).to(tl.float32)
+            ln_diff = tl.where(ln_mask, ln_val - ln_mean, 0.0)
+            ln_var_sum += tl.sum(ln_diff * ln_diff, axis=0)
+        ln_inv = tl.rsqrt(ln_var_sum / {{ call.normalization_size }} + {{ call.epsilon }})
+        for ln_start in tl.range(0, {{ call.reduction_capacity }}, {{ call.tile }}):
+            ln_offsets = ln_start + tl.arange(0, {{ call.tile }})
+            ln_mask = (ln_offsets < {{ call.reduction_capacity }}) & ({{ call.active }})
+            ln_val = tl.load({{ call.value }} + ({{ call.value_offset }}), mask=ln_mask, other=0.0).to(tl.float32)
+            ln_scale = tl.load({{ call.scale }} + ({{ call.scale_offset }}), mask=ln_mask, other=0.0).to(tl.float32)
+            ln_bias = tl.load({{ call.bias }} + ({{ call.bias_offset }}), mask=ln_mask, other=0.0).to(tl.float32)
+{% if call.round_before_scale %}
+            ln_norm = ((ln_val - ln_mean) * ln_inv).to({{ call.output_type }}).to(tl.float32)
+            ln_out = (ln_norm * ln_scale + ln_bias).to({{ call.output_type }})
+{% else %}
+            ln_out = (((ln_val - ln_mean) * ln_inv) * ln_scale + ln_bias).to({{ call.output_type }})
+{% endif %}
+            tl.store({{ call.result }} + ({{ call.result_offset }}), ln_out, mask=ln_mask & ({{ call.writer_active }}))
 
 
 {% endif %}

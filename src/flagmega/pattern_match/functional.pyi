@@ -500,6 +500,17 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
+    def is_rope(
+        value: PatternInput = ...,
+        table: PatternInput = ...,
+        *,
+        interleaved: Any = ...,
+        round_products: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_rotary_cache_table(
         *,
         positions: Any = ...,

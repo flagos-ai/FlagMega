@@ -95,7 +95,9 @@ def plan_function_memory(
             programs_by_call.get(node.id)
             for node in local_nodes
             if (call := kernel_dispatch_for_call(module, node)) is not None
-            and (call.facts.get("compact_tensor_tasks") is True or "fixed_tensor_tile" in call.resolved_parameters)
+            and (call.facts.get("compact_tensor_tasks") is True
+                 or "fixed_tensor_tile" in call.resolved_parameters
+                 or "fixed_row_tile" in call.resolved_parameters)
         }
         local_ids = {node.id for node in local_nodes}
         users: dict[str, list[tuple[object, int]]] = {}

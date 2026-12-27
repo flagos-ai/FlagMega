@@ -48,9 +48,25 @@ def _plan_fixed_tensor(self, request):
     result_type = request.result_type
     params = request.params
 
-    from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_tensor_tile_count
+    from flagmega.codegen.triton.families.fixed_tensor_tiles import (
+        fixed_concat_tile_count,
+        fixed_tensor_tile_count,
+    )
+    from flagmega.ir.types.distributed_inference import tensor_of
 
-    tasks = fixed_tensor_tile_count(result_type, params["fixed_tensor_tile"], params.get("vector_schedule"))
+    if "fixed_row_tile" in params:
+        tensor = tensor_of(result_type)
+        dims = tensor.shape[:-1] if self.family in {"rms_norm", "layer_norm"} else tensor.shape
+        if any(not dim.is_fixed for dim in dims):
+            return None
+        outer_rows = prod(dim.fixed_value for dim in dims)
+        tasks = -(-outer_rows // params["fixed_row_tile"])
+    elif self.family == "concat":
+        tasks = fixed_concat_tile_count(
+            request.input_types, params["fixed_tensor_tile"], params.get("vector_schedule")
+        )
+    else:
+        tasks = fixed_tensor_tile_count(result_type, params["fixed_tensor_tile"], params.get("vector_schedule"))
     if tasks <= 1:
         return None
     geometry, kind = (tasks, 4), "tensor"

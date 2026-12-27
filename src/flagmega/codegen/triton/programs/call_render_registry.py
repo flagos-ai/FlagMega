@@ -10,8 +10,8 @@ from flagmega.codegen.triton.families.elementwise import (
 from flagmega.codegen.triton.families.embedding import _embedding_call
 from flagmega.codegen.triton.families.layout import gather_rows_call
 from flagmega.codegen.triton.families.moe import grouped_matmul_call, moe_combine_call, moe_route_call
-from flagmega.codegen.triton.families.norm import _rms_norm_call, l2_normalization_call
-from flagmega.codegen.triton.families.quantized_matmul import quantized_matmul_call
+from flagmega.codegen.triton.families.norm import _layer_norm_call, _rms_norm_call, l2_normalization_call
+from flagmega.codegen.triton.families.quantized_matmul import quantize_nvfp4_call, quantized_matmul_call
 from flagmega.codegen.triton.families.reduce import reduce_sum_call, softmax_call, top_k_call
 from flagmega.codegen.triton.families.sparse_attention import paged_sparse_index_select_call, sparse_index_select_call
 from flagmega.codegen.triton.families.symbolic_matmul import symbolic_matmul_call
@@ -25,6 +25,7 @@ from flagmega.codegen.triton.renderers.attention.attention import (
 from flagmega.codegen.triton.renderers.attention.ragged import (
     ragged_kv_update_call,
     ragged_paged_attention_call,
+    rope_call,
     rotary_positions_call,
     sdpa_call,
 )
@@ -158,11 +159,14 @@ _FAMILY_ENCODERS.update({
     "moe_route": moe_route_call,
     "grouped_matmul": grouped_matmul_call,
     "quantized_matmul": quantized_matmul_call,
+    "quantize_nvfp4": quantize_nvfp4_call,
     "symbolic_matmul": symbolic_matmul_call,
     "moe_combine": moe_combine_call,
     "sparse_index_select": sparse_index_select_call,
     "paged_sparse_index_select": paged_sparse_index_select_call,
     "rms_norm": _rms_norm_call,
+    "layer_norm": _layer_norm_call,
+    "rope": rope_call,
     "distributed_boxing": _boxing_call,
     "rotary_positions": rotary_positions_call,
     "ragged_kv_update": ragged_kv_update_call,

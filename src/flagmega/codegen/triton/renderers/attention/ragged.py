@@ -116,6 +116,7 @@ def ragged_paged_attention_call(raw):
         "query": _pointer(query), "output": _pointer(output), "query_heads": heads,
         "tile_d": _next_power_of_two(result["width"]), "tile_kv": _next_power_of_two(block_size),
         "tile_m": tile_m, "tile_n": tile_n,
+        "num_stages": params.get("flash_num_stages", 2),
         "online": online, "softmax_block": block_size, "reverse": attrs.get("softmax_traversal") == "reverse",
         "legacy_sparse": bool(indices and not is_ragged_paged_type(type_from_data(
             next(item["type"] for item in raw["inputs"] if item["formal"] == "state")))),
@@ -142,6 +143,11 @@ def sdpa_call(raw):
     _, kv_heads, _ = _shape(key)
     scale = attrs.get("scale")
     scale_value = float(scale) if scale is not None else (head_dim ** -0.5)
+    tile_m = params.get("flash_tile_m", params.get("tile_m", 32))
+    tile_n = params.get("flash_tile_n", params.get("tile_n", 64))
+    num_warps = int(params.get("compute_num_warps", 4))
+    mma_warps_m = min(num_warps, max(1, tile_m // 16))
+    mma_warps_n = max(1, num_warps // mma_warps_m)
     return {
         "query": _pointer(query),
         "key": _pointer(key),
@@ -154,11 +160,55 @@ def sdpa_call(raw):
         "head_dim": head_dim,
         "tile_d": _next_power_of_two(head_dim),
         "tile_kv": 32,
-        "tile_m": params.get("flash_tile_m", params.get("tile_m", 32)),
-        "tile_n": params.get("flash_tile_n", params.get("tile_n", 64)),
+        "tile_m": tile_m,
+        "tile_n": tile_n,
+        "mma_warps_m": mma_warps_m,
+        "mma_warps_n": mma_warps_n,
+        "num_stages": params.get("flash_num_stages", 2),
         "scale": repr(scale_value),
         "causal": bool(attrs.get("causal", False)),
         "dtype": _dtype(query),
+    }
+
+
+def rope_call(raw):
+    value = _input(raw, "value")
+    table = _input(raw, "table")
+    result = _output(raw)
+    attrs = raw["semantic_attrs"]
+    _, heads, head_dim = _shape(value)
+    half = head_dim // 2
+    out_dtype = _dtype(value)
+    table_dtype = _dtype(table)
+    work_dtype = out_dtype if attrs.get("round_products", False) else table_dtype
+    row_stride = value["abi"]["scalar_storage_strides"][0]
+    head_stride = value["abi"]["scalar_storage_strides"][1]
+    out_row_stride = result["abi"]["scalar_storage_strides"][0]
+    interleaved = bool(attrs.get("interleaved", False))
+    packed_bf16 = (
+        interleaved
+        and out_dtype == "tl.bfloat16"
+        and row_stride % 2 == 0
+        and head_stride % 2 == 0
+        and out_row_stride % 2 == 0
+    )
+    return {
+        "value": _pointer(value),
+        "table": _pointer(table),
+        "result": _pointer(result),
+        "rows": _axis(value, 0),
+        "heads": heads,
+        "half": half,
+        "tile_h": _next_power_of_two(heads),
+        "tile_half": _next_power_of_two(half),
+        "row_stride": row_stride,
+        "head_stride": head_stride,
+        "out_row_stride": out_row_stride,
+        "table_row_stride": table["abi"]["scalar_storage_strides"][0],
+        "interleaved": interleaved,
+        "packed_bf16_interleaved": packed_bf16,
+        "work_dtype": work_dtype,
+        "out_dtype": out_dtype,
     }
 
 

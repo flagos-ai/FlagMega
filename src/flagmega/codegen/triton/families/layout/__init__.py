@@ -68,7 +68,11 @@ class TensorTransformCandidateProvider:
                 implementations = (min(
                     available,
                     key=lambda implementation: int(implementation.parameters["elements_per_program"])), )
-        fixed = {"fixed_tensor_tile": 1024} if family == "slice" and uses_fixed_tensor_tiles(node, context) else {}
+        fixed = (
+            {"fixed_tensor_tile": 1024}
+            if family in {"slice", "broadcast_to", "concat"} and uses_fixed_tensor_tiles(node, context)
+            else {}
+        )
         result = tensor_of(node.type)
         mesh = effective_execution_mesh(context.module, node)
         rows, *features = result.shape if result.rank else (None,)

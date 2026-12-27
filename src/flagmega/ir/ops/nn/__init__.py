@@ -5,6 +5,7 @@
 from flagmega.ir.ops.nn.attention import attention_layout as attention_layout
 from flagmega.ir.ops.nn.attention import rotary_distribution as rotary_distribution
 from flagmega.ir.ops.nn.attention.paged_attention import PagedAttention
+from flagmega.ir.ops.nn.attention.rope import Rope as Rope
 from flagmega.ir.ops.nn.attention.rotary_cache_table import RotaryCacheTable as RotaryCacheTable
 from flagmega.ir.ops.nn.attention.rotary_embedding import RotaryEmbedding
 from flagmega.ir.ops.nn.attention.sdpa import ScaledDotProductAttention as ScaledDotProductAttention
@@ -30,6 +31,9 @@ from flagmega.ir.schemas.states.dsa_indexer import DsaIndexerStateConfig
 
 from .attention import (
     paged_attention as paged_attention,
+)
+from .attention import (
+    rope as rope,
 )
 from .attention import (
     rotary_cache_table as rotary_cache_table,

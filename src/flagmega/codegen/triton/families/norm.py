@@ -43,8 +43,15 @@ class RmsNormCandidateProvider:
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
         from flagmega.codegen.triton.candidates.core import _default_proposal
+        from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_tile, uses_fixed_tensor_tiles
+        from flagmega.ir.types.distributed_inference import tensor_of
 
         contract = vectorization_contract(node)
+        row_tile = None
+        if uses_fixed_tensor_tiles(node, context):
+            out_tensor = tensor_of(node.type)
+            if out_tensor.rank >= 2 and all(dim.is_fixed for dim in out_tensor.shape[:-1]):
+                row_tile = fixed_row_tile(prod(dim.fixed_value for dim in out_tensor.shape[:-1]))
         candidates = tuple(
             context.configure_implementation(
                 implementation,
@@ -52,6 +59,7 @@ class RmsNormCandidateProvider:
                     "vector_schedule": _rms_vector_schedule(
                         contract, implementation.parameters
                     ),
+                    **({"fixed_row_tile": row_tile} if row_tile is not None else {}),
                 },
                 facts={"local_shard_reduction": True},
             )
@@ -145,14 +153,26 @@ def _rms_norm_call(raw) -> dict[str, object]:
         "local_coordinates": local_coordinates,
         "logical_coordinates": logical_coordinates,
     }
+    from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_partition
+
+    outer_capacity = prod(outer_shape, start=1)
     reduction_capacity = local_shape[-1] * lane_count
+    row_tile = raw["parameters"].get("fixed_row_tile")
+    base_block = raw["parameters"]["block_size"]
+    block_size = max(int(base_block), 1024) if row_tile is not None else base_block
+    row_partition = (
+        {"task_partition": fixed_row_partition(outer_capacity, row_tile)}
+        if row_tile is not None and outer_capacity > row_tile
+        else {}
+    )
     return {
+        **row_partition,
         "value": _pointer(value),
         "weight": _pointer(weight),
         "result": _pointer(result),
         "partial_stats": None,
         "lane_coordinate": lane_coordinate,
-        "outer_capacity": prod(outer_shape, start=1),
+        "outer_capacity": outer_capacity,
         "reduction_capacity": reduction_capacity,
         "normalization_size": logical_shape[-1].fixed_value * lane_count,
         **({"active_outer": _active_prefix_size(result_abi, -1)} if result_abi.get("active_shape_data") else {}),
@@ -181,7 +201,7 @@ def _rms_norm_call(raw) -> dict[str, object]:
         "epsilon": repr(float(raw.get("semantic_attrs", {}).get("epsilon", 0.0))),
         "weight_bias": repr(float(raw.get("semantic_attrs", {}).get("weight_bias", 0.0))),
         "tile": _bounded_vector_tile(
-            raw["parameters"]["block_size"],
+            block_size,
             reduction_capacity,
             name="RMSNorm block_size",
         ),
@@ -220,6 +240,99 @@ def l2_normalization_call(raw):
             "reciprocal_multiply": attrs["division_mode"] == "reciprocal_multiply"}
 
 
+class LayerNormCandidateProvider:
+    op_names = frozenset({"nn.layer_norm"})
+
+    def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
+        from flagmega.codegen.triton.candidates.core import _default_proposal
+        from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_tile, uses_fixed_tensor_tiles
+        from flagmega.ir.types.distributed_inference import tensor_of
+
+        row_tile = None
+        if uses_fixed_tensor_tiles(node, context):
+            out_tensor = tensor_of(node.type)
+            if out_tensor.rank >= 2 and all(dim.is_fixed for dim in out_tensor.shape[:-1]):
+                row_tile = fixed_row_tile(prod(dim.fixed_value for dim in out_tensor.shape[:-1]))
+        candidates = tuple(
+            context.configure_implementation(
+                implementation,
+                semantic_parameters={
+                    **({"fixed_row_tile": row_tile} if row_tile is not None else {}),
+                },
+                facts={"local_shard_reduction": True},
+            )
+            for implementation in context.implementations("layer_norm", schedule="local")
+        )
+        return _default_proposal(context, node, "layer_norm", candidates)
+
+
+def _layer_norm_call(raw) -> dict[str, object]:
+    from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_partition
+
+    value = _buffer(raw, "inputs", "input")
+    scale = _buffer(raw, "inputs", "scale")
+    bias = _buffer(raw, "inputs", "bias")
+    result = _buffer(raw, "outputs", "result")
+    value_abi, scale_abi, bias_abi, result_abi = value["abi"], scale["abi"], bias["abi"], result["abi"]
+    logical_shape = _logical_dimensions(result_abi)
+    local_shape = _static_shape(result_abi, "local_capacity_shape")
+    lane_count = int(result_abi.get("scalar_lane_count", 1))
+    outer_shape = local_shape[:-1]
+    outer_coordinates = _unflattened_coordinates(outer_shape, "ln_outer_index")
+    physical_inner = "ln_offsets" if lane_count == 1 else f"((ln_offsets) // {lane_count})"
+    lane_coordinate = None if lane_count == 1 else f"((ln_offsets) % {lane_count})"
+    local_coordinates = (*outer_coordinates, physical_inner)
+    logical_coordinates = tuple(
+        emit_logical_coordinate(result_abi, axis, local_coordinates)
+        for axis in range(len(local_shape))
+    )
+    source_active = " & ".join(
+        f"(({c}) < ({emit_active_extent(value_abi, ax)}))" for ax, c in enumerate(local_coordinates)
+    ) or "True"
+    result_active = " & ".join(
+        f"(({c}) < ({emit_active_extent(result_abi, ax)}))" for ax, c in enumerate(local_coordinates)
+    ) or "True"
+    domain = {"local_coordinates": local_coordinates, "logical_coordinates": logical_coordinates}
+    outer_capacity = prod(outer_shape, start=1)
+    reduction_capacity = local_shape[-1] * lane_count
+    row_tile = raw["parameters"].get("fixed_row_tile")
+    base_block = raw["parameters"]["block_size"]
+    block_size = max(int(base_block), 1024) if row_tile is not None else base_block
+    row_partition = (
+        {"task_partition": fixed_row_partition(outer_capacity, row_tile)}
+        if row_tile is not None and outer_capacity > row_tile
+        else {}
+    )
+    attrs = raw.get("semantic_attrs", {})
+    axis = len(logical_shape) - 1
+    return {
+        **row_partition,
+        "value": _pointer(value),
+        "scale": _pointer(scale),
+        "bias": _pointer(bias),
+        "result": _pointer(result),
+        "outer_capacity": outer_capacity,
+        "reduction_capacity": reduction_capacity,
+        "normalization_size": logical_shape[-1].fixed_value * lane_count,
+        **({"active_outer": _active_prefix_size(result_abi, -1)} if result_abi.get("active_shape_data") else {}),
+        "active": f"({source_active}) & ({result_active})",
+        "writer_active": _canonical_writer_active(result_abi),
+        "value_offset": _access_in_result_domain(value_abi, result_abi, domain, lane_coordinate=lane_coordinate),
+        "scale_offset": _norm_apply_parameter_offset(
+            scale_abi, result_abi, axis, local_coordinates, logical_coordinates, lane_coordinate, "scale",
+        ),
+        "bias_offset": _norm_apply_parameter_offset(
+            bias_abi, result_abi, axis, local_coordinates, logical_coordinates, lane_coordinate, "bias",
+        ),
+        "result_offset": emit_local_scalar_offset(result_abi, local_coordinates, lane_coordinate=lane_coordinate),
+        "epsilon": repr(float(attrs.get("epsilon", 1e-6))),
+        "use_mean": bool(attrs.get("use_mean", True)),
+        "round_before_scale": bool(attrs.get("round_before_scale", False)),
+        "tile": _bounded_vector_tile(block_size, reduction_capacity, name="LayerNorm block_size"),
+        "output_type": _triton_dtype(str(result_abi["scalar_dtype"])),
+    }
+
+
 def tile_implementations():
     return (
         TritonImplementation(
@@ -228,6 +341,14 @@ def tile_implementations():
             "local",
             {"block_size": 128},
             contract={"schedule": "local", "fuse_consumer": False},
+            facts={"portable_triton": True},
+        ),
+        TritonImplementation(
+            "tir.layer_norm.local",
+            "layer_norm",
+            "local",
+            {"block_size": 128},
+            contract={"schedule": "local"},
             facts={"portable_triton": True},
         ),
     )

@@ -302,9 +302,35 @@ def evaluate_sdpa(_op_def, node, arguments, context):
     return torch.matmul(weights, vf).transpose(0, 1).to(q.dtype)
 
 
+def evaluate_rope(_op_def, node, arguments, context):
+    torch = context.torch
+    value, table = arguments
+    rows, heads, width = value.shape
+    half = width // 2
+    interleaved = bool(node.attrs.get("interleaved", False))
+    round_products = bool(node.attrs.get("round_products", False))
+    if interleaved:
+        pairs = value.reshape(rows, heads, half, 2)
+        a, b = pairs[..., 0], pairs[..., 1]
+    else:
+        a, b = value[..., :half], value[..., half:]
+    work_dtype = value.dtype if round_products else table.dtype
+    a, b = a.to(work_dtype), b.to(work_dtype)
+    cos = table[:, 0:1, :].to(work_dtype)
+    sin = table[:, 1:2, :].to(work_dtype)
+    real = a * cos - b * sin
+    imag = b * cos + a * sin
+    if interleaved:
+        out = torch.stack((real, imag), dim=-1).reshape(rows, heads, width)
+    else:
+        out = torch.cat((real, imag), dim=-1)
+    return out.to(value.dtype)
+
+
 HANDLERS = {
     "nn.sparse_index_select": evaluate_sparse_index_select,
     "nn.paged_attention": evaluate_paged_attention,
+    "nn.rope": evaluate_rope,
     "nn.scaled_dot_product_attention": evaluate_sdpa,
     "nn.rotary_cache_table": evaluate_rotary_cache_table,
     "nn.rotary_embedding": evaluate_rotary_embedding,

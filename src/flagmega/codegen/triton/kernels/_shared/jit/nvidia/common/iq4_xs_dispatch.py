@@ -13,6 +13,7 @@ from flagmega.codegen.triton.kernels._shared.jit.nvidia.common.iq4_xs_fp32 impor
 from flagmega.codegen.triton.kernels._shared.jit.nvidia.common.iq4_xs_packets import (
     _iq4_accumulate,
     _iq4_broadcast,
+    _iq4_dot_half,
     _iq4_quantize,
     _iq4_step,
     _iq4_xor,
@@ -56,9 +57,80 @@ def iq4_xs_dp4a_rows(
             _iq4_pipelined_fp32_rows(source, weight, destination, warp, lane, K, rows, WARPS,
                                      split_k, ALIGNMENT, WIDE_SOURCE, inject_result, output_row,
                                      UP_RANK, DOWN_SCALE, INJECT_IN_SCALE, INJECT_OUT_SCALE)
+    elif SCHEDULE == "chunked_cs":
+        _iq4_chunked_cs_rows(source, weight, destination, warp, lane, layout, K, TILE, WARPS, rows,
+                             split_k, ALIGNMENT, WIDE_SOURCE, EXACT_DIV)
     else:
         _iq4_dp4a_rows(source, weight, destination, warp, lane, layout, K, TILE, WARPS, rows, split_k,
                        ALIGNMENT, WIDE_SOURCE, SIMT_K128_ORDER, EXACT_DIV, SCHEDULE)
+
+
+@triton.jit
+def _iq4_chunked_cs_step(weight, row_id, block_base, total_blocks: tl.constexpr, CHUNK_BLOCKS: tl.constexpr,
+                         lane, part, packed, scales, tables, ALIGNMENT: tl.constexpr):
+    acc = 0.0
+    for pair in tl.static_range(CHUNK_BLOCKS // 2):
+        block = block_base + pair * 2 + (lane >> 4)
+        active = block < total_blocks
+        local_group = (pair * 2 + (lane >> 4)) * 8 + (part >> 1)
+        x0, x1, x2, x3 = _iq4_activation_half(packed, local_group, part & 1)
+        act_scale = tl.load(scales + local_group)
+        s0, s1, w0, w1 = _iq4_fetch_pair(weight, row_id, lane, (block_base // 2) + pair,
+                                         total_blocks, ALIGNMENT, True, active)
+        dot, weight_scale = _iq4_dot_half(s0, s1, w0, w1, part >> 1, x0, x1, x2, x3, tables)
+        acc += weight_scale * (dot.to(tl.float32) * act_scale)
+    return acc
+
+
+@triton.jit
+def _iq4_chunked_cs_rows(source, weight, destination, warp, lane, layout: tl.constexpr, K: tl.constexpr,
+                         TILE: tl.constexpr, WARPS: tl.constexpr, rows: tl.constexpr, split_k: tl.constexpr,
+                         ALIGNMENT: tl.constexpr, WIDE_SOURCE: tl.constexpr, EXACT_DIV: tl.constexpr):
+    """Long-K IQ4_XS DP4A projection using a fixed 2.3 KB SMEM window (64 groups = 2048 K)."""
+    tl.static_assert(split_k == 1 and (rows == 1 or rows == 2 or rows == 4))
+    CHUNK_GROUPS: tl.constexpr = 64
+    CHUNK_BLOCKS: tl.constexpr = CHUNK_GROUPS // 8
+    groups: tl.constexpr = K // 32
+    total_blocks: tl.constexpr = K // 256
+    codes = tle.gpu.alloc((CHUNK_GROUPS * 8,), tl.uint32, nv_mma_shared_layout=False)
+    ds = tle.gpu.alloc((CHUNK_GROUPS,), tl.float32, nv_mma_shared_layout=False)
+    packed = tle.gpu.local_ptr(codes, (0,))
+    scales = tle.gpu.local_ptr(ds, (0,))
+    tables = (0xbfad9881, 0xf6eaddcf, 0x26190d01, 0x71594535)
+    row_base = warp * rows
+    part = lane & 15
+    a0 = tle.gpu.set_layout(tl.full((WARPS, 32), 0.0, tl.float32), layout)
+    a1 = a0
+    a2 = a0
+    a3 = a0
+    for chunk in tl.range(0, groups, CHUNK_GROUPS, loop_unroll_factor=1):
+        _iq4_quantize(source, packed, scales, chunk, CHUNK_GROUPS, WARPS, K, WIDE_SOURCE, EXACT_DIV, True)
+        tl.debug_barrier()
+        block_base = chunk // 8
+        a0 += _iq4_chunked_cs_step(weight, row_base, block_base, total_blocks, CHUNK_BLOCKS,
+                                   lane, part, packed, scales, tables, ALIGNMENT)
+        if rows >= 2:
+            a1 += _iq4_chunked_cs_step(weight, row_base + 1, block_base, total_blocks, CHUNK_BLOCKS,
+                                       lane, part, packed, scales, tables, ALIGNMENT)
+        if rows >= 4:
+            a2 += _iq4_chunked_cs_step(weight, row_base + 2, block_base, total_blocks, CHUNK_BLOCKS,
+                                       lane, part, packed, scales, tables, ALIGNMENT)
+            a3 += _iq4_chunked_cs_step(weight, row_base + 3, block_base, total_blocks, CHUNK_BLOCKS,
+                                       lane, part, packed, scales, tables, ALIGNMENT)
+        tl.debug_barrier()
+    for shift in tl.static_range(5):
+        a0 += _iq4_xor(a0, 16 >> shift)
+    tl.store(destination + row_base + lane * 0, a0, lane == 0)
+    if rows >= 2:
+        for shift in tl.static_range(5):
+            a1 += _iq4_xor(a1, 16 >> shift)
+        tl.store(destination + row_base + 1 + lane * 0, a1, lane == 0)
+    if rows >= 4:
+        for shift in tl.static_range(5):
+            a2 += _iq4_xor(a2, 16 >> shift)
+            a3 += _iq4_xor(a3, 16 >> shift)
+        tl.store(destination + row_base + 2 + lane * 0, a2, lane == 0)
+        tl.store(destination + row_base + 3 + lane * 0, a3, lane == 0)
 
 
 @triton.jit

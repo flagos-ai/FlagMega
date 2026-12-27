@@ -51,9 +51,16 @@ def broadcast_to_call(raw):
         result_cast = f"base_result = ({value}).to({triton_type(base.type)})"
         post, value = emit_body(next(iter(attrs.get("post_ops", ())), None), "base_result", "post_result")
         program = {"fusion_lines": (*pre, result_cast, *post), "fusion_value": value}
+    from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_tensor_partition
+
+    fixed_tile = raw["parameters"].get("fixed_tensor_tile")
+    tile = fixed_tile or raw["parameters"].get("task_mapping", {}).get(
+        "tile_size", int(raw["parameters"]["elements_per_program"]),
+    )
     return {
         **program,
         **({"tile_task": True} if "task_mapping" in raw["parameters"] else {}),
+        **({"task_partition": fixed_tensor_partition(domain["capacity"], fixed_tile)} if fixed_tile else {}),
         **({"flat_tensor_tiles": True, "requires_task_launch": True}
            if raw["parameters"].get("corex_tensor_tiles") is True else {}),
         "writer_active":
@@ -75,7 +82,5 @@ def broadcast_to_call(raw):
         "active":
         domain["active"],
         "tile":
-        raw["parameters"].get("task_mapping", {}).get(
-            "tile_size", int(raw["parameters"]["elements_per_program"]),
-        ),
+        tile,
     }

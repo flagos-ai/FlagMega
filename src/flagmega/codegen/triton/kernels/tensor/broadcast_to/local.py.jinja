@@ -10,7 +10,7 @@ def {{ call.symbol }}({{ call.signature }}):
     _fm_start = tl.program_id(0) * {{ call.tile }}
 {% elif call.tile_task | default(false) %}
     for _fm_start in tl.range(tl.program_id(0) * {{ call.tile }}, (tl.program_id(0) + 1) * {{ call.tile }}, {{ call.tile }}):
-{% elif triton_emit_task_loop | default(false) and tasks_per_owner | default(1) > 1 %}
+{% elif tasks_per_owner | default(1) > 1 and (call.task_partition is defined or triton_emit_task_loop | default(false)) %}
     for _fm_start in tl.range(_flagmega_task_index.to(tl.int32) * {{ call.tile }}, {{ call.capacity }}, {{ tasks_per_owner * call.tile }}):
 {% else %}
     for _fm_start in tl.range(0, {{ call.capacity }}, {{ call.tile }}):
