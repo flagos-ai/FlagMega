@@ -253,7 +253,7 @@ class CompletionOutput:
 
 def _default_backend_loader(record: InstalledModel, config: ServeConfig) -> Any:
     from flagmega.serving.arm_ggml import ARM_GGML_BACKEND, ARM_GGML_HARDWARE, has_arm_ggml
-    from flagmega.serving.cix_image import TRUSTED_PIN, has_cix_image, verify_cix_image
+    from flagmega.serving.cix.image import TRUSTED_PIN, has_cix_image, verify_cix_image
 
     if (
         record.backend == ARM_GGML_BACKEND
@@ -265,7 +265,7 @@ def _default_backend_loader(record: InstalledModel, config: ServeConfig) -> Any:
             raise ArtifactError(f"ARM ggml bundle requires {ARM_GGML_HARDWARE} with device cpu.")
         return ArmGgmlSession(record.artifact_dir, ctx_size=config.ctx_size)
     if has_cix_image(record.artifact_dir) or record.digest == f"sha256:{TRUSTED_PIN}":
-        from flagmega.serving.cix_backend import CixBackend
+        from flagmega.serving.cix.backend import CixBackend
 
         if (
             config.hardware.hardware != "armv9-cix-p1"

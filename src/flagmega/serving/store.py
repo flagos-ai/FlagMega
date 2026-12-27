@@ -277,7 +277,7 @@ class ModelStore:
             has_arm_ggml,
             verify_configured_arm_ggml,
         )
-        from flagmega.serving.cix_image import TRUSTED_PIN, has_cix_image
+        from flagmega.serving.cix.image import TRUSTED_PIN, has_cix_image
 
         artifact_dir = Path(path).expanduser().resolve()
         if not artifact_dir.exists():
@@ -399,11 +399,7 @@ class ModelStore:
                 bundled_tok = downloaded.tokenizer_dir
         tok_dir = _find_local_tokenizer(artifact_dir, checkpoint or bundled_tok)
         details = _extract_manifest_details(downloaded.manifest)
-        if downloaded.arm_pin:
-            from flagmega.serving.arm_ggml import ARM_GGML_BACKEND
-
-            details.update(backend=ARM_GGML_BACKEND, digest=f"sha256:{downloaded.arm_pin}")
-        elif downloaded.cix_digest:
+        if downloaded.cix_digest:
             details.update(
                 backend="cpp",
                 target=details["target"] or "cpu-aarch64",

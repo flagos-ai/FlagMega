@@ -9,7 +9,7 @@ import pytest
 
 
 def test_verify_cix_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from flagmega.serving import cix_image as vmod
+    from flagmega.serving.cix import image as vmod
 
     def make(root: Path) -> str:
         files = {}
@@ -43,7 +43,7 @@ def test_verify_cix_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 @pytest.fixture
 def cix_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
     np, _ = pytest.importorskip("numpy"), pytest.importorskip("torch")
-    from flagmega.serving import cix_backend as cmod
+    from flagmega.serving.cix import backend as cmod
 
     root = tmp_path / "cix_rt"
     (root / "assets/host_tables").mkdir(parents=True)

@@ -832,7 +832,7 @@ def _handle_artifact_verify(args: argparse.Namespace) -> dict[str, Any]:
     from flagmega.artifacts.reader import read_artifact_manifest
     from flagmega.hosting.compiler_host import default_compiler_host
     from flagmega.serving.arm_ggml import has_arm_ggml, verify_configured_arm_ggml
-    from flagmega.serving.cix_image import has_cix_image, verify_cix_image
+    from flagmega.serving.cix.image import has_cix_image, verify_cix_image
     from flagmega.serving.hexagon_ggml import is_hexagon_ggml_manifest, verify_hexagon_ggml_artifact
 
     path = Path(args.path).expanduser().resolve()

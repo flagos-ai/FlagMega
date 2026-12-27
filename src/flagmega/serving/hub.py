@@ -131,7 +131,6 @@ class DownloadedArtifact:
     variant: ArtifactVariant
     source_ref: ParsedModelRef
     manifest: Mapping[str, Any]
-    arm_pin: str | None = None
     cix_digest: str | None = None
 
 
@@ -760,7 +759,7 @@ def verify_artifact_directory(
             )
     if is_hexagon_ggml_manifest(manifest):
         return verify_hexagon_ggml_artifact(artifact_dir, verify_payloads=strict_full_verify)
-    from flagmega.serving.cix_image import has_cix_image, verify_cix_image
+    from flagmega.serving.cix.image import has_cix_image, verify_cix_image
 
     if has_cix_image(artifact_dir):
         if expected_profile is not None and (
@@ -912,7 +911,7 @@ def _resolve_remote_tokenizer(
 
 
 def _verify_cix_variant(chosen: ArtifactVariant, root: Path) -> str | None:
-    from flagmega.serving.cix_image import TRUSTED_PIN, has_cix_image
+    from flagmega.serving.cix.image import TRUSTED_PIN, has_cix_image
 
     expects_cix = (
         chosen.backend == "cpp"
@@ -928,40 +927,6 @@ def _verify_cix_variant(chosen: ArtifactVariant, root: Path) -> str | None:
     if not expects_cix:
         raise ArtifactError("CIX variant selection does not match artifact payload.")
     return TRUSTED_PIN
-
-
-def _verify_arm_variant(chosen: ArtifactVariant, profile: HardwareProfile, root: Path) -> str | None:
-    from flagmega.serving.arm_ggml import ARM_GGML_BACKEND, ARM_GGML_HARDWARE, has_arm_ggml, verify_configured_arm_ggml
-
-    is_arm = chosen.backend == ARM_GGML_BACKEND
-    if is_arm != bool(has_arm_ggml(root)):
-        raise ArtifactError("ARM GGML backend selection does not match artifact payload.")
-    if not is_arm:
-        return None
-    if not isinstance(profile.hardware, str) or profile.hardware != ARM_GGML_HARDWARE or profile.device != "cpu":
-        raise ArtifactError("ARM GGML variant requires ARM GGML hardware on CPU.")
-    if root.is_symlink() or any(p.is_symlink() for p in root.rglob("*")):
-        raise ArtifactError("ARM GGML artifact root must not contain symlinks.")
-    try:
-        bundle = verify_configured_arm_ggml(root)
-    except ArtifactError:
-        raise
-    except Exception as exc:
-        raise ArtifactError(f"Invalid ARM GGML bundle: {exc}") from exc
-    provider = getattr(bundle, "provider", None)
-    if not isinstance(provider, dict) or not all(
-        isinstance(provider.get(k), str) for k in ("target", "hardware", "quantization")
-    ):
-        raise ArtifactError("ARM GGML bundle provider must define string target, hardware, and quantization.")
-    expected = (provider["target"], (provider["hardware"],), provider["quantization"])
-    if (
-        not isinstance(chosen.target, str)
-        or not isinstance(chosen.quantization, str)
-        or not isinstance(chosen.hardware, tuple)
-        or (chosen.target, chosen.hardware, chosen.quantization) != expected
-    ):
-        raise ArtifactError("Chosen ARM GGML variant does not match verified bundle provider.")
-    return bundle.pin
 
 
 def download_hub_artifact(
@@ -1032,7 +997,6 @@ def download_hub_artifact(
     )
     if progress is not None:
         progress("verifying artifact", None, None, None)
-    arm_pin = _verify_arm_variant(chosen, profile, artifact_dest)
     cix_digest = _verify_cix_variant(chosen, artifact_dest)
     manifest = verify_artifact_directory(
         artifact_dest, expected_profile=profile, strict_full_verify=strict_full_verify,
@@ -1043,7 +1007,7 @@ def download_hub_artifact(
     if progress is not None:
         progress("success", None, None, None)
     return DownloadedArtifact(
-        artifact_dest, tok_dir, chosen, ref, manifest, arm_pin=arm_pin, cix_digest=cix_digest,
+        artifact_dest, tok_dir, chosen, ref, manifest, cix_digest=cix_digest,
     )
 
 
