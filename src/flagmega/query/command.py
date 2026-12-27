@@ -65,6 +65,13 @@ def add_query_subparser(subparsers) -> None:
         "--allowed-variants",
         help="Comma-separated legal variants for TOML variant+tile resolution",
     )
+    schedule.add_argument(
+        "--format",
+        choices=("text", "table", "tree", "mermaid"),
+        default="text",
+        dest="output_format",
+        help="Visual rendering format for schedule rules (ignored when --json is set)",
+    )
     fusion = queries.add_parser(
         "fusion", help="Inspect target TOML [fusion] policies, disabled rewrites, and [[fusion_rules]]"
     )
@@ -158,6 +165,20 @@ def run_query_command(args: argparse.Namespace) -> int:
         return 1
     if args.json_output:
         print(json.dumps({**envelope, "ok": True, "result": result}, sort_keys=True))
+    elif args.query_command == "schedule" and getattr(args, "output_format", "text") != "text":
+        from flagmega.query.schedule_views import (
+            render_schedule_mermaid,
+            render_schedule_table,
+            render_schedule_tree,
+        )
+
+        fmt = args.output_format
+        if fmt == "table":
+            print(render_schedule_table(result))
+        elif fmt == "tree":
+            print(render_schedule_tree(result))
+        else:
+            print(render_schedule_mermaid(result))
     else:
         print("\n".join(_text(result)) or "No matching entries.")
     return 0

@@ -84,12 +84,12 @@ def virtual_docs(root: Path) -> tuple[dict[Path, str], set[Path]]:
         return {}, set()
 
     sys.path.insert(0, str(REPO_ROOT / "src"))
-    from flagmega.query import build_codebase_graph, render_atlas_pages, render_portal_pages
+    from flagmega.query import build_codebase_graph, render_atlas_pages, render_portal_pages, render_schedule_pages
 
     docs = root / "docs"
     graph = build_codebase_graph(root)
     portal, assets = render_portal_pages(root, graph=graph)
-    pages = {**render_atlas_pages(root, graph=graph), **portal}
+    pages = {**render_atlas_pages(root, graph=graph), **portal, **render_schedule_pages(root)}
     return {docs / uri: markdown for uri, markdown in pages.items()}, {docs / uri for uri in assets}
 
 

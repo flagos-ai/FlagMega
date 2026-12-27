@@ -65,6 +65,7 @@ nav:
   - Hardware Vendors:
       - vendors/index.md
       - Live target and extension matrix: vendors/matrix.md
+      - Live schedules & decision trees: vendors/schedules/index.md
   - Architecture & Atlas:
       - design/index.md
       - Reviewing changes: guides/reviewing-changes.md

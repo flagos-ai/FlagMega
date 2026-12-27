@@ -14,10 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def missing_pages(output: Path) -> list[str]:
     sys.path.insert(0, str(ROOT / "src"))
-    from flagmega.query import build_codebase_graph, load_example_catalog
+    from flagmega.query import build_codebase_graph, load_example_catalog, target_schedule_page_uris
 
     pages = [
         "models/index.html", "vendors/index.html", "vendors/matrix/index.html",
+        *target_schedule_page_uris(ROOT),
         *(f"models/{entry['id']}/index.html" for entry in load_example_catalog(ROOT)),
         "index.html", "design/index.html", "atlas/index.html", "atlas/radar/index.html",
         *(f"atlas/subsystems/{key}/index.html" for key in build_codebase_graph(ROOT).subsystems),
