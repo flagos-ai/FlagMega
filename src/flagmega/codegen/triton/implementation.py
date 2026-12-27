@@ -303,6 +303,38 @@ class TritonImplementationModel:
             and all(implementation.contract.get(key) == value for key, value in contract.items())
         )
 
+    def supported_fusion_kinds(self, hardware=None) -> frozenset[str]:
+        """Collect all high-level builtin.fused_region kinds backed by this catalog."""
+        kinds: set[str] = set()
+        for impl in self.implementations:
+            req = impl.contract.get("requires_feature")
+            if req is not None and (hardware is None or not hardware.supports(req)):
+                continue
+            for kind in impl.contract.get("fusion_kinds", ()):
+                kinds.add(str(kind))
+        return frozenset(kinds)
+
+    def matmul_variants_by_encoding(
+        self, hardware, *, weight_encoding: str, activation_encoding: str | None = None,
+        fusion_role: str | None = None,
+    ) -> tuple[str, ...]:
+        """Return legal quantized_matmul variants matching weight/activation encodings."""
+        out: list[str] = []
+        for impl in self.implementations:
+            if impl.family != "quantized_matmul":
+                continue
+            req = impl.contract.get("requires_feature")
+            if req is not None and (hardware is None or not hardware.supports(req)):
+                continue
+            if impl.contract.get("weight_encoding") != weight_encoding:
+                continue
+            if impl.contract.get("activation_encoding") != activation_encoding:
+                continue
+            if impl.contract.get("fusion_role") != fusion_role:
+                continue
+            out.append(impl.variant)
+        return tuple(out)
+
     def snapshot(self) -> Mapping[str, object]:
         """Return a stable identity for editable selected-TIR checkpoints."""
 

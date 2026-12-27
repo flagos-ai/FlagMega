@@ -5,7 +5,7 @@
 from collections.abc import Mapping
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.core.model import TensorType, tensor_type
+from flagmega.ir.core.model import DistributedType, TensorType, tensor_type
 from flagmega.ir.ops.core import (
     OpDefinition,
     attribute_parameter,
@@ -14,9 +14,9 @@ from flagmega.ir.ops.core import (
     variadic_input_parameter,
 )
 from flagmega.ir.types.data_type import DType, data_type
-from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
 from flagmega.ir.types.quantized_type import QuantEncoding, QuantizedTensorType, quant_encoding
-from flagmega.ir.types.type_pattern import is_type
+from flagmega.ir.types.type_pattern import is_tensor, is_type
 
 dense_tensor = is_type(lambda value: isinstance(value, TensorType), "dense tensor")
 quantized_tensor = is_type(lambda value: isinstance(value, QuantizedTensorType), "quantized tensor")
@@ -24,7 +24,7 @@ quantized_tensor = is_type(lambda value: isinstance(value, QuantizedTensorType),
 
 @op_definition("tensors.quantize", namespace="tensors", functional_name="quantize")
 class Quantize(OpDefinition):
-    value = input_parameter(dense_tensor)
+    value = input_parameter(is_tensor())
     scales = variadic_input_parameter(dense_tensor)
     encoding = attribute_parameter()
     logical_dtype = attribute_parameter(default=None)
@@ -34,6 +34,7 @@ class Quantize(OpDefinition):
     dequant_dtype = attribute_parameter(default=None)
     global_scale = attribute_parameter(default=1.0)
     const_evaluable = True
+    supports_broadcast_lifting = False
 
     @classmethod
     def normalize_attrs(cls, attributes):
@@ -78,12 +79,18 @@ class Quantize(OpDefinition):
 
     @classmethod
     def infer_type(cls, inputs, attrs):
-        source = tensor_of(cls.value.type_of(inputs))
+        raw_value = cls.value.type_of(inputs)
+        source = tensor_of(raw_value)
         encoding = QuantEncoding.from_data(attrs["encoding"])
         if "logical_width" not in attrs:
             if len(inputs) != 1:
                 raise IRSchemaError("Quantizing dense values does not take a scale tensor.")
-            return QuantizedTensorType(source.dtype, source.shape, encoding)
+            placement = None
+            if isinstance(raw_value, DistributedType):
+                if not all_broadcast(raw_value):
+                    raise IRSchemaError("Dynamic quantization requires a broadcast distributed tensor.")
+                placement = raw_value.placement
+            return QuantizedTensorType(source.dtype, source.shape, encoding, placement=placement)
         if source.rank < 2 or len(inputs) not in ({1} if "native_encoding" in attrs else {2, 3}):
             raise IRSchemaError("Pre-encoded quantization requires packed rows and any external scales.")
         width = attrs["logical_width"]

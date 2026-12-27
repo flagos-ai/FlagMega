@@ -14,6 +14,7 @@ from flagmega.ir.formats.quant_specs import QUANT_FORMAT_SPECS
 from flagmega.ir.types.base import IRType
 from flagmega.ir.types.data_type import DataType, DType, data_type, data_type_from_data, data_type_to_data
 from flagmega.ir.types.dim_expr import Dimension, dim, simplify_dim
+from flagmega.ir.types.distributed_type import Placement, placement_from_data
 
 StorageKind = Literal["row_major", "col_major", "tiled_panel", "interleaved_k", "planar_expert", "swizzled_mma"]
 _LAYOUT_KINDS = frozenset(StorageKind.__args__)
@@ -87,6 +88,7 @@ class QuantizedTensorType(IRType):
     shape: tuple[Dimension, ...]
     encoding: QuantEncoding
     layout: StorageLayout = _ROW_MAJOR
+    placement: Placement | None = None
 
     def __post_init__(self):
         dtype = data_type(self.logical_dtype)
@@ -97,6 +99,8 @@ class QuantizedTensorType(IRType):
             raise IRSchemaError("Quantized tensor dimensions cannot be negative.")
         if not isinstance(self.encoding, QuantEncoding) or not isinstance(self.layout, StorageLayout):
             raise IRSchemaError("Quantized tensors require a QuantEncoding and StorageLayout.")
+        if self.placement is not None and not isinstance(self.placement, Placement):
+            raise IRSchemaError("Quantized tensor placement must be a Placement or None.")
         object.__setattr__(self, "logical_dtype", dtype)
         object.__setattr__(self, "shape", shape)
 
@@ -105,21 +109,26 @@ class QuantizedTensorType(IRType):
         return len(self.shape)
 
     def to_data(self) -> dict[str, object]:
-        return {
+        data: dict[str, object] = {
             "kind": "quantized_tensor",
             "logical_dtype": data_type_to_data(self.logical_dtype),
             "shape": [value.to_data() for value in self.shape],
             "encoding": self.encoding.to_data(),
             "layout": self.layout.to_data(),
         }
+        if self.placement is not None:
+            data["placement"] = self.placement.to_data()
+        return data
 
     @classmethod
     def from_data(cls, data: Mapping[str, object]) -> QuantizedTensorType:
+        raw_placement = data.get("placement")
         return cls(
             data_type_from_data(data["logical_dtype"]),
             tuple(Dimension.from_data(value) for value in data["shape"]),
             QuantEncoding.from_data(data["encoding"]),
             StorageLayout.from_data(data.get("layout", {"kind": "row_major"})),
+            placement_from_data(raw_placement) if raw_placement is not None else None,
         )
 
 

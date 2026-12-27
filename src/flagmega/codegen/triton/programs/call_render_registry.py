@@ -4,6 +4,10 @@
 
 
 from flagmega.abi.package.call_encoding import call_metadata, encoder_arguments
+from flagmega.codegen.triton.families.block_quant_matmul import (
+    quantize_nvfp4_call,
+    quantize_q8_1_call,
+)
 from flagmega.codegen.triton.families.elementwise import (
     _elementwise_call,
 )
@@ -18,11 +22,7 @@ from flagmega.codegen.triton.families.fused_blocks import (
 from flagmega.codegen.triton.families.layout import gather_rows_call
 from flagmega.codegen.triton.families.moe import grouped_matmul_call, moe_combine_call, moe_route_call
 from flagmega.codegen.triton.families.norm import _layer_norm_call, _rms_norm_call, l2_normalization_call
-from flagmega.codegen.triton.families.quantized_matmul import (
-    quantize_nvfp4_call,
-    quantize_q8_1_call,
-    quantized_matmul_call,
-)
+from flagmega.codegen.triton.families.quantized_matmul import quantized_matmul_call
 from flagmega.codegen.triton.families.reduce import reduce_sum_call, softmax_call, top_k_call
 from flagmega.codegen.triton.families.sparse_attention import paged_sparse_index_select_call, sparse_index_select_call
 from flagmega.codegen.triton.families.symbolic_matmul import symbolic_matmul_call

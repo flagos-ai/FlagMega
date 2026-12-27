@@ -20,6 +20,7 @@ CROSS_BACKEND = "arch/no-cross-backend-templates"
 MODEL_MAGIC = "arch/no-hardcoded-model-magic"
 OPAQUE_ARTIFACTS = "arch/no-opaque-adapters-or-run-artifacts"
 POST_CODEGEN_FUSION = "arch/no-post-codegen-fusion"
+NO_TIR_FUSION = "arch/no-tir-fusion"
 FTT_BOUNDARY = "arch/ftt-arch-boundary"
 FTT_ARCH = Path("codegen/cpp/ftt/include/ftt/arch")
 
@@ -220,6 +221,68 @@ def check_post_codegen_fusion(sources: Iterable[PythonSource]) -> Iterator[Findi
                     or isinstance(node, _FUNCTIONS) and _FUSION_PASS.fullmatch(node.name)
                     or _matches_generated_symbol(node, markers) or _rewrites_render_calls(node)):
                 yield source.finding(POST_CODEGEN_FUSION, node.lineno, "Move call-list fusion into an IR pass")
+
+
+def check_no_tir_fusion(sources: Iterable[PythonSource]) -> Iterator[Finding]:
+    """Forbid TIR-stage graph fusion; fusion belongs in high-level IR (builtin.fused_region)."""
+    for source in sources:
+        if source.path.parts[0] == "lint":
+            continue
+        in_tir_passes = source.path.parts[:2] == ("passes", "tir")
+        in_codegen_or_targets = source.path.parts[0] in {"codegen", "targets"}
+        stem = source.path.stem
+        if (in_tir_passes or in_codegen_or_targets) and (
+            stem.startswith("fuse_") or stem.endswith(("_fusion", "_fusions"))
+        ):
+            yield source.finding(
+                NO_TIR_FUSION, 1,
+                "TIR/codegen/target fusion pass is forbidden; form builtin.fused_region in high-level IR",
+            )
+        for node in ast.walk(source.tree):
+            if (
+                isinstance(node, _FUNCTIONS) and node.name == "rewrite_lowered_tir"
+                or isinstance(node, ast.Constant) and node.value == "rewrite_lowered_tir"
+                or isinstance(node, ast.Attribute) and node.attr == "rewrite_lowered_tir"
+                or isinstance(node, ast.Name) and node.id == "rewrite_lowered_tir"
+            ):
+                yield source.finding(
+                    NO_TIR_FUSION, node.lineno,
+                    "rewrite_lowered_tir is forbidden; TIR only performs 1-to-1 kernel selection and lowering",
+                )
+            elif in_tir_passes and isinstance(node, _FUNCTIONS) and (
+                node.name.startswith(("fuse_", "_fuse_")) or node.name.endswith(("_fusion", "_fusions"))
+            ):
+                yield source.finding(
+                    NO_TIR_FUSION, node.lineno,
+                    f"TIR-stage fusion function {node.name!r} is forbidden; move fusion to high-level IR",
+                )
+            elif in_codegen_or_targets and isinstance(node, _FUNCTIONS) and (
+                node.name.startswith("fuse_") or node.name.endswith(("_fusion", "_fusions"))
+            ):
+                yield source.finding(
+                    NO_TIR_FUSION, node.lineno,
+                    f"Codegen/target fusion function {node.name!r} is forbidden; move fusion to high-level IR",
+                )
+            elif in_tir_passes and isinstance(node, ast.Compare):
+                # Forbid passes/tir/ from matching tir.kernel candidates to rewrite/fuse kernels.
+                lits = {
+                    part.value for part in ast.walk(node)
+                    if isinstance(part, ast.Constant) and isinstance(part.value, str)
+                }
+                if (
+                    "tir.kernel" in lits
+                    and any(isinstance(p, ast.Constant) and p.value == "candidate" for p in ast.walk(source.tree))
+                    and any(isinstance(p, ast.Call) and name_of(p.func) == "replace" for p in ast.walk(source.tree))
+                    and any(
+                        isinstance(p, ast.Dict)
+                        and any(isinstance(k, ast.Constant) and k.value == "candidate" for k in p.keys)
+                        for p in ast.walk(source.tree)
+                    )
+                ):
+                    yield source.finding(
+                        NO_TIR_FUSION, node.lineno,
+                        "Rewriting tir.kernel candidates in passes/tir is forbidden; use high-level IR fusion",
+                    )
 
 
 def check_ftt_boundary(paths: Iterable[Path]) -> Iterator[Finding]:

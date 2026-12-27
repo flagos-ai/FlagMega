@@ -19,8 +19,10 @@ from flagmega.codegen.triton.layout.lowering_resources import (
 )
 from flagmega.codegen.triton.layout.lowering_views import _is_zero_copy_reshape as _is_zero_copy_reshape
 from flagmega.codegen.triton.layout.lowering_views import _lower_structural_node as _lower_structural_node
+from flagmega.codegen.triton.layout.lowering_views import (
+    _physical_quantized_output_type as _physical_quantized_output_type,
+)
 from flagmega.codegen.triton.layout.single_owner import COREX_ELEMENTWISE_IR_OPS
-from flagmega.codegen.triton.programs.verify_projections import fuse_projections
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, Node, Placement, kernel_dispatch_of
 from flagmega.ir.schemas.entry_abi import redirect_entry_abi
@@ -128,6 +130,10 @@ class TritonTirLoweringPolicy:
             if _lower_structural_node(node, nodes, inputs, module, distribution_adapters):
                 if node.op == "tensors.quantize":
                     physical_operand_types[node.id] = nodes[-1].type
+                elif node.op == "builtin.get_item" and inputs[0] in physical_operand_types:
+                    item_type = physical_operand_types[inputs[0]].fields[int(node.attrs["index"])]
+                    nodes[-1] = replace(nodes[-1], type=item_type)
+                    physical_operand_types[node.id] = item_type
                 continue
             semantic_op = node.op
             semantic_inputs = inputs
@@ -166,6 +172,9 @@ class TritonTirLoweringPolicy:
                 )
             if semantic_op in _VECTORIZABLE_SEMANTIC_OPS:
                 require_vector_schedule(parameters, node.id)
+            lowered_output_type = _physical_quantized_output_type(node.type, parameters)
+            if lowered_output_type != node.type:
+                physical_operand_types[node.id] = lowered_output_type
             if placement_data is not None:
                 node_placement = placement_for_execution_mesh(
                     placement_from_data(placement_data), effective_execution_mesh(module, node))
@@ -175,7 +184,7 @@ class TritonTirLoweringPolicy:
                         physical_operand_types.get(input_id, module.node_map[input_id].type)
                         for input_id in node.inputs
                     ),
-                    "output_type": node.type,
+                    "output_type": lowered_output_type,
                 }
             launch_metadata: dict[str, object] = {}
             launch_point_id = f"launch.{selection_owner}"
@@ -210,6 +219,7 @@ class TritonTirLoweringPolicy:
                 node,
                 op="tir.kernel",
                 inputs=semantic_inputs,
+                type=lowered_output_type,
                 attrs=dispatch_attrs,
                 metadata={
                     **dict(node.metadata),
@@ -287,13 +297,7 @@ class TritonTirLoweringPolicy:
             known_values={*(str(value) for value in entry.parameters), *(str(value) for value in entry.outputs)},
             stage=module.stage,
         ))
-        lowered = tuple(nodes)
-        selected = _fuse_sm120_projections(
-            replace(module, nodes=lowered, functions=functions, metadata=metadata), target,
-        )
-        rewrite_lowered = getattr(target, "rewrite_lowered_tir", None)
-        if rewrite_lowered is not None:
-            selected = rewrite_lowered(selected)
+        selected = replace(module, nodes=tuple(nodes), functions=functions, metadata=metadata)
         selected = materialize_kernel_definitions(selected)
         selected = _materialize_direct_implementation_resources(selected, target)
         dispatches = tuple(
@@ -311,23 +315,6 @@ class TritonTirLoweringPolicy:
                 "codegen_package_plan": package_plan,
             },
         )
-
-
-def _fuse_sm120_projections(module, target):
-    from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
-
-    if target.name != "nvidia-sm120":
-        return module
-    nodes, functions = fuse_projections(
-        module.nodes, module.functions, module.entry, verify=is_transactional_verify(module.metadata),
-        hc8_tensor_cores=True,
-    )
-    remaining = {node.id: node.op for node in nodes}
-    retired = {node.id for node in module.nodes if remaining.get(node.id) != node.op}
-    points = tuple(point for point in module.selection_points if point.owner not in retired)
-    point_ids = {point.id for point in points}
-    return replace(module, nodes=nodes, functions=functions, selection_points=points,
-                   selections=tuple(record for record in module.selections if record.point_id in point_ids))
 
 
 __all__ = ["TritonTirLoweringPolicy"]

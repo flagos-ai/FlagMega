@@ -22,7 +22,7 @@ from flagmega.codegen.triton.renderers.common import (
 )
 from flagmega.contracts.schedule_solver import ScheduleProblem
 from flagmega.contracts.schedule_tuning import lookup_schedule_rule
-from flagmega.ir import DType, Node, TupleType, logical_type
+from flagmega.ir import DType, Node, QuantizedTensorType, TupleType, logical_type
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.types.dim_expr import ceil_div
 from flagmega.ir.types.distributed_inference import tensor_of
@@ -284,6 +284,10 @@ class FusedRegionCandidateProvider:
             return self._propose_row_region(node, context, "gated_residual_norm", tuple_out=True)
         if kind == "paired_glu":
             return self._propose_paired_glu(node, context)
+        if kind == "quantize_nvfp4":
+            return self._propose_quantize_nvfp4(node, context, hint)
+        if kind in ("quantize_q8_1", "rms_norm_q8_1", "add_rms_norm_q8_1"):
+            return self._propose_quantize_q8_1(node, context, kind, hint)
         return None
 
     def _propose_rms_norm_region(self, node: Node, context: TritonCandidateContext):
@@ -344,13 +348,16 @@ class FusedRegionCandidateProvider:
         if hardware is None or not hardware.supports("dp4a"):
             return None
         impls = context.implementations("quantized_matmul", node=node)
-        glu_impl = next((impl for impl in impls if impl.variant.endswith("_q8_glu")), None)
+        glu_impl = next((impl for impl in impls if "paired_glu" in impl.contract.get("fusion_kinds", ())), None)
         if glu_impl is None:
             return None
         x_node, wg_node = context.module.node_map[node.inputs[0]], context.module.node_map[node.inputs[1]]
-        lhs, out = logical_type(x_node.type), logical_type(node.type)
+        lhs_shape = (
+            x_node.type.shape if isinstance(x_node.type, QuantizedTensorType) else logical_type(x_node.type).shape
+        )
+        out = logical_type(node.type)
         tokens_dim, width_dim = out.shape
-        k, width = lhs.shape[1].fixed_value, width_dim.fixed_value
+        k, width = lhs_shape[1].fixed_value, width_dim.fixed_value
         m_max = tokens_dim.fixed_value if tokens_dim.is_fixed else (tokens_dim.maximum or 1)
         glu_rule = lookup_schedule_rule(
             hardware,
@@ -378,6 +385,50 @@ class FusedRegionCandidateProvider:
             node, context, "quantized_matmul", tokens_dim * (width // tile_n),
             implementations=(glu_impl,), semantic_parameters=params,
         )
+
+    def _propose_quantize_nvfp4(self, node: Node, context: TritonCandidateContext, hint: Mapping[str, object]):
+        from flagmega.codegen.triton.candidates.core import propose_ragged
+
+        impls = context.implementations("quantize_nvfp4", node=node)
+        if not impls or not isinstance(node.type, QuantizedTensorType):
+            return None
+        tokens_dim, k_dim = node.type.shape
+        k = k_dim.fixed_value
+        per_tensor = bool(hint.get("per_tensor_scale", False))
+        rows_per_cta = int(hint.get("rows_per_cta", 8))
+        groups_per_tile = int(hint.get("groups_per_tile", 32))
+        quant_num_warps = int(hint.get("quant_num_warps", 4))
+        work = 1 if per_tensor else ceil_div(tokens_dim, rows_per_cta) * -(-(k // 16) // groups_per_tile)
+        return propose_ragged(
+            node, context, "quantize_nvfp4", work, implementations=(impls[0],),
+            semantic_parameters={
+                "rows_per_cta": rows_per_cta, "groups_per_tile": groups_per_tile,
+                "compute_num_warps": quant_num_warps, "per_tensor_scale": per_tensor,
+            },
+        )
+
+    def _propose_quantize_q8_1(
+        self, node: Node, context: TritonCandidateContext, kind: str, hint: Mapping[str, object],
+    ):
+        from flagmega.codegen.triton.candidates.core import propose_ragged
+
+        impls = context.implementations("quantize_q8_1", node=node)
+        impl = next((i for i in impls if kind in i.contract.get("fusion_kinds", ())), None)
+        if impl is None:
+            return None
+        q_t = node.type.fields[0] if isinstance(node.type, TupleType) else node.type
+        if not isinstance(q_t, QuantizedTensorType):
+            return None
+        tokens_dim, k_dim = q_t.shape
+        k = k_dim.fixed_value
+        warps = int(hint.get("compute_num_warps", 4 if kind == "quantize_q8_1" else 8))
+        if kind == "quantize_q8_1":
+            work = tokens_dim * -(-(k // 32) // (4 * warps))
+            params = {"compute_num_warps": warps, "exact_div": bool(hint.get("exact_div", False))}
+        else:
+            work = tokens_dim
+            params = {"compute_num_warps": warps}
+        return propose_ragged(node, context, "quantize_q8_1", work, implementations=(impl,), semantic_parameters=params)
 
 
 __all__ = [

@@ -405,7 +405,11 @@ def tile_implementations():
             "rms_norm",
             "local",
             {"block_size": 128},
-            contract={"schedule": "local", "fuse_consumer": False},
+            contract={
+                "schedule": "local",
+                "fuse_consumer": False,
+                "fusion_kinds": ("rms_norm_silu", "rms_norm_cast", "l2_norm_scale_mul"),
+            },
             facts={"portable_triton": True},
         ),
         TritonImplementation(

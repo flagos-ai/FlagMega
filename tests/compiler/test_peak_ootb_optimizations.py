@@ -228,6 +228,16 @@ def test_rms_norm_q8_fusion_in_iq4_decode_block():
             self.function("main", (x, wn), (y,))
 
     mod = NormIq4Block(dialect="high_level", stage="imported", entry="main").build()
+    # Verify RMSNorm+Q8_1 fusion happens in high-level IR at fuse-regions (NOT in TIR).
+    fused = Compiler(CompileOptions(target="nvidia-sm120", codegen_backend="triton")).compile(
+        mod, stop_after="fuse-regions",
+    ).module
+    fused_kinds = [
+        (n.attrs.get("schedule_hint") or {}).get("fusion_kind")
+        for n in fused.nodes
+        if n.op == "builtin.fused_region"
+    ]
+    assert "rms_norm_q8_1" in fused_kinds
     compiled = Compiler(CompileOptions(target="nvidia-sm120", codegen_backend="triton")).compile(mod).module
     cands = [s.candidate_id for s in compiled.selections if s.point_id.startswith("tir.")]
     assert "tir.quantize_q8_1.sm120_rms_norm_q8" in cands
@@ -267,3 +277,63 @@ def test_fused_region_ordinary_task_mapping_uses_dynamic_mesh_grid():
         prog = by_call[by_cand[cand]]
         assert prog["execution_mesh"]["kind"] == "dynamic"
         assert tuple(prog["grid"]) == (64, 1, 1)
+
+
+def test_add_rms_norm_q8_and_swiglu_nvfp4_fuse_in_high_level_ir():
+    class AddNormIq4(Module):
+        def forward(self):
+            r0 = self.input("r0", tensor_type("bfloat16", (1, 1024)))
+            r1 = self.input("r1", tensor_type("bfloat16", (1, 1024)))
+            wn = self.input("wn", tensor_type("float32", (1024,)))
+            w_raw = self.weight("w", tensor_type("uint8", (1024, 544)), source="s", key="w")
+            qw = F.tensors.quantize(
+                w_raw, encoding="iq4_xs", native_encoding="IQ4_XS",
+                logical_dtype="bfloat16", logical_width=1024,
+            )
+            res = F.math.add(r0, r1)
+            h = F.tensors.cast(F.nn.rms_norm(F.tensors.cast(res, "float32"), wn, epsilon=1e-6), "bfloat16")
+            y = F.math.matmul(h, qw, transpose_b=True, output_data_type="bfloat16")
+            out = F.math.add(res, y)
+            self.function("main", (r0, r1, wn), (out,))
+
+    mod = AddNormIq4(dialect="high_level", stage="imported", entry="main").build()
+    fused = Compiler(CompileOptions(target="nvidia-sm120", codegen_backend="triton")).compile(
+        mod, stop_after="fuse-regions",
+    ).module
+    kinds = [
+        (n.attrs.get("schedule_hint") or {}).get("fusion_kind")
+        for n in fused.nodes
+        if n.op == "builtin.fused_region"
+    ]
+    assert "add_rms_norm_q8_1" in kinds
+    compiled = Compiler(CompileOptions(target="nvidia-sm120", codegen_backend="triton")).compile(mod).module
+    cands = [s.candidate_id for s in compiled.selections if s.point_id.startswith("tir.")]
+    assert "tir.quantize_q8_1.sm120_add_rms_norm_q8" in cands
+    assert "tir.quantized_matmul.nvidia_dp4a_q8" in cands
+
+    class SwigluNvfp4(Module):
+        def forward(self):
+            gu = self.input("gu", tensor_type("bfloat16", (512, 2048)))
+            w_codes = self.weight("wc", tensor_type("uint8", (512, 512)), source="s", key="wc")
+            w_scales = self.weight("ws", tensor_type("uint8", (512, 64)), source="s", key="ws")
+            qw = F.tensors.quantize(
+                w_codes, w_scales, encoding="nvfp4", logical_dtype="bfloat16",
+                logical_width=1024, scale_block=(1, 16), dequant_dtype="bfloat16",
+            )
+            g = F.tensors.slice(gu, starts=(0, 0), ends=(512, 1024), axes=(0, 1))
+            u = F.tensors.slice(gu, starts=(0, 1024), ends=(512, 2048), axes=(0, 1))
+            sw = F.math.mul(F.math.silu(g), u)
+            y = F.math.matmul(sw, qw, transpose_b=True, output_data_type="bfloat16")
+            self.function("main", (gu,), (y,))
+
+    mod2 = SwigluNvfp4(dialect="high_level", stage="imported", entry="main").build()
+    fused2 = Compiler(CompileOptions(target="nvidia-sm120", codegen_backend="triton")).compile(
+        mod2, stop_after="fuse-regions",
+    ).module
+    hints2 = [n.attrs.get("schedule_hint") or {} for n in fused2.nodes if n.op == "builtin.fused_region"]
+    assert any(h.get("fusion_kind") == "quantize_nvfp4" and h.get("swiglu") is True for h in hints2)
+    compiled2 = Compiler(CompileOptions(target="nvidia-sm120", codegen_backend="triton")).compile(mod2).module
+    cands2 = [s.candidate_id for s in compiled2.selections if s.point_id.startswith("tir.")]
+    assert "tir.quantize_nvfp4.sm120_dynamic" in cands2
+    assert "tir.quantized_matmul.sm120_nvfp4_mma_w4a4" in cands2
+    assert "tir.swiglu.local" not in cands2

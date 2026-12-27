@@ -13,12 +13,14 @@ from flagmega.lint.anti_rot import (
     CROSS_BACKEND,
     FTT_BOUNDARY,
     MODEL_MAGIC,
+    NO_TIR_FUSION,
     OPAQUE_ARTIFACTS,
     POST_CODEGEN_FUSION,
     RUNTIME_KERNELS,
     check_cross_backend,
     check_ftt_boundary,
     check_model_magic,
+    check_no_tir_fusion,
     check_opaque_artifacts,
     check_post_codegen_fusion,
     check_runtime_kernels,
@@ -81,8 +83,8 @@ TAXONOMY_RULES = (
     MAX_FLAT_FILES, FILE_EXTENSION_AND_PARTIALS, TRANSFORM_VERB_PREFIX,
 )
 _STRUCTURAL_RULES = (
-    RUNTIME_KERNELS, CROSS_BACKEND, MODEL_MAGIC, OPAQUE_ARTIFACTS, POST_CODEGEN_FUSION, FTT_BOUNDARY,
-    ABI_CORE_PURITY, PORTABLE_TEMPLATE_PURITY, SCHEDULE_CONFIG_PURITY,
+    RUNTIME_KERNELS, CROSS_BACKEND, MODEL_MAGIC, OPAQUE_ARTIFACTS, POST_CODEGEN_FUSION, NO_TIR_FUSION,
+    FTT_BOUNDARY, ABI_CORE_PURITY, PORTABLE_TEMPLATE_PURITY, SCHEDULE_CONFIG_PURITY,
 )
 _V2_RULES = {*_STRUCTURAL_RULES, FILE_SIZE, SURFACE_CAP, DEBT_RATCHET}
 RULES = (
@@ -165,6 +167,7 @@ def _check_v2(root: Path, rules: tuple[str, ...], sources: dict[str, PythonSourc
         MODEL_MAGIC: lambda: check_model_magic(sources.values()),
         OPAQUE_ARTIFACTS: lambda: check_opaque_artifacts(paths),
         POST_CODEGEN_FUSION: lambda: check_post_codegen_fusion(sources.values()),
+        NO_TIR_FUSION: lambda: check_no_tir_fusion(sources.values()),
         FTT_BOUNDARY: lambda: check_ftt_boundary(paths),
         ABI_CORE_PURITY: lambda: check_abi_core_purity(sources.values()),
         PORTABLE_TEMPLATE_PURITY: lambda: check_portable_template_purity(source_root, paths),

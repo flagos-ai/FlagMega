@@ -129,6 +129,48 @@ def _lower_structural_node(node, nodes, inputs, module, distribution_adapters):
     return False
 
 
+def _physical_quantized_output_type(node_type, parameters):
+    """Pure 1-to-1 physical buffer type lowering for quantized activation kernels."""
+    from flagmega.ir import DimConst, DType, QuantizedTensorType, TensorType, TupleType
+    from flagmega.ir.types.distributed_inference import broadcast_type
+
+    family = parameters.get("family")
+
+    def _wrap(tensor, placement):
+        return broadcast_type(tensor, placement) if placement is not None else tensor
+
+    def _pack_nvfp4(qt: QuantizedTensorType) -> TupleType:
+        tokens, k_dim = qt.shape
+        k = k_dim.fixed_value
+        fields = [
+            _wrap(TensorType(DType.UINT8, (tokens, DimConst(k // 2))), qt.placement),
+            _wrap(TensorType(DType.UINT8, (tokens, DimConst(k // 16))), qt.placement),
+        ]
+        if parameters.get("per_tensor_scale"):
+            fields.append(_wrap(TensorType(DType.FLOAT32, (DimConst(1),)), qt.placement))
+        return TupleType(tuple(fields))
+
+    def _pack_q8_1(qt: QuantizedTensorType) -> TupleType:
+        tokens, k_dim = qt.shape
+        k = k_dim.fixed_value
+        return TupleType((
+            _wrap(TensorType(DType.UINT8, (tokens, DimConst(k))), qt.placement),
+            _wrap(TensorType(DType.FLOAT32, (tokens, DimConst(k // 32))), qt.placement),
+        ))
+
+    if family == "quantize_nvfp4" and isinstance(node_type, QuantizedTensorType):
+        return _pack_nvfp4(node_type)
+    if family == "quantize_q8_1":
+        if isinstance(node_type, QuantizedTensorType):
+            return _pack_q8_1(node_type)
+        if (
+            isinstance(node_type, TupleType) and node_type.fields
+            and isinstance(node_type.fields[0], QuantizedTensorType)
+        ):
+            return TupleType((_pack_q8_1(node_type.fields[0]), *node_type.fields[1:]))
+    return node_type
+
+
 def _is_zero_copy_reshape(node: Node, module: IRModule) -> bool:
     from flagmega.ir.ops.tensors.reshape import Reshape
 

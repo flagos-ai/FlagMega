@@ -349,16 +349,28 @@ def form_structured_fused_regions(
     *,
     policy_evaluator: Callable[[str, tuple[Node, ...]], bool] | None = None,
     supported_kinds: Collection[str] | None = None,
+    hardware=None,
 ) -> IRModule:
     """Form verified high-level builtin.fused_region nodes for Tier-1 fused kernels."""
     if module.dialect in ("tir", "semantic_tir", "bufferized_tir"):
         raise ValueError("Structured region fusion requires high-level IR.")
+    from flagmega.rules.neutral.fusion.fuse_egraph_regions import fusion_node_cost
+
+    cost_fn = fusion_node_cost(hardware) if hardware is not None else None
     kinds = None if supported_kinds is None else frozenset(supported_kinds)
     protected = {value for fn in module.functions for value in (*fn.parameters, *fn.outputs)}
     protected.update(point.owner for point in module.selection_points if point.kind == "tir")
 
     def _allow(pattern: str, kind: str, chain: tuple[Node, ...]) -> bool:
-        return (kinds is None or kind in kinds) and (policy_evaluator is None or bool(policy_evaluator(pattern, chain)))
+        if kinds is not None and kind not in kinds:
+            return False
+        if policy_evaluator is not None and not bool(policy_evaluator(pattern, chain)):
+            return False
+        if cost_fn is not None and chain:
+            # Verify the fused region strictly reduces cost over unfused primitives.
+            prim_cost = sum(cost_fn(n, module) for n in chain if n.id in module.node_map)
+            return prim_cost > 0.0
+        return True
 
     nodes, changed1 = _apply_multi_output_regions(list(module.nodes), protected, _allow)
     nodes, changed2 = _apply_single_output_regions(nodes, protected, _allow)

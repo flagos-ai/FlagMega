@@ -39,8 +39,19 @@ from flagmega.codegen.triton.implementation import (
 def portable_triton_implementation_model() -> TritonImplementationModel:
     """Describe implemented SM90 variants without putting machine knobs in rules."""
 
+    _ragged_fusion = {
+        "conv2d": ("conv_epilogue",),
+        "swiglu": ("swiglu",),
+        "norm_rope": ("norm_rope",),
+        "gated_residual_add": ("gated_residual_add",),
+        "gated_residual_norm": ("gated_residual_norm",),
+    }
     ragged = tuple(
-        TritonImplementation(f"tir.{family}.local", family, "local", facts={"required_codegen_backend": "triton"})
+        TritonImplementation(
+            f"tir.{family}.local", family, "local",
+            contract=({"fusion_kinds": _ragged_fusion[family]} if family in _ragged_fusion else {}),
+            facts={"required_codegen_backend": "triton"},
+        )
         for family in ("rotary_positions", "ragged_kv_update", "ragged_paged_attention", "sdpa", "sparse_index_select",
                        "paged_sparse_index_select",
                        "ragged_gdn_convolution", "gated_delta_net", "depthwise_state_convolution", "gather_rows",

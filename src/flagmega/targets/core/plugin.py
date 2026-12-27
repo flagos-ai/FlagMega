@@ -183,91 +183,47 @@ class ConfiguredTarget(BaseTargetPlugin):
         return module
 
     def form_fused_regions(self, module):
-        """Form explicit verified builtin.fused_region nodes for catalog-supported Tier-1 fusions."""
+        """Form verified high-level builtin.fused_region nodes from catalog capabilities."""
         if self.codegen_backend not in (None, "triton"):
             return module
         catalog = self.implementation_catalog()
         if catalog is None:
             return module
-        supported: set[str] = set()
-        if catalog.find("conv2d"):
-            supported.add("conv_epilogue")
-        if catalog.find("rms_norm"):
-            supported.update(("rms_norm_silu", "rms_norm_cast", "l2_norm_scale_mul"))
-        if catalog.find("norm_rope"):
-            supported.add("norm_rope")
-        if catalog.find("swiglu"):
-            supported.add("swiglu")
-        if catalog.find("gated_residual_add"):
-            supported.add("gated_residual_add")
-        if catalog.find("gated_residual_norm"):
-            supported.add("gated_residual_norm")
-        if (
-            self.hardware.supports("dp4a")
-            and any(impl.variant.endswith("_q8_glu") for impl in catalog.find("quantized_matmul"))
-            and catalog.find("quantize_q8_1")
-        ):
-            supported.add("paired_glu")
+        supported = catalog.supported_fusion_kinds(self.hardware)
         if not supported:
             return module
         from flagmega.passes.graph.tensor.fuse_regions import FusionPolicy
-        from flagmega.rules.neutral.fusion import form_structured_fused_regions
-
-        policy = FusionPolicy.from_hardware(self.hardware)
-        return form_structured_fused_regions(
-            module,
-            policy_evaluator=lambda pattern, chain: policy.evaluate(pattern, chain, self.hardware).feasible,
-            supported_kinds=supported,
+        from flagmega.rules.neutral.fusion import (
+            form_quantized_activation_regions,
+            form_structured_fused_regions,
         )
 
-    def rewrite_lowered_tir(self, module):
-        if self.codegen_backend not in (None, "triton"):
-            return module
-        catalog = self.implementation_catalog()
-        if catalog is None:
-            return module
-        qmm = catalog.find("quantized_matmul")
-        if self.hardware.supports("fp4_mma"):
-            q_nvfp4 = catalog.find("quantize_nvfp4")
-            w4a4 = next((impl for impl in qmm if impl.variant.endswith("_nvfp4_mma_w4a4")), None)
-            w4a16 = next((impl for impl in qmm if impl.variant.endswith("_nvfp4_mma")), None)
-            if q_nvfp4 and w4a4 and w4a16:
-                from flagmega.passes.tir.lowering.lower_nvfp4 import lower_nvfp4_activations
-
-                module = lower_nvfp4_activations(
-                    module,
-                    self.hardware,
-                    fused_variant=w4a16.variant,
-                    w4a4_variant=w4a4.variant,
-                    quant_variant=q_nvfp4[0].variant,
-                    policy_version=self.policy_version,
-                )
-        if self.hardware.supports("dp4a"):
-            q_q8 = catalog.find("quantize_q8_1")
-            dp4a = next((impl for impl in qmm if impl.variant.endswith("_dp4a")), None)
-            q8_mm = next((impl for impl in qmm if impl.variant.endswith("_dp4a_q8")), None)
-            q8_glu = next((impl for impl in qmm if impl.variant.endswith("_dp4a_q8_glu")), None)
-            if q_q8 and dp4a and q8_mm:
-                from flagmega.passes.tir.lowering.lower_q8_1 import lower_q8_1_activations
-
-                dyn_q = next((i.variant for i in q_q8 if "rms_norm" not in i.variant), q_q8[0].variant)
-                rms_q = next(
-                    (i.variant for i in q_q8 if i.variant.endswith("_rms_norm_q8") and "add_" not in i.variant),
-                    None,
-                )
-                add_rms_q = next((i.variant for i in q_q8 if i.variant.endswith("_add_rms_norm_q8")), None)
-                module = lower_q8_1_activations(
-                    module,
-                    self.hardware,
-                    dp4a_variant=dp4a.variant,
-                    q8_variant=q8_mm.variant,
-                    glu_variant=q8_glu.variant if q8_glu else "",
-                    quant_variant=dyn_q,
-                    rms_q8_variant=rms_q,
-                    add_rms_q8_variant=add_rms_q,
-                    policy_version=self.policy_version,
-                )
-        return module
+        policy = FusionPolicy.from_hardware(self.hardware)
+        allow = lambda pattern, chain: policy.evaluate(pattern, chain, self.hardware).feasible  # noqa: E731
+        module = form_structured_fused_regions(
+            module,
+            policy_evaluator=allow,
+            supported_kinds=supported,
+            hardware=self.hardware,
+        )
+        return form_quantized_activation_regions(
+            module,
+            self.hardware,
+            supported_kinds=supported,
+            w4a4_variants=catalog.matmul_variants_by_encoding(
+                self.hardware, weight_encoding="nvfp4", activation_encoding="nvfp4",
+            ),
+            w4a16_variants=catalog.matmul_variants_by_encoding(
+                self.hardware, weight_encoding="nvfp4", activation_encoding=None,
+            ),
+            q8_variants=catalog.matmul_variants_by_encoding(
+                self.hardware, weight_encoding="iq4_xs", activation_encoding="q8_1",
+            ),
+            dp4a_variants=catalog.matmul_variants_by_encoding(
+                self.hardware, weight_encoding="iq4_xs", activation_encoding=None,
+            ),
+            policy_evaluator=allow,
+        )
 
     def prepare_before_hoist(self, module):
         if self.codegen_backend in (None, "triton"):

@@ -10,7 +10,7 @@ from flagmega.codegen.triton.traits.quant_dequant import quant_dequant_trait
 from flagmega.contracts.schedule_solver import ScheduleProblem
 from flagmega.contracts.schedule_tuning import lookup_schedule_rule
 from flagmega.errors import CodegenError
-from flagmega.ir import DType, logical_type
+from flagmega.ir import DType, QuantizedTensorType, logical_type
 from flagmega.ir.formats.weight_storage import NVFP4_GLOBAL_SCALE
 from flagmega.ir.types.dim_expr import ceil_div
 
@@ -74,17 +74,69 @@ def _legal_hardware_variants(by_variant, hardware, params, mode, lhs, k):
     return legal
 
 
+def _select_quantized_lhs_variant(lhs_node, hardware, params, candidates, tokens, width, k, m_max):
+    act_enc = lhs_node.type.encoding.name
+    lhs_dtype = lhs_node.type.logical_dtype
+    encoding = params["encoding"]
+    matching = tuple(
+        impl for impl in candidates
+        if impl.contract.get("weight_encoding") == encoding
+        and impl.contract.get("activation_encoding") == act_enc
+        and impl.contract.get("fusion_role") is None
+        and (impl.contract.get("requires_feature") is None or hardware.supports(impl.contract["requires_feature"]))
+    )
+    if not matching:
+        return None
+    by_var = {impl.variant: impl for impl in matching}
+    rule = lookup_schedule_rule(
+        hardware,
+        ScheduleProblem("matmul", m=m_max, n=width, k=k, dtype=lhs_dtype,
+                        weight_encoding=encoding, activation_encoding=act_enc),
+        allowed_variants=tuple(by_var),
+    )
+    if rule is None or rule.variant not in by_var:
+        return None
+    impl = by_var[rule.variant]
+    if act_enc == "nvfp4":
+        bm, bn, bk = rule.candidate.tile_m, rule.candidate.tile_n, rule.candidate.tile_k
+        if k % bk != 0:
+            return None
+        per_tensor = bool((lhs_node.attrs.get("schedule_hint") or {}).get("per_tensor_scale", False))
+        return impl, ceil_div(tokens, bm) * -(-width // bn), {
+            **params, "mma_tile_m": bm, "mma_tile_n": bn, "mma_tile_k": bk,
+            "compute_num_warps": rule.candidate.num_warps, "mma_num_stages": rule.candidate.num_stages,
+            "has_act_global_scale": per_tensor,
+        }
+    if act_enc == "q8_1":
+        req_tile, num_warps = rule.candidate.tile_n, rule.candidate.num_warps
+        tile_n = next((t for t in (req_tile, 8, 4, 2, 1) if width % t == 0 and t <= req_tile and t >= num_warps), None)
+        if tile_n is None or tile_n % num_warps != 0:
+            return None
+        q8_params = {
+            **params, "dp4a_tile_n": tile_n, "dp4a_num_warps": num_warps, "compute_num_warps": num_warps,
+            "simt_k128_order": bool(rule.extra_param("simt_k128_order", k <= 6144)),
+        }
+        if rule.candidate.maxnreg is not None:
+            q8_params["maxnreg"] = rule.candidate.maxnreg
+        return impl, tokens * (width // tile_n), q8_params
+    return None
+
+
 def _select_hardware_variant(node, context, params, mode, candidates):
     hardware = getattr(context.target, "hardware", None)
     if hardware is None:
         return None
-    by_variant = {impl.variant: impl for impl in candidates}
-    lhs = logical_type(context.module.node_map[node.inputs[0]].type)
+    lhs_node = context.module.node_map[node.inputs[0]]
     out = logical_type(node.type)
     tokens, width_dim = out.shape
-    k = lhs.shape[-1].fixed_value
     width = width_dim.fixed_value
     m_max = tokens.fixed_value if tokens.is_fixed else (tokens.maximum or 1)
+    if isinstance(lhs_node.type, QuantizedTensorType):
+        k = lhs_node.type.shape[-1].fixed_value
+        return _select_quantized_lhs_variant(lhs_node, hardware, params, candidates, tokens, width, k, m_max)
+    by_variant = {impl.variant: impl for impl in candidates}
+    lhs = logical_type(lhs_node.type)
+    k = lhs.shape[-1].fixed_value
     encoding = params["encoding"]
 
     legal = _legal_hardware_variants(by_variant, hardware, params, mode, lhs, k)
@@ -421,74 +473,4 @@ def quantized_matmul_call(raw):
         "uses_fp16_operands": mode in ("fp16_operands", "fp16_hmx"),
         "source": _address(source, ("_fm_token", "_fm_k")), "weight_load": load, "quant_helper": helper,
         "output": _address(result, ("_fm_token", "_fm_col")),
-    }
-
-
-def quantize_nvfp4_call(raw):
-    source = _buffer(raw, "inputs", "value")
-    codes = _buffer(raw, "outputs", "result_0")
-    scales = _buffer(raw, "outputs", "result_1")
-    params = raw["parameters"]
-    per_tensor_scale = bool(params.get("per_tensor_scale", False))
-    ag_ptr = _pointer(_buffer(raw, "outputs", "result_2")) if per_tensor_scale else None
-    rows, src_k = _static_shape(source["abi"], "local_capacity_shape")
-    sem = raw.get("semantic_attrs", {})
-    swiglu = bool(sem.get("swiglu", False))
-    k = src_k // 2 if swiglu else src_k
-    gate_first = bool(sem.get("gate_first", True))
-    rows_per_cta = int(params.get("rows_per_cta", 8))
-    groups_per_tile = int(params.get("groups_per_tile", 32))
-    groups_k = k // 16
-    unmasked = (
-        not source["abi"].get("active_shape_data")
-        and rows % rows_per_cta == 0
-        and groups_k % groups_per_tile == 0
-    )
-    return {
-        "k": k, "swiglu": swiglu, "per_tensor_scale": per_tensor_scale, "ag_ptr": ag_ptr,
-        "gate_pair_offset": 0 if gate_first else k // 2, "up_pair_offset": k // 2 if gate_first else 0,
-        "rows_per_cta": rows_per_cta, "groups_per_tile": groups_per_tile,
-        "tiles_k": -(-groups_k // groups_per_tile), "unmasked": unmasked,
-        "tokens": emit_active_extent(source["abi"], 0),
-        "source_ptr": _pointer(source), "source_row_stride": source["abi"]["scalar_storage_strides"][0],
-        "codes_ptr": _pointer(codes), "scales_ptr": _pointer(scales),
-    }
-
-
-def quantize_q8_1_call(raw):
-    params = raw["parameters"]
-    packed, scales = _buffer(raw, "outputs", "result_0"), _buffer(raw, "outputs", "result_1")
-    is_norm = raw["variant"] in ("sm120_rms_norm_q8", "sm120_add_rms_norm_q8")
-    source = raw["inputs"][0]["buffers"][0] if is_norm else _buffer(raw, "inputs", "value")
-    _, k = _static_shape(source["abi"], "local_capacity_shape")
-    common = {
-        "k": k, "tokens": emit_active_extent(source["abi"], 0),
-        "exact_div": bool(params.get("exact_div", False)),
-        "source_ptr": _pointer(source), "source_row_stride": source["abi"]["scalar_storage_strides"][0],
-        "packed_ptr": f"({_pointer(packed)}).to(tl.pointer_type(tl.uint32))",
-        "packed_row_stride": packed["abi"]["scalar_storage_strides"][0] // 4,
-        "scales_ptr": _pointer(scales), "scales_row_stride": scales["abi"]["scalar_storage_strides"][0],
-    }
-    if is_norm:
-        sem = raw.get("semantic_attrs", {})
-        is_add = raw["variant"] == "sm120_add_rms_norm_q8"
-        extra = {}
-        if is_add:
-            addend, res = raw["inputs"][1]["buffers"][0], _buffer(raw, "outputs", "result_2")
-            extra = {
-                "addend_ptr": _pointer(addend), "addend_row_stride": addend["abi"]["scalar_storage_strides"][0],
-                "res_ptr": _pointer(res), "res_row_stride": res["abi"]["scalar_storage_strides"][0],
-            }
-        return {
-            **common, **extra, "num_warps": int(params.get("compute_num_warps", 8)),
-            "weight_ptr": _pointer(raw["inputs"][2 if is_add else 1]["buffers"][0]),
-            "epsilon": repr(float(sem.get("epsilon", 0.0))), "weight_bias": repr(float(sem.get("weight_bias", 0.0))),
-            "fp32_scale_mul": bool(sem.get("fp32_scale_mul", False)),
-        }
-    num_warps = int(params.get("compute_num_warps", 4))
-    groups_per_cta = 4 * num_warps
-    return {
-        **common, "num_warps": num_warps, "groups_per_cta": groups_per_cta,
-        "tiles_k": -(-(k // 32) // groups_per_cta),
-        "wide_source": source["abi"]["scalar_dtype"] == "float32",
     }

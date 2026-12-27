@@ -21,7 +21,7 @@ def test_cli_clean(monkeypatch, capsys):
     assert report["command"] == "lint"
     assert report["ok"] is True
     assert report["findings"] == []
-    assert len(report["rules"]) == 28
+    assert len(report["rules"]) == 29
 
     assert main(["lint", "--pack", "taxonomy", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
