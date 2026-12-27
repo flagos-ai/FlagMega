@@ -244,20 +244,55 @@ def _check_target_toml_rules(source_root: Path, path: Path) -> Iterator[Finding]
             f"Dead schedule_rules[{shadowed_idx}] ({rule.variant or rule.op_kind or 'rule'}) "
             f"is completely shadowed by schedule_rules[{earlier_idx}]",
         )
+    seen_impls: set[tuple[str, str]] = set()
+    for index, spec in enumerate(model.implementations):
+        key = (spec.family, spec.variant)
+        if key in seen_impls:
+            yield Finding(
+                SCHEDULE_CONFIG_PURITY, relative, 1,
+                f"Duplicate implementations[{index}] entry for ({spec.family!r}, {spec.variant!r})",
+            )
+        seen_impls.add(key)
     for error in validate_fusion_profile(model):
         yield Finding(SCHEDULE_CONFIG_PURITY, relative, 1, f"Invalid {error}")
+
+
+def _is_portable_schedule_source(path: Path) -> bool:
+    if path in _PORTABLE_SCHEDULE_FILES:
+        return True
+    parts = path.parts
+    if parts[:3] == ("codegen", "triton", "families") and "platforms" not in parts:
+        return path.name not in {"template_profiles.py", "kv_cache.py"}
+    return False
+
+
+_CATALOG_FORBIDDEN_SCHEDULE_KEYS = frozenset({
+    "tile_m", "tile_n", "tile_k", "num_warps", "compute_num_warps", "maxnreg",
+})
+_TOML_DRIVEN_CATALOGS = frozenset({
+    Path("codegen/triton/catalogs/platforms/nvidia/sm120.py"),
+})
 
 
 def check_schedule_config_purity(
     source_root: Path, paths: Iterable[Path], sources: Iterable[PythonSource],
 ) -> Iterator[Finding]:
-    """Validate target hardware TOML schedule/fusion rules and keep portable schedulers vendor-free."""
+    """Validate target hardware TOML schedule/fusion/implementation rules and keep portable code vendor-free."""
     for path in paths:
         if path.parts[0] == "targets" and len(path.parts) == 3 and path.suffix == ".toml":
             yield from _check_target_toml_rules(source_root, path)
 
     for source in sources:
-        if source.path not in _PORTABLE_SCHEDULE_FILES:
+        if source.path in _TOML_DRIVEN_CATALOGS:
+            for node in ast.walk(source.tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and (
+                    node.value in _CATALOG_FORBIDDEN_SCHEDULE_KEYS
+                ):
+                    yield source.finding(
+                        SCHEDULE_CONFIG_PURITY, node.lineno,
+                        f"Schedule parameter {node.value!r} belongs in targets/<vendor>/<arch>.toml, not catalog code",
+                    )
+        if not _is_portable_schedule_source(source.path):
             continue
         for node in ast.walk(source.tree):
             if isinstance(node, ast.Attribute) and node.attr in _SCHEDULE_PLATFORM_ATTRS:

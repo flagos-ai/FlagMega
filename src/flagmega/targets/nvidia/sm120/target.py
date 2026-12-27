@@ -63,7 +63,11 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
         base = super().triton_implementation_model(supplied)
         if supplied is not None or self._implementation_model is not None:
             return base
-        return default_tir_backend().catalog("nvidia-sm120", base, self.capability)
+        from flagmega.targets.core.hardware_model import load_hardware_model
+
+        return default_tir_backend().catalog(
+            "nvidia-sm120", base, self.capability, hardware=load_hardware_model(self.name),
+        )
 
 
 class NvidiaSm120Target(ConfiguredTarget):

@@ -63,7 +63,7 @@ def iluvatar_triton_implementation_model(capability, config):
     prefill = tuple(
         TritonImplementation(
             f"tir.{family}.corex_prefill", family, "bi_v150_prefill", {"num_warps": warps, **params},
-            {"multi_token_task": True, "prefill_op": f"nn.{family}"},
+            {"multi_token_task": True, "prefill_op": f"nn.{family}", "require_bf16_unpooled": True},
             facts={"required_codegen_backend": "triton", "internal_grid_barriers": 0, "independent_prefill": True},
         )
         for family, warps, params in (

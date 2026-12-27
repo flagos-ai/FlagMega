@@ -15,15 +15,15 @@ from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
 from flagmega.ir.types.distributed_type import SBPSplit
 
 if TYPE_CHECKING:
-    from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
+    from flagmega.codegen.triton.families.selection.core import TritonCandidateContext, TritonCandidateProposal
 
 
 class GdnCandidateProvider:
     op_names = frozenset({"nn.gdn_convolution", "nn.gated_delta_net"})
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
-        from flagmega.codegen.triton.candidates.core import _proposal, propose_ragged
-        from flagmega.codegen.triton.candidates.recurrent.platforms.nvidia.sm120 import gdn as sm120
+        from flagmega.codegen.triton.families.selection.core import _proposal, propose_ragged
+        from flagmega.contracts.tir_backend import default_tir_backend
 
         if node.op == "nn.gated_delta_net":
             return self._propose_delta_net(node, context)
@@ -44,7 +44,7 @@ class GdnCandidateProvider:
         if effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic():
             prefill = context.implementations(family, node=node, multi_token_task=True)
             if prefill and (work := gdn_prefill_work(node, context.module)):
-                return _propose_sm120_prefill(node, context, family, prefill, work)
+                return _propose_multi_token_task(node, context, family, prefill, work)
         ragged = is_ragged_gdn_type(state)
         singleton = is_singleton_ragged_gdn(state, tensor_of(node.type.fields[0]).shape[0])
         if ragged and (not singleton or len(node.inputs) == 4 or context.module.metadata.get("pinned_readonly")):
@@ -61,7 +61,10 @@ class GdnCandidateProvider:
                 node, context, impl.parameters["tile_channels"],
             ):
                 continue
-            if impl.variant == "sm120_conv_l2" and not sm120.applicable(node, context, impl.variant):
+            if (
+                impl.contract.get("kernel_scheme") == "conv_l2"
+                and not default_tir_backend().launch_geometries("gdn-conv-l2", node, context, impl.variant)
+            ):
                 continue
             if impl.variant == "prefill_tiles":
                 rows = _gdn_sequence_rows(node, context)
@@ -75,7 +78,7 @@ class GdnCandidateProvider:
 
     @staticmethod
     def _propose_delta_net(node, context):
-        from flagmega.codegen.triton.candidates.core import propose_ragged
+        from flagmega.codegen.triton.families.selection.core import propose_ragged
 
         attrs = node.attrs
         if attrs.get("variant") != "kda" and not attrs.get("preprojected_gates"):
@@ -87,8 +90,8 @@ class GdnCandidateProvider:
         return propose_ragged(node, context, "gated_delta_net", sequences * attrs["num_value_heads"])
 
 
-def _propose_sm120_prefill(node, context, family, implementations, work):
-    from flagmega.codegen.triton.candidates.core import _proposal, propose_ragged
+def _propose_multi_token_task(node, context, family, implementations, work):
+    from flagmega.codegen.triton.families.selection.core import _proposal, propose_ragged
     from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
     from flagmega.ir.types.dim_expr import ceil_div
 
@@ -113,7 +116,7 @@ def _propose_sm120_prefill(node, context, family, implementations, work):
             and not is_transactional_verify(context.module.metadata)):
         wy.update(wy_subchunk_tokens=1024, wy_rows=tokens.to_data(), wy_dedup_prepare=True)
     return _proposal(tuple(context.configure_implementation(
-        impl, semantic_parameters=mapping | (wy if impl.variant == "sm120_chunked_wy" else {}),
+        impl, semantic_parameters=mapping | (wy if impl.variant.endswith("_chunked_wy") else {}),
     ) for impl in implementations))
 
 

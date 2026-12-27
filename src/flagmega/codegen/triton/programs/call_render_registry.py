@@ -4,6 +4,132 @@
 
 
 from flagmega.abi.package.call_encoding import call_metadata, encoder_arguments
+from flagmega.codegen.triton.families.bindings.attention.attention import (
+    _cache_update_call,
+    _ordinary_paged_attention_call,
+    _paged_attention_combine_call,
+    _paged_attention_partial_call,
+    _rotary_embedding_call,
+)
+from flagmega.codegen.triton.families.bindings.attention.ragged import (
+    ragged_kv_update_call,
+    ragged_paged_attention_call,
+    rope_call,
+    rotary_positions_call,
+    sdpa_call,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _FAMILY_ENCODERS,
+    _ascend_encoder_arguments,
+    _bind_explicit_task_recipe,
+    _bind_rendered_operands,
+    bind_active_shape,
+    register_family_encoder,
+    supports_vectorized_q8,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _MAX_OWNER_LOCAL_ROWS as _MAX_OWNER_LOCAL_ROWS,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _access_in_result_domain as _access_in_result_domain,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _bind_transfer_pipeline_parameters as _bind_transfer_pipeline_parameters,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _buffer as _buffer,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _buffers as _buffers,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _call_metadata as _call_metadata,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _call_runtime_arguments as _call_runtime_arguments,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _encoder_arguments as _encoder_arguments,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _next_power_of_two as _next_power_of_two,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _parameter as _parameter,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _pointer as _pointer,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _same_suffix_local_mapping as _same_suffix_local_mapping,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _scalar_expression as _scalar_expression,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _scalar_last_axis_domain as _scalar_last_axis_domain,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _scalar_local_domain as _scalar_local_domain,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _static_shape as _static_shape,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _triton_dtype as _triton_dtype,
+)
+from flagmega.codegen.triton.families.bindings.common import (
+    _unflattened_coordinates as _unflattened_coordinates,
+)
+from flagmega.codegen.triton.families.bindings.distributed.boxing import (
+    _boxing_call,
+    _exclusive_participation_active,
+)
+from flagmega.codegen.triton.families.bindings.distributed.boxing import (
+    _canonical_writer_active as _canonical_writer_active,
+)
+from flagmega.codegen.triton.families.bindings.distributed.boxing import (
+    _compact_source_coordinates as _compact_source_coordinates,
+)
+from flagmega.codegen.triton.families.bindings.distributed.boxing import (
+    _cross_chip_partial_source as _cross_chip_partial_source,
+)
+from flagmega.codegen.triton.families.bindings.distributed.boxing import (
+    _distributed_unique_writer_active as _distributed_unique_writer_active,
+)
+from flagmega.codegen.triton.families.bindings.distributed.boxing import (
+    _linear_owner_expression as _linear_owner_expression,
+)
+from flagmega.codegen.triton.families.bindings.distributed.boxing import (
+    _mesh_coordinate as _mesh_coordinate,
+)
+from flagmega.codegen.triton.families.bindings.distributed.boxing import (
+    _partial_group_owner_expression as _partial_group_owner_expression,
+)
+from flagmega.codegen.triton.families.bindings.distributed.boxing import (
+    _partial_group_owner_expression_for_axes as _partial_group_owner_expression_for_axes,
+)
+from flagmega.codegen.triton.families.bindings.distributed.boxing import (
+    _physical_component_owner as _physical_component_owner,
+)
+from flagmega.codegen.triton.families.bindings.matmul.matmul import _dense_matmul_call
+from flagmega.codegen.triton.families.bindings.matmul.matmul import (
+    _k_major_n8_k16_k_contiguity as _k_major_n8_k16_k_contiguity,
+)
+from flagmega.codegen.triton.families.bindings.recurrent import (
+    _gdn_convolution_call,
+)
+from flagmega.codegen.triton.families.bindings.recurrent.depthwise_convolution import depthwise_state_convolution_call
+from flagmega.codegen.triton.families.bindings.recurrent.gated_delta_net import gated_delta_net_call
+from flagmega.codegen.triton.families.bindings.recurrent.ragged import ragged_gdn_convolution_call
+from flagmega.codegen.triton.families.bindings.sampling import _greedy_sample_call
+from flagmega.codegen.triton.families.bindings.tensor import (
+    broadcast_to_call,
+    concat_call,
+    gather_call,
+    tensor_transform_call,
+    vector_relayout_call,
+)
 from flagmega.codegen.triton.families.block_quant_matmul import (
     quantize_nvfp4_call,
     quantize_q8_1_call,
@@ -26,132 +152,6 @@ from flagmega.codegen.triton.families.quantized_matmul import quantized_matmul_c
 from flagmega.codegen.triton.families.reduce import reduce_sum_call, softmax_call, top_k_call
 from flagmega.codegen.triton.families.sparse_attention import paged_sparse_index_select_call, sparse_index_select_call
 from flagmega.codegen.triton.families.symbolic_matmul import symbolic_matmul_call
-from flagmega.codegen.triton.renderers.attention.attention import (
-    _cache_update_call,
-    _ordinary_paged_attention_call,
-    _paged_attention_combine_call,
-    _paged_attention_partial_call,
-    _rotary_embedding_call,
-)
-from flagmega.codegen.triton.renderers.attention.ragged import (
-    ragged_kv_update_call,
-    ragged_paged_attention_call,
-    rope_call,
-    rotary_positions_call,
-    sdpa_call,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _FAMILY_ENCODERS,
-    _ascend_encoder_arguments,
-    _bind_explicit_task_recipe,
-    _bind_rendered_operands,
-    bind_active_shape,
-    register_family_encoder,
-    supports_vectorized_q8,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _MAX_OWNER_LOCAL_ROWS as _MAX_OWNER_LOCAL_ROWS,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _access_in_result_domain as _access_in_result_domain,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _bind_transfer_pipeline_parameters as _bind_transfer_pipeline_parameters,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _buffer as _buffer,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _buffers as _buffers,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _call_metadata as _call_metadata,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _call_runtime_arguments as _call_runtime_arguments,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _encoder_arguments as _encoder_arguments,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _next_power_of_two as _next_power_of_two,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _parameter as _parameter,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _pointer as _pointer,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _same_suffix_local_mapping as _same_suffix_local_mapping,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _scalar_expression as _scalar_expression,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _scalar_last_axis_domain as _scalar_last_axis_domain,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _scalar_local_domain as _scalar_local_domain,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _static_shape as _static_shape,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _triton_dtype as _triton_dtype,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _unflattened_coordinates as _unflattened_coordinates,
-)
-from flagmega.codegen.triton.renderers.distributed.boxing import (
-    _boxing_call,
-    _exclusive_participation_active,
-)
-from flagmega.codegen.triton.renderers.distributed.boxing import (
-    _canonical_writer_active as _canonical_writer_active,
-)
-from flagmega.codegen.triton.renderers.distributed.boxing import (
-    _compact_source_coordinates as _compact_source_coordinates,
-)
-from flagmega.codegen.triton.renderers.distributed.boxing import (
-    _cross_chip_partial_source as _cross_chip_partial_source,
-)
-from flagmega.codegen.triton.renderers.distributed.boxing import (
-    _distributed_unique_writer_active as _distributed_unique_writer_active,
-)
-from flagmega.codegen.triton.renderers.distributed.boxing import (
-    _linear_owner_expression as _linear_owner_expression,
-)
-from flagmega.codegen.triton.renderers.distributed.boxing import (
-    _mesh_coordinate as _mesh_coordinate,
-)
-from flagmega.codegen.triton.renderers.distributed.boxing import (
-    _partial_group_owner_expression as _partial_group_owner_expression,
-)
-from flagmega.codegen.triton.renderers.distributed.boxing import (
-    _partial_group_owner_expression_for_axes as _partial_group_owner_expression_for_axes,
-)
-from flagmega.codegen.triton.renderers.distributed.boxing import (
-    _physical_component_owner as _physical_component_owner,
-)
-from flagmega.codegen.triton.renderers.matmul.matmul import _dense_matmul_call
-from flagmega.codegen.triton.renderers.matmul.matmul import (
-    _k_major_n8_k16_k_contiguity as _k_major_n8_k16_k_contiguity,
-)
-from flagmega.codegen.triton.renderers.recurrent import (
-    _gdn_convolution_call,
-)
-from flagmega.codegen.triton.renderers.recurrent.depthwise_convolution import depthwise_state_convolution_call
-from flagmega.codegen.triton.renderers.recurrent.gated_delta_net import gated_delta_net_call
-from flagmega.codegen.triton.renderers.recurrent.ragged import ragged_gdn_convolution_call
-from flagmega.codegen.triton.renderers.sampling import _greedy_sample_call
-from flagmega.codegen.triton.renderers.tensor import (
-    broadcast_to_call,
-    concat_call,
-    gather_call,
-    tensor_transform_call,
-    vector_relayout_call,
-)
 from flagmega.errors import CodegenError
 
 _FAMILY_ENCODERS.update({

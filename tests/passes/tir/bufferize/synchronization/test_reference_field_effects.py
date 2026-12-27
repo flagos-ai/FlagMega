@@ -5,7 +5,7 @@
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.microkernels.materialization import materialize_shared_workspace_buffers
+from flagmega.codegen.triton.families.microkernel.materialization import materialize_shared_workspace_buffers
 from flagmega.ir.tir.kernels.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
 from flagmega.passes.tir import materialize_kernel_definitions
 from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers

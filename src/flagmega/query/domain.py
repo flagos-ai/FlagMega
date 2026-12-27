@@ -49,10 +49,10 @@ _OP_DOMAINS = (
     ("evaluator_providers", ("evaluator/providers/", "dialects/"), ("/providers/", "/evaluator", "/evaluate")),
     ("rewrite_rules", ("rules/", "dialects/"), ("/rules/",)),
     ("passes", ("passes/", "targets/", "dialects/"), ("/passes/",)),
-    ("candidates", ("codegen/",), ("/candidates/", "/selection.py")),
+    ("candidates", ("codegen/",), ("/families/selection/", "/selection.py")),
     ("catalogs", ("codegen/",), ("/catalogs/",)),
-    ("microkernels", ("codegen/",), ("/microkernels/",)),
-    ("renderers", ("codegen/",), ("/renderers/", "/renderer.py", "/lowering.py", "/operator_profile.py")),
+    ("microkernels", ("codegen/",), ("/families/microkernel/",)),
+    ("renderers", ("codegen/",), ("/families/bindings/", "/renderer.py", "/lowering.py", "/operator_profile.py")),
 )
 
 
@@ -275,7 +275,7 @@ def _implementation_scope(contract: str, module: ModuleInfo, cls: ClassInfo) -> 
     if contract == "StageRegistryProtocol":
         return module.domain in {"stages", "passes", "hosting"}
     if contract == "TirSelectionPolicy" and (
-        ".microkernels." in module.module or cls.name.endswith("PackingPolicy")
+        ".families.microkernel." in module.module or cls.name.endswith("PackingPolicy")
     ):
         return False
     if contract in _TIR_POLICIES:

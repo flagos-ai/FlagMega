@@ -131,9 +131,9 @@ def test_portable_tir_fusions_cast_rms_norm_swiglu_and_gated_residual():
     compiled = Compiler(CompileOptions(target="nvidia-sm120", codegen_backend="triton")).compile(mod).module
     cands = [s.candidate_id for s in compiled.selections if s.point_id.startswith("tir.")]
     assert "tir.elementwise.cast.scalar" not in cands
-    assert "tir.swiglu.local" in cands
+    assert "tir.swiglu.portable" in cands
     assert "tir.elementwise.silu.scalar" not in cands
-    assert cands.count("tir.rms_norm.local") == 2
+    assert cands.count("tir.rms_norm.portable") == 2
 
 
 def test_lower_q8_1_hoists_shared_quant_fuses_glu_and_selects_two_pass_argmax():
@@ -241,7 +241,7 @@ def test_rms_norm_q8_fusion_in_iq4_decode_block():
     compiled = Compiler(CompileOptions(target="nvidia-sm120", codegen_backend="triton")).compile(mod).module
     cands = [s.candidate_id for s in compiled.selections if s.point_id.startswith("tir.")]
     assert "tir.quantize_q8_1.sm120_rms_norm_q8" in cands
-    assert "tir.rms_norm.local" not in cands
+    assert "tir.rms_norm.portable" not in cands
     assert "tir.quantized_matmul.nvidia_dp4a_q8" in cands
 
 
@@ -269,11 +269,11 @@ def test_fused_region_ordinary_task_mapping_uses_dynamic_mesh_grid():
         for s in res.module.selections
         if s.point_id.startswith("tir.")
     }
-    assert "tir.gated_residual_norm.local" in by_cand
-    assert "tir.swiglu.local" in by_cand
+    assert "tir.gated_residual_norm.portable" in by_cand
+    assert "tir.swiglu.portable" in by_cand
     progs = res.module.metadata.get("codegen_package_plan", {}).get("programs", [])
     by_call = {c: p for p in progs for c in p.get("calls", ())}
-    for cand in ("tir.gated_residual_norm.local", "tir.swiglu.local"):
+    for cand in ("tir.gated_residual_norm.portable", "tir.swiglu.portable"):
         prog = by_call[by_cand[cand]]
         assert prog["execution_mesh"]["kind"] == "dynamic"
         assert tuple(prog["grid"]) == (64, 1, 1)
@@ -336,4 +336,4 @@ def test_add_rms_norm_q8_and_swiglu_nvfp4_fuse_in_high_level_ir():
     cands2 = [s.candidate_id for s in compiled2.selections if s.point_id.startswith("tir.")]
     assert "tir.quantize_nvfp4.sm120_dynamic" in cands2
     assert "tir.quantized_matmul.sm120_nvfp4_mma_w4a4" in cands2
-    assert "tir.swiglu.local" not in cands2
+    assert "tir.swiglu.portable" not in cands2

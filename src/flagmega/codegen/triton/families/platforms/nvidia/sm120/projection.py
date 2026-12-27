@@ -26,8 +26,11 @@ def implementations():
     from flagmega.codegen.triton.implementation import TritonImplementation
 
     dense = TritonImplementation(
-        "tir.dense_matmul.sm120_contiguous", "dense_matmul", "sm120_contiguous", {"tile_n": 64},
-        {"input_kind": "contiguous", "epilogue": "none", "vectorization_kind": "scalar"},
+        "tir.dense_matmul.sm120_contiguous", "dense_matmul", "sm120_contiguous", {},
+        {
+            "input_kind": "contiguous", "epilogue": "none",
+            "vectorization_kind": "scalar", "kernel_scheme": "contiguous_dense",
+        },
         facts={"sm120_projection": True, "required_codegen_backend": "triton"},
     )
     return (dense,)

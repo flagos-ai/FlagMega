@@ -7,7 +7,7 @@ import pytest
 
 
 @pytest.mark.parametrize("relative_path", [
-    "codegen/cpp/templates/kernels/tensor/concat/local.cpp.jinja",
+    "codegen/cpp/templates/kernels/tensor/concat/portable.cpp.jinja",
     "codegen/cpp/templates/kernels/matmul/dense_matmul/packed_accumulation.cpp.jinja",
     "codegen/cpp/ftt/include/ftt/ftt.h",
     "codegen/cpp/ftt/include/ftt/detail/shape_ops.h",

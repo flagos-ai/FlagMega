@@ -11,7 +11,7 @@ from flagmega.errors import CodegenError
 
 class StructuredNativePhases:
     def invoke_program(self, name, program, launch, environment, path):
-        from flagmega.codegen.triton.candidates.recurrent.platforms.nvidia.sm120.gdn import (
+        from flagmega.codegen.triton.families.platforms.nvidia.sm120.gdn import (
             CONVOLUTION,
             RECURRENT,
             VARIANTS,

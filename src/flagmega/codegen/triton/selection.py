@@ -7,13 +7,13 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from flagmega.abi.package.distribution import requires_distributed_grid
-from flagmega.codegen.triton.candidates import (
+from flagmega.codegen.triton.cost_model import choose_best_launch_geometry, shared_memory_legal_candidates
+from flagmega.codegen.triton.families.selection import (
     TritonCandidateContext,
     TritonCandidateProposal,
     TritonCandidateProviderRegistry,
     default_triton_candidate_registry,
 )
-from flagmega.codegen.triton.cost_model import choose_best_launch_geometry, shared_memory_legal_candidates
 from flagmega.codegen.triton.implementation import implementation_catalog_for
 from flagmega.errors import CodegenError
 from flagmega.ir import Candidate, IRModule, LaunchGeometry, SelectionPoint

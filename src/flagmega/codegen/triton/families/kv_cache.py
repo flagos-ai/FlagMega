@@ -6,8 +6,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
-from flagmega.codegen.triton.renderers.common import (
+from flagmega.codegen.triton.families.bindings.common import (
     _active_prefix_size,
     _buffer,
     _next_power_of_two,
@@ -17,11 +16,12 @@ from flagmega.codegen.triton.renderers.common import (
     _static_shape,
     _triton_dtype,
 )
-from flagmega.codegen.triton.renderers.distributed.boxing import (
+from flagmega.codegen.triton.families.bindings.distributed.boxing import (
     _chip_local_owner_group,
     _chip_local_unique_writer_active,
 )
-from flagmega.codegen.triton.synthesizer import TemplateRecipe, native_call_recipe
+from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
+from flagmega.codegen.triton.synthesizer import TemplateRecipe
 from flagmega.errors import CodegenError
 from flagmega.ir import type_from_data
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
@@ -111,7 +111,7 @@ def _cache_update_call(raw) -> dict[str, object]:
             "slot_strides": tuple(int(v) for v in slots_abi["scalar_storage_strides"]),
             "slot_dim_stride": int(slots_abi["scalar_storage_strides"][-1]) // lane_count,
             "paired": pair,
-        } if raw["variant"] == "sm120_prefill" else {}),
+        } if raw["variant"].endswith("_prefill") else {}),
         "kv_cache": _pointer(state[0]),
         "query_start_loc": _pointer(state[1]),
         "sequence_lengths": _pointer(state[2]),
@@ -153,13 +153,5 @@ def _cache_update_call(raw) -> dict[str, object]:
     }
 
 
-_BASE = "kernels/attention"
-
-
 def template_recipes() -> dict[str, TemplateRecipe]:
-    return {
-        f"{_BASE}/update_paged_attention_kv_cache/platforms/nvidia/sm120/verify_kv.py.jinja": native_call_recipe(
-            "update_paged_attention_kv_cache", "verify_kv", "nvidia.sm120.verify_state", "_verify_kv",
-            prefix="arguments", header="update_paged_attention_kv_cache/verify_kv platform=nvidia architecture=sm120",
-        ),
-    }
+    return {}

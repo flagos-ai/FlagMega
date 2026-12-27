@@ -9,17 +9,17 @@ from math import prod
 from typing import TYPE_CHECKING
 
 from flagmega.abi.package.vectorization import configured_vector_schedule, vectorization_contract
-from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_tile, uses_fixed_tensor_tiles
-from flagmega.codegen.triton.families.norm import _single_owner_multi_cta
-from flagmega.codegen.triton.families.quantized_matmul import quantized_weight_parameters
-from flagmega.codegen.triton.layout.physical_access import emit_active_extent
-from flagmega.codegen.triton.renderers.common import (
+from flagmega.codegen.triton.families.bindings.common import (
     _buffer,
     _next_power_of_two,
     _pointer,
     _static_shape,
     _triton_dtype,
 )
+from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_tile, uses_fixed_tensor_tiles
+from flagmega.codegen.triton.families.norm import _single_owner_multi_cta
+from flagmega.codegen.triton.families.quantized_matmul import quantized_weight_parameters
+from flagmega.codegen.triton.layout.physical_access import emit_active_extent
 from flagmega.contracts.schedule_solver import ScheduleProblem
 from flagmega.contracts.schedule_tuning import lookup_schedule_rule
 from flagmega.ir import DType, Node, QuantizedTensorType, TupleType, logical_type
@@ -28,7 +28,7 @@ from flagmega.ir.types.dim_expr import ceil_div
 from flagmega.ir.types.distributed_inference import tensor_of
 
 if TYPE_CHECKING:
-    from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
+    from flagmega.codegen.triton.families.selection.core import TritonCandidateContext, TritonCandidateProposal
 
 
 def _arg(raw, index: int):
@@ -174,7 +174,7 @@ class Conv2dCandidateProvider:
     op_names = frozenset({"nn.conv2d"})
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
-        from flagmega.codegen.triton.candidates.core import propose_ragged
+        from flagmega.codegen.triton.families.selection.core import propose_ragged
 
         val = tensor_of(context.module.node_map[node.inputs[0]].type)
         weight = tensor_of(context.module.node_map[node.inputs[1]].type)
@@ -188,13 +188,14 @@ class Conv2dCandidateProvider:
         hardware = getattr(context.target, "hardware", None)
         legal: list[str] = []
         for impl in candidates:
-            if impl.variant == "local":
+            if impl.variant in ("portable", "local"):
                 continue
             req = impl.contract.get("requires_feature")
             if hardware is not None and (req is None or hardware.supports(req)) and val.dtype == DType.BFLOAT16:
                 legal.append(impl.variant)
-        if "local" in by_variant:
-            legal.append("local")
+        portable_impl = by_variant.get("portable") or by_variant.get("local")
+        if portable_impl is not None:
+            legal.append(portable_impl.variant)
         rule = (
             lookup_schedule_rule(
                 hardware,
@@ -204,7 +205,7 @@ class Conv2dCandidateProvider:
             if hardware is not None and legal
             else None
         )
-        if rule is not None and rule.variant in by_variant and rule.variant != "local":
+        if rule is not None and rule.variant in by_variant and rule.variant not in ("portable", "local"):
             bm = rule.candidate.tile_m
             bn = rule.candidate.tile_n
             bk = 32 if (rule.candidate.tile_k >= 32 and cin % 32 == 0) else 16
@@ -218,13 +219,12 @@ class Conv2dCandidateProvider:
                     "compute_num_warps": rule.candidate.num_warps,
                 },
             )
-        local_impl = by_variant.get("local")
-        if local_impl is None:
+        if portable_impl is None:
             return None
         bm, bn = 32, min(64, _next_power_of_two(cout))
         return propose_ragged(
             node, context, "conv2d", -(-m // bm) * -(-cout // bn),
-            implementations=(local_impl,),
+            implementations=(portable_impl,),
             semantic_parameters={"conv_bm": bm, "conv_bn": bn, "compute_num_warps": 4},
         )
 
@@ -291,7 +291,7 @@ class FusedRegionCandidateProvider:
         return None
 
     def _propose_rms_norm_region(self, node: Node, context: TritonCandidateContext):
-        from flagmega.codegen.triton.candidates.core import _default_proposal
+        from flagmega.codegen.triton.families.selection.core import _default_proposal
 
         contract = vectorization_contract(node)
         row_tile = None
@@ -318,7 +318,7 @@ class FusedRegionCandidateProvider:
         return _default_proposal(context, node, "rms_norm", candidates) if candidates else None
 
     def _propose_row_region(self, node: Node, context: TritonCandidateContext, family: str, *, tuple_out: bool = False):
-        from flagmega.codegen.triton.candidates.core import propose_ragged
+        from flagmega.codegen.triton.families.selection.core import propose_ragged
 
         impls = context.implementations(family, node=node)
         if not impls or (tuple_out and not isinstance(node.type, TupleType)):
@@ -327,7 +327,7 @@ class FusedRegionCandidateProvider:
         return propose_ragged(node, context, family, out_t.shape[0], implementations=(impls[0],))
 
     def _propose_tiled_region(self, node: Node, context: TritonCandidateContext, family: str, max_tile: int):
-        from flagmega.codegen.triton.candidates.core import propose_ragged
+        from flagmega.codegen.triton.families.selection.core import propose_ragged
 
         impls = context.implementations(family, node=node)
         if not impls:
@@ -342,7 +342,7 @@ class FusedRegionCandidateProvider:
         )
 
     def _propose_paired_glu(self, node: Node, context: TritonCandidateContext):
-        from flagmega.codegen.triton.candidates.core import propose_ragged
+        from flagmega.codegen.triton.families.selection.core import propose_ragged
 
         hardware = getattr(context.target, "hardware", None)
         if hardware is None or not hardware.supports("dp4a"):
@@ -375,6 +375,7 @@ class FusedRegionCandidateProvider:
             return None
         params = {
             **quantized_weight_parameters(wg_node),
+            "kernel_scheme": glu_impl.contract.get("kernel_scheme", "dp4a_q8_glu"),
             "dp4a_tile_n": tile_n, "dp4a_num_warps": num_warps, "compute_num_warps": num_warps,
             "simt_k128_order": bool(glu_rule.extra_param("simt_k128_order", k <= 6144)),
             "task_mapping": TaskLaunchRecipe(tokens_dim * (width // tile_n), 1, "ordinary").to_data(),
@@ -387,7 +388,7 @@ class FusedRegionCandidateProvider:
         )
 
     def _propose_quantize_nvfp4(self, node: Node, context: TritonCandidateContext, hint: Mapping[str, object]):
-        from flagmega.codegen.triton.candidates.core import propose_ragged
+        from flagmega.codegen.triton.families.selection.core import propose_ragged
 
         impls = context.implementations("quantize_nvfp4", node=node)
         if not impls or not isinstance(node.type, QuantizedTensorType):
@@ -410,7 +411,7 @@ class FusedRegionCandidateProvider:
     def _propose_quantize_q8_1(
         self, node: Node, context: TritonCandidateContext, kind: str, hint: Mapping[str, object],
     ):
-        from flagmega.codegen.triton.candidates.core import propose_ragged
+        from flagmega.codegen.triton.families.selection.core import propose_ragged
 
         impls = context.implementations("quantize_q8_1", node=node)
         impl = next((i for i in impls if kind in i.contract.get("fusion_kinds", ())), None)
@@ -422,12 +423,15 @@ class FusedRegionCandidateProvider:
         tokens_dim, k_dim = q_t.shape
         k = k_dim.fixed_value
         warps = int(hint.get("compute_num_warps", 4 if kind == "quantize_q8_1" else 8))
+        scheme = impl.contract.get("kernel_scheme")
         if kind == "quantize_q8_1":
             work = tokens_dim * -(-(k // 32) // (4 * warps))
             params = {"compute_num_warps": warps, "exact_div": bool(hint.get("exact_div", False))}
         else:
             work = tokens_dim
             params = {"compute_num_warps": warps}
+        if scheme is not None:
+            params["kernel_scheme"] = scheme
         return propose_ragged(node, context, "quantize_q8_1", work, implementations=(impl,), semantic_parameters=params)
 
 

@@ -46,7 +46,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% if call.source is not none %}
     auto *const ftt_source = {{ call.source | cppexpr }};
 {% endif %}
-{% if (cpp_row_reduction_direct_local_store | default(false)) and call.variant == "local" and call.source is not none and not call.identity %}
+{% if (cpp_row_reduction_direct_local_store | default(false)) and call.variant == "portable" and call.source is not none and not call.identity %}
 {% if cpp_task_loop | default(false) and call.capacity <= 32 %}
     // Dynamic task, short rows: this CTA owns rows [block * tile, (block + 1) * tile); one thread sums one row.
     const ftt::dim_t ftt_first = ftt::arch::block_id() * {{ native_task_recipe.tile_size }}LL;

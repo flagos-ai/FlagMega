@@ -33,6 +33,10 @@ COREX_ELEMENTWISE_IR_OPS = frozenset({
 })
 
 
+def is_corex_platform(platform: object) -> bool:
+    return platform == "iluvatar"
+
+
 def corex_g32_diagnostic(context):
     contract = context.module.metadata.get("numerical_contract")
     return (getattr(context.target, "name", None) in ("iluvatar-bi-v150", "iluvatar-mr100")

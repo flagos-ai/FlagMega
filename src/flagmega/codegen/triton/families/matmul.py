@@ -27,7 +27,7 @@ from flagmega.ir.schemas.execution_mesh import ExecutionMeshKind, effective_exec
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
 if TYPE_CHECKING:
-    from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
+    from flagmega.codegen.triton.families.selection.core import TritonCandidateContext, TritonCandidateProposal
 
 
 # Guarded BI-V150 x=1/b decode HC_down (M=1, K=8192, N=264) tile_n=8 toggle.
@@ -51,11 +51,11 @@ class DenseMatmulCandidateProvider:
         node: Node,
         context: TritonCandidateContext,
     ) -> TritonCandidateProposal | None:
-        from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
-        from flagmega.codegen.triton.candidates.matmul.dense_predicates import (
+        from flagmega.codegen.triton.families.dense_matmul.dense_predicates import (
             _configure_dense_implementation,
             _scalar_dtype,
         )
+        from flagmega.codegen.triton.families.selection.core import TritonCandidateProposal
 
         if isinstance(context.module.node_map[node.inputs[1]].type, QuantizedTensorType):
             from flagmega.codegen.triton.families.quantized_matmul import propose_quantized_matmul
@@ -80,35 +80,41 @@ class DenseMatmulCandidateProvider:
                 return TritonCandidateProposal((candidate,), candidate.id)
         if node.attrs.get("round_product"):
             mesh = effective_execution_mesh(context.module, node)
-            is_amd = getattr(context.target, "codegen_architecture", None) == "gfx1151"
             if mesh is not None and mesh.fixed_size == 1:
                 out_t = logical_type(node.type)
                 in_t = logical_type(context.module.node_map[node.inputs[0]].type)
                 out_n = out_t.shape[-1].fixed_value if isinstance(out_t, TensorType) and out_t.shape[-1].is_fixed else 0
                 in_k = in_t.shape[-1].fixed_value if isinstance(in_t, TensorType) and in_t.shape[-1].is_fixed else 0
+                raw_impls = tuple(
+                    impl for impl in context.implementations("dense_matmul", node=node)
+                    if impl.variant == "warp_gemv"
+                )
+                multi_tile = len(raw_impls) > 1
                 options = tuple(_configure_dense_implementation(
                                     context, implementation, vectorization_contract(node),
                                     dense_matmul_distribution_contract(node, context.module))
-                                for implementation in context.implementations("dense_matmul", node=node)
-                                if implementation.variant == "warp_gemv"
-                                and (not is_amd or out_n % implementation.parameters["tile_n"] == 0))
+                                for implementation in raw_impls
+                                if not multi_tile or out_n % implementation.parameters["tile_n"] == 0)
                 if not options:
                     return None
                 preferred = options[0].id
-                if is_amd:
+                if multi_tile:
                     want_tile = 64 if (out_n >= 4096 and in_k <= 512 and out_n % 64 == 0) else 4
                     for opt in options:
                         if opt.parameters.get("tile_n") == want_tile:
                             preferred = opt.id
                             break
-                default = context.choose_default("dense_matmul", options, node=node, portable_fallback=preferred)
-                if is_amd:
-                    default = preferred
+                default = (
+                    preferred if multi_tile
+                    else context.choose_default("dense_matmul", options, node=node, portable_fallback=preferred)
+                )
                 return TritonCandidateProposal(options, default)
-            if not is_amd:
-                return None
             out_t = logical_type(node.type)
             if not (isinstance(out_t, TensorType) and _scalar_dtype(out_t) == DType.FLOAT32):
+                return None
+            if not any(
+                impl.contract.get("prefill_rows") for impl in context.implementations("dense_matmul", node=node)
+            ):
                 return None
         output_type = logical_type(node.type)
         if (
@@ -129,33 +135,75 @@ class DenseMatmulCandidateProvider:
 
 
     def _propose_logical(self, *args, **kwargs):
-        from flagmega.codegen.triton.candidates.matmul.dense_logical import _propose_logical
+        from flagmega.codegen.triton.families.dense_matmul.dense_logical import _propose_logical
 
         return _propose_logical(*args, **kwargs)
 
 
+def _mma_warps(bm: int, bn: int, warps: int) -> list[int]:
+    reps = [bm // 16, bn // 8]
+    layout = [1, 1]
+    while layout[0] * layout[1] < warps:
+        axis = int(reps[1] > reps[0])
+        layout[axis] *= 2
+        reps[axis] = max(1, reps[axis] // 2)
+    return layout
+
+
 def _propose_contiguous_matmul(node, context, vector_contract, distribution_contract):
-    from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
-    from flagmega.codegen.triton.candidates.matmul.dense_predicates import _configure_dense_implementation
-    from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection import contiguous_dense_parameters
+    from flagmega.codegen.triton.families.dense_matmul.dense_predicates import _configure_dense_implementation
+    from flagmega.codegen.triton.families.selection.core import TritonCandidateProposal
+    from flagmega.contracts.schedule_solver import ScheduleProblem
+    from flagmega.contracts.schedule_tuning import lookup_schedule_rule
+    from flagmega.ir import DistributedType, QuantizedTensorType, TensorLayout
+    from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
 
     if context.codegen_backend not in (None, "triton"):
         return None
     implementations = tuple(
         item for item in context.implementations("dense_matmul", node=node)
-        if item.variant == "sm120_contiguous"
+        if item.contract.get("kernel_scheme") == "contiguous_dense"
     )
-    if implementations:
-        hardware = getattr(context.target, "hardware", None)
-        parameters = contiguous_dense_parameters(node, context.module, hardware=hardware)
-    else:
-        parameters = None
-    if parameters is not None:
-        candidate = _configure_dense_implementation(
-            context, implementations[0], vector_contract, distribution_contract, semantic_parameters=parameters,
-        )
-        return TritonCandidateProposal((candidate,), candidate.id)
-    return None
+    if not implementations:
+        return None
+    hardware = getattr(context.target, "hardware", None)
+    if hardware is None:
+        return None
+    mesh = effective_execution_mesh(context.module, node)
+    if (
+        node.attrs.get("transpose_a") or not node.attrs.get("transpose_b")
+        or node.attrs.get("round_product") or node.attrs.get("reduction_order", "relaxed") != "relaxed"
+        or mesh is None or mesh.fixed_size != 1
+    ):
+        return None
+    types = tuple(context.module.node_map[value].type for value in node.inputs) + (node.type,)
+    for value_type in types:
+        if isinstance(value_type, QuantizedTensorType):
+            return None
+        value = tensor_of(value_type)
+        if value.dtype != DType.BFLOAT16 or value.layout != TensorLayout() or not all(d.is_fixed for d in value.shape):
+            return None
+        if isinstance(value_type, DistributedType) and not all_broadcast(value_type):
+            return None
+    m, n = (d.fixed_value for d in tensor_of(node.type).shape)
+    _, k = (d.fixed_value for d in tensor_of(types[0]).shape)
+    if m < 1 or n % 8 or k % 16:
+        return None
+    rule = lookup_schedule_rule(
+        hardware, ScheduleProblem("matmul", m=m, n=n, k=k, dtype=DType.BFLOAT16),
+        variant=implementations[0].variant,
+    )
+    if rule is None:
+        return None
+    c = rule.candidate
+    params = dict(
+        tile_m=c.tile_m, tile_n=c.tile_n, tile_k=c.tile_k,
+        num_warps=c.num_warps, mma_warps=_mma_warps(c.tile_m, c.tile_n, c.num_warps),
+    )
+    candidate = _configure_dense_implementation(
+        context, implementations[0], vector_contract, distribution_contract, semantic_parameters=params,
+    )
+    return TritonCandidateProposal((candidate,), candidate.id)
 
 
 _DENSE = "kernels/matmul/dense_matmul"
@@ -171,12 +219,4 @@ def template_recipes() -> dict[str, TemplateRecipe]:
         recipes[f"{_DENSE}/{variant}.py.jinja"] = TemplateRecipe(
             _GEMV, {"gemv_variant": variant, "gemv_label": label},
         )
-    recipes[f"{_DENSE}/platforms/amd/split_k_n_packed_k_major_gemv.py.jinja"] = TemplateRecipe(
-        _GEMV, {
-            "gemv_variant": "split_k_n_packed_k_major_gemv", "gemv_label": "platform=amd",
-            # The renderer proves the contiguous run before asserting it in
-            # the kernel and plans prefetch only on supported hardware.
-            "dense_matmul_weight_k_hint": True, "dense_matmul_weight_prefetch": True,
-        },
-    )
     return recipes

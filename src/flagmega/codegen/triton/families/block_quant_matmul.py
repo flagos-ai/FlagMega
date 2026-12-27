@@ -80,7 +80,8 @@ def quantize_q8_1_call(raw):
     params = raw["parameters"]
     out_bufs = [b for item in raw["outputs"] for b in item["buffers"]]
     packed, scales = out_bufs[0], out_bufs[1]
-    is_norm = raw["variant"] in ("sm120_rms_norm_q8", "sm120_add_rms_norm_q8")
+    scheme = params.get("kernel_scheme")
+    is_norm = scheme in ("rms_norm_q8", "add_rms_norm_q8")
     source = raw["inputs"][0]["buffers"][0]
     _, k = _static_shape(source["abi"], "local_capacity_shape")
     common = {
@@ -93,7 +94,7 @@ def quantize_q8_1_call(raw):
     }
     if is_norm:
         sem = raw.get("semantic_attrs", {})
-        is_add = raw["variant"] == "sm120_add_rms_norm_q8"
+        is_add = scheme == "add_rms_norm_q8"
         extra = {}
         if is_add:
             addend, res = raw["inputs"][1]["buffers"][0], out_bufs[2]

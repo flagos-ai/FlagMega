@@ -10,18 +10,18 @@ from flagmega.codegen.triton.implementation import TritonImplementation
 def portable_tensor_transform_implementations() -> tuple[TritonImplementation, ...]:
     ordinary = tuple(
         TritonImplementation(
-            f"tir.{family}.local",
+            f"tir.{family}.portable",
             family,
-            "local",
+            "portable",
             {"elements_per_program": 128},
             {"indexing": "local"},
             facts={"portable_triton": True},
         ) for family in ("pad", "permute", "slice", "repack", "broadcast_to"))
     concat = tuple(
         TritonImplementation(
-            f"tir.concat.local{tile}",
+            f"tir.concat.portable{tile}",
             "concat",
-            "local",
+            "portable",
             {"elements_per_program": tile},
             {"indexing": "local"},
             facts={"portable_triton": True},
@@ -33,9 +33,9 @@ def portable_axis_reduction_implementations() -> tuple[TritonImplementation, ...
     """Tiled axis reductions, without a fixed maximum reduction extent."""
     return tuple(
         TritonImplementation(
-            f"tir.{family}.local",
+            f"tir.{family}.portable",
             family,
-            "local",
+            "portable",
             {"elements_per_program": 256},
             {"indexing": "local"},
             facts={"portable_triton": True},
@@ -45,9 +45,9 @@ def portable_axis_reduction_implementations() -> tuple[TritonImplementation, ...
 def portable_gather_implementations() -> tuple[TritonImplementation, ...]:
     """Owner-local runtime-index gathers over scalar (unpacked) elements."""
     return (TritonImplementation(
-        "tir.gather.local",
+        "tir.gather.portable",
         "gather",
-        "local",
+        "portable",
         {"elements_per_program": 128},
         {"indexing": "local"},
         facts={"portable_triton": True},

@@ -38,7 +38,7 @@ def test_operator_definitions_and_references(graph):
     assert any(row["path"].endswith("providers/nn/norm.py") for row in result["evaluator_providers"])
     assert any(row["path"].endswith("passes/graph/tensor/fuse_regions.py") for row in result["passes"])
     assert any(row["path"].endswith("families/norm.py") for row in result["candidates"])
-    assert any(row["path"].endswith("kernels/norm/rms_norm/local.py.jinja") for row in result["templates"])
+    assert any(row["path"].endswith("kernels/norm/rms_norm/portable.py.jinja") for row in result["templates"])
     assert result["tests"]
     matmul = query_op(graph, ROOT, "math.matmul")
     assert matmul["definitions"][0]["path"].startswith("src/flagmega/ir/ops/math/")
@@ -205,10 +205,10 @@ def test_primary_extension_implementations_and_registrations(graph):
 
 def test_placement_and_recipes():
     placement = query_where("microkernel", "nvidia/sm120", "quantized")
-    assert placement["directory"] == "src/flagmega/codegen/triton/microkernels/quantized/platforms/nvidia/sm120"
+    assert placement["directory"] == "src/flagmega/codegen/triton/families/microkernel/quantized/platforms/nvidia/sm120"
     assert placement["layer"] == "L4" and placement["allowed_import_layers"] == ["L0", "L1", "L2", "L4"]
     assert query_where("renderer", category="quantized", dtype="iq4_xs_q8_1")["directory"].endswith(
-        "/renderers/quantized/iq4_xs_q8_1"
+        "/families/bindings/quantized/iq4_xs_q8_1"
     )
     assert query_where("runtime-kernel")["directory"].endswith("/kernels/portable")
     catalog = query_where("catalog", "nvidia/sm120")

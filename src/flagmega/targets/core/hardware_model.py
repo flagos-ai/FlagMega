@@ -24,6 +24,9 @@ from flagmega.contracts.hardware_model import (
     HardwareModel as HardwareModel,
 )
 from flagmega.contracts.hardware_model import (
+    KernelImplementationSpec as KernelImplementationSpec,
+)
+from flagmega.contracts.hardware_model import (
     MemoryTierSpec as MemoryTierSpec,
 )
 from flagmega.contracts.hardware_model import (
@@ -35,7 +38,7 @@ _SPEC_ROOT = Path(__file__).resolve().parents[1]
 _TARGET_ALIASES = {"ascend-910": "ascend/c220", "iluvatar-bi-v150": "iluvatar/bi_v150"}
 _DICT_SECTIONS = ("compute", "calibration", "fusion", "policy_thresholds")
 _LIST_UNION_SECTIONS = ("features", "quant_encodings", "disabled_graph_rewrites", "sources")
-_RULE_SECTIONS = ("schedule_rules", "fusion_rules")
+_RULE_SECTIONS = ("schedule_rules", "fusion_rules", "implementations")
 
 
 def _merge_toml_docs(base: dict, child: dict) -> dict:
@@ -99,6 +102,7 @@ def _load(path: Path) -> HardwareModel:
     try:
         raw_rules = data.pop("schedule_rules", ())
         raw_fusion_rules = data.pop("fusion_rules", ())
+        raw_implementations = data.pop("implementations", ())
         raw_fusion = dict(data.pop("fusion", {}))
         raw_thresholds = dict(data.pop("policy_thresholds", {}))
         target_name = data["target_name"]
@@ -110,6 +114,7 @@ def _load(path: Path) -> HardwareModel:
             FusionRule.from_data({"target": target_name, **rule})
             for rule in raw_fusion_rules
         )
+        implementations = tuple(KernelImplementationSpec(**impl) for impl in raw_implementations)
         fusion = FusionProfile(**raw_fusion, rules=fusion_rules)
         policy_thresholds = PolicyThresholds(**raw_thresholds)
         return HardwareModel(
@@ -118,6 +123,7 @@ def _load(path: Path) -> HardwareModel:
             calibration=CostCalibration(**data.pop("calibration", {})),
             fusion=fusion,
             schedule_rules=schedule_rules,
+            implementations=implementations,
             policy_thresholds=policy_thresholds,
             **data,
         )

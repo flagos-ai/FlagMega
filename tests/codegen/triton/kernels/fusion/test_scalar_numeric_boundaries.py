@@ -83,7 +83,7 @@ def test_device_numeric_boundaries_preserve_all_output_bits(mode, tiled, tmp_pat
     mesh = source.node_map['x'].type.placement
     catalog = NvidiaSm90Target().triton_implementation_model
     if tiled:
-        base = catalog.implementation('tir.reduce_sum.local')
+        base = catalog.implementation('tir.reduce_sum.portable')
         impl = replace(base, id='tir.reduce_sum.tiled_rows', variant='tiled_rows',
                        parameters={**base.parameters, 'row_tile': 16})
         catalog = replace(catalog, implementations=(*catalog.implementations, impl),

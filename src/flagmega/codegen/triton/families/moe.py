@@ -18,7 +18,7 @@ class MoeCandidateProvider:
     op_names = frozenset(f"nn.{family}" for family in _FAMILIES)
 
     def propose(self, node, context):
-        from flagmega.codegen.triton.candidates.core import propose_ragged
+        from flagmega.codegen.triton.families.selection.core import propose_ragged
 
         family = node.op.removeprefix("nn.")
         inputs = tuple(context.module.node_map[arg].type for arg in node.inputs)
@@ -43,7 +43,7 @@ class MoeCandidateProvider:
 
 def tile_implementations():
     return tuple(TritonImplementation(
-        f"tir.{family}.local", family, "local", {"tile_n": _TILE_N},
+        f"tir.{family}.portable", family, "portable", {"tile_n": _TILE_N},
         facts={"required_codegen_backend": "triton"},
     ) for family in _FAMILIES)
 

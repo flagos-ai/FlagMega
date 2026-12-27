@@ -1,8 +1,8 @@
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% if cpp_section == "norm_stats_worker_local" %}
-// flagmega-kernel: norm_stats/local{{ cpp_kernel_header_suffix | default("") }}
+// flagmega-kernel: norm_stats/portable{{ cpp_kernel_header_suffix | default("") }}
 #include <ftt/kernels/norm_partition.h>
-{% for call in render_calls if call.family == "norm_stats" and call.variant == "local" %}
+{% for call in render_calls if call.family == "norm_stats" and call.variant == "portable" %}
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {{ entry.mesh_coordinates(worker=true) }}
 {{ entry.worker_identity() }}
@@ -106,7 +106,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% if norm_ukernel_header | default(none) %}
 #include <{{ norm_ukernel_header }}>
 {% endif %}
-{% for call in render_calls if call.family == "norm_stats" and call.variant == "local" %}
+{% for call in render_calls if call.family == "norm_stats" and call.variant == "portable" %}
 {% set mean = "true" if call.use_mean else "false" %}
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {{ entry.mesh_coordinates() }}

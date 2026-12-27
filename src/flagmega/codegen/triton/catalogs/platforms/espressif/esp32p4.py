@@ -11,7 +11,7 @@ from flagmega.codegen.triton.implementation import TritonImplementation, TritonI
 def scalar_catalog():
     portable = (*dense_logical_implementations(), *tile_implementations(),
                 *portable_tensor_transform_implementations())
-    supported = {"tir.dense_matmul.scalar_gemv", "tir.elementwise.add.scalar", "tir.concat.local128"}
+    supported = {"tir.dense_matmul.scalar_gemv", "tir.elementwise.add.scalar", "tir.concat.portable128"}
     elu = TritonImplementation(
         "tir.elementwise.elu.scalar", "elementwise", "elu", {"elements_per_program": 128},
         {"semantic_op": "nn.elu", "vectorization_kind": "scalar"},

@@ -267,7 +267,7 @@ def _mark_contiguous_norm_sources(descriptor):
     """Let the row statistic read through a pointer when its row is contiguous."""
     for call in descriptor.get("render_calls", ()):
         variable = "norm_reduction_offsets"
-        if (call.get("family") == "norm_stats" and call.get("variant") == "local"
+        if (call.get("family") == "norm_stats" and call.get("variant") in ("portable", "local")
                 and not call.get("use_mean") and "tl.bfloat16" in str(call.get("source", ""))):
             keys = ("source_offset", "source_active", "reduction_capacity")
         elif (call.get("family") == "dense_matmul"

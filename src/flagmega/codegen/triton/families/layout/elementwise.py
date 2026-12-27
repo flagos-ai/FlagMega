@@ -7,18 +7,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from math import prod
 
+from flagmega.codegen.triton.families.bindings.common import (
+    _access_in_result_domain,
+    _scalar_local_domain,
+    _static_shape,
+    _unflattened_coordinates,
+)
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_global_scalar_offset,
     emit_local_scalar_offset,
     emit_logical_coordinate,
     simplify_active_predicate,
-)
-from flagmega.codegen.triton.renderers.common import (
-    _access_in_result_domain,
-    _scalar_local_domain,
-    _static_shape,
-    _unflattened_coordinates,
 )
 from flagmega.errors import CodegenError
 

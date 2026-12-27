@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from flagmega.cli import _options, _parser
-from flagmega.codegen.triton.candidates import default_triton_candidate_registry
+from flagmega.codegen.triton.families.selection import default_triton_candidate_registry
 from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
 from flagmega.compiler import Compiler
 from flagmega.errors import StageError

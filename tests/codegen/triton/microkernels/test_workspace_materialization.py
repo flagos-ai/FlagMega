@@ -10,7 +10,7 @@ from flagmega.codegen.triton.implementation import (
     TritonImplementation,
     TritonImplementationModel,
 )
-from flagmega.codegen.triton.microkernels import (
+from flagmega.codegen.triton.families.microkernel import (
     TritonMicroKernelSelectionPolicy,
     default_triton_microkernel_registry,
 )

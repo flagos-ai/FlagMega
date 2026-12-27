@@ -90,7 +90,7 @@ def test_non_sm120_portable_fallback(graph, tmp_path):
 
     manifest = json.loads((artifact / "artifact.json").read_text())
     calls = manifest["codegen"]["runtime_binding"]["call_abi"]["kernel_calls"]
-    assert [call["implementation"] for call in calls].count("tir.quantized_matmul.local") == 3
+    assert [call["implementation"] for call in calls].count("tir.quantized_matmul.portable") == 3
     assert all("nvfp4_" not in call["family"] for call in calls)
 
 

@@ -77,10 +77,10 @@ def test_sdpa_dispatches_sm120_flash_for_prefill_and_local_for_small_or_sm90(tmp
 
     small_mod = _sdpa_module(4, 4, 8, 2, 128, causal=True)
     sm120_small_src = _compile_source(small_mod, "nvidia-sm120", tmp_path / "sm120_small")
-    assert "# flagmega-kernel: sdpa/local" in sm120_small_src
+    assert "# flagmega-kernel: sdpa/portable" in sm120_small_src
 
     sm90_src = _compile_source(prefill_mod, "nvidia-sm90", tmp_path / "sm90_prefill")
-    assert "# flagmega-kernel: sdpa/local" in sm90_src
+    assert "# flagmega-kernel: sdpa/portable" in sm90_src
 
 
 def _nvfp4_matmul_module(m: int, n: int = 256, k: int = 256):
@@ -110,7 +110,7 @@ def test_nvfp4_dispatches_sm120_mma_and_gemv_and_sm90_local(tmp_path):
     assert "# flagmega-kernel: quantized_matmul/sm120_nvfp4_gemv" in _compile_source(
         decode_mod, "nvidia-sm120", tmp_path / "sm120_gemv"
     )
-    assert "# flagmega-kernel: quantized_matmul/local" in _compile_source(
+    assert "# flagmega-kernel: quantized_matmul/portable" in _compile_source(
         decode_mod, "nvidia-sm90", tmp_path / "sm90_gemv"
     )
 
@@ -118,7 +118,7 @@ def test_nvfp4_dispatches_sm120_mma_and_gemv_and_sm90_local(tmp_path):
     assert "# flagmega-kernel: quantized_matmul/sm120_nvfp4_mma" in _compile_source(
         prefill_mod, "nvidia-sm120", tmp_path / "sm120_mma"
     )
-    assert "# flagmega-kernel: quantized_matmul/local" in _compile_source(
+    assert "# flagmega-kernel: quantized_matmul/portable" in _compile_source(
         prefill_mod, "nvidia-sm90", tmp_path / "sm90_mma"
     )
 
@@ -146,7 +146,7 @@ def test_iq4_xs_dispatches_nvidia_dp4a_on_sm120_and_local_on_sm90(tmp_path):
     assert "# flagmega-kernel: quantized_matmul/nvidia_dp4a" in _compile_source(
         mod, "nvidia-sm120", tmp_path / "sm120_dp4a"
     )
-    assert "# flagmega-kernel: quantized_matmul/local" in _compile_source(
+    assert "# flagmega-kernel: quantized_matmul/portable" in _compile_source(
         mod, "nvidia-sm90", tmp_path / "sm90_dp4a"
     )
 
@@ -180,7 +180,7 @@ def test_ragged_paged_attention_dispatches_sm120_flash_for_prefill_and_local_for
     assert "# flagmega-kernel: ragged_paged_attention/sm120_flash" in _compile_source(
         build_rpa(64), "nvidia-sm120", tmp_path / "rpa_prefill"
     )
-    assert "# flagmega-kernel: ragged_paged_attention/local" in _compile_source(
+    assert "# flagmega-kernel: ragged_paged_attention/portable" in _compile_source(
         build_rpa(1), "nvidia-sm120", tmp_path / "rpa_decode"
     )
     assert isinstance(NvidiaSm120Target(), NvidiaSm120Target)

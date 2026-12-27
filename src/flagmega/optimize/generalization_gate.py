@@ -40,12 +40,12 @@ FROZEN_VARIANT_TEMPLATE_PATHS = frozenset({
     "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_projection/q8_r006_consumer_barrier_v3.py.jinja",
     "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_projection/r006_glu_transport_t3.py.jinja",
     "src/flagmega/codegen/triton/kernels/quantized/q8_1_prepare/q8_r003_v2.py.jinja",
-    "src/flagmega/codegen/triton/renderers/quantized/iq4_xs_q8_1/occupancy.py",
-    "src/flagmega/codegen/triton/renderers/quantized/iq4_xs_q8_1/persistent.py",
-    "src/flagmega/codegen/triton/renderers/quantized/iq4_xs_q8_1/pipeline.py",
-    "src/flagmega/codegen/triton/renderers/quantized/iq4_xs_q8_1/projection.py",
-    "src/flagmega/codegen/triton/renderers/quantized/iq4_xs_q8_1/transport.py",
-    "src/flagmega/codegen/triton/renderers/quantized/iq4_xs_q8_1/streaming.py",
+    "src/flagmega/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/occupancy.py",
+    "src/flagmega/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/persistent.py",
+    "src/flagmega/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/pipeline.py",
+    "src/flagmega/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/projection.py",
+    "src/flagmega/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/transport.py",
+    "src/flagmega/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/streaming.py",
 })
 
 # These decoded strings are persisted protocol values.

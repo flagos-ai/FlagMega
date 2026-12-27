@@ -143,7 +143,9 @@ class TritonImplementation:
             from flagmega.codegen.triton.families.recurrent import gdn_prefill_work
             return gdn_prefill_work(node, module)
         from flagmega.codegen.triton.families.attention import attention_prefill_work
-        return attention_prefill_work(node, module, corex=self.variant == "bi_v150_prefill")
+        return attention_prefill_work(
+            node, module, require_bf16_unpooled=bool(self.contract.get("require_bf16_unpooled", False)),
+        )
 
 
     def plan_task_launch(
@@ -404,6 +406,22 @@ def implementation_catalog_for(target):
     if model is None:
         raise CodegenError(f"Target {target.name!r} has no Triton implementation catalog.")
     return model
+
+
+def implementations_from_specs(specs) -> tuple[TritonImplementation, ...]:
+    """Build target TritonImplementations from declarative TOML KernelImplementationSpecs."""
+    return tuple(
+        TritonImplementation(
+            spec.id,
+            spec.family,
+            spec.variant,
+            {},
+            contract=spec.contract_dict(),
+            requires=spec.requires,
+            facts={"required_codegen_backend": "triton"},
+        )
+        for spec in specs
+    )
 
 
 def _plain(value):

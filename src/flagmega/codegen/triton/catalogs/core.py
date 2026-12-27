@@ -48,7 +48,7 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
     }
     ragged = tuple(
         TritonImplementation(
-            f"tir.{family}.local", family, "local",
+            f"tir.{family}.portable", family, "portable",
             contract=({"fusion_kinds": _ragged_fusion[family]} if family in _ragged_fusion else {}),
             facts={"required_codegen_backend": "triton"},
         )
@@ -108,10 +108,10 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         else impl for impl in implementations
     )
     preferences = {
-        "l2_normalization": ("tir.l2_normalization.local",),
+        "l2_normalization": ("tir.l2_normalization.portable",),
         **portable_attention_preferences(),
         "greedy_sample": ("tir.greedy_sample.distributed_argmax",),
-        "rms_norm": ("tir.rms_norm.local",),
+        "rms_norm": ("tir.rms_norm.portable",),
         "gdn_convolution": ("tir.gdn_convolution.persistent",),
         "distributed_boxing": (
             "tir.distributed_boxing.tensor_load",

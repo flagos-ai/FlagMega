@@ -3,7 +3,7 @@
 
 from flagmega.codegen.triton.lowering import TritonTirLoweringPolicy
 from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
-from flagmega.codegen.triton.microkernels import (
+from flagmega.codegen.triton.families.microkernel import (
     TritonMicroKernelSelectionPolicy, )
 from flagmega.passes.distributed.policy import FttDistributionPolicy
 from flagmega.passes.tir.bufferize import FttBufferizationPolicy

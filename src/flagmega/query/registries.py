@@ -117,7 +117,10 @@ def _target_assets(graph: CodebaseGraph, root: Path, vendor: str, arch: str) -> 
     return {
         "catalogs": [m.path for m in platform_modules if ".catalogs." in m.module] or
         [m.path for m in graph.modules.values() if m.module == "flagmega.codegen.triton.catalogs.portable"],
-        "microkernels": [m.path for m in platform_modules if ".microkernels." in m.module],
+        "microkernels": [
+            m.path for m in platform_modules
+            if ".families.microkernel." in m.module or ".families.platforms." in m.module
+        ],
         "templates": [path.relative_to(root).as_posix() for path in platform_files if path.suffix == ".jinja"],
         "native_assets": [path.relative_to(root).as_posix() for path in platform_files
                           if path.suffix in _NATIVE_SUFFIXES],

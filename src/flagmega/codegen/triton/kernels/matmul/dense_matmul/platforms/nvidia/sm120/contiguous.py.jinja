@@ -1,7 +1,7 @@
 # flagmega-kernel: dense_matmul/sm120_contiguous platform=nvidia arch=sm120
 {% if render_calls is defined %}
 {% import "entrypoints/_common.py.jinja" as entry with context %}
-{% include "microkernels/matmul/platforms/nvidia/sm120/contiguous.py" %}
+{% include "kernels/_shared/jit/nvidia/sm120/contiguous.py" %}
 {% for call in render_calls if call.family == "dense_matmul" and call.variant == "sm120_contiguous" %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):

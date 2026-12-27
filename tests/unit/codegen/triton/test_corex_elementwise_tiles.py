@@ -19,7 +19,7 @@ from flagmega.codegen.triton.layout.single_owner import (
     corex_elementwise_recipe,
     corex_g32_diagnostic,
 )
-from flagmega.codegen.triton.renderers.elementwise.elementwise import _elementwise_call
+from flagmega.codegen.triton.families.bindings.elementwise.elementwise import _elementwise_call
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError
 from flagmega.ir import (

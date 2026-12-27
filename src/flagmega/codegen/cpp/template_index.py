@@ -43,7 +43,7 @@ def _variants(directory: str, body: str, names: str, *, variant_option: str = ""
 
 TEMPLATE_ALIASES = {
     **_variants(
-        "tensor/repack", "shared/tensor/tensor_transform.cpp.jinja", "local",
+        "tensor/repack", "shared/tensor/tensor_transform.cpp.jinja", "portable",
         options=(("transform_family", '"repack"'),),
     ),
     **_variants(
@@ -105,7 +105,7 @@ TEMPLATE_ALIASES = {
     ),
     **_variants(
         "elementwise/reduce_sum", "shared/elementwise/reduce_sum.cpp.jinja",
-        "local tiled_rows",
+        "portable tiled_rows",
         variant_option="reduce_sum_variant",
     ),
     **_variants(
@@ -128,29 +128,29 @@ TEMPLATE_ALIASES = {
         options=(('dense_worker', 'true'),),
     ),
     **_variants(
-        "tensor/broadcast_to/platforms/cpu_worker", "kernels/tensor/broadcast_to/local.cpp.jinja",
-        "local",
+        "tensor/broadcast_to/platforms/cpu_worker", "kernels/tensor/broadcast_to/portable.cpp.jinja",
+        "portable",
         options=(('broadcast_worker', 'true'),),
         guarded=False,
     ),
     **_variants(
         "tensor/pad/platforms/cpu_worker", "shared/tensor/tensor_transform.cpp.jinja",
-        "local",
+        "portable",
         options=(("transform_family", '"pad"'), ("transform_worker", "true")),
     ),
     **_variants(
         "tensor/pad", "shared/tensor/tensor_transform.cpp.jinja",
-        "local",
+        "portable",
         options=(('transform_family', '"pad"'),),
     ),
     **_variants(
         "tensor/slice/platforms/cpu_worker", "shared/tensor/tensor_transform.cpp.jinja",
-        "local",
+        "portable",
         options=(("transform_family", '"slice"'), ("transform_worker", "true")),
     ),
     **_variants(
         "tensor/slice", "shared/tensor/tensor_transform.cpp.jinja",
-        "local",
+        "portable",
         options=(('transform_family', '"slice"'),),
     ),
     **_variants(
@@ -166,7 +166,7 @@ TEMPLATE_ALIASES = {
     ),
     **_variants(
         "elementwise/reduce_sum/platforms/cpu_worker", "shared/elementwise/reduce_sum.cpp.jinja",
-        "local", variant_option="reduce_sum_variant",
+        "portable", variant_option="reduce_sum_variant",
         options=(("worker", "true"),),
     ),
     **_variants(
@@ -177,10 +177,10 @@ TEMPLATE_ALIASES = {
 
     **_variants(
         "recurrent/gdn_convolution/platforms/hexagon",
-        "kernels/recurrent/gdn_convolution/platforms/hexagon/local.cpp.jinja",
+        "kernels/recurrent/gdn_convolution/platforms/hexagon/portable.cpp.jinja",
         "persistent", options=(
             ("convolution_family", '"gdn_convolution"'),
-            ("convolution_vector_template", '"kernels/recurrent/gdn_convolution/platforms/hexagon/local.cpp.jinja"'),
+            ("convolution_vector_template", '"kernels/recurrent/gdn_convolution/platforms/hexagon/portable.cpp.jinja"'),
             ("convolution_vector_headers", '("ftt/kernels/recurrent_rows.h", "ftt/arch/hexagon/host_api.h")'),
         ),
     ),

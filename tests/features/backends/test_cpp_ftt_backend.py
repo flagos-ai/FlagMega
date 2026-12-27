@@ -54,12 +54,12 @@ def test_render_merged_tensor_transform_variants(tmp_path):
     }
     source = ["#include <ftt/ftt.h>"]
     for family, symbol, platform in (("pad", "pad_rows", "cpu"), ("slice", "slice_rows", "cpu_worker")):
-        template = registry.resolve(CppKernelTemplateSpec(family, "local", platform))
+        template = registry.resolve(CppKernelTemplateSpec(family, "portable", platform))
         context = {
             "platform": "cpu", "distributed_entry": False, "block_threads": 1, "argument_types": args,
             "mesh_hierarchy": (1,),
             "render_calls": [{
-                "family": family, "variant": "local", "symbol": symbol, "arguments": list(args),
+                "family": family, "variant": "portable", "symbol": symbol, "arguments": list(args),
                 "capacity": 5, "active": "offsets < 4", "input_active": "(offsets >= 1) & (offsets < 3)",
                 "pad_value": 9, "source": "source", "result": "result",
                 "source_offset": "offsets - 1", "result_offset": "offsets",

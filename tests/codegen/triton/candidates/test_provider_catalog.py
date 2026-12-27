@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.candidates import (
+from flagmega.codegen.triton.families.selection import (
     TritonCandidateProposal,
     TritonCandidateProviderRegistry,
 )

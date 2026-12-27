@@ -31,7 +31,7 @@ TEMPLATE_SECTIONS = {
         reduce_sum shared/elementwise/reduce_sum
     """),
     **_sections("shared/norm/norm_kernels", """
-        norm_stats_worker_local kernels/norm/norm_stats/platforms/cpu_worker/local
+        norm_stats_worker_local kernels/norm/norm_stats/platforms/cpu_worker/portable
         norm_stats shared/norm/norm_stats
     """),
     **_sections("shared/distributed/boxing_kernels", """
@@ -59,7 +59,7 @@ TEMPLATE_SECTIONS = {
         bind_rotary_inputs_hexagon kernels/attention/qkv_rope_with_cache/platforms/hexagon/_bind_rotary_inputs
         rotate_query_key_hexagon kernels/attention/qkv_rope_with_cache/platforms/hexagon/_rotate_query_key
     """),
-    **_sections("kernels/elementwise/reduce_sum/platforms/hexagon/local", """
+    **_sections("kernels/elementwise/reduce_sum/platforms/hexagon/portable", """
         qkv_rope_with_cache_rotate_heads kernels/attention/qkv_rope_with_cache/_rotate_heads
         update_paged_attention_kv_cache shared/attention/update_paged_attention_kv_cache
     """),
@@ -88,9 +88,9 @@ TEMPLATE_SECTIONS = {
         rms_norm_rope_amd_query_norm_rope kernels/attention/rms_norm_rope/platforms/amd/query_norm_rope
         routed_bank_down_amd_amd_dp4a_q4_0x8 kernels/moe/routed_bank_down/platforms/amd/amd_dp4a_q4_0x8
     """),
-    **_sections("kernels/moe/staged_routing/local", """
+    **_sections("kernels/moe/staged_routing/portable", """
         routed_bank_gate_up_amd_q4_wmma kernels/moe/routed_bank_gate_up/platforms/amd/q4_wmma
-        staged_routing_amd_local kernels/moe/staged_routing/platforms/amd/local
+        staged_routing_amd_local kernels/moe/staged_routing/platforms/amd/portable
     """),
     **_sections("kernels/quantized/block_fp8/platforms/hexagon/simt", """
         block_fp8_amd_simt kernels/quantized/block_fp8/platforms/amd/simt
@@ -112,10 +112,10 @@ TEMPLATE_SECTIONS = {
     **_sections("kernels/sampling/greedy_sample/distributed_argmax", """
         embedding shared/embedding/embedding
     """),
-    **_sections("kernels/tensor/broadcast_to/platforms/hexagon/local", """
-        broadcast_to_local kernels/tensor/broadcast_to/local
+    **_sections("kernels/tensor/broadcast_to/platforms/hexagon/portable", """
+        broadcast_to_local kernels/tensor/broadcast_to/portable
     """),
-    **_sections("kernels/tensor/concat/local", """
+    **_sections("kernels/tensor/concat/portable", """
         tensor_transform shared/tensor/tensor_transform
     """),
     **_sections("entrypoints/platforms/nvidia/program_launch", """

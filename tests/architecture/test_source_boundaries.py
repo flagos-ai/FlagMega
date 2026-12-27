@@ -143,12 +143,15 @@ def test_op_categorized_directory_taxonomy():
         set("""__init__.py backend.py cost_model.py implementation.py kernel_call_renderers.py lowering.py
         module.py.jinja program_emitter.py programs.py.jinja
         registry.py renderer.py scheduler.py selection.py synthesizer.py templates.py tir_package.py""".split()),
-        allowed_dirs=set("assets candidates catalogs entrypoints families formats kernels layout microkernels "
-                         "programs renderers traits".split()),
+        allowed_dirs=set("assets catalogs entrypoints families formats kernels layout "
+                         "programs traits".split()),
     )
-    assert dirs == set("candidates catalogs entrypoints families formats kernels layout microkernels "
-                       "programs renderers traits".split())
+    assert dirs == set("catalogs entrypoints families formats kernels layout "
+                       "programs traits".split())
     assert not _has_live_files(SOURCE / "codegen/triton/abi")
+    assert not _has_live_files(SOURCE / "codegen/triton/candidates")
+    assert not _has_live_files(SOURCE / "codegen/triton/microkernels")
+    assert not _has_live_files(SOURCE / "codegen/triton/renderers")
 
     triton_kernels = f"{triton}/kernels"
     cpp_kernels = "codegen/cpp/templates/kernels"
@@ -166,15 +169,15 @@ def test_op_categorized_directory_taxonomy():
     assert {"dense_matmul", "ragged_paged_attention", "gated_delta_net", "rms_norm", "embedding"} <= families.keys()
 
     triton_categories = OP_CATEGORY_SET | {"platforms"}
-    categorized(f"{triton}/renderers", {"__init__.py", "common.py"}, allowed_dirs=triton_categories)
-    categorized(f"{triton}/candidates", {"__init__.py", "core.py", "workspaces.py"}, allowed_dirs=triton_categories)
+    categorized(f"{triton}/families/bindings", {"__init__.py", "common.py"}, allowed_dirs=triton_categories)
+    categorized(f"{triton}/families/selection", {"__init__.py", "core.py", "workspaces.py"}, allowed_dirs=triton_categories)
     catalog_dirs = categorized(f"{triton}/catalogs", {
         "__init__.py", "core.py", "portable.py", "specification.py",
     }, allowed_dirs=triton_categories)
     assert catalog_dirs == {"matmul", "platforms", "recurrent", "sampling", "tensor"}
     for module in (SOURCE / triton / "catalogs").rglob("*.py"):
         assert len(module.read_text().splitlines()) < 400, module
-    categorized(f"{triton}/microkernels", {"__init__.py", "core.py", "materialization.py", "selection.py"},
+    categorized(f"{triton}/families/microkernel", {"__init__.py", "core.py", "materialization.py", "selection.py"},
                 allowed_dirs=triton_categories)
     categorized("ir/ops/nn", {"__init__.py"})
     assert not _has_live_files(SOURCE / "ir/ops/ftt")
@@ -245,10 +248,10 @@ def test_kernel_call_renderers_is_a_thin_facade():
         ))
         for category in categories
     }
-    prefix = "flagmega.codegen.triton.renderers"
+    prefix = "flagmega.codegen.triton.families.bindings"
     files = {}
-    for file in sorted((root / "renderers").rglob("*.py")):
-        parts = file.relative_to(root / "renderers").with_suffix("").parts
+    for file in sorted((root / "families/bindings").rglob("*.py")):
+        parts = file.relative_to(root / "families/bindings").with_suffix("").parts
         module_parts = parts[:-1] if file.name == "__init__.py" else parts
         files[".".join((prefix, *module_parts))] = file
 

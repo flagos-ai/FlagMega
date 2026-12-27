@@ -13,5 +13,6 @@ def gdn_sm120_implementations():
     }
     yield TritonImplementation(
         "tir.gdn_convolution.sm120_conv_l2", "gdn_convolution", "sm120_conv_l2",
-        {"tile_channels": 128, "num_warps": 4, "maxnreg": 64}, facts=facts,
+        {"tile_channels": 128, "num_warps": 4, "maxnreg": 64},
+        contract={"kernel_scheme": "conv_l2"}, facts=facts,
     )

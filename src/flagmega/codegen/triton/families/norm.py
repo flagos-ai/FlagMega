@@ -8,15 +8,7 @@ from math import prod
 from typing import TYPE_CHECKING
 
 from flagmega.abi.package.vectorization import configured_vector_schedule, vectorization_contract
-from flagmega.codegen.triton.families.layout.norm import _norm_apply_parameter_offset
-from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.codegen.triton.layout.physical_access import (
-    emit_active_extent,
-    emit_local_scalar_offset,
-    emit_logical_coordinate,
-)
-from flagmega.codegen.triton.layout.reduction_domain import local_reduction_domain
-from flagmega.codegen.triton.renderers.common import (
+from flagmega.codegen.triton.families.bindings.common import (
     _access_in_result_domain,
     _active_prefix_size,
     _bounded_vector_tile,
@@ -28,22 +20,30 @@ from flagmega.codegen.triton.renderers.common import (
     _triton_dtype,
     _unflattened_coordinates,
 )
-from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
+from flagmega.codegen.triton.families.bindings.distributed.boxing import _canonical_writer_active
+from flagmega.codegen.triton.families.layout.norm import _norm_apply_parameter_offset
+from flagmega.codegen.triton.implementation import TritonImplementation
+from flagmega.codegen.triton.layout.physical_access import (
+    emit_active_extent,
+    emit_local_scalar_offset,
+    emit_logical_coordinate,
+)
+from flagmega.codegen.triton.layout.reduction_domain import local_reduction_domain
 from flagmega.errors import CodegenError
 from flagmega.ir import Node
 from flagmega.ir.ops.nn.norm.l2_normalization import L2Normalization
 from flagmega.ir.types.axis import normalize_axis
 
 if TYPE_CHECKING:
-    from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
+    from flagmega.codegen.triton.families.selection.core import TritonCandidateContext, TritonCandidateProposal
 
 
 class RmsNormCandidateProvider:
     op_names = frozenset({"nn.rms_norm"})
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
-        from flagmega.codegen.triton.candidates.core import _default_proposal
         from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_tile, uses_fixed_tensor_tiles
+        from flagmega.codegen.triton.families.selection.core import _default_proposal
         from flagmega.ir.types.distributed_inference import tensor_of
 
         contract = vectorization_contract(node)
@@ -253,9 +253,9 @@ def _rms_norm_call(raw) -> dict[str, object]:
 
 
 def l2_normalization_call(raw):
+    from flagmega.codegen.triton.families.bindings.common import _buffer, _pointer
+    from flagmega.codegen.triton.families.bindings.distributed.boxing import _canonical_writer_active
     from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_partition
-    from flagmega.codegen.triton.renderers.common import _buffer, _pointer
-    from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
 
     source = _buffer(raw, "inputs", "value")
     result = _buffer(raw, "outputs", "result")
@@ -301,8 +301,8 @@ class LayerNormCandidateProvider:
     op_names = frozenset({"nn.layer_norm"})
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
-        from flagmega.codegen.triton.candidates.core import _default_proposal
         from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_tile, uses_fixed_tensor_tiles
+        from flagmega.codegen.triton.families.selection.core import _default_proposal
         from flagmega.ir.types.distributed_inference import tensor_of
 
         row_tile = None
@@ -401,9 +401,9 @@ def _layer_norm_call(raw) -> dict[str, object]:
 def tile_implementations():
     return (
         TritonImplementation(
-            "tir.rms_norm.local",
+            "tir.rms_norm.portable",
             "rms_norm",
-            "local",
+            "portable",
             {"block_size": 128},
             contract={
                 "schedule": "local",
@@ -413,9 +413,9 @@ def tile_implementations():
             facts={"portable_triton": True},
         ),
         TritonImplementation(
-            "tir.layer_norm.local",
+            "tir.layer_norm.portable",
             "layer_norm",
-            "local",
+            "portable",
             {"block_size": 128},
             contract={"schedule": "local"},
             facts={"portable_triton": True},

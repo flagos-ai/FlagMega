@@ -39,7 +39,7 @@ def test_tensor_transform_selects_real_generic_template(tmp_path, op, attrs):
     render_triton_package(compiled, tmp_path)
     source = (tmp_path / "generated_kernels.py").read_text()
     family = "pad" if op == "pad" else "slice"
-    assert f"# flagmega-kernel: {family}/local platform=generic" in source
+    assert f"# flagmega-kernel: {family}/portable platform=generic" in source
 
 
 @pytest.mark.parametrize("op,attrs", CASES)

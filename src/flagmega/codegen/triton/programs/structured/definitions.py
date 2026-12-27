@@ -62,7 +62,7 @@ class StructuredDefinitions:
             local = [plain_package_value(p) for p in requests if p['function'] == name]
             descriptor = self.function_descriptor(name)
             owned = {value for p in local for value in p['calls']}
-            from flagmega.codegen.triton.candidates.recurrent.platforms.nvidia.sm120.gdn import VARIANTS
+            from flagmega.codegen.triton.families.platforms.nvidia.sm120.gdn import VARIANTS
 
             split_calls = {
                 call["call"]

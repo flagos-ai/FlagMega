@@ -157,7 +157,7 @@ def _validate_amd_dense_or_routing(call: dict[str, object], descriptor: dict[str
                 f"AMD dense GEMV requires K divisible by {128 * row_warps}, got {call['local_k_capacity']}."
             )
         return True
-    if family == "staged_routing" and call.get("variant") == "local":
+    if family == "staged_routing" and call.get("variant") in ("portable", "local"):
         block_threads = int(descriptor["block_threads"])
         if int(call["capacity"]) != block_threads or int(call.get("k", 0)) > 32:
             raise CodegenError("AMD staged_routing/local requires capacity == block_threads and k <= 32.")

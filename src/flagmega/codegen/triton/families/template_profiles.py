@@ -10,14 +10,14 @@ _SM120_NVFP4 = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_mma
 _SM120_CONTIGUOUS = "kernels/matmul/dense_matmul/platforms/nvidia/sm120/contiguous.py.jinja"
 
 _SHARED_TEMPLATES = {
-    ("conv2d", "local", None, None): "kernels/elementwise/reduce_sum/local.py.jinja",
+    ("conv2d", "portable", None, None): "kernels/elementwise/reduce_sum/portable.py.jinja",
     ("conv2d", "sm120_implicit_gemm", "nvidia", "sm120"): _SM120_CONTIGUOUS,
-    ("gather_rows", "local", None, None): "kernels/tensor/gather/local.py.jinja",
-    ("gated_residual_add", "local", None, None): "kernels/norm/rms_norm/local.py.jinja",
-    ("gated_residual_norm", "local", None, None): "kernels/norm/rms_norm/local.py.jinja",
-    ("layer_norm", "local", None, None): "kernels/norm/rms_norm/local.py.jinja",
-    ("norm_rope", "local", None, None): "kernels/attention/rotary_positions/local.py.jinja",
-    ("swiglu", "local", None, None): "kernels/elementwise/reduce_sum/local.py.jinja",
+    ("gather_rows", "portable", None, None): "kernels/tensor/gather/portable.py.jinja",
+    ("gated_residual_add", "portable", None, None): "kernels/norm/rms_norm/portable.py.jinja",
+    ("gated_residual_norm", "portable", None, None): "kernels/norm/rms_norm/portable.py.jinja",
+    ("layer_norm", "portable", None, None): "kernels/norm/rms_norm/portable.py.jinja",
+    ("norm_rope", "portable", None, None): "kernels/attention/rotary_positions/portable.py.jinja",
+    ("swiglu", "portable", None, None): "kernels/elementwise/reduce_sum/portable.py.jinja",
     ("quantized_matmul", "nvidia_dp4a_q8", "nvidia", None): _NVIDIA_DP4A,
     ("quantized_matmul", "nvidia_dp4a_q8_glu", "nvidia", None): _NVIDIA_DP4A,
     ("quantize_q8_1", "sm120_dynamic", "nvidia", "sm120"): _NVIDIA_DP4A,
@@ -25,11 +25,11 @@ _SHARED_TEMPLATES = {
     ("quantize_q8_1", "sm120_add_rms_norm_q8", "nvidia", "sm120"): _NVIDIA_DP4A,
     ("quantized_matmul", "sm120_nvfp4_mma_w4a4", "nvidia", "sm120"): _SM120_NVFP4,
     ("quantize_nvfp4", "sm120_dynamic", "nvidia", "sm120"): _SM120_NVFP4,
-    ("sparse_index_select", "local", None, None): "families/templates/sparse_attention.py.jinja",
-    **{(family, "local", None, None): "families/templates/moe.py.jinja"
+    ("sparse_index_select", "portable", None, None): "families/templates/sparse_attention.py.jinja",
+    **{(family, "portable", None, None): "families/templates/moe.py.jinja"
        for family in ("grouped_matmul", "moe_route", "moe_combine")},
-    ("block_scaled_fp4_matmul", "local", None, None): "kernels/_shared/static_projection.py.jinja",
-    **{(family, "local", None, None): "kernels/tensor/tensor_transform/local.py.jinja"
+    ("block_scaled_fp4_matmul", "portable", None, None): "kernels/_shared/static_projection.py.jinja",
+    **{(family, "portable", None, None): "kernels/tensor/tensor_transform/portable.py.jinja"
        for family in ("pad", "permute", "repack", "slice")},
     ("rotary_embedding", "bi_v150_prefill", "iluvatar", "bi_v150"): _ROTARY,
     ("rotary_embedding", "sm120_prefill", "nvidia", "sm120"): _ROTARY,
@@ -53,18 +53,33 @@ def shared_template(family, variant, platform, architecture):
 
 def template_recipes() -> dict[str, TemplateRecipe]:
     """Map implementation paths to their family and schedule parameters."""
+    from flagmega.codegen.triton.synthesizer import native_call_recipe
+
     dense = "kernels/matmul/dense_matmul/platforms"
     sm90 = f"{dense}/nvidia/sm90"
     bi_v150 = f"{dense}/iluvatar/bi_v150"
     return {
+        f"{dense}/amd/split_k_n_packed_k_major_gemv.py.jinja": TemplateRecipe(
+            "families/templates/gemv.py.jinja", {
+                "gemv_variant": "split_k_n_packed_k_major_gemv", "gemv_label": "platform=amd",
+                "dense_matmul_weight_k_hint": True, "dense_matmul_weight_prefetch": True,
+            },
+        ),
         **{f"{sm90}/{variant}.py.jinja": TemplateRecipe(
             f"{sm90}/packed_mma.py.jinja", {"packed_mma_variant": variant},
         ) for variant in ("packed_k_major_mma", "packed_k_major_mma_accumulator", "packed_k_major_mma_prefetch")},
         **{f"{bi_v150}/{variant}.py.jinja": TemplateRecipe(
             f"{bi_v150}/sme_gemv.py.jinja", {"gemv_family_variant": variant},
         ) for variant in ("packed_k_major_gemv", "split_k_n_packed_k_major_gemv")},
-        "kernels/attention/rope/local.py.jinja": TemplateRecipe(
-            "kernels/attention/rotary_positions/local.py.jinja", {},
+        "kernels/attention/rope/portable.py.jinja": TemplateRecipe(
+            "kernels/attention/rotary_positions/portable.py.jinja", {},
+        ),
+        "kernels/attention/update_paged_attention_kv_cache/platforms/nvidia/sm120/verify_kv.py.jinja": (
+            native_call_recipe(
+                "update_paged_attention_kv_cache", "verify_kv", "nvidia.sm120.verify_state", "_verify_kv",
+                prefix="arguments",
+                header="update_paged_attention_kv_cache/verify_kv platform=nvidia architecture=sm120",
+            )
         ),
         "kernels/sampling/greedy_sample/platforms/nvidia/sm120/two_pass.py.jinja": TemplateRecipe(
             "kernels/sampling/greedy_sample/distributed_argmax.py.jinja", {"sampling_two_pass": True},

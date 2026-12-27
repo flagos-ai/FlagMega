@@ -24,10 +24,10 @@ _TRITON_FILES = {
     "renderer.py", "scheduler.py", "selection.py", "synthesizer.py", "templates.py", "tir_package.py",
 }
 _TRITON_PACKAGES = {
-    "candidates", "catalogs", "descriptors", "entrypoints", "families", "formats",
-    "kernels", "layout", "microkernels", "programs", "renderers", "traits",
+    "catalogs", "descriptors", "entrypoints", "families", "formats",
+    "kernels", "layout", "programs", "traits",
 }
-_RENDERERS = "flagmega.codegen.triton.renderers"
+_RENDERERS = "flagmega.codegen.triton.families.bindings"
 _LEVELS = {
     category: level
     for level, categories in enumerate((
@@ -40,14 +40,17 @@ _LEVELS = {
     for category in categories
 }
 _CATEGORY_ROOTS = {
-    f"{_TRITON}/renderers": {"__init__.py", "common.py"},
-    f"{_TRITON}/candidates": {"__init__.py", "core.py", "workspaces.py"},
+    f"{_TRITON}/families/bindings": {"__init__.py", "common.py"},
+    f"{_TRITON}/families/selection": {"__init__.py", "core.py", "workspaces.py"},
     f"{_TRITON}/catalogs": {"__init__.py", "core.py", "portable.py", "specification.py"},
-    f"{_TRITON}/microkernels": {"__init__.py", "core.py", "materialization.py", "selection.py"},
+    f"{_TRITON}/families/microkernel": {"__init__.py", "core.py", "materialization.py", "selection.py"},
     "ir/ops/nn": {"__init__.py"},
     "passes/graph": {"__init__.py"},
 }
-_OLD_ROOTS = (f"{_TRITON}/abi", "codegen/cpp/kernels", "ir/ops/ftt", "rules/ftt", "targets/nvidia/ops")
+_OLD_ROOTS = (
+    f"{_TRITON}/abi", f"{_TRITON}/candidates", f"{_TRITON}/microkernels", f"{_TRITON}/renderers",
+    "codegen/cpp/kernels", "ir/ops/ftt", "rules/ftt", "targets/nvidia/ops",
+)
 
 
 def _finding(root: Path, path: Path, message: str) -> Finding:
@@ -184,7 +187,7 @@ _PLACEMENT_EXEMPTIONS = tuple(Path(path) for path in (
     "optimize/assets", "codegen/cpp/ftt", "codegen/triton/kernels/matmul/sm90_pdl_gemv",
 ))
 _ROLE_SUFFIXES = {
-    "renderers": ("_renderer", "_renderers", "_implementations"),
+    "bindings": ("_renderer", "_renderers", "_implementations"),
     "providers": ("_provider", "_providers"),
     "catalogs": ("_implementations", "_model", "_models"),
 }
@@ -414,6 +417,16 @@ def check_file_extension_and_partials(root: Path, paths: tuple[Path, ...]) -> It
     referenced = _referenced_templates(root, templates)
     variants = set(templates)
     for path in templates:
+        if path.parts[:3] == ("codegen", "triton", "kernels") and path.name == "local.py.jinja":
+            yield _path_finding(
+                FILE_EXTENSION_AND_PARTIALS, path,
+                "Use portable.py.jinja instead of local.py.jinja for portable Triton kernels",
+            )
+        if path.parts[:4] == ("codegen", "cpp", "templates", "kernels") and path.name == "local.cpp.jinja":
+            yield _path_finding(
+                FILE_EXTENSION_AND_PARTIALS, path,
+                "Use portable.cpp.jinja instead of local.cpp.jinja for portable C++ kernels",
+            )
         if not path.name.startswith("_") or not path.name.endswith((".py.jinja", ".cpp.jinja")):
             continue
         if (_source_template_root(path), path) not in referenced:

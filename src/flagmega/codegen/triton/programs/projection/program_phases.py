@@ -165,7 +165,7 @@ def _tile_decode_elementwise(program, launch, *, tile_gdn_convolution):
     if tile_gdn_convolution and call["family"] == "gdn_convolution" and call["variant"] == "persistent":
         width = call["local_capacity"]
         flag = "channel_tile_cta"
-    elif call["family"] == "hyper_inject" and call["variant"] == "local":
+    elif call["family"] == "hyper_inject" and call["variant"] in ("portable", "local"):
         width = call["local_width"]
         flag = "element_tile_cta"
     else:

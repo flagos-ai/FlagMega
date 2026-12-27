@@ -7,7 +7,7 @@ from math import prod
 import pytest
 
 from flagmega.codegen.triton.layout.platforms.iluvatar.sme_abi import _aligned_linear_offset
-from flagmega.codegen.triton.renderers.common import _checked_native_views
+from flagmega.codegen.triton.families.bindings.common import _checked_native_views
 from flagmega.errors import CodegenError
 from flagmega.ir import DType
 from flagmega.ir.types.dim_expr import DimVar, dim

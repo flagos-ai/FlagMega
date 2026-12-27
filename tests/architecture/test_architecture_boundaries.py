@@ -70,9 +70,9 @@ def _imports(file, source=None):
     "flagmega.abi.triton_kernels.dp4a",
     "flagmega.codegen.triton.abi.call_abi",
     "flagmega.targets.portable_triton_implementations",
-    "flagmega.codegen.triton.candidates.simple",
+    "flagmega.codegen.triton.families.selection.simple",
     "flagmega.codegen.triton.iq4_streaming_renderer",
-    "flagmega.codegen.triton.renderers.sparse_experts",
+    "flagmega.codegen.triton.families.bindings.sparse_experts",
     "flagmega.passes.tir.materialize_execution_functions",
 ])
 def test_retired_module_paths_are_rejected(module_name):

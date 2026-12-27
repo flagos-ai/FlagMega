@@ -6,11 +6,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.codegen.triton.implementation import implementation_catalog_for
-from flagmega.codegen.triton.microkernels.materialization import (
+from flagmega.codegen.triton.families.microkernel.materialization import (
     materialize_shared_workspace_buffers,
     validate_transfer_pipeline,
 )
+from flagmega.codegen.triton.implementation import implementation_catalog_for
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, TIRMicroKernelSelection, kernel_dispatch_of
 from flagmega.ir.tir.kernels.kernel_definition import replace_kernel_callables, replace_kernel_dispatch

@@ -10,7 +10,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% endif %}
 {%- endmacro %}
 {% for call in render_calls | default(()) if call.family == "block_scaled_fp4_matmul"
-   and call.variant == "local" %}
+   and call.variant == "portable" %}
 {{ header(call) }}
         m = (task // {{ call.tiles_n }}) * 16 + tl.arange(0, 16)
         n = (task % {{ call.tiles_n }}) * 32 + tl.arange(0, 32)

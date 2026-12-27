@@ -1,0 +1,70 @@
+# flagmega-kernel: sdpa/portable platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls | default([]) if call.family == "sdpa" and call.variant == "portable" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    task = tl.program_id(0)
+    token = task // {{ call.query_heads }}
+    head = task % {{ call.query_heads }}
+    kv_head = head // {{ call.query_heads // call.kv_heads }}
+    m_len = {{ call.q_tokens }}
+    n_len = {{ call.kv_tokens }}
+    if token >= m_len:
+        return
+    dim = tl.arange(0, {{ call.tile_d }})
+    d_mask = dim < {{ call.head_dim }}
+    q = tl.load(
+        {{ call.query }} + (token * {{ call.query_heads }} + head) * {{ call.head_dim }} + dim,
+        d_mask, other=0,
+    ).to(tl.float32)
+    row = tl.arange(0, {{ call.tile_kv }})
+{% if call.causal %}
+    limit = n_len - m_len + token + 1
+{% else %}
+    limit = n_len
+{% endif %}
+    maximum = -float("inf")
+    denom = 0.0
+    acc = tl.zeros(({{ call.tile_d }},), tl.float32)
+{% if call.has_prefix %}
+    p_len = {{ call.prefix_tokens }}
+    for begin in tl.range(0, p_len, {{ call.tile_kv }}):
+        pos = begin + row
+        valid = pos < p_len
+        kv_addr = (pos * {{ call.kv_heads }} + kv_head)[:, None] * {{ call.head_dim }} + dim[None, :]
+        kv_mask = valid[:, None] & d_mask[None, :]
+        k = tl.load({{ call.prefix_key }} + kv_addr, kv_mask, other=0).to(tl.float32)
+        v = tl.load({{ call.prefix_value }} + kv_addr, kv_mask, other=0).to(tl.float32)
+        scores = tl.where(valid, tl.sum(k * q[None, :], 1) * {{ call.scale }}, -float("inf"))
+        new_max = tl.maximum(maximum, tl.max(scores, 0))
+        safe_max = tl.where(new_max == -float("inf"), 0.0, new_max)
+        alpha = tl.where(maximum == -float("inf"), 0.0, tl.exp(maximum - safe_max))
+        probs = tl.where(valid, tl.exp(scores - safe_max), 0.0)
+        denom = denom * alpha + tl.sum(probs, 0)
+        acc = acc * alpha + tl.sum(probs[:, None] * v, 0)
+        maximum = new_max
+{% endif %}
+    for begin in tl.range(0, limit, {{ call.tile_kv }}):
+        pos = begin + row
+        valid = pos < limit
+        kv_addr = (pos * {{ call.kv_heads }} + kv_head)[:, None] * {{ call.head_dim }} + dim[None, :]
+        kv_mask = valid[:, None] & d_mask[None, :]
+        k = tl.load({{ call.key }} + kv_addr, kv_mask, other=0).to(tl.float32)
+        v = tl.load({{ call.value }} + kv_addr, kv_mask, other=0).to(tl.float32)
+        scores = tl.sum(k * q[None, :], 1) * {{ call.scale }}
+        scores = tl.where(valid, scores, -float("inf"))
+        new_max = tl.maximum(maximum, tl.max(scores, 0))
+        safe_max = tl.where(new_max == -float("inf"), 0.0, new_max)
+        alpha = tl.where(maximum == -float("inf"), 0.0, tl.exp(maximum - safe_max))
+        probs = tl.where(valid, tl.exp(scores - safe_max), 0.0)
+        denom = denom * alpha + tl.sum(probs, 0)
+        acc = acc * alpha + tl.sum(probs[:, None] * v, 0)
+        maximum = new_max
+    inv_d = tl.where(denom > 0.0, 1.0 / denom, 0.0)
+    tl.store(
+        {{ call.output }} + (token * {{ call.query_heads }} + head) * {{ call.head_dim }} + dim,
+        (acc * inv_d).to({{ call.dtype }}),
+        d_mask,
+    )
+
+{% endfor %}

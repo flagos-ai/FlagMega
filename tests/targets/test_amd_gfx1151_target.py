@@ -49,7 +49,7 @@ def test_amd_gfx1151_catalog_preserves_portable_fallback_and_caps_warps():
     target = get_target("amd-gfx1151")
     model = target.triton_implementation_model
     ids = {impl.id for impl in model.implementations}
-    assert {"tir.quantized_matmul.local", "tir.greedy_sample.local_argmax"} <= ids
+    assert {"tir.quantized_matmul.portable", "tir.greedy_sample.local_argmax"} <= ids
     for impl in model.implementations:
         warps = impl.parameters.get("compute_num_warps")
         if warps is not None:

@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.microkernels.materialization import (
+from flagmega.codegen.triton.families.microkernel.materialization import (
     materialize_shared_workspace_buffers, )
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import (

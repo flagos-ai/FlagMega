@@ -6,6 +6,17 @@ from __future__ import annotations
 from math import prod
 from typing import TYPE_CHECKING
 
+from flagmega.codegen.triton.families.bindings.common import (
+    _active_prefix_size,
+    _buffer,
+    _pointer,
+    _static_shape,
+    _triton_dtype,
+)
+from flagmega.codegen.triton.families.bindings.distributed.boxing import (
+    _owner_local_operand_offset,
+    _tensor_output_writer_active,
+)
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
@@ -13,23 +24,12 @@ from flagmega.codegen.triton.layout.physical_access import (
     emit_local_scalar_offset,
     emit_logical_coordinate,
 )
-from flagmega.codegen.triton.renderers.common import (
-    _active_prefix_size,
-    _buffer,
-    _pointer,
-    _static_shape,
-    _triton_dtype,
-)
-from flagmega.codegen.triton.renderers.distributed.boxing import (
-    _owner_local_operand_offset,
-    _tensor_output_writer_active,
-)
 from flagmega.errors import CodegenError
 from flagmega.ir import Node
 from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
 
 if TYPE_CHECKING:
-    from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
+    from flagmega.codegen.triton.families.selection.core import TritonCandidateContext, TritonCandidateProposal
 
 
 def _embedding_call(raw) -> dict[str, object]:
@@ -46,12 +46,8 @@ def _embedding_call(raw) -> dict[str, object]:
     encoding = raw.get("semantic_attrs", {}).get("weight_encoding")
     if encoding is not None:
         declared = tuple(raw.get("semantic_attrs", {}).get("output_lanes", ()))
-        supported = (
-            BLOCK_BYTES if raw.get("platform") == "hexagon"
-            else {"IQ4_NL", "IQ4_XS", "Q4_0", "Q4_1", "Q4_K", "Q5_0", "Q6_K", "Q8_0"}
-        )
         if (
-            encoding not in supported
+            encoding not in BLOCK_BYTES
             or weight["abi"].get("scalar_dtype") != "uint8"
             or tuple(weight["abi"].get("scalar_lane_shape", ()))
             or (
@@ -120,7 +116,7 @@ def _embedding_call(raw) -> dict[str, object]:
         and result_abi.get("scalar_dtype") == "uint8" and not raw.get("semantic_attrs", {}).get("post_ops")
         else 0
     )
-    if encoding == "Q4_0" or encoding == "Q8_0" and raw.get("platform") == "ascend":
+    if encoding in {"Q4_0", "Q8_0"}:
         tile = max(32, tile)
     if encoding == "Q8_0" and local_shape[0] == 1 and not post.get("fusion_post_lines"):
         # Decode the selected row in one pass for the usual decode widths.
@@ -187,7 +183,7 @@ class EmbeddingCandidateProvider:
     op_names = frozenset({"nn.embedding"})
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
-        from flagmega.codegen.triton.candidates.core import _default_proposal
+        from flagmega.codegen.triton.families.selection.core import _default_proposal
 
         implementations = context.implementations("embedding")
         candidates = tuple(

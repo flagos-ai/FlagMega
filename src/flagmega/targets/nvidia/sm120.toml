@@ -65,6 +65,125 @@ weight_encoding = "q8_0"
 m_range = [1, 8]
 rationale = "Decode RMSNorm+Q8_0 quantization elides intermediate FP32/BF16 round-trip on SM120"
 
+[[implementations]]
+family = "quantized_matmul"
+variant = "nvidia_dp4a"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "iq4_xs"
+kernel_scheme = "dp4a"
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "nvidia_dp4a_q8"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "iq4_xs"
+activation_encoding = "q8_1"
+kernel_scheme = "dp4a_q8"
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "nvidia_dp4a_q8_glu"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "iq4_xs"
+activation_encoding = "q8_1"
+fusion_role = "gate_up_glu"
+fusion_kinds = ["paired_glu"]
+kernel_scheme = "dp4a_q8_glu"
+
+[[implementations]]
+family = "quantize_q8_1"
+variant = "sm120_dynamic"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["quantize_q8_1"]
+kernel_scheme = "q8_1_dynamic"
+
+[[implementations]]
+family = "quantize_q8_1"
+variant = "sm120_rms_norm_q8"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["rms_norm_q8_1"]
+kernel_scheme = "rms_norm_q8"
+
+[[implementations]]
+family = "quantize_q8_1"
+variant = "sm120_add_rms_norm_q8"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["add_rms_norm_q8_1"]
+kernel_scheme = "add_rms_norm_q8"
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm120_nvfp4_mma"
+requires_feature = "fp4_mma"
+requires = ["ptx", "wmma"]
+standalone_tasks = true
+weight_encoding = "nvfp4"
+kernel_scheme = "nvfp4_mma"
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+requires_feature = "fp4_mma"
+requires = ["ptx", "wmma"]
+standalone_tasks = true
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+kernel_scheme = "nvfp4_mma_w4a4"
+
+[[implementations]]
+family = "quantize_nvfp4"
+variant = "sm120_dynamic"
+requires_feature = "fp4_mma"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["quantize_nvfp4"]
+kernel_scheme = "nvfp4_dynamic"
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm120_nvfp4_gemv"
+requires_feature = "fp4_mma"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "nvfp4"
+kernel_scheme = "nvfp4_gemv"
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "sm120_flash"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "flash_attention"
+
+[[implementations]]
+family = "sdpa"
+variant = "sm120_flash"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "flash_attention"
+
+[[implementations]]
+family = "conv2d"
+variant = "sm120_implicit_gemm"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "implicit_gemm"
+
 [[schedule_rules]]
 op_kind = "matmul"
 variant = "nvidia_dp4a_q8_glu"

@@ -8,7 +8,7 @@ from flagmega.codegen.triton.catalogs.core import (
 def test_catalog_exposes_physical_knobs_but_not_semantic_weight_geometry():
     model = portable_triton_implementation_model()
 
-    quantized = model.implementation("tir.quantized_matmul.local")
+    quantized = model.implementation("tir.quantized_matmul.portable")
     assert quantized is not None
     assert dict(quantized.parameters) == {"tile_n": 16}
     dense = model.implementation("tir.dense_matmul.scalar_gemv")
@@ -19,7 +19,7 @@ def test_previously_hidden_tiles_are_owned_by_the_implementation_catalog():
     model = portable_triton_implementation_model()
 
     embedding = model.implementation("tir.embedding.decode")
-    norm = model.implementation("tir.rms_norm.local")
+    norm = model.implementation("tir.rms_norm.portable")
     tensor_load = model.implementation("tir.distributed_boxing.tensor_load")
     tensor_store = model.implementation("tir.distributed_boxing.tensor_store")
     assert embedding is not None

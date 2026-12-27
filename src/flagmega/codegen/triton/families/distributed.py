@@ -21,7 +21,7 @@ from flagmega.ir import (
 )
 
 if TYPE_CHECKING:
-    from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
+    from flagmega.codegen.triton.families.selection.core import TritonCandidateContext, TritonCandidateProposal
 
 
 class DistributedBoxingCandidateProvider:
@@ -39,7 +39,7 @@ class DistributedBoxingCandidateProvider:
         node,
         context: TritonCandidateContext,
     ) -> TritonCandidateProposal | None:
-        from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
+        from flagmega.codegen.triton.families.selection.core import TritonCandidateProposal
 
         if len(node.inputs) != 1:
             return None

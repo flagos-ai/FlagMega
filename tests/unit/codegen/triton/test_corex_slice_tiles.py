@@ -19,7 +19,7 @@ from flagmega.codegen.triton.layout.single_owner import (
     corex_slice_recipe,
 )
 from flagmega.codegen.triton.lowering import _apply_corex_task_launch
-from flagmega.codegen.triton.renderers.tensor.tensor_transform import (
+from flagmega.codegen.triton.families.bindings.tensor.tensor_transform import (
     tensor_transform_call,
     vector_relayout_call,
 )
@@ -64,7 +64,7 @@ def _transform_calls(artifact):
         namespace = bodies[entry]
         entry_source = namespace.split(f"    def {entry}(", 1)[1]
         for marker in re.finditer(
-            r"# tir.call (\S+) -> (slice|pad)/local [^\n]*\n +(_flagmega_\w+)\(",
+            r"# tir.call (\S+) -> (slice|pad)/portable [^\n]*\n +(_flagmega_\w+)\(",
             entry_source,
         ):
             node, family, callee = marker.groups()

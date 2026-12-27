@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from math import prod
 
 from flagmega.abi.programs.prefill_projection import prefill_slice_recipe
+from flagmega.codegen.triton.families.bindings.common import _active_prefix_size, _tensor_type
 from flagmega.codegen.triton.families.fixed_tensor_tiles import default_tensor_tile, uses_fixed_tensor_tiles
 from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.codegen.triton.layout.single_owner import (
@@ -14,7 +15,6 @@ from flagmega.codegen.triton.layout.single_owner import (
     corex_slice_recipe,
     corex_token_rows,
 )
-from flagmega.codegen.triton.renderers.common import _active_prefix_size, _tensor_type
 from flagmega.errors import CodegenError, IRSchemaError
 from flagmega.ir import SBP, DistributedType, Node, get_definition
 from flagmega.ir.ops.tensors.slice import Slice
@@ -42,7 +42,7 @@ class TensorTransformCandidateProvider:
     })
 
     def propose(self, node, context):
-        from flagmega.codegen.triton.candidates.core import TritonCandidateProposal, propose_ragged
+        from flagmega.codegen.triton.families.selection.core import TritonCandidateProposal, propose_ragged
 
         if node.op == "tensors.repack" and not {"lanes", "axis", "axes"}.intersection(node.attrs):
             return None
@@ -80,14 +80,21 @@ class TensorTransformCandidateProvider:
         scalar_elements = (rows * prod(dim.fixed_value for dim in features) * getattr(result.dtype, "lane_count", 1)
                            if tiled else None)
         ragged_tasks = tiled and not rows.is_fixed and family in {"slice", "concat", "broadcast_to"}
-        is_amd = getattr(context.target, "codegen_platform", None) == "amd"
-        if (is_amd and not ragged_tasks and mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC
+        hardware = getattr(context.target, "hardware", None)
+        enable_verify = getattr(context.target, "enable_verify_row_tasks", False)
+        use_linear_task_loop = (
+            not enable_verify
+            and hardware is not None
+            and hardware.execution_model == "simt"
+            and not hardware.supports("tma")
+        )
+        if (use_linear_task_loop and not ragged_tasks and mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC
                 and family in TASK_LOOP_FAMILIES and all(dim.is_fixed for dim in result.shape)):
             # A dynamic call walks its result's elements as independent linear tiles (one CTA each).
             # The template walks scalars: a packed vector element holds lane_count of them.
             elements = prod(dim.fixed_value for dim in result.shape) * getattr(result.dtype, "lane_count", 1)
             fixed = {**fixed, "task_mapping": TaskLaunchRecipe(elements, TASK_TILE, "ordinary").to_data()}
-        fixed_tasks = (not is_amd and tiled and rows.is_fixed and scalar_elements.fixed_value >= 2048
+        fixed_tasks = (not use_linear_task_loop and tiled and rows.is_fixed and scalar_elements.fixed_value >= 2048
                        and family in {"slice", "concat", "broadcast_to", "pad", "permute"})
         corex_work = _corex_tensor_work(family, node, context)
         corex_slice = (
@@ -117,7 +124,7 @@ class TensorTransformCandidateProvider:
             elif fixed_tasks or ragged_tasks:
                 task_tile = 512 if fixed_tasks else tile
                 recipe = TaskLaunchRecipe(scalar_elements, task_tile, "ordinary").to_data()
-                if node.op == "tensors.slice" and getattr(context.target, "codegen_architecture", None) == "sm120":
+                if node.op == "tensors.slice" and enable_verify:
                     tuned = prefill_slice_recipe(recipe)
                     if tuned is not None:
                         recipe = tuned.to_data()
@@ -133,7 +140,7 @@ class TensorTransformCandidateProvider:
         return TritonCandidateProposal(
             candidates, context.choose_default(family, candidates, node=node,
                                                  portable_fallback=candidates[0].id
-                                                 if family == "concat" else f"tir.{family}.local"))
+                                                 if family == "concat" else f"tir.{family}.portable"))
 
 
 def _corex_tensor_work(family, node, context):
@@ -164,7 +171,7 @@ def _corex_tensor_work(family, node, context):
 def tensor_transform_call(raw):
     # The shared call-binding/domain helpers do not depend on an op's indexing
     # semantics. Import lazily because the family registry owns this encoder.
-    from flagmega.codegen.triton.renderers.common import _buffer, _pointer, _scalar_local_domain
+    from flagmega.codegen.triton.families.bindings.common import _buffer, _pointer, _scalar_local_domain
 
     source = _buffer(raw, "inputs", "value")
     result = _buffer(raw, "outputs", "result")
@@ -254,13 +261,13 @@ def _slice_coordinates(op, attrs, coordinates, input_abi, output_abi, source_typ
 
 
 def _validate_corex_slice_tiles(raw, source_type, result_type, input_abi, output_abi, tile, fixed_tile):
-    from flagmega.codegen.triton.layout.single_owner import corex_slice_recipe
+    from flagmega.codegen.triton.layout.single_owner import corex_slice_recipe, is_corex_platform
 
     task_mapping = raw["parameters"].get("task_mapping")
     if (
-        raw.get("platform") != "iluvatar"
+        not is_corex_platform(raw.get("platform"))
         or raw.get("family") != "slice"
-        or raw.get("variant") != "local"
+        or raw.get("variant") not in ("portable", "local")
         or fixed_tile is not None
         or input_abi.get("owner_count") != 1
         or output_abi.get("owner_count") != 1
@@ -304,7 +311,7 @@ def vector_relayout_call(raw):
     Repeated axes and existing vector lanes follow Pack/Unpack's type contract,
     including scaled split units; the kernel needs no particular mesh shape.
     """
-    from flagmega.codegen.triton.renderers.common import _buffer, _pointer, _scalar_local_domain
+    from flagmega.codegen.triton.families.bindings.common import _buffer, _pointer, _scalar_local_domain
 
     if raw["parameters"].get("corex_tensor_tiles") is True:
         raise CodegenError("CoreX tensor tiles are not supported for Pack/Unpack.")
@@ -374,8 +381,8 @@ def gather_call(raw):
     value at the indexed source coordinate; both operands must be broadcast
     across owners (Gather's type contract), so all addresses are local.
     """
-    from flagmega.codegen.triton.renderers.common import _buffer, _pointer, _scalar_local_domain
-    from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
+    from flagmega.codegen.triton.families.bindings.common import _buffer, _pointer, _scalar_local_domain
+    from flagmega.codegen.triton.families.bindings.distributed.boxing import _canonical_writer_active
 
     source = _buffer(raw, "inputs", "value")
     index_buffer = _buffer(raw, "inputs", "indices")
@@ -436,7 +443,7 @@ def gather_call(raw):
 def gather_rows_call(raw):
     from math import prod
 
-    from flagmega.codegen.triton.renderers.common import _buffer, _next_power_of_two, _pointer, _static_shape
+    from flagmega.codegen.triton.families.bindings.common import _buffer, _next_power_of_two, _pointer, _static_shape
 
     source = _buffer(raw, "inputs", "value")
     indices = _buffer(raw, "inputs", "indices")

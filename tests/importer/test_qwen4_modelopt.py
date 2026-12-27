@@ -404,7 +404,7 @@ def test_sm120_schedules_wide_int8_logits_as_independent_tiles(tmp_path, capsys)
     assert program["program_kind"] == "ordinary"
     assert program["grid"] == [2048, 1, 1]
     source = (output / "generated_kernels.py").read_text()
-    assert "# flagmega-kernel: quantized_matmul/local" in source
+    assert "# flagmega-kernel: quantized_matmul/portable" in source
 
 
 def enlarge_mini_experts(checkpoint):

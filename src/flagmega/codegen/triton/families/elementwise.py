@@ -14,6 +14,15 @@ from flagmega.abi.package.vectorization import (
     elementwise_work_size,
     vectorization_contract,
 )
+from flagmega.codegen.triton.families.bindings.common import (
+    _active_prefix_size,
+    _buffer,
+    _pointer,
+    _scalar_expression,
+    _tensor_type,
+    _triton_dtype,
+)
+from flagmega.codegen.triton.families.bindings.distributed.boxing import _canonical_writer_active
 from flagmega.codegen.triton.families.fixed_tensor_tiles import default_tensor_tile, uses_fixed_tensor_tiles
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.layout.physical_access import (
@@ -22,15 +31,6 @@ from flagmega.codegen.triton.layout.physical_access import (
     simplify_active_predicate,
 )
 from flagmega.codegen.triton.layout.single_owner import corex_elementwise_recipe, corex_g32_diagnostic
-from flagmega.codegen.triton.renderers.common import (
-    _active_prefix_size,
-    _buffer,
-    _pointer,
-    _scalar_expression,
-    _tensor_type,
-    _triton_dtype,
-)
-from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
 from flagmega.codegen.triton.scheduler import ScheduleConfig
 from flagmega.codegen.triton.synthesizer import TemplateRecipe
 from flagmega.errors import CodegenError
@@ -43,14 +43,14 @@ from flagmega.ir.types.distributed_inference import tensor_of
 from .layout.elementwise import _elementwise_domain, _elementwise_operand_access
 
 if TYPE_CHECKING:
-    from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
+    from flagmega.codegen.triton.families.selection.core import TritonCandidateContext, TritonCandidateProposal
 
 
 class ElementwiseCandidateProvider:
     op_names = ELEMENTWISE_OP_NAMES | NATIVE_ELEMENTWISE_OP_NAMES
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
-        from flagmega.codegen.triton.candidates.core import _default_proposal
+        from flagmega.codegen.triton.families.selection.core import _default_proposal
 
         contract = vectorization_contract(node)
         semantic_op = _elementwise_semantic_op(node)
@@ -59,7 +59,7 @@ class ElementwiseCandidateProvider:
         fixed = uses_fixed_tensor_tiles(node, context)
         single_owner = mesh is not None and mesh.shape == (1,) and mesh.mapping == "row_major"
         shape = tensor_of(node.type).shape
-        verify = (getattr(context.target, "codegen_architecture", None) == "sm120"
+        verify = (getattr(context.target, "enable_verify_row_tasks", False)
                   and context.module.metadata.get(BINDING_KEY, {}).get("role") == SPECULATIVE_VERIFY_ROLE
                   and shape and shape[0].value == 8 and all(dim.is_fixed for dim in shape))
         work_size = elementwise_work_size(tensor_of(node.type), contract) if verify else 0
@@ -318,7 +318,7 @@ def _elementwise_call(raw) -> dict[str, object]:
 
 
 def _validate_corex_elementwise_tiles(raw, variant, lhs, rhs, result_abi, schedule, tile, fixed_tile, recipe):
-    from flagmega.codegen.triton.layout.single_owner import corex_elementwise_recipe
+    from flagmega.codegen.triton.layout.single_owner import corex_elementwise_recipe, is_corex_platform
 
     semantic_op = "tensors.cast" if variant == "cast" else f"math.{variant}"
     input_types = (
@@ -330,7 +330,7 @@ def _validate_corex_elementwise_tiles(raw, variant, lhs, rhs, result_abi, schedu
     task_mapping = raw["parameters"].get("task_mapping")
     expected = corex_elementwise_recipe(semantic_op, _tensor_type(result_abi), input_types, contract, tile)
     if (
-        raw.get("platform") != "iluvatar"
+        not is_corex_platform(raw.get("platform"))
         or fixed_tile is not None
         or variant not in {"add", "mul", "sigmoid", "cast"}
         or not isinstance(task_mapping, Mapping)

@@ -20,7 +20,7 @@ class SparseIndexCandidateProvider:
     op_names = frozenset({"nn.sparse_index_select"})
 
     def propose(self, node, context):
-        from flagmega.codegen.triton.candidates.core import propose_ragged
+        from flagmega.codegen.triton.families.selection.core import propose_ragged
 
         key_type = context.module.node_map[node.inputs[1]].type
         query = tensor_of(context.module.node_map[node.inputs[0]].type)

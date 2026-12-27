@@ -1,0 +1,117 @@
+# flagmega-kernel: reduce_sum/portable platform=generic
+{% if render_calls is defined %}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls %}
+{% if call.family == "reduce_sum" and call.variant == "portable" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+{% if call.row_tile_size is defined %}
+    _fm_row_start = tl.program_id(0) * {{ call.row_tile_size }}
+    for _fm_row in tl.range(_fm_row_start, _fm_row_start + {{ call.row_tile_size }}):
+        _fm_row_active = {{ call.outer_active }}
+{% elif call.identity and call.identity_tile > 1 %}
+    for _fm_row_start in tl.range(0, {{ call.rows }}, {{ call.identity_tile }}):
+        _fm_row = _fm_row_start + tl.arange(0, {{ call.identity_tile }})
+        _fm_row_active = (_fm_row < {{ call.rows }}) & ({{ call.outer_active }})
+{% elif call.task_partition is defined and tasks_per_owner | default(1) > 1 %}
+    _fm_row_start = _flagmega_task_index.to(tl.int32) * {{ call.task_partition.task_extent }}
+    for _fm_row in tl.range(_fm_row_start, tl.minimum(_fm_row_start + {{ call.task_partition.task_extent }}, {{ call.rows }})):
+        _fm_row_active = {{ call.outer_active }}
+{% elif call.parameters.verify_row_tasks | default(false) %}
+    for _fm_row in tl.range(tl.program_id(0), tl.minimum(tl.program_id(0) + 1, {{ call.rows }})):
+        _fm_row_active = {{ call.outer_active }}
+{% else %}
+    for _fm_row in tl.range(0, {{ call.rows }}):
+        _fm_row_active = {{ call.outer_active }}
+{% endif %}
+{% if call.identity %}
+{% if call.scalar_value is not none %}
+        _fm_accumulator = {{ call.scalar_value }}
+{% else %}
+        _fm_accumulator = tl.load({{ call.source }} + ({{ call.source_offset }}), mask=_fm_row_active, other=0.0)
+{% endif %}
+{% for line in call.fusion_identity_lines | default(()) %}
+        {{ line }}
+{% endfor %}
+{% if call.fusion_identity_value is defined %}
+        _fm_accumulator = {{ call.fusion_identity_value }}
+{% endif %}
+{% else %}
+        _fm_accumulator = tl.full((), 0, tl.float32)
+        for _fm_start in tl.range(0, {{ call.capacity }}, {{ call.tile }}):
+            _fm_offsets = _fm_start + tl.arange(0, {{ call.tile }})
+            _fm_mask = (_fm_offsets < {{ call.capacity }}) & ({{ call.active }})
+            _fm_values = tl.load({{ call.source }} + ({{ call.source_offset }}), mask=_fm_mask, other=0.0).to(tl.float32)
+{% for line in call.fusion_pre_lines | default(()) %}
+            {{ line }}
+{% endfor %}
+{% if call.fusion_pre_value is defined %}
+            _fm_values = ({{ call.fusion_pre_value }}).to(tl.float32)
+{% endif %}
+            _fm_accumulator += tl.sum(_fm_values, 0)
+{% endif %}
+{% for line in call.fusion_post_lines | default(()) %}
+        {{ line }}
+{% endfor %}
+{% if call.fusion_post_value is defined %}
+        _fm_accumulator = {{ call.fusion_post_value }}
+{% endif %}
+        tl.store({{ call.result }} + ({{ call.result_offset }}), _fm_accumulator, mask=_fm_row_active & ({{ call.writer_active }}))
+
+
+{% elif call.family == "swiglu" and call.variant == "portable" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_pid = tl.program_id(0)
+    _fm_row = _fm_pid // {{ call.tiles_per_row }}
+    _fm_tile = _fm_pid % {{ call.tiles_per_row }}
+    if _fm_row < {{ call.rows }}:
+        _fm_col = _fm_tile * {{ call.tile_n }} + tl.arange(0, {{ call.tile_n }})
+        _fm_mask = _fm_col < {{ call.half }}
+        _fm_src = {{ call.source }} + _fm_row.to(tl.int64) * {{ call.full_w }}
+        _fm_gate = tl.load(_fm_src + {{ call.gate_offset }} + _fm_col, mask=_fm_mask, other=0.0)
+        _fm_up = tl.load(_fm_src + {{ call.up_offset }} + _fm_col, mask=_fm_mask, other=0.0)
+        _fm_gf = _fm_gate.to(tl.float32)
+        _fm_act = (_fm_gf * tl.sigmoid(_fm_gf)).to({{ call.out_dtype }})
+        _fm_out = (_fm_act * _fm_up).to({{ call.out_dtype }})
+        tl.store({{ call.result }} + _fm_row.to(tl.int64) * {{ call.half }} + _fm_col, _fm_out, mask=_fm_mask)
+
+
+{% elif call.family == "conv2d" and call.variant == "portable" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_M: tl.constexpr = {{ call.out_h * call.out_w }}
+    _fm_NT: tl.constexpr = {{ (call.c_out + call.bn - 1) // call.bn }}
+    _fm_pid = tl.program_id(0)
+    _fm_mi = _fm_pid // _fm_NT
+    _fm_ni = _fm_pid % _fm_NT
+    _fm_m = _fm_mi * {{ call.bm }} + tl.arange(0, {{ call.bm }})
+    _fm_n = _fm_ni * {{ call.bn }} + tl.arange(0, {{ call.bn }})
+    _fm_y = _fm_m // {{ call.out_w }}
+    _fm_x = _fm_m % {{ call.out_w }}
+    _fm_acc = tl.zeros(({{ call.bm }}, {{ call.bn }}), tl.float32)
+    for _fm_ky in tl.range(0, {{ call.kh }}):
+        for _fm_kx in tl.range(0, {{ call.kw }}):
+            _fm_sy = _fm_y * {{ call.stride_h }} + _fm_ky - {{ call.pad_h }}
+            _fm_sx = _fm_x * {{ call.stride_w }} + _fm_kx - {{ call.pad_w }}
+            _fm_valid = (_fm_m < _fm_M) & (_fm_sy >= 0) & (_fm_sy < {{ call.in_h }}) & (_fm_sx >= 0) & (_fm_sx < {{ call.in_w }})
+            _fm_tap = (_fm_ky * {{ call.kw }} + _fm_kx) * {{ call.c_in }}
+            for _fm_c in tl.range(0, {{ call.c_in }}):
+                _fm_xv = tl.load({{ call.value }} + (_fm_sy * {{ call.in_w }} + _fm_sx) * {{ call.c_in }} + _fm_c, mask=_fm_valid, other=0.0).to(tl.float32)
+                _fm_wv = tl.load({{ call.weight }} + (_fm_tap + _fm_c) * {{ call.c_out }} + _fm_n, mask=_fm_n < {{ call.c_out }}, other=0.0).to(tl.float32)
+                _fm_acc += _fm_xv[:, None] * _fm_wv[None, :]
+    _fm_bias = tl.load({{ call.bias }} + _fm_n, mask=_fm_n < {{ call.c_out }}, other=0.0).to(tl.float32)
+    _fm_val = (_fm_acc + _fm_bias[None, :]).to({{ call.out_dtype }})
+    _fm_omask = (_fm_m[:, None] < _fm_M) & (_fm_n[None, :] < {{ call.c_out }})
+    _fm_off = _fm_m[:, None] * {{ call.c_out }} + _fm_n[None, :]
+{% if call.has_residual %}
+    _fm_skip = tl.load({{ call.residual }} + _fm_off, mask=_fm_omask, other=0.0).to(tl.float32)
+    _fm_val = (_fm_val.to(tl.float32) + _fm_skip).to({{ call.out_dtype }})
+{% endif %}
+    tl.store({{ call.result }} + _fm_off, _fm_val, mask=_fm_omask)
+
+
+{% endif %}
+{% endfor %}
+{% endif %}

@@ -20,7 +20,7 @@ _TILE = 16
 
 
 def propose_symbolic_matmul(node, context):
-    from flagmega.codegen.triton.candidates.core import propose_ragged
+    from flagmega.codegen.triton.families.selection.core import propose_ragged
 
     operands = tuple(context.module.node_map[value].type for value in node.inputs)
     tensors = tuple(logical_type(value) for value in (*operands, node.type))

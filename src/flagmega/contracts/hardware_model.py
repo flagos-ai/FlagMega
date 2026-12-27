@@ -139,6 +139,52 @@ class PolicyThresholds:
 
 
 @dataclass(frozen=True)
+class KernelImplementationSpec:
+    """Declarative target kernel capability entry loaded from target hardware TOML.
+
+    Intentionally excludes schedule parameters (tile sizes, num_warps, maxnreg),
+    which belong strictly in ``[[schedule_rules]]``.
+    """
+
+    family: str
+    variant: str
+    id: str = ""
+    requires: tuple[str, ...] = ()
+    requires_feature: str | None = None
+    standalone_tasks: bool = False
+    weight_encoding: str | None = None
+    activation_encoding: str | None = None
+    fusion_role: str | None = None
+    fusion_kinds: tuple[str, ...] = ()
+    kernel_scheme: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.family or not self.variant:
+            raise ValueError("Kernel implementation spec requires non-empty family and variant.")
+        object.__setattr__(self, "id", self.id or f"tir.{self.family}.{self.variant}")
+        object.__setattr__(self, "requires", tuple(str(r) for r in self.requires))
+        object.__setattr__(self, "fusion_kinds", tuple(str(k) for k in self.fusion_kinds))
+
+    def contract_dict(self) -> dict[str, object]:
+        contract: dict[str, object] = {}
+        if self.standalone_tasks:
+            contract["standalone_tasks"] = True
+        if self.requires_feature is not None:
+            contract["requires_feature"] = self.requires_feature
+        if self.weight_encoding is not None:
+            contract["weight_encoding"] = self.weight_encoding
+        if self.activation_encoding is not None:
+            contract["activation_encoding"] = self.activation_encoding
+        if self.fusion_role is not None:
+            contract["fusion_role"] = self.fusion_role
+        if self.fusion_kinds:
+            contract["fusion_kinds"] = self.fusion_kinds
+        if self.kernel_scheme is not None:
+            contract["kernel_scheme"] = self.kernel_scheme
+        return contract
+
+
+@dataclass(frozen=True)
 class HardwareModel:
     target_name: str
     vendor: str
@@ -157,6 +203,7 @@ class HardwareModel:
     disabled_graph_rewrites: frozenset[str] = frozenset()
     fusion: FusionProfile = FusionProfile()
     schedule_rules: tuple[ScheduleTuningRule, ...] = ()
+    implementations: tuple[KernelImplementationSpec, ...] = ()
     policy_thresholds: PolicyThresholds = PolicyThresholds()
     # The active renderer may require a typed, vendor-specific ABI descriptor.
     # It travels with the configured hardware, outside the board reference data.
@@ -168,6 +215,7 @@ class HardwareModel:
         object.__setattr__(self, "sources", tuple(self.sources))
         object.__setattr__(self, "memory_hierarchy", tuple(self.memory_hierarchy))
         object.__setattr__(self, "schedule_rules", tuple(self.schedule_rules))
+        object.__setattr__(self, "implementations", tuple(self.implementations))
         if self.default_backend not in self.supported_backends:
             raise ValueError("Hardware model has inconsistent backend support.")
         if self.execution_model not in {"simt", "simd", "vliw_dsp", "npu_tile", "mcu"}:

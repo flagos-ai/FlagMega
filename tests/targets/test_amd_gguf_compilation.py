@@ -45,7 +45,7 @@ def test_gguf_uses_portable_packed_matmul(tmp_path, encoding):
     compiler = Compiler(CompileOptions(target=AMD))
     proposed = compiler.compile(builder.build(entry="main"), stop_after="fuse-regions").module
     point = next(point for point in proposed.selection_points if point.owner == "projection")
-    assert proposed.selection_map[point.id].candidate_id == "tir.quantized_matmul.local"
+    assert proposed.selection_map[point.id].candidate_id == "tir.quantized_matmul.portable"
     assert not any(candidate.facts.get("requires") for candidate in point.candidates)
     final = compiler.compile(proposed).module
     package = render_triton_package(final, tmp_path)

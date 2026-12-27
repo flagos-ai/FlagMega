@@ -22,8 +22,8 @@ from flagmega.ir.types.dim_expr import is_bounded_rows
 from flagmega.ir.types.distributed_inference import tensor_of
 
 if TYPE_CHECKING:
-    from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
-    from flagmega.codegen.triton.microkernels.core import TIRMicroKernelContext, TIRMicroKernelProposal
+    from flagmega.codegen.triton.families.microkernel.core import TIRMicroKernelContext, TIRMicroKernelProposal
+    from flagmega.codegen.triton.families.selection.core import TritonCandidateContext, TritonCandidateProposal
 
 
 class AttentionPrimitiveSemanticTIRCandidateProvider:
@@ -45,11 +45,11 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         node: Node,
         context: TritonCandidateContext | None,
     ) -> TritonCandidateProposal | None:
-        from flagmega.codegen.triton.candidates.core import TritonCandidateProposal, propose_ragged
+        from flagmega.codegen.triton.families.selection.core import TritonCandidateProposal, propose_ragged
 
         if node.op not in self.op_names or node.attrs.get("cache_kind") == "index":
             return None
-        if context is not None and (prefill := _propose_sm120_prefill(node, context)) is not None:
+        if context is not None and (prefill := _propose_multi_token_task(node, context)) is not None:
             return prefill
         if context is not None and node.op == "nn.rotary_embedding":
             source = context.module.node_map[node.inputs[1]].type
@@ -76,7 +76,7 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
                 return flash
             candidates = tuple(
                 impl for impl in context.implementations("ragged_paged_attention", node=node)
-                if impl.variant == "local"
+                if impl.variant in ("portable", "local")
             )
             work = query.shape[seq] * query.shape[head].fixed_value
             return propose_ragged(node, context, "ragged_paged_attention", work, implementations=candidates or None)
@@ -91,7 +91,7 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
 
 
 def _propose_sdpa(node, context):
-    from flagmega.codegen.triton.candidates.core import propose_ragged
+    from flagmega.codegen.triton.families.selection.core import propose_ragged
     from flagmega.contracts.schedule_solver import ScheduleProblem
     from flagmega.contracts.schedule_tuning import lookup_schedule_rule
     from flagmega.ir.types.dim_expr import ceil_div
@@ -102,19 +102,26 @@ def _propose_sdpa(node, context):
     head_dim = head_dim_val.fixed_value
     candidates = context.implementations("sdpa", node=node)
     by_variant = {impl.variant: impl for impl in candidates}
+    flash_impl = next(
+        (impl for impl in candidates if impl.contract.get("kernel_scheme") == "flash_attention"), None,
+    )
     hardware = getattr(context.target, "hardware", None)
     legal: list[str] = []
     if (
-        "sm120_flash" in by_variant
+        flash_impl is not None
         and hardware is not None
-        and hardware.supports("bf16_mma")
+        and (
+            flash_impl.contract.get("requires_feature") is None
+            or hardware.supports(flash_impl.contract["requires_feature"])
+        )
         and query.dtype == DType.BFLOAT16
         and head_dim >= 32
         and head_dim % 16 == 0
     ):
-        legal.append("sm120_flash")
-    if "local" in by_variant:
-        legal.append("local")
+        legal.append(flash_impl.variant)
+    for impl in candidates:
+        if impl.variant in ("local", "portable"):
+            legal.append(impl.variant)
     rule = (
         lookup_schedule_rule(
             hardware,
@@ -124,14 +131,14 @@ def _propose_sdpa(node, context):
         if hardware is not None and legal
         else None
     )
-    if rule is not None and rule.variant == "sm120_flash":
+    if flash_impl is not None and rule is not None and rule.variant == flash_impl.variant:
         bm = rule.candidate.tile_m
         bn = rule.candidate.tile_n
         tiles_d = -(-head_dim // 128) if head_dim > 256 else 1
         work = ceil_div(tokens_dim, bm) * (heads_dim.fixed_value * tiles_d)
         return propose_ragged(
             node, context, "sdpa", work,
-            implementations=(by_variant["sm120_flash"],),
+            implementations=(by_variant[flash_impl.variant],),
             semantic_parameters={
                 "flash_tile_m": bm,
                 "flash_tile_n": bn,
@@ -139,24 +146,29 @@ def _propose_sdpa(node, context):
                 "flash_num_stages": 1 if head_dim > 256 else rule.candidate.num_stages,
             },
         )
-    local = tuple(impl for impl in candidates if impl.variant == "local") or candidates
-    return propose_ragged(node, context, "sdpa", tokens_dim * heads_dim.fixed_value, implementations=local)
+    fallback = tuple(impl for impl in candidates if impl.variant in ("local", "portable")) or candidates
+    return propose_ragged(node, context, "sdpa", tokens_dim * heads_dim.fixed_value, implementations=fallback)
 
 
 def _propose_flash_paged_attention(node, context, query, seq_axis, head_axis):
-    from flagmega.codegen.triton.candidates.core import propose_ragged
+    from flagmega.codegen.triton.families.selection.core import propose_ragged
     from flagmega.contracts.schedule_solver import ScheduleProblem
     from flagmega.contracts.schedule_tuning import lookup_schedule_rule
     from flagmega.ir.types.dim_expr import ceil_div
 
     hardware = getattr(context.target, "hardware", None)
-    if hardware is None or not hardware.supports("bf16_mma"):
+    if hardware is None:
         return None
     if len(node.inputs) > 3 or node.attrs.get("softmax_traversal") == "reverse":
         return None
-    candidates = {impl.variant: impl for impl in context.implementations("ragged_paged_attention", node=node)}
-    flash_impl = candidates.get("sm120_flash")
+    all_impls = context.implementations("ragged_paged_attention", node=node)
+    flash_impl = next(
+        (impl for impl in all_impls if impl.contract.get("kernel_scheme") == "flash_attention"), None,
+    )
     if flash_impl is None:
+        return None
+    req = flash_impl.contract.get("requires_feature")
+    if req is not None and not hardware.supports(req):
         return None
     state_type = context.module.node_map[node.inputs[1]].type
     if not is_ragged_paged_type(state_type):
@@ -172,13 +184,16 @@ def _propose_flash_paged_attention(node, context, query, seq_axis, head_axis):
         or head_dim not in (64, 128, 256)
     ):
         return None
-    legal = ["sm120_flash", *(["local"] if "local" in candidates else [])]
+    legal = [
+        flash_impl.variant,
+        *(impl.variant for impl in all_impls if impl.variant in ("local", "portable")),
+    ]
     rule = lookup_schedule_rule(
         hardware,
         ScheduleProblem("attention", m=m_max, n=head_dim, k=head_dim, dtype=DType.BFLOAT16),
         allowed_variants=legal,
     )
-    if rule is None or rule.variant != "sm120_flash":
+    if rule is None or rule.variant != flash_impl.variant:
         return None
     bm = rule.candidate.tile_m
     bn = rule.candidate.tile_n
@@ -198,10 +213,10 @@ def _propose_flash_paged_attention(node, context, query, seq_axis, head_axis):
 
 
 def _native_paged_attention(node, context):
-    from flagmega.codegen.triton.candidates.core import _proposal
+    from flagmega.codegen.triton.families.selection.core import _proposal
 
     state = context.module.node_map[node.inputs[1]].type
-    if (context.target.codegen_platform != "cpu" or len(node.inputs) != 3
+    if (context.codegen_backend != "cpp" or len(node.inputs) != 3
             or is_ragged_paged_type(state) or node.attrs["layout"] != ("seq", "head", "dim")):
         return None
     implementation = context.implementation_model.implementation("tir.ragged_paged_attention.cpu_native")
@@ -214,8 +229,8 @@ _PREFILL_FAMILIES = {
 }
 
 
-def _propose_sm120_prefill(node, context):
-    from flagmega.codegen.triton.candidates.core import propose_ragged
+def _propose_multi_token_task(node, context):
+    from flagmega.codegen.triton.families.selection.core import propose_ragged
 
     family = _PREFILL_FAMILIES.get(node.op)
     if (family is not None and effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic()
@@ -233,7 +248,7 @@ def _propose_sm120_prefill(node, context):
     return None
 
 
-def attention_prefill_work(node, module, *, corex=False):
+def attention_prefill_work(node, module, *, require_bf16_unpooled=False):
     family = _PREFILL_FAMILIES[node.op]
     inputs = tuple(module.node_map[i].type for i in node.inputs)
     shape = tensor_of(inputs[0]).shape
@@ -248,7 +263,7 @@ def attention_prefill_work(node, module, *, corex=False):
     config = paged_attention_state_config_from_type(state)
     if config.cache_dtype not in (DType.BFLOAT16, DType.UINT8) or config.block_size != 256:
         return None
-    if corex and (config.cache_dtype != DType.BFLOAT16 or config.pooled_ratio is not None):
+    if require_bf16_unpooled and (config.cache_dtype != DType.BFLOAT16 or config.pooled_ratio is not None):
         return None
     if (config.pooled_ratio == 4 and is_transactional_verify(module.metadata)
             and family == "update_paged_attention_kv_cache"):
@@ -276,7 +291,7 @@ class AttentionPrimitiveMicroKernelProvider:
     def propose(
         self, context: TIRMicroKernelContext
     ) -> TIRMicroKernelProposal | None:
-        from flagmega.codegen.triton.microkernels.core import TIRMicroKernelProposal
+        from flagmega.codegen.triton.families.microkernel.core import TIRMicroKernelProposal
 
         dispatch = context.dispatch
         operation = dispatch.semantic_op
@@ -392,9 +407,9 @@ def portable_attention_implementations() -> tuple[TritonImplementation, ...]:
     portable = {"portable_triton": True}
     return (
         TritonImplementation(
-            "tir.rope.local",
+            "tir.rope.portable",
             "rope",
-            "local",
+            "portable",
             {},
             contract={"standalone_tasks": True},
             facts=portable,
@@ -423,7 +438,7 @@ def portable_attention_preferences() -> Mapping[str, tuple[str, ...]]:
     """Return deterministic fallbacks for the portable attention families."""
 
     return {
-        "rope": ("tir.rope.local",),
+        "rope": ("tir.rope.portable",),
         "rotary_embedding": ("tir.rotary_embedding.decode",),
         "update_paged_attention_kv_cache": (
             "tir.update_paged_attention_kv_cache.decode",

@@ -4,11 +4,11 @@
 
 from math import prod
 
+from flagmega.codegen.triton.families.bindings.common import _checked_native_views, _tensor_type
 from flagmega.codegen.triton.layout.fusion import decode_fusion_attrs, emit_body, raw_semantics, triton_type
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_scalar_immediate
 from flagmega.codegen.triton.layout.reduction_domain import local_reduction_domain
 from flagmega.codegen.triton.layout.single_owner import corex_complete_view, corex_g32_diagnostic, corex_token_rows
-from flagmega.codegen.triton.renderers.common import _checked_native_views, _tensor_type
 from flagmega.errors import CodegenError
 from flagmega.ir import Dimension, DType, Node, TupleType
 from flagmega.ir.fusion.op_fusion import has_ops
@@ -28,7 +28,7 @@ class ReductionCandidateProvider:
     op_names = frozenset({"nn.softmax", "math.reduce_sum", "tensors.top_k", "nn.l2_normalization"})
 
     def propose(self, node, context):
-        from flagmega.codegen.triton.candidates.core import TritonCandidateProposal, _proposal
+        from flagmega.codegen.triton.families.selection.core import TritonCandidateProposal, _proposal
 
         family = node.op.split(".", 1)[1]
         if (
@@ -40,15 +40,23 @@ class ReductionCandidateProvider:
             source = context.module.node_map[node.inputs[0]].type
             recipe = corex_hc_recipe(source, node.type, node.attrs)
             if recipe is not None:
-                impl = context.implementation_model.implementation("tir.reduce_sum.local")
+                impl = context.implementation_model.implementation("tir.reduce_sum.portable")
                 return _proposal((context.configure_implementation(
                     impl, semantic_parameters={"corex_hc_tiles": True, "task_mapping": recipe.to_data()},
                 ),))
-        amd_semantic = {}
+        verify_semantic = verify_row_task_mapping(node, context) if family == "reduce_sum" else {}
+        dynamic_row_semantic = {}
         from flagmega.ir.schemas.execution_mesh import ExecutionMeshKind
         mesh = effective_execution_mesh(context.module, node)
-        if (getattr(context.target, "codegen_platform", None) == "amd"
-                and family == "reduce_sum" and mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC):
+        if (
+            not verify_semantic
+            and not getattr(context.target, "enable_verify_row_tasks", False)
+            and getattr(context.target, "hardware", None) is not None
+            and context.target.hardware.execution_model == "simt"
+            and family == "reduce_sum"
+            and mesh is not None
+            and mesh.kind is ExecutionMeshKind.DYNAMIC
+        ):
             # A dynamic reduction walks its output rows as independent tiles; a warp reduces a row.
             out_tensor = tensor_of(node.type)
             in_tensor = tensor_of(context.module.node_map[node.inputs[0]].type)
@@ -58,10 +66,10 @@ class ReductionCandidateProvider:
                     return prod(dim.fixed_value for dim in value.shape) * getattr(value.dtype, "lane_count", 1)
                 rows = scalars(out_tensor)
                 extent = scalars(in_tensor) // rows
-                amd_semantic = {
+                dynamic_row_semantic = {
                     "task_mapping": TaskLaunchRecipe(rows, 8 if extent >= 256 else 256, "ordinary").to_data(),
                 }
-        semantic = amd_semantic or (verify_row_task_mapping(node, context) if family == "reduce_sum" else {})
+        semantic = verify_semantic or dynamic_row_semantic
         if not semantic and family == "reduce_sum" and node.attrs.get("axes"):
             from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_tile, uses_fixed_tensor_tiles
 
@@ -95,11 +103,14 @@ class ReductionCandidateProvider:
         candidates = tuple(
             context.configure_implementation(implementation, semantic_parameters=semantic)
             for implementation in context.implementations(family, indexing="local")
-            if not (amd_semantic or "fixed_row_tile" in semantic) or implementation.variant == "local")
+            if not (dynamic_row_semantic or "fixed_row_tile" in semantic)
+            or implementation.variant in ("portable", "local"))
         if not candidates:
             return None
         return TritonCandidateProposal(
-            candidates, context.choose_default(family, candidates, node=node, portable_fallback=f"tir.{family}.local"))
+            candidates,
+            context.choose_default(family, candidates, node=node, portable_fallback=f"tir.{family}.portable"),
+        )
 
 
 def verify_row_task_mapping(node, context):
@@ -107,7 +118,7 @@ def verify_row_task_mapping(node, context):
     from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
     from flagmega.ir.schemas.shape_bucket import BINDING_KEY, SPECULATIVE_VERIFY_ROLE
 
-    if (getattr(context.target, "codegen_architecture", None) != "sm120"
+    if (not getattr(context.target, "enable_verify_row_tasks", False)
             or context.module.metadata.get(BINDING_KEY, {}).get("role") != SPECULATIVE_VERIFY_ROLE
             or effective_execution_mesh(context.module, node) != ExecutionMesh.dynamic()):
         return {}
@@ -171,8 +182,8 @@ def corex_hc_recipe(source, result, attrs):
 
 
 def reduce_sum_call(raw):
-    from flagmega.codegen.triton.renderers.common import _buffer, _pointer
-    from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
+    from flagmega.codegen.triton.families.bindings.common import _buffer, _pointer
+    from flagmega.codegen.triton.families.bindings.distributed.boxing import _canonical_writer_active
 
     source = _buffer(raw, "inputs", "value")
     result = _buffer(raw, "outputs", "result")
@@ -190,13 +201,13 @@ def reduce_sum_call(raw):
         maximum_tile = max(maximum_tile, 1024)
     tiled = {}
     if "corex_hc_tiles" in raw["parameters"] or (
-        raw["variant"] == "local" and "task_mapping" in raw["parameters"]
+        raw["variant"] in ("portable", "local") and "task_mapping" in raw["parameters"]
     ):
         result_type = _tensor_type(result["abi"])
         recipe = corex_hc_recipe(input_type, result_type, attrs)
         if (
-            raw.get("platform") != "iluvatar"
-            or raw["variant"] != "local"
+            not raw.get("platform")
+            or raw["variant"] not in ("portable", "local")
             or raw["parameters"].get("corex_hc_tiles") is not True
             or recipe is None
             or raw["parameters"].get("task_mapping") != recipe.to_data()
@@ -216,7 +227,7 @@ def reduce_sum_call(raw):
         tiled = {"row_tile_size": recipe.tile_size, "task_launch_recipe": recipe.to_data(),
                  "requires_task_launch": True}
     domain = local_reduction_domain(source["abi"], axes, maximum_tile, lane_wise=True,
-                                    dynamic_rows=bool(axes) and raw["variant"] == "local"
+                                    dynamic_rows=bool(axes) and raw["variant"] in ("portable", "local")
                                     and raw.get("corex_dynamic", False))
     if raw["variant"] == "tiled_rows":
         row_tile = int(raw["parameters"]["row_tile"])
@@ -286,8 +297,8 @@ def reduce_sum_call(raw):
 
 
 def softmax_call(raw):
-    from flagmega.codegen.triton.renderers.common import _buffer, _pointer
-    from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
+    from flagmega.codegen.triton.families.bindings.common import _buffer, _pointer
+    from flagmega.codegen.triton.families.bindings.distributed.boxing import _canonical_writer_active
 
     source = _buffer(raw, "inputs", "value")
     result = _buffer(raw, "outputs", "result")
@@ -313,8 +324,8 @@ def softmax_call(raw):
 
 
 def top_k_call(raw):
-    from flagmega.codegen.triton.renderers.common import _buffer, _pointer
-    from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
+    from flagmega.codegen.triton.families.bindings.common import _buffer, _pointer
+    from flagmega.codegen.triton.families.bindings.distributed.boxing import _canonical_writer_active
 
     source = _buffer(raw, "inputs", "value")
     values = _buffer(raw, "outputs", "result_0")

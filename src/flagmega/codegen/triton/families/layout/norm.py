@@ -4,8 +4,8 @@
 
 from __future__ import annotations
 
+from flagmega.codegen.triton.families.bindings.common import _same_axis_mapping, _static_shape
 from flagmega.codegen.triton.layout.physical_access import emit_global_scalar_offset, emit_local_scalar_offset
-from flagmega.codegen.triton.renderers.common import _same_axis_mapping, _static_shape
 from flagmega.errors import CodegenError
 
 
