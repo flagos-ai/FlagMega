@@ -81,7 +81,10 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
                if impl.facts.get("independent_prefill")}
     qsa_ordinary = _qsa_domains(module, row_impls, catalog)
     warp_gemv = any(impl.variant == "warp_gemv" for impl in catalog.find("dense_matmul"))
-    attention_impls = {op: catalog.find(family, mode="decode") for op, family in _ATTENTION_FAMILIES.items()}
+    attention_impls = {
+        op: tuple(impl for impl in catalog.find(family) if not impl.contract.get("multi_token_task"))
+        for op, family in _ATTENTION_FAMILIES.items()
+    }
     placements = getattr(getattr(target, "options", None), "placements", ())
     owners = max((prod(placement.hierarchy) for placement in placements), default=topology.sm_count)
     sm_waves = min(topology.sm_count, owners)

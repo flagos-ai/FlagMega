@@ -127,7 +127,7 @@ def build(directory):
     artifact = directory / "standalone-artifact"
     ir.emit_module(DecodeFront(
         dialect="high_level", stage="imported", entry="main",
-        metadata={"mode": "decode-1", "tokens_per_call": 1},
+        metadata={"tokens_per_call": 1},
     ).build(), source)
     cli(directory, "standalone-verify-ir", "verify", source,
         "--expect-stage", "imported", "--expect-dialect", "high_level")

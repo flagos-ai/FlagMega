@@ -277,7 +277,7 @@ def test_qwen3_gguf_native_decode_matches_dense_import_of_decoded_weights(checkp
 def test_qwen3_gguf_cpu_compile_streams_packed_ranges(checkpoint, tmp_path):
     # The C++ CPU backend lowers the legacy non-ragged decode-1 route; the ragged
     # scheduler families have no C++ implementation.
-    imported = import_qwen3_model(checkpoint, execution_phase="decode-1")
+    imported = import_qwen3_model(checkpoint, num_tokens=1)
     assert imported.node_map["logits"].op == "math.matmul"
     assert imported.node_map[imported.node_map["logits"].inputs[1]].op == "tensors.quantize"
     assert imported.node_map["logits"].attrs["output_data_type"] == "float32"
@@ -308,8 +308,8 @@ def test_qwen3_fixed_entries_advance_the_cache_and_select_the_last_token(checkpo
     from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 
     programs = (
-        import_qwen3_model(checkpoint, execution_phase="decode-1", block_size=4, num_blocks=2),
-        import_qwen3_model(checkpoint, execution_phase="prefill", num_tokens=3, block_size=4, num_blocks=2),
+        import_qwen3_model(checkpoint, num_tokens=1, block_size=4, num_blocks=2),
+        import_qwen3_model(checkpoint, num_tokens=3, block_size=4, num_blocks=2),
     )
     token_ids = torch.tensor([3, 11, 19], dtype=torch.int32)
     evaluator = TorchEvaluator(DictWeightResolver(packed_values(checkpoint)))

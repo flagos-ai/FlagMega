@@ -46,7 +46,7 @@ def emit_input(path):
         def __init__(self):
             super().__init__(
                 dialect="high_level", stage="constant_parameters_lifted", entry="main",
-                metadata={"mode": "decode-1", "auto_distribution": {"placement": PLACEMENT.to_data()}},
+                metadata={"auto_distribution": {"placement": PLACEMENT.to_data()}},
             )
 
         def forward(self):

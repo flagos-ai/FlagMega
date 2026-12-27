@@ -161,9 +161,8 @@ class _Graph(Module):
         return F.math.add(routed, shared, name=name + '_moe_output')
 
     def decoder(self, kind, infos, state_type, rotary_type, index):
-        importer, c, tokens = self.importer, self.c, self.tokens
-        phase = 'decode' if importer.execution_phase == 'decode' else 'prefill'
-        name = phase + '_' + ('linear' if kind == 'linear_attention' else 'attention') + '_' + str(index)
+        c, tokens = self.c, self.tokens
+        name = ('linear' if kind == 'linear_attention' else 'attention') + '_' + str(index)
         params = []
 
         def parameter(key, value_type):
@@ -281,9 +280,9 @@ class _Graph(Module):
             else:
                 paged = updated
         norm = self.weight_at(importer.model_prefix + 'norm.weight', (c.hidden_size, ))
-        if importer.execution_phase == 'prefill' and tokens > 1 and not importer.all_logits:
+        if tokens > 1 and not importer.all_logits:
             hidden = F.tensors.slice(hidden, starts=(tokens - 1, ), ends=(tokens, ), axes=(0, ),
-                                     name='prefill_last_hidden')
+                                     name='last_token_hidden')
         hidden = rms_norm(hidden, norm, c.epsilon, name='final_norm')
         lm_key = 'lm_head.weight' if 'lm_head.weight' in importer.checkpoint.keys else emb_key
         lm_info = importer.info(lm_key, (c.vocab_size, c.hidden_size))
@@ -302,19 +301,11 @@ class Qwen35MoeGgufImporter:
     """Import text inference only; vision and speculative MTP stay out of scope."""
 
     def __init__(self, checkpoint, *, layer=None, revision=None, block_size=256, num_blocks=16,
-                 fused_shared_expert=True, packed_experts=True, execution_phase="decode", num_tokens=1,
+                 fused_shared_expert=True, packed_experts=True, num_tokens=1,
                  all_logits=False):
-        if execution_phase not in ("decode", "prefill"):
-            raise ImporterError("Qwen3.5 MoE execution_phase must be decode or prefill; it is not inferred from state.")
-        if type(num_tokens) is not int or num_tokens <= 0 or execution_phase == "decode" and num_tokens != 1:
-            raise ImporterError("Token count must be a positive integer; decode requires exactly one token.")
-        # prefill: num_tokens rows per call, written to the caches at the sequence's next positions; the logits are
-        # the last row's (the next token after the chunk)
-        self.execution_phase = execution_phase
+        if type(num_tokens) is not int or num_tokens <= 0:
+            raise ImporterError("Token count must be a positive integer.")
         self.num_tokens = num_tokens
-        # prefill only: the logits of every row (perplexity / KL-divergence scoring), not only the last row's
-        if all_logits and execution_phase != "prefill":
-            raise ImporterError("all_logits applies to prefill programs.")
         self.all_logits = bool(all_logits)
         self.checkpoint = checkpoint_from_path(checkpoint) if isinstance(checkpoint, (str, Path)) else checkpoint
         # False keeps the shared expert as separate graph ops (A/B baseline).
@@ -439,8 +430,7 @@ class Qwen35MoeGgufImporter:
         c = self.config
         metadata = {
             'architecture': 'Qwen3_5MoeForConditionalGeneration', 'model_type': 'qwen3_5_moe',
-            'mode': 'decode-1' if self.execution_phase == 'decode' else 'prefill',
-            'execution_phase': self.execution_phase, 'tokens_per_call': self.num_tokens, 'all_logits': self.all_logits,
+            'tokens_per_call': self.num_tokens, 'all_logits': self.all_logits,
             'scope': 'text-decoder',
             'revision': self.revision,
             'model_prefix': self.model_prefix, 'num_hidden_layers': len(self.layers), 'source_num_hidden_layers':

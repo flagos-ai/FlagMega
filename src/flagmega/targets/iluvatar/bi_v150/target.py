@@ -72,7 +72,7 @@ class IluvatarBiV150Target(_IluvatarTargetConfiguration, ConfiguredTarget):
             return module
         if self.single_cta_diagnostic:
             if (not all(len(placement.hierarchy) == 1 for placement in self.options.placements)
-                    or not catalog.find("qsa_indexer", mode="decode", single_owner_ordinary=True)):
+                    or not catalog.find("qsa_indexer", single_owner_ordinary=True)):
                 return module
 
             def decode_qsa(node):

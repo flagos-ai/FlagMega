@@ -225,10 +225,8 @@ class _Graph(Module):
         return F.math.add(routed, shared, name=name + '_moe_output')
 
     def decoder(self, kind, infos, state_type, rotary_type, index):
-        importer = self.importer
         tokens, hc, e = self.tokens, self.hc, self.e
-        phase = 'decode' if importer.execution_phase == 'decode' else 'prefill'
-        name = phase + '_' + ('linear' if kind == 'linear_attention' else 'attention') + '_' + str(index)
+        name = ('linear' if kind == 'linear_attention' else 'attention') + '_' + str(index)
         params = []
 
         def parameter(key, value_type):
@@ -404,9 +402,9 @@ class _Graph(Module):
         out_infos = {key: importer.info(key, shape) for key, shape in out_shapes.items()}
         hidden, _ = self.hc_mix(streams, out_norm, out_weights, out_infos, 'output_hc_down.weight',
                                 'output_hc_up.weight', with_inject=False, name='output_hc')
-        if importer.execution_phase == 'prefill' and tokens > 1 and not importer.all_logits:
+        if tokens > 1 and not importer.all_logits:
             hidden = F.tensors.slice(hidden, starts=(tokens - 1, ), ends=(tokens, ), axes=(0, ),
-                                     name='prefill_last_hidden')
+                                     name='last_token_hidden')
         lm_key = 'output.weight' if 'output.weight' in importer.checkpoint.keys else emb_key
         lm_info = importer.info(lm_key, (c.vocab_size, c.hidden_size))
         head = embedding if lm_key == emb_key else self.weight_at(lm_key, lm_info.shape)

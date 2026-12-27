@@ -10,7 +10,7 @@ from tests.compiler.test_ordinary_decode_regressions import _cli
 
 def _projections(tmp_path, *, rows, runtime_weights, ordinary, qkv=False):
     dtype = ir.DType.FLOAT16
-    metadata = {"scope": "text-decoder", "mode": "decode-1", "tokens_per_call": 1} if ordinary and rows == 1 else {}
+    metadata = {"scope": "text-decoder", "tokens_per_call": 1} if ordinary and rows == 1 else {}
     domain = {"execution_mesh": ir.ExecutionMesh.fixed((1,)).to_data(),
               "kernel_program_kind": "ordinary"} if ordinary and rows > 1 else {}
     builder = ir.IRBuilder(dialect="high_level", stage="imported", metadata=metadata)

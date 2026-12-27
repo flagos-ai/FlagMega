@@ -154,7 +154,7 @@ def gfx1151_catalog():
             "dsa_paged_attention",
             "prefill_rows",
             {"rows_per_cta": 4, "compute_num_warps": 8},
-            {"mode": "decode", "tokens_min": 16},
+            {"tokens_min": 16},
             facts={"internal_grid_barriers": 0, "portable_triton": False},
         ),
         # Prefill FP32 projections: 64 x 32 tiles on the matrix cores.

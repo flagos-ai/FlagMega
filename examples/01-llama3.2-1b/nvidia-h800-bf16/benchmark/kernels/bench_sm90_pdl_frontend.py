@@ -51,7 +51,7 @@ def build_frontend(path):
     imported = ir.load_module(EXAMPLE / ".local/optimize/artifacts/imported.py")
     rotary_attrs = imported.node_map["main_rotary_embedding"].attrs
     builder = ir.IRBuilder(stage="imported", dialect="high_level",
-                           metadata={"mode": "decode-1", "tokens_per_call": 1})
+                           metadata={"tokens_per_call": 1})
 
     def call(op, name, *inputs, **attrs):
         prepared = ir.get_definition(op).prepare(inputs, attrs)

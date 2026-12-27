@@ -35,7 +35,7 @@ def build_one(gguf, layers, out, role, prefill, num_blocks, block_size=256, all_
     if prefill:
         # A prefill chunk ends in its last row's logits, so a prompt never needs a decode step (all_logits: in the
         # logits of every row instead, for perplexity runs).
-        options.update(execution_phase="prefill", num_tokens=prefill, last_logits=role == "suffix" and not all_logits)
+        options.update(num_tokens=prefill, last_logits=role == "suffix" and not all_logits)
     module = GgmlDecoderImporter(checkpoint, **options).import_module()
     compiled = Compiler(CompileOptions(target="hexagon-v73", bufferize_opt_level="fast")).compile(module).module
     write_artifact(compiled, out, target="hexagon-v73", checkpoint=checkpoint, emit_executable=True,

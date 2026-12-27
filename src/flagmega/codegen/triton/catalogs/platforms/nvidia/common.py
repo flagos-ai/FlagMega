@@ -22,7 +22,7 @@ def _ordinary_decode_implementations():
                             facts={"internal_grid_barriers": 0, "required_codegen_backend": "triton"}),
         TritonImplementation("tir.update_paged_attention_kv_cache.decode_local",
                             "update_paged_attention_kv_cache", "decode_local", {"elements_per_program": 128},
-                            {"mode": "decode", "single_owner_ordinary": True}, facts={"internal_grid_barriers": 0}),
+                            {"single_owner_ordinary": True}, facts={"internal_grid_barriers": 0}),
     )
 
 

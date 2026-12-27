@@ -21,7 +21,7 @@ TARGETS = (NvidiaSm90Target, NvidiaSm89Target, NvidiaSm120Target)
 
 def _prefill(dtype, width, tokens):
     builder = ir.IRBuilder(dialect="high_level", stage="imported",
-                           metadata={"tokens_per_call": tokens, "mode": "prefill", "hidden_size": width})
+                           metadata={"tokens_per_call": tokens, "hidden_size": width})
     lhs = builder.var("lhs", ir.tensor_type(dtype, (tokens, width)), id="lhs")
     rhs = builder.weight("rhs", ir.tensor_type(dtype, (width * 2, width)), source="memory", key="rhs", id="rhs")
     result = builder.call("math.matmul", (lhs, rhs), ir.tensor_type(dtype, (tokens, width * 2)),
@@ -82,7 +82,7 @@ def _decode(dtype, width, *, norm_rope=False, fp32_attention=False):
             self.function("main", (state, *parameters), (logits, token, state2))
 
     return Decode(dialect="high_level", stage="imported", entry="main",
-                  metadata={"scope": "text-decoder", "mode": "decode-1", "hidden_size": width,
+                  metadata={"scope": "text-decoder", "hidden_size": width,
                             "tokens_per_call": 1}).build()
 
 
@@ -131,7 +131,7 @@ def test_sm90_split_kv_rejects_incompatible_geometry(query_shape):
             self.function("main", (value, weight, query, state), (projection, attention))
 
     source = Decode(dialect="high_level", stage="imported", entry="main",
-                    metadata={"scope": "text-decoder", "mode": "decode-1", "tokens_per_call": 1}).build()
+                    metadata={"scope": "text-decoder", "tokens_per_call": 1}).build()
     compiler = compiler_for_target(NvidiaSm90Target().with_placement(ir.Placement((1,), "x", "b")))
     proposed = compiler.compile(source, stop_after="plan-layout").module
     ir.verify_module(proposed)
@@ -152,7 +152,7 @@ def test_sm90_short_qkv_reduction_keeps_cooperative_decode(tmp_path):
             self.function("main", (activation, projection), (logits,))
 
     source = Decode(dialect="high_level", stage="imported", entry="main",
-                    metadata={"scope": "text-decoder", "mode": "decode-1", "tokens_per_call": 1}).build()
+                    metadata={"scope": "text-decoder", "tokens_per_call": 1}).build()
     compiler = compiler_for_target(NvidiaSm90Target().with_placement(ir.Placement((1,), "x", "b")))
     module = compiler.compile(source).module
     ir.verify_module(module)

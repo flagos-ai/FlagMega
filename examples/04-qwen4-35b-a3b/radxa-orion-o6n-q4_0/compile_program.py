@@ -68,7 +68,7 @@ def main():
     gguf = Path(args.gguf).expanduser()
 
     importer = Qwen4GgufImporter(
-        GGUFCheckpoint(gguf), execution_phase=args.phase, num_tokens=args.tokens,
+        GGUFCheckpoint(gguf), num_tokens=args.tokens,
         num_blocks=args.num_blocks, block_size=args.block_size, all_logits=args.all_logits,
         ple_table_input=args.ple_table_input, fused_hc_norm=args.fused_hc_norm,
     )

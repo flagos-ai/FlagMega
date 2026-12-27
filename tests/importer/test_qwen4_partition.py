@@ -245,10 +245,10 @@ def test_qwen4exp_importer_phases_and_parts(qwen4_gguf):
     verify_module(Qwen4ExpImporter(ckpt, layers=(0,)).import_module())
 
     p0_pf = Qwen4ExpImporter(
-        ckpt, layers=(0,), part="prefix", execution_phase="prefill", num_tokens=8, last_logits=False
+        ckpt, layers=(0,), part="prefix", num_tokens=8, last_logits=False
     ).import_module()
     p1_pf = Qwen4ExpImporter(
-        ckpt, layers=(1,), part="suffix", execution_phase="prefill", num_tokens=8, last_logits=True
+        ckpt, layers=(1,), part="suffix", num_tokens=8, last_logits=True
     ).import_module()
     verify_module(p0_pf)
     verify_module(p1_pf)

@@ -31,7 +31,7 @@ def _dense_decode(tmp_path, dtype):
 
     width = 128
     builder = ir.IRBuilder(dialect="high_level", stage="imported",
-                           metadata={"scope": "text-decoder", "mode": "decode-1", "tokens_per_call": 1})
+                           metadata={"scope": "text-decoder", "tokens_per_call": 1})
     activation_type = ir.tensor_type(dtype, (1, width))
     activation = builder.var("activation", activation_type, id="activation")
     names = ("projection_weight", "gate_weight", "up_weight")
@@ -128,7 +128,7 @@ def test_sm90_fresh_outputs_stay_eager_and_stable_outputs_replay(tmp_path):
 def _reusable_decode(dtype, *, weight_backing):
     width = 1024
     builder = ir.IRBuilder(dialect="high_level", stage="imported",
-                           metadata={"scope": "text-decoder", "mode": "decode-1", "tokens_per_call": 1})
+                           metadata={"scope": "text-decoder", "tokens_per_call": 1})
     activation_type = ir.tensor_type(dtype, (1, width))
     weight_type = ir.tensor_type(dtype, (width, width))
     activation = builder.var("activation", activation_type)

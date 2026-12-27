@@ -195,8 +195,6 @@ def _import_qwen35_moe(source: Checkpoint, layer: int | None, revision: str | No
     if source.config.get("quantization_config", {}).get("quant_method") == "gguf":
         from flagmega.importer.models.qwen3_5.gguf import Qwen35MoeGgufImporter
 
-        if options.get("execution_phase", "decode") != "decode":
-            raise ImporterError("GGUF Qwen3.5 MoE decode currently supports only the decode-1 execution phase.")
         return Qwen35MoeGgufImporter(source, layer=layer, revision=revision, **options).import_module()
     return Qwen35MoeImporter(source, layer=layer, revision=revision, batch=batch, **options).import_module()
 

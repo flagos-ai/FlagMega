@@ -169,7 +169,7 @@ def ascend_triton_implementation_model(capability, *, weighted_route_cores):
         ),
         TritonImplementation("tir.update_paged_attention_kv_cache.decode_local",
                              "update_paged_attention_kv_cache", "decode_local", {"elements_per_program": 256},
-                             {"mode": "decode", "single_owner_ordinary": True}),
+                             {"single_owner_ordinary": True}),
         TritonImplementation("tir.gdn_convolution.local", "gdn_convolution", "persistent", {"tile_channels": 128}),
         TritonImplementation("tir.gdn_convolution.ascend_contiguous", "gdn_convolution", "contiguous",
                              {"tile_channels": 128}),
@@ -177,10 +177,10 @@ def ascend_triton_implementation_model(capability, *, weighted_route_cores):
         # avoiding duplicated state or projection work pays for extra launches.
         TritonImplementation("tir.qsa_indexer.decode_phased", "qsa_indexer", "decode_phased",
                              {"groups_per_tile": 16, "score_tasks": capability.vector_core_num,
-                              "compute_num_warps": 4}, {"mode": "decode", "single_owner_ordinary": True},
+                              "compute_num_warps": 4}, {"single_owner_ordinary": True},
                              facts={"phased_qsa": True, "internal_grid_barriers": 0}),
         TritonImplementation("tir.rms_norm_rope.decode", "rms_norm_rope", "decode",
-                             {"num_warps": 4, "vector_cores": capability.vector_core_num}, {"mode": "decode"},
+                             {"num_warps": 4, "vector_cores": capability.vector_core_num}, {},
                              facts={"whole_head_cta": True, "internal_grid_barriers": 0}),
         TritonImplementation("tir.dsa_paged_attention.gqa_split_kv", "dsa_paged_attention", "gqa_split_kv",
                              {"decode_schedule": "gqa_split_kv", "split_tile": 64, "q_group_max": 8,
@@ -189,7 +189,7 @@ def ascend_triton_implementation_model(capability, *, weighted_route_cores):
                               "ascend_attention_options": {
                                   "enable_ubuf_saving": True, "enable_hivm_auto_cv_balance": True,
                                   "set_workspace_multibuffer": 2, "multibuffer": False, "num_stages": 2,
-                              }}, {"mode": "decode"},
+                              }}, {},
                              facts={"whole_head_cta": True, "phased_whole_head": True,
                                     "internal_grid_barriers": 0}),
         TritonImplementation(

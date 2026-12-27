@@ -42,7 +42,7 @@ class GdnCandidateProvider:
                     impl, semantic_parameters={"task_mapping": recipe.to_data()},
                 ),))
         if effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic():
-            prefill = context.implementations(family, node=node, mode="prefill")
+            prefill = context.implementations(family, node=node, multi_token_task=True)
             if prefill and (work := gdn_prefill_work(node, context.module)):
                 return _propose_sm120_prefill(node, context, family, prefill, work)
         ragged = is_ragged_gdn_type(state)
@@ -53,7 +53,7 @@ class GdnCandidateProvider:
                                   config.num_seqs * ((config.conv_dim + 63) // 64))
         candidates = []
         for impl in context.implementations(family, node=node):
-            if impl.parameters.get("corex_gdn_tiles") or impl.contract.get("mode") == "prefill":
+            if impl.parameters.get("corex_gdn_tiles") or impl.contract.get("multi_token_task"):
                 continue
             if ragged and impl.variant != "persistent":
                 continue

@@ -50,20 +50,18 @@ class Qwen3ModelImporter:
         revision: str | None = None,
         batch: RaggedBatch = DEFAULT_RAGGED_BATCH,
         native_compute_profile: str | None = None,
-        execution_phase: str = "ragged",
-        num_tokens: int = 1,
+        num_tokens: int | None = None,
     ) -> None:
         from flagmega.importer.models.qwen3.importer import Qwen3LayerImporter, _reject_native_profile
 
-        if execution_phase not in ("ragged", "decode-1", "prefill"):
-            raise ImporterError("Qwen3 import supports execution_phase 'ragged', 'decode-1', or 'prefill'.")
-        if type(num_tokens) is not int or (num_tokens < 2 if execution_phase == "prefill" else num_tokens != 1):
-            raise ImporterError("Qwen3 fixed prefill requires at least two tokens. Other phases use num_tokens=1.")
-        if num_tokens > block_size * num_blocks:
-            raise ImporterError("Qwen3 fixed step exceeds the KV cache capacity.")
+        if num_tokens is not None:
+            if type(num_tokens) is not int or num_tokens <= 0:
+                raise ImporterError("Qwen3 fixed num_tokens must be a positive integer.")
+            if num_tokens > block_size * num_blocks:
+                raise ImporterError("Qwen3 fixed step exceeds the KV cache capacity.")
         self.native_compute_profile = _reject_native_profile(native_compute_profile)
-        self.execution_phase = execution_phase
-        self.batch = batch if execution_phase == "ragged" else _FixedTokenBatch(tokens=num_tokens)
+        self.fixed_tokens = num_tokens
+        self.batch = batch if num_tokens is None else _FixedTokenBatch(tokens=num_tokens)
         self.checkpoint = (
             checkpoint_from_path(checkpoint) if isinstance(checkpoint, (str, Path)) else checkpoint
         )
@@ -133,7 +131,7 @@ class Qwen3ModelImporter:
                 },
             },
         )
-        fixed_step = self.execution_phase != "ragged"
+        fixed_step = self.fixed_tokens is not None
         tokens = self.batch.tokens
         hidden_type = tensor_type(DType.BFLOAT16, [tokens, config.hidden_size])
         intermediate_type = tensor_type(DType.BFLOAT16, [tokens, config.intermediate_size])
@@ -407,7 +405,7 @@ class Qwen3ModelImporter:
         return info
 
     def _lm_head_input(self, builder, hidden, output_type, logits_indices):
-        if self.execution_phase == "prefill":
+        if self.fixed_tokens is not None and self.fixed_tokens > 1:
             tokens = self.batch.tokens
             return builder.call(
                 "tensors.slice", [hidden], output_type, id="select_logits_hidden",
@@ -419,7 +417,7 @@ class Qwen3ModelImporter:
 
     def _finish_entry(self, builder, input_ids, positions, logits_indices, entry_state, state, logits, token_type):
         outputs = [logits]
-        if self.execution_phase != "prefill":
+        if self.fixed_tokens is None or self.fixed_tokens == 1:
             outputs.append(builder.call("nn.greedy_sample", [logits], token_type, id="next_token"))
         parameters = (
             [input_ids, entry_state] if positions is None else [input_ids, positions, logits_indices, entry_state]

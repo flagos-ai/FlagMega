@@ -54,7 +54,7 @@ class _ShapeCheckpoint:
 
 def _module(ple_table_input, *, phase='decode', tokens=1):
     checkpoint = _ShapeCheckpoint()
-    importer = Qwen4GgufImporter(checkpoint, execution_phase=phase, num_tokens=tokens, num_blocks=1,
+    importer = Qwen4GgufImporter(checkpoint, num_tokens=tokens, num_blocks=1,
                                  block_size=16, packed_experts=False, ple_table_input=ple_table_input)
     c = importer.config
     hc, e, rank = c.hyper_connections, c.hidden_size, c.hyper_connection_rank

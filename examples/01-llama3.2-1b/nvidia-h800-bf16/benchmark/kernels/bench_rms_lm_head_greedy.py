@@ -59,7 +59,7 @@ def emit_input(path):
 
     ir.emit_module(Bench(
         dialect="high_level", stage="tuple_boxing_lowered", entry="main",
-        metadata={"mode": "decode-1", "auto_distribution": {"placement": PLACEMENT.to_data()}},
+        metadata={"auto_distribution": {"placement": PLACEMENT.to_data()}},
     ).build(), path)
 
 

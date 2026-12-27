@@ -1,6 +1,8 @@
 # flagmega-kernel: quantized_matmul/sm120_nvfp4_gemv platform=nvidia arch=sm120
 {% for call in render_calls if call.family == "quantized_matmul" and call.variant == "sm120_nvfp4_gemv" %}
-from flagmega.codegen.triton.kernels._shared.jit.portable.routed_experts import decode_e2m1
+from flagmega.codegen.triton.kernels._shared.jit.portable.routed_experts import (
+    decode_e2m1 as _decode_e2m1,
+)
 
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
@@ -33,8 +35,8 @@ def {{ call.symbol }}({{ call.signature }}):
                 ({{ call.scale_ptr }}).to(tl.pointer_type(tl.uint8)) + _fm_col[:, None] * {{ call.k // 16 }} + (_fm_k_even // 16)[None, :],
                 _fm_live, other=0,
             ).to(tl.float8e4nv, bitcast=True).to(tl.float32)
-            _fm_w_lo = decode_e2m1(_fm_byte & 15) * _fm_s
-            _fm_w_hi = decode_e2m1((_fm_byte >> 4) & 15) * _fm_s
+            _fm_w_lo = _decode_e2m1(_fm_byte & 15) * _fm_s
+            _fm_w_hi = _decode_e2m1((_fm_byte >> 4) & 15) * _fm_s
             _fm_acc += _fm_x_lo[None, :] * _fm_w_lo + _fm_x_hi[None, :] * _fm_w_hi
         tl.store(
             {{ call.output_ptr }} + _fm_token * {{ call.output_row_stride }} + _fm_col,

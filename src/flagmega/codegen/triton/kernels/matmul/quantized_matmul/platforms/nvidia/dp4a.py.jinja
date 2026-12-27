@@ -1,6 +1,8 @@
 # flagmega-kernel: quantized_matmul/nvidia_dp4a platform=nvidia
 {% for call in render_calls if call.family == "quantized_matmul" and call.variant == "nvidia_dp4a" %}
-from flagmega.codegen.triton.kernels._shared.jit.nvidia.common.iq4_xs_dp4a import iq4_xs_dp4a_rows
+from flagmega.codegen.triton.kernels._shared.jit.nvidia.common.iq4_xs_dp4a import (
+    iq4_xs_dp4a_rows as _iq4_xs_dp4a_rows,
+)
 
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
@@ -9,7 +11,7 @@ def {{ call.symbol }}({{ call.signature }}):
     for _fm_task in tl.range(_fm_base, ({{ call.tokens }}) * {{ call.tiles }}, _fm_stride):
         _fm_token = _fm_task // {{ call.tiles }}
         _fm_col = (_fm_task % {{ call.tiles }}) * {{ call.tile }}
-        iq4_xs_dp4a_rows(
+        _iq4_xs_dp4a_rows(
             {{ call.source_ptr }} + _fm_token * {{ call.source_row_stride }},
             {{ call.weight_ptr }} + _fm_col * {{ call.weight_row_bytes }},
             {{ call.output_ptr }} + _fm_token * {{ call.output_row_stride }} + _fm_col,

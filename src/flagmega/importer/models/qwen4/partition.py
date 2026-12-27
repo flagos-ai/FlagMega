@@ -33,7 +33,6 @@ class Qwen4ExpImporter:
         part: str | None = None,
         numerics: str | DenseDecodeNumerics = "flagmega-bf16",
         num_tokens: int = 1,
-        execution_phase: str | None = None,
         last_logits: bool = False,
         host_embedding: bool = False,
     ) -> None:
@@ -57,9 +56,6 @@ class Qwen4ExpImporter:
                 f"Qwen4Exp num_tokens ({num_tokens}) exceeds context capacity ({context_capacity})."
             )
         self.num_tokens = num_tokens
-        self.execution_phase = execution_phase or ("decode" if num_tokens == 1 else "prefill")
-        if self.execution_phase not in ("decode", "prefill"):
-            raise ImporterError("Qwen4Exp execution_phase must be decode or prefill.")
         if part not in (None, "prefix", "middle", "suffix"):
             raise ImporterError("Qwen4Exp part must be None, 'prefix', 'middle' or 'suffix'.")
         self.part = part
@@ -127,8 +123,6 @@ class Qwen4ExpImporter:
         metadata = {
             "architecture": "Qwen4MoeForCausalLM",
             "model_type": "qwen4_moe",
-            "mode": "decode-1" if self.execution_phase == "decode" else "prefill",
-            "execution_phase": self.execution_phase,
             "tokens_per_call": tokens,
             "scope": "text-decoder",
             "revision": self.revision,

@@ -189,7 +189,7 @@ class EmbeddingCandidateProvider:
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
         from flagmega.codegen.triton.candidates.core import _default_proposal
 
-        implementations = context.implementations("embedding", mode="decode")
+        implementations = context.implementations("embedding")
         candidates = tuple(
             context.configure_implementation(implementation)
             for implementation in implementations
@@ -204,7 +204,7 @@ def tile_implementations():
             "embedding",
             "decode",
             {"elements_per_program": 16},
-            contract={"mode": "decode"},
+            contract={},
             facts={"portable_triton": True},
         ),
     )

@@ -63,7 +63,7 @@ def iluvatar_triton_implementation_model(capability, config):
     prefill = tuple(
         TritonImplementation(
             f"tir.{family}.corex_prefill", family, "bi_v150_prefill", {"num_warps": warps, **params},
-            {"mode": "prefill", "prefill_op": f"nn.{family}"},
+            {"multi_token_task": True, "prefill_op": f"nn.{family}"},
             facts={"required_codegen_backend": "triton", "internal_grid_barriers": 0, "independent_prefill": True},
         )
         for family, warps, params in (
@@ -85,7 +85,7 @@ def iluvatar_triton_implementation_model(capability, config):
         "qsa_indexer",
         "decode_phased",
         {"groups_per_tile": 2, "score_tasks": 64, "compute_num_warps": 4},
-        {"mode": "decode", "single_owner_ordinary": True},
+        {"single_owner_ordinary": True},
         requires=(),
         facts={
             "internal_grid_barriers": 0,
@@ -103,7 +103,7 @@ def iluvatar_triton_implementation_model(capability, config):
             "compute_num_warps": 4,
             "decode_schedule": "corex_decode_phased",
         },
-        {"mode": "decode", "corex_g32_decode": True},
+        {"corex_g32_decode": True},
         requires=(),
         facts={
             "internal_grid_barriers": 0,

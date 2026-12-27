@@ -193,16 +193,13 @@ class GgmlDecoderImporter:
     ``num_tokens``: tokens per call. ``last_logits``: a prefill program computes the logits of one selected row."""
 
     def __init__(self, checkpoint, *, revision=None, layers=None, block_size=256, num_blocks=16, numerics=None,
-                 part=None, execution_phase='decode', num_tokens=1, last_logits=False, host_embedding=False):
+                 part=None, num_tokens=1, last_logits=False, host_embedding=False):
         if part not in (None, 'prefix', 'middle', 'suffix'):
             raise ImporterError("The decoder part must be None, 'prefix', 'middle' or 'suffix'.")
-        if execution_phase not in ('decode', 'prefill'):
-            raise ImporterError('The decoder execution_phase must be decode or prefill; it is not inferred from state.')
-        if last_logits and (execution_phase != 'prefill' or part not in (None, 'suffix')):
-            raise ImporterError('last_logits applies to a prefill module that ends in logits.')
+        if last_logits and part not in (None, 'suffix'):
+            raise ImporterError('last_logits applies to a module that ends in logits.')
         if type(num_tokens) is not int or num_tokens <= 0:
             raise ImporterError('The decoder num_tokens must be a positive integer.')
-        self.execution_phase = execution_phase
         self.part = part
         self.checkpoint = InPlaceGGUFCheckpoint(checkpoint) if isinstance(checkpoint, (str, Path)) else checkpoint
         if self.checkpoint.config.get('quantization_config', {}).get('quant_method') != 'gguf':
@@ -242,8 +239,7 @@ class GgmlDecoderImporter:
         tokens = self.num_tokens
         metadata = {
             'architecture': 'Qwen3_5ForConditionalGeneration', 'model_type': 'qwen3_5',
-            'mode': 'decode-1' if self.execution_phase == 'decode' else 'prefill',
-            'execution_phase': self.execution_phase, 'tokens_per_call': tokens,
+            'tokens_per_call': tokens,
             'scope': 'text-decoder', 'revision': self.revision,
             'model_prefix': self.model_prefix, 'num_hidden_layers': len(self.layers), 'source_num_hidden_layers':
             c.num_hidden_layers, 'imported_layer_indices': self.layers, 'layer_types': tuple(c.layer_types[i]

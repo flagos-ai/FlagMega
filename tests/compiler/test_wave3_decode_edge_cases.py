@@ -12,7 +12,7 @@ from tests.compiler.test_ordinary_decode_regressions import _cli
 
 
 TARGET = ("--target", "nvidia-sm90", "--placement", "x=1/b")
-DECODE = {"scope": "text-decoder", "mode": "decode-1", "tokens_per_call": 1}
+DECODE = {"scope": "text-decoder", "tokens_per_call": 1}
 LOW_PRECISION = (ir.DType.BFLOAT16, ir.DType.FLOAT16)
 
 

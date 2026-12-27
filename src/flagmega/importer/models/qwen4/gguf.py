@@ -44,18 +44,13 @@ class Qwen4GgufImporter:
     """
 
     def __init__(self, checkpoint, *, layer=None, revision=None, block_size=256, num_blocks=16,
-                 fused_shared_expert=True, packed_experts=True, execution_phase="decode", num_tokens=1,
+                 fused_shared_expert=True, packed_experts=True, num_tokens=1,
                  all_logits=False, ple_table_input=False, fused_hc_norm=False):
-        if execution_phase not in ("decode", "prefill"):
-            raise ImporterError("Qwen4 execution_phase must be decode or prefill; it is not inferred from state.")
-        if type(num_tokens) is not int or num_tokens <= 0 or execution_phase == "decode" and num_tokens != 1:
-            raise ImporterError("Token count must be a positive integer; decode requires exactly one token.")
+        if type(num_tokens) is not int or num_tokens <= 0:
+            raise ImporterError("Token count must be a positive integer.")
         if layer is not None:
             raise ImporterError("Qwen4 imports the full model only; HC/PLE depend on the complete stream.")
-        self.execution_phase = execution_phase
         self.num_tokens = num_tokens
-        if all_logits and execution_phase != "prefill":
-            raise ImporterError("all_logits applies to prefill programs.")
         self.all_logits = bool(all_logits)
         # ple_table_input: the 10.7 GiB n-gram table stays in the GGUF file (on NVMe) instead of the rdata
         # pool. The host gathers the call's rows (tokens x heads raw table rows) into the `ple_table_rows`
@@ -224,8 +219,7 @@ class Qwen4GgufImporter:
         rank = c.hyper_connection_rank
         metadata = {
             'architecture': 'Qwen4ForConditionalGeneration', 'model_type': 'qwen4',
-            'mode': 'decode-1' if self.execution_phase == 'decode' else 'prefill',
-            'execution_phase': self.execution_phase, 'tokens_per_call': self.num_tokens, 'all_logits': self.all_logits,
+            'tokens_per_call': self.num_tokens, 'all_logits': self.all_logits,
             'ple_table': 'input' if self.ple_table_input else 'rdata',
             'scope': 'text-decoder', 'revision': self.revision, 'num_hidden_layers': len(self.layers),
             'source_num_hidden_layers': c.num_hidden_layers, 'imported_layer_indices': self.layers,

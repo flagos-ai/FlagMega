@@ -217,9 +217,9 @@ def import_part(spec: ModelSpec, checkpoint, index: int, *, phase: str, tokens: 
     importer = {"ggml_decoder": GgmlDecoderImporter, "qwen4_exp": Qwen4ExpImporter}[spec.importer]
     role = spec.role(index)
     return importer(
-        checkpoint, layers=spec.parts[index], part=role, num_blocks=1, block_size=context, execution_phase=phase,
+        checkpoint, layers=spec.parts[index], part=role, num_blocks=1, block_size=context,
         num_tokens=tokens, numerics=spec.numerics[phase], host_embedding=spec.host_embedding and index == 0,
-        last_logits=phase == "prefill" and role in (None, "suffix"),
+        last_logits=tokens > 1 and role in (None, "suffix"),
     ).import_module()
 
 

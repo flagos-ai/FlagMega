@@ -279,8 +279,7 @@ def import_qwen3_model(
     revision: str | None = None,
     batch: RaggedBatch = DEFAULT_RAGGED_BATCH,
     native_compute_profile: str | None = None,
-    execution_phase: str = "ragged",
-    num_tokens: int = 1,
+    num_tokens: int | None = None,
 ) -> IRModule:
     return Qwen3ModelImporter(
         checkpoint,
@@ -289,7 +288,6 @@ def import_qwen3_model(
         revision=revision,
         batch=batch,
         native_compute_profile=native_compute_profile,
-        execution_phase=execution_phase,
         num_tokens=num_tokens,
     ).import_module()
 

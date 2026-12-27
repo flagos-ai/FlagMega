@@ -191,7 +191,7 @@ def _propose_sm120_prefill(node, context):
 
     family = _PREFILL_FAMILIES.get(node.op)
     if (family is not None and effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic()
-            and (prefill := context.implementations(family, node=node, mode="prefill"))
+            and (prefill := context.implementations(family, node=node, multi_token_task=True))
             and (work := prefill[0].prefill_task_work(node, context.module))):
         params = {}
         if (family in ("update_paged_attention_kv_cache",)
@@ -261,11 +261,13 @@ class AttentionPrimitiveMicroKernelProvider:
             dispatch.outputs,
         )
         _validate_semantic_contract(operation, dispatch.semantic_attrs)
-        implementations = context.implementations(family, mode="decode")
+        implementations = tuple(
+            impl for impl in context.implementations(family) if not impl.contract.get("multi_token_task")
+        )
         if not implementations:
             raise CodegenError(
                 f"Implementation model {context.implementation_model.name!r} has no "
-                f"decode implementation for semantic op {operation!r}."
+                f"implementation for semantic op {operation!r}."
             )
         local = tuple(value for value in implementations if value.contract.get("single_owner_ordinary"))
         if local:
@@ -366,7 +368,7 @@ def portable_attention_implementations() -> tuple[TritonImplementation, ...]:
             "rotary_embedding",
             "decode",
             {"elements_per_program": 128},
-            {"mode": "decode"},
+            {},
             facts=portable,
         ),
         TritonImplementation(
@@ -374,7 +376,7 @@ def portable_attention_implementations() -> tuple[TritonImplementation, ...]:
             "update_paged_attention_kv_cache",
             "decode",
             {"elements_per_program": 128},
-            {"mode": "decode"},
+            {},
             requires=("cooperative_grid", "grid_sync"),
             facts={**portable, "internal_grid_barriers": 1},
         ),
