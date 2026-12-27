@@ -36,10 +36,16 @@ _PROGRAMS: tuple[tuple[int, int, str], ...] = (
     (3, 32, "buckets/prefill32/libflagmega_generated.so"),
     (4, 8, "buckets/prefill8/libflagmega_generated.so"),
 )
+_RDATA_FILE = "assets/rdata.bin"
+_COMPACT_DELTA = "assets/host_tables/rdata.delta"
+_BUNDLED_GGUF = "assets/model/model.gguf"
+OFFICIAL_COMPACT_MANIFEST_SHA256 = (
+    "d01cd5b844c8274a708469edc4204eb31dc8c64d13f8fa6c68ba7c4de0be058b"
+)
 _EXPECTED_FILES = frozenset(
     {
         "artifact.json",
-        "assets/rdata.bin",
+        _RDATA_FILE,
         "assets/arm/ggml-cpu.manifest.in",
         "assets/arm/share.map.in",
         *(rel for _, _, rel in _PROGRAMS),
@@ -64,6 +70,16 @@ def _exact_eq(actual: object, expected: object) -> bool:
     return isinstance(actual, type(expected)) and actual == expected
 
 
+def _resolve_root(root: Path) -> Path:
+    try:
+        root_abs = root.resolve(strict=True)
+    except OSError as exc:
+        raise ArtifactError(f"invalid root path: {exc}") from exc
+    if not root_abs.is_dir():
+        raise ArtifactError("root must be a directory")
+    return root_abs
+
+
 def _resolve_inputs(root: Path, gguf: Path) -> tuple[Path, Path]:
     try:
         root_abs, gguf_abs = root.resolve(strict=True), gguf.resolve(strict=True)
@@ -76,12 +92,38 @@ def _resolve_inputs(root: Path, gguf: Path) -> tuple[Path, Path]:
 
 def _safe_path(root: Path, rel: str) -> Path:
     try:
-        resolved = resolve_artifact_path(root, rel)
+        root_abs = root.resolve(strict=True)
+        resolved = resolve_artifact_path(root_abs, rel)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ArtifactError(f"invalid artifact path: {rel}") from exc
+    if not resolved.exists() and not resolved.is_symlink():
+        raise ArtifactError(f"missing artifact file: {rel}")
+    try:
+        canonical = resolved.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
         raise ArtifactError(f"invalid artifact path: {rel}") from exc
-    if not resolved.is_file():
+    if not canonical.is_relative_to(root_abs):
+        raise ArtifactError(f"artifact path escapes root: {rel}")
+    if not canonical.is_file():
         raise ArtifactError(f"missing artifact file: {rel}")
-    return resolved
+    return canonical
+
+
+def _check_safe_rdata_target(root_abs: Path) -> Path:
+    assets_dir = root_abs / "assets"
+    try:
+        assets_resolved = assets_dir.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ArtifactError(f"invalid artifact path: {_RDATA_FILE}") from exc
+    if not assets_resolved.is_dir() or not assets_resolved.is_relative_to(root_abs):
+        raise ArtifactError(f"artifact path escapes root: {_RDATA_FILE}")
+    raw_target = assets_dir / "rdata.bin"
+    candidate = assets_resolved / "rdata.bin"
+    if raw_target.is_symlink() or candidate.is_symlink():
+        raise ArtifactError(f"invalid artifact path: {_RDATA_FILE}")
+    if not candidate.is_relative_to(root_abs):
+        raise ArtifactError(f"artifact path escapes root: {_RDATA_FILE}")
+    return candidate
 
 
 def _parse_spec(spec: object, label: str) -> tuple[int, str]:
@@ -110,6 +152,21 @@ def _check_file(path: Path, spec: object, label: str) -> None:
         raise ArtifactError(f"integrity mismatch for {label}")
 
 
+def _validate_pin(pin: object) -> str:
+    if not isinstance(pin, str) or len(pin) != 64 or any(c not in _HEX for c in pin):
+        raise ArtifactError("invalid manifest sha256 pin")
+    return pin
+
+
+def _read_manifest_bytes(root_abs: Path) -> tuple[bytes, str]:
+    manifest_path = _safe_path(root_abs, ARM_GGML_MANIFEST)
+    try:
+        raw = manifest_path.read_bytes()
+    except OSError as exc:
+        raise ArtifactError(f"failed reading arm-ggml.json: {exc}") from exc
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
 def _check_manifest(manifest: object) -> dict:
     if not isinstance(manifest, dict):
         raise ArtifactError("manifest must be a JSON object")
@@ -119,27 +176,68 @@ def _check_manifest(manifest: object) -> dict:
     files = manifest.get("files")
     if not isinstance(files, dict) or set(files) != _EXPECTED_FILES:
         raise ArtifactError("manifest files must match the exact 9 required entries")
+    if "compact" in manifest:
+        compact = manifest["compact"]
+        if not isinstance(compact, dict) or set(compact) != {_COMPACT_DELTA}:
+            raise ArtifactError(f"manifest compact must contain only {_COMPACT_DELTA!r}")
+        delta_spec = compact[_COMPACT_DELTA]
+        if not isinstance(delta_spec, dict) or set(delta_spec) != {"nbytes", "sha256"}:
+            raise ArtifactError(f"invalid entry spec for {_COMPACT_DELTA}")
+        _parse_spec(delta_spec, _COMPACT_DELTA)
     return manifest
 
 
-def verify_arm_ggml(root: Path, gguf: Path, pin: str) -> dict:
-    if not isinstance(pin, str) or len(pin) != 64 or any(c not in _HEX for c in pin):
-        raise ArtifactError("invalid manifest sha256 pin")
-    root_abs, gguf_abs = _resolve_inputs(root, gguf)
-    manifest_path = _safe_path(root_abs, ARM_GGML_MANIFEST)
-    try:
-        raw = manifest_path.read_bytes()
-    except OSError as exc:
-        raise ArtifactError(f"failed reading arm-ggml.json: {exc}") from exc
-    if hashlib.sha256(raw).hexdigest() != pin:
+def _parse_pinned_manifest(raw: bytes, digest: str, pin: str) -> dict:
+    _validate_pin(pin)
+    if digest != pin:
         raise ArtifactError("arm-ggml.json sha256 does not match pin")
     try:
-        manifest = _check_manifest(json.loads(raw.decode("utf-8")))
+        return _check_manifest(json.loads(raw.decode("utf-8")))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ArtifactError(f"invalid arm-ggml.json: {exc}") from exc
-    for rel in sorted(_EXPECTED_FILES):
-        _check_file(_safe_path(root_abs, rel), manifest["files"][rel], rel)
+
+
+def verify_arm_ggml(root: Path, gguf: Path | None, pin: str) -> dict:
+    _validate_pin(pin)
+    root_abs = _resolve_root(root)
+    raw, digest = _read_manifest_bytes(root_abs)
+    manifest = _parse_pinned_manifest(raw, digest, pin)
+    if "compact" not in manifest:
+        if gguf is None:
+            raise ArtifactError("root must be a directory and gguf a regular file")
+        _, gguf_abs = _resolve_inputs(root_abs, gguf)
+        for rel in sorted(_EXPECTED_FILES):
+            _check_file(_safe_path(root_abs, rel), manifest["files"][rel], rel)
+        _check_file(gguf_abs, manifest.get("gguf"), "gguf")
+        return manifest
+    gguf_abs = _safe_path(root_abs, _BUNDLED_GGUF)
+    if gguf is not None:
+        try:
+            caller_gguf = gguf.resolve(strict=True)
+        except OSError as exc:
+            raise ArtifactError(f"invalid root or gguf path: {exc}") from exc
+        if not caller_gguf.is_file() or caller_gguf != gguf_abs:
+            raise ArtifactError(f"compact arm-ggml must use {_BUNDLED_GGUF}")
     _check_file(gguf_abs, manifest.get("gguf"), "gguf")
+    for rel in sorted(_EXPECTED_FILES - {_RDATA_FILE}):
+        _check_file(_safe_path(root_abs, rel), manifest["files"][rel], rel)
+    _check_file(
+        _safe_path(root_abs, _COMPACT_DELTA),
+        manifest["compact"][_COMPACT_DELTA],
+        _COMPACT_DELTA,
+    )
+    rdata_spec = manifest["files"][_RDATA_FILE]
+    rdata_bytes, rdata_sha = _parse_spec(rdata_spec, _RDATA_FILE)
+    rdata_target = _check_safe_rdata_target(root_abs)
+    if not rdata_target.exists():
+        from . import compact as compact_mod
+
+        try:
+            compact_mod.restore(root_abs, gguf_abs, rdata_bytes, rdata_sha)
+        except OSError as exc:
+            raise ArtifactError(f"failed restoring {_RDATA_FILE}: {exc}") from exc
+        _check_safe_rdata_target(root_abs)
+    _check_file(_safe_path(root_abs, _RDATA_FILE), rdata_spec, _RDATA_FILE)
     return manifest
 
 
@@ -161,13 +259,24 @@ class VerifiedArmGgml:
 
 def verify_configured_arm_ggml(root: Path) -> VerifiedArmGgml:
     """Verify the pinned provider files and the native serve descriptor they accompany."""
-    gguf = require_arm_file("FLAGMEGA_ARM_GGUF")
-    pin = os.environ.get("FLAGMEGA_ARM_MANIFEST_SHA256", "").strip()
-    if not pin:
+    env_pin = os.environ.get("FLAGMEGA_ARM_MANIFEST_SHA256", "").strip()
+    if env_pin:
+        _validate_pin(env_pin)
+    root_abs = _resolve_root(root)
+    raw, digest = _read_manifest_bytes(root_abs)
+    if env_pin:
+        pin = env_pin
+    else:
+        if digest != OFFICIAL_COMPACT_MANIFEST_SHA256:
+            raise ArtifactError("FLAGMEGA_ARM_MANIFEST_SHA256 must be set to the trusted ARM bundle digest.")
+        pin = OFFICIAL_COMPACT_MANIFEST_SHA256
+    manifest = _parse_pinned_manifest(raw, digest, pin)
+    is_compact = "compact" in manifest
+    if not env_pin and not is_compact:
         raise ArtifactError("FLAGMEGA_ARM_MANIFEST_SHA256 must be set to the trusted ARM bundle digest.")
-    root = root.resolve()
-    provider = verify_arm_ggml(root, gguf, pin)
-    descriptor = read_artifact_manifest(root)
+    gguf = _safe_path(root_abs, _BUNDLED_GGUF) if is_compact else require_arm_file("FLAGMEGA_ARM_GGUF")
+    provider = verify_arm_ggml(root_abs, gguf, pin)
+    descriptor = read_artifact_manifest(root_abs)
     if (descriptor.get("schema"), descriptor.get("target"), descriptor.get("codegen_backend")) != (
         SERVE_ARTIFACT_SCHEMA, provider["target"], "cpp",
     ):
@@ -178,8 +287,8 @@ def verify_configured_arm_ggml(root: Path) -> VerifiedArmGgml:
         for name, spec in files.items()
     ):
         raise ArtifactError("C++ serve artifact files disagree with the pinned ARM ggml manifest.")
-    native, module, _ = verify_serve_artifact(root, verify_payloads=False)
-    _render_templates(root, gguf, root, provider)
+    native, module, _ = verify_serve_artifact(root_abs, verify_payloads=False)
+    _render_templates(root_abs, gguf, root_abs, provider)
     return VerifiedArmGgml(gguf, pin, provider, native, module)
 
 
@@ -208,6 +317,8 @@ def _validate_state_directory(state: Path) -> None:
 def render_arm_ggml(root: Path, gguf: Path, state: Path, manifest: dict) -> None:
     _check_manifest(manifest)
     root_abs, gguf_abs = _resolve_inputs(root, gguf)
+    if "compact" in manifest and gguf_abs != _safe_path(root_abs, _BUNDLED_GGUF):
+        raise ArtifactError(f"compact arm-ggml must use {_BUNDLED_GGUF}")
     _validate_state_directory(state)
     state_abs = state.resolve()
     rendered = _render_templates(root_abs, gguf_abs, state_abs, manifest)

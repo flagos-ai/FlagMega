@@ -389,6 +389,10 @@ class ModelStore:
                 bundled_tok = downloaded.tokenizer_dir
         tok_dir = _find_local_tokenizer(artifact_dir, checkpoint or bundled_tok)
         details = _extract_manifest_details(downloaded.manifest)
+        if downloaded.arm_pin:
+            from flagmega.serving.arm_ggml import ARM_GGML_BACKEND
+
+            details.update(backend=ARM_GGML_BACKEND, digest=f"sha256:{downloaded.arm_pin}")
         quant = downloaded.variant.quantization or details["quantization"]
         hw = (downloaded.variant.hardware[0] if downloaded.variant.hardware else "") or profile.hardware
         record = InstalledModel(

@@ -131,6 +131,7 @@ class DownloadedArtifact:
     variant: ArtifactVariant
     source_ref: ParsedModelRef
     manifest: Mapping[str, Any]
+    arm_pin: str | None = None
 
 
 def _default_hub() -> str:
@@ -898,6 +899,40 @@ def _resolve_remote_tokenizer(
     return None
 
 
+def _verify_arm_variant(chosen: ArtifactVariant, profile: HardwareProfile, root: Path) -> str | None:
+    from flagmega.serving.arm_ggml import ARM_GGML_BACKEND, ARM_GGML_HARDWARE, has_arm_ggml, verify_configured_arm_ggml
+
+    is_arm = chosen.backend == ARM_GGML_BACKEND
+    if is_arm != bool(has_arm_ggml(root)):
+        raise ArtifactError("ARM GGML backend selection does not match artifact payload.")
+    if not is_arm:
+        return None
+    if not isinstance(profile.hardware, str) or profile.hardware != ARM_GGML_HARDWARE or profile.device != "cpu":
+        raise ArtifactError("ARM GGML variant requires ARM GGML hardware on CPU.")
+    if root.is_symlink() or any(p.is_symlink() for p in root.rglob("*")):
+        raise ArtifactError("ARM GGML artifact root must not contain symlinks.")
+    try:
+        bundle = verify_configured_arm_ggml(root)
+    except ArtifactError:
+        raise
+    except Exception as exc:
+        raise ArtifactError(f"Invalid ARM GGML bundle: {exc}") from exc
+    provider = getattr(bundle, "provider", None)
+    if not isinstance(provider, dict) or not all(
+        isinstance(provider.get(k), str) for k in ("target", "hardware", "quantization")
+    ):
+        raise ArtifactError("ARM GGML bundle provider must define string target, hardware, and quantization.")
+    expected = (provider["target"], (provider["hardware"],), provider["quantization"])
+    if (
+        not isinstance(chosen.target, str)
+        or not isinstance(chosen.quantization, str)
+        or not isinstance(chosen.hardware, tuple)
+        or (chosen.target, chosen.hardware, chosen.quantization) != expected
+    ):
+        raise ArtifactError("Chosen ARM GGML variant does not match verified bundle provider.")
+    return bundle.pin
+
+
 def download_hub_artifact(
     ref: ParsedModelRef,
     profile: HardwareProfile,
@@ -966,6 +1001,7 @@ def download_hub_artifact(
     )
     if progress is not None:
         progress("verifying artifact", None, None, None)
+    arm_pin = _verify_arm_variant(chosen, profile, artifact_dest)
     manifest = verify_artifact_directory(
         artifact_dest, expected_profile=profile, strict_full_verify=strict_full_verify,
     )
@@ -974,7 +1010,7 @@ def download_hub_artifact(
         record_download(ref.repo_id, revision=index_revision)
     if progress is not None:
         progress("success", None, None, None)
-    return DownloadedArtifact(artifact_dest, tok_dir, chosen, ref, manifest)
+    return DownloadedArtifact(artifact_dest, tok_dir, chosen, ref, manifest, arm_pin=arm_pin)
 
 
 __all__ = [

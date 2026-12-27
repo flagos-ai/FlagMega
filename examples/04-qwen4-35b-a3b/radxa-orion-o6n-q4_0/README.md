@@ -209,9 +209,19 @@ measurement at the supported capacity.
 
 This experimental setup serves Qwen4-35B-A3B on ARMv9 CIX P1 CPUs using an external `llama.cpp` server (`d3178706c44cca43ac5f4c37b60715f9aa254938`), an external GGML provider (`libggml-flagos.so` from `ggml-flagos-aarch64` `ed34d338dd37c5b82deb2cd56dd40ae1dc8c8310`), and `libflagmega_rt.so`.
 
+The compact `armv9-cix-p1-q4-0` branch (~32.75 GB) bundles `assets/model/model.gguf` (the original Apache-2.0 `Qwen4-35B-A3B-Q4_0.gguf` from `bartowski/Qwen4-35B-A3B-GGUF` at revision `beca70cfdea28322e3ed11e224848936fb0ccfc6`) and `assets/host_tables/rdata.delta`. On first run in a writable local directory, an updated FlagMega runtime automatically and losslessly generates `assets/rdata.bin` (20.13 GB). Reserve more than 54 GB of free local disk space.
+
+Older FlagMega runtime versions do not support the compact package and must use the legacy pinned revision instructions below.
+
 ### 1. Download Artifacts
 
 The `armv9-cix-p1-q4-0` branch provides one decode program and four prefill programs for 8, 32, 128 and 512 tokens. They share packed weights. The provider reads PLE rows from the original GGUF.
+
+With an updated FlagMega version, you do not need to download the GGUF separately or pre-download the repository manually: `python -m flagmega serve FlagRelease/Qwen4-35B-A3B-FlagMega` fetches the compact `armv9-cix-p1-q4-0` package into a writable local cache and generates `assets/rdata.bin` on first launch.
+
+#### Legacy Pinned Revision (Older Runtimes)
+
+If you are using an older FlagMega runtime that does not support the compact package, download the legacy pinned revision and the external GGUF manually:
 
 ```bash
 IMAGE="$PWD/cix-p1-image"
@@ -226,18 +236,14 @@ hf download bartowski/Qwen4-35B-A3B-GGUF Qwen4-35B-A3B-Q4_0.gguf \
 
 ### 2. Configure and Launch
 
-Ensure `IMAGE`, `B` (directory containing `llama-server`), `PROVIDER` (`libggml-flagos.so`), `RT_LIB` (`libflagmega_rt.so`), and `GGUF` (`Qwen4-35B-A3B-Q4_0.gguf`) all use absolute paths, then export the variables and start serving pinned to cores `0,1,6-11`.
+Ensure `B` (directory containing `llama-server`), `PROVIDER` (`libggml-flagos.so`), and `RT_LIB` (`libflagmega_rt.so`) use absolute paths. With an updated FlagMega version serving the compact `armv9-cix-p1-q4-0` branch directly from `FlagRelease/Qwen4-35B-A3B-FlagMega`, only these three local runtime variables are required; the official package manifest pin is built into FlagMega and the GGUF is bundled (`FLAGMEGA_ARM_MANIFEST_SHA256` and `FLAGMEGA_ARM_GGUF` do not need to be set). Ensure the local cache/target directory is writable with more than 54 GB of free disk space, then start serving pinned to cores `0,1,6-11`:
 
 ```bash
 export FLAGMEGA_ARM_SERVER="$B/llama-server"
 export GGML_BACKEND_PATH="$PROVIDER"
 export FLAGMEGA_RT_LIBRARY="$RT_LIB"
-export FLAGMEGA_ARM_GGUF="$GGUF"
-export FLAGMEGA_ARM_MANIFEST_SHA256=16693fcf81993ac6edc62c3b20ee50ab575f44092a6b1aa5e73fee39d2a9f0a2
 
-python -m flagmega artifact verify "$IMAGE" --json
-
-taskset -c 0,1,6-11 python -m flagmega serve "$IMAGE" \
+taskset -c 0,1,6-11 python -m flagmega serve FlagRelease/Qwen4-35B-A3B-FlagMega \
   --name armv9-cix-p1-q4-0 \
   --hardware armv9-cix-p1 \
   --device cpu \
@@ -256,6 +262,27 @@ curl http://127.0.0.1:11434/api/generate \
   -d '{"model":"armv9-cix-p1-q4-0","prompt":"Hello","stream":false}'
 ```
 
+#### Legacy Pinned Revision (Older Runtimes)
+
+For older runtimes using the legacy pinned revision (`f71d9994f3ab12e3763d71a8a1b97f36aea2d8b3`), ensure `IMAGE`, `B`, `PROVIDER`, `RT_LIB`, and `GGUF` (`Qwen4-35B-A3B-Q4_0.gguf`) all use absolute paths, keep the manifest SHA-256 pinned, verify the artifact, and launch against `$IMAGE`:
+
+```bash
+export FLAGMEGA_ARM_SERVER="$B/llama-server"
+export GGML_BACKEND_PATH="$PROVIDER"
+export FLAGMEGA_RT_LIBRARY="$RT_LIB"
+export FLAGMEGA_ARM_GGUF="$GGUF"
+export FLAGMEGA_ARM_MANIFEST_SHA256=16693fcf81993ac6edc62c3b20ee50ab575f44092a6b1aa5e73fee39d2a9f0a2
+
+python -m flagmega artifact verify "$IMAGE" --json
+
+taskset -c 0,1,6-11 python -m flagmega serve "$IMAGE" \
+  --name armv9-cix-p1-q4-0 \
+  --hardware armv9-cix-p1 \
+  --device cpu \
+  --preload \
+  -c 2048
+```
+
 ### Limitations
 
-Use trusted binaries and keep the manifest digest pinned. FlagMega checks the original GGUF, the shared image and the program files before starting the provider. Serving by repository ID alone is still unsupported. Numerical parity across backends remains under evaluation.
+Use trusted binaries and keep manifest verification intact (updated FlagMega pins the official package digest in code; legacy pinned setups must set `FLAGMEGA_ARM_MANIFEST_SHA256`). FlagMega checks the GGUF, the shared image/delta assets, and the program files before starting the provider. First-run lossless generation of `assets/rdata.bin` (20.13 GB) requires a writable local directory and more than 54 GB of free disk space. Older runtimes do not support the compact package and require the legacy pinned revision workflow above. Numerical parity across backends remains under evaluation.
