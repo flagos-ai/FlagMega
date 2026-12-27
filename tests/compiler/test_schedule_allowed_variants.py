@@ -13,7 +13,12 @@ import torch
 
 from flagmega.compiler import Compiler
 from flagmega.contracts.schedule_solver import ScheduleProblem
-from flagmega.contracts.schedule_tuning import TUNING_FILE_ENV, lookup_schedule_rule
+from flagmega.contracts.schedule_tuning import (
+    TUNING_FILE_ENV,
+    ScheduleTuningRule,
+    ScheduleTuningTable,
+    lookup_schedule_rule,
+)
 from flagmega.evaluator.backends.torch_backend import TorchEvaluator
 from flagmega.ir import DType, F, Module, Placement, tensor_type, verify_module
 from flagmega.options import CompileOptions
@@ -253,3 +258,151 @@ def test_layer_norm_multi_cta_tiling_on_sm120(tmp_path):
     compiled, _ = _compile_artifact(mod, "nvidia-sm120", tmp_path / "ln_sm120")
     progs = compiled.metadata["kernel_program_partition"]
     assert any(p["grid"][0] == 64 for p in progs)
+
+
+def test_toml_extends_and_policy_thresholds(tmp_path):
+    from flagmega.targets.core.hardware_model import load_hardware_model
+
+    sm120 = load_hardware_model("nvidia-sm120")
+    assert sm120.policy_thresholds.multi_cta_min_bytes == 32_768
+    assert sm120.policy_thresholds.repack_avoid_min_bytes == 1024
+    assert sm120.policy_thresholds.default_tensor_tile == 1024
+
+    base = tmp_path / "base.toml"
+    base.write_text(
+        "[policy_thresholds]\n"
+        "multi_cta_min_bytes = 65536\n"
+        "default_tensor_tile = 512\n"
+        "[[schedule_rules]]\n"
+        'op_kind = "elementwise"\n'
+        'variant = "local"\n'
+        "tile_m = 1\ntile_n = 512\ntile_k = 1\nnum_warps = 2\n",
+        encoding="utf-8",
+    )
+    child = tmp_path / "child.toml"
+    child.write_text(
+        'extends = "base.toml"\n'
+        'target_name = "test-gpu"\n'
+        'vendor = "test"\n'
+        'arch = "v1"\n'
+        'execution_model = "simt"\n'
+        'default_backend = "triton"\n'
+        'supported_backends = ["triton"]\n'
+        "[compute]\n"
+        'name = "sm"\n'
+        "count = 16\n"
+        "warp_or_lane_width = 32\n"
+        "max_threads_per_block = 1024\n"
+        "max_blocks_per_unit = 16\n"
+        "[[memory]]\n"
+        'name = "hbm"\n'
+        "capacity_bytes = 1073741824\n"
+        "bandwidth_gbps = 500.0\n"
+        "alignment_bytes = 16\n"
+        "[policy_thresholds]\n"
+        "multi_cta_min_bytes = 16384\n"
+        "[[schedule_rules]]\n"
+        'op_kind = "elementwise"\n'
+        'variant = "local"\n'
+        "nbytes_range = [16384, 1048576]\n"
+        "tile_m = 1\ntile_n = 1024\ntile_k = 1\nnum_warps = 4\n",
+        encoding="utf-8",
+    )
+    loaded = load_hardware_model(child)
+    assert loaded.policy_thresholds.multi_cta_min_bytes == 16_384
+    assert loaded.policy_thresholds.default_tensor_tile == 512
+    assert len(loaded.schedule_rules) == 2
+    hit_big = lookup_schedule_rule(
+        loaded, ScheduleProblem("elementwise", m=1, n=1, nbytes=32_768), variant="local",
+    )
+    hit_small = lookup_schedule_rule(
+        loaded, ScheduleProblem("elementwise", m=1, n=1, nbytes=4096), variant="local",
+    )
+    assert hit_big is not None and hit_big.candidate.tile_n == 1024
+    assert hit_small is not None and hit_small.candidate.tile_n == 512
+
+    cyc = tmp_path / "cycle.toml"
+    cyc.write_text('extends = "cycle.toml"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="Cyclic TOML extends"):
+        load_hardware_model(cyc)
+
+
+def test_nbytes_and_elements_range_matching():
+    table = ScheduleTuningTable(rules=(
+        ScheduleTuningRule.from_data({
+            "op_kind": "elementwise", "variant": "local",
+            "nbytes_range": [32768, 1048576], "elements_range": [16384, 524288],
+            "tile_m": 1, "tile_n": 1024, "tile_k": 1, "num_warps": 4,
+        }),
+    ))
+    assert table.lookup_rules(
+        "t", ScheduleProblem("elementwise", m=1, n=1, nbytes=65536, elements=32768), variant="local",
+    )
+    assert not table.lookup_rules(
+        "t", ScheduleProblem("elementwise", m=1, n=1, nbytes=4096, elements=32768), variant="local",
+    )
+    assert not table.lookup_rules(
+        "t", ScheduleProblem("elementwise", m=1, n=1, nbytes=65536, elements=1024), variant="local",
+    )
+
+
+def test_extra_params_whitelist_and_dead_rule_detection():
+    from flagmega.contracts.schedule_tuning import find_shadowed_rules, validate_rule_extra_params
+
+    ok_rule = ScheduleTuningRule.from_data({
+        "op_kind": "matmul", "variant": "sm120_nvfp4_mma_w4a4",
+        "tile_m": 128, "tile_n": 128, "tile_k": 128, "num_warps": 4,
+        "extra_params": {"quant_rows_per_cta": 8, "quant_groups_per_tile": 32, "quant_num_warps": 4},
+    })
+    assert validate_rule_extra_params(ok_rule) == ()
+
+    bad_key = ScheduleTuningRule.from_data({
+        "op_kind": "matmul", "variant": "local",
+        "tile_m": 1, "tile_n": 64, "tile_k": 32,
+        "extra_params": {"typo_param": 1},
+    })
+    assert any("unknown extra_params key 'typo_param'" in err for err in validate_rule_extra_params(bad_key))
+
+    bad_type = ScheduleTuningRule.from_data({
+        "op_kind": "matmul", "variant": "local",
+        "tile_m": 1, "tile_n": 64, "tile_k": 32,
+        "extra_params": {"quant_rows_per_cta": True},
+    })
+    assert any("expected int, got bool" in err for err in validate_rule_extra_params(bad_type))
+
+    broad = ScheduleTuningRule.from_data({
+        "op_kind": "matmul", "variant": "v", "m_range": [1, 1024],
+        "tile_m": 16, "tile_n": 64, "tile_k": 32,
+    })
+    shadowed = ScheduleTuningRule.from_data({
+        "op_kind": "matmul", "variant": "v", "m_range": [16, 64],
+        "tile_m": 32, "tile_n": 64, "tile_k": 32,
+    })
+    narrower_higher_spec = ScheduleTuningRule.from_data({
+        "op_kind": "matmul", "variant": "v", "m_range": [16, 64], "k_range": [128, 128],
+        "tile_m": 32, "tile_n": 64, "tile_k": 32,
+    })
+    assert find_shadowed_rules((broad, shadowed)) == ((1, 0),)
+    assert find_shadowed_rules((broad, narrower_higher_spec)) == ()
+
+
+def test_sm120_contiguous_m1_threshold_comes_from_toml():
+    from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection import contiguous_dense_parameters
+    from flagmega.targets.core.hardware_model import load_hardware_model
+
+    hw = load_hardware_model("nvidia-sm120")
+
+    def _check(n_val: int):
+        class Proj(Module):
+            def forward(self):
+                x = self.input("x", tensor_type("bfloat16", (1, 256)))
+                w = self.input("w", tensor_type("bfloat16", (n_val, 256)))
+                y = F.math.matmul(x, w, transpose_b=True, reduction_order="relaxed", name="mm")
+                self.function("main", (x, w), (y,))
+
+        mod = Proj(dialect="high_level", stage="imported", entry="main", metadata={"execution_mesh": 1}).build()
+        return contiguous_dense_parameters(mod.node_map["mm"], mod, hardware=hw)
+
+    assert _check(128) is None
+    wide = _check(256)
+    assert wide is not None and wide["tile_m"] == 16 and wide["tile_n"] == 64

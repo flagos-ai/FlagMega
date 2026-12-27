@@ -1,4 +1,5 @@
 # Board reference profile. Throughput entries are theoretical device peaks.
+extends = "../base_gpu.toml"
 target_name = "nvidia-sm120"
 vendor = "nvidia"
 arch = "sm120"
@@ -111,6 +112,7 @@ tile_k = 128
 num_warps = 4
 num_stages = 3
 layout_hint = "swizzled_mma"
+extra_params = { quant_rows_per_cta = 8, quant_groups_per_tile = 32, quant_num_warps = 4 }
 rationale = "SM120 2-step W4A4 block-16 NVFP4 Tensor Core GEMM (128x128x128, 4 warps, 3 stages, 240+ TFLOPS, 0 spill)"
 
 [[schedule_rules]]
@@ -174,6 +176,19 @@ tile_k = 256
 num_warps = 4
 maxnreg = 64
 rationale = "Wide Q6_K DP4A decode uses 8-row tiles and 4 warps at 64 regs to avoid call-frame spills"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_contiguous"
+dtype = "bfloat16"
+m_range = [1, 1]
+n_range = [256, 1048576]
+tile_m = 16
+tile_n = 64
+tile_k = 32
+num_warps = 4
+layout_hint = "swizzled_mma"
+rationale = "SM120 contiguous BF16 MMA projection for single-row wide matmuls (M=1, N>=256)"
 
 [[schedule_rules]]
 op_kind = "matmul"

@@ -56,10 +56,12 @@ class ScheduleProblem:
     head_dim: int | None = None
     fused_ops: int = 1
     intermediate_bytes: int = 0
+    nbytes: int | None = None
+    elements: int | None = None
 
     def __post_init__(self):
         sizes = (self.m, self.n, self.k, self.heads, self.alignment, self.fused_ops)
-        sizes += tuple(value for value in (self.tokens, self.head_dim) if value is not None)
+        sizes += tuple(value for value in (self.tokens, self.head_dim, self.nbytes, self.elements) if value is not None)
         if any(type(size) is not int or size < 1 for size in sizes):
             raise ValueError("Schedule extents, alignment and operation counts must be positive integers.")
         if self.alignment & (self.alignment - 1) or self.intermediate_bytes < 0:
@@ -73,6 +75,19 @@ class ScheduleProblem:
         if self.op_kind in _ATTENTION_OPS:
             return rows * self.heads, self.n, self.head_dim or self.k
         return rows, self.n, self.k
+
+    @property
+    def effective_elements(self) -> int:
+        if self.elements is not None:
+            return self.elements
+        m, n, _ = self.dimensions
+        return m * n
+
+    @property
+    def effective_nbytes(self) -> int:
+        if self.nbytes is not None:
+            return self.nbytes
+        return self.effective_elements * self.dtype.itemsize
 
     @property
     def is_reduction(self) -> bool:

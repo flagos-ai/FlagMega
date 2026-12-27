@@ -87,10 +87,10 @@ flagmega artifact verify "$WORK_DIR/artifact"
 Tile 与启动调度（`ScheduleSolver` / `TritonScheduler`）按三层确定性优先级求解，并对跨层重复形状做 O(1) 缓存复用：
 
 1. **外部覆写表**（`FLAGMEGA_SCHEDULE_TUNING_FILE`，`flagmega.schedule-tuning/v1` TOML/JSON），便于实验级覆写而无需改编译器源码。
-2. **内置目标规则**（`src/flagmega/targets/<vendor>/<arch>.toml` 中的 `[[schedule_rules]]` 与 `[calibration]`），统一驱动 **kernel `variant` + tile/warp/stage/maxnreg 联合分发**：算子 family provider 仅按硬件 capability、量化编码与对齐约束筛出合法变体集合 `allowed_variants` 并交给 `lookup_schedule_rule`，由 TOML 规则同时决定命中的实现变体（如 `nvidia_dp4a`、`sm120_nvfp4_mma`、`sm120_nvfp4_gemv`、`sm120_flash`、`local` 等）与启动几何参数。可用 `flagmega query schedule --m ... --n ... --k ... --allowed-variants ...` 直接查询某形状的解析结果。
+2. **内置目标规则**（`src/flagmega/targets/<vendor>/<arch>.toml` 中的 `[[schedule_rules]]`、`[calibration]` 与 `[policy_thresholds]`，支持 `extends = "../base_gpu.toml"` 继承以及可选 `nbytes_range`/`elements_range` 匹配），统一驱动 **kernel `variant` + tile/warp/stage/maxnreg 联合分发**：算子 family provider 仅按硬件 capability、量化编码与对齐约束筛出合法变体集合 `allowed_variants` 并交给 `lookup_schedule_rule`，由 TOML 规则同时决定命中的实现变体（如 `nvidia_dp4a`、`sm120_nvfp4_mma`、`sm120_nvfp4_gemv`、`sm120_flash`、`local` 等）与启动几何参数。可用 `flagmega query schedule --m ... --n ... --k ... --allowed-variants ...` 直接查询某形状的解析结果。
 3. **硬件无关 Python 启发式剪枝**（`contracts/schedule_heuristics.py`），仅在启发式候选均不满足资源约束时才回退至穷举搜索。
 
-每条声明式规则都会依据目标 `HardwareModel` 做资源合法性校验（量化分组对齐、`max_threads_per_block`、`max_warps_per_block`、`max_blocks_per_unit`、寄存器与片上内存），并同时受 `flagmega lint`（`arch/schedule-config-purity`）与 `flagmega opt tuning validate` 门禁保护。
+每条声明式规则都会依据目标 `HardwareModel` 做资源合法性校验（量化分组对齐、`max_threads_per_block`、`max_warps_per_block`、`max_blocks_per_unit`、寄存器与片上内存），同时校验死规则遮蔽（dead rule shadowing）与 `extra_params` 字段白名单，并受 `flagmega lint`（`arch/schedule-config-purity`）与 `flagmega opt tuning validate` 门禁保护。
 
 <a id="analytical-region-fusion-and-declarative-fusion-policies"></a>
 ### 解析区域融合与声明式融合策略

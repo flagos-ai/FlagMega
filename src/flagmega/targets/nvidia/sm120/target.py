@@ -179,33 +179,10 @@ class NvidiaSm120Target(ConfiguredTarget):
         return module
 
     def prefer_scalar_vectorization(self, node, module):
-        from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
-        from flagmega.ir.ops.core import tensor_nbytes
-        from flagmega.ir.types.distributed_inference import tensor_of
-
+        if super().prefer_scalar_vectorization(node, module):
+            return True
         if self.codegen_backend not in (None, "triton"):
             return False
-        if node.op in ELEMENTWISE_OP_NAMES:
-            nbytes = tensor_nbytes(tensor_of(node.type))
-            if nbytes is not None and nbytes >= 32_768:
-                # Triton elementwise kernels emit wide coalesced vector loads directly on
-                # large multi-CTA scalar tensors; VectorType packing adds repack copies.
-                return True
-            if nbytes is not None and nbytes >= 1024:
-                boundary_ops = ELEMENTWISE_OP_NAMES | {
-                    "builtin.var", "builtin.weight", "builtin.constant",
-                    "builtin.scalar_const", "builtin.tensor_const",
-                }
-                inputs_scalar = any(
-                    module.node_map[inp].op not in boundary_ops
-                    for inp in node.inputs
-                    if inp in module.node_map
-                )
-                if inputs_scalar or any(
-                    consumer.op not in boundary_ops and node.id in consumer.inputs
-                    for consumer in module.nodes
-                ):
-                    return True
         catalog = self.implementation_catalog()
         return (
             node.op == "math.matmul"

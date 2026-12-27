@@ -183,6 +183,43 @@ class ConfiguredTarget(BaseTargetPlugin):
     def prepare_pre_vectorize(self, module):
         return module
 
+    def prefer_scalar_vectorization(self, node, module) -> bool:
+        """Honor target TOML [policy_thresholds] for scalar elementwise lowering."""
+        from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
+        from flagmega.ir.ops.core import tensor_nbytes
+        from flagmega.ir.types.distributed_inference import tensor_of
+
+        if getattr(self, "codegen_backend", None) not in (None, "triton"):
+            return False
+        if node.op not in ELEMENTWISE_OP_NAMES:
+            return False
+        hardware = getattr(self, "hardware", None)
+        thresholds = getattr(hardware, "policy_thresholds", None)
+        if thresholds is None:
+            return False
+        nbytes = tensor_nbytes(tensor_of(node.type))
+        if nbytes is None:
+            return False
+        if thresholds.scalar_vectorize_min_bytes is not None and nbytes >= thresholds.scalar_vectorize_min_bytes:
+            return True
+        if thresholds.repack_avoid_min_bytes is not None and nbytes >= thresholds.repack_avoid_min_bytes:
+            boundary_ops = ELEMENTWISE_OP_NAMES | {
+                "builtin.var", "builtin.weight", "builtin.constant",
+                "builtin.scalar_const", "builtin.tensor_const",
+            }
+            if any(
+                module.node_map[inp].op not in boundary_ops
+                for inp in node.inputs
+                if inp in module.node_map
+            ):
+                return True
+            if any(
+                consumer.op not in boundary_ops and node.id in consumer.inputs
+                for consumer in module.nodes
+            ):
+                return True
+        return False
+
     def prepare_constant_cse(self, module):
         return module
 

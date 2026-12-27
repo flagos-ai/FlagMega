@@ -68,7 +68,7 @@ class ReductionCandidateProvider:
             if uses_fixed_tensor_tiles(node, context):
                 out_tensor = tensor_of(node.type)
                 if getattr(out_tensor.dtype, "lane_count", 1) == 1 and all(dim.is_fixed for dim in out_tensor.shape):
-                    row_tile = fixed_row_tile(prod(dim.fixed_value for dim in out_tensor.shape))
+                    row_tile = fixed_row_tile(prod(dim.fixed_value for dim in out_tensor.shape), context)
                     if row_tile is not None:
                         semantic = {"fixed_row_tile": row_tile}
         candidates = tuple(

@@ -19,6 +19,77 @@ if TYPE_CHECKING:
 SCHEDULE_TUNING_SCHEMA = "flagmega.schedule-tuning/v1"
 TUNING_FILE_ENV = "FLAGMEGA_SCHEDULE_TUNING_FILE"
 
+# Whitelist of recognized extra_params keys and their allowed Python scalar types.
+EXTRA_PARAM_SCHEMA: Mapping[str, tuple[type, ...]] = {
+    "dp4a_schedule": (str,),
+    "simt_k128_order": (bool,),
+    "exact_div": (bool,),
+    "packed_bytes_per_thread": (int,),
+    "planar_q4_loop_stages": (int,),
+    "dsm_budget_bytes": (int,),
+    "quant_rows_per_cta": (int,),
+    "quant_groups_per_tile": (int,),
+    "quant_num_warps": (int,),
+}
+
+
+def _matches_expected_type(value: Any, allowed: tuple[type, ...]) -> bool:
+    if isinstance(value, bool):
+        return bool in allowed
+    return any(isinstance(value, cls) and cls is not bool for cls in allowed)
+
+
+def validate_rule_extra_params(rule: ScheduleTuningRule) -> tuple[str, ...]:
+    """Check that every extra_params key is whitelisted with the expected scalar type."""
+    errors: list[str] = []
+    for key, value in rule.extra_params:
+        allowed = EXTRA_PARAM_SCHEMA.get(key)
+        if allowed is None:
+            errors.append(
+                f"unknown extra_params key {key!r} (allowed: {', '.join(sorted(EXTRA_PARAM_SCHEMA))})"
+            )
+        elif not _matches_expected_type(value, allowed):
+            expected = "/".join(cls.__name__ for cls in allowed)
+            errors.append(f"extra_params[{key!r}] expected {expected}, got {type(value).__name__}")
+    return tuple(errors)
+
+
+def _range_covers(outer: tuple[int, int] | None, inner: tuple[int, int] | None) -> bool:
+    if outer is None:
+        return True
+    if inner is None:
+        return False
+    return outer[0] <= inner[0] and inner[1] <= outer[1]
+
+
+def _rule_shadows(earlier: ScheduleTuningRule, later: ScheduleTuningRule) -> bool:
+    """Return True if ``earlier`` completely dominates ``later`` for every lookup."""
+    if earlier.variant != later.variant:
+        return False
+    if earlier.specificity() < later.specificity():
+        return False
+    for field in ("target", "op_kind", "dtype", "weight_encoding", "activation_encoding", "fusion_role"):
+        e_val = getattr(earlier, field)
+        l_val = getattr(later, field)
+        if e_val is not None and e_val != l_val:
+            return False
+    for rfield in ("m_range", "n_range", "k_range", "nbytes_range", "elements_range"):
+        if not _range_covers(getattr(earlier, rfield), getattr(later, rfield)):
+            return False
+    return True
+
+
+def find_shadowed_rules(rules: Sequence[ScheduleTuningRule]) -> tuple[tuple[int, int], ...]:
+    """Return ``(shadowed_index, shadowing_index)`` pairs for unreachable rules."""
+    shadowed: list[tuple[int, int]] = []
+    for later_idx in range(1, len(rules)):
+        later = rules[later_idx]
+        for earlier_idx in range(later_idx):
+            if _rule_shadows(rules[earlier_idx], later):
+                shadowed.append((later_idx, earlier_idx))
+                break
+    return tuple(shadowed)
+
 
 def _parse_range(raw: Any, field: str) -> tuple[int, int] | None:
     if raw is None:
@@ -95,6 +166,8 @@ class ScheduleTuningRule:
     m_range: tuple[int, int] | None = None
     n_range: tuple[int, int] | None = None
     k_range: tuple[int, int] | None = None
+    nbytes_range: tuple[int, int] | None = None
+    elements_range: tuple[int, int] | None = None
     extra_params: tuple[tuple[str, Any], ...] = ()
     rationale: str = ""
 
@@ -131,6 +204,8 @@ class ScheduleTuningRule:
             and _in_range(m, self.m_range)
             and _in_range(n, self.n_range)
             and _in_range(k, self.k_range)
+            and _in_range(problem.effective_nbytes, self.nbytes_range)
+            and _in_range(problem.effective_elements, self.elements_range)
         )
 
     def specificity(self) -> tuple[int, int]:
@@ -140,9 +215,9 @@ class ScheduleTuningRule:
                 self.activation_encoding, self.fusion_role, self.variant,
             )
         )
-        range_fields = sum(bounds is not None for bounds in (self.m_range, self.n_range, self.k_range))
-        exact_bounds = sum(bounds is not None and bounds[0] == bounds[1]
-                           for bounds in (self.m_range, self.n_range, self.k_range))
+        ranges = (self.m_range, self.n_range, self.k_range, self.nbytes_range, self.elements_range)
+        range_fields = sum(bounds is not None for bounds in ranges)
+        exact_bounds = sum(bounds is not None and bounds[0] == bounds[1] for bounds in ranges)
         return (exact_fields * 4 + range_fields * 2 + exact_bounds, exact_bounds)
 
     def to_data(self) -> dict[str, Any]:
@@ -160,7 +235,7 @@ class ScheduleTuningRule:
             value = getattr(self, key)
             if value is not None:
                 data[key] = value
-        for key in ("m_range", "n_range", "k_range"):
+        for key in ("m_range", "n_range", "k_range", "nbytes_range", "elements_range"):
             bounds = getattr(self, key)
             if bounds is not None:
                 data[key] = list(bounds)
@@ -177,7 +252,7 @@ class ScheduleTuningRule:
         extras = data.pop("extra_params", None)
         order = (
             "target", "op_kind", "variant", "dtype", "weight_encoding", "activation_encoding", "fusion_role",
-            "m_range", "n_range", "k_range",
+            "m_range", "n_range", "k_range", "nbytes_range", "elements_range",
             "tile_m", "tile_n", "tile_k", "split_k", "num_warps", "num_stages", "vector_width",
             "use_pdl", "layout_hint", "maxnreg", "rationale",
         )
@@ -220,6 +295,8 @@ class ScheduleTuningRule:
             m_range=_parse_range(data.get("m_range"), "m_range"),
             n_range=_parse_range(data.get("n_range"), "n_range"),
             k_range=_parse_range(data.get("k_range"), "k_range"),
+            nbytes_range=_parse_range(data.get("nbytes_range"), "nbytes_range"),
+            elements_range=_parse_range(data.get("elements_range"), "elements_range"),
             extra_params=_parse_extra_params(data.get("extra_params")),
             rationale=str(data.get("rationale", "")),
         )

@@ -51,7 +51,7 @@ class RmsNormCandidateProvider:
         if uses_fixed_tensor_tiles(node, context):
             out_tensor = tensor_of(node.type)
             if out_tensor.rank >= 2 and all(dim.is_fixed for dim in out_tensor.shape[:-1]):
-                row_tile = fixed_row_tile(prod(dim.fixed_value for dim in out_tensor.shape[:-1]))
+                row_tile = fixed_row_tile(prod(dim.fixed_value for dim in out_tensor.shape[:-1]), context)
         candidates = tuple(
             context.configure_implementation(
                 implementation,
@@ -252,7 +252,7 @@ class LayerNormCandidateProvider:
         if uses_fixed_tensor_tiles(node, context):
             out_tensor = tensor_of(node.type)
             if out_tensor.rank >= 2 and all(dim.is_fixed for dim in out_tensor.shape[:-1]):
-                row_tile = fixed_row_tile(prod(dim.fixed_value for dim in out_tensor.shape[:-1]))
+                row_tile = fixed_row_tile(prod(dim.fixed_value for dim in out_tensor.shape[:-1]), context)
         candidates = tuple(
             context.configure_implementation(
                 implementation,

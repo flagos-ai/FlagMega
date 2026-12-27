@@ -101,6 +101,33 @@ class CostCalibration:
 
 
 @dataclass(frozen=True)
+class PolicyThresholds:
+    """Declarative target thresholds consumed by portable compiler passes."""
+
+    multi_cta_min_bytes: int | None = None
+    default_tensor_tile: int = 1024
+    row_tile_min_rows: int = 8
+    row_tile_single_max_rows: int = 4096
+    row_tile_target_tasks: int = 1024
+    scalar_vectorize_min_bytes: int | None = None
+    repack_avoid_min_bytes: int | None = None
+
+    def __post_init__(self):
+        for name in (
+            "multi_cta_min_bytes",
+            "default_tensor_tile",
+            "row_tile_min_rows",
+            "row_tile_single_max_rows",
+            "row_tile_target_tasks",
+            "scalar_vectorize_min_bytes",
+            "repack_avoid_min_bytes",
+        ):
+            value = getattr(self, name)
+            if value is not None:
+                _positive_int(value, name)
+
+
+@dataclass(frozen=True)
 class HardwareModel:
     target_name: str
     vendor: str
@@ -119,6 +146,7 @@ class HardwareModel:
     disabled_graph_rewrites: frozenset[str] = frozenset()
     fusion: FusionProfile = FusionProfile()
     schedule_rules: tuple[ScheduleTuningRule, ...] = ()
+    policy_thresholds: PolicyThresholds = PolicyThresholds()
     # The active renderer may require a typed, vendor-specific ABI descriptor.
     # It travels with the configured hardware, outside the board reference data.
     backend_capability: object | None = field(default=None, repr=False, compare=False)

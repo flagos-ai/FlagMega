@@ -11,15 +11,27 @@ from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.types.vector_storage import axis_lane_products
 
 
+def _policy_thresholds(context):
+    target = getattr(context, "target", None) if context is not None else None
+    hardware = getattr(target, "hardware", None) if target is not None else None
+    return getattr(hardware, "policy_thresholds", None)
+
+
 def uses_fixed_tensor_tiles(node, context):
     mesh = effective_execution_mesh(context.module, node)
-    if (getattr(context.target, "codegen_architecture", None) != "sm120" or mesh is None
-            or mesh.shape != (1,) or mesh.mapping != "row_major"):
+    thresholds = _policy_thresholds(context)
+    min_bytes = getattr(thresholds, "multi_cta_min_bytes", None)
+    if min_bytes is None or mesh is None or mesh.shape != (1,) or mesh.mapping != "row_major":
         return False
     sizes = (tensor_nbytes(tensor_of(context.module.node_map[value].type))
              for value in (node.id, *node.inputs)
              if isinstance(context.module.node_map[value].type, (TensorType, DistributedType)))
-    return any(size is not None and size >= 32_768 for size in sizes)
+    return any(size is not None and size >= min_bytes for size in sizes)
+
+
+def default_tensor_tile(context) -> int:
+    thresholds = _policy_thresholds(context)
+    return int(getattr(thresholds, "default_tensor_tile", 1024))
 
 
 def fixed_tensor_tile_count(value, tile, schedule=None):
@@ -47,12 +59,16 @@ def fixed_concat_tile_count(input_types, tile, schedule=None):
     return total
 
 
-def fixed_row_tile(outer_rows):
-    if outer_rows < 8:
+def fixed_row_tile(outer_rows, context=None):
+    thresholds = _policy_thresholds(context)
+    min_rows = int(getattr(thresholds, "row_tile_min_rows", 8))
+    single_max = int(getattr(thresholds, "row_tile_single_max_rows", 4096))
+    target_tasks = int(getattr(thresholds, "row_tile_target_tasks", 1024))
+    if outer_rows < min_rows:
         return None
-    if outer_rows <= 4096:
+    if outer_rows <= single_max:
         return 1
-    return -(-outer_rows // 1024)
+    return -(-outer_rows // target_tasks)
 
 
 def fixed_tensor_partition(capacity, tile):

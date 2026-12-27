@@ -64,9 +64,44 @@ def _loads_toml(text: str) -> dict:
     return root
 
 
+_DICT_SECTIONS = ("compute", "calibration", "fusion", "policy_thresholds")
+_LIST_UNION_SECTIONS = ("features", "quant_encodings", "disabled_graph_rewrites", "sources")
+_RULE_SECTIONS = ("schedule_rules", "fusion_rules")
+
+
+def _merge_docs(base: dict, child: dict) -> dict:
+    merged = dict(base)
+    for key, value in child.items():
+        if key in _DICT_SECTIONS and isinstance(merged.get(key), dict) and isinstance(value, dict):
+            merged[key] = {**merged[key], **value}
+        elif key in _RULE_SECTIONS and isinstance(merged.get(key), list) and isinstance(value, list):
+            merged[key] = [*value, *merged[key]]
+        elif key in _LIST_UNION_SECTIONS and isinstance(merged.get(key), list) and isinstance(value, list):
+            merged[key] = list(dict.fromkeys((*merged[key], *value)))
+        else:
+            merged[key] = value
+    return merged
+
+
+def _load_toml_with_extends(path: Path, seen: frozenset[Path] = frozenset()) -> dict:
+    resolved = path.resolve()
+    if resolved in seen:
+        raise ValueError(f"Cyclic TOML extends detected at {path}.")
+    data = _loads_toml(resolved.read_text(encoding="utf-8"))
+    extends = data.pop("extends", None)
+    if extends is None:
+        return data
+    parents = (extends,) if isinstance(extends, str) else tuple(extends)
+    merged: dict = {}
+    next_seen = seen | {resolved}
+    for rel in parents:
+        merged = _merge_docs(merged, _load_toml_with_extends(resolved.parent / rel, next_seen))
+    return _merge_docs(merged, data)
+
+
 def load_target_toml(root: Path, path: Path) -> dict:
     """Read one target hardware profile TOML using stdlib-only parsing."""
-    data = _loads_toml(path.read_text(encoding="utf-8"))
+    data = _load_toml_with_extends(path)
     relative = path.relative_to(root).as_posix()
     target_name = str(data.get("target_name", ""))
     schedule_rules = [{"source": relative, "target": target_name, **rule} for rule in data.get("schedule_rules", ())]
@@ -83,6 +118,7 @@ def load_target_toml(root: Path, path: Path) -> dict:
         "memory": list(data.get("memory", ())),
         "calibration": data.get("calibration", {}),
         "fusion": data.get("fusion", {}),
+        "policy_thresholds": data.get("policy_thresholds", {}),
     }
     return {"profile": profile, "schedule_rules": schedule_rules, "fusion_rules": fusion_rules}
 
@@ -121,6 +157,8 @@ def query_schedule(
     m: int | None = None,
     n: int | None = None,
     k: int | None = None,
+    nbytes: int | None = None,
+    elements: int | None = None,
     allowed_variants: tuple[str, ...] | None = None,
 ) -> dict:
     """Inspect bundled target TOML hardware limits, calibration, and schedule rules."""
@@ -148,6 +186,7 @@ def query_schedule(
             "max_blocks_per_unit": compute.get("max_blocks_per_unit"),
             "max_warps_per_block": compute.get("max_warps_per_block"),
             "calibration": profile["calibration"],
+            "policy_thresholds": profile["policy_thresholds"],
             "schedule_rules_count": len(item["schedule_rules"]),
         })
         all_rules.extend(item["schedule_rules"])
@@ -175,12 +214,15 @@ def query_schedule(
         for key, value in (
             ("target", target), ("variant", variant), ("op_kind", op_kind),
             ("weight_encoding", weight_encoding), ("dtype", dtype),
-            ("m", m), ("n", n), ("k", k), ("allowed_variants", list(allowed_variants) if allowed_variants else None),
+            ("m", m), ("n", n), ("k", k), ("nbytes", nbytes), ("elements", elements),
+            ("allowed_variants", list(allowed_variants) if allowed_variants else None),
         )
         if value is not None
     }
     resolved = None
-    if target is not None and op_kind is not None and any(dim is not None for dim in (m, n, k)):
+    if target is not None and op_kind is not None and any(
+        dim is not None for dim in (m, n, k, nbytes, elements)
+    ):
         from flagmega.contracts.schedule_solver import ScheduleProblem
         from flagmega.contracts.schedule_tuning import ScheduleTuningRule, ScheduleTuningTable
         from flagmega.ir.types.data_type import DType
@@ -192,6 +234,8 @@ def query_schedule(
             k=k or 1,
             dtype=DType(dtype or "bfloat16"),
             weight_encoding=weight_encoding,
+            nbytes=nbytes,
+            elements=elements,
         )
         target_rules = tuple(
             ScheduleTuningRule.from_data(rule)

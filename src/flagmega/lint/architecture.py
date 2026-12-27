@@ -195,6 +195,7 @@ def check_schedule_config_purity(
     """Validate target hardware TOML schedule/fusion rules and keep portable schedulers vendor-free."""
     from flagmega.contracts.fusion_policy import validate_fusion_profile
     from flagmega.contracts.schedule_solver import validate_schedule_rule
+    from flagmega.contracts.schedule_tuning import find_shadowed_rules, validate_rule_extra_params
     from flagmega.targets.core.hardware_model import _load as load_hardware_toml
 
     for path in paths:
@@ -218,6 +219,18 @@ def check_schedule_config_purity(
                     SCHEDULE_CONFIG_PURITY, relative, 1,
                     f"Infeasible schedule_rules[{index}] ({rule.variant or rule.op_kind or 'rule'}): {reason}",
                 )
+            for extra_err in validate_rule_extra_params(rule):
+                yield Finding(
+                    SCHEDULE_CONFIG_PURITY, relative, 1,
+                    f"Invalid schedule_rules[{index}] ({rule.variant or rule.op_kind or 'rule'}): {extra_err}",
+                )
+        for shadowed_idx, earlier_idx in find_shadowed_rules(model.schedule_rules):
+            rule = model.schedule_rules[shadowed_idx]
+            yield Finding(
+                SCHEDULE_CONFIG_PURITY, relative, 1,
+                f"Dead schedule_rules[{shadowed_idx}] ({rule.variant or rule.op_kind or 'rule'}) "
+                f"is completely shadowed by schedule_rules[{earlier_idx}]",
+            )
         for error in validate_fusion_profile(model):
             yield Finding(SCHEDULE_CONFIG_PURITY, relative, 1, f"Invalid {error}")
 

@@ -26,10 +26,52 @@ from flagmega.contracts.hardware_model import (
 from flagmega.contracts.hardware_model import (
     MemoryTierSpec as MemoryTierSpec,
 )
+from flagmega.contracts.hardware_model import (
+    PolicyThresholds as PolicyThresholds,
+)
 from flagmega.contracts.schedule_tuning import ScheduleTuningRule, register_schedule_rules
 
 _SPEC_ROOT = Path(__file__).resolve().parents[1]
 _TARGET_ALIASES = {"ascend-910": "ascend/c220", "iluvatar-bi-v150": "iluvatar/bi_v150"}
+_DICT_SECTIONS = ("compute", "calibration", "fusion", "policy_thresholds")
+_LIST_UNION_SECTIONS = ("features", "quant_encodings", "disabled_graph_rewrites", "sources")
+_RULE_SECTIONS = ("schedule_rules", "fusion_rules")
+
+
+def _merge_toml_docs(base: dict, child: dict) -> dict:
+    merged = dict(base)
+    for key, value in child.items():
+        if key in _DICT_SECTIONS and isinstance(merged.get(key), dict) and isinstance(value, dict):
+            merged[key] = {**merged[key], **value}
+        elif key in _RULE_SECTIONS and isinstance(merged.get(key), list) and isinstance(value, list):
+            # Child rules precede inherited rules so target-specific overrides win ties.
+            merged[key] = [*value, *merged[key]]
+        elif key in _LIST_UNION_SECTIONS and isinstance(merged.get(key), list) and isinstance(value, list):
+            merged[key] = list(dict.fromkeys((*merged[key], *value)))
+        else:
+            merged[key] = value
+    return merged
+
+
+def load_toml_document(path: Path, *, _seen: frozenset[Path] = frozenset()) -> dict:
+    """Load a hardware TOML document, recursively resolving optional `extends` bases."""
+    resolved = path.resolve()
+    if resolved in _seen:
+        raise ValueError(f"Cyclic TOML extends detected at {path}.")
+    with resolved.open("rb") as source:
+        data = tomllib.load(source)
+    extends = data.pop("extends", None)
+    if extends is None:
+        return data
+    parents = (extends,) if isinstance(extends, str) else tuple(extends)
+    if not all(isinstance(item, str) and item for item in parents):
+        raise ValueError(f"Invalid extends entry in {path}: expected relative path string or list of strings.")
+    merged: dict = {}
+    seen = _seen | {resolved}
+    for rel in parents:
+        parent_doc = load_toml_document(resolved.parent / rel, _seen=seen)
+        merged = _merge_toml_docs(merged, parent_doc)
+    return _merge_toml_docs(merged, data)
 
 
 def load_hardware_model(path_or_name: str | Path) -> HardwareModel:
@@ -53,12 +95,12 @@ def _load_builtin(name: str) -> HardwareModel:
 
 
 def _load(path: Path) -> HardwareModel:
-    with path.open("rb") as source:
-        data = tomllib.load(source)
+    data = load_toml_document(path)
     try:
         raw_rules = data.pop("schedule_rules", ())
         raw_fusion_rules = data.pop("fusion_rules", ())
         raw_fusion = dict(data.pop("fusion", {}))
+        raw_thresholds = dict(data.pop("policy_thresholds", {}))
         target_name = data["target_name"]
         schedule_rules = tuple(
             ScheduleTuningRule.from_data({"target": target_name, **rule})
@@ -69,12 +111,14 @@ def _load(path: Path) -> HardwareModel:
             for rule in raw_fusion_rules
         )
         fusion = FusionProfile(**raw_fusion, rules=fusion_rules)
+        policy_thresholds = PolicyThresholds(**raw_thresholds)
         return HardwareModel(
             compute=ComputeUnitSpec(**data.pop("compute")),
             memory_hierarchy=tuple(MemoryTierSpec(**({"bandwidth_gbps": None} | tier)) for tier in data.pop("memory")),
             calibration=CostCalibration(**data.pop("calibration", {})),
             fusion=fusion,
             schedule_rules=schedule_rules,
+            policy_thresholds=policy_thresholds,
             **data,
         )
     except (KeyError, TypeError, ValueError) as error:

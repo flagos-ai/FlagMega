@@ -14,7 +14,7 @@ from flagmega.abi.package.vectorization import (
     elementwise_work_size,
     vectorization_contract,
 )
-from flagmega.codegen.triton.families.fixed_tensor_tiles import uses_fixed_tensor_tiles
+from flagmega.codegen.triton.families.fixed_tensor_tiles import default_tensor_tile, uses_fixed_tensor_tiles
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.layout.physical_access import (
     emit_local_scalar_offset,
@@ -65,7 +65,7 @@ class ElementwiseCandidateProvider:
         work_size = elementwise_work_size(tensor_of(node.type), contract) if verify else 0
         verify_tasks = dynamic and work_size >= 2048
         verify_add = single_owner and semantic_op == "math.add" and work_size == 8 * 2048
-        fixed_tile = 256 if verify_add else 1024 if fixed else None
+        fixed_tile = 256 if verify_add else default_tensor_tile(context) if fixed else None
         task_mapping = (TaskLaunchRecipe(work_size, 256, "ordinary").to_data() if verify_tasks else {
             "schema": "flagmega.independent-linear-tiles/v1",
             "program_kind": node.metadata.get("kernel_program_kind", "ordinary"),

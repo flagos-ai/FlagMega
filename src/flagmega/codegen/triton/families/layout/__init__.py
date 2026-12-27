@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from math import prod
 
 from flagmega.abi.programs.prefill_projection import prefill_slice_recipe
-from flagmega.codegen.triton.families.fixed_tensor_tiles import uses_fixed_tensor_tiles
+from flagmega.codegen.triton.families.fixed_tensor_tiles import default_tensor_tile, uses_fixed_tensor_tiles
 from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.codegen.triton.layout.single_owner import (
     corex_complete_view,
@@ -69,7 +69,7 @@ class TensorTransformCandidateProvider:
                     available,
                     key=lambda implementation: int(implementation.parameters["elements_per_program"])), )
         fixed = (
-            {"fixed_tensor_tile": 1024}
+            {"fixed_tensor_tile": default_tensor_tile(context)}
             if family in {"slice", "broadcast_to", "concat"} and uses_fixed_tensor_tiles(node, context)
             else {}
         )

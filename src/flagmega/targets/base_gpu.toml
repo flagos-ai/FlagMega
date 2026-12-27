@@ -1,0 +1,12 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Shared GPU policy thresholds inherited by target profiles via `extends = "../base_gpu.toml"`.
+
+[policy_thresholds]
+multi_cta_min_bytes = 32768
+default_tensor_tile = 1024
+row_tile_min_rows = 8
+row_tile_single_max_rows = 4096
+row_tile_target_tasks = 1024
+scalar_vectorize_min_bytes = 32768
+repack_avoid_min_bytes = 1024

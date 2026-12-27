@@ -136,12 +136,13 @@ Tile and launch scheduling (`ScheduleSolver` / `TritonScheduler`) resolves each 
 in three deterministic tiers with O(1) per-problem memoization across repeated layers:
 
 1. **External override table** (`FLAGMEGA_SCHEDULE_TUNING_FILE`, `flagmega.schedule-tuning/v1` TOML/JSON) for experiment-scoped tuning without rebuilding compiler code.
-2. **Bundled target rules** (`[[schedule_rules]]` and `[calibration]` in `src/flagmega/targets/<vendor>/<arch>.toml`), driving unified **variant + tile/warp/stage/maxnreg dispatch**: family providers only filter legally runnable variants by hardware capability, weight encoding, and alignment, then pass `allowed_variants` to `lookup_schedule_rule` so TOML selects both the winning kernel variant (`nvidia_dp4a`, `sm120_nvfp4_mma`, `sm120_nvfp4_gemv`, `sm120_flash`, `local`, etc.) and its launch parameters. Inspect live resolution with `flagmega query schedule --m ... --n ... --k ... --allowed-variants ...`.
+2. **Bundled target rules** (`[[schedule_rules]]`, `[calibration]`, and `[policy_thresholds]` in `src/flagmega/targets/<vendor>/<arch>.toml`, supporting `extends = "../base_gpu.toml"` inheritance and optional `nbytes_range`/`elements_range` matching), driving unified **variant + tile/warp/stage/maxnreg dispatch**: family providers only filter legally runnable variants by hardware capability, weight encoding, and alignment, then pass `allowed_variants` to `lookup_schedule_rule` so TOML selects both the winning kernel variant (`nvidia_dp4a`, `sm120_nvfp4_mma`, `sm120_nvfp4_gemv`, `sm120_flash`, `local`, etc.) and its launch parameters. Inspect live resolution with `flagmega query schedule --m ... --n ... --k ... --allowed-variants ...`.
 3. **Hardware-agnostic Python heuristic pruning** (`contracts/schedule_heuristics.py`), falling back to exhaustive search only if no heuristic candidate is resource-feasible.
 
 Every declarative rule is resource-checked against the target `HardwareModel` (quantization
 group alignment, `max_threads_per_block`, `max_warps_per_block`, `max_blocks_per_unit`,
-register file, and local memory) both at compile time and by `flagmega lint`
+register file, and local memory), checked for shadowed/dead rules and whitelisted
+`extra_params` keys, both at compile time and by `flagmega lint`
 (`arch/schedule-config-purity`) and `flagmega opt tuning validate`.
 
 ### Analytical region fusion and declarative fusion policies

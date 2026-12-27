@@ -56,18 +56,17 @@ def contiguous_dense_parameters(node, module, *, hardware=None):
             return None
     m, n = _shape(node.type)
     _, k = _shape(types[0])
-    if m < 1 or (m == 1 and n < 256) or n % 8 or k % 16:
+    if m < 1 or n % 8 or k % 16:
         return None
     rule = lookup_schedule_rule(
         hardware or "nvidia-sm120",
         ScheduleProblem("matmul", m=m, n=n, k=k, dtype=DType.BFLOAT16),
         variant="sm120_contiguous",
     )
-    if rule is not None:
-        c = rule.candidate
-        bm, bn, bk, warps = c.tile_m, c.tile_n, c.tile_k, c.num_warps
-    else:
-        bm, bn, bk, warps = (16 if m <= 16 else 32), 64, 32, 4
+    if rule is None:
+        return None
+    c = rule.candidate
+    bm, bn, bk, warps = c.tile_m, c.tile_n, c.tile_k, c.num_warps
     return dict(tile_m=bm, tile_n=bn, tile_k=bk, num_warps=warps, mma_warps=mma_warps(bm, bn, warps))
 
 

@@ -59,6 +59,8 @@ def add_query_subparser(subparsers) -> None:
     schedule.add_argument("--m", type=int, help="Resolve a shape with this M dimension")
     schedule.add_argument("--n", type=int, help="Resolve a shape with this N dimension")
     schedule.add_argument("--k", type=int, help="Resolve a shape with this K dimension")
+    schedule.add_argument("--nbytes", type=int, help="Resolve a shape with this tensor byte size")
+    schedule.add_argument("--elements", type=int, help="Resolve a shape with this element count")
     schedule.add_argument(
         "--allowed-variants",
         help="Comma-separated legal variants for TOML variant+tile resolution",
@@ -98,6 +100,8 @@ def _result(args: argparse.Namespace) -> dict:
             m=args.m,
             n=args.n,
             k=args.k,
+            nbytes=args.nbytes,
+            elements=args.elements,
             allowed_variants=allowed,
         )
     if command == "fusion":

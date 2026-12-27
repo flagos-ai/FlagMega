@@ -114,8 +114,9 @@ def lower_nvfp4_activations(
             existing_ids.add(qid)
             quant_by_input[lhs_id] = qid
 
-            rows_per_cta = 8
-            groups_per_tile = 32
+            rows_per_cta = int(rule.extra_param("quant_rows_per_cta", 8))
+            groups_per_tile = int(rule.extra_param("quant_groups_per_tile", 32))
+            quant_num_warps = int(rule.extra_param("quant_num_warps", 4))
             q_work = ceil_div(tokens_dim, rows_per_cta) * -(-(k // 16) // groups_per_tile)
             q_recipe = TaskLaunchRecipe(q_work, 1, "ordinary").to_data()
             dist = node.attrs.get("parameters", {}).get("distribution")
@@ -124,7 +125,7 @@ def lower_nvfp4_activations(
                 "variant": quant_variant,
                 "rows_per_cta": rows_per_cta,
                 "groups_per_tile": groups_per_tile,
-                "compute_num_warps": 4,
+                "compute_num_warps": quant_num_warps,
                 "task_mapping": q_recipe,
             }
             if isinstance(dist, Mapping):
@@ -179,9 +180,9 @@ def lower_nvfp4_activations(
         w4a4_params = {
             **old_params,
             "variant": w4a4_variant,
-            "tile_m": 128,
-            "tile_n": 128,
-            "tile_k": 128,
+            "tile_m": bm,
+            "tile_n": bn,
+            "tile_k": bk,
             "mma_tile_m": bm,
             "mma_tile_n": bn,
             "mma_tile_k": bk,
