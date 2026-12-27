@@ -151,7 +151,7 @@ def prepare_artifact(directory, imported, supplied):
         local = EXAMPLE / ".local"
         path = directory / "frontend-artifact"
         cli(directory, "frontend-compile", "compile", "--input", imported, "--checkpoint", CHECKPOINT,
-            "--mode", "decode-1", "--target", TARGET, "--codegen-backend", "triton", "--emit-executable",
+            "--target", TARGET, "--codegen-backend", "triton", "--emit-executable",
             "--checkpoint-integrity-report", local / "cache/integrity/checkpoint-integrity.json",
             "--rdata-cache-dir", local / "cache/rdata-cache", "--output", path)
         programs = verify_artifact(directory, path)

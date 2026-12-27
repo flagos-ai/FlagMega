@@ -16,15 +16,7 @@ def {{ call.symbol }}({{ call.signature }}):
     key_head = {% if call.tiled %}head % {{ call.key_heads }}{% else %}head // {{ call.heads // call.key_heads }}{% endif %}
 
     k = tl.arange(0, {{ call.tile_k }})
-    v = tl.arange(0, {{ call.tile_v }})
-    k_mask, v_mask = k < {{ call.dk }}, v < {{ call.dv }}
-{% if call.kda %}
-    state_index = (head * {{ call.dk }} + k[None, :]) * {{ call.dv }} + v[:, None]
-{% else %}
-    state_index = ((slot * {{ call.heads }} + head) * {{ call.dv }} + v[:, None]) * {{ call.dk }} + k[None, :]
-{% endif %}
-    state_mask = v_mask[:, None] & k_mask[None, :]
-    state = tl.load({{ call.state }} + state_index, state_mask, 0).to(tl.float32)
+    k_mask = k < {{ call.dk }}
 {% if call.kda %}
     rate = tl.load({{ call.a_log }} + head * {{ call.dk }} + k, k_mask, 0).to(tl.float32)
     bias = tl.load({{ call.dt_bias }} + head * {{ call.dk }} + k, k_mask, 0).to(tl.float32)
@@ -32,6 +24,16 @@ def {{ call.symbol }}({{ call.signature }}):
     rate = -tl.exp(tl.load({{ call.a_log }} + head).to(tl.float32))
     bias = tl.load({{ call.dt_bias }} + head).to(tl.float32)
 {% endif %}
+{% if call.v_chunks == 1 %}
+    v = tl.arange(0, {{ call.tile_v }})
+    v_mask = v < {{ call.dv }}
+{% if call.kda %}
+    state_index = (head * {{ call.dk }} + k[None, :]) * {{ call.dv }} + v[:, None]
+{% else %}
+    state_index = ((slot * {{ call.heads }} + head) * {{ call.dv }} + v[:, None]) * {{ call.dk }} + k[None, :]
+{% endif %}
+    state_mask = v_mask[:, None] & k_mask[None, :]
+    state = tl.load({{ call.state }} + state_index, state_mask, 0).to(tl.float32)
     gamma = tl.load({{ call.norm_weight }} + v, v_mask, 0).to(tl.float32)
 {% if call.deferred %}
     record_size: tl.constexpr = {{ call.dk + call.dv + 4 }}
@@ -48,12 +50,25 @@ def {{ call.symbol }}({{ call.signature }}):
         state = tl.where(keep != 0, decayed + delta[:, None] * old_key[None, :], state)
     tl.store({{ call.state }} + state_index, state, state_mask)
 {% endif %}
+{% elif not call.in_place_state %}
+    if first == last:
+{% for vc in range(call.v_chunks) %}
+        v = {{ vc * call.tile_v }} + tl.arange(0, {{ call.tile_v }})
+        v_mask = v < {{ call.dv }}
+{% if call.kda %}
+        state_index = (head * {{ call.dk }} + k[None, :]) * {{ call.dv }} + v[:, None]
+{% else %}
+        state_index = ((slot * {{ call.heads }} + head) * {{ call.dv }} + v[:, None]) * {{ call.dk }} + k[None, :]
+{% endif %}
+        state_mask = v_mask[:, None] & k_mask[None, :]
+        tl.store({{ call.state_out }} + state_index, tl.load({{ call.state }} + state_index, state_mask, 0), state_mask)
+{% endfor %}
+{% endif %}
     for token in tl.range(first, last):
         row = {{ call.qkv }} + token * {{ call.qkv_stride }}
         head_index = key_head * {{ call.dk }} + k
         query = tl.load(row + head_index, k_mask, 0).to(tl.float32)
         key = tl.load(row + {{ call.key_heads * call.dk }} + head_index, k_mask, 0).to(tl.float32)
-        value = tl.load(row + {{ 2 * call.key_heads * call.dk }} + head * {{ call.dv }} + v, v_mask, 0).to(tl.float32)
 {% for item in ("query", "key") %}
         squares = tl.sum({{ item }} * {{ item }}, 0)
 {% if call.add_epsilon or call.kda %}
@@ -81,13 +96,15 @@ def {{ call.symbol }}({{ call.signature }}):
             forget += tl.sum(w.to(tl.float32) * x[None, :], 1)
         forget = forget.to({{ call.forget_dtype }}).to(tl.float32)
         multiplier = tl.exp({{ call.lower_bound }} * tl.sigmoid((forget + bias) * rate))
-        state = state * multiplier[None, :]
 {% else %}
         decay = tl.load({{ call.a_weight }} + gate_index).to(tl.float32) + bias
         softplus = tl.maximum(decay, 0.0) + tl.log(1.0 + tl.exp(-tl.abs(decay)))
         multiplier = tl.exp(rate * softplus)
-        state = state * multiplier
 {% endif %}
+{% if call.v_chunks == 1 %}
+        value = tl.load(row + {{ 2 * call.key_heads * call.dk }} + head * {{ call.dv }} + v, v_mask, 0).to(tl.float32)
+        state = state * multiplier{% if call.kda %}[None, :]{% endif %}
+
 {% if call.deferred %}
         record = {{ call.updates }} + gate_index * record_size
         tl.store(record + k, key, k_mask)
@@ -108,10 +125,53 @@ def {{ call.symbol }}({{ call.signature }}):
         gated = tl.sigmoid(gate){% if not call.sigmoid_gate and not call.kda %} * gate{% endif %}
 
         tl.store({{ call.output }} + index, readout * tl.rsqrt(mean_square + {{ call.epsilon }}) * gamma * gated, v_mask)
+{% else %}
+        sum_sq = 0.0
+{% for vc in range(call.v_chunks) %}
+        v = {{ vc * call.tile_v }} + tl.arange(0, {{ call.tile_v }})
+        v_mask = v < {{ call.dv }}
+{% if call.kda %}
+        state_index = (head * {{ call.dk }} + k[None, :]) * {{ call.dv }} + v[:, None]
+{% else %}
+        state_index = ((slot * {{ call.heads }} + head) * {{ call.dv }} + v[:, None]) * {{ call.dk }} + k[None, :]
+{% endif %}
+        state_mask = v_mask[:, None] & k_mask[None, :]
+{% if call.in_place_state %}
+        state_tile = tl.load({{ call.state }} + state_index, state_mask, 0).to(tl.float32)
+{% else %}
+        if token == first:
+            state_tile = tl.load({{ call.state }} + state_index, state_mask, 0).to(tl.float32)
+        else:
+            state_tile = tl.load({{ call.state_out }} + state_index, state_mask, 0).to(tl.float32)
+{% endif %}
+        state_tile = state_tile * multiplier{% if call.kda %}[None, :]{% endif %}
+
+        value = tl.load(row + {{ 2 * call.key_heads * call.dk }} + head * {{ call.dv }} + v, v_mask, 0).to(tl.float32)
+        update = (value - tl.sum(state_tile * key[None, :], 1)) * beta
+        state_tile = state_tile + update[:, None] * key[None, :]
+        tl.store({{ call.state_out }} + state_index, state_tile, state_mask)
+        readout_{{ vc }} = tl.sum(state_tile * (query[None, :] * {{ call.dk ** -0.5 }}), 1)
+{% if call.round_core or call.kda %}
+        readout_{{ vc }} = readout_{{ vc }}.to({{ call.output_dtype }}).to(tl.float32)
+{% endif %}
+        sum_sq += tl.sum(readout_{{ vc }} * readout_{{ vc }}, 0)
+{% endfor %}
+        inv_rms = tl.rsqrt(sum_sq / {{ call.dv }} + {{ call.epsilon }})
+{% for vc in range(call.v_chunks) %}
+        v = {{ vc * call.tile_v }} + tl.arange(0, {{ call.tile_v }})
+        v_mask = v < {{ call.dv }}
+        gamma = tl.load({{ call.norm_weight }} + v, v_mask, 0).to(tl.float32)
+        index = gate_index * {{ call.dv }} + v
+        gate = tl.load({{ call.z }} + index, v_mask, 0).to(tl.float32)
+        gated = tl.sigmoid(gate){% if not call.sigmoid_gate and not call.kda %} * gate{% endif %}
+
+        tl.store({{ call.output }} + index, readout_{{ vc }} * inv_rms * gamma * gated, v_mask)
+{% endfor %}
+{% endif %}
 {% if call.deferred %}
     if last < {{ call.update_capacity }}:
         tl.store({{ call.updates }} + (last * {{ call.heads }} + head) * record_size + record_size - 2, 0.0)
-{% else %}
+{% elif call.v_chunks == 1 %}
     tl.store({{ call.state_out }} + state_index, state, state_mask)
 {% endif %}
 {% endfor %}

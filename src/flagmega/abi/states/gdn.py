@@ -25,12 +25,14 @@ class GatedDeltaNetState(RecurrentStatePool):
 
     convolution: Any
     recurrent: Any
-    config: GatedDeltaNetStateConfig
+    config: GatedDeltaNetStateConfig | None = None
 
     state_slots: Any = None
     query_start_loc: Any = None
 
     def tensor_fields(self) -> dict[str, Any]:
+        if self.config is None:
+            return {"convolution": self.convolution, "recurrent": self.recurrent}
         return {name: getattr(self, name) for name, _ in self.config.ref_type.fields}
 
     def convolution_layer(self, layer_id: int = 0):

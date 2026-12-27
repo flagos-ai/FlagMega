@@ -89,7 +89,7 @@ class _GraphWeights:
             packed = F.tensors.repack(source, transform="int8", options={
                 "block_k": 32 if importer.hybrid_q6k_q8 else INT8_BLOCK_K,
                 "scale_dtype": importer.int8_scale_dtype, "rounding": rounding,
-                "bit_planes": self._screen_head_mode if head else False,
+                "bit_planes": False,
             })
         fields = []
         for i, component in enumerate(("codes", "scales")):

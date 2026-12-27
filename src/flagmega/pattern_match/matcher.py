@@ -187,14 +187,57 @@ def _same_value(lhs: object, rhs: object) -> bool:
 
 
 def _user_counts(module: IRModule) -> dict[str, int]:
-    users: dict[str, set[str]] = {node.id: set() for node in module.nodes}
+    counts: dict[str, int] = {node.id: 0 for node in module.nodes}
     for node in module.nodes:
-        for input_id in node.inputs:
-            users[input_id].add(f"node:{node.id}")
+        inputs = node.inputs
+        if len(inputs) <= 1:
+            for input_id in inputs:
+                counts[input_id] += 1
+        else:
+            for input_id in set(inputs):
+                counts[input_id] += 1
     for function in module.functions:
-        for index, output in enumerate(function.outputs):
-            users[output].add(f"function:{function.name}:{index}")
-    return {node_id: len(values) for node_id, values in users.items()}
+        for output in function.outputs:
+            counts[output] += 1
+    return counts
+
+
+def _cache_user_counts(module: IRModule, counts: dict[str, int]) -> dict[str, int]:
+    identity = id(module)
+
+    def discard(reference: weakref.ReferenceType[IRModule]) -> None:
+        current = _USER_COUNTS.get(identity)
+        if current is not None and current[0] is reference:
+            _USER_COUNTS.pop(identity, None)
+
+    _USER_COUNTS[identity] = (weakref.ref(module, discard), counts)
+    return counts
+
+
+def derive_user_counts(
+    before: IRModule,
+    after: IRModule,
+    *,
+    removed: tuple[Node, ...] = (),
+    added: tuple[Node, ...] = (),
+) -> None:
+    """Incrementally carry cached user counts across a local or region rewrite."""
+    cached = _USER_COUNTS.get(id(before))
+    if cached is None or cached[0]() is not before:
+        return
+    counts = cached[1].copy()
+    added_ids = {node.id for node in added}
+    for old in removed:
+        for input_id in set(old.inputs):
+            if input_id in counts:
+                counts[input_id] -= 1
+        if old.id not in added_ids:
+            counts.pop(old.id, None)
+    for new in added:
+        counts.setdefault(new.id, 0)
+        for input_id in set(new.inputs):
+            counts[input_id] = counts.get(input_id, 0) + 1
+    _cache_user_counts(after, counts)
 
 
 def _cached_user_counts(module: IRModule) -> dict[str, int]:
@@ -204,15 +247,7 @@ def _cached_user_counts(module: IRModule) -> dict[str, int]:
     cached = _USER_COUNTS.get(identity)
     if cached is not None and cached[0]() is module:
         return cached[1]
-    counts = _user_counts(module)
-
-    def discard(reference: weakref.ReferenceType[IRModule]) -> None:
-        current = _USER_COUNTS.get(identity)
-        if current is not None and current[0] is reference:
-            _USER_COUNTS.pop(identity, None)
-
-    _USER_COUNTS[identity] = (weakref.ref(module, discard), counts)
-    return counts
+    return _cache_user_counts(module, _user_counts(module))
 
 
 def _output_first_nodes(module: IRModule) -> tuple[Node, ...]:

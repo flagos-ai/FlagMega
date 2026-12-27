@@ -95,9 +95,9 @@ class IRModule:
         return MappingProxyType(
             {function.name: function for function in self.execution_functions})
 
-    @property
-    def selection_map(self) -> dict[str, SelectionRecord]:
-        return {record.point_id: record for record in self.selections}
+    @cached_property
+    def selection_map(self) -> Mapping[str, SelectionRecord]:
+        return MappingProxyType({record.point_id: record for record in self.selections})
 
     def semantic_data(self) -> dict[str, object]:
         data = {

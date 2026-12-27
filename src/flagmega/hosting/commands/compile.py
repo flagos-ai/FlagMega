@@ -49,8 +49,12 @@ def _read_import_buckets(specification: str | None) -> dict:
 
 
 def _import_from_args(args: argparse.Namespace) -> IRModule:
+    max_num_seqs = args.max_num_seqs
+    if (max_num_seqs is None and getattr(args, "bucket", None) == "decode"
+            and args.buckets is None and not args.no_shape_bucket):
+        max_num_seqs = 1
     options = dict(revision=args.revision, numerical_profile=args.numerical_profile or "nncase",
-                   max_num_seqs=args.max_num_seqs, max_batched_tokens=args.max_batched_tokens,
+                   max_num_seqs=max_num_seqs, max_batched_tokens=args.max_batched_tokens,
                    enable_shape_bucket=not args.no_shape_bucket, entry=args.entry,
                    **_read_import_buckets(args.buckets))
     if args.fixed_tokens is not None:

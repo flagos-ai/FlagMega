@@ -390,8 +390,7 @@ class _Qwen4MoeGraph(_GraphWeights, Module):
         if self._screen_head:
             logits = scaled_projection(
                 hidden, *head, weight_block_n=1, weight_block_k=int8_block_k(*head),
-                activation_quantization="none", output_data_type="float32",
-                int8_plane_screen=self._screen_head_mode, name="logits")
+                activation_quantization="none", output_data_type="float32", name="logits")
         else:
             if num_tokens >= PREFILL_MIN_TOKENS:
                 hidden = F.tensors.slice(hidden, starts=(num_tokens - 1,), ends=(num_tokens,), axes=(0,))

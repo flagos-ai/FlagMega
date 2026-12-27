@@ -159,52 +159,44 @@ def _verify_plan_metadata(module, plan, buffers, physical_buffers, functions):
 
 
 def _verify_nonoverlap(plan: BufferPlan) -> None:
-    values = [
-        value for value in plan.physical_buffers
-        if plan.memory_space_map[value.memory_space].supports_lifetime_reuse
-    ]
-    for index, lhs in enumerate(values):
-        for rhs in values[index + 1:]:
-            if lhs.function != rhs.function:
-                continue
-            if lhs.memory_space != rhs.memory_space:
-                continue
-            time_overlap = (
-                int(lhs.live_start) <= int(rhs.live_end)
-                and int(rhs.live_start) <= int(lhs.live_end)
-            )
-            if not time_overlap or not lhs.nbytes or not rhs.nbytes:
-                continue
-            if lhs.affine is not None or rhs.affine is not None:
-                if lhs.affine is None or rhs.affine is None or lhs.affine.symbol != rhs.affine.symbol:
+    grouped: dict[tuple[str, str], list] = {}
+    for value in plan.physical_buffers:
+        if plan.memory_space_map[value.memory_space].supports_lifetime_reuse and value.nbytes:
+            grouped.setdefault((value.function, value.memory_space), []).append(value)
+    for values in grouped.values():
+        values.sort(key=lambda item: int(item.live_start))
+        active = []
+        for rhs in values:
+            rhs_start = int(rhs.live_start)
+            active = [lhs for lhs in active if int(lhs.live_end) >= rhs_start]
+            for lhs in active:
+                if lhs.affine is not None or rhs.affine is not None:
+                    if lhs.affine is None or rhs.affine is None or lhs.affine.symbol != rhs.affine.symbol:
+                        raise IRVerificationError(
+                            f"Physical allocations {lhs.id!r} and {rhs.id!r} have inconsistent affine symbols in "
+                            f"@{lhs.function}."
+                        )
+                    la, ra = lhs.affine, rhs.affine
+                    lhs_before_rhs = (
+                        la.start_base + la.size_base <= ra.start_base
+                        and la.start_stride + la.size_stride <= ra.start_stride
+                    )
+                    rhs_before_lhs = (
+                        ra.start_base + ra.size_base <= la.start_base
+                        and ra.start_stride + ra.size_stride <= la.start_stride
+                    )
+                    if not (lhs_before_rhs or rhs_before_lhs):
+                        raise IRVerificationError(
+                            f"Affine physical allocations {lhs.id!r} and {rhs.id!r} may overlap while live in "
+                            f"@{lhs.function}."
+                        )
+                    continue
+                if lhs.offset < rhs.offset + rhs.nbytes and rhs.offset < lhs.offset + lhs.nbytes:
                     raise IRVerificationError(
-                        f"Physical allocations {lhs.id!r} and {rhs.id!r} have inconsistent affine symbols in "
+                        f"Physical allocations {lhs.id!r} and {rhs.id!r} overlap while live in "
                         f"@{lhs.function}."
                     )
-                la, ra = lhs.affine, rhs.affine
-                lhs_before_rhs = (
-                    la.start_base + la.size_base <= ra.start_base
-                    and la.start_stride + la.size_stride <= ra.start_stride
-                )
-                rhs_before_lhs = (
-                    ra.start_base + ra.size_base <= la.start_base
-                    and ra.start_stride + ra.size_stride <= la.start_stride
-                )
-                if not (lhs_before_rhs or rhs_before_lhs):
-                    raise IRVerificationError(
-                        f"Affine physical allocations {lhs.id!r} and {rhs.id!r} may overlap while live in "
-                        f"@{lhs.function}."
-                    )
-                continue
-            byte_overlap = (
-                lhs.offset < rhs.offset + rhs.nbytes
-                and rhs.offset < lhs.offset + lhs.nbytes
-            )
-            if byte_overlap:
-                raise IRVerificationError(
-                    f"Physical allocations {lhs.id!r} and {rhs.id!r} overlap while live in "
-                    f"@{lhs.function}."
-                )
+            active.append(rhs)
 
 
 __all__ = ["verify_buffer_plan"]

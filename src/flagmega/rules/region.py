@@ -3,9 +3,11 @@
 """Transactional, topologically checked multi-result dataflow rewrites."""
 
 from dataclasses import replace
+from types import MappingProxyType
 
 from flagmega.errors import IRVerificationError
-from flagmega.ir import verify_module
+from flagmega.ir.core.verify import _sequence_definitions, _verify_local_node
+from flagmega.pattern_match.matcher import derive_user_counts
 from flagmega.rules.core import RewriteEffectPolicy
 
 
@@ -42,21 +44,49 @@ def apply_region(module, root, result, rule):
     if anchor not in nodes or anchor in removed:
         fail("helper insertion boundary must survive the rewrite.")
     _replace_region_outputs(module, anchor, rewritten, result, root, removed, extras)
-    available = set()
-    for node in rewritten:
-        missing = set(node.inputs) - available
-        if missing:
-            fail(f"non-topological inputs for {node.id!r}: {sorted(missing)}.")
-        available.add(node.id)
-    for function in module.functions:
-        if set((*function.parameters, *function.outputs)) - available:
-            fail("region removed a function boundary.")
+    _verify_region_topology(rewritten, module.functions, fail)
     changed = removed | {root.id} | extras.keys()
     points = tuple(point for point in module.selection_points if point.owner not in changed)
     point_ids = {point.id for point in points}
-    return verify_module(
-        replace(module, nodes=tuple(rewritten), selection_points=points,
-                selections=tuple(record for record in module.selections if record.point_id in point_ids)))
+    updated = replace(
+        module,
+        nodes=tuple(rewritten),
+        selection_points=points,
+        selections=tuple(record for record in module.selections if record.point_id in point_ids),
+    )
+    node_map = nodes.copy()
+    for removed_id in removed:
+        node_map.pop(removed_id, None)
+    new_nodes = (*result.prefix_nodes, result.replacement, *result.extra_replacements)
+    for new_node in new_nodes:
+        node_map[new_node.id] = new_node
+    object.__setattr__(updated, "node_map", MappingProxyType(node_map))
+    _verify_region_nodes(updated, new_nodes)
+    old_nodes = (*(nodes[key] for key in removed), root, *(nodes[key] for key in extras))
+    derive_user_counts(module, updated, removed=old_nodes, added=new_nodes)
+    return updated
+
+
+def _verify_region_topology(rewritten, functions, fail):
+    available = set()
+    for node in rewritten:
+        for input_id in node.inputs:
+            if input_id not in available:
+                missing = sorted(val for val in node.inputs if val not in available)
+                fail(f"non-topological inputs for {node.id!r}: {missing}.")
+        available.add(node.id)
+    for function in functions:
+        if set((*function.parameters, *function.outputs)) - available:
+            fail("region removed a function boundary.")
+
+
+def _verify_region_nodes(updated, new_nodes):
+    # Verify every newly inserted/modified node immediately; DataflowRewriter.rewrite()
+    # still runs full verify_module() at the end of every sweep.
+    definitions = _sequence_definitions({new_node.op for new_node in new_nodes})
+    for new_node in new_nodes:
+        definition, signature, _ = definitions[new_node.op]
+        _verify_local_node(new_node, updated, definition, signature)
 
 
 def _replace_region_outputs(module, anchor, rewritten, result, root, removed, extras):

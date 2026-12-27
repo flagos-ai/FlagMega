@@ -199,6 +199,8 @@ class DataflowRewriter:
             node_map.update((value.id, value) for value in result.prefix_nodes)
             node_map[node.id] = result.replacement
             object.__setattr__(updated, "node_map", MappingProxyType(node_map))
+            from flagmega.pattern_match.matcher import derive_user_counts
+            derive_user_counts(module, updated, removed=(node,), added=(*result.prefix_nodes, result.replacement))
             _reject_unreplaced_region_users(users, node, result)
             # Helpers have an earlier order than their anchor. Their relative
             # order was checked above; later roots only need that relation.

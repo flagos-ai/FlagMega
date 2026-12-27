@@ -100,7 +100,7 @@ def main():
         options.extend(["--dump-stages", args.dump_stages])
 
     status = run(
-        "compile", *source, "--mode", "decode-1", "--target", "nvidia-sm90",
+        "compile", *source, "--bucket", "decode", "--target", "nvidia-sm90",
         "--codegen-backend", "triton", "--emit-executable", "--output", args.output,
         "--rdata-cache-dir", args.rdata_cache_dir, *options,
     )

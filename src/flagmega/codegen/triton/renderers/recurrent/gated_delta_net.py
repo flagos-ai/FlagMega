@@ -34,6 +34,9 @@ def gated_delta_net_call(raw):
             forget_dtype=_triton_dtype(activation["abi"]["scalar_dtype"]), lower_bound=repr(attrs["lower_bound"]),
         )
     heads, dk, dv = (attrs[key] for key in ("num_value_heads", "key_head_dim", "value_head_dim"))
+    full_tile_v = _next_power_of_two(dv)
+    tile_v = 32 if (not deferred and full_tile_v > 32) else full_tile_v
+    v_chunks = full_tile_v // tile_v
     return {
         **state_fields,
         **{name: _pointer(_buffer(raw, "inputs", name))
@@ -41,7 +44,8 @@ def gated_delta_net_call(raw):
         "output": _pointer(result), "ragged": ragged, "kda": kda, "deferred": deferred,
         "tokens": emit_active_extent(result["abi"], 0),
         "key_heads": attrs["num_key_heads"], "heads": heads, "dk": dk, "dv": dv,
-        "tile_k": _next_power_of_two(dk), "tile_v": _next_power_of_two(dv),
+        "tile_k": _next_power_of_two(dk), "tile_v": tile_v, "v_chunks": v_chunks,
+        "in_place_state": state_fields["state"] == state_fields["state_out"],
         "qkv_stride": qkv["abi"]["scalar_storage_strides"][0],
         "qkv_dtype": _triton_dtype(qkv["abi"]["scalar_dtype"]),
         "gate_dtype": _triton_dtype(beta["abi"]["scalar_dtype"]),

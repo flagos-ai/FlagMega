@@ -137,7 +137,7 @@ def build(directory):
     reuse = ("--rdata-cache-dir", cache / "rdata-cache", "--checkpoint-integrity-report", integrity
              ) if integrity.is_file() else ()
     cli(directory, "standalone-compile", "compile", "--input", source, "--checkpoint", CHECKPOINT,
-        "--mode", "decode-1", "--target", "nvidia-sm90", "--placement", PLACEMENT,
+        "--target", "nvidia-sm90", "--placement", PLACEMENT,
         "--codegen-backend", "triton", "--emit-executable", "--output", artifact, *reuse)
     cli(directory, "standalone-verify-artifact", "artifact", "verify", artifact)
     return artifact

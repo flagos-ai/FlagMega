@@ -209,6 +209,7 @@ def _plan_function_memory_accesses(
     exits,
     history,
 ):
+    track_exits = function.name in entry_functions
     for node, current in calls:
         call = plan.call_map.get(node.id)
         if call is not None and node.op == "tir.call":
@@ -280,8 +281,7 @@ def _plan_function_memory_accesses(
                 if (requirement := _hazard_requirement(previous, access))[0] == "grid"
             ), None)
             requirement = (scope, axis_group_axes, placement)
-            for pending in (*history, *exit_accesses):
-                pending.coverage.apply(requirement, pending.access.distributed_type)
+            _apply_barrier_coverage(history, exit_accesses, requirement, track_exits)
             _record_universal_completion(completion, requirement)
             _record_universal_completion(incoming_completion, requirement)
             # Coverage must also suffice for future owner relations. A
@@ -294,7 +294,7 @@ def _plan_function_memory_accesses(
         # not barriers after a previous access in this same function.
         # Keep the two directions separate, especially after a newer
         # local write that must still be published to a later peer.
-        if function.name in entry_functions:
+        if track_exits:
             entry_accesses.extend(
                 (
                     access,
@@ -318,8 +318,7 @@ def _plan_function_memory_accesses(
             callee_exit = exits[call.callee]
             requirement = _universal_requirement(callee_exit.completion)
             if requirement is not None:
-                for previous in (*history, *exit_accesses):
-                    previous.coverage.apply(requirement, previous.access.distributed_type)
+                _apply_barrier_coverage(history, exit_accesses, requirement, track_exits)
                 _record_universal_completion(completion, requirement)
                 if node.op == "tir.call":
                     _record_universal_completion(incoming_completion, requirement)
@@ -341,7 +340,20 @@ def _plan_function_memory_accesses(
             pending.extend(_pending_access(access, device_ranges) for access in
                            call_accesses._loop_copy_accesses(function.name, node, call))
         history.extend(pending)
-        exit_accesses.extend(pending)
+        if track_exits:
+            exit_accesses.extend(pending)
+
+
+def _apply_barrier_coverage(history, exit_accesses, requirement, track_exits):
+    for pending in history:
+        pending.coverage.apply(requirement, pending.access.distributed_type)
+    if not track_exits:
+        return
+    seen_history = {id(item) for item in history}
+    for pending in exit_accesses:
+        if id(pending) not in seen_history:
+            pending.coverage.apply(requirement, pending.access.distributed_type)
+    exit_accesses[:] = [item for item in exit_accesses if not item.coverage.device_synchronized]
 
 
 def _universal_requirement(coverage):
