@@ -36,6 +36,13 @@ class Gather(OpDefinition):
     axis = attribute_parameter(default=-1)
 
     @classmethod
+    def supports_standalone_task_domain(cls, node, module) -> bool:
+        from flagmega.ir.core.model import logical_type
+
+        value, indices = (logical_type(module.node_map[arg].type) for arg in node.inputs)
+        return value.rank > 1 and indices.rank == 1
+
+    @classmethod
     def normalize_attrs(cls, attributes):
         attrs = super().normalize_attrs(attributes)
         if isinstance(attrs["axis"], bool) or not isinstance(attrs["axis"], int):

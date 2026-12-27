@@ -1,41 +1,28 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Types."""
+"""Shared mesh annotations and structural helpers for independent task domains."""
 
 from dataclasses import replace
 
+from flagmega.ir import TensorType, logical_type
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, with_execution_mesh
 
-_STANDALONE_MESHES = {}
-_ATTENTION_FAMILIES = {}
-_ROW_TASK_FAMILIES = {}
-_ROW_TASK_MODES = {
-    "IQ4_XS": "ggml_q8_1_fp32",
-    "Q4_0X8": "ggml_q8_1",
-    "Q4_K": "ggml_q8_1",
-    "Q5_K": "ggml_q8_1_ds4",
-    "Q6_K": "ggml_q8_1",
-}
-
-
-def _row_task_mode(attrs):
-    """Return whether the activation form has a row-task kernel for this weight encoding."""
-    encoding, mode = attrs.get("weight_encoding"), attrs.get("activation_quantization")
-    return mode is not None and (mode == _ROW_TASK_MODES.get(encoding) or (encoding, mode) == ("Q4_0X8", "none"))
-
-
-_PREFILL_TRANSFORM_OPS = frozenset({
-    "tensors.slice", "tensors.slice_to_shape", "tensors.pad", "tensors.concat",
-    "tensors.broadcast_to", "math.reduce_sum",
+_ROW_TRANSFORM_OPS = frozenset({
+    "tensors.slice",
+    "tensors.slice_to_shape",
+    "tensors.pad",
+    "tensors.concat",
+    "tensors.broadcast_to",
+    "math.reduce_sum",
 })
 _SYMBOLIC_ROW_TASK_OPS = frozenset({
-    'tensors.slice',
-    'tensors.slice_to_shape',
-    'tensors.concat',
-    'tensors.broadcast_to',
+    "tensors.slice",
+    "tensors.slice_to_shape",
+    "tensors.concat",
+    "tensors.broadcast_to",
 })
-_FIXED_ROW_TASK_OPS = (_SYMBOLIC_ROW_TASK_OPS - {"nn.staged_routing"}) | ELEMENTWISE_OP_NAMES | {"tensors.pad"}
+_FIXED_ROW_TASK_OPS = _SYMBOLIC_ROW_TASK_OPS | ELEMENTWISE_OP_NAMES | {"tensors.pad"}
 _ONE_OWNER = ExecutionMesh.fixed((1,))
 _DYNAMIC = ExecutionMesh.dynamic()
 
@@ -44,3 +31,23 @@ def _ordinary(node, *, dynamic: bool = False, axes=None):
     mesh = _DYNAMIC if dynamic else ExecutionMesh.fixed((1,), axes=axes) if axes else _ONE_OWNER
     node = with_execution_mesh(node, mesh)
     return replace(node, metadata={**node.metadata, "kernel_program_kind": "ordinary"})
+
+
+def _matrix_extents(value_type, *, known_rows=None):
+    tensor = logical_type(value_type)
+    if not isinstance(tensor, TensorType) or tensor.rank != 2 or not tensor.shape[1].is_fixed:
+        return None
+    rows, width = tensor.shape
+    count = rows.fixed_value if rows.is_fixed else known_rows
+    return (count, width.fixed_value) if type(count) is int else None
+
+
+def _is_isolated_between_non_persistent(node, fixed_non_persistent_ids, consumers, exposed):
+    activation = node.inputs[0]
+    users = consumers[node.id]
+    return (
+        node.id not in exposed
+        and activation in fixed_non_persistent_ids
+        and bool(users)
+        and all(user.id in fixed_non_persistent_ids for user in users)
+    )

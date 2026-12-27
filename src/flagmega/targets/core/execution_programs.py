@@ -91,7 +91,7 @@ def plan_execution_programs(module, target, kernels):
     from flagmega.targets.core.owner_execution_programs import _tile_one_owner_programs
 
     capability = getattr(getattr(target, "machine", None), "capability", None)
-    if (getattr(target, "codegen_platform", None) == "nvidia" and getattr(capability, "supports_pdl", False)
+    if (getattr(capability, "supports_pdl", False)
             and getattr(capability, "compute_major", 0) >= 9
             and is_bounded_pdl_bucket(module.metadata)):
         module = replace(module, metadata={**module.metadata, "nvidia_pdl": True})
@@ -182,7 +182,7 @@ def plan_execution_programs(module, target, kernels):
         structured,
     )
     module = _tile_one_owner_programs(replace(module, metadata=metadata), target, kernels)
-    if ordinary_decode and target.codegen_platform == "ascend" and target.codegen_architecture == "c220":
+    if ordinary_decode and getattr(target, "merge_independent_vector_siblings", False):
         module = _merge_ascend_siblings(module)
     return module
 
@@ -267,7 +267,7 @@ def _extend_program_group(unit, ordinary, isolated, target, name, module, isolat
         kind = KernelProgramKind.ORDINARY
     # Native phase entries and independent tiles own their launches.
     # Compatible fixed single-CTA calls can share the entry launch.
-    single_cta_entry = (ordinary and target.codegen_platform not in {"ascend", "iluvatar"}
+    single_cta_entry = (ordinary and getattr(target, "merge_single_cta_entry", True)
                         and name == module.entry and identity not in isolated
                         and mesh.fixed_size == 1 and geometry in (None, (1, 1, 1)))
     if single_cta_entry:

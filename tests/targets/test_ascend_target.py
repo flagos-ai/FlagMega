@@ -27,10 +27,10 @@ def test_ascend_topology_rebinds_target(preset, count, grid):
     assert target.capability.vector_core_num == 2 * count
     assert targets.Ascend910Capability.from_data(target.capability.to_data()) == target.capability
     assert not target.capability.features
-    assert target.options.placements == (Placement(grid, "yx", "bb"),)
+    assert target.options.placements == (Placement((1,), "x", "b"),)
     assert target.machine.distributed_operation_cost_model().physical_sm_count == count
     assert target.tir_selection_policy.workspace_annotator == target.machine.annotate_workspaces
-    explicit = Placement((1,), "x", "b")
+    explicit = Placement(grid, "yx", "bb")
     assert target.with_placement(explicit).with_topology(original.machine.topology).options.placements == (explicit,)
 
 

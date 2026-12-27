@@ -21,7 +21,23 @@ def evaluate_elu(cls, node, arguments, context):
     return reference_torch().nn.functional.elu(value.float()).to(value.dtype)
 
 
+def evaluate_conv2d(cls, node, arguments, context):
+    from flagmega.evaluator.providers.tensor_helpers import reference_torch
+
+    torch = reference_torch()
+    value = cls.value.read(arguments)
+    weight = cls.weight.read(arguments)
+    bias = cls.bias.read(arguments)
+    x = value.float().permute(2, 0, 1).unsqueeze(0)
+    w = weight.float().permute(3, 2, 0, 1).contiguous()
+    y = torch.nn.functional.conv2d(
+        x, w, bias.float(), stride=tuple(node.attrs["stride"]), padding=tuple(node.attrs["padding"]),
+    )[0].permute(1, 2, 0).contiguous()
+    return y.to(value.dtype)
+
+
 HANDLERS = {
+    "nn.conv2d": evaluate_conv2d,
     "nn.elu": evaluate_elu,
     "nn.softmax": evaluate_softmax,
 }

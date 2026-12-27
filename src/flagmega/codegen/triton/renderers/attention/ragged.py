@@ -136,11 +136,17 @@ def sdpa_call(raw):
     query = _input(raw, "query")
     key = _input(raw, "key")
     value = _input(raw, "value")
+    has_prefix = (
+        any(field["formal"] == "prefix_kv" and field["buffers"] for field in raw["inputs"])
+        and any(field["formal"] == "prefix_kv_1" and field["buffers"] for field in raw["inputs"])
+    )
+    prefix_key = _input(raw, "prefix_kv") if has_prefix else None
+    prefix_value = _input(raw, "prefix_kv_1") if has_prefix else None
     output = _output(raw)
     attrs = raw["semantic_attrs"]
     params = raw.get("parameters", {})
     _, q_heads, head_dim = _shape(query)
-    _, kv_heads, _ = _shape(key)
+    kv_cap, kv_heads, _ = _shape(key)
     scale = attrs.get("scale")
     scale_value = float(scale) if scale is not None else (head_dim ** -0.5)
     tile_m = params.get("flash_tile_m", params.get("tile_m", 32))
@@ -148,16 +154,25 @@ def sdpa_call(raw):
     num_warps = int(params.get("compute_num_warps", 4))
     mma_warps_m = min(num_warps, max(1, tile_m // 16))
     mma_warps_n = max(1, num_warps // mma_warps_m)
+    kv_divisible = not key["abi"].get("active_shape_data") and kv_cap % tile_n == 0
     return {
         "query": _pointer(query),
         "key": _pointer(key),
         "value": _pointer(value),
+        "has_prefix": has_prefix,
+        "prefix_key": _pointer(prefix_key) if has_prefix else None,
+        "prefix_value": _pointer(prefix_value) if has_prefix else None,
+        "prefix_tokens": _axis(prefix_key, 0) if has_prefix else "0",
         "output": _pointer(output),
         "q_tokens": _axis(query, 0),
         "kv_tokens": _axis(key, 0),
+        "kv_divisible": kv_divisible,
         "query_heads": q_heads,
         "kv_heads": kv_heads,
         "head_dim": head_dim,
+        "chunked_d": head_dim > 256,
+        "bd_out": 128 if head_dim > 256 else _next_power_of_two(head_dim),
+        "tiles_d": -(-head_dim // 128) if head_dim > 256 else 1,
         "tile_d": _next_power_of_two(head_dim),
         "tile_kv": 32,
         "tile_m": tile_m,
@@ -177,7 +192,9 @@ def rope_call(raw):
     result = _output(raw)
     attrs = raw["semantic_attrs"]
     _, heads, head_dim = _shape(value)
-    half = head_dim // 2
+    half = _shape(table)[2]
+    rotary_dim = half * 2
+    tail_dim = head_dim - rotary_dim
     out_dtype = _dtype(value)
     table_dtype = _dtype(table)
     work_dtype = out_dtype if attrs.get("round_products", False) else table_dtype
@@ -187,6 +204,7 @@ def rope_call(raw):
     interleaved = bool(attrs.get("interleaved", False))
     packed_bf16 = (
         interleaved
+        and tail_dim == 0
         and out_dtype == "tl.bfloat16"
         and row_stride % 2 == 0
         and head_stride % 2 == 0
@@ -199,6 +217,9 @@ def rope_call(raw):
         "rows": _axis(value, 0),
         "heads": heads,
         "half": half,
+        "rotary_dim": rotary_dim,
+        "tail_dim": tail_dim,
+        "tile_tail": _next_power_of_two(tail_dim) if tail_dim > 0 else 0,
         "tile_h": _next_power_of_two(heads),
         "tile_half": _next_power_of_two(half),
         "row_stride": row_stride,

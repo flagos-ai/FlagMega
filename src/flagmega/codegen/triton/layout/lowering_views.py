@@ -123,7 +123,7 @@ def _lower_structural_node(node, nodes, inputs, module, distribution_adapters):
             },
         ))
         return True
-    if node.op.startswith("builtin."):
+    if node.op.startswith("builtin.") and node.op != "builtin.fused_region":
         nodes.append(replace(node, inputs=inputs))
         return True
     return False

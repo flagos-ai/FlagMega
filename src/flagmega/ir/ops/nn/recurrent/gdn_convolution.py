@@ -71,6 +71,21 @@ class GatedDeltaNetConvolution(OpDefinition):
     token_states = attribute_parameter(default=False)
 
     @classmethod
+    def supports_standalone_task_domain(cls, node, module) -> bool:
+        from flagmega.ir.core.model import RefType, logical_type
+        from flagmega.ir.schemas.states.gdn import is_ragged_gdn_type, is_singleton_ragged_gdn
+
+        state = module.node_map[node.inputs[1]].type
+        if node.attrs.get("dilation", 1) != 1 or not isinstance(state, RefType) or "history" in dict(state.fields):
+            return True
+        tokens = logical_type(module.node_map[node.inputs[0]].type).shape[0]
+        return is_ragged_gdn_type(state) and not (
+            len(node.inputs) == 3
+            and not module.metadata.get("pinned_readonly")
+            and is_singleton_ragged_gdn(state, tokens)
+        )
+
+    @classmethod
     def construct_functional(
         cls,
         qkv: Node,

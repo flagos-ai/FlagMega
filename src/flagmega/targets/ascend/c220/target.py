@@ -18,6 +18,8 @@ class Ascend910Target(ConfiguredTarget):
     codegen_platform = "ascend"
     codegen_architecture = "c220"
     ordinary_decode = True
+    merge_independent_vector_siblings = True
+    merge_single_cta_entry = False
 
     def __init__(
         self, capability: Ascend910Capability | None = None, *,

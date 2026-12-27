@@ -44,10 +44,14 @@ def fuse_regions(module, target, hooks, *, preserve_sharded_views=False, require
     module = ConstantCSEPass().run(hooks.run("prepare_constant_cse", module))
     module = lift_constant_parameter_expressions(module)
     module = FreezeConstantIslandsPass().run(module, preserve_sharded_views=preserve_sharded_views)
-    policy = hooks.get("region_fusion_policy")
-    if policy is not None:
-        module = form_regions(module, target.hardware, policy=policy)
-        module = hooks.require("lower_fused_regions")(module)
+    form_target_regions = hooks.get("form_fused_regions")
+    if form_target_regions is not None:
+        module = form_target_regions(module)
+    else:
+        policy = hooks.get("region_fusion_policy")
+        if policy is not None:
+            module = form_regions(module, target.hardware, policy=policy)
+            module = hooks.require("lower_fused_regions")(module)
     module = hooks.run("prepare_pre_tir_proposal", lower_tuple_boxing(module))
     return hooks.require("tir_selection").propose(module, target)
 

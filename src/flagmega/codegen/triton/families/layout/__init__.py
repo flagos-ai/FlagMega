@@ -70,7 +70,7 @@ class TensorTransformCandidateProvider:
                     key=lambda implementation: int(implementation.parameters["elements_per_program"])), )
         fixed = (
             {"fixed_tensor_tile": default_tensor_tile(context)}
-            if family in {"slice", "broadcast_to", "concat"} and uses_fixed_tensor_tiles(node, context)
+            if family in {"slice", "broadcast_to", "concat", "permute"} and uses_fixed_tensor_tiles(node, context)
             else {}
         )
         result = tensor_of(node.type)

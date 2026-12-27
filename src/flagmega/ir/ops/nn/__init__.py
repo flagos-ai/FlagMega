@@ -27,6 +27,7 @@ from flagmega.ir.ops.nn.recurrent.gated_delta_net import GatedDeltaNet
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import GatedDeltaNetConvolution
 from flagmega.ir.ops.nn.recurrent.gdn_state_slice import GatedDeltaNetStateSlice
 from flagmega.ir.ops.nn.sampling.greedy_sample import GreedySample
+from flagmega.ir.ops.nn.tensor.conv2d import Conv2d as Conv2d
 from flagmega.ir.schemas.states.dsa_indexer import DsaIndexerStateConfig
 
 from .attention import (
@@ -89,6 +90,7 @@ __all__ = [
     'GatedDeltaNetConvolution',
     'GatedDeltaNetStateSlice',
     'GreedySample',
+    'Conv2d',
     'PagedAttention',
     'RotaryEmbedding',
     'UpdatePagedAttentionKVCache',

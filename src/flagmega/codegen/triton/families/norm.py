@@ -48,10 +48,13 @@ class RmsNormCandidateProvider:
 
         contract = vectorization_contract(node)
         row_tile = None
-        if uses_fixed_tensor_tiles(node, context):
-            out_tensor = tensor_of(node.type)
-            if out_tensor.rank >= 2 and all(dim.is_fixed for dim in out_tensor.shape[:-1]):
-                row_tile = fixed_row_tile(prod(dim.fixed_value for dim in out_tensor.shape[:-1]), context)
+        out_tensor = tensor_of(node.type)
+        if out_tensor.rank >= 2 and all(dim.is_fixed for dim in out_tensor.shape[:-1]):
+            outer_rows = prod(dim.fixed_value for dim in out_tensor.shape[:-1])
+            if uses_fixed_tensor_tiles(node, context) or (
+                outer_rows >= 8 and _single_owner_multi_cta(node, context)
+            ):
+                row_tile = fixed_row_tile(outer_rows, context)
         candidates = tuple(
             context.configure_implementation(
                 implementation,
@@ -72,6 +75,20 @@ class RmsNormCandidateProvider:
         return _default_proposal(context, node, "rms_norm", candidates)
 
 
+def _single_owner_multi_cta(node: Node, context: TritonCandidateContext) -> bool:
+    from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
+
+    mesh = effective_execution_mesh(context.module, node)
+    hardware = getattr(getattr(context, "target", None), "hardware", None)
+    thresholds = getattr(hardware, "policy_thresholds", None)
+    return (
+        getattr(thresholds, "multi_cta_min_bytes", None) is not None
+        and mesh is not None
+        and mesh.shape == (1,)
+        and mesh.mapping == "row_major"
+    )
+
+
 def _rms_vector_schedule(contract, parameters):
     return configured_vector_schedule(
         contract,
@@ -81,8 +98,12 @@ def _rms_vector_schedule(contract, parameters):
 
 
 def _rms_norm_call(raw) -> dict[str, object]:
-    value = _buffer(raw, "inputs", "value")
-    weight = _buffer(raw, "inputs", "weight")
+    if raw["inputs"] and raw["inputs"][0]["formal"] == "value":
+        value = _buffer(raw, "inputs", "value")
+        weight = _buffer(raw, "inputs", "weight")
+    else:
+        value = raw["inputs"][0]["buffers"][0]
+        weight = raw["inputs"][1]["buffers"][0]
     result = _buffer(raw, "outputs", "result")
     value_abi = value["abi"]
     weight_abi = weight["abi"]
@@ -95,7 +116,12 @@ def _rms_norm_call(raw) -> dict[str, object]:
             "TIR RMSNorm value and result must have one identical, non-empty "
             "logical shape."
         )
-    if not logical_shape[-1].is_fixed or weight_logical_shape != (logical_shape[-1],):
+    singleton_prefix_weight = (
+        len(weight_logical_shape) >= 1
+        and weight_logical_shape[-1] == logical_shape[-1]
+        and all(d.is_fixed and d.fixed_value == 1 for d in weight_logical_shape[:-1])
+    )
+    if not logical_shape[-1].is_fixed or not singleton_prefix_weight:
         raise CodegenError(
             "TIR RMSNorm weight must exactly match the normalized last axis: "
             f"expected {(logical_shape[-1],)}, got {weight_logical_shape}."
@@ -158,12 +184,22 @@ def _rms_norm_call(raw) -> dict[str, object]:
     outer_capacity = prod(outer_shape, start=1)
     reduction_capacity = local_shape[-1] * lane_count
     row_tile = raw["parameters"].get("fixed_row_tile")
-    base_block = raw["parameters"]["block_size"]
-    block_size = max(int(base_block), 1024) if row_tile is not None else base_block
+    base_block = int(raw["parameters"]["block_size"])
+    if reduction_capacity <= 8192:
+        block_size = max(base_block, 1 << (reduction_capacity - 1).bit_length())
+    elif row_tile is not None:
+        block_size = max(base_block, 1024)
+    else:
+        block_size = base_block
     row_partition = (
         {"task_partition": fixed_row_partition(outer_capacity, row_tile)}
         if row_tile is not None and outer_capacity > row_tile
         else {}
+    )
+    tile = _bounded_vector_tile(
+        block_size,
+        reduction_capacity,
+        name="RMSNorm block_size",
     )
     return {
         **row_partition,
@@ -184,14 +220,22 @@ def _rms_norm_call(raw) -> dict[str, object]:
             domain,
             lane_coordinate=lane_coordinate,
         ),
-        "weight_offset": _norm_apply_parameter_offset(
-            weight_abi,
-            result_abi,
-            len(logical_shape) - 1,
-            local_coordinates,
-            logical_coordinates,
-            lane_coordinate,
-            "weight",
+        "weight_offset": (
+            _norm_apply_parameter_offset(
+                weight_abi,
+                result_abi,
+                len(logical_shape) - 1,
+                local_coordinates,
+                logical_coordinates,
+                lane_coordinate,
+                "weight",
+            )
+            if len(weight_logical_shape) == 1
+            else emit_local_scalar_offset(
+                weight_abi,
+                (*("0",) * (len(weight_logical_shape) - 1), physical_inner),
+                lane_coordinate=lane_coordinate,
+            )
         ),
         "result_offset": emit_local_scalar_offset(
             result_abi,
@@ -200,16 +244,16 @@ def _rms_norm_call(raw) -> dict[str, object]:
         ),
         "epsilon": repr(float(raw.get("semantic_attrs", {}).get("epsilon", 0.0))),
         "weight_bias": repr(float(raw.get("semantic_attrs", {}).get("weight_bias", 0.0))),
-        "tile": _bounded_vector_tile(
-            block_size,
-            reduction_capacity,
-            name="RMSNorm block_size",
-        ),
+        "apply_silu": bool(raw.get("semantic_attrs", {}).get("apply_silu", False)),
+        "fp32_scale_mul": bool(raw.get("semantic_attrs", {}).get("fp32_scale_mul", False)),
+        "single_pass": reduction_capacity <= tile,
+        "tile": tile,
         "output_type": _triton_dtype(str(result_abi["scalar_dtype"])),
     }
 
 
 def l2_normalization_call(raw):
+    from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_partition
     from flagmega.codegen.triton.renderers.common import _buffer, _pointer
     from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
 
@@ -222,13 +266,26 @@ def l2_normalization_call(raw):
     ):
         raise CodegenError("L2Normalization result ABI disagrees with its reduction contract.")
     axes = tuple(normalize_axis(axis, len(source["abi"]["local_capacity_shape"])) for axis in attrs["axes"])
-    domain = local_reduction_domain(source["abi"], axes, int(raw["parameters"]["elements_per_program"]),
+    base_tile = int(raw["parameters"]["elements_per_program"])
+    domain = local_reduction_domain(source["abi"], axes, base_tile,
                                     dynamic_rows=raw.get("corex_dynamic", False))
+    capacity = int(domain["capacity"])
+    if capacity <= 8192:
+        tile = max(base_tile, 1 << (max(capacity, 1) - 1).bit_length())
+        domain = {**domain, "tile": tile}
+    row_tile = raw["parameters"].get("fixed_row_tile")
+    rows = int(domain["rows"]) if isinstance(domain["rows"], int) else None
+    row_partition = (
+        {"task_partition": fixed_row_partition(rows, row_tile)}
+        if row_tile is not None and rows is not None and rows > row_tile
+        else {}
+    )
     group = attrs.get("reduction_group_size", 1)
-    groups = domain["capacity"] // group
-    grouped_domain = local_reduction_domain(source["abi"], axes, int(raw["parameters"]["elements_per_program"]),
+    groups = capacity // group
+    grouped_domain = local_reduction_domain(source["abi"], axes, base_tile,
                                             reduction_index="_fm_group_offsets")
-    return {**domain, "source": _pointer(source), "result": _pointer(result),
+    return {**domain, **row_partition, "source": _pointer(source), "result": _pointer(result),
+            "single_pass": group == 1 and capacity <= int(domain["tile"]),
             "reduction_group_size": group, "group_tile": 1 << (max(groups, 1) - 1).bit_length(),
             "group_active": grouped_domain["active"],
             "group_source_offset": emit_local_scalar_offset(source["abi"], grouped_domain["coordinates"]),
@@ -249,10 +306,13 @@ class LayerNormCandidateProvider:
         from flagmega.ir.types.distributed_inference import tensor_of
 
         row_tile = None
-        if uses_fixed_tensor_tiles(node, context):
-            out_tensor = tensor_of(node.type)
-            if out_tensor.rank >= 2 and all(dim.is_fixed for dim in out_tensor.shape[:-1]):
-                row_tile = fixed_row_tile(prod(dim.fixed_value for dim in out_tensor.shape[:-1]), context)
+        out_tensor = tensor_of(node.type)
+        if out_tensor.rank >= 2 and all(dim.is_fixed for dim in out_tensor.shape[:-1]):
+            outer_rows = prod(dim.fixed_value for dim in out_tensor.shape[:-1])
+            if uses_fixed_tensor_tiles(node, context) or (
+                outer_rows >= 8 and _single_owner_multi_cta(node, context)
+            ):
+                row_tile = fixed_row_tile(outer_rows, context)
         candidates = tuple(
             context.configure_implementation(
                 implementation,
@@ -296,8 +356,13 @@ def _layer_norm_call(raw) -> dict[str, object]:
     outer_capacity = prod(outer_shape, start=1)
     reduction_capacity = local_shape[-1] * lane_count
     row_tile = raw["parameters"].get("fixed_row_tile")
-    base_block = raw["parameters"]["block_size"]
-    block_size = max(int(base_block), 1024) if row_tile is not None else base_block
+    base_block = int(raw["parameters"]["block_size"])
+    if reduction_capacity <= 8192:
+        block_size = max(base_block, 1 << (reduction_capacity - 1).bit_length())
+    elif row_tile is not None:
+        block_size = max(base_block, 1024)
+    else:
+        block_size = base_block
     row_partition = (
         {"task_partition": fixed_row_partition(outer_capacity, row_tile)}
         if row_tile is not None and outer_capacity > row_tile

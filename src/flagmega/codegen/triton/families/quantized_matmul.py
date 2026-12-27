@@ -258,12 +258,36 @@ def _nvfp4_global_scale_expr(raw, params):
 
 
 def quantized_matmul_call(raw):
-    source = _buffer(raw, "inputs", "lhs")
-    result = _buffer(raw, "outputs", "result")
-    _, k = _static_shape(source["abi"], "local_capacity_shape")
-    _, width = _static_shape(result["abi"], "local_capacity_shape")
     params = raw["parameters"]
     variant = raw["variant"]
+    result = _buffer(raw, "outputs", "result")
+    _, width = _static_shape(result["abi"], "local_capacity_shape")
+    if variant in ("nvidia_dp4a_q8", "nvidia_dp4a_q8_glu"):
+        packed = raw["inputs"][0]["buffers"][0]
+        scales = raw["inputs"][0]["buffers"][1]
+        _, k = _static_shape(packed["abi"], "local_capacity_shape")
+        tile = params.get("dp4a_tile_n", params.get("tile_n", 4))
+        num_warps = params.get("dp4a_num_warps", 4)
+        base = {
+            "width": width, "k": k, "tile": tile, "tiles": width // tile,
+            "tokens": emit_active_extent(result["abi"], 0),
+            "num_warps": num_warps, "weight_alignment": 8,
+            "simt_k128_order": bool(params.get("simt_k128_order", k <= 6144)),
+            "packed_ptr": f"({_pointer(packed)}).to(tl.pointer_type(tl.uint32))",
+            "packed_row_stride": packed["abi"]["scalar_storage_strides"][0] // 4,
+            "scales_ptr": _pointer(scales),
+            "scales_row_stride": scales["abi"]["scalar_storage_strides"][0],
+            "weight_row_bytes": (k // 256) * 136,
+            "output_ptr": _pointer(result),
+            "output_row_stride": result["abi"]["scalar_storage_strides"][0],
+        }
+        if variant == "nvidia_dp4a_q8_glu":
+            gate_w = raw["inputs"][1]["buffers"][0]
+            up_w = raw["inputs"][2]["buffers"][0]
+            return {**base, "gate_weight_ptr": _pointer(gate_w), "up_weight_ptr": _pointer(up_w)}
+        return {**base, "weight_ptr": _pointer(raw["inputs"][1]["buffers"][0])}
+    source = _buffer(raw, "inputs", "lhs")
+    _, k = _static_shape(source["abi"], "local_capacity_shape")
     if variant == "nvidia_dp4a":
         codes = _buffer(raw, "inputs", "rhs")
         tile = params.get("dp4a_tile_n", params["tile_n"])
@@ -296,6 +320,10 @@ def quantized_matmul_call(raw):
 
         a_codes = _buffer(raw, "inputs", "lhs", 0)
         a_scales = _buffer(raw, "inputs", "lhs", 1)
+        act_global_scale = None
+        if params.get("has_act_global_scale"):
+            a_global = _buffer(raw, "inputs", "lhs", 2)
+            act_global_scale = f"tl.load({_pointer(a_global)}).to(tl.float32)"
         codes = _buffer(raw, "inputs", "rhs", 0)
         scales = _buffer(raw, "inputs", "rhs", 1)
         rows, half_k = _static_shape(a_codes["abi"], "local_capacity_shape")
@@ -309,9 +337,21 @@ def quantized_matmul_call(raw):
             and rows % bm == 0
             and width % bn == 0
         )
+        num_warps = int(params.get("compute_num_warps", 4))
+        reps = [bm // 16, bn // 8]
+        wm, wn = 1, 1
+        while wm * wn < num_warps:
+            if reps[1] > reps[0]:
+                wn *= 2
+                reps[1] = max(1, reps[1] // 2)
+            else:
+                wm *= 2
+                reps[0] = max(1, reps[0] // 2)
         return {
             "width": width, "k": k_logical, "tile_m": bm, "tile_n": bn, "tile_k": bk,
             "tiles_n": -(-width // bn),
+            "mma_warps_m": wm,
+            "mma_warps_n": wn,
             "num_stages": num_stages,
             "unmasked": unmasked,
             "tokens": emit_active_extent(result["abi"], 0),
@@ -323,6 +363,7 @@ def quantized_matmul_call(raw):
             "output_row_stride": result["abi"]["scalar_storage_strides"][0],
             "output_dtype": _triton_dtype(str(result["abi"]["scalar_dtype"])),
             "weight_global_scale": _nvfp4_global_scale_expr(raw, params),
+            "act_global_scale": act_global_scale,
         }
     if variant == "sm120_nvfp4_mma":
         codes = _buffer(raw, "inputs", "rhs")
@@ -387,19 +428,67 @@ def quantize_nvfp4_call(raw):
     source = _buffer(raw, "inputs", "value")
     codes = _buffer(raw, "outputs", "result_0")
     scales = _buffer(raw, "outputs", "result_1")
-    _, k = _static_shape(source["abi"], "local_capacity_shape")
     params = raw["parameters"]
+    per_tensor_scale = bool(params.get("per_tensor_scale", False))
+    ag_ptr = _pointer(_buffer(raw, "outputs", "result_2")) if per_tensor_scale else None
+    rows, src_k = _static_shape(source["abi"], "local_capacity_shape")
+    sem = raw.get("semantic_attrs", {})
+    swiglu = bool(sem.get("swiglu", False))
+    k = src_k // 2 if swiglu else src_k
+    gate_first = bool(sem.get("gate_first", True))
     rows_per_cta = int(params.get("rows_per_cta", 8))
     groups_per_tile = int(params.get("groups_per_tile", 32))
     groups_k = k // 16
+    unmasked = (
+        not source["abi"].get("active_shape_data")
+        and rows % rows_per_cta == 0
+        and groups_k % groups_per_tile == 0
+    )
     return {
-        "k": k,
-        "rows_per_cta": rows_per_cta,
-        "groups_per_tile": groups_per_tile,
-        "tiles_k": -(-groups_k // groups_per_tile),
+        "k": k, "swiglu": swiglu, "per_tensor_scale": per_tensor_scale, "ag_ptr": ag_ptr,
+        "gate_pair_offset": 0 if gate_first else k // 2, "up_pair_offset": k // 2 if gate_first else 0,
+        "rows_per_cta": rows_per_cta, "groups_per_tile": groups_per_tile,
+        "tiles_k": -(-groups_k // groups_per_tile), "unmasked": unmasked,
         "tokens": emit_active_extent(source["abi"], 0),
-        "source_ptr": _pointer(source),
-        "source_row_stride": source["abi"]["scalar_storage_strides"][0],
-        "codes_ptr": _pointer(codes),
-        "scales_ptr": _pointer(scales),
+        "source_ptr": _pointer(source), "source_row_stride": source["abi"]["scalar_storage_strides"][0],
+        "codes_ptr": _pointer(codes), "scales_ptr": _pointer(scales),
+    }
+
+
+def quantize_q8_1_call(raw):
+    params = raw["parameters"]
+    packed, scales = _buffer(raw, "outputs", "result_0"), _buffer(raw, "outputs", "result_1")
+    is_norm = raw["variant"] in ("sm120_rms_norm_q8", "sm120_add_rms_norm_q8")
+    source = raw["inputs"][0]["buffers"][0] if is_norm else _buffer(raw, "inputs", "value")
+    _, k = _static_shape(source["abi"], "local_capacity_shape")
+    common = {
+        "k": k, "tokens": emit_active_extent(source["abi"], 0),
+        "exact_div": bool(params.get("exact_div", False)),
+        "source_ptr": _pointer(source), "source_row_stride": source["abi"]["scalar_storage_strides"][0],
+        "packed_ptr": f"({_pointer(packed)}).to(tl.pointer_type(tl.uint32))",
+        "packed_row_stride": packed["abi"]["scalar_storage_strides"][0] // 4,
+        "scales_ptr": _pointer(scales), "scales_row_stride": scales["abi"]["scalar_storage_strides"][0],
+    }
+    if is_norm:
+        sem = raw.get("semantic_attrs", {})
+        is_add = raw["variant"] == "sm120_add_rms_norm_q8"
+        extra = {}
+        if is_add:
+            addend, res = raw["inputs"][1]["buffers"][0], _buffer(raw, "outputs", "result_2")
+            extra = {
+                "addend_ptr": _pointer(addend), "addend_row_stride": addend["abi"]["scalar_storage_strides"][0],
+                "res_ptr": _pointer(res), "res_row_stride": res["abi"]["scalar_storage_strides"][0],
+            }
+        return {
+            **common, **extra, "num_warps": int(params.get("compute_num_warps", 8)),
+            "weight_ptr": _pointer(raw["inputs"][2 if is_add else 1]["buffers"][0]),
+            "epsilon": repr(float(sem.get("epsilon", 0.0))), "weight_bias": repr(float(sem.get("weight_bias", 0.0))),
+            "fp32_scale_mul": bool(sem.get("fp32_scale_mul", False)),
+        }
+    num_warps = int(params.get("compute_num_warps", 4))
+    groups_per_cta = 4 * num_warps
+    return {
+        **common, "num_warps": num_warps, "groups_per_cta": groups_per_cta,
+        "tiles_k": -(-(k // 32) // groups_per_cta),
+        "wide_source": source["abi"]["scalar_dtype"] == "float32",
     }

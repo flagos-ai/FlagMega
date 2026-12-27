@@ -39,16 +39,18 @@ def test_compiler_topology_and_placement(placement):
     assert target.options.placements == (placement or Placement((4, 16), "yx", "bb"),)
 
 
-@pytest.mark.parametrize("target_cls", [
-    NvidiaSm90Target, NvidiaSm120Target, NvidiaSm89Target,
+@pytest.mark.parametrize(("target_cls", "h20_default"), [
+    (NvidiaSm90Target, Placement((4, 16), "yx", "bb")),
+    (NvidiaSm120Target, Placement((1,), "x", "b")),
+    (NvidiaSm89Target, Placement((4, 16), "yx", "bb")),
 ])
-def test_topology_and_placement_commute(target_cls):
+def test_topology_and_placement_commute(target_cls, h20_default):
     target = target_cls()
     configured = target.with_topology("nvidia-h20-sxm")
     assert configured.bufferization_policy is target.bufferization_policy
     p = Placement((2, 4), "yx", "bb")
     for changed, placement in (
-        (configured, Placement((4, 16), "yx", "bb")),
+        (configured, h20_default),
         (target.with_placement(p).with_topology("nvidia-h20-sxm"), p),
         (configured.with_placement(p), p),
     ):

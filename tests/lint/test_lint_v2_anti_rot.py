@@ -317,6 +317,7 @@ def test_schedule_config_purity_rejects_infeasible_toml_rule(tmp_path):
         'max_blocks_per_unit = 16\nmax_warps_per_block = 4\n\n'
         '[[memory]]\nname = "hbm"\ncapacity_bytes = 1073741824\nbandwidth_gbps = 512\nalignment_bytes = 128\n\n'
         '[[schedule_rules]]\nop_kind = "matmul"\ntile_m = 1\ntile_n = 16\ntile_k = 32\nnum_warps = 4\n'
+        'rationale = "Valid demo rule"\n'
     )
     write(tmp_path, SOURCE + "targets/demo/chip.toml", valid)
     assert findings(tmp_path, SCHEDULE_PURITY) == []

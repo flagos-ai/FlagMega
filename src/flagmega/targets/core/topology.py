@@ -246,7 +246,10 @@ def _reconfigure_topology_target(
     if placement is not None:
         options = replace(options, placements=(placement,))
     elif not target._explicit_placement:
-        options = replace(options, placements=(default_cooperative_placement(topology),))
+        machine_defaults = type(target.machine)(
+            target.machine.capability, topology=topology,
+        ).default_ftt_options()
+        options = replace(options, placements=machine_defaults.placements)
     # Distribution and its cost models are rebuilt from topology and options.
     configured = type(target)(
         target.machine.capability,

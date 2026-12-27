@@ -7,6 +7,10 @@ from flagmega.codegen.triton.families.attention import AttentionPrimitiveSemanti
 from flagmega.codegen.triton.families.distributed import DistributedBoxingCandidateProvider
 from flagmega.codegen.triton.families.elementwise import ElementwiseCandidateProvider
 from flagmega.codegen.triton.families.embedding import EmbeddingCandidateProvider
+from flagmega.codegen.triton.families.fused_blocks import (
+    Conv2dCandidateProvider,
+    FusedRegionCandidateProvider,
+)
 from flagmega.codegen.triton.families.layout import TensorTransformCandidateProvider
 from flagmega.codegen.triton.families.matmul import DenseMatmulCandidateProvider
 from flagmega.codegen.triton.families.moe import MoeCandidateProvider
@@ -41,6 +45,8 @@ def default_triton_candidate_registry() -> TritonCandidateProviderRegistry:
             RmsNormCandidateProvider(),
             LayerNormCandidateProvider(),
             AttentionPrimitiveSemanticTIRCandidateProvider(),
+            Conv2dCandidateProvider(),
+            FusedRegionCandidateProvider(),
             SparseIndexCandidateProvider(),
             DenseMatmulCandidateProvider(),
             MoeCandidateProvider(),

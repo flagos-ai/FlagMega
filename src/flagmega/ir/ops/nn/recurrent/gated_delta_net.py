@@ -46,6 +46,8 @@ from flagmega.ir.types.type_pattern import has_rank, is_ref, is_tensor
 )
 class GatedDeltaNet(OpDefinition):
     """Update recurrent state and produce the local gated value activation."""
+    standalone_task_domain = True
+    blocks_ordinary_dense_decode = True
     functional_optional_operand = "state_out"
 
 

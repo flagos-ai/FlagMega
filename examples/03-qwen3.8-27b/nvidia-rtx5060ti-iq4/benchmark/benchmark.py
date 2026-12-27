@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Measure host-visible batch-one greedy decode over the raw artifact ABI."""
 
 import argparse
@@ -14,7 +16,14 @@ from time import perf_counter_ns
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from numerics import capture_decode_graph, new_arguments, read_prompt, reset_state
+from numerics import (
+    advance_ragged,
+    capture_decode_graph,
+    is_ragged_abi,
+    new_arguments,
+    read_prompt,
+    reset_state,
+)
 
 WORKING_SET_BYTES = 14_298_102_272.0
 MEMORY_BANDWIDTH_BYTES_PER_SECOND = 448.0e9
@@ -23,12 +32,13 @@ DECODE_INTERVALS = GENERATED_TOKENS - 1
 
 
 def decode_sequence(graph, torch, prompt, device, args, cpu_token, *, measure):
+    token_idx = 13 if len(args) == 14 else 9
     reset_state(args)
     torch.cuda.synchronize(device)
     for token in prompt:
         args[0].fill_(token)
         graph.replay()
-    cpu_token.copy_(args[9], non_blocking=True)
+    cpu_token.copy_(args[token_idx], non_blocking=True)
     torch.cuda.current_stream(device).synchronize()
     first_id = current_id = int(cpu_token.item())
 
@@ -36,7 +46,7 @@ def decode_sequence(graph, torch, prompt, device, args, cpu_token, *, measure):
     for _ in range(DECODE_INTERVALS):
         args[0].fill_(current_id)
         graph.replay()
-        cpu_token.copy_(args[9], non_blocking=True)
+        cpu_token.copy_(args[token_idx], non_blocking=True)
         torch.cuda.current_stream(device).synchronize()
         current_id = int(cpu_token.item())
     finished = perf_counter_ns()
@@ -87,14 +97,17 @@ def main() -> int:
     runtime = load(args.artifact, device=args.device)
     try:
         with torch.cuda.device(args.device):
-            buffers = new_arguments(torch, args.device, prompt[0])
+            ragged = is_ragged_abi(runtime)
+            buffers = new_arguments(torch, args.device, prompt[0], ragged=ragged)
             cpu_token = torch.empty((1,), dtype=torch.int32, device="cpu", pin_memory=True)
             reset_state(buffers)
             buffers[0].fill_(prompt[0])
             runtime.prepare(*buffers)
+            advance_ragged(buffers, torch)
             runtime.run_into(*buffers)
             torch.cuda.synchronize(args.device)
-            if int(buffers[5].item()) != 1:
+            seq_idx = 9 if ragged else 5
+            if int(buffers[seq_idx].item()) != 1:
                 raise RuntimeError("Artifact must advance the sequence length once per input token.")
 
             graph = capture_decode_graph(runtime, torch, args.device, buffers)

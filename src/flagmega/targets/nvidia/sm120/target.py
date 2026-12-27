@@ -54,6 +54,11 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
             implementation_model=implementation_model,
         )
 
+    def default_ftt_options(self):
+        # Single-GPU SM120 launches dynamic CTA blocks inside the device; do
+        # not model a static block mesh ('b') in the distributed topology.
+        return replace(super().default_ftt_options(), placements=(Placement((1,), "x", "b"),))
+
     def triton_implementation_model(self, supplied=None):
         base = super().triton_implementation_model(supplied)
         if supplied is not None or self._implementation_model is not None:
@@ -77,18 +82,11 @@ class NvidiaSm120Target(ConfiguredTarget):
         active_options = options or machine.default_ftt_options()
         sb = module_profile.metadata_flags.get("shape_bucket", {}) if module_profile is not None else {}
         binding = module_profile.metadata_flags.get("shape_bucket_binding", {}) if module_profile is not None else {}
-        is_prefill_bucket = (
+        is_dynamic_bucket = (
             str(sb.get("bucket") or "").startswith("prefill")
             or binding.get("is_static_point") is False
             or binding.get("role") == "speculative_verify"
         )
-        if (
-            module_profile is not None
-            and not self._explicit_placement
-            and policies.get("codegen_backend") in (None, "triton")
-            and self._prefers_single_owner_programs(module_profile, is_prefill_bucket)
-        ):
-            active_options = replace(active_options, placements=(Placement((1,), "x", "b"),))
         self._ordinary_decode_override = ordinary_decode
         ordinary = False
         if (module_profile is not None
@@ -98,11 +96,11 @@ class NvidiaSm120Target(ConfiguredTarget):
             if selection is not None:
                 policies = {**policies, "tir_selection_policy": selection}
         self.ordinary_decode = ordinary if ordinary_decode is None else ordinary_decode
-        self.symbolic_prefill = (
+        self.dynamic_bucket = (
             module_profile is not None
             and active_options.placements == (Placement((1,), "x", "b"),)
             and policies.get("codegen_backend") in (None, "triton")
-            and is_prefill_bucket
+            and is_dynamic_bucket
         )
         from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
 
@@ -110,7 +108,7 @@ class NvidiaSm120Target(ConfiguredTarget):
             module_profile is not None and is_transactional_verify(module_profile.module.metadata)
         )
         self.fp32_residual_fusions = (
-            (self.ordinary_decode or self.symbolic_prefill) and module_profile is not None
+            (self.ordinary_decode or self.dynamic_bucket) and module_profile is not None
             and module_profile.metadata_flags.get("fp32_residual_fusions") is True
         )
         super().__init__(
@@ -130,18 +128,6 @@ class NvidiaSm120Target(ConfiguredTarget):
         )
 
     @staticmethod
-    def _prefers_single_owner_programs(profile, is_prefill_bucket: bool) -> bool:
-        from flagmega.targets.nvidia.sm120.decode_policy import supports_sm120_ordinary_decode
-
-        if (
-            is_prefill_bucket
-            or "nn.quantized_matmul" in profile.ops
-            or bool(profile.metadata_flags.get("shape_bucket"))
-        ):
-            return True
-        return not profile.has_kernel_program_partition and supports_sm120_ordinary_decode(profile.module)
-
-    @staticmethod
     def _decode_configuration(profile, machine):
         from flagmega.targets.nvidia.sm120.decode_policy import supports_sm120_ordinary_decode
 
@@ -155,21 +141,8 @@ class NvidiaSm120Target(ConfiguredTarget):
             )
         return ordinary, selection
 
-    def rewrite_lowered_tir(self, module):
-        if self.codegen_backend in (None, "triton"):
-            from flagmega.passes.tir.lowering.lower_nvfp4 import lower_nvfp4_activations
-
-            module = lower_nvfp4_activations(
-                module,
-                self.hardware,
-                fused_variant="sm120_nvfp4_mma",
-                w4a4_variant="sm120_nvfp4_mma_w4a4",
-                quant_variant="sm120_dynamic",
-                policy_version=self.policy_version,
-            )
-        return module
-
     def prepare_pre_vectorize(self, module):
+        module = super().prepare_pre_vectorize(module)
         module = replace(module, nodes=tuple(
             replace(node, metadata={**node.metadata, "kernel_program_kind": "ordinary"})
             if self.prefer_scalar_vectorization(node, module)

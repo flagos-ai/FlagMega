@@ -29,5 +29,9 @@ def _ordinary_decode_implementations():
 @lru_cache(maxsize=1)
 def _ordinary_portable_model():
     base = portable_triton_implementation_model()
+    preferences = {
+        **base.preferences,
+        "greedy_sample": (*base.preferences.get("greedy_sample", ()), "tir.greedy_sample.local_argmax"),
+    }
     return replace(base, implementations=(*base.implementations, *_ordinary_decode_implementations()),
-                   use_cost_model=True)
+                   preferences=preferences, use_cost_model=True)

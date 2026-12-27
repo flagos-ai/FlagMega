@@ -283,7 +283,12 @@ from flagmega.evaluator.providers.nn.attention_sparse import (  # noqa: E402
 
 def evaluate_sdpa(_op_def, node, arguments, context):
     torch = context.torch
-    q, k, v = arguments
+    if len(arguments) == 5:
+        q, k, v, pk, pv = arguments
+        k = torch.cat((pk, k), dim=0)
+        v = torch.cat((pv, v), dim=0)
+    else:
+        q, k, v = arguments
     heads, kv_heads, dim = q.shape[1], k.shape[1], q.shape[2]
     scale = float(node.attrs.get("scale") or (dim ** -0.5))
     causal = bool(node.attrs.get("causal", False))
@@ -306,14 +311,16 @@ def evaluate_rope(_op_def, node, arguments, context):
     torch = context.torch
     value, table = arguments
     rows, heads, width = value.shape
-    half = width // 2
+    half = table.shape[2]
+    rotary_dim = half * 2
     interleaved = bool(node.attrs.get("interleaved", False))
     round_products = bool(node.attrs.get("round_products", False))
+    prefix = value[..., :rotary_dim]
     if interleaved:
-        pairs = value.reshape(rows, heads, half, 2)
+        pairs = prefix.reshape(rows, heads, half, 2)
         a, b = pairs[..., 0], pairs[..., 1]
     else:
-        a, b = value[..., :half], value[..., half:]
+        a, b = prefix[..., :half], prefix[..., half:]
     work_dtype = value.dtype if round_products else table.dtype
     a, b = a.to(work_dtype), b.to(work_dtype)
     cos = table[:, 0:1, :].to(work_dtype)
@@ -321,10 +328,13 @@ def evaluate_rope(_op_def, node, arguments, context):
     real = a * cos - b * sin
     imag = b * cos + a * sin
     if interleaved:
-        out = torch.stack((real, imag), dim=-1).reshape(rows, heads, width)
+        out = torch.stack((real, imag), dim=-1).reshape(rows, heads, rotary_dim)
     else:
         out = torch.cat((real, imag), dim=-1)
-    return out.to(value.dtype)
+    out = out.to(value.dtype)
+    if rotary_dim < width:
+        out = torch.cat((out, value[..., rotary_dim:]), dim=-1)
+    return out
 
 
 HANDLERS = {

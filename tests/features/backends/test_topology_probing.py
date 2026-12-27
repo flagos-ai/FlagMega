@@ -8,19 +8,19 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir import Placement
 
 
-@pytest.mark.parametrize("target_name, profile_name, shape, sm_count", [
-    ("NvidiaSm90Target", "H800_SXM_132SM", (8, 16), 132),
-    ("NvidiaSm90Target", "H20_SXM_78SM", (4, 16), 78),
-    ("NvidiaSm120Target", "RTX_5060TI_36SM", (4, 8), 36),
-    ("NvidiaSm120Target", "RTX_5090_170SM", (10, 16), 170),
+@pytest.mark.parametrize("target_name, profile_name, expected_placement, sm_count", [
+    ("NvidiaSm90Target", "H800_SXM_132SM", Placement((8, 16), "yx", "bb"), 132),
+    ("NvidiaSm90Target", "H20_SXM_78SM", Placement((4, 16), "yx", "bb"), 78),
+    ("NvidiaSm120Target", "RTX_5060TI_36SM", Placement((1,), "x", "b"), 36),
+    ("NvidiaSm120Target", "RTX_5090_170SM", Placement((1,), "x", "b"), 170),
 ])
-def test_target_uses_profile_for_cost_and_placement(target_name, profile_name, shape, sm_count):
+def test_target_uses_profile_for_cost_and_placement(target_name, profile_name, expected_placement, sm_count):
     from flagmega import targets
 
     profile = getattr(targets, profile_name)
     target = getattr(targets, target_name)(topology=profile.profile_id)
     assert target.machine.topology == profile
-    assert target.options.placements == (Placement(shape, "yx", "bb"),)
+    assert target.options.placements == (expected_placement,)
     cost = target.machine.distributed_operation_cost_model()
     assert cost.physical_sm_count == sm_count
     if sm_count == 132:
@@ -29,26 +29,32 @@ def test_target_uses_profile_for_cost_and_placement(target_name, profile_name, s
     assert target.with_placement(Placement((2, 4), "yx", "bb")).machine.topology == profile
 
 
-@pytest.mark.parametrize("target_name, shape", [
-    ("NvidiaSm90Target", (8, 16)),
-    ("NvidiaSm120Target", (4, 8)),
-    ("NvidiaSm89Target", (8, 16)),
+@pytest.mark.parametrize("target_name, default_placement, h20_placement", [
+    ("NvidiaSm90Target", Placement((8, 16), "yx", "bb"), Placement((4, 16), "yx", "bb")),
+    ("NvidiaSm120Target", Placement((1,), "x", "b"), Placement((1,), "x", "b")),
+    ("NvidiaSm89Target", Placement((8, 16), "yx", "bb"), Placement((4, 16), "yx", "bb")),
 ])
-def test_topology_preserves_explicit_placement_equal_to_default(target_name, shape):
+def test_topology_preserves_explicit_placement_equal_to_default(target_name, default_placement, h20_placement):
     from flagmega import targets
 
     target_cls = getattr(targets, target_name)
     target = target_cls()
-    placement = Placement(shape, "yx", "bb")
+    placement = default_placement
     assert target.options.placements == (placement,)
     implicit = target.with_topology("nvidia-h20-sxm")
-    assert implicit.options.placements == (Placement((4, 16), "yx", "bb"),)
+    assert implicit.options.placements == (h20_placement,)
     assert implicit.with_topology(target.machine.topology).options.placements == (placement,)
 
-    for explicit in (target.with_placement(placement), target_cls(options=target.options)):
+    explicit_override = Placement((2, 4), "yx", "bb")
+    for explicit in (
+        target.with_placement(placement),
+        target.with_placement(explicit_override),
+        target_cls(options=target.options),
+    ):
+        expected = explicit.options.placements
         configured = explicit.with_topology("nvidia-h20-sxm")
-        assert configured.options.placements == (placement,)
-        assert configured.with_topology("nvidia-rtx5090").options.placements == (placement,)
+        assert configured.options.placements == expected
+        assert configured.with_topology("nvidia-rtx5090").options.placements == expected
 
 
 def test_topology_round_trip_and_placement_bound():

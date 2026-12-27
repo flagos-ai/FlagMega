@@ -48,7 +48,7 @@ def test_allowed_variants_selects_variant_and_tile_from_sm120_toml():
         allowed_variants=legal_nvfp4,
     )
     assert r_prefill is not None and r_prefill.variant == "sm120_nvfp4_mma"
-    assert (r_prefill.candidate.tile_m, r_prefill.candidate.tile_n, r_prefill.candidate.tile_k) == (64, 128, 128)
+    assert (r_prefill.candidate.tile_m, r_prefill.candidate.tile_n, r_prefill.candidate.tile_k) == (64, 64, 128)
 
     r_w4a4 = lookup_schedule_rule(
         hw,
@@ -150,7 +150,7 @@ def test_sm120_default_placement_and_scalar_elementwise_vectorization():
     from flagmega.contracts.target import ModuleProfile
 
     opts = NvidiaSm120Machine().default_ftt_options()
-    assert opts.placements == (Placement((4, 8), "yx", "bb"),)
+    assert opts.placements == (Placement((1,), "x", "b"),)
     target = NvidiaSm120Target()
     assert target.codegen_architecture == "sm120"
 

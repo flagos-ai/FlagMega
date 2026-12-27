@@ -22,14 +22,29 @@ RUNTIME_ISOLATION = "arch/runtime-isolation"
 _PORTABLE_SCHEDULE_FILES = frozenset({
     Path("codegen/triton/cost_model.py"),
     Path("codegen/triton/scheduler.py"),
+    Path("codegen/triton/families/fused_blocks.py"),
+    Path("codegen/triton/families/fixed_tensor_tiles.py"),
     Path("codegen/triton/families/legacy_cost_estimates.py"),
     Path("contracts/fusion_policy.py"),
     Path("contracts/schedule_solver.py"),
     Path("contracts/schedule_heuristics.py"),
     Path("contracts/schedule_tuning.py"),
+    Path("passes/distributed/search/independent_task_domain.py"),
+    Path("passes/distributed/search/task_domains/dense_decode.py"),
+    Path("passes/distributed/search/task_domains/standalone.py"),
+    Path("passes/distributed/search/task_domains/types.py"),
+    Path("passes/graph/attention/fuse_rope.py"),
     Path("passes/graph/tensor/fuse_regions.py"),
+    Path("passes/tir/lowering/lower_nvfp4.py"),
+    Path("passes/tir/lowering/lower_q8_1.py"),
+    Path("passes/tir/lowering/lower_q8_1_fusions.py"),
+    Path("rules/neutral/fusion/fuse_egraph_regions.py"),
+    Path("rules/neutral/fusion/fuse_gated_blocks.py"),
+    Path("rules/neutral/fusion/fuse_structured_regions.py"),
+    Path("targets/core/execution_programs.py"),
+    Path("targets/core/execution_program_units.py"),
 })
-_SCHEDULE_PLATFORM_ATTRS = frozenset({"codegen_platform", "compute_capability"})
+_SCHEDULE_PLATFORM_ATTRS = frozenset({"codegen_platform", "codegen_architecture", "compute_capability"})
 _SCHEDULE_PLATFORM_LITERALS = frozenset({
     "amd", "nvidia", "ascend", "iluvatar", "corex", "enflame", "hexagon", "spacemit",
     "espressif", "hopper", "blackwell", "rdna",
@@ -189,50 +204,59 @@ def check_portable_template_purity(source_root: Path, paths: Iterable[Path]) -> 
                 yield Finding(PORTABLE_TEMPLATE_PURITY, relative, line_number, f"Portable template vocabulary: {term}")
 
 
-def check_schedule_config_purity(
-    source_root: Path, paths: Iterable[Path], sources: Iterable[PythonSource],
-) -> Iterator[Finding]:
-    """Validate target hardware TOML schedule/fusion rules and keep portable schedulers vendor-free."""
+def _check_target_toml_rules(source_root: Path, path: Path) -> Iterator[Finding]:
     from flagmega.contracts.fusion_policy import validate_fusion_profile
     from flagmega.contracts.schedule_solver import validate_schedule_rule
     from flagmega.contracts.schedule_tuning import find_shadowed_rules, validate_rule_extra_params
     from flagmega.targets.core.hardware_model import _load as load_hardware_toml
 
+    relative = (SOURCE_DIRECTORY / path).as_posix()
+    try:
+        model = load_hardware_toml(source_root / path)
+    except (OSError, ValueError) as error:
+        yield Finding(SCHEDULE_CONFIG_PURITY, relative, 1, f"Invalid target hardware TOML: {error}")
+        return
+    if model.compute.max_blocks_per_unit is None:
+        yield Finding(
+            SCHEDULE_CONFIG_PURITY, relative, 1,
+            "Target hardware TOML must declare compute.max_blocks_per_unit",
+        )
+    for index, rule in enumerate(model.schedule_rules):
+        label = rule.variant or rule.op_kind or "rule"
+        reason = validate_schedule_rule(model, rule)
+        if reason is not None:
+            yield Finding(
+                SCHEDULE_CONFIG_PURITY, relative, 1,
+                f"Infeasible schedule_rules[{index}] ({label}): {reason}",
+            )
+        for extra_err in validate_rule_extra_params(rule):
+            yield Finding(
+                SCHEDULE_CONFIG_PURITY, relative, 1,
+                f"Invalid schedule_rules[{index}] ({label}): {extra_err}",
+            )
+        if not rule.rationale.strip():
+            yield Finding(
+                SCHEDULE_CONFIG_PURITY, relative, 1,
+                f"Missing rationale in schedule_rules[{index}] ({label})",
+            )
+    for shadowed_idx, earlier_idx in find_shadowed_rules(model.schedule_rules):
+        rule = model.schedule_rules[shadowed_idx]
+        yield Finding(
+            SCHEDULE_CONFIG_PURITY, relative, 1,
+            f"Dead schedule_rules[{shadowed_idx}] ({rule.variant or rule.op_kind or 'rule'}) "
+            f"is completely shadowed by schedule_rules[{earlier_idx}]",
+        )
+    for error in validate_fusion_profile(model):
+        yield Finding(SCHEDULE_CONFIG_PURITY, relative, 1, f"Invalid {error}")
+
+
+def check_schedule_config_purity(
+    source_root: Path, paths: Iterable[Path], sources: Iterable[PythonSource],
+) -> Iterator[Finding]:
+    """Validate target hardware TOML schedule/fusion rules and keep portable schedulers vendor-free."""
     for path in paths:
-        if path.parts[0] != "targets" or len(path.parts) != 3 or path.suffix != ".toml":
-            continue
-        relative = (SOURCE_DIRECTORY / path).as_posix()
-        try:
-            model = load_hardware_toml(source_root / path)
-        except (OSError, ValueError) as error:
-            yield Finding(SCHEDULE_CONFIG_PURITY, relative, 1, f"Invalid target hardware TOML: {error}")
-            continue
-        if model.compute.max_blocks_per_unit is None:
-            yield Finding(
-                SCHEDULE_CONFIG_PURITY, relative, 1,
-                "Target hardware TOML must declare compute.max_blocks_per_unit",
-            )
-        for index, rule in enumerate(model.schedule_rules):
-            reason = validate_schedule_rule(model, rule)
-            if reason is not None:
-                yield Finding(
-                    SCHEDULE_CONFIG_PURITY, relative, 1,
-                    f"Infeasible schedule_rules[{index}] ({rule.variant or rule.op_kind or 'rule'}): {reason}",
-                )
-            for extra_err in validate_rule_extra_params(rule):
-                yield Finding(
-                    SCHEDULE_CONFIG_PURITY, relative, 1,
-                    f"Invalid schedule_rules[{index}] ({rule.variant or rule.op_kind or 'rule'}): {extra_err}",
-                )
-        for shadowed_idx, earlier_idx in find_shadowed_rules(model.schedule_rules):
-            rule = model.schedule_rules[shadowed_idx]
-            yield Finding(
-                SCHEDULE_CONFIG_PURITY, relative, 1,
-                f"Dead schedule_rules[{shadowed_idx}] ({rule.variant or rule.op_kind or 'rule'}) "
-                f"is completely shadowed by schedule_rules[{earlier_idx}]",
-            )
-        for error in validate_fusion_profile(model):
-            yield Finding(SCHEDULE_CONFIG_PURITY, relative, 1, f"Invalid {error}")
+        if path.parts[0] == "targets" and len(path.parts) == 3 and path.suffix == ".toml":
+            yield from _check_target_toml_rules(source_root, path)
 
     for source in sources:
         if source.path not in _PORTABLE_SCHEDULE_FILES:

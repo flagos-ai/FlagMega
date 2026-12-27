@@ -28,6 +28,7 @@ from flagmega.ir.types.type_pattern import has_rank, is_tensor
     display_name="NN.RMSNorm",
 )
 class RMSNorm(OpDefinition):
+    ordinary_local_family = "rms_norm"
     value = input_parameter(is_tensor())
     weight = input_parameter(is_tensor() & has_rank(1))
     epsilon = attribute_parameter()

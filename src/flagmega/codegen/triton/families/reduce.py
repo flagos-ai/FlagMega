@@ -71,6 +71,27 @@ class ReductionCandidateProvider:
                     row_tile = fixed_row_tile(prod(dim.fixed_value for dim in out_tensor.shape), context)
                     if row_tile is not None:
                         semantic = {"fixed_row_tile": row_tile}
+        if not semantic and family == "l2_normalization":
+            from flagmega.codegen.triton.families.fixed_tensor_tiles import fixed_row_tile, uses_fixed_tensor_tiles
+            from flagmega.codegen.triton.families.norm import _single_owner_multi_cta
+            from flagmega.ir.ops.nn.norm.l2_normalization import L2Normalization
+
+            out_tensor = tensor_of(node.type)
+            attrs = L2Normalization.normalize_attrs(node.attrs)
+            norm_axes = {normalize_axis(axis, out_tensor.rank) for axis in attrs["axes"]}
+            outer_dims = [out_tensor.shape[i] for i in range(out_tensor.rank) if i not in norm_axes]
+            if (
+                outer_dims
+                and getattr(out_tensor.dtype, "lane_count", 1) == 1
+                and all(dim.is_fixed for dim in outer_dims)
+            ):
+                outer_rows = prod(dim.fixed_value for dim in outer_dims)
+                if uses_fixed_tensor_tiles(node, context) or (
+                    outer_rows >= 8 and _single_owner_multi_cta(node, context)
+                ):
+                    row_tile = fixed_row_tile(outer_rows, context)
+                    if row_tile is not None:
+                        semantic = {"fixed_row_tile": row_tile}
         candidates = tuple(
             context.configure_implementation(implementation, semantic_parameters=semantic)
             for implementation in context.implementations(family, indexing="local")

@@ -53,20 +53,7 @@ def _iq4_broadcast(value, lane: tl.constexpr):
     )
 
 @triton.jit
-def _iq4_quantize_word(source, group, lane, K: tl.constexpr, WIDE_SOURCE: tl.constexpr,
-                       active, EXACT_DIV: tl.constexpr = True):
-    address = source + group * 32 + lane * 4
-    if WIDE_SOURCE:
-        address = source + tl.where(active, group, 0) * 32 + lane * 4
-        a, b, c, d = tl.inline_asm_elementwise(
-            "ld.global.v4.f32 {$0, $1, $2, $3}, [$4];", "=f,=f,=f,=f,l",
-            [address], dtype=(tl.float32, tl.float32, tl.float32, tl.float32), is_pure=True, pack=1,
-        )
-    else:
-        a = tl.load(address, active, 0).to(tl.float32)
-        b = tl.load(address + 1, active, 0).to(tl.float32)
-        c = tl.load(address + 2, active, 0).to(tl.float32)
-        d = tl.load(address + 3, active, 0).to(tl.float32)
+def _iq4_quantize_four(a, b, c, d, lane, EXACT_DIV: tl.constexpr = True):
     maximum = tl.maximum(tl.maximum(tl.abs(a), tl.abs(b)), tl.maximum(tl.abs(c), tl.abs(d)))
     for shift in tl.static_range(3):
         maximum = tl.maximum(maximum, _iq4_xor(maximum, 4 >> shift))
@@ -123,6 +110,24 @@ def _iq4_quantize_word(source, group, lane, K: tl.constexpr, WIDE_SOURCE: tl.con
     # together, so each consumer lane reads four consecutive words.
     slot = ((lane & 2) << 1) | ((lane & 4) >> 1) | (lane & 1)
     return word, scale, slot
+
+
+@triton.jit
+def _iq4_quantize_word(source, group, lane, K: tl.constexpr, WIDE_SOURCE: tl.constexpr,
+                       active, EXACT_DIV: tl.constexpr = True):
+    address = source + group * 32 + lane * 4
+    if WIDE_SOURCE:
+        address = source + tl.where(active, group, 0) * 32 + lane * 4
+        a, b, c, d = tl.inline_asm_elementwise(
+            "ld.global.v4.f32 {$0, $1, $2, $3}, [$4];", "=f,=f,=f,=f,l",
+            [address], dtype=(tl.float32, tl.float32, tl.float32, tl.float32), is_pure=True, pack=1,
+        )
+    else:
+        a = tl.load(address, active, 0).to(tl.float32)
+        b = tl.load(address + 1, active, 0).to(tl.float32)
+        c = tl.load(address + 2, active, 0).to(tl.float32)
+        d = tl.load(address + 3, active, 0).to(tl.float32)
+    return _iq4_quantize_four(a, b, c, d, lane, EXACT_DIV)
 
 @triton.jit
 def _iq4_quantize(source, packed, scales, first, GROUPS: tl.constexpr, WARPS: tl.constexpr,

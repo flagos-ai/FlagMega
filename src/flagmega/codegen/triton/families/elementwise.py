@@ -81,13 +81,28 @@ class ElementwiseCandidateProvider:
         )
         input_types = tuple(context.module.node_map[value].type for value in node.inputs) if corex_eligible else ()
         candidates = []
+        wide_scalar_tile = (
+            1024
+            if (
+                single_owner
+                and fixed_tile is None
+                and not dynamic
+                and not verify_add
+                and not verify_tasks
+                and contract["kind"] == "scalar"
+                and all(dim.is_fixed for dim in shape)
+                and elementwise_work_size(tensor_of(node.type), contract) >= 1024
+            )
+            else None
+        )
         for implementation in context.implementations(
             "elementwise",
             semantic_op=semantic_op,
             vectorization_kind=contract["kind"],
         ):
             schedule = _elementwise_vector_schedule(
-                contract, implementation.parameters, tile=256 if verify_add or verify_tasks else None,
+                contract, implementation.parameters,
+                tile=256 if verify_add or verify_tasks else wide_scalar_tile,
             )
             recipe = (
                 corex_elementwise_recipe(

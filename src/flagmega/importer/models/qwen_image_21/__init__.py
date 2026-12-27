@@ -48,8 +48,10 @@ def _matrix_chunks(value, count):
 def sequence_attention(query, key, value, *prefix, causal=False, name=None):
     width = _extent(query)[-1]
     if prefix:
-        key, value = (F.tensors.concat(cache, current, axis=0)
-                      for cache, current in zip(prefix, (key, value), strict=True))
+        prefix_key, prefix_value = prefix
+        return F.nn.scaled_dot_product_attention(
+            query, key, value, prefix_key, prefix_value, scale=width ** -0.5, causal=causal, name=name,
+        )
     return F.nn.scaled_dot_product_attention(query, key, value, scale=width ** -0.5, causal=causal, name=name)
 
 

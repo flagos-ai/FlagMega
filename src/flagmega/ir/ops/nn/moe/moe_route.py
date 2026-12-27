@@ -19,6 +19,7 @@ from flagmega.ir.types import DType
 
 @op_definition("nn.moe_route", namespace="nn", functional_name="moe_route")
 class MoeRoute(OpDefinition):
+    standalone_task_domain = True
     logits = input_parameter(dense_tensor)
     correction_bias = variadic_input_parameter(dense_tensor)
     topk = attribute_parameter()

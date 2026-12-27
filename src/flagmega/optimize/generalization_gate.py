@@ -250,9 +250,9 @@ def verify_heterogeneous_topology_compilation() -> dict[str, Any]:
     )
 
     targets = (
-        (NvidiaSm120Target(topology=RTX_5060TI_36SM), (4, 8), 36),
+        (NvidiaSm120Target(topology=RTX_5060TI_36SM), (1,), 36),
         (NvidiaSm90Target(topology=H800_SXM_132SM), (8, 16), 132),
-        (NvidiaSm120Target(topology=RTX_5090_170SM), (10, 16), 170),
+        (NvidiaSm120Target(topology=RTX_5090_170SM), (1,), 170),
         (Ascend910Target(topology=ASCEND_910C_24AIC), (1,), 24),
         (Ascend910Target(topology=ASCEND_910B_20AIC), (1,), 20),
     )

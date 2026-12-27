@@ -13,6 +13,7 @@ _FLOATS = {DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32}
 
 @op_definition("nn.grouped_matmul", namespace="nn", functional_name="grouped_matmul")
 class GroupedMatmul(OpDefinition):
+    standalone_task_domain = True
     value = input_parameter(dense_tensor)
     weights = input_parameter(dense_tensor | quantized_tensor)
     expert_indices = input_parameter(dense_tensor)

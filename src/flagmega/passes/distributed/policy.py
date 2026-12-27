@@ -110,6 +110,7 @@ class FttDistributionPolicy:
                 })))
 
         registry.add(BroadcastCandidateProvider(frozenset({
+            "nn.conv2d",
             "nn.layer_norm",
             "nn.rope",
             "nn.rotary_embedding",

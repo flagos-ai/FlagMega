@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import replace
 
@@ -27,15 +28,22 @@ from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.types.dim_expr import ceil_div
 
 
-def _quantized_output_type(lhs_type):
+def _quantized_output_type(lhs_type, *, per_tensor_scale: bool = False):
     lhs = logical_type(lhs_type)
     tokens, k_dim = lhs.shape
     k = k_dim.fixed_value
     codes_tensor = TensorType(DType.UINT8, (tokens, DimConst(k // 2)))
     scales_tensor = TensorType(DType.UINT8, (tokens, DimConst(k // 16)))
+    tensors = (codes_tensor, scales_tensor)
+    if per_tensor_scale:
+        tensors = (*tensors, TensorType(DType.FLOAT32, (DimConst(1),)))
     if isinstance(lhs_type, DistributedType):
-        return TupleType((replace(lhs_type, tensor=codes_tensor), replace(lhs_type, tensor=scales_tensor)))
-    return TupleType((codes_tensor, scales_tensor))
+        # Single-element scalar scale inherits replicated broadcast placement.
+        return TupleType(tuple(
+            replace(lhs_type, tensor=t, axis_policies=lhs_type.axis_policies[:t.rank])
+            for t in tensors
+        ))
+    return TupleType(tensors)
 
 
 def lower_nvfp4_activations(
@@ -55,8 +63,11 @@ def lower_nvfp4_activations(
     w4a4_candidate = f"tir.quantized_matmul.{w4a4_variant}"
     quant_candidate = f"tir.quantize_nvfp4.{quant_variant}"
     node_map = module.node_map
+    uses = Counter(inp for n in module.nodes for inp in n.inputs)
+    fn_outputs = {out_id for fn in module.functions for out_id in fn.outputs}
     existing_ids = set(node_map)
     quant_by_input: dict[str, str] = {}
+    retired_ids: set[str] = set()
     new_nodes: list[Node] = []
     new_points: list[SelectionPoint] = []
     new_selections: list[SelectionRecord] = []
@@ -104,20 +115,40 @@ def lower_nvfp4_activations(
             continue
 
         lhs_id = node.inputs[0]
-        q_type = _quantized_output_type(lhs_node.type)
-        if lhs_id not in quant_by_input:
+        per_tensor_scale = bool(rule.extra_param("quant_per_tensor_scale", False))
+        q_type = _quantized_output_type(lhs_node.type, per_tensor_scale=per_tensor_scale)
+        q_key = (lhs_id, per_tensor_scale)
+        if q_key not in quant_by_input:
             qid = f"{lhs_id}_nvfp4_q"
             suffix = 1
             while qid in existing_ids:
                 qid = f"{lhs_id}_nvfp4_q_{suffix}"
                 suffix += 1
             existing_ids.add(qid)
-            quant_by_input[lhs_id] = qid
+            quant_by_input[q_key] = qid
+
+            fuse_swiglu = (
+                lhs_node.op == "tir.kernel"
+                and lhs_node.attrs.get("candidate") == "tir.swiglu.local"
+                and uses[lhs_id] == 1
+                and lhs_id not in fn_outputs
+            )
+            q_input_id = lhs_node.inputs[0] if fuse_swiglu else lhs_id
+            q_input_type = node_map[q_input_id].type
+            q_sem_attrs: dict[str, object] = {"encoding": "nvfp4"}
+            if fuse_swiglu:
+                retired_ids.add(lhs_id)
+                sw_sem = lhs_node.attrs.get("semantic_attrs", {})
+                q_sem_attrs.update({
+                    "swiglu": True,
+                    "gate_first": bool(sw_sem.get("gate_first", True)),
+                    "half_width": k,
+                })
 
             rows_per_cta = int(rule.extra_param("quant_rows_per_cta", 8))
             groups_per_tile = int(rule.extra_param("quant_groups_per_tile", 32))
             quant_num_warps = int(rule.extra_param("quant_num_warps", 4))
-            q_work = ceil_div(tokens_dim, rows_per_cta) * -(-(k // 16) // groups_per_tile)
+            q_work = 1 if per_tensor_scale else ceil_div(tokens_dim, rows_per_cta) * -(-(k // 16) // groups_per_tile)
             q_recipe = TaskLaunchRecipe(q_work, 1, "ordinary").to_data()
             dist = node.attrs.get("parameters", {}).get("distribution")
             q_params = {
@@ -126,23 +157,24 @@ def lower_nvfp4_activations(
                 "rows_per_cta": rows_per_cta,
                 "groups_per_tile": groups_per_tile,
                 "compute_num_warps": quant_num_warps,
+                "per_tensor_scale": per_tensor_scale,
                 "task_mapping": q_recipe,
             }
             if isinstance(dist, Mapping):
                 q_params["distribution"] = {
                     "placement": dist["placement"],
-                    "input_types": (lhs_node.type,),
+                    "input_types": (q_input_type,),
                     "output_type": q_type,
                 }
             q_facts = {"required_codegen_backend": "triton", "requires": quant_requires}
             q_node = Node(
                 id=qid,
                 op="tir.kernel",
-                inputs=(lhs_id,),
+                inputs=(q_input_id,),
                 type=q_type,
                 attrs={
                     "semantic_op": "tensors.quantize",
-                    "semantic_attrs": {"encoding": "nvfp4"},
+                    "semantic_attrs": q_sem_attrs,
                     "candidate": quant_candidate,
                     "parameters": q_params,
                     "facts": q_facts,
@@ -174,20 +206,21 @@ def lower_nvfp4_activations(
                 )
             )
 
-        qid = quant_by_input[lhs_id]
+        qid = quant_by_input[q_key]
         old_params = dict(node.attrs.get("parameters", {}))
         work = ceil_div(tokens_dim, bm) * -(-width // bn)
         w4a4_params = {
             **old_params,
             "variant": w4a4_variant,
-            "tile_m": bm,
-            "tile_n": bn,
-            "tile_k": bk,
+            "tile_m": 128,
+            "tile_n": 128,
+            "tile_k": 128,
             "mma_tile_m": bm,
             "mma_tile_n": bn,
             "mma_tile_k": bk,
             "mma_num_stages": rule.candidate.num_stages,
             "compute_num_warps": rule.candidate.num_warps,
+            "has_act_global_scale": per_tensor_scale,
             "task_mapping": TaskLaunchRecipe(work, 1, "ordinary").to_data(),
         }
         if isinstance(old_params.get("distribution"), Mapping):
@@ -220,6 +253,12 @@ def lower_nvfp4_activations(
     if not changed:
         return module
 
-    points = tuple(updated_points.get(p.id, p) for p in module.selection_points) + tuple(new_points)
-    selections = tuple(updated_selections.get(s.point_id, s) for s in module.selections) + tuple(new_selections)
-    return replace(module, nodes=tuple(new_nodes), selection_points=points, selections=selections)
+    final_nodes = tuple(n for n in new_nodes if n.id not in retired_ids)
+    points = tuple(
+        updated_points.get(p.id, p) for p in module.selection_points if p.owner not in retired_ids
+    ) + tuple(new_points)
+    valid_pids = {p.id for p in points}
+    selections = tuple(
+        updated_selections.get(s.point_id, s) for s in module.selections if s.point_id in valid_pids
+    ) + tuple(new_selections)
+    return replace(module, nodes=final_nodes, selection_points=points, selections=selections)

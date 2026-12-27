@@ -314,6 +314,18 @@ class _math:
 
 class _nn:
     @staticmethod
+    def is_conv2d(
+        value: PatternInput = ...,
+        weight: PatternInput = ...,
+        bias: PatternInput = ...,
+        *,
+        padding: Any = ...,
+        stride: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_elu(
         value: PatternInput = ...,
         *,
@@ -544,7 +556,7 @@ class _nn:
         query: PatternInput = ...,
         key: PatternInput = ...,
         value: PatternInput = ...,
-        *,
+        *prefix_kv: PatternInput,
         scale: Any = ...,
         causal: Any = ...,
         target_name: str | None = ...,

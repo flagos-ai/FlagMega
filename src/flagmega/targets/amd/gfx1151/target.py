@@ -17,7 +17,7 @@ class AmdGfx1151Target(ConfiguredTarget):
     policy_version = "pyftt-amd-gfx1151/v0"
     codegen_platform = "amd"
     codegen_architecture = "gfx1151"
-    enable_head_parallel_prefill_tasks = True
+    enable_multi_token_head_tasks = True
 
     def __init__(self, capability=None, *, options: FttTargetOptions | None = None,
                  triton_implementation_model=None, **policies) -> None:
@@ -37,14 +37,6 @@ class AmdGfx1151Target(ConfiguredTarget):
         if selected == "cpp":
             return super().implementation_catalog("triton")
         return super().implementation_catalog(backend_name)
-
-    @staticmethod
-    def quantized_row_task_alignment(implementation, encoding):
-        params = implementation.parameters
-        if (encoding in {"Q4_K", "Q4_0X8"} and params.get("amd_q4_k_dp4a")
-                or encoding == "Q6_K" and params.get("amd_q6_k_dp4a")):
-            return 256
-        return None
 
     def with_placement(self, placement: Placement) -> AmdGfx1151Target:
         """Return the same RDNA policy with one explicit block placement."""

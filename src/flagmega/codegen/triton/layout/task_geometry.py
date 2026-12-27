@@ -56,7 +56,15 @@ def _plan_fixed_tensor(self, request):
 
     if "fixed_row_tile" in params:
         tensor = tensor_of(result_type)
-        dims = tensor.shape[:-1] if self.family in {"rms_norm", "layer_norm"} else tensor.shape
+        if self.family == "l2_normalization":
+            from flagmega.ir.ops.nn.norm.l2_normalization import L2Normalization
+            from flagmega.ir.types.axis import normalize_axis
+
+            axes = L2Normalization.normalize_attrs(request.semantic_attrs)["axes"]
+            norm_axes = {normalize_axis(a, tensor.rank) for a in axes}
+            dims = tuple(tensor.shape[i] for i in range(tensor.rank) if i not in norm_axes)
+        else:
+            dims = tensor.shape[:-1] if self.family in {"rms_norm", "layer_norm"} else tensor.shape
         if any(not dim.is_fixed for dim in dims):
             return None
         outer_rows = prod(dim.fixed_value for dim in dims)

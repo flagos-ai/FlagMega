@@ -5,11 +5,24 @@
 from flagmega.codegen.triton.synthesizer import TemplateRecipe
 
 _ROTARY = "kernels/attention/rotary_embedding/decode.py.jinja"
+_NVIDIA_DP4A = "kernels/matmul/quantized_matmul/platforms/nvidia/dp4a.py.jinja"
 _SM120_NVFP4 = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_mma.py.jinja"
+_SM120_CONTIGUOUS = "kernels/matmul/dense_matmul/platforms/nvidia/sm120/contiguous.py.jinja"
 
 _SHARED_TEMPLATES = {
+    ("conv2d", "local", None, None): "kernels/elementwise/reduce_sum/local.py.jinja",
+    ("conv2d", "sm120_implicit_gemm", "nvidia", "sm120"): _SM120_CONTIGUOUS,
     ("gather_rows", "local", None, None): "kernels/tensor/gather/local.py.jinja",
+    ("gated_residual_add", "local", None, None): "kernels/norm/rms_norm/local.py.jinja",
+    ("gated_residual_norm", "local", None, None): "kernels/norm/rms_norm/local.py.jinja",
     ("layer_norm", "local", None, None): "kernels/norm/rms_norm/local.py.jinja",
+    ("norm_rope", "local", None, None): "kernels/attention/rotary_positions/local.py.jinja",
+    ("swiglu", "local", None, None): "kernels/elementwise/reduce_sum/local.py.jinja",
+    ("quantized_matmul", "nvidia_dp4a_q8", "nvidia", None): _NVIDIA_DP4A,
+    ("quantized_matmul", "nvidia_dp4a_q8_glu", "nvidia", None): _NVIDIA_DP4A,
+    ("quantize_q8_1", "sm120_dynamic", "nvidia", "sm120"): _NVIDIA_DP4A,
+    ("quantize_q8_1", "sm120_rms_norm_q8", "nvidia", "sm120"): _NVIDIA_DP4A,
+    ("quantize_q8_1", "sm120_add_rms_norm_q8", "nvidia", "sm120"): _NVIDIA_DP4A,
     ("quantized_matmul", "sm120_nvfp4_mma_w4a4", "nvidia", "sm120"): _SM120_NVFP4,
     ("quantize_nvfp4", "sm120_dynamic", "nvidia", "sm120"): _SM120_NVFP4,
     ("sparse_index_select", "local", None, None): "families/templates/sparse_attention.py.jinja",
@@ -31,7 +44,11 @@ _SHARED_TEMPLATES = {
 
 def shared_template(family, variant, platform, architecture):
     key = (family, variant)
-    return _SHARED_TEMPLATES.get((*key, platform, architecture)) or _SHARED_TEMPLATES.get((*key, None, None))
+    return (
+        _SHARED_TEMPLATES.get((*key, platform, architecture))
+        or _SHARED_TEMPLATES.get((*key, platform, None))
+        or _SHARED_TEMPLATES.get((*key, None, None))
+    )
 
 
 def template_recipes() -> dict[str, TemplateRecipe]:

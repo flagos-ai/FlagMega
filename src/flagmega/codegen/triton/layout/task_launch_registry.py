@@ -47,10 +47,13 @@ _TASK_LAUNCH_PLANNERS = {
     "fixed_tensor": (
         lambda self, request: (
             (
-                self.family in {"elementwise", "slice", "broadcast_to", "concat"}
+                self.family in {"elementwise", "slice", "broadcast_to", "concat", "permute"}
                 and "fixed_tensor_tile" in request.params
             )
-            or (self.family in {"rms_norm", "layer_norm", "reduce_sum"} and "fixed_row_tile" in request.params)
+            or (
+                self.family in {"rms_norm", "layer_norm", "l2_normalization", "reduce_sum"}
+                and "fixed_row_tile" in request.params
+            )
         ),
         _plan_fixed_tensor,
     ),

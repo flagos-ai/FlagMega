@@ -82,7 +82,7 @@ def _propose_logical(
             or node.metadata.get("kernel_program_kind", "ordinary") != "ordinary"
         ):
             return False
-        if implementation.variant == "mma" and (
+        if implementation.variant in ("mma", "mma_scalar") and (
                 node.attrs.get("transpose_a")
                 or (_local_leading_rows(context.module.node_map[node.inputs[0]].type) or 1) <= 1
                 or _scalar_dtype(input_type) not in (DType.BFLOAT16, DType.FLOAT16)

@@ -25,10 +25,55 @@ def _sm120_quantized_and_attention_implementations():
             facts={"required_codegen_backend": "triton"},
         ),
         TritonImplementation(
+            "tir.quantized_matmul.nvidia_dp4a_q8",
+            "quantized_matmul",
+            "nvidia_dp4a_q8",
+            {},
+            contract={"standalone_tasks": True, "requires_feature": "dp4a"},
+            requires=("ptx",),
+            facts={"required_codegen_backend": "triton"},
+        ),
+        TritonImplementation(
+            "tir.quantized_matmul.nvidia_dp4a_q8_glu",
+            "quantized_matmul",
+            "nvidia_dp4a_q8_glu",
+            {},
+            contract={"standalone_tasks": True, "requires_feature": "dp4a"},
+            requires=("ptx",),
+            facts={"required_codegen_backend": "triton"},
+        ),
+        TritonImplementation(
+            "tir.quantize_q8_1.sm120_dynamic",
+            "quantize_q8_1",
+            "sm120_dynamic",
+            {},
+            contract={"standalone_tasks": True, "requires_feature": "dp4a"},
+            requires=("ptx",),
+            facts={"required_codegen_backend": "triton"},
+        ),
+        TritonImplementation(
+            "tir.quantize_q8_1.sm120_rms_norm_q8",
+            "quantize_q8_1",
+            "sm120_rms_norm_q8",
+            {},
+            contract={"standalone_tasks": True, "requires_feature": "dp4a"},
+            requires=("ptx",),
+            facts={"required_codegen_backend": "triton"},
+        ),
+        TritonImplementation(
+            "tir.quantize_q8_1.sm120_add_rms_norm_q8",
+            "quantize_q8_1",
+            "sm120_add_rms_norm_q8",
+            {},
+            contract={"standalone_tasks": True, "requires_feature": "dp4a"},
+            requires=("ptx",),
+            facts={"required_codegen_backend": "triton"},
+        ),
+        TritonImplementation(
             "tir.quantized_matmul.sm120_nvfp4_mma",
             "quantized_matmul",
             "sm120_nvfp4_mma",
-            {"tile_m": 64, "tile_n": 128, "tile_k": 128, "compute_num_warps": 4},
+            {"tile_m": 64, "tile_n": 64, "tile_k": 128, "compute_num_warps": 4},
             contract={"standalone_tasks": True, "requires_feature": "fp4_mma"},
             requires=("ptx", "wmma"),
             facts={"required_codegen_backend": "triton"},
@@ -37,7 +82,7 @@ def _sm120_quantized_and_attention_implementations():
             "tir.quantized_matmul.sm120_nvfp4_mma_w4a4",
             "quantized_matmul",
             "sm120_nvfp4_mma_w4a4",
-            {"tile_m": 128, "tile_n": 128, "tile_k": 128, "compute_num_warps": 4},
+            {"tile_m": 128, "tile_n": 128, "tile_k": 128},
             contract={"standalone_tasks": True, "requires_feature": "fp4_mma"},
             requires=("ptx", "wmma"),
             facts={"required_codegen_backend": "triton"},
@@ -46,7 +91,7 @@ def _sm120_quantized_and_attention_implementations():
             "tir.quantize_nvfp4.sm120_dynamic",
             "quantize_nvfp4",
             "sm120_dynamic",
-            {"rows_per_cta": 8, "groups_per_tile": 32, "compute_num_warps": 4},
+            {},
             contract={"standalone_tasks": True, "requires_feature": "fp4_mma"},
             requires=("ptx",),
             facts={"required_codegen_backend": "triton"},
@@ -78,6 +123,15 @@ def _sm120_quantized_and_attention_implementations():
             requires=("wmma",),
             facts={"required_codegen_backend": "triton"},
         ),
+        TritonImplementation(
+            "tir.conv2d.sm120_implicit_gemm",
+            "conv2d",
+            "sm120_implicit_gemm",
+            {},
+            contract={"standalone_tasks": True, "requires_feature": "bf16_mma"},
+            requires=("wmma",),
+            facts={"required_codegen_backend": "triton"},
+        ),
     )
 
 
@@ -92,4 +146,8 @@ def sm120_catalog(base, capability):
             GREEDY_SAMPLE,
         )
     )
-    return replace(base, name="nvidia-sm120/v1", implementations=implementations)
+    preferences = {
+        **base.preferences,
+        "greedy_sample": ("tir.greedy_sample.sm120_two_pass", *base.preferences.get("greedy_sample", ())),
+    }
+    return replace(base, name="nvidia-sm120/v1", implementations=implementations, preferences=preferences)

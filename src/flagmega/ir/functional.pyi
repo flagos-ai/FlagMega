@@ -179,6 +179,17 @@ class _math:
 
 class _nn:
     @staticmethod
+    def conv2d(
+        value: Node,
+        weight: Node,
+        bias: Node,
+        *,
+        padding: Any = ...,
+        stride: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def elu(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def embedding(
@@ -380,7 +391,7 @@ class _nn:
         query: Node,
         key: Node,
         value: Node,
-        *,
+        *prefix_kv: Node,
         scale: Any = ...,
         causal: Any = ...,
         name: str | None = ...,

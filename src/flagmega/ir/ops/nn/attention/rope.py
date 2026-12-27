@@ -30,6 +30,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 class Rope(OpDefinition):
     """Apply precomputed [cos, sin] rotary embeddings to (rows, heads, head_dim)."""
 
+    standalone_task_domain = True
     value = input_parameter(is_tensor())
     table = input_parameter(is_tensor())
     interleaved = attribute_parameter(default=False)
@@ -55,8 +56,10 @@ class Rope(OpDefinition):
         t_rows, pair, half = table.shape
         if not width.is_fixed or width.fixed_value % 2 != 0 or not heads.is_fixed:
             raise IRSchemaError("nn.rope requires fixed heads and fixed even head_dim.")
-        if t_rows != rows or pair.fixed_value != 2 or half.fixed_value != width.fixed_value // 2:
-            raise IRSchemaError("nn.rope table shape must be (rows, 2, head_dim // 2).")
+        if t_rows != rows or pair.fixed_value != 2 or not (0 < half.fixed_value <= width.fixed_value // 2):
+            raise IRSchemaError(
+                "nn.rope table shape must be (rows, 2, rotary_dim // 2) with 0 < rotary_dim <= head_dim."
+            )
         if placement_of(*types) is not None and (
             not all(isinstance(item, DistributedType) and item.partial is None for item in types)
             or not all(all_broadcast(item) for item in types)

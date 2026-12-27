@@ -11,7 +11,8 @@ from flagmega.ir.ops.core import OpDefinition, attribute_parameter, op_definitio
 from flagmega.ir.types.type_pattern import is_ir_type
 
 _PATTERNS = frozenset({
-    "matmul_epilogue", "norm_quant", "elementwise_chain",
+    "matmul_epilogue", "conv_epilogue", "norm_quant", "norm_epilogue", "norm_rope",
+    "residual_norm", "elementwise_chain",
     "attention_epilogue", "residual_stream_mix", "custom_dag",
 })
 

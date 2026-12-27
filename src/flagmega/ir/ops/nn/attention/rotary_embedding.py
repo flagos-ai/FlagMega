@@ -69,6 +69,12 @@ class RotaryEmbedding(OpDefinition):
     compact = attribute_parameter(default=False)
 
     @classmethod
+    def supports_standalone_task_domain(cls, node, module) -> bool:
+        from flagmega.ir.core.model import RefType
+
+        return not isinstance(module.node_map[node.inputs[1]].type, RefType)
+
+    @classmethod
     def construct_functional(cls, reference: Node | None = None, state: Node | None = None, *cache: Node,
                              positions: Node | None = None, head_dim, theta, attention_scaling=1.0,
                              output_lanes=(), output_dtype=DType.FLOAT32, math_mode="fast",

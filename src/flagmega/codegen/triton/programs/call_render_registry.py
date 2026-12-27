@@ -8,10 +8,21 @@ from flagmega.codegen.triton.families.elementwise import (
     _elementwise_call,
 )
 from flagmega.codegen.triton.families.embedding import _embedding_call
+from flagmega.codegen.triton.families.fused_blocks import (
+    conv2d_call,
+    gated_residual_add_call,
+    gated_residual_norm_call,
+    norm_rope_call,
+    swiglu_call,
+)
 from flagmega.codegen.triton.families.layout import gather_rows_call
 from flagmega.codegen.triton.families.moe import grouped_matmul_call, moe_combine_call, moe_route_call
 from flagmega.codegen.triton.families.norm import _layer_norm_call, _rms_norm_call, l2_normalization_call
-from flagmega.codegen.triton.families.quantized_matmul import quantize_nvfp4_call, quantized_matmul_call
+from flagmega.codegen.triton.families.quantized_matmul import (
+    quantize_nvfp4_call,
+    quantize_q8_1_call,
+    quantized_matmul_call,
+)
 from flagmega.codegen.triton.families.reduce import reduce_sum_call, softmax_call, top_k_call
 from flagmega.codegen.triton.families.sparse_attention import paged_sparse_index_select_call, sparse_index_select_call
 from flagmega.codegen.triton.families.symbolic_matmul import symbolic_matmul_call
@@ -160,12 +171,17 @@ _FAMILY_ENCODERS.update({
     "grouped_matmul": grouped_matmul_call,
     "quantized_matmul": quantized_matmul_call,
     "quantize_nvfp4": quantize_nvfp4_call,
+    "quantize_q8_1": quantize_q8_1_call,
     "symbolic_matmul": symbolic_matmul_call,
     "moe_combine": moe_combine_call,
     "sparse_index_select": sparse_index_select_call,
     "paged_sparse_index_select": paged_sparse_index_select_call,
     "rms_norm": _rms_norm_call,
     "layer_norm": _layer_norm_call,
+    "gated_residual_add": gated_residual_add_call,
+    "gated_residual_norm": gated_residual_norm_call,
+    "norm_rope": norm_rope_call,
+    "swiglu": swiglu_call,
     "rope": rope_call,
     "distributed_boxing": _boxing_call,
     "rotary_positions": rotary_positions_call,
@@ -179,6 +195,7 @@ _FAMILY_ENCODERS.update({
     "depthwise_state_convolution": depthwise_state_convolution_call,
     "elementwise": _elementwise_call,
     "dense_matmul": _dense_matmul_call,
+    "conv2d": conv2d_call,
     "rotary_embedding": _rotary_embedding_call,
     "update_paged_attention_kv_cache": _cache_update_call,
     "paged_attention_split": _ordinary_paged_attention_call,

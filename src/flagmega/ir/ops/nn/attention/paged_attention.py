@@ -34,6 +34,7 @@ from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tenso
     display_name="NN.PagedAttention",
 )
 class PagedAttention(OpDefinition):
+    ordinary_local_family = "ragged_paged_attention"
     q = input_parameter(is_tensor() & has_rank(3))
     state = input_parameter(
         is_ref(), parameter_kind=ParameterKind.ATTRIBUTE,
@@ -51,6 +52,12 @@ class PagedAttention(OpDefinition):
     softmax_block_size = attribute_parameter(default=64)
     softmax_traversal = attribute_parameter(default="forward")
     compute_profile = attribute_parameter(default="default")
+
+    @classmethod
+    def supports_standalone_task_domain(cls, node, module) -> bool:
+        from flagmega.ir.schemas.paged_attention_layout import direct_paged_attention_supported
+
+        return direct_paged_attention_supported(node, module)
 
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:

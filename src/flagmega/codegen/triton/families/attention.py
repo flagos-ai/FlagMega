@@ -109,7 +109,8 @@ def _propose_sdpa(node, context):
         and hardware is not None
         and hardware.supports("bf16_mma")
         and query.dtype == DType.BFLOAT16
-        and head_dim in (64, 128, 256)
+        and head_dim >= 32
+        and head_dim % 16 == 0
     ):
         legal.append("sm120_flash")
     if "local" in by_variant:
@@ -126,7 +127,8 @@ def _propose_sdpa(node, context):
     if rule is not None and rule.variant == "sm120_flash":
         bm = rule.candidate.tile_m
         bn = rule.candidate.tile_n
-        work = ceil_div(tokens_dim, bm) * heads_dim.fixed_value
+        tiles_d = -(-head_dim // 128) if head_dim > 256 else 1
+        work = ceil_div(tokens_dim, bm) * (heads_dim.fixed_value * tiles_d)
         return propose_ragged(
             node, context, "sdpa", work,
             implementations=(by_variant["sm120_flash"],),
@@ -134,7 +136,7 @@ def _propose_sdpa(node, context):
                 "flash_tile_m": bm,
                 "flash_tile_n": bn,
                 "compute_num_warps": rule.candidate.num_warps,
-                "flash_num_stages": rule.candidate.num_stages,
+                "flash_num_stages": 1 if head_dim > 256 else rule.candidate.num_stages,
             },
         )
     local = tuple(impl for impl in candidates if impl.variant == "local") or candidates

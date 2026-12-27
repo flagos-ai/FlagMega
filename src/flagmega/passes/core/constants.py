@@ -49,6 +49,24 @@ class ConstnessResult:
         return (value.id if isinstance(value, Node) else str(value)) in self.constants
 
 
+def _is_inflating_broadcast(node: Node, node_map: dict[str, Node]) -> bool:
+    if node.op != "tensors.broadcast_to" or not node.inputs:
+        return False
+    from math import prod
+
+    from flagmega.ir import logical_type
+
+    src_t = logical_type(node_map[node.inputs[0]].type)
+    dst_t = logical_type(node.type)
+    if not (hasattr(src_t, "shape") and hasattr(dst_t, "shape") and hasattr(dst_t, "dtype")):
+        return False
+    if any(not d.is_fixed for d in src_t.shape) or any(not d.is_fixed for d in dst_t.shape):
+        return False
+    in_bytes = prod(d.fixed_value for d in src_t.shape) * src_t.dtype.itemsize
+    out_bytes = prod(d.fixed_value for d in dst_t.shape) * dst_t.dtype.itemsize
+    return out_bytes > max(in_bytes * 4, 65536)
+
+
 class ConstnessAnalysis:
     """Derive constness without annotating or mutating the graph."""
 
@@ -73,6 +91,7 @@ class ConstnessAnalysis:
                 continue
             if (
                 definition.const_evaluable
+                and not _is_inflating_broadcast(node, module.node_map)
                 and not node.metadata.get("defer_constant_materialization")
                 and node.metadata.get(CONSTANT_FOLDING) != "never"
                 and definition.deterministic

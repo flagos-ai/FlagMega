@@ -97,6 +97,18 @@ class OpDefinition(OpCallVerification):
     # override this because their result intentionally leaves the distributed
     # type domain.
     supports_broadcast_lifting = True
+    # Operators whose kernels launch independent dynamic CTA task grids without
+    # static block-level topology partitioning override this contract.
+    standalone_task_domain = False
+    # Zero-barrier local implementation family checked by ordinary-domain admission.
+    ordinary_local_family: str | None = None
+    # Recurrent/stateful ops that disqualify dense single-token ordinary-domain packing.
+    blocks_ordinary_dense_decode = False
+
+    @classmethod
+    def supports_standalone_task_domain(cls, node: Node, module) -> bool:
+        del node, module
+        return cls.standalone_task_domain
 
     @classmethod
     def construct_functional(cls, *operands, **attributes) -> Node:

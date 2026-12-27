@@ -17,7 +17,7 @@ from flagmega.contracts.fusion_policy import (
 )
 from flagmega.contracts.hardware_model import HardwareModel
 from flagmega.ir.core.builder import make_node
-from flagmega.ir.core.model import IRModule, Node, TensorType
+from flagmega.ir.core.model import IRModule, Node, TensorType, logical_type
 from flagmega.ir.core.region import InlineRegion, Region
 from flagmega.ir.core.verify import verify_module
 from flagmega.ir.ops.core import get_definition
@@ -46,21 +46,30 @@ class FusionScore:
 
 
 def _upper_size(node: Node) -> int:
-    shape = [dim.maximum for dim in node.type.shape]
+    t = logical_type(node.type)
+    if not hasattr(t, "shape") or not hasattr(t, "dtype"):
+        return 0
+    shape = [dim.maximum for dim in t.shape]
     if any(size is None for size in shape):
         return 0
-    return prod(shape) * node.type.dtype.itemsize
+    return prod(shape) * t.dtype.itemsize
 
 
 def _row_size(node: Node) -> int:
-    shape = [dim.maximum for dim in node.type.shape]
+    t = logical_type(node.type)
+    if not hasattr(t, "shape") or not hasattr(t, "dtype"):
+        return 0
+    shape = [dim.maximum for dim in t.shape]
     if not shape or shape[-1] is None:
         return 0
-    return shape[-1] * node.type.dtype.itemsize
+    return shape[-1] * t.dtype.itemsize
 
 
 def _chain_dimensions(chain: tuple[Node, ...]) -> tuple[int, int]:
-    shape = [dim.maximum for dim in chain[-1].type.shape]
+    t = logical_type(chain[-1].type)
+    if not hasattr(t, "shape"):
+        return 1, 1
+    shape = [dim.maximum for dim in t.shape]
     if not shape or any(size is None for size in shape):
         return 1, 1
     if len(shape) == 1:
@@ -135,7 +144,7 @@ class FusionPolicy:
         self, pattern: str, chain: tuple[Node, ...], hardware: HardwareModel | None,
     ) -> FusionRule | None:
         target_name = hardware.target_name if hardware is not None else None
-        dtype = getattr(chain[0].type, "dtype", None)
+        dtype = getattr(logical_type(chain[0].type), "dtype", None)
         dtype_name = dtype.value if dtype is not None else None
         encoding = _chain_weight_encoding(chain)
         m, n = _chain_dimensions(chain)

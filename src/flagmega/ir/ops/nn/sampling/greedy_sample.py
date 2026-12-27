@@ -31,6 +31,7 @@ from flagmega.ir.types.type_pattern import has_rank, is_tensor
     display_name="NN.GreedySample",
 )
 class GreedySample(OpDefinition):
+    ordinary_local_family = "greedy_sample"
     logits = input_parameter(is_tensor() & has_rank(2))
 
     @classmethod

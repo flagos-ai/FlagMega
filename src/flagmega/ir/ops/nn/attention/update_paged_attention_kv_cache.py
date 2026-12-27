@@ -32,6 +32,7 @@ from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tenso
     display_name="NN.UpdatePagedAttentionKVCache",
 )
 class UpdatePagedAttentionKVCache(OpDefinition):
+    ordinary_local_family = "update_paged_attention_kv_cache"
     slots = input_parameter(is_tensor() & has_rank(3))
     state = input_parameter(
         is_ref(), parameter_kind=ParameterKind.ATTRIBUTE,
@@ -47,6 +48,10 @@ class UpdatePagedAttentionKVCache(OpDefinition):
     )
     cache_kind = attribute_parameter()
     layout = attribute_parameter()
+
+    @classmethod
+    def supports_standalone_task_domain(cls, node, module) -> bool:
+        return is_ragged_paged_type(module.node_map[node.inputs[1]].type)
 
     @classmethod
     def construct_functional(cls, slots: Node, state: Node, layer_id: Node, advance_sequence: Node | None = None,

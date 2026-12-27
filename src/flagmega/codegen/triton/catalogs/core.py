@@ -44,7 +44,7 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         for family in ("rotary_positions", "ragged_kv_update", "ragged_paged_attention", "sdpa", "sparse_index_select",
                        "paged_sparse_index_select",
                        "ragged_gdn_convolution", "gated_delta_net", "depthwise_state_convolution", "gather_rows",
-                       "symbolic_matmul")
+                       "symbolic_matmul", "conv2d", "swiglu", "norm_rope", "gated_residual_add", "gated_residual_norm")
     )
     implementations = (
         *ragged,
@@ -130,9 +130,9 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
             "tir.dense_matmul.tensor_descriptor_gemv",
             "tir.dense_matmul.tensor_descriptor_smem_pipeline_gemv",
             "tir.dense_matmul.tensor_descriptor_smem_pipeline_aux_gemv",
-            "tir.dense_matmul.scalar_gemv",
             "tir.dense_matmul.mma",
             "tir.dense_matmul.mma_scalar",
+            "tir.dense_matmul.scalar_gemv",
         ),
     }
     # These templates emit the declared BF16 projection rounding before a

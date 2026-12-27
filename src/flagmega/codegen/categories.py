@@ -28,6 +28,7 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "mla_projection": "attention",
     "qkv_rope_with_cache": "attention",
     "qsa_indexer": "attention",
+    "norm_rope": "attention",
     "rms_norm_rope": "attention",
     "rope": "attention",
     "rotary_embedding": "attention",
@@ -44,6 +45,7 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "gated_delta_net": "recurrent",
     "ragged_gdn_convolution": "recurrent",
 
+    "conv2d": "matmul",
     "dense_matmul": "matmul",
     "quantized_matmul": "matmul",
     "symbolic_matmul": "matmul",
@@ -63,6 +65,7 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "iq4_streaming_projection": "quantized",
     "matmul_glu": "quantized",
     "quantize_nvfp4": "quantized",
+    "quantize_q8_1": "quantized",
     "partitioned_block_scaled_linear": "quantized",
     "swiglu_block_scaled_matmul": "quantized",
 
@@ -86,6 +89,8 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "add_rms_norm_q8": "norm",
     "dual_rms_norm_q8": "norm",
     "gather_reduce_add_norm_stats": "norm",
+    "gated_residual_add": "norm",
+    "gated_residual_norm": "norm",
     "l2_normalization": "norm",
     "layer_norm": "norm",
     "norm_apply_q8": "norm",
@@ -95,6 +100,7 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "elementwise": "elementwise",
     "reduce_sum": "elementwise",
     "softmax": "elementwise",
+    "swiglu": "elementwise",
     "top_k": "elementwise",
 
     "broadcast_to": "tensor",

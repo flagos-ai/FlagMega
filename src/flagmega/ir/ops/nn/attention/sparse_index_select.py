@@ -36,6 +36,10 @@ class SparseIndexSelect(OpDefinition):
     query_block = attribute_parameter(default=1)
 
     @classmethod
+    def supports_standalone_task_domain(cls, node, module) -> bool:
+        return not isinstance(module.node_map[node.inputs[1]].type, RefType)
+
+    @classmethod
     def infer_effect(cls, inputs, attrs):
         storage = inputs[1].type
         if not isinstance(storage, RefType):

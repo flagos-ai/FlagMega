@@ -168,13 +168,7 @@ def spatial_upsample(value, *, factor=2, temporal_factor=1, channels=None):
 
 
 def clamp_unit(value):
-    shape = (*_extent(value), 1)
-    bound = _splat(shape, -1.0, value.type.dtype)
-    column = F.tensors.reshape(value, shape)
-    lower = F.tensors.get_item(F.tensors.top_k(F.tensors.concat(column, bound, axis=-1), k=1, axis=-1), 0)
-    upper = F.tensors.get_item(
-        F.tensors.top_k(F.tensors.concat(F.math.scale(lower, scale=-1.0), bound, axis=-1), k=1, axis=-1), 0)
-    return F.tensors.reshape(F.math.scale(upper, scale=-1.0), _extent(value))
+    return F.math.clamp(value, minimum=-1.0, maximum=1.0)
 
 
 class Decoder(_Component):
@@ -204,28 +198,8 @@ class Decoder(_Component):
         if len(kernel) == 3:
             weight = F.tensors.reshape(_slice(weight, kernel[0] - 1, kernel[0], 2), (out, channels, *kernel[1:]))
         kh, kw = kernel[-2:]
-        height, width, _ = _extent(x)
-        pad_y, pad_x = kh // 2, kw // 2
-        wide = F.tensors.cast(x, "float32")
-        if pad_y:
-            wide = F.tensors.concat(_splat((pad_y, width, channels), 0, "float32"), wide, axis=0)
-        if pad_x:
-            wide = F.tensors.concat(_splat((height + pad_y, pad_x, channels), 0, "float32"), wide, axis=1)
-        wide = F.tensors.pad(wide, (pad_y, pad_x, 0))
-        result_height, result_width = height + 2 * pad_y - kh + 1, width + 2 * pad_x - kw + 1
-        rows = result_height * result_width
-        result = None
-        for y in range(kh):
-            for z in range(kw):
-                tile = _slice(_slice(wide, y, y + result_height, 0), z, z + result_width, 1)
-                tap = _slice(_slice(weight, y, y + 1, 2), z, z + 1, 3)
-                product = F.math.matmul(F.tensors.reshape(tile, (rows, channels)),
-                                        F.tensors.cast(F.tensors.reshape(tap, (out, channels)), "float32"),
-                                        transpose_b=True)
-                result = product if result is None else F.math.add(result, product)
-        bias = F.tensors.reshape(F.tensors.cast(bias, "float32"), (1, out))
-        result = F.math.add(result, _broadcast(bias, result))
-        return F.tensors.cast(F.tensors.reshape(result, (result_height, result_width, out)), x.type.dtype)
+        hwio = F.tensors.permute(weight, axes=(2, 3, 1, 0))
+        return F.nn.conv2d(x, hwio, bias, padding=(kh // 2, kw // 2))
 
     def norm(self, x, key):
         channels = _extent(x)[-1]
@@ -235,9 +209,8 @@ class Decoder(_Component):
 
     def residual(self, x, key):
         a = self.conv(F.math.silu(self.norm(x, key + ".residual.0")), key + ".residual.2")
-        b = self.conv(F.math.silu(self.norm(a, key + ".residual.3")), key + ".residual.6")
-        skip = self.conv(x, key + ".shortcut") if _extent(x)[-1] != _extent(b)[-1] else x
-        return F.math.add(b, skip)
+        skip = self.conv(x, key + ".shortcut") if _extent(x)[-1] != _extent(a)[-1] else x
+        return F.math.add(self.conv(F.math.silu(self.norm(a, key + ".residual.3")), key + ".residual.6"), skip)
 
     def attention(self, x):
         h, w, c = _extent(x)
@@ -246,7 +219,7 @@ class Decoder(_Component):
         parts = tuple(F.tensors.reshape(F.tensors.slice(qkv, starts=(i * c,), ends=((i + 1) * c,), axes=(2,)),
                                         (h * w, 1, c)) for i in range(3))
         attended = F.tensors.reshape(sequence_attention(*parts), (h, w, c))
-        return F.math.add(x, self.conv(attended, key + ".proj"))
+        return F.math.add(self.conv(attended, key + ".proj"), x)
 
     def forward(self):
         latent = self.input("latent_tokens", (self.height * self.width, self.z_dim), "float32")
@@ -270,10 +243,11 @@ class Decoder(_Component):
             if block < self.blocks - 1:
                 # For the first (and only) image frame, the temporal
                 # convolution is skipped and the shortcut retains its last subframe.
-                x = self.conv(spatial_upsample(x), f"{key}.{self.resnets}.resample.1")
+                resample_key = f"{key}.{self.resnets}.resample.1"
+                out_channels = _extent(self.parameter(resample_key + ".bias"))[0]
                 skip = spatial_upsample(skip, temporal_factor=2 if self.temporal[block] else 1,
-                                             channels=_extent(x)[-1])
-                x = F.math.add(x, skip)
+                                        channels=out_channels)
+                x = F.math.add(self.conv(spatial_upsample(x), resample_key), skip)
         x = self.conv(F.math.silu(self.norm(x, "decoder.head.0")), "decoder.head.2")
         x = clamp_unit(x)
         height, width, channels = _extent(x)

@@ -43,6 +43,28 @@ _VECTORIZABLE_SEMANTIC_OPS = frozenset({
 })
 
 
+def _apply_fused_region_task_launch(module, node, parameters, launch_metadata):
+    """Promote single-owner fused regions using an ordinary task mapping to a dynamic mesh."""
+    task_mapping = parameters.get("task_mapping")
+    if (
+        node.op != "builtin.fused_region"
+        or not isinstance(task_mapping, Mapping)
+        or task_mapping.get("program_kind") != "ordinary"
+        or launch_metadata
+    ):
+        return
+    mesh = effective_execution_mesh(module, node)
+    if (
+        node.metadata.get("kernel_program_kind") not in (None, "ordinary")
+        or (mesh is not None and mesh not in (ExecutionMesh.fixed((1,)), ExecutionMesh.dynamic()))
+    ):
+        return
+    launch_metadata.update(
+        execution_mesh=ExecutionMesh.dynamic().to_data(),
+        kernel_program_kind="ordinary",
+    )
+
+
 def _apply_corex_task_launch(module, node, target, placement_data, parameters, launch_metadata):
     corex_owner = (
         getattr(target, "single_cta_diagnostic", False)
@@ -109,7 +131,11 @@ class TritonTirLoweringPolicy:
                 continue
             semantic_op = node.op
             semantic_inputs = inputs
-            semantic_attrs = dict(node.attrs)
+            semantic_attrs = (
+                dict(node.attrs["schedule_hint"])
+                if semantic_op == "builtin.fused_region" and isinstance(node.attrs.get("schedule_hint"), Mapping)
+                else dict(node.attrs)
+            )
             selection_owner = node.id
             point_id = f"tir.{selection_owner}"
             parameters: dict[str, object]
@@ -162,6 +188,7 @@ class TritonTirLoweringPolicy:
                     candidate_id,
                     parameters,
                 )
+            _apply_fused_region_task_launch(module, node, parameters, launch_metadata)
             _apply_corex_task_launch(module, node, target, placement_data, parameters, launch_metadata)
             dispatch_attrs = {
                 "semantic_op": semantic_op,

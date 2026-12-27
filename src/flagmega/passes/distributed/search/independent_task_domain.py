@@ -1,10 +1,9 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Choose one buffer owner for kernels that launch independent CTA tasks."""
+"""Choose one buffer owner for kernels that launch independent dynamic CTA tasks."""
 
 from collections import defaultdict
 from dataclasses import replace
-from math import prod
 
 from flagmega.ir import DType, IRModule, QuantizedTensorType, TensorType, logical_type
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
@@ -24,77 +23,83 @@ from flagmega.passes.distributed.search.task_domains.dense_decode import (
 from flagmega.passes.distributed.search.task_domains.dense_decode import (
     supports_ordinary_dense_decode as supports_ordinary_dense_decode,
 )
-from flagmega.passes.distributed.search.task_domains.prefill import (
-    _annotate_standalone_tasks,
-    _mark_head_parallel_prefill_tasks,
-    _topology_free_prefill,
-)
-from flagmega.passes.distributed.search.task_domains.row_tasks import (
-    _is_isolated_between_non_persistent,
-    _matrix_extents,
-    _qsa_domains,
-    _select_row_tasks,
+from flagmega.passes.distributed.search.task_domains.standalone import (
+    annotate_standalone_tasks,
+    annotate_topology_free_tasks,
+    catalog_independent_task_ops,
+    mark_multi_token_head_tasks,
 )
 from flagmega.passes.distributed.search.task_domains.types import (
-    _ATTENTION_FAMILIES,
-    _ROW_TASK_FAMILIES,
+    _is_isolated_between_non_persistent,
+    _matrix_extents,
     _ordinary,
 )
+
+
+def _annotate_quantized_standalone_tasks(module: IRModule, catalog) -> IRModule:
+    if catalog is None or not catalog.find("quantized_matmul", standalone_tasks=True):
+        return module
+    nodes = tuple(
+        _ordinary(node, dynamic=True)
+        if (node.op == "math.matmul" and node_execution_mesh(node) is None
+            and node.metadata.get("kernel_program_kind") in (None, "ordinary")
+            and isinstance(module.node_map[node.inputs[1]].type, QuantizedTensorType))
+        else node
+        for node in module.nodes
+    )
+    return replace(module, nodes=nodes) if nodes != module.nodes else module
+
+
+def _annotate_single_owner_argmax(module: IRModule, nodes, *, enabled: bool):
+    if not enabled:
+        return nodes
+    return tuple(
+        _ordinary(node) if (
+            node.op == "nn.greedy_sample"
+            and node_execution_mesh(node) is None
+            and node.metadata.get("kernel_program_kind") in (None, "ordinary")
+            and (_matrix_extents(module.node_map[node.inputs[0]].type) or (None,))[0] == 1
+        ) else node
+        for node in nodes
+    )
 
 
 def apply_independent_task_domains(module: IRModule, target) -> IRModule:
     if module.metadata.get("kernel_program_kind") not in (None, "ordinary"):
         return module
-    if getattr(target, "enable_head_parallel_prefill_tasks", False):
-        module = _mark_head_parallel_prefill_tasks(module)
+    if getattr(target, "enable_multi_token_head_tasks", False):
+        module = mark_multi_token_head_tasks(module)
     topology = getattr(getattr(target, "machine", None), "topology", None)
     cost = getattr(target, "distributed_operation_cost_model", None)
     lookup = getattr(target, "implementation_catalog", None)
     catalog = None if lookup is None else lookup()
-    if catalog is not None and catalog.find("quantized_matmul", standalone_tasks=True):
-        nodes = tuple(
-            _ordinary(node, dynamic=True)
-            if (node.op == "math.matmul" and node_execution_mesh(node) is None
-                and node.metadata.get("kernel_program_kind") in (None, "ordinary")
-                and isinstance(module.node_map[node.inputs[1]].type, QuantizedTensorType))
-            else node
-            for node in module.nodes
-        )
-        if nodes != module.nodes:
-            module = replace(module, nodes=nodes)
+    hardware = getattr(target, "hardware", None)
+    thresholds = hardware.policy_thresholds if hardware is not None else None
+    verify_min_elements = int(getattr(thresholds, "verify_row_task_min_elements", 2048))
+
+    module = _annotate_quantized_standalone_tasks(module, catalog)
     if topology is None:
-        module = _topology_free_prefill(module, catalog)
-        return _annotate_standalone_tasks(module, {}, False, False, False)
+        module = annotate_topology_free_tasks(module, catalog)
+        return annotate_standalone_tasks(module, {}, False, verify_min_elements=verify_min_elements)
     if cost is None or catalog is None:
         return module
     cost_model = cost()
     if cost_model is None:
         return module
-    row_impls = {op: catalog.find(family) for op, family in _ROW_TASK_FAMILIES.items()}
+
     task_gemv_impls = catalog.find("dense_matmul", input_kind="logical", supports_task_launch_recipe=True)
-    single_owner_argmax = any(impl.contract.get("single_owner") is True and _zero_barrier(impl)
-                              for impl in catalog.find("greedy_sample", tie_break="lowest_index"))
+    single_owner_argmax = any(
+        impl.contract.get("single_owner") is True and _zero_barrier(impl)
+        for impl in catalog.find("greedy_sample", tie_break="lowest_index")
+    )
     dense_decode = module.metadata.get("single_gpu_ordinary_decode") is True
-    routing_tiles = tuple(impl.parameters["elements_per_program"]
-                          for impl in catalog.find("staged_routing", indexing="local"))
-    prefill = {impl.contract["prefill_op"]: impl for impl in catalog.implementations
-               if impl.facts.get("independent_prefill")}
-    qsa_ordinary = _qsa_domains(module, row_impls, catalog)
+    independent = catalog_independent_task_ops(catalog)
     warp_gemv = any(impl.variant == "warp_gemv" for impl in catalog.find("dense_matmul"))
-    attention_impls = {
-        op: tuple(impl for impl in catalog.find(family) if not impl.contract.get("multi_token_task"))
-        for op, family in _ATTENTION_FAMILIES.items()
-    }
-    placements = getattr(getattr(target, "options", None), "placements", ())
-    owners = max((prod(placement.hierarchy) for placement in placements), default=topology.sm_count)
-    sm_waves = min(topology.sm_count, owners)
-
-    batched_q6_k = any(impl.variant == "prefill_mma" for impl in row_impls.get("math.block_scaled_matmul", ()))
-    prefill_tasks = bool(catalog.find("block_fp8", batched_hc8=True))
-
-    verify_tiles = (getattr(target, "enable_verify_row_tasks", False)
-                    and module.metadata.get(BINDING_KEY, {}).get("role") == SPECULATIVE_VERIFY_ROLE)
-    module = _annotate_standalone_tasks(module, prefill, batched_q6_k, prefill_tasks, verify_tiles)
+    verify_tiles = (
+        getattr(target, "enable_verify_row_tasks", False)
+        and module.metadata.get(BINDING_KEY, {}).get("role") == SPECULATIVE_VERIFY_ROLE
+    )
+    module = annotate_standalone_tasks(module, independent, verify_tiles, verify_min_elements=verify_min_elements)
     fixed_non_persistent_ids = {
         node.id for node in module.nodes
         if (mesh := node_execution_mesh(node)) is not None
@@ -112,81 +117,20 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
         if node.op != "math.matmul" or not _dense_task_legal(node, module, task_gemv_impls):
             return False
         lhs = logical_type(module.node_map[node.inputs[0]].type)
-        return (lhs.dtype == DType.FLOAT32 or dense_decode
-                or _is_isolated_between_non_persistent(node, fixed_non_persistent_ids, consumers, exposed))
-
-    def single_row_routing(node):
-        if node.op != "nn.staged_routing":
-            return False
-        logits = logical_type(module.node_map[node.inputs[0]].type)
-        if (not isinstance(logits, TensorType) or logits.rank < 2
-                or any(not dim.is_fixed for dim in logits.shape)):
-            return False
-        *rows, extent = (dim.fixed_value for dim in logits.shape)
-        return prod(rows) == 1 and any(tile >= extent for tile in routing_tiles)
-
-    assign = _independent_task_assignment(
-        dense_decode,
-        qsa_ordinary,
-        warp_gemv,
-        cost_model,
-        dense_gemv,
-        single_row_routing,
-        module,
-        attention_impls,
-        row_impls,
-        fixed_non_persistent_ids,
-        consumers,
-        exposed,
-        topology,
-        sm_waves,
-        getattr(target, "quantized_row_task_alignment", None),
-    )
-
-    nodes = tuple(map(assign, module.nodes))
-    if (single_owner_argmax and cost_model.grid_synchronization_cycles > 0
-            and (fixed_non_persistent_ids or qsa_ordinary
-                 or any(node.metadata.get("kernel_program_kind") == "ordinary" for node in nodes))):
-        nodes = tuple(
-            _ordinary(node) if node.op == "nn.greedy_sample" and node_execution_mesh(node) is None
-            and node.metadata.get("kernel_program_kind") in (None, "ordinary")
-            and (_matrix_extents(module.node_map[node.inputs[0]].type) or (None,))[0] == 1
-            else node for node in nodes
+        return (
+            lhs.dtype == DType.FLOAT32
+            or dense_decode
+            or _is_isolated_between_non_persistent(node, fixed_non_persistent_ids, consumers, exposed)
         )
-    return replace(module, nodes=nodes) if nodes != module.nodes else module
-
-
-def _independent_task_assignment(
-    dense_decode,
-    qsa_ordinary,
-    warp_gemv,
-    cost_model,
-    dense_gemv,
-    single_row_routing,
-    module,
-    attention_impls,
-    row_impls,
-    fixed_non_persistent_ids,
-    consumers,
-    exposed,
-    topology,
-    sm_waves,
-    quantized_row_task_alignment,
-):
-    int8_projection = any(impl.parameters.get("int8_chunk_k") for impl in row_impls.get("math.block_scaled_matmul", ()))
 
     def assign(node):
         if node_execution_mesh(node) is not None or node.metadata.get("kernel_program_kind") not in (None, "ordinary"):
             return node
         if dense_decode and node.op.startswith(("math.", "nn.", "ftt.", "tensors.")):
             return _ordinary(node)
-        if (node.metadata.get("kernel_program_kind") in (None, "ordinary")
-                and (node.id in qsa_ordinary
-                     or (warp_gemv and node.op == "math.matmul" and node.attrs.get("round_product")))):
+        if warp_gemv and node.op == "math.matmul" and node.attrs.get("round_product"):
             return _ordinary(node)
-        if (cost_model.grid_synchronization_cycles > 0
-                and node.metadata.get("kernel_program_kind") in (None, "ordinary")
-                and (dense_gemv(node) or single_row_routing(node))):
+        if cost_model.grid_synchronization_cycles > 0 and dense_gemv(node):
             return _ordinary(node, dynamic=True)
         if node.op in ELEMENTWISE_OP_NAMES and isinstance(node.type, TensorType):
             shape = node.type.shape
@@ -194,24 +138,13 @@ def _independent_task_assignment(
                     and all(axis.minimum is not None and axis.minimum > 0 and axis.maximum is not None
                             for axis in shape)):
                 return _ordinary(node, dynamic=True)
-        if any(impl.matches_whole_head_domain(node, module) for impl in attention_impls.get(node.op, ())):
-            return _ordinary(node, axes=("b",))
-        elif node.op in row_impls:
-            if (int8_projection and node.op == "math.block_scaled_matmul"
-                    and node.attrs.get("activation_quantization") == "none"
-                    and node.attrs["weight_block_k"] == 128 and node.id in exposed):
-                weight = logical_type(module.node_map[node.inputs[1]].type)
-                extent = _matrix_extents(weight)
-                if (weight.dtype == DType.UINT8 and extent is not None and extent[0] >= 32768
-                        and extent[0] % 8 == 0 and extent[1] % 512 == 0
-                        and (_matrix_extents(node.type) or (None,))[0] == 1):
-                    return _ordinary(node)
-            isolated = _is_isolated_between_non_persistent(node, fixed_non_persistent_ids, consumers, exposed)
-            if _select_row_tasks(node, module, row_impls[node.op], topology, cost_model, sm_waves,
-                                 connected=False, isolated=isolated, alignment=quantized_row_task_alignment):
-                weight = logical_type(module.node_map[node.inputs[1]].type)
-                if node.attrs["weight_encoding"] == "Q6_K" or weight.shape[0].fixed_value >= 32768:
-                    node = replace(node, metadata={**node.metadata, "record_distribution_selection": True})
-                return _ordinary(node)
         return node
-    return assign
+
+    nodes = tuple(map(assign, module.nodes))
+    has_ordinary = bool(fixed_non_persistent_ids) or any(
+        node.metadata.get("kernel_program_kind") == "ordinary" for node in nodes
+    )
+    nodes = _annotate_single_owner_argmax(
+        module, nodes, enabled=single_owner_argmax and cost_model.grid_synchronization_cycles > 0 and has_ordinary,
+    )
+    return replace(module, nodes=nodes) if nodes != module.nodes else module

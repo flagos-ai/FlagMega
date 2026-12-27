@@ -111,6 +111,10 @@ class PolicyThresholds:
     row_tile_target_tasks: int = 1024
     scalar_vectorize_min_bytes: int | None = None
     repack_avoid_min_bytes: int | None = None
+    verify_row_task_min_elements: int = 2048
+    ordinary_launch_amortization: float = 0.15
+    ordinary_weight_stream_overhead: float = 0.22
+    ordinary_wave_drain_factor: float = 0.8
 
     def __post_init__(self):
         for name in (
@@ -121,10 +125,17 @@ class PolicyThresholds:
             "row_tile_target_tasks",
             "scalar_vectorize_min_bytes",
             "repack_avoid_min_bytes",
+            "verify_row_task_min_elements",
         ):
             value = getattr(self, name)
             if value is not None:
                 _positive_int(value, name)
+        for name in (
+            "ordinary_launch_amortization",
+            "ordinary_weight_stream_overhead",
+            "ordinary_wave_drain_factor",
+        ):
+            _positive(getattr(self, name), name)
 
 
 @dataclass(frozen=True)

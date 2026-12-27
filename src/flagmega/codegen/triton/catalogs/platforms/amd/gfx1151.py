@@ -65,6 +65,8 @@ def gfx1151_catalog():
                 "source_memory_scope": "chip",
                 "result_memory_scope": "chip",
                 "internal_grid_barriers": 0,
+                "isolated_launch": True,
+                "standalone_geometry": True,
             },
         ),
         TritonImplementation(
@@ -78,6 +80,8 @@ def gfx1151_catalog():
                 "source_memory_scope": "chip",
                 "result_memory_scope": "chip",
                 "internal_grid_barriers": 0,
+                "isolated_launch": True,
+                "standalone_geometry": True,
             },
         ),
         TritonImplementation(
@@ -95,7 +99,7 @@ def gfx1151_catalog():
             "simt",
             {"tile_n": 16, "amd_q4_k_dp4a": True, "dp4a_tile_n": 64, "compute_num_warps": 4},
             {"weight_encoding": "Q4_0X8", "min_n": 8192},
-            facts={"internal_grid_barriers": 0},
+            facts={"internal_grid_barriers": 0, "isolated_launch": True},
         ),
         TritonImplementation(
             "tir.block_fp8.amd_q4_0x8_dp4a_t8",
@@ -103,7 +107,7 @@ def gfx1151_catalog():
             "simt",
             {"tile_n": 16, "amd_q4_k_dp4a": True, "dp4a_tile_n": 8, "compute_num_warps": 4},
             {"weight_encoding": "Q4_0X8", "max_n": 4096},
-            facts={"internal_grid_barriers": 0},
+            facts={"internal_grid_barriers": 0, "isolated_launch": True},
         ),
         TritonImplementation(
             "tir.block_fp8.amd_q4_0x8_dp4a_t4",
@@ -111,7 +115,7 @@ def gfx1151_catalog():
             "simt",
             {"tile_n": 16, "amd_q4_k_dp4a": True, "dp4a_tile_n": 4, "compute_num_warps": 4},
             {"weight_encoding": "Q4_0X8", "max_n": 4096},
-            facts={"internal_grid_barriers": 0},
+            facts={"internal_grid_barriers": 0, "isolated_launch": True},
         ),
         # Prefill MoE: group the routes by expert, then one ordinary CTA per (tile of routes, columns) in FP16.
         TritonImplementation(
@@ -120,7 +124,7 @@ def gfx1151_catalog():
             "group_routes",
             {"elements_per_program": 256, "compute_num_warps": 8},
             {"indexing": "grouped"},
-            facts={"internal_grid_barriers": 0, "portable_triton": False},
+            facts={"internal_grid_barriers": 0, "portable_triton": False, "isolated_launch": True},
         ),
         TritonImplementation(
             "tir.routed_bank_gate_up.amd_q4_0x8_wmma",
@@ -133,6 +137,8 @@ def gfx1151_catalog():
                 "source_memory_scope": "chip",
                 "result_memory_scope": "chip",
                 "internal_grid_barriers": 0,
+                "isolated_launch": True,
+                "standalone_geometry": True,
             },
         ),
         TritonImplementation(
@@ -146,6 +152,8 @@ def gfx1151_catalog():
                 "source_memory_scope": "chip",
                 "result_memory_scope": "chip",
                 "internal_grid_barriers": 0,
+                "isolated_launch": True,
+                "standalone_geometry": True,
             },
         ),
         # Prefill attention: one warp per (query row, KV head) covers that head's query group.
@@ -155,7 +163,7 @@ def gfx1151_catalog():
             "prefill_rows",
             {"rows_per_cta": 4, "compute_num_warps": 8},
             {"tokens_min": 16},
-            facts={"internal_grid_barriers": 0, "portable_triton": False},
+            facts={"internal_grid_barriers": 0, "portable_triton": False, "isolated_launch": True},
         ),
         # Prefill FP32 projections: 64 x 32 tiles on the matrix cores.
         TritonImplementation(
@@ -164,7 +172,7 @@ def gfx1151_catalog():
             "split_wmma",
             {"tile_m": 64, "tile_n": 32, "compute_num_warps": 8},
             {"prefill_rows": True},
-            facts={"internal_grid_barriers": 0, "portable_triton": False},
+            facts={"internal_grid_barriers": 0, "portable_triton": False, "isolated_launch": True},
         ),
         # Prefill convolution: tiles of 32 tokens, one warp per 32 channels, sliding window in registers.
         TritonImplementation(
@@ -173,7 +181,7 @@ def gfx1151_catalog():
             "prefill_tiles",
             {"tile_channels": 32, "tile_tokens": 32, "warps_per_cta": 8},
             {"tokens_min": 16},
-            facts={"internal_grid_barriers": 0, "portable_triton": False},
+            facts={"internal_grid_barriers": 0, "portable_triton": False, "isolated_launch": True},
         ),
         # Prefill GDN: one ordinary CTA per value head walks the chunk's tokens in order.
         # Prefill rows: FP16 WMMA over 128x128 output tiles, one ordinary CTA per tile.
@@ -183,7 +191,7 @@ def gfx1151_catalog():
             "q4_wmma",
             {"tile_n": 128, "tile_m": 128, "amd_q4_0x8_wmma": True, "compute_num_warps": 8},
             {"weight_encoding": "Q4_0X8"},
-            facts={"internal_grid_barriers": 0},
+            facts={"internal_grid_barriers": 0, "isolated_launch": True},
         ),
         # HC down projection: one pass over the input for all of its 257..272 columns.
         TritonImplementation(
@@ -192,7 +200,7 @@ def gfx1151_catalog():
             "q4_wmma",
             {"tile_n": 272, "tile_m": 32, "amd_q4_0x8_wmma": True, "compute_num_warps": 8},
             {"weight_encoding": "Q4_0X8"},
-            facts={"internal_grid_barriers": 0},
+            facts={"internal_grid_barriers": 0, "isolated_launch": True},
         ),
         # HC injection and norm: one CTA per (token, stream), projection input in FP16.
         # MoE tail: route sum, gated shared expert and injection, one CTA per token.
@@ -204,7 +212,7 @@ def gfx1151_catalog():
                 variant,
                 {"tokens_per_cta": tokens, "compute_num_warps": 8},
                 {},
-                facts={"internal_grid_barriers": 0, "portable_triton": False},
+                facts={"internal_grid_barriers": 0, "portable_triton": False, "isolated_launch": True},
             )
             for family, variant, tokens in (
                 ("rms_norm_rope", "query_norm_rope", 1),

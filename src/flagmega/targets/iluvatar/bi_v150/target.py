@@ -64,6 +64,7 @@ class IluvatarBiV150Target(_IluvatarTargetConfiguration, ConfiguredTarget):
     machine_type = IluvatarBiV150Machine
     name = "iluvatar-bi-v150"
     policy_version = "pyftt-iluvatar-bi-v150/v1"
+    merge_single_cta_entry = False
 
     def prepare_distribution_domains(self, module):
         module = super().prepare_distribution_domains(module)

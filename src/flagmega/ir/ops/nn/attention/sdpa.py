@@ -16,6 +16,7 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
     tensor_nbytes,
+    variadic_input_parameter,
 )
 from flagmega.ir.types import DType
 from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_type, placement_of, tensor_of
@@ -29,9 +30,11 @@ from flagmega.ir.types.type_pattern import is_tensor
     display_name="NN.ScaledDotProductAttention",
 )
 class ScaledDotProductAttention(OpDefinition):
+    standalone_task_domain = True
     query = input_parameter(is_tensor())
     key = input_parameter(is_tensor())
     value = input_parameter(is_tensor())
+    prefix_kv = variadic_input_parameter(is_tensor())
     scale = attribute_parameter(default=None)
     causal = attribute_parameter(default=False)
 
@@ -57,9 +60,12 @@ class ScaledDotProductAttention(OpDefinition):
 
     @classmethod
     def infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> IRType:
+        if len(inputs) not in (3, 5):
+            raise IRSchemaError("nn.scaled_dot_product_attention expects (q, k, v) or (q, k, v, prefix_k, prefix_v).")
         q_type = cls.query.type_of(inputs)
         k_type = cls.key.type_of(inputs)
         v_type = cls.value.type_of(inputs)
+        all_types = [q_type, k_type, v_type]
         q, k, v = (tensor_of(value) for value in (q_type, k_type, v_type))
         floats = {DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32}
         if q.dtype not in floats or k.dtype != q.dtype or v.dtype != q.dtype:
@@ -76,11 +82,20 @@ class ScaledDotProductAttention(OpDefinition):
             raise IRSchemaError("nn.scaled_dot_product_attention Q/K/V shapes are incompatible.")
         if q_heads.fixed_value % k_heads.fixed_value != 0:
             raise IRSchemaError("nn.scaled_dot_product_attention query heads must be a multiple of KV heads.")
+        if len(inputs) == 5:
+            pk_type = inputs[3].type
+            pv_type = inputs[4].type
+            all_types.extend((pk_type, pv_type))
+            pk, pv = tensor_of(pk_type), tensor_of(pv_type)
+            if pk.rank != 3 or pv.rank != 3 or pk.dtype != q.dtype or pv.dtype != q.dtype:
+                raise IRSchemaError("nn.scaled_dot_product_attention prefix KV must be rank-3 matching Q dtype.")
+            if pk.shape[0] != pv.shape[0] or pk.shape[1:] != (k_heads, k_dim) or pv.shape[1:] != (v_heads, v_dim):
+                raise IRSchemaError("nn.scaled_dot_product_attention prefix KV shape is incompatible with K/V.")
         logical = tensor_type(q.dtype, (q.shape[0], q_heads, v_dim), layout=q.layout)
-        placement = placement_of(q_type, k_type, v_type)
+        placement = placement_of(*all_types)
         if placement is None:
             return logical
-        if not all(isinstance(value, DistributedType) and all_broadcast(value) for value in (q_type, k_type, v_type)):
+        if not all(isinstance(value, DistributedType) and all_broadcast(value) for value in all_types):
             raise IRSchemaError("Distributed nn.scaled_dot_product_attention requires replicated Q/K/V.")
         return broadcast_type(logical, placement)
 
