@@ -45,3 +45,24 @@ minimum_benefit_us = 0.2
 max_region_ops = 4
 max_live_intermediates = 3
 max_sram_fraction = 0.60
+
+# --- Declarative catalog & implementations ---
+[catalog]
+name = "iluvatar-bi-v150/v1"
+inherit_portable = false
+inherit_from = "iluvatar-bi-v150"
+override_contract = { "tir.dense_matmul.packed_k_major_gemv_norm_stats" = { supports_local_row_loop = true } }
+extra_native_ids = ["tir.block_fp8.simt", "tir.matmul_glu.simt"]
+
+[[implementations]]
+id = "tir.quantized_matmul.cpu_native"
+family = "quantized_matmul"
+variant = "cpu_native"
+parameters = { tile_n = 16 }
+facts = { required_codegen_backend = "cpp" }
+
+[[implementations]]
+id = "tir.ragged_paged_attention.cpu_native"
+family = "ragged_paged_attention"
+variant = "cpu_native"
+facts = { required_codegen_backend = "cpp" }

@@ -49,8 +49,10 @@ namespaces = false
 [tool.setuptools.package-data]
 flagmega = [
     "ir/functional.pyi",
+    "targets/*.toml",
     "targets/*/*.toml",
     "pattern_match/functional.pyi",
+    "codegen/triton/*.toml",
     "codegen/triton/**/*.jinja",
     "codegen/triton/assets/**/*.cu",
     "codegen/cpp/templates/**/*.jinja",

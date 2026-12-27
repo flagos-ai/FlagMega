@@ -39,7 +39,6 @@ def test_target_injected_model_owns_variant_availability_geometry_and_default():
                       "vectorization_kind": "scalar", "distribution_kind": "canonical"},
 
         ), ),
-        preferences={"dense_matmul": ("tir.dense_matmul.custom_gemv", )},
         name="unit-machine",
     )
     target = NvidiaSm90Target(triton_implementation_model=model)
@@ -60,7 +59,6 @@ def test_selected_tir_records_and_revalidates_the_concrete_implementation_model(
     assert snapshot == default.snapshot()
     changed = TritonImplementationModel(
         implementations=default.implementations,
-        preferences=default.preferences,
         name="same-machine-new-implementation-table",
     )
     with pytest.raises(IRVerificationError, match="implementation-model snapshot differs"):
@@ -161,7 +159,6 @@ def test_generic_provider_enumerates_target_contract_without_knowing_candidate_i
                 "distribution_kind": "canonical",
             },
         ), ),
-        preferences={"dense_matmul": ("machine.linear.alpha", )},
         name="unit-renamed-catalog",
     )
 
@@ -189,7 +186,7 @@ def test_generic_provider_enumerates_target_contract_without_knowing_candidate_i
     }
 
 
-def test_model_rejects_preference_that_crosses_family_boundary():
+def test_model_rejects_duplicate_candidate_ids():
     implementation = TritonImplementation(
         "machine.add",
         "elementwise",
@@ -197,10 +194,9 @@ def test_model_rejects_preference_that_crosses_family_boundary():
         contract={"semantic_op": "math.add"},
     )
 
-    with pytest.raises(CodegenError, match="another family"):
+    with pytest.raises(CodegenError, match="must be unique"):
         TritonImplementationModel(
-            implementations=(implementation, ),
-            preferences={"dense_matmul": ("machine.add", )},
+            implementations=(implementation, implementation),
             name="invalid",
         )
 

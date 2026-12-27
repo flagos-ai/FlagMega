@@ -212,7 +212,7 @@ def test_placement_and_recipes():
     )
     assert query_where("runtime-kernel")["directory"].endswith("/kernels/portable")
     catalog = query_where("catalog", "nvidia/sm120")
-    assert catalog["directory"].endswith("/catalogs/platforms/nvidia") and catalog["filename"] == "sm120.py"
+    assert catalog["directory"].endswith("/targets/nvidia") and catalog["filename"] == "sm120.toml"
     assert query_where("target-pass", "ascend/c220")["filename"] == "<verb>_<name>.py"
     assert query_where("test")["layer"] is None
     expected = {"add-op", "add-microkernel", "add-target", "add-quant-format", "add-pass", "add-importer"}

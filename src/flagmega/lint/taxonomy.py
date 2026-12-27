@@ -20,11 +20,12 @@ _RULE = "arch/module-hygiene"
 _TRITON = "codegen/triton"
 _TRITON_FILES = {
     "__init__.py", "backend.py", "cost_model.py", "implementation.py", "kernel_call_renderers.py",
-    "lowering.py", "module.py.jinja", "program_emitter.py", "programs.py.jinja", "registry.py",
-    "renderer.py", "scheduler.py", "selection.py", "synthesizer.py", "templates.py", "tir_package.py",
+    "lowering.py", "module.py.jinja", "portable.toml", "program_emitter.py", "programs.py.jinja",
+    "registry.py", "renderer.py", "scheduler.py", "selection.py", "synthesizer.py", "templates.py",
+    "tir_package.py",
 }
 _TRITON_PACKAGES = {
-    "catalogs", "descriptors", "entrypoints", "families", "formats",
+    "descriptors", "entrypoints", "families", "formats",
     "kernels", "layout", "programs", "traits",
 }
 _RENDERERS = "flagmega.codegen.triton.families.bindings"
@@ -41,14 +42,14 @@ _LEVELS = {
 }
 _CATEGORY_ROOTS = {
     f"{_TRITON}/families/bindings": {"__init__.py", "common.py"},
-    f"{_TRITON}/families/selection": {"__init__.py", "core.py", "workspaces.py"},
-    f"{_TRITON}/catalogs": {"__init__.py", "core.py", "portable.py", "specification.py"},
+    f"{_TRITON}/families/selection": {"__init__.py", "core.py", "loader.py", "workspaces.py"},
     f"{_TRITON}/families/microkernel": {"__init__.py", "core.py", "materialization.py", "selection.py"},
     "ir/ops/nn": {"__init__.py"},
     "passes/graph": {"__init__.py"},
 }
 _OLD_ROOTS = (
-    f"{_TRITON}/abi", f"{_TRITON}/candidates", f"{_TRITON}/microkernels", f"{_TRITON}/renderers",
+    f"{_TRITON}/abi", f"{_TRITON}/candidates", f"{_TRITON}/catalogs",
+    f"{_TRITON}/microkernels", f"{_TRITON}/renderers",
     "codegen/cpp/kernels", "ir/ops/ftt", "rules/ftt", "targets/nvidia/ops",
 )
 

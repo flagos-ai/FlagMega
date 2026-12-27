@@ -18,6 +18,21 @@ if TYPE_CHECKING:
     from flagmega.codegen.triton.families.selection.core import TritonCandidateContext, TritonCandidateProposal
 
 
+def _conv_l2_schedule_params(impl, hardware) -> dict[str, object]:
+    if "tile_channels" in impl.parameters or hardware is None:
+        return {}
+    from flagmega.contracts.schedule_solver import ScheduleProblem
+    from flagmega.contracts.schedule_tuning import lookup_schedule_rule
+
+    rule = lookup_schedule_rule(hardware, ScheduleProblem("recurrent", m=1, n=128), variant=impl.variant)
+    if rule is None:
+        return {}
+    out: dict[str, object] = {"tile_channels": rule.candidate.tile_n, "num_warps": rule.candidate.num_warps}
+    if rule.candidate.maxnreg is not None:
+        out["maxnreg"] = rule.candidate.maxnreg
+    return out
+
+
 class GdnCandidateProvider:
     op_names = frozenset({"nn.gdn_convolution", "nn.gated_delta_net"})
 
@@ -51,6 +66,7 @@ class GdnCandidateProvider:
             config = gdn_state_config_from_type(state)
             return propose_ragged(node, context, "ragged_gdn_convolution",
                                   config.num_seqs * ((config.conv_dim + 63) // 64))
+        hardware = getattr(context.target, "hardware", None)
         candidates = []
         for impl in context.implementations(family, node=node):
             if impl.parameters.get("corex_gdn_tiles") or impl.contract.get("multi_token_task"):
@@ -61,16 +77,16 @@ class GdnCandidateProvider:
                 node, context, impl.parameters["tile_channels"],
             ):
                 continue
-            if (
-                impl.contract.get("kernel_scheme") == "conv_l2"
-                and not default_tir_backend().launch_geometries("gdn-conv-l2", node, context, impl.variant)
-            ):
-                continue
+            sem_params = {}
+            if impl.contract.get("kernel_scheme") == "conv_l2":
+                if not default_tir_backend().launch_geometries("gdn-conv-l2", node, context, impl.variant):
+                    continue
+                sem_params = _conv_l2_schedule_params(impl, hardware)
             if impl.variant == "prefill_tiles":
                 rows = _gdn_sequence_rows(node, context)
                 if rows is None or rows < 16 or node.metadata.get("kernel_program_kind") != "ordinary":
                     continue
-            candidates.append(context.configure_implementation(impl))
+            candidates.append(context.configure_implementation(impl, semantic_parameters=sem_params or None))
         if candidates:
             return _proposal(tuple(candidates), context.choose_default(family, tuple(candidates), node=node))
         return None

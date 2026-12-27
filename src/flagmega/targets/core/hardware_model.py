@@ -15,6 +15,9 @@ except ModuleNotFoundError:
 from flagmega.contracts.fusion_policy import FusionProfile as FusionProfile
 from flagmega.contracts.fusion_policy import FusionRule as FusionRule
 from flagmega.contracts.hardware_model import (
+    CatalogConfig as CatalogConfig,
+)
+from flagmega.contracts.hardware_model import (
     ComputeUnitSpec as ComputeUnitSpec,
 )
 from flagmega.contracts.hardware_model import (
@@ -36,7 +39,7 @@ from flagmega.contracts.schedule_tuning import ScheduleTuningRule, register_sche
 
 _SPEC_ROOT = Path(__file__).resolve().parents[1]
 _TARGET_ALIASES = {"ascend-910": "ascend/c220", "iluvatar-bi-v150": "iluvatar/bi_v150"}
-_DICT_SECTIONS = ("compute", "calibration", "fusion", "policy_thresholds")
+_DICT_SECTIONS = ("compute", "calibration", "fusion", "policy_thresholds", "catalog")
 _LIST_UNION_SECTIONS = ("features", "quant_encodings", "disabled_graph_rewrites", "sources")
 _RULE_SECTIONS = ("schedule_rules", "fusion_rules", "implementations")
 
@@ -103,6 +106,7 @@ def _load(path: Path) -> HardwareModel:
         raw_rules = data.pop("schedule_rules", ())
         raw_fusion_rules = data.pop("fusion_rules", ())
         raw_implementations = data.pop("implementations", ())
+        raw_catalog = dict(data.pop("catalog", {}))
         raw_fusion = dict(data.pop("fusion", {}))
         raw_thresholds = dict(data.pop("policy_thresholds", {}))
         target_name = data["target_name"]
@@ -115,6 +119,7 @@ def _load(path: Path) -> HardwareModel:
             for rule in raw_fusion_rules
         )
         implementations = tuple(KernelImplementationSpec(**impl) for impl in raw_implementations)
+        catalog = CatalogConfig(**raw_catalog)
         fusion = FusionProfile(**raw_fusion, rules=fusion_rules)
         policy_thresholds = PolicyThresholds(**raw_thresholds)
         return HardwareModel(
@@ -124,6 +129,7 @@ def _load(path: Path) -> HardwareModel:
             fusion=fusion,
             schedule_rules=schedule_rules,
             implementations=implementations,
+            catalog=catalog,
             policy_thresholds=policy_thresholds,
             **data,
         )

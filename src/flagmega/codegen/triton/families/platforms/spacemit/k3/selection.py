@@ -1,49 +1,36 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Typed call contracts for native K3 CPU calls and buffer planning."""
+"""SpacemiT K3 buffer-planning TIR selection policy."""
 
 from dataclasses import replace
 
 from flagmega.abi.package.vectorization import configured_vector_schedule, vectorization_contract
-from flagmega.codegen.triton.implementation import TritonImplementation, TritonImplementationModel
 from flagmega.errors import CodegenError
 from flagmega.ir import Candidate, QuantizedTensorType, SelectionPoint
 
 _PLANNED_OPS = frozenset({
-    'math.add',
-    'math.div',
-    'math.matmul',
-    'math.mul',
-    'math.reduce_sum',
-    'math.sigmoid',
-    'math.silu',
-    'math.sub',
-    'math.vectorized_binary',
-    'math.vectorized_unary',
-    'nn.embedding',
-    'nn.gdn_convolution',
-    'nn.greedy_sample',
-    'nn.update_paged_attention_kv_cache',
-    'nn.rms_norm',
-    'nn.rotary_embedding',
-    'tensors.broadcast_to',
-    'tensors.cast',
-    'tensors.concat',
-    'tensors.reshape',
-    'tensors.slice',
+    "math.add",
+    "math.div",
+    "math.matmul",
+    "math.mul",
+    "math.reduce_sum",
+    "math.sigmoid",
+    "math.silu",
+    "math.sub",
+    "math.vectorized_binary",
+    "math.vectorized_unary",
+    "nn.embedding",
+    "nn.gdn_convolution",
+    "nn.greedy_sample",
+    "nn.update_paged_attention_kv_cache",
+    "nn.rms_norm",
+    "nn.rotary_embedding",
+    "tensors.broadcast_to",
+    "tensors.cast",
+    "tensors.concat",
+    "tensors.reshape",
+    "tensors.slice",
 })
-
-
-def _implementation_id(op):
-    return f"tir.{op}.buffer_plan"
-
-
-def bootstrap_catalog():
-    return TritonImplementationModel(tuple(
-        TritonImplementation(_implementation_id(op), "buffer_plan", op.split(".")[-1],
-                             facts={"buffer_plan_only": True})
-        for op in sorted(_PLANNED_OPS)
-    ), name="spacemit-k3-native-abi/v1")
 
 
 class K3BufferPlanningSelection:
@@ -58,7 +45,7 @@ class K3BufferPlanningSelection:
             point_id = f"tir.{node.id}"
             if node.op not in _PLANNED_OPS or point_id in existing:
                 continue
-            impl = catalog.implementation(_implementation_id(node.op))
+            impl = catalog.implementation(f"tir.{node.op}.buffer_plan")
             if impl is None:
                 continue
             schedule = configured_vector_schedule(vectorization_contract(node), lowering="buffer_plan")
@@ -79,5 +66,6 @@ class K3BufferPlanningSelection:
             replace(node, metadata={**node.metadata, "kernel_num_warps": 1}) if node.id in planned else node
             for node in module.nodes
         ))
-        return target.add_default_selections(module, tuple(points), "Plan typed K3 calls for bufferization.",
-                                             policy_version=target.policy_version)
+        return target.add_default_selections(
+            module, tuple(points), "Plan typed K3 calls for bufferization.", policy_version=target.policy_version,
+        )

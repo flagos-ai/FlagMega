@@ -36,7 +36,7 @@ class WorkspaceAnnotator(Protocol):
 class TirBackendServices:
     portable_catalog: Callable[[], ImplementationCatalog]
     ordinary_catalog: Callable[[], ImplementationCatalog]
-    catalogs: Mapping[str, Callable[..., ImplementationCatalog]]
+    load_catalog: Callable[..., ImplementationCatalog]
     selection: Callable[[WorkspaceAnnotator], TirSelectionPolicy]
     lowering: Callable[[], TirLoweringPolicy]
     microkernel_selection: Callable[[], MicrokernelSelectionPolicy]
@@ -45,10 +45,6 @@ class TirBackendServices:
     geometry_providers: Mapping[str, Callable]
     annotate_workspaces: Callable
     fusion_rules: Callable[[], tuple]
-
-
-    def catalog(self, profile: str, *args, **kwargs) -> ImplementationCatalog:
-        return self.catalogs[profile](*args, **kwargs)
 
     def selection_policy(self, profile: str, *args, **kwargs) -> TirSelectionPolicy:
         return self.selection_policies[profile](*args, **kwargs)

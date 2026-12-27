@@ -18,8 +18,18 @@ from flagmega.targets.iluvatar.machine import IluvatarBiV150Machine, IluvatarTar
 
 
 def iluvatar_triton_implementation_model(*, config: IluvatarTargetConfig | None = None):
+    from flagmega.targets.core.hardware_model import load_hardware_model
+
     active = IluvatarTargetConfig.from_env_or_defaults() if config is None else config
-    return default_tir_backend().catalog("iluvatar", IluvatarBiV150Capability(), active)
+    return default_tir_backend().load_catalog(
+        load_hardware_model("iluvatar-bi-v150"),
+        capability=IluvatarBiV150Capability(),
+        runtime_overrides={
+            "qkv_pipeline_stages": active.qkv_pipeline_stages,
+            "qkv_block_n": active.qkv_block_n,
+            "enable_qkv_pipeline": active.enable_qkv_pipeline,
+        },
+    )
 
 
 class _IluvatarTargetConfiguration:

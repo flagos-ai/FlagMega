@@ -139,16 +139,62 @@ class PolicyThresholds:
 
 
 @dataclass(frozen=True)
+class CatalogConfig:
+    """Declarative target catalog loading policy from target hardware TOML."""
+
+    name: str = ""
+    inherit_portable: bool = True
+    inherit_from: str = ""
+    include_ordinary_decode: bool = False
+    use_cost_model: bool = False
+    bound_transfer_pipeline: bool = False
+    bounded_accurate_trig: bool = False
+    allow_ids: tuple[str, ...] = ()
+    filter_by_capability: bool = False
+    filter_by_triton_template: bool = False
+    filter_by_cpp_template: bool = False
+    exclude_facts: tuple[str, ...] = ()
+    exclude_variants: tuple[str, ...] = ()
+    exclude_shared_workspaces: bool = False
+    exclude_transfer_pipeline: bool = False
+    cap_warps_to_hardware: bool = False
+    max_warps_fallback: int | None = None
+    noncooperative_env: str = ""
+    override_requires_empty: tuple[str, ...] = ()
+    override_facts: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
+    override_contract: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
+    override_parameters: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
+    extra_native_ids: tuple[str, ...] = ()
+    grids: tuple[Mapping[str, object], ...] = ()
+
+    def __post_init__(self) -> None:
+        for field_name in (
+            "allow_ids",
+            "exclude_facts",
+            "exclude_variants",
+            "override_requires_empty",
+            "extra_native_ids",
+        ):
+            object.__setattr__(self, field_name, tuple(str(v) for v in getattr(self, field_name)))
+        for field_name in ("override_facts", "override_contract", "override_parameters"):
+            raw = getattr(self, field_name)
+            object.__setattr__(self, field_name, {str(k): dict(v) for k, v in dict(raw).items()})
+        object.__setattr__(self, "grids", tuple(dict(g) for g in self.grids))
+
+
+@dataclass(frozen=True)
 class KernelImplementationSpec:
     """Declarative target kernel capability entry loaded from target hardware TOML.
 
-    Intentionally excludes schedule parameters (tile sizes, num_warps, maxnreg),
-    which belong strictly in ``[[schedule_rules]]``.
+    For modern TOML-scheduled targets, schedule parameters (tile sizes,
+    num_warps, maxnreg) belong strictly in ``[[schedule_rules]]`` and are
+    rejected here by lint.
     """
 
     family: str
     variant: str
     id: str = ""
+    priority: int = 0
     requires: tuple[str, ...] = ()
     requires_feature: str | None = None
     standalone_tasks: bool = False
@@ -157,16 +203,31 @@ class KernelImplementationSpec:
     fusion_role: str | None = None
     fusion_kinds: tuple[str, ...] = ()
     kernel_scheme: str | None = None
+    parameters: Mapping[str, object] = field(default_factory=dict)
+    contract: Mapping[str, object] = field(default_factory=dict)
+    facts: Mapping[str, object] = field(default_factory=dict)
+    shared_workspaces: tuple[Mapping[str, object], ...] = ()
+    transfer_pipeline: Mapping[str, object] | None = None
+    when: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.family or not self.variant:
             raise ValueError("Kernel implementation spec requires non-empty family and variant.")
         object.__setattr__(self, "id", self.id or f"tir.{self.family}.{self.variant}")
+        object.__setattr__(self, "priority", int(self.priority))
         object.__setattr__(self, "requires", tuple(str(r) for r in self.requires))
         object.__setattr__(self, "fusion_kinds", tuple(str(k) for k in self.fusion_kinds))
+        object.__setattr__(self, "parameters", dict(self.parameters))
+        object.__setattr__(self, "contract", dict(self.contract))
+        object.__setattr__(self, "facts", dict(self.facts))
+        object.__setattr__(self, "shared_workspaces", tuple(dict(w) for w in self.shared_workspaces))
+        object.__setattr__(
+            self, "transfer_pipeline", None if self.transfer_pipeline is None else dict(self.transfer_pipeline),
+        )
+        object.__setattr__(self, "when", dict(self.when))
 
     def contract_dict(self) -> dict[str, object]:
-        contract: dict[str, object] = {}
+        contract: dict[str, object] = dict(self.contract)
         if self.standalone_tasks:
             contract["standalone_tasks"] = True
         if self.requires_feature is not None:
@@ -204,6 +265,7 @@ class HardwareModel:
     fusion: FusionProfile = FusionProfile()
     schedule_rules: tuple[ScheduleTuningRule, ...] = ()
     implementations: tuple[KernelImplementationSpec, ...] = ()
+    catalog: CatalogConfig = CatalogConfig()
     policy_thresholds: PolicyThresholds = PolicyThresholds()
     # The active renderer may require a typed, vendor-specific ABI descriptor.
     # It travels with the configured hardware, outside the board reference data.

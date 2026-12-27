@@ -24,7 +24,6 @@ from flagmega.codegen.triton.families.bindings.common import (
 )
 from flagmega.codegen.triton.families.bindings.distributed.boxing import _canonical_writer_active
 from flagmega.codegen.triton.families.fixed_tensor_tiles import default_tensor_tile, uses_fixed_tensor_tiles
-from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.layout.physical_access import (
     emit_local_scalar_offset,
     emit_triton_scalar_type,
@@ -160,48 +159,6 @@ def _elementwise_vector_schedule(contract, parameters, *, tile=None):
         contract,
         lowering="packed_axes",
         elements_per_program=geometry.block_n,
-    )
-
-
-def tile_implementations() -> tuple[TritonImplementation, ...]:
-    return tuple(
-        TritonImplementation(
-            f"tir.elementwise.{variant}{suffix}",
-            "elementwise",
-            variant,
-            {"elements_per_program": 256} if kind == "scalar" else {"vector_groups": 32},
-            {"semantic_op": op, "vectorization_kind": kind},
-            facts={"portable_triton": True},
-        )
-        for variant, op in (
-            ("add", "math.add"), ("mul", "math.mul"), ("silu", "math.silu"), ("cast", "tensors.cast"),
-        )
-        for kind, suffix in (("scalar", ".scalar"), ("axes", ""), ("typed_elements", ".typed"))
-        if kind != "typed_elements" or variant == "cast"
-    )
-
-
-def portable_router_elementwise_implementations() -> tuple[TritonImplementation, ...]:
-    """Owner-local division/sigmoid, including typed-vector sigmoid schedules."""
-    return tuple(
-        TritonImplementation(
-            f"tir.elementwise.{variant}.{kind}",
-            "elementwise",
-            variant,
-            {"elements_per_program": 128} if kind == "scalar" else {"vector_groups": 32},
-            {"semantic_op": f"math.{variant}", "vectorization_kind": kind},
-            facts={"portable_triton": True},
-        )
-        for variant, kind in (
-            ("clamp", "scalar"),
-            ("div", "scalar"),
-            ("exp", "scalar"),
-            ("exp", "axes"),
-            ("sigmoid", "scalar"),
-            ("sigmoid", "axes"),
-            ("signed_root_sigmoid", "scalar"),
-            ("scale", "scalar"),
-        )
     )
 
 

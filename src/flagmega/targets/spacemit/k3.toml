@@ -55,3 +55,135 @@ tile_n = 16
 tile_k = 32
 num_warps = 1
 rationale = "SpacemiT K3 RVV Q8_0 native GEMV tile"
+
+# --- Declarative catalog & implementations ---
+[catalog]
+name = "spacemit-k3-native-abi/v1"
+inherit_portable = false
+
+
+[[implementations]]
+id = "tir.math.add.buffer_plan"
+family = "buffer_plan"
+variant = "add"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.div.buffer_plan"
+family = "buffer_plan"
+variant = "div"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.matmul.buffer_plan"
+family = "buffer_plan"
+variant = "matmul"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.mul.buffer_plan"
+family = "buffer_plan"
+variant = "mul"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.reduce_sum.buffer_plan"
+family = "buffer_plan"
+variant = "reduce_sum"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.sigmoid.buffer_plan"
+family = "buffer_plan"
+variant = "sigmoid"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.silu.buffer_plan"
+family = "buffer_plan"
+variant = "silu"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.sub.buffer_plan"
+family = "buffer_plan"
+variant = "sub"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.vectorized_binary.buffer_plan"
+family = "buffer_plan"
+variant = "vectorized_binary"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.vectorized_unary.buffer_plan"
+family = "buffer_plan"
+variant = "vectorized_unary"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.nn.embedding.buffer_plan"
+family = "buffer_plan"
+variant = "embedding"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.nn.gdn_convolution.buffer_plan"
+family = "buffer_plan"
+variant = "gdn_convolution"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.nn.greedy_sample.buffer_plan"
+family = "buffer_plan"
+variant = "greedy_sample"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.nn.rms_norm.buffer_plan"
+family = "buffer_plan"
+variant = "rms_norm"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.nn.rotary_embedding.buffer_plan"
+family = "buffer_plan"
+variant = "rotary_embedding"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.nn.update_paged_attention_kv_cache.buffer_plan"
+family = "buffer_plan"
+variant = "update_paged_attention_kv_cache"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.tensors.broadcast_to.buffer_plan"
+family = "buffer_plan"
+variant = "broadcast_to"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.tensors.cast.buffer_plan"
+family = "buffer_plan"
+variant = "cast"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.tensors.concat.buffer_plan"
+family = "buffer_plan"
+variant = "concat"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.tensors.reshape.buffer_plan"
+family = "buffer_plan"
+variant = "reshape"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.tensors.slice.buffer_plan"
+family = "buffer_plan"
+variant = "slice"
+facts = { buffer_plan_only = true }

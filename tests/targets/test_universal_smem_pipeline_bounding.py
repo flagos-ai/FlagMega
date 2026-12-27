@@ -5,7 +5,7 @@
 import pytest
 
 from flagmega.targets import AmdGfx1100Target, AmdGfx1201Target, NvidiaSm89Target, NvidiaSm120Target
-from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
+from flagmega.codegen.triton.families.selection.loader import portable_triton_implementation_model
 from flagmega.targets.core.topology import bound_transfer_pipeline_to_shared_memory
 
 

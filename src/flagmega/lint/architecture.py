@@ -244,15 +244,24 @@ def _check_target_toml_rules(source_root: Path, path: Path) -> Iterator[Finding]
             f"Dead schedule_rules[{shadowed_idx}] ({rule.variant or rule.op_kind or 'rule'}) "
             f"is completely shadowed by schedule_rules[{earlier_idx}]",
         )
-    seen_impls: set[tuple[str, str]] = set()
+    seen_impls: set[tuple[str, str, str]] = set()
     for index, spec in enumerate(model.implementations):
-        key = (spec.family, spec.variant)
+        when_key = str(sorted(spec.when.items())) if spec.when else ""
+        key = (spec.id, spec.family, f"{spec.variant}|{when_key}")
         if key in seen_impls:
             yield Finding(
                 SCHEDULE_CONFIG_PURITY, relative, 1,
                 f"Duplicate implementations[{index}] entry for ({spec.family!r}, {spec.variant!r})",
             )
         seen_impls.add(key)
+        if path == Path("targets/nvidia/sm120.toml"):
+            bad = sorted(_CATALOG_FORBIDDEN_SCHEDULE_KEYS & set(spec.parameters))
+            if bad:
+                yield Finding(
+                    SCHEDULE_CONFIG_PURITY, relative, 1,
+                    f"implementations[{index}] ({spec.id!r}) contains forbidden schedule keys {bad}; "
+                    "move them to [[schedule_rules]]",
+                )
     for error in validate_fusion_profile(model):
         yield Finding(SCHEDULE_CONFIG_PURITY, relative, 1, f"Invalid {error}")
 
@@ -269,9 +278,6 @@ def _is_portable_schedule_source(path: Path) -> bool:
 _CATALOG_FORBIDDEN_SCHEDULE_KEYS = frozenset({
     "tile_m", "tile_n", "tile_k", "num_warps", "compute_num_warps", "maxnreg",
 })
-_TOML_DRIVEN_CATALOGS = frozenset({
-    Path("codegen/triton/catalogs/platforms/nvidia/sm120.py"),
-})
 
 
 def check_schedule_config_purity(
@@ -283,15 +289,18 @@ def check_schedule_config_purity(
             yield from _check_target_toml_rules(source_root, path)
 
     for source in sources:
-        if source.path in _TOML_DRIVEN_CATALOGS:
-            for node in ast.walk(source.tree):
-                if isinstance(node, ast.Constant) and isinstance(node.value, str) and (
-                    node.value in _CATALOG_FORBIDDEN_SCHEDULE_KEYS
-                ):
-                    yield source.finding(
-                        SCHEDULE_CONFIG_PURITY, node.lineno,
-                        f"Schedule parameter {node.value!r} belongs in targets/<vendor>/<arch>.toml, not catalog code",
-                    )
+        if source.path == Path("codegen/triton/implementation.py"):
+            for node in source.tree.body:
+                if isinstance(node, ast.ClassDef) and node.name == "TritonImplementationModel":
+                    for member in node.body:
+                        if isinstance(member, ast.AnnAssign) and isinstance(member.target, ast.Name) and (
+                            member.target.id == "preferences"
+                        ):
+                            yield source.finding(
+                                SCHEDULE_CONFIG_PURITY, member.lineno,
+                                "TritonImplementationModel must not hold two-phase preferences; "
+                                "use single-stage schedule_rules / cost_model / priority",
+                            )
         if not _is_portable_schedule_source(source.path):
             continue
         for node in ast.walk(source.tree):

@@ -42,11 +42,9 @@ _RECIPES = {recipe["id"]: recipe for recipe in (
     ), "tests/features/backends/test_triton_backend.py"),
     _recipe("add-target", "Add a target", "Register compiler and runtime support for a target.", (
         (_SOURCE + "targets/<vendor>/<arch>.toml", "hardware profile", _SOURCE + "targets/nvidia/sm120.toml",
-         "Declare [compute] (including max_blocks_per_unit), [[memory]], [calibration], and [[schedule_rules]]."),
+         "Declare [compute], [[memory]], [calibration], [catalog], [[implementations]], and [[schedule_rules]]."),
         (_SOURCE + "targets/<vendor>/<arch>/target.py", "target", _SOURCE + "targets/nvidia/sm120/target.py",
          "Provide a machine and capability, bind the policies, and add the class to targets/__init__.py."),
-        (_SOURCE + _TRITON + "catalogs/platforms/<vendor>/<arch>.py", "catalog",
-         _SOURCE + _TRITON + "catalogs/platforms/nvidia/sm120.py", "Register the target catalog with the backend."),
         (_SOURCE + "runtime/hal/<vendor>/hal.py", "hal", _SOURCE + "runtime/hal/nvidia/hal.py",
          "Use the vendor HAL or register a new implementation in runtime/hal/__init__.py."),
     ), "tests/targets tests/architecture/test_devices.py"),

@@ -47,10 +47,9 @@ def test_tir_proposal_filters_unsupported_candidates_and_repairs_default():
     from dataclasses import replace
 
     model = NvidiaSm90Target().triton_implementation_model
-    fallback = model.implementation("tir.dense_matmul.scalar_gemv")
-    accelerated = replace(fallback, id="test.fp8_gemv", requires=("fp8_mma",))
-    model = replace(model, implementations=(accelerated, fallback),
-                    preferences={"dense_matmul": (accelerated.id, fallback.id)})
+    fallback = replace(model.implementation("tir.dense_matmul.scalar_gemv"), priority=10)
+    accelerated = replace(fallback, id="test.fp8_gemv", requires=("fp8_mma",), priority=100)
+    model = replace(model, implementations=(accelerated, fallback))
     target = NvidiaSm90Target(Sm90Capability(supports_fp8_mma=False),
                              triton_implementation_model=model)
     proposed = target.tir_selection_policy.propose(_dense_module(), target)

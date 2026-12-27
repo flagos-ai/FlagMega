@@ -18,11 +18,9 @@ def cooperative_reduce_model(model):
     alternative = replace(
         original, id=original.id + SUFFIX, parameters={**original.parameters, "tile": 128},
         contract={**original.contract, "peer_partial_reduce": True},
-        facts={**original.facts, "result_memory_scope": "chip", "require_cooperative_remote_reduce": True})
-    return replace(
-        model, implementations=(*model.implementations, alternative), preferences={
-            **model.preferences, "distributed_boxing": (alternative.id, *model.preferences["distributed_boxing"])
-        })
+        facts={**original.facts, "result_memory_scope": "chip", "require_cooperative_remote_reduce": True},
+        priority=200)
+    return replace(model, implementations=(*model.implementations, alternative))
 
 
 @pytest.mark.parametrize("case", [

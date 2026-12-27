@@ -115,8 +115,9 @@ def _target_assets(graph: CodebaseGraph, root: Path, vendor: str, arch: str) -> 
                       and (_platform_file(path.relative_to(codegen), vendor, arch)
                            or path.parent == codegen / "cpp/ftt/include/ftt/arch" / vendor)]
     return {
-        "catalogs": [m.path for m in platform_modules if ".catalogs." in m.module] or
-        [m.path for m in graph.modules.values() if m.module == "flagmega.codegen.triton.catalogs.portable"],
+        "catalogs": [f"src/flagmega/targets/{vendor}/{arch}.toml"]
+        if (root / SOURCE_DIRECTORY / "targets" / vendor / f"{arch}.toml").is_file()
+        else ["src/flagmega/codegen/triton/portable.toml"],
         "microkernels": [
             m.path for m in platform_modules
             if ".families.microkernel." in m.module or ".families.platforms." in m.module

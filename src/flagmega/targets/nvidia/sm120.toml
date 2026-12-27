@@ -678,3 +678,50 @@ tile_n = 8
 tile_k = 128
 num_warps = 2
 rationale = "SM120 INT8 reuse-rows GEMV tuned for vocabulary projection (N=248320, K=2048)"
+
+# --- Declarative catalog & implementations ---
+[catalog]
+name = "nvidia-sm120/v1"
+inherit_portable = true
+include_ordinary_decode = true
+use_cost_model = true
+bound_transfer_pipeline = true
+
+[[implementations]]
+family = "dense_matmul"
+variant = "sm120_contiguous"
+kernel_scheme = "contiguous_dense"
+contract = { input_kind = "contiguous", epilogue = "none", vectorization_kind = "scalar" }
+facts = { sm120_projection = true, required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "greedy_sample"
+variant = "sm120_two_pass"
+priority = 200
+contract = { tie_break = "lowest_index", single_owner = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "gdn_convolution"
+variant = "sm120_conv_l2"
+kernel_scheme = "conv_l2"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, launch_geometry = { num_warps = [2, 4, 8], maxnreg = [48, 64, 80] } }
+
+[[schedule_rules]]
+op_kind = "sampling"
+variant = "sm120_two_pass"
+tile_m = 1
+tile_n = 1024
+tile_k = 1
+num_warps = 4
+rationale = "SM120 two-pass greedy argmax uses 1024-token vocab tiles and 4 warps"
+
+[[schedule_rules]]
+op_kind = "recurrent"
+variant = "sm120_conv_l2"
+tile_m = 1
+tile_n = 128
+tile_k = 1
+num_warps = 4
+maxnreg = 64
+rationale = "SM120 L2-prefetched GDN convolution uses 128-channel tiles, 4 warps, 64 regs"

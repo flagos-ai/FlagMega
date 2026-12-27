@@ -15,6 +15,8 @@ class GreedySampleCandidateProvider:
         from flagmega.codegen.triton.families.bindings.sampling.platforms.nvidia.sm120 import (
             greedy_sample as greedy_sample_sm120,
         )
+        from flagmega.contracts.schedule_solver import ScheduleProblem
+        from flagmega.contracts.schedule_tuning import lookup_schedule_rule
         from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 
         mesh = effective_execution_mesh(context.module, node)
@@ -25,13 +27,33 @@ class GreedySampleCandidateProvider:
             impl for impl in implementations if not impl.contract.get("single_owner")
         )
         logits = tensor_of(context.module.node_map[node.inputs[0]].type)
+        hardware = getattr(context.target, "hardware", None)
+        vocab = max(1, logits.shape[-1].fixed_value or 1)
+        eligible = [
+            impl for impl in implementations
+            if impl.variant != greedy_sample_sm120.VARIANT or greedy_sample_sm120.applicable(node, context)
+        ]
+        if not eligible:
+            return None
+        rule = (
+            lookup_schedule_rule(
+                hardware,
+                ScheduleProblem("sampling", m=1, n=vocab),
+                allowed_variants=tuple(impl.variant for impl in eligible),
+            )
+            if hardware is not None
+            else None
+        )
         candidates = []
-        for implementation in implementations:
-            if implementation.variant == greedy_sample_sm120.VARIANT and not greedy_sample_sm120.applicable(
-                node, context
-            ):
-                continue
-            parameters = {"tie_break": "lowest_index"}
+        rule_default = None
+        for implementation in eligible:
+            parameters: dict[str, object] = {"tie_break": "lowest_index"}
+            if rule is not None and rule.variant == implementation.variant:
+                if "vocab_tile" not in implementation.parameters:
+                    parameters["vocab_tile"] = rule.candidate.tile_n
+                if "num_warps" not in implementation.parameters:
+                    parameters["num_warps"] = rule.candidate.num_warps
+                rule_default = implementation.id
             if implementation.contract.get("ascend_two_phase"):
                 machine = context.target.machine
                 cores = getattr(machine.capability, "vector_core_num", None) or machine.topology.sm_count
@@ -44,4 +66,9 @@ class GreedySampleCandidateProvider:
         if not candidates:
             return None
         options = tuple(candidates)
-        return _proposal(options, context.choose_default("greedy_sample", options, node=node))
+        default = (
+            rule_default
+            if rule_default is not None and any(c.id == rule_default for c in options)
+            else context.choose_default("greedy_sample", options, node=node)
+        )
+        return _proposal(options, default)

@@ -39,7 +39,9 @@ _PLANNED_STAGES = frozenset({
 
 def hexagon_implementation_model(capability: HexagonCapability):
     """The portable catalog restricted to what the C++ (FTT) backend renders here."""
-    return default_tir_backend().catalog("hexagon", capability)
+    from flagmega.targets.core.hardware_model import load_hardware_model
+
+    return default_tir_backend().load_catalog(load_hardware_model(capability.target_name), capability=capability)
 
 
 class HexagonPackingPolicy(FttPackingPolicy):

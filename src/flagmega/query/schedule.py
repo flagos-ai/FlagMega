@@ -12,6 +12,31 @@ from pathlib import Path
 from flagmega.lint.sources import SOURCE_DIRECTORY
 
 
+def _split_top_level(text: str, sep: str = ",") -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    in_str = False
+    escape = False
+    start = 0
+    for idx, ch in enumerate(text):
+        if escape:
+            escape = False
+        elif ch == "\\" and in_str:
+            escape = True
+        elif ch == '"':
+            in_str = not in_str
+        elif not in_str:
+            if ch in "[{":
+                depth += 1
+            elif ch in "]}":
+                depth -= 1
+            elif ch == sep and depth == 0:
+                parts.append(text[start:idx])
+                start = idx + 1
+    parts.append(text[start:])
+    return parts
+
+
 def _parse_toml_value(raw: str):
     value = raw.strip()
     if value == "true":
@@ -22,13 +47,38 @@ def _parse_toml_value(raw: str):
         result = {}
         inner = value[1:-1].strip()
         if inner:
-            for item in inner.split(","):
+            for item in _split_top_level(inner, ","):
+                item = item.strip()
+                if not item:
+                    continue
                 key, item_value = item.split("=", 1)
-                result[key.strip()] = _parse_toml_value(item_value)
+                result[key.strip().strip('"')] = _parse_toml_value(item_value)
         return result
     if value.startswith("[") and value.endswith("]"):
-        return json.loads(value)
+        inner = value[1:-1].strip()
+        if not inner:
+            return []
+        return [_parse_toml_value(item) for item in _split_top_level(inner, ",") if item.strip()]
     return ast.literal_eval(value)
+
+
+def _bracket_balance(text: str) -> int:
+    depth = 0
+    in_str = False
+    escape = False
+    for ch in text:
+        if escape:
+            escape = False
+        elif ch == "\\" and in_str:
+            escape = True
+        elif ch == '"':
+            in_str = not in_str
+        elif not in_str:
+            if ch in "[{":
+                depth += 1
+            elif ch in "]}":
+                depth -= 1
+    return depth
 
 
 def _loads_toml(text: str) -> dict:
@@ -45,8 +95,17 @@ def _loads_toml(text: str) -> dict:
             pass
     root: dict = {}
     current: dict = root
+    pending_key: str | None = None
+    pending_val = ""
     for raw_line in text.splitlines():
         line = raw_line.strip()
+        if pending_key is not None:
+            pending_val += " " + line
+            if _bracket_balance(pending_val) <= 0:
+                current[pending_key] = _parse_toml_value(pending_val)
+                pending_key = None
+                pending_val = ""
+            continue
         if not line or line.startswith("#"):
             continue
         if line.startswith("[[") and line.endswith("]]"):
@@ -60,13 +119,18 @@ def _loads_toml(text: str) -> dict:
                 current = current.setdefault(part.strip(), {})
         elif "=" in line:
             key, raw_value = line.split("=", 1)
-            current[key.strip()] = _parse_toml_value(raw_value)
+            key = key.strip().strip('"')
+            if _bracket_balance(raw_value) > 0:
+                pending_key = key
+                pending_val = raw_value.strip()
+            else:
+                current[key] = _parse_toml_value(raw_value)
     return root
 
 
-_DICT_SECTIONS = ("compute", "calibration", "fusion", "policy_thresholds")
+_DICT_SECTIONS = ("compute", "calibration", "fusion", "policy_thresholds", "catalog")
 _LIST_UNION_SECTIONS = ("features", "quant_encodings", "disabled_graph_rewrites", "sources")
-_RULE_SECTIONS = ("schedule_rules", "fusion_rules")
+_RULE_SECTIONS = ("schedule_rules", "fusion_rules", "implementations")
 
 
 def _merge_docs(base: dict, child: dict) -> dict:

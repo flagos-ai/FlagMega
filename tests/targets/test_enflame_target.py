@@ -85,7 +85,7 @@ def test_enflame_bf16_matmul_reaches_propose_tir():
 
 
 def test_enflame_implementation_model_enforces_four_warps_and_no_tma():
-    from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
+    from flagmega.codegen.triton.families.selection.loader import portable_triton_implementation_model
     from flagmega.targets.enflame.machine import EnflameGcu400Machine
 
     portable = portable_triton_implementation_model()

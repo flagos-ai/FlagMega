@@ -7,7 +7,6 @@ from __future__ import annotations
 from math import prod
 from typing import TYPE_CHECKING
 
-from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.synthesizer import TemplateRecipe
 from flagmega.errors import CodegenError
 from flagmega.ir import (
@@ -244,34 +243,6 @@ def _leaf_transitions(source, target) -> tuple[str, ...]:
 
 
 __all__ = ["DistributedBoxingCandidateProvider"]
-
-
-def tile_implementations():
-    return (
-        TritonImplementation(
-            "tir.distributed_boxing.tensor_load",
-            "distributed_boxing",
-            "tensor_load",
-            {"tile": 1024},
-            contract={"transition": "tensor_load"},
-        ),
-        TritonImplementation(
-            "tir.distributed_boxing.tensor_store",
-            "distributed_boxing",
-            "tensor_store",
-            {"tile": 1024},
-            contract={"transition": "tensor_store"},
-        ),
-        TritonImplementation(
-            "tir.distributed_boxing.gather_reduce_scatter",
-            "distributed_boxing",
-            # Maximum scalar elements across local-value and partial-owner axes.
-            "gather_reduce_scatter",
-            {"tile": 1024},
-            contract={"transition": "gather_reduce_scatter"},
-            requires=("cooperative_grid", "grid_sync"),
-        ),
-    )
 
 
 _BASE = "kernels/distributed/distributed_boxing"

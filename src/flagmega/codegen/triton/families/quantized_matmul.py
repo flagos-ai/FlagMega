@@ -3,7 +3,6 @@
 """Owner-local matmul over explicit packed codes and scale buffers."""
 
 from flagmega.abi.package.vectorization import configured_vector_schedule, vectorization_contract
-from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.layout.operand_bindings import _buffer, _next_power_of_two, _pointer, _static_shape
 from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.codegen.triton.traits.quant_dequant import quant_dequant_trait
@@ -19,14 +18,6 @@ _INTEGER_MODES = frozenset({
     "int8_block32", "int16_block32", "ggml_q8_1", "ggml_q8_1_fp32", "ggml_q8_1_ds4",
     "q8_0_rne_f32", "q8_1_rne",
 })
-
-
-def implementation():
-    return TritonImplementation(
-        "tir.quantized_matmul.portable", "quantized_matmul", "portable", {"tile_n": _TILE_N},
-        contract={"standalone_tasks": True},
-        facts={"required_codegen_backend": "triton"},
-    )
 
 
 def quantized_weight_parameters(weight):

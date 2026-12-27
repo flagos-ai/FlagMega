@@ -59,9 +59,16 @@ class NvidiaSm90Machine(FttGeometryMachine):
         )
 
     def triton_implementation_model(self, supplied=None):
-        return supplied or self._implementation_model or default_tir_backend().catalog(
-            "nvidia-sm90",
-            hopper_decode=self.codegen_architecture == "sm90"
+        if supplied is not None:
+            return supplied
+        if self._implementation_model is not None:
+            return self._implementation_model
+        from flagmega.targets.core.hardware_model import load_hardware_model
+
+        return default_tir_backend().load_catalog(
+            load_hardware_model(self.name),
+            capability=self.capability,
+            runtime_overrides={"hopper_decode": self.codegen_architecture == "sm90"},
         )
 
     def memory_synchronization_protocol(self, module):
@@ -105,10 +112,14 @@ class NvidiaSm89Machine(NvidiaSm90Machine):
         )
 
     def triton_implementation_model(self, supplied=None):
-        model = supplied or self._implementation_model or default_tir_backend().ordinary_catalog()
-        bounded = tuple(bound_transfer_pipeline_to_shared_memory(impl, self.capability)
-                        for impl in model.implementations)
-        return replace(model, implementations=bounded)
+        if supplied is not None or self._implementation_model is not None:
+            model = supplied or self._implementation_model
+            bounded = tuple(bound_transfer_pipeline_to_shared_memory(impl, self.capability)
+                            for impl in model.implementations)
+            return replace(model, implementations=bounded)
+        from flagmega.targets.core.hardware_model import load_hardware_model
+
+        return default_tir_backend().load_catalog(load_hardware_model(self.name), capability=self.capability)
 
 
 __all__ = ["NvidiaSm90Machine", "NvidiaSm89Machine"]

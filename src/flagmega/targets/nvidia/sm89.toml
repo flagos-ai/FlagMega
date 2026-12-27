@@ -48,3 +48,11 @@ minimum_benefit_us = 0.5
 max_region_ops = 6
 max_live_intermediates = 6
 max_sram_fraction = 0.75
+
+# --- Declarative catalog & implementations ---
+[catalog]
+name = "nvidia-sm89/v1"
+inherit_portable = true
+include_ordinary_decode = true
+use_cost_model = true
+bound_transfer_pipeline = true

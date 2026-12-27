@@ -20,11 +20,10 @@ def _select(local_m, local_n, local_k, *, dtype="bfloat16", itemsize=2, **overri
 
 
 def test_gcu_dense_mma_catalog_declares_dsm_budget():
-    from flagmega.codegen.triton.catalogs.platforms.enflame.gcu400 import (
-        _gcu_dense_mma_implementation,
-    )
+    from flagmega.targets import EnflameGcu400Target
 
-    implementation = _gcu_dense_mma_implementation()
+    implementation = EnflameGcu400Target().triton_implementation_model.implementation("tir.dense_matmul.gcu_mma")
+    assert implementation is not None
     assert implementation.parameters["tile_m"] == 256
     assert implementation.parameters["tile_n"] == 256
     assert implementation.parameters["block_k"] == 256

@@ -8,7 +8,6 @@ from collections.abc import Mapping
 from numbers import Real
 from typing import TYPE_CHECKING
 
-from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.errors import CodegenError
 from flagmega.ir import Candidate, DType, Node, RefType
 from flagmega.ir.schemas.execution_mesh import (
@@ -399,48 +398,3 @@ def _positive_real(
             f"Semantic op {operation!r} requires positive real {name}."
         )
     return float(value)
-
-
-def portable_attention_implementations() -> tuple[TritonImplementation, ...]:
-    """Return decode implementations for the decomposed attention primitives."""
-
-    portable = {"portable_triton": True}
-    return (
-        TritonImplementation(
-            "tir.rope.portable",
-            "rope",
-            "portable",
-            {},
-            contract={"standalone_tasks": True},
-            facts=portable,
-        ),
-        TritonImplementation(
-            "tir.rotary_embedding.decode",
-            "rotary_embedding",
-            "decode",
-            {"elements_per_program": 128},
-            {},
-            facts=portable,
-        ),
-        TritonImplementation(
-            "tir.update_paged_attention_kv_cache.decode",
-            "update_paged_attention_kv_cache",
-            "decode",
-            {"elements_per_program": 128},
-            {},
-            requires=("cooperative_grid", "grid_sync"),
-            facts={**portable, "internal_grid_barriers": 1},
-        ),
-    )
-
-
-def portable_attention_preferences() -> Mapping[str, tuple[str, ...]]:
-    """Return deterministic fallbacks for the portable attention families."""
-
-    return {
-        "rope": ("tir.rope.portable",),
-        "rotary_embedding": ("tir.rotary_embedding.decode",),
-        "update_paged_attention_kv_cache": (
-            "tir.update_paged_attention_kv_cache.decode",
-        ),
-    }

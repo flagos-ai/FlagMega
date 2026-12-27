@@ -141,15 +141,16 @@ def test_op_categorized_directory_taxonomy():
     dirs = categorized(
         triton,
         set("""__init__.py backend.py cost_model.py implementation.py kernel_call_renderers.py lowering.py
-        module.py.jinja program_emitter.py programs.py.jinja
+        module.py.jinja portable.toml program_emitter.py programs.py.jinja
         registry.py renderer.py scheduler.py selection.py synthesizer.py templates.py tir_package.py""".split()),
-        allowed_dirs=set("assets catalogs entrypoints families formats kernels layout "
+        allowed_dirs=set("assets entrypoints families formats kernels layout "
                          "programs traits".split()),
     )
-    assert dirs == set("catalogs entrypoints families formats kernels layout "
+    assert dirs == set("entrypoints families formats kernels layout "
                        "programs traits".split())
     assert not _has_live_files(SOURCE / "codegen/triton/abi")
     assert not _has_live_files(SOURCE / "codegen/triton/candidates")
+    assert not _has_live_files(SOURCE / "codegen/triton/catalogs")
     assert not _has_live_files(SOURCE / "codegen/triton/microkernels")
     assert not _has_live_files(SOURCE / "codegen/triton/renderers")
 
@@ -170,13 +171,10 @@ def test_op_categorized_directory_taxonomy():
 
     triton_categories = OP_CATEGORY_SET | {"platforms"}
     categorized(f"{triton}/families/bindings", {"__init__.py", "common.py"}, allowed_dirs=triton_categories)
-    categorized(f"{triton}/families/selection", {"__init__.py", "core.py", "workspaces.py"}, allowed_dirs=triton_categories)
-    catalog_dirs = categorized(f"{triton}/catalogs", {
-        "__init__.py", "core.py", "portable.py", "specification.py",
-    }, allowed_dirs=triton_categories)
-    assert catalog_dirs == {"matmul", "platforms", "recurrent", "sampling", "tensor"}
-    for module in (SOURCE / triton / "catalogs").rglob("*.py"):
-        assert len(module.read_text().splitlines()) < 400, module
+    categorized(
+        f"{triton}/families/selection", {"__init__.py", "core.py", "loader.py", "workspaces.py"},
+        allowed_dirs=triton_categories,
+    )
     categorized(f"{triton}/families/microkernel", {"__init__.py", "core.py", "materialization.py", "selection.py"},
                 allowed_dirs=triton_categories)
     categorized("ir/ops/nn", {"__init__.py"})
@@ -385,7 +383,7 @@ assert vars(pattern_match.F.example)["is_identity"].__func__.__flagmega_op_defin
 def test_no_nvidia_ptx_in_portable_triton_amd_renders():
     from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
     from flagmega.targets import get_target
-    from flagmega.codegen.triton.catalogs import portable_triton_implementation_model
+    from flagmega.codegen.triton.families.selection.loader import portable_triton_implementation_model
     from tests.targets.test_amd_gguf_compilation import assert_rdna_source
 
     target = get_target("amd-gfx1100")

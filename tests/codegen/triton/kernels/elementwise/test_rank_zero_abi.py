@@ -12,7 +12,7 @@ from flagmega import ir as fm
 from flagmega.codegen.triton import describe_tir_package, render_tir_package
 from flagmega.compiler import Compiler
 from flagmega.targets import NvidiaSm90Target
-from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
+from flagmega.codegen.triton.families.selection.loader import portable_triton_implementation_model
 
 
 @pytest.mark.parametrize("variant,tile", (("add", 256), ("mul", 1), ("silu", 1), ("cast", 256)))

@@ -3,7 +3,6 @@
 """Owner-local routing, expert projection, and weighted reduction."""
 
 from flagmega.codegen.triton.families.quantized_matmul import quantized_weight_parameters, weight_load
-from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.layout.operand_bindings import _buffer, _next_power_of_two, _pointer, _static_shape
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
 from flagmega.errors import CodegenError
@@ -39,13 +38,6 @@ class MoeCandidateProvider:
             width = tensor_of(node.type).shape[1].fixed_value
             work = tokens * -(-width // _TILE_N)
         return propose_ragged(node, context, family, work, semantic_parameters=params)
-
-
-def tile_implementations():
-    return tuple(TritonImplementation(
-        f"tir.{family}.portable", family, "portable", {"tile_n": _TILE_N},
-        facts={"required_codegen_backend": "triton"},
-    ) for family in _FAMILIES)
 
 
 def _input(raw, name):

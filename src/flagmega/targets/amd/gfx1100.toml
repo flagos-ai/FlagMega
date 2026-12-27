@@ -44,3 +44,9 @@ minimum_benefit_us = 0.5
 max_region_ops = 5
 max_live_intermediates = 4
 max_sram_fraction = 0.75
+
+# --- Declarative catalog & implementations ---
+[catalog]
+name = "amd-gfx1100/v1"
+inherit_portable = true
+use_cost_model = true

@@ -85,9 +85,8 @@ def test_device_numeric_boundaries_preserve_all_output_bits(mode, tiled, tmp_pat
     if tiled:
         base = catalog.implementation('tir.reduce_sum.portable')
         impl = replace(base, id='tir.reduce_sum.tiled_rows', variant='tiled_rows',
-                       parameters={**base.parameters, 'row_tile': 16})
-        catalog = replace(catalog, implementations=(*catalog.implementations, impl),
-                          preferences={**catalog.preferences, 'reduce_sum': (impl.id, )})
+                       parameters={**base.parameters, 'row_tile': 16}, priority=200)
+        catalog = replace(catalog, implementations=(*catalog.implementations, impl))
 
     class FusedTarget(NvidiaSm90Target):
 

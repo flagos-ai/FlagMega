@@ -1,7 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.codegen.triton.catalogs.core import (
+from flagmega.codegen.triton.families.selection.loader import (
     portable_triton_implementation_model, )
 
 

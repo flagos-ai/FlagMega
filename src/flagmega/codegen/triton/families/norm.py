@@ -22,7 +22,6 @@ from flagmega.codegen.triton.families.bindings.common import (
 )
 from flagmega.codegen.triton.families.bindings.distributed.boxing import _canonical_writer_active
 from flagmega.codegen.triton.families.layout.norm import _norm_apply_parameter_offset
-from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_local_scalar_offset,
@@ -396,28 +395,3 @@ def _layer_norm_call(raw) -> dict[str, object]:
         "tile": _bounded_vector_tile(block_size, reduction_capacity, name="LayerNorm block_size"),
         "output_type": _triton_dtype(str(result_abi["scalar_dtype"])),
     }
-
-
-def tile_implementations():
-    return (
-        TritonImplementation(
-            "tir.rms_norm.portable",
-            "rms_norm",
-            "portable",
-            {"block_size": 128},
-            contract={
-                "schedule": "local",
-                "fuse_consumer": False,
-                "fusion_kinds": ("rms_norm_silu", "rms_norm_cast", "l2_norm_scale_mul"),
-            },
-            facts={"portable_triton": True},
-        ),
-        TritonImplementation(
-            "tir.layer_norm.portable",
-            "layer_norm",
-            "portable",
-            {"block_size": 128},
-            contract={"schedule": "local"},
-            facts={"portable_triton": True},
-        ),
-    )

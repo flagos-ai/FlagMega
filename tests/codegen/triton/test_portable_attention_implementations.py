@@ -2,21 +2,35 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
-from flagmega.codegen.triton.catalogs.portable import portable_attention_implementations, portable_attention_preferences
+from flagmega.codegen.triton.families.selection.loader import (
+    portable_triton_implementation_model,
+)
 from flagmega.codegen.triton.templates import (
     KernelTemplateSpec,
     TritonTemplateRegistry,
 )
-from flagmega.codegen.triton.catalogs.core import (
-    portable_triton_implementation_model, )
+
+_ATTENTION_FAMILIES = frozenset({
+    "rotary_embedding",
+    "update_paged_attention_kv_cache",
+    "paged_attention_split",
+    "paged_attention_partial",
+    "paged_attention_combine",
+})
+
+
+def _portable_attention_implementations():
+    model = portable_triton_implementation_model()
+    return tuple(
+        impl for impl in model.implementations
+        if impl.family in _ATTENTION_FAMILIES and impl.facts.get("portable_triton") is True
+    )
 
 
 def test_attention_catalog_is_target_neutral_and_has_real_generic_templates():
-    implementations = portable_attention_implementations()
-    preferences = portable_attention_preferences()
+    implementations = _portable_attention_implementations()
 
-    assert {value.family for value in implementations} == set(preferences)
-    assert {"rotary_embedding", "update_paged_attention_kv_cache"} <= preferences.keys()
+    assert {"rotary_embedding", "update_paged_attention_kv_cache"} <= {value.family for value in implementations}
     assert all(value.facts["portable_triton"] is True for value in implementations)
     registry = TritonTemplateRegistry()
     for implementation in implementations:
@@ -33,23 +47,13 @@ def test_attention_catalog_is_target_neutral_and_has_real_generic_templates():
         compile(rendered, f"{implementation.family}.py", "exec")
 
 
-def test_model_preserves_portable_attention_implementations_and_preferences():
-    portable = {value.id: value for value in portable_attention_implementations()}
+def test_model_preserves_portable_attention_implementations_and_priorities():
+    portable = {value.id: value for value in _portable_attention_implementations()}
     model = portable_triton_implementation_model()
 
     for implementation_id, implementation in portable.items():
         assert model.implementation(implementation_id) == implementation
-        assert implementation_id in model.preferences[implementation.family]
-
-    # A physical target may prefer a legal specialized implementation, but
-    # composing it must preserve every portable fallback and its relative
-    # order.  Requiring a portable candidate to remain first would disable
-    # target-owned performance selection.
-    portable_ids = frozenset(portable)
-    for family, expected in portable_attention_preferences().items():
-        actual = tuple(implementation_id for implementation_id in model.preferences[family]
-                       if implementation_id in portable_ids)
-        assert actual == expected
+        assert implementation.priority > 0
 
 
 def test_attention_scalar_controls_are_values_not_pointer_operands():
@@ -65,7 +69,7 @@ def test_attention_scalar_controls_are_values_not_pointer_operands():
             ),
             {"render_calls": ()},
         ).source
-        for implementation in portable_attention_implementations()
+        for implementation in _portable_attention_implementations()
     }
 
     # Rank-zero TIR controls are lowered through the scalar ABI.  Loading them

@@ -17,7 +17,6 @@ from flagmega.codegen.triton.families.bindings.distributed.boxing import (
     _owner_local_operand_offset,
     _tensor_output_writer_active,
 )
-from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_global_scalar_offset,
@@ -191,16 +190,3 @@ class EmbeddingCandidateProvider:
             for implementation in implementations
         )
         return _default_proposal(context, node, "embedding", candidates)
-
-
-def tile_implementations():
-    return (
-        TritonImplementation(
-            "tir.embedding.decode",
-            "embedding",
-            "decode",
-            {"elements_per_program": 16},
-            contract={},
-            facts={"portable_triton": True},
-        ),
-    )

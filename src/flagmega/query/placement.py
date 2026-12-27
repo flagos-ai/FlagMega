@@ -44,7 +44,7 @@ _ROLES = {
                               "tests/codegen/triton"),
     "candidate": _Placement(f"{_TRITON}/families/selection/{{category}}{{variant}}", "<name>.py",
                             "tests/codegen/triton"),
-    "catalog": _Placement(f"{_TRITON}/catalogs/{{category}}{{variant}}", "<name>.py", "tests/codegen/triton"),
+    "catalog": _Placement("targets/{vendor}", "{arch}.toml", "tests/codegen/triton"),
     "template": _Placement(f"{_TRITON}/kernels/{{category}}/{{family}}{{platforms}}", "<variant>.py.jinja",
                            "tests/codegen/triton/test_template_registry.py"),
     "cuda-asset": _Placement(f"{_TRITON}/assets/cuda/{{platform}}", "<name>.cu (or .cuh)", "tests/codegen/triton"),
@@ -54,7 +54,7 @@ _ROLES = {
     "importer": _Placement("importer/models/<model>", "importer.py", "tests/importer"),
     "test": _Placement("tests/<subsystem>", "test_<name>.py", "tests"),
 }
-_PLATFORM_CATALOG = _Placement(f"{_TRITON}/catalogs/platforms/{{vendor}}", "{arch}.py", "tests/codegen/triton")
+_PLATFORM_CATALOG = _Placement("targets/{vendor}", "{arch}.toml", "tests/codegen/triton")
 
 
 def _platform(value: str | None) -> tuple[str, str]:

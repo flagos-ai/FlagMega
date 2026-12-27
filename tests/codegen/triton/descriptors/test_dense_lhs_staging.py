@@ -43,4 +43,4 @@ def test_plain_async_candidate_is_registered_without_changing_default():
                                                  1024, matrix_compatible=True)
     assert candidate.shared_workspaces == (*base.shared_workspaces, workspace)
     assert candidate.transfer_pipeline == replace(base.transfer_pipeline, consumer_shared_workspace_indices=(1, ))
-    assert REGISTERED not in model.preferences["dense_matmul"]
+    assert candidate.priority == 0 and candidate.facts.get("explicit_only") is True

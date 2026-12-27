@@ -16,15 +16,12 @@ def cooperative_gather_model(model):
         replace(
             implementation, id=implementation.id +
             ".cooperative_peer_gather", contract={**implementation.contract, "peer_gather": True},
-            facts={**implementation.facts, "result_memory_scope": "chip", "require_cooperative_remote_gather": True})
+            facts={**implementation.facts, "result_memory_scope": "chip", "require_cooperative_remote_gather": True},
+            priority=200)
         for implementation in model.implementations
         if implementation.family == "distributed_boxing"
         and implementation.contract["transition"] in {"gather_reduce_scatter", "tensor_store"})
-    return replace(
-        model, implementations=(*model.implementations, *additions), preferences={
-            **model.preferences, "distributed_boxing":
-            (*(implementation.id for implementation in additions), *model.preferences["distributed_boxing"])
-        })
+    return replace(model, implementations=(*model.implementations, *additions))
 
 
 @pytest.mark.parametrize("case", ("peer", "local", "reduction", "split_target", "tiny", "plain", "packed"))

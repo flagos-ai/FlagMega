@@ -62,13 +62,7 @@ def restrict_enflame_model(model, *, capability):
         capped = _cap_enflame_warps(implementation)
         if capped is not None:
             implementations.append(capped)
-    supported = {implementation.id for implementation in implementations}
-    preferences = {
-        family: tuple(candidate for candidate in candidates if candidate in supported)
-        for family, candidates in model.preferences.items()
-    }
-    preferences = {family: candidates for family, candidates in preferences.items() if candidates}
-    return replace(model, implementations=tuple(implementations), preferences=preferences)
+    return replace(model, implementations=tuple(implementations))
 
 
 class EnflameGcu400Machine(NvidiaSm90Machine):
@@ -93,17 +87,12 @@ class EnflameGcu400Machine(NvidiaSm90Machine):
         self._implementation_model = implementation_model
 
     def triton_implementation_model(self, supplied=None):
-        model = (
-            supplied
-            if supplied is not None
-            else self._implementation_model
-            if self._implementation_model is not None
-            else default_tir_backend().catalog("enflame", self.capability)
-        )
-        # The four-warp budget and device capability filters are launch
-        # invariants, so they apply to a caller-supplied model too, not only to
-        # the machine default.
-        return restrict_enflame_model(model, capability=self.capability)
+        if supplied is not None or self._implementation_model is not None:
+            model = supplied if supplied is not None else self._implementation_model
+            return restrict_enflame_model(model, capability=self.capability)
+        from flagmega.targets.core.hardware_model import load_hardware_model
+
+        return default_tir_backend().load_catalog(load_hardware_model(self.name), capability=self.capability)
 
     def default_ftt_options(self) -> FttTargetOptions:
         # Two-dimensional mesh in (clusters, sips_per_cluster) order: the

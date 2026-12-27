@@ -63,39 +63,13 @@ def cpu_triton_implementation_model():
     templates were written for that machine shape; the launch shim and the
     `arch/cpu` primitive layer realize the same contract on a host.
     """
-    from dataclasses import replace
+    from flagmega.targets.core.hardware_model import load_hardware_model
+    from flagmega.targets.iluvatar.bi_v150.target import iluvatar_triton_implementation_model
 
-    from flagmega.targets.iluvatar.bi_v150.target import (
-        iluvatar_triton_implementation_model,
+    return default_tir_backend().load_catalog(
+        load_hardware_model("cpu-aarch64"),
+        base_model=iluvatar_triton_implementation_model(),
     )
-    model = iluvatar_triton_implementation_model()
-    # This template walks the token rows in an M loop (Triton and both C++
-    # variants), so a prefill batch keeps it as a candidate.
-    row_loop = "tir.dense_matmul.packed_k_major_gemv_norm_stats"
-    # Native GGUF weights decode integer blocks and never read an fp8
-    # activation, so the SIMT kernels also serve cpu-worker/v1, which has no
-    # fp8 feature.
-    native_ids = ("tir.block_fp8.simt", "tir.matmul_glu.simt")
-    implementations = tuple(
-        replace(implementation, contract={**implementation.contract, "supports_local_row_loop": True})
-        if implementation.id == row_loop else implementation
-        for implementation in model.implementations
-    )
-    native = tuple(
-        replace(implementation, id=f"{implementation.id}_native", requires=(),
-                contract={**implementation.contract, "native_weight_encoding": True})
-        for implementation in implementations if implementation.id in native_ids
-    )
-    preferences = {
-        family: (
-            *(f"{candidate}_native" for candidate in candidates if candidate in native_ids),
-            *candidates,
-        )
-        for family, candidates in model.preferences.items()
-    }
-    return default_tir_backend().catalog("cpu-aarch64", replace(
-        model, implementations=(*implementations, *native), preferences=preferences,
-    ))
 
 
 @dataclass(frozen=True)

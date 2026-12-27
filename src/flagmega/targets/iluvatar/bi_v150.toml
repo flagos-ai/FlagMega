@@ -53,3 +53,87 @@ tile_n = 8
 tile_k = 256
 num_warps = 4
 rationale = "Iluvatar BI-V150 packed K-major GEMV tile"
+
+# --- Declarative catalog & implementations ---
+[catalog]
+name = "iluvatar-bi-v150/v1"
+inherit_portable = true
+filter_by_capability = true
+filter_by_triton_template = true
+exclude_facts = ["host_tensor_descriptor"]
+
+
+[[implementations]]
+id = "tir.qsa_indexer.corex_prefill"
+family = "qsa_indexer"
+variant = "bi_v150_prefill"
+parameters = { num_warps = 4, groups_per_tile = 2 }
+contract = { multi_token_task = true, prefill_op = "nn.qsa_indexer", require_bf16_unpooled = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, independent_prefill = true }
+
+[[implementations]]
+id = "tir.dsa_paged_attention.corex_prefill"
+family = "dsa_paged_attention"
+variant = "bi_v150_prefill"
+parameters = { num_warps = 4, decode_schedule = "simt" }
+contract = { multi_token_task = true, prefill_op = "nn.dsa_paged_attention", require_bf16_unpooled = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, independent_prefill = true }
+
+[[implementations]]
+id = "tir.rotary_embedding.corex_prefill"
+family = "rotary_embedding"
+variant = "bi_v150_prefill"
+parameters = { num_warps = 4, elements_per_program = 128 }
+contract = { multi_token_task = true, prefill_op = "nn.rotary_embedding", require_bf16_unpooled = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, independent_prefill = true }
+
+[[implementations]]
+id = "tir.rms_norm_rope.corex_prefill"
+family = "rms_norm_rope"
+variant = "bi_v150_prefill"
+parameters = { num_warps = 4 }
+contract = { multi_token_task = true, prefill_op = "nn.rms_norm_rope", require_bf16_unpooled = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, independent_prefill = true }
+
+[[implementations]]
+family = "qsa_indexer"
+variant = "decode_phased"
+priority = 200
+parameters = { groups_per_tile = 2, score_tasks = 64, compute_num_warps = 4 }
+contract = { single_owner_ordinary = true }
+facts = { internal_grid_barriers = 0, phased_qsa = true, required_codegen_backend = "triton" }
+
+[[implementations]]
+id = "tir.dsa_paged_attention.corex_decode_phased"
+family = "dsa_paged_attention"
+variant = "bi_v150_decode_phased"
+parameters = { token_tile = 64, d_chunk = 128, compute_num_warps = 4, decode_schedule = "corex_decode_phased" }
+contract = { corex_g32_decode = true }
+facts = { internal_grid_barriers = 0, phased_dsa_corex = true, required_codegen_backend = "triton" }
+
+[[implementations]]
+id = "tir.gdn_convolution.corex_tiles"
+family = "gdn_convolution"
+variant = "persistent"
+parameters = { tile_channels = 128, corex_gdn_tiles = true }
+facts = { internal_grid_barriers = 0, required_codegen_backend = "triton" }
+
+[[implementations]]
+id = "tir.dense_matmul.packed_k_major_gemv_tn8_bk256"
+family = "dense_matmul"
+variant = "packed_k_major_gemv"
+priority = 1
+parameters = { block_k = 256, tile_n = 8 }
+contract = { supports_local_row_loop = true, input_kind = "packed", epilogue = "none", vectorization_kind = "output_axis", distribution_kind = "canonical", packed_layout = "k_major_n8_k16", supports_masked_tiles = true, supports_projection_widening_post_ops = true }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.qkv_parallel_linear.packed_gemv_async_smem_pipeline"
+family = "qkv_parallel_linear"
+variant = "packed_pointer_smem_pipeline"
+requires = ["async_copy", "warp_specialize"]
+parameters = { block_n = "$qkv_block_n", block_k = 64, num_stages = "$qkv_pipeline_stages", producer_warps = 4, producer_registers = 64, consumer_warps = 16, worker_width = 64, compute_num_warps = 16, descriptor_kind = "pointer", direct_lhs = true, n_tiling = true, inter_stage_buffer_slots = 2 }
+contract = { input_kind = "fused_rhs", rhs_layout = "k_major", required_input_dtype = "bfloat16", required_weight_dtype = "bfloat16", supported_output_dtypes = ["bfloat16", "float32"], required_input_lanes = [], required_weight_rank = 3, required_local_rows = 1, requires_matching_output_lanes = true, requires_none_optional_inputs = true }
+facts = { transfer_pipeline = true }
+shared_workspaces = [{ name = "rhs_stage", dtype = "bfloat16", shape = ["$qkv_pipeline_stages", 4, "$qkv_block_n_x16"], alignment_bytes = 128, matrix_compatible = false }]
+transfer_pipeline = { capacity = "$qkv_pipeline_stages", channels = [{ name = "weight", source_argument_indices = [1], shared_workspace_indices = [0], source_alignment_bytes = 16 }] }

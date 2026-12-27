@@ -58,3 +58,14 @@ action = "prefer"
 weight_encoding = "q8_0"
 m_range = [1, 8]
 rationale = "Decode RMSNorm+Q8_0 quantization saves launch and HBM round-trip on SM90"
+
+# --- Declarative catalog & implementations ---
+[catalog]
+name = "nvidia-sm90/v1"
+inherit_portable = true
+include_ordinary_decode = true
+use_cost_model = true
+bounded_accurate_trig = true
+grids = [
+  { kind = "split_n_gemv", dtypes = ["float32"], transpose_b_values = [true], tiles = [1, 2, 4], block_ks = [256, 512, 1024, 2048], warps = [1, 2, 4, 8], evicts = [false, true], when = { flag = "hopper_decode" } },
+]

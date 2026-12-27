@@ -40,7 +40,7 @@ def _admitted_implementation_model(target):
     architecture = getattr(target, "codegen_architecture", None)
     if platform is None or architecture is None:
         return model
-    from flagmega.codegen.triton.catalogs.core import without_untemplated_fp8_mma
+    from flagmega.codegen.triton.families.selection.loader import without_untemplated_fp8_mma
 
     return without_untemplated_fp8_mma(model, platform, architecture)
 

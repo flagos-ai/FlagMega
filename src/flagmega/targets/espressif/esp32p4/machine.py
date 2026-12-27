@@ -29,7 +29,9 @@ class EspressifEsp32p4Machine:
     def triton_implementation_model(self, supplied=None):
         if supplied is not None:
             return supplied
-        return default_tir_backend().catalog(self.name)
+        from flagmega.targets.core.hardware_model import load_hardware_model
+
+        return default_tir_backend().load_catalog(load_hardware_model(self.name), capability=self.capability)
 
     def bufferization_options(self):
         return BufferizationOptions.generic(alignment=16)

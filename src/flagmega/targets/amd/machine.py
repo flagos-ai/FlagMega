@@ -284,8 +284,10 @@ class AmdGfx1151Machine(_AmdRdnaMachine):
     def triton_implementation_model(self, supplied=None):
         if supplied is not None or self._implementation_model is not None:
             return super().triton_implementation_model(supplied=supplied)
+        from flagmega.targets.core.hardware_model import load_hardware_model
+
         return super().triton_implementation_model(
-            supplied=default_tir_backend().catalog("amd-gfx1151")
+            supplied=default_tir_backend().load_catalog(load_hardware_model(self.name), capability=self.capability)
         )
 
 

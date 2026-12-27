@@ -269,7 +269,11 @@ def score_implementation(context, implementation, *, candidate=None, geometry=No
 
 
 def choose_best_implementation(model, family, available, context):
-    rank = {candidate: index for index, candidate in enumerate(model.preferences.get(family, ()))}
+    rank = {
+        impl.id: -impl.priority
+        for impl in model.implementations
+        if impl.family == family and impl.priority > 0
+    }
     workload = _workload(context, family)
     scored = []
     preferences = []

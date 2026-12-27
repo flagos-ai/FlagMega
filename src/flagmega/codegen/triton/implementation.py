@@ -67,6 +67,7 @@ class TritonImplementation:
     facts: Mapping[str, object] = field(default_factory=dict)
     shared_workspaces: Sequence[TIRSharedWorkspaceDescriptor] = field(default_factory=tuple)
     transfer_pipeline: TIRTransferPipelineContract | None = None
+    priority: int = 0
 
     def supports_projection_dtypes(self, source, weights, outputs) -> bool:
         def element_dtype(value):
@@ -124,6 +125,7 @@ class TritonImplementation:
         object.__setattr__(self, "requires", requires)
         object.__setattr__(self, "facts", facts)
         object.__setattr__(self, "shared_workspaces", shared_workspaces)
+        object.__setattr__(self, "priority", int(self.priority))
 
     def prefill_task_work(self, node, module):
         """Return independent work for a supported single-sequence prefill ABI."""
@@ -224,10 +226,8 @@ class TritonImplementationModel:
 
     backend_name = "triton"
     implementations: Sequence[TritonImplementation] = field(default_factory=tuple)
-    preferences: Mapping[str, Sequence[str]] = field(default_factory=dict)
     name: str = "unspecified"
     use_cost_model: bool = False
-    _cost_model_preferences: Mapping[str, Sequence[str]] | None = field(default=None, repr=False, compare=False)
     iq4_q8_variant: Callable | None = field(default=None, repr=False, compare=False)
     iq4_q8_projection_shapes: Callable | None = field(default=None, repr=False, compare=False)
 
@@ -249,29 +249,7 @@ class TritonImplementationModel:
                 )
             )
             raise CodegenError(f"Triton implementation candidate ids must be unique: {duplicates}.")
-        preferences = {
-            str(family): tuple(str(candidate_id) for candidate_id in candidate_ids)
-            for family, candidate_ids in self.preferences.items()
-        }
-        for family, candidate_ids in preferences.items():
-            if not family or not candidate_ids or len(set(candidate_ids)) != len(candidate_ids):
-                raise CodegenError(f"Triton implementation preference {family!r} must be non-empty and unique.")
-            missing = tuple(value for value in candidate_ids if value not in by_id)
-            if missing:
-                raise CodegenError(f"Triton implementation preference {family!r} references missing {missing}.")
-            wrong_family = tuple(value for value in candidate_ids if by_id[value].family != family)
-            if wrong_family:
-                raise CodegenError(
-                    f"Triton implementation preference {family!r} contains entries from another family: {wrong_family}."
-                )
-        if self.use_cost_model:
-            if self._cost_model_preferences is None:
-                object.__setattr__(self, "_cost_model_preferences", MappingProxyType(preferences))
-            elif self._cost_model_preferences != preferences:
-                # A caller who edits the catalog preferences owns selection.
-                object.__setattr__(self, "use_cost_model", False)
         object.__setattr__(self, "implementations", implementations)
-        object.__setattr__(self, "preferences", MappingProxyType(preferences))
         object.__setattr__(self, "_by_id", MappingProxyType(by_id))
 
     @property
@@ -347,6 +325,7 @@ class TritonImplementationModel:
                     "id": implementation.id,
                     "family": implementation.family,
                     "variant": implementation.variant,
+                    "priority": implementation.priority,
                     "parameters": _plain(implementation.parameters),
                     "contract": _plain(implementation.contract),
                     "requires": list(implementation.requires),
@@ -358,12 +337,11 @@ class TritonImplementationModel:
                 }
                 for implementation in sorted(self.implementations, key=lambda value: value.id)
             ],
-            "preferences": {family: list(candidate_ids) for family, candidate_ids in sorted(self.preferences.items())},
         }
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
         return MappingProxyType(
             {
-                "schema": "flagmega.triton-implementation-model/v3",
+                "schema": "flagmega.triton-implementation-model/v4",
                 "name": self.name,
                 "sha256": hashlib.sha256(encoded).hexdigest(),
             }
@@ -386,13 +364,20 @@ class TritonImplementationModel:
             best = choose_best_implementation(self, family, available, cost_context)
             if best is not None:
                 return best
-        if len(available) == 1 and self.use_cost_model:
+        if len(available) == 1:
             return available[0]
-        for candidate_id in self.preferences.get(family, ()):
-            if candidate_id in available:
-                return candidate_id
-        if portable_fallback in available:
-            return str(portable_fallback)
+        ranked = [
+            (
+                self._by_id[cid].priority if cid in self._by_id else 0,
+                1 if cid == portable_fallback else 0,
+                -idx,
+                cid,
+            )
+            for idx, cid in enumerate(available)
+        ]
+        best_priority = max(item[0] for item in ranked)
+        if best_priority > 0 or portable_fallback in available:
+            return max(ranked)[3]
         raise CodegenError(
             f"Implementation model {self.name!r} has no default for Triton family "
             f"{family!r}; applicable candidates={available}."

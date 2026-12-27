@@ -10,7 +10,7 @@ from flagmega.codegen.triton.families.matmul import (
     _projection_norm_match,
     _supports_local_rows,
 )
-from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
+from flagmega.codegen.triton.families.selection.loader import portable_triton_implementation_model
 
 
 @pytest.mark.parametrize("rows", [0, 1, 3])

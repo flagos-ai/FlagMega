@@ -42,3 +42,17 @@ minimum_benefit_us = 0.2
 max_region_ops = 4
 max_live_intermediates = 3
 max_sram_fraction = 0.60
+
+# --- Declarative catalog & implementations ---
+[catalog]
+name = "espressif-esp32p4-scalar/v1"
+inherit_portable = true
+allow_ids = ["tir.dense_matmul.scalar_gemv", "tir.elementwise.add.scalar", "tir.concat.portable128"]
+
+[[implementations]]
+id = "tir.elementwise.elu.scalar"
+family = "elementwise"
+variant = "elu"
+priority = 10
+parameters = { elements_per_program = 128 }
+contract = { semantic_op = "nn.elu", vectorization_kind = "scalar" }
