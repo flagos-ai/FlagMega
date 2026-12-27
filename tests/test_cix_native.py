@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -11,21 +14,11 @@ import pytest
 def test_verify_cix_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from flagmega.serving.cix import image as vmod
 
-    def make(root: Path) -> str:
-        files = {}
-        for rel in sorted(vmod._REQUIRED_FILES):
-            p = root / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            files[rel] = {"nbytes": p.write_bytes(f"stub:{rel}\n".encode()), "sha256": vmod.hash_file(p)}
-        (mp := root / vmod._MANIFEST_NAME).write_text(json.dumps({**vmod._EXPECTED_FIELDS, "files": files}), "utf-8")
-        monkeypatch.setattr(vmod, "TRUSTED_PIN", pin := vmod.hash_file(mp))
-        return pin
-
     def swap(s: Path, d: Path) -> None:
         s.rename(d)
         s.symlink_to(d)
 
-    pin = make(ok := tmp_path / "ok")
+    pin = _make_stub_image(ok := tmp_path / "ok", monkeypatch)
     assert vmod.has_cix_image(ok) and vmod.verify_cix_image(ok) == pin
     for name, match, mut in (
         ("tamper_file", "integrity", lambda r: (r / "assets/rdata.bin").write_bytes(b"X" * 22) and r),
@@ -35,7 +28,7 @@ def test_verify_cix_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         ("symlink_dir", "Symlink", lambda r: swap(r / "assets", tmp_path / "ext_d") or r),
         ("symlink_root", "real directory", lambda r: (tmp_path / "rlink").symlink_to(r) or tmp_path / "rlink"),
     ):
-        make(root := tmp_path / name)
+        _make_stub_image(root := tmp_path / name, monkeypatch)
         with pytest.raises(vmod.ArtifactError, match=match):
             vmod.verify_cix_image(mut(root))
 
@@ -127,3 +120,73 @@ def test_ple_local_indices_hash_and_eos(cix_env) -> None:
     b.append(7)
     assert np.array_equal(calls[-1][3], np.arange(16, dtype=np.int32).reshape(1, 16))
     assert np.array_equal(calls[-1][4], np.repeat(np.r_[offs + 0, offs + 64 + 7][:, None], 72, axis=1))
+
+
+def _make_stub_image(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    from flagmega.serving.cix import image as vmod
+
+    files = {}
+    for rel in sorted(vmod._REQUIRED_FILES):
+        (p := root / rel).parent.mkdir(parents=True, exist_ok=True)
+        files[rel] = {"nbytes": p.write_bytes(f"stub:{rel}\n".encode()), "sha256": vmod.hash_file(p)}
+    (mp := root / vmod._MANIFEST_NAME).write_text(json.dumps({**vmod._EXPECTED_FIELDS, "files": files}), "utf-8")
+    monkeypatch.setattr(vmod, "TRUSTED_PIN", pin := vmod.hash_file(mp))
+    return pin
+
+
+def test_cix_variant_strict_fields_and_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from flagmega.serving.cix import image as vmod
+    from flagmega.serving import hub as hmod
+
+    pin = _make_stub_image(root := tmp_path / "stub", monkeypatch)
+    (empty := tmp_path / "empty").mkdir()
+    kw = {"hardware": ("armv9-cix-p1",), "target": "cpu-aarch64", "quantization": "q4_0", "backend": "cpp"}
+    assert hmod._verify_cix_variant(good := hmod.ArtifactVariant("cix", "main", **kw), root) == pin
+    with pytest.raises(vmod.ArtifactError, match="cix-p1.json"):
+        hmod._verify_cix_variant(good, empty)
+    bad = [("backend", "triton"), ("hardware", ("armv9-cix-p1", "cpu")), ("hardware", ("x86_64",))]
+    for k, val in (*bad, ("quantization", "q8_0"), ("target", "cpu")):
+        with pytest.raises(vmod.ArtifactError, match="does not match"):
+            hmod._verify_cix_variant(v := hmod.ArtifactVariant("cix", "main", **(kw | {k: val})), root)
+        assert hmod._verify_cix_variant(v, empty) is None
+
+
+def test_manager_never_loads_cix_on_verify_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("torch")
+    from flagmega.serving.cix import backend as cmod
+    from flagmega.serving.cix import image as vmod
+    from flagmega.serving import manager as mmod
+
+    pin = _make_stub_image(root := tmp_path / "mgr", monkeypatch)
+    loaded: list[Path] = []
+    monkeypatch.setattr(cmod, "CixBackend", lambda p: loaded.append(p) or ("stub", p))
+    cfg = mmod.ServeConfig(SimpleNamespace(hardware="armv9-cix-p1", device="cpu", target="cpu-aarch64"))
+    rec = SimpleNamespace(artifact_dir=root, backend="cpp", managed=True, digest=f"sha256:{pin}")
+    assert mmod._default_backend_loader(rec, cfg) == ("stub", root) and loaded.pop() == root and not loaded
+    for h, d, t in (("x86_64", "cpu", None), ("armv9-cix-p1", "cuda", None), ("armv9-cix-p1", "cpu", "cuda")):
+        with pytest.raises(vmod.ArtifactError, match="armv9-cix-p1"):
+            mmod._default_backend_loader(rec, mmod.ServeConfig(SimpleNamespace(hardware=h, device=d, target=t)))
+    for match, mut in (
+        ("integrity", lambda: (root / "assets/rdata.bin").write_bytes(b"X" * 22)),
+        ("Untrusted", lambda: (root / vmod._MANIFEST_NAME).write_text("{}", "utf-8")),
+        (None, lambda: (root / vmod._MANIFEST_NAME).unlink()),
+    ):
+        mut()
+        with pytest.raises(vmod.ArtifactError, match=match):
+            mmod._default_backend_loader(rec, cfg)
+    assert not loaded
+
+
+def test_cix_cross_thread_single_persistent_worker(cix_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    from flagmega.serving.cix import backend as cmod
+
+    b, calls, _ = cix_env
+    seen, callers = [], [threading.current_thread()]
+    orig = (cls := cmod._CppPackageLibrary).launch
+    monkeypatch.setattr(cls, "launch", lambda s, a, st: seen.append(threading.current_thread()) or orig(s, a, st))
+    b.prefill([1, 2])
+    for fn in (lambda: b.append(3), lambda: b.append(4), lambda: b.rewind(2)):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(lambda f: (callers.append(threading.current_thread()), f()), fn).result(timeout=10)
+    assert b.length == 2 and len(set(callers)) == 4 and len(seen) == len(calls) == 6
+    assert len(set(seen)) == 1 and seen[0] not in callers and seen[0].is_alive()
