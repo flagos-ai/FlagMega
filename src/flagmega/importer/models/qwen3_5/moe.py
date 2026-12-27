@@ -239,18 +239,20 @@ class _Qwen35MoeGraph(Module):
                 k_weight = weights.pop("self_attn.k_proj.weight")
                 v_weight = weights.pop("self_attn.v_proj.weight")
                 heads, dim = c.num_attention_heads, c.head_dim
-                query_rows = F.tensors.concat(
-                    *(F.tensors.slice(q_weight, starts=(head * 2 * dim, ),
-                                      ends=(head * 2 * dim + dim, ), axes=(-2, ),
-                                      name=f"layer_{layer}_q_rows_{head}")
-                      for head in range(heads)), axis=-2,
-                    name=f"layer_{layer}_q_regrouped")
-                gate_rows = F.tensors.concat(
-                    *(F.tensors.slice(q_weight, starts=(head * 2 * dim + dim, ),
-                                      ends=((head + 1) * 2 * dim, ), axes=(-2, ),
-                                      name=f"layer_{layer}_gate_rows_{head}")
-                      for head in range(heads)), axis=-2,
-                    name=f"layer_{layer}_gate_regrouped")
+                grouped = F.tensors.reshape(
+                    q_weight, (heads, 2, dim, c.hidden_size),
+                    name=f"layer_{layer}_query_gate_rows",
+                )
+                query_rows = F.tensors.reshape(
+                    F.tensors.slice(grouped, starts=(0,), ends=(1,), axes=(1,)),
+                    (c.query_size, c.hidden_size),
+                    name=f"layer_{layer}_q_regrouped",
+                )
+                gate_rows = F.tensors.reshape(
+                    F.tensors.slice(grouped, starts=(1,), ends=(2,), axes=(1,)),
+                    (c.query_size, c.hidden_size),
+                    name=f"layer_{layer}_gate_regrouped",
+                )
                 weights["self_attn.qkvg.weight"] = F.tensors.concat(
                     query_rows, k_weight, v_weight, gate_rows, axis=-2,
                     name=f"layer_{layer}_qkvg_weight")

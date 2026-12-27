@@ -63,10 +63,10 @@ def _iq4_quantize_word(source, group, lane, K: tl.constexpr, WIDE_SOURCE: tl.con
             [address], dtype=(tl.float32, tl.float32, tl.float32, tl.float32), is_pure=True, pack=1,
         )
     else:
-        a = tl.load(address, active, 0)
-        b = tl.load(address + 1, active, 0)
-        c = tl.load(address + 2, active, 0)
-        d = tl.load(address + 3, active, 0)
+        a = tl.load(address, active, 0).to(tl.float32)
+        b = tl.load(address + 1, active, 0).to(tl.float32)
+        c = tl.load(address + 2, active, 0).to(tl.float32)
+        d = tl.load(address + 3, active, 0).to(tl.float32)
     maximum = tl.maximum(tl.maximum(tl.abs(a), tl.abs(b)), tl.maximum(tl.abs(c), tl.abs(d)))
     for shift in tl.static_range(3):
         maximum = tl.maximum(maximum, _iq4_xor(maximum, 4 >> shift))

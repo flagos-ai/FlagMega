@@ -1,0 +1,56 @@
+# flagmega-kernel: sdpa/sm120_flash platform=nvidia arch=sm120
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls | default([]) if call.family == "sdpa" and call.variant == "sm120_flash" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    task = tl.program_id(0)
+    head = task % {{ call.query_heads }}
+    q_block = task // {{ call.query_heads }}
+    kv_head = head // {{ call.query_heads // call.kv_heads }}
+    m_len = {{ call.q_tokens }}
+    n_len = {{ call.kv_tokens }}
+    q_rows = q_block * {{ call.tile_m }} + tl.arange(0, {{ call.tile_m }})
+    q_mask = q_rows < m_len
+    dim = tl.arange(0, {{ call.tile_d }})
+    d_mask = dim < {{ call.head_dim }}
+    q_addr = (q_rows * {{ call.query_heads }} + head)[:, None] * {{ call.head_dim }} + dim[None, :]
+    q = tl.load({{ call.query }} + q_addr, q_mask[:, None] & d_mask[None, :], other=0).to(tl.bfloat16)
+
+    scale_log2: tl.constexpr = {{ call.scale }} * 1.4426950408889634
+    m = tl.full(({{ call.tile_m }},), -float("inf"), tl.float32)
+    l = tl.zeros(({{ call.tile_m }},), tl.float32)
+    acc = tl.zeros(({{ call.tile_m }}, {{ call.tile_d }}), tl.float32)
+    col = tl.arange(0, {{ call.tile_n }})
+{% if call.causal %}
+    max_kv = tl.minimum(n_len, n_len - m_len + (q_block + 1) * {{ call.tile_m }})
+{% else %}
+    max_kv = n_len
+{% endif %}
+    for kv_tile in tl.range(0, tl.cdiv(max_kv, {{ call.tile_n }})):
+        pos = kv_tile * {{ call.tile_n }} + col
+        k_valid = pos < max_kv
+        kv_addr = (pos * {{ call.kv_heads }} + kv_head)[:, None] * {{ call.head_dim }} + dim[None, :]
+        kv_mask = k_valid[:, None] & d_mask[None, :]
+        k = tl.load({{ call.key }} + kv_addr, kv_mask, other=0).to(tl.bfloat16)
+        v = tl.load({{ call.value }} + kv_addr, kv_mask, other=0).to(tl.bfloat16)
+
+        scores = tl.dot(q, tl.trans(k)) * scale_log2
+{% if call.causal %}
+        valid = (pos[None, :] <= (n_len - m_len) + q_rows[:, None]) & q_mask[:, None] & k_valid[None, :]
+{% else %}
+        valid = q_mask[:, None] & k_valid[None, :]
+{% endif %}
+        scores = tl.where(valid, scores, -float("inf"))
+        new_m = tl.maximum(m, tl.max(scores, 1))
+        safe_m = tl.where(new_m == -float("inf"), 0.0, new_m)
+        alpha = tl.where(m == -float("inf"), 0.0, tl.math.exp2(m - safe_m))
+        p = tl.where(valid, tl.math.exp2(scores - safe_m[:, None]), 0.0)
+        l = l * alpha + tl.sum(p, 1)
+        acc = tl.dot(p.to(tl.bfloat16), v, acc * alpha[:, None])
+        m = new_m
+
+    inv_l = tl.where(l > 0.0, 1.0 / l, 0.0)
+    out_addr = (q_rows * {{ call.query_heads }} + head)[:, None] * {{ call.head_dim }} + dim[None, :]
+    tl.store({{ call.output }} + out_addr, (acc * inv_l[:, None]).to({{ call.dtype }}), q_mask[:, None] & d_mask[None, :])
+
+{% endfor %}

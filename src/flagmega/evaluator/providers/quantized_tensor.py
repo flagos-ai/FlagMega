@@ -181,9 +181,16 @@ def bind_preencoded(torch, codes, scales, result_type, attrs, *, tensor_scale=No
         from flagmega.ir.formats.weight_storage import NVFP4_GLOBAL_SCALE
 
         rows = codes.reshape(-1, codes.shape[-1])
-        decoded = decode_operands(rows, scales.reshape(-1, scales.shape[-1]))
+        scale_rows = scales.reshape(-1, scales.shape[-1])
+        t_scale = NVFP4_GLOBAL_SCALE if tensor_scale is None else tensor_scale
+        if "dequant_dtype" in attrs:
+            decoded = decode_operands(
+                rows, scale_rows, tensor_scale=t_scale, dtype=getattr(torch, attrs["dequant_dtype"])
+            ).float()
+        else:
+            decoded = decode_operands(rows, scale_rows)
+            decoded = decoded * (t_scale if isinstance(t_scale, (int, float)) else t_scale.float())
         decoded = decoded.reshape(*codes.shape[:-1], width)
-        decoded = decoded * (NVFP4_GLOBAL_SCALE if tensor_scale is None else tensor_scale.float())
     else:
         block_n, block_k = attrs["scale_block"]
         if codes.dtype == torch.uint8:

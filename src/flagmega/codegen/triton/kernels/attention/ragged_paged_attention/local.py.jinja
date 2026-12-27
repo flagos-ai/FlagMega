@@ -34,7 +34,7 @@
 {% endif %}
 {% endmacro %}
 {% for call in render_calls | default([]) %}
-{% if call.family == "ragged_paged_attention" %}
+{% if call.family == "ragged_paged_attention" and call.variant == "local" %}
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
     task = tl.program_id(0)

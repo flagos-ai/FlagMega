@@ -26,6 +26,7 @@ from flagmega.codegen.triton.renderers.attention.ragged import (
     ragged_kv_update_call,
     ragged_paged_attention_call,
     rotary_positions_call,
+    sdpa_call,
 )
 from flagmega.codegen.triton.renderers.common import (
     _FAMILY_ENCODERS,
@@ -166,6 +167,7 @@ _FAMILY_ENCODERS.update({
     "rotary_positions": rotary_positions_call,
     "ragged_kv_update": ragged_kv_update_call,
     "ragged_paged_attention": ragged_paged_attention_call,
+    "sdpa": sdpa_call,
     "ragged_gdn_convolution": ragged_gdn_convolution_call,
     "gather_rows": gather_rows_call,
     "gdn_convolution": _gdn_convolution_call,

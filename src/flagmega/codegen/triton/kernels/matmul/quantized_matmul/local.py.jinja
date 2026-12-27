@@ -6,7 +6,7 @@
 tl.div_rn({{ lhs }}, {{ rhs }})
 {%- endif %}
 {%- endmacro %}
-{% for call in render_calls if call.family == "quantized_matmul" %}
+{% for call in render_calls if call.family == "quantized_matmul" and call.variant == "local" %}
 {{ call.quant_helper }}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):

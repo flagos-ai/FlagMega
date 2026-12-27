@@ -111,6 +111,7 @@ class FttDistributionPolicy:
 
         registry.add(BroadcastCandidateProvider(frozenset({
             "nn.rotary_embedding",
+            "nn.scaled_dot_product_attention",
             "nn.sparse_index_select",
             "nn.moe_route",
             "nn.grouped_matmul",

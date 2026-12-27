@@ -6,7 +6,7 @@ from math import prod
 
 from flagmega.contracts.schedule_solver import ScheduleProblem
 from flagmega.contracts.schedule_tuning import lookup_schedule_rule
-from flagmega.ir import DistributedType, DType, TensorLayout
+from flagmega.ir import DistributedType, DType, QuantizedTensorType, TensorLayout
 from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
 
@@ -46,6 +46,8 @@ def contiguous_dense_parameters(node, module, *, hardware=None):
         return None
     types = tuple(module.node_map[value].type for value in node.inputs) + (node.type,)
     for value_type in types:
+        if isinstance(value_type, QuantizedTensorType):
+            return None
         value = tensor_of(value_type)
         if (value.dtype != DType.BFLOAT16 or value.layout != TensorLayout()
                 or not all(dim.is_fixed for dim in value.shape)):

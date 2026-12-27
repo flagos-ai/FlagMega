@@ -7,9 +7,12 @@ from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.layout.operand_bindings import _buffer, _next_power_of_two, _pointer, _static_shape
 from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.codegen.triton.traits.quant_dequant import quant_dequant_trait
+from flagmega.contracts.schedule_solver import ScheduleProblem
+from flagmega.contracts.schedule_tuning import lookup_schedule_rule
 from flagmega.errors import CodegenError
-from flagmega.ir import logical_type
+from flagmega.ir import DType, logical_type
 from flagmega.ir.formats.weight_storage import NVFP4_GLOBAL_SCALE
+from flagmega.ir.types.dim_expr import ceil_div
 
 _TILE_N = 16
 _INTEGER_MODES = frozenset({
@@ -40,6 +43,90 @@ def quantized_weight_parameters(weight):
     }
 
 
+def _select_hardware_variant(node, context, params, mode, candidates):
+    hardware = getattr(context.target, "hardware", None)
+    if hardware is None:
+        return None
+    by_variant = {impl.variant: impl for impl in candidates}
+    lhs = logical_type(context.module.node_map[node.inputs[0]].type)
+    out = logical_type(node.type)
+    tokens, width_dim = out.shape
+    k = lhs.shape[-1].fixed_value
+    width = width_dim.fixed_value
+    m_max = tokens.fixed_value if tokens.is_fixed else (tokens.maximum or 1)
+    encoding = params["encoding"]
+
+    if (
+        "nvidia_dp4a" in by_variant
+        and hardware.supports("dp4a")
+        and encoding == "iq4_xs"
+        and params["scale_block"] is None
+        and params["dequant_dtype"] is None
+        and params["global_scale"] == 1.0
+        and mode in ("none", "ggml_q8_1", "q8_1_rne")
+        and lhs.dtype in (DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32)
+        and k % 256 == 0
+        and m_max <= 16
+    ):
+        rule = lookup_schedule_rule(
+            hardware,
+            ScheduleProblem("matmul", m=m_max, n=width, k=k, dtype=lhs.dtype, weight_encoding=encoding),
+            variant="nvidia_dp4a",
+        )
+        req_tile = rule.candidate.tile_n if rule is not None else 8
+        tile_n = next((t for t in (req_tile, 8, 4, 2, 1) if width % t == 0 and t <= req_tile), None)
+        num_warps = rule.candidate.num_warps if rule is not None else 4
+        if tile_n is not None and (tile_n >= num_warps or k % (512 * (num_warps // tile_n)) == 0):
+            return (
+                by_variant["nvidia_dp4a"],
+                tokens * (width // tile_n),
+                {**params, "dp4a_tile_n": tile_n, "dp4a_num_warps": num_warps},
+            )
+
+    if (
+        encoding == "nvfp4"
+        and params["scale_block"] == (1, 16)
+        and params["dequant_dtype"] in (None, "bfloat16")
+        and mode == "none"
+        and k % 64 == 0
+        and hardware.supports("fp4_mma")
+    ):
+        if "sm120_nvfp4_mma" in by_variant and m_max >= 16:
+            rule = lookup_schedule_rule(
+                hardware,
+                ScheduleProblem("matmul", m=m_max, n=width, k=k, dtype=lhs.dtype, weight_encoding="nvfp4"),
+                variant="sm120_nvfp4_mma",
+            )
+            bm = rule.candidate.tile_m if rule is not None else 64
+            bn = rule.candidate.tile_n if rule is not None else 64
+            bk = rule.candidate.tile_k if rule is not None else 128
+            warps = rule.candidate.num_warps if rule is not None else 8
+            if k % bk == 0:
+                work = ceil_div(tokens, bm) * -(-width // bn)
+                return (
+                    by_variant["sm120_nvfp4_mma"],
+                    work,
+                    {**params, "mma_tile_m": bm, "mma_tile_n": bn, "mma_tile_k": bk, "compute_num_warps": warps},
+                )
+        if "sm120_nvfp4_gemv" in by_variant and m_max < 16:
+            rule = lookup_schedule_rule(
+                hardware,
+                ScheduleProblem("matmul", m=m_max, n=width, k=k, dtype=lhs.dtype, weight_encoding="nvfp4"),
+                variant="nvfp4_gemv",
+            )
+            tile_n = rule.candidate.tile_n if rule is not None else 4
+            tile_k = min(256, rule.candidate.tile_k) if rule is not None else 256
+            if k % tile_k != 0:
+                tile_k = 64
+            work = tokens * -(-width // tile_n)
+            return (
+                by_variant["sm120_nvfp4_gemv"],
+                work,
+                {**params, "gemv_tile_n": tile_n, "gemv_tile_k": tile_k},
+            )
+    return None
+
+
 def propose_quantized_matmul(node, context):
     from flagmega.codegen.triton.candidates.core import propose_ragged
 
@@ -58,9 +145,17 @@ def propose_quantized_matmul(node, context):
         vectorization_contract(node), lowering="output_tile", tile_n=_TILE_N)
     if context.codegen_backend == "cpp":
         return _propose_native_matmul(node, context, params, mode)
+    selected = _select_hardware_variant(node, context, params, mode, candidates)
+    if selected is not None:
+        impl, work, variant_params = selected
+        return propose_ragged(
+            node, context, "quantized_matmul", work,
+            implementations=(impl,), semantic_parameters=variant_params,
+        )
+    local_candidates = tuple(impl for impl in candidates if impl.variant == "local") or candidates
     return propose_ragged(
         node, context, "quantized_matmul", tokens * -(-width.fixed_value // _TILE_N),
-        implementations=candidates, semantic_parameters=params,
+        implementations=local_candidates, semantic_parameters=params,
     )
 
 
@@ -122,18 +217,79 @@ def weight_load(raw, formal, width, k, *, expert=None):
     return f"({decoded}) * {params['global_scale']!r}", helper
 
 
+def _nvfp4_global_scale_expr(raw, params):
+    base = f"{params['global_scale']!r}"
+    if params["tensor_scale"]:
+        global_scale = _buffer(raw, "inputs", "rhs", 2)
+        return f"(tl.load({_address(global_scale, ('0', '0'))}).to(tl.float32) * {base})"
+    return f"({NVFP4_GLOBAL_SCALE!r} * {base})"
+
+
 def quantized_matmul_call(raw):
     source = _buffer(raw, "inputs", "lhs")
     result = _buffer(raw, "outputs", "result")
     _, k = _static_shape(source["abi"], "local_capacity_shape")
     _, width = _static_shape(result["abi"], "local_capacity_shape")
     params = raw["parameters"]
+    variant = raw["variant"]
+    if variant == "nvidia_dp4a":
+        codes = _buffer(raw, "inputs", "rhs")
+        tile = params.get("dp4a_tile_n", params["tile_n"])
+        num_warps = params.get("dp4a_num_warps", 4)
+        schedule = "pipelined_cs" if (k % 512 == 0 and k <= 6144) else "v3"
+        return {
+            "width": width, "k": k, "tile": tile, "tiles": width // tile,
+            "tokens": emit_active_extent(result["abi"], 0),
+            "num_warps": num_warps, "weight_alignment": 8,
+            "wide_source": source["abi"]["scalar_dtype"] == "float32",
+            "schedule": schedule,
+            "source_ptr": _pointer(source),
+            "source_row_stride": source["abi"]["scalar_storage_strides"][0],
+            "weight_ptr": _pointer(codes),
+            "weight_row_bytes": (k // 256) * 136,
+            "output_ptr": _pointer(result),
+            "output_row_stride": result["abi"]["scalar_storage_strides"][0],
+        }
+    if variant == "sm120_nvfp4_mma":
+        codes = _buffer(raw, "inputs", "rhs")
+        scales = _buffer(raw, "inputs", "rhs", 1)
+        bm = params.get("mma_tile_m", params["tile_m"])
+        bn = params.get("mma_tile_n", params["tile_n"])
+        bk = params.get("mma_tile_k", params["tile_k"])
+        return {
+            "width": width, "k": k, "tile_m": bm, "tile_n": bn, "tile_k": bk,
+            "tiles_n": -(-width // bn),
+            "tokens": emit_active_extent(result["abi"], 0),
+            "source_ptr": _pointer(source),
+            "source_row_stride": source["abi"]["scalar_storage_strides"][0],
+            "weight_ptr": _pointer(codes),
+            "scale_ptr": _pointer(scales),
+            "output_ptr": _pointer(result),
+            "output_row_stride": result["abi"]["scalar_storage_strides"][0],
+            "weight_global_scale": _nvfp4_global_scale_expr(raw, params),
+        }
+    if variant == "sm120_nvfp4_gemv":
+        codes = _buffer(raw, "inputs", "rhs")
+        scales = _buffer(raw, "inputs", "rhs", 1)
+        tile = params.get("gemv_tile_n", params["tile_n"])
+        tile_k = params.get("gemv_tile_k", params["tile_k"])
+        return {
+            "width": width, "k": k, "tile": tile, "tiles": -(-width // tile), "tile_k": tile_k,
+            "tokens": emit_active_extent(result["abi"], 0),
+            "source_ptr": _pointer(source),
+            "source_row_stride": source["abi"]["scalar_storage_strides"][0],
+            "weight_ptr": _pointer(codes),
+            "scale_ptr": _pointer(scales),
+            "output_ptr": _pointer(result),
+            "output_row_stride": result["abi"]["scalar_storage_strides"][0],
+            "weight_global_scale": _nvfp4_global_scale_expr(raw, params),
+        }
     tile = params["tile_n"]
     mode = raw["semantic_attrs"].get("activation_quantization", "none")
     step = 32 if mode in _INTEGER_MODES else (
         (params["scale_block"] or (1, params["block_elements"]))[1] if mode == "dynamic_fp8" else min(k, 128)
     )
-    if raw["variant"] == "cpu_native":
+    if variant == "cpu_native":
         codes = _buffer(raw, "inputs", "rhs")
         return {
             "width": width, "k": k, "tokens": _static_shape(result["abi"], "local_capacity_shape")[0],

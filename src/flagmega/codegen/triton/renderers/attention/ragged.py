@@ -107,11 +107,15 @@ def ragged_paged_attention_call(raw):
         result["block"] = result["storage_rows"] * 32 // 33
     else:
         result["storage_rows"] = result["block"]
+    params = raw.get("parameters", {})
+    tile_m = params.get("flash_tile_m", params.get("tile_m", 64))
+    tile_n = params.get("flash_tile_n", params.get("tile_n", 64))
     return {
         **result,
         "quantized_cache": _input(raw, "state")["abi"]["scalar_dtype"] == "uint8",
         "query": _pointer(query), "output": _pointer(output), "query_heads": heads,
         "tile_d": _next_power_of_two(result["width"]), "tile_kv": _next_power_of_two(block_size),
+        "tile_m": tile_m, "tile_n": tile_n,
         "online": online, "softmax_block": block_size, "reverse": attrs.get("softmax_traversal") == "reverse",
         "legacy_sparse": bool(indices and not is_ragged_paged_type(type_from_data(
             next(item["type"] for item in raw["inputs"] if item["formal"] == "state")))),
@@ -122,6 +126,39 @@ def ragged_paged_attention_call(raw):
         "index_offset": emit_local_scalar_offset(indices["abi"], ("token", "begin + row")) if indices else None,
         "query_offset": _attention_offset(raw, query, "token", "head", "dim"),
         "output_offset": _attention_offset(raw, output, "token", "head", "dim"),
+        "flash_query_offset": _attention_offset(raw, query, "q_rows[:, None]", "head", "dim[None, :]"),
+        "flash_output_offset": _attention_offset(raw, output, "q_rows[:, None]", "head", "dim[None, :]"),
+    }
+
+
+def sdpa_call(raw):
+    query = _input(raw, "query")
+    key = _input(raw, "key")
+    value = _input(raw, "value")
+    output = _output(raw)
+    attrs = raw["semantic_attrs"]
+    params = raw.get("parameters", {})
+    _, q_heads, head_dim = _shape(query)
+    _, kv_heads, _ = _shape(key)
+    scale = attrs.get("scale")
+    scale_value = float(scale) if scale is not None else (head_dim ** -0.5)
+    return {
+        "query": _pointer(query),
+        "key": _pointer(key),
+        "value": _pointer(value),
+        "output": _pointer(output),
+        "q_tokens": _axis(query, 0),
+        "kv_tokens": _axis(key, 0),
+        "query_heads": q_heads,
+        "kv_heads": kv_heads,
+        "head_dim": head_dim,
+        "tile_d": _next_power_of_two(head_dim),
+        "tile_kv": 32,
+        "tile_m": params.get("flash_tile_m", params.get("tile_m", 32)),
+        "tile_n": params.get("flash_tile_n", params.get("tile_n", 64)),
+        "scale": repr(scale_value),
+        "causal": bool(attrs.get("causal", False)),
+        "dtype": _dtype(query),
     }
 
 

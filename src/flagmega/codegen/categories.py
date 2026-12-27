@@ -34,6 +34,7 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "rotary_positions": "attention",
     "ragged_kv_update": "attention",
     "ragged_paged_attention": "attention",
+    "sdpa": "attention",
     "paged_sparse_index_select": "attention",
     "update_paged_attention_kv_cache": "attention",
     "update_paged_attention_kv_cache_pair": "attention",

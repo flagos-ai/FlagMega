@@ -250,12 +250,12 @@ def test_compile_components(component, entry, tokens, checkpoints, tmp_path, cap
         assert "_scale_2" in " ".join(weights)
         source = (artifact / "generated_kernels.py").read_text()
         lowered = ir.load_module(artifact / "ir/final.py")
-        assert any(node.attrs.get("transform") == "dequantize_nvfp4"
+        assert any(node.attrs.get("transform") == "swap_nibbles"
                    for recipe in lowered.constant_recipes for node in recipe.nodes)
-        assert "# flagmega-kernel: dense_matmul/" in source
+        assert "# flagmega-kernel: quantized_matmul/" in source
         assert "# flagmega-kernel: rms_norm/local" in source
         assert "# flagmega-kernel: elementwise/silu" in source
-        assert "# flagmega-kernel: softmax/local" in source
+        assert "# flagmega-kernel: sdpa/" in source
 
 
 def test_source_hygiene():

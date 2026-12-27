@@ -7,14 +7,71 @@ from dataclasses import replace
 from flagmega.abi.programs.shared_pipeline import bound_transfer_pipeline_to_shared_memory
 from flagmega.codegen.triton.catalogs.recurrent.gdn import gdn_sm120_implementations
 from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection import implementations as projections
+from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.renderers.sampling.platforms.nvidia.sm120.greedy_sample import (
     IMPLEMENTATION as GREEDY_SAMPLE,
 )
 
 
+def _sm120_quantized_and_attention_implementations():
+    return (
+        TritonImplementation(
+            "tir.quantized_matmul.nvidia_dp4a",
+            "quantized_matmul",
+            "nvidia_dp4a",
+            {"tile_n": 8},
+            contract={"standalone_tasks": True, "requires_feature": "dp4a"},
+            requires=("ptx",),
+            facts={"required_codegen_backend": "triton", "default_maxnreg": 64},
+        ),
+        TritonImplementation(
+            "tir.quantized_matmul.sm120_nvfp4_mma",
+            "quantized_matmul",
+            "sm120_nvfp4_mma",
+            {"tile_m": 64, "tile_n": 64, "tile_k": 128, "compute_num_warps": 8},
+            contract={"standalone_tasks": True, "requires_feature": "fp4_mma"},
+            requires=("ptx", "wmma"),
+            facts={"required_codegen_backend": "triton"},
+        ),
+        TritonImplementation(
+            "tir.quantized_matmul.sm120_nvfp4_gemv",
+            "quantized_matmul",
+            "sm120_nvfp4_gemv",
+            {"tile_n": 4, "tile_k": 256},
+            contract={"standalone_tasks": True, "requires_feature": "fp4_mma"},
+            requires=("ptx",),
+            facts={"required_codegen_backend": "triton"},
+        ),
+        TritonImplementation(
+            "tir.ragged_paged_attention.sm120_flash",
+            "ragged_paged_attention",
+            "sm120_flash",
+            {"tile_m": 32, "tile_n": 64},
+            contract={"standalone_tasks": True, "requires_feature": "bf16_mma"},
+            requires=("wmma",),
+            facts={"required_codegen_backend": "triton"},
+        ),
+        TritonImplementation(
+            "tir.sdpa.sm120_flash",
+            "sdpa",
+            "sm120_flash",
+            {"tile_m": 32, "tile_n": 64},
+            contract={"standalone_tasks": True, "requires_feature": "bf16_mma"},
+            requires=("wmma",),
+            facts={"required_codegen_backend": "triton"},
+        ),
+    )
+
+
 def sm120_catalog(base, capability):
     implementations = tuple(
         bound_transfer_pipeline_to_shared_memory(value, capability)
-        for value in (*base.implementations, *projections(), *gdn_sm120_implementations(), GREEDY_SAMPLE)
+        for value in (
+            *base.implementations,
+            *projections(),
+            *gdn_sm120_implementations(),
+            *_sm120_quantized_and_attention_implementations(),
+            GREEDY_SAMPLE,
+        )
     )
     return replace(base, name="nvidia-sm120/v1", implementations=implementations)

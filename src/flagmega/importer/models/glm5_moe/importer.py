@@ -257,18 +257,21 @@ class Glm5MoeImporter:
                     # the same dot products, done offline in the constant island.
                     kv_b = weights.pop("self_attn.kv_b_proj.weight")
                     head_span = c.qk_nope_head_dim + c.v_head_dim
-                    k_rows = F.tensors.concat(
-                        *(F.tensors.slice(kv_b, starts=(head * head_span, ),
-                                          ends=(head * head_span + c.qk_nope_head_dim, ), axes=(-2, ),
-                                          name=f"layer_{importer.layer}_k_rows_{head}")
-                          for head in range(c.num_attention_heads)),
-                        axis=-2, name=f"layer_{importer.layer}_k_regrouped")
-                    v_rows = F.tensors.concat(
-                        *(F.tensors.slice(kv_b, starts=(head * head_span + c.qk_nope_head_dim, ),
-                                          ends=((head + 1) * head_span, ), axes=(-2, ),
-                                          name=f"layer_{importer.layer}_v_rows_{head}")
-                          for head in range(c.num_attention_heads)),
-                        axis=-2, name=f"layer_{importer.layer}_v_regrouped")
+                    cols = kv_b.type.shape[-1].fixed_value
+                    grouped = F.tensors.reshape(
+                        kv_b, (c.num_attention_heads, head_span, cols),
+                        name=f"layer_{importer.layer}_kv_b_grouped",
+                    )
+                    k_rows = F.tensors.reshape(
+                        F.tensors.slice(grouped, starts=(0,), ends=(c.qk_nope_head_dim,), axes=(1,)),
+                        (c.num_attention_heads * c.qk_nope_head_dim, cols),
+                        name=f"layer_{importer.layer}_k_regrouped",
+                    )
+                    v_rows = F.tensors.reshape(
+                        F.tensors.slice(grouped, starts=(c.qk_nope_head_dim,), ends=(head_span,), axes=(1,)),
+                        (c.num_attention_heads * c.v_head_dim, cols),
+                        name=f"layer_{importer.layer}_v_regrouped",
+                    )
                     weights["self_attn.k_b_proj"] = k_rows
                     weights["self_attn.v_b_proj"] = v_rows
                 if importer.kind == "mla_attention":

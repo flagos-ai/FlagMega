@@ -280,9 +280,32 @@ from flagmega.evaluator.providers.nn.attention_sparse import (  # noqa: E402
     evaluate_sparse_index_select,
 )
 
+
+def evaluate_sdpa(_op_def, node, arguments, context):
+    torch = context.torch
+    q, k, v = arguments
+    heads, kv_heads, dim = q.shape[1], k.shape[1], q.shape[2]
+    scale = float(node.attrs.get("scale") or (dim ** -0.5))
+    causal = bool(node.attrs.get("causal", False))
+    k_exp = k.repeat_interleave(heads // kv_heads, dim=1) if kv_heads != heads else k
+    v_exp = v.repeat_interleave(heads // kv_heads, dim=1) if kv_heads != heads else v
+    qf = q.transpose(0, 1).float()
+    kf = k_exp.transpose(0, 1).float()
+    vf = v_exp.transpose(0, 1).float()
+    scores = torch.matmul(qf, kf.transpose(-1, -2)) * scale
+    if causal:
+        m_len, n_len = q.shape[0], k.shape[0]
+        q_pos = torch.arange(m_len, device=q.device)[:, None]
+        k_pos = torch.arange(n_len, device=q.device)[None, :]
+        scores = scores.masked_fill(k_pos > (n_len - m_len) + q_pos, float("-inf"))
+    weights = torch.softmax(scores, dim=-1)
+    return torch.matmul(weights, vf).transpose(0, 1).to(q.dtype)
+
+
 HANDLERS = {
     "nn.sparse_index_select": evaluate_sparse_index_select,
     "nn.paged_attention": evaluate_paged_attention,
+    "nn.scaled_dot_product_attention": evaluate_sdpa,
     "nn.rotary_cache_table": evaluate_rotary_cache_table,
     "nn.rotary_embedding": evaluate_rotary_embedding,
     "nn.update_paged_attention_kv_cache": evaluate_update_paged_attention_kv_cache,

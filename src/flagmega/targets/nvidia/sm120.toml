@@ -23,6 +23,7 @@ max_blocks_per_unit = 24
 
 [compute.mma_shapes]
 bf16 = [[16, 8, 16]]
+fp4 = [[16, 8, 64]]
 
 [compute.peak_tflops]
 fp32 = 23.703552
@@ -56,6 +57,55 @@ action = "prefer"
 weight_encoding = "q8_0"
 m_range = [1, 8]
 rationale = "Decode RMSNorm+Q8_0 quantization elides intermediate FP32/BF16 round-trip on SM120"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvidia_dp4a"
+weight_encoding = "iq4_xs"
+m_range = [1, 16]
+n_range = [1, 256]
+tile_m = 1
+tile_n = 4
+tile_k = 256
+num_warps = 4
+maxnreg = 64
+rationale = "Narrow IQ4_XS DP4A decode uses 4-row tiles for higher CTA occupancy on 36 SMs"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvidia_dp4a"
+weight_encoding = "iq4_xs"
+m_range = [1, 16]
+tile_m = 1
+tile_n = 8
+tile_k = 256
+num_warps = 4
+maxnreg = 64
+rationale = "IQ4_XS DP4A decode uses 8-row tiles, 4 warps, 64 regs for zero-spill DRAM saturation on SM120"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+m_range = [16, 1048576]
+tile_m = 64
+tile_n = 64
+tile_k = 128
+num_warps = 8
+layout_hint = "swizzled_mma"
+rationale = "SM120 native block-16 NVFP4 Tensor Core GEMM (tl.dot_scaled) for prefill and DiT; 8 warps ensures zero register spill"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+dtype = "bfloat16"
+m_range = [16, 1048576]
+tile_m = 32
+tile_n = 64
+tile_k = 128
+num_warps = 4
+rationale = "SM120 BF16 FlashAttention-2 32x64 tiled QxKV MMA schedule for zero-spill paged prefill"
 
 [[schedule_rules]]
 op_kind = "matmul"

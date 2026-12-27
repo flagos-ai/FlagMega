@@ -46,27 +46,11 @@ def _matrix_chunks(value, count):
 
 
 def sequence_attention(query, key, value, *prefix, causal=False, name=None):
-    rows, heads, width = _extent(query)
-    kv_heads = _extent(key)[1]
+    width = _extent(query)[-1]
     if prefix:
         key, value = (F.tensors.concat(cache, current, axis=0)
                       for cache, current in zip(prefix, (key, value), strict=True))
-    keys = _extent(key)[0]
-
-    def head(source, index, length):
-        plane = F.tensors.reshape(_slice(source, index, index + 1, 1), (length, width))
-        return F.tensors.cast(plane, "float32")
-
-    contexts = []
-    for index in range(heads):
-        kv_index = index // (heads // kv_heads)
-        scores = F.math.matmul(head(query, index, rows), head(key, kv_index, keys), transpose_b=True)
-        weights = F.nn.softmax(F.math.scale(scores, scale=width ** -0.5), causal=causal)
-        context = F.math.matmul(weights, head(value, kv_index, keys), output_data_type=query.type.dtype.value)
-        contexts.append(F.tensors.reshape(context, (rows, 1, width)))
-    if len(contexts) == 1:
-        return F.tensors.reshape(contexts[0], (rows, heads, width), name=name)
-    return F.tensors.concat(*contexts, axis=1, name=name)
+    return F.nn.scaled_dot_product_attention(query, key, value, scale=width ** -0.5, causal=causal, name=name)
 
 
 def apply_rotary(value, table, *, interleaved, round_products=False):
@@ -144,9 +128,28 @@ class _Component(ir.Module):
             layout = nvfp4_layout(self.source, key)
             if layout is None:
                 raise ImporterError(f"Expected a Comfy NVFP4 matrix for {key}.")
-            weight = F.tensors.repack(
-                weight, self.parameter(layout.block_scale), self.parameter(layout.tensor_scale),
-                transform="dequantize_nvfp4", options={"swizzled": layout.swizzled, "dtype": value.type.dtype.value},
+            n, byte_k = _extent(weight)
+            logical_k = byte_k * 2
+            # Comfy NVFP4 packs even elements in the high nibble; normalize to standard
+            # low-nibble-first E2M1x2 and row-major block scales once in the constant island.
+            packed = F.tensors.repack(weight, transform="swap_nibbles")
+            block_scale = self.parameter(layout.block_scale)
+            if layout.swizzled:
+                block_scale = F.tensors.repack(
+                    block_scale,
+                    transform="unswizzle_block_scale",
+                    options={"rows": n, "groups": logical_k // 16},
+                )
+            tensor_scale = F.tensors.reshape(self.parameter(layout.tensor_scale), (1, 1))
+            weight = F.tensors.quantize(
+                packed,
+                block_scale,
+                tensor_scale,
+                encoding="nvfp4",
+                logical_dtype=value.type.dtype.value,
+                logical_width=logical_k,
+                scale_block=(1, 16),
+                dequant_dtype=value.type.dtype.value,
             )
         return F.math.matmul(value, weight, transpose_b=True)
 

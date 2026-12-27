@@ -1,0 +1,45 @@
+# flagmega-kernel: quantized_matmul/sm120_nvfp4_gemv platform=nvidia arch=sm120
+{% for call in render_calls if call.family == "quantized_matmul" and call.variant == "sm120_nvfp4_gemv" %}
+from flagmega.codegen.triton.kernels._shared.jit.portable.routed_experts import decode_e2m1
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_base = tl.program_id(0) + tl.num_programs(0) * (tl.program_id(1) + tl.num_programs(1) * tl.program_id(2))
+    _fm_stride = tl.num_programs(0) * tl.num_programs(1) * tl.num_programs(2)
+    _fm_pair = tl.arange(0, {{ call.tile_k // 2 }})
+    _fm_wscale = {{ call.weight_global_scale }}
+    for _fm_task in tl.range(_fm_base, ({{ call.tokens }}) * {{ call.tiles }}, _fm_stride):
+        _fm_token = _fm_task // {{ call.tiles }}
+        _fm_col = (_fm_task % {{ call.tiles }}) * {{ call.tile }} + tl.arange(0, {{ call.tile }})
+        _fm_col_mask = _fm_col < {{ call.width }}
+        _fm_acc = tl.zeros(({{ call.tile }}, {{ call.tile_k // 2 }}), tl.float32)
+        for _fm_start in tl.range(0, {{ call.k }}, {{ call.tile_k }}):
+            _fm_k_even = _fm_start + _fm_pair * 2
+            _fm_valid_pair = _fm_k_even < {{ call.k }}
+            _fm_x_lo = tl.load(
+                {{ call.source_ptr }} + _fm_token * {{ call.source_row_stride }} + _fm_k_even,
+                _fm_valid_pair, other=0,
+            ).to(tl.float32)
+            _fm_x_hi = tl.load(
+                {{ call.source_ptr }} + _fm_token * {{ call.source_row_stride }} + _fm_k_even + 1,
+                _fm_valid_pair, other=0,
+            ).to(tl.float32)
+            _fm_live = _fm_col_mask[:, None] & _fm_valid_pair[None, :]
+            _fm_byte = tl.load(
+                {{ call.weight_ptr }} + _fm_col[:, None] * {{ call.k // 2 }} + (_fm_k_even // 2)[None, :],
+                _fm_live, other=0,
+            ).to(tl.int32)
+            _fm_s = tl.load(
+                ({{ call.scale_ptr }}).to(tl.pointer_type(tl.uint8)) + _fm_col[:, None] * {{ call.k // 16 }} + (_fm_k_even // 16)[None, :],
+                _fm_live, other=0,
+            ).to(tl.float8e4nv, bitcast=True).to(tl.float32)
+            _fm_w_lo = decode_e2m1(_fm_byte & 15) * _fm_s
+            _fm_w_hi = decode_e2m1((_fm_byte >> 4) & 15) * _fm_s
+            _fm_acc += _fm_x_lo[None, :] * _fm_w_lo + _fm_x_hi[None, :] * _fm_w_hi
+        tl.store(
+            {{ call.output_ptr }} + _fm_token * {{ call.output_row_stride }} + _fm_col,
+            tl.sum(_fm_acc, 1) * _fm_wscale,
+            _fm_col_mask,
+        )
+
+{% endfor %}

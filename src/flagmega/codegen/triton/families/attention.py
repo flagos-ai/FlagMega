@@ -35,7 +35,10 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
     families without changing importer, rewrite, or pass behavior.
     """
 
-    op_names = frozenset({'nn.rotary_embedding', 'nn.paged_attention', 'nn.update_paged_attention_kv_cache'})
+    op_names = frozenset({
+        'nn.rotary_embedding', 'nn.paged_attention', 'nn.scaled_dot_product_attention',
+        'nn.update_paged_attention_kv_cache',
+    })
 
     def propose(
         self,
@@ -52,6 +55,10 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
             source = context.module.node_map[node.inputs[1]].type
             if not isinstance(source, RefType):
                 return propose_ragged(node, context, "rotary_positions", tensor_of(source).shape[0])
+        if node.op == "nn.scaled_dot_product_attention":
+            if context is None:
+                return None
+            return _propose_sdpa(node, context)
         if node.op == "nn.paged_attention":
             if context is None or not direct_paged_attention_supported(node, context.module):
                 return None
@@ -59,8 +66,15 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
                 return _native_paged_attention(node, context)
             query = tensor_of(context.module.node_map[node.inputs[0]].type)
             seq, head = (node.attrs["layout"].index(axis) for axis in ("seq", "head"))
+            flash = _propose_flash_paged_attention(node, context, query, seq, head)
+            if flash is not None:
+                return flash
+            candidates = tuple(
+                impl for impl in context.implementations("ragged_paged_attention", node=node)
+                if impl.variant == "local"
+            )
             work = query.shape[seq] * query.shape[head].fixed_value
-            return propose_ragged(node, context, "ragged_paged_attention", work)
+            return propose_ragged(node, context, "ragged_paged_attention", work, implementations=candidates or None)
         if context is not None and node.op == "nn.update_paged_attention_kv_cache":
             state = context.module.node_map[node.inputs[1]].type
             if is_ragged_paged_type(state):
@@ -69,6 +83,90 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         return TritonCandidateProposal(
             (candidate,), candidate.id, selection_kind="semantic_tir"
         )
+
+
+def _propose_sdpa(node, context):
+    from flagmega.codegen.triton.candidates.core import propose_ragged
+    from flagmega.contracts.schedule_solver import ScheduleProblem
+    from flagmega.contracts.schedule_tuning import lookup_schedule_rule
+    from flagmega.ir.types.dim_expr import ceil_div
+
+    query = tensor_of(context.module.node_map[node.inputs[0]].type)
+    tokens_dim, heads_dim, head_dim_val = query.shape[0], query.shape[1], query.shape[2]
+    m_max = tokens_dim.fixed_value if tokens_dim.is_fixed else (tokens_dim.maximum or 1)
+    head_dim = head_dim_val.fixed_value
+    candidates = context.implementations("sdpa", node=node)
+    by_variant = {impl.variant: impl for impl in candidates}
+    hardware = getattr(context.target, "hardware", None)
+    if (
+        "sm120_flash" in by_variant
+        and hardware is not None
+        and hardware.supports("bf16_mma")
+        and query.dtype == DType.BFLOAT16
+        and m_max >= 16
+        and head_dim in (64, 128, 256)
+    ):
+        rule = lookup_schedule_rule(
+            hardware,
+            ScheduleProblem("attention", m=m_max, n=head_dim, k=head_dim, dtype=DType.BFLOAT16),
+            variant="sm120_flash",
+        )
+        bm = rule.candidate.tile_m if rule is not None else 32
+        bn = rule.candidate.tile_n if rule is not None else 64
+        work = ceil_div(tokens_dim, bm) * heads_dim.fixed_value
+        return propose_ragged(
+            node, context, "sdpa", work,
+            implementations=(by_variant["sm120_flash"],),
+            semantic_parameters={"flash_tile_m": bm, "flash_tile_n": bn},
+        )
+    local = tuple(impl for impl in candidates if impl.variant == "local") or candidates
+    return propose_ragged(node, context, "sdpa", tokens_dim * heads_dim.fixed_value, implementations=local)
+
+
+def _propose_flash_paged_attention(node, context, query, seq_axis, head_axis):
+    from flagmega.codegen.triton.candidates.core import propose_ragged
+    from flagmega.contracts.schedule_solver import ScheduleProblem
+    from flagmega.contracts.schedule_tuning import lookup_schedule_rule
+    from flagmega.ir.types.dim_expr import ceil_div
+
+    hardware = getattr(context.target, "hardware", None)
+    if hardware is None or not hardware.supports("bf16_mma"):
+        return None
+    if len(node.inputs) > 3 or node.attrs.get("softmax_traversal") == "reverse":
+        return None
+    candidates = {impl.variant: impl for impl in context.implementations("ragged_paged_attention", node=node)}
+    flash_impl = candidates.get("sm120_flash")
+    if flash_impl is None:
+        return None
+    state_type = context.module.node_map[node.inputs[1]].type
+    if not is_ragged_paged_type(state_type):
+        return None
+    config = paged_attention_state_config_from_type(state_type)
+    tokens_dim = query.shape[seq_axis]
+    m_max = tokens_dim.fixed_value if tokens_dim.is_fixed else (tokens_dim.maximum or 1)
+    dim_axis = node.attrs["layout"].index("dim")
+    head_dim = query.shape[dim_axis].fixed_value
+    if (
+        m_max < 16
+        or config.num_seqs.maximum != 1
+        or config.cache_dtype != DType.BFLOAT16
+        or head_dim not in (64, 128, 256)
+    ):
+        return None
+    rule = lookup_schedule_rule(
+        hardware,
+        ScheduleProblem("attention", m=m_max, n=head_dim, k=head_dim, dtype=DType.BFLOAT16),
+        variant="sm120_flash",
+    )
+    bm = rule.candidate.tile_m if rule is not None else 64
+    bn = rule.candidate.tile_n if rule is not None else 64
+    if config.block_size % bn != 0:
+        return None
+    work = ceil_div(tokens_dim, bm) * query.shape[head_axis].fixed_value
+    return propose_ragged(
+        node, context, "ragged_paged_attention", work,
+        implementations=(flash_impl,), semantic_parameters={"flash_tile_m": bm, "flash_tile_n": bn},
+    )
 
 
 def _native_paged_attention(node, context):

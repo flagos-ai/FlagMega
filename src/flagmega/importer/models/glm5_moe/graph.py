@@ -431,13 +431,18 @@ def _prepare_glm_layer_weights(kind, c, weights, layer):
         if not c.quantized:
             kv_b = weights.pop("self_attn.kv_b_proj.weight")
             span = c.qk_nope_head_dim + c.v_head_dim
-            weights["self_attn.k_b_proj"] = F.tensors.concat(
-                *(F.tensors.slice(kv_b, starts=(head * span,),
-                                   ends=(head * span + c.qk_nope_head_dim,), axes=(-2,))
-                  for head in range(c.num_attention_heads)), axis=-2,
-                name=f"layer_{layer}_k_regrouped")
-            weights["self_attn.v_b_proj"] = F.tensors.concat(
-                *(F.tensors.slice(kv_b, starts=(head * span + c.qk_nope_head_dim,),
-                                   ends=((head + 1) * span,), axes=(-2,))
-                  for head in range(c.num_attention_heads)), axis=-2,
-                name=f"layer_{layer}_v_regrouped")
+            cols = kv_b.type.shape[-1].fixed_value
+            grouped = F.tensors.reshape(
+                kv_b, (c.num_attention_heads, span, cols),
+                name=f"layer_{layer}_kv_b_grouped",
+            )
+            weights["self_attn.k_b_proj"] = F.tensors.reshape(
+                F.tensors.slice(grouped, starts=(0,), ends=(c.qk_nope_head_dim,), axes=(1,)),
+                (c.num_attention_heads * c.qk_nope_head_dim, cols),
+                name=f"layer_{layer}_k_regrouped",
+            )
+            weights["self_attn.v_b_proj"] = F.tensors.reshape(
+                F.tensors.slice(grouped, starts=(c.qk_nope_head_dim,), ends=(span,), axes=(1,)),
+                (c.num_attention_heads * c.v_head_dim, cols),
+                name=f"layer_{layer}_v_regrouped",
+            )

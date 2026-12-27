@@ -33,11 +33,17 @@ def quantize_activation(value, amax, *, store_multiplier=False):
 
 
 
-def decode_operands(packed, scale_bits):
+def decode_operands(packed, scale_bits, *, tensor_scale=None, dtype=None):
     import torch
 
+    out_dtype = torch.float32 if dtype is None else dtype
     lut = torch.tensor([0., .5, 1., 1.5, 2., 3., 4., 6.,
-                        -0., -.5, -1., -1.5, -2., -3., -4., -6.], device=packed.device)
+                        -0., -.5, -1., -1.5, -2., -3., -4., -6.],
+                       dtype=out_dtype, device=packed.device)
     codes = torch.stack((packed & 15, packed >> 4), dim=-1).long()
-    scale = scale_bits.contiguous().view(torch.float8_e4m3fn).float()
+    scale = scale_bits.contiguous().view(torch.float8_e4m3fn).to(out_dtype)
+    if tensor_scale is not None:
+        t_scale = (tensor_scale.to(out_dtype) if isinstance(tensor_scale, torch.Tensor)
+                   else torch.tensor(tensor_scale, dtype=out_dtype, device=packed.device))
+        scale = scale * t_scale
     return (lut[codes].reshape(*scale.shape, 16) * scale.unsqueeze(-1)).reshape(packed.shape[0], -1)

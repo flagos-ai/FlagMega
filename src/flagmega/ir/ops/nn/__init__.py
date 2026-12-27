@@ -7,6 +7,7 @@ from flagmega.ir.ops.nn.attention import rotary_distribution as rotary_distribut
 from flagmega.ir.ops.nn.attention.paged_attention import PagedAttention
 from flagmega.ir.ops.nn.attention.rotary_cache_table import RotaryCacheTable as RotaryCacheTable
 from flagmega.ir.ops.nn.attention.rotary_embedding import RotaryEmbedding
+from flagmega.ir.ops.nn.attention.sdpa import ScaledDotProductAttention as ScaledDotProductAttention
 from flagmega.ir.ops.nn.attention.sparse_index_select import SparseIndexSelect
 from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache import (
     UpdatePagedAttentionKVCache,
@@ -35,6 +36,9 @@ from .attention import (
 )
 from .attention import (
     rotary_embedding as rotary_embedding,
+)
+from .attention import (
+    sdpa as sdpa,
 )
 from .attention import (
     update_paged_attention_kv_cache as update_paged_attention_kv_cache,

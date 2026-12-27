@@ -529,6 +529,18 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
+    def is_scaled_dot_product_attention(
+        query: PatternInput = ...,
+        key: PatternInput = ...,
+        value: PatternInput = ...,
+        *,
+        scale: Any = ...,
+        causal: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_softmax(
         value: PatternInput = ...,
         *,

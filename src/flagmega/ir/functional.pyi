@@ -366,6 +366,17 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def scaled_dot_product_attention(
+        query: Node,
+        key: Node,
+        value: Node,
+        *,
+        scale: Any = ...,
+        causal: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def softmax(
         value: Node,
         *,
