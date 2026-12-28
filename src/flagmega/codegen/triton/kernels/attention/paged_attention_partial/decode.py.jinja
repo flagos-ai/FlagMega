@@ -94,7 +94,14 @@ def _flagmega_paged_attention_pv_mma(probability, cache, value_base, valid, prev
 {% if paged_attention_kv_lookahead | default(false) %}
 {% include "kernels/attention/paged_attention_partial/_kv_lookahead.py.jinja" %}
 {% endif %}
+{# HCU's nested non-inline device-call path currently VMFaults on gfx938.
+   Apply this workaround only to HCU; other targets retain
+   the normal reusable device-function ABI. #}
+{% if platform | default("") == "hcu" %}
+@triton.jit
+{% else %}
 @triton.jit(noinline=True)
+{% endif %}
 def {{ paged_attention_partial_symbol | default("_flagmega_paged_attention_partial") }}(
     query,
     kv_cache,
