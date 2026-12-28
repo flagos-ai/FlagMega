@@ -177,6 +177,50 @@ class _math:
     ) -> Node: ...
 
 
+class _mem:
+    @staticmethod
+    def bank_resolve(
+        bank_offsets: Node,
+        indices: Node,
+        *,
+        layer_id: Any,
+        bank_id: Any = ...,
+        num_experts: Any,
+        top_k: Any,
+        cache_enabled: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def bank_stage_async(
+        cold_bank: Node,
+        miss_plan: Node,
+        stage_buffer: Node,
+        *,
+        layer_id: Any,
+        bank_id: Any = ...,
+        mode: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def bank_wait(
+        token: Node,
+        resolved_slots: Node,
+        resident_bank: Node,
+        stage_buffer: Node,
+        *,
+        logical_shape: Any,
+        logical_dtype: Any,
+        encoding: Any = ...,
+        component: Any = ...,
+        layer_id: Any = ...,
+        bank_id: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+
+
 class _nn:
     @staticmethod
     def conv2d(
@@ -643,6 +687,7 @@ class F:
     control: type[_control]
     distributed: type[_distributed]
     math: type[_math]
+    mem: type[_mem]
     nn: type[_nn]
     shapes: type[_shapes]
     tensors: type[_tensors]

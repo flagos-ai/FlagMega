@@ -122,6 +122,28 @@ def _compiler_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--require-review", action="store_true")
     _bucket_options(parser)
+    parser.add_argument(
+        "--offload",
+        choices=("none", "auto", "host"),
+        default=None,
+        help="Expert weight offloading policy: none (keep all weights resident), auto (offload when exceeding "
+             "weight budget), or host (always plan tiered host-offloaded expert banks).",
+    )
+    parser.add_argument(
+        "--weight-budget-mib",
+        type=int,
+        help="Per-chip device weight budget in MiB for automatic/host expert offloading.",
+    )
+    parser.add_argument(
+        "--expert-profile",
+        type=Path,
+        help="Optional frequency-ranked expert profile used to select resident experts.",
+    )
+    parser.add_argument(
+        "--dynamic-expert-slots",
+        type=int,
+        help="Optional number of dynamic CLOCK/LRU resident expert cache slots per layer (0..256).",
+    )
     parser.add_argument("--require-adapter-free", action="store_true",
                         help="Require zero runtime representation adapters after packing and distribution")
     _json_option(parser)
@@ -150,6 +172,10 @@ def _options(args: argparse.Namespace, module: IRModule | None = None) -> Compil
         execution_policy=getattr(args, "execution_policy", None),
         worker_count=getattr(args, "worker_count", None),
         weight_quantization=getattr(args, "weight_quantization", None),
+        offload_policy=getattr(args, "offload", None),
+        weight_budget_mib=getattr(args, "weight_budget_mib", None),
+        expert_profile=getattr(args, "expert_profile", None),
+        dynamic_expert_slots=getattr(args, "dynamic_expert_slots", None),
     )
 
 

@@ -312,6 +312,53 @@ class _math:
     ) -> CallPattern: ...
 
 
+class _mem:
+    @staticmethod
+    def is_bank_resolve(
+        bank_offsets: PatternInput = ...,
+        indices: PatternInput = ...,
+        *,
+        layer_id: Any = ...,
+        bank_id: Any = ...,
+        num_experts: Any = ...,
+        top_k: Any = ...,
+        cache_enabled: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
+    def is_bank_stage_async(
+        cold_bank: PatternInput = ...,
+        miss_plan: PatternInput = ...,
+        stage_buffer: PatternInput = ...,
+        *,
+        layer_id: Any = ...,
+        bank_id: Any = ...,
+        mode: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
+    def is_bank_wait(
+        token: PatternInput = ...,
+        resolved_slots: PatternInput = ...,
+        resident_bank: PatternInput = ...,
+        stage_buffer: PatternInput = ...,
+        *,
+        logical_shape: Any = ...,
+        logical_dtype: Any = ...,
+        encoding: Any = ...,
+        component: Any = ...,
+        layer_id: Any = ...,
+        bank_id: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+
+
 class _nn:
     @staticmethod
     def is_conv2d(
@@ -892,6 +939,7 @@ class F:
     control: type[_control]
     distributed: type[_distributed]
     math: type[_math]
+    mem: type[_mem]
     nn: type[_nn]
     shapes: type[_shapes]
     tensors: type[_tensors]

@@ -50,7 +50,7 @@ _SCHEDULE_PLATFORM_LITERALS = frozenset({
     "sm89", "sm90", "sm120", "gfx1100", "gfx1151", "gfx1201", "c220", "bi_v150", "mr100", "gcu400",
 })
 
-_CORE_DIALECTS = {"builtin", "control", "shapes", "tensors", "math", "nn", "distributed", "tir"}
+_CORE_DIALECTS = {"builtin", "control", "shapes", "tensors", "math", "mem", "nn", "distributed", "tir"}
 _HARDWARE = re.compile(r"(?<![a-z0-9])(?:sm89|sm90|sm120|gfx1100|gfx1201|c220|ascend|iluvatar|corex)(?![a-z0-9])", re.I)
 _STRING_COMPOSITION = re.compile(r"""\\[0-7xuUN]|["']\s*[rRuU]?["']""")
 _OTHER_HAL = re.compile(r"(?<![a-z0-9])(?:ascend|amd|gfx[0-9]*)(?![a-z0-9])", re.I)

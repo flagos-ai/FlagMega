@@ -32,6 +32,7 @@ from flagmega.passes import (
 )
 from flagmega.passes.core.bucket_readonly import share_bucket_readonly
 from flagmega.passes.core.macro_graph import PENDING
+from flagmega.passes.core.plan_offload import OffloadOptions
 from flagmega.passes.core.shape_bucket import (
     bind_shape_buckets,
     refine_shape_bucket,
@@ -103,6 +104,23 @@ class Compiler:
     def target(self):
         return self._base_target
 
+    def _offload_options(self) -> OffloadOptions | None:
+        if all(
+            value is None for value in (
+                self.options.offload_policy,
+                self.options.weight_budget_mib,
+                self.options.expert_profile,
+                self.options.dynamic_expert_slots,
+            )
+        ):
+            return None
+        return OffloadOptions(
+            policy=self.options.offload_policy or "auto",
+            weight_budget_mib=self.options.weight_budget_mib,
+            expert_profile=self.options.expert_profile,
+            dynamic_expert_slots=self.options.dynamic_expert_slots,
+        )
+
     def _verify_bufferize_level(self, module: IRModule) -> None:
         level = self.options.bufferize_opt_level
         plan = module.metadata.get("buffer_plan")
@@ -142,6 +160,9 @@ class Compiler:
                 lambda value: stage.run(
                     value, session.target, require_adapter_free=self.options.require_adapter_free,
                     codegen_backend=session.codegen_backend,
+                    transform_options=(
+                        {"offload_options": self._offload_options()} if stage.name == "plan-layout" else None
+                    ),
                     pause=pause and (value.stage != stage.output_stage
                                      or value.metadata.get(PENDING) == "vectorization"),
                 )))
@@ -374,6 +395,7 @@ class Compiler:
             module, "IRImport", category=DumpFlags.IMPORT_OPS,
         )
         stage_options = {
+            "plan-layout": {"offload_options": self._offload_options()},
             "distribute": {"locked_constant_chip_sbps": locked_constant_chip_sbps},
             "fuse-regions": {"preserve_sharded_views": preserve_sharded_views},
             "bufferize": {"pinned_readonly_plan": pinned_readonly_plan},

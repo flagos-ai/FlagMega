@@ -12,6 +12,7 @@ from flagmega.passes.core.constants import (
     thaw_constant_islands,
 )
 from flagmega.passes.core.g3_adapter_inventory import check_g3_adapters
+from flagmega.passes.core.plan_offload import plan_offload
 from flagmega.passes.core.shape_bucket import bind_shape_buckets
 from flagmega.passes.core.target_independent import decompose_complex_ops
 from flagmega.passes.distributed.pass_driver import AutoDistributedPass
@@ -62,10 +63,11 @@ def apply_vectorization(module, target):
     return AutoVectorizePass.run(module, target)
 
 
-def plan_layout(module, target, hooks, *, pause=False):
+def plan_layout(module, target, hooks, *, pause=False, offload_options=None):
     pending = module.metadata.get(PENDING)
     packing = hooks.require("packing_policy")
     if pending is None:
+        module = plan_offload(module, target, offload_options)
         module = propose_vectorization(module, target, hooks)
         if pause and any(point.kind == "vectorization" for point in module.selection_points):
             return mark_pending(module, "vectorization")

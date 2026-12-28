@@ -65,6 +65,10 @@ class CompileOptions:
     execution_policy: str | None = None
     worker_count: int | None = None
     weight_quantization: str | None = None
+    offload_policy: str | None = None
+    weight_budget_mib: int | None = None
+    expert_profile: Path | None = None
+    dynamic_expert_slots: int | None = None
 
     def __post_init__(self) -> None:
         if self.topology is not None and (not isinstance(self.topology, str) or not self.topology.strip()):
@@ -92,6 +96,16 @@ class CompileOptions:
             type(self.worker_count) is not int or self.worker_count <= 0
         ):
             raise ValueError("worker_count must be a positive integer.")
+        if self.offload_policy not in (None, "none", "auto", "host"):
+            raise ValueError("offload_policy must be 'none', 'auto', or 'host'.")
+        if self.weight_budget_mib is not None and (
+            type(self.weight_budget_mib) is not int or self.weight_budget_mib <= 0
+        ):
+            raise ValueError("weight_budget_mib must be a positive integer.")
+        if self.dynamic_expert_slots is not None and (
+            type(self.dynamic_expert_slots) is not int or not 0 <= self.dynamic_expert_slots <= 256
+        ):
+            raise ValueError("dynamic_expert_slots must be an integer in [0, 256].")
 
     @property
     def effective_dump_flags(self) -> DumpFlags:

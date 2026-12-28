@@ -23,6 +23,7 @@ def ensure_registered() -> None:
     from flagmega.ir.ops import control as _control
     from flagmega.ir.ops import distributed as _distributed
     from flagmega.ir.ops import math as _math
+    from flagmega.ir.ops import mem as _mem
     from flagmega.ir.ops import nn as _nn
     from flagmega.ir.ops import shapes as _shapes
     from flagmega.ir.ops import tensors as _tensors
@@ -30,7 +31,7 @@ def ensure_registered() -> None:
 
     # Keep explicit references so static analyzers see these as intentional
     # side-effect imports rather than removable discovery machinery.
-    assert (_builtin and _control and _distributed and _math and _nn and _shapes
+    assert (_builtin and _control and _distributed and _math and _mem and _nn and _shapes
             and _tensors and _tir)
 
 
