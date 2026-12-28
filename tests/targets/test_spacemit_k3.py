@@ -8,13 +8,15 @@ import pytest
 
 from flagmega import ir
 from flagmega.artifacts.host_staging import pack_host_staging, verify_host_staging
-from flagmega.artifacts.rdata import RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3, pack_rdata, verify_rdata
+from flagmega.artifacts.readonly import RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3, pack_rdata, verify_rdata
 from flagmega.cli import main
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.io.checkpoint_storage import DictStorage, RawTensorMeta
-from flagmega.optimize import jobs, profile, task
+from flagmega.optimize import workers as jobs
+from flagmega.optimize.telemetry import profile
+from flagmega.optimize.model import task
 from flagmega.targets import SpacemitK3Target, get_target
-from tests.optimize.conftest import task_document
+from flagmega.optimize.core.tests.helpers import task_document
 
 
 def _memory_storage(tensors: dict[str, object], *, cache_id: str | None = None) -> DictStorage:
@@ -174,10 +176,13 @@ def test_k3_gguf_host_staging_packs_self_contained_tables(tmp_path):
 
 
 def test_spacemit_vendor_and_remote_capture(tmp_path, monkeypatch):
+    from flagmega.optimize.core.errors import StateError
+    from flagmega.optimize.telemetry.profile import collector as profile_collector
+
     manifest = task_document(device={"vendor": "spacemit", "model": "SpacemiT K3"})
     assert task.validate_task(manifest) == manifest
-    monkeypatch.setattr(jobs, "task_device", lambda root: manifest["device"])
-    with pytest.raises(profile.StateError, match="remote board harness"):
+    monkeypatch.setattr(profile_collector, "task_device_from_snapshot", lambda root: manifest["device"])
+    with pytest.raises(StateError, match="remote board harness"):
         profile.capture_device(None, work_dir=tmp_path)
 
 

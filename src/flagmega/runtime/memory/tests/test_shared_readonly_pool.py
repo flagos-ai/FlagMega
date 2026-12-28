@@ -8,10 +8,10 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.artifacts import pack_rdata, verify_rdata
-from flagmega.artifacts.sources.readonly_layout import relocate_readonly
+from flagmega.artifacts.readonly import relocate_readonly
 from flagmega.errors import ArtifactError
 from flagmega.runtime.memory.readonly.shared import SharedReadonlyPool
-from tests.artifacts.test_source_backed_rdata import _fixture
+from flagmega.artifacts.readonly.tests.test_source_backed_rdata import _fixture
 
 
 def assets(tmp_path, module, checkpoint):

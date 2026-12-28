@@ -13,7 +13,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments[:1] == ["lint"]:
         from argparse import ArgumentParser
 
-        from flagmega.lint import command
+        from flagmega.lint.cli import command
 
         parser = ArgumentParser(prog="flagmega lint", description=command.HELP)
         command.add_options(parser)

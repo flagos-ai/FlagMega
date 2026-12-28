@@ -26,10 +26,10 @@ from flagmega.abi.diagnostics.diagnostic_resources import (
     _read,
     _sha,
 )
-from flagmega.artifacts.manifest import resolve_artifact_path
-from flagmega.artifacts.program_sources import program_source_records
+from flagmega.abi.programs.contracts import program_source_records
 from flagmega.errors import ArtifactError
 from flagmega.errors import RuntimeContractError as RuntimeContractError
+from flagmega.io.artifact_paths import resolve_artifact_path
 from flagmega.runtime.hal import builtin_device_hal
 
 _SCHEMA = "flagmega.diagnostic-resource-contract/v1"

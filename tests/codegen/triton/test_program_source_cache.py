@@ -12,7 +12,7 @@ from jinja2 import ChoiceLoader, DictLoader
 import pytest
 from tests.codegen.triton.test_kernel_programs import graph
 from flagmega.artifacts import load_artifact, write_artifact
-from flagmega.artifacts import module as artifact_module
+from flagmega.artifacts.package import refresh as artifact_module
 from flagmega.compiler import Compiler
 from flagmega.codegen.triton import backend as triton_backend
 from flagmega.codegen.triton.templates import TritonTemplateRegistry

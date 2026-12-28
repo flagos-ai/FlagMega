@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import pytest
-from flagmega.artifacts.serve_package import SERVE_ARTIFACT_SCHEMA, verify_serve_artifact
+from flagmega.artifacts.serve import SERVE_ARTIFACT_SCHEMA, verify_serve_artifact
 from flagmega.errors import ArtifactError
 from flagmega.serving.registry.publish import publish_artifact_to_hub
 from flagmega.serving.registry.tests.test_serve_export_and_publish import _add_host_embedding
@@ -109,7 +109,7 @@ def test_publish_checks_top_level_and_bucket_quantization():
 
 @pytest.mark.parametrize("space, view", [("unknown", [0, 1]), ("workspace", [-1, 1]), ("workspace", [0, 0])])
 def test_invalid_zeroed_views(space, view):
-    from flagmega.artifacts.serve_package import ServeBufferPlanProxy
+    from flagmega.artifacts.serve import ServeBufferPlanProxy
 
     plan = {
         "memory_space_map": {"workspace": {"kind": "global", "allocation_scope": "function"}},
@@ -119,7 +119,7 @@ def test_invalid_zeroed_views(space, view):
         ServeBufferPlanProxy(plan, expert_bank_data=None)
 
 def test_verify_and_publish_cpp_multi_program_serve_bundle(cpp_serve_bundle):
-    from flagmega.artifacts.reader import VerifiedCppProgramBundle
+    from flagmega.artifacts.core.types import VerifiedCppProgramBundle
 
     root, manifest = cpp_serve_bundle
     p4096 = manifest["programs"][1]
@@ -219,8 +219,8 @@ def test_export_serve_extends_json_bundle_with_compiled_metadata(tmp_path, cpp_s
     from copy import deepcopy
 
     from flagmega import cli
-    from flagmega.artifacts.rdata import RDATA_INDEX_SCHEMA_V2
-    from flagmega.artifacts.serve_package import ServeIRModuleProxy
+    from flagmega.abi.package.readonly_contract import RDATA_INDEX_SCHEMA_V2
+    from flagmega.artifacts.serve import ServeIRModuleProxy
     from flagmega.serving.registry import serve_export
 
     root, manifest = cpp_serve_bundle
@@ -261,7 +261,7 @@ def test_export_serve_extends_json_bundle_with_compiled_metadata(tmp_path, cpp_s
     # Provide the canonical IR and buffer plan without compiling a HIP library on the test host.
     monkeypatch.setattr(serve_export, "_read_artifact", read)
     monkeypatch.setattr(serve_export, "_resolve_bucket_facts", lambda *args, **kwargs: {})
-    monkeypatch.setattr("flagmega.artifacts.serving.serve_program.verify_buffer_plan", lambda _: module.serve_buffer_plan)
+    monkeypatch.setattr("flagmega.artifacts.serve.program.verify_buffer_plan", lambda _: module.serve_buffer_plan)
     output = tmp_path / "extended"
     args = ["artifact", "export-serve", str(root), "--prefill-artifact", str(source),
             "--output", str(output), "--json"]
@@ -285,7 +285,7 @@ def test_cli_artifact_verify_accepts_triton_serve_artifact(tmp_path):
     assert flagmega_cli.main(["artifact", "verify", str(art), "--json"]) == 0
 
 def test_serve_export_rejects_overlapping_paths_and_preserves_existing_dst_on_failure(tmp_path):
-    from flagmega.artifacts.serve_package import extend_cpp_serve_bundle, write_serve_artifact
+    from flagmega.artifacts.serve import extend_cpp_serve_bundle, write_serve_artifact
 
     src = tmp_path / "src-art"
     src.mkdir()

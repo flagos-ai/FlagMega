@@ -17,11 +17,11 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from flagmega.artifacts.manifest import resolve_artifact_path
-from flagmega.artifacts.program_sources import program_source_records
-from flagmega.artifacts.reader import _read_artifact as load_artifact
+from flagmega.abi.programs.contracts import program_source_records
+from flagmega.artifacts.package.reader import _read_artifact as load_artifact
 from flagmega.contracts.runtime import load_runtime_host
 from flagmega.errors import ArtifactError
+from flagmega.io.artifact_paths import resolve_artifact_path
 from flagmega.runtime.core.registry import package_registry as package_registry
 from flagmega.runtime.core.registry import resolve_package_loader
 from flagmega.runtime.programs.extension import validate_extension_adapters

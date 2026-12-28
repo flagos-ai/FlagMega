@@ -70,8 +70,8 @@ def test_hybrid_q6k_q8_projection_formats_and_lowering():
 def test_q8_0_host_cache_and_runtime(tmp_path, monkeypatch):
     import hashlib
 
-    from flagmega.artifacts.host_q8_0 import snapshot_q8_0_table
-    from flagmega.artifacts.host_staging import HOST_STAGING_SCHEMA, _validate_descriptor
+    from flagmega.artifacts.host_staging.q8_0 import snapshot_q8_0_table
+    from flagmega.artifacts.host_staging.validation import HOST_STAGING_SCHEMA, _validate_descriptor
     from flagmega.errors import ArtifactError
     from flagmega.runtime.host_staged.decode_entry import ArtifactHostLookupTable, ArtifactHostTokenEmbedding
 

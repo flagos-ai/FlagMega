@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 from types import SimpleNamespace
-from tests.artifacts.test_multi_bucket_artifact_v3 import compiled_buckets, multi_bucket_artifact  # noqa: F401
+from flagmega.artifacts.package.tests.test_multi_bucket_artifact_v3 import compiled_buckets, multi_bucket_artifact  # noqa: F401
 
 
 def test_tail_borrow_controller_workspace_borrow_and_coalesced_runs():

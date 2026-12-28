@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from flagmega._version import __version__
+from flagmega.cli_schema import CLI_SCHEMA as CLI_SCHEMA
 from flagmega.serving.lifecycle.manager import (
     ModelManager,
     ModelNotFoundError,
@@ -25,8 +26,6 @@ from flagmega.serving.transport.routes_ollama import OllamaRoutes
 from flagmega.serving.transport.routes_openai import OpenAIRoutes
 from flagmega.serving.transport.server_cli import add_serve_subparser as add_serve_subparser
 from flagmega.serving.transport.server_cli import run_serve_command as run_serve_command
-
-CLI_SCHEMA = "flagmega.cli/v1"
 
 DEFAULT_HOST = "127.0.0.1"
 

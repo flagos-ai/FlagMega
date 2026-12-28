@@ -14,7 +14,7 @@ from flagmega import cli, ir
 from flagmega.evaluator.backends.torch_backend import CheckpointWeightResolver, TorchEvaluator
 from flagmega.importer.core.checkpoint import DirectoryCheckpoint, checkpoint_from_path
 from flagmega.evaluator.providers.tensor_helpers import dequantize_e2m1
-from flagmega.optimize.generalization_gate import scan_source_hygiene
+from flagmega.lint.rules.arch.generalization import scan_source_hygiene
 
 
 def test_nvfp4_safetensors_dtype(tmp_path):

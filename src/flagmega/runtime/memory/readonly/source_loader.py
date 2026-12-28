@@ -7,7 +7,7 @@ from __future__ import annotations
 from math import prod
 from pathlib import Path
 
-from flagmega.artifacts.source_layout import component_layouts, source_file
+from flagmega.artifacts.readonly import component_layouts, source_file
 from flagmega.errors import ArtifactError
 
 SOURCE_COPY_CHUNK_BYTES = 8 * 1024 * 1024

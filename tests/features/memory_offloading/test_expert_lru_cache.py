@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from flagmega.artifacts.source_layout import nvfp4_bank_tables
+from flagmega.artifacts.expert_bank import nvfp4_bank_tables
 from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout
 from flagmega.errors import ArtifactError
 from flagmega.runtime.offload.expert_cache import CACHE_HEADER, HAND, MAX_SLOTS, cache_tables, extend_resident_experts

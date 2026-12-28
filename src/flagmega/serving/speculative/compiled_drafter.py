@@ -12,15 +12,10 @@ from typing import Any
 
 import torch
 
+from flagmega.artifacts.speculative import is_compiled_dflash2_artifact as is_compiled_dflash2_artifact
 from flagmega.errors import RuntimeContractError
 from flagmega.runtime.hal import device_hal_for_device
 from flagmega.serving.speculative.vocab_map import VocabShortlist, candidate_selector_walk_torch
-
-
-def is_compiled_dflash2_artifact(path: str | Path) -> bool:
-    """Return True when ``path`` contains compiled ``commit`` and ``draft`` artifacts."""
-    root = Path(path)
-    return (root / "commit" / "artifact.json").is_file() and (root / "draft" / "artifact.json").is_file()
 
 
 @dataclass(frozen=True)

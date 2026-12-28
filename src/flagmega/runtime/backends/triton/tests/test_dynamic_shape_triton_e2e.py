@@ -199,7 +199,7 @@ def test_verify_dynamic_triton_source_rejects_staticization(dynamic_artifact, ta
     import json
     import re
 
-    from flagmega.artifacts.triton_source import _verify_source
+    from flagmega.artifacts.package.triton_source import _verify_source
     from flagmega.errors import ArtifactError
 
     artifact, _, _ = dynamic_artifact

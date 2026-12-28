@@ -53,7 +53,7 @@ performance claim. Record what you verified, including any checks that were skip
     never import upward layers, and retired re-export forwarding shells must not be
     reintroduced.
 13. **Colocate unit tests with enrolled modules.** For subsystems enrolled in colocated tests
-    (`SUBSYSTEM_CONTRACTS` in `src/flagmega/lint/slices.py`, starting with `runtime/`), place
+    (`SUBSYSTEM_CONTRACTS` in `src/flagmega/lint/rules/arch/slices.py`, including `runtime/`, `serving/`, `lint/`, `optimize/`, `analyze/`, and `artifacts/`), place
     unit tests directly under `<module>/tests/` (and per-vendor HAL tests under
     `hal/<vendor>/tests/`) instead of recreating flat top-level `tests/<subsystem>/` trees.
 
@@ -131,7 +131,7 @@ unsupported selection, 30 review required, 40 codegen, 50 artifact, 60 runtime, 
 **For a code change:**
 
 - A regression test exists and fails before the change.
-- `flagmega lint --json` (all 31 rules across `arch`, `taxonomy`, `static`, `style`, `budget`, `ratchet`),
+- `flagmega lint --json` (all 32 rules across `arch`, `taxonomy`, `static`, `style`, `budget`, `ratchet`),
   `ruff check src/flagmega`, `python scripts/generate_op_stubs.py --check`, and
   `python scripts/check_docs_links.py` pass with zero findings.
 - The CPU suite passes before final handoff or PR submission (during intermediate optimization

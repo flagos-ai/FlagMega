@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from flagmega.optimize.errors import StateError
+from flagmega.optimize.core.errors import StateError
 from flagmega.runtime.profiling.graph_trace import normalize_trace
 
 

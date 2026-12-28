@@ -14,8 +14,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from flagmega.artifacts.rdata import _aliases_rdata_owner
-from flagmega.artifacts.readonly_layout import relocate_readonly
+from flagmega.artifacts.readonly import relocate_readonly
+from flagmega.ir.schemas.pinned_readonly import is_readonly_view as _aliases_rdata_owner
 from flagmega.evaluator.backends.numpy_backend import iter_numpy_materialized_constant_assets
 from flagmega.importer import GGUFCheckpoint
 from flagmega.importer.models.qwen3_5.dense import Qwen35DenseImporter

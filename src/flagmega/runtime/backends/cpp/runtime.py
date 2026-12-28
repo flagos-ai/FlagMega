@@ -8,8 +8,8 @@ import ctypes as ctypes
 from collections.abc import Mapping
 from pathlib import Path
 
-from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.errors import ArtifactError, RuntimeContractError
+from flagmega.io.artifact_paths import resolve_artifact_path
 from flagmega.runtime.backends.cpp.cpp_launch import _cpp_program_stream as _cpp_program_stream
 from flagmega.runtime.backends.cpp.cpp_launch import _device_pointer as _device_pointer
 from flagmega.runtime.backends.cpp.cpp_launch import device_guard as device_guard

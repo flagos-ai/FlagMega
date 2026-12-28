@@ -11,8 +11,8 @@ import struct
 import zlib
 from pathlib import Path
 
-from flagmega.artifacts.rdata import read_rdata_index
-from flagmega.artifacts.source_layout import SOURCE_LAYOUT_DIGEST
+from flagmega.abi.package.readonly_contract import SOURCE_LAYOUT_DIGEST
+from flagmega.artifacts.readonly import read_rdata_index
 from flagmega.errors import ImporterError
 from flagmega.io.checkpoint_storage import GgufStorage
 from flagmega.io.file_integrity import hash_file

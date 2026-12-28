@@ -78,14 +78,14 @@ def read_rdata(artifact, manifest, view, module=None):
     image) is fused from the artifact's source snapshots, verified first, as
     FlagMega's other runtimes load it (runtime/source_rdata.load_source_rdata).
     """
-    from flagmega.artifacts.rdata import read_rdata_index
+    from flagmega.artifacts.readonly import read_rdata_index
     assets = Path(artifact) / "assets"
     if read_rdata_index(assets).get("digest_kind") != SOURCE_LAYOUT:
         with open(Path(artifact) / manifest["rdata"]["image"], "rb") as image:
             image.readinto(memoryview(view.numpy()))
         return
-    from flagmega.artifacts.rdata import verify_rdata
-    from flagmega.artifacts.reader import load_artifact
+    from flagmega.artifacts.package.reader import load_artifact
+    from flagmega.artifacts.readonly import verify_rdata
     from flagmega.runtime.memory.readonly.source_loader import load_source_rdata
     if module is None:
         _, module = load_artifact(artifact, verify_rdata_payload=False)
@@ -178,7 +178,7 @@ class HexagonPart:
         if digest[0] is not None and digest == owner_digest:
             shared_states._prefix_rdata.add(digest)
         elif digest[0] is None or digest not in shared_states._prefix_rdata:
-            from flagmega.artifacts.rdata import read_rdata_index
+            from flagmega.artifacts.readonly import read_rdata_index
             index = read_rdata_index(artifact / "assets")
             if index.get("digest_kind") == SOURCE_LAYOUT:
                 import torch
@@ -263,7 +263,7 @@ class HexagonPart:
         allocated for this part's rdata pool (a caller mapping every part's
         rdata before any state, so large states cannot split the address
         regions the rdata mappings need)."""
-        from flagmega.artifacts.reader import load_artifact
+        from flagmega.artifacts.package.reader import load_artifact
         from flagmega.runtime.hal.hexagon.hal import HexagonDeviceHal
 
         artifact = Path(artifact)

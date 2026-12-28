@@ -66,7 +66,15 @@ flagmega = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "src/flagmega/runtime", "src/flagmega/serving"]
+testpaths = [
+    "tests",
+    "src/flagmega/runtime",
+    "src/flagmega/serving",
+    "src/flagmega/lint",
+    "src/flagmega/optimize",
+    "src/flagmega/analyze",
+    "src/flagmega/artifacts",
+]
 markers = [
     "gpu: needs a physical GPU to run",
     "gpu_exclusive: needs a GPU without another active CUDA context",
@@ -108,7 +116,7 @@ max-complexity = 18
 "src/flagmega/codegen/cpp/expressions.py" = ["N802"]
 # Public CLI/optimize status exceptions preserve documented public API names (e.g. ReviewRequired).
 "src/flagmega/errors.py" = ["N818"]
-"src/flagmega/optimize/errors.py" = ["N818"]
+"src/flagmega/optimize/core/errors.py" = ["N818"]
 # Strict style gate applies to src/flagmega; tests/examples keep baseline correctness rules only.
 "tests/**/*.py" = ["E501", "I", "UP", "SIM", "N", "C90", "B905", "E731", "E741"]
 "src/**/tests/**/*.py" = ["E501", "I", "UP", "SIM", "N", "C90", "B905", "E731", "E741"]

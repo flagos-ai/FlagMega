@@ -21,7 +21,7 @@ def test_cli_clean(monkeypatch, capsys):
     assert report["command"] == "lint"
     assert report["ok"] is True
     assert report["findings"] == []
-    assert len(report["rules"]) == 31
+    assert len(report["rules"]) == 32
 
     assert main(["lint", "--pack", "taxonomy", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
@@ -113,7 +113,7 @@ def test_architecture_imports_and_declarations(tmp_path, path, source, rule, mes
 
 
 def test_style_checks_unchanged_files_outside_former_strict_directories(tmp_path):
-    from flagmega.lint import style
+    from flagmega.lint.rules.style import ruff as style
 
     path = Path("src/flagmega/runtime/probe.py")
     (tmp_path / path).parent.mkdir(parents=True)
@@ -256,6 +256,66 @@ def test_taxonomy_partial_references_are_scoped_to_the_template_root(tmp_path):
         ("tests/serving/test_flat_regression.py",
          "def test_x():\n    pass\n",
          "not flat tests/serving/"),
+        ("src/flagmega/lint/core/probe.py",
+         "from flagmega.lint.rules.arch.layers import LAYER_DAG\n",
+         "forbidden subpackage"),
+        ("src/flagmega/lint/rules/arch/probe.py",
+         "from flagmega.lint.rules.taxonomy.naming import PLATFORM_VOCAB\n",
+         "feature slice"),
+        ("src/flagmega/lint/cli/probe.py",
+         "from flagmega.lint.rules.budgets.limits import FILE_SIZE\n",
+         "forbidden subpackage"),
+        ("src/flagmega/lint/architecture.py",
+         "VALUE = 1\n",
+         "Retired compatibility forwarding barrel"),
+        ("tests/lint/test_flat_regression.py",
+         "def test_x():\n    pass\n",
+         "not flat tests/lint/"),
+        ("src/flagmega/optimize/core/probe.py",
+         "from flagmega.optimize.state.machine import load_state\n",
+         "forbidden subpackage"),
+        ("src/flagmega/optimize/publishing/probe.py",
+         "from flagmega.optimize.workflow.brief import next_action\n",
+         "feature slice"),
+        ("src/flagmega/optimize/core/lease.py",
+         'CMD = "nvidia-smi"\n',
+         "nvidia-smi"),
+        ("src/flagmega/optimize/resources.py",
+         "VALUE = 1\n",
+         "Retired compatibility forwarding barrel"),
+        ("tests/optimize/test_flat_regression.py",
+         "def test_x():\n    pass\n",
+         "not flat tests/optimize/"),
+        ("src/flagmega/analyze/core/probe.py",
+         "from flagmega.analyze.cubin.collector import collect_cubin_facts\n",
+         "feature slice"),
+        ("src/flagmega/analyze/artifact/probe.py",
+         "from flagmega.analyze.ttgir.parser import supports_ttgir\n",
+         "feature slice"),
+        ("src/flagmega/analyze/core/probe.py",
+         'METRIC = "pdl_wait_count"\n',
+         "pdl_wait"),
+        ("src/flagmega/analyze/facts.py",
+         "VALUE = 1\n",
+         "Retired compatibility forwarding barrel"),
+        ("tests/analyze/test_flat_regression.py",
+         "def test_x():\n    pass\n",
+         "not flat tests/analyze/"),
+        ("src/flagmega/artifacts/core/probe.py",
+         "from flagmega.artifacts.serve.manifest import SERVE_ARTIFACT_SCHEMA\n",
+         "feature slice"),
+        ("src/flagmega/artifacts/readonly/probe.py",
+         "from flagmega.artifacts.package.writer import write_artifact\n",
+         "forbidden subpackage"),
+        ("src/flagmega/artifacts/core/probe.py",
+         'ASSET = "dflash2"\n',
+         "dflash2"),
+        ("src/flagmega/artifacts/manifest.py",
+         "VALUE = 1\n",
+         "Retired compatibility forwarding barrel"),
+        ("tests/artifacts/test_flat_regression.py",
+         "def test_x():\n    pass\n",
+         "not flat tests/artifacts/"),
     ],
 )
 def test_module_slice_boundaries_reject_regressions(tmp_path, rel_path, source, expected_fragment):

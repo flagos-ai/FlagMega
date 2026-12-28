@@ -58,7 +58,7 @@ class ProjectionArtifact:
         import torch
 
         from flagmega import ir
-        from flagmega.artifacts.rdata import read_rdata_index
+        from flagmega.artifacts.readonly import read_rdata_index
         from flagmega.runtime.memory.readonly.source_loader import load_source_rdata
 
         assets = self.path / "assets"

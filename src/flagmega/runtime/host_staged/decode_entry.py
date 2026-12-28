@@ -13,8 +13,8 @@ from flagmega.artifacts.host_staging import (
     verify_host_staging_abi,
     verify_host_staging_payload,
 )
-from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.errors import ArtifactError, IRSchemaError, RuntimeContractError
+from flagmega.io.artifact_paths import resolve_artifact_path
 from flagmega.ir import logical_type
 from flagmega.ir.formats.host_fp8 import dequantize_q8_0_rows as dequantize_q8_0_rows
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type

@@ -17,7 +17,7 @@ from flagmega.passes.core.shape_bucket import refine_shape_bucket
 from flagmega.passes.distributed.pass_driver import AutoDistributedPass, extract_constant_chip_sbps
 from flagmega.passes.tir.bufferize.plan_builder import BufferizationOptions
 from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
-from tests.artifacts.test_multi_bucket_artifact_v3 import imported_model
+from flagmega.artifacts.package.tests.test_multi_bucket_artifact_v3 import imported_model
 
 
 def test_single_chip_bucket_views_share_pinned_readonly_bytes():

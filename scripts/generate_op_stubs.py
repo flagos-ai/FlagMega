@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from flagmega.lint.op_stubs import expected_stubs
+from flagmega.lint.rules.static.op_stubs import expected_stubs
 
 ROOT = Path(__file__).resolve().parents[1]
 

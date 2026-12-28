@@ -74,7 +74,7 @@ CLI 侧实现位于包内（`src/flagmega/optimize/`），与编译器其他部�
 
 长周期运行容易跑偏：编排者可能会忘掉步骤，或者轮询任务状态而不是阻塞等待。仓库中提交的
 Claude Code hooks（`.claude/settings.json`，由仅依赖标准库的
-`src/flagmega/optimize/hook.py` 实现）会在优化任务处于活跃状态时持续纠偏：
+`src/flagmega/optimize/harness/hook.py` 实现）会在优化任务处于活跃状态时持续纠偏：
 
 | Hook | 作用 |
 | --- | --- |

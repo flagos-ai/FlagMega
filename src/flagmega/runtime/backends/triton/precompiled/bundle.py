@@ -12,8 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.errors import ArtifactError
+from flagmega.io.artifact_paths import resolve_artifact_path
 from flagmega.runtime.backends.triton.precompiled.identity import (
     _STATE,
     CUBIN_MANIFEST_NAME,

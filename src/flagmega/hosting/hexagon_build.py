@@ -300,7 +300,7 @@ def render(spec: ModelSpec, checkpoint, out: Path, *, target: str, context: int,
 
 def load_program_ir_module(program_dir: Path):
     """Load and verify the compiled bufferized IR module of a Hexagon part artifact (without requiring rdata.bin)."""
-    from flagmega.artifacts.manifest import resolve_artifact_path
+    from flagmega.io.artifact_paths import resolve_artifact_path
     from flagmega.io.file_integrity import hash_file
     from flagmega.ir import load_module
 

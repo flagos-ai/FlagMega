@@ -11,7 +11,7 @@ import pytest
 from flagmega import ir
 from flagmega.codegen.triton.programs.kernel_programs import target_kernel_programs
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.optimize.generalization_gate import scan_source_hygiene
+from flagmega.lint.rules.arch.generalization import scan_source_hygiene
 from flagmega.runtime.backends.triton.prepared import ResourceContract
 from flagmega.runtime.hal.nvidia.launch import compilation_options
 from flagmega.targets.nvidia.capability import Sm89Capability, Sm90Capability

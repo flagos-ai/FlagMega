@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from flagmega.optimize.artifacts import verify_published
+from flagmega.optimize.publishing.artifacts import verify_published
 
 
 EXAMPLE = (

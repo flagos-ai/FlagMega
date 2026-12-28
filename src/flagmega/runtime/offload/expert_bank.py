@@ -114,7 +114,7 @@ def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False,
     """Materialize the verified roots and transfer their mapping owner on success."""
     import torch
 
-    from flagmega.artifacts.source_layout import read_expert_bank_assets
+    from flagmega.artifacts.expert_bank import read_expert_bank_assets
 
     paths, tables = read_expert_bank_assets(artifact, descriptor, bank)
     values = {}

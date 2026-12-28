@@ -88,7 +88,7 @@ def test_compile_references_quantized_ranges_without_materializing(checkpoint, t
     assert copied == 9
     assert Sm120Capability.from_data(Sm120Capability().to_data()) == Sm120Capability()
     # The reference is checked at load: a changed or moved GGUF is refused, never read.
-    from flagmega.artifacts.rdata import verify_rdata
+    from flagmega.artifacts.readonly import verify_rdata
     verify_rdata(assets, module=module)
     ckpt_path = checkpoint.path
     data = bytearray(ckpt_path.read_bytes())

@@ -9,7 +9,8 @@ import sys
 
 import pytest
 
-from flagmega.lint import NO_DIRECT_DRIVER_IN_MEMORY, evaluate_lint_gate
+from flagmega.lint import evaluate_lint_gate
+from flagmega.lint.rules.arch.isolation import NO_DIRECT_DRIVER_IN_MEMORY
 from flagmega.runtime.hal import (
     AmdDeviceHal,
     BaseHostHal,

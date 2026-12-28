@@ -207,7 +207,7 @@ def test_k3_standard_rdata_v4_mmap(tmp_path):
     import numpy as np
 
     from flagmega import ir
-    from flagmega.artifacts.rdata import RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3, pack_rdata, verify_rdata
+    from flagmega.artifacts.readonly import RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3, pack_rdata, verify_rdata
     from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
     from flagmega.io.checkpoint_storage import DictStorage, RawTensorMeta
 

@@ -16,9 +16,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from flagmega.artifacts.manifest import resolve_artifact_path
-from flagmega.artifacts.program_sources import program_source_records
+from flagmega.abi.programs.contracts import program_source_records
 from flagmega.errors import ArtifactError
+from flagmega.io.artifact_paths import resolve_artifact_path
 from flagmega.runtime.hal import builtin_device_hal
 
 _SCHEMA = "flagmega.frozen-native-specializations/v1"

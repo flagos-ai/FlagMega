@@ -112,7 +112,7 @@ def source_calls(index, symbol):
 
 
 def program_map(artifact, codegen):
-    from flagmega.artifacts.program_sources import program_source_records
+    from flagmega.abi.programs.contracts import program_source_records
     from flagmega.io.artifact_paths import resolve_artifact_path
 
     specs = codegen.get("kernels") or [codegen]

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from flagmega.artifacts.rdata import _write_rdata_range
+from flagmega.artifacts.readonly.relocate import _write_rdata_range
 from flagmega.errors import ArtifactError, ImporterError
 from flagmega.importer import GGUFCheckpoint, TensorByteRange, checkpoint_from_path
 from flagmega.importer.models.qwen3_5.common import Qwen35Layer0Importer

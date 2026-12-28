@@ -7,9 +7,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from flagmega.lint.layers import _RUNTIME_ARTIFACT_MODULES, ALLOWED_DEPENDENCIES, _rule_violation, classify_module
-from flagmega.lint.sources import SOURCE_DIRECTORY
-from flagmega.lint.taxonomy import _ALLOWED_VENDORS, _TRANSFORM_VERBS, OP_CATEGORY_SET, QUANTIZATION_FORMATS
+from flagmega.codegen.categories import OP_CATEGORY_SET
+from flagmega.lint.core.sources import SOURCE_DIRECTORY
+from flagmega.lint.core.vocab import ALLOWED_VENDORS, QUANTIZATION_FORMATS, TRANSFORM_VERBS
+from flagmega.lint.rules.arch.layers import (
+    ALLOWED_DEPENDENCIES,
+    RUNTIME_ARTIFACT_MODULES,
+    classify_module,
+    rule_violation,
+)
 
 _GATES = ("flagmega lint --json", "python scripts/generate_op_stubs.py --check")
 _TRITON = "codegen/triton"
@@ -61,9 +67,9 @@ def _platform(value: str | None) -> tuple[str, str]:
     if value is None:
         return "<vendor>", "<arch>"
     vendor, _, architecture = value.partition("/")
-    if vendor not in _ALLOWED_VENDORS:
-        raise ValueError(f"Unknown platform vendor {vendor!r}; choose from {', '.join(sorted(_ALLOWED_VENDORS))}.")
-    choices = sorted(_ALLOWED_VENDORS[vendor])
+    if vendor not in ALLOWED_VENDORS:
+        raise ValueError(f"Unknown platform vendor {vendor!r}; choose from {', '.join(sorted(ALLOWED_VENDORS))}.")
+    choices = sorted(ALLOWED_VENDORS[vendor])
     if architecture not in choices:
         platforms = ", ".join(f"{vendor}/{arch}" for arch in choices)
         raise ValueError(f"Invalid platform {value!r}; choose from {platforms}.")
@@ -102,10 +108,10 @@ def _import_guidance(directory: str) -> tuple[str, list[str], list[str]]:
     layer, domain = classify_module(module)
     if layer in ALLOWED_DEPENDENCIES and domain != "abi":
         return layer, sorted(ALLOWED_DEPENDENCIES[layer]), []
-    candidates = (*_PROBES, *(f"artifacts.{name}" for name in _RUNTIME_ARTIFACT_MODULES))
-    allowed = {name for name in candidates if _rule_violation(module, f"flagmega.{name}") is None}
+    candidates = (*_PROBES, *(f"artifacts.{name}" for name in RUNTIME_ARTIFACT_MODULES))
+    allowed = {name for name in candidates if rule_violation(module, f"flagmega.{name}") is None}
     probes = {classify_module(f"flagmega.{name}")[0] for name in allowed}
-    if _rule_violation(module, module) is None:
+    if rule_violation(module, module) is None:
         probes.add(layer)
     return layer, sorted(probes), sorted(allowed) if layer == "L5" else []
 
@@ -136,6 +142,6 @@ def query_where(role: str, platform: str | None = None, category: str | None = N
         "filename": filename, "layer": layer, "allowed_import_layers": imports,
         **({"allowed_import_domains": domains} if domains else {}),
         "platform": platform, "category": category, "dtype": dtype,
-        "transform_verbs": sorted(_TRANSFORM_VERBS) if "<verb>" in filename else [],
+        "transform_verbs": sorted(TRANSFORM_VERBS) if "<verb>" in filename else [],
         "verify_commands": [f"python -m pytest {placement.tests} -q", *_GATES],
     }

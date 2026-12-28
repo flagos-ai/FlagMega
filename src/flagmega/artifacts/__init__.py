@@ -1,22 +1,71 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
+"""FlagMega artifact container facade and default plugin registration."""
 
-from flagmega.artifacts.manifest import ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V3, ArtifactSection, module_abi
-from flagmega.artifacts.rdata import (
-    RDATA_INDEX_SCHEMA,
-    pack_rdata,
-    read_rdata_index,
-    verify_rdata,
+from __future__ import annotations
+
+from flagmega.abi.package.readonly_contract import RDATA_INDEX_SCHEMA
+from flagmega.artifacts.core.manifest import (
+    ARTIFACT_SCHEMA,
+    ARTIFACT_SCHEMA_V3,
+    ArtifactSection,
+    module_abi,
 )
-from flagmega.artifacts.reader import (
+from flagmega.artifacts.core.registry import (
+    DEFAULT_ARTIFACT_FORMATS,
+    DEFAULT_SECTION_VERIFIERS,
+    DEFAULT_SERVE_ASSETS,
+    DEFAULT_SERVE_BACKENDS,
+)
+from flagmega.artifacts.package.reader import (
     ARTIFACT_VERSION,
     load_artifact,
     verify_artifact,
     verify_multi_bucket_artifact,
 )
 from flagmega.artifacts.readonly.cache_admission import rebind_rdata_cache_entry
-from flagmega.artifacts.serve_package import SERVE_ARTIFACT_SCHEMA, ServeExportResult, verify_serve_artifact
-from flagmega.artifacts.sources import source_verification as source_verification
+from flagmega.artifacts.readonly.reader import (
+    read_rdata_index,
+    register_section_verifiers,
+    verify_rdata,
+)
+from flagmega.artifacts.readonly.writer import pack_rdata
+from flagmega.artifacts.serve import (
+    SERVE_ARTIFACT_SCHEMA,
+    ServeExportResult,
+    register_serve_defaults,
+    verify_serve_artifact,
+)
+from flagmega.artifacts.speculative.dflash2 import register_serve_assets
+
+
+def _register_builtin_plugins() -> None:
+    register_section_verifiers(DEFAULT_SECTION_VERIFIERS)
+    register_serve_defaults(
+        formats=DEFAULT_ARTIFACT_FORMATS,
+        backends=DEFAULT_SERVE_BACKENDS,
+    )
+    register_serve_assets(DEFAULT_SERVE_ASSETS)
+
+
+_register_builtin_plugins()
+
+
+def __getattr__(name: str):
+    if name in {"write_artifact", "write_multi_bucket_artifact"}:
+        from flagmega.artifacts.package import writer
+
+        value = getattr(writer, name)
+        globals()[name] = value
+        return value
+    if name == "refresh_artifact_codegen":
+        from flagmega.artifacts.package import refresh
+
+        value = getattr(refresh, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "ARTIFACT_SCHEMA",
@@ -39,13 +88,3 @@ __all__ = [
     "write_artifact",
     "write_multi_bucket_artifact",
 ]
-
-
-def __getattr__(name):
-    if name in {"refresh_artifact_codegen", "write_artifact", "write_multi_bucket_artifact"}:
-        from flagmega.artifacts import module
-
-        value = getattr(module, name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

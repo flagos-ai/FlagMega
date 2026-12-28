@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from flagmega._version import __version__
-from flagmega.artifacts.reader import read_artifact_manifest
-from flagmega.artifacts.serve_package import SERVE_ARTIFACT_SCHEMA, ServeExportResult, verify_serve_artifact
+from flagmega.artifacts.package.reader import read_artifact_manifest
+from flagmega.artifacts.serve import SERVE_ARTIFACT_SCHEMA, ServeExportResult, verify_serve_artifact
 from flagmega.errors import ArtifactError
 from flagmega.runtime.backends.triton.precompiled import (
     PrecompileCaptureSummary,

@@ -47,7 +47,7 @@ def test_device_offload_admission_and_active_slots(monkeypatch):
 
 @pytest.mark.filterwarnings("ignore:invalid value encountered in multiply:RuntimeWarning")
 def test_packed_q8_gather_and_dequant_bits(tmp_path, monkeypatch):
-    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.q8_dequant import q8_0_rows_to_bf16
+    from flagmega.runtime.memory.host_tables.q8_dequant import q8_0_rows_to_bf16
     from flagmega.runtime.host_staged.decode_entry import ArtifactHostLookupTable, ArtifactHostTokenEmbedding
 
     monkeypatch.setenv("FLAGMEGA_PLE_RAM", "1")
@@ -122,7 +122,7 @@ def test_sparse_copy_ahead_reuses_matching_bank_slots():
 def test_q8_triton_kernel_in_cpu_interpreter():
     from triton.runtime.interpreter import InterpretedFunction
 
-    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.q8_dequant import _unpack_q8_rows
+    from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.q8_dequant import _unpack_q8_rows
 
     rng = np.random.default_rng(901)
     packed = rng.integers(0, 256, (3, 136), dtype=np.uint8)
@@ -227,7 +227,7 @@ def test_cold_prefill_graph_cache_retains_sixteen_shapes(monkeypatch):
 def test_packed_prefill_reuses_borrowed_staging():
     from types import SimpleNamespace
 
-    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.q8_dequant import q8_0_rows_to_bf16
+    from flagmega.runtime.memory.host_tables.q8_dequant import q8_0_rows_to_bf16
     from flagmega.runtime.host_staged.decode_entry import HostStagedDecodeEntry
 
     count, width, stride = 6, 128, 136

@@ -325,8 +325,8 @@ def _validate_dflash2_sampling(sampling) -> None:
 def _load_dflash2_session(backend, descriptor, *, warmup: bool = True):
     from pathlib import Path
 
-    from flagmega.artifacts.manifest import resolve_artifact_path
     from flagmega.errors import ArtifactError
+    from flagmega.io.artifact_paths import resolve_artifact_path
 
     if not getattr(backend, "_host_staged", False):
         raise ArtifactError("Unsupported speculative decoding provider for this serving backend.")

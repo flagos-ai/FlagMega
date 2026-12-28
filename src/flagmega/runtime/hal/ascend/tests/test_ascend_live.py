@@ -188,7 +188,8 @@ def test_ascend_profile_and_kernel_trace(ascend_workload, tmp_path, monkeypatch)
     from contextlib import nullcontext
     from types import SimpleNamespace
 
-    from flagmega.optimize import kernel_trace, profile
+    from flagmega.optimize.telemetry import trace as kernel_trace
+    from flagmega.optimize.telemetry import profile
     from flagmega.runtime.profiling import graph_trace
 
     torch, device, x, row, temp, y, add, double = ascend_workload

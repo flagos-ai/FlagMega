@@ -9,7 +9,8 @@ import json
 from math import prod
 from pathlib import Path
 
-from flagmega.artifacts.source_layout import SOURCE_LAYOUT_DIGEST, component_layouts
+from flagmega.abi.package.readonly_contract import SOURCE_LAYOUT_DIGEST
+from flagmega.artifacts.readonly import component_layouts
 from flagmega.errors import ArtifactError
 from flagmega.ir import verify_buffer_plan
 from flagmega.runtime.hal import synchronize_device

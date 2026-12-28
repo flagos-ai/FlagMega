@@ -8,8 +8,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
-from flagmega.artifacts import serve_package
-from flagmega.artifacts.serve_package import SERVE_ARTIFACT_SCHEMA
+from flagmega.artifacts import serve as serve_package
+from flagmega.artifacts.serve import SERVE_ARTIFACT_SCHEMA
 from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout, nvfp4_bank
 from flagmega.runtime.backends.triton.precompiled import (
     CUBIN_BLOB_NAME,
@@ -135,7 +135,7 @@ def exported_nvfp4_bank(tmp_path, monkeypatch):
     metadata = {"expert_bank": bank.to_data()}
     anchor = SimpleNamespace(metadata=metadata)
     ir = {**manifest["serve_ir"], "metadata": metadata}
-    from flagmega.artifacts import pack
+    from flagmega.artifacts.serve import pack
 
     monkeypatch.setattr(pack, "_extract_serve_ir_and_plan",
                         lambda module, **kwargs: (ir, manifest["serve_plan"]))

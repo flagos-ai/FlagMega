@@ -381,7 +381,7 @@ def test_published_mtp_readonly_spans_share_one_layout() -> None:
 
 
 def test_publication_matches_canonical_verify_t6_digest(published_bundle) -> None:
-    from flagmega.optimize import artifacts as artifacts_mod
+    from flagmega.optimize.publishing import artifacts as artifacts_mod
 
     verify_t6_digest = "c9e41ba927ba72eeeceaf8bb8988d5ba470f80a4a237c50629f6d4ed4639b725"
     assert artifacts_mod.verify_published(

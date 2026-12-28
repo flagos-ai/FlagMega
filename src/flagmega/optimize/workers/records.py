@@ -15,9 +15,10 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-from flagmega.optimize import clock, hook
-from flagmega.optimize import task as task_mod
-from flagmega.optimize.errors import TaskError
+from flagmega.optimize.core import clock
+from flagmega.optimize.core import workspace as hook
+from flagmega.optimize.core.errors import TaskError
+from flagmega.optimize.model import task as task_mod
 
 try:
     import fcntl
@@ -298,3 +299,34 @@ def claim_leader(work_dir: str | Path, *, force: bool = False) -> dict[str, Any]
         pid = session_pid()
         _write_json(path, {"pid": pid, "start": start_ticks(pid), "updated_at": clock.utcnow()})
         return {**leader_info(work_dir), "claimed": True}
+
+
+def read_done(work_dir: str | Path, job_id: str) -> dict[str, Any] | None:
+    document = _read_json(done_path(work_dir, job_id))
+    if document is None or document.get("schema") != DONE_SCHEMA:
+        return None
+    if document.get("job_id") != job_id or document.get("status") not in _TERMINAL:
+        return None
+    return document
+
+
+def _ingest(work_dir: str | Path, job_id: str, done: Mapping[str, Any]) -> bool:
+    from flagmega.optimize import state as state_mod
+    from flagmega.optimize.core.errors import OptimizeError
+
+    event: dict[str, Any] = {
+        "type": "job_finished",
+        "job_id": job_id,
+        "status": str(done.get("status") or "failed"),
+        "exit_code": done.get("exit_code"),
+        "error": str(done.get("error") or ""),
+        "result": str(done.get("result") or ""),
+        "finished_at": str(done.get("finished_at") or clock.utcnow()),
+    }
+    if done.get("gpus"):
+        event["gpus"] = [dict(item) for item in done["gpus"]]
+    try:
+        state_mod.apply_event(work_dir, event)
+    except OptimizeError:
+        return False
+    return True

@@ -10,9 +10,9 @@ import subprocess
 from pathlib import Path
 
 import flagmega
-from flagmega.optimize import hook
-from flagmega.optimize import task as task_mod
-from flagmega.optimize.errors import TaskError
+from flagmega.optimize.core import workspace as hook
+from flagmega.optimize.core.errors import TaskError
+from flagmega.optimize.model import task as task_mod
 
 
 def worker_environment(worktree: str | Path | None = None) -> dict[str, str]:

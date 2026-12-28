@@ -10,7 +10,7 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
-from flagmega.analyze.facts import ArtifactFacts, KernelFact, collect_artifact_facts
+from flagmega.analyze.artifact import ArtifactFacts, KernelFact, collect_artifact_facts
 from flagmega.io.artifact_paths import resolve_artifact_path
 from flagmega.query.domain import _op_definitions, _op_sources, _term_pattern
 from flagmega.query.graph import CodebaseGraph

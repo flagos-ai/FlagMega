@@ -13,7 +13,7 @@ from flagmega.serving.registry.tests.test_serve_export_and_publish import _creat
 
 
 def test_cpp_serve_verify_hardening_and_host_staging_path_sanitization(tmp_path):
-    from flagmega.artifacts.serve_package import (
+    from flagmega.artifacts.serve import (
         SERVE_ARTIFACT_SCHEMA,
         _sanitize_host_staging_tables,
         verify_serve_artifact,
@@ -273,7 +273,7 @@ def test_publish_mirrors_root_config_json_on_main_branch(tmp_path, monkeypatch):
     assert staged_main_files["config.json"] == staged_main_files["tokenizer/config.json"]
 
 def test_serve_package_preserves_dflash2_metadata_and_rdata_weights():
-    from flagmega.artifacts.serve_package import _SERVE_IR_METADATA_KEYS, ServeBufferPlanProxy
+    from flagmega.artifacts.serve import _SERVE_IR_METADATA_KEYS, ServeBufferPlanProxy
     from flagmega.runtime.host_staged import HostStagedMultiBucketRuntime
 
     for key in (

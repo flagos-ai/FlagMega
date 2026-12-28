@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from flagmega.artifacts.rdata import read_rdata_index, verify_rdata
+from flagmega.artifacts.readonly import read_rdata_index, verify_rdata
 from flagmega.errors import ArtifactError, IRVerificationError, RuntimeContractError
 from flagmega.runtime.core.tensor_abi import _resolve_runtime_device, _runtime_chip_index, _torch
 from flagmega.runtime.hal import device_namespace
@@ -229,7 +229,8 @@ class CallGraphPools:
             )
 
     def _load_split_serve_rdata(self, torch, device: str, expected_nbytes: int, rdata_desc: Mapping, shared_rdata):
-        from flagmega.artifacts.manifest import hash_file, resolve_artifact_path
+        from flagmega.io.artifact_paths import resolve_artifact_path
+        from flagmega.io.file_integrity import hash_file
         from flagmega.runtime.memory.readonly.mapped import MappedReadonlyPool
 
         leading_path = resolve_artifact_path(self.artifact, rdata_desc["leading_image"])
@@ -300,7 +301,8 @@ class CallGraphPools:
                 and isinstance(rdata_desc.get("tail_image"), str)):
             return self._load_split_serve_rdata(torch, device, expected_nbytes, rdata_desc, shared_rdata)
         if isinstance(rdata_desc, Mapping) and isinstance(rdata_desc.get("dense_image"), str):
-            from flagmega.artifacts.manifest import hash_file, resolve_artifact_path
+            from flagmega.io.artifact_paths import resolve_artifact_path
+            from flagmega.io.file_integrity import hash_file
 
             dense_path = resolve_artifact_path(self.artifact, rdata_desc["dense_image"])
             segment_nbytes = int(rdata_desc.get("segment_nbytes", rdata_desc["nbytes"]))

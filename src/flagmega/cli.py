@@ -10,6 +10,7 @@ import sys
 from collections.abc import Sequence
 from typing import Any
 
+from flagmega.cli_schema import CLI_SCHEMA
 from flagmega.errors import (
     ArtifactError,
     CheckpointError,
@@ -45,7 +46,6 @@ from flagmega.hosting.commands.compile import _rdata_cache_dir as _rdata_cache_d
 from flagmega.hosting.commands.options import _options as _options
 from flagmega.hosting.commands.parser import _parser
 from flagmega.hosting.commands.response import _json_value
-from flagmega.lint.command import CLI_SCHEMA
 from flagmega.optimize import cli as _optimize_cli
 from flagmega.query.command import run_query_command
 
@@ -107,7 +107,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "query":
         return run_query_command(args)
     if args.command == "lint":
-        from flagmega.lint import command as lint_command
+        from flagmega.lint.cli import command as lint_command
 
         return lint_command.run(args)
     if args.command == "serve":

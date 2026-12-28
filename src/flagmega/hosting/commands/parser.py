@@ -339,7 +339,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     _json_option(artifact_publish)
 
-    from flagmega.lint import command as lint_command
+    from flagmega.lint.cli import command as lint_command
 
     lint_command.add_options(subparsers.add_parser("lint", help=lint_command.HELP))
     add_query_subparser(subparsers)

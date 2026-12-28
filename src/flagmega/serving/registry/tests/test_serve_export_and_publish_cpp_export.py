@@ -6,7 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import pytest
-from flagmega.artifacts.serve_package import SERVE_ARTIFACT_SCHEMA, verify_serve_artifact
+from flagmega.artifacts.serve import SERVE_ARTIFACT_SCHEMA, verify_serve_artifact
 from flagmega.errors import ArtifactError
 from flagmega.serving.registry.tests.test_serve_export_and_publish import _add_host_embedding
 
@@ -246,7 +246,7 @@ def test_cpp_bundle_verifier_rejects_state_context_and_rdata_mismatches(tmp_path
 
     # 5. Export path (write_serve_artifact) also rejects otherwise-valid decode/prefill artifacts
     #    whose context capacity or RefType state ABI disagrees before writing any output.
-    from flagmega.artifacts.serve_package import ServeIRModuleProxy, write_serve_artifact
+    from flagmega.artifacts.serve import ServeIRModuleProxy, write_serve_artifact
 
     dec_src = tmp_path / "src_s1"
     pre_src = tmp_path / "src_s256"
@@ -274,9 +274,12 @@ def test_cpp_bundle_verifier_rejects_state_context_and_rdata_mismatches(tmp_path
     assert not (tmp_path / "out_bad_export").exists()
 
 def test_split_cpp_source_rdata_verifies_tail_digests_and_rejects_source_composed(tmp_path):
-    from flagmega.artifacts.rdata import RDATA_INDEX_SCHEMA_V2
-    from flagmega.artifacts.serve_package import _verify_source_rdata_for_split
-    from flagmega.artifacts.source_layout import SOURCE_LAYOUT_DIGEST, SOURCE_LAYOUT_SCHEMA
+    from flagmega.abi.package.readonly_contract import (
+        RDATA_INDEX_SCHEMA_V2,
+        SOURCE_LAYOUT_DIGEST,
+        SOURCE_LAYOUT_SCHEMA,
+    )
+    from flagmega.artifacts.serve.rdata import _verify_source_rdata_for_split
 
     prog = tmp_path / "prog"
     assets = prog / "assets"

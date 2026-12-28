@@ -99,13 +99,11 @@ def _run_analyze(args: argparse.Namespace) -> dict[str, Any]:
         )
 
     from flagmega.analyze import (
+        analyze_ttgir_evidence,
         collect_artifact_facts,
-        collect_ttgir_facts,
         render_report,
         render_ttgir_report,
-        require_matching_artifact,
         run_analysis,
-        run_ttgir_analysis,
     )
 
     facts = collect_artifact_facts(
@@ -127,10 +125,9 @@ def _run_analyze(args: argparse.Namespace) -> dict[str, Any]:
     ttgir_data: dict[str, Any] | None = None
     ttgir_report: str | None = None
     if args.ttgir_evidence:
-        ttgir_facts = collect_ttgir_facts(args.ttgir_evidence)
-        require_matching_artifact(ttgir_facts, facts)
-        ttgir_document = run_ttgir_analysis(
-            ttgir_facts,
+        ttgir_document = analyze_ttgir_evidence(
+            facts,
+            args.ttgir_evidence,
             packs=requested_packs if ttgir_only else (),
             rules=tuple(args.rules),
         )

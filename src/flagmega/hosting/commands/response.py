@@ -9,7 +9,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from flagmega.lint.command import CLI_SCHEMA
+from flagmega.cli_schema import CLI_SCHEMA
 
 
 def _ok(command: str, **fields: Any) -> dict[str, Any]:

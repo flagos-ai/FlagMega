@@ -18,7 +18,7 @@ import pytest
 
 import flagmega as fm
 from flagmega.ir.serde.printer import text_source
-from flagmega.optimize.artifacts import verify_published
+from flagmega.optimize.publishing.artifacts import verify_published
 
 REPO = Path(__file__).resolve().parents[2]
 EXAMPLE = REPO / "examples" / "01-llama3.2-1b" / "nvidia-h800-bf16"

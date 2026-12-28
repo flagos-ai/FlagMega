@@ -8,9 +8,9 @@ import argparse
 import json
 import sys
 
+from flagmega.cli_schema import CLI_SCHEMA
 from flagmega.errors import ArtifactError
-from flagmega.lint.command import CLI_SCHEMA
-from flagmega.lint.sources import find_repo_root
+from flagmega.lint.core.sources import find_repo_root
 from flagmega.query import domain
 from flagmega.query.artifact import query_artifact, query_kernel
 from flagmega.query.graph import build_codebase_graph

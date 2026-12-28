@@ -77,7 +77,7 @@ Every stage boundary is a command the state machine checks; see
 Long runs drift: the orchestrator forgets the flow or polls a job instead of
 waiting for it. The project's committed Claude Code hooks
 (`.claude/settings.json`, implemented by the stdlib-only
-`src/flagmega/optimize/hook.py`) keep it on track while a run is active:
+`src/flagmega/optimize/harness/hook.py`) keep it on track while a run is active:
 
 | Hook | Does |
 | --- | --- |

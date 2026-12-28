@@ -110,7 +110,8 @@ def run_serve_command(
     manager_factory: Any = None,
 ) -> int:
     """Execute `flagmega serve` actions or start the Ollama-compatible HTTP server."""
-    from flagmega.serving.transport.server import CLI_SCHEMA, OllamaServer
+    from flagmega.cli_schema import CLI_SCHEMA
+    from flagmega.serving.transport.server import OllamaServer
 
     try:
         profile = resolve_hardware(hardware=args.hardware, device=args.device)

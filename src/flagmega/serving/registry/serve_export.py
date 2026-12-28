@@ -8,8 +8,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from flagmega.artifacts.reader import VerifiedMultiBucketPackage, _read_artifact
-from flagmega.artifacts.serve_package import (
+from flagmega.artifacts.package.reader import VerifiedMultiBucketPackage, _read_artifact
+from flagmega.artifacts.serve import (
     SERVE_ARTIFACT_SCHEMA,
     ServeExportResult,
     extend_cpp_serve_bundle,

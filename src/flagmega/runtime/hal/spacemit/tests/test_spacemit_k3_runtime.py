@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from flagmega import ir
 from flagmega.artifacts import write_artifact
-from flagmega.artifacts import pack as serve_pack
+from flagmega.artifacts.serve.backends.cpp import verify as serve_pack
 from flagmega.cli import main as cli_main
 from flagmega.codegen.cpp import backend as cpp_backend
 from flagmega.codegen.cpp.platforms.spacemit.k3 import build as k3_build

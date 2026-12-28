@@ -10,15 +10,15 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
-from flagmega.artifacts import reader as artifact_reader
-from flagmega.artifacts.metadata import reader_contracts
+from flagmega.artifacts.package import contracts as reader_contracts
+from flagmega.artifacts.package import reader as artifact_reader
 from flagmega.artifacts import verify_artifact
 from flagmega.errors import ArtifactError
 from flagmega.runtime import load as runtime_load
 from flagmega.runtime.core import loader as runtime_loader
 from flagmega.serving.transport import chat_cli
 from flagmega.serving.backends.artifact import ArtifactBackend
-from tests.artifacts.test_multi_bucket_artifact_v3 import compiled_buckets, multi_bucket_artifact  # noqa: F401
+from flagmega.artifacts.package.tests.test_multi_bucket_artifact_v3 import compiled_buckets, multi_bucket_artifact  # noqa: F401
 
 
 def _copy_artifact(src: Path, dst: Path) -> Path:

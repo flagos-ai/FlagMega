@@ -8,7 +8,7 @@ import pytest
 
 from flagmega import targets
 from flagmega.ir import Placement
-from flagmega.optimize.generalization_gate import evaluate_generalization_gate
+from flagmega.optimize.gates.generalization import evaluate_generalization_gate
 
 
 @pytest.mark.parametrize(("preset", "count", "grid"), [

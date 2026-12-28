@@ -17,7 +17,7 @@ from flagmega.runtime import load as load_runtime
 
 
 def _handle_artifact_verify(args: argparse.Namespace) -> dict[str, Any]:
-    from flagmega.artifacts.reader import read_artifact_manifest
+    from flagmega.artifacts.package.reader import read_artifact_manifest
     from flagmega.hosting.compiler_host import default_compiler_host
     from flagmega.serving.core.providers import find_provider_for_directory, find_provider_for_manifest
 
@@ -154,7 +154,7 @@ def _handle_artifact_precompile_cubins(args: argparse.Namespace) -> dict[str, An
 
 
 def _handle_artifact_export_serve(args: argparse.Namespace) -> dict[str, Any]:
-    from flagmega.artifacts.reader import read_artifact_manifest
+    from flagmega.artifacts.package.reader import read_artifact_manifest
     from flagmega.serving.registry.publish import precompile_artifact_cubins
     from flagmega.serving.registry.serve_export import export_serve_artifact, is_unpacked_provider_bundle
 

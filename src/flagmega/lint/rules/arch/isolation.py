@@ -1,0 +1,188 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Plugin, runtime, memory-driver, and FTT ISA-boundary isolation rules."""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections.abc import Iterable, Iterator, Mapping
+from fnmatch import fnmatchcase
+from pathlib import Path
+
+from flagmega.lint.core.ast_utils import FUNCTION_NODES, environment_mutations, name_of
+from flagmega.lint.core.context import LintContext
+from flagmega.lint.core.sources import SOURCE_DIRECTORY, Finding, PythonSource
+from flagmega.lint.core.vocab import FTT_ARCH, matches_module
+from flagmega.lint.rules.arch.layers import classify_module
+
+PLUGIN_ISOLATION = "arch/plugin-isolation"
+RUNTIME_ISOLATION = "arch/runtime-isolation"
+NO_DIRECT_DRIVER_IN_MEMORY = "arch/no-direct-driver-in-memory"
+FTT_BOUNDARY = "arch/ftt-arch-boundary"
+
+_OTHER_HAL = re.compile(r"(?<![a-z0-9])(?:ascend|amd|gfx[0-9]*)(?![a-z0-9])", re.I)
+_FORBIDDEN_MEMORY_DRIVER_LIBS = (
+    "libcuda", "libcudart", "libamdhip", "libascendcl", "libc.so",
+)
+_FTT_HEADERS = (
+    "arch_types.h", "primitive_ops*.h", "vector_ops.h", "vector.h", "ukernels*.h",
+    "quant_codec*.h", "memory.h", "runtime.h", "distributed.h", "host_api.h",
+)
+
+
+def _declares_member(node: ast.stmt, name: str) -> bool:
+    if isinstance(node, FUNCTION_NODES):
+        return node.name == name
+    if isinstance(node, ast.AnnAssign):
+        return name_of(node.target) == name
+    return isinstance(node, ast.Assign) and any(name_of(target) == name for target in node.targets)
+
+
+def _legacy_target_call(module: str, node: ast.Call) -> bool:
+    if isinstance(node.func, ast.Attribute) and node.func.attr == "for_module":
+        return True
+    return module == "flagmega.compiler" and (
+        name_of(node.func) in {"copy", "deepcopy"}
+        and any(
+            name_of(value) == "get_target" or isinstance(value, ast.Call) and name_of(value.func) == "get_target"
+            for value in (*node.args, *(kw.value for kw in node.keywords))
+        )
+    )
+
+
+def check_plugins(sources: Mapping[str, PythonSource]) -> Iterator[Finding]:
+    for source in sources.values():
+        root = source.path.parts[0]
+        for edge in source.imports:
+            target = edge.name
+            forbidden = (
+                root == "codegen" and source.path.parts[1] not in {"triton", "cpp"}
+                and any(matches_module(target, prefix)
+                        for prefix in ("flagmega.codegen.triton", "flagmega.codegen.cpp"))
+                or root == "targets" and matches_module(target, "flagmega.codegen")
+                or root == "codegen" and matches_module(target, "flagmega.targets")
+                or root == "artifacts" and any(matches_module(target, prefix) for prefix in (
+                    "flagmega.codegen.triton", "flagmega.codegen.cpp", "flagmega.importer",
+                ))
+            )
+            if forbidden:
+                yield source.finding(PLUGIN_ISOLATION, edge.line, f"Plugin cross-import {target}")
+        if source.module == "flagmega.contracts.target":
+            for node in source.tree.body:
+                if isinstance(node, ast.ClassDef) and node.name == "Target":
+                    for member in node.body:
+                        if _declares_member(member, "triton_implementation_model"):
+                            yield source.finding(PLUGIN_ISOLATION, member.lineno, "Target must be backend-neutral")
+        for node in ast.walk(source.tree):
+            if isinstance(node, ast.Call) and _legacy_target_call(source.module, node):
+                yield source.finding(PLUGIN_ISOLATION, node.lineno, "Use the target build context")
+
+
+def check_runtime(sources: Mapping[str, PythonSource]) -> Iterator[Finding]:
+    modules = set(sources)
+    for source in sources.values():
+        if source.path.parts[0] != "runtime":
+            continue
+        for edge in source.imports:
+            target = edge.resolve(modules)
+            if not matches_module(target, "flagmega"):
+                continue
+            try:
+                layer, domain = classify_module(target)
+            except AssertionError:
+                continue  # The layer rule reports unclassified imports.
+            if layer in {"L3", "L6"} or domain in {
+                "codegen", "codegen.cpp", "codegen.triton", "targets", "importer", "rules", "egraph", "evaluator",
+            }:
+                yield source.finding(RUNTIME_ISOLATION, edge.line, f"Runtime imports compiler module {target}")
+        yield from _runtime_structure(source)
+
+
+def _runtime_structure(source: PythonSource) -> Iterator[Finding]:
+    backend = {
+        Path("runtime/backends/triton/runtime.py"): "TritonCallGraphRuntime",
+        Path("runtime/backends/cpp/runtime.py"): "CppCallGraphRuntime",
+    }
+    if name := backend.get(source.path):
+        bases = [tuple(name_of(base) for base in node.bases) for node in source.tree.body
+                 if isinstance(node, ast.ClassDef) and node.name == name]
+        if bases != [("BaseCallGraphRuntime",)]:
+            yield source.finding(RUNTIME_ISOLATION, 1, f"{name} must directly subclass BaseCallGraphRuntime")
+    if source.path.parts[:3] == ("runtime", "hal", "nvidia"):
+        for edge in source.imports:
+            if _OTHER_HAL.search(edge.name):
+                yield source.finding(RUNTIME_ISOLATION, edge.line, f"Non-NVIDIA import in NVIDIA HAL: {edge.name}")
+        for node in ast.walk(source.tree):
+            value = node.value if isinstance(node, ast.Constant) else name_of(node)
+            if isinstance(value, str) and _OTHER_HAL.search(value):
+                yield source.finding(RUNTIME_ISOLATION, node.lineno, f"Non-NVIDIA logic in NVIDIA HAL: {value!r}")
+    if source.path == Path("runtime/core/loader.py"):
+        for line in environment_mutations(source.tree):
+            yield source.finding(RUNTIME_ISOLATION, line, "The loader must leave process environment to the HAL")
+
+
+def check_no_direct_driver_in_memory(sources: Iterable[PythonSource]) -> Iterator[Finding]:
+    """Forbid raw OS/vendor CDLL calls inside runtime/{memory,offload}/**; route through HostHal/DeviceHal."""
+    for source in sources:
+        if source.path.parts[:2] not in {("runtime", "memory"), ("runtime", "offload")}:
+            continue
+        for node in ast.walk(source.tree):
+            if not isinstance(node, ast.Call):
+                continue
+            callee = name_of(node.func)
+            if callee not in {"CDLL", "ctypes.CDLL"}:
+                continue
+            first = node.args[0] if node.args else None
+            if isinstance(first, ast.Constant) and first.value is None:
+                yield source.finding(
+                    NO_DIRECT_DRIVER_IN_MEMORY, node.lineno,
+                    f"Direct ctypes.CDLL(None) belongs in runtime/hal/host/, not {'/'.join(source.path.parts[:2])}/",
+                )
+            elif isinstance(first, ast.Constant) and isinstance(first.value, str):
+                lower = first.value.lower()
+                if any(token in lower for token in _FORBIDDEN_MEMORY_DRIVER_LIBS):
+                    area = "/".join(source.path.parts[:2])
+                    yield source.finding(
+                        NO_DIRECT_DRIVER_IN_MEMORY, node.lineno,
+                        f"Direct ctypes.CDLL({first.value!r}) belongs in runtime/hal/, not {area}/",
+                    )
+
+
+def check_ftt_boundary(paths: Iterable[Path]) -> Iterator[Finding]:
+    for path in paths:
+        if (path.is_relative_to(FTT_ARCH) and len(path.parts) > len(FTT_ARCH.parts) + 1
+                and not any(fnmatchcase(path.name, pattern) for pattern in _FTT_HEADERS)):
+            yield Finding(FTT_BOUNDARY, (SOURCE_DIRECTORY / path).as_posix(), 1, "Expected an ISA-binding header")
+
+
+def run_plugin_isolation(ctx: LintContext) -> Iterator[Finding]:
+    yield from check_plugins(ctx.sources)
+
+
+def run_runtime_isolation(ctx: LintContext) -> Iterator[Finding]:
+    yield from check_runtime(ctx.sources)
+
+
+def run_no_direct_driver_in_memory(ctx: LintContext) -> Iterator[Finding]:
+    yield from check_no_direct_driver_in_memory(ctx.sources.values())
+
+
+def run_ftt_boundary(ctx: LintContext) -> Iterator[Finding]:
+    yield from check_ftt_boundary(ctx.paths)
+
+
+__all__ = [
+    "FTT_BOUNDARY",
+    "NO_DIRECT_DRIVER_IN_MEMORY",
+    "PLUGIN_ISOLATION",
+    "RUNTIME_ISOLATION",
+    "check_ftt_boundary",
+    "check_no_direct_driver_in_memory",
+    "check_plugins",
+    "check_runtime",
+    "run_ftt_boundary",
+    "run_no_direct_driver_in_memory",
+    "run_plugin_isolation",
+    "run_runtime_isolation",
+]

@@ -16,7 +16,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from flagmega.artifacts.rdata import read_rdata_index
+from flagmega.artifacts.readonly import read_rdata_index
 from flagmega.errors import ArtifactError
 from flagmega.runtime.hal import builtin_device_hal, synchronize_device
 from flagmega.runtime.memory.readonly.shared import SharedReadonlyPool

@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from flagmega.artifacts.reader import VerifiedCppProgramBundle
+from flagmega.artifacts.core.types import VerifiedCppProgramBundle
 from flagmega.errors import ArtifactError
 from flagmega.ir import DType, RefType, TensorType, logical_type, tensor_type
 from flagmega.ir.schemas.states.gdn import GDN_UPDATES_REF

@@ -9,9 +9,9 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from flagmega.artifacts.metadata.ggml_wire import MANIFEST_HEADER, SHARE_MAP_HEADER
-from flagmega.artifacts.reader import read_artifact_manifest
-from flagmega.artifacts.serve_package import SERVE_ARTIFACT_SCHEMA, ServeIRModuleProxy, verify_serve_artifact
+from flagmega.artifacts.package.reader import read_artifact_manifest
+from flagmega.artifacts.serve import SERVE_ARTIFACT_SCHEMA, ServeIRModuleProxy, verify_serve_artifact
+from flagmega.artifacts.serve.ggml_wire import MANIFEST_HEADER, SHARE_MAP_HEADER
 from flagmega.errors import ArtifactError
 from flagmega.io.artifact_paths import resolve_artifact_path
 from flagmega.io.file_integrity import hash_file

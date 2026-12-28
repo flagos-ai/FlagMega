@@ -16,7 +16,7 @@
 - **通用底座按层划分，业务特性按垂直切片自治。** 稳定复用的基础设施留在分层底座包内，变化快且内部紧耦合的业务特性收口到独立垂直切片（如 `runtime/offload/`、`runtime/host_staged/`、`runtime/pipelines/`）。每当准备在通用底座文件里加第 2 个 `if <具体特性/模型/芯片>:` 分支时，应改为抽离扩展钩子（Extension Hook）、模板方法或注册表，而不是继续扩散分支。
 - **机制与策略分离。** 与模型或业务相关的策略决策（如 `compile_options`、stream/graph 捕获策略）由编译器或归属业务模块以类型化字段下传；HAL 与通用执行底座只执行通用机制，不得反向识别具体算子名或模型家族。
 - **严守单向依赖，禁止兼容转发壳。** 下层模块不得反向 import 上层模块，已清理的历史重导出转发壳不得重新引入。
-- **模块测试就近自治与渐进式门禁纳入。** 已登记在 `src/flagmega/lint/slices.py` 中 `SUBSYSTEM_CONTRACTS` 的子系统，由 `arch/module-slice-boundaries` 自动守护内部层级 DAG、底座纯度、兼容壳禁用与 `<module>/tests/` 就近测试布局。后续重构其他子系统（`serving`、`passes`、`codegen`、`ir` 等）时，应在同一次变更中将其登记进 `SUBSYSTEM_CONTRACTS` 与 `pyproject.toml` 的 `testpaths`，防止新边界再次腐化。
+- **模块测试就近自治与渐进式门禁纳入。** 已登记在 `src/flagmega/lint/rules/arch/slices.py` 中 `SUBSYSTEM_CONTRACTS` 的子系统，由 `arch/module-slice-boundaries` 自动守护内部层级 DAG、底座纯度、兼容壳禁用与 `<module>/tests/` 就近测试布局。后续重构其他子系统（`serving`、`passes`、`codegen`、`ir` 等）时，应在同一次变更中将其登记进 `SUBSYSTEM_CONTRACTS` 与 `pyproject.toml` 的 `testpaths`，防止新边界再次腐化。
 
 ## 验证公开入口路径
 

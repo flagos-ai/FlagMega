@@ -16,10 +16,11 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from flagmega.optimize import clock, resources
 from flagmega.optimize import state as state_mod
-from flagmega.optimize import task as task_mod
-from flagmega.optimize.errors import JobError, ResourceError
+from flagmega.optimize.core import clock
+from flagmega.optimize.core import lease as resources
+from flagmega.optimize.core.errors import JobError, ResourceError
+from flagmega.optimize.model import task as task_mod
 from flagmega.optimize.workers.checkouts import worker_environment
 from flagmega.optimize.workers.records import (
     DONE_SCHEMA,
@@ -132,7 +133,7 @@ def _merge_triton_cache(source: Path, target: Path, *, completed_only: bool = Fa
             continue
         destination = target / parent.relative_to(source)
         destination.mkdir(parents=True, exist_ok=True)
-        # A concurrent reader can use a group as soon as it sees its marker.
+        # A concurrent reader can use a group as it sees its marker.
         for entry in sorted(entries, key=lambda path: path.match("__grp__*.json")):
             _link_cache_file(entry, destination / entry.name)
 
@@ -140,7 +141,8 @@ def _merge_triton_cache(source: Path, target: Path, *, completed_only: bool = Fa
 def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
     """Run one prepared job to completion and record the outcome."""
 
-    from flagmega.optimize.jobs import _ingest, read_done, task_device
+    from flagmega.optimize.model.snapshot import task_device_from_snapshot as task_device
+    from flagmega.optimize.workers.records import _ingest, read_done
 
     work = Path(work_dir).resolve()
     directory = job_dir(work, job_id)
@@ -259,7 +261,7 @@ def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
 
 
 def _commit_job_done_record(lifecycle_lock, work, job_id, done):
-    from flagmega.optimize.jobs import _ingest, read_done
+    from flagmega.optimize.workers.records import _ingest, read_done
 
     with _file_lock(lifecycle_lock):
         existing = read_done(work, job_id)

@@ -13,7 +13,7 @@ from shutil import copytree
 from typing import Any
 
 from flagmega.artifacts import load_artifact, write_artifact, write_multi_bucket_artifact
-from flagmega.artifacts.multi_bucket import bucket_path
+from flagmega.artifacts.package.multi_bucket import bucket_path
 from flagmega.compiler import Compiler
 from flagmega.diagnostics import dump_flags_text
 from flagmega.errors import CheckpointError, IRSchemaError, StageError
@@ -24,7 +24,7 @@ from flagmega.importer import Checkpoint, checkpoint_from_path, import_model, im
 from flagmega.importer.core.model import select_entry
 from flagmega.ir import IRModule, companion_suffix, emit_module, load_module, verify_module
 from flagmega.ir.schemas.shape_bucket import BINDING_KEY, DECLARATION_SCHEMA_V2, shape_bucket_declaration
-from flagmega.optimize import stage_ir
+from flagmega.optimize.telemetry import stage_ir
 from flagmega.selection import load_plan
 from flagmega.stages import get_stage
 from flagmega.targets import get_target

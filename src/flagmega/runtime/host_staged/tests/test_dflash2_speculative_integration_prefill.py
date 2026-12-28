@@ -210,7 +210,7 @@ def test_verify_staging_alternates_host_slots_with_one_device_address(monkeypatc
 
 @pytest.mark.gpu
 def test_verify_staging_uploads_packed_tables_together(monkeypatch):
-    from flagmega.runtime.backends.triton.kernels.nvidia.sm120 import q8_dequant
+    from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120 import q8_dequant
     from flagmega.runtime.host_staged.decode_entry import HostStagedDecodeEntry
     from flagmega.runtime.host_staged.verify_transaction import VerifyTransaction
 

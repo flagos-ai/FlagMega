@@ -9,7 +9,7 @@ import json
 import os
 from pathlib import Path
 
-from flagmega.lint.sources import SOURCE_DIRECTORY
+from flagmega.lint.core.sources import SOURCE_DIRECTORY
 
 
 def _split_top_level(text: str, sep: str = ",") -> list[str]:

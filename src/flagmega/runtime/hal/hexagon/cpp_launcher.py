@@ -7,8 +7,8 @@ from __future__ import annotations
 from contextlib import ExitStack
 from threading import RLock
 
-from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.errors import RuntimeContractError
+from flagmega.io.artifact_paths import resolve_artifact_path
 from flagmega.runtime.core.tensor_abi import _torch
 
 

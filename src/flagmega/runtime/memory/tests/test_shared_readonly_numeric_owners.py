@@ -12,8 +12,7 @@ from safetensors.numpy import save_file
 
 from flagmega import ir as fm
 from flagmega.artifacts import pack_rdata, verify_rdata
-from flagmega.artifacts.sources.readonly_layout import relocate_readonly
-from flagmega.artifacts.source_layout import component_layouts
+from flagmega.artifacts.readonly import component_layouts, relocate_readonly
 from flagmega.errors import ArtifactError
 from flagmega.importer import DirectoryCheckpoint
 from flagmega.passes.core.constants import freeze_constant_islands
@@ -73,7 +72,7 @@ def assets(tmp_path, module, checkpoint):
 @pytest.mark.parametrize("chip", [0, 1])
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.gpu)])
 def test_shared_numeric_load_keeps_all_block_owners(tmp_path, chip, device):
-    from flagmega.artifacts.rdata import _extract_local_shard
+    from flagmega.artifacts.readonly.segments import _extract_local_shard
     if device.startswith("cuda") and not torch.cuda.is_available():
         pytest.skip("CUDA required")
     module, checkpoint, source = fixture(tmp_path)

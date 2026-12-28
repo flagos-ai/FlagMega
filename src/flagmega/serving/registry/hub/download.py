@@ -17,8 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from flagmega.artifacts.manifest import parse_sections, verify_sections
-from flagmega.artifacts.reader import load_artifact, read_artifact_manifest
+from flagmega.artifacts.core.manifest import parse_sections, verify_sections
+from flagmega.artifacts.package.reader import load_artifact, read_artifact_manifest
 from flagmega.errors import ArtifactError
 from flagmega.serving.core.providers import find_provider_for_manifest
 from flagmega.serving.registry.hardware.resolve import (
@@ -116,7 +116,7 @@ def verify_artifact_directory(
     if strict_full_verify:
         verified_manifest, _ = load_artifact(artifact_dir)
         return dict(verified_manifest)
-    from flagmega.artifacts.serve_package import SERVE_ARTIFACT_SCHEMA, verify_serve_artifact
+    from flagmega.artifacts.serve import SERVE_ARTIFACT_SCHEMA, verify_serve_artifact
 
     if manifest.get("schema") == SERVE_ARTIFACT_SCHEMA:
         verified_manifest, _, _ = verify_serve_artifact(

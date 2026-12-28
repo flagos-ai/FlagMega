@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.artifacts.rdata import _checkpoint_storage_key
+from flagmega.artifacts.readonly.index_helpers import _checkpoint_storage_key
 from flagmega.errors import CodegenError, NumpyMaterializationUnsupported
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.passes.core.constants import FreezeConstantIslandsPass

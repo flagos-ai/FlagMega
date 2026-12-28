@@ -8,8 +8,8 @@ import argparse
 import json
 from pathlib import Path
 
-from flagmega.optimize import task
-from flagmega.optimize.errors import TaskError
+from flagmega.optimize.core.errors import TaskError
+from flagmega.optimize.model import task
 from flagmega.optimize.workflow.context import CONTEXT_ROLES, build_context_pack, render_context_pack
 from flagmega.optimize.workflow.eval_gate import DEFAULT_GATES, EVAL_GATES, render_eval, run_eval
 from flagmega.optimize.workflow.schemas import SCHEMA_KINDS, VALIDATION_KINDS, render_schema, schema_document

@@ -117,12 +117,16 @@ def _isolated_xdg_cache(tmp_path, monkeypatch):
 def test_numerical_contract_matches_head_and_verifies_materialized_artifact(
     _isolated_xdg_cache, tmp_path, monkeypatch, materialized_source_example,
 ):
-    from flagmega.artifacts import materialized_source, write_artifact
+    from flagmega.artifacts import write_artifact
+    from flagmega.artifacts.readonly import materialized_source
     from flagmega.evaluator.core.materialization_contract import (
         MATERIALIZATION_CONTRACT_SCHEMA,
         current_materialization_contract,
     )
-    from tests.artifacts.test_materialized_source_negative import _verify_cli, _write_with_recorded_contract
+    from flagmega.artifacts.readonly.tests.test_materialized_source_negative import (
+        _verify_cli,
+        _write_with_recorded_contract,
+    )
 
     assert materialized_source.numerical_contract() == current_materialization_contract().to_data()
     assert materialized_source.numerical_contract()["schema"] == MATERIALIZATION_CONTRACT_SCHEMA
@@ -216,7 +220,11 @@ def test_layer_imports(paths, forbidden):
     violations = []
     for path in paths:
         entry = SOURCE / path
-        files = sorted(entry.rglob("*.py")) if entry.is_dir() else [entry]
+        files = (
+            sorted(f for f in entry.rglob("*.py") if "tests" not in f.relative_to(SOURCE).parts)
+            if entry.is_dir()
+            else [entry]
+        )
         assert files
         for file in files:
             for lineno, parent, names in _imports(file):

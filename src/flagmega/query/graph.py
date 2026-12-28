@@ -12,9 +12,9 @@ from importlib.util import resolve_name
 from pathlib import Path
 from types import MappingProxyType
 
-from flagmega.lint.layers import classify_module, matches_module
-from flagmega.lint.sources import SOURCE_DIRECTORY, PythonSource, find_repo_root, source_cache
-from flagmega.lint.taxonomy import _op_enumeration
+from flagmega.lint.core.sources import SOURCE_DIRECTORY, PythonSource, find_repo_root, source_cache
+from flagmega.lint.core.vocab import is_op_enumeration, matches_module
+from flagmega.lint.rules.arch.layers import classify_module
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _BRANCHES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, *_FUNCTIONS)
@@ -198,7 +198,7 @@ def _flat_directories(modules: Iterable[ModuleInfo]) -> tuple[DirectoryInfo, ...
         if path.name != "__init__.py":
             directories[path.parent].append(module)
     items = [
-        DirectoryInfo(path.as_posix(), len(files), not _op_enumeration(path.relative_to(SOURCE_DIRECTORY).parts),
+        DirectoryInfo(path.as_posix(), len(files), not is_op_enumeration(path.relative_to(SOURCE_DIRECTORY).parts),
                       tuple(sorted({file.subsystem for file in files})))
         for path, files in directories.items() if len(files) >= 14
     ]

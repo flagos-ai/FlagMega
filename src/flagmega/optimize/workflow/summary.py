@@ -11,9 +11,11 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from flagmega.optimize import brief, clock, jobs
 from flagmega.optimize import state as state_mod
-from flagmega.optimize.errors import StateError, TaskError
+from flagmega.optimize import workers as jobs
+from flagmega.optimize.core import clock
+from flagmega.optimize.core.errors import StateError, TaskError
+from flagmega.optimize.workflow import brief
 
 _STRING_LIMIT = 400
 _RESULT_LIMIT = 8 * 1024

@@ -11,7 +11,7 @@ from dataclasses import asdict
 from functools import cache
 from pathlib import Path
 
-from flagmega.lint.sources import SOURCE_DIRECTORY
+from flagmega.lint.core.sources import SOURCE_DIRECTORY
 from flagmega.query.graph import ClassInfo, CodebaseGraph, ModuleInfo, module_bindings
 from flagmega.query.placement import query_where as query_where
 from flagmega.query.recipes import query_recipe as query_recipe

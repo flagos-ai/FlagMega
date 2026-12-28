@@ -20,7 +20,7 @@ import sys
 from types import SimpleNamespace
 import pytest
 from flagmega.errors import RuntimeContractError
-from flagmega.optimize.generalization_gate import (
+from flagmega.lint.rules.arch.generalization import (
     FROZEN_VARIANT_TEMPLATE_PATHS,
     FROZEN_WIRE_SCHEMA_LITERALS,
     scan_source_hygiene,
@@ -44,7 +44,7 @@ def test_generic_host_staging_packages_sharded_bfloat16_rows(tmp_path):
     torch = pytest.importorskip("torch")
     safetensors = pytest.importorskip("safetensors.torch")
     from flagmega.artifacts.host_staging import pack_host_staging, verify_host_staging
-    from flagmega.artifacts.manifest import section_map
+    from flagmega.artifacts.core.manifest import section_map
     from flagmega.importer.core.checkpoint import DirectoryCheckpoint
     from flagmega.ir import tensor_type
     from flagmega.runtime.host_staged.decode_entry import ArtifactHostLookupTable

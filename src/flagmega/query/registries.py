@@ -11,9 +11,8 @@ from graphlib import TopologicalSorter
 from itertools import pairwise
 from pathlib import Path
 
-from flagmega.lint.layers import matches_module
-from flagmega.lint.sources import SOURCE_DIRECTORY
-from flagmega.lint.taxonomy import _ALLOWED_VENDORS, _NATIVE_SUFFIXES
+from flagmega.lint.core.sources import SOURCE_DIRECTORY
+from flagmega.lint.core.vocab import ALLOWED_VENDORS, NATIVE_SUFFIXES, matches_module
 from flagmega.query.graph import CodebaseGraph, ModuleInfo, module_bindings
 from flagmega.query.schedule import hardware_profile_for as _hardware_profile_for
 from flagmega.query.schedule import query_fusion as query_fusion
@@ -97,7 +96,7 @@ def _platform_file(path: Path, vendor: str, arch: str) -> bool:
 
 def _target_modules(graph: CodebaseGraph, vendor: str, arch: str) -> list[ModuleInfo]:
     prefix = f"{_TARGET_MODULE}.{vendor}"
-    others = _ALLOWED_VENDORS.get(vendor, frozenset()) - {arch, "common"}
+    others = ALLOWED_VENDORS.get(vendor, frozenset()) - {arch, "common"}
     return [module for module in graph.modules.values() if matches_module(module.module, prefix)
             and module.module.removeprefix(prefix + ".").partition(".")[0] not in others]
 
@@ -131,7 +130,7 @@ def _target_assets(graph: CodebaseGraph, root: Path, vendor: str, arch: str) -> 
         ],
         "templates": [path.relative_to(root).as_posix() for path in platform_files if path.suffix == ".jinja"],
         "native_assets": [path.relative_to(root).as_posix() for path in platform_files
-                          if path.suffix in _NATIVE_SUFFIXES],
+                          if path.suffix in NATIVE_SUFFIXES],
     }
 
 
@@ -155,7 +154,7 @@ def query_target(graph: CodebaseGraph, repo_root: Path | str, name: str | None =
     target = targets[name]
     vendor, arch = target["vendor"], target["arch"]
     modules = _target_modules(graph, vendor, arch)
-    other_arches = tuple(sorted(_ALLOWED_VENDORS.get(vendor, frozenset()) - {arch, "common"}))
+    other_arches = tuple(sorted(ALLOWED_VENDORS.get(vendor, frozenset()) - {arch, "common"}))
     hal = [m for m in graph.modules.values() if matches_module(m.module, f"flagmega.runtime.hal.{vendor}")]
     arch_terms = "|".join(map(re.escape, (name, name.replace("-", "_"), arch)))
     tests = related_tests(root, re.compile(

@@ -13,10 +13,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from flagmega.artifacts.serving.ggml_manifest import HEXAGON_GGML_BACKEND, verify_hexagon_ggml_artifact
-from flagmega.artifacts.serving.ggml_pack import _parse_positive_int
 from flagmega.errors import ArtifactError
 from flagmega.serving.providers.ggml import LlamaServerSession, pick_free_port
+from flagmega.serving.providers.hexagon.ggml_manifest import HEXAGON_GGML_BACKEND, verify_hexagon_ggml_artifact
+from flagmega.serving.providers.hexagon.ggml_schema import parse_positive_int as _parse_positive_int
 
 
 def _find_hexagon_driver_dir() -> Path:

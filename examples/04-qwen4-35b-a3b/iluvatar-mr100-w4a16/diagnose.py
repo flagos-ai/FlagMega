@@ -374,7 +374,7 @@ def main():
     if not (getattr(torch, "corex", False) and torch.cuda.is_available() and torch.cuda.device_count() == 1):
         raise RuntimeError("Expose exactly one CoreX MR100 through CUDA_VISIBLE_DEVICES")
     torch.set_num_threads(1)
-    from flagmega.artifacts.program_sources import program_source_records
+    from flagmega.abi.programs.contracts import program_source_records
     from flagmega.io.artifact_paths import resolve_artifact_path
 
     started = time.perf_counter()

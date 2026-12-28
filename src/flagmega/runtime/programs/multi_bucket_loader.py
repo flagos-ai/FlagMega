@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from flagmega.artifacts.reader import VerifiedMultiBucketPackage
+from flagmega.artifacts.core.types import VerifiedMultiBucketPackage
 from flagmega.errors import ArtifactError
 from flagmega.runtime.core.registry import register_package_loader
 from flagmega.runtime.programs.extension import shared_extension_manifest_entries

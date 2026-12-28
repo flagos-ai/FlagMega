@@ -8,7 +8,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from flagmega.lint.sources import SOURCE_DIRECTORY
+from flagmega.lint.core.sources import SOURCE_DIRECTORY
 from flagmega.query.schedule import load_target_toml, query_fusion, query_schedule
 
 _GITHUB = "https://github.com/flagos-ai/FlagMega"
