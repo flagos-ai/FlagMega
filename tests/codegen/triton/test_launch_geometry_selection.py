@@ -7,13 +7,13 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.targets.core.execution_programs import plan_execution_programs, selected_task_recipe
+from flagmega.compiler.targets.core.execution_programs import plan_execution_programs, selected_task_recipe
 from flagmega.abi.programs.kernel_dispatch import selected_kernel_nodes
-from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
+from flagmega.compiler.codegen.triton.selection import TritonTirSelectionPolicy
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir.schemas.launch_recipe import TASK_LAUNCH_SCHEMA
-from flagmega.selection import apply_plan, override_plan
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.selection import apply_plan, override_plan
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def _projection_module() -> fm.IRModule:

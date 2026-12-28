@@ -15,7 +15,7 @@ from flagmega.artifacts import verify_artifact, write_artifact, write_multi_buck
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError
 from flagmega.io.checkpoint_storage import SafetensorsStorage
-from flagmega.options import CompileOptions
+from flagmega.compiler.options import CompileOptions
 from flagmega.runtime.backends.triton.tests.test_dynamic_shape_triton_e2e import HIDDEN, VOCAB, cli
 
 
@@ -148,7 +148,7 @@ def test_verification_rejects_tampered_bucket(
         # sections self-consistent. The cross-bucket comparison must fail.
         from flagmega.artifacts.package.writer import _write_bucket_package
         from flagmega.artifacts.readonly import relocate_readonly
-        from flagmega.codegen.triton.backend import TritonCodegenBackend
+        from flagmega.compiler.codegen.triton.backend import TritonCodegenBackend
 
         compiled = compiled_buckets.buckets[1]
         pinned = compiled_buckets.pinned_readonly_plan
@@ -252,7 +252,7 @@ def test_refresh_codegen_retains_v3_readonly_and_bucket_ir(multi_bucket_artifact
 
     from flagmega.artifacts.package import refresh as artifact_module
     from flagmega.artifacts.readonly import writer as rdata_writer
-    from flagmega.codegen.triton.templates import TritonTemplateRegistry
+    from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
 
     source, _, _ = multi_bucket_artifact
     artifact = shutil.copytree(source, tmp_path / "refresh")

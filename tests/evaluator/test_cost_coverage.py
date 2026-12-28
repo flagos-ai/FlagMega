@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.evaluator import inspect_cost_coverage
+from flagmega.compiler.evaluator import inspect_cost_coverage
 
 
 def _add_module():

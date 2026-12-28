@@ -3,14 +3,14 @@
 
 import pytest
 
-from flagmega.passes.distributed import (
+from flagmega.compiler.passes.distributed import (
     DistributedCandidate,
     DistributedCandidateProviderRegistry,
     DistributedMaterializer,
     build_search_graph,
     solve_search_graph,
 )
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 
 from .helpers import matmul_module
 

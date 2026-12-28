@@ -3,7 +3,7 @@
 """Equal capacity/strides do not erase a parent's shard-coordinate contract."""
 
 from flagmega import ir as fm
-from flagmega.passes.tir.bufferize import BufferizationOptions, FttBufferizationPolicy
+from flagmega.compiler.passes.tir.bufferize import BufferizationOptions, FttBufferizationPolicy
 
 
 def test_binding_specializes_distinct_parent_backings_before_formal_buffers():

@@ -15,7 +15,7 @@ import sys
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import PagedAttentionStateConfig, create_paged_attention_state
+from flagmega.compiler.evaluator import PagedAttentionStateConfig, create_paged_attention_state
 from flagmega.runtime import load
 
 LAYERS, QUERY_HEADS, KV_HEADS, HEAD_DIM, LANES = 16, 32, 8, 64, 8

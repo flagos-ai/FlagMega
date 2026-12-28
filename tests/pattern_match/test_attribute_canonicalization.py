@@ -4,9 +4,7 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega import pattern_match as pm
-
-
+from flagmega.compiler import pattern_match as pm
 @pytest.mark.parametrize("lanes", [(2, ), (2, 4)])
 def test_vector_cast_pattern_compares_canonical_nested_dtype_attributes(lanes):
 

@@ -1,3 +1,5 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """RDNA IQ4 kernel replacements for the Qwen3.8-27B decode tutorial.
 
 ``install()`` puts this package's templates in front of FlagMega's for the
@@ -25,8 +27,8 @@ from math import prod
 from pathlib import Path
 
 from jinja2 import ChoiceLoader, FileSystemLoader
-from flagmega.codegen.triton import tir_package
-from flagmega.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.codegen.triton import tir_package
+from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
 
 ROOT = Path(__file__).parent / 'templates'
 

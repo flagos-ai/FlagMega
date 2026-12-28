@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.codegen.triton.selection import TritonTirSelectionPolicy
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def _silu_module() -> fm.IRModule:

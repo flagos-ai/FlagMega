@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def _proposed_tir(*, reduction: int = 128, output: int = 128) -> fm.IRModule:

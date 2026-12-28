@@ -5,7 +5,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir.bufferize import AliasAnalysis, AliasKind
+from flagmega.compiler.passes.tir.bufferize import AliasAnalysis, AliasKind
 
 
 def test_bounded_runtime_view_may_alias_each_static_layer_but_does_not_must_alias():

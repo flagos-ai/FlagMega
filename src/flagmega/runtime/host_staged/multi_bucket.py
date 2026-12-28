@@ -96,6 +96,26 @@ class HostStagedMultiBucketRuntime(
             small_runtime._index_config = self._decode._index_config
         self.max_prefill_tokens = self._descriptors[self._prefill_bucket_ids[-1]]["ranges"]["tokens"][1]
 
+    def load(self, device="cuda:0"):
+        super().load(device=device)
+        self._auto_bind_verify_head()
+        return self
+
+    def _auto_bind_verify_head(self):
+        if (not self.has_dflash2_verify or self._verify_head is not None
+                or self._readonly is None or not str(self.device).startswith("cuda")):
+            return
+        try:
+            codes, scales = self.verify_head_weights()
+        except (RuntimeContractError, AttributeError, KeyError):
+            return
+        if codes.device.type != "cuda" or codes.shape[1] % 64 != 0:
+            return
+        from flagmega.runtime.host_staged.verify_head import bind_q8_verify_head
+
+        head, compute_logits = bind_q8_verify_head(codes, scales, max_tokens=self._verify_max)
+        self.bind_verify_head(head, compute_logits=compute_logits)
+
     def create_state(self):
         return self._decode.create_state()
 
@@ -166,7 +186,9 @@ class HostStagedMultiBucketRuntime(
         for field, dtype, width in (("codes", "uint8", hidden), ("scales", "float16", hidden // 32)):
             key = f"{head_key}.{field}"
             shape = (vocab, width)
-            matches = [buf for buf in buffers if buf.weight_key == key and buf.storage == "rdata"
+            matches = [buf for buf in buffers
+                       if (buf.weight_key == key or (buf.weight_key or "").startswith(f"{key}.reshard."))
+                       and buf.storage == "rdata"
                        and buf.alias is None and buf.shape == shape and buf.strides == (width, 1)
                        and buf.dtype.value == dtype]
             if len(matches) != 1:

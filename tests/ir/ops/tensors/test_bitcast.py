@@ -5,7 +5,7 @@ import torch
 import pytest
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.errors import IRSchemaError
 from flagmega.ir.ops.tensors.bitcast import Bitcast
 

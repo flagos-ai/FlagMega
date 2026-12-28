@@ -17,6 +17,7 @@ from flagmega.artifacts.core.verification import (
     remember_snapshot_digest,
     verified_source_digest,
 )
+from flagmega.contracts.evaluator import load_constant_materializer
 from flagmega.errors import ArtifactError
 
 
@@ -24,7 +25,7 @@ def _convert(target, paths, records, width, *, fp8):
     import numpy as np
     import torch
 
-    from flagmega.evaluator.providers.nn.quantized import quantize_int8_blocks
+    quantize_int8_blocks = load_constant_materializer().quantize_int8_blocks
 
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     chunk = (16 << 20) // width

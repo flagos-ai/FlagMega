@@ -1,8 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega import targets
-from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler import targets
+from flagmega.compiler.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
 
 def test_iluvatar_target_resolves_platform_templates():

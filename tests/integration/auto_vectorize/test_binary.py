@@ -6,7 +6,7 @@ import torch
 from flagmega import ir as fm
 from tests.compiler_host import vectorized_graph
 from flagmega.compiler import Compiler
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 
 
 def _add_module(shape):

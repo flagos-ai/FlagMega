@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.tir.bufferize import (
+from flagmega.compiler.passes.tir.bufferize import (
     BufferizationOptions,
     FttBufferizationPolicy,
 )

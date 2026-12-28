@@ -7,12 +7,12 @@ import subprocess
 import sys
 import pytest
 from flagmega import ir as fm
-from flagmega.codegen.cpp import describe_cpp_package
-from flagmega.evaluator import (
+from flagmega.compiler.codegen.cpp import describe_cpp_package
+from flagmega.compiler.evaluator import (
     DictWeightResolver,
     TorchEvaluator,
 )
-from flagmega.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
 from flagmega.runtime import load
 from tests.codegen.cpp.test_cpu_artifact_runtime import torch as torch
 from tests.codegen.cpp.test_cpu_artifact_runtime import pytestmark as pytestmark

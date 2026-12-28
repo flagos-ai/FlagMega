@@ -1,21 +1,21 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.codegen.triton.lowering import TritonTirLoweringPolicy
-from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
-from flagmega.codegen.triton.families.microkernel import (
+from flagmega.compiler.codegen.triton.lowering import TritonTirLoweringPolicy
+from flagmega.compiler.codegen.triton.selection import TritonTirSelectionPolicy
+from flagmega.compiler.codegen.triton.families.microkernel import (
     TritonMicroKernelSelectionPolicy, )
-from flagmega.passes.distributed.policy import FttDistributionPolicy
-from flagmega.passes.tir.bufferize import FttBufferizationPolicy
-from flagmega.passes.vectorize.packing import FttPackingPolicy
-from flagmega.passes.vectorize.rules.policy import FttVectorizationPolicy
-from flagmega.targets import (
+from flagmega.compiler.passes.distributed.policy import FttDistributionPolicy
+from flagmega.compiler.passes.tir.bufferize import FttBufferizationPolicy
+from flagmega.compiler.passes.vectorize.packing import FttPackingPolicy
+from flagmega.compiler.passes.vectorize.rules.policy import FttVectorizationPolicy
+from flagmega.compiler.targets import (
     ConfiguredTarget,
     NvidiaSm90Machine,
     NvidiaSm90Target,
     ConfiguredTarget,
 )
-from flagmega.targets.core.selection import CapabilitySelectionPolicy
+from flagmega.compiler.targets.core.selection import CapabilitySelectionPolicy
 
 
 def test_pyftt_backend_is_a_policy_facade_over_a_machine():

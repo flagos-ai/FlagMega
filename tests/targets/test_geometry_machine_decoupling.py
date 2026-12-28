@@ -15,11 +15,11 @@ preserved the BI-V150 cost numbers and identity pinned into proposal metadata.
 
 from dataclasses import replace
 
-from flagmega.targets.core.geometry import FttGeometryMachine
-from flagmega.targets.cpu.aarch64.target import CpuAarch64Machine, CpuAarch64Target
-from flagmega.targets.iluvatar.machine import IluvatarBiV150Machine, bi_v150_cost_model
-from flagmega.targets.nvidia.machine import NvidiaSm90Machine
-from flagmega.targets.nvidia.memory import sm90_bufferization_options
+from flagmega.compiler.targets.core.geometry import FttGeometryMachine
+from flagmega.compiler.targets.cpu.aarch64.target import CpuAarch64Machine, CpuAarch64Target
+from flagmega.compiler.targets.iluvatar.machine import IluvatarBiV150Machine, bi_v150_cost_model
+from flagmega.compiler.targets.nvidia.machine import NvidiaSm90Machine
+from flagmega.compiler.targets.nvidia.memory import sm90_bufferization_options
 
 _BI_V150_COST_IDENTITY = "iluvatar.bi-v150-target-op-cost/v1"
 _CPU_BLOCK_LOCAL_CAP = 1024 * 1024 * 1024
@@ -70,7 +70,7 @@ def test_cpu_inherits_the_geometry_members_verbatim():
         "annotate_workspaces", "distributed_reshard_cost_model",
     ):
         assert getattr(CpuAarch64Machine, member) is getattr(FttGeometryMachine, member)
-    from flagmega.targets import get_target
+    from flagmega.compiler.targets import get_target
 
     assert "interleaved_projection" not in get_target("cpu-aarch64").hardware.disabled_graph_rewrites
 

@@ -4,8 +4,8 @@
 import pytest
 
 from flagmega import ir
-from flagmega.importer.models.qwen4_moe.importer import Qwen4MoeImporter
-from flagmega.passes.core.shape_bucket import refine_shape_bucket
+from flagmega.compiler.importer.models.qwen4_moe.importer import Qwen4MoeImporter
+from flagmega.compiler.passes.core.shape_bucket import refine_shape_bucket
 from tests.importer.test_qwen4_modelopt import enlarge_mini_experts, fp8_ple, modelopt_checkpoint  # noqa: F401
 
 
@@ -21,8 +21,8 @@ def test_qwen4_default_import_retains_batch_one(modelopt_checkpoint, monkeypatch
 
 @pytest.mark.parametrize("opt_in", ["env", "parameter", "buckets"])
 def test_qwen4_dual_bucket_import(modelopt_checkpoint, monkeypatch, opt_in):  # noqa: F811
-    from flagmega.importer.core.model import import_model
-    from flagmega.importer.models.qwen4_moe.importer import QWEN4_BUCKETS
+    from flagmega.compiler.importer.core.model import import_model
+    from flagmega.compiler.importer.models.qwen4_moe.importer import QWEN4_BUCKETS
 
     enlarge_mini_experts(modelopt_checkpoint)
     if opt_in == "env":

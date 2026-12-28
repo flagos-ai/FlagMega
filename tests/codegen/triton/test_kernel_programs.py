@@ -10,8 +10,8 @@ import importlib.util
 import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton import render_triton_package
-from flagmega.codegen.triton.tir_package import describe_tir_package
+from flagmega.compiler.codegen.triton import render_triton_package
+from flagmega.compiler.codegen.triton.tir_package import describe_tir_package
 from flagmega.abi.package.package_plan import plain_package_value
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
@@ -22,7 +22,7 @@ from tests.devices import is_nvidia_sm90
 
 @pytest.mark.parametrize('cause', ['flattened', 'wrong_mesh', 'private_pool', 'missing_mapping'])
 def test_split_glu_grid_requires_the_matching_global_owner_abi(cause):
-    from flagmega.codegen.triton.programs.projection.kernel_launch_geometry import _task_owner_partition
+    from flagmega.compiler.codegen.triton.programs.projection.kernel_launch_geometry import _task_owner_partition
     mesh = fm.ExecutionMesh.fixed((48, 2)).to_data()
     request = {
         'grid': [48, 2, 1], 'execution_mesh': mesh, 'data_placement': fm.Placement((48, 2), 'xy', 'bb').to_data()
@@ -240,7 +240,7 @@ def test_device_serial_cut_preserves_intermediates_rebinding_and_graph(tmp_path,
 
 def compile_loop_program(stop):
     from tests.ir.ops.test_for import loop_module
-    from flagmega.passes.functions import function_nodes
+    from flagmega.compiler.passes.functions import function_nodes
 
     compiler = Compiler()
     module = compiler.compile(loop_module(stop=stop), stop_after="fuse-regions").module
@@ -344,7 +344,7 @@ def test_device_programs_keep_packed_mma_layouts_private(tmp_path):
 
 
 def test_single_cta_projects_grid_hazards_to_block_barriers():
-    from flagmega.codegen.triton.programs.synchronization import single_cta_barriers
+    from flagmega.compiler.codegen.triton.programs.synchronization import single_cta_barriers
 
     grid = {"kind": "barrier", "scope": "grid", "axis_group_key": "x"}
     device = {"kind": "barrier", "scope": "device"}

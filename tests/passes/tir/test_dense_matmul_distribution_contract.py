@@ -6,7 +6,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.abi.package.distribution import dense_matmul_distribution_contract
 from flagmega.errors import CodegenError
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 
 _PLACEMENT = fm.Placement((8, 16), "yx", "bb")
 _BROADCAST = fm.SBP.broadcast()

@@ -4,10 +4,10 @@
 from dataclasses import replace
 
 from flagmega.compiler import Compiler
-from flagmega.passes import FunctionalPass, PassManager
-from flagmega.passes.distributed import AutoDistributedPass
-from flagmega.passes.distributed.search.proposal_analysis import PROPOSAL_ANALYSIS
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.passes import FunctionalPass, PassManager
+from flagmega.compiler.passes.distributed import AutoDistributedPass
+from flagmega.compiler.passes.distributed.search.proposal_analysis import PROPOSAL_ANALYSIS
+from flagmega.compiler.targets import NvidiaSm90Target
 
 from .helpers import matmul_module
 

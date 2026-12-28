@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.egraph import EGraph
+from flagmega.compiler.egraph import EGraph
 
 
 def test_hash_consing_uses_canonical_ir_attribute_encoding():

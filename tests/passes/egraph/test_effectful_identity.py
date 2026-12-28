@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.egraph import EGraphRewriter
+from flagmega.compiler.egraph import EGraphRewriter
 
 
 def _two_effectful_results():

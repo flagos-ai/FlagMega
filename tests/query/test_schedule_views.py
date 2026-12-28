@@ -69,7 +69,7 @@ def test_render_schedule_pages_covers_all_bundled_targets():
     assert "flagmega query schedule --target nvidia-sm120 --format tree" in index
 
     sm120_page = pages["vendors/schedules/nvidia-sm120.md"]
-    assert "src/flagmega/targets/nvidia/sm120.toml" in sm120_page
+    assert "src/flagmega/compiler/targets/nvidia/sm120.toml" in sm120_page
     assert "testref" in sm120_page
     assert "multi_cta_min_bytes=32768" in sm120_page
     assert "```mermaid" in sm120_page

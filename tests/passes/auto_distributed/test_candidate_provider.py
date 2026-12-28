@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.distributed import DistributedCandidateContext
-from flagmega.passes.distributed.providers.registry import (
+from flagmega.compiler.passes.distributed import DistributedCandidateContext
+from flagmega.compiler.passes.distributed.providers.registry import (
     GdnConvolutionCandidateProvider,
     GdnRecurrentCandidateProvider,
     MatMulCandidateProvider,
 )
-from flagmega.targets.core.split_candidates import PyFttDistributedSplitCandidateProvider
+from flagmega.compiler.targets.core.split_candidates import PyFttDistributedSplitCandidateProvider
 
 from .helpers import matmul_module
 

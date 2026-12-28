@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.distributed.search.candidate_identity import distributed_candidate_id
+from flagmega.compiler.passes.distributed.search.candidate_identity import distributed_candidate_id
 
 
 def test_candidate_identity_is_a_readable_type_relation_not_an_ordinal():

@@ -10,10 +10,10 @@ import subprocess
 import sys
 
 from flagmega import ir
-from flagmega.importer.core.checkpoint import checkpoint_from_path
-from flagmega.importer.formats.nvfp4 import nvfp4_layout
-from flagmega.dialects.quantized.nvfp4.ops.ops import decode_operands
-from flagmega.dialects.quantized.nvfp4.ops.packing import swap_nibbles, unswizzle_block_scale
+from flagmega.compiler.importer.core.checkpoint import checkpoint_from_path
+from flagmega.compiler.importer.formats.nvfp4 import nvfp4_layout
+from flagmega.compiler.dialects.quantized.nvfp4.ops.ops import decode_operands
+from flagmega.compiler.dialects.quantized.nvfp4.ops.packing import swap_nibbles, unswizzle_block_scale
 from nvfp4_sweep import check_amax, check_output, check_quant, loaded_resources
 from projection_artifact import INSTRUCTIONS, ProjectionArtifact, compile_artifact, flagmega
 

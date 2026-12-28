@@ -3,7 +3,7 @@
 
 import pytest
 
-from flagmega.codegen.triton.tir_package import (
+from flagmega.compiler.codegen.triton.tir_package import (
     _kernel_source_event,
     _verify_package_call_closure,
 )

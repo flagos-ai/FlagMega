@@ -9,8 +9,8 @@ in function-local workspace, which the bufferizer forbids sharing across functio
 broadcast runtime_only keeps it an opaque per-function boundary so each function retains its own.
 """
 from flagmega import ir as fm
-from flagmega.egraph import EGraphRewriter
-from flagmega.passes.functions import function_nodes
+from flagmega.compiler.egraph import EGraphRewriter
+from flagmega.compiler.passes.functions import function_nodes
 
 
 def _module(mark: bool) -> fm.IRModule:

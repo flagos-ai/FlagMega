@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega.abi.native.config import CppCodegenConfig
-from flagmega.codegen.cpp.renderer import _cpp_block_threads
-from flagmega.codegen.cpp.platforms.spacemit.k3.package import _function
+from flagmega.compiler.codegen.cpp.renderer import _cpp_block_threads
+from flagmega.compiler.codegen.cpp.platforms.spacemit.k3.package import _function
 
 from tests.codegen.cpp.spacemit_support import _Graph, _silu
 
@@ -42,7 +42,7 @@ def test_k3_projects_each_verified_call_and_its_intermediate():
     ([{"family": "gdn_recurrent", "variant": "unrecognized"}], []),
 ])
 def test_hexagon_capability_uses_selected_kernel_contracts(calls, expected):
-    from flagmega.codegen.cpp.platforms.hexagon.launch import launch_flags
+    from flagmega.compiler.codegen.cpp.platforms.hexagon.launch import launch_flags
 
     before = deepcopy(calls)
     assert launch_flags(calls) == expected

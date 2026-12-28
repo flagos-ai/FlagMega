@@ -6,7 +6,7 @@ import ast
 
 import pytest
 
-from flagmega.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
 
 
 def _int8_kv_context(platform: str) -> dict[str, object]:

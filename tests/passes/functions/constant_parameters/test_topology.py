@@ -5,8 +5,8 @@ from dataclasses import replace
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.functions import lift_constant_parameter_expressions as lift
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.passes.functions import lift_constant_parameter_expressions as lift
 from .helpers import module
 
 

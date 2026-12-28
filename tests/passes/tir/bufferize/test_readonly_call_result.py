@@ -6,7 +6,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.options import CompileOptions
+from flagmega.compiler.options import CompileOptions
 from flagmega.ir.bufferization import BufferPlan
 from tests.devices import is_nvidia_sm90
 

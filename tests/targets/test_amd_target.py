@@ -11,8 +11,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.options import CompileOptions
-from flagmega.targets import get_target, target_names
+from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.targets import get_target, target_names
 
 AMD_TARGETS = ("amd-gfx1100", "amd-gfx1201")
 
@@ -69,8 +69,8 @@ def test_cooperative_warp_cap_applies_to_a_supplied_implementation_model():
     the cooperative warp cap must still apply, otherwise compute_num_warps=16
     kernels blow the RDNA register budget (~127K regs vs 65536) and deadlock the
     grid barrier."""
-    from flagmega.targets.amd.machine import AmdGfx1100Machine
-    from flagmega.codegen.triton.families.selection.loader import (
+    from flagmega.compiler.targets.amd.machine import AmdGfx1100Machine
+    from flagmega.compiler.codegen.triton.families.selection.loader import (
         portable_triton_implementation_model, )
 
     cap = AmdGfx1100Machine._COOPERATIVE_MAX_WARPS
@@ -99,10 +99,10 @@ def test_amd_target_resolves_a_capped_model_from_a_supplied_one(target_cls_name)
     exercises the ConfiguredTarget -> machine resolution, so it fails if either the
     target routing or the machine cap regresses (the machine-only test above
     would not catch a ConfiguredTarget that uses the supplied model directly)."""
-    from flagmega.targets.amd.machine import AmdGfx1100Machine
-    from flagmega.targets.amd.gfx1100.target import AmdGfx1100Target
-    from flagmega.targets.amd.gfx1201.target import AmdGfx1201Target
-    from flagmega.codegen.triton.families.selection.loader import (
+    from flagmega.compiler.targets.amd.machine import AmdGfx1100Machine
+    from flagmega.compiler.targets.amd.gfx1100.target import AmdGfx1100Target
+    from flagmega.compiler.targets.amd.gfx1201.target import AmdGfx1201Target
+    from flagmega.compiler.codegen.triton.families.selection.loader import (
         portable_triton_implementation_model, )
 
     cap = AmdGfx1100Machine._COOPERATIVE_MAX_WARPS
@@ -123,7 +123,7 @@ def _model_with_injected_impl():
     can tell whether a directly-supplied model is preserved and/or capped."""
     from dataclasses import replace
 
-    from flagmega.codegen.triton.families.selection.loader import (
+    from flagmega.compiler.codegen.triton.families.selection.loader import (
         portable_triton_implementation_model, )
 
     model = portable_triton_implementation_model()
@@ -149,8 +149,8 @@ def test_pyftt_target_preserves_a_directly_supplied_model():
     machine) must be used, not silently replaced by the machine default. On a
     machine with no extra invariants (NVIDIA) it passes through untouched --
     both the injected tile_n and the compute_num_warps survive verbatim."""
-    from flagmega.targets.nvidia.machine import NvidiaSm90Machine
-    from flagmega.targets.core.plugin import ConfiguredTarget
+    from flagmega.compiler.targets.nvidia.machine import NvidiaSm90Machine
+    from flagmega.compiler.targets.core.plugin import ConfiguredTarget
 
     model, cid = _model_with_injected_impl()
     target = ConfiguredTarget(NvidiaSm90Machine(), triton_implementation_model=model)
@@ -164,8 +164,8 @@ def test_pyftt_target_caps_but_preserves_a_directly_supplied_model():
     """On AMD the cooperative warp cap must apply to a directly-supplied model
     (correctness invariant), while every other explicitly injected knob -- here
     tile_n=32 -- is preserved rather than discarded."""
-    from flagmega.targets.amd.machine import AmdGfx1100Machine
-    from flagmega.targets.core.plugin import ConfiguredTarget
+    from flagmega.compiler.targets.amd.machine import AmdGfx1100Machine
+    from flagmega.compiler.targets.core.plugin import ConfiguredTarget
 
     cap = AmdGfx1100Machine._COOPERATIVE_MAX_WARPS
     model, cid = _model_with_injected_impl()

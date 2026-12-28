@@ -20,10 +20,10 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from flagmega import ir
 from flagmega.compiler import Compiler
-from flagmega.options import CompileOptions
+from flagmega.compiler.options import CompileOptions
 from flagmega.artifacts import write_artifact
-from flagmega.importer.core.checkpoint import MemoryCheckpoint
-from flagmega.codegen.cpp.build import build_hexagon_program_library, hexagon_toolchain
+from flagmega.compiler.importer.core.checkpoint import MemoryCheckpoint
+from flagmega.compiler.codegen.cpp.build import build_hexagon_program_library, hexagon_toolchain
 
 HERE = Path(__file__).resolve().parent
 QB = {"Q4_K": (144, 256), "Q5_K": (176, 256), "Q6_K": (210, 256), "Q8_0": (34, 32)}

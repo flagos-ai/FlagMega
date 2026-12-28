@@ -124,6 +124,12 @@ class HostBucketVerify:
                 on_taps(transaction.taps_ready, dflash_taps_8)
             return next_tokens_8, dflash_taps_8
 
+    def _verify_graph_references(self, state, transaction, staging):
+        return (
+            staging, transaction.logits, transaction.last_token, transaction.outputs[1],
+            *self._decode._reference_tensors(state), *state.history, state.verify_trace,
+        )
+
     def _submit_verify(self, runtime, state, transaction, ids, rows, taps, *, capture_graph=True):
         from flagmega.runtime.offload.bank_capture import prebound_bank_graph, replay_prebound_bank_graph
 

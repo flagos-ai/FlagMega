@@ -7,12 +7,12 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.distributed import DistributedCandidateProviderRegistry, build_search_graph, solve_search_graph
-from flagmega.passes.functions import (
+from flagmega.compiler.passes.distributed import DistributedCandidateProviderRegistry, build_search_graph, solve_search_graph
+from flagmega.compiler.passes.functions import (
     static_function_invocation_counts,
     static_node_invocation_counts,
 )
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def _two_call_module() -> fm.IRModule:

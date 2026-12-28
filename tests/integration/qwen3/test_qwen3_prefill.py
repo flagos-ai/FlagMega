@@ -4,13 +4,13 @@
 
 import pytest
 
-from flagmega.codegen.triton.tir_package import describe_tir_package
+from flagmega.compiler.codegen.triton.tir_package import describe_tir_package
 from flagmega.compiler import Compiler
 from flagmega.errors import ImporterError
-from flagmega.options import CompileOptions
-from flagmega.importer import import_model
+from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.importer import import_model
 from flagmega.ir import DimVar
-from flagmega.passes.core.shape_bucket import refine_shape_bucket
+from flagmega.compiler.passes.core.shape_bucket import refine_shape_bucket
 
 from tests.integration.qwen3.helpers import full_checkpoint, full_checkpoint_wmma
 

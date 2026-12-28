@@ -3,7 +3,7 @@
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.passes.functions import remove_unused_functions
+from flagmega.compiler.passes.functions import remove_unused_functions
 
 
 def _module_with_dead_function() -> fm.IRModule:

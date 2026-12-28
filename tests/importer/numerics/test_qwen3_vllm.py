@@ -5,11 +5,11 @@ from dataclasses import replace
 import pytest
 import torch
 
-from flagmega.importer.numerics.qwen3 import apply_qwen3_vllm_profile
+from flagmega.compiler.importer.numerics.qwen3 import apply_qwen3_vllm_profile
 from flagmega import ir as fm
 from flagmega.ir.ops.control.for_loop import static_trip_count
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.importer import (MemoryCheckpoint, TensorInfo, import_model, apply_numerical_profile,
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.importer import (MemoryCheckpoint, TensorInfo, import_model, apply_numerical_profile,
                                         VLLM_INDUCTOR_LEVEL3)
 from flagmega.errors import IRSchemaError, ImporterError
 
@@ -167,7 +167,7 @@ def test_residual_rounds_at_attention_boundary_not_at_layer_return(model):
 
 
 def test_profile_residual_rounding_survives_normal_decomposition(model):
-    from flagmega.passes.core.target_independent import decompose_complex_ops
+    from flagmega.compiler.passes.core.target_independent import decompose_complex_ops
 
     selected = apply_qwen3_vllm_profile(model)
     lowered = decompose_complex_ops(selected)
@@ -193,7 +193,7 @@ def test_profile_residual_rounding_survives_normal_decomposition(model):
     ("decode_layer_mlp_down", "decode_layer_output.projection_wide"),
 ))
 def test_profile_projection_rounding_survives_normal_decomposition(model, projection, wide):
-    from flagmega.passes.core.target_independent import decompose_complex_ops
+    from flagmega.compiler.passes.core.target_independent import decompose_complex_ops
 
     selected = apply_qwen3_vllm_profile(model)
     matmul = selected.node_map[projection]
@@ -216,7 +216,7 @@ def test_profile_projection_rounding_survives_normal_decomposition(model, projec
 
 
 def test_import_profile_and_normal_pass_preserve_wide_activation(model, tmp_path):
-    from flagmega.passes.core.target_independent import decompose_complex_ops
+    from flagmega.compiler.passes.core.target_independent import decompose_complex_ops
 
     specialized = apply_numerical_profile(model, VLLM_INDUCTOR_LEVEL3)
     fused = decompose_complex_ops(specialized)
@@ -252,7 +252,7 @@ def test_profile_ir_loads_and_runs_normal_passes_without_tutorial_imports(model,
     subprocess.run([
         sys.executable, "-c",
         ("import sys; from flagmega.ir import load_module, verify_module; "
-         "from flagmega.passes.core.target_independent import decompose_complex_ops; "
+         "from flagmega.compiler.passes.core.target_independent import decompose_complex_ops; "
          f"m=load_module({str(path)!r}); assert m.semantic_hash == {selected.semantic_hash!r}; "
          "m=verify_module(decompose_complex_ops(m)); "
          "assert all(m.node_map[f'decode_layer_{p}_flat'].op == 'math.matmul' for p in ('query', 'key', 'value')); "

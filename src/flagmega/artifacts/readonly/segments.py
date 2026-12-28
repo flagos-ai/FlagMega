@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Condition, Event, Lock
 
 from flagmega.artifacts.readonly.index_helpers import _checkpoint_storage_key, _rdata_entry, _zero_chunks
-from flagmega.artifacts.readonly.materialize import materialize_numpy_recipe
+from flagmega.artifacts.readonly.materialize import create_numpy_storage_reader, materialize_numpy_recipe
 from flagmega.artifacts.readonly.relocate import _buffer_pieces, _MappedChunkWriter, _StripedImage, _write_all
 from flagmega.artifacts.readonly.source_index import program_ranges
 from flagmega.artifacts.readonly.validation import _tensor_buffer
@@ -61,15 +61,13 @@ def _pack_chip_segments(
     int8_keys=frozenset(),
 ):
     """Write one chip-local image segment per launch chip."""
-    from flagmega.evaluator.backends.numpy_backend import NumpyStorageReader
-
     entries_by_key = {}
     buffer_by_key = {buffer.weight_key: buffer for buffer in buffers}
     segment_chunks = [[] for _ in range(chip_count)]
     result_lock = Lock()
     workers = min(4, os.cpu_count() or 1)
     budget = _MaterializationBudget()
-    storage_reader = NumpyStorageReader()
+    storage_reader = create_numpy_storage_reader()
     failed = Event()
     image = _StripedImage(
         stream, segment_nbytes * chip_count, preallocate=not virtual_outputs, require_reflink=require_reflink,

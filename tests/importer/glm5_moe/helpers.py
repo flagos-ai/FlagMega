@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compatibility exports for the GLM-5.3-Flash synthetic checkpoint fixture."""
 
-from flagmega.importer.models.glm5_moe.synthetic import (
+from flagmega.compiler.importer.models.glm5_moe.synthetic import (
     PUBLISHED,
     REDUCED,
     checkpoint,

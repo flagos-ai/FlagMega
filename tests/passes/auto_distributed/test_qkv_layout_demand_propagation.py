@@ -4,16 +4,16 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.passes.distributed.search.candidates import (
+from flagmega.compiler.passes.distributed.search.candidates import (
     DistributedCandidate,
     DistributedCandidateProviderBase,
     DistributedCandidateProviderRegistry,
 )
-from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
-from flagmega.passes.distributed.materialize.realization import FttDistributedReshardRealizationPolicy
-from flagmega.passes.distributed.search.search import build_search_graph, solve_search_graph
-from flagmega.passes.distributed.materialize.materializer import DistributedMaterializer
-from flagmega.targets.nvidia.machine import NvidiaSm90Machine
+from flagmega.compiler.passes.distributed.providers.core import TypeInferenceCandidateProvider
+from flagmega.compiler.passes.distributed.materialize.realization import FttDistributedReshardRealizationPolicy
+from flagmega.compiler.passes.distributed.search.search import build_search_graph, solve_search_graph
+from flagmega.compiler.passes.distributed.materialize.materializer import DistributedMaterializer
+from flagmega.compiler.targets.nvidia.machine import NvidiaSm90Machine
 
 
 def test_structural_projection_does_not_query_whole_tuple_reshards(monkeypatch):

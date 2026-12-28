@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.diagnostics import DumpFlags, DumpManager
+from flagmega.compiler.diagnostics import DumpFlags, DumpManager
 from flagmega.errors import CheckpointError, IRVerificationError
 from flagmega.ir.schemas.program_execution import verify_program_execution
 from tests.ir.tir.test_prim_function import make_prim_module

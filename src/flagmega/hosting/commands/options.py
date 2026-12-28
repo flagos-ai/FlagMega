@@ -7,7 +7,9 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from flagmega.diagnostics import DumpFlags, parse_dump_flags
+from flagmega.compiler.diagnostics import DumpFlags, parse_dump_flags
+from flagmega.compiler.options import CompileOptions, parse_placement
+from flagmega.compiler.targets import get_target, target_names
 from flagmega.errors import IRSchemaError
 from flagmega.ir import IRModule
 from flagmega.ir.schemas.shape_bucket import (
@@ -16,8 +18,6 @@ from flagmega.ir.schemas.shape_bucket import (
     shape_bucket_declaration,
     shape_bucket_specs,
 )
-from flagmega.options import CompileOptions, parse_placement
-from flagmega.targets import get_target, target_names
 
 
 def _json_option(parser: argparse.ArgumentParser) -> None:

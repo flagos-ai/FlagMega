@@ -4,7 +4,7 @@
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 
 
 class _LayerNormModule(fm.Module):

@@ -5,9 +5,9 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
-from flagmega.codegen.triton.families.selection.loader import portable_triton_implementation_model
+from flagmega.compiler.codegen.triton.families.selection.loader import portable_triton_implementation_model
 
 
 @pytest.mark.parametrize("variant", ("add", "mul", "silu", "cast"))

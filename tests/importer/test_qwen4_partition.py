@@ -7,7 +7,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from flagmega.importer import InPlaceGGUFCheckpoint, Qwen4ExpImporter
+from flagmega.compiler.importer import InPlaceGGUFCheckpoint, Qwen4ExpImporter
 from flagmega.runtime.memory.host_tables.gguf_decoding import dequantize_q5_0_bytes, dequantize_q8_0_bytes
 from flagmega.runtime.memory.host_tables.gguf_tables import PleGgufHostTable
 from flagmega.runtime.memory.host_tables.ngram_hash import gguf_ngram_rows as ngram_rows

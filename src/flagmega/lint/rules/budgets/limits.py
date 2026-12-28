@@ -79,7 +79,7 @@ def check_surface(
     sources: Mapping[str, PythonSource], paths: Iterable[Path], ledger: DebtLedger,
 ) -> Iterator[Finding]:
     ops = _op_counts(sources.values())
-    stages = sources.get("flagmega.stages")
+    stages = sources.get("flagmega.compiler.stages")
     target = sources.get("flagmega.contracts.target")
     counts = {
         "max_op_definitions": sum(ops.values()),
@@ -89,7 +89,9 @@ def check_surface(
             for node in ast.walk(stages.tree)
         ) if stages else 0,
         "max_target_methods": _target_methods(target.tree) if target else 0,
-        "max_jinja_templates": sum(path.parts[0] == "codegen" and path.suffix == ".jinja" for path in paths),
+        "max_jinja_templates": sum(
+            path.parts[:2] == ("compiler", "codegen") and path.suffix == ".jinja" for path in paths
+        ),
     }
     for key, (limit, path) in SURFACE_LIMITS.items():
         actual = counts[key]

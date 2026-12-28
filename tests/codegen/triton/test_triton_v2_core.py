@@ -7,14 +7,14 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir
-from flagmega.codegen.triton.program_emitter import ExecutionProgram, GridAxis, KernelLaunch, emit_program
-from flagmega.codegen.triton.scheduler import NumericalFidelity, ScheduleConfig, TritonScheduler
-from flagmega.codegen.triton.synthesizer import synthesize_fused_region
-from flagmega.codegen.triton.traits.quant_dequant import quant_dequant_trait
+from flagmega.compiler.codegen.triton.program_emitter import ExecutionProgram, GridAxis, KernelLaunch, emit_program
+from flagmega.compiler.codegen.triton.scheduler import NumericalFidelity, ScheduleConfig, TritonScheduler
+from flagmega.compiler.codegen.triton.synthesizer import synthesize_fused_region
+from flagmega.compiler.codegen.triton.traits.quant_dequant import quant_dequant_trait
 from flagmega.contracts.hardware_model import CostCalibration
 from flagmega.ir.core.region import InlineRegion, Region
-from flagmega.passes.schedule.solver import ScheduleProblem
-from flagmega.targets.core.hardware_model import load_hardware_model
+from flagmega.compiler.passes.schedule.solver import ScheduleProblem
+from flagmega.compiler.targets.core.hardware_model import load_hardware_model
 
 
 @pytest.mark.parametrize("target", ["nvidia-sm120", "nvidia-sm90", "amd-gfx1151", "ascend-910"])

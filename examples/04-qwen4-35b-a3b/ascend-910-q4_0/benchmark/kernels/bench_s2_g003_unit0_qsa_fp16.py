@@ -39,7 +39,7 @@ QSA_LIMIT_MS = 0.04
 
 def build_graph(cache_dtype):
     from flagmega import ir
-    from flagmega.evaluator import PagedAttentionStateConfig
+    from flagmega.compiler.evaluator import PagedAttentionStateConfig
     from flagmega.ir.ops.nn.attention.dsa_paged_attention_gated import DsaPagedAttentionGated
     from flagmega.ir.ops.nn.attention.qsa_indexer import QsaIndexer
 
@@ -109,7 +109,7 @@ def build_artifact(directory, cache_dtype):
 
 def fixture(position, cache_dtype, *, ties=False, seed=731):
     import torch
-    from flagmega.evaluator import create_paged_attention_state
+    from flagmega.compiler.evaluator import create_paged_attention_state
 
     graph, cache_config, index_config = build_graph(cache_dtype)
     generator = torch.Generator().manual_seed(seed)

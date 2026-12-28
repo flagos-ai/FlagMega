@@ -5,9 +5,9 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.layout.fusion import fusion_rules
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.core.rewriter import DataflowPass
+from flagmega.compiler.codegen.triton.layout.fusion import fusion_rules
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.passes.core.rewriter import DataflowPass
 from flagmega.ir.fusion.op_fusion import has_ops
 
 
@@ -55,7 +55,7 @@ def test_shared_producer_is_not_duplicated():
 
 
 def test_unsupported_base_and_partial_values_stay_explicit():
-    from flagmega.codegen.triton.layout.fusion import can_fuse
+    from flagmega.compiler.codegen.triton.layout.fusion import can_fuse
     from dataclasses import replace
     source = graph()
 
@@ -68,7 +68,7 @@ def test_unsupported_base_and_partial_values_stay_explicit():
 
 
 def test_fusion_body_can_be_rewritten_with_normal_rules():
-    from flagmega.rules.neutral.algebraic.fold_cast import fold_cast_rule
+    from flagmega.compiler.rules.neutral.algebraic.fold_cast import fold_cast_rule
 
     @fm.fusion(fm.tensor_type("float32", (2, 32)))
     def round_trip(x):

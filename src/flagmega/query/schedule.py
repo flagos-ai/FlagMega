@@ -189,7 +189,7 @@ def load_target_toml(root: Path, path: Path) -> dict:
 
 def hardware_profile_for(root: Path, vendor: str, arch: str) -> dict | None:
     """Load the bundled hardware TOML for ``vendor/arch`` if present."""
-    path = root / SOURCE_DIRECTORY / "targets" / vendor / f"{arch}.toml"
+    path = root / SOURCE_DIRECTORY / "compiler/targets" / vendor / f"{arch}.toml"
     return load_target_toml(root, path) if path.is_file() else None
 
 
@@ -227,7 +227,7 @@ def query_schedule(
 ) -> dict:
     """Inspect bundled target TOML hardware limits, calibration, and schedule rules."""
     root = Path(repo_root)
-    targets_root = root / SOURCE_DIRECTORY / "targets"
+    targets_root = root / SOURCE_DIRECTORY / "compiler/targets"
     loaded = [load_target_toml(root, path) for path in sorted(targets_root.glob("*/*.toml"))]
     known_targets = {item["profile"]["target_name"] for item in loaded}
     if target is not None and target not in known_targets:
@@ -329,7 +329,7 @@ def query_fusion(
 ) -> dict:
     """Inspect bundled target TOML fusion profiles, disabled rewrites, and fusion rules."""
     root = Path(repo_root)
-    targets_root = root / SOURCE_DIRECTORY / "targets"
+    targets_root = root / SOURCE_DIRECTORY / "compiler/targets"
     loaded = [load_target_toml(root, path) for path in sorted(targets_root.glob("*/*.toml"))]
     known_targets = {item["profile"]["target_name"] for item in loaded}
     if target is not None and target not in known_targets:

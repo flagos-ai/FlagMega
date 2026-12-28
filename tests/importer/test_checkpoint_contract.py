@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from flagmega.errors import ImporterError
-from flagmega.importer import DirectoryCheckpoint, TensorByteRange, TensorInfo
+from flagmega.compiler.importer import DirectoryCheckpoint, TensorByteRange, TensorInfo
 from flagmega.ir import DType
 
 

@@ -10,7 +10,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from flagmega.codegen.cpp.platforms.spacemit.k3.build import is_riscv_elf
+from flagmega.compiler.codegen.cpp.platforms.spacemit.k3.build import is_riscv_elf
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACT = ROOT / ".local" / "optimize" / "artifacts" / "s0-baseline"

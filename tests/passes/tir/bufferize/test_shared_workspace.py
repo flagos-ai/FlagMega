@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.families.microkernel.materialization import (
+from flagmega.compiler.codegen.triton.families.microkernel.materialization import (
     materialize_shared_workspace_buffers, )
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import (
@@ -15,7 +15,7 @@ from flagmega.ir.bufferization import (
     MemorySpace,
 )
 from flagmega.ir import kernel_dispatch_of
-from flagmega.passes.tir.bufferize import (
+from flagmega.compiler.passes.tir.bufferize import (
     BufferizationOptions,
     FttBufferizationPolicy,
 )
@@ -68,7 +68,7 @@ def _options(shared_bytes=8192, *, include_shared=True):
 
 
 def test_pipeline_bands_fit_adjacent_workspaces_across_reusable_calls():
-    from flagmega.passes.tir.bufferize.planner import _place_shared_pipeline_workspaces
+    from flagmega.compiler.passes.tir.bufferize.planner import _place_shared_pipeline_workspaces
 
     first, second, third, last = ("first", "second", "third", "last")
     sizes = {first: 64, second: 32, third: 80, last: 128}

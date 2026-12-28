@@ -6,12 +6,12 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator, PagedAttentionStateConfig, create_paged_attention_state
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator, PagedAttentionStateConfig, create_paged_attention_state
 from flagmega.ir.fusion.model import Fusion
 from flagmega.ir.ops.core import get_definition
-from flagmega.codegen.triton.layout.fusion import fusion_rules
-from flagmega.passes.core.rewriter import DataflowPass
-from flagmega.passes.core.shape_references import rebind_shape_only_view_users as rebind
+from flagmega.compiler.codegen.triton.layout.fusion import fusion_rules
+from flagmega.compiler.passes.core.rewriter import DataflowPass
+from flagmega.compiler.passes.core.shape_references import rebind_shape_only_view_users as rebind
 
 
 def fixture(*, shared_value=False, exported=False):

@@ -6,7 +6,7 @@ import ast
 
 import pytest
 
-from flagmega.codegen.triton.tir_package import describe_tir_package, render_tir_package
+from flagmega.compiler.codegen.triton.tir_package import describe_tir_package, render_tir_package
 from tests.devices import is_nvidia_sm90
 
 
@@ -56,7 +56,7 @@ def test_root_pipeline_program_runs_with_strict_resources(tmp_path, compile_pipe
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.artifacts import write_artifact
-    from flagmega.importer import MemoryCheckpoint, TensorInfo
+    from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
     from flagmega.ir import DType
     from flagmega.runtime import load
     module = compile_pipeline_module(reusable=reusable, wrapper_depth=wrapper_depth, program_dag=True)

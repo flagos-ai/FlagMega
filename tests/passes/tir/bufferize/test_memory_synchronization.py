@@ -9,8 +9,8 @@ from flagmega.ir.bufferization import (
     MemorySharingScope,
     MemorySpace,
 )
-from flagmega.passes.tir import materialize_kernel_definitions
-from flagmega.passes.tir.bufferize import (
+from flagmega.compiler.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.passes.tir.bufferize import (
     BufferizationOptions,
     plan_memory_synchronization,
 )

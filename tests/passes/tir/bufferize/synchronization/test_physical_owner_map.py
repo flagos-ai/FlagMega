@@ -8,8 +8,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.ir.bufferization import AllocationStrategy, MemoryAllocationScope, MemorySharingScope, MemorySpace
-from flagmega.passes.tir.bufferize import BufferizationOptions
-from flagmega.passes.tir.bufferize.synchronization import _hazard_requirement, _node_accesses
+from flagmega.compiler.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.passes.tir.bufferize.synchronization import _hazard_requirement, _node_accesses
 
 
 def _access(*, cyclic=False):

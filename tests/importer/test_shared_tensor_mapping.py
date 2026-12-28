@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import torch
 from safetensors.torch import save_file
 
-from flagmega.importer import DirectoryCheckpoint
+from flagmega.compiler.importer import DirectoryCheckpoint
 
 
 def _checkpoint(root, count=64):

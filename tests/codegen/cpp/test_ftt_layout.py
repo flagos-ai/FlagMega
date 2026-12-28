@@ -3,7 +3,7 @@
 
 from pathlib import Path
 
-from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
+from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
 
 
 def test_native_headers_belong_to_their_architecture():

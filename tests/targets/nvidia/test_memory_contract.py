@@ -6,8 +6,8 @@ from flagmega.ir.bufferization import (
     AllocationStrategy,
     MemorySharingScope,
 )
-from flagmega.targets import Sm90Capability
-from flagmega.targets.nvidia import sm90_bufferization_options
+from flagmega.compiler.targets import Sm90Capability
+from flagmega.compiler.targets.nvidia import sm90_bufferization_options
 
 
 def test_sm90_memory_spaces_derive_shared_capacity_from_machine():

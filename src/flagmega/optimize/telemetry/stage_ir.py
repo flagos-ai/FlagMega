@@ -13,11 +13,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from flagmega.diagnostics.paths import encode_file_component
+from flagmega.compiler.diagnostics.paths import encode_file_component
+from flagmega.compiler.stages import get_stage, stage_names
 from flagmega.errors import StageError
 from flagmega.io.file_integrity import hash_file
 from flagmega.ir import IRModule, companion_suffix, emit_module
-from flagmega.stages import get_stage, stage_names
 
 SCHEMA = "flagmega.optimize.stage-ir/v1"
 DEFAULT_STATES = frozenset({"plan-layout", "distribute", "fuse-regions", "bufferized_tir"})

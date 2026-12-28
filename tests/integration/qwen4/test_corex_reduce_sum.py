@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Verify CoreX ordinary staged_routing and reduce_sum tiles."""
 
-from flagmega.codegen.triton.layout.single_owner import COREX_OWNER
-from flagmega.codegen.triton.families.bindings.elementwise.reduce_sum import corex_hc_recipe
+from flagmega.compiler.codegen.triton.layout.single_owner import COREX_OWNER
+from flagmega.compiler.codegen.triton.families.bindings.elementwise.reduce_sum import corex_hc_recipe
 from flagmega.ir import DType, DimVar, DistributedType, Placement, SBP, TaskLaunchRecipe, VectorType, tensor_type
 
 

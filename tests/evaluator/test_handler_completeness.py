@@ -7,7 +7,7 @@ import torch
 from flagmega import ir as fm
 from flagmega.errors import EvaluationError
 from flagmega.ir.functional import construction_scope
-from flagmega.evaluator import (
+from flagmega.compiler.evaluator import (
     DictWeightResolver,
     TorchEvaluator,
     inspect_evaluation_support,

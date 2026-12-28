@@ -5,9 +5,9 @@ import torch
 import pytest
 
 from flagmega import ir as fm
-from flagmega import pattern_match as pm
+from flagmega.compiler import pattern_match as pm
 from flagmega.errors import IRSchemaError
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.ops.distributed.materialize_local_shards import (
     MaterializeLocalShards, )
 

@@ -5,12 +5,12 @@
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.passes.distributed.search.candidates import (
+from flagmega.compiler.passes.distributed.search.candidates import (
     DistributedCandidate,
     DistributedCandidateContext,
     DistributedCandidateProviderBase,
 )
-from flagmega.passes.distributed.search.search import _provider_candidates
+from flagmega.compiler.passes.distributed.search.search import _provider_candidates
 
 
 class CountingProvider(DistributedCandidateProviderBase):

@@ -7,7 +7,9 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from flagmega.codegen.host_policy import CPU_EXECUTION_POLICY, CPU_WORKER_EXECUTION_POLICY
+from flagmega.compiler.codegen.host_policy import CPU_EXECUTION_POLICY, CPU_WORKER_EXECUTION_POLICY
+from flagmega.compiler.stages import stage_names
+from flagmega.compiler.targets import target_names
 from flagmega.hosting.commands.options import (
     _bucket_options,
     _codegen_option,
@@ -18,8 +20,6 @@ from flagmega.hosting.commands.options import (
 )
 from flagmega.optimize import cli as _optimize_cli
 from flagmega.query.command import add_query_subparser
-from flagmega.stages import stage_names
-from flagmega.targets import target_names
 from flagmega.weight_quantization import WEIGHT_QUANTIZATIONS
 
 

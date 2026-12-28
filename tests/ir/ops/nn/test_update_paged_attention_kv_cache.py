@@ -6,15 +6,13 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
-from flagmega.evaluator import (
+from flagmega.compiler.evaluator import (
     DictWeightResolver,
     PagedAttentionStateConfig,
     TorchEvaluator,
     create_paged_attention_state,
 )
-from flagmega import pattern_match as pm
-
-
+from flagmega.compiler import pattern_match as pm
 class _UpdateGraph(fm.Module):
 
     def __init__(self):

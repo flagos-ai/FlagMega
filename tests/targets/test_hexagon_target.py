@@ -9,13 +9,13 @@ import pytest
 
 from flagmega import ir
 from flagmega.cli import main as cli_main
-from flagmega.codegen.cpp.build import _HEXAGON_BUILD_DEFAULTS
+from flagmega.compiler.codegen.cpp.build import _HEXAGON_BUILD_DEFAULTS
 from flagmega.errors import CodegenError, IRSchemaError
 from flagmega.hosting import CompilerHost
-from flagmega.options import CompileOptions
+from flagmega.compiler.options import CompileOptions
 from flagmega.query import build_codebase_graph, query_target
-from flagmega.targets import get_target
-from flagmega.targets.hexagon import HEXAGON_V73, HEXAGON_V81, HexagonCapability, HexagonTarget
+from flagmega.compiler.targets import get_target
+from flagmega.compiler.targets.hexagon import HEXAGON_V73, HEXAGON_V81, HexagonCapability, HexagonTarget
 
 CAPABILITIES = (HEXAGON_V73, HEXAGON_V81)
 ROOT = Path(__file__).resolve().parents[2]

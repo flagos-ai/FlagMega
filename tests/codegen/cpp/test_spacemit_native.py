@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from flagmega.codegen.cpp.backend import CppCodegenBackend
+from flagmega.compiler.codegen.cpp.backend import CppCodegenBackend
 from flagmega.errors import ArtifactError, CodegenError
 
 
@@ -40,8 +40,8 @@ def test_k3_verifier_rejects_non_object_runner_layout(tmp_path, monkeypatch):
     from dataclasses import asdict
 
     from flagmega.abi.native.config import CppCodegenConfig
-    from flagmega.codegen.cpp import renderer
-    from flagmega.codegen.cpp.platforms.spacemit.k3.package import RUNNER_SCHEMA
+    from flagmega.compiler.codegen.cpp import renderer
+    from flagmega.compiler.codegen.cpp.platforms.spacemit.k3.package import RUNNER_SCHEMA
 
     monkeypatch.setattr(renderer, "describe_cpp_package", lambda *args, **kwargs: {
         "native_runner": {"schema": RUNNER_SCHEMA, "arguments": []},
@@ -58,7 +58,7 @@ def test_k3_native_quantized_blocks_match_reference(tmp_path):
     import struct
     import subprocess
 
-    from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
     from flagmega.ir.formats.quantized import decode_native_rows
 
     torch = pytest.importorskip("torch")
@@ -111,8 +111,8 @@ def test_k3_native_binary_runs_fp32_add(tmp_path):
 
     from flagmega import ir
     from flagmega.cli import main
-    from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
-    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.codegen.cpp.renderer import render_cpp_source_package
 
     compiler = shutil.which("c++")
     if compiler is None:
@@ -170,7 +170,7 @@ def test_k3_native_binary_runs_fp32_add(tmp_path):
 
 
 def test_k3_nested_workspace_uses_the_active_token_count():
-    from flagmega.codegen.cpp.platforms.spacemit.k3.package import _nested
+    from flagmega.compiler.codegen.cpp.platforms.spacemit.k3.package import _nested
 
     parent = {"pools": [{"name": "scratch", "storage": "workspace"}]}
     child = {"arguments": [], "pools": [{"storage": "workspace"}]}
@@ -190,7 +190,7 @@ def test_k3_ple_grouped_gate_matches_prefill_rounding(tmp_path):
     import shutil
     import subprocess
 
-    from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
 
     compiler = shutil.which("c++")
     if compiler is None:
@@ -251,7 +251,7 @@ def test_k3_q8_projection_uses_fp32_scale_and_round_to_even(tmp_path):
     import struct
     import subprocess
 
-    from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
     from flagmega.ir.formats.block_scaled import Q8_0_RNE_F32, block_scaled_linear
 
     torch = pytest.importorskip("torch")
@@ -296,7 +296,7 @@ def test_k3_q4_activations_keep_per_group_half_scales(tmp_path):
     import shutil
     import subprocess
 
-    from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
     from flagmega.ir.formats.block_scaled import ggml_q8_1_hp_dequantize
 
     torch = pytest.importorskip("torch")

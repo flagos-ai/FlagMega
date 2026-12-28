@@ -5,8 +5,8 @@ from dataclasses import replace
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.importer import MemoryCheckpoint, Qwen3LayerImporter, TensorInfo
-from flagmega.options import CompileOptions
+from flagmega.compiler.importer import MemoryCheckpoint, Qwen3LayerImporter, TensorInfo
+from flagmega.compiler.options import CompileOptions
 
 
 def matmul_module(*, size: int = 1024) -> fm.IRModule:

@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.selection import override_plan
+from flagmega.compiler.selection import override_plan
 
 _PIPELINE = "tir.dense_matmul.tensor_descriptor_smem_pipeline_gemv"
 _AUX_PIPELINE = ("tir.dense_matmul.tensor_descriptor_smem_pipeline_aux_gemv")
@@ -155,8 +155,8 @@ def _compile_pipeline_module(
     ).module
     if program_dag or whole_program:
         from flagmega.abi.package.package_plan import selected_kernel_nodes
-        from flagmega.passes import FunctionalPass, PassManager
-        from flagmega.passes.functions import function_nodes
+        from flagmega.compiler.passes import FunctionalPass, PassManager
+        from flagmega.compiler.passes.functions import function_nodes
 
         selected_tir = Compiler().compile(selected_tir, stop_after="schedule-kernels", expose_candidates=False).module
         calls = [

@@ -15,8 +15,8 @@ from flagmega.ir.bufferization import (
     MemorySharingScope,
     MemorySpace,
 )
-from flagmega.passes.tir.bufferize import BufferizationOptions, plan_memory_synchronization
-from flagmega.passes.tir.bufferize.synchronization import _node_accesses
+from flagmega.compiler.passes.tir.bufferize import BufferizationOptions, plan_memory_synchronization
+from flagmega.compiler.passes.tir.bufferize.synchronization import _node_accesses
 
 
 def _options(scope):

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 
 
 def primitive_module(definition, types, **attrs):

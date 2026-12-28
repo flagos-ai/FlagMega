@@ -12,10 +12,10 @@ from flagmega.optimize.core.errors import TaskError
 def test_hygiene_reports_new_source_even_in_legacy_mode(tmp_path, suffix):
     from flagmega.optimize.gates.generalization import scan_source_hygiene
 
-    source = tmp_path / ("src/flagmega/targets/fresh" + suffix)
+    source = tmp_path / ("src/flagmega/compiler/targets/fresh" + suffix)
     source.parent.mkdir(parents=True)
     source.write_text('project_r047 = "qwen3 decode_linear_gguf_1"\nquotient = value // 36\n')
-    importer = tmp_path / "src/flagmega/importer/compat.py"
+    importer = tmp_path / "src/flagmega/compiler/importer/compat.py"
     importer.parent.mkdir()
     importer.write_text(source.read_text())
     result = scan_source_hygiene(tmp_path)

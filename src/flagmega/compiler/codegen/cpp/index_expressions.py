@@ -1,0 +1,415 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Translate index, pointer, and predicate expressions into C++."""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Mapping, Sequence
+
+from flagmega.compiler.codegen.cpp.platforms.hexagon.chunks import lookup_rdata_chunk
+from flagmega.errors import CodegenError
+
+_CPP_SCALAR_SIZES: Mapping[str, int] = {
+    "bool": 1,
+    "signed char": 1,
+    "unsigned char": 1,
+    "short": 2,
+    "unsigned short": 2,
+    "_Float16": 2,
+    "ftt::bfloat16_t": 2,
+    "int": 4,
+    "unsigned int": 4,
+    "float": 4,
+    "long long": 8,
+    "unsigned long long": 8,
+    "double": 8,
+}
+
+
+# Triton's spelling of the same types, as they appear inside the pointer casts
+# the renderers emit (``value.to(tl.pointer_type(tl.bfloat16))``).
+_TRITON_TO_CPP_SCALAR = {
+    "tl.int1": "bool",
+    "tl.int8": "signed char",
+    "tl.uint8": "unsigned char",
+    "tl.int16": "short",
+    "tl.uint16": "unsigned short",
+    "tl.int32": "int",
+    "tl.uint32": "unsigned int",
+    "tl.int64": "long long",
+    "tl.uint64": "unsigned long long",
+    "tl.float16": "_Float16",
+    "tl.bfloat16": "ftt::bfloat16_t",
+    "tl.float32": "float",
+    "tl.float64": "double",
+}
+
+
+_CALL_TRANSLATIONS: Mapping[str, str] = {
+    "tl.where": "",  # handled structurally as a conditional operator
+    "tl.maximum": "ftt::max",
+    "tl.minimum": "ftt::min",
+    "tl.abs": "ftt::abs",
+    "tl.exp": "ftt::exp",
+    "tl.log": "ftt::log",
+    "tl.sqrt": "ftt::sqrt",
+    "tl.rsqrt": "ftt::rsqrt",
+    "tl.sigmoid": "ftt::sigmoid",
+    "tl.cdiv": "ftt::cdiv",
+    "libdevice.llrint": "ftt::llrint",
+}
+
+
+_BINARY_OPERATORS: Mapping[type, str] = {
+    ast.Add: "+",
+    ast.Sub: "-",
+    ast.Mult: "*",
+    ast.Mod: "%",
+    ast.BitAnd: "&&",
+    ast.BitOr: "||",
+    ast.BitXor: "!=",
+    ast.LShift: "<<",
+    ast.RShift: ">>",
+}
+
+
+_COMPARISONS: Mapping[type, str] = {
+    ast.Lt: "<",
+    ast.LtE: "<=",
+    ast.Gt: ">",
+    ast.GtE: ">=",
+    ast.Eq: "==",
+    ast.NotEq: "!=",
+}
+
+
+class _Translator:
+    """Recursive-descent emitter over the renderer's expression grammar."""
+
+    def __init__(
+        self,
+        source: str,
+        *,
+        scalar_types: Mapping[str, str] | None = None,
+        rdata_chunks: Sequence[tuple[int, int]] | None = None,
+        used_chunks: set[int] | None = None,
+    ) -> None:
+        self.source = source
+        self.scalar_types = {} if scalar_types is None else scalar_types
+        self.rdata_chunks = tuple((int(lo), int(hi)) for lo, hi in rdata_chunks) if rdata_chunks else None
+        self.used_chunks = used_chunks
+
+    def reject(self, node: ast.AST, reason: str):
+        raise CodegenError(
+            f"C++ codegen cannot translate {reason} in renderer expression "
+            f"{self.source!r}."
+        )
+
+    def visit(self, node: ast.AST) -> str:
+        handler = getattr(self, f"_visit_{type(node).__name__.lower()}", None)
+        if handler is None:
+            self.reject(node, f"a {type(node).__name__} node")
+        return handler(node)
+
+    def _dotted_name(self, node: ast.AST) -> str:
+        """Spell a dotted reference (``tl.where``) back as written."""
+
+        parts: list[str] = []
+        current = node
+        while isinstance(current, ast.Attribute):
+            parts.append(current.attr)
+            current = current.value
+        if not isinstance(current, ast.Name):
+            self.reject(node, "a computed attribute reference")
+        parts.append(current.id)
+        return ".".join(reversed(parts))
+
+    def _visit_constant(self, node: ast.Constant) -> str:
+        value = node.value
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, int):
+            return f"{value}LL"
+        if isinstance(value, float):
+            # Renderer float literals are mask fill values and scale factors;
+            # emit them as float to match the kernels' accumulator type.
+            return f"{value!r}f"
+        if value is None:
+            self.reject(node, "a None literal")
+        self.reject(node, f"a {type(value).__name__} literal")
+
+    def _visit_name(self, node: ast.Name) -> str:
+        if self.rdata_chunks is not None and node.id == "rdata":
+            self.reject(node, "an unsupported rdata reference in chunked Hexagon codegen")
+        return node.id
+
+    def _visit_attribute(self, node: ast.Attribute) -> str:
+        # Dotted names reaching here are type spellings (``tl.bfloat16``);
+        # pointer casts consume them in _visit_call before this point.
+        dotted = self._dotted_name(node)
+        if dotted in _TRITON_TO_CPP_SCALAR:
+            return _TRITON_TO_CPP_SCALAR[dotted]
+        self.reject(node, f"attribute reference {dotted!r}")
+
+    def _visit_unaryop(self, node: ast.UnaryOp) -> str:
+        operand = self.visit(node.operand)
+        if isinstance(node.op, ast.USub):
+            return f"(-{operand})"
+        if isinstance(node.op, ast.UAdd):
+            return operand
+        if isinstance(node.op, ast.Invert):
+            return f"(~{operand})"
+        if isinstance(node.op, ast.Not):
+            return f"(!{operand})"
+        self.reject(node, f"unary {type(node.op).__name__}")
+
+    def _visit_boolop(self, node: ast.BoolOp) -> str:
+        operator = "&&" if isinstance(node.op, ast.And) else "||"
+        joined = f" {operator} ".join(self.visit(value) for value in node.values)
+        return f"({joined})"
+
+    def _nonneg_int_const(self, node: ast.AST) -> int | None:
+        if isinstance(node, ast.Constant) and type(node.value) is int and node.value >= 0:
+            return int(node.value)
+        return None
+
+    def _rdata_pointer_cast_type(self, node: ast.AST) -> str | None:
+        if not isinstance(node, ast.Call) or node.keywords or len(node.args) != 1:
+            return None
+        func = node.func
+        if not (isinstance(func, ast.Attribute) and func.attr == "to"):
+            return None
+        if not (isinstance(func.value, ast.Name) and func.value.id == "rdata"):
+            return None
+        arg = node.args[0]
+        if (
+            not isinstance(arg, ast.Call)
+            or self._dotted_name(arg.func) != "tl.pointer_type"
+            or len(arg.args) != 1
+        ):
+            return None
+        element = self._dotted_name(arg.args[0])
+        return _TRITON_TO_CPP_SCALAR.get(element)
+
+    def _emit_chunked_rdata_ptr(self, node: ast.AST, spelling: str, elem_offset: int, *, byte_scaled: bool) -> str:
+        assert self.rdata_chunks is not None
+        elem_size = _CPP_SCALAR_SIZES.get(spelling)
+        if elem_size is None:
+            self.reject(node, f"unsupported chunked rdata pointer type {spelling!r}")
+        byte_offset = elem_offset if byte_scaled else elem_offset * elem_size
+        try:
+            chunk_idx, rel_bytes = lookup_rdata_chunk(self.rdata_chunks, byte_offset, elem_size)
+        except ValueError as error:
+            self.reject(node, str(error))
+        if chunk_idx == 0:
+            if byte_scaled:
+                return (
+                    f"reinterpret_cast<{spelling} *>(reinterpret_cast<unsigned char *>(rdata) + {rel_bytes}LL)"
+                    if rel_bytes
+                    else f"reinterpret_cast<{spelling} *>(rdata)"
+                )
+            return (
+                f"(reinterpret_cast<{spelling} *>(rdata) + {elem_offset}LL)"
+                if elem_offset
+                else f"reinterpret_cast<{spelling} *>(rdata)"
+            )
+        if self.used_chunks is not None:
+            self.used_chunks.add(chunk_idx - 1)
+        return f"reinterpret_cast<{spelling} *>(ftt_rdata_chunk[{chunk_idx - 1}] + {rel_bytes}LL)"
+
+    def _visit_binop(self, node: ast.BinOp) -> str:
+        if self.rdata_chunks is not None and isinstance(node.op, ast.Add):
+            spelling = self._rdata_pointer_cast_type(node.left)
+            if spelling is not None:
+                offset = self._nonneg_int_const(node.right)
+                if offset is None:
+                    self.reject(node, "a non-constant offset from rdata in chunked Hexagon codegen")
+                return self._emit_chunked_rdata_ptr(node, spelling, offset, byte_scaled=False)
+            spelling = self._rdata_pointer_cast_type(node.right)
+            if spelling is not None:
+                offset = self._nonneg_int_const(node.left)
+                if offset is None:
+                    self.reject(node, "a non-constant offset from rdata in chunked Hexagon codegen")
+                return self._emit_chunked_rdata_ptr(node, spelling, offset, byte_scaled=False)
+        left = self.visit(node.left)
+        right = self.visit(node.right)
+        if isinstance(node.op, ast.FloorDiv):
+            # Floor and truncating division agree only for non-negative
+            # operands. The renderers derive every divisor from a positive
+            # extent and every dividend from a dense coordinate, so this
+            # holds -- but prove it per expression instead of assuming it.
+            self._require_nonnegative(node.left)
+            self._require_nonnegative(node.right)
+            return f"({left} / {right})"
+        if isinstance(node.op, ast.Mod):
+            self._require_nonnegative(node.left)
+            self._require_nonnegative(node.right)
+            return f"({left} % {right})"
+        if isinstance(node.op, ast.Div):
+            return f"((float)({left}) / (float)({right}))"
+        try:
+            operator = _BINARY_OPERATORS[type(node.op)]
+        except KeyError:
+            self.reject(node, f"binary {type(node.op).__name__}")
+        return f"({left} {operator} {right})"
+
+    def _visit_compare(self, node: ast.Compare) -> str:
+        if len(node.ops) != 1 or len(node.comparators) != 1:
+            self.reject(node, "a chained comparison")
+        try:
+            operator = _COMPARISONS[type(node.ops[0])]
+        except KeyError:
+            self.reject(node, f"comparison {type(node.ops[0]).__name__}")
+        left = self.visit(node.left)
+        right = self.visit(node.comparators[0])
+        return f"({left} {operator} {right})"
+
+    def _visit_ifexp(self, node: ast.IfExp) -> str:
+        return (
+            f"({self.visit(node.test)} ? {self.visit(node.body)}"
+            f" : {self.visit(node.orelse)})"
+        )
+
+    def _visit_subscript(self, node: ast.Subscript) -> str:
+        """Drop a Triton broadcast subscript.
+
+        The renderers write 2-D tile addresses as ``row[:, None]`` /
+        ``col[None, :]`` so Triton broadcasts two 1-D index vectors into a
+        matrix. A C++ kernel evaluates one scalar element at a time, where both
+        operands are already scalars and the broadcast is the identity.
+
+        Only a pure broadcast is dropped. A subscript that actually selects an
+        element (``table[i]``) is a different operation and must not be
+        silently erased, so anything other than slices and ``None`` raises.
+        """
+
+        index = node.slice
+        items = index.elts if isinstance(index, ast.Tuple) else [index]
+        for item in items:
+            if isinstance(item, ast.Slice):
+                if item.lower is not None or item.upper is not None or item.step is not None:
+                    self.reject(node, "a bounded slice")
+                continue
+            if isinstance(item, ast.Constant) and item.value is None:
+                continue
+            self.reject(node, "a subscript that is not a broadcast")
+        return self.visit(node.value)
+
+    def _visit_call(self, node: ast.Call) -> str:
+        if node.keywords:
+            self.reject(node, "a call with keyword arguments")
+        function = node.func
+        # ``pointer.to(tl.pointer_type(tl.bfloat16))`` retypes a byte pool.
+        if isinstance(function, ast.Attribute) and function.attr == "to":
+            return self._pointer_cast(node)
+        dotted = self._dotted_name(function)
+        if dotted == "tl.cast":
+            if len(node.args) != 2 or self._dotted_name(node.args[1]) != "tl.int64":
+                self.reject(node, "a tl.cast that is not an int64 index widening")
+            return self._widen_index(node, node.args[0])
+        if dotted == "tl.where":
+            if len(node.args) != 3:
+                self.reject(node, "tl.where with other than three arguments")
+            condition, true_value, false_value = (
+                self.visit(value) for value in node.args
+            )
+            return f"({condition} ? {true_value} : {false_value})"
+        if dotted == "tl.full":
+            # `tl.full((), value, dtype)` materializes a scalar as a rank-zero
+            # tensor so a literal crossing a Triton function boundary stays
+            # dynamic instead of specializing the callee. A C++ parameter is
+            # already dynamic, so this is just the value.
+            if len(node.args) != 3:
+                self.reject(node, "tl.full with other than three arguments")
+            return self.visit(node.args[1])
+        if dotted == "_flagmega_block_scope_base":
+            # Select this CTA's slice of a replicated byte pool. The Triton
+            # module template defines the same helper; see `block_scope_base`
+            # in the C++ entry template.
+            if len(node.args) != 2:
+                self.reject(node, "a block-scope base with other than two arguments")
+            pool, scope_nbytes = (self.visit(value) for value in node.args)
+            return f"ftt::runtime::block_scope_base({pool}, {scope_nbytes})"
+        if dotted in _CALL_TRANSLATIONS:
+            arguments = ", ".join(self.visit(value) for value in node.args)
+            return f"{_CALL_TRANSLATIONS[dotted]}({arguments})"
+        self.reject(node, f"call to {dotted!r}")
+
+    def _widen_index(self, node: ast.Call, base: ast.expr) -> str:
+        if (isinstance(base, ast.Name) and self.scalar_types.get(base.id)
+                in {"signed char", "short", "int", "long long", "ftt::dim_t",
+                    "int8_t", "int16_t", "int32_t", "int64_t"}):
+            return f"static_cast<long long>({self.visit(base)})"
+        self.reject(node, "an int64 widening without a typed signed scalar integer source")
+
+    def _pointer_cast(self, node: ast.Call) -> str:
+        """Translate a pointer retype or proven signed-integer index widening."""
+
+        if len(node.args) != 1:
+            self.reject(node, "a .to() cast with other than one argument")
+        argument = node.args[0]
+        if isinstance(argument, ast.Attribute) and self._dotted_name(argument) == "tl.int64":
+            return self._widen_index(node, node.func.value)
+        if (
+            not isinstance(argument, ast.Call)
+            or self._dotted_name(argument.func) != "tl.pointer_type"
+            or len(argument.args) != 1
+        ):
+            self.reject(node, "a .to() cast that is not a pointer retype")
+        element = self._dotted_name(argument.args[0])
+        try:
+            spelling = _TRITON_TO_CPP_SCALAR[element]
+        except KeyError:
+            self.reject(node, f"pointer element type {element!r}")
+        if self.rdata_chunks is not None:
+            target_val = node.func.value
+            if isinstance(target_val, ast.Name) and target_val.id == "rdata":
+                return self._emit_chunked_rdata_ptr(node, spelling, 0, byte_scaled=False)
+            if (
+                isinstance(target_val, ast.BinOp)
+                and isinstance(target_val.op, ast.Add)
+                and self._rdata_pointer_cast_type(target_val.left) == "unsigned char"
+            ):
+                    offset = self._nonneg_int_const(target_val.right)
+                    if offset is None:
+                        self.reject(node, "a non-constant byte offset from rdata in chunked Hexagon codegen")
+                    return self._emit_chunked_rdata_ptr(node, spelling, offset, byte_scaled=True)
+        base = self.visit(node.func.value)
+        return f"reinterpret_cast<{spelling} *>({base})"
+
+    def _require_nonnegative(self, node: ast.AST) -> None:
+        """Reject an operand of ``//``/``%`` that may be negative.
+
+        Dense coordinates, extents and their sums/products are non-negative by
+        construction. A subtraction or unary minus is not, and would make C++
+        truncating division disagree with the Python floor division the
+        renderer expression means.
+        """
+
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, int) and node.value >= 0:
+                return
+            self.reject(node, "a negative or non-integer division operand")
+        if isinstance(node, ast.Name):
+            return
+        if isinstance(node, ast.BinOp):
+            if isinstance(node.op, (ast.Sub,)):
+                self.reject(node, "a subtraction under floor division")
+            self._require_nonnegative(node.left)
+            self._require_nonnegative(node.right)
+            return
+        if isinstance(node, ast.Call):
+            # ``tl.where`` over dense coordinates stays non-negative; a
+            # clamped index is exactly this shape.
+            return
+        if isinstance(node, ast.Subscript):
+            # A broadcast subscript is transparent; recurse into its operand.
+            self._require_nonnegative(node.value)
+            return
+        if isinstance(node, ast.UnaryOp):
+            self.reject(node, "a unary-signed division operand")
+        # Comparisons and boolean operators yield 0/1.
+        if isinstance(node, (ast.Compare, ast.BoolOp, ast.IfExp)):
+            return
+        self.reject(node, "an unprovable division operand")

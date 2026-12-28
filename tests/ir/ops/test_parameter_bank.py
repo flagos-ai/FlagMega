@@ -51,7 +51,7 @@ def test_parameter_bank_rejects_wrong_row_arity():
 
 def test_parameter_bank_lazily_resolves_the_selected_row():
     torch = pytest.importorskip("torch")
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 
     module = verify_module(make_module())
     result, = TorchEvaluator(
@@ -101,7 +101,7 @@ def test_bank_field_program_is_typed_and_round_trips(tmp_path):
 
 def test_bank_field_program_applies_per_row_without_copying_the_graph():
     torch = pytest.importorskip("torch")
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 
     module = verify_module(transformed_module())
     # No transform op appears in the runtime graph: it belongs to the schema.
@@ -163,7 +163,7 @@ def test_fused_bank_field_names_one_key_per_stored_source(tmp_path):
 
 def test_fused_bank_field_concatenates_its_row_offline():
     torch = pytest.importorskip("torch")
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 
     module = verify_module(fused_module())
     assert not any(node.op == "tensors.concat" for node in module.nodes)

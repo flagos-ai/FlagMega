@@ -6,7 +6,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.formats.quantized import BLOCK_BYTES
 from tests.data.iq4 import packed_rows
 

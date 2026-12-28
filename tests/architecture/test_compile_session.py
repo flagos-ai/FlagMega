@@ -8,8 +8,8 @@ import pytest
 
 from flagmega import CompileOptions, Compiler, ir
 from flagmega.hosting import CompilerHost
-from flagmega.stages import Stage
-from flagmega.targets.core.plugin import BaseTargetPlugin
+from flagmega.compiler.stages import Stage
+from flagmega.compiler.targets.core.plugin import BaseTargetPlugin
 
 
 def test_host_compiles_with_a_target_without_a_triton_catalog():

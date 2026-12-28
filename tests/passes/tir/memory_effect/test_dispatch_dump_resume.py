@@ -5,7 +5,7 @@ from flagmega import ir as fm
 import pytest
 
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.passes.tir import materialize_kernel_definitions
 
 
 @pytest.mark.parametrize("result_effect", [fm.MemoryEffect.WRITE, fm.MemoryEffect.CHIP_WRITE])

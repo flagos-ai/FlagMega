@@ -33,7 +33,7 @@ def _graph(op="distributed.boxing", *, literal=False, identity=False):
 
 
 def _lower(module):
-    from flagmega.passes.tir.lowering.lower_tuple_boxing import lower_tuple_boxing
+    from flagmega.compiler.passes.tir.lowering.lower_tuple_boxing import lower_tuple_boxing
 
     return lower_tuple_boxing(module)
 

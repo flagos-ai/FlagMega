@@ -1,0 +1,35 @@
+# flagmega-kernel: gdn_convolution/sm120_conv_l2
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% if render_calls | selectattr("variant", "eq", "sm120_conv_l2") | list %}
+from flagmega.compiler.codegen.triton.kernels._shared.jit.nvidia.sm120.gdn_projection import _conv
+{% endif %}
+
+{% for call in render_calls if call.variant == "sm120_conv_l2" %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _conv({{ call.state }}, {{ call.qkv }}, {{ call.weight }}, {{ call.result }},
+          tl.program_id(0), {{ num_warps }}, 1, {{ call.round_products }},
+          {{ call.round_before_activation }}, {{ call.current_first }},
+          False, False, 0.0, False)
+
+{% endfor %}
+{% for call in render_calls | default([]) if call.family == "dynamic_conv" and call.variant == "sm120_fast" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    task = tl.program_id(0)
+    token = task // {{ call.tiles_c }}
+    tile = task % {{ call.tiles_c }}
+    if token >= {{ call.tokens }}:
+        return
+    lane = tle.gpu.set_layout(tl.arange(0, {{ call.block }}), tle.gpu.BlockEncoding([2], [32], [4], [0]))
+    c = tile * {{ call.block }} + lane
+    group = c // {{ call.group_size }}
+    dyn_off = token * {{ 4 * call.groups }} + {{ call.side * 2 * call.groups }} + group
+    base_off = {{ call.side * 2 * call.hidden }} + c
+    a = tl.load({{ call.base_kernel }} + base_off).to(tl.float32) + tl.load({{ call.dynamic_weights }} + dyn_off).to(tl.float32)
+    b = tl.load({{ call.base_kernel }} + base_off + {{ call.hidden }}).to(tl.float32) + tl.load({{ call.dynamic_weights }} + dyn_off + {{ call.groups }}).to(tl.float32)
+    cur = tl.load({{ call.value }} + token * {{ call.hidden }} + c).to(tl.float32)
+    past = tl.load({{ call.value }} + (token - 1) * {{ call.hidden }} + c, token > 0, 0.0).to(tl.float32)
+    tl.store({{ call.result }} + token * {{ call.hidden }} + c, (a * cur + b * past).to({{ call.dtype }}))
+
+{% endfor %}

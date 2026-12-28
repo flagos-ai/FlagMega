@@ -8,7 +8,7 @@ import os
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from flagmega.abi.package.launch_attestation import (
     DIGEST_FIELD,
@@ -57,7 +57,6 @@ from flagmega.ir.schemas.shape_bucket import DECLARATION_SCHEMA_V2
 from flagmega.weight_quantization import uses_int8_weights
 
 if TYPE_CHECKING:
-    from flagmega.diagnostics import Dumper
     from flagmega.io.checkpoint_storage import CheckpointStorage
 
 
@@ -88,7 +87,7 @@ def write_artifact(
     cpp_build_library: bool = True,
     triton_trace=None,
     readonly_layout_policy=None,
-    dumper: Dumper | None = None,
+    dumper: Any = None,
     rdata_cache_dir: str | Path | None = None,
     readonly_source=None,
     require_reflink: bool = False,

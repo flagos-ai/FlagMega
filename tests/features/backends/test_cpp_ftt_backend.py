@@ -5,7 +5,7 @@ import re
 
 from jinja2 import meta
 
-from flagmega.codegen.cpp.templates import CppKernelTemplateSpec, CppTemplateRegistry
+from flagmega.compiler.codegen.cpp.templates import CppKernelTemplateSpec, CppTemplateRegistry
 
 
 def test_custom_root_orders_candidates_by_specialization_before_layout(tmp_path):
@@ -42,7 +42,7 @@ def test_render_merged_tensor_transform_variants(tmp_path):
 
     import pytest
 
-    from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
 
     compiler = shutil.which("g++")
     if compiler is None:

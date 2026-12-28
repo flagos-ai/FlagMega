@@ -45,7 +45,7 @@ def test_generic_host_staging_packages_sharded_bfloat16_rows(tmp_path):
     safetensors = pytest.importorskip("safetensors.torch")
     from flagmega.artifacts.host_staging import pack_host_staging, verify_host_staging
     from flagmega.artifacts.core.manifest import section_map
-    from flagmega.importer.core.checkpoint import DirectoryCheckpoint
+    from flagmega.compiler.importer.core.checkpoint import DirectoryCheckpoint
     from flagmega.ir import tensor_type
     from flagmega.runtime.host_staged.decode_entry import ArtifactHostLookupTable
 
@@ -118,8 +118,8 @@ import sys
 
 class NoImporter:
     def find_spec(self, fullname, path=None, target=None):
-        if fullname == "flagmega.importer" or fullname.startswith("flagmega.importer."):
-            raise ImportError("runtime must not import flagmega.importer")
+        if fullname == "flagmega.compiler.importer" or fullname.startswith("flagmega.compiler.importer."):
+            raise ImportError("runtime must not import flagmega.compiler.importer")
 
 sys.meta_path.insert(0, NoImporter())
 
@@ -128,7 +128,7 @@ from flagmega.runtime.host_staged.tests.test_self_contained_host_staging_and_dag
 
 expected = torch.load(sys.argv[2], weights_only=True)
 actual = _decode_host_staged_artifact(sys.argv[1])
-assert "flagmega.importer" not in sys.modules
+assert "flagmega.compiler.importer" not in sys.modules
 for (logits, token), (ref_logits, ref_token) in zip(actual, expected, strict=True):
     assert torch.equal(logits, ref_logits)
     assert torch.equal(token, ref_token)
@@ -200,7 +200,7 @@ def test_p2_source_hygiene_and_zero_runtime_importer_imports():
         for node in ast.walk(ast.parse(path.read_text())):
             names = ((node.module or "",) if isinstance(node, ast.ImportFrom)
                      else tuple(alias.name for alias in node.names) if isinstance(node, ast.Import) else ())
-            assert not any(name == "flagmega.importer" or name.startswith("flagmega.importer.") for name in names), path
+            assert not any(name == "flagmega.compiler.importer" or name.startswith("flagmega.compiler.importer.") for name in names), path
     result = scan_source_hygiene(repo)
     assert result["ok"] and result["violations"] == []
     strict = scan_source_hygiene(repo, strict=True)

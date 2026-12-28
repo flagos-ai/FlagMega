@@ -8,13 +8,13 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.vectorize.auto_vectorize import AutoVectorizePass
-from flagmega.passes.vectorize.auto_vectorize import _default_candidate
-from flagmega.passes.distributed.policy import lower_vectorization_contracts
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.vectorize.rules import VectorizeCandidate
-from flagmega.selection import apply_plan, override_plan
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.passes.vectorize.auto_vectorize import AutoVectorizePass
+from flagmega.compiler.passes.vectorize.auto_vectorize import _default_candidate
+from flagmega.compiler.passes.distributed.policy import lower_vectorization_contracts
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.passes.vectorize.rules import VectorizeCandidate
+from flagmega.compiler.selection import apply_plan, override_plan
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def _module():

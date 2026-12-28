@@ -1,7 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.importer import (
+from flagmega.compiler.importer import (
     Qwen3LayerImporter,
     import_model_layer,
     source_location_of,

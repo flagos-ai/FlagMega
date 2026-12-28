@@ -1,3 +1,5 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Audit or time the SM120 packed frame convolution used by the compiler."""
 
 import argparse
@@ -11,8 +13,8 @@ from time import perf_counter
 import triton
 import triton.language as tl
 
-from flagmega.codegen.triton.families.static_tensor import conv_tile
-from flagmega.codegen.triton.microkernels.recurrent.implicit_gemm_conv import implicit_gemm_conv
+from flagmega.compiler.codegen.triton.families.static_tensor import conv_tile
+from flagmega.compiler.codegen.triton.microkernels.recurrent.implicit_gemm_conv import implicit_gemm_conv
 from offline_probe import compile_case, compile_sm120, passes, require_sm120, verify_loaded_kernel
 
 BF16_MMA = "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32"

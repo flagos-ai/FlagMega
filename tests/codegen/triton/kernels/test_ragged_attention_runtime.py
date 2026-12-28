@@ -56,7 +56,7 @@ def test_ragged_artifact_dynamic_abi(ragged_artifact):
 def test_ragged_runtime_shapes(ragged_artifact):
     import torch
 
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.runtime import load
 
     if not torch.cuda.is_available() or torch.cuda.get_device_capability(0) != (12, 0):

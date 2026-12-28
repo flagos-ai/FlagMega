@@ -11,8 +11,8 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from flagmega.importer.core.checkpoint import DirectoryCheckpoint
-from flagmega.importer.models.qwen4_moe.ple_staging import PleHostTable
+from flagmega.compiler.importer.core.checkpoint import DirectoryCheckpoint
+from flagmega.compiler.importer.models.qwen4_moe.ple_staging import PleHostTable
 
 PREFIX = "model.language_model."
 TABLE = PREFIX + "layers.0.ple.ple_embedding."
@@ -20,7 +20,7 @@ EMBEDDING = TABLE + "ngram_embedding"
 
 
 def test_wave6_nvfp4_projection_policy():
-    from flagmega.importer.models.qwen4_moe.importer import Qwen4MoeImporter
+    from flagmega.compiler.importer.models.qwen4_moe.importer import Qwen4MoeImporter
     from flagmega.ir import DType, tensor_type
 
     importer = Qwen4MoeImporter.__new__(Qwen4MoeImporter)
@@ -61,7 +61,7 @@ def test_q6_k_head_pack_preserves_rows_and_zero_blocks():
 
 
 def test_q6_k_dense_policy_keeps_other_projections_int8():
-    from flagmega.importer.models.qwen4_moe.importer import Qwen4MoeImporter
+    from flagmega.compiler.importer.models.qwen4_moe.importer import Qwen4MoeImporter
     from flagmega.ir import tensor_type
 
     importer = Qwen4MoeImporter.__new__(Qwen4MoeImporter)
@@ -148,7 +148,7 @@ def test_fp8_ple_reads_table_scale_across_shards(fp8_ple):
 @pytest.fixture
 def modelopt_checkpoint(fp8_ple):
     from safetensors.torch import load_file
-    from flagmega.importer.models.qwen4_moe.config import Qwen4MoeConfig
+    from flagmega.compiler.importer.models.qwen4_moe.config import Qwen4MoeConfig
 
     checkpoint, _ = fp8_ple
     root = checkpoint.root
@@ -204,7 +204,7 @@ def _codes_scales(graph, projection):
 
 
 def test_modelopt_import_preserves_dense_storage(modelopt_checkpoint):
-    from flagmega.importer.core.model import import_model
+    from flagmega.compiler.importer.core.model import import_model
     from flagmega.ir import DType
 
     graph = import_model(str(modelopt_checkpoint))
@@ -223,7 +223,7 @@ def test_modelopt_import_preserves_dense_storage(modelopt_checkpoint):
 
 
 def test_modelopt_fp32_int8_projections_keep_host_embedding_and_merge_hc_and_gdn(modelopt_checkpoint, monkeypatch):
-    from flagmega.importer.core.model import import_model
+    from flagmega.compiler.importer.core.model import import_model
     from flagmega.ir import DType
 
     monkeypatch.setenv("FLAGMEGA_QWEN4_PACK_DENSE_INT8", "1")
@@ -246,7 +246,7 @@ def test_modelopt_fp32_int8_projections_keep_host_embedding_and_merge_hc_and_gdn
 
 
 def test_modelopt_merges_same_input_int8_projections(modelopt_checkpoint, monkeypatch):
-    from flagmega.importer.core.model import import_model
+    from flagmega.compiler.importer.core.model import import_model
 
     monkeypatch.setenv("FLAGMEGA_QWEN4_PACK_DENSE_INT8", "1")
     monkeypatch.setenv("FLAGMEGA_QWEN4_FUSE_INT8_PROJECTIONS", "1")
@@ -321,7 +321,7 @@ def test_modelopt_compiles_verified_artifact(modelopt_checkpoint, tmp_path, monk
 
 
 def test_ranked_profile_selects_global_top_experts(tmp_path):
-    from flagmega.importer.models.qwen4_moe.modelopt import ranked_resident_experts
+    from flagmega.compiler.importer.models.qwen4_moe.modelopt import ranked_resident_experts
 
     profile = tmp_path / "experts.prof"
     ranked = [(1, 2), (1, 0), (1, 1), (0, 2), (0, 0), (0, 1)]
@@ -332,7 +332,7 @@ def test_ranked_profile_selects_global_top_experts(tmp_path):
 
 
 def test_wave2_import_stages_embedding_and_packs_projections(modelopt_checkpoint, monkeypatch):
-    from flagmega.importer.core.model import import_model
+    from flagmega.compiler.importer.core.model import import_model
     from flagmega.ir import DType
 
     monkeypatch.setenv("FLAGMEGA_QWEN4_PACK_DENSE_INT8", "1")
@@ -353,8 +353,8 @@ def test_wave2_import_stages_embedding_and_packs_projections(modelopt_checkpoint
 
 
 def test_int8_packing_preserves_sign_and_handles_partial_and_zero_blocks():
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-    from flagmega.importer.blocks.ffn import scaled_projection
+    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.importer.blocks.ffn import scaled_projection
     from flagmega.ir import F, Module, tensor_type
 
     class Projection(Module):
@@ -379,7 +379,7 @@ def test_int8_packing_preserves_sign_and_handles_partial_and_zero_blocks():
 
 def test_sm120_schedules_wide_int8_logits_as_independent_tiles(tmp_path, capsys):
     from flagmega import cli
-    from flagmega.importer.blocks.ffn import scaled_projection
+    from flagmega.compiler.importer.blocks.ffn import scaled_projection
     from flagmega.ir import Module, emit_module, tensor_type
 
     class Head(Module):

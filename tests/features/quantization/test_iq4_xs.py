@@ -11,16 +11,16 @@ import sys
 
 import pytest
 
-from flagmega.passes.distributed.pass_driver import AutoDistributedPass
+from flagmega.compiler.passes.distributed.pass_driver import AutoDistributedPass
 from flagmega.contracts.target import ModuleProfile
-from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.codegen.triton.implementation import TritonImplementation
+from flagmega.compiler.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.errors import CodegenError
 from flagmega import ir
 from flagmega.ir import LaunchGeometry, tensor_type
 from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
 from flagmega.abi.programs.kernel_materialization import _native_formal_alignment
-from flagmega.targets.nvidia.sm120.target import NvidiaSm120Target
+from flagmega.compiler.targets.nvidia.sm120.target import NvidiaSm120Target
 
 
 def _binding(name, dtype, shape, *, alignment=4, storage="workspace"):

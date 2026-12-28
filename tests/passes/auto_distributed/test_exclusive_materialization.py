@@ -6,11 +6,11 @@ from dataclasses import replace
 
 import pytest
 from flagmega import ir as fm
-from flagmega.passes.distributed import DistributedReshardRealization as Realization
-from flagmega.passes.distributed import DistributedReshardRealizationContext as Context
-from flagmega.passes.distributed import DistributedReshardSourceKind as Source
-from flagmega.passes.distributed import DistributedReshardUsageKind as Usage
-from flagmega.passes.distributed import FttDistributedReshardRealizationPolicy, PyFttDistributedReshardRealizationPolicy
+from flagmega.compiler.passes.distributed import DistributedReshardRealization as Realization
+from flagmega.compiler.passes.distributed import DistributedReshardRealizationContext as Context
+from flagmega.compiler.passes.distributed import DistributedReshardSourceKind as Source
+from flagmega.compiler.passes.distributed import DistributedReshardUsageKind as Usage
+from flagmega.compiler.passes.distributed import FttDistributedReshardRealizationPolicy, PyFttDistributedReshardRealizationPolicy
 
 MESH = fm.Placement((4, 8, 16), "cyx", "cbb")
 POLICIES = (FttDistributedReshardRealizationPolicy, PyFttDistributedReshardRealizationPolicy)

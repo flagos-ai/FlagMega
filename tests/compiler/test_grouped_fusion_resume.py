@@ -5,7 +5,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.passes import freeze_constant_islands
+from flagmega.compiler.passes import freeze_constant_islands
 
 
 @pytest.mark.parametrize("frozen", [False, True])

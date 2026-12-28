@@ -5,13 +5,13 @@
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import CheckpointWeightResolver, TorchEvaluator, create_paged_attention_state
-from flagmega.importer import Qwen35MoeImporter, apply_numerical_profile
-from flagmega.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3
+from flagmega.compiler.evaluator import CheckpointWeightResolver, TorchEvaluator, create_paged_attention_state
+from flagmega.compiler.importer import Qwen35MoeImporter, apply_numerical_profile
+from flagmega.compiler.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3
 from flagmega.runtime.states import create_gdn_state
-from flagmega.passes import DataflowPass
-from flagmega.rules import RewriteResult, RewriteRule
-from flagmega.rules.neutral.helpers.utility import make_node
+from flagmega.compiler.passes import DataflowPass
+from flagmega.compiler.rules import RewriteResult, RewriteRule
+from flagmega.compiler.rules.neutral.helpers.utility import make_node
 from tests.importer.qwen3_5_moe.helpers import checkpoint, ragged_inputs
 
 

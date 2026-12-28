@@ -5,12 +5,12 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.implementation import (
+from flagmega.compiler.codegen.triton.implementation import (
     TritonImplementation,
     TritonImplementationModel,
 )
-from flagmega.targets import NvidiaSm90Target
-from flagmega.targets.nvidia.package import sm90_codegen_package_plan
+from flagmega.compiler.targets import NvidiaSm90Target
+from flagmega.compiler.targets.nvidia.package import sm90_codegen_package_plan
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError, IRVerificationError
 

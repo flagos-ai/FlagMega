@@ -7,8 +7,8 @@ from dataclasses import replace
 from flagmega import ir as fm
 from flagmega.cli import main
 from flagmega.compiler import Compiler
-from flagmega.passes.distributed import AutoDistributedPass
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.passes.distributed import AutoDistributedPass
+from flagmega.compiler.targets import NvidiaSm90Target
 
 from .helpers import matmul_module
 

@@ -123,7 +123,7 @@ def test_chip_local_table_is_addressed_without_the_chip_coordinate():
     import tempfile
     from pathlib import Path
 
-    from flagmega.codegen.triton import render_triton_package
+    from flagmega.compiler.codegen.triton import render_triton_package
 
     compiled = Compiler().compile(_embedding_module(feature_axes=(0, 1, 2))).module
     with tempfile.TemporaryDirectory() as directory:

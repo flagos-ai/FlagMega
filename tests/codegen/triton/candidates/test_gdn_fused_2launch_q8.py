@@ -13,7 +13,7 @@ from flagmega.contracts.target import ModuleProfile
 from flagmega.ir.types.distributed_inference import broadcast_type
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-from flagmega.targets import NvidiaSm120Target
+from flagmega.compiler.targets import NvidiaSm120Target
 
 
 EXAMPLE = Path(__file__).resolve().parents[4] / "examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4"

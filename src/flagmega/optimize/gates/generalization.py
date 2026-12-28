@@ -37,8 +37,7 @@ def _projection_module(shape):
 def verify_heterogeneous_topology_compilation() -> dict[str, Any]:
     """Compile the same synthetic projection and its perturbed shape on each ISA."""
     from flagmega import CompileOptions, Compiler, verify_module
-    from flagmega.errors import FlagMegaError, IRVerificationError
-    from flagmega.targets import (
+    from flagmega.compiler.targets import (
         ASCEND_910B_20AIC,
         ASCEND_910C_24AIC,
         H800_SXM_132SM,
@@ -48,6 +47,7 @@ def verify_heterogeneous_topology_compilation() -> dict[str, Any]:
         NvidiaSm90Target,
         NvidiaSm120Target,
     )
+    from flagmega.errors import FlagMegaError, IRVerificationError
 
     targets = (
         (NvidiaSm120Target(topology=RTX_5060TI_36SM), (1,), 36),

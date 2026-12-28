@@ -7,7 +7,7 @@ import torch
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.importer import DirectoryCheckpoint
+from flagmega.compiler.importer import DirectoryCheckpoint
 from flagmega.runtime import load
 from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 from tests.devices import is_nvidia_sm90

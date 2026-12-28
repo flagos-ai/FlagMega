@@ -9,20 +9,20 @@ from dataclasses import dataclass, replace
 from functools import cache
 from importlib import import_module
 
-from flagmega.codegen.registry import CodegenBackendRegistry
+from flagmega.compiler.codegen.registry import CodegenBackendRegistry
+from flagmega.compiler.diagnostics import DiagnosticSession
+from flagmega.compiler.dialects import BUILTIN_DIALECTS, DialectSpec
+from flagmega.compiler.importer.core.registry import ModelImporterRegistry, ModelImporterSpec
+from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.stages import Stage, StageRegistry, builtin_stages
+from flagmega.compiler.targets import get_target, target_names
+from flagmega.compiler.targets.core import topology as device_topology
+from flagmega.compiler.targets.core.plugin import ConfiguredTarget
 from flagmega.contracts.codegen import CodegenBackend
 from flagmega.contracts.target import ImplementationCatalog, ModuleProfile, Target, TargetBuildContext
-from flagmega.diagnostics import DiagnosticSession
-from flagmega.dialects import BUILTIN_DIALECTS, DialectSpec
 from flagmega.errors import StageError
 from flagmega.hosting.session import CompileSession
-from flagmega.importer.core.registry import ModelImporterRegistry, ModelImporterSpec
 from flagmega.ir import IRModule
-from flagmega.options import CompileOptions
-from flagmega.stages import Stage, StageRegistry, builtin_stages
-from flagmega.targets import get_target, target_names
-from flagmega.targets.core import topology as device_topology
-from flagmega.targets.core.plugin import ConfiguredTarget
 
 
 @dataclass(frozen=True)
@@ -43,9 +43,9 @@ class CompilerHost:
 
     @classmethod
     def create_default(cls) -> CompilerHost:
-        from flagmega.codegen.cpp.backend import CppCodegenBackend
-        from flagmega.codegen.triton.backend import TritonCodegenBackend
-        from flagmega.importer.core.model import register_builtin_importers
+        from flagmega.compiler.codegen.cpp.backend import CppCodegenBackend
+        from flagmega.compiler.codegen.triton.backend import TritonCodegenBackend
+        from flagmega.compiler.importer.core.model import register_builtin_importers
 
         host = cls()
         for dialect in BUILTIN_DIALECTS:
@@ -177,8 +177,8 @@ def _build_registered_target(context: TargetBuildContext) -> Target:
 
 @cache
 def builtin_tir_backend_services():
-    from flagmega.codegen.cpp.templates import CppKernelTemplateSpec, CppTemplateRegistry
-    from flagmega.codegen.triton.backend import builtin_tir_backend_services as services
+    from flagmega.compiler.codegen.cpp.templates import CppKernelTemplateSpec, CppTemplateRegistry
+    from flagmega.compiler.codegen.triton.backend import builtin_tir_backend_services as services
 
     templates = CppTemplateRegistry()
 

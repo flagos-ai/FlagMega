@@ -19,9 +19,9 @@ from flagmega.artifacts.readonly import digests as rdata_digests
 from flagmega.artifacts.readonly import relocate as rdata_relocate
 from flagmega.artifacts.readonly import writer as rdata_writer
 from flagmega.errors import ArtifactError
-from flagmega.importer import MemoryCheckpoint, TensorInfo
-from flagmega.passes.tir.bufferize.planner import BufferizationOptions
-from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 from .test_rdata_segment_verification import _pack
 

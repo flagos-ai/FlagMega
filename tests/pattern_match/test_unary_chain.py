@@ -3,9 +3,10 @@
 
 import pytest
 
-from flagmega import ir as fm, pattern_match as pm
-from flagmega.egraph import EGraph
-from flagmega.egraph.matcher import find_egraph_matches
+from flagmega import ir as fm
+from flagmega.compiler import pattern_match as pm
+from flagmega.compiler.egraph import EGraph
+from flagmega.compiler.egraph.matcher import find_egraph_matches
 
 
 def graph(length, shared=False):

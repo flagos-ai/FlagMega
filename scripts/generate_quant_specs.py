@@ -92,7 +92,7 @@ def main() -> int:
     args = parser.parse_args()
     specs = load_specs()
     outputs = {
-        "src/flagmega/codegen/cpp/ftt/include/ftt/quant/encoding.h": cpp_source(specs),
+        "src/flagmega/compiler/codegen/cpp/ftt/include/ftt/quant/encoding.h": cpp_source(specs),
         "src/flagmega/ir/formats/quant_specs.py": python_source(specs),
     }
     stale = []

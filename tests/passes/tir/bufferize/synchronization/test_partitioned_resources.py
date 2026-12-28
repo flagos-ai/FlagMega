@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.tir import materialize_kernel_definitions
-from flagmega.passes.tir.bufferize import plan_memory_synchronization
+from flagmega.compiler.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.passes.tir.bufferize import plan_memory_synchronization
 
 
 def _two_cache_updates(*, second_layer: int) -> fm.IRModule:

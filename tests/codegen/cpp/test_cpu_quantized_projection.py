@@ -5,7 +5,7 @@ import ctypes
 import platform
 import numpy as np
 import pytest
-from flagmega.codegen.cpp.templates import CppTemplateRegistry
+from flagmega.compiler.codegen.cpp.templates import CppTemplateRegistry
 from tests.codegen.cpp.test_native_quantized_kernels import pytestmark as pytestmark
 from tests.codegen.cpp.test_native_quantized_kernels import _arm_host_only as _arm_host_only
 from tests.codegen.cpp.test_native_quantized_kernels import FTT_INCLUDE as FTT_INCLUDE

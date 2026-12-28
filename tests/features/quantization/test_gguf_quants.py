@@ -4,7 +4,7 @@
 
 import pytest
 
-from flagmega.codegen.cpp.platforms.amd import package as amd
+from flagmega.compiler.codegen.cpp.platforms.amd import package as amd
 
 
 def _private(**extra):

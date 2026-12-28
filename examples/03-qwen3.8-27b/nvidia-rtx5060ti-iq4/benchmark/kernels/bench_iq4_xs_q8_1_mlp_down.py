@@ -12,7 +12,7 @@ import sys
 
 import torch
 from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1 import mlp_down as kernels
-from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.mlp_down import prepare_geometry, projection_geometry
+from flagmega.compiler.codegen.triton.renderers.quantized.iq4_xs_q8_1.mlp_down import prepare_geometry, projection_geometry
 
 N, K, LAYERS, SLOTS = 5120, 17408, 64, 4
 LUT = [-127,-104,-83,-65,-49,-35,-22,-10,1,13,25,38,53,69,89,113]

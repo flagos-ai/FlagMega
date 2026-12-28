@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from flagmega import CompileOptions, Compiler
 from flagmega.hosting import CompilerHost
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def compiler_for_target(target, options=None):
@@ -26,7 +26,7 @@ def compiler_for_target(target, options=None):
 
 def packing_candidates(compiler, module):
     """Expose packing after the layout stage applies the selected vector lanes."""
-    from flagmega.passes.core.macro_graph import PENDING
+    from flagmega.compiler.passes.core.macro_graph import PENDING
 
     proposal = compiler.compile(module, stop_after="plan-layout").module
     if proposal.metadata.get(PENDING) == "vectorization":
@@ -36,7 +36,7 @@ def packing_candidates(compiler, module):
 
 def vectorized_graph(compiler, module):
     """Exercise the vectorization pass before weight packing rewrites the graph."""
-    from flagmega.passes.core.macro_graph import PENDING, apply_vectorization, clear_pending
+    from flagmega.compiler.passes.core.macro_graph import PENDING, apply_vectorization, clear_pending
 
     proposal = compiler.compile(module, stop_after="plan-layout").module
     if proposal.metadata.get(PENDING) == "vectorization":
@@ -50,15 +50,15 @@ def memory_placed_tir(compiler, module):
 
 
 def align_tir(compiler, module):
-    from flagmega.passes.core.macro_lowering import align_storage
+    from flagmega.compiler.passes.core.macro_lowering import align_storage
 
     lowered = compiler.compile(module, stop_after="lower-tir").module
     return align_storage(lowered, compiler.target, compiler.target.microkernel_selection_policy)
 
 
 def layout_before_distribution(compiler, module, *, freeze=False):
-    from flagmega.passes.core.macro_graph import finish_boundary_layouts, prepare_distribution
-    from flagmega.passes.core.pipeline import TargetHooks
+    from flagmega.compiler.passes.core.macro_graph import finish_boundary_layouts, prepare_distribution
+    from flagmega.compiler.passes.core.pipeline import TargetHooks
 
     packed = compiler.compile(module, stop_after="plan-layout", expose_candidates=False).module
     hooks = TargetHooks(compiler.target)

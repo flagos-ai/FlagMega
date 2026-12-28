@@ -6,9 +6,9 @@ import hashlib
 import json
 
 from flagmega import ir as fm
-from flagmega.diagnostics import DumpFlags, DumpManager
-from flagmega.passes import EGraphRulesPass, PassManager
-from flagmega.rules import RewriteRule
+from flagmega.compiler.diagnostics import DumpFlags, DumpManager
+from flagmega.compiler.passes import EGraphRulesPass, PassManager
+from flagmega.compiler.rules import RewriteRule
 
 
 def _module():

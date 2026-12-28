@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.passes.tir.bufferize import BufferizationOptions
 
 
 def _offsets(shapes, leading):

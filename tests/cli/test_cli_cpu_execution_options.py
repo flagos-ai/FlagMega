@@ -14,8 +14,8 @@ import pytest
 from flagmega.cli import _options, _parser
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError
-from flagmega.options import CompileOptions
-from flagmega.targets.cpu.aarch64.target import CpuAarch64Target
+from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.targets.cpu.aarch64.target import CpuAarch64Target
 
 
 def _parse(command, *flags):

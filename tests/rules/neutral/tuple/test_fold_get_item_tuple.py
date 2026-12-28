@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.rules import DataflowRewriter
-from flagmega.rules.neutral import fold_get_item_tuple_rule
+from flagmega.compiler.rules import DataflowRewriter
+from flagmega.compiler.rules.neutral import fold_get_item_tuple_rule
 
 
 class _LiteralTupleProjection(fm.Module):

@@ -4,7 +4,7 @@
 
 import pytest
 
-from flagmega.codegen.cpp.backend import CppCodegenBackend
+from flagmega.compiler.codegen.cpp.backend import CppCodegenBackend
 from flagmega.errors import CodegenError
 
 

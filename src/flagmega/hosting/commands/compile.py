@@ -15,19 +15,19 @@ from typing import Any
 from flagmega.artifacts import load_artifact, write_artifact, write_multi_bucket_artifact
 from flagmega.artifacts.package.multi_bucket import bucket_path
 from flagmega.compiler import Compiler
-from flagmega.diagnostics import dump_flags_text
+from flagmega.compiler.diagnostics import dump_flags_text
+from flagmega.compiler.importer import Checkpoint, checkpoint_from_path, import_model, import_model_layer
+from flagmega.compiler.importer.core.model import select_entry
+from flagmega.compiler.selection import load_plan
+from flagmega.compiler.stages import get_stage
+from flagmega.compiler.targets import get_target
 from flagmega.errors import CheckpointError, IRSchemaError, StageError
 from flagmega.hosting.commands.checkpoints import _selection_points, _summary
 from flagmega.hosting.commands.options import _bucket_index, _options
 from flagmega.hosting.commands.response import _ok
-from flagmega.importer import Checkpoint, checkpoint_from_path, import_model, import_model_layer
-from flagmega.importer.core.model import select_entry
 from flagmega.ir import IRModule, companion_suffix, emit_module, load_module, verify_module
 from flagmega.ir.schemas.shape_bucket import BINDING_KEY, DECLARATION_SCHEMA_V2, shape_bucket_declaration
 from flagmega.optimize.telemetry import stage_ir
-from flagmega.selection import load_plan
-from flagmega.stages import get_stage
-from flagmega.targets import get_target
 
 
 def _read_import_buckets(specification: str | None) -> dict:
@@ -144,12 +144,12 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
     ir_stop = None if artifact_stop else args.stop_after
     options = _options(args)
     codegen_backend = options.codegen_backend
-    from flagmega.codegen.cpp.build import validate_cpp_max_registers
+    from flagmega.compiler.codegen.cpp.build import validate_cpp_max_registers
     validate_cpp_max_registers(
         args.cpp_max_registers, target=args.target, codegen_backend=codegen_backend,
         emit_executable=args.emit_executable)
     if args.cpp_operator_profile is not None:
-        from flagmega.codegen.cpp.operator_profile import validate_option
+        from flagmega.compiler.codegen.cpp.operator_profile import validate_option
         validate_option(args.cpp_operator_profile, target=args.target,
                         codegen_backend=codegen_backend, emit_executable=args.emit_executable)
     from_model = args.command == "compile" and args.model is not None

@@ -3,7 +3,7 @@
 import pytest
 
 from flagmega.errors import ImporterError
-from flagmega.importer.formats.onnx_int4 import OnnxInt4Checkpoint, _decode, pack_q4_0, read_initializers
+from flagmega.compiler.importer.formats.onnx_int4 import OnnxInt4Checkpoint, _decode, pack_q4_0, read_initializers
 
 np = pytest.importorskip("numpy")
 

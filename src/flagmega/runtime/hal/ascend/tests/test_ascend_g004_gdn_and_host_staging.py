@@ -68,7 +68,7 @@ def _rows(descriptor, token, context):
 
 
 def test_ascend_gdn_split_geometry():
-    from flagmega.codegen.triton.implementation import ascend_gdn_v_split_geometry
+    from flagmega.compiler.codegen.triton.implementation import ascend_gdn_v_split_geometry
 
     assert ascend_gdn_v_split_geometry(32, 128, 48) == (3, 40, 1, 64)
     assert ascend_gdn_v_split_geometry(24, 96, 48) == (2, 48, 0, 64)

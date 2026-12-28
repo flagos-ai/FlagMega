@@ -1,0 +1,216 @@
+# flagmega-kernel: update_paged_attention_kv_cache/decode
+{% if render_calls is defined %}
+{% set cache_update_family = "update_paged_attention_kv_cache" %}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% if pack_int8_template | default(none) %}
+{% from pack_int8_template import pack_int8 %}
+{% else %}
+{% macro pack_int8(head_dim) -%}
+units = x / scale.to(tl.float32)[:, None]
+units = tl.clamp(tl.where(units == units, units, 0.0), -128.0, 127.0)
+lower = tl.floor(units)
+fraction = units - lower
+round_up = (fraction > 0.5) | ((fraction == 0.5) & ((lower.to(tl.int32) & 1) != 0))
+q = (lower + round_up.to(tl.float32)).to(tl.int8).to(tl.uint8, bitcast=True).reshape({{ head_dim }})
+{%- endmacro %}
+{% endif %}
+{% for call in render_calls %}
+{% if call.family in ("update_paged_attention_kv_cache", "update_paged_attention_kv_cache_pair") and call.variant in ("decode", "decode_local") %}
+{% set cache_value = "cache_value" if call.shared_kv else "_fm_cache_value" %}
+{{ triton_noinline_jit | default("@triton.jit(noinline=True)") }}
+def {{ call.symbol }}__write({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    cache_position = tl.load({{ call.sequence_lengths }}).to(tl.int64)
+{% if call.pooled_ratio %}
+    if {{ call.metadata_writer_active }}:
+        d = tl.arange(0, {{ call.head_dim }})
+        page0 = tl.load({{ call.block_table }}).to(tl.int64)
+        tail_base = (page0 * {{ call.cache_strides[0] }} + {{ call.layer_id }} * {{ call.cache_strides[1] }}
+                     + {{ call.block_size // call.pooled_ratio }} * {{ call.cache_strides[3] }})
+{% if call.transactional_verify | default(false) %}
+        tl.store({{ call.verify_index_base }} + {{ call.layer_id }}, cache_position.to(tl.int32))
+        for prev in tl.static_range({{ call.pooled_ratio - 1 }}):
+            old_tail = tl.load({{ call.kv_cache }} + tail_base + prev * {{ call.cache_strides[3] }} + d)
+            tl.store({{ call.verify_index_tail }} + ({{ call.layer_id }} * {{ call.pooled_ratio - 1 }} + prev) * {{ call.head_dim }} + d, old_tail)
+{% endif %}
+        for cache_token in {{ "tl.static_range" if call.num_tokens == 1 else "tl.range" }}({{ call.num_tokens }}):
+            pos = cache_position + cache_token
+            sub = pos % {{ call.pooled_ratio }}
+            val = tl.load({{ call.slots }} + cache_token * {{ call.head_dim }} + d)
+{% if call.transactional_verify | default(false) %}
+            tl.store({{ call.verify_index_raw }} + ({{ call.layer_id }} * {{ call.trace_tokens }} + cache_token) * {{ call.head_dim }} + d, val.to(tl.float32))
+{% endif %}
+            if sub == {{ call.pooled_ratio - 1 }}:
+                acc = val.to(tl.float32)
+                for prev in tl.static_range({{ call.pooled_ratio - 1 }}):
+                    acc += tl.load({{ call.kv_cache }} + tail_base + prev * {{ call.cache_strides[3] }} + d).to(tl.float32)
+                pooled = (acc * {{ 1.0 / call.pooled_ratio }}).to(tl.bfloat16)
+                g = pos // {{ call.pooled_ratio }}
+                groups_per_page: tl.constexpr = {{ call.block_size // call.pooled_ratio }}
+                page = tl.load({{ call.block_table }} + g // groups_per_page).to(tl.int64)
+                dst = (page * {{ call.cache_strides[0] }} + {{ call.layer_id }} * {{ call.cache_strides[1] }}
+                       + (g % groups_per_page) * {{ call.cache_strides[3] }} + d)
+                tl.store({{ call.kv_cache }} + dst, pooled)
+            else:
+                tl.store({{ call.kv_cache }} + tail_base + sub * {{ call.cache_strides[3] }} + d, val)
+{% elif call.kv_quant == "int8_g64" %}
+    if {{ call.metadata_writer_active }}:
+        d = tl.arange(0, {{ call.head_dim }})
+        sc_idx = tl.arange(0, {{ call.head_dim // 64 }})
+        for cache_token in {{ "tl.static_range" if call.num_tokens == 1 else "tl.range" }}({{ call.num_tokens }}):
+            pos = cache_position + cache_token
+            page = tl.load({{ call.block_table }} + pos // {{ call.block_size }}).to(tl.int64)
+            tok_in_pg = pos % {{ call.block_size }}
+            kind_base = page * {{ call.cache_strides[0] }} + {{ call.layer_id }} * {{ call.cache_strides[1] }}
+            for h in tl.static_range({{ call.num_kv_heads }}):
+{% if cache_update_family == "update_paged_attention_kv_cache_pair" and not call.shared_kv %}
+                for k_idx in tl.static_range(2):
+                    src = {{ call.slots }} + ((cache_token * {{ call.num_kv_heads }} + h) * 2 + k_idx) * {{ call.head_dim }} + d
+                    x = tl.load(src).to(tl.float32).reshape({{ call.head_dim // 64 }}, 64)
+                    amax = tl.maximum(tl.max(tl.abs(x), axis=1), 1e-12)
+                    scale = (amax / 127.0).to(tl.float16)
+{{ pack_int8(call.head_dim) | indent(20, true) }}
+                    plane = kind_base + k_idx * {{ call.cache_strides[2] }}
+                    tl.store({{ call.kv_cache }} + plane + tok_in_pg * {{ call.cache_strides[3] }} + h * {{ call.head_dim }} + d, q)
+                    sc_ptr = ({{ call.kv_cache }} + plane + {{ call.scales_row_offset }}).to(tl.pointer_type(tl.float16))
+                    tl.store(sc_ptr + (tok_in_pg * {{ call.num_kv_heads }} + h) * {{ call.head_dim // 64 }} + sc_idx, scale)
+{% else %}
+                src = {{ call.slots }} + (cache_token * {{ call.num_kv_heads }} + h) * {{ call.head_dim }} + d
+                x = tl.load(src).to(tl.float32).reshape({{ call.head_dim // 64 }}, 64)
+                amax = tl.maximum(tl.max(tl.abs(x), axis=1), 1e-12)
+                scale = (amax / 127.0).to(tl.float16)
+{{ pack_int8(call.head_dim) | indent(16, true) }}
+                plane = kind_base + {{ call.cache_index }} * {{ call.cache_strides[2] }}
+                tl.store({{ call.kv_cache }} + plane + tok_in_pg * {{ call.cache_strides[3] }} + h * {{ call.head_dim }} + d, q)
+                sc_ptr = ({{ call.kv_cache }} + plane + {{ call.scales_row_offset }}).to(tl.pointer_type(tl.float16))
+                tl.store(sc_ptr + (tok_in_pg * {{ call.num_kv_heads }} + h) * {{ call.head_dim // 64 }} + sc_idx, scale)
+{% if call.shared_kv %}
+                plane1 = kind_base + {{ call.cache_strides[2] }}
+                tl.store({{ call.kv_cache }} + plane1 + tok_in_pg * {{ call.cache_strides[3] }} + h * {{ call.head_dim }} + d, q)
+                sc_ptr1 = ({{ call.kv_cache }} + plane1 + {{ call.scales_row_offset }}).to(tl.pointer_type(tl.float16))
+                tl.store(sc_ptr1 + (tok_in_pg * {{ call.num_kv_heads }} + h) * {{ call.head_dim // 64 }} + sc_idx, scale)
+{% endif %}
+{% endif %}
+{% elif call.token_row %}
+    for cache_token in {{ "tl.static_range" if call.num_tokens == 1 else "tl.range" }}({{ call.num_tokens }}):
+        cache_token_position = cache_position + cache_token
+        cache_physical_block = tl.load({{ call.block_table }} + cache_token_position // {{ call.block_size }}).to(tl.int64)
+        cache_offsets = tl.arange(0, {{ call.token_row.tile }})
+        cache_mask = cache_offsets < {{ call.token_row.width }}
+        cache_destination = (
+            (((cache_physical_block * {{ call.num_layers }} + {{ call.layer_id }})
+              * 2 + {{ call.cache_index }}) * {{ call.block_size }}
+             + cache_token_position % {{ call.block_size }}) * {{ call.token_row.width }}
+            + cache_offsets
+        )
+        {{ cache_value }} = tl.load({{ call.slots }} + ({{ call.token_row.slots_offset }}), mask=cache_mask, other=0.0)
+{% else %}
+    for cache_start in tl.range(0, {{ call.local_capacity }}, {{ call.tile }}):
+        cache_offsets = cache_start + tl.arange(0, {{ call.tile }})
+        cache_mask = (
+            (cache_offsets < {{ call.local_capacity }}) & ({{ call.active }})
+            & ({{ call.writer_active }})
+        )
+        cache_token_position = cache_position + ({{ call.logical_token }})
+        cache_logical_block = cache_token_position // {{ call.block_size }}
+        cache_block_offset = cache_token_position % {{ call.block_size }}
+        cache_physical_block = tl.load(
+            {{ call.block_table }} + cache_logical_block, mask=cache_mask, other=0,
+        ).to(tl.int64)
+        cache_head = {{ call.logical_head }}
+        cache_dimension = {{ call.logical_dimension }}
+        cache_destination = (
+            (((((cache_physical_block * {{ call.num_layers }} + {{ call.layer_id }})
+                * 2 + {{ call.cache_index }}) * {{ call.block_size }}
+               + cache_block_offset) * {{ call.num_kv_heads }} + cache_head)
+             * {{ call.head_dim }} + cache_dimension)
+        )
+        {{ cache_value }} = tl.load({{ call.slots }} + ({{ call.slots_offset }}), mask=cache_mask, other=0.0)
+{% endif %}
+{% if not call.pooled_ratio and call.kv_quant != "int8_g64" %}
+{% if call.round_cache_dtype %}
+        {{ cache_value }} = {{ cache_value }}.to({{ call.round_cache_dtype }}, fp_downcast_rounding="rtne")
+{% endif %}
+        tl.store({{ call.kv_cache }} + cache_destination, {{ cache_value }}, mask=cache_mask)
+{% if call.shared_kv %}
+        tl.store({{ call.kv_cache }} + cache_destination
+                 + {{ call.block_size * call.num_kv_heads * call.head_dim }}, {{ cache_value }}, mask=cache_mask)
+{% endif %}
+{% endif %}
+    if {{ call.metadata_writer_active }}:
+        tl.store({{ call.slot_mapping }}, cache_position)
+        tl.store({{ call.query_start_loc }}, 0)
+        tl.store({{ call.query_start_loc }} + 1, {{ call.num_tokens }})
+
+
+{{ triton_noinline_jit | default("@triton.jit(noinline=True)") }}
+def {{ call.symbol }}__advance({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    if {{ call.metadata_writer_active }}:
+        cache_position = tl.load({{ call.sequence_lengths }}).to(tl.int64)
+        tl.store({{ call.sequence_lengths }}, cache_position + {{ call.num_tokens }})
+
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    {{ call.symbol }}__write({{ call.signature }})
+{% if not (call.transactional_verify | default(false)) %}
+    if {{ call.advance_sequence }}:
+        # Every owner must finish reading the old base before it is advanced.
+        # Keep grid synchronization in the caller's entry-relative scope.
+{% if call.variant == "decode_local" %}
+        tl.debug_barrier()
+{% else %}
+{{ entry.stage_barrier() | indent(4, true) }}
+{% endif %}
+        {{ call.symbol }}__advance({{ call.signature }})
+{% endif %}
+
+
+{% endif %}
+{% endfor %}
+{% endif %}
+@triton.jit
+def _flagmega_update_paged_attention_kv_cache(
+    slots,
+    kv_cache,
+    sequence_lengths,
+    slot_mapping,
+    block_table,
+    layer_id,
+    advance_sequence,
+    cache_index: tl.constexpr,
+    num_layers: tl.constexpr,
+    num_kv_heads: tl.constexpr,
+    head_dim: tl.constexpr,
+    block_size: tl.constexpr,
+    slots_head_stride: tl.constexpr,
+    slots_dimension_stride: tl.constexpr,
+    elements_per_program: tl.constexpr,
+):
+    """Store one K or V decode slot using the explicit paged-cache ABI."""
+    program = tl.program_id(0)
+    linear = program * elements_per_program + tl.arange(0, elements_per_program)
+    element_count = num_kv_heads * head_dim
+    mask = linear < element_count
+    head = linear // head_dim
+    dimension = linear % head_dim
+    source_offset = head * slots_head_stride + dimension * slots_dimension_stride
+    position = tl.load(sequence_lengths).to(tl.int64)
+    active_layer = layer_id
+    logical_block = position // block_size
+    block_offset = position % block_size
+    physical_block = tl.load(block_table + logical_block).to(tl.int64)
+    cache_base = (
+        ((((physical_block * num_layers + active_layer) * 2 + cache_index) * block_size
+           + block_offset) * num_kv_heads) * head_dim
+    )
+    tl.store(
+        kv_cache + cache_base + linear,
+        tl.load(slots + source_offset, mask=mask, other=0.0),
+        mask=mask,
+    )
+    leader = program == 0
+    should_advance = advance_sequence
+    tl.store(slot_mapping, position, mask=leader)
+    tl.store(sequence_lengths, position + 1, mask=leader & should_advance)

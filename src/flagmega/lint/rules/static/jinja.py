@@ -81,7 +81,7 @@ def _check_template(
 ) -> Iterator[Finding]:
     template = path.relative_to(codegen).as_posix()
     resolved_root = root.resolve()
-    relative = (SOURCE_DIRECTORY / "codegen" / template).as_posix()
+    relative = (SOURCE_DIRECTORY / "compiler/codegen" / template).as_posix()
     for line, name, literal in references:
         targets = assigned.get(name, {None}) if name is not None else (literal,)
         for reference in targets:
@@ -95,7 +95,7 @@ def _check_template(
 def check_jinja(repo_root: Path) -> Iterator[Finding]:
     from jinja2 import Environment, TemplateSyntaxError
 
-    codegen = repo_root / SOURCE_DIRECTORY / "codegen"
+    codegen = repo_root / SOURCE_DIRECTORY / "compiler/codegen"
     environment = Environment(extensions=("jinja2.ext.do",))
     digest = sha256(Path(__file__).read_bytes()).hexdigest()
     cache = ParseCache(repo_root, "jinja-ast", f"{version('jinja2')}:{digest}")

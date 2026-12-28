@@ -5,7 +5,7 @@ import ast
 
 import pytest
 
-from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
 
 @pytest.mark.parametrize("variant", ("add", "div", "mul", "cast", "silu", "sigmoid", "exp"))

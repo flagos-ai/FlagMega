@@ -24,7 +24,7 @@ from typing import NamedTuple
 import torch
 
 from flagmega import ir
-from flagmega.targets import Ascend910Target
+from flagmega.compiler.targets import Ascend910Target
 
 
 TARGET = "ascend-910"

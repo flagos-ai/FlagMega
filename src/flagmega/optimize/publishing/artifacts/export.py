@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import flagmega as fm
-from flagmega.diagnostics.paths import encode_file_component
+from flagmega.compiler.diagnostics.paths import encode_file_component
 from flagmega.ir import companion_suffix, emit_module
 from flagmega.optimize.core.errors import TaskError
 from flagmega.optimize.core.workspace import jobs_root

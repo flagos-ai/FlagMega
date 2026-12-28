@@ -6,10 +6,10 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.passes.distributed import DistributedCandidateProviderRegistry, build_search_graph, solve_search_graph
-from flagmega.passes.distributed.materialize.realization import FttDistributedReshardRealizationPolicy
-from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.passes.distributed import DistributedCandidateProviderRegistry, build_search_graph, solve_search_graph
+from flagmega.compiler.passes.distributed.materialize.realization import FttDistributedReshardRealizationPolicy
+from flagmega.compiler.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def _fanout_graph(*, separate=False, reshape=False, boxing=False, invocations=1, constant=False):
@@ -69,7 +69,7 @@ def test_independent_producers_do_not_share_publication():
 
 
 def test_assembling_independent_producers_in_a_tuple_does_not_merge_origins():
-    from flagmega.passes.distributed.cost.publication_cost import publication_origin
+    from flagmega.compiler.passes.distributed.cost.publication_cost import publication_origin
 
     graph, _ = _fanout_graph(separate=True)
     first, second = (graph.module.node_map[f"producer{i}"] for i in range(2))
@@ -104,7 +104,7 @@ def test_boxing_transfers_remain_per_edge():
 
 
 def test_constant_island_does_not_subtract_runtime_publication_from_offline_cost():
-    from flagmega.passes.distributed.materialize.realization import DistributedReshardSourceKind
+    from flagmega.compiler.passes.distributed.materialize.realization import DistributedReshardSourceKind
 
     class OfflineConstantCost(DistributedReshardCostModel):
 
@@ -134,7 +134,7 @@ def test_publication_sharing_affects_solver_choice_not_only_reported_cost():
 
 
 def test_cost_dump_separates_shared_publication_from_per_edge_cost(tmp_path):
-    from flagmega.diagnostics import DumpFlags, DumpManager, DumpScope
+    from flagmega.compiler.diagnostics import DumpFlags, DumpManager, DumpScope
 
     graph, fixed = _fanout_graph()
     with DumpScope(DumpManager(tmp_path, DumpFlags.EGRAPH_COST).root):
@@ -146,7 +146,7 @@ def test_cost_dump_separates_shared_publication_from_per_edge_cost(tmp_path):
 
 
 def test_boxing_between_a_producer_and_reshape_starts_new_publication_provenance():
-    from flagmega.passes.distributed.cost.publication_cost import publication_origin
+    from flagmega.compiler.passes.distributed.cost.publication_cost import publication_origin
 
     graph, _ = _fanout_graph(reshape=True, boxing=True)
     assert publication_origin(graph, "view0") == "view0"

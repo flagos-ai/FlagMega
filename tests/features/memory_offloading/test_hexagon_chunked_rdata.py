@@ -3,9 +3,9 @@
 
 import pytest
 
-from flagmega.codegen.cpp.expressions import translate
-from flagmega.codegen.cpp.platforms.hexagon.chunks import plan_finished_chunks
-from flagmega.codegen.cpp.renderer import attach_hexagon_rdata_chunks
+from flagmega.compiler.codegen.cpp.expressions import translate
+from flagmega.compiler.codegen.cpp.platforms.hexagon.chunks import plan_finished_chunks
+from flagmega.compiler.codegen.cpp.renderer import attach_hexagon_rdata_chunks
 from flagmega.errors import CodegenError
 
 

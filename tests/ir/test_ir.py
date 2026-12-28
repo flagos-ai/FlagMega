@@ -10,8 +10,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.diagnostics import DumpFlags, DumpManager
-from flagmega.egraph import EGraph
+from flagmega.compiler.diagnostics import DumpFlags, DumpManager
+from flagmega.compiler.egraph import EGraph
 from flagmega.errors import IRVerificationError
 
 

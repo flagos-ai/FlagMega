@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from flagmega.abi.memory.function_pool_abi import function_pool_aliases, plan_function_pool_abis
-from flagmega.codegen.triton.layout.physical_access import emit_storage_pointer
+from flagmega.compiler.codegen.triton.layout.physical_access import emit_storage_pointer
 from flagmega.errors import ArtifactError, CodegenError, IRVerificationError
 from flagmega.ir import (
     DType,
@@ -31,14 +31,14 @@ from flagmega.ir.bufferization import (
     MemSpan,
     PhysicalBuffer,
 )
-from flagmega.passes.tir.bufferize.allocation import BufferLifetime
-from flagmega.passes.tir.bufferize.allocation_session import AllocationSession
-from flagmega.passes.tir.bufferize.allocators.affine import (
+from flagmega.compiler.passes.tir.bufferize.allocation import BufferLifetime
+from flagmega.compiler.passes.tir.bufferize.allocation_session import AllocationSession
+from flagmega.compiler.passes.tir.bufferize.allocators.affine import (
     AffineSizeSpec,
     allocate_affine_pool,
     descriptor_affine_size,
 )
-from flagmega.passes.tir.bufferize.plan_builder import BufferizationOptions, plan_buffers
+from flagmega.compiler.passes.tir.bufferize.plan_builder import BufferizationOptions, plan_buffers
 from flagmega.runtime.programs.call_graph_runtime import BaseCallGraphRuntime
 from flagmega.runtime.programs.function_offsets import (
     materialize_function_offset_affine,

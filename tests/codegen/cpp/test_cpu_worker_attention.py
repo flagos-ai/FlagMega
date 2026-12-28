@@ -4,10 +4,10 @@
 import pytest
 from flagmega import ir as fm
 from flagmega.abi.native.config import CppCodegenConfig
-from flagmega.codegen.cpp import describe_cpp_package
-from flagmega.codegen.cpp.renderer import _describe_cpp_entry
+from flagmega.compiler.codegen.cpp import describe_cpp_package
+from flagmega.compiler.codegen.cpp.renderer import _describe_cpp_entry
 from flagmega.errors import CodegenError
-from flagmega.evaluator import (
+from flagmega.compiler.evaluator import (
     DictWeightResolver,
     PagedAttentionStateConfig,
     TorchEvaluator,

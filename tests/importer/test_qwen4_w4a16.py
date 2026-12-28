@@ -5,9 +5,9 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("gguf")
-from flagmega.importer.models.qwen4_moe.importer import Qwen4MoeImporter
+from flagmega.compiler.importer.models.qwen4_moe.importer import Qwen4MoeImporter
 from flagmega.ir import verify_module
-from flagmega.passes.core.shape_bucket import refine_shape_bucket
+from flagmega.compiler.passes.core.shape_bucket import refine_shape_bucket
 from tests.integration.qwen4.gguf_fixture import build_split_checkpoint
 
 
@@ -111,7 +111,7 @@ def test_reject_incompatible_banks(tmp_path):
 def test_artifact_ngram_rows(native, tmp_path):
     torch = pytest.importorskip("torch")
     from flagmega.artifacts.host_staging import pack_host_staging
-    from flagmega.importer.models.qwen4_moe.ple_staging import PleHostTable
+    from flagmega.compiler.importer.models.qwen4_moe.ple_staging import PleHostTable
     from flagmega.runtime.host_staged.decode_entry import ArtifactHostLookupTable
 
     descriptor, _ = pack_host_staging(native.import_module(), native.checkpoint, tmp_path)

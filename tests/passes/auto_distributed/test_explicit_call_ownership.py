@@ -8,8 +8,8 @@ import pytest
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
 from flagmega.ir.ops.core import construction_scope
-from flagmega.passes.distributed import AutoDistributedPass
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.passes.distributed import AutoDistributedPass
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def owned_call_graph(*, explicit=True, tuple_output=False):

@@ -7,7 +7,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.rules import DataflowRewriter, RewriteResult, RewriteRule
+from flagmega.compiler.rules import DataflowRewriter, RewriteResult, RewriteRule
 
 
 def graph():
@@ -44,8 +44,8 @@ def test_region_rejects_dangling_or_invalid_removals(removed, extra):
 
 
 def test_region_edits_are_not_silently_ignored_by_egraph():
-    from flagmega import pattern_match as pm
-    from flagmega.egraph import EGraphRewriter
+    from flagmega.compiler import pattern_match as pm
+    from flagmega.compiler.egraph import EGraphRewriter
 
     rule = RewriteRule("region", pm.F.math.is_add(),
                        lambda result, module: RewriteResult(result.root, removed_ids=("a", )))

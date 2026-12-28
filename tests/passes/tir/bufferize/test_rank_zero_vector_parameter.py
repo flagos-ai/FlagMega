@@ -4,7 +4,7 @@
 
 import pytest
 from flagmega import ir as fm
-from flagmega.passes.tir.bufferize import plan_buffers
+from flagmega.compiler.passes.tir.bufferize import plan_buffers
 
 
 @pytest.mark.parametrize("lanes", ((), (4, ), (2, 2)))

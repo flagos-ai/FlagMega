@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from flagmega.codegen.triton.families.matmul import _supports_reduction_order
+from flagmega.compiler.codegen.triton.families.matmul import _supports_reduction_order
 from flagmega.errors import CodegenError
 from flagmega.ir import kernel_dispatch_of
 

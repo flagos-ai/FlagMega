@@ -5,14 +5,14 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.layout.fusion import fusion_rules
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.core.rewriter import DataflowPass
+from flagmega.compiler.codegen.triton.layout.fusion import fusion_rules
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.passes.core.rewriter import DataflowPass
 from tests.devices import is_nvidia_sm90
 
 
 def test_numeric_bit_reinterpretation_is_not_commuted():
-    from flagmega.rules.neutral.algebraic.commute_cast_view import commute_cast_view_rules
+    from flagmega.compiler.rules.neutral.algebraic.commute_cast_view import commute_cast_view_rules
 
     class Graph(fm.Module):
 

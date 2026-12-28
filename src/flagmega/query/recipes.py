@@ -7,7 +7,8 @@ from __future__ import annotations
 from copy import deepcopy
 
 _SOURCE = "src/flagmega/"
-_TRITON = "codegen/triton/"
+_COMPILER = _SOURCE + "compiler/"
+_TRITON = "compiler/codegen/triton/"
 
 
 def _recipe(task: str, title: str, summary: str, steps: tuple, tests: str) -> dict:
@@ -24,14 +25,14 @@ _RECIPES = {recipe["id"]: recipe for recipe in (
     _recipe("add-op", "Add an operator", "Define, evaluate, and test an IR operator.", (
         (_SOURCE + "ir/ops/nn/<category>/<name>.py", "op", _SOURCE + "ir/ops/nn/norm/rms_norm.py",
          "Declare the op id, inputs, attributes, and result type with @op_definition."),
-        (_SOURCE + "evaluator/providers/nn/<category>.py", "evaluator", _SOURCE + "evaluator/providers/nn/norm.py",
+        (_COMPILER + "evaluator/providers/nn/<category>.py", "evaluator", _COMPILER + "evaluator/providers/nn/norm.py",
          "Register the evaluator for the same op id and preserve its numerical contract."),
         (_SOURCE + "ir/functional.pyi", "stubs", _SOURCE + "ir/functional.pyi",
          "Regenerate functional and pattern stubs with python scripts/generate_op_stubs.py --write."),
     ), "tests/ir/ops/nn tests/evaluator"),
     _recipe("add-microkernel", "Add a microkernel", "Register a selectable implementation and its rendering path.", (
-        (_SOURCE + "targets/<vendor>/<arch>.toml", "hardware implementations",
-         _SOURCE + "targets/nvidia/sm120.toml",
+        (_COMPILER + "targets/<vendor>/<arch>.toml", "hardware implementations",
+         _COMPILER + "targets/nvidia/sm120.toml",
          "Declare [[implementations]] capabilities and [[schedule_rules]] tiles/warps."),
         (_SOURCE + _TRITON + "families/platforms/<vendor>/<arch>/<name>.py", "family policy",
          _SOURCE + _TRITON + "families/platforms/nvidia/sm120/projection.py",
@@ -41,10 +42,10 @@ _RECIPES = {recipe["id"]: recipe for recipe in (
          "Add the template under its registered family."),
     ), "tests/features/backends/test_triton_backend.py"),
     _recipe("add-target", "Add a target", "Register compiler and runtime support for a target.", (
-        (_SOURCE + "targets/<vendor>/<arch>.toml", "hardware profile", _SOURCE + "targets/nvidia/sm120.toml",
+        (_COMPILER + "targets/<vendor>/<arch>.toml", "hardware profile", _COMPILER + "targets/nvidia/sm120.toml",
          "Declare [compute], [[memory]], [calibration], [catalog], [[implementations]], and [[schedule_rules]]."),
-        (_SOURCE + "targets/<vendor>/<arch>/target.py", "target", _SOURCE + "targets/nvidia/sm120/target.py",
-         "Provide a machine and capability, bind the policies, and add the class to targets/__init__.py."),
+        (_COMPILER + "targets/<vendor>/<arch>/target.py", "target", _COMPILER + "targets/nvidia/sm120/target.py",
+         "Provide a machine and capability, bind the policies, and add the class to compiler/targets/__init__.py."),
         (_SOURCE + "runtime/hal/<vendor>/hal.py", "hal", _SOURCE + "runtime/hal/nvidia/hal.py",
          "Use the vendor HAL or register a new implementation in runtime/hal/__init__.py."),
     ), "tests/targets tests/architecture/test_devices.py"),
@@ -58,16 +59,16 @@ _RECIPES = {recipe["id"]: recipe for recipe in (
          "Generate the packed loads and verify the decoding contract."),
     ), "tests/ir/test_quantized_type_and_fused_region.py"),
     _recipe("add-pass", "Add a pipeline pass", "Implement a transform and wire it into a stage boundary.", (
-        (_SOURCE + "passes/graph/<category>/<verb>_<name>.py", "pass",
-         _SOURCE + "passes/graph/tensor/fuse_regions.py", "Implement an independently testable transform."),
-        (_SOURCE + "stages.py", "stage", _SOURCE + "stages.py",
-         "Declare input and output states and add the stage in passes/core/pipeline.py when it runs by default."),
+        (_COMPILER + "passes/graph/<category>/<verb>_<name>.py", "pass",
+         _COMPILER + "passes/graph/tensor/fuse_regions.py", "Implement an independently testable transform."),
+        (_COMPILER + "stages.py", "stage", _COMPILER + "stages.py",
+         "Declare input/output states and add the stage in compiler/passes/core/pipeline.py when enabled by default."),
     ), "tests/passes/test_target_independent_decomposition.py tests/cli/test_cli_topology_and_stage_options.py"),
     _recipe("add-importer", "Add a model importer", "Register model detection and build typed IR for the checkpoint.", (
-        (_SOURCE + "importer/models/<model>/importer.py", "importer",
-         _SOURCE + "importer/models/llama3/importer.py",
+        (_COMPILER + "importer/models/<model>/importer.py", "importer",
+         _COMPILER + "importer/models/llama3/importer.py",
          "Build IR and bind checkpoint weights at the import boundary."),
-        (_SOURCE + "importer/core/model.py", "registration", _SOURCE + "importer/core/model.py",
+        (_COMPILER + "importer/core/model.py", "registration", _COMPILER + "importer/core/model.py",
          "Register architecture and model-type aliases and reuse the existing checkpoint format readers."),
     ), "tests/importer/test_registry.py tests/importer/llama3/test_llama3_importer.py"),
 )}

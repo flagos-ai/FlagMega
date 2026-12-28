@@ -7,7 +7,7 @@ import pytest
 
 from flagmega import ir
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir import F
 from flagmega.ir.functional import construction_scope
 from flagmega.ir.schemas.schema_codec import versioned_schema
@@ -245,8 +245,8 @@ def test_quantized_storage_pads_blocks_and_aligns_panels():
 
 
 def test_imported_dense_glu_uses_orthogonal_ops():
-    from flagmega.importer.blocks.ffn import gated_projection
-    from flagmega.passes.graph.tensor.fuse_regions import fuse_regions
+    from flagmega.compiler.importer.blocks.ffn import gated_projection
+    from flagmega.compiler.passes.graph.tensor.fuse_regions import fuse_regions
 
     builder = ir.IRBuilder(dialect="high_level", stage="imported")
     value = builder.var("value", ir.tensor_type("bfloat16", (2, 4)))
@@ -263,7 +263,7 @@ def test_imported_dense_glu_uses_orthogonal_ops():
 
 
 def test_imported_scaled_projection_preserves_external_weight_scales():
-    from flagmega.importer.blocks.ffn import scaled_projection
+    from flagmega.compiler.importer.blocks.ffn import scaled_projection
 
     torch = pytest.importorskip("torch")
 

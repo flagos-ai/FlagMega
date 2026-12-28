@@ -7,8 +7,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.functions.outline_stages import FunctionStage, outline_function_stages
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.passes.functions.outline_stages import FunctionStage, outline_function_stages
 
 STAGES = tuple(
     FunctionStage(name, (node, )) for name, node in (

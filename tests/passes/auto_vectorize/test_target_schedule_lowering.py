@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
-from flagmega.selection import override_plan
+from flagmega.compiler.selection import override_plan
 
 
 def _module():

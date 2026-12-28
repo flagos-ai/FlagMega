@@ -11,18 +11,18 @@ from collections.abc import Iterator, Mapping
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
-from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES, OP_CATEGORY_SET
+from flagmega.compiler.codegen.categories import KERNEL_FAMILY_CATEGORIES, OP_CATEGORY_SET
 from flagmega.lint.core.context import LintContext
 from flagmega.lint.core.sources import SOURCE_DIRECTORY, Finding, PythonSource, imports
 
 MODULE_HYGIENE = "arch/module-hygiene"
 _FACADE_LIMITS = {
     "ir/functional.py": 200,
-    "pattern_match/functional.py": 200,
-    "passes/tir/bufferize/planner.py": 300,
-    "passes/functions/propagate_distributed_boundary_layout.py": 150,
-    "codegen/triton/programs/pipeline_source.py": 150,
-    "codegen/triton/kernel_call_renderers.py": 250,
+    "compiler/pattern_match/functional.py": 200,
+    "compiler/passes/tir/bufferize/planner.py": 300,
+    "compiler/passes/functions/propagate_distributed_boundary_layout.py": 150,
+    "compiler/codegen/triton/programs/pipeline_source.py": 150,
+    "compiler/codegen/triton/kernel_call_renderers.py": 250,
 }
 _MAX_MODULE_LINES = 2500
 _CALLABLE_EXPORTS = {
@@ -39,7 +39,7 @@ _META_PATH_MUTATORS = frozenset({
     "__delitem__", "__iadd__", "__imul__", "__setitem__",
 })
 
-_TRITON = "codegen/triton"
+_TRITON = "compiler/codegen/triton"
 _TRITON_FILES = {
     "__init__.py", "backend.py", "cost_model.py", "implementation.py", "kernel_call_renderers.py",
     "lowering.py", "module.py.jinja", "portable.toml", "program_emitter.py", "programs.py.jinja",
@@ -50,7 +50,7 @@ _TRITON_PACKAGES = {
     "descriptors", "entrypoints", "families", "formats",
     "kernels", "layout", "programs", "traits",
 }
-_RENDERERS = "flagmega.codegen.triton.families.bindings"
+_RENDERERS = "flagmega.compiler.codegen.triton.families.bindings"
 _LEVELS = {
     category: level
     for level, categories in enumerate((
@@ -67,12 +67,12 @@ _CATEGORY_ROOTS = {
     f"{_TRITON}/families/selection": {"__init__.py", "core.py", "dispatch.py", "loader.py", "workspaces.py"},
     f"{_TRITON}/families/microkernel": {"__init__.py", "core.py", "materialization.py", "selection.py"},
     "ir/ops/nn": {"__init__.py"},
-    "passes/graph": {"__init__.py"},
+    "compiler/passes/graph": {"__init__.py"},
 }
 _OLD_ROOTS = (
     f"{_TRITON}/abi", f"{_TRITON}/candidates", f"{_TRITON}/catalogs",
     f"{_TRITON}/microkernels", f"{_TRITON}/renderers",
-    "codegen/cpp/kernels", "ir/ops/ftt", "rules/ftt", "targets/nvidia/ops",
+    "compiler/codegen/cpp/kernels", "ir/ops/ftt", "compiler/rules/ftt", "compiler/targets/nvidia/ops",
 )
 
 
@@ -223,7 +223,7 @@ def _catalog_layout(root: Path) -> Iterator[Finding]:
 
 
 def _kernel_layout(root: Path) -> Iterator[Finding]:
-    for name in (f"{_TRITON}/kernels", "codegen/cpp/templates/kernels"):
+    for name in (f"{_TRITON}/kernels", "compiler/codegen/cpp/templates/kernels"):
         base = root / name
         if not base.is_dir():
             continue
@@ -255,7 +255,7 @@ def _renderer_edges(sources: Mapping[str, PythonSource]) -> Iterator[Finding]:
         caller = name.removeprefix(_RENDERERS + ".").split(".")[0]
         for edge in source.imports:
             target = edge.resolve(modules)
-            if target == "flagmega.codegen.triton.kernel_call_renderers":
+            if target == "flagmega.compiler.codegen.triton.kernel_call_renderers":
                 yield source.finding(MODULE_HYGIENE, edge.line, "Renderer must not depend on its facade")
             if not target.startswith(_RENDERERS + "."):
                 continue

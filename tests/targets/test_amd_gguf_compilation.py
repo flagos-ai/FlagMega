@@ -7,10 +7,10 @@ import ast
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
 from flagmega.ir.formats.block_formats import require_block_format_trait
-from flagmega.options import CompileOptions
+from flagmega.compiler.options import CompileOptions
 
 
 AMD = "amd-gfx1100"

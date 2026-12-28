@@ -6,10 +6,10 @@ from dataclasses import replace
 from itertools import product
 
 import pytest
-from flagmega.passes.distributed import AutoDistributedPass, solve_search_graph
-from flagmega.passes.distributed.search import solve as solver
-from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.passes.distributed import AutoDistributedPass, solve_search_graph
+from flagmega.compiler.passes.distributed.search import solve as solver
+from flagmega.compiler.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.compiler.targets import NvidiaSm90Target
 
 from .helpers import matmul_module
 

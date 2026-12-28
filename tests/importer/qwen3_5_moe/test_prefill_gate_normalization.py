@@ -4,16 +4,16 @@
 
 import pytest
 
-from flagmega.importer import Qwen35MoeImporter, apply_numerical_profile
-from flagmega.importer.core.ragged import RaggedBatch
-from flagmega.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3
+from flagmega.compiler.importer import Qwen35MoeImporter, apply_numerical_profile
+from flagmega.compiler.importer.core.ragged import RaggedBatch
+from flagmega.compiler.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3
 from flagmega import ir as fm
 from tests.importer.qwen3_5_moe.helpers import checkpoint, ragged_inputs
 
 
 def test_prefill_normalization_has_no_intermediate_bf16_store():
     torch = pytest.importorskip("torch")
-    from flagmega.evaluator import CheckpointWeightResolver, TorchEvaluator
+    from flagmega.compiler.evaluator import CheckpointWeightResolver, TorchEvaluator
     from flagmega.runtime.states import create_gdn_state
     from flagmega.runtime.states import create_paged_attention_state
 
@@ -59,8 +59,8 @@ def test_prefill_normalization_has_no_intermediate_bf16_store():
 
 @pytest.mark.parametrize("phase,tokens", [("decode", 1), ("prefill", 3)])
 def test_native_projection_stores_survive_private_widening(phase, tokens):
-    from flagmega.rules import DataflowRewriter
-    from flagmega.rules.neutral.algebraic.fold_matmul_cast import fold_matmul_cast_rule
+    from flagmega.compiler.rules import DataflowRewriter
+    from flagmega.compiler.rules.neutral.algebraic.fold_matmul_cast import fold_matmul_cast_rule
 
     importer = Qwen35MoeImporter(checkpoint(), batch=RaggedBatch(tokens, 1))
     module = apply_numerical_profile(importer.import_module(), VLLM_AE10_INDUCTOR_LEVEL3)

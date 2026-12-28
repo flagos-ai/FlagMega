@@ -9,14 +9,14 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.hosting.runtime_host import default_runtime_host
 from flagmega.ir.formats.block_formats import require_block_format_trait
 from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements, decode_native_rows
-from flagmega.targets import get_target, target_names
-from flagmega.targets.amd.capability import gfx1151_capability
-from flagmega.targets.amd.gfx1151 import AmdGfx1151Target
-from flagmega.targets.amd.machine import AmdGfx1151Machine
+from flagmega.compiler.targets import get_target, target_names
+from flagmega.compiler.targets.amd.capability import gfx1151_capability
+from flagmega.compiler.targets.amd.gfx1151 import AmdGfx1151Target
+from flagmega.compiler.targets.amd.machine import AmdGfx1151Machine
 
 
 def test_amd_gfx1151_target_registration_and_machine_profile():

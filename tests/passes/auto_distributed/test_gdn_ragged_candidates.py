@@ -5,12 +5,12 @@ from collections import Counter
 from itertools import product
 import pytest
 from flagmega import ir as fm
-from flagmega.passes.distributed import DistributedCandidateContext
-from flagmega.passes.distributed.providers.registry import (
+from flagmega.compiler.passes.distributed import DistributedCandidateContext
+from flagmega.compiler.passes.distributed.providers.registry import (
     GdnConvolutionCandidateProvider,
     GdnRecurrentCandidateProvider,
 )
-from flagmega.targets.core.split_candidates import PyFttDistributedSplitCandidateProvider
+from flagmega.compiler.targets.core.split_candidates import PyFttDistributedSplitCandidateProvider
 from .test_candidate_provider import _provider_module
 
 

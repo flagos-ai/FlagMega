@@ -9,7 +9,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.runtime import load
 from tests.ir.ops.primitive_helpers import primitive_module
 from tests.devices import require_nvidia_sm90

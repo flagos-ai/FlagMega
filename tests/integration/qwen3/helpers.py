@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import torch
 
-from flagmega.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
 from flagmega.ir import DType
 
 PREFIX = "model.layers.0."

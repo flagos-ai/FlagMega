@@ -6,8 +6,8 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.passes import EGraphRulesPass, FunctionalPass, PassManager
-from flagmega.rules import RewriteRule
+from flagmega.compiler.passes import EGraphRulesPass, FunctionalPass, PassManager
+from flagmega.compiler.rules import RewriteRule
 
 
 def _module():

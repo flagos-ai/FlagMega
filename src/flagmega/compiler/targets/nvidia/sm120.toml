@@ -1,0 +1,836 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+extends = "../base_gpu.toml"
+target_name = "nvidia-sm120"
+vendor = "nvidia"
+arch = "sm120"
+execution_model = "simt"
+default_backend = "triton"
+supported_backends = ["triton", "cpp"]
+reference_device = "RTX 5060 Ti 16 GB"
+sources = ["src/flagmega/targets/core/topology.py"]
+features = ["tma", "dp4a", "bf16_mma", "fp8_mma", "fp4_mma", "cuda_graph"]
+quant_encodings = ["q4_0", "q6_k", "iq4_xs", "q8_0", "q8_1", "nvfp4", "block_fp8"]
+interconnect_gbps = 31.5
+
+[compute]
+name = "sm"
+count = 36
+vector_width_bits = 32
+warp_or_lane_width = 32
+max_threads_per_block = 1024
+max_resident_threads = 1536
+registers_per_unit = 65536
+max_blocks_per_unit = 24
+
+[compute.mma_shapes]
+bf16 = [[16, 8, 16]]
+fp4 = [[16, 8, 64]]
+
+[compute.peak_tflops]
+fp32 = 23.703552
+
+[[memory]]
+name = "gddr"
+capacity_bytes = 17179869184
+bandwidth_gbps = 448
+alignment_bytes = 128
+
+[[memory]]
+name = "smem"
+capacity_bytes = 101376
+alignment_bytes = 16
+supports_async_dma = true
+
+[calibration]
+launch_overhead_us = 1.1
+
+[fusion]
+enabled_patterns = ["matmul_epilogue", "conv_epilogue", "norm_quant", "norm_epilogue", "norm_rope", "elementwise_chain"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.5
+max_region_ops = 6
+max_live_intermediates = 6
+max_sram_fraction = 0.75
+
+[[fusion_rules]]
+pattern = "residual_norm"
+action = "prefer"
+ops_range = [3, 6]
+rationale = "Gated residual add + LayerNorm (3-4 ops) fuses into single-pass gated_residual_norm on SM120"
+
+[[fusion_rules]]
+pattern = "norm_quant"
+action = "prefer"
+weight_encoding = "q8_0"
+m_range = [1, 8]
+rationale = "Decode RMSNorm+Q8_0 quantization elides intermediate FP32/BF16 round-trip on SM120"
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "nvidia_dp4a"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "iq4_xs"
+kernel_scheme = "dp4a"
+contract = { k_alignment = 256, tile_n_ladder = [8, 4, 2, 1], supported_dtypes = ["bfloat16", "float16", "float32"], allowed_activation_modes = ["none", "ggml_q8_1", "q8_1_rne"] }
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "nvidia_dp4a_q8"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "iq4_xs"
+activation_encoding = "q8_1"
+kernel_scheme = "dp4a_q8"
+contract = { tile_n_ladder = [8, 4, 2, 1] }
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "nvidia_dp4a_q8_glu"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "iq4_xs"
+activation_encoding = "q8_1"
+fusion_role = "gate_up_glu"
+fusion_kinds = ["paired_glu"]
+kernel_scheme = "dp4a_q8_glu"
+contract = { tile_n_ladder = [8, 4, 2, 1] }
+
+[[implementations]]
+family = "quantize_q8_1"
+variant = "sm120_dynamic"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["quantize_q8_1"]
+kernel_scheme = "q8_1_dynamic"
+
+[[implementations]]
+family = "quantize_q8_1"
+variant = "sm120_rms_norm_q8"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["rms_norm_q8_1"]
+kernel_scheme = "rms_norm_q8"
+
+[[implementations]]
+family = "quantize_q8_1"
+variant = "sm120_add_rms_norm_q8"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["add_rms_norm_q8_1"]
+kernel_scheme = "add_rms_norm_q8"
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm120_nvfp4_mma"
+requires_feature = "fp4_mma"
+requires = ["ptx", "wmma"]
+standalone_tasks = true
+weight_encoding = "nvfp4"
+kernel_scheme = "nvfp4_mma"
+contract = { k_alignment = 64, scale_block = [1, 16], allowed_dequant_dtypes = ["bfloat16"] }
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+requires_feature = "fp4_mma"
+requires = ["ptx", "wmma"]
+standalone_tasks = true
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+kernel_scheme = "nvfp4_mma_w4a4"
+
+[[implementations]]
+family = "quantize_nvfp4"
+variant = "sm120_dynamic"
+requires_feature = "fp4_mma"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["quantize_nvfp4"]
+kernel_scheme = "nvfp4_dynamic"
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm120_nvfp4_gemv"
+requires_feature = "fp4_mma"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "nvfp4"
+kernel_scheme = "nvfp4_gemv"
+contract = { k_alignment = 16, scale_block = [1, 16], allowed_dequant_dtypes = ["bfloat16"], max_tile_k = 256 }
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm120_q8_mma"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+weight_encoding = "q8_0"
+kernel_scheme = "q8_mma"
+contract = { k_alignment = 64, scale_block = [1, 32], allowed_dequant_dtypes = ["bfloat16"] }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "sm120_flash"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "flash_attention"
+contract = { supported_head_dims = [64, 128, 256], supported_dtypes = ["bfloat16", "float16", "float32"] }
+
+[[implementations]]
+family = "sdpa"
+variant = "sm120_flash"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "flash_attention"
+contract = { min_head_dim = 32, head_dim_alignment = 16, max_single_pass_head_dim = 256, split_head_dim_tile = 128, supported_dtypes = ["bfloat16"] }
+
+[[implementations]]
+family = "conv2d"
+variant = "sm120_implicit_gemm"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "implicit_gemm"
+contract = { supported_dtypes = ["bfloat16"] }
+
+[[implementations]]
+family = "dynamic_conv"
+variant = "sm120_fast"
+standalone_tasks = true
+parameters = { tile_channels = 256 }
+kernel_scheme = "dynamic_conv_sm120"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvidia_dp4a_q8_glu"
+weight_encoding = "iq4_xs"
+activation_encoding = "q8_1"
+fusion_role = "gate_up_glu"
+m_range = [1, 16]
+tile_m = 1
+tile_n = 4
+tile_k = 256
+num_warps = 4
+maxnreg = 96
+extra_params = { simt_k128_order = false }
+rationale = "Paired IQ4_XS Gate+Up SwiGLU over hoisted Q8_1 (0 SMEM, 4 warps, 1 row/warp, 94.5% GDDR7 BW)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvidia_dp4a_q8"
+weight_encoding = "iq4_xs"
+activation_encoding = "q8_1"
+m_range = [1, 16]
+n_range = [65536, 1048576]
+tile_m = 1
+tile_n = 8
+tile_k = 256
+num_warps = 4
+maxnreg = 64
+extra_params = { simt_k128_order = false, exact_div = false, quant_num_warps = 4 }
+rationale = "Wide vocab IQ4_XS DP4A (N>=65536) over hoisted Q8_1 uses 2 rows/warp (0 SMEM, halves CTA count to 31k)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvidia_dp4a_q8"
+weight_encoding = "iq4_xs"
+activation_encoding = "q8_1"
+m_range = [1, 16]
+n_range = [1, 65535]
+k_range = [256, 6144]
+tile_m = 1
+tile_n = 4
+tile_k = 256
+num_warps = 4
+maxnreg = 56
+extra_params = { simt_k128_order = false, exact_div = false, quant_num_warps = 4 }
+rationale = "IQ4_XS DP4A decode (K<=6144) over hoisted Q8_1 (0 SMEM, 0 bar.sync, warp-shuffle reduction, 56 regs)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvidia_dp4a_q8"
+weight_encoding = "iq4_xs"
+activation_encoding = "q8_1"
+m_range = [1, 16]
+n_range = [1, 65535]
+k_range = [6145, 1048576]
+tile_m = 1
+tile_n = 8
+tile_k = 256
+num_warps = 8
+maxnreg = 56
+extra_params = { simt_k128_order = false, exact_div = false, quant_num_warps = 4 }
+rationale = "Long-K IQ4_XS DP4A decode (K>6144) over hoisted Q8_1 (0 SMEM, eliminates 18 barriers/CTA in mlp_down)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvidia_dp4a"
+weight_encoding = "iq4_xs"
+m_range = [1, 16]
+k_range = [256, 6144]
+tile_m = 1
+tile_n = 4
+tile_k = 256
+num_warps = 4
+maxnreg = 96
+extra_params = { dp4a_schedule = "pipelined_cs", simt_k128_order = true, exact_div = false }
+rationale = "IQ4_XS DP4A decode (K<=6144) uses pipelined_cs with 4-row tiles, 4 warps, 96 regs (0 spill, 90.8-95.2% DRAM BW on SM120)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvidia_dp4a"
+weight_encoding = "iq4_xs"
+m_range = [1, 16]
+k_range = [6145, 1048576]
+tile_m = 1
+tile_n = 4
+tile_k = 256
+num_warps = 4
+maxnreg = 96
+extra_params = { dp4a_schedule = "chunked_cs", simt_k128_order = false, exact_div = false }
+rationale = "IQ4_XS DP4A long-K decode (K>6144) uses 2.3KB chunked_cs SMEM window with 4-row tiles, 4 warps, 96 regs (0 spill, 89.4% DRAM BW on SM120)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_gemv"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+m_range = [1, 15]
+tile_m = 1
+tile_n = 4
+tile_k = 256
+num_warps = 4
+rationale = "SM120 NVFP4 small-M GEMV for decode / single-token projections (M < 16)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [16, 255]
+k_range = [1, 6144]
+tile_m = 64
+tile_n = 128
+tile_k = 128
+num_warps = 4
+num_stages = 2
+layout_hint = "swizzled_mma"
+extra_params = { quant_per_tensor_scale = true, quant_rows_per_cta = 16, quant_groups_per_tile = 32, quant_num_warps = 8 }
+rationale = "SM120 2-step W4A4 block-16 NVFP4 GEMM for small-M compact-K projections (16<=M<=255, K<=6144) with exact per-tensor amax/2688 dynamic scale"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [256, 1048576]
+tile_m = 128
+tile_n = 128
+tile_k = 128
+num_warps = 4
+num_stages = 3
+layout_hint = "swizzled_mma"
+extra_params = { quant_rows_per_cta = 8, quant_groups_per_tile = 32, quant_num_warps = 4 }
+rationale = "SM120 2-step W4A4 block-16 NVFP4 Tensor Core GEMM for compute-bound M>=256 (128x128x128, 4 warps, 3 stages, 240+ TFLOPS, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+m_range = [16, 1048576]
+tile_m = 64
+tile_n = 64
+tile_k = 128
+num_warps = 4
+num_stages = 2
+layout_hint = "swizzled_mma"
+rationale = "SM120 W4A16 BF16 Tensor Core MMA for weight-bandwidth-bound small-M NVFP4 projections (16<=M<256, 64x64x128, 0 spill, zero activation quant error)"
+
+[[schedule_rules]]
+op_kind = "conv2d"
+variant = "sm120_implicit_gemm"
+dtype = "bfloat16"
+n_range = [1, 16]
+tile_m = 64
+tile_n = 16
+tile_k = 16
+num_warps = 4
+num_stages = 2
+layout_hint = "swizzled_mma"
+rationale = "SM120 BF16 implicit-GEMM Conv2d narrow-channel output head (N<=16, 64x16x16, 2 stages, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "conv2d"
+variant = "sm120_implicit_gemm"
+dtype = "bfloat16"
+n_range = [17, 384]
+tile_m = 64
+tile_n = 32
+tile_k = 32
+num_warps = 4
+num_stages = 2
+layout_hint = "swizzled_mma"
+rationale = "SM120 BF16 implicit-GEMM Conv2d medium-channel schedule (17<=N<=384, 64x32x32, 2 stages, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "conv2d"
+variant = "sm120_implicit_gemm"
+dtype = "bfloat16"
+n_range = [385, 1023]
+tile_m = 64
+tile_n = 64
+tile_k = 32
+num_warps = 4
+num_stages = 2
+layout_hint = "swizzled_mma"
+rationale = "SM120 BF16 implicit-GEMM Conv2d wide-channel schedule (385<=N<=1023, 64x64x32, 2 stages, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "conv2d"
+variant = "sm120_implicit_gemm"
+dtype = "bfloat16"
+n_range = [1024, 1048576]
+tile_m = 64
+tile_n = 128
+tile_k = 32
+num_warps = 4
+num_stages = 2
+layout_hint = "swizzled_mma"
+rationale = "SM120 BF16 implicit-GEMM Conv2d ultra-wide schedule (N>=1024, 64x128x32, 2 stages, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q8_mma"
+weight_encoding = "q8_0"
+m_range = [1, 16]
+tile_m = 16
+tile_n = 64
+tile_k = 64
+num_warps = 4
+num_stages = 2
+rationale = "SM120 group-32 INT8 (q8_0) BF16-MMA small-block projection schedule (M<=16)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q8_mma"
+weight_encoding = "q8_0"
+m_range = [17, 1048576]
+tile_m = 32
+tile_n = 64
+tile_k = 64
+num_warps = 4
+num_stages = 2
+rationale = "SM120 group-32 INT8 (q8_0) BF16-MMA batched projection schedule (M>=17)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+m_range = [2, 15]
+k_range = [1, 128]
+tile_m = 16
+tile_n = 64
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "SM120 BF16 FlashAttention-2 16x64 small-block prefix-KV schedule (2<=M<=15, D<=128)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+m_range = [16, 256]
+k_range = [1, 128]
+tile_m = 32
+tile_n = 64
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "SM120 BF16 FlashAttention-2 32x64 tiled QxKV MMA schedule for short prefill (D<=128)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+m_range = [257, 1048576]
+k_range = [1, 128]
+tile_m = 64
+tile_n = 32
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "SM120 BF16 FlashAttention-2 64x32 double-buffered TLE-pinned QxKV MMA (2 CTAs/SM, 0 spill, D<=128)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+m_range = [2, 15]
+k_range = [129, 256]
+tile_m = 16
+tile_n = 32
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 BF16 FlashAttention-2 16x32 small-block schedule for wide head_dim=256 (0 spill, 24KB SMEM)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+m_range = [16, 1048576]
+k_range = [129, 256]
+tile_m = 32
+tile_n = 32
+tile_k = 256
+num_warps = 8
+num_stages = 1
+rationale = "SM120 BF16 FlashAttention-2 32x32 schedule for wide head_dim=256 prefill (8 warps, 0 spill, 32KB SMEM)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "q6_k_dp4a_paired"
+weight_encoding = "q6_k"
+m_range = [1, 1]
+tile_m = 1
+tile_n = 4
+tile_k = 256
+num_warps = 4
+maxnreg = 64
+rationale = "Paired SwiGLU Q6_K decode uses 4-row tiles to eliminate 64-CTA wave tails and 4 warps at 64 regs to avoid QSA spills"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "q6_k_dp4a"
+weight_encoding = "q6_k"
+m_range = [1, 1]
+tile_m = 1
+tile_n = 8
+tile_k = 256
+num_warps = 4
+maxnreg = 64
+rationale = "Wide Q6_K DP4A decode uses 8-row tiles and 4 warps at 64 regs to avoid call-frame spills"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_contiguous"
+dtype = "bfloat16"
+m_range = [1, 1]
+n_range = [256, 1048576]
+tile_m = 16
+tile_n = 64
+tile_k = 32
+num_warps = 4
+layout_hint = "swizzled_mma"
+rationale = "SM120 contiguous BF16 MMA projection for single-row wide matmuls (M=1, N>=256)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_contiguous"
+dtype = "bfloat16"
+m_range = [2, 16]
+tile_m = 16
+tile_n = 64
+tile_k = 32
+num_warps = 4
+layout_hint = "swizzled_mma"
+rationale = "SM120 contiguous BF16 MMA projection for small prefill batches (2 <= M <= 16)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_contiguous"
+dtype = "bfloat16"
+m_range = [17, 1048576]
+tile_m = 32
+tile_n = 64
+tile_k = 32
+num_warps = 4
+layout_hint = "swizzled_mma"
+rationale = "SM120 contiguous BF16 MMA projection for larger prefill batches (M > 16)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvfp4_gemv"
+weight_encoding = "nvfp4"
+m_range = [1, 1]
+k_range = [1, 512]
+tile_m = 1
+tile_n = 4
+tile_k = 512
+num_warps = 1
+rationale = "SM120 NVFP4 GEMV short-K schedule"
+extra_params = { packed_bytes_per_thread = 16 }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvfp4_gemv"
+weight_encoding = "nvfp4"
+m_range = [1, 1]
+k_range = [513, 2048]
+tile_m = 1
+tile_n = 1
+tile_k = 512
+num_warps = 1
+rationale = "SM120 NVFP4 GEMV medium-K (<=2048) single-row warp schedule"
+extra_params = { packed_bytes_per_thread = 4 }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvfp4_gemv"
+weight_encoding = "nvfp4"
+m_range = [1, 1]
+k_range = [2049, 4096]
+tile_m = 1
+tile_n = 1
+tile_k = 1024
+num_warps = 1
+rationale = "SM120 NVFP4 GEMV medium-K (<=4096) single-row warp schedule"
+extra_params = { packed_bytes_per_thread = 4 }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvfp4_gemv"
+weight_encoding = "nvfp4"
+m_range = [1, 1]
+n_range = [1, 256]
+k_range = [8192, 8192]
+tile_m = 1
+tile_n = 2
+tile_k = 256
+num_warps = 1
+rationale = "Split narrow K=8192 NVFP4 rows across more CTAs without changing K folds"
+extra_params = { packed_bytes_per_thread = 16 }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvfp4_gemv"
+weight_encoding = "nvfp4"
+m_range = [1, 1]
+k_range = [4097, 1048576]
+tile_m = 1
+tile_n = 4
+tile_k = 256
+num_warps = 1
+rationale = "SM120 NVFP4 GEMV long-K default 4-row schedule"
+extra_params = { packed_bytes_per_thread = 16 }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [12352, 12352]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 4
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=12352, K=2048)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [9856, 9856]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 8
+tile_k = 128
+num_warps = 2
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=9856, K=2048)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [2048, 2048]
+k_range = [4096, 4096]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 2
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=2048, K=4096)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [1024, 1024]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 4
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=1024, K=2048)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [512, 512]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 2
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=512, K=2048)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [2048, 2048]
+k_range = [512, 512]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 4
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=2048, K=512)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [260, 260]
+k_range = [8192, 8192]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 4
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=260, K=8192, block_k=128)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [256, 256]
+k_range = [8192, 8192]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 4
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=256, K=8192, block_k=128)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse_bk32"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [256, 260]
+k_range = [8192, 8192]
+tile_m = 1
+tile_n = 1
+tile_k = 32
+num_warps = 4
+rationale = "SM120 INT8 reuse-rows GEMV tuned for narrow HC down with block_k=32"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [8192, 8192]
+k_range = [256, 256]
+tile_m = 1
+tile_n = 16
+tile_k = 128
+num_warps = 2
+rationale = "SM120 INT8 reuse-rows GEMV tuned for (N=8192, K=256)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "int8_gemv_reuse"
+weight_encoding = "q8_0"
+m_range = [1, 1]
+n_range = [248320, 248320]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 8
+tile_k = 128
+num_warps = 2
+rationale = "SM120 INT8 reuse-rows GEMV tuned for vocabulary projection (N=248320, K=2048)"
+
+# --- Declarative catalog & implementations ---
+[catalog]
+name = "nvidia-sm120/v1"
+inherit_portable = true
+include_ordinary_decode = true
+use_cost_model = true
+bound_transfer_pipeline = true
+
+[[implementations]]
+family = "dense_matmul"
+variant = "sm120_contiguous"
+kernel_scheme = "contiguous_dense"
+contract = { input_kind = "contiguous", epilogue = "none", vectorization_kind = "scalar" }
+facts = { sm120_projection = true, required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "greedy_sample"
+variant = "sm120_two_pass"
+priority = 200
+contract = { tie_break = "lowest_index", single_owner = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "gdn_convolution"
+variant = "sm120_conv_l2"
+kernel_scheme = "conv_l2"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, launch_geometry = { num_warps = [2, 4, 8], maxnreg = [48, 64, 80] } }
+
+[[schedule_rules]]
+op_kind = "sampling"
+variant = "sm120_two_pass"
+tile_m = 1
+tile_n = 1024
+tile_k = 1
+num_warps = 4
+rationale = "SM120 two-pass greedy argmax uses 1024-token vocab tiles and 4 warps"
+
+[[schedule_rules]]
+op_kind = "recurrent"
+variant = "sm120_conv_l2"
+tile_m = 1
+tile_n = 128
+tile_k = 1
+num_warps = 4
+maxnreg = 64
+rationale = "SM120 L2-prefetched GDN convolution uses 128-channel tiles, 4 warps, 64 regs"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "nvfp4_gemv"
+weight_encoding = "nvfp4"
+m_range = [1, 16]
+tile_m = 1
+tile_n = 8
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 wide coalesced NVFP4 grouped GEMV for small-M routed MoE (M<=16)"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "nvfp4_mma"
+weight_encoding = "nvfp4"
+m_range = [17, 1048576]
+tile_m = 64
+tile_n = 64
+tile_k = 64
+num_warps = 4
+num_stages = 2
+rationale = "SM120 expert-batched NVFP4 BF16-MMA for prefill routed MoE (M>=17, loads each active expert once)"

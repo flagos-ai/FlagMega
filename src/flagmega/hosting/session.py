@@ -7,11 +7,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from flagmega.compiler.diagnostics import DiagnosticSession
+from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.stages import Stage
 from flagmega.contracts.codegen import CodegenBackend
 from flagmega.contracts.target import Target
-from flagmega.diagnostics import DiagnosticSession
-from flagmega.options import CompileOptions
-from flagmega.stages import Stage
 
 if TYPE_CHECKING:
     from flagmega.hosting.compiler_host import CompilerHost

@@ -6,12 +6,12 @@ import pytest
 
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.evaluator import (
+from flagmega.compiler.evaluator import (
     CheckpointWeightResolver,
     TorchEvaluator,
     create_paged_attention_state,
 )
-from flagmega.importer import import_qwen3_model
+from flagmega.compiler.importer import import_qwen3_model
 from flagmega.runtime import load as load_runtime
 
 from tests.integration.qwen3.helpers import full_checkpoint

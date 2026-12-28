@@ -1,0 +1,196 @@
+# flagmega-kernel: rms_norm/portable platform=generic
+#
+# RMSNorm is emitted from the bufferized call ABI in call_graph.py.jinja.  The
+# selected implementation is a dense owner-local reduction: DistributedType
+# changes only pointer/active-coordinate expressions, never the algorithm.
+{% if render_calls is defined %}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls %}
+{% if call.family == "rms_norm" and call.variant == "portable" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+{% if call.row_tile_task | default(false) %}
+    for rms_outer_index in tl.range(tl.program_id(0), tl.minimum(tl.program_id(0) + 1, {{ call.active_outer | default(call.outer_capacity) }})):
+{% elif call.task_partition is defined and tasks_per_owner | default(1) > 1 %}
+    _rms_row_start = _flagmega_task_index.to(tl.int32) * {{ call.task_partition.task_extent }}
+    for rms_outer_index in tl.range(_rms_row_start, tl.minimum(_rms_row_start + {{ call.task_partition.task_extent }}, {{ call.active_outer | default(call.outer_capacity) }})):
+{% else %}
+    for rms_outer_index in tl.range(0, {{ call.active_outer | default(call.outer_capacity) }}):
+{% endif %}
+{% if call.single_pass | default(false) %}
+        rms_reduction_offsets = tl.arange(0, {{ call.tile }})
+        rms_mask = (rms_reduction_offsets < {{ call.reduction_capacity }}) & ({{ call.active }})
+        rms_value = tl.load({{ call.value }} + ({{ call.value_offset }}), mask=rms_mask, other=0.0).to(tl.float32)
+        rms_square_sum = tl.sum(tl.where(rms_mask, rms_value * rms_value, 0.0), axis=0)
+        rms_inverse = tl.rsqrt(rms_square_sum / {{ call.normalization_size }} + {{ call.epsilon }})
+{% if call.fp32_scale_mul | default(false) %}
+        rms_scale = tl.load({{ call.weight }} + ({{ call.weight_offset }}), mask=rms_mask, other=0.0).to(tl.float32) + {{ call.weight_bias }}
+        rms_out = (rms_value * rms_inverse * rms_scale).to({{ call.output_type }})
+{% else %}
+        rms_scale = (tl.load({{ call.weight }} + ({{ call.weight_offset }}), mask=rms_mask, other=0.0).to(tl.float32) + {{ call.weight_bias }}).to({{ call.output_type }})
+        rms_out = ((rms_value * rms_inverse).to({{ call.output_type }}) * rms_scale).to({{ call.output_type }})
+{% endif %}
+{% if call.apply_silu | default(false) %}
+        rms_out_f = rms_out.to(tl.float32)
+        rms_out = (rms_out_f * tl.sigmoid(rms_out_f)).to({{ call.output_type }})
+{% endif %}
+        tl.store({{ call.result }} + ({{ call.result_offset }}), rms_out, mask=rms_mask & ({{ call.writer_active }}))
+{% else %}
+        rms_square_sum = 0.0
+        for rms_reduction_start in tl.range(
+            0, {{ call.reduction_capacity }}, {{ call.tile }}
+        ):
+            rms_reduction_offsets = (
+                rms_reduction_start + tl.arange(0, {{ call.tile }})
+            )
+            rms_mask = (
+                (rms_reduction_offsets < {{ call.reduction_capacity }})
+                & ({{ call.active }})
+            )
+            rms_value = tl.load(
+                {{ call.value }} + ({{ call.value_offset }}),
+                mask=rms_mask,
+                other=0.0,
+            ).to(tl.float32)
+            rms_square_sum += tl.sum(
+                tl.where(rms_mask, rms_value * rms_value, 0.0), axis=0,
+            )
+        rms_inverse = tl.rsqrt(
+            rms_square_sum / {{ call.normalization_size }} + {{ call.epsilon }}
+        )
+        for rms_apply_start in tl.range(
+            0, {{ call.reduction_capacity }}, {{ call.tile }}
+        ):
+            rms_reduction_offsets = rms_apply_start + tl.arange(0, {{ call.tile }})
+            rms_mask = (
+                (rms_reduction_offsets < {{ call.reduction_capacity }})
+                & ({{ call.active }})
+            )
+            rms_value = tl.load(
+                {{ call.value }} + ({{ call.value_offset }}),
+                mask=rms_mask,
+                other=0.0,
+            ).to(tl.float32)
+{% if call.fp32_scale_mul | default(false) %}
+            rms_scale = tl.load({{ call.weight }} + ({{ call.weight_offset }}), mask=rms_mask, other=0.0).to(tl.float32) + {{ call.weight_bias }}
+            rms_out = (rms_value * rms_inverse * rms_scale).to({{ call.output_type }})
+{% else %}
+            rms_scale = (
+                tl.load(
+                    {{ call.weight }} + ({{ call.weight_offset }}),
+                    mask=rms_mask,
+                    other=0.0,
+                ).to(tl.float32) + {{ call.weight_bias }}
+            ).to({{ call.output_type }})
+            rms_normalized = (rms_value * rms_inverse).to({{ call.output_type }})
+            rms_out = (rms_normalized * rms_scale).to({{ call.output_type }})
+{% endif %}
+{% if call.apply_silu | default(false) %}
+            rms_out_f = rms_out.to(tl.float32)
+            rms_out = (rms_out_f * tl.sigmoid(rms_out_f)).to({{ call.output_type }})
+{% endif %}
+            tl.store(
+                {{ call.result }} + ({{ call.result_offset }}),
+                rms_out,
+                mask=rms_mask & ({{ call.writer_active }}),
+            )
+{% endif %}
+
+
+{% elif call.family == "layer_norm" and call.variant == "portable" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+{% if call.task_partition is defined and tasks_per_owner | default(1) > 1 %}
+    _ln_row_start = _flagmega_task_index.to(tl.int32) * {{ call.task_partition.task_extent }}
+    for ln_outer_index in tl.range(_ln_row_start, tl.minimum(_ln_row_start + {{ call.task_partition.task_extent }}, {{ call.active_outer | default(call.outer_capacity) }})):
+{% else %}
+    for ln_outer_index in tl.range(0, {{ call.active_outer | default(call.outer_capacity) }}):
+{% endif %}
+{% if call.use_mean %}
+        ln_sum = 0.0
+        for ln_start in tl.range(0, {{ call.reduction_capacity }}, {{ call.tile }}):
+            ln_offsets = ln_start + tl.arange(0, {{ call.tile }})
+            ln_mask = (ln_offsets < {{ call.reduction_capacity }}) & ({{ call.active }})
+            ln_val = tl.load({{ call.value }} + ({{ call.value_offset }}), mask=ln_mask, other=0.0).to(tl.float32)
+            ln_sum += tl.sum(tl.where(ln_mask, ln_val, 0.0), axis=0)
+        ln_mean = ln_sum / {{ call.normalization_size }}
+{% else %}
+        ln_mean = 0.0
+{% endif %}
+        ln_var_sum = 0.0
+        for ln_start in tl.range(0, {{ call.reduction_capacity }}, {{ call.tile }}):
+            ln_offsets = ln_start + tl.arange(0, {{ call.tile }})
+            ln_mask = (ln_offsets < {{ call.reduction_capacity }}) & ({{ call.active }})
+            ln_val = tl.load({{ call.value }} + ({{ call.value_offset }}), mask=ln_mask, other=0.0).to(tl.float32)
+            ln_diff = tl.where(ln_mask, ln_val - ln_mean, 0.0)
+            ln_var_sum += tl.sum(ln_diff * ln_diff, axis=0)
+        ln_inv = tl.rsqrt(ln_var_sum / {{ call.normalization_size }} + {{ call.epsilon }})
+        for ln_start in tl.range(0, {{ call.reduction_capacity }}, {{ call.tile }}):
+            ln_offsets = ln_start + tl.arange(0, {{ call.tile }})
+            ln_mask = (ln_offsets < {{ call.reduction_capacity }}) & ({{ call.active }})
+            ln_val = tl.load({{ call.value }} + ({{ call.value_offset }}), mask=ln_mask, other=0.0).to(tl.float32)
+            ln_scale = tl.load({{ call.scale }} + ({{ call.scale_offset }}), mask=ln_mask, other=0.0).to(tl.float32)
+            ln_bias = tl.load({{ call.bias }} + ({{ call.bias_offset }}), mask=ln_mask, other=0.0).to(tl.float32)
+{% if call.round_before_scale %}
+            ln_norm = ((ln_val - ln_mean) * ln_inv).to({{ call.output_type }}).to(tl.float32)
+            ln_out = (ln_norm * ln_scale + ln_bias).to({{ call.output_type }})
+{% else %}
+            ln_out = (((ln_val - ln_mean) * ln_inv) * ln_scale + ln_bias).to({{ call.output_type }})
+{% endif %}
+            tl.store({{ call.result }} + ({{ call.result_offset }}), ln_out, mask=ln_mask & ({{ call.writer_active }}))
+
+
+{% elif call.family == "gated_residual_add" and call.variant == "portable" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_pid = tl.program_id(0)
+    _fm_row = _fm_pid // {{ call.tiles_per_row }}
+    _fm_tile = _fm_pid % {{ call.tiles_per_row }}
+    if _fm_row < {{ call.rows }}:
+        _fm_col = _fm_tile * {{ call.tile_n }} + tl.arange(0, {{ call.tile_n }})
+        _fm_mask = _fm_col < {{ call.width }}
+        _fm_off = _fm_row.to(tl.int64) * {{ call.width }} + _fm_col
+        _fm_res = tl.load({{ call.res }} + _fm_off, mask=_fm_mask, other=0.0)
+        _fm_br = tl.load({{ call.branch }} + _fm_off, mask=_fm_mask, other=0.0)
+        _fm_gate = tl.load({{ call.gate }} + _fm_col, mask=_fm_mask, other=0.0)
+        _fm_out = (_fm_res + (_fm_br * _fm_gate).to({{ call.out_dtype }})).to({{ call.out_dtype }})
+        tl.store({{ call.result }} + _fm_off, _fm_out, mask=_fm_mask)
+
+
+{% elif call.family == "gated_residual_norm" and call.variant == "portable" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_row = tl.program_id(0)
+    if _fm_row < {{ call.rows }}:
+        _fm_col = tl.arange(0, {{ call.tile }})
+        _fm_mask = _fm_col < {{ call.width }}
+        _fm_off = _fm_row.to(tl.int64) * {{ call.width }} + _fm_col
+        _fm_res = tl.load({{ call.res }} + _fm_off, mask=_fm_mask, other=0.0)
+        _fm_br = tl.load({{ call.branch }} + _fm_off, mask=_fm_mask, other=0.0)
+        _fm_gate = tl.load({{ call.gate }} + _fm_col, mask=_fm_mask, other=0.0)
+        _fm_new_res = (_fm_res + (_fm_br * _fm_gate).to({{ call.res_dtype }})).to({{ call.res_dtype }})
+        tl.store({{ call.out_res }} + _fm_off, _fm_new_res, mask=_fm_mask)
+        _fm_val = _fm_new_res.to(tl.float32)
+{% if call.use_mean %}
+        _fm_mean = tl.sum(tl.where(_fm_mask, _fm_val, 0.0), axis=0) / {{ call.width }}
+{% else %}
+        _fm_mean = 0.0
+{% endif %}
+        _fm_diff = tl.where(_fm_mask, _fm_val - _fm_mean, 0.0)
+        _fm_inv = tl.rsqrt(tl.sum(_fm_diff * _fm_diff, axis=0) / {{ call.width }} + {{ call.epsilon }})
+        _fm_scale = tl.load({{ call.scale }} + _fm_col, mask=_fm_mask, other=0.0).to(tl.float32)
+        _fm_bias = tl.load({{ call.bias }} + _fm_col, mask=_fm_mask, other=0.0).to(tl.float32)
+{% if call.round_before_scale %}
+        _fm_norm = ((_fm_val - _fm_mean) * _fm_inv).to({{ call.norm_dtype }}).to(tl.float32)
+        _fm_out = (_fm_norm * _fm_scale + _fm_bias).to({{ call.norm_dtype }})
+{% else %}
+        _fm_out = (((_fm_val - _fm_mean) * _fm_inv) * _fm_scale + _fm_bias).to({{ call.norm_dtype }})
+{% endif %}
+        tl.store({{ call.out_norm }} + _fm_off, _fm_out, mask=_fm_mask)
+
+
+{% endif %}
+{% endfor %}
+{% endif %}

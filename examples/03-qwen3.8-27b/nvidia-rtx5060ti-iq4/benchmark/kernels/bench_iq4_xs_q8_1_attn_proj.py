@@ -380,7 +380,7 @@ def main():
                for family, shape in SHAPES.items()}
     prepare_warps = {5120: 8, 6144: 8}
     if not args.sweep:
-        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.warp_row import PROJECTION_CONFIGS, PREPARE_WARPS
+        from flagmega.compiler.codegen.triton.renderers.quantized.iq4_xs_q8_1.warp_row import PROJECTION_CONFIGS, PREPARE_WARPS
         configs = {key: Config(*value) for key, value in PROJECTION_CONFIGS.items()}
         prepare_warps = PREPARE_WARPS
     numerics, parity, q8_inputs = numerical_gate(groups, configs, prepare_warps)

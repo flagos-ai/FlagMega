@@ -10,8 +10,8 @@ from dataclasses import replace
 import pytest
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.codegen.triton.tir_package import describe_tir_package
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.codegen.triton.tir_package import describe_tir_package
+from flagmega.compiler.targets import NvidiaSm90Target
 from tests.devices import is_nvidia_sm90
 
 
@@ -52,7 +52,7 @@ def compile_graph(**options):
 
 
 def test_agent_edits_a_uniform_search_ir_then_reproposes_and_resumes(tmp_path):
-    from flagmega.passes.distributed.pass_driver import AutoDistributedPass
+    from flagmega.compiler.passes.distributed.pass_driver import AutoDistributedPass
     compiler = compiler_for_target(ScalarSm90Target())
     proposal = compiler.compile(graph(annotate=False), stop_after='distribute').module
     assert not any(fm.node_execution_mesh(n) for n in proposal.nodes)
@@ -93,7 +93,7 @@ def test_adjacent_dynamic_calls_never_fuse(kind):
 
 
 def test_render_and_reload_use_each_programs_actual_mesh(tmp_path):
-    from flagmega.codegen.triton.renderer import render_triton_package
+    from flagmega.compiler.codegen.triton.renderer import render_triton_package
     from flagmega.runtime.backends.triton.kernel_programs import verified_kernel_programs
     module = compile_graph(dynamic_warps=2)
     package = render_triton_package(module, tmp_path)
@@ -129,7 +129,7 @@ def test_dynamic_boundary_storage_is_chip_shared():
 
 
 def test_dynamic_request_cannot_merge_another_call():
-    from flagmega.codegen.triton.programs.kernel_programs import target_kernel_programs
+    from flagmega.compiler.codegen.triton.programs.kernel_programs import target_kernel_programs
     from flagmega.errors import IRVerificationError
     module = compile_graph(second_dynamic=True)
     programs = [dict(p) for p in module.metadata['kernel_program_partition']]
@@ -171,7 +171,7 @@ def test_cannot_forge_a_different_task_count_with_the_same_public_pointers():
 
 def test_program_register_control_requires_backend_capability():
     from types import SimpleNamespace
-    from flagmega.codegen.triton.programs.kernel_programs import target_kernel_programs
+    from flagmega.compiler.codegen.triton.programs.kernel_programs import target_kernel_programs
     from flagmega.errors import IRVerificationError
     module = compile_graph(dynamic_maxnreg=64)
     unsupported = SimpleNamespace(warp_size=32, max_threads_per_block=1024, supported_program_compile_options=())

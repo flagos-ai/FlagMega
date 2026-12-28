@@ -3,10 +3,10 @@
 
 import torch
 
-from flagmega.evaluator import TorchEvaluator, create_paged_attention_state
-from flagmega.evaluator import CheckpointWeightResolver
-from flagmega.importer import Qwen3ModelImporter, import_model
-from flagmega.diagnostics import DumpFlags, DumpManager
+from flagmega.compiler.evaluator import TorchEvaluator, create_paged_attention_state
+from flagmega.compiler.evaluator import CheckpointWeightResolver
+from flagmega.compiler.importer import Qwen3ModelImporter, import_model
+from flagmega.compiler.diagnostics import DumpFlags, DumpManager
 from flagmega.ir import emit_module, load_module
 
 from tests.integration.qwen3.helpers import full_checkpoint

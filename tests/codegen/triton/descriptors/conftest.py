@@ -16,8 +16,8 @@ from tests.codegen.triton.descriptors.norm_qkv_fixtures import _packed_qkv_mma_p
 @pytest.fixture(scope="module")
 def packed_qkv_mma_aligned_pipeline_module():
     from dataclasses import replace
-    from flagmega.targets import NvidiaSm90Target
-    from flagmega.codegen.triton.families.selection.loader import portable_triton_implementation_model
+    from flagmega.compiler.targets import NvidiaSm90Target
+    from flagmega.compiler.codegen.triton.families.selection.loader import portable_triton_implementation_model
 
     model = portable_triton_implementation_model()
     model = replace(

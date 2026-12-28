@@ -4,8 +4,8 @@
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.passes.distributed import CandidateBucket, DistributedCandidate, SearchGraph, solve_search_graph
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.passes.distributed import CandidateBucket, DistributedCandidate, SearchGraph, solve_search_graph
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def test_solver_prefers_balanced_hybrid_when_it_pays_for_partial_combine():

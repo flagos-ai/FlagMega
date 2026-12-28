@@ -72,8 +72,8 @@ def test_reused_body_has_one_yield_adapter_and_preserves_both_loops():
 
 def test_loop_yield_path_remains_subject_to_target_boundary_policy():
     from flagmega.errors import IRVerificationError
-    from flagmega.targets import NvidiaSm90Target
-    from flagmega.passes.distributed.materialize.realization import (
+    from flagmega.compiler.targets import NvidiaSm90Target
+    from flagmega.compiler.passes.distributed.materialize.realization import (
         DistributedReshardRealization,
         DistributedReshardUsageKind,
     )

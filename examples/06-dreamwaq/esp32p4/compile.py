@@ -14,7 +14,7 @@ import torch
 from safetensors.torch import save_file
 
 from flagmega import ir
-from flagmega.codegen.cpp.platforms.espressif.esp32p4.build import FPU_ISA
+from flagmega.compiler.codegen.cpp.platforms.espressif.esp32p4.build import FPU_ISA
 
 ROOT = Path(__file__).resolve().parent
 LOCAL = ROOT / ".local"

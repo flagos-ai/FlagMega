@@ -210,7 +210,7 @@ def compile_artifact(workload, directory, *, verify_all_stages=False, selections
     verify_boundary(cli, source, "imported", "high_level", directory / "verify-input.log")
     command = "compile"
     if selections:
-        from flagmega.selection import SelectionPlan, emit_plan, load_plan
+        from flagmega.compiler.selection import SelectionPlan, emit_plan, load_plan
 
         proposed, lowered = directory / "proposed", directory / "lowered.py"
         proposal_log = directory / "propose.log"

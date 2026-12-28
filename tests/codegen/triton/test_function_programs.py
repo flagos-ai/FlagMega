@@ -8,10 +8,10 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError, IRVerificationError
-from flagmega.passes.functions import outline_function_stages
+from flagmega.compiler.passes.functions import outline_function_stages
 from flagmega.runtime import load
 from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
 
@@ -54,7 +54,7 @@ def test_outlined_calls_use_normal_typed_allocation_codegen_and_resume(tmp_path,
     package = render_triton_package(reloaded, tmp_path / "source")
     assert len(package["kernels"]) == 12
     assert len(package["device_functions"]) == 6
-    from flagmega.passes.functions import function_nodes
+    from flagmega.compiler.passes.functions import function_nodes
     assert sum(n.op == "tir.call" and n.attrs["callee"] in module.kernel_callable_map for f in module.functions
                if f.name != module.entry for n in function_nodes(module, f)) == 6
     streams = {p["symbol"]: p["stream_index"] for p in package["kernels"]}

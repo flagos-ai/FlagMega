@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The AMD C++ backend reads the next projection's first weights while CTAs wait at a grid barrier."""
 
-from flagmega.codegen.cpp.platforms.amd import package as amd
+from flagmega.compiler.codegen.cpp.platforms.amd import package as amd
 
 
 def _descriptor(call):

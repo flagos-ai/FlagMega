@@ -15,7 +15,7 @@ from flagmega.ir.bufferization import (
     FunctionBufferPlan,
     FunctionMemoryPool,
 )
-from flagmega.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.passes.tir.bufferize import BufferizationOptions
 
 
 def test_function_and_call_memory_pools_round_trip_without_workspace_projection():

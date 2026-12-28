@@ -6,10 +6,10 @@ import torch
 import torch.nn.functional as torch_f
 
 from flagmega import ir
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.importer.models.qwen_image_21 import sequence_attention
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.importer.models.qwen_image_21 import sequence_attention
 from flagmega.ir.schemas.shape_bucket import DECLARATION_SCHEMA_V2
-from flagmega.passes import refine_shape_bucket
+from flagmega.compiler.passes import refine_shape_bucket
 
 HEAD_DIM = 128
 KV_HEADS = 4

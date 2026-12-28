@@ -16,8 +16,8 @@ promotion, otherwise the module type-checks and only fails in codegen when
 """
 
 from flagmega import ir as fm
-from flagmega.passes.distributed import PyFttDistributedReshardRealizationPolicy
-from flagmega.passes.functions import (
+from flagmega.compiler.passes.distributed import PyFttDistributedReshardRealizationPolicy
+from flagmega.compiler.passes.functions import (
     propagate_post_auto_distributed_function_boundary_layouts, )
 
 # ``cbb``: axis 0 spans chips, axes 1 and 2 are block axes inside one chip.

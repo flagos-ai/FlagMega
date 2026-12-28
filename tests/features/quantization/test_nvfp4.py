@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from flagmega import ir
-from flagmega.evaluator.providers.tensors import evaluate_weight_storage_recipe
+from flagmega.compiler.evaluator.providers.tensors import evaluate_weight_storage_recipe
 from flagmega.ir.ops.tensors.repack import Repack
 
 def test_static_nvfp4_packing():

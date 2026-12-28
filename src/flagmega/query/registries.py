@@ -18,8 +18,8 @@ from flagmega.query.schedule import hardware_profile_for as _hardware_profile_fo
 from flagmega.query.schedule import query_fusion as query_fusion
 from flagmega.query.schedule import query_schedule as query_schedule
 
-_STAGE_MODULE = "flagmega.stages"
-_TARGET_MODULE = "flagmega.targets"
+_STAGE_MODULE = "flagmega.compiler.stages"
+_TARGET_MODULE = "flagmega.compiler.targets"
 
 
 def read_tree(repo_root: Path, path: str) -> ast.Module:
@@ -80,7 +80,7 @@ def _targets(graph: CodebaseGraph, root: Path) -> dict[str, dict]:
             continue
         name = literal(declaration(cls.body, "name"))
         if isinstance(name, str):
-            _, vendor, architecture, *_ = Path(module.path).relative_to(SOURCE_DIRECTORY).parts
+            _, _, vendor, architecture, *_ = Path(module.path).relative_to(SOURCE_DIRECTORY).parts
             records[name] = {
                 "name": name, "class": class_name, "module": module.module, "path": module.path, "line": cls.lineno,
                 "vendor": vendor, "arch": architecture,
@@ -116,14 +116,14 @@ def _symbols(modules: list[ModuleInfo], pattern: str, excluded: tuple[str, ...] 
 def _target_assets(graph: CodebaseGraph, root: Path, vendor: str, arch: str) -> dict:
     platform_modules = [module for module in graph.modules.values()
                         if _platform_file(Path(module.path), vendor, arch)]
-    codegen = root / SOURCE_DIRECTORY / "codegen"
+    codegen = root / SOURCE_DIRECTORY / "compiler/codegen"
     platform_files = [path for path in sorted(codegen.rglob("*")) if path.is_file()
                       and (_platform_file(path.relative_to(codegen), vendor, arch)
                            or path.parent == codegen / "cpp/ftt/include/ftt/arch" / vendor)]
     return {
-        "catalogs": [f"src/flagmega/targets/{vendor}/{arch}.toml"]
-        if (root / SOURCE_DIRECTORY / "targets" / vendor / f"{arch}.toml").is_file()
-        else ["src/flagmega/codegen/triton/portable.toml"],
+        "catalogs": [f"src/flagmega/compiler/targets/{vendor}/{arch}.toml"]
+        if (root / SOURCE_DIRECTORY / "compiler/targets" / vendor / f"{arch}.toml").is_file()
+        else ["src/flagmega/compiler/codegen/triton/portable.toml"],
         "microkernels": [
             m.path for m in platform_modules
             if ".families.microkernel." in m.module or ".families.platforms." in m.module

@@ -4,9 +4,9 @@
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator, materialize_constant_assets
-from flagmega.passes.core.constants import freeze_constant_islands
-from flagmega.passes.functions import lift_constant_parameter_expressions as lift
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator, materialize_constant_assets
+from flagmega.compiler.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.passes.functions import lift_constant_parameter_expressions as lift
 
 
 def test_tuple_of_two_different_weights_is_one_typed_parameter_and_materializes(tmp_path):

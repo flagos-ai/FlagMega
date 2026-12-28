@@ -4,7 +4,7 @@
 
 import torch
 
-from flagmega.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
 from flagmega.ir import DType
 
 

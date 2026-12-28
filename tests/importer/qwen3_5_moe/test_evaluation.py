@@ -4,9 +4,9 @@
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import CheckpointWeightResolver, DictWeightResolver, TorchEvaluator
-from flagmega.importer import Qwen35MoeImporter
-from flagmega.importer.models.qwen3_5.decoder import rms_norm
+from flagmega.compiler.evaluator import CheckpointWeightResolver, DictWeightResolver, TorchEvaluator
+from flagmega.compiler.importer import Qwen35MoeImporter
+from flagmega.compiler.importer.models.qwen3_5.decoder import rms_norm
 from flagmega.runtime.states import create_gdn_state
 from flagmega.runtime.states import create_paged_attention_state
 from tests.importer.qwen3_5_moe.helpers import checkpoint, ragged_inputs

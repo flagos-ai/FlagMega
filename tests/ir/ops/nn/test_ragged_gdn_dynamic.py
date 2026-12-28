@@ -1,7 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.importer.blocks.recurrent import gated_delta_net, projected_gdn
+from flagmega.compiler.importer.blocks.recurrent import gated_delta_net, projected_gdn
 from flagmega import ir
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
 
@@ -94,7 +94,7 @@ def gdn_independent(module, arguments, evaluator):
 def test_mixed_gdn_evaluator(tmp_path):
     import torch
 
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.ir.schemas.states.gdn import gdn_state_config_from_type
 
     assert gdn_state_config_from_type(GDN_CONFIG.ref_type) == GDN_CONFIG
@@ -157,7 +157,7 @@ def test_gdn_batch_rejects_duplicate_slots():
 def test_fused_gdn_mixed_sequences():
     import torch
 
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 
     shapes = {
         "hidden": ("bfloat16", (ir.DimVar("tokens", 1, 64), 16)),

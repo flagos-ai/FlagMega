@@ -17,29 +17,29 @@ from flagmega.lint.core.sources import SOURCE_DIRECTORY, Finding
 GENERALIZATION_HYGIENE = "arch/generalization-hygiene"
 
 FROZEN_VARIANT_TEMPLATE_PATHS = frozenset({
-    "src/flagmega/codegen/triton/kernels/_shared/_iq4_streaming.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/_r047_accumulate_pair.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/_r047_fixed_columns.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/_r047_multiwarp.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/q8_r003_v2.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/q8_r006_consumer_barrier_v3.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_transport_t1.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_transport_t2.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_transport_t3.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r047_glu_occupancy_v1.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/r047_glu_occupancy_ws_v1.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_interleaved/q8_r003_v2.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_interleaved/q8_r006_consumer_barrier_v3.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_projection/q8_r003_v2.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_projection/q8_r006_consumer_barrier_v3.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_projection/r006_glu_transport_t3.py.jinja",
-    "src/flagmega/codegen/triton/kernels/quantized/q8_1_prepare/q8_r003_v2.py.jinja",
-    "src/flagmega/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/occupancy.py",
-    "src/flagmega/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/persistent.py",
-    "src/flagmega/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/pipeline.py",
-    "src/flagmega/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/projection.py",
-    "src/flagmega/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/transport.py",
-    "src/flagmega/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/streaming.py",
+    "src/flagmega/compiler/codegen/triton/kernels/_shared/_iq4_streaming.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_glu/_r047_accumulate_pair.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_glu/_r047_fixed_columns.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_glu/_r047_multiwarp.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_glu/q8_r003_v2.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_glu/q8_r006_consumer_barrier_v3.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_transport_t1.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_transport_t2.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_glu/r006_glu_transport_t3.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_glu/r047_glu_occupancy_v1.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_glu/r047_glu_occupancy_ws_v1.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_interleaved/q8_r003_v2.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_interleaved/q8_r006_consumer_barrier_v3.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_projection/q8_r003_v2.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_projection/q8_r006_consumer_barrier_v3.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/iq4_q8_projection/r006_glu_transport_t3.py.jinja",
+    "src/flagmega/compiler/codegen/triton/kernels/quantized/q8_1_prepare/q8_r003_v2.py.jinja",
+    "src/flagmega/compiler/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/occupancy.py",
+    "src/flagmega/compiler/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/persistent.py",
+    "src/flagmega/compiler/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/pipeline.py",
+    "src/flagmega/compiler/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/projection.py",
+    "src/flagmega/compiler/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/transport.py",
+    "src/flagmega/compiler/codegen/triton/families/bindings/quantized/iq4_xs_q8_1/streaming.py",
 })
 
 # These decoded strings are persisted protocol values.
@@ -77,7 +77,7 @@ def _load_frozen_wire_schema_literals() -> dict[str, tuple[str, ...]]:
         "src/flagmega/abi/package/readonly_contract.py": (
             EXPERT_PACK_SCHEMA, RANKED_EXPERT_PACK_SCHEMA, ROUTE_PROFILE_SCHEMA,
         ),
-        "src/flagmega/targets/nvidia/sm90/passes/split_k_dense_glu.py": ("qwen3.layer.mlp.paired_gu.weight",),
+        "src/flagmega/compiler/targets/nvidia/sm90/passes/split_k_dense_glu.py": ("qwen3.layer.mlp.paired_gu.weight",),
         "src/flagmega/ir/schemas/states/gdn.py": (GDN_STATE_REF_KIND,),
         "src/flagmega/ir/schemas/states/ple.py": (PLE_STATE_REF_KIND,),
         "src/flagmega/runtime/hal/nvidia/residency.py": (
@@ -106,7 +106,7 @@ class _LazyFrozenLiterals(Mapping[str, tuple[str, ...]]):
 FROZEN_WIRE_SCHEMA_LITERALS: Mapping[str, tuple[str, ...]] = _LazyFrozenLiterals()
 
 _MODEL_SCOPES = frozenset(("ir", "passes", "targets", "codegen", "runtime", "stages.py"))
-_TOPOLOGY = SOURCE_DIRECTORY / "targets/core/topology.py"
+_TOPOLOGY = SOURCE_DIRECTORY / "compiler/targets/core/topology.py"
 _ROUND_RULE = "gen/no-experiment-round-id"
 _MODEL_RULE = "gen/no-model-or-node-id-leak"
 _DIVISOR_RULE = "gen/no-hardcoded-sm-divisor"
@@ -227,7 +227,7 @@ def scan_source_hygiene(
             continue
         relative = path.relative_to(repo_root)
         rel_parts = relative.relative_to(SOURCE_DIRECTORY).parts
-        scope = rel_parts[0]
+        scope = rel_parts[1] if rel_parts[:1] == ("compiler",) and len(rel_parts) > 1 else rel_parts[0]
         if scope == "importer" or "tests" in rel_parts:
             continue
         files_scanned += 1

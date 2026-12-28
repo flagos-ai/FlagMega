@@ -6,10 +6,10 @@ import json
 
 import pytest
 
-from flagmega.codegen.triton.scheduler import NumericalFidelity, TritonScheduler, score_catalog_op
+from flagmega.compiler.codegen.triton.scheduler import NumericalFidelity, TritonScheduler, score_catalog_op
 from flagmega.contracts.hardware_model import CostCalibration, MemoryTierSpec
 from flagmega.ir.types.data_type import DType
-from flagmega.passes.schedule import (
+from flagmega.compiler.passes.schedule import (
     SCHEDULE_TUNING_SCHEMA,
     TUNING_FILE_ENV,
     ScheduleCandidate,
@@ -19,7 +19,7 @@ from flagmega.passes.schedule import (
     ScheduleTuningTable,
     default_tuning_table,
 )
-from flagmega.targets.core.hardware_model import load_hardware_model
+from flagmega.compiler.targets.core.hardware_model import load_hardware_model
 
 
 @pytest.mark.parametrize("target", [
@@ -178,7 +178,7 @@ def test_score_catalog_op_covers_matmul_attention_and_pointwise():
 def test_hardware_toml_builtin_schedule_rules_and_external_precedence(tmp_path):
     from pathlib import Path
 
-    base_toml = (Path(__file__).resolve().parents[2] / "src/flagmega/targets/nvidia/sm90.toml").read_text("utf-8")
+    base_toml = (Path(__file__).resolve().parents[2] / "src/flagmega/compiler/targets/nvidia/sm90.toml").read_text("utf-8")
     custom_toml = tmp_path / "sm90_custom.toml"
     custom_toml.write_text(
         base_toml

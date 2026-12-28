@@ -7,7 +7,7 @@ import pytest
 from flagmega.lint import evaluate_lint_gate
 
 SOURCE = "src/flagmega/"
-FTT_ARCH = "codegen/cpp/ftt/include/ftt/arch/"
+FTT_ARCH = "compiler/codegen/cpp/ftt/include/ftt/arch/"
 PURITY = "arch/abi-and-core-purity"
 TEMPLATE_PURITY = "arch/portable-template-purity"
 SCHEDULE_PURITY = "arch/schedule-config-purity"
@@ -38,67 +38,67 @@ def findings(root, *rules, **options):
      "runtime/backends/demo/activation.py", "pass"),
     ("arch/no-runtime-kernels", "runtime/backends/kernels/activation.py", "pass",
      "runtime/backends/kernels/__init__.py", ""),
-    ("arch/no-cross-backend-templates", "codegen/triton/kernels/probe.cu.jinja", "",
-     "codegen/cpp/templates/probe.cpp.jinja", ""),
-    ("arch/no-cross-backend-templates", "codegen/triton/foreign.hpp", "",
-     "codegen/triton/kernels/probe.py.jinja", ""),
-    ("arch/no-cross-backend-templates", "codegen/cpp/templates/probe.py.jinja", "",
-     "codegen/cpp/probe.py", "from . import triton"),
-    ("arch/no-cross-backend-templates", "codegen/cpp/probe.py", "from triton.language import jit",
-     "codegen/triton/probe.py", "import triton"),
+    ("arch/no-cross-backend-templates", "compiler/codegen/triton/kernels/probe.cu.jinja", "",
+     "compiler/codegen/cpp/templates/probe.cpp.jinja", ""),
+    ("arch/no-cross-backend-templates", "compiler/codegen/triton/foreign.hpp", "",
+     "compiler/codegen/triton/kernels/probe.py.jinja", ""),
+    ("arch/no-cross-backend-templates", "compiler/codegen/cpp/templates/probe.py.jinja", "",
+     "compiler/codegen/cpp/probe.py", "from . import triton"),
+    ("arch/no-cross-backend-templates", "compiler/codegen/cpp/probe.py", "from triton.language import jit",
+     "compiler/codegen/triton/probe.py", "import triton"),
     ("arch/no-hardcoded-model-magic", "runtime/core/work.py", "_QSA_WEIGHTS_BASE = 2680345856",
      "runtime/core/allocate.py", "CAPACITY = 48 * (1 << 20)\nBOUND = 1 << 24\nDEFAULT = 48 * 1024**2"),
     ("arch/no-hardcoded-model-magic", "abi/work.py", "BASE = 2680345856",
      "abi/load.py", "def allocate(offset):\n    return offset"),
-    ("arch/no-hardcoded-model-magic", "passes/work.py", "EXPECTED_KERNEL_COUNT: int = 27",
-     "passes/count.py", "count = len(kernels)"),
-    ("arch/no-hardcoded-model-magic", "codegen/work.py", "_LINEAR_LAYERS = [1, 5, 9]",
-     "codegen/shape.py", "def shape():\n    return 2680345856"),
+    ("arch/no-hardcoded-model-magic", "compiler/passes/work.py", "EXPECTED_KERNEL_COUNT: int = 27",
+     "compiler/passes/count.py", "count = len(kernels)"),
+    ("arch/no-hardcoded-model-magic", "compiler/codegen/work.py", "_LINEAR_LAYERS = [1, 5, 9]",
+     "compiler/codegen/shape.py", "def shape():\n    return 2680345856"),
     ("arch/no-opaque-adapters-or-run-artifacts", "runtime/score49.py", "",
-     "targets/vendor/score49.py", ""),
-    ("arch/no-opaque-adapters-or-run-artifacts", "codegen/triton/kernels/r006_foo.py.jinja", "",
-     "codegen/triton/kernels/foo.py.jinja", ""),
-    ("arch/no-opaque-adapters-or-run-artifacts", "codegen/runs/_r047_probe.py", "",
-     "codegen/triton/kernels/probe_v1.py.jinja", ""),
+     "compiler/targets/vendor/score49.py", ""),
+    ("arch/no-opaque-adapters-or-run-artifacts", "compiler/codegen/triton/kernels/r006_foo.py.jinja", "",
+     "compiler/codegen/triton/kernels/foo.py.jinja", ""),
+    ("arch/no-opaque-adapters-or-run-artifacts", "compiler/codegen/runs/_r047_probe.py", "",
+     "compiler/codegen/triton/kernels/probe_v1.py.jinja", ""),
     ("arch/no-opaque-adapters-or-run-artifacts", "abi/probe_r047_copy.py", "",
-     "codegen/cpp/templates/stable_t3.cpp.jinja", ""),
-    ("arch/no-opaque-adapters-or-run-artifacts", "codegen/triton/kernels/probe_t3.py.jinja", "",
-     "codegen/triton/kernels/probe3.py.jinja", ""),
-    ("arch/no-opaque-adapters-or-run-artifacts", "codegen/triton/kernels/probe_v2.py.jinja", "",
-     "codegen/triton/kernels/probe_v1.py.jinja", ""),
-    ("arch/no-post-codegen-fusion", "codegen/cpp/probe.py", "apply_hexagon_fusions(render_calls)",
-     "codegen/cpp/render.py", "for call in render_calls: emit(call)"),
-    ("arch/no-post-codegen-fusion", "codegen/cpp/probe.py",
+     "compiler/codegen/cpp/templates/stable_t3.cpp.jinja", ""),
+    ("arch/no-opaque-adapters-or-run-artifacts", "compiler/codegen/triton/kernels/probe_t3.py.jinja", "",
+     "compiler/codegen/triton/kernels/probe3.py.jinja", ""),
+    ("arch/no-opaque-adapters-or-run-artifacts", "compiler/codegen/triton/kernels/probe_v2.py.jinja", "",
+     "compiler/codegen/triton/kernels/probe_v1.py.jinja", ""),
+    ("arch/no-post-codegen-fusion", "compiler/codegen/cpp/probe.py", "apply_hexagon_fusions(render_calls)",
+     "compiler/codegen/cpp/render.py", "for call in render_calls: emit(call)"),
+    ("arch/no-post-codegen-fusion", "compiler/codegen/cpp/probe.py",
      'import re\nre.search(r"_call_\\d+", symbol)',
-     "codegen/cpp/render.py", 'symbol = f"model_call_{i}_kernel"'),
-    ("arch/no-post-codegen-fusion", "codegen/cpp/probe.py",
+     "compiler/codegen/cpp/render.py", 'symbol = f"model_call_{i}_kernel"'),
+    ("arch/no-post-codegen-fusion", "compiler/codegen/cpp/probe.py",
      'marker = f"_call_{ordinal}_"\nowner = symbol.split(marker)[0]',
-     "codegen/cpp/render.py", 'marker = f"_call_{ordinal}_"\nrender(symbol, marker)'),
-    ("arch/no-post-codegen-fusion", "codegen/cpp/probe.py",
+     "compiler/codegen/cpp/render.py", 'marker = f"_call_{ordinal}_"\nrender(symbol, marker)'),
+    ("arch/no-post-codegen-fusion", "compiler/codegen/cpp/probe.py",
      'descriptor["render_calls"][:] = collapse_calls(calls)',
-     "codegen/cpp/render.py", 'descriptor = {"render_calls": calls}'),
-    ("arch/no-post-codegen-fusion", "codegen/cpp/platforms/spacemit/k3/fusions.py",
+     "compiler/codegen/cpp/render.py", 'descriptor = {"render_calls": calls}'),
+    ("arch/no-post-codegen-fusion", "compiler/codegen/cpp/platforms/spacemit/k3/fusions.py",
      "def fuse_calls(events, calls): pass",
-     "passes/fusions.py", "def fuse_calls(events, calls): pass"),
-    ("arch/no-tir-fusion", "targets/nvidia/sm120/target.py",
+     "compiler/passes/fusions.py", "def fuse_calls(events, calls): pass"),
+    ("arch/no-tir-fusion", "compiler/targets/nvidia/sm120/target.py",
      "class T:\n    def rewrite_lowered_tir(self, m): return m\n",
-     "targets/nvidia/sm120/target.py",
+     "compiler/targets/nvidia/sm120/target.py",
      "class T:\n    def form_fused_regions(self, m): return m\n"),
-    ("arch/no-tir-fusion", "passes/tir/lowering/fuse_pointwise.py",
+    ("arch/no-tir-fusion", "compiler/passes/tir/lowering/fuse_pointwise.py",
      "def run(m): return m\n",
-     "rules/neutral/fusion/fuse_pointwise.py",
+     "compiler/rules/neutral/fusion/fuse_pointwise.py",
      "def run(m): return m\n"),
-    ("arch/no-tir-fusion", "passes/tir/lowering/lower_q8.py",
+    ("arch/no-tir-fusion", "compiler/passes/tir/lowering/lower_q8.py",
      "def fuse_rms_norm_q8_nodes(nodes): return nodes\n",
-     "rules/neutral/fusion/fuse_quantized_activations.py",
+     "compiler/rules/neutral/fusion/fuse_quantized_activations.py",
      "def fuse_quantized_activations(m): return m\n"),
-    ("arch/no-tir-fusion", "codegen/triton/programs/verify_projections.py",
+    ("arch/no-tir-fusion", "compiler/codegen/triton/programs/verify_projections.py",
      "def fuse_projections(nodes): return nodes\n",
-     "codegen/triton/families/fused_blocks.py",
+     "compiler/codegen/triton/families/fused_blocks.py",
      "class FusedRegionCandidateProvider: pass\n"),
-    ("arch/no-tir-fusion", "passes/tir/lowering/rewrite_q8.py",
+    ("arch/no-tir-fusion", "compiler/passes/tir/lowering/rewrite_q8.py",
      "from dataclasses import replace\ndef lower(m):\n    return [replace(n, attrs={'candidate': 'tir.q8'}) if n.op == 'tir.kernel' else n for n in m.nodes]\n",
-     "passes/tir/lowering/align.py",
+     "compiler/passes/tir/lowering/align.py",
      "def align(m): return m\n"),
     ("arch/ftt-arch-boundary", FTT_ARCH + "hexagon/moe_hvx.h", "",
      FTT_ARCH + "hexagon/primitive_ops_hvx.h", ""),
@@ -108,45 +108,45 @@ def findings(root, *rules, **options):
      "abi/memory/layout.py", 'variant = "linear"\n# qwen and sm120'),
     (PURITY, "io/wire_names.py", 'tag = "sm120_qwen4"\n',
      "io/wire_format.py", 'def load_tensor(key, *, device="cpu"): pass'),
-    (PURITY, "passes/probe.py", 'def choose():\n    return "Qwen4"\n',
-     "targets/vendor/probe.py", 'variant = "Qwen4"'),
+    (PURITY, "compiler/passes/probe.py", 'def choose():\n    return "Qwen4"\n',
+     "compiler/targets/vendor/probe.py", 'variant = "Qwen4"'),
     (PURITY, "ir/g32_decode.py", "", "ir/layout.py", 'name = "common"'),
-    (PURITY, "stages.py", "from hardware.esp32 import config", "contracts/layout.py", "mode = 'generic'"),
-    (TEMPLATE_PURITY, "codegen/triton/kernels/embedding/embedding/decode.py.jinja",
+    (PURITY, "compiler/stages.py", "from hardware.esp32 import config", "contracts/layout.py", "mode = 'generic'"),
+    (TEMPLATE_PURITY, "compiler/codegen/triton/kernels/embedding/embedding/decode.py.jinja",
      '{% if platform == "ascend" %}x{% endif %}\n',
-     "codegen/triton/kernels/embedding/embedding/platforms/ascend/decode.py.jinja",
+     "compiler/codegen/triton/kernels/embedding/embedding/platforms/ascend/decode.py.jinja",
      '{% if platform == "ascend" %}x{% endif %}\n'),
-    (TEMPLATE_PURITY, "codegen/triton/families/templates/elementwise.py.jinja",
+    (TEMPLATE_PURITY, "compiler/codegen/triton/families/templates/elementwise.py.jinja",
      "tl.inline_asm_elementwise('ptx')\n",
-     "codegen/triton/families/templates/platforms/nvidia/elementwise.py.jinja",
+     "compiler/codegen/triton/families/templates/platforms/nvidia/elementwise.py.jinja",
      "tl.inline_asm_elementwise('ptx')\n"),
-    (TEMPLATE_PURITY, "codegen/cpp/templates/entrypoints/call_graph.cpp.jinja",
+    (TEMPLATE_PURITY, "compiler/codegen/cpp/templates/entrypoints/call_graph.cpp.jinja",
      "cudaError_t err = cudaSuccess;\n",
-     "codegen/cpp/templates/entrypoints/platforms/nvidia/launch.cpp.jinja",
+     "compiler/codegen/cpp/templates/entrypoints/platforms/nvidia/launch.cpp.jinja",
      "cudaError_t err = cudaSuccess;\n"),
-    (TEMPLATE_PURITY, "codegen/cpp/templates/shared/norm/norm_kernels.cpp.jinja",
+    (TEMPLATE_PURITY, "compiler/codegen/cpp/templates/shared/norm/norm_kernels.cpp.jinja",
      '{% include "kernels/norm/platforms/hexagon/local.cpp.jinja" %}\n',
-     "codegen/cpp/templates/kernels/norm/platforms/hexagon/local.cpp.jinja",
+     "compiler/codegen/cpp/templates/kernels/norm/platforms/hexagon/local.cpp.jinja",
      "#include <ftt/arch/hexagon/ukernels_norm.h>\n"),
-    (SCHEDULE_PURITY, "codegen/triton/cost_model.py",
+    (SCHEDULE_PURITY, "compiler/codegen/triton/cost_model.py",
      'def score(target):\n    return 16 if getattr(target, "codegen_platform", None) == "amd" else 24\n',
-     "codegen/triton/cost_model.py",
+     "compiler/codegen/triton/cost_model.py",
      "def score(target):\n    return target.hardware.compute.max_blocks_per_unit\n"),
-    (SCHEDULE_PURITY, "codegen/triton/families/new_family.py",
+    (SCHEDULE_PURITY, "compiler/codegen/triton/families/new_family.py",
      'def choose(target):\n    return 1 if getattr(target, "codegen_architecture", None) == "sm120" else 2\n',
-     "codegen/triton/families/new_family.py",
+     "compiler/codegen/triton/families/new_family.py",
      "def choose(target):\n    return target.hardware.compute.count\n"),
-    (SCHEDULE_PURITY, "codegen/triton/implementation.py",
+    (SCHEDULE_PURITY, "compiler/codegen/triton/implementation.py",
      "class TritonImplementationModel:\n    preferences: dict = {}\n",
-     "codegen/triton/implementation.py",
+     "compiler/codegen/triton/implementation.py",
      "class TritonImplementationModel:\n    implementations: tuple = ()\n"),
     (SCHEDULE_PURITY, "contracts/schedule_heuristics.py",
      'def pick(vendor):\n    return 64 if vendor == "nvidia" else 32\n',
      "contracts/schedule_heuristics.py",
      "def pick(compute):\n    return compute.warp_or_lane_width\n"),
-    (SCHEDULE_PURITY, "passes/graph/tensor/fuse_regions.py",
+    (SCHEDULE_PURITY, "compiler/passes/graph/tensor/fuse_regions.py",
      'def allow(target):\n    return target != "amd"\n',
-     "passes/graph/tensor/fuse_regions.py",
+     "compiler/passes/graph/tensor/fuse_regions.py",
      "def allow(profile):\n    return 'norm_rope' in profile.enabled_patterns\n"),
 ])
 def test_architecture_rules(tmp_path, rule, path, source, allowed_path, allowed_source):
@@ -185,11 +185,11 @@ def test_schedule_config_purity_rejects_infeasible_toml_rule(tmp_path):
         '[[schedule_rules]]\nop_kind = "matmul"\ntile_m = 1\ntile_n = 16\ntile_k = 32\nnum_warps = 4\n'
         'rationale = "Valid demo rule"\n'
     )
-    write(tmp_path, SOURCE + "targets/demo/chip.toml", valid)
+    write(tmp_path, SOURCE + "compiler/targets/demo/chip.toml", valid)
     assert findings(tmp_path, SCHEDULE_PURITY) == []
 
     bad = valid.replace("num_warps = 4", "num_warps = 8")
-    write(tmp_path, SOURCE + "targets/demo/chip.toml", bad)
+    write(tmp_path, SOURCE + "compiler/targets/demo/chip.toml", bad)
     result = findings(tmp_path, SCHEDULE_PURITY)
     assert len(result) == 1 and "warp cap" in result[0]["message"]
 
@@ -197,7 +197,7 @@ def test_schedule_config_purity_rejects_infeasible_toml_rule(tmp_path):
         valid
         + '\n[[fusion_rules]]\npattern = "norm_quant"\naction = "prefer"\nweight_encoding = "nvfp4"\n'
     )
-    write(tmp_path, SOURCE + "targets/demo/chip.toml", bad_fusion)
+    write(tmp_path, SOURCE + "compiler/targets/demo/chip.toml", bad_fusion)
     result = findings(tmp_path, SCHEDULE_PURITY)
     assert len(result) == 1 and "Unsupported quantization encoding" in result[0]["message"]
 
@@ -205,7 +205,7 @@ def test_schedule_config_purity_rejects_infeasible_toml_rule(tmp_path):
 def test_schedule_config_purity_rejects_hardcoded_tile_in_bindings(tmp_path):
     write(
         tmp_path,
-        SOURCE + "codegen/triton/families/bindings/attention/demo.py",
+        SOURCE + "compiler/codegen/triton/families/bindings/attention/demo.py",
         "def attn_call(raw):\n"
         "    params = raw.get('parameters', {})\n"
         "    block_size = 16 if raw['width'] > 128 else 32\n"
@@ -218,7 +218,7 @@ def test_schedule_config_purity_rejects_hardcoded_tile_in_bindings(tmp_path):
 
     write(
         tmp_path,
-        SOURCE + "codegen/triton/families/bindings/attention/demo.py",
+        SOURCE + "compiler/codegen/triton/families/bindings/attention/demo.py",
         "def attn_call(raw):\n"
         "    params = raw.get('parameters', {})\n"
         "    block_size = int(params.get('tile_kv', 32))\n"

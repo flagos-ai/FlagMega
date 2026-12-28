@@ -7,8 +7,8 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.passes.distributed import PyFttDistributedReshardRealizationPolicy
-from flagmega.passes.functions import propagate_post_auto_distributed_function_boundary_layouts
+from flagmega.compiler.passes.distributed import PyFttDistributedReshardRealizationPolicy
+from flagmega.compiler.passes.functions import propagate_post_auto_distributed_function_boundary_layouts
 
 
 def _module(*, extra_raw_use=False, extra_cast_use=False, output_cast=False, output_view=False, output_parameter=False,
@@ -99,7 +99,7 @@ def test_numeric_bit_reinterpretation_is_not_owner_demand_propagation():
 
 
 def test_snapshot_survives_when_policy_would_choose_an_alias():
-    from flagmega.passes.distributed.materialize.realization import (
+    from flagmega.compiler.passes.distributed.materialize.realization import (
         DistributedReshardRealization,
         DistributedReshardRealizationContext,
         DistributedReshardSourceKind,
@@ -124,7 +124,7 @@ def test_snapshot_survives_when_policy_would_choose_an_alias():
 
 def test_vector_lane_order_and_values_are_exactly_preserved():
     import torch
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 
     original, _, _ = _module()
     rewritten = _run(original)

@@ -4,9 +4,9 @@
 
 import pytest
 from flagmega import ir as fm
-from flagmega.targets import NvidiaSm90Target
-from flagmega.targets.iluvatar.bi_v150.target import IluvatarBiV150Target
-from flagmega.targets.nvidia.sm120.target import NvidiaSm120Target
+from flagmega.compiler.targets import NvidiaSm90Target
+from flagmega.compiler.targets.iluvatar.bi_v150.target import IluvatarBiV150Target
+from flagmega.compiler.targets.nvidia.sm120.target import NvidiaSm120Target
 
 
 def test_packed_mma_does_not_leak_into_corex_or_unsupported_nvidia_capabilities():

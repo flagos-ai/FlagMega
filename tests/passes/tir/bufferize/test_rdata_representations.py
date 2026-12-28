@@ -8,10 +8,10 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.evaluator import DictWeightResolver, materialize_constant_assets
-from flagmega.passes.core.constants import freeze_constant_islands
-from flagmega.passes.tir.bufferize.planner import BufferizationOptions
-from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.evaluator import DictWeightResolver, materialize_constant_assets
+from flagmega.compiler.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 
 def _sliced_weights(*, indices=(0, 1), prefix="", starts=(0, 2)):

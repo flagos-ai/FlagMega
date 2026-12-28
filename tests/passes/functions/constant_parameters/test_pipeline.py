@@ -5,8 +5,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.stages import next_stage
-from flagmega.passes.functions import function_nodes, lift_constant_parameter_expressions
+from flagmega.compiler.stages import next_stage
+from flagmega.compiler.passes.functions import function_nodes, lift_constant_parameter_expressions
 from .helpers import module
 
 

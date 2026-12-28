@@ -4,7 +4,7 @@
 import pytest
 
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir.bufferize import AliasAnalysis, AliasKind
+from flagmega.compiler.passes.tir.bufferize import AliasAnalysis, AliasKind
 
 
 def test_alias_analysis_distinguishes_must_alias_from_overlapping_views():

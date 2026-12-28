@@ -18,9 +18,9 @@ import torch
 from flagmega import ir as fm
 from flagmega.artifacts import pack_rdata, verify_rdata
 from flagmega.artifacts.readonly import segments as rdata_module
-from flagmega.importer import MemoryCheckpoint, TensorInfo
-from flagmega.passes.tir.bufferize.planner import BufferizationOptions
-from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 
 def _sharded_module(placement, tensor, policies):

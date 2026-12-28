@@ -6,7 +6,7 @@ import importlib.util
 
 import pytest
 
-from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
 
 @pytest.mark.parametrize("n,k,output", (

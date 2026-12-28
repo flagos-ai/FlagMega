@@ -1,0 +1,305 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""SpacemiT K3 runner ABI."""
+
+import json
+from dataclasses import asdict
+from math import prod
+
+from flagmega.abi.native.program_abi import CPP_PACKAGE_DESCRIPTOR_SCHEMA, runtime_dimension_formal
+from flagmega.abi.package.runtime_binding import runtime_dimension_arguments
+from flagmega.compiler.codegen.cpp.expressions import cpp_scalar_type, translate
+from flagmega.errors import CodegenError
+from flagmega.ir import verify_buffer_plan
+from flagmega.ir.schemas.shape_bucket import BINDING_KEY
+
+TARGET = "spacemit-k3"
+LIBRARY_NAME = "libflagmega_generated.so"
+RUNNER_SCHEMA_V1 = "flagmega.spacemit-k3-runner/v1"
+RUNNER_SCHEMA = "flagmega.spacemit-k3-runner/v2"
+RUNNER_TEMPLATE = "entrypoints/platforms/spacemit/k3/launch.cpp.jinja"
+KERNEL_NAMESPACE = "ftt::kernels::strided"
+
+_OPERATIONS = {
+    'math.add': ('add', ()),
+    'math.matmul': ('matmul', ('transpose_a', 'transpose_b')),
+    'math.mul': ('mul', ()),
+    'math.reduce_sum': ('reduce_sum', ('axes',)),
+    'math.sigmoid': ('sigmoid', ()),
+    'math.silu': ('silu', ()),
+    'nn.embedding': ('embedding', ('weight_encoding',)),
+    'nn.gdn_convolution': ('gdn_convolution', ('conv_kernel_size', 'accumulation_order')),
+    'nn.greedy_sample': ('greedy', ()),
+    'nn.rotary_embedding': ('rotary', ('head_dim', 'theta', 'attention_scaling')),
+    'nn.update_paged_attention_kv_cache': ('cache_update', ('cache_kind',)),
+    'tensors.broadcast_to': ('broadcast', ()),
+    'tensors.concat': ('concat', ('axis',)),
+    'tensors.slice': ('slice', ('axes', 'starts', 'steps')),
+    'tensors.cast': ('broadcast', ()),
+}
+_PANEL_KIND_CPP = {
+    "q4_panel_v2": "Direct",
+    "q8_panel_v2": "Direct",
+    "q8_panel_v2_tail": "Q8Tail",
+    "bf16_ime2": "Bf16Ime2",
+    "bf16_ime2_dual_q8": "Bf16Ime2",
+    "bf16_outer": "Bf16Outer",
+    "bf16_panel_v2": "Direct",
+    "f32_panel": "Direct",
+    "dense_q8": "DenseQ8",
+    "dense_q8_tail": "DenseQ8Tail",
+    "gdn_conv": "Direct",
+}
+_DEFAULTS = {
+    "activation_quantization": "", "weight_encoding": "", "weight_bias": 0.0,
+    "preprojected_gates": False,
+}
+_DTYPES = {
+    "float32": "f32", "bfloat16": "bf16", "float16": "f16", "int32": "i32",
+    "int64": "i64", "uint8": "u8", "bool": "boolean",
+}
+
+
+def runner_layout(module, descriptor, plan):
+    binding = descriptor["runtime_binding"]
+    arguments = []
+    entry = module.function_map[module.entry]
+    roles = {"parameter": entry.parameters, "result": entry.outputs}
+    for argument in binding["arguments"]:
+        buffer = plan.buffer_map[argument["buffer"]]
+        arguments.append({
+            **argument, "value_index": roles[argument["role"]].index(argument["value"]),
+            "dtype": buffer.dtype.value, "nbytes": buffer.mem_span.nbytes,
+            "alignment": max(8, buffer.alignment), "shape": list(buffer.shape), "strides": list(buffer.strides),
+        })
+    for pool in binding["pools"]:
+        if pool.get("chip_sharded") or pool.get("scope_count", 1) != 1 or pool.get("expert_bank"):
+            raise CodegenError("SpacemiT K3 requires a single local allocation per memory pool.")
+        arguments.append({"role": "pool", "alignment": plan.alignment, **pool})
+    return {
+        "schema": RUNNER_SCHEMA,
+        "arguments": arguments,
+        "operators": descriptor["operators"],
+        "runtime_dimensions": descriptor["native_runtime_dimensions"],
+    }
+
+
+def describe(module, abi, config):
+    launch = abi.package_plan["launch"]
+    if abi.cooperative_grid or tuple(launch["grid"]) != (1, 1, 1) or config.block_threads not in (None, 1):
+        raise CodegenError("SpacemiT K3 requires a serial single-owner call graph.")
+    if abi.package_plan.get("programs"):
+        raise CodegenError("SpacemiT K3 cannot lower a partitioned device program plan.", stage=module.stage)
+    data = abi.to_data()
+    bindings = data["runtime_bindings"]
+    root = bindings[abi.entry]
+    dimensions = runtime_dimension_arguments(root)
+    operators = []
+    _operators(bindings, abi.entry, (), operators)
+    plan = verify_buffer_plan(module)
+    referenced_buffers = {plan.buffer_map[value["buffer"]].physical_id for value in root["values"]}
+    names = (*abi.reachable_functions, abi.entry)
+    token_range = module.metadata.get(BINDING_KEY, {}).get("ranges", {}).get("tokens", (1, 1))
+    functions = [
+        _function(name, bindings, dimensions, referenced_buffers,
+                  admits_decode=token_range[0] <= 1 <= token_range[1])
+        for name in names
+    ]
+    descriptor = {
+        "schema": CPP_PACKAGE_DESCRIPTOR_SCHEMA,
+        "platform": "spacemit",
+        "target_architecture": "k3",
+        "symbol": abi.launch_contract["entry"],
+        "grid": list(launch["grid"]),
+        "num_warps": 1,
+        "block_threads": 1,
+        "warp_size": 1,
+        "launch_admission": "native-k3/v1",
+        "launch_abi_version": 3,
+        "runtime_binding": root,
+        "signature_arguments": [*root["signature"], *dimensions.values()],
+        "dynamic_argument_indices": [
+            *range(len(root["arguments"])), *range(len(root["signature"]), len(root["signature"]) + len(dimensions)),
+        ],
+        "native_runtime_dimensions": [
+            runtime_dimension_formal(name, root["dim_bounds"][symbol]) for symbol, name in dimensions.items()
+        ],
+        "cpp_codegen_config": asdict(config),
+        "entry_template": RUNNER_TEMPLATE,
+        "native_kernel_namespace": KERNEL_NAMESPACE,
+        "entry_function": abi.entry,
+        "device_functions": functions,
+        "operators": operators,
+    }
+    descriptor["native_runner"] = runner_layout(module, descriptor, plan)
+    return descriptor
+
+
+def _operators(bindings, name, path, result):
+    abi = bindings[name]["call_abi"]
+    calls = {call["call"]: call for call in abi["kernel_calls"]}
+    for event in abi["events"]:
+        site = (*path, event["call"])
+        if event["kind"] == "function_call":
+            _operators(bindings, event["callee"], site, result)
+        else:
+            call = calls[event["call"]]
+            op = call["semantic_op"]
+            result.append({"call": "/".join(site), "op": op, "kernel": call["implementation"]})
+
+
+# Decode kernels with collective dispatch and synchronized serial phases.
+# Nested frames inherit the eligibility of every callee.
+_A100_TEAM_KERNELS = frozenset({
+    "add", "attention", "broadcast", "cache_update", "concat", "embedding", "gdn_convolution", "gdn_recurrent",
+    "greedy", "matmul", "mul", "norm_apply", "norm_rope", "norm_stats", "ple_gate", "ple_gated_norm",
+    "ple_grouped_gate", "ple_short_conv", "qsa", "quantized_matmul", "reduce_sum", "rotary",
+    "routed_down", "routed_gate_up", "routing", "sigmoid", "silu", "slice",
+})
+
+
+def _function(name, bindings, dimensions, referenced_buffers=None, *, admits_decode=True):
+    binding = bindings[name]
+    abi = binding["call_abi"]
+    calls = {call["call"]: call for call in abi["kernel_calls"]}
+    statements = []
+    slots = {}
+    events = abi["events"]
+    for event in events:
+        if event.get("loop_carries") or event.get("loop"):
+            raise CodegenError("SpacemiT K3 does not support loop-carried call frames.")
+        if event["kind"] == "function_call":
+            nested = _nested(event, bindings[event["callee"]], binding, referenced_buffers, slots)
+            statements.append({"nested": True, **nested})
+        elif event["kind"] == "kernel_call":
+            statement = _kernel(calls[event["call"]])
+            values = ["{" + ", ".join(_tensor(edge, binding, referenced_buffers, slots) for edge in group) + "}"
+                      for group in statement["operands"]]
+            statements.append({
+                "nested": False, "kernel": statement["kernel"], "values": values + statement["attributes"],
+            })
+        else:
+            raise CodegenError(f"Unsupported SpacemiT K3 event {event['kind']!r}.")
+    scalar = {arg["name"]: arg["scalar_dtype"] for arg in binding["arguments"] if "scalar_dtype" in arg}
+    team_safe = "false"
+    if admits_decode and all(s["nested"] or s["kernel"] in _A100_TEAM_KERNELS for s in statements):
+        callees = dict.fromkeys(s["callee"] for s in statements if s["nested"])
+        team_safe = " && ".join(f"a100_safe_{callee}" for callee in callees) or "true"
+    return {"name": name, "arguments": binding["signature"], "scalar": scalar,
+            "dimensions": dimensions, "statements": statements, "team_safe": team_safe,
+            "binding_slots": [expression for expression, _ in slots],
+            "dynamic_bindings": any(dynamic for _, dynamic in slots) or any(s.get("dynamic_frame") for s in statements)}
+
+
+def _offset(abi, binding):
+    terms = [str(abi["pool_byte_offset"])]
+    if affine := abi.get("pool_byte_offset_linear"):
+        terms.append(f"std::int64_t(dim_{affine['symbol']}) * {affine['stride_bytes']}")
+    if expression := abi.get("view_byte_offset_expression"):
+        scalar_types = {arg["name"]: cpp_scalar_type(arg["scalar_dtype"])
+                        for arg in binding["arguments"] if "scalar_dtype" in arg}
+        terms.append(translate(expression, scalar_types=scalar_types))
+    return " + ".join(terms)
+
+
+def _slot(slots, statement, abi):
+    key = statement, bool(abi.get("view_byte_offset_expression"))
+    return f"slots[{slots.setdefault(key, len(slots))}]"
+
+
+def _address(argument, abi, binding, referenced_buffers, slots=None):
+    if referenced_buffers is not None:
+        referenced_buffers.add(abi["physical_buffer"])
+    offset = _offset(abi, binding)
+    if any(pool["name"] == argument and pool["storage"] == "rdata" for pool in binding["pools"]):
+        if slots is not None:
+            return _slot(slots, f"cache.bind_readonly(SLOT_REF, {offset})", abi) + ".data"
+        return f"context.readonly_at({offset})"
+    return f"{argument} + ({offset})" if offset != "0" else argument
+
+
+def _nested(event, child, binding, referenced_buffers=None, slots=None):
+    by_formal = {edge["formal"]: edge for edge in (*event["arguments"], *event["results"])}
+    frames = {frame["memory_space"]: frame for frame in event["memory_pools"]}
+    values = []
+    dynamic_frame = False
+    for arg in child["arguments"]:
+        edge = by_formal[arg["buffer"]]
+        actual = edge["actual_runtime_argument"]
+        if arg.get("runtime_value_kind") != "scalar":
+            abi = edge["actual_abi"]
+            actual = _address(actual, abi, binding, referenced_buffers, slots)
+            dynamic_frame |= bool(abi.get("view_byte_offset_expression"))
+        if actual in ("True", "False"):
+            actual = actual.lower()
+        values.append(actual)
+    parents = {pool["storage"]: pool["name"] for pool in binding["pools"]}
+    for pool in child["pools"]:
+        storage = pool["storage"]
+        parent = parents[storage]
+        if storage != "rdata":
+            frame = frames[storage]
+            offset = frame["offset"]
+            if affine := frame.get("offset_linear"):
+                offset = f"{offset} + std::int64_t(dim_{affine['symbol']}) * {affine['stride_bytes']}"
+            parent = f"{parent} + ({offset})"
+        values.append(parent)
+    return {"callee": event["callee"], "values": values, "dynamic_frame": dynamic_frame}
+
+
+def _tensor(edge, binding, referenced_buffers, slots):
+    abi = edge["abi"]
+    if edge["runtime_value_kind"] != "pointer":
+        value = edge["runtime_argument"]
+        return f"Tensor::scalar({value.lower() if value in ('True', 'False') else value})"
+    if abi["owner_count"] != 1 or abi["scalar_dtype"] not in _DTYPES:
+        raise CodegenError(f"Unsupported SpacemiT K3 tensor {edge['actual']!r}.")
+    dims = [*(translate(axis) for axis in abi["active_shape_expressions"]), *map(str, abi["scalar_lane_shape"])]
+    lanes = abi["scalar_lane_shape"]
+    strides = [*abi["scalar_storage_strides"], *(prod(lanes[i + 1:]) for i in range(len(lanes)))]
+    address = _address(edge["runtime_argument"], abi, binding, referenced_buffers)
+    dtype = _DTYPES[abi["scalar_dtype"]]
+    shape = f'{{{", ".join(dims)}}}, {{{", ".join(map(str, strides))}}}'
+    panel_kind = abi.get("panel_kind")
+    if panel_kind is not None:
+        cpp_kind = _PANEL_KIND_CPP[panel_kind]
+        raw_dims = [*map(str, abi["active_shape_expressions"]), *map(str, abi["scalar_lane_shape"])]
+        rows = int(raw_dims[-2]) if len(raw_dims) >= 2 and raw_dims[-2].isdigit() else 0
+        cols = int(raw_dims[-1]) if len(raw_dims) >= 1 and raw_dims[-1].isdigit() else 0
+        if address.startswith("context.readonly_at("):
+            offset = _offset(abi, binding)
+            stmt = (f"cache.bind_packed_readonly(SLOT_REF, {offset}, Type::{dtype}, "
+                    f"PackedPanelKind::{cpp_kind}, {rows}, {cols})")
+            return _slot(slots, stmt, abi) + f".tensor({shape})"
+        stmt = f"cache.bind_packed(SLOT_REF, {address}, Type::{dtype}, PackedPanelKind::{cpp_kind}, {rows}, {cols})"
+        return _slot(slots, stmt, abi) + f".tensor({shape})"
+    if address.startswith("context.readonly_at("):
+        offset = _offset(abi, binding)
+        return _slot(slots, f"cache.bind_readonly(SLOT_REF, {offset}, Type::{dtype})", abi) + f".tensor({shape})"
+    return f"Tensor({address}, Type::{dtype}, {shape})"
+
+
+def _kernel(call):
+    op = call["semantic_op"]
+    if op not in _OPERATIONS:
+        raise CodegenError(f"SpacemiT K3 has no native kernel for {op}.")
+    name, keys = _OPERATIONS[op]
+    attrs = call["semantic_attrs"]
+    if op == "math.matmul" and (encoding := call["parameters"].get("weight_encoding")) is not None:
+        name, keys = "quantized_matmul", ("weight_encoding", "activation_quantization")
+        attrs = {**attrs, "weight_encoding": encoding}
+    inputs = [edge for param in call["inputs"] for edge in param["buffers"]]
+    if (name == "quantized_matmul" and attrs.get("weight_encoding") == "Q8_0"
+            and attrs.get("activation_quantization") == "q8_0_rne_f32"):
+        inputs = inputs[:2]
+    outputs = [edge for param in call["outputs"] for edge in param["buffers"]]
+    attributes = []
+    for key in keys:
+        value = attrs.get(key, _DEFAULTS.get(key))
+        if value is None:
+            raise CodegenError(f"SpacemiT K3 kernel {op} requires {key}.")
+        if key in {"axes", "starts", "steps"}:
+            attributes.append("{" + ", ".join(map(str, value)) + "}")
+        else:
+            attributes.append(json.dumps(value))
+    return {"kernel": name, "operands": (inputs, outputs), "attributes": attributes}

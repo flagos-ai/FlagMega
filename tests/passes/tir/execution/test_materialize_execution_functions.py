@@ -8,9 +8,9 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir import materialize_kernel_definitions
-from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
-from flagmega.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
+from flagmega.compiler.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.compiler.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
 
 from .helpers import kernel_attrs, scheduled_nested_module
 

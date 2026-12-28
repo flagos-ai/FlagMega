@@ -7,8 +7,8 @@ import torch
 from flagmega import ir as fm
 from flagmega.artifacts.readonly.index_helpers import _checkpoint_storage_key
 from flagmega.errors import CodegenError, NumpyMaterializationUnsupported
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.core.constants import FreezeConstantIslandsPass
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.passes.core.constants import FreezeConstantIslandsPass
 from flagmega.compiler import Compiler
 
 

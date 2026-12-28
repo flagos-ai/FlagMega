@@ -7,8 +7,8 @@ import json
 
 import pytest
 
-from flagmega.codegen.triton import tir_package
-from flagmega.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.codegen.triton import tir_package
+from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
 
 pytest.importorskip("torch")
 

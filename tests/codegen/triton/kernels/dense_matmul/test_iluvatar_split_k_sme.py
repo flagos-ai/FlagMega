@@ -10,12 +10,12 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.abi.package.call_abi import describe_local_buffer_abi
-from flagmega.codegen.triton.layout.platforms.iluvatar.sme_abi import attach_flat_sme_calls
-from flagmega.codegen.triton.layout.physical_access import (
+from flagmega.compiler.codegen.triton.layout.platforms.iluvatar.sme_abi import attach_flat_sme_calls
+from flagmega.compiler.codegen.triton.layout.physical_access import (
     emit_buffer_pointer,
     emit_local_scalar_offset,
 )
-from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
 
 def _call(n=512, k=512, owners=(4, 4), typed=True, compact_weight=False):

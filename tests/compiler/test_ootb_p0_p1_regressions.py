@@ -9,7 +9,7 @@ from argparse import Namespace
 import pytest
 
 from flagmega.abi.states.gdn import GatedDeltaNetState as AbiGdnState
-from flagmega.codegen.triton.families.bindings.recurrent.gated_delta_net import gated_delta_net_call
+from flagmega.compiler.codegen.triton.families.bindings.recurrent.gated_delta_net import gated_delta_net_call
 from flagmega.errors import IRVerificationError
 from flagmega.ir import F, Module, tensor_type, verify_module
 from flagmega.ir.bufferization import (
@@ -22,9 +22,9 @@ from flagmega.ir.bufferization import (
     PhysicalBuffer,
 )
 from flagmega.ir.bufferization.verify import _verify_nonoverlap
-from flagmega.pattern_match.matcher import _cached_user_counts, _user_counts
-from flagmega.rules.core import RewriteEffectPolicy, RewriteResult, RewriteRule
-from flagmega.rules.rewriter import DataflowRewriter
+from flagmega.compiler.pattern_match.matcher import _cached_user_counts, _user_counts
+from flagmega.compiler.rules.core import RewriteEffectPolicy, RewriteResult, RewriteRule
+from flagmega.compiler.rules.rewriter import DataflowRewriter
 from flagmega.runtime.states import GatedDeltaNetState as RuntimeGdnState
 
 
@@ -127,7 +127,7 @@ def test_dataflow_rewriter_region_incremental_verify_and_user_counts():
 
     from dataclasses import replace
 
-    from flagmega.pattern_match import OpPattern
+    from flagmega.compiler.pattern_match import OpPattern
 
     def fold_second_add(match, module):
         node = match.root

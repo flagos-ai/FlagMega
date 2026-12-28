@@ -4,9 +4,9 @@
 from tests.compiler_host import vectorized_graph
 from flagmega.compiler import Compiler
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton import describe_tir_package
-from flagmega.importer import import_qwen3_model
-from flagmega.options import CompileOptions
+from flagmega.compiler.codegen.triton import describe_tir_package
+from flagmega.compiler.importer import import_qwen3_model
+from flagmega.compiler.options import CompileOptions
 from flagmega import ir as fm
 from flagmega.runtime import (
     GeneratedTirPagedAttentionModelModule,

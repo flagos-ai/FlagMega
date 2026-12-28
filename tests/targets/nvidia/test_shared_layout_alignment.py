@@ -7,10 +7,10 @@ from dataclasses import replace
 
 from flagmega.ir import tensor_type
 from flagmega.ir.tir import TIRSharedWorkspaceDescriptor
-from flagmega.codegen.triton.families.selection.loader import portable_triton_implementation_model
-from flagmega.codegen.triton.implementation import TritonImplementation
+from flagmega.compiler.codegen.triton.families.selection.loader import portable_triton_implementation_model
+from flagmega.compiler.codegen.triton.implementation import TritonImplementation
 from flagmega.contracts.shared_workspace import align_shared_workspaces
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 from flagmega.errors import IRVerificationError
 
 

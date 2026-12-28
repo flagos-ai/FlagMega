@@ -136,7 +136,7 @@ def test_ple_split_plan_defers_pure_pre_projection_past_layer0():
     assert entry._slow_stage_indices == (0,)
 
 def test_reuse_screened_candidates_matches_dp4a3_refine3():
-    from flagmega.codegen.triton.programs.kernel_programs import _reuse_screened_candidates
+    from flagmega.compiler.codegen.triton.programs.kernel_programs import _reuse_screened_candidates
 
     programs = [
         {
@@ -220,7 +220,7 @@ def test_adjust_victims_for_resident_orders_coldest_first(tmp_path):
     assert adjusted == ((5, 4, 3, 2),)
 
 def test_sm120_router_logits_four_row_threshold():
-    from flagmega.codegen.triton.implementation import _plan_fp32_router_logits
+    from flagmega.compiler.codegen.triton.implementation import _plan_fp32_router_logits
     from flagmega.ir import DType, tensor_type
 
     def make_req(experts):

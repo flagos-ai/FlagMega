@@ -14,8 +14,8 @@ attention.indexer.top_k into text_config.indexer_top_k).
 import pytest
 
 from flagmega.errors import ImporterError
-from flagmega.importer.models.qwen4.config import Qwen4Config
-from flagmega.importer.models.qwen4.gguf import Qwen4GgufImporter
+from flagmega.compiler.importer.models.qwen4.config import Qwen4Config
+from flagmega.compiler.importer.models.qwen4.gguf import Qwen4GgufImporter
 from tests.importer.test_qwen4_ple_table_input import _ShapeCheckpoint, _text_config
 
 

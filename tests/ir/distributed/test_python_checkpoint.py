@@ -2,9 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega import pattern_match as pm
-
-
+from flagmega.compiler import pattern_match as pm
 def _distributed_view_module():
     placement = fm.Placement((8, ), "b", "b")
     tensor = fm.tensor_type("bfloat16", [1, 128])

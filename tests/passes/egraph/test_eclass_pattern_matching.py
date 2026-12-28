@@ -6,9 +6,9 @@ from __future__ import annotations
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega import pattern_match as pm
-from flagmega.egraph import EGraphRewriter
-from flagmega.rules import RewriteRule
+from flagmega.compiler import pattern_match as pm
+from flagmega.compiler.egraph import EGraphRewriter
+from flagmega.compiler.rules import RewriteRule
 
 
 def _nested_module() -> fm.IRModule:

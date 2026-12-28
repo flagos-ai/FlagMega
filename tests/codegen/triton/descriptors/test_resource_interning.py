@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Descriptor resources are storage views, not call-site identities."""
 
-from flagmega.codegen.triton.tir_package import _instantiate_descriptor_requests
+from flagmega.compiler.codegen.triton.tir_package import _instantiate_descriptor_requests
 
 
 def _request(source="cache", offset=0):

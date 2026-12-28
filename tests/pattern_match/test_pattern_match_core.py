@@ -8,9 +8,9 @@ import inspect
 import pytest
 
 from flagmega import ir as fm
-from flagmega import pattern_match as pm
+from flagmega.compiler import pattern_match as pm
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.rules import RewriteRule
+from flagmega.compiler.rules import RewriteRule
 
 
 def make_graph():

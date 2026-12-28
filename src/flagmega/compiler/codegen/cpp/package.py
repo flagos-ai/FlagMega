@@ -1,0 +1,113 @@
+# Copyright 2025- FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Render and build one C++ package inside an artifact directory.
+
+This is the C++ counterpart of ``render_triton_package``: the single entry
+``artifacts/module.py`` calls when the artifact's codegen backend is ``cpp``.
+It emits the source, compiles it, and returns the manifest's codegen
+descriptor -- including the library's own hash, so a stale or hand-edited
+library is rejected at load time the same way a stale generated source is.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from flagmega.abi.package.provider import verify_native_build as verify_cpp_codegen_content
+from flagmega.compiler.codegen.cpp.build import (
+    build_cpp_package,
+    cpu_execution_contract,
+    resolve_toolchain,
+    validate_cpp_max_registers,
+)
+from flagmega.compiler.codegen.cpp.platforms.espressif.esp32p4.package import RUNNER_NAME, TARGET
+from flagmega.compiler.codegen.cpp.platforms.spacemit.k3.package import TARGET as K3_TARGET
+from flagmega.compiler.codegen.cpp.renderer import render_cpp_source_package
+from flagmega.compiler.codegen.host_policy import (
+    codegen_content_sha256,
+)
+from flagmega.errors import CodegenError
+
+if TYPE_CHECKING:
+    from flagmega.compiler.codegen.cpp.renderer import CppCodegenConfig
+    from flagmega.compiler.diagnostics import Dumper
+    from flagmega.ir import IRModule
+
+
+LIBRARY_NAME = "libflagmega_generated.so"
+
+
+def cpp_runtime_metadata(package: Mapping[str, object]) -> dict[str, object]:
+    """Keep runtime/provenance facts without duplicating source render contexts.
+
+    ``programs`` and ``native_program_contexts`` are consumed only during C++
+    source rendering and diagnostic annotation. The typed ``cpp_programs``
+    manifest carries the runtime entries, invocations, signatures and resources;
+    it is independently verified against the artifact's authoritative TIR.
+    Full contexts remain available from ``render_cpp_source_package`` and its
+    CODEGEN dump, and can be reconstructed from that TIR by the normal renderer.
+    """
+    excluded = {"programs", "native_program_contexts"}
+    if package.get("platform") == "spacemit":
+        excluded.update({"device_functions", "operators", "constant_recipes"})
+    return {key: value for key, value in package.items() if key not in excluded}
+
+
+def render_cpp_package_artifact(
+    module: IRModule,
+    output_dir: str | Path,
+    *,
+    target: str,
+    cpp_max_registers: int | None = None,
+    cpp_operator_profile: str | None = None,
+    dumper: Dumper | None = None,
+    config: CppCodegenConfig | None = None,
+    capability_snapshot: Mapping[str, object] | None = None,
+    build_library: bool = True,
+) -> dict[str, object]:
+    """``build_library=False`` writes the source only, for a caller that links several programs into one library."""
+    validate_cpp_max_registers(cpp_max_registers, target=target)
+    if cpp_operator_profile is not None:
+        from .operator_profile import validate_option
+        validate_option(cpp_operator_profile, target=target)
+    destination = Path(output_dir)
+    package = render_cpp_source_package(
+        module, destination, dumper=dumper, cpp_operator_profile=cpp_operator_profile, config=config,
+        capability_snapshot=capability_snapshot,
+    )
+    if target == K3_TARGET and package.get("platform") != "spacemit":
+        raise CodegenError("SpacemiT K3 requires its native launch ABI.")
+    if not build_library:
+        return {**cpp_runtime_metadata(package), "library": None, "library_sha256": None}
+    provenance: dict[str, object] = {}
+    library = build_cpp_package(
+        destination / str(package["source"]),
+        destination / (RUNNER_NAME if target == TARGET else LIBRARY_NAME),
+        target=target,
+        max_registers_per_thread=cpp_max_registers,
+        build_provenance=provenance,
+    )
+    descriptor = {
+        **cpp_runtime_metadata(package),
+        "library": library.name,
+        "library_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
+        "build_options": {"max_registers_per_thread": cpp_max_registers},
+        "build_provenance": provenance,
+    }
+    if target == "cpu-aarch64":
+        descriptor["cpu_execution"] = cpu_execution_contract(resolve_toolchain(target), module)
+    return {
+        **descriptor,
+        "codegen_content_sha256": codegen_content_sha256(descriptor),
+    }
+
+
+__all__ = [
+    "LIBRARY_NAME",
+    "cpp_runtime_metadata",
+    "render_cpp_package_artifact",
+    "verify_cpp_codegen_content",
+]

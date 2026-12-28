@@ -7,8 +7,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir import find_projection_logits_argmax_matches
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.passes.tir import find_projection_logits_argmax_matches
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def _selected_output_vectorization(module):

@@ -13,11 +13,11 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.options import CompileOptions
+from flagmega.compiler.options import CompileOptions
 from flagmega.runtime import load as load_runtime
 from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
-from flagmega.targets.enflame.capability import EnflameGcu400Capability
-from flagmega.targets.enflame.gcu400.target import EnflameGcu400Target
+from flagmega.compiler.targets.enflame.capability import EnflameGcu400Capability
+from flagmega.compiler.targets.enflame.gcu400.target import EnflameGcu400Target
 
 from tests.compiler_host import compiler_for_target
 

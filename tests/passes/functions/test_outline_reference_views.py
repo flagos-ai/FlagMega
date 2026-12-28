@@ -7,8 +7,8 @@ import pytest
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-from flagmega.passes.functions import FunctionStage, outline_function_stages
-from flagmega.passes.functions import function_nodes
+from flagmega.compiler.passes.functions import FunctionStage, outline_function_stages
+from flagmega.compiler.passes.functions import function_nodes
 from tests.devices import is_nvidia_sm90
 
 

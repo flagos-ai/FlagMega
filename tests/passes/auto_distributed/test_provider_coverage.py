@@ -5,11 +5,11 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.distributed import (
+from flagmega.compiler.passes.distributed import (
     DistributedCandidateProviderRegistry,
     build_search_graph,
 )
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def _registry(target):

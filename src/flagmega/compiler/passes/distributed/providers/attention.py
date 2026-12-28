@@ -1,0 +1,121 @@
+# Copyright 2025- FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Distribution candidates for embedding and packed QKV operations."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from math import prod
+
+from flagmega.compiler.passes.distributed.providers.core import _candidate_id as _candidate_id
+from flagmega.compiler.passes.distributed.providers.core import _cost_candidate as _cost_candidate
+from flagmega.compiler.passes.distributed.providers.core import _matmul_work as _matmul_work
+from flagmega.compiler.passes.distributed.providers.core import _mesh_axis_combinations as _mesh_axis_combinations
+from flagmega.compiler.passes.distributed.providers.core import _replicated as _replicated
+from flagmega.compiler.passes.distributed.providers.core import _shard_count as _shard_count
+from flagmega.compiler.passes.distributed.providers.core import _tensor_bytes as _tensor_bytes
+from flagmega.compiler.passes.distributed.search.candidates import (
+    DistributedCandidate,
+    DistributedCandidateContext,
+    DistributedCandidateProviderBase,
+)
+from flagmega.ir import SBP, DistributedType, is_distributable
+from flagmega.ir.formats.quantized import matrix_width
+from flagmega.ir.types.distributed_inference import broadcast_type, tensor_of
+
+
+class EmbeddingCandidateProvider(DistributedCandidateProviderBase):
+    """Project a decode embedding's feature layout through the table lookup.
+
+    This is the rank-general equivalent of nncase's ``GatherCandidateProvider``
+    for ``gather(weight, indices, axis=0)``.  The vocabulary axis must remain
+    broadcast because every owner may observe any token id.  Output axes that
+    originate in ``indices`` also remain broadcast; the trailing embedding
+    feature axis may be split and is projected exactly to weight axis 1.
+    """
+
+    op_names = frozenset({"nn.embedding"})
+    allows_partial_inputs = False
+    is_exhaustive = True
+
+    def _enumerate_candidates(
+        self,
+        context: DistributedCandidateContext,
+    ) -> tuple[DistributedCandidate, ...]:
+        node = context.source_call
+        if len(node.inputs) != 2:
+            return ()
+        module = context.module
+        indices = tensor_of(module.node_map[node.inputs[0]].type)
+        weight = tensor_of(module.node_map[node.inputs[1]].type)
+        output = tensor_of(node.type)
+        if (
+            weight.rank != 2
+            or output.rank != indices.rank + 1
+            or output.shape[:-1] != indices.shape
+            or output.shape[-1] * prod(node.attrs.get("output_lanes", ()))
+            != matrix_width(weight, node.attrs.get("weight_encoding"))
+        ):
+            return ()
+
+        replicated = _replicated(context, 0)
+        values = [replace(replicated, reason="embedding-replicated")]
+        if node.attrs.get("weight_encoding") is not None:
+            # Packed rows have a different byte extent from decoded features.
+            # Keep the immutable table canonical; consumers may shard activations.
+            return tuple(_cost_candidate(context, candidate) for candidate in values)
+        placement = context.placement
+        for hierarchy_axes in _mesh_axis_combinations(placement):
+            for output_index, feature_policy in enumerate(
+                    context.split_candidates(
+                        output,
+                        output.rank - 1,
+                        hierarchy_axes,
+                        purpose="output",
+                    )):
+                weight_policies = [SBP.broadcast(), feature_policy]
+                output_policies = [SBP.broadcast() for _ in range(output.rank - 1)]
+                output_policies.append(feature_policy)
+                weight_type = DistributedType(
+                    weight,
+                    tuple(weight_policies),
+                    placement,
+                )
+                output_type = DistributedType(
+                    output,
+                    tuple(output_policies),
+                    placement,
+                )
+                if not is_distributable(weight, tuple(weight_policies), placement):
+                    continue
+                values.append(
+                    DistributedCandidate(
+                        _candidate_id(
+                            node.id,
+                            f"variant_{output_index}.feature_split",
+                            hierarchy_axes,
+                            placement,
+                        ),
+                        output_type,
+                        (
+                            broadcast_type(indices, placement),
+                            weight_type,
+                        ),
+                        0,
+                        "embedding-exact-output-sbp",
+                        objective_kind="analytic",
+                        objective_model="flagmega.embedding-gather-bytes/v1",
+                        objective_evidence=(
+                            "nncase-gather-output-layout-projection",
+                            "feature-local-bytes",
+                            "vocabulary-axis-broadcast",
+                        ),
+                    ))
+        return tuple(_cost_candidate(context, candidate) for candidate in values)
+
+
+__all__ = [
+]
+
+
+__all__ = []

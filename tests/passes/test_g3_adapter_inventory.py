@@ -9,11 +9,11 @@ from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.errors import IRVerificationError
 from flagmega.ir.ops.core import construction_scope
-from flagmega.options import CompileOptions
-from flagmega.passes.core import g3_adapter_inventory
-from flagmega.passes.core.g3_adapter_inventory import check_g3_adapters
-from flagmega.stages import get_stage
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.passes.core import g3_adapter_inventory
+from flagmega.compiler.passes.core.g3_adapter_inventory import check_g3_adapters
+from flagmega.compiler.stages import get_stage
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def adapter_graph(family, *, constant=False):

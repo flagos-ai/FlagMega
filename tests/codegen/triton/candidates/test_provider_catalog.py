@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.families.selection import (
+from flagmega.compiler.codegen.triton.families.selection import (
     TritonCandidateProposal,
     TritonCandidateProviderRegistry,
 )
-from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.codegen.triton.selection import TritonTirSelectionPolicy
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def test_injected_provider_extends_selector_without_editing_central_policy():

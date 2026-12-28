@@ -8,18 +8,18 @@ import pytest
 from flagmega import ir as fm
 from flagmega.contracts.target import ModuleProfile
 from flagmega.errors import IRVerificationError
-from flagmega.passes.distributed import (
+from flagmega.compiler.passes.distributed import (
     AutoDistributedPass,
     DistributedCandidateContext,
     DistributedCandidateProviderRegistry,
     build_search_graph,
     solve_search_graph,
 )
-from flagmega.passes.distributed.materialize.call_boundaries import call_output_boundary_id
-from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
-from flagmega.passes.distributed.materialize.materializer import DistributedMaterializer
-from flagmega.rules.neutral.helpers.utility import make_node
-from flagmega.targets import NvidiaSm90Target, NvidiaSm120Target
+from flagmega.compiler.passes.distributed.materialize.call_boundaries import call_output_boundary_id
+from flagmega.compiler.passes.distributed.providers.core import TypeInferenceCandidateProvider
+from flagmega.compiler.passes.distributed.materialize.materializer import DistributedMaterializer
+from flagmega.compiler.rules.neutral.helpers.utility import make_node
+from flagmega.compiler.targets import NvidiaSm90Target, NvidiaSm120Target
 
 
 _Q8_PREPARE_ATTRS = {

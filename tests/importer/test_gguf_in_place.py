@@ -10,10 +10,10 @@ import pytest
 from flagmega.artifacts import pack_rdata
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, ImporterError
-from flagmega.importer import InPlaceGGUFCheckpoint
-from flagmega.importer.models.qwen3_5.common import Qwen35Layer0Importer
-from flagmega.options import CompileOptions
-from flagmega.targets import Sm120Capability
+from flagmega.compiler.importer import InPlaceGGUFCheckpoint
+from flagmega.compiler.importer.models.qwen3_5.common import Qwen35Layer0Importer
+from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.targets import Sm120Capability
 
 gguf = pytest.importorskip("gguf")
 torch = pytest.importorskip("torch")

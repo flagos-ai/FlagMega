@@ -12,7 +12,7 @@ from safetensors.torch import save_file
 
 from flagmega import ir
 from flagmega.cli import main
-from flagmega.codegen.cpp.build import toolchain_available
+from flagmega.compiler.codegen.cpp.build import toolchain_available
 from flagmega.optimize.publishing import artifacts
 from flagmega.optimize.publishing import figures
 from flagmega.optimize import workers as jobs

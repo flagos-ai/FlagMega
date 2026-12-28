@@ -10,11 +10,11 @@ torch = pytest.importorskip("torch")
 
 from flagmega.compiler import CompileOptions, Compiler
 from flagmega.contracts.fusion_policy import FusionRule, FusionTuningTable
-from flagmega.egraph import EGraphSession
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.egraph import EGraphSession
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir import F, Module, get_definition, tensor_type
-from flagmega.rules.neutral.fusion import egraph_fusion_rules, fusion_node_cost
-from flagmega.targets import get_target
+from flagmega.compiler.rules.neutral.fusion import egraph_fusion_rules, fusion_node_cost
+from flagmega.compiler.targets import get_target
 
 
 def test_conv2d_evaluator_parity_and_sm120_implicit_gemm_selection():
@@ -187,8 +187,8 @@ def test_declarative_standalone_op_contracts_and_sm120_dynamic_block_placement()
 
 
 def test_partial_rope_evaluator_parity_and_fuse_rotary_blocks():
-    from flagmega.importer.blocks.attention import apply_rotary
-    from flagmega.passes.graph.attention.fuse_rope import fuse_rotary_blocks
+    from flagmega.compiler.importer.blocks.attention import apply_rotary
+    from flagmega.compiler.passes.graph.attention.fuse_rope import fuse_rotary_blocks
 
     class PartialRope(Module):
         def forward(self):

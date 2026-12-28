@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.targets import NvidiaSm120Target
+from flagmega.compiler.targets import NvidiaSm120Target
 from tests.compiler_host import compiler_for_target
 from tests.passes.tir.bufferize.test_program_lifetimes import repeated_private_frame_graph
 

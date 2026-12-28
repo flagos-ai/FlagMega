@@ -206,7 +206,11 @@ def test_triton_artifact_imports_require_canonical_jit_helpers(tmp_path, capsys,
     helpers = (
         ("ggml_quantization", "portable.ggml_dequant", "q8_1_quantize"),
     )
-    prefix = "flagmega.codegen.triton." if retired_paths else "flagmega.runtime.backends.triton.kernels."
+    prefix = (
+        "flagmega.compiler.codegen.triton."
+        if retired_paths
+        else "flagmega.compiler.codegen.triton.kernels._shared.jit."
+    )
     imports = "".join(
         f"from {prefix}{legacy if retired_paths else canonical} import {name}\n"
         for legacy, canonical, name in helpers

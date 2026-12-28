@@ -18,7 +18,7 @@ import torch
 import triton
 
 from flagmega.artifacts import verify_artifact
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import verify_nvfp4_moe_m8 as kernels
+from flagmega.compiler.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import verify_nvfp4_moe_m8 as kernels
 from flagmega.ir import verify_buffer_plan
 from flagmega.runtime.offload.expert_cache import CACHE_HEADER, MAX_SLOTS, SLOT_COUNT
 from flagmega.runtime.offload.expert_bank import load_expert_bank

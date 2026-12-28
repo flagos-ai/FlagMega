@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from flagmega.codegen.cpp import build
+from flagmega.compiler.codegen.cpp import build
 from flagmega.errors import CodegenError
 
 

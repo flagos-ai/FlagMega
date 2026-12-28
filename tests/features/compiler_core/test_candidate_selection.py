@@ -4,7 +4,7 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.families.selection import (
+from flagmega.compiler.codegen.triton.families.selection import (
     TritonCandidateProposal,
     TritonCandidateProviderRegistry,
 )

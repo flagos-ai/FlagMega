@@ -357,7 +357,7 @@ def _render_target_schedule_page(
 def render_schedule_pages(repo_root: Path | str, *, github_ref: str = "main") -> dict[str, str]:
     """Generate live Markdown schedule tables and Mermaid decision trees for MkDocs."""
     root = Path(repo_root)
-    targets_root = root / SOURCE_DIRECTORY / "targets"
+    targets_root = root / SOURCE_DIRECTORY / "compiler/targets"
     loaded = [load_target_toml(root, path) for path in sorted(targets_root.glob("*/*.toml"))]
     pages: dict[str, str] = {}
 
@@ -365,7 +365,7 @@ def render_schedule_pages(repo_root: Path | str, *, github_ref: str = "main") ->
         "# Live Target Schedules & Decision Trees",
         "",
         "All tables and Mermaid decision trees below are generated directly from "
-        "`src/flagmega/targets/<vendor>/<arch>.toml` (with `extends` bases resolved) at docs build time.",
+        "`src/flagmega/compiler/targets/<vendor>/<arch>.toml` (with `extends` bases resolved) at docs build time.",
         "",
         "Inspect the same views locally in your terminal:",
         "",
@@ -405,7 +405,7 @@ def render_schedule_pages(repo_root: Path | str, *, github_ref: str = "main") ->
 def target_schedule_page_uris(repo_root: Path | str) -> tuple[str, ...]:
     """Return sorted HTML page paths expected under the built MkDocs site."""
     root = Path(repo_root)
-    targets_root = root / SOURCE_DIRECTORY / "targets"
+    targets_root = root / SOURCE_DIRECTORY / "compiler/targets"
     names = sorted(load_target_toml(root, path)["profile"]["target_name"] for path in targets_root.glob("*/*.toml"))
     return ("vendors/schedules/index.html", *(f"vendors/schedules/{name}/index.html" for name in names))
 

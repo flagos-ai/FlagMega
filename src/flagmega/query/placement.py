@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from flagmega.codegen.categories import OP_CATEGORY_SET
+from flagmega.compiler.codegen.categories import OP_CATEGORY_SET
 from flagmega.lint.core.sources import SOURCE_DIRECTORY
 from flagmega.lint.core.vocab import ALLOWED_VENDORS, QUANTIZATION_FORMATS, TRANSFORM_VERBS
 from flagmega.lint.rules.arch.layers import (
@@ -18,15 +18,17 @@ from flagmega.lint.rules.arch.layers import (
 )
 
 _GATES = ("flagmega lint --json", "python scripts/generate_op_stubs.py --check")
-_TRITON = "codegen/triton"
+_TRITON = "compiler/codegen/triton"
 _PLATFORM = {"dialect-op", "target", "target-pass", "renderer", "microkernel", "candidate", "catalog",
              "template", "cuda-asset", "runtime-kernel", "hal"}
 _CATEGORY = {"op", "evaluator", "pass", "renderer", "microkernel", "candidate", "catalog", "template"}
 _DTYPE = {"dialect-op", "renderer", "microkernel", "candidate", "catalog", "template", "runtime-kernel"}
 _PROBES = (
-    "io", "errors", "ir", "contracts", "pattern_match", "abi", "evaluator", "rules", "egraph", "diagnostics",
-    "passes", "importer", "targets", "codegen", "codegen.triton", "codegen.cpp",
-    "artifacts", "artifacts.manifest", "runtime", "hosting", "query",
+    "io", "errors", "ir", "contracts", "compiler.pattern_match", "abi",
+    "compiler.evaluator", "compiler.rules", "compiler.egraph", "compiler.diagnostics",
+    "compiler.passes", "compiler.importer", "compiler.targets",
+    "compiler.codegen", "compiler.codegen.triton", "compiler.codegen.cpp",
+    "artifacts", "artifacts.core", "runtime", "hosting", "query",
 )
 
 
@@ -39,28 +41,28 @@ class _Placement:
 
 _ROLES = {
     "op": _Placement("ir/ops/nn/{category}", "<name>.py", "tests/ir/ops"),
-    "dialect-op": _Placement("dialects/{dialect}/ops", "<name>.py", "tests/ir/ops"),
-    "evaluator": _Placement("evaluator/providers/nn", "{category}.py", "tests/evaluator"),
-    "rule": _Placement("rules/neutral/fusion", "<verb>_<name>.py", "tests/rules/neutral"),
-    "pass": _Placement("passes/graph/{category}", "<verb>_<name>.py", "tests/passes"),
-    "target": _Placement("targets/{platform}", "target.py", "tests/targets"),
-    "target-pass": _Placement("targets/{platform}/passes", "<verb>_<name>.py", "tests/targets"),
+    "dialect-op": _Placement("compiler/dialects/{dialect}/ops", "<name>.py", "tests/ir/ops"),
+    "evaluator": _Placement("compiler/evaluator/providers/nn", "{category}.py", "tests/evaluator"),
+    "rule": _Placement("compiler/rules/neutral/fusion", "<verb>_<name>.py", "tests/rules/neutral"),
+    "pass": _Placement("compiler/passes/graph/{category}", "<verb>_<name>.py", "tests/passes"),
+    "target": _Placement("compiler/targets/{platform}", "target.py", "tests/targets"),
+    "target-pass": _Placement("compiler/targets/{platform}/passes", "<verb>_<name>.py", "tests/targets"),
     "renderer": _Placement(f"{_TRITON}/families/bindings/{{category}}{{variant}}", "<name>.py", "tests/codegen/triton"),
     "microkernel": _Placement(f"{_TRITON}/families/microkernel/{{category}}{{variant}}", "<name>.py",
                               "tests/codegen/triton"),
     "candidate": _Placement(f"{_TRITON}/families/selection/{{category}}{{variant}}", "<name>.py",
                             "tests/codegen/triton"),
-    "catalog": _Placement("targets/{vendor}", "{arch}.toml", "tests/codegen/triton"),
+    "catalog": _Placement("compiler/targets/{vendor}", "{arch}.toml", "tests/codegen/triton"),
     "template": _Placement(f"{_TRITON}/kernels/{{category}}/{{family}}{{platforms}}", "<variant>.py.jinja",
                            "tests/codegen/triton/test_template_registry.py"),
     "cuda-asset": _Placement(f"{_TRITON}/assets/cuda/{{platform}}", "<name>.cu (or .cuh)", "tests/codegen/triton"),
     "runtime-kernel": _Placement("runtime/backends/triton/kernels/{runtime_platform}{format_dir}",
                                  "<name>.py", "tests/runtime"),
     "hal": _Placement("runtime/hal/{vendor}", "hal.py", "tests/architecture/test_devices.py"),
-    "importer": _Placement("importer/models/<model>", "importer.py", "tests/importer"),
+    "importer": _Placement("compiler/importer/models/<model>", "importer.py", "tests/importer"),
     "test": _Placement("tests/<subsystem>", "test_<name>.py", "tests"),
 }
-_PLATFORM_CATALOG = _Placement("targets/{vendor}", "{arch}.toml", "tests/codegen/triton")
+_PLATFORM_CATALOG = _Placement("compiler/targets/{vendor}", "{arch}.toml", "tests/codegen/triton")
 
 
 def _platform(value: str | None) -> tuple[str, str]:

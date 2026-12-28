@@ -54,7 +54,7 @@ def _compile_context(package_path, memory, communication, mode_token):
 
 
 def _package(tmp_path):
-    from flagmega.codegen.triton import render_triton_package
+    from flagmega.compiler.codegen.triton import render_triton_package
     from flagmega.ir import verify_buffer_plan
 
     from tests.codegen.triton.kernels.distributed_boxing.test_cross_chip_runtime import cross_chip_module
@@ -129,7 +129,7 @@ def test_injected_context_mode_has_a_distinct_compilation_identity(tmp_path):
 @pytest.mark.parametrize('names', [('device_mem_ptr', 'device_comm_ptr'), ('device_context_mode', 'device_dptr')])
 def test_user_tensor_names_cannot_shadow_runtime_handles(tmp_path, names):
     from flagmega import ir as fm
-    from flagmega.codegen.triton import render_triton_package
+    from flagmega.compiler.codegen.triton import render_triton_package
     from flagmega.compiler import Compiler
 
     tensor = fm.tensor_type('bfloat16', (1, 512))
@@ -159,7 +159,7 @@ def test_user_tensor_names_cannot_shadow_runtime_handles(tmp_path, names):
 def test_host_descriptor_cannot_shadow_a_runtime_handle(tmp_path):
     from dataclasses import replace
 
-    from flagmega.codegen.triton import render_triton_package
+    from flagmega.compiler.codegen.triton import render_triton_package
     from flagmega.abi.package.package_plan import plain_package_value
     from flagmega.errors import CodegenError
 

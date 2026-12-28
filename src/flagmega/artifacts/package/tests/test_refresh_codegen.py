@@ -12,8 +12,8 @@ from flagmega import ir as fm
 from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.artifacts.package import refresh as artifact_module
 from flagmega.artifacts.readonly import writer as rdata_writer
-from flagmega.codegen.triton import backend as triton_backend
-from flagmega.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.codegen.triton import backend as triton_backend
+from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
 

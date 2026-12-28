@@ -4,10 +4,10 @@
 import pytest
 
 from flagmega import ir
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir import F
 from flagmega.ir.functional import construction_scope
-from flagmega.passes.graph import FusionPolicy, fuse_regions
+from flagmega.compiler.passes.graph import FusionPolicy, fuse_regions
 
 
 def _graph(pattern, *, expose=False):
@@ -88,7 +88,7 @@ def test_layer_norm_quantized_region_round_trips(tmp_path):
 
 
 def test_effect_barrier_prevents_crossing():
-    from flagmega.evaluator import PagedAttentionStateConfig
+    from flagmega.compiler.evaluator import PagedAttentionStateConfig
 
     builder = ir.IRBuilder(dialect="high_level", stage="imported")
     with construction_scope(builder):
@@ -129,7 +129,7 @@ def test_matmul_epilogue_preserves_internal_fanout_and_external_operand_order():
 def test_hardware_policy_uses_declared_quantization_support():
     from dataclasses import replace
 
-    from flagmega.targets.core.hardware_model import load_hardware_model
+    from flagmega.compiler.targets.core.hardware_model import load_hardware_model
 
     module = _graph("norm_quant")
     hardware = load_hardware_model("nvidia-sm120")
@@ -147,7 +147,7 @@ def test_declarative_fusion_rules_and_sram_budget(tmp_path, monkeypatch):
         FusionTuningTable,
     )
     from flagmega.contracts.hardware_model import MemoryTierSpec
-    from flagmega.targets.core.hardware_model import load_hardware_model
+    from flagmega.compiler.targets.core.hardware_model import load_hardware_model
 
     module = _graph("norm_quant")
     hardware = load_hardware_model("nvidia-sm120")

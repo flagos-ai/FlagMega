@@ -5,8 +5,8 @@ from collections import Counter
 
 from flagmega import ir as fm
 from flagmega.ir.ops.tensors.reshape import Reshape
-from flagmega.passes.distributed import AutoDistributedPass
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.passes.distributed import AutoDistributedPass
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def test_distinct_weight_transforms_share_type_analysis_not_graph_identity(monkeypatch):

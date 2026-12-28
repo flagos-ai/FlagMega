@@ -6,12 +6,12 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.importer import MemoryCheckpoint, TensorInfo
-from flagmega.options import CompileOptions
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.options import CompileOptions
 from flagmega.runtime import load as load_runtime
-from flagmega.targets.enflame.capability import EnflameGcu400Capability
-from flagmega.targets.enflame.gcu400.target import EnflameGcu400Target
+from flagmega.compiler.targets.enflame.capability import EnflameGcu400Capability
+from flagmega.compiler.targets.enflame.gcu400.target import EnflameGcu400Target
 
 from tests.compiler_host import compiler_for_target
 from flagmega.runtime.backends.triton.tests.test_dynamic_shape_triton_e2e import DynamicModel, VOCAB

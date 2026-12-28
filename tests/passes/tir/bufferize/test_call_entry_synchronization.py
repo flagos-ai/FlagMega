@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 from flagmega import ir as fm
-from flagmega.passes.tir.bufferize import plan_memory_synchronization
+from flagmega.compiler.passes.tir.bufferize import plan_memory_synchronization
 
 from tests.passes.tir.bufferize.synchronization.test_axis_group_inference import _chip_workspace_options
 from tests.passes.tir.bufferize.test_call_exit_synchronization import _kernel

@@ -4,7 +4,7 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.targets.cpu.aarch64.target import CpuAarch64Target
+from flagmega.compiler.targets.cpu.aarch64.target import CpuAarch64Target
 
 # 16 query heads over 8 KV heads (GQA group 2), 32 pages of 256 tokens.
 # 16 query heads over 16 KV heads (no group).

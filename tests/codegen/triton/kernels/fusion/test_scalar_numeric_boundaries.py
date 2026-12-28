@@ -6,9 +6,9 @@ from tests.compiler_host import compiler_for_target
 from dataclasses import replace
 import pytest
 from flagmega import ir as fm
-from flagmega.codegen.triton.layout.fusion import fusion_rules
-from flagmega.passes.core.rewriter import DataflowPass
-from flagmega.rules.neutral.helpers.utility import make_node
+from flagmega.compiler.codegen.triton.layout.fusion import fusion_rules
+from flagmega.compiler.passes.core.rewriter import DataflowPass
+from flagmega.compiler.rules.neutral.helpers.utility import make_node
 from tests.devices import is_nvidia_sm90
 
 
@@ -73,10 +73,10 @@ def test_device_numeric_boundaries_preserve_all_output_bits(mode, tiled, tmp_pat
     import torch
     from math import prod
     from flagmega.artifacts import write_artifact
-    from flagmega.options import CompileOptions
+    from flagmega.compiler.options import CompileOptions
     from flagmega.runtime import load
     from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Run
-    from flagmega.targets import NvidiaSm90Target
+    from flagmega.compiler.targets import NvidiaSm90Target
     if not is_nvidia_sm90():
         pytest.skip('SM90 required')
     source = graph(mode)

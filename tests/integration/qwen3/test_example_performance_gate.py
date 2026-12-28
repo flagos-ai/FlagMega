@@ -21,7 +21,7 @@ compare_latency = gate["compare_latency"]
 
 def test_generates_reproducible_bf16_checkpoint(tmp_path):
     import torch
-    from flagmega.importer import DirectoryCheckpoint
+    from flagmega.compiler.importer import DirectoryCheckpoint
 
     first = tmp_path / "first"
     second = tmp_path / "second"

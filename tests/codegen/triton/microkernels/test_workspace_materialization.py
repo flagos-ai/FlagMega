@@ -6,11 +6,11 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.implementation import (
+from flagmega.compiler.codegen.triton.implementation import (
     TritonImplementation,
     TritonImplementationModel,
 )
-from flagmega.codegen.triton.families.microkernel import (
+from flagmega.compiler.codegen.triton.families.microkernel import (
     TritonMicroKernelSelectionPolicy,
     default_triton_microkernel_registry,
 )

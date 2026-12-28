@@ -1,11 +1,11 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
-from flagmega.codegen.triton.families.selection.loader import (
+from flagmega.compiler.codegen.categories import KERNEL_FAMILY_CATEGORIES
+from flagmega.compiler.codegen.triton.families.selection.loader import (
     portable_triton_implementation_model,
 )
-from flagmega.codegen.triton.templates import (
+from flagmega.compiler.codegen.triton.templates import (
     KernelTemplateSpec,
     TritonTemplateRegistry,
 )

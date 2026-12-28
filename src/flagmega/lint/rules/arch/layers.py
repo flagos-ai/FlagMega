@@ -16,7 +16,7 @@ from flagmega.lint.core.vocab import matches_module
 LAYER_DAG = "arch/layer-dag"
 _DYNAMIC_LOADERS = {
     "flagmega", "flagmega.hosting",
-    "flagmega.hosting.compiler_host", "flagmega.dialects", "flagmega.targets",
+    "flagmega.hosting.compiler_host", "flagmega.compiler.dialects", "flagmega.compiler.targets",
 }
 
 ALLOWED_DEPENDENCIES = {
@@ -85,6 +85,8 @@ _PHASE_6_REMOVED_EDGES = {
 
 
 def _dialect_root(parts: list[str]) -> tuple[str, bool]:
+    if parts[:1] == ["compiler"]:
+        parts = parts[1:]
     depth = {"hardware": 4, "quantized": 3}.get(parts[1] if len(parts) > 1 else "", 2)
     return ".".join(parts[:depth]), parts[depth:depth + 1] == ["ops"]
 
@@ -96,6 +98,14 @@ def classify_module(module_name: str) -> tuple[str, str]:
     rel = module_name.removeprefix("flagmega.")
     parts = rel.split(".")
     top = parts[0]
+    if top == "compiler":
+        if len(parts) == 1 or parts[1] in {"driver", "__init__"}:
+            return "L6", "compiler"
+        if parts[1] == "options":
+            return "L6", "options"
+        parts = parts[1:]
+        rel = ".".join(parts)
+        top = parts[0]
     if rel in {"errors", "_version", "cli_schema"} or top == "io":
         return "L0", top
     if top in {"ir", "pattern_match", "contracts", "weight_quantization"}:
@@ -136,7 +146,7 @@ def rule_violation(source: str, target: str) -> str | None:
     if (source_domain, target_domain) in _PHASE_2_REMOVED_EDGES:
         return "phase-2-boundary"
     if (source_domain, target_domain) in _PHASE_3_4_REMOVED_EDGES or matches_module(
-        target, "flagmega.codegen.triton.abi",
+        target, "flagmega.compiler.codegen.triton.abi",
     ):
         return "phase-3-4-boundary"
     if (source_domain, target_domain) in _PHASE_5_REMOVED_EDGES:
@@ -196,8 +206,9 @@ def _plugin_edge(source: str, target: str, source_domain: str, target_layer: str
             and _dialect_root(source.split(".")[1:])[0] == _dialect_root(target.split(".")[1:])[0]):
         return None
     # FTT packing is a dialect integration using the function-pass API.
-    if (source == "flagmega.dialects.ftt.rules.promote_packing"
-            and (target == "flagmega.passes.functions" or target.startswith("flagmega.passes.functions."))):
+    if (source == "flagmega.compiler.dialects.ftt.rules.promote_packing"
+            and (target == "flagmega.compiler.passes.functions"
+                 or target.startswith("flagmega.compiler.passes.functions."))):
         return None
 
     lower_layers, domains = {
@@ -208,7 +219,7 @@ def _plugin_edge(source: str, target: str, source_domain: str, target_layer: str
         "codegen.triton": ({"L0", "L1", "L2"}, {"dialects_ops", "codegen", "codegen.triton"}),
         "codegen.cpp": ({"L0", "L1", "L2"}, {"dialects_ops", "codegen", "codegen.cpp"}),
         "targets": ({"L0", "L1", "L2", "L3"}, {"dialects", "dialects_ops", "targets"}),
-        "artifacts": ({"L0", "L1", "L2"}, {"artifacts"}),
+        "artifacts": ({"L0", "L1"}, {"abi", "artifacts"}),
     }[source_domain]
     if target_layer in lower_layers or target_domain in domains:
         return None

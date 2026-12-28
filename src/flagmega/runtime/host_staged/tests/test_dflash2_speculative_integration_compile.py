@@ -66,7 +66,7 @@ def test_verify_commit_publishes_prefix_on_dedicated_stream(monkeypatch):
 
 def test_imported_taps_come_from_zero_based_recurrent_layers(monkeypatch):
     from flagmega import ir
-    from flagmega.importer.models.qwen4_moe.importer import _dflash_tap_layers, _Qwen4MoeGraph
+    from flagmega.compiler.importer.models.qwen4_moe.importer import _dflash_tap_layers, _Qwen4MoeGraph
     from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
     from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 

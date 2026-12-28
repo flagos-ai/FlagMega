@@ -10,7 +10,7 @@ import pytest
 
 from flagmega.hosting.commands import compile as commands
 from flagmega import cli
-from flagmega.importer import DirectoryCheckpoint
+from flagmega.compiler.importer import DirectoryCheckpoint
 
 
 class _Checkpoint:

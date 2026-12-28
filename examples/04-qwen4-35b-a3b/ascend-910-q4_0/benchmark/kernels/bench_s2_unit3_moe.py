@@ -33,7 +33,7 @@ SCRIPT = Path(__file__).resolve()
 
 def build_graph(*, formed=False):
     from flagmega import ir
-    from flagmega.importer.models.qwen4_moe.decoder import hyper_inject, linear
+    from flagmega.compiler.importer.models.qwen4_moe.decoder import hyper_inject, linear
     from flagmega.ir.formats.quantized import BLOCK_BYTES
 
     class Moe(ir.Module):

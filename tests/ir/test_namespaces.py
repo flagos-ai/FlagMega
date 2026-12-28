@@ -4,16 +4,16 @@
 
 def test_public_namespaces_import():
     import flagmega
-    import flagmega.diagnostics
-    import flagmega.egraph
-    import flagmega.evaluator
-    import flagmega.importer
+    import flagmega.compiler.diagnostics
+    import flagmega.compiler.egraph
+    import flagmega.compiler.evaluator
+    import flagmega.compiler.importer
     import flagmega.ir
-    import flagmega.passes
-    import flagmega.pattern_match
-    import flagmega.rules
+    import flagmega.compiler.passes
+    import flagmega.compiler.pattern_match
+    import flagmega.compiler.rules
     import flagmega.runtime
-    import flagmega.targets
+    import flagmega.compiler.targets
 
     assert flagmega.__version__.startswith("0.1")
     assert flagmega.load is flagmega.runtime.load

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import torch
 from flagmega import ir as fm
-from flagmega.evaluator import TorchEvaluator, DictWeightResolver
+from flagmega.compiler.evaluator import TorchEvaluator, DictWeightResolver
 from flagmega.errors import IRSchemaError
 from flagmega.ir.ops.nn.embedding.token_embedding import embedding
 from tests.data.iq4 import packed_rows
@@ -106,7 +106,7 @@ def test_native_glu_rounding_witness():
 def test_native_recurrent_projections_round_before_gates_with_nonzero_state(encoding):
     from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
     from flagmega.runtime.states import create_gdn_state
-    from flagmega.evaluator import gated_delta_net_recurrent_core
+    from flagmega.compiler.evaluator import gated_delta_net_recurrent_core
     config = GatedDeltaNetStateConfig(1, 2, 4, 8, 8, 4, 256)
     left, right = create_gdn_state(config), create_gdn_state(config)
     rng = torch.Generator().manual_seed(825)

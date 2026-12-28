@@ -4,7 +4,7 @@
 
 import ast
 import pytest
-from flagmega.codegen.triton import describe_tir_package, render_tir_package
+from flagmega.compiler.codegen.triton import describe_tir_package, render_tir_package
 from tests.codegen.triton.pipelines.conftest import _AUX_PIPELINE, _PIPELINE, _compile_pipeline_module
 
 

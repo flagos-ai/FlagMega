@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from flagmega import targets
+from flagmega.compiler import targets
 from flagmega.ir import Placement
 from flagmega.optimize.gates.generalization import evaluate_generalization_gate
 

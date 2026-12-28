@@ -3,7 +3,7 @@
 
 from flagmega import ir as fm
 import pytest
-from flagmega.targets.nvidia import attach_workspace_requirements
+from flagmega.compiler.targets.nvidia import attach_workspace_requirements
 
 
 def _candidate(family: str, variant: str) -> fm.Candidate:

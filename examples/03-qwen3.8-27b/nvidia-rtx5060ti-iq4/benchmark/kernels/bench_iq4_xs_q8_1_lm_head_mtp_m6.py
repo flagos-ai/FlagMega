@@ -27,9 +27,9 @@ from bench_iq4_xs_q8_1_lm_head import (
     _fill_weights, _independent_reference, _resources, _times, _write, configured_single,
 )
 from bench_iq4_xs_q8_1_lm_head_m6 import parity, prepare, project, resource_gate
-from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import lm_head as renderer
+from flagmega.compiler.codegen.triton.renderers.quantized.iq4_xs_q8_1 import lm_head as renderer
 from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.common import dp4a_single_row, q8_prepare
-from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
 BOUNDARY = (
     "CUDA-event ms for one CUDA graph: 5x [M=1 IQ4_XS x Q8_1 LM head + greedy partials "

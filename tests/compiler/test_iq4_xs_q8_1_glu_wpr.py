@@ -12,10 +12,10 @@ import sys
 import pytest
 
 from flagmega import ir
-from flagmega.codegen.triton.kernel_call_renderers import prepare_kernel_calls
-from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.codegen.triton.kernel_call_renderers import prepare_kernel_calls
+from flagmega.compiler.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.errors import CodegenError
-from flagmega.targets.nvidia.sm120.target import NvidiaSm120Machine
+from flagmega.compiler.targets.nvidia.sm120.target import NvidiaSm120Machine
 
 K, N = 5120, 17
 

@@ -12,7 +12,7 @@ from flagmega.contracts.schedule_tuning import SCHEDULE_TUNING_SCHEMA, ScheduleT
 
 
 def test_opt_tuning_validate_all_builtin_target_tomls(capsys):
-    targets_root = Path(__file__).resolve().parents[5] / "src/flagmega/targets"
+    targets_root = Path(__file__).resolve().parents[5] / "src/flagmega/compiler/targets"
     tomls = sorted(targets_root.glob("*/*.toml"))
     assert len(tomls) == 15
     for toml_path in tomls:

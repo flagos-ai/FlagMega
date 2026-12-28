@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from flagmega.codegen.cpp.renderer import (
+from flagmega.compiler.codegen.cpp.renderer import (
     _gemv_k_streams,
     _weight_block,
     _weight_group_stride,

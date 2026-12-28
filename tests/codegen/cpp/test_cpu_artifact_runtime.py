@@ -6,11 +6,11 @@ import platform
 import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.cpp import toolchain_available
+from flagmega.compiler.codegen.cpp import toolchain_available
 from flagmega.compiler import Compiler
-from flagmega.options import CompileOptions
-from flagmega.passes.tir.bufferize import FttBufferizationPolicy
-from flagmega.targets.cpu.aarch64.target import CpuAarch64Target
+from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.passes.tir.bufferize import FttBufferizationPolicy
+from flagmega.compiler.targets.cpu.aarch64.target import CpuAarch64Target
 from tests.compiler_host import compiler_for_target
 
 torch = pytest.importorskip("torch")

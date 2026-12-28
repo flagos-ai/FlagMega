@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega import pattern_match as pm
+from flagmega.compiler import pattern_match as pm
 from flagmega.ir.ops.math.matmul import MatMul
 
 

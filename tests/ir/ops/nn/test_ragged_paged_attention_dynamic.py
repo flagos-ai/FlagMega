@@ -1,7 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.importer.blocks.attention import apply_rotary
+from flagmega.compiler.importer.blocks.attention import apply_rotary
 from flagmega import ir
 from flagmega.ir.schemas.states.paged_attention import (
     PagedAttentionStateConfig,
@@ -153,7 +153,7 @@ def attention_independent(module, arguments, evaluator):
 def test_mixed_attention_evaluator(tmp_path):
     import torch
 
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 
     module = RaggedAttention(dialect="high_level", stage="imported", entry="main").build()
     checkpoint = ir.emit_module(module, tmp_path / "imported.py")

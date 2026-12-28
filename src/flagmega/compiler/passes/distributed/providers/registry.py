@@ -1,0 +1,46 @@
+# Copyright 2025- FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Compatibility exports for the split implementation."""
+
+from flagmega.compiler.passes.distributed.providers.attention import (
+    EmbeddingCandidateProvider as EmbeddingCandidateProvider,
+)
+from flagmega.compiler.passes.distributed.providers.core import _axis_divides as _axis_divides
+from flagmega.compiler.passes.distributed.providers.core import _can_split as _can_split
+from flagmega.compiler.passes.distributed.providers.core import _candidate_id as _candidate_id
+from flagmega.compiler.passes.distributed.providers.core import _cost_candidate as _cost_candidate
+from flagmega.compiler.passes.distributed.providers.core import _ir_type_bytes as _ir_type_bytes
+from flagmega.compiler.passes.distributed.providers.core import _matmul_work as _matmul_work
+from flagmega.compiler.passes.distributed.providers.core import _mesh_axis_combinations as _mesh_axis_combinations
+from flagmega.compiler.passes.distributed.providers.core import _replicated as _replicated
+from flagmega.compiler.passes.distributed.providers.core import _shard_count as _shard_count
+from flagmega.compiler.passes.distributed.providers.core import _tensor_bytes as _tensor_bytes
+from flagmega.compiler.passes.distributed.providers.elementwise import (
+    BinaryCandidateProvider as BinaryCandidateProvider,
+)
+from flagmega.compiler.passes.distributed.providers.elementwise import (
+    BroadcastCandidateProvider as BroadcastCandidateProvider,
+)
+from flagmega.compiler.passes.distributed.providers.matmul import MatMulCandidateProvider as MatMulCandidateProvider
+from flagmega.compiler.passes.distributed.providers.matmul import (
+    _is_scale_group_aligned_reduction as _is_scale_group_aligned_reduction,
+)
+from flagmega.compiler.passes.distributed.providers.recurrent import (
+    GdnConvolutionCandidateProvider as GdnConvolutionCandidateProvider,
+)
+from flagmega.compiler.passes.distributed.providers.recurrent import (
+    GdnRecurrentCandidateProvider as GdnRecurrentCandidateProvider,
+)
+from flagmega.compiler.passes.distributed.providers.recurrent import (
+    _gdn_direct_partial_candidates as _gdn_direct_partial_candidates,
+)
+from flagmega.compiler.passes.distributed.providers.recurrent import _gdn_ragged_split_types as _gdn_ragged_split_types
+
+__all__ = [
+    "BinaryCandidateProvider",
+    "BroadcastCandidateProvider",
+    "EmbeddingCandidateProvider",
+    "GdnConvolutionCandidateProvider",
+    "GdnRecurrentCandidateProvider",
+    "MatMulCandidateProvider",
+]

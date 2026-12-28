@@ -11,9 +11,9 @@ import pytest
 from flagmega.ir import DType, F, Module, QuantizedTensorType, tensor_type, verify_module
 from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout, TieredWeightBankLayout
 from flagmega.ir.core.node import PURE
-from flagmega.options import CompileOptions
-from flagmega.passes.core.plan_offload import OffloadOptions, plan_offload
-from flagmega.targets import get_target
+from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.passes.core.plan_offload import OffloadOptions, plan_offload
+from flagmega.compiler.targets import get_target
 
 
 def _build_moe_module(*, num_layers: int = 2, num_experts: int = 8, top_k: int = 2,
@@ -190,7 +190,7 @@ def test_compile_options_validates_offload_fields():
 def test_end_to_end_offloaded_moe_compile_and_triton_codegen(quantized, tmp_path):
     import ast
 
-    from flagmega.codegen.triton import renderer as tr
+    from flagmega.compiler.codegen.triton import renderer as tr
     from flagmega.compiler import Compiler
 
     mod = _build_moe_module(quantized=quantized)
@@ -218,7 +218,7 @@ def test_end_to_end_offloaded_moe_compile_and_triton_codegen(quantized, tmp_path
 
 
 def test_plan_offload_idempotent_across_bucket_reentry():
-    from flagmega.targets import get_target
+    from flagmega.compiler.targets import get_target
 
     mod = _build_moe_module(quantized=True)
     target = get_target("nvidia-sm120")

@@ -118,3 +118,42 @@ def test_default_registries_have_builtin_registrations():
     assert DEFAULT_ARTIFACT_FORMATS.get("flagmega.serve-artifact/v1") is not None
     assert set(DEFAULT_SERVE_BACKENDS.backends) >= {"triton", "cpp"}
     assert any(plugin.name == "dflash2" for plugin in DEFAULT_SERVE_ASSETS.all_plugins())
+
+
+def test_constant_materializer_protocol_injection(monkeypatch):
+    from flagmega.artifacts.readonly import materialize
+    from flagmega.contracts import evaluator as evaluator_contracts
+
+    calls: list[tuple[str, tuple]] = []
+
+    class FakeMaterializer:
+        def iter_numpy_constant_assets(self, *args, **kwargs):
+            calls.append(("iter", args))
+            return [("w", b"1")]
+
+        def materialize_numpy_recipe(self, *args, **kwargs):
+            calls.append(("recipe", args))
+            return {"out": b"2"}
+
+        def create_numpy_storage_reader(self):
+            calls.append(("reader", ()))
+            return "fake-reader"
+
+        def replay_parameter_bank_field(self, checkpoint, buffer, module):
+            calls.append(("replay", (checkpoint, buffer, module)))
+            return "fake-tensor"
+
+        def quantize_int8_blocks(self, values, scale_dtype, scheme):
+            calls.append(("quantize", (values, scale_dtype, scheme)))
+            return ("codes", "scales")
+
+    monkeypatch.setattr(evaluator_contracts, "_constant_materializer_loader", FakeMaterializer)
+    assert materialize.iter_numpy_materialized_constant_assets("m", "c") == [("w", b"1")]
+    assert materialize.materialize_numpy_recipe("r", "c") == {"out": b"2"}
+    assert materialize.create_numpy_storage_reader() == "fake-reader"
+    assert materialize._replay_bank_field("c", "b", "m") == "fake-tensor"
+    assert evaluator_contracts.load_constant_materializer().quantize_int8_blocks("v", "f16", "ggml_q8_0") == (
+        "codes",
+        "scales",
+    )
+    assert [name for name, _ in calls] == ["iter", "recipe", "reader", "replay", "quantize"]

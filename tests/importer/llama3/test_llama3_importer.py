@@ -7,9 +7,9 @@ from __future__ import annotations
 import pytest
 import torch
 
-from flagmega.importer import importer_registry
-from flagmega.importer.core.checkpoint import MemoryCheckpoint, TensorInfo
-from flagmega.importer.models.llama3.importer import (
+from flagmega.compiler.importer import importer_registry
+from flagmega.compiler.importer.core.checkpoint import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.importer.models.llama3.importer import (
     Llama3LayerConfig,
     Llama3LayerImporter,
     Llama3ModelImporter,

@@ -3,7 +3,7 @@
 
 import pytest
 
-from flagmega.codegen.triton.tir_package import (
+from flagmega.compiler.codegen.triton.tir_package import (
     _attach_grid_barrier_axis_groups,
     _mesh_context,
     render_tir_package,

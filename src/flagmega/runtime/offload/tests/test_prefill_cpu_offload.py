@@ -122,7 +122,7 @@ def test_sparse_copy_ahead_reuses_matching_bank_slots():
 def test_q8_triton_kernel_in_cpu_interpreter():
     from triton.runtime.interpreter import InterpretedFunction
 
-    from flagmega.codegen.triton.kernels._shared.jit.nvidia.sm120.q8_dequant import _unpack_q8_rows
+    from flagmega.compiler.codegen.triton.kernels._shared.jit.nvidia.sm120.q8_dequant import _unpack_q8_rows
 
     rng = np.random.default_rng(901)
     packed = rng.integers(0, 256, (3, 136), dtype=np.uint8)

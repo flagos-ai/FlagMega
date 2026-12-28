@@ -6,7 +6,7 @@ import pytest
 from copy import deepcopy
 import math
 
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.codegen.triton import render_triton_package
 from flagmega.errors import ArtifactError
 from flagmega.runtime.backends.triton.kernel_programs import verified_kernel_programs
 from tests.codegen.triton.test_function_programs import compile_repeated_stages
@@ -106,8 +106,8 @@ def test_shared_descriptor_entry_preserves_each_call_resource(tmp_path):
 
 
 def test_entry_identity_preserves_the_position_of_device_fences():
-    from flagmega.codegen.triton.programs.function_programs import project_function_programs
-    from flagmega.codegen.triton.tir_package import describe_tir_package
+    from flagmega.compiler.codegen.triton.programs.function_programs import project_function_programs
+    from flagmega.compiler.codegen.triton.tir_package import describe_tir_package
 
     module = compile_repeated_stages(packed=True)
     descriptor = describe_tir_package(module)

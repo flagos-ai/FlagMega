@@ -5,7 +5,7 @@
 import pytest
 from flagmega import ir as fm
 from flagmega.errors import CodegenError, IRVerificationError
-from flagmega.passes.tir.bufferize import plan_buffers
+from flagmega.compiler.passes.tir.bufferize import plan_buffers
 
 
 def bank_read(index):

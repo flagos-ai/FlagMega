@@ -12,12 +12,12 @@ import pytest
 from flagmega import cli
 from flagmega.artifacts import load_artifact
 from flagmega.errors import ImporterError
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.importer.core.checkpoint import GGUFCheckpoint
-from flagmega.importer.core.model import import_model
-from flagmega.importer.models.qwen4_moe.config import Qwen4MoeConfig
-from flagmega.importer.models.qwen4_moe.importer import Qwen4MoeImporter
-from flagmega.importer.models.qwen4_moe.ple_staging import PleHostTable
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.importer.core.checkpoint import GGUFCheckpoint
+from flagmega.compiler.importer.core.model import import_model
+from flagmega.compiler.importer.models.qwen4_moe.config import Qwen4MoeConfig
+from flagmega.compiler.importer.models.qwen4_moe.importer import Qwen4MoeImporter
+from flagmega.compiler.importer.models.qwen4_moe.ple_staging import PleHostTable
 from flagmega.ir import DType, load_module
 from flagmega.ir.formats.quantized import decode_native_rows
 from flagmega.runtime.states import create_gdn_state

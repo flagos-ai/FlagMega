@@ -5,10 +5,10 @@
 import pytest
 from dataclasses import replace
 from flagmega import ir as fm
-from flagmega.codegen.triton import describe_tir_package
+from flagmega.compiler.codegen.triton import describe_tir_package
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
 from flagmega.compiler import Compiler
-from flagmega.options import CompileOptions
+from flagmega.compiler.options import CompileOptions
 from flagmega.errors import IRVerificationError
 
 

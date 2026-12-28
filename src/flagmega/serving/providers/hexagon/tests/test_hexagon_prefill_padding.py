@@ -105,7 +105,7 @@ def test_measured_costs_keep_the_exact_plan_when_it_is_cheaper():
 
 
 def test_valid_rows_claimed_only_when_every_kernel_honors_it():
-    from flagmega.codegen.cpp.platforms.hexagon.launch import launch_flags
+    from flagmega.compiler.codegen.cpp.platforms.hexagon.launch import launch_flags
     kernels = [{"family": "norm_apply", "variant": "local"}, {"family": "qkv_rope_with_cache", "variant": "decode"},
                {"family": "gdn_convolution", "variant": "persistent"}, {"family": "gdn_recurrent", "variant": "persistent"},
                {"family": "paged_attention_partial", "variant": "decode_t16"}]

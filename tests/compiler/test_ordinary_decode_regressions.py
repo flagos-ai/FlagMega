@@ -13,7 +13,7 @@ import pytest
 from flagmega import cli as flagmega_cli
 from flagmega import ir
 from flagmega.compiler import Compiler
-from flagmega.targets import NvidiaSm89Target, NvidiaSm90Target, NvidiaSm120Target
+from flagmega.compiler.targets import NvidiaSm89Target, NvidiaSm90Target, NvidiaSm120Target
 
 
 def _cli(*args):

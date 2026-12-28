@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any
 
 from flagmega.abi.package.launch_attestation import DIGEST_FIELD, SECTION_NAME, launch_identity
 from flagmega.artifacts.core.manifest import (
@@ -37,14 +37,11 @@ from flagmega.errors import ArtifactError, IRSchemaError
 from flagmega.ir import IRModule, KernelDefinition, companion_suffix, emit_module, load_module, verify_module
 from flagmega.ir.core.model import _to_data
 
-if TYPE_CHECKING:
-    from flagmega.diagnostics import Dumper
-
 
 def refresh_artifact_codegen(
     path: str | Path,
     *,
-    dumper: Dumper | None = None,
+    dumper: Any = None,
     backend: CodegenBackend | None = None,
     kernel_rewrite: Callable[[IRModule], Sequence[KernelDefinition]] | None = None,
     target: str | None = None,

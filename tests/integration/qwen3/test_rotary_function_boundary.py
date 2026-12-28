@@ -5,10 +5,10 @@
 import pytest
 import torch
 
-from flagmega.evaluator import TorchEvaluator, CheckpointWeightResolver, create_paged_attention_state
-from flagmega.importer import Qwen3ModelImporter
+from flagmega.compiler.evaluator import TorchEvaluator, CheckpointWeightResolver, create_paged_attention_state
+from flagmega.compiler.importer import Qwen3ModelImporter
 from flagmega.ir.ops.nn.attention.rotary_embedding import RotaryEmbedding
-from flagmega.passes.functions.analysis.graph import function_nodes
+from flagmega.compiler.passes.functions.analysis.graph import function_nodes
 from tests.integration.qwen3.helpers import full_checkpoint
 
 

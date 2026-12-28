@@ -1,12 +1,12 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.codegen.triton.kernel_call_renderers import _FAMILY_ENCODERS
-from flagmega.codegen.triton.templates import (
+from flagmega.compiler.codegen.triton.kernel_call_renderers import _FAMILY_ENCODERS
+from flagmega.compiler.codegen.triton.templates import (
     KernelTemplateSpec,
     TritonTemplateRegistry,
 )
-from flagmega.codegen.triton.families.selection.loader import (
+from flagmega.compiler.codegen.triton.families.selection.loader import (
     portable_triton_implementation_model, )
 
 
@@ -23,8 +23,8 @@ def test_every_catalog_implementation_has_a_renderer_and_resolvable_template():
 
 
 def test_nvidia_models_keep_portable_gdn_registrations_and_drop_standalone_phases():
-    from flagmega.targets.nvidia.machine import NvidiaSm89Machine, NvidiaSm90Machine
-    from flagmega.targets.nvidia.sm120.target import NvidiaSm120Machine
+    from flagmega.compiler.targets.nvidia.machine import NvidiaSm89Machine, NvidiaSm90Machine
+    from flagmega.compiler.targets.nvidia.sm120.target import NvidiaSm120Machine
 
     portable = portable_triton_implementation_model()
     gdn = {item.id for item in portable.implementations if item.family in {"gdn_convolution", "gated_delta_net"}}

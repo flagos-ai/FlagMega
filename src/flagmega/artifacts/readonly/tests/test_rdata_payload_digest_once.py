@@ -21,7 +21,7 @@ from flagmega.artifacts.readonly import digests as rdata_digests
 from flagmega.artifacts.readonly import reader as rdata_reader
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError
-from flagmega.options import CompileOptions
+from flagmega.compiler.options import CompileOptions
 from flagmega.runtime import load as load_runtime
 
 from tests.passes.functions.constant_parameters.helpers import module as weight_module

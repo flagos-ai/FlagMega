@@ -157,7 +157,12 @@ def numerical_contract(root=None) -> dict[str, object]:
         return current_materialization_contract().to_data()
 
     root = Path(root)
-    declarations = tuple((root / "evaluator").rglob("materialization_contract.py"))
+    declarations = tuple(
+        path
+        for base in (root / "compiler" / "evaluator", root / "evaluator")
+        if base.is_dir()
+        for path in base.rglob("materialization_contract.py")
+    )
     require(len(declarations) == 1, "historical numerical definitions differ")
     (declaration,) = declarations
     fields = {

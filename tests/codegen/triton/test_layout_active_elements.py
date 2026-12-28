@@ -8,9 +8,9 @@ from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
 
-from flagmega.codegen.triton.families.bindings.tensor import broadcast as _broadcast_mod
-from flagmega.codegen.triton.families.bindings.tensor.broadcast import broadcast_to_call
-from flagmega.codegen.triton.families.bindings.tensor.concat import concat_call
+from flagmega.compiler.codegen.triton.families.bindings.tensor import broadcast as _broadcast_mod
+from flagmega.compiler.codegen.triton.families.bindings.tensor.broadcast import broadcast_to_call
+from flagmega.compiler.codegen.triton.families.bindings.tensor.concat import concat_call
 from flagmega.ir import Dimension, DType, TensorType
 
 TEMPLATE_ROOT = Path(_broadcast_mod.__file__).resolve().parents[3]

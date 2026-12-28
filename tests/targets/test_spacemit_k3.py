@@ -15,7 +15,7 @@ from flagmega.io.checkpoint_storage import DictStorage, RawTensorMeta
 from flagmega.optimize import workers as jobs
 from flagmega.optimize.telemetry import profile
 from flagmega.optimize.model import task
-from flagmega.targets import SpacemitK3Target, get_target
+from flagmega.compiler.targets import SpacemitK3Target, get_target
 from flagmega.optimize.core.tests.helpers import task_document
 
 
@@ -227,7 +227,7 @@ def test_gguf_host_rows_read_only_requested_ranges(tmp_path, monkeypatch):
 
 
 def test_k3_machine_page_aligns_rdata_entries():
-    from flagmega.targets.spacemit.k3.machine import SpacemitK3Machine
+    from flagmega.compiler.targets.spacemit.k3.machine import SpacemitK3Machine
 
     options = SpacemitK3Machine().bufferization_options()
     spaces = {space.name: space for space in options.memory_spaces}

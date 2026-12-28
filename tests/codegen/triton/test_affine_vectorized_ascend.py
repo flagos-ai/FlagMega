@@ -8,17 +8,17 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega import ir
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.codegen.triton import render_triton_package
 from flagmega.abi.package.call_abi import describe_local_buffer_abi
 from flagmega.abi.package.distributed_abi import distributed_buffer_abi
-from flagmega.codegen.triton.kernel_call_renderers import _scalar_last_axis_domain, _scalar_local_domain
-from flagmega.codegen.triton.layout.physical_access import (
+from flagmega.compiler.codegen.triton.kernel_call_renderers import _scalar_last_axis_domain, _scalar_local_domain
+from flagmega.compiler.codegen.triton.layout.physical_access import (
     emit_global_scalar_offset,
     emit_local_scalar_offset,
     simplify_active_predicate,
     simplify_affine_index,
 )
-from flagmega.codegen.triton.tir_package import describe_tir_package
+from flagmega.compiler.codegen.triton.tir_package import describe_tir_package
 from flagmega.compiler import CompileOptions, Compiler
 
 

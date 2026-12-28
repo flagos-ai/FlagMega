@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from flagmega import ir as fm
 from flagmega.cli import main
-from flagmega.passes import freeze_constant_islands
+from flagmega.compiler.passes import freeze_constant_islands
 
 
 def _frozen_module(op: str):

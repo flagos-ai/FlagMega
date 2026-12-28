@@ -17,10 +17,10 @@ from flagmega.artifacts.readonly import relocate as rdata_relocate
 from flagmega.artifacts.readonly import segments as rdata_segments
 from flagmega.errors import ArtifactError
 from flagmega import ir as fm
-from flagmega.importer import MemoryCheckpoint, TensorInfo
-from flagmega.passes.core.constants import freeze_constant_islands
-from flagmega.passes.tir.bufferize.planner import BufferizationOptions
-from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 from .test_segment_content_digests import _cached_fixture
 

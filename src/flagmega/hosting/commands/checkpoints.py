@@ -9,9 +9,9 @@ from typing import Any
 
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
 from flagmega.abi.programs.schedule import describe_function_schedule
+from flagmega.compiler.selection import emit_plan, override_plan
 from flagmega.hosting.commands.response import _ok
 from flagmega.ir import IRModule, load_module
-from flagmega.selection import emit_plan, override_plan
 
 
 def _summary(module: IRModule) -> dict[str, object]:

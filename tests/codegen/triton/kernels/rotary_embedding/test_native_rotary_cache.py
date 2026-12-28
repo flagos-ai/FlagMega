@@ -12,8 +12,8 @@ import torch
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.importer import MemoryCheckpoint
-from flagmega.evaluator import PagedAttentionStateConfig, create_paged_attention_state
+from flagmega.compiler.importer import MemoryCheckpoint
+from flagmega.compiler.evaluator import PagedAttentionStateConfig, create_paged_attention_state
 from flagmega.runtime import load
 
 

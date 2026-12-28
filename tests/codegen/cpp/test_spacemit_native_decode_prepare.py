@@ -12,7 +12,7 @@ def test_k3_decode_prepare_parity(tmp_path, monkeypatch, k3_native_flags):
     import shutil
     import subprocess
 
-    from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
 
     compiler = shutil.which("c++")
     if compiler is None:
@@ -261,7 +261,7 @@ def test_k3_q8_f32_a100_quant_matches_prequantized_projection(tmp_path, monkeypa
     import shutil
     import subprocess
 
-    from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
 
     compiler = shutil.which("c++")
     if compiler is None:

@@ -5,14 +5,14 @@ import torch
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.evaluator import (
+from flagmega.compiler.evaluator import (
     DictWeightResolver,
     TorchEvaluator,
     iter_numpy_materialized_constant_assets,
     materialize_constant_assets,
 )
-from flagmega.importer import MemoryCheckpoint, TensorInfo
-from flagmega.passes import freeze_constant_islands
+from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.passes import freeze_constant_islands
 
 
 def _packed_constant_output():

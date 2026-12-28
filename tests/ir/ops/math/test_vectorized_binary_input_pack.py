@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.ops.math.vectorized_binary import VectorizedBinary
 from flagmega.ir.types.tensor_geometry import pack_physical
 from tests.ir.ops.primitive_helpers import primitive_module

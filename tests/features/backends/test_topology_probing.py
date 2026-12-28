@@ -15,8 +15,7 @@ from flagmega.ir import Placement
     ("NvidiaSm120Target", "RTX_5090_170SM", Placement((1,), "x", "b"), 170),
 ])
 def test_target_uses_profile_for_cost_and_placement(target_name, profile_name, expected_placement, sm_count):
-    from flagmega import targets
-
+    from flagmega.compiler import targets
     profile = getattr(targets, profile_name)
     target = getattr(targets, target_name)(topology=profile.profile_id)
     assert target.machine.topology == profile
@@ -35,8 +34,7 @@ def test_target_uses_profile_for_cost_and_placement(target_name, profile_name, e
     ("NvidiaSm89Target", Placement((8, 16), "yx", "bb"), Placement((4, 16), "yx", "bb")),
 ])
 def test_topology_preserves_explicit_placement_equal_to_default(target_name, default_placement, h20_placement):
-    from flagmega import targets
-
+    from flagmega.compiler import targets
     target_cls = getattr(targets, target_name)
     target = target_cls()
     placement = default_placement
@@ -58,7 +56,7 @@ def test_topology_preserves_explicit_placement_equal_to_default(target_name, def
 
 
 def test_topology_round_trip_and_placement_bound():
-    from flagmega.targets import DeviceTopologyProfile, H800_SXM_132SM, default_cooperative_placement
+    from flagmega.compiler.targets import DeviceTopologyProfile, H800_SXM_132SM, default_cooperative_placement
 
     assert DeviceTopologyProfile.from_data(H800_SXM_132SM.to_data()) == H800_SXM_132SM
     with pytest.raises(IRSchemaError):
@@ -72,7 +70,7 @@ def test_topology_round_trip_and_placement_bound():
 
 
 def test_shared_memory_ring_shrinks_on_sm120():
-    from flagmega.targets import NvidiaSm120Target
+    from flagmega.compiler.targets import NvidiaSm120Target
 
     machine = NvidiaSm120Target().machine
     matches = [
@@ -95,8 +93,7 @@ def test_shared_memory_ring_shrinks_on_sm120():
     ("Ascend910Target", "nvidia-h800-sxm"),
 ])
 def test_topology_rejects_cross_platform_presets(target_name, preset):
-    from flagmega import targets
-
+    from flagmega.compiler import targets
     target = getattr(targets, target_name)
     with pytest.raises(IRSchemaError, match="does not match"):
         target(topology=preset)

@@ -5,7 +5,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.targets import NvidiaSm90Target, Sm90Capability
+from flagmega.compiler.targets import NvidiaSm90Target, Sm90Capability
 
 
 from tests.targets.nvidia.test_implementation_model import _dense_module

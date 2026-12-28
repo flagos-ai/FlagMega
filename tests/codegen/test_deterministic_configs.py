@@ -7,20 +7,20 @@ import pytest
 
 from flagmega import ir
 from flagmega.contracts.target import ModuleProfile
-from flagmega.codegen.cpp import renderer
-from flagmega.codegen.cpp.package import cpp_runtime_metadata
+from flagmega.compiler.codegen.cpp import renderer
+from flagmega.compiler.codegen.cpp.package import cpp_runtime_metadata
 from flagmega.abi.native.program_abi import identity
-from flagmega.codegen.cpp.program_profile import MODE as CPP_PROGRAM_PROFILE
+from flagmega.compiler.codegen.cpp.program_profile import MODE as CPP_PROGRAM_PROFILE
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
-from flagmega.options import CompileOptions
+from flagmega.compiler.options import CompileOptions
 from flagmega.runtime.backends.cpp.cpp_programs import verified_cpp_programs
-from flagmega.targets.iluvatar.bi_v150.target import IluvatarBiV150Target
+from flagmega.compiler.targets.iluvatar.bi_v150.target import IluvatarBiV150Target
 from tests.compiler.test_structured_execution_programs import mixed_calls_module
 
 
 def test_cpp_config_and_package_read_environment_per_call(monkeypatch):
-    from flagmega.codegen.cpp import CppCodegenConfig
+    from flagmega.compiler.codegen.cpp import CppCodegenConfig
 
     knobs = {
         "BLOCK_THREADS": "128", "TILED_DEPTH": "4", "SME": "0", "SME_SLOTS": "6",
@@ -94,7 +94,7 @@ def test_serial_cpp_verifies_with_recorded_config(monkeypatch, tmp_path, profile
 
 @pytest.mark.parametrize("target_cls", [IluvatarBiV150Target])
 def test_iluvatar_config_is_per_compile_and_explicit_config_wins(monkeypatch, target_cls):
-    from flagmega.targets import IluvatarTargetConfig
+    from flagmega.compiler.targets import IluvatarTargetConfig
 
     options = CompileOptions(target="iluvatar-bi-v150", codegen_backend="triton")
     compiler = Compiler(options)

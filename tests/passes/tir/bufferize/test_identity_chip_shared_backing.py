@@ -7,9 +7,9 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.abi.package.call_abi import describe_local_buffer_abi
-from flagmega.codegen.triton.layout.cooperative_access import require_chip_shared
+from flagmega.compiler.codegen.triton.layout.cooperative_access import require_chip_shared
 from flagmega.abi.package.distributed_abi import distributed_buffer_abi
-from flagmega.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.passes.tir.bufferize import BufferizationOptions
 
 
 @pytest.mark.parametrize('dtype', ['float8_e4m3fn', 'bfloat16', 'float32'])

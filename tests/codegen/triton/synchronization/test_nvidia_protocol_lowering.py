@@ -29,7 +29,7 @@ def test_cooperative_grid_protocol_matches_lowered_cta_barriers(monkeypatch, tmp
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
     from flagmega import ir as fm
-    from flagmega.targets.nvidia.machine import NvidiaSm90Machine
+    from flagmega.compiler.targets.nvidia.machine import NvidiaSm90Machine
 
     if not hasattr(ir.builder, "create_distributed_barrier"):
         pytest.skip("TLE distributed-barrier compiler support is unavailable")

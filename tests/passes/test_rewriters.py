@@ -4,8 +4,8 @@
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.passes import DataflowPass, EGraphRulesPass, PassManager
-from flagmega.rules import RewriteRule
+from flagmega.compiler.passes import DataflowPass, EGraphRulesPass, PassManager
+from flagmega.compiler.rules import RewriteRule
 
 
 def _add_module():

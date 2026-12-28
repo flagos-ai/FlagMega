@@ -5,12 +5,12 @@ import torch
 
 from flagmega import ir as fm
 from tests.compiler_host import vectorized_graph
-from flagmega.passes import AutoVectorizePass
+from flagmega.compiler.passes import AutoVectorizePass
 from flagmega.compiler import Compiler
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.selection import apply_plan, override_plan
-from flagmega.passes.vectorize.rules.policy import FttVectorizationPolicy
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.selection import apply_plan, override_plan
+from flagmega.compiler.passes.vectorize.rules.policy import FttVectorizationPolicy
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def _add_module(shape):

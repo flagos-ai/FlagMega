@@ -8,7 +8,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.targets import (
+from flagmega.compiler.targets import (
     FttTargetOptions,
     NvidiaSm90Target,
     PyFttTargetOptions,

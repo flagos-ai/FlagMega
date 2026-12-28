@@ -1,7 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.passes.vectorize.packing import FttPackingPolicy
+from flagmega.compiler.passes.vectorize.packing import FttPackingPolicy
 
 
 def test_packing_policy_identity_is_machine_independent():

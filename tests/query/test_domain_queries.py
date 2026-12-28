@@ -205,7 +205,7 @@ def test_primary_extension_implementations_and_registrations(graph):
 
 def test_placement_and_recipes():
     placement = query_where("microkernel", "nvidia/sm120", "quantized")
-    assert placement["directory"] == "src/flagmega/codegen/triton/families/microkernel/quantized/platforms/nvidia/sm120"
+    assert placement["directory"] == "src/flagmega/compiler/codegen/triton/families/microkernel/quantized/platforms/nvidia/sm120"
     assert placement["layer"] == "L4" and placement["allowed_import_layers"] == ["L0", "L1", "L2", "L4"]
     assert query_where("renderer", category="quantized", dtype="iq4_xs_q8_1")["directory"].endswith(
         "/families/bindings/quantized/iq4_xs_q8_1"
@@ -266,5 +266,5 @@ def test_where_quantized_and_runtime_placement():
     assert query_where("cuda-asset")["directory"].endswith("/cuda/nvidia/<arch>")
     for role in ("hal", "runtime-kernel"):
         domains = query_where(role)["allowed_import_domains"]
-        assert "artifacts.manifest" in domains
+        assert "artifacts.core" in domains
         assert {"artifacts", "codegen", "targets"}.isdisjoint(domains)

@@ -8,12 +8,12 @@ import os
 
 import triton
 
-from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection import mma_warps
-from flagmega.codegen.triton.microkernels.matmul.platforms.nvidia.sm120.contiguous import contiguous_matmul_sm120
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_amax_partials import nvfp4_amax_partials
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_dot_scaled_matmul import nvfp4_dot_scaled_matmul
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_quantize_activation import nvfp4_quantize_activation
-from flagmega.dialects.quantized.nvfp4.ops.ops import AMAX_TILE, decode_operands, quantize_activation
+from flagmega.compiler.codegen.triton.families.platforms.nvidia.sm120.projection import mma_warps
+from flagmega.compiler.codegen.triton.microkernels.matmul.platforms.nvidia.sm120.contiguous import contiguous_matmul_sm120
+from flagmega.compiler.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_amax_partials import nvfp4_amax_partials
+from flagmega.compiler.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_dot_scaled_matmul import nvfp4_dot_scaled_matmul
+from flagmega.compiler.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_quantize_activation import nvfp4_quantize_activation
+from flagmega.compiler.dialects.quantized.nvfp4.ops.ops import AMAX_TILE, decode_operands, quantize_activation
 
 GEMM_MMA = "mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue4m3"
 DENSE_MMA = "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32"

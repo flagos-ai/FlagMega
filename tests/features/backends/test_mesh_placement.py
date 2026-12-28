@@ -6,10 +6,10 @@ import pytest
 from flagmega import ir as fm
 from tests.compiler_host import layout_before_distribution
 from flagmega.compiler import Compiler
-from flagmega.importer import import_qwen3_model
-from flagmega.options import CompileOptions, parse_placement
-from flagmega.targets.amd.gfx1100.target import AmdGfx1100Target
-from flagmega.targets.amd.gfx1201.target import AmdGfx1201Target
+from flagmega.compiler.importer import import_qwen3_model
+from flagmega.compiler.options import CompileOptions, parse_placement
+from flagmega.compiler.targets.amd.gfx1100.target import AmdGfx1100Target
+from flagmega.compiler.targets.amd.gfx1201.target import AmdGfx1201Target
 
 RDNA_TARGETS = [AmdGfx1100Target, AmdGfx1201Target]
 

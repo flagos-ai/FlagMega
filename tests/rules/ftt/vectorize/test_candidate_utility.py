@@ -4,7 +4,7 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.passes.vectorize.rules.utility import generate_axis_candidates, padding_for
+from flagmega.compiler.passes.vectorize.rules.utility import generate_axis_candidates, padding_for
 
 
 def test_padding_uses_lane_product_for_repeated_axes():

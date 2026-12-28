@@ -38,7 +38,7 @@ def _model(**changes):
 
 @pytest.mark.parametrize("path", MODELS, ids=lambda p: p.stem)
 def test_shipped_model_files_parse(build_model, path):
-    from flagmega.importer.numerics.dense_decode import PROFILES
+    from flagmega.compiler.importer.numerics.dense_decode import PROFILES
 
     spec = build_model.ModelSpec.load(path)
     assert spec.max_chunk_mib < 1024
@@ -66,7 +66,7 @@ def test_roles(build_model):
 def projection_parts(monkeypatch):
     """Supply two packed GGUF projections to the real Hexagon build and export pipeline."""
     from flagmega import ir
-    from flagmega.importer.blocks.ffn import linear_projection
+    from flagmega.compiler.importer.blocks.ffn import linear_projection
     from flagmega.ir.ops.core import construction_scope
     from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 
@@ -97,7 +97,7 @@ def projection_parts(monkeypatch):
 @pytest.mark.parametrize("target", ["hexagon-v73", "hexagon-v81"])
 def test_quantized_parts_render_and_split_their_weights(build_model, qwen4_gguf, tmp_path, target, projection_parts):  # noqa: F811
     from flagmega.hosting.hexagon_provider import GgufFile
-    from flagmega.importer import InPlaceGGUFCheckpoint
+    from flagmega.compiler.importer import InPlaceGGUFCheckpoint
 
     spec = build_model.ModelSpec.parse(_model())
     checkpoint = InPlaceGGUFCheckpoint(qwen4_gguf)
@@ -122,7 +122,7 @@ def test_build_keeps_one_part_of_weights_on_disk(build_model, qwen4_gguf, tmp_pa
     """The manifests do not depend on when the weight images are deleted, and a finished part is not built again."""
     import shutil
 
-    import flagmega.codegen.cpp.build as cpp_build
+    import flagmega.compiler.codegen.cpp.build as cpp_build
 
     images = []
     render = build_model.render
@@ -262,7 +262,7 @@ def test_build_keeps_one_part_of_weights_on_disk(build_model, qwen4_gguf, tmp_pa
 
 @pytest.mark.full_model
 def test_build_repairs_cached_provider_files(qwen4_gguf, tmp_path, monkeypatch, projection_parts):  # noqa: F811
-    import flagmega.codegen.cpp.build as cpp_build
+    import flagmega.compiler.codegen.cpp.build as cpp_build
 
     monkeypatch.setattr(cpp_build, "build_hexagon_program_library",
                         lambda sources, library, target: library.write_bytes(b"fixture library"))
@@ -290,7 +290,7 @@ def test_build_repairs_cached_provider_files(qwen4_gguf, tmp_path, monkeypatch, 
 @pytest.mark.full_model
 def test_cli_artifact_build_hexagon_entry_point(qwen4_gguf, tmp_path, monkeypatch, capsys, projection_parts):
     """Public CLI `flagmega artifact build-hexagon` drives flagmega.hosting.hexagon_build.build."""
-    import flagmega.codegen.cpp.build as cpp_build
+    import flagmega.compiler.codegen.cpp.build as cpp_build
     from flagmega.cli import main as cli_main
 
     monkeypatch.setattr(

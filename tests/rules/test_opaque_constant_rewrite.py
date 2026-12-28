@@ -5,11 +5,12 @@ from dataclasses import replace
 
 import pytest
 
-from flagmega import ir as fm, pattern_match as pm
+from flagmega import ir as fm
+from flagmega.compiler import pattern_match as pm
 from flagmega.errors import IRVerificationError, StageError
-from flagmega.passes.core.constants import FreezeConstantIslandsPass
-from flagmega.passes.core.rewriter import DataflowPass
-from flagmega.rules import RewriteResult, RewriteRule
+from flagmega.compiler.passes.core.constants import FreezeConstantIslandsPass
+from flagmega.compiler.passes.core.rewriter import DataflowPass
+from flagmega.compiler.rules import RewriteResult, RewriteRule
 
 
 def frozen_module():

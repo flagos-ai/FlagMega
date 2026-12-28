@@ -10,8 +10,8 @@ into workspace, leaving decode and prefill rdata identical.
 """
 import torch
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.core.constants import ConstnessAnalysis, freeze_constant_islands
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.passes.core.constants import ConstnessAnalysis, freeze_constant_islands
 
 
 def _module(mark: bool) -> fm.IRModule:

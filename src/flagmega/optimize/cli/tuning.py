@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from flagmega.compiler.targets.core.hardware_model import _SPEC_ROOT, _TARGET_ALIASES, load_hardware_model
 from flagmega.contracts.fusion_policy import (
     ALL_FUSION_PATTERNS,
     FUSION_ACTIONS,
@@ -20,7 +21,6 @@ from flagmega.contracts.fusion_policy import (
 from flagmega.contracts.schedule_solver import ScheduleCandidate, validate_schedule_rule
 from flagmega.contracts.schedule_tuning import ScheduleTuningRule, ScheduleTuningTable
 from flagmega.optimize.core.errors import TaskError
-from flagmega.targets.core.hardware_model import _SPEC_ROOT, _TARGET_ALIASES, load_hardware_model
 
 
 def _parse_range_arg(raw: str | None, flag: str) -> tuple[int, int] | None:

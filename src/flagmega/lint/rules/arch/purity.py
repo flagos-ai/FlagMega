@@ -20,27 +20,27 @@ PORTABLE_TEMPLATE_PURITY = "arch/portable-template-purity"
 SCHEDULE_CONFIG_PURITY = "arch/schedule-config-purity"
 
 _PORTABLE_SCHEDULE_FILES = frozenset({
-    Path("codegen/triton/cost_model.py"),
-    Path("codegen/triton/scheduler.py"),
-    Path("codegen/triton/families/fused_blocks.py"),
-    Path("codegen/triton/families/fixed_tensor_tiles.py"),
-    Path("codegen/triton/families/legacy_cost_estimates.py"),
+    Path("compiler/codegen/triton/cost_model.py"),
+    Path("compiler/codegen/triton/scheduler.py"),
+    Path("compiler/codegen/triton/families/fused_blocks.py"),
+    Path("compiler/codegen/triton/families/fixed_tensor_tiles.py"),
+    Path("compiler/codegen/triton/families/legacy_cost_estimates.py"),
     Path("contracts/fusion_policy.py"),
     Path("contracts/schedule_solver.py"),
     Path("contracts/schedule_heuristics.py"),
     Path("contracts/schedule_tuning.py"),
-    Path("passes/distributed/search/independent_task_domain.py"),
-    Path("passes/distributed/search/task_domains/dense_decode.py"),
-    Path("passes/distributed/search/task_domains/standalone.py"),
-    Path("passes/distributed/search/task_domains/types.py"),
-    Path("passes/graph/attention/fuse_rope.py"),
-    Path("passes/graph/tensor/fuse_regions.py"),
-    Path("rules/neutral/fusion/fuse_egraph_regions.py"),
-    Path("rules/neutral/fusion/fuse_gated_blocks.py"),
-    Path("rules/neutral/fusion/fuse_quantized_activations.py"),
-    Path("rules/neutral/fusion/fuse_structured_regions.py"),
-    Path("targets/core/execution_programs.py"),
-    Path("targets/core/execution_program_units.py"),
+    Path("compiler/passes/distributed/search/independent_task_domain.py"),
+    Path("compiler/passes/distributed/search/task_domains/dense_decode.py"),
+    Path("compiler/passes/distributed/search/task_domains/standalone.py"),
+    Path("compiler/passes/distributed/search/task_domains/types.py"),
+    Path("compiler/passes/graph/attention/fuse_rope.py"),
+    Path("compiler/passes/graph/tensor/fuse_regions.py"),
+    Path("compiler/rules/neutral/fusion/fuse_egraph_regions.py"),
+    Path("compiler/rules/neutral/fusion/fuse_gated_blocks.py"),
+    Path("compiler/rules/neutral/fusion/fuse_quantized_activations.py"),
+    Path("compiler/rules/neutral/fusion/fuse_structured_regions.py"),
+    Path("compiler/targets/core/execution_programs.py"),
+    Path("compiler/targets/core/execution_program_units.py"),
 })
 _SCHEDULE_PLATFORM_ATTRS = frozenset({"codegen_platform", "codegen_architecture", "compute_capability"})
 _SCHEDULE_PLATFORM_LITERALS = frozenset({
@@ -113,7 +113,10 @@ def _check_pure_source(source: PythonSource) -> Iterator[Finding]:
         _HARDWARE.search(folded) or "triton" in folded or "cpp" in folded or _STRING_COMPOSITION.search(source.text)
     )
     check_evaluate = in_ops and "evaluate" in source.text
-    check_literals = source.path.parts[0] in {"ir", "contracts", "pattern_match"}
+    check_literals = (
+        source.path.parts[0] in {"ir", "contracts"}
+        or source.path.parts[:2] == ("compiler", "pattern_match")
+    )
     if not (check_literals or check_branches or check_evaluate):
         return
     dispatch_method = None
@@ -143,8 +146,11 @@ def check_purity(sources: Mapping[str, PythonSource], source_root: Path) -> Iter
             if directory.is_dir() and directory.name not in _CORE_DIALECTS and any(directory.rglob("*.py")):
                 path = (SOURCE_DIRECTORY / directory.relative_to(source_root)).as_posix()
                 yield Finding(CORE_PURITY, path, 1, "Custom operator dialects belong under dialects/")
-    scoped = (source for source in sources.values()
-              if source.path.parts[0] in {"ir", "pattern_match", "contracts", "passes", "stages.py"})
+    scoped = (
+        source for source in sources.values()
+        if source.path.parts[0] in {"ir", "contracts"}
+        or source.path.parts[:2] in {("compiler", "pattern_match"), ("compiler", "passes"), ("compiler", "stages.py")}
+    )
     yield from cached_findings(source_root.parents[1], "core-purity", scoped, _check_pure_source, Path(__file__))
 
 
@@ -179,7 +185,8 @@ def check_abi_core_purity(sources: Iterable[PythonSource]) -> Iterator[Finding]:
         rf"(?<![a-z0-9])(?:({hardware})(?![a-z0-9])|(qwen|llama|glm|deepseek|dflash|dreamwaq|g32_))", re.I,
     )
     for source in sources:
-        if source.path.parts[0] not in {"abi", "io", "ir", "contracts", "passes", "stages.py"}:
+        if (source.path.parts[0] not in {"abi", "io", "ir", "contracts"}
+                and source.path.parts[:2] not in {("compiler", "passes"), ("compiler", "stages.py")}):
             continue
         for line, text in _purity_terms(source):
             terms = {match.group().lower() for match in vocabulary.finditer(text)}
@@ -199,7 +206,7 @@ def check_portable_template_purity(source_root: Path, paths: Iterable[Path]) -> 
         re.I,
     )
     for path in paths:
-        if path.parts[0] != "codegen" or path.suffix != ".jinja" or "platforms" in path.parts:
+        if path.parts[:2] != ("compiler", "codegen") or path.suffix != ".jinja" or "platforms" in path.parts:
             continue
         relative = (SOURCE_DIRECTORY / path).as_posix()
         for line_number, line in enumerate((source_root / path).read_text(encoding="utf-8").splitlines(), 1):
@@ -209,10 +216,10 @@ def check_portable_template_purity(source_root: Path, paths: Iterable[Path]) -> 
 
 
 def _check_target_toml_rules(source_root: Path, path: Path) -> Iterator[Finding]:
+    from flagmega.compiler.targets.core.hardware_model import _load as load_hardware_toml
     from flagmega.contracts.fusion_policy import validate_fusion_profile
     from flagmega.contracts.schedule_solver import validate_schedule_rule
     from flagmega.contracts.schedule_tuning import find_shadowed_rules, validate_rule_extra_params
-    from flagmega.targets.core.hardware_model import _load as load_hardware_toml
 
     relative = (SOURCE_DIRECTORY / path).as_posix()
     try:
@@ -260,7 +267,7 @@ def _check_target_toml_rules(source_root: Path, path: Path) -> Iterator[Finding]
                 f"Duplicate implementations[{index}] entry for ({spec.family!r}, {spec.variant!r})",
             )
         seen_impls.add(key)
-        if path == Path("targets/nvidia/sm120.toml"):
+        if path == Path("compiler/targets/nvidia/sm120.toml"):
             bad = sorted(_CATALOG_FORBIDDEN_SCHEDULE_KEYS & set(spec.parameters))
             if bad:
                 yield Finding(
@@ -276,7 +283,7 @@ def _is_portable_schedule_source(path: Path) -> bool:
     if path in _PORTABLE_SCHEDULE_FILES:
         return True
     parts = path.parts
-    return parts[:3] == ("codegen", "triton", "families") and "platforms" not in parts
+    return parts[:4] == ("compiler", "codegen", "triton", "families") and "platforms" not in parts
 
 
 def _has_large_int_literal(node: ast.AST) -> bool:
@@ -294,12 +301,12 @@ def _is_hardcoded_tile_clamp(value: ast.AST) -> bool:
 def _check_binding_schedule_hardcodes(source: PythonSource, rule: str) -> Iterator[Finding]:
     """Forbid hardcoded shape-threshold tile/schedule choices in Triton family bindings."""
     parts = source.path.parts
-    if parts[:3] != ("codegen", "triton", "families") or "platforms" in parts:
+    if parts[:4] != ("compiler", "codegen", "triton", "families") or "platforms" in parts:
         return
     if source.path.name == "legacy_cost_estimates.py":
         return
     in_bindings = "bindings" in parts
-    if not in_bindings and len(parts) != 4:
+    if not in_bindings and len(parts) != 5:
         return
     for fn in ast.walk(source.tree):
         if not isinstance(fn, FUNCTION_NODES):
@@ -344,11 +351,11 @@ def check_schedule_config_purity(
 ) -> Iterator[Finding]:
     """Validate target hardware TOML schedule/fusion/implementation rules and keep portable code vendor-free."""
     for path in paths:
-        if path.parts[0] == "targets" and len(path.parts) == 3 and path.suffix == ".toml":
+        if path.parts[:2] == ("compiler", "targets") and len(path.parts) == 4 and path.suffix == ".toml":
             yield from _check_target_toml_rules(source_root, path)
 
     for source in sources:
-        if source.path == Path("codegen/triton/implementation.py"):
+        if source.path == Path("compiler/codegen/triton/implementation.py"):
             for node in source.tree.body:
                 if isinstance(node, ast.ClassDef) and node.name == "TritonImplementationModel":
                     for member in node.body:

@@ -19,8 +19,8 @@ import triton.language as tl
 
 from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.common import dp4a_m1, q8_prepare
 from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.lm_head import iq4_q8_lm_head_warp_row
-from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import lm_head as renderer
-from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.projection import implementation_parameters
+from flagmega.compiler.codegen.triton.renderers.quantized.iq4_xs_q8_1 import lm_head as renderer
+from flagmega.compiler.codegen.triton.renderers.quantized.iq4_xs_q8_1.projection import implementation_parameters
 
 N, K = 248320, 5120
 FLUSH_BYTES = 64_000_000

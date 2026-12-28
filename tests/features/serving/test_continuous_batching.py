@@ -11,7 +11,7 @@ from safetensors.torch import save_file
 
 from flagmega import cli as flagmega_cli
 from flagmega import ir
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 from flagmega.runtime import MultiBucketCallGraphRuntime, PagedAttentionState, create_paged_attention_state, load
 from flagmega.serving import ContinuousBatchEngine, TextGenerationEngine

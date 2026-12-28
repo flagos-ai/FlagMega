@@ -37,16 +37,16 @@ def _repository_paths():
 def test_no_ntt_paths_exist():
     forbidden_paths = [
         SOURCE / "ir" / "ops" / "ntt",
-        SOURCE / "rules" / "ntt",
+        SOURCE / "compiler" / "rules" / "ntt",
         SOURCE / "ir" / "backend.py",
-        SOURCE / "targets" / "ntt.py",
-        SOURCE / "targets" / "ntt_options.py",
-        SOURCE / "targets" / "pyntt.py",
-        SOURCE / "targets" / "pyntt_split.py",
-        SOURCE / "codegen" / "cpp" / "ftt" / "NTT-LICENSE",
+        SOURCE / "compiler" / "targets" / "ntt.py",
+        SOURCE / "compiler" / "targets" / "ntt_options.py",
+        SOURCE / "compiler" / "targets" / "pyntt.py",
+        SOURCE / "compiler" / "targets" / "pyntt_split.py",
+        SOURCE / "compiler" / "codegen" / "cpp" / "ftt" / "NTT-LICENSE",
     ]
     assert not [str(path.relative_to(REPO)) for path in forbidden_paths if _has_live_files(path)]
-    assert (SOURCE / "codegen" / "cpp" / "ftt" / "THIRD-PARTY-LICENSE").is_file()
+    assert (SOURCE / "compiler" / "codegen" / "cpp" / "ftt" / "THIRD-PARTY-LICENSE").is_file()
     relative_paths = (path.relative_to(REPO) for path in _repository_paths())
     assert not [
         str(path) for path in relative_paths
@@ -101,7 +101,7 @@ def test_repository_paths_ignore_bytecode_only_directories(tmp_path, monkeypatch
 
 def test_no_eval_or_exec_in_codegen():
     violations = []
-    for path in sorted((SOURCE / "codegen").rglob("*.py")):
+    for path in sorted((SOURCE / "compiler/codegen").rglob("*.py")):
         tree = ast.parse(path.read_text(), filename=str(path))
         modules = {"builtins"}
         operators = {"eval", "exec"}
@@ -122,7 +122,7 @@ def test_no_eval_or_exec_in_codegen():
 
 
 def test_op_categorized_directory_taxonomy():
-    from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES, OP_CATEGORY_SET
+    from flagmega.compiler.codegen.categories import KERNEL_FAMILY_CATEGORIES, OP_CATEGORY_SET
 
     def contents(path):
         entries = [entry for entry in (SOURCE / path).iterdir() if _has_live_files(entry)]
@@ -137,7 +137,7 @@ def test_op_categorized_directory_taxonomy():
         assert files == allowed_files, (path, files ^ allowed_files)
         return dirs
 
-    triton = "codegen/triton"
+    triton = "compiler/codegen/triton"
     dirs = categorized(
         triton,
         set("""__init__.py backend.py cost_model.py implementation.py kernel_call_renderers.py lowering.py
@@ -148,15 +148,15 @@ def test_op_categorized_directory_taxonomy():
     )
     assert dirs == set("entrypoints families formats kernels layout "
                        "programs traits".split())
-    assert not _has_live_files(SOURCE / "codegen/triton/abi")
-    assert not _has_live_files(SOURCE / "codegen/triton/candidates")
-    assert not _has_live_files(SOURCE / "codegen/triton/catalogs")
-    assert not _has_live_files(SOURCE / "codegen/triton/microkernels")
-    assert not _has_live_files(SOURCE / "codegen/triton/renderers")
+    assert not _has_live_files(SOURCE / "compiler/codegen/triton/abi")
+    assert not _has_live_files(SOURCE / "compiler/codegen/triton/candidates")
+    assert not _has_live_files(SOURCE / "compiler/codegen/triton/catalogs")
+    assert not _has_live_files(SOURCE / "compiler/codegen/triton/microkernels")
+    assert not _has_live_files(SOURCE / "compiler/codegen/triton/renderers")
 
     triton_kernels = f"{triton}/kernels"
-    cpp_kernels = "codegen/cpp/templates/kernels"
-    assert not _has_live_files(SOURCE / "codegen/cpp/kernels")
+    cpp_kernels = "compiler/codegen/cpp/templates/kernels"
+    assert not _has_live_files(SOURCE / "compiler/codegen/cpp/kernels")
     families = {}
     for root, root_files in ((triton_kernels, {"__init__.py"}), (cpp_kernels, set())):
         categories = categorized(root, root_files, allowed_dirs=OP_CATEGORY_SET | {"_shared"})
@@ -179,23 +179,23 @@ def test_op_categorized_directory_taxonomy():
                 allowed_dirs=triton_categories)
     categorized("ir/ops/nn", {"__init__.py"})
     assert not _has_live_files(SOURCE / "ir/ops/ftt")
-    assert not _has_live_files(SOURCE / "rules/ftt")
-    assert contents("dialects") == (set(), {"__init__.py"})
-    dirs, files = contents("targets/nvidia")
+    assert not _has_live_files(SOURCE / "compiler/rules/ftt")
+    assert contents("compiler/dialects") == (set(), {"__init__.py"})
+    dirs, files = contents("compiler/targets/nvidia")
     assert dirs == {"sm89", "sm90", "sm120"}
     assert files == {
         "__init__.py", "capability.py", "launch.py", "machine.py", "memory.py",
          "distributed_providers.py", "package.py", "shared_layout.py", "verification.py", "verifier.py", "workspaces.py",
         "sm89.toml", "sm90.toml", "sm120.toml",
     }
-    assert not _has_live_files(SOURCE / "targets/nvidia/ops")
-    assert contents("targets/nvidia/sm89") == (set(), {"__init__.py", "target.py"})
-    assert contents("targets/nvidia/sm90") == ({"passes"}, {"__init__.py", "target.py"})
-    assert contents("targets/nvidia/sm120") == ({"passes"}, {"__init__.py", "target.py", "decode_policy.py"})
-    assert contents("targets/nvidia/sm90/passes") == (set(), {"__init__.py"})
-    assert contents("targets/nvidia/sm120/passes") == (set(), {"__init__.py"})
-    categorized("passes/graph", {"__init__.py"})
-    _, files = contents("passes")
+    assert not _has_live_files(SOURCE / "compiler/targets/nvidia/ops")
+    assert contents("compiler/targets/nvidia/sm89") == (set(), {"__init__.py", "target.py"})
+    assert contents("compiler/targets/nvidia/sm90") == ({"passes"}, {"__init__.py", "target.py"})
+    assert contents("compiler/targets/nvidia/sm120") == ({"passes"}, {"__init__.py", "target.py", "decode_policy.py"})
+    assert contents("compiler/targets/nvidia/sm90/passes") == (set(), {"__init__.py"})
+    assert contents("compiler/targets/nvidia/sm120/passes") == (set(), {"__init__.py"})
+    categorized("compiler/passes/graph", {"__init__.py"})
+    _, files = contents("compiler/passes")
     assert not {name for name in files if name.startswith(("form_", "fuse_", "routed_bank_"))}
     assert files.isdisjoint({
         "gated_delta_net.py", "insert_iq4_xs_q8_1_preparation.py", "interleaved_projection.py",
@@ -207,7 +207,7 @@ def test_op_categorized_directory_taxonomy_ignores_bytecode_only_directory(tmp_p
     source = tmp_path / "flagmega"
     shutil.copytree(SOURCE, source, ignore=shutil.ignore_patterns("__pycache__"))
     monkeypatch.setattr(sys.modules[__name__], "SOURCE", source)
-    removed = source / "codegen/triton/sparse_experts"
+    removed = source / "compiler/codegen/triton/sparse_experts"
     cache = removed / "__pycache__"
     cache.mkdir(parents=True)
     (cache / "foo.cpython-310.pyc").touch()
@@ -221,7 +221,7 @@ def test_op_categorized_directory_taxonomy_ignores_bytecode_only_directory(tmp_p
 def test_all_jinja_template_includes_resolve():
     environment = Environment(extensions=("jinja2.ext.do",))
     missing = []
-    for root in (SOURCE / "codegen/triton", SOURCE / "codegen/cpp/templates"):
+    for root in (SOURCE / "compiler/codegen/triton", SOURCE / "compiler/codegen/cpp/templates"):
         for file in sorted(root.rglob("*.jinja")):
             tree = environment.parse(file.read_text(), filename=str(file))
             for reference in meta.find_referenced_templates(tree):
@@ -231,9 +231,9 @@ def test_all_jinja_template_includes_resolve():
 
 
 def test_kernel_call_renderers_is_a_thin_facade():
-    from flagmega.codegen.triton import kernel_call_renderers as facade
+    from flagmega.compiler.codegen.triton import kernel_call_renderers as facade
 
-    root = SOURCE / "codegen/triton"
+    root = SOURCE / "compiler/codegen/triton"
     assert len((root / "kernel_call_renderers.py").read_text().splitlines()) < 250
     levels = {
         category: level
@@ -246,7 +246,7 @@ def test_kernel_call_renderers_is_a_thin_facade():
         ))
         for category in categories
     }
-    prefix = "flagmega.codegen.triton.families.bindings"
+    prefix = "flagmega.compiler.codegen.triton.families.bindings"
     files = {}
     for file in sorted((root / "families/bindings").rglob("*.py")):
         parts = file.relative_to(root / "families/bindings").with_suffix("").parts
@@ -260,7 +260,7 @@ def test_kernel_call_renderers_is_a_thin_facade():
     for module, file in files.items():
         for lineno, parent, names in _imports(file):
             for name in (parent, *names):
-                assert name != "flagmega.codegen.triton.kernel_call_renderers", (file, lineno)
+                assert name != "flagmega.compiler.codegen.triton.kernel_call_renderers", (file, lineno)
             for name in names:
                 # Resolve imported submodules first, then symbol imports from a module.
                 target = name if name in files or parent is None else parent
@@ -304,7 +304,7 @@ def test_kernel_call_renderers_is_a_thin_facade():
 def test_functional_and_pattern_match_match_op_definitions():
     from flagmega.ir.functional import F as constructors
     from flagmega.ir.ops.core import definitions
-    from flagmega.pattern_match.functional import F as patterns
+    from flagmega.compiler.pattern_match.functional import F as patterns
 
     functional = {(d.namespace, d.functional_name): d for d in definitions()
                   if d.namespace is not None and d.functional_name is not None}
@@ -357,16 +357,17 @@ MODULE = Graph().build()
         [sys.executable, "-c", """
 import sys
 
-from flagmega import ir, pattern_match
+from flagmega import ir
+from flagmega.compiler import pattern_match
 from flagmega.ir.ops.core import OpDefinition, op_definition
 
-assert not any(name.startswith("flagmega.dialects.") for name in sys.modules)
+assert not any(name.startswith("flagmega.compiler.dialects.") for name in sys.modules)
 module = ir.load_module(sys.argv[1], expected_stage="imported", expected_dialect="high_level")
 assert module.nodes[-1].op == "tensors.cast"
 assert "cast" in vars(ir.F.tensors)
 assert "is_cast" in vars(pattern_match.F.tensors)
 assert not any(name.startswith((
-    "flagmega.dialects.", "flagmega.passes", "flagmega.targets", "flagmega.codegen",
+    "flagmega.compiler.dialects.", "flagmega.compiler.passes", "flagmega.compiler.targets", "flagmega.compiler.codegen",
 )) for name in sys.modules)
 
 @op_definition("example.identity", namespace="example", functional_name="identity")
@@ -381,9 +382,9 @@ assert vars(pattern_match.F.example)["is_identity"].__func__.__flagmega_op_defin
 
 
 def test_no_nvidia_ptx_in_portable_triton_amd_renders():
-    from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
-    from flagmega.targets import get_target
-    from flagmega.codegen.triton.families.selection.loader import portable_triton_implementation_model
+    from flagmega.compiler.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+    from flagmega.compiler.targets import get_target
+    from flagmega.compiler.codegen.triton.families.selection.loader import portable_triton_implementation_model
     from tests.targets.test_amd_gguf_compilation import assert_rdna_source
 
     target = get_target("amd-gfx1100")

@@ -6,9 +6,9 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.families.microkernel.materialization import validate_transfer_pipeline
+from flagmega.compiler.codegen.triton.families.microkernel.materialization import validate_transfer_pipeline
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir.lowering.lower_transfer_pipeline_regions import lower_transfer_pipeline_regions
+from flagmega.compiler.passes.tir.lowering.lower_transfer_pipeline_regions import lower_transfer_pipeline_regions
 
 from .helpers import module, pipeline_dispatch, prim_function
 from .test_interprocedural_pipeline_regions import _call, _shared_for_call

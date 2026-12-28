@@ -4,7 +4,7 @@
 
 import pytest
 
-from flagmega.codegen.triton.families.bindings.matmul.gemv import _select_gcu_dsm_tiles
+from flagmega.compiler.codegen.triton.families.bindings.matmul.gemv import _select_gcu_dsm_tiles
 
 _PARAMS = {"tile_m": 256, "tile_n": 256, "block_k": 256,
            "dsm_budget_bytes": 256 * 1024}
@@ -20,7 +20,7 @@ def _select(local_m, local_n, local_k, *, dtype="bfloat16", itemsize=2, **overri
 
 
 def test_gcu_dense_mma_catalog_declares_dsm_budget():
-    from flagmega.targets import EnflameGcu400Target
+    from flagmega.compiler.targets import EnflameGcu400Target
 
     implementation = EnflameGcu400Target().triton_implementation_model.implementation("tir.dense_matmul.gcu_mma")
     assert implementation is not None

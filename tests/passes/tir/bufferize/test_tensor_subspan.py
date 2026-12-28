@@ -8,7 +8,7 @@ import pytest
 from flagmega import ir as fm
 from tests.compiler_host import align_tir
 from flagmega.compiler import Compiler
-from flagmega.options import CompileOptions
+from flagmega.compiler.options import CompileOptions
 from tests.devices import is_nvidia_sm90
 
 
@@ -148,7 +148,7 @@ def test_subspan_argument_keeps_the_caller_base_offset(tmp_path):
     plan = fm.verify_buffer_plan(result)
     assert result.node_map["view"].op == "tir.buffer_subspan"
     assert plan.buffer_map["view"].byte_offset == 64
-    from flagmega.codegen.triton import render_triton_package
+    from flagmega.compiler.codegen.triton import render_triton_package
     render_triton_package(result, tmp_path)
     assert "+ 16" in (tmp_path / "generated_kernels.py").read_text()
 
@@ -171,7 +171,7 @@ def test_shard_backing_promotion_rebases_subspan_coordinates():
 
 @pytest.mark.parametrize("alignment,expected", [(16, "tir.buffer_subspan"), (128, "tir.call")])
 def test_subspan_selection_obeys_the_declared_consumer_abi(alignment, expected):
-    from flagmega.passes.tir.lowering.lower_tensor_subspans import lower_tensor_subspans
+    from flagmega.compiler.passes.tir.lowering.lower_tensor_subspans import lower_tensor_subspans
     planned = align_tir(Compiler(), slice_graph())
     callee = planned.node_map["output"].attrs["callee"]
     planned = replace(
