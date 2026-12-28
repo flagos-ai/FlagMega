@@ -11,7 +11,6 @@ physical memory, the rest is private.
 
 from __future__ import annotations
 
-import ctypes
 import hashlib
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +19,7 @@ from pathlib import Path
 from flagmega.artifacts.rdata import read_rdata_index
 from flagmega.errors import ArtifactError
 from flagmega.runtime.core.device_backend import synchronize_device
+from flagmega.runtime.hal import builtin_device_hal
 from flagmega.runtime.memory.shared_readonly import SharedReadonlyPool
 
 _STAGING_BYTES = 64 << 20
@@ -36,72 +36,42 @@ def common_leading_bytes(indices) -> int:
     return end
 
 
-class _Location(ctypes.Structure):
-    _fields_ = [("type", ctypes.c_int), ("id", ctypes.c_int)]
-
-
-class _AllocationProperties(ctypes.Structure):
-    _fields_ = [("type", ctypes.c_int), ("handle_type", ctypes.c_int), ("location", _Location),
-                ("win32_handle", ctypes.c_void_p), ("compression", ctypes.c_ubyte),
-                ("gpu_direct_rdma", ctypes.c_ubyte), ("usage", ctypes.c_ushort), ("reserved", ctypes.c_ubyte * 4)]
-
-
-class _AccessDescriptor(ctypes.Structure):
-    _fields_ = [("location", _Location), ("flags", ctypes.c_int)]
-
-
 class _VirtualMemory:
-    """The few HIP virtual-memory calls this pool needs."""
+    """DeviceHal-backed virtual memory pool wrapper (HIP / CUDA VMM)."""
 
-    def __init__(self, ordinal):
-        self._hip = ctypes.CDLL("libamdhip64.so")
-        self._hip.hipGetErrorString.restype = ctypes.c_char_p
-        self._properties = _AllocationProperties(type=1, location=_Location(1, ordinal))  # pinned, on the device
-        self._access = _AccessDescriptor(_Location(1, ordinal), 3)  # read and write
-        granularity = ctypes.c_size_t()
-        self._call("hipMemGetAllocationGranularity", ctypes.byref(granularity), ctypes.byref(self._properties), 1)
-        # Large pages need physical memory and addresses aligned alike.
-        self.granularity = max(int(granularity.value), 2 << 20)
-
-    def _call(self, name, *arguments):
-        status = getattr(self._hip, name)(*arguments)
-        if status:
-            raise ArtifactError(f"{name} failed: {self._hip.hipGetErrorString(status).decode()}.")
+    def __init__(self, ordinal, *, hal=None):
+        active = builtin_device_hal("amd-gfx1100") if hal is None else hal
+        self._vmm = active.vmm_backend(ordinal)
+        self.granularity = self._vmm.granularity
 
     def allocate(self, nbytes):
-        handle = ctypes.c_void_p()
-        self._call("hipMemCreate", ctypes.byref(handle), ctypes.c_size_t(nbytes), ctypes.byref(self._properties),
-                   ctypes.c_ulonglong(0))
-        return handle
+        return self._vmm.create_physical(nbytes)
 
     def map(self, parts):
         """Map (handle, nbytes) parts back to back; return the address."""
-        total, address = sum(nbytes for _, nbytes in parts), ctypes.c_void_p()
-        self._call("hipMemAddressReserve", ctypes.byref(address), ctypes.c_size_t(total),
-                   ctypes.c_size_t(self.granularity), ctypes.c_void_p(0), ctypes.c_ulonglong(0))
-        position = int(address.value)
+        total = sum(nbytes for _, nbytes in parts)
+        address = self._vmm.reserve_va(total, self.granularity)
+        position = address
         mapped = 0
         try:
             for handle, nbytes in parts:
-                self._call("hipMemMap", ctypes.c_void_p(position), ctypes.c_size_t(nbytes), ctypes.c_size_t(0), handle,
-                           ctypes.c_ulonglong(0))
+                self._vmm.map_pages(position, nbytes, handle, 0)
                 position += nbytes
                 mapped += nbytes
-            self._call("hipMemSetAccess", address, ctypes.c_size_t(total), ctypes.byref(self._access),
-                       ctypes.c_size_t(1))
+            self._vmm.set_access(address, total)
         except BaseException:
             if mapped:
-                self._hip.hipMemUnmap(address, ctypes.c_size_t(mapped))
-            self._hip.hipMemAddressFree(address, ctypes.c_size_t(total))
+                self._vmm.unmap_pages(address, mapped)
+            self._vmm.free_va(address, total)
             raise
-        return int(address.value)
+        return address
 
     def unmap(self, address, nbytes):
-        self._call("hipMemUnmap", ctypes.c_void_p(address), ctypes.c_size_t(nbytes))
-        self._call("hipMemAddressFree", ctypes.c_void_p(address), ctypes.c_size_t(nbytes))
+        self._vmm.unmap_pages(address, nbytes)
+        self._vmm.free_va(address, nbytes)
 
     def release(self, handle):
-        self._call("hipMemRelease", handle)
+        self._vmm.release_physical(handle)
 
 
 class MappedReadonlyPool(SharedReadonlyPool):

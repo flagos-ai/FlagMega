@@ -7,14 +7,24 @@ from __future__ import annotations
 import os
 
 from flagmega.errors import ArtifactError
+from flagmega.runtime.hal.host import current_host_hal
+from flagmega.runtime.hal.host.linux import (
+    _MADV_FLAGS,
+    _MAP_ANONYMOUS,
+    _MAP_FIXED,
+    _MAP_PRIVATE,
+    _PROT_READ,
+    _PROT_WRITE,
+)
 
-# Linux libc ABI values for the ctypes residency path (_apply_rdata_memory_policy
-# loads libc.so.6 directly, so it cannot reuse the mmap module's constants).
-MADV_WILLNEED, MADV_HUGEPAGE = 3, 14
+MADV_WILLNEED = _MADV_FLAGS["WILLNEED"]
+MADV_HUGEPAGE = _MADV_FLAGS["HUGEPAGE"]
+MAP_PRIVATE = _MAP_PRIVATE
+MAP_ANONYMOUS = _MAP_ANONYMOUS
+MAP_FIXED = _MAP_FIXED
+PROT_READ = _PROT_READ
+PROT_WRITE = _PROT_WRITE
 
-MAP_PRIVATE, MAP_ANONYMOUS, MAP_FIXED = 0x02, 0x20, 0x10
-
-PROT_READ, PROT_WRITE = 0x1, 0x2
 
 def _map_readonly_rdata(torch, path, nbytes, offset, segment_nbytes, entries=()):
     """Map one verified rdata image read-only instead of copying it into RSS.
@@ -24,9 +34,9 @@ def _map_readonly_rdata(torch, path, nbytes, offset, segment_nbytes, entries=())
     must never be permuted in place: a write faults instead of corrupting it.
     """
 
-    import mmap
     import warnings
 
+    host_hal = current_host_hal()
     policy = _rdata_memory_policy_from_env()
     with open(path, "rb") as image:
         if os.fstat(image.fileno()).st_size != nbytes:
@@ -34,11 +44,10 @@ def _map_readonly_rdata(torch, path, nbytes, offset, segment_nbytes, entries=())
         if os.environ.get("FLAGMEGA_RDATA_ANON_THP") == "1":
             mapping = _copy_rdata_to_anonymous_huge_pages(image, nbytes)
         elif any(policy.values()):
-            mapping = mmap.mmap(image.fileno(), nbytes, flags=mmap.MAP_PRIVATE,
-                                prot=mmap.PROT_READ | mmap.PROT_WRITE)
+            mapping = host_hal.map_private_rw(image.fileno(), nbytes)
             _apply_rdata_memory_policy(mapping, entries, image_fd=image.fileno(), policy=policy)
         else:
-            mapping = mmap.mmap(image.fileno(), nbytes, access=mmap.ACCESS_READ)
+            mapping = host_hal.map_readonly(image.fileno(), nbytes)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         host = torch.frombuffer(mapping, dtype=torch.uint8)
@@ -56,15 +65,13 @@ def _copy_rdata_to_anonymous_huge_pages(image, nbytes):
     processes; the file stays the source of truth.
     """
 
-    import mmap
     import sys
     import time
 
+    host_hal = current_host_hal()
     started = time.time()
-    mapping = mmap.mmap(-1, nbytes, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS,
-                        prot=mmap.PROT_READ | mmap.PROT_WRITE)
-    if hasattr(mmap, "MADV_HUGEPAGE"):
-        mapping.madvise(mmap.MADV_HUGEPAGE)
+    mapping = host_hal.map_anonymous_rw(nbytes)
+    host_hal.advise_mapping(mapping, "HUGEPAGE")
     view = memoryview(mapping)
     chunk = 64 << 20
     try:
@@ -73,8 +80,7 @@ def _copy_rdata_to_anonymous_huge_pages(image, nbytes):
             count = image.readinto(view[offset:min(offset + chunk, nbytes)])
             if not count:
                 raise ArtifactError("Readonly rdata image ended before its indexed size.")
-            if hasattr(os, "posix_fadvise"):
-                os.posix_fadvise(image.fileno(), offset, count, os.POSIX_FADV_DONTNEED)
+            host_hal.advise_file(image.fileno(), offset, count, "DONTNEED")
             offset += count
     finally:
         view.release()
@@ -154,15 +160,9 @@ def _apply_rdata_memory_policy(mapping, entries, *, image_fd=None, policy=None):
     actions = _rdata_memory_actions(entries, policy)
     if not actions:
         return
-    libc = ctypes.CDLL("libc.so.6", use_errno=True)
-    libc.mmap.restype = ctypes.c_void_p
-    libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
-                          ctypes.c_int, ctypes.c_int, ctypes.c_long]
-    libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
-    libc.mlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-    libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+    host_hal = current_host_hal()
     base = ctypes.addressof(ctypes.c_char.from_buffer(mapping))
-    page = os.sysconf("SC_PAGE_SIZE")
+    page = host_hal.page_size()
     started = time.time()
     for kind, name, offset, nbytes in actions:
         # rdata tensors are 256-byte aligned, not page aligned; madvise/mlock and
@@ -172,17 +172,16 @@ def _apply_rdata_memory_policy(mapping, entries, *, image_fd=None, policy=None):
         length = ((offset + nbytes + page - 1) // page) * page - start
         addr = base + start
         if kind == "willneed":
-            if libc.madvise(addr, length, MADV_WILLNEED) != 0:
+            if not host_hal.advise_memory(addr, length, "WILLNEED"):
                 print(f"[flagmega-rdata] WILLNEED {name} failed errno={ctypes.get_errno()}",
                       file=sys.stderr, flush=True)
         elif kind == "thp":
             if image_fd is None:
                 raise ArtifactError("Selective rdata THP requires the image file descriptor.")
-            new = libc.mmap(addr, length, PROT_READ | PROT_WRITE,
-                            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0)
+            new = host_hal.remap_anonymous_fixed(addr, length)
             if new != addr:
                 raise ArtifactError("Selective rdata THP MAP_FIXED remap did not land in place.")
-            libc.madvise(addr, length, MADV_HUGEPAGE)
+            host_hal.advise_memory(addr, length, "HUGEPAGE")
             chunk = 64 << 20
             copied = 0
             # The image need not be page-padded; the rounded range can extend past
@@ -190,15 +189,14 @@ def _apply_rdata_memory_policy(mapping, entries, *, image_fd=None, policy=None):
             file_size = os.fstat(image_fd).st_size
             copy_len = min(length, max(0, file_size - start))
             while copied < copy_len:
-                data = os.pread(image_fd, min(chunk, copy_len - copied), start + copied)
+                data = host_hal.pread(image_fd, min(chunk, copy_len - copied), start + copied)
                 if not data:
                     raise ArtifactError("Readonly rdata image ended before its indexed size.")
                 ctypes.memmove(addr + copied, data, len(data))
                 copied += len(data)
-            libc.mprotect(addr, length, PROT_READ)
-            if hasattr(os, "posix_fadvise"):
-                os.posix_fadvise(image_fd, start, length, os.POSIX_FADV_DONTNEED)
-        elif kind == "mlock" and libc.mlock(addr, length) != 0:
+            host_hal.protect_readonly(addr, length)
+            host_hal.advise_file(image_fd, start, length, "DONTNEED")
+        elif kind == "mlock" and not host_hal.lock_pages(addr, length):
             print(f"[flagmega-rdata] mlock {name} ({length / (1 << 30):.2f} GiB) failed "
                   f"errno={ctypes.get_errno()} (RLIMIT_MEMLOCK / CAP_IPC_LOCK)",
                   file=sys.stderr, flush=True)

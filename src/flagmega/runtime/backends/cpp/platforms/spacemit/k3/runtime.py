@@ -5,15 +5,14 @@
 from __future__ import annotations
 
 import ctypes
-import mmap
 import os
 import sys
 import weakref
-from contextlib import suppress
 from pathlib import Path
 
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.errors import ArtifactError, RuntimeContractError
+from flagmega.runtime.hal.host import current_host_hal
 from flagmega.runtime.programs.call_graph_runtime import BaseCallGraphRuntime
 
 _SHARED_POOL_REQUEST = (1 << 64) - 1
@@ -116,84 +115,44 @@ class _SpacemitK3Library:
             )
 
 
-def _linux_libc() -> ctypes.CDLL | None:
-    global _LIBC
-    if sys.platform != "linux":
-        return None
-    if _LIBC is None:
-        libc = ctypes.CDLL("libc.so.6", use_errno=True)
-        libc.mmap.argtypes = [
-            ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_longlong,
-        ]
-        libc.mmap.restype = ctypes.c_void_p
-        libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-        libc.munmap.restype = ctypes.c_int
-        libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
-        libc.madvise.restype = ctypes.c_int
-        libc.pread.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_longlong]
-        libc.pread.restype = ctypes.c_ssize_t
-        _LIBC = libc
-    return _LIBC
-
-
 def _advise_huge_pages(address: int, nbytes: int, *, collapse: bool = False) -> None:
-    if sys.platform != "linux" or not address or nbytes < _HUGE_PAGE_MIN_BYTES:
+    if not address or nbytes < _HUGE_PAGE_MIN_BYTES:
         return
     try:
-        libc = _linux_libc()
-        if libc is None:
-            return
-        page_size = mmap.PAGESIZE
+        host_hal = current_host_hal()
+        page_size = host_hal.page_size()
         aligned_start = address & ~(page_size - 1)
         aligned_end = (address + nbytes + page_size - 1) & ~(page_size - 1)
         aligned_len = aligned_end - aligned_start
-        libc.madvise(ctypes.c_void_p(aligned_start), ctypes.c_size_t(aligned_len), _MADV_HUGEPAGE)
+        host_hal.advise_memory(aligned_start, aligned_len, "HUGEPAGE")
         if collapse:
-            libc.madvise(ctypes.c_void_p(aligned_start), ctypes.c_size_t(aligned_len), _MADV_COLLAPSE)
+            host_hal.advise_memory(aligned_start, aligned_len, "COLLAPSE")
     except (OSError, AttributeError):
         return
 
 
 def _munmap_region(address: int, nbytes: int) -> None:
     try:
-        libc = _linux_libc()
-        if libc is not None and address and nbytes:
-            libc.munmap(ctypes.c_void_p(address), ctypes.c_size_t(nbytes))
+        if address and nbytes:
+            current_host_hal().unmap_raw(address, nbytes)
     except (OSError, AttributeError):
         return
 
 
 def _load_anon_hugepage_readonly(torch, path: Path, *, offset: int, nbytes: int):
     """Stream rdata into a 2 MiB-aligned anonymous THP mapping and evict file page cache."""
-    libc = _linux_libc()
-    if libc is None:
+    host_hal = current_host_hal()
+    aligned = host_hal.alloc_aligned_huge_pages(nbytes, alignment=_HUGE_PAGE_MIN_BYTES)
+    if not aligned:
         return None
-    extra = nbytes + _HUGE_PAGE_MIN_BYTES
-    raw = libc.mmap(None, ctypes.c_size_t(extra), _PROT_READ_WRITE, _MAP_PRIVATE_ANON, -1, 0)
-    if raw is None or raw == _MAP_FAILED:
-        return None
-    aligned = (int(raw) + _HUGE_PAGE_MIN_BYTES - 1) & ~(_HUGE_PAGE_MIN_BYTES - 1)
-    head = aligned - int(raw)
-    if head:
-        libc.munmap(ctypes.c_void_p(int(raw)), ctypes.c_size_t(head))
-    tail = extra - head - nbytes
-    if tail:
-        libc.munmap(ctypes.c_void_p(aligned + nbytes), ctypes.c_size_t(tail))
-    libc.madvise(ctypes.c_void_p(aligned), ctypes.c_size_t(nbytes), _MADV_HUGEPAGE)
 
     fd = os.open(path, os.O_RDONLY)
-    has_fadvise = hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED")
 
     def _read_chunk(pos: int) -> None:
         chunk = min(_READONLY_CHUNK_BYTES, nbytes - pos)
         done = 0
         while done < chunk:
-            read_n = int(libc.pread(
-                fd,
-                ctypes.c_void_p(aligned + pos + done),
-                ctypes.c_size_t(chunk - done),
-                ctypes.c_longlong(offset + pos + done),
-            ))
+            read_n = host_hal.pread_into(fd, aligned + pos + done, chunk - done, offset + pos + done)
             if read_n < 0:
                 err = ctypes.get_errno()
                 if err == 4:  # EINTR
@@ -202,14 +161,10 @@ def _load_anon_hugepage_readonly(torch, path: Path, *, offset: int, nbytes: int)
             if read_n == 0:
                 raise ArtifactError(f"Short read while loading SpacemiT K3 rdata image {path}.")
             done += read_n
-        if has_fadvise:
-            with suppress(OSError):
-                os.posix_fadvise(fd, offset + pos, chunk, os.POSIX_FADV_DONTNEED)
+        host_hal.advise_file(fd, offset + pos, chunk, "DONTNEED")
 
     try:
-        if has_fadvise:
-            with suppress(OSError):
-                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        host_hal.advise_file(fd, 0, 0, "DONTNEED")
         for pos in range(0, nbytes, _READONLY_CHUNK_BYTES):
             _read_chunk(pos)
     except BaseException:

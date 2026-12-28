@@ -6,6 +6,7 @@ import ctypes
 import os
 
 from flagmega.errors import RuntimeContractError
+from flagmega.runtime.hal import active_device_hal
 from flagmega.runtime.memory.expert_cache import (
     _profile_ranks,
 )
@@ -32,7 +33,8 @@ class ColdExpertPrefillStager(HostOffloadAdmission, HostOffloadLookahead):
     def __init__(self, torch, device, mapped_bank, layout, groups, *,
                  expert_offsets=None, fixed_tokens=None,
                  resident_base=None, layer_desc=None, original_cold_bytes=0,
-                 staging_buffer=None, num_banks=None, stage_slots=None):
+                 staging_buffer=None, num_banks=None, stage_slots=None, hal=None):
+        self._hal = active_device_hal(device) if hal is None else hal
         self.groups = groups
         self._packed_activation = any(
             getattr(cold, "flagmega_packed_activation", False)
@@ -59,12 +61,7 @@ class ColdExpertPrefillStager(HostOffloadAdmission, HostOffloadLookahead):
                 for bank in range(self.num_banks)
             )
         else:
-            free_bytes = 0
-            if torch.cuda.is_available():
-                try:
-                    free_bytes, _ = torch.cuda.mem_get_info(device)
-                except RuntimeError:
-                    free_bytes = 0
+            free_bytes, _ = self._hal.mem_info(device)
             # Prefer 4 staging banks x 32 slots (128 slots ~= 227 MiB) so copy_stream
             # continuously prefetches cold experts across layer boundaries without stalling
             # compute on PCIe bubbles. Fall back gracefully when VRAM is tighter.
@@ -86,18 +83,18 @@ class ColdExpertPrefillStager(HostOffloadAdmission, HostOffloadLookahead):
         self.host_base = mapped_bank.host_address
         self.expert_offsets = expert_offsets
         self.fixed_tokens = fixed_tokens
-        self.copy_stream = torch.cuda.Stream(device=device)
-        self.routes_ready = torch.cuda.Event()
-        self.offsets_ready = torch.cuda.Event()
-        self.cold_copied = tuple(torch.cuda.Event() for _ in range(self.num_banks))
-        self.cold_consumed = tuple(torch.cuda.Event() for _ in range(self.num_banks))
-        self.allocation_ready = torch.cuda.Event()
+        self.copy_stream = self._hal.create_stream(device)
+        self.routes_ready = self._hal.create_event()
+        self.offsets_ready = self._hal.create_event()
+        self.cold_copied = tuple(self._hal.create_event() for _ in range(self.num_banks))
+        self.cold_consumed = tuple(self._hal.create_event() for _ in range(self.num_banks))
+        self.allocation_ready = self._hal.create_event()
         # Offset snapshots and slot maps have disjoint device storage. The copy
         # stream may read the snapshot while resident kernels use the bank.
         self.snapshot = torch.empty(self.experts + 1, dtype=torch.int32, device=device)
         self.stage_map = torch.empty((self.num_banks, self.experts + self.stage_slots),
                                      dtype=torch.int32, device=device).unbind()
-        self.allocation_ready.record(torch.cuda.current_stream(device))
+        self.allocation_ready.record(self._hal.current_stream(device))
         self.host_offsets = torch.empty(self.experts + 1, dtype=torch.int32, pin_memory=True)
         min_slots = min(self.stage_slots, STAGE_SLOTS)
         self._chunks_per_layer = (self.experts + min_slots - 1) // min_slots
@@ -116,19 +113,12 @@ class ColdExpertPrefillStager(HostOffloadAdmission, HostOffloadLookahead):
             self._expert_offsets = None
         self._lookahead = None
         self._active_tokens = None
-        self._readback_stream = torch.cuda.Stream(device=device)
+        self._readback_stream = self._hal.create_stream(device)
         self._prefetched = None
         self._bank_in_use = set()
         self._hot_cold = {}
         self._profile_ranks = _profile_ranks(os.environ.get("FLAGMEGA_EXPERT_PROFILE"), self.layers, self.experts)
         self._next_group = dict(zip(self.ordered_groups[:-1], self.ordered_groups[1:], strict=True))
-        driver = ctypes.CDLL("libcuda.so.1")
-        self._copy_to_host = driver.cuMemcpyDtoHAsync_v2
-        self._copy_to_host.argtypes = (ctypes.c_void_p, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p)
-        self._copy_to_device = driver.cuMemcpyHtoDAsync_v2
-        self._copy_to_device.argtypes = (ctypes.c_uint64, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
-        self._copy_d2d = driver.cuMemcpyDtoDAsync_v2
-        self._copy_d2d.argtypes = (ctypes.c_uint64, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p)
         self._original_cold_bytes = int(original_cold_bytes)
         self._reclaim_shadow_start = getattr(mapped_bank, "reclaim_shadow_start", self._original_cold_bytes)
         self._reclaim_shadow_end = getattr(mapped_bank, "reclaim_shadow_end", self._reclaim_shadow_start)
@@ -293,7 +283,19 @@ class ColdExpertPrefillStager(HostOffloadAdmission, HostOffloadLookahead):
             return False
         return self._launch_sparse(index, compute, launch)
 
+    def _copy_to_host(self, dst_host_ptr, src_device_ptr, nbytes, stream):
+        self._hal.memcpy_d2h_async(dst_host_ptr, src_device_ptr, nbytes, stream)
+        return 0
+
+    def _copy_to_device(self, dst_device_ptr, src_host_ptr, nbytes, stream):
+        self._hal.memcpy_h2d_async(dst_device_ptr, src_host_ptr, nbytes, stream)
+        return 0
+
+    def _copy_d2d(self, dst_device_ptr, src_device_ptr, nbytes, stream):
+        self._hal.memcpy_d2d_async(dst_device_ptr, src_device_ptr, nbytes, stream)
+        return 0
+
     @staticmethod
     def _check(status):
         if status:
-            raise RuntimeContractError(f"CUDA expert staging copy failed with driver status {status}.")
+            raise RuntimeContractError(f"Device expert staging copy failed with driver status {status}.")

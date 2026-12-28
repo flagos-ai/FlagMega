@@ -28,11 +28,13 @@ from flagmega.lint.anti_rot import (
 from flagmega.lint.architecture import (
     ABI_CORE_PURITY,
     CORE_PURITY,
+    NO_DIRECT_DRIVER_IN_MEMORY,
     PLUGIN_ISOLATION,
     PORTABLE_TEMPLATE_PURITY,
     RUNTIME_ISOLATION,
     SCHEDULE_CONFIG_PURITY,
     check_abi_core_purity,
+    check_no_direct_driver_in_memory,
     check_plugins,
     check_portable_template_purity,
     check_purity,
@@ -85,6 +87,7 @@ TAXONOMY_RULES = (
 _STRUCTURAL_RULES = (
     RUNTIME_KERNELS, CROSS_BACKEND, MODEL_MAGIC, OPAQUE_ARTIFACTS, POST_CODEGEN_FUSION, NO_TIR_FUSION,
     FTT_BOUNDARY, ABI_CORE_PURITY, PORTABLE_TEMPLATE_PURITY, SCHEDULE_CONFIG_PURITY,
+    NO_DIRECT_DRIVER_IN_MEMORY,
 )
 _V2_RULES = {*_STRUCTURAL_RULES, FILE_SIZE, SURFACE_CAP, DEBT_RATCHET}
 RULES = (
@@ -172,6 +175,7 @@ def _check_v2(root: Path, rules: tuple[str, ...], sources: dict[str, PythonSourc
         ABI_CORE_PURITY: lambda: check_abi_core_purity(sources.values()),
         PORTABLE_TEMPLATE_PURITY: lambda: check_portable_template_purity(source_root, paths),
         SCHEDULE_CONFIG_PURITY: lambda: check_schedule_config_purity(source_root, paths, sources.values()),
+        NO_DIRECT_DRIVER_IN_MEMORY: lambda: check_no_direct_driver_in_memory(sources.values()),
     }
     for rule in _STRUCTURAL_RULES:
         if rule not in rules and (DEBT_RATCHET not in rules or rule not in ledger.files):

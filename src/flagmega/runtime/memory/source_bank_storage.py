@@ -12,6 +12,10 @@ from math import prod
 from pathlib import Path
 
 from flagmega.errors import ArtifactError
+from flagmega.runtime.hal import active_device_hal
+from flagmega.runtime.hal.nvidia.memory import ReadonlyHostRegistrationUnsupportedError
+
+_ReadonlyRegistrationUnsupportedError = ReadonlyHostRegistrationUnsupportedError
 
 SOURCE_COPY_CHUNK_BYTES = 8 * 1024 * 1024
 
@@ -100,66 +104,37 @@ def byte_addresses(program, shape, maps, start, count):
     address = ((flat // (concat[axis] * trailing)) * extent + axis_coord - prefix[child]) * trailing + flat % trailing
     return child, address, valid
 
-class _ReadonlyRegistrationUnsupportedError(ArtifactError):
-    pass
-
 class _RegisteredFile:
-    """Read-only file pages mapped into CUDA, with explicit pin lifetime."""
-    def __init__(self, path, offset=0, nbytes=None):
+    """Read-only file pages pinned via DeviceHal, with explicit lifetime."""
+    def __init__(self, path, offset=0, nbytes=None, *, hal=None):
         import numpy as np
 
-        from flagmega.runtime.memory.source_rdata import CUDA_ERROR_NOT_SUPPORTED
         size = Path(path).stat().st_size
         if nbytes is None:
             nbytes = size - offset
         if offset < 0 or offset % mmap.PAGESIZE or nbytes <= 0 or offset + nbytes > size:
             raise ArtifactError("Readonly source registration needs an aligned, nonempty file range.")
         self.offset = offset
-        import torch
-        # ROCm's torch reports device type "cuda" but ships no libcuda; the HIP
-        # host-register API mirrors the CUDA one, so route by build. Mapped
-        # (0x02) is required before a device pointer can be taken on either.
-        if getattr(torch.version, "hip", None):
-            self.driver = ctypes.CDLL("libamdhip64.so")
-            register = self.driver.hipHostRegister
-            get_pointer = self.driver.hipHostGetDevicePointer
-            self._unregister = self.driver.hipHostUnregister
-            register_flags = 0x01 | 0x02
-        else:
-            self.driver = ctypes.CDLL("libcuda.so.1")
-            register = self.driver.cuMemHostRegister_v2
-            get_pointer = self.driver.cuMemHostGetDevicePointer_v2
-            self._unregister = self.driver.cuMemHostUnregister
-            register_flags = 0x01 | 0x02 | 0x08
-        register.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint)
-        get_pointer.argtypes = (ctypes.POINTER(ctypes.c_uint64), ctypes.c_void_p, ctypes.c_uint)
-        self._unregister.argtypes = (ctypes.c_void_p,)
+        self._hal = active_device_hal() if hal is None else hal
         self.array = np.memmap(path, dtype=np.uint8, mode="r", offset=offset, shape=(nbytes,))
         self.nbytes = self.array.nbytes
         self.registered = False
         self.address = int(self.array.ctypes.data)
-        result = register(self.address, self.array.nbytes, register_flags)
-        if result:
+        try:
+            self.device_pointer = self._hal.register_host_readonly(self.address, self.array.nbytes)
+        except BaseException:
             self.array._mmap.close()
-            error = (_ReadonlyRegistrationUnsupportedError
-                     if result == CUDA_ERROR_NOT_SUPPORTED and register_flags & 0x08 else ArtifactError)
-            raise error(f"GPU cannot register readonly source pages: driver status {result}.")
+            raise
         self.registered = True
-        pointer = ctypes.c_uint64()
-        result = get_pointer(ctypes.byref(pointer), self.address, 0)
-        if result or not pointer.value:
-            self.close()
-            raise ArtifactError(f"GPU cannot map readonly source pages: driver status {result}.")
-        self.device_pointer = pointer.value
 
     def close(self):
         if not self.registered:
             return
-        result = self._unregister(self.address)
         self.registered = False
-        self.array._mmap.close()
-        if result:
-            raise ArtifactError(f"GPU cannot unregister readonly source pages: driver status {result}.")
+        try:
+            self._hal.unregister_host(self.address)
+        finally:
+            self.array._mmap.close()
 
 class _MappedBankPointer:
     """Triton pointer protocol for registered host memory's device alias."""
@@ -218,55 +193,38 @@ def _stream_into_memoryview(path, nbytes, digest, target_mv, *, verify_hash=True
             raise ArtifactError("C3_ASSET_HASH: expert bank image size or hash differs from its manifest.")
 
 class _PinnedBankArena:
-    """Private CUDA-mapped allocation, published once after a verified fill."""
+    """Private DeviceHal-mapped pinned host allocation, published once after a verified fill."""
 
-    def __init__(self, path, nbytes, digest, *, shadow_nbytes=0, verify_hash=True):
-        driver = ctypes.CDLL("libcuda.so.1")
-        allocate = driver.cuMemHostAlloc
-        allocate.argtypes = (ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint)
-        get_pointer = driver.cuMemHostGetDevicePointer_v2
-        get_pointer.argtypes = (ctypes.POINTER(ctypes.c_uint64), ctypes.c_void_p, ctypes.c_uint)
-        self._free = driver.cuMemFreeHost
-        self._free.argtypes = (ctypes.c_void_p,)
-        host = ctypes.c_void_p()
-        # CU_MEMHOSTALLOC_DEVICEMAP. The context retains the allocation until
-        # all graph and eager readers have retired.
-        result = allocate(ctypes.byref(host), nbytes + shadow_nbytes, 0x02)
-        if result:
-            raise ArtifactError(f"CUDA cannot allocate the pinned expert arena: driver status {result}.")
-        self._host = host
+    def __init__(self, path, nbytes, digest, *, shadow_nbytes=0, verify_hash=True, hal=None):
+        self._hal = active_device_hal() if hal is None else hal
+        host_ptr, device_ptr = self._hal.alloc_pinned_mapped(nbytes + shadow_nbytes)
+        self._host = ctypes.c_void_p(host_ptr)
         self.nbytes = nbytes + shadow_nbytes
-        self.address = host.value
+        self.address = host_ptr
+        self.device_pointer = device_ptr
         self.registered = True
 
         try:
             if nbytes:
-                target_mv = memoryview((ctypes.c_char * nbytes).from_address(self._host.value)).cast("B")
+                target_mv = memoryview((ctypes.c_char * nbytes).from_address(self.address)).cast("B")
                 _stream_into_memoryview(path, nbytes, digest, target_mv, verify_hash=verify_hash)
             else:
                 _copy_verified_image(path, 0, digest, self.write, verify_hash=verify_hash)
-            pointer = ctypes.c_uint64()
-            result = get_pointer(ctypes.byref(pointer), host, 0)
-            if result or not pointer.value:
-                raise ArtifactError(f"CUDA cannot map the pinned expert arena: driver status {result}.")
-            self.device_pointer = pointer.value
         except BaseException:
             self.close()
             raise
 
     def write(self, offset, data):
-        ctypes.memmove(self._host.value + offset, ctypes.addressof(ctypes.c_char.from_buffer(data)), len(data))
+        ctypes.memmove(self.address + offset, ctypes.addressof(ctypes.c_char.from_buffer(data)), len(data))
 
     def view(self, offset, count):
-        return (ctypes.c_ubyte * count).from_address(self._host.value + offset)
+        return (ctypes.c_ubyte * count).from_address(self.address + offset)
 
     def close(self):
         if not self.registered:
             return
-        result = self._free(self._host)
-        if result:
-            raise ArtifactError(f"CUDA cannot free the pinned expert arena: driver status {result}.")
         self.registered = False
+        self._hal.free_pinned_mapped(self.address)
 
 def _verify_bank_addresses(bank, values):
     from flagmega.ir.bufferization.memory_pool import I64_MAX

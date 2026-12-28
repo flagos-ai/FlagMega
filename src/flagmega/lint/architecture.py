@@ -16,6 +16,7 @@ CORE_PURITY = "arch/core-purity"
 ABI_CORE_PURITY = "arch/abi-and-core-purity"
 PORTABLE_TEMPLATE_PURITY = "arch/portable-template-purity"
 SCHEDULE_CONFIG_PURITY = "arch/schedule-config-purity"
+NO_DIRECT_DRIVER_IN_MEMORY = "arch/no-direct-driver-in-memory"
 PLUGIN_ISOLATION = "arch/plugin-isolation"
 RUNTIME_ISOLATION = "arch/runtime-isolation"
 
@@ -445,3 +446,34 @@ def _runtime_structure(source: PythonSource) -> Iterator[Finding]:
 
         for line in environment_mutations(source.tree):
             yield source.finding(RUNTIME_ISOLATION, line, "The loader must leave process environment to the HAL")
+
+
+_FORBIDDEN_MEMORY_DRIVER_LIBS = (
+    "libcuda", "libcudart", "libamdhip", "libascendcl", "libc.so",
+)
+
+
+def check_no_direct_driver_in_memory(sources: Iterable[PythonSource]) -> Iterator[Finding]:
+    """Forbid raw OS/vendor CDLL calls inside runtime/memory/**; route through HostHal/DeviceHal."""
+    for source in sources:
+        if source.path.parts[:2] != ("runtime", "memory"):
+            continue
+        for node in ast.walk(source.tree):
+            if not isinstance(node, ast.Call):
+                continue
+            callee = name_of(node.func)
+            if callee not in {"CDLL", "ctypes.CDLL"}:
+                continue
+            first = node.args[0] if node.args else None
+            if isinstance(first, ast.Constant) and first.value is None:
+                yield source.finding(
+                    NO_DIRECT_DRIVER_IN_MEMORY, node.lineno,
+                    "Direct ctypes.CDLL(None) belongs in runtime/hal/host/, not runtime/memory/",
+                )
+            elif isinstance(first, ast.Constant) and isinstance(first.value, str):
+                lower = first.value.lower()
+                if any(token in lower for token in _FORBIDDEN_MEMORY_DRIVER_LIBS):
+                    yield source.finding(
+                        NO_DIRECT_DRIVER_IN_MEMORY, node.lineno,
+                        f"Direct ctypes.CDLL({first.value!r}) belongs in runtime/hal/, not runtime/memory/",
+                    )

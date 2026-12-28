@@ -11,12 +11,25 @@
 
 ```mermaid
 flowchart LR
+  subgraph Compiler["编译期卸载规划（模型无关）"]
+    C0["导入期纯语义 IR（nn.moe_route + nn.grouped_matmul）"] --> C1["plan_offload Pass（--offload / --weight-budget-mib）"]
+    C1 --> C2["TieredWeightBank + mem.bank_resolve / bank_stage_async / bank_wait"]
+    C2 --> C3["统一 nn.grouped_matmul（BankSliceView 间接寻址）"]
+  end
+  subgraph HAL["正交 HostHal x DeviceHal 抽象"]
+    H1["HostHal（OS 侧：mmap / madvise / mlock / pread / io_uring）"]
+    H2["DeviceHal（设备侧：pin_host / stream / event / 异步 DMA / 可选 VMM）"]
+  end
   subgraph Mem["内存卸载与权重流式传输"]
     M1["只读 rdata mmap 驻留"] --> M2["宿主机托管查表"]
     M1 --> M3["MoE 冷专家异步卸载与 LRU 缓存"]
     M1 --> M4["Hexagon 分块 rdata 与 FastRPC"]
-    M5["直接 SSD/NVMe 异步卸载（空白）"] -.-> M3
+    M5["直接 SSD/NVMe 异步卸载（未来层）"] -.-> M3
   end
+  C3 --> M3
+  H1 --> M1
+  H1 --> M2
+  H2 --> M3
   subgraph Spec["采样与推测解码"]
     S1["可配置采样（设备侧贪婪 / 宿主机 Top-k/p）"]
     S2["MTP 推测循环（1 <= k <= 5）"] --> S4["事务式校验与回滚"]
@@ -28,6 +41,40 @@ flowchart LR
 
 ## 第一部分 · 内存卸载与权重流式传输
 
+<a id="hal-host-device-split"></a>
+### 0. 正交的 `HostHal` × `DeviceHal` 内存与搬运抽象
+
+**背景与动机。** 权重卸载同时跨越两条正交轴：**宿主机 OS 轴**（Linux / Windows / macOS 的
+虚拟内存映射、页缓存提示与块存储 IO）和**加速器驱动轴**（DMA 拷贝流、锁页主机页表注册与
+可选虚拟显存 VMM）。若在 `runtime/memory/` 中直接混写 `libc.so.6` 与 `libcuda.so.1` 调用，
+既会导致 `OS × Vendor` 组合膨胀，也会让非 NVIDIA 后端无法复用卸载调度器。
+
+**实现架构。**
+- **宿主机轴 — `HostHal`**（`src/flagmega/runtime/hal/host/base.py`、`linux.py`）：
+  - 统一封装与加速卡无关的 OS 内存/文件原语：`map_readonly`、`unmap`、`advise_memory`
+    （`WILLNEED`、`RANDOM`、`DONTNEED`、`HUGEPAGE`、`COLLAPSE`、`POPULATE_READ`）、
+    `lock_pages`（`mlock`）、`advise_file`（`posix_fadvise`）、`pread` 及匿名大页分配。
+  - 同 OS 下的全部加速器后端（NVIDIA、AMD、Ascend、Iluvatar、Enflame、Hexagon、CPU、
+    SpacemiT）零改动共享同一份 `HostHal`。
+- **设备轴 — `DeviceHal`**（`src/flagmega/runtime/hal/base.py`、
+  `src/flagmega/runtime/hal/<vendor>/`）：
+  - 统一封装加速器专有的搬运与驻留原语，按能力分层、可选降级：
+    - **统一内存声明：** `is_unified_memory`（CPU / SpacemiT / UMA 目标为 `True`，
+      主机锁页与 H2D DMA 自动退化为零拷贝 no-op）。
+    - **异步搬运与同步（卸载必需，每后端约 30 行）：** `supports_async_offload`、
+      `create_stream`、`create_event`、`record_event`、`wait_event`、`synchronize`、
+      `mem_info`、`memcpy_h2d_async`、`memcpy_d2h_async`、`memcpy_d2d_async`。
+    - **DMA 锁页主机内存（卸载必需，每后端约 20 行）：** `alloc_pinned`、`free_pinned`、
+      `register_host`、`unregister_host`、`host_device_pointer`（硬件不支持 UVA 零拷贝时
+      返回 `None`，上层自动走显式 staging 拷贝）。注意 OS 的 `HostHal.lock_pages`（防换出
+      到 swap）与 `DeviceHal.register_host`（写入加速卡 IOMMU/DMA 页表）职责严格分离。
+    - **弹性 VMM（可选）：** `supports_vmm`、`vmm_granularity`、`vmm_reserve_va`、
+      `vmm_create_physical`、`vmm_map`、`vmm_unmap`、`vmm_set_access`、
+      `vmm_release_physical`、`vmm_free_va`。不支持 VMM 的后端返回 `False` 自动跳过尾部借用。
+- **架构 Lint 守护：** 规则 `arch/no-direct-driver-in-memory` 禁止 `src/flagmega/runtime/memory/**`
+  直接 `ctypes.CDLL("libcuda...")` 或 `ctypes.CDLL("libc...")`，强制 OS 系统调用收口到
+  `runtime/hal/host/`、厂商驱动调用收口到 `runtime/hal/<vendor>/`。
+
 <a id="mmap-residency"></a>
 ### 1. 只读 `rdata` 零拷贝 `mmap` 驻留
 
@@ -37,19 +84,19 @@ flowchart LR
 **实现架构。**
 - **核心模块：** `src/flagmega/runtime/memory/readonly_residency.py`（`_map_readonly_rdata`、
   `_rdata_memory_actions`、`_apply_rdata_memory_policy`、`_copy_rdata_to_anonymous_huge_pages`、
-  `_stream_readonly_image`）。
-- **默认零拷贝路径：** 以 `mmap.ACCESS_READ` 映射已校验 `rdata` 并通过 `torch.frombuffer`
+  `_stream_readonly_image`），全部 OS `mmap`/`madvise`/`mlock`/`posix_fadvise` 调用委托给
+  `HostHal`。
+- **默认零拷贝路径：** 通过 `HostHal` 只读映射已校验 `rdata` 并以 `torch.frombuffer`
   暴露视图，写入会直接触发页故障以保护不可变权重。
 - **按张量驻留策略：** 通过 `FLAGMEGA_RDATA_WILLNEED_TENSORS`、`FLAGMEGA_RDATA_MLOCK_TENSORS`、
   `FLAGMEGA_RDATA_THP_TENSORS`、`FLAGMEGA_RDATA_EXCLUDE_TENSORS` 或全镜像
-  `FLAGMEGA_RDATA_ANON_THP=1` 调用 `libc.so.6` 的 `MADV_WILLNEED`（3）、`mlock` 或页对齐
-  `MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED` + `MADV_HUGEPAGE`（14）重映射，拷贝后恢复
-  `PROT_READ` 并以 `POSIX_FADV_DONTNEED` 释放文件页缓存；ROCm 经 `_stream_readonly_image`
-  通过 256 MiB 锁页缓冲分块上卡，避免私有映射锁页膨胀。
+  `FLAGMEGA_RDATA_ANON_THP=1` 调用 `HostHal` 的 `advise_memory`、`lock_pages` 或页对齐匿名
+  大页重映射，拷贝后恢复只读并调用 `advise_file(DONTNEED)` 释放文件页缓存；ROCm 经
+  `_stream_readonly_image` 通过 `DeviceHal` 锁页缓冲分块上卡。
 
 **泛化性与限制。** 在[特性矩阵](../reference/features.zh-CN.md#5-内存管理offloading-与权重流式传输)中评为
-**高 · 零适配**。覆盖所有 Linux 宿主机后端，但依赖 Linux `libc.so.6` `madvise` ABI、禁止原地
-重排权重，且磁盘冷页缺失会在 OS 缺页路径同步阻塞。
+**高 · 零适配**。覆盖所有共享 `HostHal` 的后端；镜像严格只读（不可原地重排），冷盘缺页仍会在
+OS 缺页中断路径同步阻塞。
 
 <a id="moe-cold-expert-offload"></a>
 ### 2. MoE 冷专家宿主机卸载与 Pinned Bank 异步预取
@@ -58,21 +105,45 @@ flowchart LR
 留在锁页主存中异步搬运，可在显存受限的 GPU 上运行超大 MoE 模型。
 
 **实现架构。**
-- **核心模块：** `src/flagmega/runtime/memory/host_offload.py`（`ColdExpertPrefillStager`）、
-  `src/flagmega/runtime/memory/offload/host_offload_plan.py`、`host_offload_lookahead.py` 与
-  `host_offload_admission.py`。
-- **多 Bank 异步重叠：** 优先分配 4 组 bank × `MAX_STAGE_SLOTS=32` 设备暂存槽，显存紧张时
-  回落至 2 组 bank × `STAGE_SLOTS=8`；在 `copy_stream` 上发起 `cuMemcpyHtoDAsync_v2`，借助
-  `cold_copied`/`cold_consumed` 事件与计算流上的常驻 MMA 并行重叠。
-- **双模式预取与准入：** 稀疏模式逐层快照冷路由、支持跨层预拷贝（`COPY_AHEAD_MIN_TOKENS=256`、
-  `COPY_AHEAD_EXPERTS=16`），并在 `active_tokens < PREFILL_ADMIT_MAX_TOKENS`（512，每层最多
-  `MAX_SPARSE_ADMIT_PER_LAYER=24`）时将热专家 D2D 晋升；达到 `LOOKAHEAD_TOKEN_THRESHOLD=8192`
-  时 `begin_prefill` 切入稠密前瞻，第 0 层前一次回读驻留表后跨层无同步预取。后端由
-  `supports_expert_bank(target)` 门控。
+- **编译期模型无关 IR 设计：**
+  - **导入期纯语义 IR：** 各模型导入器只产出标准的 `nn.moe_route` →
+    `nn.grouped_matmul(x, W[E, N, K], expert_ids)` → `nn.moe_combine`，不含任何卸载特判或
+    厂商专属 Op。
+  - **编译选项驱动（`CompileOptions`）：** `--offload {none,auto,host}`、
+    `--weight-budget-mib <MiB>`、`--expert-profile <path>`、`--dynamic-expert-slots <N>`。
+  - **通用 `plan_offload` Pass（位于 `plan-layout` 阶段）：** 比较模型总权重字节数与单卡
+    有效显存预算。预算充足时为空操作；超限时自动识别按第 0 维稀疏索引的 `[E, ...]` 专家权重，
+    将其迁入格式无关的 `TieredWeightBank`（`src/flagmega/ir/bufferization/memory_pool.py`，
+    通过 `BlockFormatTrait` 推导 NVFP4 / Q4_0 / Q6_K / FP8 / BF16 等任意格式的对齐槽布局），
+    并在图中显式插入三个硬件/格式无关的 IR 原语（`src/flagmega/ir/ops/mem/`）：
+    1. `mem.bank_resolve(bank_ref, ids, layer_id)` —— 查 `<layer, expert>` 常驻/缓存表得到
+       命中槽地址（可选带 `effect("read_write", "bank_cache")` 更新设备侧 CLOCK 缓存）并生成
+       冷搬运计划 `miss_plan`。
+    2. `mem.bank_stage_async(bank_ref, miss_plan, stage_buf)` —— 发起异步主存（或未来 NVMe）
+       搬运到 `stage_buf` 并返回异步完成令牌，将异步窗口显式暴露给调度器，使 `shared_expert`
+       或常驻专家计算与 H2D 搬运自动重叠。
+    3. `mem.bank_wait(token, resident_addrs, stage_buf)` —— 同步等待搬运完成并输出
+       `BankSliceView`，直接喂给**保持不变的** `nn.grouped_matmul` 计算 Op。
+  - **多 Bucket 与单阶段 Kernel 选择统一：** `small_t`（CUDA Graph）bucket 中
+    `mem.bank_stage_async` 下沉为无宿主机同步的设备零拷贝 / mapped-ring 路径；`prefill`
+    （动态 Eager）bucket 中下沉为 `DeviceHal` 异步拷贝流批量搬运与跨层预取。`nn.grouped_matmul`
+    通过统一的 `families/ + <arch>.toml` 单阶段规则选择支持间接槽位寻址的 kernel variant。
+- **运行时编排（基于 `DeviceHal`）：**
+  - **核心模块：** `src/flagmega/runtime/memory/host_offload.py`（`ColdExpertPrefillStager`）、
+    `src/flagmega/runtime/memory/offload/host_offload_plan.py`、`host_offload_lookahead.py` 与
+    `host_offload_admission.py`，全部异步拷贝/流/事件/锁页均通过 `DeviceHal` 调用。
+  - **多 Bank 异步重叠：** 优先分配 4 组 bank × `MAX_STAGE_SLOTS=32` 设备暂存槽，显存紧张时
+    回落至 2 组 bank × `STAGE_SLOTS=8`；在 `copy_stream` 上发起 `DeviceHal.memcpy_h2d_async`，
+    借助 `cold_copied`/`cold_consumed` 事件与计算流上的常驻 MMA 并行重叠。
+  - **双模式预取与准入：** 稀疏模式逐层快照冷路由、支持跨层预拷贝（`COPY_AHEAD_MIN_TOKENS=256`、
+    `COPY_AHEAD_EXPERTS=16`），并在 `active_tokens < PREFILL_ADMIT_MAX_TOKENS`（512，每层最多
+    `MAX_SPARSE_ADMIT_PER_LAYER=24`）时将热专家 D2D 晋升；达到 `LOOKAHEAD_TOKEN_THRESHOLD=8192`
+    时 `begin_prefill` 切入稠密前瞻，第 0 层前一次回读驻留表后跨层无同步预取。
 
-**泛化性与限制。** 在[特性矩阵](../reference/features.zh-CN.md#5-内存管理offloading-与权重流式传输)中评为
-**中 · 需微内核或 HAL 适配**。当前仅 `TritonCodegenBackend.supports_expert_bank` 放行
-`nvidia-sm120` NVFP4（`CppCodegenBackend` 返回 `False`）；未命中受 PCIe H2D 带宽与锁页主存制约。
+**泛化性与限制。** IR/规划/运行时编排为**较高 · 仅少量参数/声明**（任意后端在 `DeviceHal` 实现
+`supports_async_offload` 与锁页内存即可复用整套 `plan_offload`、`mem.bank_*` 与
+`ColdExpertPrefillStager`）；峰值间接槽位 `grouped_matmul` 微内核为**中 · 需微内核或 HAL 适配**。
+未命中仍受 PCIe H2D 带宽与锁页主存制约；C++ / FTT 后端暂未接入专家库执行。
 
 <a id="expert-lru-cache"></a>
 ### 3. 设备侧专家 LRU 缓存
@@ -86,14 +157,17 @@ flowchart LR
   `CACHE_HEADER=11`）与 `src/flagmega/runtime/memory/expert_cache.py`（`cache_tables`、
   `cold_slot_sources`、`TailBorrowController`）。
 - **偏移表后缀与 CLOCK：** `cache_tables` 在 `<layer, expert>` 偏移表后追加 `resident_address`
-  与每层二次机会 CLOCK（近似 LRU）元数据，并在锁页主存建立动态核心槽影子副本以防淘汰丢数。
-- **尾部显存借用：** `TailBorrowController` 将尾部常驻槽临时借给 prefill 临时区或 2 MiB VMM
-  KV 页（`borrow_kv_pages`、`return_kv_page`），借出时置冷偏移，归还时恢复权重并修复 CLOCK
-  不变量（`_restore_clock_slots`）。
+  与每层二次机会 CLOCK（近似 LRU）元数据，并在通过 `DeviceHal.alloc_pinned` 分配的锁页主存中
+  建立动态核心槽影子副本以防淘汰丢数；在 IR 上由带 `effect("read_write", "bank_cache")` 的
+  `mem.bank_resolve` 显式建模。
+- **尾部显存借用（可选 `DeviceHal.supports_vmm`）：** `TailBorrowController` 将尾部常驻槽临时借给
+  prefill 临时区或弹性 VMM KV 页（`borrow_kv_pages`、`return_kv_page`），借出时置冷偏移，归还时
+  通过 `DeviceHal` 异步拷贝恢复权重并修复 CLOCK 不变量（`_restore_clock_slots`）；在
+  `DeviceHal.supports_vmm == False` 的后端自动安全跳过。
 
 **泛化性与限制。** 在[特性矩阵](../reference/features.zh-CN.md#5-内存管理offloading-与权重流式传输)中评为
-**中 · 需微内核或 HAL 适配**。受编译期 `MAX_SLOTS=256` 硬上限约束，仅限单卡 `nvidia-sm120`
-Triton NVFP4，尚无多卡缓存协同或其他量化格式支持。
+**中 · 需微内核或 HAL 适配**。受编译期 `MAX_SLOTS=256` 硬上限约束；对应目标与量化格式需提供
+CLOCK 更新与间接槽位微内核，尚无多卡缓存协同。
 
 <a id="host-staged-tables"></a>
 ### 4. 宿主机托管查表（Host-Staged Lookup Tables）

@@ -16,6 +16,7 @@ from flagmega.runtime.hal.base import BaseDeviceHal
 
 class CpuDeviceHal(BaseDeviceHal):
     platform = "cpu"
+    is_unified_memory = True
 
     def supports_target(self, target: str) -> bool:
         return target == "cpu-aarch64"

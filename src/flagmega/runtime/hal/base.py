@@ -28,8 +28,24 @@ class DeviceProperties:
 
 class DeviceHal(Protocol):
     platform: str
+    is_unified_memory: bool
+    supports_async_offload: bool
 
     def supports_target(self, target: str) -> bool: ...
+    def supports_vmm(self, device_index: int = 0) -> bool: ...
+    def mem_info(self, device: Any) -> tuple[int, int]: ...
+    def create_stream(self, device: Any) -> Any: ...
+    def current_stream(self, device: Any) -> Any: ...
+    def create_event(self) -> Any: ...
+    def synchronize_device(self, device: Any) -> None: ...
+    def memcpy_h2d_async(self, dst_device_ptr: int, src_host_ptr: int, nbytes: int, stream: Any) -> None: ...
+    def memcpy_d2h_async(self, dst_host_ptr: int, src_device_ptr: int, nbytes: int, stream: Any) -> None: ...
+    def memcpy_d2d_async(self, dst_device_ptr: int, src_device_ptr: int, nbytes: int, stream: Any) -> None: ...
+    def alloc_pinned_mapped(self, nbytes: int) -> tuple[int, int]: ...
+    def free_pinned_mapped(self, host_ptr: int) -> None: ...
+    def register_host_readonly(self, host_ptr: int, nbytes: int) -> int: ...
+    def unregister_host(self, host_ptr: int) -> None: ...
+    def vmm_backend(self, device_index: int = 0) -> Any: ...
     def prepare_process_environment(self, target: str) -> None: ...
     def query_device_properties(self, device: Any, target: str) -> DeviceProperties: ...
     def validate_device(self, torch: Any, device: Any, target: str) -> None: ...
@@ -63,6 +79,8 @@ class BaseDeviceHal:
     platform = ""
     shared_memory_limits: Mapping[str, int] = {}
     warp_size = 32
+    is_unified_memory = False
+    supports_async_offload = False
 
     def supports_target(self, target: str) -> bool:
         return target in self.shared_memory_limits
@@ -170,3 +188,95 @@ class BaseDeviceHal:
         the platform exposes no equivalent driver setting.
         """
         return None
+
+    def supports_vmm(self, device_index: int = 0) -> bool:
+        return False
+
+    def mem_info(self, device: Any) -> tuple[int, int]:
+        if self.is_unified_memory:
+            return (0, 0)
+        import torch
+
+        if torch.cuda.is_available():
+            try:
+                return tuple(int(v) for v in torch.cuda.mem_get_info(device))
+            except RuntimeError:
+                return (0, 0)
+        return (0, 0)
+
+    def create_stream(self, device: Any) -> Any:
+        if self.is_unified_memory:
+            return None
+        import torch
+
+        return torch.cuda.Stream(device=device)
+
+    def current_stream(self, device: Any) -> Any:
+        if self.is_unified_memory:
+            return None
+        import torch
+
+        return torch.cuda.current_stream(device)
+
+    def create_event(self) -> Any:
+        if self.is_unified_memory:
+            return None
+        import torch
+
+        return torch.cuda.Event()
+
+    def synchronize_device(self, device: Any) -> None:
+        if self.is_unified_memory:
+            return
+        import torch
+
+        if str(device).startswith("cuda") and torch.cuda.is_available():
+            torch.cuda.synchronize(device)
+
+    def memcpy_h2d_async(self, dst_device_ptr: int, src_host_ptr: int, nbytes: int, stream: Any) -> None:
+        if self.is_unified_memory:
+            if nbytes > 0 and dst_device_ptr != src_host_ptr:
+                import ctypes
+
+                ctypes.memmove(dst_device_ptr, src_host_ptr, nbytes)
+            return
+        raise RuntimeContractError(f"Async H2D memcpy is not implemented for platform {self.platform!r}.")
+
+    def memcpy_d2h_async(self, dst_host_ptr: int, src_device_ptr: int, nbytes: int, stream: Any) -> None:
+        if self.is_unified_memory:
+            if nbytes > 0 and dst_host_ptr != src_device_ptr:
+                import ctypes
+
+                ctypes.memmove(dst_host_ptr, src_device_ptr, nbytes)
+            return
+        raise RuntimeContractError(f"Async D2H memcpy is not implemented for platform {self.platform!r}.")
+
+    def memcpy_d2d_async(self, dst_device_ptr: int, src_device_ptr: int, nbytes: int, stream: Any) -> None:
+        if self.is_unified_memory:
+            if nbytes > 0 and dst_device_ptr != src_device_ptr:
+                import ctypes
+
+                ctypes.memmove(dst_device_ptr, src_device_ptr, nbytes)
+            return
+        raise RuntimeContractError(f"Async D2D memcpy is not implemented for platform {self.platform!r}.")
+
+    def alloc_pinned_mapped(self, nbytes: int) -> tuple[int, int]:
+        raise RuntimeContractError(f"Pinned mapped host allocation is not implemented for platform {self.platform!r}.")
+
+    def free_pinned_mapped(self, host_ptr: int) -> None:
+        if self.is_unified_memory:
+            return
+        raise RuntimeContractError(f"Pinned mapped host free is not implemented for platform {self.platform!r}.")
+
+    def register_host_readonly(self, host_ptr: int, nbytes: int) -> int:
+        if self.is_unified_memory:
+            return host_ptr
+        raise RuntimeContractError(f"Host page registration is not implemented for platform {self.platform!r}.")
+
+    def unregister_host(self, host_ptr: int) -> None:
+        if self.is_unified_memory:
+            return
+        raise RuntimeContractError(f"Host page unregistration is not implemented for platform {self.platform!r}.")
+
+    def vmm_backend(self, device_index: int = 0) -> Any:
+        raise RuntimeContractError(f"Virtual memory management (VMM) is not supported for platform {self.platform!r}.")

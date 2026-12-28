@@ -2,11 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Map physical host table pages and coalesce row reads."""
 
-import ctypes
 import mmap
 import os
 from bisect import bisect_right
-from contextlib import suppress
 from threading import Lock
 
 import numpy as np
@@ -20,6 +18,7 @@ from flagmega.runtime.entries.tensor_abi import (
     _torch,
 )
 from flagmega.runtime.extensions.ngram_hash import ngram_rows
+from flagmega.runtime.hal.host import current_host_hal
 
 
 class _HostRowFile:
@@ -38,18 +37,18 @@ class _HostRowFile:
             return self.fd
 
     def advise_willneed(self, offset, nbytes):
-        if not hasattr(os, "posix_fadvise") or not hasattr(os, "POSIX_FADV_WILLNEED") or nbytes <= 0:
+        if nbytes <= 0:
             return
-        page_size = mmap.PAGESIZE
+        host_hal = current_host_hal()
+        page_size = host_hal.page_size()
         page_start = (offset // page_size) * page_size
         page_len = ((offset + nbytes + page_size - 1) // page_size) * page_size - page_start
         if page_len > 0:
-            with suppress(OSError):
-                os.posix_fadvise(self._open_fd(), page_start, page_len, os.POSIX_FADV_WILLNEED)
+            host_hal.advise_file(self._open_fd(), page_start, page_len, "WILLNEED")
 
     def read(self, offset, nbytes):
         try:
-            data = os.pread(self._open_fd(), nbytes, offset)
+            data = current_host_hal().pread(self._open_fd(), nbytes, offset)
         except OSError as error:
             raise RuntimeContractError(f"Cannot read host staging row from {self.path}: {error}.") from error
         if len(data) != nbytes:
@@ -66,58 +65,50 @@ class _HostRowFile:
 def _populate_lookup_mapping(mapping):
     import numpy as np
 
-    if hasattr(mapping, "madvise") and hasattr(mmap, "MADV_WILLNEED"):
-        with suppress(OSError, ValueError):
-            mapping.madvise(mmap.MADV_WILLNEED)
+    host_hal = current_host_hal()
+    host_hal.advise_mapping(mapping, "WILLNEED")
     pages = np.frombuffer(mapping, dtype=np.uint8)
-    lock = getattr(ctypes.CDLL(None), "mlock", None)
-    if lock is not None:
-        lock.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
-        if lock(pages.ctypes.data, pages.nbytes) == 0:
-            return
+    if host_hal.lock_pages(pages.ctypes.data, pages.nbytes):
+        return
     # The OS may deny the lock when the mapping exceeds the process limit.
-    if hasattr(mapping, "madvise") and hasattr(mmap, "MADV_POPULATE_READ"):
-        try:
-            mapping.madvise(mmap.MADV_POPULATE_READ)
-            return
-        except (OSError, ValueError):
-            pass
+    if host_hal.advise_mapping(mapping, "POPULATE_READ"):
+        return
     # Older kernels may accept WILLNEED but populate only part of the file.
-    pages[::mmap.PAGESIZE].sum()
+    pages[::host_hal.page_size()].sum()
 
 
 class HostTablePages:
     """Map physical host table pages and coalesce row reads."""
 
     def _map_source(self, path):
+        host_hal = current_host_hal()
         with open(path, "rb") as source:
-            mapping = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)
+            mapping = host_hal.map_readonly(source.fileno(), 0)
         if self._ram_lookup:
             _populate_lookup_mapping(mapping)
-        elif hasattr(mapping, "madvise") and hasattr(mmap, "MADV_RANDOM") and len(mapping) >= 1 << 20:
+        elif len(mapping) >= 1 << 20:
             # A decode step touches hash-selected rows far apart in the file.
-            with suppress(OSError):
-                mapping.madvise(mmap.MADV_RANDOM)
+            host_hal.advise_mapping(mapping, "RANDOM")
         view = memoryview(mapping)
         self._files[path] = mapping, view
         return mapping, view
 
     def _read_ahead(self, rows):
         """Start the disk reads of all rows together; touching them in turn would wait for each one."""
-        if not hasattr(mmap.mmap, "madvise") or not hasattr(mmap, "MADV_WILLNEED"):
-            return
+        host_hal = current_host_hal()
+        page_size = host_hal.page_size()
         advised = self.__dict__.setdefault("_advised_pages", set())
         for row in rows:
             shard, local_row = self._row_location(row)
             mapped = self._files.get(self._sources[shard["source"]])
             if mapped is not None:
                 start = shard["offset"] + local_row * self._row_bytes
-                page = start - start % mmap.PAGESIZE
+                page = start - start % page_size
                 key = (shard["source"], page, start + self._row_bytes - page)
                 if key in advised:
                     continue
                 advised.add(key)
-                mapped[0].madvise(mmap.MADV_WILLNEED, page, start + self._row_bytes - page)
+                host_hal.advise_mapping(mapped[0], "WILLNEED", page, start + self._row_bytes - page)
 
     def _row_location(self, row):
         index = bisect_right(self._shard_ends, row)
@@ -144,9 +135,9 @@ class HostTablePages:
         gaps = np.flatnonzero(starts[1:] > ends[:-1])
         range_starts = starts[np.concatenate(([0], gaps + 1))]
         range_ends = ends[np.concatenate((gaps, [len(ends) - 1]))]
+        host_hal = current_host_hal()
         for page_start, page_end in zip(range_starts.tolist(), range_ends.tolist(), strict=True):
-            with suppress(OSError, ValueError):
-                mapping.madvise(mmap.MADV_WILLNEED, page_start, page_end - page_start)
+            host_hal.advise_mapping(mapping, "WILLNEED", page_start, page_end - page_start)
 
     def _prefetch_locations(self, locations):
         if self._ram_lookup:
@@ -173,8 +164,7 @@ class HostTablePages:
             page_start = (offset // page_size) * page_size
             page_end = min(limit, ((offset + row_bytes + page_size - 1) // page_size) * page_size)
             if page_end > page_start:
-                with suppress(OSError, ValueError):
-                    mapping.madvise(mmap.MADV_WILLNEED, page_start, page_end - page_start)
+                current_host_hal().advise_mapping(mapping, "WILLNEED", page_start, page_end - page_start)
 
     def resolve_rows(self, token, context):
         """Resolve n-gram row indices once and check cache without blocking on syscalls."""

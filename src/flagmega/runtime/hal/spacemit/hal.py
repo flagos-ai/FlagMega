@@ -14,6 +14,7 @@ class SpacemitDeviceHal(BaseDeviceHal):
     platform = "spacemit"
     shared_memory_limits = {"spacemit-k3": 0}
     warp_size = 1
+    is_unified_memory = True
 
     def prepare_process_environment(self, target):
         # Keep PyTorch's host OpenMP pool from competing with K3's native 16-core

@@ -12,12 +12,25 @@ the [Feature & Backend Support Matrix](../reference/features.md).
 
 ```mermaid
 flowchart LR
+  subgraph Compiler["Compile-Time Offload Planning"]
+    C0["Imported IR (Pure nn.moe_route + nn.grouped_matmul)"] --> C1["plan_offload Pass (--offload / --weight-budget-mib)"]
+    C1 --> C2["TieredWeightBank + mem.bank_resolve / bank_stage_async / bank_wait"]
+    C2 --> C3["Unified nn.grouped_matmul (BankSliceView)"]
+  end
+  subgraph HAL["Orthogonal HostHal x DeviceHal"]
+    H1["HostHal (OS: mmap / madvise / mlock / pread / io_uring)"]
+    H2["DeviceHal (Accelerator: pin_host / stream / event / async DMA / optional VMM)"]
+  end
   subgraph Mem["Memory & Weight Streaming"]
     M1["rdata mmap Residency"] --> M2["Host-Staged Tables"]
     M1 --> M3["MoE Cold-Expert Stager & LRU Cache"]
     M1 --> M4["Hexagon Chunked rdata + FastRPC"]
-    M5["Direct SSD/NVMe Offload (Gap)"] -.-> M3
+    M5["Direct SSD/NVMe Offload (Future Tier)"] -.-> M3
   end
+  C3 --> M3
+  H1 --> M1
+  H1 --> M2
+  H2 --> M3
   subgraph Spec["Sampling & Speculative Decode"]
     S1["Sampling (Device Greedy / Host Top-k/p)"]
     S2["MTP Loop (1 <= k <= 5)"] --> S4["Transactional Verify & Rollback"]
@@ -29,6 +42,47 @@ flowchart LR
 
 ## Part I · Memory Offloading & Weight Streaming
 
+<a id="hal-host-device-split"></a>
+### 0. Orthogonal `HostHal` × `DeviceHal` Memory Abstraction
+
+**Background & Motivation.** Offloading mixes two orthogonal platform axes: the **host OS**
+(Linux / Windows / macOS virtual memory, page cache hints, and block IO) and the
+**accelerator driver** (DMA copy streams, pinned host page-table registration, and optional
+virtual memory management). Mixing OS `libc` calls and vendor `libcuda` calls directly
+inside `runtime/memory/` prevents non-NVIDIA backends from reusing host staging and cold-bank
+scheduling.
+
+**Implementation Architecture.**
+- **Host axis — `HostHal`** (`src/flagmega/runtime/hal/host/base.py`, `linux.py`):
+  - Encapsulates OS-only memory and storage primitives: `map_readonly`, `unmap`,
+    `advise_memory` (`WILLNEED`, `RANDOM`, `DONTNEED`, `HUGEPAGE`, `COLLAPSE`,
+    `POPULATE_READ`), `lock_pages` (`mlock`), `advise_file` (`posix_fadvise`), `pread`, and
+    anonymous huge-page allocation.
+  - Shared zero-effort across all accelerator targets running on the same OS (NVIDIA, AMD,
+    Ascend, Iluvatar, Enflame, Hexagon, CPU, SpacemiT).
+- **Device axis — `DeviceHal`** (`src/flagmega/runtime/hal/base.py`,
+  `src/flagmega/runtime/hal/<vendor>/`):
+  - Encapsulates accelerator-only memory transfer and residency primitives:
+    - **Unified-memory declaration:** `is_unified_memory` (`True` on CPU / SpacemiT / UMA
+      targets, turning host registration and H2D DMA into zero-copy no-ops).
+    - **Async transfer & sync (required for offloading, ~30 LOC/vendor):**
+      `supports_async_offload`, `create_stream`, `create_event`, `record_event`,
+      `wait_event`, `synchronize`, `mem_info`, `memcpy_h2d_async`, `memcpy_d2h_async`,
+      `memcpy_d2d_async`.
+    - **Device-DMA host pinning (required for offloading, ~20 LOC/vendor):** `alloc_pinned`,
+      `free_pinned`, `register_host`, `unregister_host`, `host_device_pointer` (returns
+      `None` when hardware lacks UVA zero-copy so callers automatically fall back to staged
+      H2D copies). Note that OS `HostHal.lock_pages` (`mlock`) is distinct from
+      `DeviceHal.register_host` (IOMMU/DMA page-table pinning).
+    - **Elastic VMM (optional):** `supports_vmm`, `vmm_granularity`, `vmm_reserve_va`,
+      `vmm_create_physical`, `vmm_map`, `vmm_unmap`, `vmm_set_access`, `vmm_release_physical`,
+      `vmm_free_va`. Backends returning `supports_vmm = False` gracefully skip tail-borrowing
+      and use fixed allocations.
+- **Architectural enforcement:** Lint rule `arch/no-direct-driver-in-memory` forbids direct
+  `ctypes.CDLL("libcuda...")` or `ctypes.CDLL("libc...")` inside `src/flagmega/runtime/memory/**`;
+  all OS syscalls live under `src/flagmega/runtime/hal/host/` and all vendor driver calls
+  live under `src/flagmega/runtime/hal/<vendor>/`.
+
 <a id="mmap-residency"></a>
 ### 1. Zero-Copy Read-Only `rdata` `mmap` Residency
 
@@ -39,20 +93,21 @@ Read-only `mmap` lets multiple processes share hot OS page-cache pages directly.
 **Implementation Architecture.**
 - **Module:** `src/flagmega/runtime/memory/readonly_residency.py` (`_map_readonly_rdata`,
   `_rdata_memory_actions`, `_apply_rdata_memory_policy`, `_copy_rdata_to_anonymous_huge_pages`,
-  `_stream_readonly_image`).
-- **Default path:** Maps verified `rdata` with `mmap.ACCESS_READ` and wraps it via
+  `_stream_readonly_image`), delegating OS `mmap`/`madvise`/`mlock`/`posix_fadvise` calls to
+  `HostHal`.
+- **Default path:** Maps verified `rdata` read-only via `HostHal` and wraps it with
   `torch.frombuffer` (zero copy); writes fault instead of corrupting immutable bytes.
 - **Per-tensor policy:** Env filters (`FLAGMEGA_RDATA_WILLNEED_TENSORS`,
   `FLAGMEGA_RDATA_MLOCK_TENSORS`, `FLAGMEGA_RDATA_THP_TENSORS`,
-  `FLAGMEGA_RDATA_EXCLUDE_TENSORS`, or `FLAGMEGA_RDATA_ANON_THP=1`) invoke Linux `libc.so.6`
-  `MADV_WILLNEED` (3), `mlock`, or page-aligned `MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED`
-  + `MADV_HUGEPAGE` (14) remaps followed by `PROT_READ` and `POSIX_FADV_DONTNEED`. ROCm
-  uses `_stream_readonly_image` with a 256 MiB pinned buffer to avoid anonymous-pinning blowup.
+  `FLAGMEGA_RDATA_EXCLUDE_TENSORS`, or `FLAGMEGA_RDATA_ANON_THP=1`) invoke `HostHal`
+  `advise_memory`, `lock_pages`, or page-aligned anonymous huge-page remaps followed by
+  read-only protection and `advise_file(DONTNEED)`. ROCm uses `_stream_readonly_image` with
+  a 256 MiB pinned buffer via `DeviceHal` to avoid anonymous-pinning blowup.
 
 **Generalization & Limitations.** **High · Zero-effort** in the
 [feature matrix](../reference/features.md#5-memory-offloading--weight-streaming). Portable
-across Linux hosts, but relies on Linux `libc.so.6` `madvise` ABI, forbids in-place weight
-permutation, and blocks synchronously on OS page faults when pages are cold on disk.
+across all targets sharing a `HostHal` implementation, forbids in-place weight permutation,
+and blocks synchronously on OS page faults when pages are cold on disk.
 
 <a id="moe-cold-expert-offload"></a>
 ### 2. MoE Cold-Expert Host Offloading & Async Pinned Bank Staging
@@ -62,24 +117,54 @@ activating only a fraction of experts per token. Keeping hot experts resident an
 cold experts from pinned host RAM unlocks large MoE execution on constrained GPUs.
 
 **Implementation Architecture.**
-- **Modules:** `src/flagmega/runtime/memory/host_offload.py` (`ColdExpertPrefillStager`),
-  `src/flagmega/runtime/memory/offload/host_offload_plan.py`, `host_offload_lookahead.py`,
-  and `host_offload_admission.py`.
-- **Staged banks & overlap:** Allocates multi-bank device staging—preferring 4 banks ×
-  `MAX_STAGE_SLOTS=32` and falling back to 2 banks × `STAGE_SLOTS=8` when VRAM is tight—and
-  overlaps `cuMemcpyHtoDAsync_v2` on `copy_stream` with resident MMA via `cold_copied` /
-  `cold_consumed` CUDA events.
-- **Prefill modes & gate:** Sparse staging snapshots cold routes per layer, supports
-  copy-ahead (`COPY_AHEAD_MIN_TOKENS=256`, `COPY_AHEAD_EXPERTS=16`), and D2D-promotes hot
-  experts when `active_tokens < PREFILL_ADMIT_MAX_TOKENS` (512, max
-  `MAX_SPARSE_ADMIT_PER_LAYER=24`). At `LOOKAHEAD_TOKEN_THRESHOLD=8192`, `begin_prefill`
-  reads residency once before layer 0 and prefetches chunks across layers without per-layer
-  syncs. Gated by `supports_expert_bank(target)`.
+- **Compile-time, model-agnostic IR design:**
+  - **Pure `imported` IR:** Model importers emit standard `nn.moe_route` →
+    `nn.grouped_matmul(x, W[E, N, K], expert_ids)` → `nn.moe_combine` with zero offloading
+    flags or backend-specific ops.
+  - **Compiler-option trigger (`CompileOptions`):** `--offload {none,auto,host}`,
+    `--weight-budget-mib <MiB>`, `--expert-profile <path>`, and `--dynamic-expert-slots <N>`.
+  - **Generic `plan_offload` pass (inside `plan-layout`):** Compares total weight bytes
+    against the effective per-chip budget. When weights fit, the pass is a no-op. When they
+    exceed budget, it promotes indexed `[E, ...]` expert weights into a format-agnostic
+    `TieredWeightBank` (`src/flagmega/ir/bufferization/memory_pool.py`, deriving aligned slot
+    geometry via `BlockFormatTrait` for NVFP4, Q4_0, Q6_K, FP8, BF16, etc.) and rewrites the
+    graph with three explicit, hardware-agnostic IR ops (`src/flagmega/ir/ops/mem/`):
+    1. `mem.bank_resolve(bank_ref, ids, layer_id)` — resolves `<layer, expert>` hits into
+       device slot addresses (optionally updating device CLOCK cache state via
+       `effect("read_write", "bank_cache")`) and produces a cold `miss_plan`.
+    2. `mem.bank_stage_async(bank_ref, miss_plan, stage_buf)` — launches asynchronous host
+       (or future NVMe) staging into `stage_buf` and returns an async completion token,
+       exposing explicit overlap windows so the scheduler places `shared_expert` or resident
+       compute concurrently between launch and wait.
+    3. `mem.bank_wait(token, resident_addrs, stage_buf)` — synchronizes staging completion
+       and yields a `BankSliceView` consumed by the **unchanged** `nn.grouped_matmul` op.
+  - **Unified bucket & single-stage kernel selection:** In `small_t` (CUDA Graph) buckets,
+    `mem.bank_stage_async` lowers to host-sync-free device zero-copy / mapped-ring access; in
+    `prefill` (dynamic eager) buckets, it lowers to `DeviceHal` async copy-stream staging
+    with cross-layer lookahead. `nn.grouped_matmul` selects its indirect-bank variant via the
+    standard single-stage `families/ + <arch>.toml` rules.
+- **Runtime orchestration (`DeviceHal`-backed):**
+  - **Modules:** `src/flagmega/runtime/memory/host_offload.py` (`ColdExpertPrefillStager`),
+    `src/flagmega/runtime/memory/offload/host_offload_plan.py`, `host_offload_lookahead.py`,
+    and `host_offload_admission.py`, backed by `DeviceHal` stream/event/async-DMA primitives
+    and `source_bank_storage.py` pinned-host allocations via `DeviceHal`.
+  - **Staged banks & overlap:** Allocates multi-bank device staging—preferring 4 banks ×
+    `MAX_STAGE_SLOTS=32` and falling back to 2 banks × `STAGE_SLOTS=8` when VRAM is tight—and
+    overlaps `DeviceHal.memcpy_h2d_async` on `copy_stream` with resident MMA via
+    `cold_copied` / `cold_consumed` events.
+  - **Prefill modes & admission:** Sparse staging snapshots cold routes per layer, supports
+    copy-ahead (`COPY_AHEAD_MIN_TOKENS=256`, `COPY_AHEAD_EXPERTS=16`), and D2D-promotes hot
+    experts when `active_tokens < PREFILL_ADMIT_MAX_TOKENS` (512, max
+    `MAX_SPARSE_ADMIT_PER_LAYER=24`). At `LOOKAHEAD_TOKEN_THRESHOLD=8192`, `begin_prefill`
+    reads residency once before layer 0 and prefetches chunks across layers without per-layer
+    syncs.
 
-**Generalization & Limitations.** **Medium · Kernel / HAL** in the
-[feature matrix](../reference/features.md#5-memory-offloading--weight-streaming).
-`TritonCodegenBackend.supports_expert_bank` enables only `nvidia-sm120` NVFP4
-(`CppCodegenBackend` returns `False`). Misses are PCIe H2D bound and need pinned host RAM.
+**Generalization & Limitations.** **Good · Config / Params** for IR/planning/runtime
+(any target whose `DeviceHal` implements `supports_async_offload` + pinned memory reuses the
+entire `plan_offload` pass, `mem.bank_*` ops, and `ColdExpertPrefillStager`), and
+**Medium · Kernel / HAL** for peak indirect-bank `grouped_matmul` microkernels. Misses remain
+PCIe H2D bandwidth bound and require sufficient pinned host RAM; direct `C++ / FTT` expert
+bank execution is not yet wired.
 
 <a id="expert-lru-cache"></a>
 ### 3. Device Expert LRU Cache
@@ -94,15 +179,19 @@ device-side cache inside the resident VRAM arena adapts to routing skew without 
   (`cache_tables`, `cold_slot_sources`, `TailBorrowController`).
 - **Offset-table suffix & CLOCK:** `cache_tables` appends `resident_address` and per-layer
   second-chance CLOCK metadata after the `<layer, expert>` offset prefix, plus host shadow
-  copies of dynamic core slots so evicted victims remain recoverable in the pinned arena.
-- **VRAM tail borrowing:** `TailBorrowController` temporarily lends tail resident slots to
-  prefill scratch or 2 MiB VMM KV pages (`borrow_kv_pages`, `return_kv_page`), evicting
-  tail offsets on borrow and restoring weights plus CLOCK invariants (`_restore_clock_slots`).
+  copies of dynamic core slots (allocated via `DeviceHal.alloc_pinned`) so evicted victims
+  remain recoverable. Exposed in IR via `mem.bank_resolve` with `effect("read_write", "bank_cache")`.
+- **VRAM tail borrowing (optional `DeviceHal.supports_vmm`):** `TailBorrowController`
+  temporarily lends tail resident slots to prefill scratch or elastic VMM KV pages
+  (`borrow_kv_pages`, `return_kv_page`), evicting tail offsets on borrow and restoring
+  weights plus CLOCK invariants (`_restore_clock_slots`) via `DeviceHal` async D2D/H2D
+  copies. On targets where `DeviceHal.supports_vmm` is `False`, tail borrowing is cleanly
+  skipped.
 
 **Generalization & Limitations.** **Medium · Kernel / HAL** in the
 [feature matrix](../reference/features.md#5-memory-offloading--weight-streaming). Bounded
-by compile-time `MAX_SLOTS=256`, restricted to single-GPU `nvidia-sm120` Triton NVFP4, with
-no multi-GPU cache coherence or non-NVFP4 weight support.
+by compile-time `MAX_SLOTS=256`; CLOCK update kernels and indirect-bank microkernels must
+exist for the active target/quant format, with no multi-GPU cache coherence yet.
 
 <a id="host-staged-tables"></a>
 ### 4. Host-Staged Lookup Tables

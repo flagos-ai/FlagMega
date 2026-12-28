@@ -179,7 +179,7 @@ _VENDOR_DIRS = frozenset(_ALLOWED_VENDORS)
 _ARCHITECTURES = frozenset().union(*_ALLOWED_VENDORS.values())
 _PLATFORM_CONTAINERS = {
     ("targets",): frozenset({"core", "ftt"}),
-    ("runtime", "hal"): frozenset(),
+    ("runtime", "hal"): frozenset({"host"}),
     ("runtime", "backends", "triton", "kernels"): frozenset({"portable"}),
     ("dialects", "hardware"): frozenset(),
     ("codegen", "cpp", "ftt", "include", "ftt", "arch"): frozenset(),

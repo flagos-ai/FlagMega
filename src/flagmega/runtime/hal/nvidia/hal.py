@@ -13,6 +13,7 @@ from flagmega.runtime.hal.nvidia import residency as nvidia_residency
 
 class NvidiaDeviceHal(BaseDeviceHal):
     platform = "nvidia"
+    supports_async_offload = True
     compute_capabilities = {"nvidia-sm89": (8, 9), "nvidia-sm90": (9, 0), "nvidia-sm120": (12, 0)}
     shared_memory_limits = {
         "nvidia-sm89": 101376, "nvidia-sm90": 227328, "nvidia-sm120": nvidia_residency.SM120_MAX_SHARED_MEMORY_BYTES,
@@ -263,3 +264,48 @@ class NvidiaDeviceHal(BaseDeviceHal):
                     or getattr(compiled.metadata, "ptxas_spill_store_bytes", 0)
                     or getattr(compiled.metadata, "ptxas_spill_load_bytes", 0)):
                 raise ArtifactError("Warp-per-row Q8 requires zero shared memory and register spills.")
+
+    def supports_vmm(self, device_index: int = 0) -> bool:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        return nv_mem.vmm_supported(device_index)
+
+    def memcpy_h2d_async(self, dst_device_ptr: int, src_host_ptr: int, nbytes: int, stream) -> None:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        nv_mem.memcpy_h2d_async(dst_device_ptr, src_host_ptr, nbytes, stream)
+
+    def memcpy_d2h_async(self, dst_host_ptr: int, src_device_ptr: int, nbytes: int, stream) -> None:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        nv_mem.memcpy_d2h_async(dst_host_ptr, src_device_ptr, nbytes, stream)
+
+    def memcpy_d2d_async(self, dst_device_ptr: int, src_device_ptr: int, nbytes: int, stream) -> None:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        nv_mem.memcpy_d2d_async(dst_device_ptr, src_device_ptr, nbytes, stream)
+
+    def alloc_pinned_mapped(self, nbytes: int) -> tuple[int, int]:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        return nv_mem.alloc_pinned_mapped(nbytes)
+
+    def free_pinned_mapped(self, host_ptr: int) -> None:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        nv_mem.free_pinned_mapped(host_ptr)
+
+    def register_host_readonly(self, host_ptr: int, nbytes: int) -> int:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        return nv_mem.register_host_readonly(host_ptr, nbytes)
+
+    def unregister_host(self, host_ptr: int) -> None:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        nv_mem.unregister_host(host_ptr)
+
+    def vmm_backend(self, device_index: int = 0):
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        return nv_mem.NvidiaVmmBackend(device_index)
