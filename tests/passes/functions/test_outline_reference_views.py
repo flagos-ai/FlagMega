@@ -82,9 +82,9 @@ def test_device_state_views_preserve_ordered_updates(tmp_path, single_effect):
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.artifacts import write_artifact
-    from flagmega.runtime.states.gdn import create_gdn_state
+    from flagmega.runtime.states import create_gdn_state
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
     module = outlined_reference_view_module(single_effect=single_effect)
     artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact, device="cuda:0")

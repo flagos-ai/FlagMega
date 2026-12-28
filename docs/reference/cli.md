@@ -295,6 +295,9 @@ flagmega analyze ttgir --artifact PATH --dump-dir DIR --output DIR [--json]
 flagmega analyze cubin --cache-dir DIR [--artifact DIR] [--target TARGET] [--disassemble] \
   [--pack NAME ...] [--rule NAME ...] [--format json|markdown] [--output FILE] [--skip-rdata-verify] [--json]
 flagmega analyze diff --lhs FILE --rhs FILE [--format json|markdown] [--output FILE] [--json]
+flagmega analyze trace --artifact PATH [--device cuda:0] [--input FILE.pt ...] \
+  [--prompt-tokens IDS | --prompt-file FILE [--workload NAME] | --prompt-len N] \
+  [--check-nan] [--max-calls N] [--trust-verified] [--format json|markdown] [--output FILE] [--json]
 ```
 
 - **Default (`artifact`)**: `kernel-v1` flags pointwise/reduction-only programs and materialized concat/slice kernels with deterministic fingerprinted findings. Unknown or subject-mismatched `--pack`/`--rule` exits 20; `--skip-rdata-verify` skips hashing packed weights.
@@ -302,6 +305,7 @@ flagmega analyze diff --lhs FILE --rhs FILE [--format json|markdown] [--output F
 - **`analyze ttgir`**: collects `TRITON_KERNEL_DUMP=1` dumps into a target-validated pinned evidence directory (also captured automatically by `opt profile capture` alongside `graph-trace.json`).
 - **`analyze cubin`**: reads Triton cache metadata/PTX/SASS (optional `--disassemble` via `cuobjdump`); `triton-cubin-v1` reports `cubin/register-spill`, `cubin/low-occupancy` (SM89/SM90/SM120), `cubin/narrow-global-loads`, and `cubin/asymmetric-pdl`.
 - **`analyze diff`**: diffs two same-subject `flagmega.analysis/v1` JSON documents by finding fingerprint and changed program metrics.
+- **`analyze trace`**: executes an artifact with per-kernel `DeviceHal` synchronization (`flagmega.analysis-trace/v1`) to isolate exact faulting kernels (illegal memory access, device assertions, resource contract violations), optionally flag the first non-finite (`--check-nan`) launch, and map launches back to IR calls and generated program sources.
 
 ## schedule
 

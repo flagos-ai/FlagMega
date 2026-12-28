@@ -10,7 +10,7 @@ from flagmega.codegen.triton.programs.structured_programs import enable_bounded_
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.runtime.backends.triton.kernels.nvidia.sm120 import verify_state as verify
 
-from flagmega.runtime.backends.triton.verify_state_runtime import VerifyTraceArena
+from flagmega.runtime.host_staged.verify_state import VerifyTraceArena
 
 
 def test_shared_expert_stream_is_excluded_from_pdl():

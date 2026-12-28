@@ -4,7 +4,7 @@
 
 from math import prod
 
-from flagmega.codegen.triton.families.bindings.common import _tensor_type
+from flagmega.codegen.triton.families.bindings.common import _active_prefix_size, _tensor_type
 from flagmega.codegen.triton.layout.fusion import decode_fusion_attrs, emit_body, raw_semantics, triton_type
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_scalar_immediate
 from flagmega.errors import CodegenError
@@ -79,6 +79,8 @@ def broadcast_to_call(raw):
                                  bounded_vars=domain.get("bounded_vars")),
         "capacity":
         domain["capacity"],
+        **({"active_elements": _active_prefix_size(result["abi"], None, scale=result["abi"]["scalar_lane_count"])}
+           if result["abi"].get("active_shape_data") else {}),
         "active":
         domain["active"],
         "tile":

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import pytest
 
-from flagmega.serving.sampling import SamplingConfig, sample_logits
+from flagmega.serving.core.sampling import SamplingConfig, sample_logits
 
 
 @pytest.mark.parametrize(

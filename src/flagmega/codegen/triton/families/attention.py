@@ -78,7 +78,26 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
                 if impl.variant in ("portable", "local")
             )
             work = query.shape[seq] * query.shape[head].fixed_value
-            return propose_ragged(node, context, "ragged_paged_attention", work, implementations=candidates or None)
+            params = {}
+            hardware = getattr(context.target, "hardware", None)
+            if hardware is not None and candidates:
+                from flagmega.codegen.triton.families.selection.dispatch import select_scheduled_implementation
+                from flagmega.contracts.schedule_solver import ScheduleProblem
+
+                tokens_dim = query.shape[seq]
+                m_max = tokens_dim.fixed_value if tokens_dim.is_fixed else (tokens_dim.maximum or 1)
+                head_dim = query.shape[node.attrs["layout"].index("dim")].fixed_value
+                _, rule = select_scheduled_implementation(
+                    hardware,
+                    candidates,
+                    ScheduleProblem("attention", m=m_max, n=head_dim, k=head_dim, dtype=query.dtype),
+                )
+                if rule is not None and rule.candidate.tile_n > 0:
+                    params["tile_kv"] = int(rule.candidate.tile_n)
+            return propose_ragged(
+                node, context, "ragged_paged_attention", work,
+                implementations=candidates or None, semantic_parameters=params or None,
+            )
         if context is not None and node.op == "nn.update_paged_attention_kv_cache":
             state = context.module.node_map[node.inputs[1]].type
             if is_ragged_paged_type(state):

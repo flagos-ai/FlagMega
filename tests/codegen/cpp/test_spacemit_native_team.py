@@ -80,10 +80,12 @@ struct Stream {
     source, binary = tmp_path / "team.cc", tmp_path / "team"
     launcher = render_cpp_package({
         "platform": "spacemit", "entry_template": "entrypoints/platforms/spacemit/k3/launch.cpp.jinja",
-        "entry_function": "decode", "constant_recipes": [], "native_runtime_dimensions": [],
+        "entry_function": "decode", "constant_recipes": [],
+        "native_runtime_dimensions": [{"name": "dim_tokens", "runtime_dim_bounds": [1, 4]}],
         "native_runner": {"arguments": [{"dtype": "uint8"}]},
         "device_functions": [{
-            "name": "decode", "arguments": ["data"], "scalar": {}, "dimensions": {}, "team_safe": "true",
+            "name": "decode", "arguments": ["data"], "scalar": {}, "dimensions": {"tokens": "dim_tokens"},
+            "team_safe": "true",
             "statements": [
                 {"nested": False, "empty_count": 3},
                 {"nested": False, "kernel": "routing",
@@ -179,10 +181,13 @@ int main() {
         return reinterpret_cast<Byte *>(value->logits);
     }, spans};
     const int launches = spert::launches;
-    assert(flagmega_k3_launch(args, &context, 2) == 0 && context.ordinal == 4);
+    const FlagmegaLaunchContext launch_ctx{sizeof(FlagmegaLaunchContext), 0u, nullptr, nullptr, &context};
+    const flagmega_dim_t two_tokens[] = {2};
+    const flagmega_dim_t one_token[] = {1};
+    assert(flagmega_launch(args, two_tokens, 1u, &launch_ctx) == 0 && context.ordinal == 4);
     assert(spert::launches == launches && data.score == 1.f && data.expert == 3 && data.team_resolves == 0);
     data.expert = -1;
-    assert(flagmega_k3_launch(args, &context, 1) == 0 && context.ordinal == 4 && data.expert == 3);
+    assert(flagmega_launch(args, one_token, 1u, &launch_ctx) == 0 && context.ordinal == 4 && data.expert == 3);
     assert(spans[0] && std::is_sorted(std::begin(spans), std::end(spans)));
     assert(data.team_resolves == a100_workers);
     setenv("FLAGMEGA_K3_A100_TEAM", "0", 1);

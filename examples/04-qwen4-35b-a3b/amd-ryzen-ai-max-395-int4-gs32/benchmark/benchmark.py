@@ -56,7 +56,7 @@ def _run_benchmark(
 ) -> dict[str, object]:
     import torch
     from flagmega.artifacts.serve_package import SERVE_ARTIFACT_SCHEMA
-    from flagmega.serving.backend import ArtifactBackend
+    from flagmega.serving.backends.artifact import ArtifactBackend
 
     manifest_bytes = (artifact_dir / "artifact.json").read_bytes()
     manifest = json.loads(manifest_bytes)

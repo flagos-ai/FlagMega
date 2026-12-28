@@ -140,17 +140,21 @@ def _replace_directory_atomically(stage_dir: Path, dst_root: Path) -> None:
 def _dflash2_export_sources(checkpoint, vocab, dst_root, source_manifest, anchor_module, package):
     if checkpoint is None:
         return None
-    if (source_manifest.get("target") != "nvidia-sm120" or source_manifest.get("codegen_backend") != "triton"
+    if (source_manifest.get("codegen_backend") != "triton"
             or package is None or not any(bucket.manifest.get("role") == "speculative_verify"
-                                         for bucket in package.buckets)):
-        raise ArtifactError("DFlash2 export requires a compiled nvidia-sm120 speculative verification artifact.")
+                                          for bucket in package.buckets)):
+        raise ArtifactError("DFlash2 export requires a compiled Triton speculative verification artifact.")
     checkpoint = checkpoint.resolve()
-    vocab = (vocab or checkpoint / "draft_vocab.txt").resolve()
-    sources = [checkpoint, vocab]
+    resolved_vocab = (vocab.resolve() if vocab is not None else (checkpoint / "draft_vocab.txt").resolve())
+    sources = [checkpoint]
+    if resolved_vocab.is_file():
+        sources.append(resolved_vocab)
+    else:
+        resolved_vocab = None
     if target_checkpoint := anchor_module.metadata.get("checkpoint_path"):
         sources.append(Path(target_checkpoint))
     _assert_disjoint_paths(dst_root, sources)
-    return checkpoint, vocab
+    return checkpoint, resolved_vocab
 
 def write_serve_artifact(
     source_dir: str | Path,

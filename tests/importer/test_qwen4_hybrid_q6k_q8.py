@@ -73,7 +73,7 @@ def test_q8_0_host_cache_and_runtime(tmp_path, monkeypatch):
     from flagmega.artifacts.host_q8_0 import snapshot_q8_0_table
     from flagmega.artifacts.host_staging import HOST_STAGING_SCHEMA, _validate_descriptor
     from flagmega.errors import ArtifactError
-    from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable, ArtifactHostTokenEmbedding
+    from flagmega.runtime.host_staged.decode_entry import ArtifactHostLookupTable, ArtifactHostTokenEmbedding
 
     torch = pytest.importorskip("torch")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)

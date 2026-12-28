@@ -40,6 +40,7 @@ KERNEL_FAMILY_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "update_paged_attention_kv_cache": "attention",
     "update_paged_attention_kv_cache_pair": "attention",
 
+    "dynamic_conv": "recurrent",
     "gdn_convolution": "recurrent",
     "depthwise_state_convolution": "recurrent",
     "gated_delta_net": "recurrent",

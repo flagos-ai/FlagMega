@@ -11,72 +11,17 @@ from pathlib import Path
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.errors import ArtifactError, RuntimeContractError
 from flagmega.runtime.backends.cpp.cpp_launch import _cpp_program_stream as _cpp_program_stream
-from flagmega.runtime.backends.cpp.cpp_launch import _cuda_device_guard as _cuda_device_guard
 from flagmega.runtime.backends.cpp.cpp_launch import _device_pointer as _device_pointer
+from flagmega.runtime.backends.cpp.cpp_launch import device_guard as device_guard
 from flagmega.runtime.backends.cpp.library import _CppPackageLibrary
+from flagmega.runtime.hal import (
+    device_context,
+    device_namespace,
+    is_capturing,
+    stream_handle,
+    synchronize_device,
+)
 from flagmega.runtime.programs.call_graph_runtime import BaseCallGraphRuntime
-
-
-def _cpu_host_isa() -> frozenset[str] | None:
-    try:
-        cpuinfo = Path("/proc/cpuinfo").read_text(encoding="utf-8")
-    except OSError:
-        return None
-    features: set[str] = set()
-    for line in cpuinfo.splitlines():
-        name, separator, value = line.partition(":")
-        if separator and name.strip().lower() == "features":
-            features.update(value.split())
-    return frozenset(features)
-
-def _validate_cpu_execution_contract(codegen) -> None:
-    contract = codegen.get("cpu_execution") if isinstance(codegen, Mapping) else None
-    if not isinstance(contract, Mapping):
-        raise RuntimeContractError(
-            "CPU Artifact has no execution/ISA contract; rebuild it with the current backend."
-        )
-    from flagmega.abi.native.host_worker_policy import (
-        HOST_WORKER_EXECUTION_POLICY,
-        validate_host_execution_policy,
-        validate_weight_quantization_contract,
-    )
-    wire_policy = contract.get("execution_policy")
-    if wire_policy not in ("cpu-worker/v1", "emulated-grid/v1"):
-        raise RuntimeContractError(f"Unsupported CPU execution policy {wire_policy!r}.")
-    policy = HOST_WORKER_EXECUTION_POLICY if wire_policy == "cpu-worker/v1" else wire_policy
-    try:
-        _, worker_count = validate_host_execution_policy(policy, contract.get("worker_count"))
-    except (TypeError, ValueError) as error:
-        raise RuntimeContractError(str(error)) from error
-    try:
-        quantization = validate_weight_quantization_contract(contract.get("weight_quantization"), policy)
-    except ValueError as error:
-        raise RuntimeContractError(str(error)) from error
-    if quantization != contract.get("weight_quantization"):
-        raise RuntimeContractError(
-            "CPU Artifact weight quantization is inconsistent with its execution policy."
-        )
-    if contract.get("worker_count") not in (None, worker_count):
-        raise RuntimeContractError(
-            "CPU Artifact worker_count is inconsistent with its execution policy."
-        )
-    if policy == HOST_WORKER_EXECUTION_POLICY and contract.get("worker_count") != worker_count:
-        raise RuntimeContractError("CPU worker Artifact requires an explicit worker_count.")
-    if contract.get("target_architecture") != "aarch64":
-        raise RuntimeContractError("CPU Artifact target architecture must be aarch64.")
-    required_isa = contract.get("required_isa")
-    if not isinstance(required_isa, (list, tuple)) or any(
-        not isinstance(feature, str) for feature in required_isa
-    ):
-        raise RuntimeContractError("CPU Artifact has an invalid ISA requirement list.")
-    if required_isa:
-        host_isa = _cpu_host_isa()
-        missing = set(required_isa) if host_isa is None else set(required_isa) - host_isa
-        if missing:
-            raise RuntimeContractError(
-                "CPU Artifact requires unsupported or undetectable host ISA features: "
-                + ", ".join(sorted(missing))
-            )
 
 
 class CppCallGraphRuntime(BaseCallGraphRuntime):
@@ -99,9 +44,6 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
     )
     from flagmega.runtime.backends.cpp.cpp_profiling import (
         collect_cpp_program_trace as collect_cpp_program_trace,
-    )
-    from flagmega.runtime.backends.cpp.cpp_profiling import (
-        complete_cpp_programs as complete_cpp_programs,
     )
     from flagmega.runtime.backends.cpp.cpp_profiling import (
         enqueue_cpp_program_trace as enqueue_cpp_program_trace,
@@ -127,10 +69,25 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
             artifact, manifest, ir_module, hal=hal, package_descriptor=package_descriptor,
             trust_verified=trust_verified,
         )
+        self._hal_launcher = self.hal.create_cpp_launcher(self)
+
+    @property
+    def prefers_stable_token_buffers(self) -> bool:
+        return bool(self.hal.prefers_stable_token_buffers)
+
+    def _load(self, device, **options):
+        from flagmega.runtime.core.tensor_abi import _torch
+
+        return super()._load(self.hal.runtime_device(_torch(), device, self.manifest["target"]), **options)
+
+    def _map_readonly_file(self, torch, path: Path, *, offset: int, nbytes: int, device, **kwargs):
+        mapped = self.hal.map_readonly_file(torch, path, offset=offset, nbytes=nbytes, device=device)
+        if mapped is not None:
+            return mapped
+        return super()._map_readonly_file(torch, path, offset=offset, nbytes=nbytes, device=device, **kwargs)
 
     def load(self, device: str = "cuda:0", *, shared_rdata=None, worker_count=None):
-        if str(self.manifest.get("target") or "") == "cpu-aarch64":
-            _validate_cpu_execution_contract(self.codegen)
+        self.hal.validate_execution_contract(self.codegen)
         if worker_count is not None:
             self._requested_worker_count = worker_count
         result = super().load(device, shared_rdata=shared_rdata)
@@ -157,7 +114,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
                     "C++ artifact codegen descriptor names no built library."
                 )
             if self.codegen.get('cpp_programs') is not None:
-                from flagmega.runtime.programs.cpp_programs import CppProgramLibrary, verified_cpp_programs
+                from flagmega.runtime.backends.cpp.cpp_programs import CppProgramLibrary, verified_cpp_programs
                 if "sections" in self.manifest:
                     programs = verified_cpp_programs(self.codegen, self.ir_module, package=self.package_descriptor)
                     sections = {v['name']: v for v in self.manifest['sections']}
@@ -183,7 +140,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
             library = _CppPackageLibrary(
                 resolve_artifact_path(Path(self.artifact), name),
                 expected_arguments=len(self.runtime_binding["signature"]),
-                abi_version=int(self.codegen.get("launch_abi_version", 1)),
+                abi_version=int(self.codegen.get("launch_abi_version", 3)),
                 resource_admission=self.codegen.get("launch_admission") == "cuda-occupancy-cooperative/v1",
                 operator_profile=self.codegen.get("operator_profile"),
                 runtime_dim_count=len(self._runtime_dim_names),
@@ -203,9 +160,16 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
         if self.codegen.get('cpp_programs') is not None:
             return self._prepare_cpp_programs(external_arguments)
         self._require_loaded()
+        launcher = getattr(self, "_hal_launcher", None)
+        if launcher is not None:
+            launcher.prepare(external_arguments)
+            self._prepared = ()
+            self.prepare_count += 1
+            self._mark_prepared()
+            return
         self._validate_external_arguments(external_arguments)
         import torch
-        with _cuda_device_guard(torch, self._device):
+        with device_guard(torch, self._device):
             self._cpp_resource_report = self._cpp_library().validate_resources()
             contract = self.codegen.get("launch_scratch")
             if contract is not None and getattr(self, "_cpp_scratch", None) is None:
@@ -231,7 +195,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
                 profile, grid=self.codegen["grid"], block_threads=self.codegen["block_threads"])
             self._operator_profile_trace = torch.empty((profile["trace_nbytes"] // 8,),
                 dtype=torch.uint64, device=self._device)
-            with torch.cuda.device(self._device):
+            with device_context(torch, self._device):
                 self._operator_profile_device_identity=self._cpp_library().profile_device_identity()
                 self._operator_profile_events=[]
                 try:
@@ -250,7 +214,8 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
 
     def _can_capture_backend(self) -> bool:
         # Managed program frames have their own graph lifetime protocol.
-        return (getattr(self, "_fixed_graph_stream", None) is not None and not self._runtime_dim_names
+        return (getattr(self, "_hal_launcher", None) is None
+                and getattr(self, "_fixed_graph_stream", None) is not None and not self._runtime_dim_names
                 and self.codegen.get("cpp_programs") is None and self.codegen.get("operator_profile") is None)
 
     def _launch_external(self, external_arguments, *, stream=None, capture_graph=True):
@@ -261,12 +226,20 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
 
     @property
     def resource_report(self):
+        launcher = getattr(self, "_hal_launcher", None)
+        if launcher is not None:
+            return launcher.resource_report
         return getattr(self, "_cpp_resource_report", None)
 
     def _launch_prepared(
-        self, external_arguments: tuple[object, ...], *, stream=None, dynamic_descriptors=()
+        self, external_arguments: tuple[object, ...], *, stream=None, dynamic_descriptors=(), runtime_dims=None,
     ) -> None:
+        del dynamic_descriptors, runtime_dims
         self._require_prepared()
+        launcher = getattr(self, "_hal_launcher", None)
+        if launcher is not None:
+            launcher.launch(external_arguments, stream=stream)
+            return
         if self.codegen.get('cpp_programs') is not None:
             return self._launch_cpp_programs(external_arguments, stream=stream)
         if self.codegen.get("operator_profile") is not None:
@@ -289,28 +262,24 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
             self._pool_values[str(pool["name"])]
             for pool in self.runtime_binding["pools"]
         )
-        if stream is None:
-            import torch
+        import torch
 
-            if torch.device(self._device).type == "cuda":
-                stream = torch.cuda.current_stream(self._device).cuda_stream
-            else:
-                # The CPU target's launch ignores the stream handle entirely.
-                stream = 0
+        if stream is None:
+            namespace = device_namespace(torch, self._device)
+            stream = 0 if namespace is None else stream_handle(namespace.current_stream(self._device))
         else:
-            stream = getattr(stream, "cuda_stream", stream)
+            stream = stream_handle(stream)
         scratch = getattr(self, "_cpp_scratch", None)
         if scratch is not None:
             previous = self._cpp_scratch_stream
             if previous is not None and previous != int(stream):
-                raise RuntimeContractError("A C++ runtime with launch scratch is bound to its first CUDA stream; "
+                raise RuntimeContractError("A C++ runtime with launch scratch is bound to its first device stream; "
                                            "prepare another runtime instance for a different or concurrent stream.")
             self._cpp_scratch_stream = int(stream)
-        import torch
-        with _cuda_device_guard(torch, self._device):
+        with device_guard(torch, self._device):
             options = {}
             if dims:
-                if torch.cuda.is_current_stream_capturing():
+                if is_capturing(torch, self._device):
                     raise RuntimeContractError("Native runtime dimensions require an eager launch.")
                 options["runtime_dims"] = tuple(dims[symbol] for symbol in self._runtime_dim_names)
             self._cpp_library().launch(
@@ -326,19 +295,20 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
     def _prepare_cpp_programs(self, external_arguments):
         import torch
 
-        from flagmega.runtime.programs.cpp_programs import CppCounterEpochFrame, CppProgramFrame
+        from flagmega.runtime.backends.cpp.cpp_programs import CppCounterEpochFrame, CppProgramFrame
         self._require_loaded()
         roots = self._cpp_program_roots(external_arguments)
         old = getattr(self, '_cpp_program_frame', None)
         if old is not None:
             old.require_releasable()
-        with torch.cuda.device(self._device):
-            if torch.cuda.is_current_stream_capturing():
+        namespace = device_namespace(torch, self._device)
+        with device_context(torch, self._device):
+            if is_capturing(torch, self._device):
                 raise RuntimeContractError('Native program preparation is forbidden during capture.')
             if isinstance(old, CppCounterEpochFrame):
                 old.release()
             library = self._cpp_library()
-            device = torch.cuda.current_device()
+            device = 0 if namespace is None else namespace.current_device()
             self._cpp_resource_report = library.prepare(device=device)
             size = max((e['scratch_nbytes'] for e in library.manifest['entries']), default=0)
             self._cpp_scratch = torch.zeros((size,), dtype=torch.uint8, device=self._device) if size else None
@@ -362,7 +332,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
         roots = self._cpp_program_roots(external_arguments)
         with _cpp_program_stream(torch, self._device, stream) as selected:
             frame = self._cpp_program_frame
-            capturing = torch.cuda.is_current_stream_capturing()
+            capturing = is_capturing(torch, self._device)
             if capturing and self._runtime_dim_names:
                 raise RuntimeContractError("Native runtime dimensions require an eager launch.")
             if frame.library.counter_epoch_plan is not None:
@@ -373,12 +343,30 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
                         scratch=frame.scratch, scratch_bytes=frame.scratch_bytes)
                     self._cpp_captured_frame = frame
                 frame.bind(roots)
-                frame.enqueue(int(selected.cuda_stream), capturing=capturing)
+                frame.enqueue(stream_handle(selected), capturing=capturing)
+
+    def complete_cpp_programs(self, stream, *, graph_released=False):
+        """Retire a native frame after its owned stream and graph lifetime."""
+        import torch
+
+        frame = self._cpp_program_frame
+        if (
+            is_capturing(torch, self._device)
+            or not hasattr(stream, "synchronize")
+            or stream_handle(stream) != frame.stream
+        ):
+            raise RuntimeContractError("Native completion requires its owned stream outside capture.")
+        if frame.library.counter_epoch_plan is not None:
+            if graph_released:
+                raise RuntimeContractError("A boolean cannot certify graph retirement; close its owned wrapper.")
+            frame.synchronize()
+        else:
+            frame.complete(stream.synchronize, graph_released=graph_released)
 
     def capture_cpp_programs(self, external_arguments, *, stream=None, before=None, after=None, keepalive=()):
         """Capture the complete normal plan and return its managed replay owner.
 
-        Raw torch.cuda.graph around a counter-epoch launch is rejected. Update
+        Raw device graph capture around a counter-epoch launch is rejected. Update
         captured tensor contents in place and use this returned wrapper only.
         before/after retain original same-graph input updates and GPU feedback;
         keepalive must contain their additional tensor roots.
@@ -392,7 +380,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
             raise RuntimeContractError('Managed counter epoch capture requires an explicit normal plan.')
         self._validate_external_arguments(external_arguments)
         with _cpp_program_stream(torch, self._device, stream) as selected:
-            if torch.cuda.is_current_stream_capturing():
+            if is_capturing(torch, self._device):
                 raise RuntimeContractError('Nested counter epoch graph capture is unsupported.')
             roots = (*external_arguments, *(self._pool_values[str(p['name'])] for p in self.runtime_binding['pools']))
             return frame.capture(roots, selected, torch, before=before, after=after, keepalive=keepalive)
@@ -400,7 +388,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
     def retire_cpp_program_graphs(self):
         """Actually retire owned graphs, including a failed capture quarantine."""
         import torch
-        if torch.cuda.is_current_stream_capturing():
+        if is_capturing(torch, self._device):
             raise RuntimeContractError('Graph retirement requires execution outside capture.')
         frame = self._cpp_program_frame
         if frame.library.counter_epoch_plan is None:
@@ -412,16 +400,19 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
         frame = getattr(self, '_cpp_program_frame', None)
         if frame is not None and frame.pending and synchronize:
             import torch
-            if torch.cuda.is_current_stream_capturing() or frame.captured:
+            if is_capturing(torch, self._device) or frame.captured:
                 raise RuntimeContractError('Complete and release the owned graph before closing its native frame.')
             if frame.library.counter_epoch_plan is not None:
                 frame.synchronize()
             else:
-                frame.complete(lambda: torch.cuda.synchronize(torch.device(self._device)))
+                frame.complete(lambda: synchronize_device(torch, torch.device(self._device)))
             synchronize = False
         return super().close(synchronize=synchronize)
 
     def _release_backend(self) -> None:
+        launcher = getattr(self, "_hal_launcher", None)
+        if launcher is not None:
+            launcher.release()
         frame = getattr(self, '_cpp_program_frame', None)
         if frame is not None:
             frame.require_releasable()

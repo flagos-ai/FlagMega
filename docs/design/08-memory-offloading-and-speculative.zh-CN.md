@@ -82,7 +82,7 @@ flowchart LR
 多进程 RSS 并拖慢启动。只读 `mmap` 可让多个推理进程直接共享 OS 页缓存中的热页。
 
 **实现架构。**
-- **核心模块：** `src/flagmega/runtime/memory/readonly_residency.py`（`_map_readonly_rdata`、
+- **核心模块：** `src/flagmega/runtime/memory/readonly/residency.py`（`_map_readonly_rdata`、
   `_rdata_memory_actions`、`_apply_rdata_memory_policy`、`_copy_rdata_to_anonymous_huge_pages`、
   `_stream_readonly_image`），全部 OS `mmap`/`madvise`/`mlock`/`posix_fadvise` 调用委托给
   `HostHal`。
@@ -129,9 +129,9 @@ OS 缺页中断路径同步阻塞。
     （动态 Eager）bucket 中下沉为 `DeviceHal` 异步拷贝流批量搬运与跨层预取。`nn.grouped_matmul`
     通过统一的 `families/ + <arch>.toml` 单阶段规则选择支持间接槽位寻址的 kernel variant。
 - **运行时编排（基于 `DeviceHal`）：**
-  - **核心模块：** `src/flagmega/runtime/memory/host_offload.py`（`ColdExpertPrefillStager`）、
-    `src/flagmega/runtime/memory/offload/host_offload_plan.py`、`host_offload_lookahead.py` 与
-    `host_offload_admission.py`，全部异步拷贝/流/事件/锁页均通过 `DeviceHal` 调用。
+  - **核心模块：** `src/flagmega/runtime/offload/stager.py`（`ColdExpertPrefillStager`）、
+    `src/flagmega/runtime/offload/plan.py`、`lookahead.py` 与
+    `admission.py`，全部异步拷贝/流/事件/锁页均通过 `DeviceHal` 调用。
   - **多 Bank 异步重叠：** 优先分配 4 组 bank × `MAX_STAGE_SLOTS=32` 设备暂存槽，显存紧张时
     回落至 2 组 bank × `STAGE_SLOTS=8`；在 `copy_stream` 上发起 `DeviceHal.memcpy_h2d_async`，
     借助 `cold_copied`/`cold_consumed` 事件与计算流上的常驻 MMA 并行重叠。
@@ -154,7 +154,7 @@ OS 缺页中断路径同步阻塞。
 **实现架构。**
 - **核心模块：** `src/flagmega/contracts/expert_cache.py`（`MAX_SLOTS=256`、`REFERENCE_WORDS=4`、
   `SLOT_COUNT`、`FIRST_SLOT`、`HAND`、`HITS`、`MISSES`、`COPY_MASK`、`REFERENCES`、
-  `CACHE_HEADER=11`）与 `src/flagmega/runtime/memory/expert_cache.py`（`cache_tables`、
+  `CACHE_HEADER=11`）与 `src/flagmega/runtime/offload/expert_cache.py`（`cache_tables`、
   `cold_slot_sources`、`TailBorrowController`）。
 - **偏移表后缀与 CLOCK：** `cache_tables` 在 `<layer, expert>` 偏移表后追加 `resident_address`
   与每层二次机会 CLOCK（近似 LRU）元数据，并在通过 `DeviceHal.alloc_pinned` 分配的锁页主存中
@@ -176,8 +176,9 @@ CLOCK 更新与间接槽位微内核，尚无多卡缓存协同。
 极少数行。在宿主机按行查表解码后上传，可为计算权重与 KV Cache 腾出显存。
 
 **实现架构。**
-- **核心模块：** `src/flagmega/runtime/memory/host_staging.py`（`HostStagedDecodeEntry`）、
-  `src/flagmega/runtime/memory/host_tables/host_table_pages.py`（`HostTablePages`、
+- **核心模块：** `src/flagmega/runtime/host_staged/decode_entry.py`（`HostStagedDecodeEntry`）、
+  `src/flagmega/runtime/memory/host_tables/`（`store.py`、`embeddings.py`、`pages.py`）、
+  `src/flagmega/runtime/memory/host_tables/pages.py`（`HostTablePages`、
   `_HostRowFile`、`_populate_lookup_mapping`）与 `src/flagmega/runtime/ple_gguf.py`
   （`PleGgufHostTable`、`TokenEmbedGgufHostTable`、`ngram_rows`）。
 - **页管理与解码流：** 校验 `manifest["host_staging"]` 并绑定 `ArtifactHostLookupTable` /
@@ -217,7 +218,7 @@ CLOCK 更新与间接槽位微内核，尚无多卡缓存协同。
 故障停顿，实现直接异步 NVMe 权重流式加载与 SSD KV 分级溢出。
 
 **实现架构（当前空白与演进路线）。**
-- **当前状态：** **尚未实现。** `readonly_residency.py` 与 `host_table_pages.py` 的磁盘读取完全
+- **当前状态：** **尚未实现。** `readonly/residency.py` 与 `host_tables/pages.py` 的磁盘读取完全
   依赖 Linux `mmap` 页缓存及尽力而为的 `MADV_WILLNEED` / `POSIX_FADV_WILLNEED` 提示。
 - **与显式异步 IO 的差异：** `mmap` 在冷块上同步缺页阻塞，模型超出主存时会引发双份缓冲与内核
   不可控换页抖动，缺少有界队列深度的异步完成调度与 NVMe-to-GPU DMA 直通，也无 KV SSD 溢出层。
@@ -256,7 +257,7 @@ temperature、top-k 与 top-p 采样。
 到多个被接受的草稿 token。
 
 **实现架构。**
-- **核心模块：** `src/flagmega/runtime/programs/speculative.py`（`SpeculativeStep`、
+- **核心模块：** `src/flagmega/serving/speculative/step.py`（`SpeculativeStep`、
   `longest_greedy_prefix`、`speculative_step`）。
 - **事务协议：** 严格校验 `1 <= k <= 5` 与 `target.supports_batched_prefix_commit`（拒绝
   decode-1 模拟）。每轮调用 `draft.propose(pending_token, k)` 与单次批量
@@ -275,20 +276,25 @@ temperature、top-k 与 top-p 采样。
 多 token 接受率。
 
 **实现架构。**
-- **核心模块：** `src/flagmega/runtime/programs/dflash2_drafter.py`（`DFlash2DrafterRuntime`）、
-  `dflash2_speculative.py`（`DFlash2SpeculativeSession`）及
-  `src/flagmega/runtime/programs/speculative_draft/`（`dflash2_context.py`、`dflash2_execution.py`、
-  `dflash2_vocabulary.py`、`dflash2_weights.py`）。
-- **模型与高速路径：** 消费 5 层目标抽头（`TAP_LAYERS=(19, 23, 27, 31, 35)`、`HIDDEN=2048`），
-  维护 FP16 环形 KV（`CAPACITY=2112`）与 `DFlash2VocabMap`（`BASE_ROWS=24000` +
-  `CONTEXT_ROWS=1024` FIFO 环、`HEAD_ROWS=25088` INT8 head），在 `CUDAGraph` 内串联动态 conv2、
-  group-32 INT8 GEMM（`gemm_m8`、`gemm_bf16_m8`，可选 PDL）、`swa_gqa_attn_b8` 与
-  `candidate_selector_walk` 产出 7 个草稿 token 及置信度。`DFlash2SpeculativeSession` 集成
-  `DraftPolicy` 自适应窗口、异步宿主机 anchor 预载与延迟提交（`FLAGMEGA_DFLASH2_DEFER_COMMIT=1`）。
+- **编译器与 Artifact 主路径（模型/硬件无关）：**
+  - **导入器：** `src/flagmega/importer/models/dflash2/`（`DFlash2Config`、`DFlash2Importer`、
+    `blocks.py`、`quantize.py`）将任意 `DFlash2DraftModel` checkpoint（BF16 或 group-32
+    `q8_0` 量化）解析为两个标准 High-Level IR 模块（`commit` 与 `draft`），完全使用 FlagMega
+    标准算子（`nn.rms_norm`、`math.matmul`、`nn.dynamic_conv`、`nn.rotary_embedding`、
+    支持动态 `prefix_tokens` 的 `nn.scaled_dot_product_attention`、`math.silu`、`tensors.*`）。
+  - **目标自适应微内核调度：** 在 `nvidia-sm120` 上由编译器调度器自动选择
+    `dynamic_conv/sm120_fast`、`sdpa/sm120_flash`（小块前缀注意力）与
+    `quantized_matmul/sm120_q8_mma`；在其余目标（`nvidia-sm90`、`amd-gfx1201` 等）上自动选择
+    便携 Triton kernel（`dynamic_conv/portable`、`sdpa/portable`、`quantized_matmul/portable`）。
+  - **Serving 与打包：** `src/flagmega/serving/speculative/`（`drafter_protocol.py`、`vocab_map.py`、
+    `compiled_drafter.py`、`dflash2_speculative.py`）提供参数化 `VocabShortlist`、设备无关
+    `candidate_selector_walk_torch` 与基于 `DeviceHal` 同步的 `CompiledDFlash2DrafterRuntime`；
+    `src/flagmega/artifacts/speculative.py` 支持为任意 Triton 目标打包 `commit/` + `draft/`
+    编译产物。
 
 **泛化性与限制。** 在[特性矩阵](../reference/features.zh-CN.md#6-推测解码与采样)中评为
-**中 · 需微内核或 HAL 适配**。`DFlash2DrafterRuntime.load` 要求 CUDA `(12, 0)`（`nvidia-sm120`）、
-SM120 JIT kernel、`CUDAGraph` 与配套 DFlash2 checkpoint，且仅支持 batch-one。
+**较高 · 仅少量参数/声明**。DFlash2 全链路已完全纳入标准编译器与 artifact 体系，零模型与硬件
+硬编码；当前仅支持 batch-one 推测会话。
 
 <a id="transactional-verify"></a>
 ### 10. 事务式推测校验与状态回滚
@@ -297,21 +303,22 @@ SM120 JIT kernel、`CUDAGraph` 与配套 DFlash2 checkpoint，且仅支持 batch
 KV `seq_lens`，循环与卷积状态将被破坏。
 
 **实现架构。**
-- **核心模块：** `src/flagmega/runtime/programs/verify_transaction.py`（`VerifyTransaction`）与
-  `src/flagmega/runtime/programs/execution/host_bucket_verify.py`（`HostBucketVerify`）。
+- **核心模块：** `src/flagmega/runtime/host_staged/verify_transaction.py`（`VerifyTransaction`）与
+  `src/flagmega/runtime/host_staged/verify.py`（`HostStagedVerify`）。
 - **多状态原子提交：** 为每个宽度复用地址稳定缓冲（`outputs`、`logits`、`packed_q8_staging`、
   `seeds`、`next_tokens_8`）、`taps_ready`/`committed` 事件与 `commit_stream`。`verify_into`
   写入逐行轨迹而不改写活跃指针；`commit_verify(n_keep, ...)` 在 `commit_stream` 上发射
   `verify_commit_fused_960cta`，原子推进 Paged KV、DSA 索引缓存、PLE 历史与 GDN 循环/卷积状态
   （支持可选 `lazy_gdn` 刷回）。`_require_committed` 阻止存在未提交前缀时继续推进。
-- **图快速路径与回退：** 在 CUDA（且未设 `FLAGMEGA_DISABLE_CUDA_GRAPH=1`）上，
-  `VerifyTransaction.replay` 按流、模式与张量 `(data_ptr, shape, dtype, stride)` 守卫捕获
-  `torch.cuda.CUDAGraph(keep_graph=True)` 并经 `cuda_async_submit().instantiate(graph)` 重放；
-  非 CUDA 或禁图时直接退回 eager `launch()`。
+- **图快速路径与回退：** `VerifyTransaction` 将事件、流、图捕获（`graph_cls`/`graph_ctx`）与
+  图实例化（`instantiate_graph`）全部收敛到 `DeviceHal`。提供图捕获的后端（如 NVIDIA 经
+  `cuda_async_submit().instantiate(graph)`，且未设 `FLAGMEGA_DISABLE_CUDA_GRAPH=1`）按流、
+  模式与张量 `(data_ptr, shape, dtype, stride)` 守卫重放；其余后端自动回退到 eager `launch()`。
 
 **泛化性与限制。** 在[特性矩阵](../reference/features.zh-CN.md#6-推测解码与采样)中评为
-**较高 · 仅少量参数/声明**。事务提交契约与 eager 路径可跨后端复用（含 Hexagon shadow-state
-校验），而 `CUDAGraph(keep_graph=True)` 高速路径限定 CUDA 且要求缓冲地址稳定。
+**较高 · 仅少量参数/声明**。事务提交契约、HAL 流/事件抽象与 eager 路径可跨后端复用（含
+Hexagon shadow-state 校验），任何实现 `graph_cls`/`graph_ctx`/`instantiate_graph` 的
+`DeviceHal` 均可自动启用图重放。
 
 ---
 

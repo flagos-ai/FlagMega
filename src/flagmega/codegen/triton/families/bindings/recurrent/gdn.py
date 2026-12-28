@@ -133,7 +133,7 @@ def _gdn_convolution_call(raw) -> dict[str, object]:
         "round_products": bool(attrs.get("round_products", True)),
         "round_before_activation": bool(attrs.get("round_before_activation", True)),
         "current_first": attrs.get("accumulation_order", "current_first") == "current_first",
-        "tokens": _active_prefix_size(result_abi, 1) if raw.get("corex_dynamic") else local_shape[0],
+        "tokens": _active_prefix_size(result_abi, 1) if raw.get("dynamic_active_prefix") else local_shape[0],
         "local_capacity": local_shape[-1],
         "active_channels": emit_active_extent(result_abi, 1),
         "global_channel": global_channel,

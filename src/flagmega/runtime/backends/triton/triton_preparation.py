@@ -8,10 +8,10 @@ from collections.abc import Mapping
 
 from flagmega.errors import ArtifactError
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.runtime.backends.triton.kernel_programs import verified_kernel_programs
+from flagmega.runtime.backends.triton.prepared import prepare_jit_kernel
 from flagmega.runtime.backends.triton.staged_launch import _DynamicWeightStagedProgram
-from flagmega.runtime.core.prepared import prepare_jit_kernel
-from flagmega.runtime.entries.tensor_abi import _device_core_count, _torch
-from flagmega.runtime.programs.kernel_programs import verified_kernel_programs
+from flagmega.runtime.core.tensor_abi import _device_core_count, _torch
 
 
 def _kernel_launch_specs(self) -> tuple[dict[str, object], ...]:
@@ -103,7 +103,7 @@ def _prepare_backend(self, external_arguments: tuple[object, ...]) -> None:
     program_context = (
         None if is_serve_artifact else self._triton_hal_method("triton_program_context")(self.ir_module)
     )
-    from flagmega.runtime.backends.triton.precompiled_cubins import (
+    from flagmega.runtime.backends.triton.precompiled import (
         active_cubin_recorder,
         use_precompiled_cubins,
     )
@@ -159,7 +159,7 @@ def _prepare_backend(self, external_arguments: tuple[object, ...]) -> None:
                 contract, options = self._triton_hal_method("triton_program_options")(
                     self.ir_module, target, self._device, spec, grid, contract, program_context,
                 )
-            from flagmega.runtime.programs.program_arguments import BoundProgram, project_arguments
+            from flagmega.runtime.backends.triton.program_arguments import BoundProgram, project_arguments
             bindings = spec.get("argument_bindings")
             bound_arguments = arguments if bindings is None else project_arguments(bindings, arguments)
             stream_contract=spec.get('continuous_stream_contract', {})
@@ -246,7 +246,7 @@ def _prepare_staged_variants(
     self, stager, entry, spec, arguments, bindings, grid, contract, options, program_context,
     *, static_roots=None,
 ):
-    from flagmega.runtime.programs.program_arguments import BoundProgram
+    from flagmega.runtime.backends.triton.program_arguments import BoundProgram
 
     phase, variants = entry
     stage_grid = stager.phase_grid(phase, grid, stager.experts)

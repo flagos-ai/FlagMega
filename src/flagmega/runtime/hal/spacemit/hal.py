@@ -12,9 +12,11 @@ from flagmega.runtime.hal.base import BaseDeviceHal, DeviceProperties
 
 class SpacemitDeviceHal(BaseDeviceHal):
     platform = "spacemit"
+    device_type = "cpu"
     shared_memory_limits = {"spacemit-k3": 0}
     warp_size = 1
     is_unified_memory = True
+    prefers_stable_token_buffers = True
 
     def prepare_process_environment(self, target):
         # Keep PyTorch's host OpenMP pool from competing with K3's native 16-core
@@ -57,3 +59,13 @@ class SpacemitDeviceHal(BaseDeviceHal):
 
     def supports_triton_step_graph(self, device) -> bool:
         return False
+
+    def map_readonly_file(self, torch, path, *, offset: int, nbytes: int, device):
+        from flagmega.runtime.hal.spacemit.cpp_launcher import load_anon_hugepage_readonly
+
+        return load_anon_hugepage_readonly(torch, path, offset=offset, nbytes=nbytes, device=device)
+
+    def create_cpp_launcher(self, runtime):
+        from flagmega.runtime.hal.spacemit.cpp_launcher import SpacemitK3CppLauncher
+
+        return SpacemitK3CppLauncher(runtime)

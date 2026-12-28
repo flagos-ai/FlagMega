@@ -110,7 +110,7 @@ tl.store(
     tl.sigmoid(lhs_value.to(tl.float32)),
 {% elif call.variant == "signed_root_sigmoid" %}
     tl.sigmoid(
-        tl.sign(lhs_value.to(tl.float32))
+        tl.where(lhs_value.to(tl.float32) > 0.0, 1.0, tl.where(lhs_value.to(tl.float32) < 0.0, -1.0, 0.0))
         * tl.sqrt(tl.maximum(tl.abs(lhs_value.to(tl.float32)), {{ call.floor_epsilon | default(1e-6) }}))
     ),
 {% elif call.variant == "silu" %}

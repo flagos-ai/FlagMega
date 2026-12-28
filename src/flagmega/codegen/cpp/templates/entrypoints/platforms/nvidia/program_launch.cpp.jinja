@@ -45,7 +45,7 @@ static int _flagmega_launch_program_impl(uint32_t entry_id, const FlagmegaArgSlo
         int64_t host_{{ arg.name }};
         std::memcpy(&host_{{ arg.name }}, &args[{{ loop.index0 }}].payload, sizeof(host_{{ arg.name }}));
         if (host_{{ arg.name }} < {{ arg.runtime_dim_bounds[0] }} || host_{{ arg.name }} > {{ arg.runtime_dim_bounds[1] }}) return -2;
-        int32_t arg_{{ loop.index0 }} = static_cast<int32_t>(host_{{ arg.name }});
+        ftt::dim_t arg_{{ loop.index0 }} = static_cast<ftt::dim_t>(host_{{ arg.name }});
 {% endif %}
 {% endfor %}
 {% for arg in p.native_signature %}

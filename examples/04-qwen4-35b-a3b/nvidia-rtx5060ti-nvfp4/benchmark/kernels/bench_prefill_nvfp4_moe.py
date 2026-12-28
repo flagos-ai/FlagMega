@@ -24,7 +24,7 @@ from flagmega.runtime.backends.triton.kernels.portable.routed_experts import (
     routed_combine,
     routed_project_nvfp4,
 )
-from flagmega.runtime.memory.source_rdata import load_expert_bank
+from flagmega.runtime.offload.expert_bank import load_expert_bank
 
 PARITY_TOKENS = (2, 17, 32, 128, 1024, 2048)
 TIMING_TOKENS = (32, 128, 1024, 2048)

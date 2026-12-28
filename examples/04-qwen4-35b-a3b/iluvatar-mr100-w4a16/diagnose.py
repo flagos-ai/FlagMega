@@ -245,7 +245,7 @@ def first_invalid_step(observations):
 
 
 def diagnose(torch, backend, args, layers, empty_context, tokenizer, eos, sources):
-    from flagmega.serving.engine import TextGenerationEngine
+    from flagmega.serving.engine.text_engine import TextGenerationEngine
 
     started = time.perf_counter()
     decode = backend.model.bucket_runtime("decode")
@@ -368,8 +368,8 @@ def main():
 
     import torch
 
-    from flagmega.serving.backend import ArtifactBackend
-    from flagmega.serving.chat import load_tokenizer
+    from flagmega.serving.backends.artifact import ArtifactBackend
+    from flagmega.serving.core.chat import load_tokenizer
 
     if not (getattr(torch, "corex", False) and torch.cuda.is_available() and torch.cuda.device_count() == 1):
         raise RuntimeError("Expose exactly one CoreX MR100 through CUDA_VISIBLE_DEVICES")

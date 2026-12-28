@@ -304,7 +304,7 @@ def test_collects_facts_from_multi_bucket_v3_artifact(tmp_path):
     from flagmega.compiler import CompileOptions, Compiler
     from flagmega.io.checkpoint_storage import SafetensorsStorage
     from tests.artifacts.test_multi_bucket_artifact_v3 import imported_model
-    from tests.runtime.test_dynamic_shape_triton_e2e import HIDDEN, VOCAB
+    from flagmega.runtime.backends.triton.tests.test_dynamic_shape_triton_e2e import HIDDEN, VOCAB
 
     compiled = Compiler(CompileOptions(target="nvidia-sm120", codegen_backend="triton")).compile_buckets(
         imported_model()

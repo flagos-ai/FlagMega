@@ -46,6 +46,14 @@ from flagmega.analyze.model import (
     finding_fingerprint,
 )
 from flagmega.analyze.report import render_cubin_report, render_report, render_ttgir_report
+from flagmega.analyze.trace import (
+    TRACE_SCHEMA,
+    KernelLaunchRecord,
+    TraceDocument,
+    TraceFault,
+    render_trace_report,
+    run_trace_analysis,
+)
 from flagmega.analyze.ttgir import (
     ConvertLayoutOp,
     TtgirFacts,
@@ -62,6 +70,7 @@ __all__ = [
     "RULESET_SCHEMA",
     "SEVERITIES",
     "SUBJECT_KINDS",
+    "TRACE_SCHEMA",
     "AnalysisDocument",
     "ArtifactFacts",
     "CallFact",
@@ -70,8 +79,11 @@ __all__ = [
     "CubinProgramFacts",
     "Finding",
     "KernelFact",
+    "KernelLaunchRecord",
     "Rule",
     "RulePack",
+    "TraceDocument",
+    "TraceFault",
     "analysis_subject",
     "build_ruleset",
     "canonical_json",
@@ -89,9 +101,11 @@ __all__ = [
     "render_cubin_report",
     "render_diff_report",
     "render_report",
+    "render_trace_report",
     "render_ttgir_report",
     "run_analysis",
     "run_cubin_analysis",
+    "run_trace_analysis",
     "run_ttgir_analysis",
     "select_packs",
     "ttgir_subject",

@@ -91,7 +91,7 @@ into private heap memory duplicates RSS across serving processes and slows cold 
 Read-only `mmap` lets multiple processes share hot OS page-cache pages directly.
 
 **Implementation Architecture.**
-- **Module:** `src/flagmega/runtime/memory/readonly_residency.py` (`_map_readonly_rdata`,
+- **Module:** `src/flagmega/runtime/memory/readonly/residency.py` (`_map_readonly_rdata`,
   `_rdata_memory_actions`, `_apply_rdata_memory_policy`, `_copy_rdata_to_anonymous_huge_pages`,
   `_stream_readonly_image`), delegating OS `mmap`/`madvise`/`mlock`/`posix_fadvise` calls to
   `HostHal`.
@@ -144,9 +144,9 @@ cold experts from pinned host RAM unlocks large MoE execution on constrained GPU
     with cross-layer lookahead. `nn.grouped_matmul` selects its indirect-bank variant via the
     standard single-stage `families/ + <arch>.toml` rules.
 - **Runtime orchestration (`DeviceHal`-backed):**
-  - **Modules:** `src/flagmega/runtime/memory/host_offload.py` (`ColdExpertPrefillStager`),
-    `src/flagmega/runtime/memory/offload/host_offload_plan.py`, `host_offload_lookahead.py`,
-    and `host_offload_admission.py`, backed by `DeviceHal` stream/event/async-DMA primitives
+  - **Modules:** `src/flagmega/runtime/offload/stager.py` (`ColdExpertPrefillStager`),
+    `src/flagmega/runtime/offload/plan.py`, `lookahead.py`,
+    and `admission.py`, backed by `DeviceHal` stream/event/async-DMA primitives
     and `source_bank_storage.py` pinned-host allocations via `DeviceHal`.
   - **Staged banks & overlap:** Allocates multi-bank device staging—preferring 4 banks ×
     `MAX_STAGE_SLOTS=32` and falling back to 2 banks × `STAGE_SLOTS=8` when VRAM is tight—and
@@ -175,7 +175,7 @@ device-side cache inside the resident VRAM arena adapts to routing skew without 
 **Implementation Architecture.**
 - **Modules:** `src/flagmega/contracts/expert_cache.py` (`MAX_SLOTS=256`,
   `REFERENCE_WORDS=4`, `SLOT_COUNT`, `FIRST_SLOT`, `HAND`, `HITS`, `MISSES`, `COPY_MASK`,
-  `REFERENCES`, `CACHE_HEADER=11`) and `src/flagmega/runtime/memory/expert_cache.py`
+  `REFERENCES`, `CACHE_HEADER=11`) and `src/flagmega/runtime/offload/expert_cache.py`
   (`cache_tables`, `cold_slot_sources`, `TailBorrowController`).
 - **Offset-table suffix & CLOCK:** `cache_tables` appends `resident_address` and per-layer
   second-chance CLOCK metadata after the `<layer, expert>` offset prefix, plus host shadow
@@ -201,8 +201,9 @@ N-gram hash tables span gigabytes yet touch only a few rows per token. Staging a
 from host memory preserves device VRAM for compute weights and KV caches.
 
 **Implementation Architecture.**
-- **Modules:** `src/flagmega/runtime/memory/host_staging.py` (`HostStagedDecodeEntry`),
-  `src/flagmega/runtime/memory/host_tables/host_table_pages.py` (`HostTablePages`,
+- **Modules:** `src/flagmega/runtime/host_staged/decode_entry.py` (`HostStagedDecodeEntry`),
+  `src/flagmega/runtime/memory/host_tables/` (`store.py`, `embeddings.py`, `pages.py`),
+  `src/flagmega/runtime/memory/host_tables/pages.py` (`HostTablePages`,
   `_HostRowFile`, `_populate_lookup_mapping`), and `src/flagmega/runtime/ple_gguf.py`
   (`PleGgufHostTable`, `TokenEmbedGgufHostTable`, `ngram_rows`).
 - **Page & decode flow:** Verifies `manifest["host_staging"]`, binds `ArtifactHostLookupTable`
@@ -248,8 +249,8 @@ host DRAM, inference needs direct async NVMe streaming and SSD KV spillover with
 page-fault stalls.
 
 **Implementation Architecture (Current Gap & Roadmap).**
-- **Current status:** **Not implemented.** Disk-backed access in `readonly_residency.py`
-  and `host_table_pages.py` relies purely on Linux `mmap` page cache plus best-effort
+- **Current status:** **Not implemented.** Disk-backed access in `readonly/residency.py`
+  and `host_tables/pages.py` relies purely on Linux `mmap` page cache plus best-effort
   `MADV_WILLNEED` / `POSIX_FADV_WILLNEED` hints.
 - **Why `mmap` is insufficient:** Cold reads stall synchronously on page faults, models
   exceeding host RAM trigger kernel double-buffering and eviction thrashing, there is no
@@ -295,7 +296,7 @@ repetition/presence penalties are not yet implemented.
 tokens in one pass amortizes weight reads across multiple accepted tokens.
 
 **Implementation Architecture.**
-- **Module:** `src/flagmega/runtime/programs/speculative.py` (`SpeculativeStep`,
+- **Module:** `src/flagmega/serving/speculative/step.py` (`SpeculativeStep`,
   `longest_greedy_prefix`, `speculative_step`).
 - **Protocol:** Enforces `1 <= k <= 5` and `target.supports_batched_prefix_commit`
   (rejecting decode-1 loops). Calls `draft.propose(pending_token, k)`, runs one batched
@@ -317,22 +318,28 @@ hidden taps achieves higher multi-token acceptance than simple heads at a fracti
 decode latency.
 
 **Implementation Architecture.**
-- **Modules:** `src/flagmega/runtime/programs/dflash2_drafter.py` (`DFlash2DrafterRuntime`),
-  `dflash2_speculative.py` (`DFlash2SpeculativeSession`), and
-  `src/flagmega/runtime/programs/speculative_draft/` (`dflash2_context.py`,
-  `dflash2_execution.py`, `dflash2_vocabulary.py`, `dflash2_weights.py`).
-- **Model & fast path:** Consumes 5 target taps (`TAP_LAYERS=(19, 23, 27, 31, 35)`,
-  `HIDDEN=2048`), keeps an FP16 ring KV cache (`CAPACITY=2112`) and `DFlash2VocabMap`
-  (`BASE_ROWS=24000` + `CONTEXT_ROWS=1024` FIFO ring, `HEAD_ROWS=25088` INT8 head), runs
-  dynamic conv2 + group-32 INT8 GEMMs (`gemm_m8`, `gemm_bf16_m8`, optional PDL) +
-  `swa_gqa_attn_b8` + `candidate_selector_walk` inside a `CUDAGraph` to emit 7 draft tokens
-  and confidences. `DFlash2SpeculativeSession` adds adaptive windowing (`DraftPolicy`),
-  async host anchor staging, and deferred target commit (`FLAGMEGA_DFLASH2_DEFER_COMMIT=1`).
+- **Compiler & Artifact Pipeline (target- and model-agnostic):**
+  - **Importer:** `src/flagmega/importer/models/dflash2/` (`DFlash2Config`, `DFlash2Importer`,
+    `blocks.py`, `quantize.py`) parses any `DFlash2DraftModel` checkpoint (dense BF16 or
+    group-32 `q8_0` quantized) into two verified High-Level IR modules (`commit` and `draft`)
+    using standard FlagMega ops (`nn.rms_norm`, `math.matmul`, `nn.dynamic_conv`,
+    `nn.rotary_embedding`, `nn.scaled_dot_product_attention` with dynamic `prefix_tokens`,
+    `math.silu`, `tensors.*`).
+  - **Target-specialized microkernel selection:** On `nvidia-sm120`, the compiler scheduler
+    automatically selects `dynamic_conv/sm120_fast`, `sdpa/sm120_flash` (small-block prefix
+    attention), and `quantized_matmul/sm120_q8_mma`; on other targets (`nvidia-sm90`,
+    `amd-gfx1201`, etc.), it selects portable Triton kernels (`dynamic_conv/portable`,
+    `sdpa/portable`, `quantized_matmul/portable`) with zero code changes.
+  - **Serving & Packaging:** `src/flagmega/serving/speculative/` (`drafter_protocol.py`,
+    `vocab_map.py`, `compiled_drafter.py`, `dflash2_speculative.py`) provides parameterized
+    `VocabShortlist`, portable `candidate_selector_walk_torch`, and `DeviceHal`-synchronized
+    `CompiledDFlash2DrafterRuntime`. `src/flagmega/artifacts/speculative.py` bundles compiled
+    `commit/` + `draft/` sub-artifacts for any Triton target.
 
-**Generalization & Limitations.** **Medium · Kernel / HAL** in the
-[feature matrix](../reference/features.md#6-speculative-decoding--sampling).
-`DFlash2DrafterRuntime.load` enforces compute capability `(12, 0)` (`nvidia-sm120`), SM120
-JIT kernels, `CUDAGraph`, and DFlash2 checkpoints in batch-one mode.
+**Generalization & Limitations.** **Good · Config / Params** in the
+[feature matrix](../reference/features.md#6-speculative-decoding--sampling). The entire
+DFlash2 path compiles through FlagMega's standard IR/codegen pipeline with zero model or
+hardware hardcoding; batch-one speculative sessions only.
 
 <a id="transactional-verify"></a>
 ### 10. Transactional Speculative Verify & Rollback
@@ -341,23 +348,26 @@ JIT kernels, `CUDAGraph`, and DFlash2 checkpoints in batch-one mode.
 recurrent state per token; truncating KV `seq_lens` alone corrupts state on rejected drafts.
 
 **Implementation Architecture.**
-- **Modules:** `src/flagmega/runtime/programs/verify_transaction.py` (`VerifyTransaction`)
-  and `src/flagmega/runtime/programs/execution/host_bucket_verify.py` (`HostBucketVerify`).
+- **Modules:** `src/flagmega/runtime/host_staged/verify_transaction.py` (`VerifyTransaction`)
+  and `src/flagmega/runtime/host_staged/verify.py` (`HostStagedVerify`).
 - **Atomic multi-state commit:** Holds reusable per-width buffers (`outputs`, `logits`,
   `packed_q8_staging`, `seeds`, `next_tokens_8`), `taps_ready`/`committed` events, and
   `commit_stream`. `verify_into` records per-row traces without advancing live pointers;
   `commit_verify(n_keep, ...)` runs `verify_commit_fused_960cta` on `commit_stream` to
   commit Paged KV, DSA index caches, PLE history, and GDN recurrent/conv state (with
   optional `lazy_gdn` flush). `_require_committed` blocks advancing with an uncommitted prefix.
-- **Graph fast path vs fallback:** On CUDA (`FLAGMEGA_DISABLE_CUDA_GRAPH != "1"`),
-  `VerifyTransaction.replay` captures `torch.cuda.CUDAGraph(keep_graph=True)` via
-  `cuda_async_submit().instantiate(graph)` guarded by stream, mode, and tensor
-  `(data_ptr, shape, dtype, stride)`; non-CUDA or disabled-graph paths run eager `launch()`.
+- **Graph fast path vs fallback:** `VerifyTransaction` routes events, streams, graph capture
+  (`graph_cls`/`graph_ctx`), and executable graph instantiation (`instantiate_graph`) through
+  `DeviceHal`. Backends providing graph capture (e.g. NVIDIA via
+  `cuda_async_submit().instantiate(graph)` when `FLAGMEGA_DISABLE_CUDA_GRAPH != "1"`) replay
+  captured graphs guarded by stream, mode, and tensor `(data_ptr, shape, dtype, stride)`;
+  backends without graph capture fall back to eager `launch()`.
 
 **Generalization & Limitations.** **Good · Config / Params** in the
 [feature matrix](../reference/features.md#6-speculative-decoding--sampling). The commit
-contract and eager path work across backends (including Hexagon shadow-state verify), while
-the `CUDAGraph(keep_graph=True)` fast path requires CUDA and stable buffer addresses.
+contract, HAL stream/event plumbing, and eager path work across backends (including Hexagon
+shadow-state verify), while graph-captured replay activates automatically on any `DeviceHal`
+that implements `graph_cls`/`graph_ctx`/`instantiate_graph`.
 
 ---
 

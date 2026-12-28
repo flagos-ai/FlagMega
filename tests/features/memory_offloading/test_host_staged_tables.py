@@ -11,7 +11,7 @@ def test_q8_host_embedding_lazy_batch_matches_tokenwise(tmp_path, dtype, padding
     import numpy as np
 
     torch = pytest.importorskip("torch")
-    from flagmega.runtime.memory.host_staging import ArtifactHostTokenEmbedding
+    from flagmega.runtime.host_staged.decode_entry import ArtifactHostTokenEmbedding
 
     rng = np.random.default_rng(123)
     packed = rng.integers(0, 256, (16, 4, 34), dtype=np.uint8)
@@ -56,7 +56,7 @@ def test_iq4_nl_host_lookup_batched_decode_matches_reference(tmp_path, dtype, mo
     torch = pytest.importorskip("torch")
     from flagmega.ir.formats.host_fp8 import dequantize_iq4_nl_rows
     from flagmega.ir.formats.quantized import decode_native_rows
-    from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable, _HostRowFile
+    from flagmega.runtime.host_staged.decode_entry import ArtifactHostLookupTable, _HostRowFile
 
     rng = np.random.default_rng(77)
     num_rows, blocks_per_row = 12, 4
@@ -119,7 +119,7 @@ def test_external_q8_host_embedding_batch_and_cache_match_tokenwise(tmp_path, pa
     import numpy as np
 
     torch = pytest.importorskip("torch")
-    from flagmega.runtime.memory.host_staging import ExternalHostTokenEmbedding
+    from flagmega.runtime.host_staged.decode_entry import ExternalHostTokenEmbedding
 
     rng = np.random.default_rng(99)
     packed = rng.integers(0, 256, (10, 4, 34), dtype=np.uint8)

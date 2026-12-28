@@ -172,10 +172,8 @@ def _nvfp4_epochs(module, plan):
     """Prove the shared slot's gather, projection and reuse ordering in the entry."""
     from flagmega.ir.schemas.program_execution import ProgramExecution, ProgramInvocation
 
-    if "tiered_banks" in module.metadata and module.metadata.get("kernel_program_execution") is None:
-        # Explicit mem.bank_resolve / mem.bank_stage_async / mem.bank_wait SSA
-        # tokens and bank_stage effects enforce staging order directly in the DAG.
-        return ()
+    if "tiered_banks" in module.metadata:
+        return _tiered_bank_epochs(module, plan)
     execution = module.metadata.get("kernel_program_execution")
     if execution is None:
         raise IRVerificationError("ModelOpt expert bank requires structured execution.")
@@ -343,3 +341,88 @@ def _nvfp4_epoch_chains(stages, producer, buffers):
         epochs.append((layer, gather, gate_up, down, combine))
         used.update((gather, gate_up, down, combine))
     return epochs, used
+
+
+def _tiered_bank_order(module, nodes):
+    from flagmega.ir.schemas.program_execution import ProgramExecution, ProgramInvocation
+
+    execution = module.metadata.get("kernel_program_execution")
+    if execution is None:
+        return {node.id: i for i, node in enumerate(nodes)}
+    schedule = ProgramExecution.from_data(execution)
+    entry_sched = next(fn for fn in schedule.functions if fn.function == module.entry)
+    step_order = {
+        step.symbol: i for i, step in enumerate(entry_sched.steps) if isinstance(step, ProgramInvocation)
+    }
+    return {
+        program["calls"][0]: step_order[program["symbol"]]
+        for program in module.metadata["kernel_program_partition"]
+        if program["symbol"] in step_order and len(program["calls"]) == 1
+    }
+
+
+def _tiered_bank_epochs(module, plan):
+    """Prove strict root isolation and stage_base reuse ordering for tiered_banks."""
+    from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
+
+    entry_fn = module.function_map[module.entry]
+    nodes = function_nodes(module, entry_fn)
+    order_for = _tiered_bank_order(module, nodes)
+    roots = plan.expert_bank.roots
+    num_layers = plan.expert_bank.nvfp4.num_layers
+    values = dict(plan.function_map[module.entry].values)
+    resolver = CallAccessResolver(module, plan, _node_accesses)
+    resolves, stages, consumers = {}, {}, {}
+    allowed_reads = {("resident_base", "read"), ("stage_base", "read"), ("cold_mapped_base", "read")}
+
+    for node in nodes:
+        if node.op not in {"tir.call", "tir.kernel", "builtin.call", "control.for"}:
+            continue
+        accesses = {
+            (a.buffer, a.storage, a.mode)
+            for a in resolver.accesses(module.entry, node, values)
+            if a.storage in roots
+        }
+        if not accesses:
+            continue
+        dispatch = kernel_dispatch_for_call(module, node)
+        op = None if dispatch is None else dispatch.semantic_op
+        if op not in {"mem.bank_resolve", "mem.bank_stage_async", "nn.grouped_matmul"}:
+            raise IRVerificationError(f"Only tiered bank ops may access expert storage ({node.id!r}).")
+        if node.id not in order_for:
+            raise IRVerificationError(f"Tiered bank op {node.id!r} requires an independent launch.")
+        modes = {(storage, mode) for _, storage, mode in accesses}
+        if op == "mem.bank_resolve":
+            if modes != {("layer_desc", "read"), ("expert_offsets", "read")} or len(values[node.id]) != 2:
+                raise IRVerificationError(f"Tiered bank resolve {node.id!r} differs from its read contract.")
+            resolves[values[node.id][1]] = node.id
+        elif op == "mem.bank_stage_async":
+            layer = dispatch.semantic_attrs.get("layer_id")
+            resolve_call = resolves.get(values[node.inputs[1]][0])
+            if (modes != {("cold_mapped_base", "read"), ("stage_base", "write")}
+                    or type(layer) is not int or not 0 <= layer < num_layers
+                    or resolve_call is None or order_for[resolve_call] >= order_for[node.id]):
+                raise IRVerificationError(f"Tiered bank stage {node.id!r} differs from its staging contract.")
+            stages[values[node.id][0]] = (layer, resolve_call, node.id)
+            consumers[node.id] = []
+        else:
+            stage_bufs = {buf for buf, storage, _ in accesses if storage == "stage_base"}
+            stage_entry = stages.get(next(iter(stage_bufs))) if len(stage_bufs) == 1 else None
+            if (not modes <= allowed_reads or stage_entry is None
+                    or order_for[stage_entry[2]] >= order_for[node.id]):
+                raise IRVerificationError(f"Tiered grouped matmul {node.id!r} differs from its read contract.")
+            consumers[stage_entry[2]].append(node.id)
+
+    if not stages:
+        raise IRVerificationError("Tiered expert bank requires at least one verified staging epoch.")
+    ordered = sorted(stages.values(), key=lambda item: order_for[item[2]])
+    epochs = []
+    for layer, resolve_call, stage_call in ordered:
+        users = sorted(consumers[stage_call], key=order_for.__getitem__)
+        if not users:
+            raise IRVerificationError(f"Tiered bank stage {stage_call!r} has no grouped_matmul consumer.")
+        epochs.append((layer, resolve_call, stage_call, users[0], users[-1]))
+    for prev, nxt in pairwise(epochs):
+        if order_for[prev[4]] >= order_for[nxt[2]]:
+            raise IRVerificationError("Tiered bank stage_base reuse requires prior grouped_matmul completion.")
+    return tuple(epochs)

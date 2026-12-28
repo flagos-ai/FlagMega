@@ -20,8 +20,8 @@ from flagmega.importer.models.qwen4_moe.importer import Qwen4MoeImporter
 from flagmega.importer.models.qwen4_moe.ple_staging import PleHostTable
 from flagmega.ir import DType, load_module
 from flagmega.ir.formats.quantized import decode_native_rows
-from flagmega.runtime.states.gdn import create_gdn_state
-from flagmega.runtime.states.paged_attention import create_paged_attention_state
+from flagmega.runtime.states import create_gdn_state
+from flagmega.runtime.states import create_paged_attention_state
 
 gguf = pytest.importorskip("gguf")
 

@@ -270,7 +270,7 @@ def test_modelopt_compiles_verified_artifact(modelopt_checkpoint, tmp_path, monk
     from flagmega import cli
     from flagmega.artifacts.host_staging import pack_host_staging
     from flagmega.ir import load_module
-    from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable, ArtifactHostTokenEmbedding
+    from flagmega.runtime.host_staged.decode_entry import ArtifactHostLookupTable, ArtifactHostTokenEmbedding
 
     monkeypatch.delenv("FLAGMEGA_JOB_DIR", raising=False)
     monkeypatch.setenv("FLAGMEGA_QWEN4_PACK_DENSE_INT8", "1" if pack_dense else "0")

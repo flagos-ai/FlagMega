@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "../../ftt.h"
+#include "../../runtime.h"
 #include "../../kernels/strided_ops.h"
 #include "arch_types.h"
 #include "memory.h"
@@ -77,7 +78,7 @@ class BindingCache {
 
     LaunchContext source_{};
     void *first_arg_ = nullptr;
-    int tokens_ = 0;
+    std::vector<flagmega_dim_t> dims_;
     bool ready_ = false;
     std::vector<std::uint64_t> arguments_;
     Sample sample_{};
@@ -98,11 +99,12 @@ class BindingCache {
     }
 
 public:
-    bool validate_or_reset(const LaunchContext &source, void *first_arg, int tokens,
+    bool validate_or_reset(const LaunchContext &source, void *first_arg,
+                           std::span<const flagmega_dim_t> dims = {},
                            std::span<const std::uint64_t> arguments = {}) {
         // Launch has joined all readers before the caller can reuse the cache.
         const bool same_source = ready_ && source.user == source_.user && source.resolve == source_.resolve
-            && first_arg == first_arg_ && tokens == tokens_
+            && first_arg == first_arg_ && std::ranges::equal(dims, dims_)
             && std::ranges::equal(arguments, arguments_);
         if (same_source) {
             if (sample_.key == shared_pool_request || source.readonly_at(sample_.key) == sample_.value)
@@ -117,7 +119,7 @@ public:
         ready_ = false;
         source_ = {source.user, source.resolve, nullptr};
         first_arg_ = first_arg;
-        tokens_ = tokens;
+        dims_.assign(dims.begin(), dims.end());
         arguments_.assign(arguments.begin(), arguments.end());
         return false;
     }

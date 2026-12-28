@@ -18,7 +18,7 @@ from flagmega.importer import import_qwen3_model
 from flagmega.options import CompileOptions
 from flagmega.runtime import load as load_runtime
 from flagmega.serving import TextGenerationEngine
-from flagmega.serving.backend import ArtifactBackend
+from flagmega.serving.backends.artifact import ArtifactBackend
 
 from .helpers import full_checkpoint_wmma
 

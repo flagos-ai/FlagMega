@@ -374,6 +374,19 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
+    def is_dynamic_conv(
+        value: PatternInput = ...,
+        dynamic_weights: PatternInput = ...,
+        base_kernel: PatternInput = ...,
+        *,
+        side: Any = ...,
+        group_size: Any = ...,
+        kernel_size: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_elu(
         value: PatternInput = ...,
         *,

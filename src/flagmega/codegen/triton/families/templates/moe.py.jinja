@@ -94,7 +94,7 @@ def {{ call.symbol }}({{ call.signature }}):
     _fm_is_cold = _fm_slot_off < 0
     _fm_cold_ptr = tl.where(_fm_token == 0, {{ call.stage_base }} + _fm_route * {{ call.slot_bytes }}, {{ call.cold_base }} + (~_fm_slot_off))
     _fm_base = tl.where(_fm_is_cold, _fm_cold_ptr, {{ call.resident_base }} + _fm_slot_off) + {{ call.component_offset }}
-    _fm_acc = tl.zeros(({{ call.tile }}, {{ call.k_tile }}), tl.float32)
+    _fm_acc = tl.zeros(({{ call.tile }},), tl.float32)
 {% if call.encoding == "nvfp4" %}
     _fm_code_bytes = {{ call.width * (call.k // 2) }}
     _fm_scale_bytes = {{ call.width * (call.k // 16) }}
@@ -108,9 +108,9 @@ def {{ call.symbol }}({{ call.signature }}):
         _fm_sign = tl.where((_fm_nib & 8) != 0, -1.0, 1.0)
         _fm_mag = _fm_nib & 7
         _fm_val = tl.where(_fm_mag == 0, 0.0, tl.where(_fm_mag == 1, 0.5, tl.where(_fm_mag == 2, 1.0, tl.where(_fm_mag == 3, 1.5, tl.where(_fm_mag == 4, 2.0, tl.where(_fm_mag == 5, 3.0, tl.where(_fm_mag == 6, 4.0, 6.0)))))))
-        _fm_scale = tl.load((_fm_base + _fm_code_bytes + _fm_col[:, None] * {{ call.k // 16 }} + (_fm_k[None, :] // 16)).to(tl.pointer_type(tl.float8e4nv)), _fm_live, other=0).to(tl.float32)
+        _fm_scale = tl.load(_fm_base + _fm_code_bytes + _fm_col[:, None] * {{ call.k // 16 }} + (_fm_k[None, :] // 16), _fm_live, other=0).to(tl.float8e4nv, bitcast=True).to(tl.float32)
         _fm_w = _fm_sign * _fm_val * _fm_scale * _fm_gscale
-        _fm_acc += _fm_x[None, :] * _fm_w
+        _fm_acc += tl.sum(_fm_x[None, :] * _fm_w, 1)
 {% else %}
     _fm_w_ptr = _fm_base.to(tl.pointer_type({{ call.triton_dtype }}))
     for _fm_start in tl.range(0, {{ call.k }}, {{ call.k_tile }}):
@@ -118,18 +118,18 @@ def {{ call.symbol }}({{ call.signature }}):
         _fm_live = _fm_valid_expert & (_fm_col[:, None] < {{ call.width }}) & (_fm_k[None, :] < {{ call.k }})
         _fm_x = tl.load({{ call.source }}, _fm_k < {{ call.k }}, other=0).to(tl.float32)
         _fm_w = tl.load(_fm_w_ptr + _fm_col[:, None] * {{ call.k }} + _fm_k[None, :], _fm_live, other=0).to(tl.float32)
-        _fm_acc += _fm_x[None, :] * _fm_w
+        _fm_acc += tl.sum(_fm_x[None, :] * _fm_w, 1)
 {% endif %}
-    tl.store({{ call.output }}, tl.sum(_fm_acc, 1), _fm_col < {{ call.width }})
+    tl.store({{ call.output }}, _fm_acc, _fm_col < {{ call.width }})
 {% else %}
-    _fm_acc = tl.zeros(({{ call.tile }}, {{ call.k_tile }}), tl.float32)
+    _fm_acc = tl.zeros(({{ call.tile }},), tl.float32)
     for _fm_start in tl.range(0, {{ call.k }}, {{ call.k_tile }}):
         _fm_k = _fm_start + tl.arange(0, {{ call.k_tile }})
         _fm_live = _fm_valid_expert & (_fm_col[:, None] < {{ call.width }}) & (_fm_k[None, :] < {{ call.k }})
         _fm_x = tl.load({{ call.source }}, _fm_k < {{ call.k }}, other=0).to(tl.float32)
         _fm_w = {{ call.weight_load }}.to(tl.float32)
-        _fm_acc += _fm_x[None, :] * _fm_w
-    tl.store({{ call.output }}, tl.sum(_fm_acc, 1), _fm_col < {{ call.width }})
+        _fm_acc += tl.sum(_fm_x[None, :] * _fm_w, 1)
+    tl.store({{ call.output }}, _fm_acc, _fm_col < {{ call.width }})
 {% endif %}
 {% else %}
     _fm_task = tl.program_id(0)

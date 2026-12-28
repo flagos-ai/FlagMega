@@ -10,7 +10,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from flagmega.errors import ArtifactError
-from flagmega.runtime.memory.mapped_readonly import MappedReadonlyPool, common_leading_bytes
+from flagmega.runtime.memory.readonly.mapped import MappedReadonlyPool, common_leading_bytes
 
 MIB = 1 << 20
 

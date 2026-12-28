@@ -203,7 +203,7 @@ QUANTIZATION_FORMATS = frozenset({
 _QUANTIZED_KERNELS = ("codegen", "triton", "kernels", "quantized")
 _NATIVE_ROOTS = tuple(Path(path) for path in (
     "codegen/triton/assets", "codegen/cpp/ftt", "optimize/assets",
-    "runtime/device/hexagon_host", "runtime/native",
+    "runtime/hal/hexagon/common", "runtime/native",
 ))
 _NATIVE_SUFFIXES = frozenset({".cu", ".cuh", ".cpp", ".h", ".hpp"})
 _PRIVATE_MODULES = frozenset({"__init__.py", "__main__.py", "_version.py"})
@@ -227,7 +227,7 @@ def taxonomy_paths(root: Path) -> tuple[Path, ...]:
     """Collect source-relative paths once for the selected path rules."""
     files = []
     for directory, subdirs, names in os.walk(root):
-        subdirs[:] = sorted(name for name in subdirs if name != "__pycache__")
+        subdirs[:] = sorted(name for name in subdirs if name not in {"__pycache__", "tests"})
         relative = Path(directory).relative_to(root)
         files.extend(relative / name for name in sorted(names) if not name.endswith((".pyc", ".pyo")))
     return tuple(files)

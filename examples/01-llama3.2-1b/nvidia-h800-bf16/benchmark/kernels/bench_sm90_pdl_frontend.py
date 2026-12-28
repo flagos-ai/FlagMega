@@ -20,7 +20,7 @@ from safetensors import safe_open
 
 from flagmega import ir
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
-from flagmega.runtime.states.paged_attention import create_paged_attention_state
+from flagmega.runtime.states import create_paged_attention_state
 from flagmega.runtime import load
 
 EXAMPLE = Path(__file__).resolve().parents[2]
@@ -565,7 +565,7 @@ def main():
         "--expect-dialect", "high_level")
     path, full_model, frontend_launches = prepare_artifact(directory, imported, args.artifact)
     if full_model is not None:
-        from flagmega.serving.backend import ArtifactBackend
+        from flagmega.serving.backends.artifact import ArtifactBackend
 
         with torch.inference_mode():
             backend = ArtifactBackend.load(full_model, cuda_graph=False, warmups=0)

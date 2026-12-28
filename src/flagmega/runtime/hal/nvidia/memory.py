@@ -52,36 +52,37 @@ def cuda_memory_driver() -> ctypes.CDLL | None:
         driver = ctypes.CDLL("libcuda.so.1")
     except OSError:
         return None
-    driver.cuMemcpyDtoHAsync_v2.argtypes = (ctypes.c_void_p, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p)
-    driver.cuMemcpyHtoDAsync_v2.argtypes = (ctypes.c_uint64, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
-    driver.cuMemcpyDtoDAsync_v2.argtypes = (ctypes.c_uint64, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p)
-    driver.cuMemHostAlloc.argtypes = (ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint)
-    driver.cuMemFreeHost.argtypes = (ctypes.c_void_p,)
-    driver.cuMemHostRegister_v2.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint)
-    driver.cuMemHostUnregister.argtypes = (ctypes.c_void_p,)
-    driver.cuMemHostGetDevicePointer_v2.argtypes = (
-        ctypes.POINTER(ctypes.c_uint64), ctypes.c_void_p, ctypes.c_uint,
-    )
-    driver.cuDeviceGet.argtypes = (ctypes.POINTER(ctypes.c_int), ctypes.c_int)
-    driver.cuDeviceGetAttribute.argtypes = (ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int)
-    driver.cuMemGetAllocationGranularity.argtypes = (
-        ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(_CUmemAllocationProp), ctypes.c_int,
-    )
-    driver.cuMemAddressReserve.argtypes = (
-        ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t, ctypes.c_size_t, ctypes.c_uint64, ctypes.c_uint64,
-    )
-    driver.cuMemAddressFree.argtypes = (ctypes.c_uint64, ctypes.c_size_t)
-    driver.cuMemCreate.argtypes = (
-        ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t, ctypes.POINTER(_CUmemAllocationProp), ctypes.c_uint64,
-    )
-    driver.cuMemRelease.argtypes = (ctypes.c_uint64,)
-    driver.cuMemMap.argtypes = (
-        ctypes.c_uint64, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_uint64, ctypes.c_uint64,
-    )
-    driver.cuMemUnmap.argtypes = (ctypes.c_uint64, ctypes.c_size_t)
-    driver.cuMemSetAccess.argtypes = (
-        ctypes.c_uint64, ctypes.c_size_t, ctypes.POINTER(_CUmemAccessDesc), ctypes.c_size_t,
-    )
+    specs = {
+        "cuMemcpyDtoHAsync_v2": (ctypes.c_void_p, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p),
+        "cuMemcpyHtoDAsync_v2": (ctypes.c_uint64, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p),
+        "cuMemcpyDtoDAsync_v2": (ctypes.c_uint64, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p),
+        "cuMemHostAlloc": (ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint),
+        "cuMemFreeHost": (ctypes.c_void_p,),
+        "cuMemHostRegister_v2": (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint),
+        "cuMemHostUnregister": (ctypes.c_void_p,),
+        "cuMemHostGetDevicePointer_v2": (ctypes.POINTER(ctypes.c_uint64), ctypes.c_void_p, ctypes.c_uint),
+        "cuDeviceGet": (ctypes.POINTER(ctypes.c_int), ctypes.c_int),
+        "cuDeviceGetAttribute": (ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int),
+        "cuMemGetAllocationGranularity": (
+            ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(_CUmemAllocationProp), ctypes.c_int,
+        ),
+        "cuMemAddressReserve": (
+            ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t, ctypes.c_size_t, ctypes.c_uint64, ctypes.c_uint64,
+        ),
+        "cuMemAddressFree": (ctypes.c_uint64, ctypes.c_size_t),
+        "cuMemCreate": (
+            ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t, ctypes.POINTER(_CUmemAllocationProp), ctypes.c_uint64,
+        ),
+        "cuMemRelease": (ctypes.c_uint64,),
+        "cuMemMap": (ctypes.c_uint64, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_uint64, ctypes.c_uint64),
+        "cuMemUnmap": (ctypes.c_uint64, ctypes.c_size_t),
+        "cuMemSetAccess": (
+            ctypes.c_uint64, ctypes.c_size_t, ctypes.POINTER(_CUmemAccessDesc), ctypes.c_size_t,
+        ),
+    }
+    for name, argtypes in specs.items():
+        if hasattr(driver, name):
+            getattr(driver, name).argtypes = argtypes
     return driver
 
 

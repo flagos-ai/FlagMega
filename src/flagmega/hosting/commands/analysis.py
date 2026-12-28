@@ -50,11 +50,35 @@ def _run_analysis_diff(args: argparse.Namespace) -> dict[str, Any]:
     return _analysis_output(args, "analyze.diff", "diff", diff, render_diff_report(diff))
 
 
+def _run_analysis_trace(args: argparse.Namespace) -> dict[str, Any]:
+    from flagmega.analyze import render_trace_report, run_trace_analysis
+
+    if not args.artifact:
+        raise FlagMegaError("analyze trace requires --artifact DIR.")
+    document = run_trace_analysis(
+        args.artifact,
+        device=args.device,
+        input_paths=tuple(args.inputs),
+        prompt_tokens=args.prompt_tokens,
+        prompt_file=args.prompt_file,
+        workload=args.workload,
+        prompt_len=args.prompt_len,
+        check_nan=bool(args.check_nan),
+        max_calls=args.max_calls,
+        trust_verified=bool(args.trust_verified),
+    )
+    return _analysis_output(
+        args, "analyze.trace", "trace", document.to_data(), render_trace_report(document), artifact=document.artifact,
+    )
+
+
 def _run_analyze(args: argparse.Namespace) -> dict[str, Any]:
     if args.subject == "cubin":
         return _run_analysis_cubin(args)
     if args.subject == "diff":
         return _run_analysis_diff(args)
+    if args.subject == "trace":
+        return _run_analysis_trace(args)
     if not args.artifact:
         raise FlagMegaError("Artifact analysis and analyze ttgir require --artifact DIR.")
     if args.subject == "ttgir":

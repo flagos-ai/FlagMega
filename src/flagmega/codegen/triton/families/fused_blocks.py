@@ -199,11 +199,17 @@ class Conv2dCandidateProvider:
         portable_impl = next((c for c in candidates if is_portable_variant(c.variant)), None)
         if portable_impl is None:
             return None
-        bm, bn = 32, min(64, _next_power_of_two(cout))
+        pt = hardware.policy_thresholds if hardware is not None else None
+        p_params = portable_impl.parameters
+        bm = int(p_params.get("conv_bm", 32))
+        bn = min(int(p_params.get("conv_bn", 64)), _next_power_of_two(cout))
+        bk_aligned = int(p_params.get("conv_bk", pt.conv_bk_aligned if pt is not None else 32))
+        bk_fallback = int(p_params.get("conv_bk_fallback", pt.conv_bk_fallback if pt is not None else 16))
+        bk = bk_aligned if cin % bk_aligned == 0 else bk_fallback
         return propose_ragged(
             node, context, "conv2d", -(-m // bm) * -(-cout // bn),
             implementations=(portable_impl,),
-            semantic_parameters={"conv_bm": bm, "conv_bn": bn, "compute_num_warps": 4},
+            semantic_parameters={"conv_bm": bm, "conv_bn": bn, "conv_bk": bk, "compute_num_warps": 4},
         )
 
 
@@ -223,7 +229,9 @@ def conv2d_call(raw) -> dict[str, object]:
     params = raw.get("parameters", {})
     bm = int(params.get("conv_bm", 64))
     bn = int(params.get("conv_bn", 32))
-    bk = int(params.get("conv_bk", 32 if cin % 32 == 0 else 16))
+    bk_aligned = int(params.get("conv_bk", 32))
+    bk_fallback = int(params.get("conv_bk_fallback", 16))
+    bk = bk_aligned if cin % bk_aligned == 0 else bk_fallback
     wm, wn = _balanced_warps(bm, bn, int(params.get("compute_num_warps", 4)))
     return {
         "value": _pointer(value), "weight": _pointer(weight), "bias": _pointer(bias),

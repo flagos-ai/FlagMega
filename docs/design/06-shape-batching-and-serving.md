@@ -58,12 +58,12 @@ Static-point buckets force callers either to pad ragged batches up to the next c
 | Symbolic IR | `src/flagmega/ir/types/dim_expr.py` (`DimVar`, `DimConst`, `DimExpr`) | Represents bounded axes with cached SymPy-backed simplification (`dim_expr`, `evaluate_dim`, `substitute_dim`, `dim_variable_bounds`). |
 | Affine Allocation | `src/flagmega/passes/tir/bufferize/allocators/affine.py` (`allocate_affine_pool`) | Packs fixed and dynamic lifetimes under 2-component dominance `[o_i + k_i*T, (o_i+c_i) + (k_i+a_i)*T)`, proving non-overlap for every `T` in `[low, high]`. |
 | Package ABI | `src/flagmega/abi/package/runtime_binding.py` (`describe_function_runtime_binding`) | Emits `runtime_dim_symbols`, `dim_bounds`, and `external_dim_bindings`, mapping each symbol to physical scalar parameter `dim_<symbol>`. |
-| Backend Launch | `src/flagmega/codegen/cpp/renderer.py`, `src/flagmega/runtime/backends/cpp/library.py` | C++ populates `native_runtime_dimensions` and exports `flagmega_launch_dynamic(args, stream[, scratch], const int64_t* dims)` instead of `flagmega_launch`; Triton appends runtime dim scalars to dynamic launch descriptors. |
-| Runtime Check | `src/flagmega/runtime/entries/shape_unification.py` (`resolve_runtime_dims`) | Unifies direct `DimVar` axes across external tensors, enforces `dim_bounds` and `<= 2^31 - 1`, validates strides, and evaluates output shapes via `evaluate_external_shape`. |
+| Backend Launch | `src/flagmega/codegen/cpp/ftt/include/ftt/runtime.h`, `src/flagmega/codegen/cpp/renderer.py`, `src/flagmega/runtime/backends/cpp/library.py` | All C++ targets (GPU / CPU / Hexagon / K3 / MCU) and both static and dynamic shapes share one unified ABI v3 entry `flagmega_launch(void **arguments, const flagmega_dim_t *dims, uint32_t dim_count, const FlagmegaLaunchContext *ctx)` plus `flagmega_dim_count()`, binding 64-bit `ftt::dim_t` formals; Triton appends runtime dim scalars to dynamic launch descriptors. |
+| Runtime Check | `src/flagmega/runtime/core/shape_unification.py` (`resolve_runtime_dims`) | Unifies direct `DimVar` axes across external tensors, enforces `dim_bounds` and `<= 2^31 - 1`, validates strides, and evaluates output shapes via `evaluate_external_shape`. |
 
 ### Generalization & Limitations
 
-- **Portability**: `DimVar`, affine pool planning, `dim_bounds`, and `resolve_runtime_dims` are hardware-agnostic. Each backend supplies only a launch shim passing integer extents (Triton scalars, C++ `flagmega_launch_dynamic`, Hexagon `valid_rows`, K3 `dim_tokens`).
+- **Portability**: `DimVar`, affine pool planning, `dim_bounds`, `resolve_runtime_dims`, and the C++ ABI v3 `flagmega_dim_t` / `ftt::runtime::validate_launch` / `bind_dim` contract are completely hardware-agnostic and inherited automatically by new backends.
 - **Limitations**: Extents are strictly bounded by compile-time `[min, max]` (validated on every launch); dynamic dims disable C++ step-graph capture (`_can_capture_backend` rejects `_runtime_dim_names`); kernel tile geometry stays static with masked tails. See the [Feature Matrix](../reference/features.md#3-shape-batching--serving).
 
 <a id="continuous-batching"></a>
@@ -77,9 +77,9 @@ Static batching stalls fast sequences behind slow ones and wastes compute paddin
 
 | Component | Key Module & Symbols | Role in Step Data Flow |
 | --- | --- | --- |
-| Scheduler | `src/flagmega/serving/scheduler.py` (`ContinuousBatchScheduler`, `BatchStepPlan`) | Decode-first scheduling with chunked prefill; independently enforces `max_batched_tokens`, `max_num_seqs`, `max_blocks_per_seq`, and `max_logits_rows`; reserves worst-case KV pages on `_admit` to prevent deadlock and packs flat metadata (`query_start_loc`, `seq_lens`, `slot_mapping`, `block_table`, `state_slots`). |
+| Scheduler | `src/flagmega/serving/engine/scheduler.py` (`ContinuousBatchScheduler`, `BatchStepPlan`) | Decode-first scheduling with chunked prefill; independently enforces `max_batched_tokens`, `max_num_seqs`, `max_blocks_per_seq`, and `max_logits_rows`; reserves worst-case KV pages on `_admit` to prevent deadlock and packs flat metadata (`query_start_loc`, `seq_lens`, `slot_mapping`, `block_table`, `state_slots`). |
 | Executor | `src/flagmega/serving/ragged.py` (`RaggedExecutor`) | Validates ragged `RefType` entry contracts (`input_ids`, `positions`, `logits_indices`, states); pre-allocates fixed-address device buffers and CUDA pinned staging (`_staging` + `_staging_event`) for stable graph addresses; zeroes newly admitted recurrent slots and submits compact slices to `MultiBucketCallGraphRuntime` or a single ragged runtime. |
-| Host Engine | `src/flagmega/serving/continuous_engine.py` (`ContinuousBatchEngine`) | Drives the synchronous host loop (`step`, `generate_batch`, `run_until_complete`), samples selected logit rows (greedy fast path or `sample_logits`), tracks TTFT/ITL/prefill metrics, and invokes token callbacks. |
+| Host Engine | `src/flagmega/serving/engine/continuous.py` (`ContinuousBatchEngine`) | Drives the synchronous host loop (`step`, `generate_batch`, `run_until_complete`), samples selected logit rows (greedy fast path or `sample_logits`), tracks TTFT/ITL/prefill metrics, and invokes token callbacks. |
 | Kernels | `src/flagmega/codegen/triton/renderers/attention/ragged.py` (`ragged_paged_attention_call`, `ragged_kv_update_call`) | Lowers ragged KV writes and paged attention over 1D token streams (supporting online softmax, `int8_g64` quantized KV, and sparse DSA indices); CPU C++ provides `cpu_native` ragged paged attention. |
 
 ### Generalization & Limitations
@@ -96,7 +96,7 @@ Contiguous per-request KV buffers fragment device memory and repeatedly recomput
 
 ### Implementation Architecture
 
-- **Host Block & Prefix Manager (`src/flagmega/serving/block_manager.py`)**: `PagedKVBlockManager` tracks `num_blocks` physical pages of `block_size` tokens via five structures: free stack (`_free`), per-request page tables (`_tables`), per-page refcounts (`_references`), content-addressed prefix map (`_cache`: `(parent_sha256, token_block) -> (page, hash)`), and an `OrderedDict` LRU queue (`_idle`) of unreferenced cached pages.
+- **Host Block & Prefix Manager (`src/flagmega/serving/engine/block_manager.py`)**: `PagedKVBlockManager` tracks `num_blocks` physical pages of `block_size` tokens via five structures: free stack (`_free`), per-request page tables (`_tables`), per-page refcounts (`_references`), content-addressed prefix map (`_cache`: `(parent_sha256, token_block) -> (page, hash)`), and an `OrderedDict` LRU queue (`_idle`) of unreferenced cached pages.
 - **Lifecycle & Eviction**:
   1. **Admission (`reuse_prefix`)**: Walks full prompt pages while keeping at least one trailing token uncached so prompt logits are still produced; removes hit pages from `_idle` and increments `_references`.
   2. **Allocation (`allocate_pages`)**: Consumes `_free` first and evicts the oldest `_idle` page only when `_free` is empty.
@@ -123,7 +123,7 @@ Hybrid LLMs interleave paged attention with linear/recurrent layers (Gated Delta
 | `KdaState` | `src/flagmega/runtime/states/kda.py` (ABI `abi/states/kda.py`) | Stacked `convolution` and `recurrent` pools keyed by non-contiguous `layer_ids` (interleaved KDA/MLA) with optional distributed `logical_types` and `chip_index`. |
 | `DsaIndexerState` | `src/flagmega/runtime/states/dsa_indexer.py` (ABI `abi/states/dsa_indexer.py`) | Packed `BF16` indexer cache (`2*index_head_dim+1`) supporting both legacy contiguous and paged (`indexer_cache_pool` + `block_table`/`slot_mapping`) layouts. |
 | `CompositeModelState` | `src/flagmega/runtime/states/composite.py` | Composes `kda`, `paged`, `next_kda`, and optional `dsa` into one persistent decode state container. |
-| `RecurrentStateSlotManager` | `src/flagmega/serving/block_manager.py` | Allocates one exclusive slot in `[0, max_state_slots)` per active request; `RaggedExecutor` binds `state_slots` + `query_start_loc` and zeroes `convolution[:, slot]` / `recurrent[:, slot]` on first admission (`new_state_slots`). |
+| `RecurrentStateSlotManager` | `src/flagmega/serving/engine/block_manager.py` | Allocates one exclusive slot in `[0, max_state_slots)` per active request; `RaggedExecutor` binds `state_slots` + `query_start_loc` and zeroes `convolution[:, slot]` / `recurrent[:, slot]` on first admission (`new_state_slots`). |
 
 ### Generalization & Limitations
 
@@ -141,16 +141,16 @@ Applications and local tooling expect OpenAI, Anthropic, or Ollama wire protocol
 
 | Surface | Modules | Routes / Contract |
 | --- | --- | --- |
-| Ollama API | `src/flagmega/serving/server.py`, `serving/http/routes_ollama.py` | `OllamaServer` (`ThreadingHTTPServer`) serves `/api/generate`, `/api/chat`, `/api/pull`, `/api/show`, `/api/tags`, `/api/ps`, `/api/delete`, `/api/hardware`, `/api/version` with NDJSON streaming. |
-| OpenAI API | `src/flagmega/serving/http/routes_openai.py` | Serves `/v1/models`, `/v1/chat/completions`, `/v1/completions` with SSE streaming (`reasoning_content`, `tool_calls`). |
-| Anthropic API | `src/flagmega/serving/http/routes_anthropic.py`, `anthropic_stream.py` | Serves `/v1/messages` and `/v1/messages/count_tokens` with Anthropic SSE event framing. |
-| Model Manager | `src/flagmega/serving/manager.py` (`ModelManager`) | Coordinates `ModelStore`, tokenizer loading, `keep_alive` TTL eviction, serialized inference (`_infer_lock`), and backend dispatch (`ArtifactBackend`, `ArmGgmlSession`, `HexagonGgmlServerSession`). |
-| Serve Export | `src/flagmega/serving/serve_export.py` (`export_serve_artifact`) | Emits minimal `ServeArtifact` directories with pre-resolved launch options, `external_writes`, `zeroed_views`, optional `bank_graph_split_plan`, extra C++ `--prefill-artifact` programs, or DFlash2 assets. |
-| Edge GGML | `src/flagmega/serving/arm_ggml/`, `src/flagmega/serving/hexagon_ggml.py` | `arm_ggml` (`flagmega.arm-ggml/v1`, `armv9-cix-p1` / `cpu-aarch64`) verifies SHA-256-pinned `arm-ggml.json` + 9 files (`rows=[1, 512, 128, 32, 8]`), renders private `0700` `share.map`/`ggml-cpu.manifest`, and launches managed `llama-server` (`ArmGgmlSession`); `hexagon_ggml` (`flagmega.hexagon-ggml-serve/v1`) packs/verifies unpacked Hexagon `release.json` bundles (subpart manifests, DSP `libhexagon_buffer_runner_skel.so`, host DLLs, `derived.bin`/`init.bin`) for `HexagonGgmlServerSession`. |
+| Ollama API | `src/flagmega/serving/transport/server.py`, `serving/transport/routes_ollama.py` | `OllamaServer` (`ThreadingHTTPServer`) serves `/api/generate`, `/api/chat`, `/api/pull`, `/api/show`, `/api/tags`, `/api/ps`, `/api/delete`, `/api/hardware`, `/api/version` with NDJSON streaming. |
+| OpenAI API | `src/flagmega/serving/transport/routes_openai.py` | Serves `/v1/models`, `/v1/chat/completions`, `/v1/completions` with SSE streaming (`reasoning_content`, `tool_calls`). |
+| Anthropic API | `src/flagmega/serving/transport/routes_anthropic.py`, `anthropic_stream.py` | Serves `/v1/messages` and `/v1/messages/count_tokens` with Anthropic SSE event framing. |
+| Model Manager | `src/flagmega/serving/lifecycle/manager.py` (`ModelManager`) | Coordinates `ModelStore`, tokenizer loading, `keep_alive` TTL eviction, serialized inference (`_infer_lock`), and backend dispatch (`ArtifactBackend`, `ArmGgmlSession`, `HexagonGgmlServerSession`). |
+| Serve Export | `src/flagmega/serving/registry/serve_export.py` (`export_serve_artifact`) | Emits minimal `ServeArtifact` directories with pre-resolved launch options, `external_writes`, `zeroed_views`, optional `bank_graph_split_plan`, extra C++ `--prefill-artifact` programs, or DFlash2 assets. |
+| Edge GGML | `src/flagmega/serving/providers/arm_ggml/`, `src/flagmega/serving/providers/hexagon/` | `arm_ggml` (`flagmega.arm-ggml/v1`, `armv9-cix-p1` / `cpu-aarch64`) verifies SHA-256-pinned `arm-ggml.json` + 9 files (`rows=[1, 512, 128, 32, 8]`), renders private `0700` `share.map`/`ggml-cpu.manifest`, and launches managed `llama-server` (`ArmGgmlSession`); `hexagon_ggml` (`flagmega.hexagon-ggml-serve/v1`) packs/verifies unpacked Hexagon `release.json` bundles (subpart manifests, DSP `libhexagon_buffer_runner_skel.so`, host DLLs, `derived.bin`/`init.bin`) for `HexagonGgmlServerSession`. |
 
 ### Generalization & Limitations
 
-- **Portability**: L6 HTTP routing, streaming encoders, and `ModelManager` are hardware-agnostic (new targets register in `serving/models/hardware_catalog.py`); `arm_ggml` and `hexagon_ggml` isolate platform-specific GGML verification and subprocess/DSP sessions.
+- **Portability**: L6 HTTP routing, streaming encoders, and `ModelManager` are hardware-agnostic (new targets register in `serving/registry/hardware/catalog.py`); `arm_ggml` and `hexagon_ggml` isolate platform-specific GGML verification and subprocess/DSP sessions.
 - **Limitations**: Single-node server without built-in multi-node routing, authentication, rate limiting, or dynamic LoRA hot-swapping; `arm_ggml` and `hexagon_ggml` sessions use single-request (`-np 1`) execution rather than `ContinuousBatchEngine`; SpacemiT K3 is not wired into the HTTP hardware catalog. See the [Feature Matrix](../reference/features.md#3-shape-batching--serving) and [ABI, Artifacts & Runtime](04-abi-artifacts-and-runtime.md).
 
 ## Verification & Related Docs

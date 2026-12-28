@@ -91,5 +91,5 @@ def test_builtin_ops_use_core_namespaces():
     from flagmega.ir.ops.registry import definitions
 
     assert {op.op_name.partition(".")[0] for op in definitions()} <= {
-        "builtin", "control", "distributed", "math", "nn", "shapes", "tensors", "tir"
+        "builtin", "control", "distributed", "math", "mem", "nn", "shapes", "tensors", "tir"
     }

@@ -142,8 +142,8 @@ CTA shared reductions where needed. Its expression translator permits integer di
 after proving nonnegative indices and maps Triton's elementwise boolean operators.
 Unsupported expressions, missing C++ templates, or unsupported descriptor features
 such as producer/consumer pipelines and host tensor descriptors cause a compile error.
-The library exposes `flagmega_launch(void **arguments, void *stream)` and reports its
-argument count and ABI version before launch. C++ resources are unreported when the
+The library exposes the unified ABI v3 entry `flagmega_launch(void **arguments, const flagmega_dim_t *dims, uint32_t dim_count, const FlagmegaLaunchContext *ctx)` and reports its
+argument count, runtime dimension count, and ABI version before launch. C++ resources are unreported when the
 vendor compiler cannot supply them. The BI-V150 Qwen3 1.7B check validated greedy
 token identity with Triton over 9-token and 47-token generations.
 

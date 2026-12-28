@@ -114,6 +114,11 @@ class PolicyThresholds:
     row_tile_min_rows: int = 8
     row_tile_single_max_rows: int = 4096
     row_tile_target_tasks: int = 1024
+    reduce_long_extent_min: int = 256
+    reduce_long_row_tile: int = 8
+    reduce_short_row_tile: int = 256
+    conv_bk_aligned: int = 32
+    conv_bk_fallback: int = 16
     norm_single_pass_max_elements: int = 8192
     norm_tiled_min_block: int = 1024
     rounded_gemv_wide_min_n: int = 4096

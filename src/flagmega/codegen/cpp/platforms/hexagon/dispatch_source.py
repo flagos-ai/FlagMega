@@ -8,7 +8,8 @@ from flagmega.codegen.backend_options import validate_cpp_max_registers as valid
 
 # The external symbols of one generated Hexagon program (call_graph template).
 _HEXAGON_PROGRAM_SYMBOLS = ("hexagon_forward_buffers", "main", "flagmega_launch", "flagmega_main",
-                            "flagmega_abi_version", "flagmega_argument_count", "_ftt_grid_barrier_counters")
+                            "flagmega_abi_version", "flagmega_argument_count", "flagmega_dim_count",
+                            "_ftt_grid_barrier_counters")
 
 _HEXAGON_DISPATCH = """// Generated: the FastRPC entry of a multi-program FlagMega DSP library. The
 // program is the reserved u32 of the request's first argument descriptor

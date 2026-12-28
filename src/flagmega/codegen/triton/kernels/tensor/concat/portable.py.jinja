@@ -26,7 +26,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% endfor %}
 {% else %}
 {% for input in call.entries %}
-    for _fm_start in tl.range(0, {{ input.capacity }}, {{ call.tile }}):
+    for _fm_start in tl.range(0, {{ input.active_elements | default(input.capacity) }}, {{ call.tile }}):
 {{ copy_tile(input, call) | indent(8, true) }}
 {% endfor %}
 {% endif %}

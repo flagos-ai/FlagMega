@@ -77,11 +77,17 @@ def register_builtin_importers(registry: ModelImporterRegistry) -> None:
             kind, frozenset({architecture}), frozenset({kind}), reject_layer, callback,
         ))
 
+    from flagmega.importer.models.dflash2 import DFlash2Importer
     from flagmega.importer.models.qwen3_5.dflash import DFlashImporter
     registry.register(ModelImporterSpec(
         "dflash", frozenset({"DFlashForCausalLM"}), frozenset({"dflash"}),
         lambda source, layer, revision, **options: DFlashImporter(source).import_module(),
         lambda source, revision, **options: DFlashImporter(source).import_module(),
+    ))
+    registry.register(ModelImporterSpec(
+        "dflash2", frozenset({"DFlash2DraftModel"}), frozenset({"dflash2"}),
+        lambda source, layer, revision, **options: DFlash2Importer(source, revision=revision).import_module(),
+        lambda source, revision, **options: DFlash2Importer(source, revision=revision).import_module(),
     ))
     registry.register(ModelImporterSpec(
         "qwen3",

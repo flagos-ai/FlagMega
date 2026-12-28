@@ -43,7 +43,7 @@ def test_native_buckets(native):
 @pytest.mark.parametrize("chunk", [2, 4, 6, 9])
 def test_prefill_then_decode(native, chunk):
     torch = pytest.importorskip("torch")
-    from flagmega.serving.engine import TextGenerationEngine
+    from flagmega.serving.engine.text_engine import TextGenerationEngine
     from qwen4_w4a16 import Qwen4W4Backend
 
     b = Qwen4W4Backend(native.checkpoint.path, device="cpu", chunk=chunk, capacity=64)
@@ -112,7 +112,7 @@ def test_artifact_ngram_rows(native, tmp_path):
     torch = pytest.importorskip("torch")
     from flagmega.artifacts.host_staging import pack_host_staging
     from flagmega.importer.models.qwen4_moe.ple_staging import PleHostTable
-    from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable
+    from flagmega.runtime.host_staged.decode_entry import ArtifactHostLookupTable
 
     descriptor, _ = pack_host_staging(native.import_module(), native.checkpoint, tmp_path)
     sources = [tmp_path / s["path"] for s in descriptor["sources"]]
@@ -137,7 +137,7 @@ def test_cross_page_and_single_token_tail(native, length, limits):
     torch = pytest.importorskip("torch")
     from qwen4_w4a16 import Qwen4W4Backend
 
-    from flagmega.serving.engine import TextGenerationEngine
+    from flagmega.serving.engine.text_engine import TextGenerationEngine
 
     tokens = [(i * 31 + 1) % 256 for i in range(length)]
     runs = []

@@ -97,7 +97,7 @@ Target 策略会协同选择合法的向量化、打包、分布、缓冲分配�
 
 FTT 公共头文件暴露了定形视图、感知 lane 的 `cast_elem`、加载、存储、归约以及 `vmma`。架构分发通过 `<ftt/ftt.h>` 选择 `arch/<vendor>/{arch_types,primitive_ops}.h`。头文件库在第三方许可证中保留上游声明。
 
-C++ 渲染器将共享描述符投影为标量线程跨步循环，并在需要时生成 CTA 共享归约。其表达式翻译器在证明索引非负后允许整数除法，并映射 Triton 的逐元素布尔算子。不受支持的表达式、缺失的 C++ 模板或不受支持的描述符特性（如生产者/消费者流水线与主机张量描述符）会直接触发编译错误。生成的原生库暴露 `flagmega_launch(void **arguments, void *stream)`，并在启动前上报参数个数与 ABI 版本。当厂商编译器无法提供资源统计时，C++ 资源字段保持未上报。在 BI-V150 Qwen3 1.7B 验证中，C++ 后端在 9-token 与 47-token 生成长度上均与 Triton 保持贪心 token 完全一致。
+C++ 渲染器将共享描述符投影为标量线程跨步循环，并在需要时生成 CTA 共享归约。其表达式翻译器在证明索引非负后允许整数除法，并映射 Triton 的逐元素布尔算子。不受支持的表达式、缺失的 C++ 模板或不受支持的描述符特性（如生产者/消费者流水线与主机张量描述符）会直接触发编译错误。生成的原生库暴露统一的 ABI v3 入口 `flagmega_launch(void **arguments, const flagmega_dim_t *dims, uint32_t dim_count, const FlagmegaLaunchContext *ctx)`，并在启动前上报参数个数、动态维数与 ABI 版本。当厂商编译器无法提供资源统计时，C++ 资源字段保持未上报。在 BI-V150 Qwen3 1.7B 验证中，C++ 后端在 9-token 与 47-token 生成长度上均与 Triton 保持贪心 token 完全一致。
 
 外部 Host 可注册自定义 `CodegenBackend`，在 `CompileOptions` 中指定其名称，并将该后端传入 artifact 写出与加载流程。后端需声明其附加区段，并在读取器校验完 IR 与摘要后验证自身描述符。
 

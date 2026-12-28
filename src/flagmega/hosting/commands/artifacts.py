@@ -19,25 +19,16 @@ from flagmega.runtime import load as load_runtime
 def _handle_artifact_verify(args: argparse.Namespace) -> dict[str, Any]:
     from flagmega.artifacts.reader import read_artifact_manifest
     from flagmega.hosting.compiler_host import default_compiler_host
-    from flagmega.serving.arm_ggml import has_arm_ggml, verify_configured_arm_ggml
-    from flagmega.serving.hexagon_ggml import is_hexagon_ggml_manifest, verify_hexagon_ggml_artifact
+    from flagmega.serving.core.providers import find_provider_for_directory, find_provider_for_manifest
 
     path = Path(args.path).expanduser().resolve()
-    if has_arm_ggml(path):
-        bundle = verify_configured_arm_ggml(path)
-        return _ok(
-            "artifact.verify", input_semantic_hash=bundle.module.semantic_hash,
-            artifact=bundle.artifact, provider_manifest=bundle.provider, module=_summary(bundle.module),
-        )
+    dir_provider = find_provider_for_directory(path)
+    if dir_provider is not None and dir_provider.verify_cli is not None:
+        return _ok("artifact.verify", **dir_provider.verify_cli(path, summarize_module=_summary))
     descriptor = read_artifact_manifest(path)
-    if is_hexagon_ggml_manifest(descriptor):
-        manifest = verify_hexagon_ggml_artifact(args.path, verify_payloads=True)
-        return _ok(
-            "artifact.verify",
-            input_semantic_hash=manifest.get("artifact_semantic_hash"),
-            artifact=manifest,
-            module=None,
-        )
+    manifest_provider = find_provider_for_manifest(descriptor)
+    if manifest_provider is not None and manifest_provider.verify_cli is not None:
+        return _ok("artifact.verify", **manifest_provider.verify_cli(path, verify_payloads=True))
     backend = None
     if descriptor.get("flagmega_artifact_version") in (2, 3) and descriptor.get("status") == "executable":
         registry = default_compiler_host().codegen_backends
@@ -154,7 +145,7 @@ def _handle_artifact_run(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _handle_artifact_precompile_cubins(args: argparse.Namespace) -> dict[str, Any]:
-    from flagmega.serving.publish import precompile_artifact_cubins
+    from flagmega.serving.registry.publish import precompile_artifact_cubins
 
     summary = precompile_artifact_cubins(
         args.path, device=args.device, trust_verified=bool(args.fast_load),
@@ -164,12 +155,12 @@ def _handle_artifact_precompile_cubins(args: argparse.Namespace) -> dict[str, An
 
 def _handle_artifact_export_serve(args: argparse.Namespace) -> dict[str, Any]:
     from flagmega.artifacts.reader import read_artifact_manifest
-    from flagmega.serving.publish import precompile_artifact_cubins
-    from flagmega.serving.serve_export import export_serve_artifact, is_unpacked_hexagon_runtime_bundle
+    from flagmega.serving.registry.publish import precompile_artifact_cubins
+    from flagmega.serving.registry.serve_export import export_serve_artifact, is_unpacked_provider_bundle
 
     src = Path(args.path).expanduser().resolve()
     cubin_manifest = src / "assets" / "cubins" / "manifest.json"
-    if args.precompile_cubins and not is_unpacked_hexagon_runtime_bundle(src) and not cubin_manifest.is_file():
+    if args.precompile_cubins and not is_unpacked_provider_bundle(src) and not cubin_manifest.is_file():
         src_manifest = read_artifact_manifest(src)
         if str(src_manifest.get("codegen_backend") or "triton") != "cpp":
             precompile_artifact_cubins(src, device=args.device, trust_verified=bool(args.fast_load))
@@ -240,7 +231,7 @@ def _handle_artifact_build_hexagon(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _handle_artifact_publish(args: argparse.Namespace) -> dict[str, Any]:
-    from flagmega.serving.publish import publish_artifact_to_hub
+    from flagmega.serving.registry.publish import publish_artifact_to_hub
 
     token = args.token
     if not token and args.token_file:
@@ -284,7 +275,7 @@ def _artifact_run_rank() -> int | None:
 
 
 def _run_raw_tir_artifact(runtime, inputs, torch):
-    from flagmega.runtime.core.module import _torch_dtype
+    from flagmega.runtime.core.tensor_abi import _torch_dtype
 
     arguments = runtime.external_arguments
     if len(inputs) != len(arguments):
@@ -306,41 +297,21 @@ def _run_raw_tir_artifact(runtime, inputs, torch):
                  if argument.get("role") == "result")
 
 
-def _initialize_gcu_device(torch):
-    """Import torch_gcu before ``artifact run`` deserializes inputs to GCU.
-
-    The runtime HAL runs ``prepare_process_environment`` after the artifact is
-    loaded, while the CLI loads its ``--input`` tensors first.  Import the
-    extension here so ``torch.load(map_location="gcu:N")`` has the GCU device
-    registration/serialization hooks, and apply the same int64 default the
-    HAL uses before the import.
-    """
-    from flagmega.runtime.core.device_backend import initialize_gcu_runtime
-
-    try:
-        return initialize_gcu_runtime(torch)
-    except ImportError as error:
-        raise RuntimeContractError("Running a GCU artifact requires torch_gcu.") from error
-
-
 def _artifact_run_device(requested: str, torch) -> str:
     """Resolve the default accelerator device to each torchrun worker's local rank."""
     import os
 
-    from flagmega.runtime.core.device_backend import device_namespace
+    from flagmega.runtime.hal import ACCELERATOR_TYPES, device_namespace
 
     kind = requested.partition(":")[0]
-    if kind == "npu":
-        try:
-            namespace = device_namespace(torch, requested)
-        except ImportError as error:
-            raise RuntimeContractError("Running an NPU artifact requires torch_npu.") from error
-    elif kind == "gcu":
-        namespace = _initialize_gcu_device(torch)
-    elif kind == "cuda":
-        namespace = torch.cuda
-    else:
+    if kind not in ACCELERATOR_TYPES:
         return requested
+    try:
+        namespace = device_namespace(torch, requested)
+    except ImportError as error:
+        raise RuntimeContractError(
+            f"Running a {kind.upper()} artifact requires torch_{kind}."
+        ) from error
     if _artifact_run_rank() is None or requested != f"{kind}:0":
         return requested
     local_rank = os.environ.get("LOCAL_RANK")

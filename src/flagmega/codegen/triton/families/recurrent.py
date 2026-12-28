@@ -34,14 +34,19 @@ def _conv_l2_schedule_params(impl, hardware) -> dict[str, object]:
 
 
 class GdnCandidateProvider:
-    op_names = frozenset({"nn.gdn_convolution", "nn.gated_delta_net"})
+    op_names = frozenset({"nn.dynamic_conv", "nn.gdn_convolution", "nn.gated_delta_net"})
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
+        if node.op == "nn.dynamic_conv":
+            return self._propose_dynamic_conv(node, context)
+        if node.op == "nn.gated_delta_net":
+            return self._propose_delta_net(node, context)
+        return self._propose_gdn_convolution(node, context)
+
+    def _propose_gdn_convolution(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
         from flagmega.codegen.triton.families.selection.core import _proposal, propose_ragged
         from flagmega.contracts.tir_backend import default_tir_backend
 
-        if node.op == "nn.gated_delta_net":
-            return self._propose_delta_net(node, context)
         family = "gdn_convolution"
         state = context.module.node_map[node.inputs[1]].type
         if not isinstance(state, RefType) or "history" in dict(state.fields):
@@ -91,6 +96,33 @@ class GdnCandidateProvider:
             return _proposal(tuple(candidates), context.choose_default(family, tuple(candidates), node=node))
         return None
 
+
+    @staticmethod
+    def _propose_dynamic_conv(node, context):
+        from flagmega.codegen.triton.families.selection.core import propose_ragged
+        from flagmega.codegen.triton.families.selection.dispatch import is_portable_variant
+
+        value = tensor_of(context.module.node_map[node.inputs[0]].type)
+        tokens, hidden_dim = value.shape
+        hidden = hidden_dim.fixed_value
+        kernel_size = int(node.attrs["kernel_size"])
+        candidates = context.implementations("dynamic_conv", node=node)
+        fast = tuple(
+            impl for impl in candidates
+            if impl.variant == "sm120_fast" and kernel_size == 2 and hidden % 256 == 0
+        )
+        if fast:
+            block = int(fast[0].parameters.get("tile_channels", 256))
+            return propose_ragged(
+                node, context, "dynamic_conv", tokens * -(-hidden // block),
+                implementations=fast, semantic_parameters={"tile_channels": block},
+            )
+        portable = tuple(impl for impl in candidates if is_portable_variant(impl.variant)) or candidates
+        block = int(portable[0].parameters.get("tile_channels", 128))
+        return propose_ragged(
+            node, context, "dynamic_conv", tokens * -(-hidden // block),
+            implementations=portable, semantic_parameters={"tile_channels": block},
+        )
 
     @staticmethod
     def _propose_delta_net(node, context):

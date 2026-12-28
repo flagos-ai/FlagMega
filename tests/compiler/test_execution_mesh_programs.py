@@ -94,7 +94,7 @@ def test_adjacent_dynamic_calls_never_fuse(kind):
 
 def test_render_and_reload_use_each_programs_actual_mesh(tmp_path):
     from flagmega.codegen.triton.renderer import render_triton_package
-    from flagmega.runtime.programs.kernel_programs import verified_kernel_programs
+    from flagmega.runtime.backends.triton.kernel_programs import verified_kernel_programs
     module = compile_graph(dynamic_warps=2)
     package = render_triton_package(module, tmp_path)
     spec = importlib.util.spec_from_file_location('_mesh_program_test', tmp_path / 'generated_kernels.py')
@@ -198,7 +198,7 @@ def test_device_uniform_fixed_loop_preserves_recurrence(tmp_path, stop):
     from tests.ir.ops.test_for import loop_module
     from flagmega.artifacts import write_artifact
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
     module = Compiler().compile(fm.with_execution_mesh(loop_module(stop=stop), (8, 16))).module
     runtime = load(write_artifact(module, tmp_path / 'artifact', target='nvidia-sm90', emit_executable=True),
                    device='cuda:0')
@@ -225,7 +225,7 @@ def test_device_mesh_cuts_preserve_values_rebinding_and_graph(tmp_path, kind, wo
         pytest.skip('requires SM90')
     from flagmega.artifacts import write_artifact
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
     module = compile_graph(dynamic_kind=kind, dynamic_warps=2, dynamic_max_ctas=cap, dynamic_maxnreg=64,
                            work_size=work_size)
     runtime = load(write_artifact(module, tmp_path / 'artifact', target='nvidia-sm90', emit_executable=True),

@@ -156,17 +156,32 @@ def _parser() -> argparse.ArgumentParser:
         _compiler_options(command)
 
     analyze = subparsers.add_parser(
-        "analyze", help="Analyze executable kernels, Triton cache evidence, or compare analyses")
-    analyze.add_argument("--artifact", help="Executable artifact (required for artifact analysis and TTGIR)")
+        "analyze", help="Analyze executable kernels, Triton cache evidence, live traces, or compare analyses")
+    analyze.add_argument("--artifact", help="Executable artifact (required for artifact analysis, TTGIR, and trace)")
     analyze.add_argument(
-        "subject", nargs="?", choices=("ttgir", "cubin", "diff"),
-        help="Collect TTGIR evidence, analyze a Triton cache, or compare analysis documents")
+        "subject", nargs="?", choices=("ttgir", "cubin", "diff", "trace"),
+        help="Collect TTGIR evidence, analyze a Triton cache, trace live launches, or compare analyses")
     analyze.add_argument("--dump-dir", help="Triton IR dump directory (TRITON_DUMP_DIR) for analyze ttgir")
     analyze.add_argument("--cache-dir", help="Triton cache directory for analyze cubin")
     analyze.add_argument("--target", help="Target for analyze cubin, for example nvidia-sm90")
     analyze.add_argument("--disassemble", action="store_true", help="Use cuobjdump when cached SASS is absent")
     analyze.add_argument("--lhs", help="Before analysis JSON document for analyze diff")
     analyze.add_argument("--rhs", help="After analysis JSON document for analyze diff")
+    analyze.add_argument("--device", default="cuda:0", help="Target device for analyze trace")
+    analyze.add_argument(
+        "--input", action="append", default=[], dest="inputs",
+        help="Input tensor .pt path(s) for analyze trace on non-LLM artifacts")
+    analyze.add_argument("--prompt-tokens", help="Comma-separated token IDs for analyze trace")
+    analyze.add_argument("--prompt-file", help="Prompt suite JSON path for analyze trace")
+    analyze.add_argument("--workload", help="Workload key inside --prompt-file for analyze trace")
+    analyze.add_argument("--prompt-len", type=int, help="Synthetic prompt length for analyze trace")
+    analyze.add_argument(
+        "--check-nan", action="store_true",
+        help="Check floating-point tensors for NaN/Inf after every synchronized kernel launch")
+    analyze.add_argument("--max-calls", type=int, help="Stop analyze trace after N kernel launches")
+    analyze.add_argument(
+        "--trust-verified", action="store_true",
+        help="Reuse verification of a local artifact when loading for analyze trace")
     analyze.add_argument(
         "--ttgir-evidence",
         help="Pinned TTGIR evidence directory; its convert_layout findings join the analysis",
@@ -332,7 +347,7 @@ def _parser() -> argparse.ArgumentParser:
     opt = subparsers.add_parser("opt", help="SOTA-first optimization workflow")
     _optimize_cli.add_parser(opt)
 
-    from flagmega.serving.server import add_serve_subparser
+    from flagmega.serving.transport.server import add_serve_subparser
 
     add_serve_subparser(subparsers)
     return parser

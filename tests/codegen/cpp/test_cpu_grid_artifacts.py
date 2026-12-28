@@ -71,11 +71,13 @@ def test_cpu_add_artifact_reloads_and_rejects_a_reduced_team(tmp_path):
     signature = codegen["runtime_binding"]["signature"]
     library = ctypes.CDLL(str(artifact / "libflagmega_generated.so"))
     library.flagmega_argument_count.restype = ctypes.c_int
+    library.flagmega_dim_count.restype = ctypes.c_int
     library.flagmega_abi_version.restype = ctypes.c_int
     library.flagmega_execution_policy.restype = ctypes.c_char_p
     library.flagmega_worker_count.restype = ctypes.c_int
     assert library.flagmega_argument_count() == len(signature)
-    assert library.flagmega_abi_version() == 1
+    assert library.flagmega_dim_count() == 0
+    assert library.flagmega_abi_version() == 3
     assert library.flagmega_execution_policy() == b"emulated-grid/v1"
     assert library.flagmega_worker_count() == 0
 

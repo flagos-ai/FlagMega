@@ -4,16 +4,14 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from pathlib import Path
 
 from flagmega.artifacts.rdata import read_rdata_index, verify_rdata
 from flagmega.errors import ArtifactError, IRVerificationError, RuntimeContractError
-from flagmega.runtime.core.device_backend import device_namespace
-from flagmega.runtime.core.lifecycle import RuntimeState
-from flagmega.runtime.entries.tensor_abi import _resolve_runtime_device, _runtime_chip_index, _torch
-from flagmega.runtime.memory.readonly_residency import _map_readonly_rdata, _stream_readonly_image
+from flagmega.runtime.core.tensor_abi import _resolve_runtime_device, _runtime_chip_index, _torch
+from flagmega.runtime.hal import device_namespace
+from flagmega.runtime.memory.readonly.residency import _map_readonly_rdata, _stream_readonly_image
 from flagmega.runtime.profiling.workspace_diagnostics import memory_pool_view_specs
 from flagmega.runtime.programs.function_offsets import (
     materialize_function_offset_affine,
@@ -25,50 +23,21 @@ class CallGraphPools:
     """Allocate verified call graph pools and load mapped readonly storage."""
 
     def _load_bucket_pools(self, device, *, shared_rdata, workspace_pools, graph_stream=None,
-                           shared_expert_bank=None, graph_pool=None):
+                           shared_extension_state=None, graph_pool=None):
         self._fixed_graph_stream = graph_stream
         self._graph_pool = graph_pool
         return self._load(device, shared_rdata=shared_rdata, workspace_pools=workspace_pools,
-                          shared_expert_bank=shared_expert_bank)
+                          shared_extension_state=shared_extension_state)
 
-    def _structured_bank_external_writes(self):
-        from flagmega.ir.bufferization.access_analysis import _node_accesses
-        from flagmega.ir.bufferization.call_accesses import CallAccessResolver
-        from flagmega.ir.core.graph_walk import function_nodes
+    def _load(self, device, *, shared_rdata, workspace=None, workspace_pools=None, shared_extension_state=None):
+        extension = self._active_extension()
+        if extension is None:
+            return self._load_pools(device, shared_rdata, workspace, workspace_pools, shared_extension_state)
+        return extension.wrap_load(
+            self, self._load_pools, device, shared_rdata, workspace, workspace_pools, shared_extension_state,
+        )
 
-        module, plan = self.ir_module, self.buffer_plan
-        entry = module.function_map[module.entry]
-        bindings = dict(plan.function_map[entry.name].values)
-        resolver = CallAccessResolver(module, plan, _node_accesses)
-        written = {access.physical_id for node in function_nodes(module, entry)
-                   if node.op in {"tir.call", "tir.kernel", "builtin.call", "control.for"}
-                   for access in resolver.accesses(entry.name, node, bindings) if access.mode != "read"}
-        return frozenset(index for index, binding in enumerate(self.external_arguments)
-                         if str(plan.buffer_map[binding["buffer"]].physical_id) in written)
-
-    def _load(self, device, *, shared_rdata, workspace=None, workspace_pools=None, shared_expert_bank=None):
-        if getattr(self, "_expert_bank", None) is None:
-            return self._load_pools(device, shared_rdata, workspace, workspace_pools, shared_expert_bank)
-        with self._bank_lock:
-            if self.runtime_state is not RuntimeState.CREATED:
-                raise RuntimeContractError("Expert bank load requires a fresh runtime context.")
-            specs = self._kernel_launch_specs()
-            self._bank_launch_specs = specs
-            self._bank_external_writes = (
-                frozenset(int(index) for index in self.codegen["external_writes"])
-                if "external_writes" in self.codegen
-                else (
-                    frozenset(index for spec in specs for index in spec["external_writes"])
-                    if self._expert_bank.nvfp4 is None else self._structured_bank_external_writes()
-                )
-            )
-            try:
-                return self._load_pools(device, shared_rdata, workspace, workspace_pools, shared_expert_bank)
-            except BaseException:
-                self._release_resources()
-                raise
-
-    def _load_pools(self, device, shared_rdata, workspace, workspace_pools, shared_expert_bank):
+    def _load_pools(self, device, shared_rdata, workspace, workspace_pools, shared_extension_state):
         torch = _torch()
         target = str(self.manifest.get("target") or "")
         hal = self._device_hal
@@ -114,15 +83,20 @@ class CallGraphPools:
             or sum(pool["storage"] == "workspace" for pool in self.runtime_binding["pools"]) != 1
         ):
             raise RuntimeContractError("Shared workspace requires one ordinary invocation scratch pool.")
+        extension = self._active_extension()
         if workspace_pools is not None and (
             self._needs_device_dptr or window_storage is not None or persistent is not None
             or self.codegen.get("continuous_stream_contract") or min_workspace_bytes > 0 or zeroed_spaces
-            or set(workspace_pools) != {pool["name"] for pool in self.runtime_binding["pools"]
-                                        if pool["storage"] != "rdata" and pool.get("expert_bank") is None}
+            or set(workspace_pools) != {
+                pool["name"]
+                for pool in self.runtime_binding["pools"]
+                if pool["storage"] != "rdata"
+                and (extension is None or not extension.is_managed_pool(pool))
+            }
         ):
             raise RuntimeContractError("Multi-bucket workspace requires ordinary invocation scratch pools.")
         for pool in self.runtime_binding["pools"]:
-            if getattr(self, "_expert_bank", None) is not None and pool.get("expert_bank") is not None:
+            if extension is not None and extension.is_managed_pool(pool):
                 continue
             name = str(pool["name"])
             storage = str(pool["storage"])
@@ -169,8 +143,8 @@ class CallGraphPools:
                 f"Cross-chip reads require the {window_storage!r} pool, which "
                 "this artifact does not allocate."
             )
-        if getattr(self, "_expert_bank", None) is not None:
-            pools.update(self._load_bank_pools(device, shared_expert_bank))
+        if extension is not None:
+            pools.update(extension.load_pools(self, device, shared_extension_state))
         self._pool_values = pools
         self._counter_values = (
             torch.zeros((self._counter_slots,), dtype=torch.int64, device=device)
@@ -178,52 +152,6 @@ class CallGraphPools:
         )
         self._mark_loaded(device)
         return self
-
-    def _load_bank_pools(self, device, shared_expert_bank):
-        from flagmega.runtime.memory.source_rdata import load_expert_bank
-
-        dynamic_cache = any(
-            spec.get("expert_cache_phase") == "plan" or spec.get("fork_gather")
-            for spec in self.codegen.get("kernels", ())
-        )
-        values = shared_expert_bank
-        if values is None or not values:
-            kv_reserve_bytes = 0
-            paged_cfg = getattr(self, "_paged_config", None)
-            index_cfg = getattr(self, "_index_config", None)
-            if paged_cfg is not None and index_cfg is not None and paged_cfg.max_sequence_length > 16384:
-                from math import prod
-
-                torch = _torch()
-                p_bytes = prod(paged_cfg.storage_shape) * getattr(torch, paged_cfg.cache_dtype.value).itemsize
-                i_bytes = prod(index_cfg.storage_shape) * getattr(torch, index_cfg.cache_dtype.value).itemsize
-                # Reserve 2 MiB VMM page-granularity rounding slack for paged, index, and tail alignment.
-                kv_reserve_bytes = -(-p_bytes // 256) * 256 + -(-i_bytes // 256) * 256 + 6 * 1024 * 1024
-            extra_borrow = int(getattr(self, "_extra_borrow_bytes", 0) or 0)
-            if extra_borrow > 0:
-                kv_reserve_bytes += -(-extra_borrow // 256) * 256
-            bank_kwargs = {
-                "device": device,
-                "dynamic_cache": dynamic_cache,
-                "extra_resident_experts": self.ir_module.metadata.get("nvfp4_extra_resident_experts"),
-                "dynamic_slots": self.ir_module.metadata.get("nvfp4_dynamic_slots"),
-                "victim_layers": self.ir_module.metadata.get("nvfp4_cache_victims"),
-                "kv_reserve_bytes": kv_reserve_bytes,
-                "profile_path": os.environ.get("FLAGMEGA_EXPERT_PROFILE"),
-                "verify_images": not self._trust_verified,
-            }
-            headroom_override = getattr(self, "_bank_headroom_bytes", None)
-            if headroom_override is not None:
-                bank_kwargs["headroom_bytes"] = int(headroom_override)
-            values, self._bank_mapping = load_expert_bank(
-                self.artifact, self.manifest["expert_bank"], self._expert_bank, **bank_kwargs,
-            )
-            if shared_expert_bank is not None:
-                shared_expert_bank.update(values)
-        self._tail_borrow = values.get("_tail_borrow")
-        self._resident_expert_count = values.get("_resident_expert_count")
-        return {pool["name"]: values[pool["storage"]] for pool in self.runtime_binding["pools"]
-                if pool.get("expert_bank") is not None}
 
     def _allocate_bound_pool(
         self,
@@ -302,7 +230,7 @@ class CallGraphPools:
 
     def _load_split_serve_rdata(self, torch, device: str, expected_nbytes: int, rdata_desc: Mapping, shared_rdata):
         from flagmega.artifacts.manifest import hash_file, resolve_artifact_path
-        from flagmega.runtime.memory.mapped_readonly import MappedReadonlyPool
+        from flagmega.runtime.memory.readonly.mapped import MappedReadonlyPool
 
         leading_path = resolve_artifact_path(self.artifact, rdata_desc["leading_image"])
         tail_path = resolve_artifact_path(self.artifact, rdata_desc["tail_image"])
@@ -360,7 +288,7 @@ class CallGraphPools:
         # so the image is hashed once per process rather than once per layer that
         # inspects the artifact, and scoped to the one segment this chip maps.
         if shared_rdata is not None:
-            from flagmega.runtime.memory.shared_readonly import SharedReadonlyPool
+            from flagmega.runtime.memory.readonly.shared import SharedReadonlyPool
 
             if not isinstance(shared_rdata, SharedReadonlyPool):
                 raise ArtifactError("Shared readonly storage requires a SharedReadonlyPool proof owner.")
@@ -395,7 +323,7 @@ class CallGraphPools:
         if self._trust_verified:
             index = verify_rdata(assets, module=None, verify_image_bytes=False)
         else:
-            from flagmega.runtime.memory.mapped_readonly import MappedReadonlyPool
+            from flagmega.runtime.memory.readonly.mapped import MappedReadonlyPool
             # An index predating per-segment digests can only be verified whole, so
             # the scope follows what the image actually publishes.
             scope = chip if (isinstance(published.get("segment_sha256"), list)
@@ -407,7 +335,7 @@ class CallGraphPools:
             return shared_rdata._bind_verified(assets, index, self.ir_module, chip=chip,
                                                device=device, expected_nbytes=expected_nbytes)
         if index.get("digest_kind") == "sha256-source-layout/v1":
-            from flagmega.runtime.memory.source_rdata import load_source_rdata
+            from flagmega.runtime.memory.readonly.source_loader import load_source_rdata
             if int(index["segment_nbytes"]) != expected_nbytes:
                 raise ArtifactError("Source rdata segment size does not match the runtime readonly pool.")
             pool = load_source_rdata(assets, index, self.ir_module, chip=chip, device=device)

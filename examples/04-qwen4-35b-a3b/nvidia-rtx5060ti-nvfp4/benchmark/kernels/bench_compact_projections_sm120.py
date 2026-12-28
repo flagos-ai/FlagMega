@@ -18,7 +18,7 @@ from triton.experimental.tle import language as tle
 from bench_verify_nvfp4_moe_m8 import N_EXPERTS, N_LAYERS, SEED, SLOT_BYTES, provenance
 from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import verify_nvfp4_moe_m8 as kernels
 from flagmega.ir import load_module, verify_buffer_plan
-from flagmega.runtime.memory.source_rdata import load_expert_bank
+from flagmega.runtime.offload.expert_bank import load_expert_bank
 
 TOKENS = 8
 CAPACITY = 16

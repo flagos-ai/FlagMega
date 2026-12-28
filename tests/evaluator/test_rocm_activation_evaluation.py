@@ -7,7 +7,7 @@ import torch
 from flagmega.evaluator.math_ref.fp_emulation import activation as cuda_activation_math
 from flagmega.ir.ops.math.silu import Silu
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-from flagmega.runtime.states.gdn import create_gdn_state
+from flagmega.runtime.states import create_gdn_state
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
 from tests.ir.ops.primitive_helpers import evaluate
 

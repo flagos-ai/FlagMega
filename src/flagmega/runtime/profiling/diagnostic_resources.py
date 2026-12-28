@@ -30,6 +30,7 @@ from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.artifacts.program_sources import program_source_records
 from flagmega.errors import ArtifactError
 from flagmega.errors import RuntimeContractError as RuntimeContractError
+from flagmega.runtime.hal import builtin_device_hal
 
 _SCHEMA = "flagmega.diagnostic-resource-contract/v1"
 _RESOURCE_FIELDS = {
@@ -52,6 +53,13 @@ def _canonical(value):
 
 
 
+def _require_diagnostic_target_spec(target, codegen_backend):
+    spec = builtin_device_hal(target).diagnostic_resource_target_spec(target) if isinstance(target, str) else None
+    if spec is None or codegen_backend != spec.codegen_backend:
+        _error("unsupported diagnostic backend/target.")
+    return spec
+
+
 def _validate(data):
     _object(data, {"schema", "execution_purpose", "accepted_timing_eligible", "artifact_identity",
                    "base_semantic_hash", "target", "codegen_backend", "trace_identity", "entries",
@@ -59,8 +67,7 @@ def _validate(data):
     if (data["schema"] != _SCHEMA or data["execution_purpose"] != "diagnostic_only"
             or data["accepted_timing_eligible"] is not False):
         _error("unsupported schema or execution purpose; diagnostics are timing-ineligible.")
-    if data["target"] != "nvidia-sm90" or data["codegen_backend"] != "triton":
-        _error("unsupported diagnostic backend/target.")
+    _require_diagnostic_target_spec(data["target"], data["codegen_backend"])
     _sha(data["base_semantic_hash"])
     _pin(data["artifact_identity"])
     _object(data["trace_identity"], _TRACE_FIELDS, "trace identity")
@@ -189,9 +196,8 @@ class DiagnosticResourceContract:
             _error("trace configuration/dictionary identity differs.")
         from flagmega.abi.diagnostics.trace_schema import validate_triton_trace_schema
         from flagmega.errors import CodegenError
+        target_spec = _require_diagnostic_target_spec(data["target"], data["codegen_backend"])
         try:
-            if data["target"] != "nvidia-sm90" or data["codegen_backend"] != "triton":
-                raise CodegenError("Typed diagnostic tracing requires an explicit NVIDIA SM90 Triton executable.")
             validate_triton_trace_schema(trace.get("config"))
         except CodegenError as error:
             raise ArtifactError(str(error)) from error
@@ -217,7 +223,7 @@ class DiagnosticResourceContract:
             _error("incomplete or reordered program entry coverage.")
         records = program_source_records(codegen)
         launch_specs = specs if specs is not None else [codegen]
-        _verify_native_entry_pins(data, launch_specs, records, codegen, root, trace, census, pins)
+        _verify_native_entry_pins(data, launch_specs, records, codegen, root, trace, census, pins, target_spec)
         _verify_provenance(data)
         provenance = data["approval_provenance"]
         pins.extend(data["evidence_refs"])
@@ -251,7 +257,7 @@ def _verify_trace_pins(data, trace, root, manifest):
     return pins, census
 
 
-def _verify_native_entry_pins(data, launch_specs, records, codegen, root, trace, census, pins):
+def _verify_native_entry_pins(data, launch_specs, records, codegen, root, trace, census, pins, target_spec):
     for entry, launch_spec in zip(data["entries"], launch_specs, strict=True):
         paths = [r["source"] for r in records if entry["symbol"] in r["symbols"]]
         if records and any(r["source_sha256"] != entry["source_identity"]["sha256"]
@@ -288,7 +294,7 @@ def _verify_native_entry_pins(data, launch_specs, records, codegen, root, trace,
         ):
             _error("reviewed native metadata/resource components disagree.")
         target = native.get("target", {})
-        if (target != {"backend": "cuda", "arch": 90, "warp_size": 32}
+        if (target != dict(target_spec.native_target)
                 or resources["block_threads"] != resources["physical_num_warps"] * target["warp_size"]):
             _error("reviewed native target/thread geometry differs.")
         if type(native.get("num_ctas")) is not int or native["num_ctas"] <= 0:

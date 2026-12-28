@@ -13,7 +13,7 @@ from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError, IRVerificationError
 from flagmega.passes.functions import outline_function_stages
 from flagmega.runtime import load
-from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
 
 from tests.passes.functions.test_outline_stages import STAGES, reusable_graph
 from tests.devices import is_nvidia_sm90

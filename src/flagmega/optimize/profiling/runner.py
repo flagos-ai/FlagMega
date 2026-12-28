@@ -11,7 +11,7 @@ from typing import Any
 
 from flagmega.optimize.errors import StateError
 from flagmega.optimize.profiling.schema import MIN_STEPS, _require
-from flagmega.runtime.core.device_backend import device_namespace, prepare_device_io
+from flagmega.runtime.hal import device_namespace, prepare_device_io
 
 
 def _slot_key(slot: Mapping[str, object], index: int) -> str:

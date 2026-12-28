@@ -17,8 +17,8 @@ from flagmega.importer import import_model
 from flagmega.importer.models.glm5_moe import Glm5MoeImporter, Glm5MoeModelImporter
 from flagmega.importer.models.glm5_moe.config import Glm5MoeConfig
 from flagmega.ir import DType
-from flagmega.runtime.states.dsa_indexer import create_dsa_indexer_state
-from flagmega.runtime.states.paged_attention import create_paged_attention_state
+from flagmega.runtime.states import create_dsa_indexer_state
+from flagmega.runtime.states import create_paged_attention_state
 from flagmega.runtime import load
 
 from tests.importer.glm5_moe import helpers as glm_helpers

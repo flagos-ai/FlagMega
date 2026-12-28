@@ -18,7 +18,7 @@ import triton
 from safetensors import safe_open
 from triton.runtime.jit import JITFunction
 
-from flagmega.runtime.programs.dflash2_drafter import (
+from flagmega.runtime.speculative.dflash2.drafter import (
     CAPACITY,
     HIDDEN,
     MASK_ID,

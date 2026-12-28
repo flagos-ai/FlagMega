@@ -142,15 +142,28 @@ def test_k3_native_binary_runs_fp32_add(tmp_path):
             ("spans", ctypes.POINTER(ctypes.c_uint64)), ("ordinal", ctypes.c_size_t),
         ]
 
-    kernel = ctypes.CDLL(str(binary)).flagmega_k3_launch
-    kernel.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(LaunchContext), ctypes.c_int]
+    class FlagmegaLaunchContext(ctypes.Structure):
+        _fields_ = [
+            ("struct_size", ctypes.c_uint32), ("flags", ctypes.c_uint32),
+            ("stream", ctypes.c_void_p), ("scratch", ctypes.c_void_p), ("platform_ctx", ctypes.c_void_p),
+        ]
+
+    lib = ctypes.CDLL(str(binary))
+    kernel = lib.flagmega_launch
+    kernel.argtypes = [
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_int64),
+        ctypes.c_uint32, ctypes.POINTER(FlagmegaLaunchContext),
+    ]
     kernel.restype = ctypes.c_int
+    assert lib.flagmega_abi_version() == 3
+    assert lib.flagmega_dim_count() == 0
     array = ctypes.c_float * 4
     lhs, rhs, out = array(1, -2, 3, 4), array(3, 2, -3, 1), array()
     args = (ctypes.c_void_p * 3)(*(ctypes.addressof(x) for x in (lhs, rhs, out)))
     spans = (ctypes.c_uint64 * 2)()
     context = LaunchContext(None, None, spans, 0)
-    assert kernel(args, context, 1) == 0
+    launch_ctx = FlagmegaLaunchContext(ctypes.sizeof(FlagmegaLaunchContext), 0, None, None, ctypes.addressof(context))
+    assert kernel(args, None, 0, ctypes.byref(launch_ctx)) == 0
     assert list(out) == [4, 0, 0, 5]
     assert context.ordinal == 1
     assert 0 < spans[0] <= spans[1]

@@ -159,7 +159,34 @@ def evaluate_gdn_state_slice(cls, node, arguments, context):
     return state.__flagmega_ref_slice__(layer_id)
 
 
+def evaluate_dynamic_conv(cls, node, arguments, context):
+    torch = context.torch
+    value = cls.value.read(arguments)
+    dynamic_weights = cls.dynamic_weights.read(arguments).float()
+    base_kernel = cls.base_kernel.read(arguments).float()
+    side = int(node.attrs["side"])
+    group_size = int(node.attrs["group_size"])
+    kernel_size = int(node.attrs["kernel_size"])
+    seq_len, hidden = value.shape
+    groups = hidden // group_size
+    xf = value.float()
+    dyn = dynamic_weights.reshape(seq_len, 2, kernel_size, groups)
+    accum = torch.zeros_like(xf)
+    for tap in range(kernel_size):
+        coeff = base_kernel[side, tap].unsqueeze(0) + dyn[:, side, tap, :].repeat_interleave(group_size, dim=-1)
+        if tap == 0:
+            shifted = xf
+        elif tap >= seq_len:
+            shifted = torch.zeros_like(xf)
+        else:
+            zeros = torch.zeros((tap, hidden), dtype=torch.float32, device=xf.device)
+            shifted = torch.cat((zeros, xf[:seq_len - tap]), dim=0)
+        accum = accum + coeff * shifted
+    return accum.to(value.dtype)
+
+
 HANDLERS = {
+    "nn.dynamic_conv": evaluate_dynamic_conv,
     "nn.gated_delta_net": evaluate_gated_delta_net,
     "nn.gdn_convolution": evaluate_gdn_convolution,
     "nn.gdn_state_slice": evaluate_gdn_state_slice,

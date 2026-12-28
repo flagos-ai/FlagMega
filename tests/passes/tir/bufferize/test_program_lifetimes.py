@@ -164,7 +164,7 @@ def test_device_private_frame_reuse_preserves_distinct_outputs_and_graph(tmp_pat
         pytest.skip("requires SM90")
     from flagmega.artifacts import write_artifact
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
 
     module = compile_private_frames(ordered=ordered)
     runtime = load(write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),

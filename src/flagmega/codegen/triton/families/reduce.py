@@ -66,8 +66,10 @@ class ReductionCandidateProvider:
                     return prod(dim.fixed_value for dim in value.shape) * getattr(value.dtype, "lane_count", 1)
                 rows = scalars(out_tensor)
                 extent = scalars(in_tensor) // rows
+                pt = context.target.hardware.policy_thresholds
+                tile_rows = pt.reduce_long_row_tile if extent >= pt.reduce_long_extent_min else pt.reduce_short_row_tile
                 dynamic_row_semantic = {
-                    "task_mapping": TaskLaunchRecipe(rows, 8 if extent >= 256 else 256, "ordinary").to_data(),
+                    "task_mapping": TaskLaunchRecipe(rows, tile_rows, "ordinary").to_data(),
                 }
         semantic = verify_semantic or dynamic_row_semantic
         if not semantic and family == "reduce_sum" and node.attrs.get("axes"):
@@ -228,7 +230,7 @@ def reduce_sum_call(raw):
                  "requires_task_launch": True}
     domain = local_reduction_domain(source["abi"], axes, maximum_tile, lane_wise=True,
                                     dynamic_rows=bool(axes) and raw["variant"] in ("portable", "local")
-                                    and raw.get("corex_dynamic", False))
+                                    and bool(raw.get("dynamic_active_prefix", False)))
     if raw["variant"] == "tiled_rows":
         row_tile = int(raw["parameters"]["row_tile"])
         if row_tile <= 0 or row_tile & (row_tile - 1):
@@ -309,7 +311,7 @@ def softmax_call(raw):
         raise CodegenError("Softmax result ABI disagrees with its materialized axis contract.")
     axis = normalize_axis(attrs["axis"], len(source["abi"]["local_capacity_shape"]))
     domain = local_reduction_domain(source["abi"], (axis, ), int(raw["parameters"]["elements_per_program"]),
-                                    dynamic_rows=raw.get("corex_dynamic", False))
+                                    dynamic_rows=bool(raw.get("dynamic_active_prefix", False)))
     return {
         **softmax_program(raw),
         "causal": attrs.get("causal", False),
@@ -336,7 +338,7 @@ def top_k_call(raw):
         raise CodegenError("TopK tuple ABI disagrees with its materialized selection-axis contract.")
     axis = normalize_axis(attrs["axis"], len(source["abi"]["local_capacity_shape"]))
     domain = local_reduction_domain(source["abi"], (axis, ), int(raw["parameters"]["elements_per_program"]),
-                                    dynamic_rows=raw.get("corex_dynamic", False))
+                                    dynamic_rows=bool(raw.get("dynamic_active_prefix", False)))
     floating = source["abi"]["scalar_dtype"] in {"float32", "bfloat16"}
     scalar_type = "tl.float32" if floating else f"tl.{source['abi']['scalar_dtype']}"
     if floating:

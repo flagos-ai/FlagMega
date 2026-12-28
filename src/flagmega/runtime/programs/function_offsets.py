@@ -72,7 +72,7 @@ def verify_function_offset_source(kernel, specs, *, existing_names):
     or introducing another integrity mechanism.
     """
     if getattr(kernel, "is_direct_cubin_proxy", False):
-        from flagmega.runtime.backends.triton.precompiled_cubins import canonical_function_offset_sha256
+        from flagmega.runtime.backends.triton.precompiled import canonical_function_offset_sha256
 
         expected_sha = getattr(kernel, "function_offset_tables_sha256", "")
         if not expected_sha or expected_sha != canonical_function_offset_sha256(specs):

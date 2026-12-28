@@ -8,12 +8,12 @@ from collections import OrderedDict
 from collections.abc import Mapping
 
 from flagmega.errors import ArtifactError
+from flagmega.runtime.backends.triton.prepared import _BASE_PREPARED_LAUNCH, PreparedKernel
 from flagmega.runtime.backends.triton.staged_launch import _replay_dense_segment as _replay_dense_segment
-from flagmega.runtime.core.prepared import _BASE_PREPARED_LAUNCH, PreparedKernel
-from flagmega.runtime.entries.tensor_abi import _torch
+from flagmega.runtime.core.tensor_abi import _torch
 from flagmega.runtime.hal import builtin_device_hal
 from flagmega.runtime.hal.base import BaseDeviceHal
-from flagmega.runtime.memory.host_offload import (
+from flagmega.runtime.offload.stager import (
     ColdExpertPrefillStager,
     cold_stage_enabled,
     cold_stage_groups,
@@ -148,7 +148,7 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
         self._diagnostic_resources = context
 
     def bind_frozen_native(self, context) -> None:
-        from flagmega.runtime.backends.triton.frozen_native import BoundFrozenNative
+        from flagmega.runtime.backends.triton.precompiled.frozen_native import BoundFrozenNative
         if type(context) is not BoundFrozenNative:
             raise ArtifactError("Frozen native selection requires a verified per-artifact binding.")
         context.verify_artifact(self.artifact, self.manifest, self.codegen)
@@ -166,7 +166,7 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
     def _create_cold_stager(self, specs):
         bank = getattr(self, "_expert_bank", None)
         if (bank is None or bank.nvfp4 is None or not bank.cold_bytes
-                or self.manifest.get("target") != "nvidia-sm120"
+                or not self._device_hal.supports_cold_expert_staging(self.manifest.get("target", ""))
                 or not cold_stage_enabled()
                 or getattr(self, "_frozen_native", None) is not None or self._diagnostic_resources is not None):
             return None

@@ -17,10 +17,10 @@ flowchart LR
 | 章节 | 特性 | 主要编译期模块 | 主要运行时 / HAL 模块 | 泛化评级 |
 | --- | --- | --- | --- | --- |
 | [§1](#cooperative-grid) | 持久化 Megakernel 与协作网格 | `codegen/triton/lowering.py`, `program_emitter.py`, `codegen/cpp/programs.py` | `runtime/core/prepared_resources.py`, `hal/{nvidia,amd,iluvatar,enflame}/hal.py` | 良好 · 配置/参数级 |
-| [§2](#program-dag) | 多程序 DAG 与并发分区 | `ir/schemas/program_order.py`, `codegen/cpp/programs.py` | `runtime/programs/program_dag.py`, `hal/nvidia/function_config.py`, `hal/hexagon/pipeline_part.py` | 良好 · 配置/参数级 |
+| [§2](#program-dag) | 多程序 DAG 与并发分区 | `ir/schemas/program_order.py`, `codegen/cpp/programs.py` | `runtime/programs/program_dag.py`, `hal/nvidia/function_config.py`, `pipelines/hexagon/part.py` | 良好 · 配置/参数级 |
 | [§3](#pdl) | PDL 程序化依赖发射 | `codegen/triton/programs/structured/pdl.py`, `abi/programs/launch.py` | `runtime/hal/nvidia/hal.py`, `runtime/hal/nvidia/direct_cubin.py` | 低 · 硬件绑定 |
-| [§4](#device-graph-capture) | 设备图捕获与回放 | `abi/package/runtime_binding.py` | `runtime/programs/execution/call_graph_capture_impl.py`, `runtime/core/device_backend.py` | 良好 · 配置/参数级 |
-| [§5](#tma-tensor-map) | 硬件 Tensor Map / TMA 异步拷贝 | `codegen/triton/families/layout/tensor_map.py`, `dense_descriptors.py` | `runtime/entries/tensor_descriptor.py`, `runtime/hal/nvidia/tensor_map.py` | 低 · 硬件绑定 |
+| [§4](#device-graph-capture) | 设备图捕获与回放 | `abi/package/runtime_binding.py` | `runtime/programs/execution/call_graph_capture_impl.py`, `runtime/hal/` | 较高 · 仅少量参数/声明 |
+| [§5](#tma-tensor-map) | 硬件 Tensor Map / TMA 异步拷贝 | `codegen/triton/families/layout/tensor_map.py`, `dense_descriptors.py` | `runtime/core/tensor_descriptor.py`, `runtime/hal/nvidia/tensor_map.py` | 低 · 硬件绑定 |
 | [§6](#matrix-engines) | Warp 特化与硬件 MMA 引擎 | `targets/<vendor>/`, `codegen/triton/catalogs/specification.py` | 按目标选择的 Triton/TLE 与 C++/FTT 微内核 | 中等 · 内核/HAL 级 |
 | [§7](#l2-prefetch) | L2 权重预取 | `codegen/triton/layout/platforms/amd/prefetch.py`, `launch_helpers.py.jinja` | 内联 PTX `prefetch.global.L2` / RDNA `s_prefetch_data` | 中等 · 内核/HAL 级 |
 | [§8](#operator-profiling) | 算子性能剖析与类型化图追踪 | `codegen/backend_options.py`, `codegen/cpp/operator_profile.py` | `runtime/profiling/{operator_profile,diagnostic_resources,graph_trace}.py` | 良好 · 配置/参数级 |
@@ -57,12 +57,12 @@ flowchart LR
 并非所有负载都适合塞进单一均质 Megakernel。多程序分区可将单步计算拆分为带显式依赖关系的特化程序 DAG，为不同子图赋予独立的寄存器上限与共享内存预算，或在无数据依赖分支上实现多流并发执行，同时保持确定性顺序。
 
 ### 实现架构
-- **编译期 DAG 与 C++ 清单。** `ir/schemas/program_order.py`（`program_ancestors`）描述显式程序依赖与 `stream_index` 通道。C++ 后端由 `codegen/cpp/programs.py`（`describe_cpp_programs`）在 `cuda-program-resources/v3` 下生成 `cpp_programs` 清单，包含各程序独立临时区与计数器纪元计划，并由 `runtime/programs/cpp_programs.py` 校验。
+- **编译期 DAG 与 C++ 清单。** `ir/schemas/program_order.py`（`program_ancestors`）描述显式程序依赖与 `stream_index` 通道。C++ 后端由 `codegen/cpp/programs.py`（`describe_cpp_programs`）在 `cuda-program-resources/v3` 下生成 `cpp_programs` 清单，包含各程序独立临时区与计数器纪元计划，并由 `runtime/backends/cpp/cpp_programs.py` 校验。
 - **运行时准入与调度。** `runtime/backends/triton/triton_preparation.py` 构造 `ProgramDAG`（`runtime/programs/program_dag.py`），依次调用 `active_hal.verify_joint_dag_device(device, target)` 与 `verify_joint_resources(...)`。后者借助 `maximum_antichain_weight`（`runtime/programs/program_resources.py`）计算所有依赖/流反链上的寄存器、共享内存（按 256 B 对齐并加 1 KiB CTA 开销）、线程与块峰值；发射时通过 `_verify_external_aliases` 拦截未声明的可写外部张量区间重叠，再在调用流串行或多流轻量事件同步间分派。
 - **共享内存配比与平台特化：**
   - **NVIDIA：** `NvidiaDeviceHal.configure_joint_shared_carveout`（`runtime/hal/nvidia/function_config.py`）按并发前沿所需物理共享内存占比向上取整，通过 `cuFuncSetAttribute` 为 DAG 内全部核函数统一配置 `_PREFERRED_SHARED_MEMORY_CARVEOUT`，避免缓存偏好混用引入隐式设备同步。
   - **燧原：** `EnflameDeviceHal.verify_joint_dag_device` 以 `max_threads_per_sm=8`、`max_blocks_per_sm=2`、`joint_warpgroup_warps=1` 准入 GCU400 并发 DAG。
-  - **Hexagon：** 通过 `HexagonPart`（`runtime/hal/hexagon/pipeline_part.py`）与 `pipeline_sessions.py` 跨 FastRPC 缓冲区分段调度 DSP 流水线分区。
+  - **Hexagon：** 通过 `HexagonPart`（`runtime/pipelines/hexagon/part.py`）与 `sessions.py` 跨 FastRPC 缓冲区分段调度 DSP 流水线分区。
 
 ### 泛化性与局限
 - **泛化性：** 串行多程序 DAG 具备跨平台可移植性；并发联合驻留在[特性矩阵 §4](../reference/features.zh-CN.md#4-执行模型发射机制与硬件加速)中评为 **良好 · 配置/参数级**，需在 `DeviceHal` 实现 `verify_joint_dag_device` 及可选的共享内存配比钩子。
@@ -93,13 +93,13 @@ flowchart LR
 即便采用融合核函数或多程序 DAG，Python 宿主机分发、动态描述符打包与逐次发射调用仍会在每个 Decode Token 上引入数十微秒开销。将已准备好的单步执行捕获为设备图，可将整步提交压缩为一次低开销回放。
 
 ### 实现架构
-- **捕获引擎与缓存。** `CallGraphCapture`（`runtime/programs/execution/call_graph_capture_impl.py`）管理图键（`_bank_graph_key` 组合流、张量指针与活动 `_runtime_dim_names`）、先预热再捕获生命周期与 LRU 淘汰（容量 `max(8, 2 * (hi - lo + 1))`）。首次命中某键时即时执行并登记；第二次命中时执行图捕获（专家库步骤可经 `_bank_graph_split_plan` 拆分为 `pre_graph`/`post_graph`），后续直接回放。可通过 `FLAGMEGA_DISABLE_CUDA_GRAPH=1` 全局关闭。面向事务式推测验证的单图捕获启用 `keep_graph=True`，并通过 `_prebound_native_verify_graph` 借用实例化原生图执行体。
-- **后端与 HAL 抽象。** `runtime/core/device_backend.py` 的 `device_graph_cls(torch, device)` 将设备类型映射为 `npu -> NPUGraph`、`gcu -> GCUGraph` 与默认 `CUDAGraph`（已被 `runtime/memory/host_tables/host_staged_graphs.py` 复用），而 `DeviceHal.supports_triton_step_graph(device)` 控制 Triton 单步图准入（当前仅 `NvidiaDeviceHal` 返回 `True`）。
-- **C++ 固定流捕获。** `CppCallGraphRuntime._can_capture_backend`（`runtime/backends/cpp/runtime.py`）仅在绑定 `_fixed_graph_stream` 且不存在 `_runtime_dim_names`、`cpp_programs` 与 `operator_profile` 时允许单步图捕获；多程序 C++ 计数器纪元计划则需显式调用 `capture_cpp_programs`（`runtime/programs/execution/cpp_counter_epoch.py`）。
+- **捕获引擎与缓存。** `CallGraphCapture`（`runtime/programs/execution/call_graph_capture_impl.py`）管理图键（`_bank_graph_key` 组合流、张量指针与活动 `_runtime_dim_names`）、先预热再捕获生命周期与 LRU 淘汰（容量 `max(8, 2 * (hi - lo + 1))`）。首次命中某键时即时执行并登记；第二次命中时经由 `DeviceHal`（`runtime/hal/`）统一图原语执行图捕获（专家库步骤可经 `_bank_graph_split_plan` 拆分为 `pre_graph`/`post_graph`），后续直接回放。可通过 `FLAGMEGA_DISABLE_DEVICE_GRAPH=1`（或兼容变量 `FLAGMEGA_DISABLE_CUDA_GRAPH=1`）全局关闭。面向事务式推测验证的单图捕获启用 `keep_graph=True`，并通过 `_prebound_native_verify_graph` 借用实例化原生图执行体。
+- **后端与 HAL 统一抽象。** `DeviceHal`（`runtime/hal/base.py` 与 `runtime/hal/__init__.py`）作为设备扩展初始化、流/事件/同步与图捕获原语的唯一真相源，声明 `device_type`、`stream_attr` 与 `graph_class_name`（`AscendDeviceHal -> NPUGraph`、`EnflameDeviceHal -> GCUGraph`、CUDA/HIP/COREX 默认 `CUDAGraph`）并提供 `graph_cls`、`graph_ctx`、`is_capturing` 与 `supports_triton_step_graph(device)`（当前仅 `NvidiaDeviceHal` 返回 `True`），供 `CallGraphCapture`、`host_staged_graphs.py`、`staged_launch.py` 与 `serving/backends/setup.py` 直接复用。
+- **C++ 固定流捕获。** `CppCallGraphRuntime._can_capture_backend`（`runtime/backends/cpp/runtime.py`）仅在绑定 `_fixed_graph_stream` 且不存在 `_runtime_dim_names`、`cpp_programs` 与 `operator_profile` 时允许单步图捕获；多程序 C++ 计数器纪元计划则需显式调用 `capture_cpp_programs`（`runtime/backends/cpp/cpp_counter_epoch.py`）。
 
 ### 泛化性与局限
-- **泛化性：** 在[特性矩阵 §4](../reference/features.zh-CN.md#4-执行模型发射机制与硬件加速)中评为 **良好 · 配置/参数级**——`device_graph_cls` 已抽象 `NPUGraph`/`GCUGraph`，但 `CallGraphCapture` 当前仍直接实例化 `torch.cuda.CUDAGraph`，且非 NVIDIA HAL 默认继承 `supports_triton_step_graph=False`。
-- **局限：** 回放要求张量地址稳定（指针变化会触发重捕获）；C++ 图捕获在动态维度、`operator_profile` 及非托管 `cpp_programs` 下关闭；同步 CPU/Hexagon/MCU 无设备图接口。
+- **泛化性：** 在[特性矩阵 §4](../reference/features.zh-CN.md#4-执行模型发射机制与硬件加速)中评为 **较高 · 仅少量参数/声明**——`CallGraphCapture` 已完全迁移至 `DeviceHal` 通用图抽象（支持 `CUDAGraph`/`NPUGraph`/`GCUGraph`），新增或放行后端只需实测兼容后开启其 HAL 的 `supports_triton_step_graph` 开关。
+- **局限：** 回放要求张量地址稳定（指针变化会触发重捕获）；C++ 图捕获在动态维度、`operator_profile` 及非托管 `cpp_programs` 下关闭；同步 CPU/Hexagon/MCU 无设备图接口；非 NVIDIA HAL 默认保持 `supports_triton_step_graph=False` 待真机验证放行。
 
 ---
 
@@ -111,7 +111,7 @@ Hopper 与 Blackwell 的张量内存加速器（TMA）可在硬件侧完成多�
 
 ### 实现架构
 - **编译期布局与核函数生成。** `codegen/triton/families/layout/tensor_map.py`（`packed_distributed_tensor_map_table_request`、`packed_affine_tensor_map_table_request`、`packed_owner_prefix_tensor_map_table_request`）与 `codegen/triton/renderers/matmul/dense_descriptors.py` 生成类型化的 Tensor Map 表请求；核函数模板发出 `tle.gpu.tensor_map_fenceproxy_acquire` 与 `tle.gpu.reinterpret_tensor_map` 消费驻留设备的描述符表。
-- **运行时 128 字节描述符编码。** `runtime/entries/tensor_descriptor.py` 强制 128 字节表项尺寸与 128 字节设备缓冲区对齐（`tensor_map_alignment_bytes = 128`），并委托 `runtime/hal/nvidia/tensor_map.py` 编码。`encode_tma_descriptor_for_driver` 优先调用 FlagTree 返回字节串的 `encode_tma_descriptor`，若驱动仅暴露不透明对象接口 `fill_tma_descriptor`，则回退至 `encode_tma_descriptor` 经 `ctypes` 直接调用 `libcuda.so.1` 的 `cuTensorMapEncodeTiled`：校验 1D–5D 维度，将 Python 最慢到最快维序反转为 CUDA 最快到最慢维序，推导字节步长并配置 `_L2_PROMOTION_128B` 与 `_INTERLEAVE_NONE`，输出对齐的 128 字节载荷。
+- **运行时 128 字节描述符编码。** `runtime/core/tensor_descriptor.py` 强制 128 字节表项尺寸与 128 字节设备缓冲区对齐（`tensor_map_alignment_bytes = 128`），并经由 `DeviceHal.encode_tensor_map_descriptor` 委托编码（`NvidiaDeviceHal` → `runtime/hal/nvidia/tensor_map.py`）。`encode_tma_descriptor_for_driver` 优先调用 FlagTree 返回字节串的 `encode_tma_descriptor`，若驱动仅暴露不透明对象接口 `fill_tma_descriptor`，则回退至 `encode_tma_descriptor` 经 `ctypes` 直接调用 `libcuda.so.1` 的 `cuTensorMapEncodeTiled`：校验 1D–5D 维度，将 Python 最慢到最快维序反转为 CUDA 最快到最慢维序，推导字节步长并配置 `_L2_PROMOTION_128B` 与 `_INTERLEAVE_NONE`，输出对齐的 128 字节载荷。
 
 ### 泛化性与局限
 - **泛化性：** 在[特性矩阵 §4](../reference/features.zh-CN.md#4-执行模型发射机制与硬件加速)中评为 **低 · 硬件绑定**，仅 NVIDIA `sm90` 与 `sm120` 具备硬件 TMA 编码与执行路径。
@@ -162,8 +162,8 @@ Decode 阶段 GEMV 高度受限于显存带宽，而紧随其后的归一化、�
 
 ### 实现架构
 - **后端选项门控。** `codegen/backend_options.py` 在代码生成前执行严格的白名单校验：`validate_triton_trace_option` 仅允许可执行 `nvidia-sm90` Triton 产物开启 `triton_trace`；`validate_cpp_operator_profile_option` 仅允许可执行 `nvidia-sm120` C++ 产物开启 `cpp_operator_profile`；`validate_cpp_max_registers` 适用于可执行 NVIDIA C++ 目标（`sm89`/`sm90`/`sm120`）。
-- **C++ 算子剖析与 Triton 追踪。** `codegen/cpp/operator_profile.py` 与 `runtime/profiling/operator_profile.py`（`ProfileSession`、`loaded_identity`）强制执行 `flagmega.cpp-operator-profile/v2`（`flagmega_launch_profile/v1`）契约，分配 `[events, ctas, 4]` 的 `uint64` 设备追踪缓冲并校验产物 SHA-256 身份。`codegen/triton/backend.py` 与 `runtime/profiling/diagnostic_resources.py` 按 `abi/diagnostics/trace_schema.py` 校验 `triton_trace` 配置，并通过 `NvidiaDeviceHal.minimum_workspace_bytes` 预留私有追踪工作区。
-- **类型化图追踪。** `runtime/profiling/graph_trace.py`（`GraphTrace`、`GRAPH_TRACE_SCHEMA = "flagmega.graph-trace/v1"`、`graph-trace.json`）在单次采样步内临时包裹 `PreparedKernel.launch`、`CppProgramLibrary` 与 `_CppPackageLibrary`，利用注入的设备事件时钟（如 `TorchEventClock`）记录每次发射起止，无需 CUPTI 且可在 CPU 宿主机进行单元测试。
+- **C++ 算子剖析与 Triton 追踪。** `codegen/cpp/operator_profile.py` 与 `runtime/profiling/operator_profile.py`（`ProfileSession`、`loaded_identity`）强制执行 `flagmega.cpp-operator-profile/v2`（`flagmega_launch_profile/v1`）契约，分配 `[events, ctas, 4]` 的 `uint64` 设备追踪缓冲并校验产物 SHA-256 身份。`codegen/triton/backend.py` 与 `runtime/profiling/diagnostic_resources.py` 按 `abi/diagnostics/trace_schema.py` 校验 `triton_trace` 配置，通过 `DeviceHal.diagnostic_resource_target_spec` 查询目标诊断资源规格，并通过 `DeviceHal.minimum_workspace_bytes` 预留私有追踪工作区。
+- **类型化图追踪。** `runtime/profiling/graph_trace.py`（`GraphTrace`、`GRAPH_TRACE_SCHEMA = "flagmega.graph-trace/v1"`、`graph-trace.json`）在单次采样步内临时包裹 `PreparedKernel.launch`、`CppProgramLibrary` 与 `_CppPackageLibrary`，利用注入的设备事件时钟（如 `TorchEventClock`，其事件时钟标签与分辨率探测委托给 `DeviceHal.event_clock_source` / `event_clock_resolution_ns`）记录每次发射起止，使 `runtime/profiling/` 保持设备无关，无需 CUPTI 即可在 CPU 宿主机进行单元测试。
 
 ### 泛化性与局限
 - **泛化性：** 在[特性矩阵 §4](../reference/features.zh-CN.md#4-执行模型发射机制与硬件加速)中评为 **良好 · 配置/参数级**——追踪 Schema 与 `GraphTrace` 记录器本身通用，目标开放范围由 `backend_options.py` 控制。

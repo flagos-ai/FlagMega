@@ -309,6 +309,7 @@ class HexagonDeviceHal(BaseDeviceHal):
     """A synchronous FastRPC device with host-visible dmabuf storage."""
 
     platform = "hexagon"
+    device_type = "cpu"
     _session_lock = RLock()
 
     def supports_target(self, target: str) -> bool:
@@ -331,3 +332,8 @@ class HexagonDeviceHal(BaseDeviceHal):
                 session = next(index for index in range(len(HexagonSession._open) + 1)
                                if index not in HexagonSession._open)
             return HexagonSession(library, session=session, **options)
+
+    def create_cpp_launcher(self, runtime):
+        from flagmega.runtime.hal.hexagon.cpp_launcher import HexagonCppLauncher
+
+        return HexagonCppLauncher(runtime)

@@ -7,8 +7,8 @@ import torch
 from flagmega.evaluator import CheckpointWeightResolver, TorchEvaluator
 from flagmega.importer import Qwen35MoeImporter, import_model
 from flagmega.passes.core.shape_bucket import refine_shape_bucket
-from flagmega.runtime.states.gdn import create_gdn_state
-from flagmega.runtime.states.paged_attention import create_paged_attention_state
+from flagmega.runtime.states import create_gdn_state
+from flagmega.runtime.states import create_paged_attention_state
 from tests.importer.qwen3_5_moe.helpers import checkpoint, configuration, ragged_inputs
 
 

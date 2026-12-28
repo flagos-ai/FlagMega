@@ -302,6 +302,9 @@ def check_schedule_config_purity(
                             )
         if not _is_portable_schedule_source(source.path):
             continue
+        from flagmega.lint.anti_rot import check_binding_schedule_hardcodes
+
+        yield from check_binding_schedule_hardcodes(source, SCHEDULE_CONFIG_PURITY)
         for node in ast.walk(source.tree):
             if isinstance(node, ast.Attribute) and node.attr in _SCHEDULE_PLATFORM_ATTRS:
                 yield source.finding(
@@ -454,9 +457,9 @@ _FORBIDDEN_MEMORY_DRIVER_LIBS = (
 
 
 def check_no_direct_driver_in_memory(sources: Iterable[PythonSource]) -> Iterator[Finding]:
-    """Forbid raw OS/vendor CDLL calls inside runtime/memory/**; route through HostHal/DeviceHal."""
+    """Forbid raw OS/vendor CDLL calls inside runtime/{memory,offload}/**; route through HostHal/DeviceHal."""
     for source in sources:
-        if source.path.parts[:2] != ("runtime", "memory"):
+        if source.path.parts[:2] not in {("runtime", "memory"), ("runtime", "offload")}:
             continue
         for node in ast.walk(source.tree):
             if not isinstance(node, ast.Call):
@@ -468,12 +471,13 @@ def check_no_direct_driver_in_memory(sources: Iterable[PythonSource]) -> Iterato
             if isinstance(first, ast.Constant) and first.value is None:
                 yield source.finding(
                     NO_DIRECT_DRIVER_IN_MEMORY, node.lineno,
-                    "Direct ctypes.CDLL(None) belongs in runtime/hal/host/, not runtime/memory/",
+                    f"Direct ctypes.CDLL(None) belongs in runtime/hal/host/, not {'/'.join(source.path.parts[:2])}/",
                 )
             elif isinstance(first, ast.Constant) and isinstance(first.value, str):
                 lower = first.value.lower()
                 if any(token in lower for token in _FORBIDDEN_MEMORY_DRIVER_LIBS):
+                    area = "/".join(source.path.parts[:2])
                     yield source.finding(
                         NO_DIRECT_DRIVER_IN_MEMORY, node.lineno,
-                        f"Direct ctypes.CDLL({first.value!r}) belongs in runtime/hal/, not runtime/memory/",
+                        f"Direct ctypes.CDLL({first.value!r}) belongs in runtime/hal/, not {area}/",
                     )

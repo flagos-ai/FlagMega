@@ -21,7 +21,7 @@ def test_policy_is_immutable_and_typed():
 
 
 def test_incompatible_shared_readonly_pool_fails_before_mapping():
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
     instance = GeneratedTirCallGraphModule.__new__(GeneratedTirCallGraphModule)
     instance.codegen = {"triton_readonly_device_layout": {"schema": "test"}}
     instance.manifest = {"rdata": {}}

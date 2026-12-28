@@ -16,7 +16,7 @@ from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError
 from flagmega.io.checkpoint_storage import SafetensorsStorage
 from flagmega.options import CompileOptions
-from tests.runtime.test_dynamic_shape_triton_e2e import HIDDEN, VOCAB, cli
+from flagmega.runtime.backends.triton.tests.test_dynamic_shape_triton_e2e import HIDDEN, VOCAB, cli
 
 
 class MultiBucketModel(ir.Module):

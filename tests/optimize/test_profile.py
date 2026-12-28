@@ -288,7 +288,7 @@ class FakeGraphClock:
 def _no_real_launch(monkeypatch: pytest.MonkeyPatch) -> None:
     """The fake runner launches programs; the boundary underneath must not run one."""
 
-    from flagmega.runtime.core.prepared import PreparedKernel
+    from flagmega.runtime.backends.triton.prepared import PreparedKernel
 
     monkeypatch.setattr(PreparedKernel, "launch", lambda self, *arguments, stream=None: None)
 
@@ -322,7 +322,7 @@ class FakeBackend:
                 backend.resets += 1
 
             def step(self) -> None:
-                from flagmega.runtime.core.prepared import PreparedKernel
+                from flagmega.runtime.backends.triton.prepared import PreparedKernel
 
                 backend.steps += 1
                 for name in backend.kernels:
@@ -652,14 +652,14 @@ def test_artifact_runner_keeps_the_single_tensor_run_contract(
 def test_artifact_runner_initializes_gcu_before_loading_inputs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from flagmega.runtime.core import device_backend
+    from flagmega.runtime.hal.enflame import hal as enflame_hal
 
     events: list[tuple[Any, ...]] = []
 
     def initialize_gcu_runtime(torch: Any) -> None:
         events.append(("initialize_gcu",))
 
-    monkeypatch.setattr(device_backend, "initialize_gcu_runtime", initialize_gcu_runtime)
+    monkeypatch.setattr(enflame_hal, "initialize_gcu_runtime", initialize_gcu_runtime)
     runtime = RunRuntime([_ARGUMENTS[0]])
     monkeypatch.setattr("flagmega.runtime.load", lambda path, device=None: runtime)
 
@@ -913,7 +913,7 @@ def test_underattributed_native_profile_retries_with_matched_eager_windows(
 def test_event_profiler_merges_launches_by_kernel_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from flagmega.runtime.core.prepared import PreparedKernel
+    from flagmega.runtime.backends.triton.prepared import PreparedKernel
 
     class Event:
         def __init__(self, milliseconds: float) -> None:
@@ -1019,7 +1019,7 @@ def test_capture_pins_ttgir_evidence_and_restores_the_environment(
 def test_capture_recompiles_only_when_verified_ttgir_is_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warm_source: str
 ) -> None:
-    from flagmega.runtime.core.prepared import PreparedKernel
+    from flagmega.runtime.backends.triton.prepared import PreparedKernel
 
     ttgir = 'module attributes {"ttg.num-warps" = 4 : i32, ttg.target = "cuda:120"} {}\n'
     artifact, _ = write_artifact(tmp_path / "evidence-artifact", json.dumps({

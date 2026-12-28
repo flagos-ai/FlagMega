@@ -63,7 +63,7 @@ def fixture(seed):
 
     from flagmega import ir
     from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-    from flagmega.runtime.states.gdn import create_gdn_state
+    from flagmega.runtime.states import create_gdn_state
 
     config = GatedDeltaNetStateConfig(1, KEY_HEADS, HEADS, KEY_DIM, VALUE_DIM, 4, PROJECTION_DIM,
                                      activation_dtype=ir.DType.FLOAT32)

@@ -247,9 +247,9 @@ def test_cpu_lane_reductions_and_dot_runs(tmp_path, sve_dot):
     source = tmp_path / "cpu_reduce_test.cpp"
     binary = tmp_path / ("cpu_reduce_sve" if sve_dot else "cpu_reduce_serial")
     if sve_dot:
-        from flagmega.runtime.backends.cpp.runtime import _cpu_host_isa
+        from flagmega.runtime.hal.cpu.hal import cpu_host_isa
 
-        host_isa = _cpu_host_isa()
+        host_isa = cpu_host_isa()
         if host_isa is None or not {"sve2", "svebf16"}.issubset(host_isa):
             pytest.skip("The host CPU does not provide SVE2 and SVE-BF16")
         probe = subprocess.run(

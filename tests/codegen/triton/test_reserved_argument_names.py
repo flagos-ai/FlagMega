@@ -220,7 +220,7 @@ def test_a_reserved_input_name_runs_and_matches_the_evaluator(tmp_path, name):
     torch = pytest.importorskip("torch")
     from flagmega.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 
     target = _executable_target(torch)
     if target is None:
@@ -535,7 +535,7 @@ def test_a_workspace_pool_beside_arguments_spelled_like_it_runs_and_matches_the_
     torch = pytest.importorskip("torch")
     from flagmega.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 
     target = _executable_target(torch)
     if target is None:

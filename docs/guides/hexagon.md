@@ -25,7 +25,7 @@ vector kernel for each selected call by default.
 | llama.cpp, unmodified | its own build | Tokenizer, sampling, server; owns the weights and the KV cache |
 | `ggml-flagos`, provider `hexagon` | its own build | Takes whole graphs of layers from llama.cpp and starts the matching program |
 | `flagmega_rt` | `runtime/native` | Chooses the prefill programs for a prompt; reads the manifests |
-| FastRPC transport | `runtime/device/hexagon_host` (`transport/` for Linux, `windows/` for Windows ARM64) | Maps buffers and calls the NPU |
+| FastRPC transport | `runtime/hal/hexagon/common` (`transport/` for Linux, `windows/` for Windows ARM64) | Maps buffers and calls the NPU |
 | Model library | `flagmega artifact build-hexagon` (`hosting/hexagon_build.py`) | All decode and prefill programs of one model; code only |
 
 A model is cut into **parts**, ranges of decoder layers. Every part is compiled as several **programs**: decode
@@ -53,7 +53,7 @@ Paths are relative to `src/flagmega/` unless they start with `examples/` or `tes
 | `importer/gguf_in_place.py` | Reads GGUF tensors without changing their bytes |
 | `importer/numerics/dense_decode.py` | Numerical profiles `hexagon-decode`, `hexagon-prefill*` |
 | `hosting/hexagon_provider.py`, `hosting/hexagon_build.py` | ggml-flagos manifests and shared multi-part model build orchestration |
-| `runtime/device/hexagon_host/{transport,windows}/` | Linux and Windows ARM64 FastRPC host/DSP transport sources and build scripts |
+| `runtime/hal/hexagon/common/{transport,windows}/` | Linux and Windows ARM64 FastRPC host/DSP transport sources and build scripts |
 | `examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/models/*.json` | Model recipes for X2 Elite Extreme builds |
 | `tests/integration/hexagon_oplib/` | v73 ggml `test-backend-ops` operator library harness |
 
@@ -166,7 +166,7 @@ The target chooses the defaults. These variables override them for experiments:
 ```sh
 python -m pytest tests/targets/test_hexagon_target.py tests/codegen/cpp/test_hexagon_program_library.py \
     tests/hosting tests/importer/test_gguf_in_place.py tests/importer/test_qwen4_partition.py \
-    tests/runtime/test_hexagon_runtime.py tests/runtime/test_native_rt.py
+    src/flagmega/runtime/hal/hexagon/tests/test_hexagon_runtime.py src/flagmega/runtime/core/tests/test_native_rt.py
 ```
 
 These need no NPU and no Hexagon SDK. They do not prove that a kernel is correct on the chip, so a kernel change also

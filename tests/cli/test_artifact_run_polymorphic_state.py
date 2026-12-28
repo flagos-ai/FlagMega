@@ -8,13 +8,8 @@ import torch
 
 from flagmega.hosting.commands import artifacts as commands
 from flagmega import cli
-from flagmega.runtime.memory.host_staging import GeneratedHostStagedDecodeModule
-from flagmega.runtime.core.module import (
-    GeneratedTirCompositeModelModule,
-    GeneratedTirGatedDeltaNetModule,
-    GeneratedTirPagedAttentionLayerModule,
-    GeneratedTirPagedAttentionModelModule,
-)
+from flagmega.runtime.host_staged.decode_entry import GeneratedHostStagedDecodeModule
+from flagmega.runtime.entries.entry_adapters import GeneratedTirCompositeModelModule, GeneratedTirGatedDeltaNetModule, GeneratedTirPagedAttentionLayerModule, GeneratedTirPagedAttentionModelModule
 
 
 @pytest.mark.parametrize(("values", "steps", "expected_code"), [

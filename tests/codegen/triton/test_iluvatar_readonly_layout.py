@@ -259,8 +259,8 @@ def test_runtime_applies_layout_once_after_loading_canonical_source(tmp_path):
     from safetensors.torch import save_file
     from flagmega.artifacts import pack_rdata, verify_rdata
     from flagmega.importer import DirectoryCheckpoint
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
-    from flagmega.runtime.memory.source_rdata import load_source_rdata
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
+    from flagmega.runtime.memory.readonly.source_loader import load_source_rdata
 
     root = tmp_path / "checkpoint"
     root.mkdir()

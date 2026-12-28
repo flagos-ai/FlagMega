@@ -25,7 +25,7 @@ from flagmega.ir.bufferization.verify import _verify_nonoverlap
 from flagmega.pattern_match.matcher import _cached_user_counts, _user_counts
 from flagmega.rules.core import RewriteEffectPolicy, RewriteResult, RewriteRule
 from flagmega.rules.rewriter import DataflowRewriter
-from flagmega.runtime.states.recurrent import GatedDeltaNetState as RuntimeGdnState
+from flagmega.runtime.states import GatedDeltaNetState as RuntimeGdnState
 
 
 def test_gdn_state_unified_between_abi_and_runtime():

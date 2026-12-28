@@ -15,7 +15,7 @@ from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 from flagmega.runtime import MultiBucketCallGraphRuntime, PagedAttentionState, create_paged_attention_state, load
 from flagmega.serving import ContinuousBatchEngine, TextGenerationEngine
-from flagmega.serving.backend import ArtifactBackend
+from flagmega.serving.backends.artifact import ArtifactBackend
 from tests.importer.llama3.test_llama3_importer import _checkpoint, _config
 
 

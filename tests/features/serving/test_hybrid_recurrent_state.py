@@ -4,7 +4,7 @@ import torch
 
 from flagmega.ir import DType, tensor_type
 from flagmega.ir.schemas.states.kda import KdaStateConfig
-from flagmega.runtime.states.kda import create_kda_state
+from flagmega.runtime.states import create_kda_state
 
 
 def test_kda_state_has_layer_object_contract():

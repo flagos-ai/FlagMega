@@ -12,7 +12,7 @@ from typing import Any
 from flagmega.errors import EvaluationError, RuntimeContractError
 from flagmega.ir import DType, RefType, logical_type
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
-from flagmega.runtime.entries.tensor_abi import (
+from flagmega.runtime.core.tensor_abi import (
     _allocate_tensor,
     _bind_ref_buffers,
     _fixed_shape,
@@ -22,10 +22,10 @@ from flagmega.runtime.entries.tensor_abi import (
     _torch,
     _validate_ir_tensor,
 )
+from flagmega.runtime.states import PagedAttentionState, create_paged_attention_state
 from flagmega.runtime.states.entry_configs import (
     _paged_state_config_from_entry,
 )
-from flagmega.runtime.states.paged_attention import PagedAttentionState, create_paged_attention_state
 
 
 @dataclass

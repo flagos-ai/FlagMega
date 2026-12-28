@@ -191,8 +191,9 @@ def scan_source_hygiene(
         if path.suffix not in (".py", ".jinja") or not path.is_file():
             continue
         relative = path.relative_to(repo_root)
-        scope = relative.relative_to(_SOURCE).parts[0]
-        if scope == "importer":
+        rel_parts = relative.relative_to(_SOURCE).parts
+        scope = rel_parts[0]
+        if scope == "importer" or "tests" in rel_parts:
             continue
         files_scanned += 1
         check_model = scope in _MODEL_SCOPES

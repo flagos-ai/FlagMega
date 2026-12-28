@@ -808,7 +808,7 @@ class QsaDecodeCapturer:
 
             prepared_type = PreparedKernel
         if stream_resolver is None:
-            from flagmega.runtime.core.device_backend import torch_stream
+            from flagmega.runtime.hal import torch_stream
 
             stream_resolver = torch_stream
         if active_stream_getter is None:
@@ -1467,7 +1467,7 @@ def run(args, report: dict[str, object]) -> int:
     import flagmega
     import torch
     import triton
-    from flagmega.serving.backend import ArtifactBackend
+    from flagmega.serving.backends.artifact import ArtifactBackend
 
     if not (getattr(torch, "corex", False) and torch.cuda.is_available() and torch.cuda.device_count() == 1):
         raise RuntimeError("Expose exactly one CoreX MR100 through CUDA_VISIBLE_DEVICES")

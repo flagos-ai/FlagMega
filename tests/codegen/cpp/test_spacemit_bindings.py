@@ -35,13 +35,14 @@ int main() {
     }
     std::uint64_t spans[4]{};
     LaunchContext context{nullptr, nullptr, spans};
-    assert(flagmega_k3_launch(arguments, &context, 1) == 0 && context.ordinal == 2);
+    const FlagmegaLaunchContext launch_ctx{sizeof(FlagmegaLaunchContext), 0u, nullptr, nullptr, &context};
+    assert(flagmega_launch(arguments, nullptr, 0u, &launch_ctx) == 0 && context.ordinal == 2);
     assert(spans[0] && spans[0] <= spans[1] && spans[1] <= spans[2] && spans[2] <= spans[3]);
     const float expected = memory[2048];
     assert(expected > 0.f);
     memory[2048] = 0;
     context.spans = nullptr;
-    assert(flagmega_k3_launch(arguments, &context, 1) == 0 && context.ordinal == 2);
+    assert(flagmega_launch(arguments, nullptr, 0u, &launch_ctx) == 0 && context.ordinal == 2);
     assert(memory[2048] == expected);
 }
 """)
@@ -89,14 +90,15 @@ int main() {
         assert(offset == 0);
         return reinterpret_cast<Byte *>(state.current);
     }, nullptr};
-    assert(flagmega_k3_launch(arguments, &context, 1) == 0 && context.ordinal == 2);
+    const FlagmegaLaunchContext launch_ctx{sizeof(FlagmegaLaunchContext), 0u, nullptr, nullptr, &context};
+    assert(flagmega_launch(arguments, nullptr, 0u, &launch_ctx) == 0 && context.ordinal == 2);
     assert(data.output[0] == 4.f && data.output[1] == 6.f && data.calls == 2);
     data.calls = 0;
-    assert(flagmega_k3_launch(arguments, &context, 1) == 0 && context.ordinal == 2);
+    assert(flagmega_launch(arguments, nullptr, 0u, &launch_ctx) == 0 && context.ordinal == 2);
     assert(data.output[0] == 4.f && data.output[1] == 6.f && data.calls == 2);
     data.current = data.second;
     data.calls = 0;
-    assert(flagmega_k3_launch(arguments, &context, 1) == 0 && context.ordinal == 2);
+    assert(flagmega_launch(arguments, nullptr, 0u, &launch_ctx) == 0 && context.ordinal == 2);
     assert(data.output[0] == 8.f && data.output[1] == 10.f && data.calls == 3);
 
     // Additional keys stay cached on a steady launch and rebind when base shifts.
@@ -113,7 +115,8 @@ int main() {
     }, nullptr};
     std::array<BoundSlot, 16> slots;
     const auto resolve = [&] {
-        if (!cache.validate_or_reset(source, state.bound, 1)) {
+        const flagmega_dim_t dims[] = {1};
+        if (!cache.validate_or_reset(source, state.bound, dims)) {
             for (std::uint64_t key = 0; key < 16; ++key) cache.bind_readonly(slots[key], key);
             cache.finish();
         }
@@ -183,7 +186,8 @@ int main() {
         return reinterpret_cast<Byte *>(state.current) + key;
     }, nullptr};
     const auto launch = [&] {
-        assert(flagmega_k3_launch(arguments, &context, 1) == 0 && context.ordinal == 2);
+        const FlagmegaLaunchContext launch_ctx{sizeof(FlagmegaLaunchContext), 0u, nullptr, nullptr, &context};
+        assert(flagmega_launch(arguments, nullptr, 0u, &launch_ctx) == 0 && context.ordinal == 2);
         for (int i = 0; i < 4; ++i) assert(output[i] == 2.f * data.current[i]);
         return std::exchange(data.calls, 0);
     };
@@ -229,9 +233,10 @@ int main() {
         if (key == shared_pool_request) return nullptr;
         return static_cast<Byte *>(user) + key;
     }, nullptr};
+    const FlagmegaLaunchContext launch_ctx{sizeof(FlagmegaLaunchContext), 0u, nullptr, nullptr, &context};
     for (std::int64_t next : {0, 8, 8, 0}) {
         offset = next;
-        assert(flagmega_k3_launch(arguments, &context, 1) == 0 && context.ordinal == 1);
+        assert(flagmega_launch(arguments, nullptr, 0u, &launch_ctx) == 0 && context.ordinal == 1);
         assert(out[0] == 2.f * weights[offset / 4] && out[1] == 2.f * weights[offset / 4 + 1]);
     }
 }

@@ -239,7 +239,7 @@ def _dense_matmul_core(raw) -> dict[str, object]:
     # Only the dynamic CoreX prompt path can use the 2-D tile. Decode uses
     # its existing GEMV, with the exact same packed weight allocation.
     if (
-        raw.get("corex_dynamic") and variant == "packed_k_major_gemv"
+        raw.get("dynamic_active_prefix") and variant == "packed_k_major_gemv"
         and not (_COREX_PREFILL_ROW_GEMV_DIAGNOSTIC and tile_n == 64 and "task_mapping" in raw["parameters"])
         and len(source_rows) == 1 and local_m >= 32 and result.get("active_m") == "dim_tokens"
         and (global_k, global_n) in _COREX_BF16_DOT_SHAPES

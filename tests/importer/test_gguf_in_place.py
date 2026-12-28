@@ -68,7 +68,7 @@ def test_compile_references_quantized_ranges_without_materializing(checkpoint, t
     assert index["sources"] == [{"external": str(checkpoint.path.resolve()), "nbytes": checkpoint.path.stat().st_size,
                                  "sha256": checkpoint.source_file_digest(checkpoint.path)}]
     assert not (assets / "sources").exists()
-    from flagmega.runtime.memory.source_rdata import load_source_rdata
+    from flagmega.runtime.memory.readonly.source_loader import load_source_rdata
     pool = load_source_rdata(assets, index, module, chip=0, device="cpu").numpy().tobytes()
     programs = {program["buffer"]: program for program in index["programs"]}
     copied = 0

@@ -52,7 +52,14 @@ def source_mention(root: Path, path: str, pattern: re.Pattern) -> dict | None:
 
 
 def related_tests(root: Path, pattern: re.Pattern) -> list[dict]:
-    return [hit for path in sorted((root / "tests").rglob("test_*.py"))
+    test_files = [
+        *sorted((root / "tests").rglob("test_*.py")),
+        *sorted(
+            path for path in (root / SOURCE_DIRECTORY).rglob("test_*.py")
+            if "tests" in path.relative_to(root / SOURCE_DIRECTORY).parts
+        ),
+    ]
+    return [hit for path in test_files
             if (hit := source_mention(root, path.relative_to(root).as_posix(), pattern))]
 
 

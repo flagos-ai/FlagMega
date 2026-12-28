@@ -372,7 +372,10 @@ def build_codebase_graph(repo_root: str | Path | None = None) -> CodebaseGraph:
     """Inspect the current checkout without importing indexed modules or writing a cache."""
     root = find_repo_root() if repo_root is None else Path(repo_root).resolve()
     source_root = root / SOURCE_DIRECTORY
-    paths = sorted(path for path in source_root.rglob("*.py") if path.is_file())
+    paths = sorted(
+        path for path in source_root.rglob("*.py")
+        if path.is_file() and "tests" not in path.relative_to(source_root).parts
+    )
     if not paths:
         raise ValueError(f"No FlagMega Python sources under {source_root}.")
     names = {".".join(("flagmega", *path.relative_to(source_root).with_suffix("").parts)).removesuffix(".__init__")

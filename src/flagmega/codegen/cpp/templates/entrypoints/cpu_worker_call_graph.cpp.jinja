@@ -137,13 +137,25 @@ static void {{ symbol }}(
 {{ worker_events_body(entry_events) }}
 }
 
-extern "C" int flagmega_launch(void **arguments, void *stream) {
-    (void)stream;
+{% set dimensions = native_runtime_dimensions | default(()) %}
+{% set dimension_names = dimensions | map(attribute="name") | list %}
+{% set pointer_count = (signature_arguments | length) - (dimensions | length) %}
+extern "C" int flagmega_launch(void **arguments, const flagmega_dim_t *dims,
+                               uint32_t dim_count, const FlagmegaLaunchContext *ctx) {
+    if (ftt::runtime::validate_launch(arguments, {{ pointer_count }}, dims, dim_count, {{ dimensions | length }}u, ctx) != 0)
+        return -1;
+{% for arg in dimensions %}
+    ftt::dim_t {{ arg.name }} = 0;
+    if (ftt::runtime::bind_dim(dims, {{ loop.index0 }}u, {{ arg.runtime_dim_bounds[0] }}LL, {{ arg.runtime_dim_bounds[1] }}LL, {{ arg.name }}) != 0)
+        return -2;
+{% endfor %}
     return ftt::arch::launch_workers(arguments, {{ worker_count }}, ftt_selected_workers, "{{ symbol }}", [&] {
         {{ symbol }}(
+{% set ptr = namespace(index=0) %}
 {% for argument in signature_arguments %}
-            reinterpret_cast<{{ argument_types[argument].type }} *>(arguments[{{ loop.index0 }}]){{ "," if not loop.last }}
-{% endfor %}
+{% if argument in dimension_names %}            {{ argument }}{{ "," if not loop.last }}
+{% else %}            reinterpret_cast<{{ argument_types[argument].type }} *>(arguments[{{ ptr.index }}]){{ "," if not loop.last }}{% set ptr.index = ptr.index + 1 %}
+{% endif %}{% endfor %}
         );
     });
 }
@@ -152,14 +164,11 @@ extern "C" void flagmega_cpu_site_profile_dump(void) {
     ftt::phase_profile::dump(ftt_site_enabled, {{ ns.sites | length }}, ftt_site_names, ftt_site_seconds);
 }
 
-extern "C" int flagmega_argument_count() { return {{ signature_arguments | length }}; }
-
+extern "C" int flagmega_argument_count() { return {{ pointer_count }}; }
+extern "C" int flagmega_dim_count() { return {{ dimensions | length }}; }
 extern "C" int flagmega_abi_version() { return FLAGMEGA_CPP_ABI_VERSION; }
-
 extern "C" const char *flagmega_execution_policy() { return "{{ execution_policy }}"; }
-
 extern "C" int flagmega_worker_count() { return {{ worker_count }}; }
-
 extern "C" const char *flagmega_weight_quantization() { return "{{ weight_quantization | default("bf16") }}"; }
 
 extern "C" int flagmega_set_worker_count(int count) {
@@ -186,9 +195,9 @@ ftt::arch::launch_snapshot{static_cast<unsigned char *>(arguments[{{ pool.argume
 ftt::arch::launch_snapshot{}
 {%- endif %}
 {%- endmacro %}
-extern "C" int flagmega_launch(void **arguments, void *stream) {
-    (void)stream;
-    if (arguments == nullptr) return -1;
+extern "C" int flagmega_launch(void **arguments, const flagmega_dim_t *dims,
+                               uint32_t dim_count, const FlagmegaLaunchContext *ctx) {
+{{ bind_launch_args() }}
     return ftt::arch::launch_grid(
         arguments, {{ grid[0] * grid[1] * grid[2] }}, {{ block_threads }},
         {{ "_ftt_grid_barrier_counters" if distributed_entry else "nullptr" }},
@@ -200,9 +209,7 @@ extern "C" int flagmega_launch(void **arguments, void *stream) {
             _ftt_sme_arena = _ftt_sme_arena_pool[ftt::arch::block_id()];
 {% endif %}
             {{ symbol }}(
-{% for argument in signature_arguments %}
-                reinterpret_cast<{{ argument_types[argument].type }} *>(arguments[{{ loop.index0 }}]){{ "," if not loop.last }}
-{% endfor %}
+{{ call_entry_arguments() }}
             );
         });
 }

@@ -6,9 +6,9 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-from flagmega.runtime.states.gdn import create_gdn_state
+from flagmega.runtime.states import create_gdn_state
 from flagmega.runtime import load
-from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 
 
 def execute_convolution(tmp_path, torch, inputs, weight, history, *, tokens_per_call=1, **attrs):

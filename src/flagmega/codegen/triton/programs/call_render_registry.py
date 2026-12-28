@@ -120,6 +120,7 @@ from flagmega.codegen.triton.families.bindings.recurrent import (
     _gdn_convolution_call,
 )
 from flagmega.codegen.triton.families.bindings.recurrent.depthwise_convolution import depthwise_state_convolution_call
+from flagmega.codegen.triton.families.bindings.recurrent.dynamic_conv import dynamic_conv_call
 from flagmega.codegen.triton.families.bindings.recurrent.gated_delta_net import gated_delta_net_call
 from flagmega.codegen.triton.families.bindings.recurrent.ragged import ragged_gdn_convolution_call
 from flagmega.codegen.triton.families.bindings.sampling import _greedy_sample_call
@@ -201,6 +202,7 @@ _FAMILY_ENCODERS.update({
     "gdn_convolution": _gdn_convolution_call,
     "gated_delta_net": gated_delta_net_call,
     "depthwise_state_convolution": depthwise_state_convolution_call,
+    "dynamic_conv": dynamic_conv_call,
     "elementwise": _elementwise_call,
     "dense_matmul": _dense_matmul_call,
     "conv2d": conv2d_call,
@@ -235,6 +237,7 @@ def prepare_kernel_calls(
         if runtime_dimensions:
             encoder_raw = {
                 **encoder_raw,
+                "dynamic_active_prefix": True,
                 **{
                     group: [
                         {**parameter, "buffers": [
@@ -248,8 +251,6 @@ def prepare_kernel_calls(
             }
             call["arguments"].extend(runtime_dimensions.values())
             call["signature"] = ", ".join(call["arguments"])
-        if platform == "iluvatar" and runtime_dimensions:
-            encoder_raw = {**encoder_raw, "corex_dynamic": True, "dynamic_active_prefix": True}
         if family in {
             "sparse_experts_gate_up", "sparse_experts_down", "sparse_experts_dispatch", "sparse_experts_weighted_sum",
         } and "task_mapping" in raw["parameters"]:

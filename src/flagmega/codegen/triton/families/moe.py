@@ -200,7 +200,8 @@ def grouped_matmul_call(raw):
             "component_offset": int(raw["parameters"]["component_offset"]),
             "slot_bytes": int(raw["parameters"]["slot_bytes"]),
             "experts": int(raw["parameters"]["experts"]),
-            "width": width, "k": k, "routes": routes, "k_tile": min(128, _next_power_of_two(k)),
+            "width": width, "k": k, "routes": routes,
+            "k_tile": min(int(raw["parameters"].get("tile_k", 128)), _next_power_of_two(k)),
             "tile": tile, "tiles": -(-width // tile),
             "expert_index": _access(indices, "_fm_token", "_fm_route"),
             "resolved_slot": _access(slots, "_fm_token", "_fm_route"),
@@ -223,7 +224,8 @@ def grouped_matmul_call(raw):
         load, helper = weight_load(raw, "weights", width, k, expert="_fm_expert")
     return {
         "indirect_bank": False,
-        "experts": experts, "width": width, "k": k, "routes": routes, "k_tile": min(128, _next_power_of_two(k)),
+        "experts": experts, "width": width, "k": k, "routes": routes,
+        "k_tile": min(int(raw["parameters"].get("tile_k", 128)), _next_power_of_two(k)),
         "tile": tile, "tiles": -(-width // tile), "expert_index": _access(indices, "_fm_token", "_fm_route"),
         "source": _access(source, *source_indices), "weight_load": load, "quant_helper": helper,
         "output": _access(result, "_fm_token", "_fm_route", "_fm_col"),

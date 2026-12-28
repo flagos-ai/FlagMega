@@ -111,7 +111,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         return lint_command.run(args)
     if args.command == "serve":
-        from flagmega.serving.server import run_serve_command
+        from flagmega.serving.transport.server import run_serve_command
 
         return run_serve_command(args)
     try:

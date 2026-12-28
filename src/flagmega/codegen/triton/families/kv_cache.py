@@ -99,6 +99,12 @@ def _cache_update_call(raw) -> dict[str, object]:
         trace = {name: _pointer(_buffer(raw, "inputs", "state", part)) for part, name in
                  enumerate(("verify_index_tail", "verify_index_raw", "verify_index_base"), 5)}
         trace["trace_tokens"] = _buffer(raw, "inputs", "state", 6)["abi"]["local_capacity_shape"][-2]
+    active_tokens = emit_active_extent(slots_abi, seq_axis)
+    num_tokens = (
+        _active_prefix_size(slots_abi, 1)
+        if raw.get("dynamic_active_prefix") and seq_axis == 0
+        else (active_tokens if active_tokens != str(shape[seq_axis]) else shape[seq_axis])
+    )
     return {
         **trace,
         "transactional_verify": transactional,
@@ -139,9 +145,7 @@ def _cache_update_call(raw) -> dict[str, object]:
         "active": domain["active"],
         "writer_active": "True" if local else _chip_local_unique_writer_active(slots_abi),
         "metadata_writer_active": "True" if local else f"({_chip_local_owner_group(slots_abi, 1)[0]} == 0)",
-        "num_tokens": (_active_prefix_size(slots_abi, 1)
-                       if (raw.get("dynamic_active_prefix") or raw.get("corex_dynamic")) and seq_axis == 0
-                       else shape[seq_axis]),
+        "num_tokens": num_tokens,
         "token_row": token_row,
         "logical_token": domain["logical_coordinates"][seq_axis],
         "logical_head": domain["logical_coordinates"][head_axis],

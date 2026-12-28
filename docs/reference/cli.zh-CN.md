@@ -298,6 +298,9 @@ flagmega analyze ttgir --artifact PATH --dump-dir DIR --output DIR [--json]
 flagmega analyze cubin --cache-dir DIR [--artifact DIR] [--target TARGET] [--disassemble] \
   [--pack NAME ...] [--rule NAME ...] [--format json|markdown] [--output FILE] [--skip-rdata-verify] [--json]
 flagmega analyze diff --lhs FILE --rhs FILE [--format json|markdown] [--output FILE] [--json]
+flagmega analyze trace --artifact PATH [--device cuda:0] [--input FILE.pt ...] \
+  [--prompt-tokens IDS | --prompt-file FILE [--workload NAME] | --prompt-len N] \
+  [--check-nan] [--max-calls N] [--trust-verified] [--format json|markdown] [--output FILE] [--json]
 ```
 
 - **默认（`artifact`）**：`kernel-v1` 报告纯逐点/归约 program 以及物化 concat/slice 的 kernel，并输出带指纹的确定性发现。未知或对象不匹配的 `--pack`/`--rule` 退出 20；`--skip-rdata-verify` 跳过打包权重哈希校验。
@@ -305,6 +308,7 @@ flagmega analyze diff --lhs FILE --rhs FILE [--format json|markdown] [--output F
 - **`analyze ttgir`**：将 `TRITON_KERNEL_DUMP=1` 转储归集为目标校验的固定证据目录（`opt profile capture` 默认一并采集此证据与 `graph-trace.json`）。
 - **`analyze cubin`**：递归解析 Triton 缓存元数据/PTX/SASS（`--disassemble` 可调用 `cuobjdump`）；`triton-cubin-v1` 报告 `cubin/register-spill`、`cubin/low-occupancy`（SM89/SM90/SM120）、`cubin/narrow-global-loads` 与 `cubin/asymmetric-pdl`。
 - **`analyze diff`**：按发现指纹与指标变化对比两份同对象类型的 `flagmega.analysis/v1` JSON 文档。
+- **`analyze trace`**：通过 `DeviceHal` 逐 kernel 同步执行可执行 artifact（输出 `flagmega.analysis-trace/v1`），精确定位触发 `illegal memory access`、`device_assert` 或资源契约失败的调用序号/kernel/IR 算子与源码路径，并支持 `--check-nan` 定位首个产生 `NaN/Inf` 的 kernel。
 
 ## schedule
 

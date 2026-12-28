@@ -176,17 +176,22 @@ private:
 
 class Bucket {
 public:
-    using Launch = int (*)(void **, LaunchContext *, int);
+    using Launch = int (*)(void **, const flagmega_dim_t *, std::uint32_t, const FlagmegaLaunchContext *);
 
     Bucket(const fs::path &root, Json codegen)
         : handle_(dlopen((root / codegen["library"].text()).c_str(), RTLD_NOW | RTLD_LOCAL), close_handle),
-          layout(codegen["native_runner"]), launch(symbol<Launch>("flagmega_k3_launch")) {
+          layout(codegen["native_runner"]), launch(symbol<Launch>("flagmega_launch")) {
         const auto schema = layout["schema"].text();
         require(schema == "flagmega.spacemit-k3-runner/v1" || schema == "flagmega.spacemit-k3-runner/v2",
                 "unsupported K3 runner schema");
         const auto abi = symbol<int (*)()>("flagmega_abi_version");
         const auto count = symbol<int (*)()>("flagmega_argument_count");
-        require(abi() == 1 && count() == int(layout["arguments"].size()), "native ABI mismatch");
+        const auto dim_count_fn = symbol<int (*)()>("flagmega_dim_count");
+        dim_count = dim_count_fn();
+        const int expected_dims = layout.has("runtime_dimensions") ? int(layout["runtime_dimensions"].size()) : 0;
+        require(abi() == FLAGMEGA_CPP_ABI_VERSION && count() == int(layout["arguments"].size())
+                    && dim_count == expected_dims,
+                "native ABI mismatch");
         // Each compiled bucket library registers its own packed Q8 tails inside BindingCache.
     }
 
@@ -209,6 +214,7 @@ private:
 public:
     Json layout;
     Launch launch;
+    int dim_count = 0;
 };
 
 // Standard flagmega.rdata-index/v3|v4 readonly image mapped directly via mmap(PROT_READ).
@@ -344,7 +350,11 @@ public:
         stage(tokens, args, pointers);
         if (timing) timing->assign(2 * bucket.layout["operators"].size(), 0);
         LaunchContext context{readonly_.get(), resolve, timing ? timing->data() : nullptr};
-        require(bucket.launch(pointers.data(), &context, tokens.size()) == 0, "native launch failed");
+        const FlagmegaLaunchContext launch_ctx{sizeof(FlagmegaLaunchContext), 0u, nullptr, nullptr, &context};
+        const flagmega_dim_t dim_tokens = static_cast<flagmega_dim_t>(tokens.size());
+        const flagmega_dim_t *dims_ptr = bucket.dim_count > 0 ? &dim_tokens : nullptr;
+        require(bucket.launch(pointers.data(), dims_ptr, static_cast<std::uint32_t>(bucket.dim_count), &launch_ctx) == 0,
+                "native launch failed");
         require(context.ordinal == bucket.layout["operators"].size(), "native operator count mismatch");
         const auto table = staging_["tables"][std::size_t{0}];
         const auto history_param = positional_argument(args, "parameter", table.integer("history_parameter_index"));

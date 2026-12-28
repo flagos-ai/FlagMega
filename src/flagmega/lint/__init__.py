@@ -56,6 +56,7 @@ from flagmega.lint.budgets import (
 from flagmega.lint.hygiene import MODULE_HYGIENE, check_hygiene
 from flagmega.lint.layers import LAYER_DAG, check_layers
 from flagmega.lint.safety import SAFETY, check_safety
+from flagmega.lint.slices import MODULE_SLICE_BOUNDARIES, check_module_slice_boundaries
 from flagmega.lint.sources import SOURCE_DIRECTORY, Finding, PythonSource, changed_paths, find_repo_root, source_cache
 from flagmega.lint.static import JINJA_AST, STUBS_AND_TYPES, check_jinja, check_stubs_and_types
 from flagmega.lint.style import STYLE, check_style
@@ -87,7 +88,7 @@ TAXONOMY_RULES = (
 _STRUCTURAL_RULES = (
     RUNTIME_KERNELS, CROSS_BACKEND, MODEL_MAGIC, OPAQUE_ARTIFACTS, POST_CODEGEN_FUSION, NO_TIR_FUSION,
     FTT_BOUNDARY, ABI_CORE_PURITY, PORTABLE_TEMPLATE_PURITY, SCHEDULE_CONFIG_PURITY,
-    NO_DIRECT_DRIVER_IN_MEMORY,
+    NO_DIRECT_DRIVER_IN_MEMORY, MODULE_SLICE_BOUNDARIES,
 )
 _V2_RULES = {*_STRUCTURAL_RULES, FILE_SIZE, SURFACE_CAP, DEBT_RATCHET}
 RULES = (
@@ -113,11 +114,17 @@ def _selected_rules(packs: Iterable[str], rules: Iterable[str]) -> tuple[str, ..
                  and (not rule_filter or rule in rule_filter))
 
 
+def _is_colocated_test(relative: Path) -> bool:
+    return "tests" in relative.parts
+
+
 def _read_sources(root: Path) -> tuple[dict[str, PythonSource], list[Finding]]:
     sources = {}
     failures = []
     cache = source_cache(root.parents[1])
     for file in sorted(root.rglob("*.py")):
+        if _is_colocated_test(file.relative_to(root)):
+            continue
         try:
             source = PythonSource.read(file, root, cache)
         except (OSError, UnicodeError, SyntaxError, ImportError) as error:
@@ -161,8 +168,11 @@ def _check(root: Path, rules: tuple[str, ...], changed: set[Path]) -> Iterator[F
 
 def _check_v2(root: Path, rules: tuple[str, ...], sources: dict[str, PythonSource]) -> Iterator[Finding]:
     source_root = root / SOURCE_DIRECTORY
-    paths = tuple(path.relative_to(source_root) for path in source_root.rglob("*")
-                  if path.is_file() and path.suffix not in {".pyc", ".pyo"})
+    paths = tuple(
+        rel for path in source_root.rglob("*")
+        if path.is_file() and path.suffix not in {".pyc", ".pyo"}
+        and not _is_colocated_test(rel := path.relative_to(source_root))
+    )
     ledger = load_debt_ledger(root, _STRUCTURAL_RULES)
     checks = {
         RUNTIME_KERNELS: lambda: check_runtime_kernels(source_root, paths, sources.values()),
@@ -176,6 +186,7 @@ def _check_v2(root: Path, rules: tuple[str, ...], sources: dict[str, PythonSourc
         PORTABLE_TEMPLATE_PURITY: lambda: check_portable_template_purity(source_root, paths),
         SCHEDULE_CONFIG_PURITY: lambda: check_schedule_config_purity(source_root, paths, sources.values()),
         NO_DIRECT_DRIVER_IN_MEMORY: lambda: check_no_direct_driver_in_memory(sources.values()),
+        MODULE_SLICE_BOUNDARIES: lambda: check_module_slice_boundaries(root, sources, paths),
     }
     for rule in _STRUCTURAL_RULES:
         if rule not in rules and (DEBT_RATCHET not in rules or rule not in ledger.files):

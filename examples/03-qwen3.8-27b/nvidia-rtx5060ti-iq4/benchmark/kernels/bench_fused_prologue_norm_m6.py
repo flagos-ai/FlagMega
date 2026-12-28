@@ -392,7 +392,7 @@ def gate_dual(rows):
 def artifact_component(path, component, runs, candidate):
     from flagmega.runtime import load, prepare_jit_kernel
     from flagmega.runtime.programs.kernel_programs import _verify_source_program_literals
-    from flagmega.runtime.core.module import _resource_contract
+    from flagmega.runtime.backends.triton.runtime import _resource_contract
     from flagmega.runtime.hal.nvidia.launch import compilation_knobs, compilation_options
     from flagmega.runtime.programs.program_arguments import project_arguments
     from numerics_mtp import FIRST_TOKEN, LENGTH, SLOT, external_values, read_prompt, HERE

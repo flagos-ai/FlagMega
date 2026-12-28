@@ -14,7 +14,7 @@ from flagmega.codegen.cpp.program_profile import MODE as CPP_PROGRAM_PROFILE
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.options import CompileOptions
-from flagmega.runtime.programs.cpp_programs import verified_cpp_programs
+from flagmega.runtime.backends.cpp.cpp_programs import verified_cpp_programs
 from flagmega.targets.iluvatar.bi_v150.target import IluvatarBiV150Target
 from tests.compiler.test_structured_execution_programs import mixed_calls_module
 

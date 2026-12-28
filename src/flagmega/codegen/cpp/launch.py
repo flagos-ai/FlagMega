@@ -43,7 +43,7 @@ def _cpp_launch_fields(descriptor, platform, worker_execution):
             else "hexagon-sequential/v1" if platform == "hexagon"
             else "cpu-worker/v1" if worker_execution else "corex-sm-bound/v1"
         ),
-        "launch_abi_version": 2 if platform in ("nvidia", "amd") else 1,
+        "launch_abi_version": 3,
         **hexagon,
         "launch_scratch": ({
             "kind": "grid-barrier-counters/v1",

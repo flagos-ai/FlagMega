@@ -11,6 +11,13 @@
 - 共享产品代码放在 `src/flagmega/` 下，可复用的原生代码放在对应的构建或运行时归属目录旁。仓库维护工具放在 `scripts/`，模型与硬件配方随示例目录存放，固定测试工具与测试数据随对应的集成测试存放。确认可复用代码能够通过常规入口正常工作，而不依赖相对工作区的示例路径或临时 import-path shim。
 - 让构建编排、代码生成与打包各守其边界。provider 的启动与布局信息应从类型化 ABI 和 codegen 契约生成；使用现有的 serving 导出与 artifact 校验流程来打包 provider 所需文件。保留声明的模型标识与 checkpoint 溯源信息，并保证 CLI JSON 封套与 artifact schema 准确无误。
 
+## 检查模块边界与防霰弹枪手术
+
+- **通用底座按层划分，业务特性按垂直切片自治。** 稳定复用的基础设施留在分层底座包内，变化快且内部紧耦合的业务特性收口到独立垂直切片（如 `runtime/offload/`、`runtime/host_staged/`、`runtime/pipelines/`）。每当准备在通用底座文件里加第 2 个 `if <具体特性/模型/芯片>:` 分支时，应改为抽离扩展钩子（Extension Hook）、模板方法或注册表，而不是继续扩散分支。
+- **机制与策略分离。** 与模型或业务相关的策略决策（如 `compile_options`、stream/graph 捕获策略）由编译器或归属业务模块以类型化字段下传；HAL 与通用执行底座只执行通用机制，不得反向识别具体算子名或模型家族。
+- **严守单向依赖，禁止兼容转发壳。** 下层模块不得反向 import 上层模块，已清理的历史重导出转发壳不得重新引入。
+- **模块测试就近自治与渐进式门禁纳入。** 已登记在 `src/flagmega/lint/slices.py` 中 `SUBSYSTEM_CONTRACTS` 的子系统，由 `arch/module-slice-boundaries` 自动守护内部层级 DAG、底座纯度、兼容壳禁用与 `<module>/tests/` 就近测试布局。后续重构其他子系统（`serving`、`passes`、`codegen`、`ir` 等）时，应在同一次变更中将其登记进 `SUBSYSTEM_CONTRACTS` 与 `pyproject.toml` 的 `testpaths`，防止新边界再次腐化。
+
 ## 验证公开入口路径
 
 - 实际运行文档化的 CLI 或 API 入口。检查变更后的默认值、可选参数以及受影响的既有 artifact。如果变更引入了缓存或可恢复任务，请执行重跑并确认返回状态满足请求参数。

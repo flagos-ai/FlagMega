@@ -44,17 +44,19 @@ def hip_memory_driver() -> ctypes.CDLL | None:
         hip = ctypes.CDLL("libamdhip64.so")
     except OSError:
         return None
-    hip.hipGetErrorString.restype = ctypes.c_char_p
-    hip.hipMemcpyAsync.argtypes = (
-        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p,
-    )
-    hip.hipHostRegister.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint)
-    hip.hipHostUnregister.argtypes = (ctypes.c_void_p,)
-    hip.hipHostGetDevicePointer.argtypes = (
-        ctypes.POINTER(ctypes.c_uint64), ctypes.c_void_p, ctypes.c_uint,
-    )
-    hip.hipHostMalloc.argtypes = (ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint)
-    hip.hipHostFree.argtypes = (ctypes.c_void_p,)
+    if hasattr(hip, "hipGetErrorString"):
+        hip.hipGetErrorString.restype = ctypes.c_char_p
+    specs = {
+        "hipMemcpyAsync": (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p),
+        "hipHostRegister": (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint),
+        "hipHostUnregister": (ctypes.c_void_p,),
+        "hipHostGetDevicePointer": (ctypes.POINTER(ctypes.c_uint64), ctypes.c_void_p, ctypes.c_uint),
+        "hipHostMalloc": (ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint),
+        "hipHostFree": (ctypes.c_void_p,),
+    }
+    for name, argtypes in specs.items():
+        if hasattr(hip, name):
+            getattr(hip, name).argtypes = argtypes
     return hip
 
 

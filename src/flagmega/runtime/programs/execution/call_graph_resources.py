@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 from flagmega.errors import ArtifactError, RuntimeContractError
-from flagmega.runtime.entries.tensor_abi import _torch
 from flagmega.runtime.hal import builtin_device_hal
 from flagmega.runtime.hal.base import DeviceHal
 from flagmega.runtime.profiling.workspace_diagnostics import materialize_memory_pool_views, memory_pool_view_specs
@@ -83,39 +82,9 @@ class CallGraphResources:
         self._step_graph_compatible = False
         self._step_graph_stream = None
         self._fixed_graph_stream = self._graph_pool = None
-        if getattr(self, "_expert_bank", None) is not None:
-            if self._device is not None:
-                _torch().cuda.synchronize(self._device)
-            if self._bank_capture is not None:
-                self._bank_capture._reset()
-                self._bank_capture = None
-            self._prepared = None
-            self._bank_stream = None
-            self._bank_gather_stream = None
-            self._bank_gather_schedule = ()
-            self._bank_gather_events = None
-            self._bank_gather_input_ready = None
-            self._bank_gather_input_publishers = frozenset()
-            self._bank_shared_stream = None
-            self._bank_shared_events = None
-            self._bank_shared_schedule = ()
-            self._bank_launch_specs = None
-        tail_borrow = getattr(self, "_tail_borrow", None)
-        if tail_borrow is not None:
-            tail_borrow.close()
-        # The restore worker reads pinned weight views until it stops.
-        if getattr(self, "_bank_mapping", None) is not None:
-            device = self._device
-            if device is None:
-                self._bank_mapping.close()
-            else:
-                with _torch().cuda.device(device):
-                    self._bank_mapping.close()
-            self._bank_mapping = None
-        self._tail_borrow = None
-        self._borrowed_cold_staging = None
-        self._active_cold_staging = None
-        self._expert_bank = None
+        extension = self._active_extension()
+        if extension is not None:
+            extension.release(self)
         # ``_device_window`` is assigned before world-size validation and
         # window registration.  Treat that partially initialized state as a
         # live communicator too, so a failed prepare cannot leak FlagCX.

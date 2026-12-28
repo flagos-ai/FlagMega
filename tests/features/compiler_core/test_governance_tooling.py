@@ -21,7 +21,7 @@ def test_cli_clean(monkeypatch, capsys):
     assert report["command"] == "lint"
     assert report["ok"] is True
     assert report["findings"] == []
-    assert len(report["rules"]) == 29
+    assert len(report["rules"]) == 31
 
     assert main(["lint", "--pack", "taxonomy", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
@@ -212,3 +212,58 @@ def test_taxonomy_partial_references_are_scoped_to_the_template_root(tmp_path):
     assert [(item["path"], item["message"]) for item in report["findings"]] == [
         ("src/flagmega/codegen/cpp/templates/_fragment.cpp.jinja", "Template partial is unreferenced"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "source", "expected_fragment"),
+    [
+        ("src/flagmega/runtime/core/probe.py",
+         "from flagmega.runtime.entries.entry_selection import entry_interface\n",
+         "forbidden subpackage"),
+        ("src/flagmega/runtime/programs/probe.py",
+         "from flagmega.runtime.host_staged.loader import is_host_staged_decode_entry\n",
+         "feature slice"),
+        ("src/flagmega/runtime/programs/probe.py",
+         "from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify\n",
+         "business schema"),
+        ("src/flagmega/runtime/programs/probe.py",
+         "def f(rt):\n    return getattr(rt, '_expert_bank', None)\n",
+         "expert_bank"),
+        ("src/flagmega/runtime/hal/nvidia/probe.py",
+         'OP = "nn.gated_delta_net"\n',
+         "nn.gated_delta_net"),
+        ("src/flagmega/runtime/hal/hexagon/pipeline_extra.py",
+         "VALUE = 1\n",
+         "does not belong under runtime/hal/"),
+        ("src/flagmega/runtime/core/module.py",
+         "VALUE = 1\n",
+         "Retired compatibility forwarding barrel"),
+        ("tests/runtime/test_flat_regression.py",
+         "def test_x():\n    pass\n",
+         "not flat tests/runtime/"),
+        ("src/flagmega/serving/lifecycle/probe.py",
+         "from flagmega.serving.providers.hexagon import HexagonGgmlServerSession\n",
+         "feature slice"),
+        ("src/flagmega/serving/engine/probe.py",
+         "from flagmega.serving.transport.server import OllamaServer\n",
+         "forbidden subpackage"),
+        ("src/flagmega/serving/backends/probe.py",
+         'METHOD = "dflash2"\n',
+         "dflash2"),
+        ("src/flagmega/serving/hexagon_ggml.py",
+         "VALUE = 1\n",
+         "Retired compatibility forwarding barrel"),
+        ("tests/serving/test_flat_regression.py",
+         "def test_x():\n    pass\n",
+         "not flat tests/serving/"),
+    ],
+)
+def test_module_slice_boundaries_reject_regressions(tmp_path, rel_path, source, expected_fragment):
+    target = tmp_path / rel_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(source, encoding="utf-8")
+    (tmp_path / "src/flagmega/runtime").mkdir(parents=True, exist_ok=True)
+
+    report = evaluate_lint_gate(tmp_path, rules=("arch/module-slice-boundaries",))
+    assert report["ok"] is False
+    assert any(expected_fragment in item["message"] for item in report["findings"]), report["findings"]

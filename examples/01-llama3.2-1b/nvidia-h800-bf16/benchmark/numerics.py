@@ -67,7 +67,7 @@ def check(artifact, prompts, reference_path, device, verification):
     import torch
     from torch.nn import functional as F
 
-    from flagmega.serving.backend import ArtifactBackend
+    from flagmega.serving.backends.artifact import ArtifactBackend
 
     prompt = read_prompt(prompts)
     reference = json.loads(reference_path.read_text())

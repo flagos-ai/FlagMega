@@ -7,7 +7,7 @@ import torch
 
 from flagmega.evaluator import CheckpointWeightResolver, TorchEvaluator
 from flagmega.importer.models.glm5_moe import Glm5MoeModelImporter
-from flagmega.runtime.states.paged_attention import create_paged_attention_state
+from flagmega.runtime.states import create_paged_attention_state
 
 from tests.importer.glm5_moe.helpers import REDUCED, checkpoint, configuration
 

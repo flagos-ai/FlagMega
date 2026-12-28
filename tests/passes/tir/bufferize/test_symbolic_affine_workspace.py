@@ -364,7 +364,9 @@ def test_dynamic_prefill_borrow_plan_scales_workspace_cold_and_staging():
     class _FakeDecode:
         _expert_bank = _FakeBank()
 
-    rt = MultiBucketCallGraphRuntime.__new__(MultiBucketCallGraphRuntime)
+    from flagmega.runtime.host_staged.multi_bucket import HostStagedMultiBucketRuntime
+
+    rt = HostStagedMultiBucketRuntime.__new__(HostStagedMultiBucketRuntime)
     rt.manifest = {
         "host_staging": {
             "tables": [{"host_shape": [100, 1024], "host_dtype": "uint8"}],
@@ -413,7 +415,7 @@ def test_tail_reclaim_plan_interleaves_coldest_experts_at_both_ends(tmp_path):
     import struct
 
     from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout
-    from flagmega.runtime.memory.expert_cache import repack_resident_for_kv_borrowing
+    from flagmega.runtime.offload.expert_cache import repack_resident_for_kv_borrowing
 
     layout = NVFP4ExpertLayout(
         num_layers=1, num_experts=16, top_k=2, hidden_dim=64, intermediate_dim=64, resident_count=12,

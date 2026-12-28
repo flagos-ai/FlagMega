@@ -10,11 +10,11 @@ import pytest
 from flagmega.artifacts.source_layout import nvfp4_bank_tables
 from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout
 from flagmega.errors import ArtifactError
-from flagmega.runtime.memory.expert_cache import CACHE_HEADER, HAND, MAX_SLOTS, cache_tables, extend_resident_experts
+from flagmega.runtime.offload.expert_cache import CACHE_HEADER, HAND, MAX_SLOTS, cache_tables, extend_resident_experts
 
 
 def test_compact_first_bucket_loads_clock_table(monkeypatch):
-    from flagmega.runtime.memory import source_rdata
+    from flagmega.runtime.offload import expert_bank
     from flagmega.runtime.programs.call_graph_runtime import BaseCallGraphRuntime
 
     offset_root = object()
@@ -35,9 +35,12 @@ def test_compact_first_bucket_loads_clock_table(monkeypatch):
         assert dynamic_cache and dynamic_slots == 64
         return {"expert_offsets": offset_root}, None
 
-    monkeypatch.setattr(source_rdata, "load_expert_bank", load)
+    monkeypatch.setattr(expert_bank, "load_expert_bank", load)
+    from flagmega.runtime.offload.runtime_extension import ExpertBankRuntimeExtension
+
+    extension = ExpertBankRuntimeExtension.__new__(ExpertBankRuntimeExtension)
     shared = {}
-    assert runtime._load_bank_pools("cuda:0", shared) == {"offsets": offset_root}
+    assert extension.load_pools(runtime, "cuda:0", {"expert_bank": shared}) == {"offsets": offset_root}
     assert shared["expert_offsets"] is offset_root
 
 

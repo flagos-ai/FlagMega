@@ -11,9 +11,9 @@ def {{ call.symbol }}({{ call.signature }}):
 {% elif call.tile_task | default(false) %}
     for _fm_start in tl.range(tl.program_id(0) * {{ call.tile }}, (tl.program_id(0) + 1) * {{ call.tile }}, {{ call.tile }}):
 {% elif tasks_per_owner | default(1) > 1 and (call.task_partition is defined or triton_emit_task_loop | default(false)) %}
-    for _fm_start in tl.range(_flagmega_task_index.to(tl.int32) * {{ call.tile }}, {{ call.capacity }}, {{ tasks_per_owner * call.tile }}):
+    for _fm_start in tl.range(_flagmega_task_index.to(tl.int32) * {{ call.tile }}, {{ call.active_elements | default(call.capacity) }}, {{ tasks_per_owner * call.tile }}):
 {% else %}
-    for _fm_start in tl.range(0, {{ call.capacity }}, {{ call.tile }}):
+    for _fm_start in tl.range(0, {{ call.active_elements | default(call.capacity) }}, {{ call.tile }}):
 {% endif %}
 {% filter indent(4 if call.flat_tensor_tiles | default(false) else 8, true) %}
 _fm_offsets = _fm_start + tl.arange(0, {{ call.tile }})

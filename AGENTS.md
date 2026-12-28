@@ -41,6 +41,21 @@ performance claim. Record what you verified, including any checks that were skip
 7. **Do not weaken tests or verification** to make a change pass.
 8. **Respect review gates.** Exit code 30 (`ReviewRequired`) means stop and hand off.
 9. **Keep the target explicit.** A result for `nvidia-sm90` is not a result for `nvidia-sm120`.
+10. **Separate generic cores from vertical feature slices.** Keep reusable infrastructure in
+    layered core packages and cohesive feature/business logic in vertical slices (e.g.
+    `runtime/offload/`, `runtime/host_staged/`, `runtime/pipelines/`). Wire slices into cores
+    only via explicit registries, template hooks, or extension protocols—never scatter
+    `if <feature/model/vendor>:` branches across shared cores.
+11. **Separate mechanism from policy.** Emit compile-time and business policy decisions from
+    the compiler or owning feature slice via typed specs/options; HALs and generic execution
+    cores execute generic mechanisms without inspecting concrete op or model names.
+12. **Keep layer dependencies strictly acyclic and reject compat barrels.** Lower layers must
+    never import upward layers, and retired re-export forwarding shells must not be
+    reintroduced.
+13. **Colocate unit tests with enrolled modules.** For subsystems enrolled in colocated tests
+    (`SUBSYSTEM_CONTRACTS` in `src/flagmega/lint/slices.py`, starting with `runtime/`), place
+    unit tests directly under `<module>/tests/` (and per-vendor HAL tests under
+    `hal/<vendor>/tests/`) instead of recreating flat top-level `tests/<subsystem>/` trees.
 
 ## Canonical commands
 
@@ -116,7 +131,7 @@ unsupported selection, 30 review required, 40 codegen, 50 artifact, 60 runtime, 
 **For a code change:**
 
 - A regression test exists and fails before the change.
-- `flagmega lint --json` (all 28 rules across `arch`, `taxonomy`, `static`, `style`, `budget`, `ratchet`),
+- `flagmega lint --json` (all 31 rules across `arch`, `taxonomy`, `static`, `style`, `budget`, `ratchet`),
   `ruff check src/flagmega`, `python scripts/generate_op_stubs.py --check`, and
   `python scripts/check_docs_links.py` pass with zero findings.
 - The CPU suite passes before final handoff or PR submission (during intermediate optimization

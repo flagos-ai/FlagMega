@@ -16,7 +16,8 @@ for _path in (Path(__file__).resolve().parent, Path(__file__).resolve().parents[
 
 import torch
 from flagmega.ir import VectorType, kernel_dispatch_for_call
-from flagmega.runtime import SharedReadonlyPool, load, longest_greedy_prefix
+from flagmega.runtime import SharedReadonlyPool, load
+from flagmega.serving.speculative import longest_greedy_prefix
 
 from build_mtp_suite import (
     ARTIFACT_NAMES, BASELINE_SUITE, BASELINE_T6, DRAFT_KV_NAMES, HERE, TARGET, flagmega,

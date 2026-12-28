@@ -18,7 +18,7 @@ FlagMega 可将 GGUF decoder 模型编译为面向 Hexagon NPU（cDSP）的 C++ 
 | 未修改的 llama.cpp | 独立构建 | 分词器、采样、服务框架；持有权重与 KV cache |
 | `ggml-flagos`（`hexagon` provider） | 独立构建 | 从 llama.cpp 接管整段 decoder 层计算图并启动对应 program |
 | `flagmega_rt` | `runtime/native` | 根据 prompt 选择 prefill program；读取 manifest |
-| FastRPC 传输层 | `runtime/device/hexagon_host`（Linux 用 `transport/`，Windows ARM64 用 `windows/`） | 映射缓冲区并调用 NPU |
+| FastRPC 传输层 | `runtime/hal/hexagon/common`（Linux 用 `transport/`，Windows ARM64 用 `windows/`） | 映射缓冲区并调用 NPU |
 | 模型库 | `flagmega artifact build-hexagon`（`hosting/hexagon_build.py`） | 单个模型的全部 decode 与 prefill program；仅含代码 |
 
 模型按 decoder 层区间切分为若干 **part**。每个 part 会编译为多个 **program**：1 个 decode program（单 token）以及每个 chunk 大小对应的 prefill program。同一 part 下的所有 program 读取相同的权重分块（chunk）与 KV cache，因此在 prefill 与 decode 之间切换无需任何拷贝。
@@ -42,7 +42,7 @@ FlagMega 可将 GGUF decoder 模型编译为面向 Hexagon NPU（cDSP）的 C++ 
 | `importer/gguf_in_place.py` | 原位读取 GGUF 张量，不改变其原始字节 |
 | `importer/numerics/dense_decode.py` | 数值配置 `hexagon-decode`、`hexagon-prefill*` |
 | `hosting/hexagon_provider.py`, `hosting/hexagon_build.py` | ggml-flagos manifest 生成与共享的多 part 模型构建编排 |
-| `runtime/device/hexagon_host/{transport,windows}/` | Linux 与 Windows ARM64 的 FastRPC host/DSP 传输源码与构建脚本 |
+| `runtime/hal/hexagon/common/{transport,windows}/` | Linux 与 Windows ARM64 的 FastRPC host/DSP 传输源码与构建脚本 |
 | `examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/models/*.json` | X2 Elite Extreme 构建用模型配方 |
 | `tests/integration/hexagon_oplib/` | v73 ggml `test-backend-ops` 算子库测试框架 |
 
@@ -131,7 +131,7 @@ Target 会决定默认构建选项，但在实验中可通过以下环境变量�
 ```sh
 python -m pytest tests/targets/test_hexagon_target.py tests/codegen/cpp/test_hexagon_program_library.py \
     tests/hosting tests/importer/test_gguf_in_place.py tests/importer/test_qwen4_partition.py \
-    tests/runtime/test_hexagon_runtime.py tests/runtime/test_native_rt.py
+    src/flagmega/runtime/hal/hexagon/tests/test_hexagon_runtime.py src/flagmega/runtime/core/tests/test_native_rt.py
 ```
 
 上述测试不依赖 NPU 和 Hexagon SDK，但它们无法证明 kernel 在真实芯片上的正确性，因此任何 kernel 改动都必须上板实测：

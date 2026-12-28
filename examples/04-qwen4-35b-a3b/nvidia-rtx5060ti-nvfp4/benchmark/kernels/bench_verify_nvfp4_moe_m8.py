@@ -20,8 +20,8 @@ import triton
 from flagmega.artifacts import verify_artifact
 from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import verify_nvfp4_moe_m8 as kernels
 from flagmega.ir import verify_buffer_plan
-from flagmega.runtime.memory.expert_cache import CACHE_HEADER, MAX_SLOTS, SLOT_COUNT
-from flagmega.runtime.memory.source_rdata import load_expert_bank
+from flagmega.runtime.offload.expert_cache import CACHE_HEADER, MAX_SLOTS, SLOT_COUNT
+from flagmega.runtime.offload.expert_bank import load_expert_bank
 
 N_LAYERS = 40
 N_EXPERTS = 256

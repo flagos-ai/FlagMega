@@ -4,7 +4,7 @@
 
 from math import prod
 
-from flagmega.codegen.triton.families.bindings.common import _tensor_type
+from flagmega.codegen.triton.families.bindings.common import _active_prefix_size, _tensor_type
 from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.errors import CodegenError
 from flagmega.ir import Node
@@ -44,6 +44,8 @@ def concat_call(raw):
                 _pointer(source),
                 "capacity":
                 domain["capacity"],
+                **({"active_elements": _active_prefix_size(abi, None, scale=abi["scalar_lane_count"])}
+                   if abi.get("active_shape_data") else {}),
                 "active":
                 domain["active"],
                 "tile_start": running_tiles,

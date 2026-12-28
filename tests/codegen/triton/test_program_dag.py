@@ -17,9 +17,9 @@ from flagmega.errors import ArtifactError, CodegenError, IRVerificationError, Ru
 from flagmega.ir import verify_buffer_plan
 from flagmega.ir.schemas.program_order import program_ancestors, program_stream_indices
 from flagmega.runtime import load
-from flagmega.runtime.programs.kernel_programs import verified_kernel_programs
-from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
-from flagmega.runtime.core.prepared import ResourceContract
+from flagmega.runtime.backends.triton.kernel_programs import verified_kernel_programs
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
+from flagmega.runtime.backends.triton.prepared import ResourceContract
 from flagmega.runtime.programs.program_dag import verify_joint_resources
 
 from tests.codegen.triton.test_kernel_programs import compile_programs, import_source

@@ -75,7 +75,7 @@ def test_device_numeric_boundaries_preserve_all_output_bits(mode, tiled, tmp_pat
     from flagmega.artifacts import write_artifact
     from flagmega.options import CompileOptions
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Run
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Run
     from flagmega.targets import NvidiaSm90Target
     if not is_nvidia_sm90():
         pytest.skip('SM90 required')

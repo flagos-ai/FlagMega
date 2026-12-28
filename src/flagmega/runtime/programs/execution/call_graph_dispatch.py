@@ -10,7 +10,6 @@ if TYPE_CHECKING:
     from flagmega.runtime.programs.call_graph_runtime import BaseCallGraphRuntime
 
 from collections.abc import Mapping
-from contextlib import contextmanager
 
 from flagmega.abi.package.runtime_binding import (
     DEVICE_CONTEXT_ARGUMENTS,
@@ -18,10 +17,14 @@ from flagmega.abi.package.runtime_binding import (
 )
 from flagmega.errors import RuntimeContractError
 from flagmega.ir import RefType, VectorType
-from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
 from flagmega.runtime.core.scalar import validate_scalar_argument
-from flagmega.runtime.entries.shape_unification import evaluate_external_shape, resolve_runtime_dims
-from flagmega.runtime.entries.tensor_abi import _bind_ref_buffers, _torch
+from flagmega.runtime.core.shape_unification import evaluate_external_shape, resolve_runtime_dims
+from flagmega.runtime.core.tensor_abi import _bind_ref_buffers, _torch
+from flagmega.runtime.hal import (
+    device_namespace,
+    stream_handle,
+    torch_stream,
+)
 
 
 class CallGraphDispatch:
@@ -109,42 +112,11 @@ class CallGraphDispatch:
         return tuple(values)
 
     def _prepare_external(self, external_arguments: tuple[object, ...]) -> None:
-        if getattr(self, "_expert_bank", None) is None:
+        extension = self._active_extension()
+        if extension is None:
             self._prepare_backend(external_arguments)
             return
-        with self._bank_lock:
-            self._require_loaded()
-            if self._prepared is not None:
-                raise RuntimeContractError("Expert bank context is already prepared.")
-            torch = _torch()
-            with torch.cuda.device(self._device):
-                # Keep verification and inline prefix commits ordered on the same stream.
-                stream = self._fixed_graph_stream if is_transactional_verify(self.ir_module.metadata) else None
-                if stream is None:
-                    stream = torch.cuda.Stream(device=self._device)
-                self._prepare_backend(external_arguments)
-                schedule = tuple(
-                    (spec.get("stream_index", 0), spec.get("fork_gather", False), spec.get("join_gather", False))
-                    for spec in self.codegen["kernels"]
-                )
-                if any(fork for _, fork, _ in schedule):
-                    self._bank_gather_stream = torch.cuda.Stream(device=self._device)
-                    self._bank_gather_events = torch.cuda.Event(), torch.cuda.Event()
-                    self._bank_gather_schedule = schedule
-                    self._bank_gather_input_publishers = frozenset(
-                        index for index, spec in enumerate(self.codegen["kernels"]) if spec.get("publish_gather_inputs")
-                    )
-                    if self._bank_gather_input_publishers:
-                        self._bank_gather_input_ready = torch.cuda.Event()
-                shared = tuple(
-                    (spec.get("fork_shared", False), spec.get("join_shared", False))
-                    for spec in self.codegen["kernels"]
-                )
-                if any(fork for fork, _ in shared):
-                    self._bank_shared_stream = torch.cuda.Stream(device=self._device)
-                    self._bank_shared_events = torch.cuda.Event(), torch.cuda.Event()
-                    self._bank_shared_schedule = shared
-            self._bank_stream = stream
+        extension.prepare(self, external_arguments)
 
     def _launch_external_eager(self, external_arguments: tuple[object, ...], *, stream=None) -> None:
         # C++ and custom adapters can override the launch hook with the older signature.
@@ -159,26 +131,13 @@ class CallGraphDispatch:
     def _launch_external(
         self, external_arguments: tuple[object, ...], *, stream=None, capture_graph=True
     ) -> None:
-        if getattr(self, "_expert_bank", None) is None:
-            if capture_graph and self._step_graph_compatible and self._replay_step_graph(external_arguments, stream):
-                return
-            self._enqueue_external(external_arguments, stream=stream)
+        extension = self._active_extension()
+        if extension is not None:
+            extension.launch(self, external_arguments, stream=stream, capture_graph=capture_graph)
             return
-        with self._bank_lock:
-            self._require_prepared()
-            self._validate_external_arguments(external_arguments)
-            with self._bank_submission(stream):
-                if capture_graph and self._step_graph_compatible and self._replay_bank_step_graph(external_arguments):
-                    return
-                self._enqueue_bank_eager(external_arguments)
-
-    def _enqueue_bank_eager(self, arguments):
-        torch = _torch()
-        # Keep rebound caller buffers live through work on the bank stream.
-        for value in arguments:
-            if isinstance(value, torch.Tensor):
-                value.record_stream(self._bank_stream)
-        self._enqueue_external(arguments, stream=self._bank_stream.cuda_stream)
+        if capture_graph and self._step_graph_compatible and self._replay_step_graph(external_arguments, stream):
+            return
+        self._enqueue_external(external_arguments, stream=stream)
 
     @staticmethod
     def _step_graph_key(torch, stream, arguments):
@@ -191,7 +150,7 @@ class CallGraphDispatch:
             else:
                 key = (type(value), repr(value))
             keys.append(key)
-        return stream.cuda_stream, tuple(keys)
+        return stream_handle(stream), tuple(keys)
 
     def _enqueue_external(
         self, external_arguments: tuple[object, ...], *, stream=None, dynamic_descriptors=None,
@@ -200,24 +159,22 @@ class CallGraphDispatch:
         self._require_prepared()
         if self._prepared is None:
             raise RuntimeContractError("Artifact must be prepared before launch.")
-        # Expert-bank launches already validated their bindings before taking
-        # the bank stream. Recover the runtime sizes needed by dynamic grids.
+        extension = self._active_extension()
         runtime_dims = (
-            self._validate_external_arguments(external_arguments)
-            if getattr(self, "_expert_bank", None) is None
-            else self._runtime_dims_for_arguments(external_arguments)
+            self._runtime_dims_for_arguments(external_arguments)
+            if extension is not None and extension.skip_validation_on_enqueue(self)
+            else self._validate_external_arguments(external_arguments)
         )
         if dynamic_descriptors is None:
             dynamic_descriptors = self._materialize_dynamic_tensor_descriptors(external_arguments)
             if dynamic_descriptors:
                 torch = _torch()
+                namespace = device_namespace(torch, self._device)
                 for descriptor in dynamic_descriptors:
-                    if isinstance(descriptor, torch.Tensor):
+                    if isinstance(descriptor, torch.Tensor) and namespace is not None:
                         # The cache can evict this device table before an eager
                         # launch on a different stream has finished using it.
-                        caller = torch.cuda.current_stream(self._device) if stream is None else stream
-                        if not isinstance(caller, torch.cuda.Stream):
-                            caller = torch.cuda.ExternalStream(caller, device=self._device)
+                        caller = torch_stream(namespace, self._device, stream)
                         descriptor.record_stream(caller)
         options = {"runtime_dims": runtime_dims} if runtime_dims else {}
         if kernel_indices is not None:
@@ -239,32 +196,6 @@ class CallGraphDispatch:
             if self._function_offset_last_dims[index] != dim_val:
                 torch.add(base, stride, alpha=dim_val, out=self._function_offset_values[index])
                 self._function_offset_last_dims[index] = dim_val
-
-    @contextmanager
-    def _bank_submission(self, stream, *, skip_idle_wait=False):
-        torch = _torch()
-        if stream is None:
-            stream = torch.cuda.current_stream(self._device)
-        elif not isinstance(stream, torch.cuda.Stream):
-            stream = torch.cuda.ExternalStream(stream, device=self._device)
-        if str(stream.device) != self._device:
-            raise RuntimeContractError("Expert bank stream must be on the prepared device.")
-        with torch.cuda.stream(stream):
-            if torch.cuda.is_current_stream_capturing():
-                raise RuntimeContractError("Use capture_expert_bank for capture of mapped expert roots.")
-            join = stream.cuda_stream != self._bank_stream.cuda_stream
-            if join and (not skip_idle_wait or not stream.query()):
-                self._bank_stream.wait_stream(stream)
-            try:
-                with torch.cuda.stream(self._bank_stream), self._bank_step_context():
-                    yield
-            finally:
-                if join:
-                    stream.wait_stream(self._bank_stream)
-
-    @contextmanager
-    def _bank_step_context(self):
-        yield
 
     def _materialize_dynamic_tensor_descriptors(self, external_arguments):
         if not self._dynamic_descriptor_indices:
@@ -318,7 +249,7 @@ class CallGraphDispatch:
                 f"buffers, got {len(external_arguments)}."
             )
         torch = _torch()
-        bank = getattr(self, "_expert_bank", None)
+        extension = self._active_extension()
         spans = []
         for index, (descriptor, value) in enumerate(zip(self.external_arguments, external_arguments, strict=True)):
             if descriptor.get("runtime_value_kind") == "scalar":
@@ -333,28 +264,10 @@ class CallGraphDispatch:
                     f"TIR external buffer {descriptor['buffer']!r} must be contiguous "
                     f"and on {self._device}."
                 )
-            if bank is not None:
-                buffer = self.buffer_plan.buffer_map[descriptor["buffer"]]
-                dtype = buffer.dtype.elem_type if isinstance(buffer.dtype, VectorType) else buffer.dtype
-                extent = buffer.physical_access_span.nbytes
-                supplied = value.numel() * value.element_size()
-                if self._runtime_dim_names:
-                    extent = min(extent, supplied)
-                if value.dtype != getattr(torch, dtype.value) or supplied < extent:
-                    raise RuntimeContractError(
-                        f"Expert bank external buffer {buffer.id!r} has an invalid dtype or extent."
-                    )
-                if extent:
-                    begin = value.data_ptr()
-                    spans.append((begin, begin + extent, index in self._bank_external_writes))
-        if spans:
-            end = write_end = 0
-            for begin, limit, writable in sorted(spans):
-                if begin < write_end or writable and begin < end:
-                    raise RuntimeContractError("Expert bank invocation has undeclared writable external aliases.")
-                end = max(end, limit)
-                if writable:
-                    write_end = limit
+            if extension is not None:
+                extension.validate_external_argument(self, index, descriptor, value, spans)
+        if extension is not None:
+            extension.finalize_external_validation(self, spans)
         return self._runtime_dims_for_arguments(external_arguments)
 
     def run(self, *external_arguments, stream=None):

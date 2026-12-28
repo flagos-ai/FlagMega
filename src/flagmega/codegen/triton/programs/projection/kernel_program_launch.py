@@ -132,6 +132,20 @@ def _build_program_launch(
     if stages:
         (stage_count,) = stages
         launch["compile_options"] = {"num_stages": stage_count}
+    target = descriptor.get("target") or getattr(module, "metadata", {}).get("target")
+    node_map = getattr(module, "node_map", {})
+    if any(
+        getattr(node_map.get(call), "metadata", {}).get("lowered_from") == "nn.gated_delta_net"
+        and (
+            bool(task_owner)
+            or (
+                target == "nvidia-sm90"
+                and selected.get(call, {}).get("facts", {}).get("phased_whole_head") is True
+            )
+        )
+        for call in request["calls"]
+    ):
+        launch["compile_options"] = {**launch.get("compile_options", {}), "enable_fp_fusion": False}
     return launch
 
 

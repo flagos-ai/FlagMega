@@ -31,7 +31,7 @@ from safetensors.torch import load_file, save_file
 from flagmega import ir
 from flagmega.ir.formats.quantized import native_linear
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-from flagmega.runtime.states.gdn import create_gdn_state
+from flagmega.runtime.states import create_gdn_state
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
 
 TARGET = "ascend-910"

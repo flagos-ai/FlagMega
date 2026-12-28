@@ -8,7 +8,7 @@ import os
 from contextlib import suppress
 
 from flagmega.runtime.backends.triton.staged_launch import _replay_dense_segment
-from flagmega.runtime.entries.tensor_abi import _torch
+from flagmega.runtime.core.tensor_abi import _torch
 
 
 def _step_graph_kernel_compatible(self, kernel):
@@ -60,7 +60,7 @@ def _launch_prepared(
         )
         return
     indices = range(len(self._prepared)) if kernel_indices is None else kernel_indices
-    if self._bank_gather_schedule:
+    if getattr(self, "_bank_gather_schedule", ()):
         self._launch_prepared_gather(indices, (*external_arguments, *dynamic_descriptors), grids)
         return
     for index in indices:
@@ -158,7 +158,9 @@ def _launch_cold_staged(self, stager, arguments, stream, grids, *, active_tokens
                     gather.wait_stream(compute)
                 if join:
                     compute.wait_stream(gather)
-                launch(index, stream=(gather if stream_index == 1 else compute).cuda_stream)
+                from flagmega.runtime.hal import stream_handle
+
+                launch(index, stream=stream_handle(gather if stream_index == 1 else compute))
             else:
                 launch(index)
             index += 1

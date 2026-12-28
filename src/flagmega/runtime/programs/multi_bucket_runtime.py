@@ -7,24 +7,27 @@ from threading import RLock
 
 from flagmega.errors import IRSchemaError, RuntimeContractError
 from flagmega.ir import Dimension, VectorType
+from flagmega.ir.bufferization.memory_pool import AffinePoolSize
 from flagmega.ir.schemas.shape_bucket import bucket_index_for
-from flagmega.ir.schemas.states.speculative_verify import (
-    LEGACY_VERIFY_TOKENS,
-)
 from flagmega.ir.types import data_type_from_data
-from flagmega.runtime.core.device_backend import device_namespace, stream_handle, torch_stream
 from flagmega.runtime.core.lifecycle import RuntimeModule, RuntimeState
-from flagmega.runtime.entries.shape_unification import (
+from flagmega.runtime.core.shape_unification import (
     evaluate_external_shape,
     external_strides,
     resolve_runtime_dims,
 )
-from flagmega.runtime.entries.tensor_abi import _resolve_runtime_device, _torch
-from flagmega.runtime.memory.shared_readonly import SharedReadonlyPool
-from flagmega.runtime.programs.draft_policy import adaptive_window_enabled
-from flagmega.runtime.programs.execution.bucket_workspace import BucketWorkspace
+from flagmega.runtime.core.tensor_abi import _resolve_runtime_device, _torch
+from flagmega.runtime.hal import (
+    device_context,
+    device_graph_pool_handle,
+    device_namespace,
+    make_stream,
+    stream_handle,
+    torch_stream,
+)
+from flagmega.runtime.memory.readonly.shared import SharedReadonlyPool
+from flagmega.runtime.programs.extension import create_shared_extension_state
 
-VERIFY_PREFILL_MAX_TOKENS = 64
 
 def _allocate_aligned_bytes(torch, nbytes: int, device: str, alignment: int):
     if alignment <= 1 or nbytes <= 0 or torch.device(device).type != "cpu":
@@ -33,7 +36,8 @@ def _allocate_aligned_bytes(torch, nbytes: int, device: str, alignment: int):
     pad = (-raw.data_ptr()) % alignment
     return raw.narrow(0, pad, nbytes)
 
-class MultiBucketCallGraphRuntime(BucketWorkspace, RuntimeModule):
+
+class MultiBucketCallGraphRuntime(RuntimeModule):
     """Own and serialize execution of bucket runtimes on a common device arena."""
 
     def __init__(self, artifact, manifest, ir_module, abi, buckets):
@@ -112,13 +116,6 @@ class MultiBucketCallGraphRuntime(BucketWorkspace, RuntimeModule):
                 if self.shared_rdata_nbytes:
                     tensor = anchor._load_rdata(torch, device, self.shared_rdata_nbytes)
                     self._readonly = SharedReadonlyPool._from_artifact_tensor(self.artifact, tensor)
-                borrow_prefill_ws = self._should_borrow_prefill_workspace(torch, device)
-                ws_nbytes = (
-                    max(int(desc["workspace_nbytes"]) for desc in self._descriptors.values()
-                        if desc["execution_mode"] == "cuda_graph")
-                    if borrow_prefill_ws
-                    else self.shared_workspace_nbytes
-                )
                 ws_align = max(
                     (
                         int(layout["alignment"])
@@ -127,68 +124,83 @@ class MultiBucketCallGraphRuntime(BucketWorkspace, RuntimeModule):
                     ),
                     default=1,
                 )
-                self._workspace = _allocate_aligned_bytes(torch, ws_nbytes, device, ws_align)
-                if torch.device(device).type == "cuda":
-                    self._cuda_stream = torch.cuda.Stream(device=device)
-                    self._cuda_stream.wait_stream(torch.cuda.current_stream(device))
-                    if adaptive_window_enabled(self):
-                        with torch.cuda.device(device):
-                            self._graph_pool = torch.cuda.graph_pool_handle()
-                shared_bank = {} if "expert_bank" in self.manifest else None
+                namespace = device_namespace(torch, device)
+                if namespace is not None:
+                    self._cuda_stream = make_stream(torch, device)
+                    self._cuda_stream.wait_stream(namespace.current_stream(device))
+                    if self._should_use_shared_graph_pool():
+                        with device_context(torch, device):
+                            self._graph_pool = device_graph_pool_handle(torch, device)
+                load_state = self._prepare_bucket_load(torch, device, ws_align)
+                shared_extension_state = create_shared_extension_state(self.manifest)
                 order = sorted(self._runtimes, key=lambda bucket: (
                     self._descriptors[bucket]["execution_mode"] != "cuda_graph", bucket != self._small_t_bucket_id,
                 ))
-                prefill_plans = {}
-                if borrow_prefill_ws:
-                    prefill_plans = self._build_prefill_borrow_plans()
-                    self._runtimes[self._small_t_bucket_id]._extra_borrow_bytes = (
-                        max(plan["staging_offset"] for plan in prefill_plans.values())
-                        + max(plan["total_bytes"] - plan["staging_offset"] for plan in prefill_plans.values())
-                    )
-                    drafter_reserve_mib = 450 if self.has_dflash2_verify else 0
-                    small_runtime = self._runtimes[self._small_t_bucket_id]
-                    # The unified path loads one set of small-token CUDA modules.
-                    backbone_reserve_mib = 220 if getattr(self, "_unified_small_t", False) else 276
-                    # Serialized width captures reuse the same allocator pool.
-                    graph_reserve_mib = 4 * (LEGACY_VERIFY_TOKENS - 1) if self._graph_pool is not None else 0
-                    small_runtime._bank_headroom_bytes = (
-                        backbone_reserve_mib + drafter_reserve_mib + graph_reserve_mib
-                    ) * 1024 * 1024
                 for bucket_id in order:
                     runtime = self._runtimes[bucket_id]
-                    slab = self._workspace
-                    if borrow_prefill_ws and bucket_id in prefill_plans:
-                        plan = prefill_plans[bucket_id]
-                        tail_borrow = getattr(self._runtimes[self._small_t_bucket_id], "_tail_borrow", None)
-                        if tail_borrow is not None and tail_borrow.max_borrow_bytes >= plan["total_bytes"]:
-                            full_placeholder = tail_borrow.placeholder_workspace(plan["total_bytes"])
-                            slab = full_placeholder.narrow(0, 0, plan["ws_nbytes"])
-                            if plan["cold_nbytes"] > 0:
-                                runtime._borrowed_cold_staging = (
-                                    full_placeholder.narrow(0, plan["cold_offset"], plan["cold_nbytes"]),
-                                    plan["cold_banks"],
-                                    plan["cold_slots"],
-                                )
-                            self._borrowed_prefill_workspace = True
-                            self._prefill_borrow_plans[bucket_id] = plan
-                            self._prefill_workspace_nbytes = max(self._prefill_workspace_nbytes, plan["total_bytes"])
-                        else:
-                            ws_need = plan["ws_nbytes"]
-                            if self._prefill_workspace is None or self._prefill_workspace.numel() < ws_need:
-                                self._prefill_workspace = _allocate_aligned_bytes(torch, ws_need, device, ws_align)
-                            slab = self._prefill_workspace.narrow(0, 0, ws_need)
+                    slab = self._bucket_workspace_slab(bucket_id, runtime, torch, device, ws_align, load_state)
                     views = self._workspace_pool_views(bucket_id, slab)
                     graph_stream = (self._cuda_stream if self._descriptors[bucket_id]["execution_mode"] == "cuda_graph"
                                     else None)
                     runtime._load_bucket_pools(
                         device, shared_rdata=self._readonly, workspace_pools=views, graph_stream=graph_stream,
-                        shared_expert_bank=shared_bank,
+                        shared_extension_state=shared_extension_state,
                         graph_pool=self._graph_pool if graph_stream is not None else None,
                     )
             except BaseException:
                 self.close()
                 raise
             return self
+
+    def _should_use_shared_graph_pool(self) -> bool:
+        return False
+
+    def _allocate_workspace_slab(self, torch, device: str, nbytes: int, alignment: int):
+        return _allocate_aligned_bytes(torch, nbytes, device, alignment)
+
+    def _allocate_shared_workspace(self, torch, device: str, nbytes: int, alignment: int):
+        self._workspace = self._allocate_workspace_slab(torch, device, nbytes, alignment)
+
+    def _prepare_bucket_load(self, torch, device, ws_align):
+        self._allocate_shared_workspace(torch, device, self.shared_workspace_nbytes, ws_align)
+        return {}
+
+    def _bucket_workspace_slab(self, bucket_id, runtime, torch, device, ws_align, load_state):
+        return self._workspace
+
+    def _workspace_nbytes_for(self, bucket_id: str, tokens: int | None = None) -> int:
+        desc = self._descriptors[bucket_id]
+        if tokens is None:
+            return int(desc["workspace_nbytes"])
+        end = 0
+        for layout in desc["workspace_pools"].values():
+            affine = layout.get("affine")
+            if affine is not None and affine.get("symbol") == "tokens":
+                need = min(
+                    int(layout["nbytes"]),
+                    AffinePoolSize.from_data(affine).nbytes_for(tokens),
+                )
+            else:
+                need = int(layout["nbytes"])
+            end = max(end, int(layout["offset"]) + need)
+        return end
+
+    def _workspace_pool_views(self, bucket_id: str, slab, *, tokens: int | None = None):
+        views = {}
+        for name, layout in self._descriptors[bucket_id]["workspace_pools"].items():
+            affine = layout.get("affine")
+            if tokens is not None and affine is not None and affine.get("symbol") == "tokens":
+                nbytes = min(
+                    int(layout["nbytes"]),
+                    AffinePoolSize.from_data(affine).nbytes_for(tokens),
+                )
+            else:
+                nbytes = int(layout["nbytes"])
+            view = slab.narrow(0, layout["offset"], nbytes)
+            if view.data_ptr() % layout["alignment"]:
+                raise RuntimeContractError(f"Workspace pool {name!r} has an unaligned device base.")
+            views[name] = view
+        return views
 
 
     def select_bucket(self, runtime_dims) -> str:
@@ -291,11 +303,3 @@ class MultiBucketCallGraphRuntime(BucketWorkspace, RuntimeModule):
         self._prefill_workspace_nbytes = 0
         self._prefill_borrow_plans = {}
         self._last_stream = self._cuda_stream = self._graph_pool = None
-
-
-def __getattr__(name):
-    if name == "HostStagedMultiBucketRuntime":
-        from flagmega.runtime.programs.execution.host_staged_buckets import HostStagedMultiBucketRuntime
-
-        return HostStagedMultiBucketRuntime
-    raise AttributeError(name)

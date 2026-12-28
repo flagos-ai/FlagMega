@@ -14,8 +14,8 @@ from tests.importer.qwen3_5_moe.helpers import checkpoint, ragged_inputs
 def test_prefill_normalization_has_no_intermediate_bf16_store():
     torch = pytest.importorskip("torch")
     from flagmega.evaluator import CheckpointWeightResolver, TorchEvaluator
-    from flagmega.runtime.states.gdn import create_gdn_state
-    from flagmega.runtime.states.paged_attention import create_paged_attention_state
+    from flagmega.runtime.states import create_gdn_state
+    from flagmega.runtime.states import create_paged_attention_state
 
     source = checkpoint(with_values=True)
     importer = Qwen35MoeImporter(source, batch=RaggedBatch(3, 1))

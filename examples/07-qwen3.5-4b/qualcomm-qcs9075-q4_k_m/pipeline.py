@@ -14,7 +14,7 @@ def sizes_of(build):
 
 
 def open_build(build, prefill=True, **kwargs):
-    from flagmega.serving.hexagon_backend import HexagonPipelineBackend
+    from flagmega.serving.providers.hexagon.pipeline_backend import HexagonPipelineBackend
     build = Path(build).absolute()
     parts = sorted((p for p in build.glob("decode-s*") if p.is_dir()), key=lambda p: int(p.name.split("-s")[1]))
     sets = [[build / f"prefill{n}-s{i}" for i in range(len(parts))] for n in sizes_of(build)] if prefill else []

@@ -161,7 +161,7 @@ def create_example(tmp_path, *, dtype="float32", source_root=None):
 
 @pytest.mark.requires_reflink
 def test_writer_loader_cache_and_move(example, tmp_path):
-    from flagmega.runtime.memory.source_rdata import load_source_rdata
+    from flagmega.runtime.memory.readonly.source_loader import load_source_rdata
     cp, old, current, source, _, _ = example
     proof = prove_output_reuse(current, source)
     assert len(proof['bindings']) == 4

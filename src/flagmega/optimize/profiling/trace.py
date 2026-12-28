@@ -20,7 +20,7 @@ from flagmega.optimize.profiling.schema import _SHA256
 def _step_with_compiled_kernels(runner: Any) -> dict[str, Any]:
     """Observe prepared specializations during one untimed step."""
 
-    from flagmega.runtime.core.prepared import PreparedKernel
+    from flagmega.runtime.backends.triton.prepared import PreparedKernel
 
     kernels: dict[str, Any] = {}
     original = PreparedKernel.launch

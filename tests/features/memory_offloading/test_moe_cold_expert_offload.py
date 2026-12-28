@@ -3,7 +3,7 @@
 
 import pytest
 
-from flagmega.runtime.memory.host_offload import (
+from flagmega.runtime.offload.stager import (
     LOOKAHEAD_TOKEN_THRESHOLD,
     STAGE_SLOTS,
     cold_chunks,
@@ -43,7 +43,7 @@ def test_cold_stage_disable_flag(monkeypatch):
 
 @pytest.mark.parametrize(("tokens", "waves"), [(32, 1), (4096, 1), (4097, 2), (16384, 4)])
 def test_stager_skips_empty_activation_waves(tokens, waves):
-    from flagmega.runtime.memory.host_offload import ColdExpertPrefillStager
+    from flagmega.runtime.offload.stager import ColdExpertPrefillStager
 
     stager = ColdExpertPrefillStager.__new__(ColdExpertPrefillStager)
     stager._active_tokens = tokens
@@ -56,7 +56,7 @@ def test_cold_slot_sources_include_original_and_shadow_slots():
     import struct
     from types import SimpleNamespace
 
-    from flagmega.runtime.memory.expert_cache import cold_slot_sources
+    from flagmega.runtime.offload.expert_cache import cold_slot_sources
 
     layout = SimpleNamespace(num_layers=2, num_experts=3)
     descriptors = struct.pack("<36q", *([0] * 18 + [0] * 4 + [8192] + [0] * 13))
@@ -72,7 +72,7 @@ def test_stage_submission_overlaps_copy_and_reuses_safely(count):
     import ctypes
     from types import SimpleNamespace
 
-    from flagmega.runtime.memory.host_offload import ColdExpertPrefillStager
+    from flagmega.runtime.offload.stager import ColdExpertPrefillStager
 
     operations = []
 
@@ -184,7 +184,7 @@ def test_lookahead_prefill_prefetches_across_layers_without_mid_sync(monkeypatch
     import ctypes
     from types import SimpleNamespace
 
-    from flagmega.runtime.memory.host_offload import ColdExpertPrefillStager
+    from flagmega.runtime.offload.stager import ColdExpertPrefillStager
 
     operations = []
 
@@ -333,7 +333,7 @@ def test_lookahead_prefill_prefetches_across_layers_without_mid_sync(monkeypatch
 def test_reused_cold_stage_resolves_layer_from_the_invocation(projections):
     from types import SimpleNamespace
 
-    from flagmega.runtime.memory.host_offload import cold_stage_groups
+    from flagmega.runtime.offload.stager import cold_stage_groups
 
     empty = SimpleNamespace()
     marker = {
@@ -356,7 +356,7 @@ def test_reused_cold_stage_resolves_layer_from_the_invocation(projections):
 def test_sparse_copy_ahead_waits_and_reuses_matching_slots(monkeypatch):
     from types import SimpleNamespace
 
-    from flagmega.runtime.memory.host_offload import ColdExpertPrefillStager
+    from flagmega.runtime.offload.stager import ColdExpertPrefillStager
 
     operations = []
     stager = object.__new__(ColdExpertPrefillStager)
@@ -412,7 +412,7 @@ def test_prefill_clock_warmup_preserves_staging_and_publishes_only_copied_expert
         plan_clock_warmup,
         publish_clock_warmup,
     )
-    from flagmega.runtime.memory.expert_cache import CACHE_HEADER, HAND, MAX_SLOTS, REFERENCES, SLOT_COUNT
+    from flagmega.runtime.offload.expert_cache import CACHE_HEADER, HAND, MAX_SLOTS, REFERENCES, SLOT_COUNT
 
     device = "cuda"
     slot_bytes = 256
@@ -458,7 +458,7 @@ def test_prefill_clock_warmup_preserves_staging_and_publishes_only_copied_expert
     (32768, 65, False),
 ])
 def test_packed_cold_projections_respect_activation_capacity(bank_routes, expert_count, packed):
-    from flagmega.runtime.memory.host_offload import ColdExpertPrefillStager
+    from flagmega.runtime.offload.stager import ColdExpertPrefillStager
 
     stager = ColdExpertPrefillStager.__new__(ColdExpertPrefillStager)
     stager._active_tokens = 16384

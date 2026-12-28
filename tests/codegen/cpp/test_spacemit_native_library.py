@@ -267,7 +267,7 @@ int main() {{
     try {{ (void)ro.at(ro.nbytes()); }} catch (const std::runtime_error &) {{ threw = true; }}
     assert(threw);
 
-    // Execute generated flagmega_k3_launch end-to-end against standard rdata.bin mmap.
+    // Execute generated flagmega_launch end-to-end against standard rdata.bin mmap.
     std::vector<float> x(2048), y(128, 0.f), y_ref(128);
     std::vector<Byte> ws(4096, 0);
     std::ifstream({json.dumps(str(tmp_path / "x.bin"))}, std::ios::binary).read(
@@ -283,7 +283,8 @@ int main() {{
     LaunchContext ctx{{&ro, [](void *u, std::uint64_t o) -> Byte * {{
         return static_cast<Readonly *>(u)->at(o);
     }}, nullptr}};
-    assert(flagmega_k3_launch(args.data(), &ctx, 1) == 0);
+    const FlagmegaLaunchContext launch_ctx{{sizeof(FlagmegaLaunchContext), 0u, nullptr, nullptr, &ctx}};
+    assert(flagmega_launch(args.data(), nullptr, 0u, &launch_ctx) == 0);
     for (int i = 0; i < 128; ++i)
         assert(std::isfinite(y[i]) && std::abs(y[i] - y_ref[i]) < 1e-4f);
     return 0;

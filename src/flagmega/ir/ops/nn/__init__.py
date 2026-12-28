@@ -23,6 +23,7 @@ from flagmega.ir.ops.nn.norm import norm_common as norm_common
 from flagmega.ir.ops.nn.norm.l2_normalization import L2Normalization
 from flagmega.ir.ops.nn.norm.layer_norm import LayerNorm
 from flagmega.ir.ops.nn.norm.rms_norm import RMSNorm
+from flagmega.ir.ops.nn.recurrent.dynamic_conv import DynamicConv
 from flagmega.ir.ops.nn.recurrent.gated_delta_net import GatedDeltaNet
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import GatedDeltaNetConvolution
 from flagmega.ir.ops.nn.recurrent.gdn_state_slice import GatedDeltaNetStateSlice
@@ -64,6 +65,9 @@ from .norm import (
     rms_norm as rms_norm,
 )
 from .recurrent import (
+    dynamic_conv as dynamic_conv,
+)
+from .recurrent import (
     gated_delta_net as gated_delta_net,
 )
 from .recurrent import (
@@ -86,6 +90,7 @@ __all__ = [
     'Softmax',
     'Embedding',
     'DsaIndexerStateConfig',
+    'DynamicConv',
     'GatedDeltaNet',
     'GatedDeltaNetConvolution',
     'GatedDeltaNetStateSlice',

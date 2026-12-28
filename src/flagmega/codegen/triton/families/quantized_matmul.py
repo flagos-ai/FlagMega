@@ -74,6 +74,8 @@ def _bind_quantized_rule(impl, rule, tokens, width, k, params, *, lhs_node=None)
         return bind_dp4a_schedule(impl, rule, tokens, width, k, params, require_full_warps=True)
     if scheme == "nvfp4_mma":
         return bind_mma_schedule(impl, rule, tokens, width, k, params)
+    if scheme == "q8_mma":
+        return bind_mma_schedule(impl, rule, tokens, width, k, params)
     if scheme == "nvfp4_mma_w4a4":
         per_tensor = bool((lhs_node.attrs.get("schedule_hint") or {}).get("per_tensor_scale", False))
         return bind_mma_schedule(
@@ -332,6 +334,28 @@ def quantized_matmul_call(raw):
             "output_dtype": _triton_dtype(str(result["abi"]["scalar_dtype"])),
             "weight_global_scale": _nvfp4_global_scale_expr(raw, params),
             "act_global_scale": act_global_scale,
+        }
+    if scheme == "q8_mma":
+        from flagmega.codegen.triton.families.bindings.common import _triton_dtype
+
+        codes = _buffer(raw, "inputs", "rhs")
+        scales = _buffer(raw, "inputs", "rhs", 1)
+        bm = params["mma_tile_m"]
+        bn = params["mma_tile_n"]
+        bk = params["mma_tile_k"]
+        num_stages = params.get("mma_num_stages", 2)
+        return {
+            "width": width, "k": k, "tile_m": bm, "tile_n": bn, "tile_k": bk,
+            "tiles_n": -(-width // bn),
+            "num_stages": num_stages,
+            "tokens": emit_active_extent(result["abi"], 0),
+            "source_ptr": _pointer(source),
+            "source_row_stride": source["abi"]["scalar_storage_strides"][0],
+            "weight_ptr": _pointer(codes),
+            "scale_ptr": _pointer(scales),
+            "output_ptr": _pointer(result),
+            "output_row_stride": result["abi"]["scalar_storage_strides"][0],
+            "output_dtype": _triton_dtype(str(result["abi"]["scalar_dtype"])),
         }
     if scheme == "nvfp4_mma":
         codes = _buffer(raw, "inputs", "rhs")

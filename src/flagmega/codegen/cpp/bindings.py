@@ -88,7 +88,7 @@ def _argument_types(
     bindings.extend(describe_function_runtime_binding(module, function_name=str(function["function"]))
                     for function in descriptor.get("device_functions", ()))
     for binding in bindings:
-        resolved.update({name: {"type": "int32_t", "pointer": False}
+        resolved.update({name: {"type": "ftt::dim_t", "pointer": False}
                          for name in runtime_dimension_arguments(binding).values()})
         for value in binding.get("values", ()):
             argument, buffer_id = value.get("runtime_argument"), value.get("buffer")

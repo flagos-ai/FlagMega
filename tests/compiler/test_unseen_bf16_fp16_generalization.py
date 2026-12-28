@@ -282,7 +282,7 @@ def test_sm90_float16_decode_replays_a_numerically_valid_graph(tmp_path):
     from flagmega.artifacts import write_artifact
     from flagmega.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.importer import MemoryCheckpoint
-    from flagmega.runtime.states.paged_attention import create_paged_attention_state
+    from flagmega.runtime.states import create_paged_attention_state
     from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
     from flagmega.runtime import GeneratedTirCallGraphModule, load
     from tests.devices import is_nvidia_sm90

@@ -235,6 +235,18 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def dynamic_conv(
+        value: Node,
+        dynamic_weights: Node,
+        base_kernel: Node,
+        *,
+        side: Any = ...,
+        group_size: Any,
+        kernel_size: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def elu(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def embedding(

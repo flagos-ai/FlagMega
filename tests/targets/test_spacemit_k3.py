@@ -186,7 +186,7 @@ def test_gguf_host_rows_read_only_requested_ranges(tmp_path, monkeypatch):
 
     import torch
 
-    from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable, ExternalHostTokenEmbedding
+    from flagmega.runtime.host_staged.decode_entry import ArtifactHostLookupTable, ExternalHostTokenEmbedding
 
     shard = tmp_path / "rows.bin"
     iq4 = struct.pack("<e", 1) + bytes(16)

@@ -105,7 +105,7 @@ def test_native_glu_rounding_witness():
 @pytest.mark.parametrize('encoding', ['IQ4_XS', 'Q4_K'])
 def test_native_recurrent_projections_round_before_gates_with_nonzero_state(encoding):
     from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-    from flagmega.runtime.states.gdn import create_gdn_state
+    from flagmega.runtime.states import create_gdn_state
     from flagmega.evaluator import gated_delta_net_recurrent_core
     config = GatedDeltaNetStateConfig(1, 2, 4, 8, 8, 4, 256)
     left, right = create_gdn_state(config), create_gdn_state(config)

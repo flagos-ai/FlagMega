@@ -101,13 +101,13 @@ def ragged_paged_attention_call(raw):
     has_indices = any(field["formal"] == "indices" and field["buffers"] for field in raw["inputs"])
     indices = _input(raw, "indices") if has_indices else None
     online = indices is None and attrs.get("probability_rounding") == "online_bf16"
-    block_size = attrs["softmax_block_size"] if online else 32
+    params = raw.get("parameters", {})
+    block_size = attrs["softmax_block_size"] if online else int(params.get("tile_kv", 32))
     if _input(raw, "state")["abi"]["scalar_dtype"] == "uint8":
         result["storage_rows"] = result["block"]
         result["block"] = result["storage_rows"] * 32 // 33
     else:
         result["storage_rows"] = result["block"]
-    params = raw.get("parameters", {})
     tile_m = params.get("flash_tile_m", params.get("tile_m", 64))
     tile_n = params.get("flash_tile_n", params.get("tile_n", 64))
     return {
@@ -151,6 +151,9 @@ def sdpa_call(raw):
     scale_value = float(scale) if scale is not None else (head_dim ** -0.5)
     tile_m = params.get("flash_tile_m", params.get("tile_m", 32))
     tile_n = params.get("flash_tile_n", params.get("tile_n", 64))
+    max_head_tile = int(params.get("max_head_tile", 256))
+    chunked_tile = int(params.get("chunked_d_tile", 128))
+    chunked_d = head_dim > max_head_tile
     num_warps = int(params.get("compute_num_warps", 4))
     mma_warps_m = min(num_warps, max(1, tile_m // 16))
     mma_warps_n = max(1, num_warps // mma_warps_m)
@@ -170,11 +173,11 @@ def sdpa_call(raw):
         "query_heads": q_heads,
         "kv_heads": kv_heads,
         "head_dim": head_dim,
-        "chunked_d": head_dim > 256,
-        "bd_out": 128 if head_dim > 256 else _next_power_of_two(head_dim),
-        "tiles_d": -(-head_dim // 128) if head_dim > 256 else 1,
+        "chunked_d": chunked_d,
+        "bd_out": chunked_tile if chunked_d else _next_power_of_two(head_dim),
+        "tiles_d": -(-head_dim // chunked_tile) if chunked_d else 1,
         "tile_d": _next_power_of_two(head_dim),
-        "tile_kv": 32,
+        "tile_kv": int(params.get("tile_kv", 32)),
         "tile_m": tile_m,
         "tile_n": tile_n,
         "mma_warps_m": mma_warps_m,

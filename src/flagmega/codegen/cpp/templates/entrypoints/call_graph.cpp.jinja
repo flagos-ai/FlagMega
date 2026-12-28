@@ -164,23 +164,37 @@ FTT_GLOBAL void {{ symbol }}(
 {% endif %}
 {% elif cpp_section == "host_launch" %}
 {% set dimensions = () if profile else (native_runtime_dimensions | default(())) %}
+{% set dimension_names = dimensions | map(attribute="name") | list %}
 {% set pointer_count = (signature_arguments | length) - (dimensions | length) %}
 {% set extra_rdata_argument_count = extra_rdata_argument_count | default(0) %}
-{% set total_argument_count = (signature_arguments | length) + extra_rdata_argument_count %}
-{% macro bind_runtime_dimensions() -%}
-    if (runtime_dims == nullptr) return -1;
+{% set total_argument_count = pointer_count + extra_rdata_argument_count %}
+{% macro bind_launch_args() -%}
+    if (ftt::runtime::validate_launch(arguments, {{ total_argument_count }}, dims, dim_count, {{ dimensions | length }}u, ctx) != 0)
+        return -1;
 {% for arg in dimensions %}
-    if (runtime_dims[{{ loop.index0 }}] < {{ arg.runtime_dim_bounds[0] }} ||
-        runtime_dims[{{ loop.index0 }}] > {{ arg.runtime_dim_bounds[1] }}) return -1;
-    int32_t {{ arg.name }} = static_cast<int32_t>(runtime_dims[{{ loop.index0 }}]);
+    ftt::dim_t {{ arg.name }} = 0;
+    if (ftt::runtime::bind_dim(dims, {{ loop.index0 }}u, {{ arg.runtime_dim_bounds[0] }}LL, {{ arg.runtime_dim_bounds[1] }}LL, {{ arg.name }}) != 0)
+        return -2;
 {% endfor %}
 {%- endmacro %}
-// Host launch shim.  `arguments` is the artifact's runtime-binding signature
-// in order (external buffers, then memory pools), each entry a device address
-// the Python runtime obtained from `tensor.data_ptr()`.
+{% macro call_entry_arguments() -%}
+{% set ptr = namespace(index=0) %}
+{% for argument in signature_arguments %}
+{% if argument in dimension_names %}
+        {{ argument }}{{ "," if not loop.last }}
+{% else %}
+        reinterpret_cast<{{ argument_types[argument].type }} *>(arguments[{{ ptr.index }}]){{ "," if not loop.last }}
+{% set ptr.index = ptr.index + 1 %}
+{% endif %}
+{% endfor %}
+{%- endmacro %}
+// Host launch shim (ABI v3).  `arguments` is the artifact's buffer/pool list
+// in runtime-binding order; `dims` carries sorted runtime dimension extents.
 {% include host_launch_template %}
 
-extern "C" int flagmega_argument_count() { return {{ pointer_count + extra_rdata_argument_count }}; }
+extern "C" int flagmega_argument_count() { return {{ total_argument_count }}; }
+
+extern "C" int flagmega_dim_count() { return {{ dimensions | length }}; }
 
 extern "C" int flagmega_abi_version() { return FLAGMEGA_CPP_ABI_VERSION; }
 {% if not profile and (rdata_chunk_table_words | default(())) %}

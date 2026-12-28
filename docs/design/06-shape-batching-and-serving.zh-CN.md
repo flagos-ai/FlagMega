@@ -58,12 +58,12 @@ flowchart LR
 | 符号维度 IR | `src/flagmega/ir/types/dim_expr.py`（`DimVar`、`DimConst`、`DimExpr`） | 建模有界符号轴，通过带缓存的 SymPy 化简引擎完成 `dim_expr`、`evaluate_dim`、`substitute_dim` 与 `dim_variable_bounds`。 |
 | 仿射工作区分配 | `src/flagmega/passes/tir/bufferize/allocators/affine.py`（`allocate_affine_pool`） | 采用二维支配放置 `[o_i + k_i*T, (o_i+c_i) + (k_i+a_i)*T)` 联合排布固定与动态生命周期缓冲，证明对 `[low, high]` 内所有 `T` 均互不重叠。 |
 | 执行包 ABI | `src/flagmega/abi/package/runtime_binding.py`（`describe_function_runtime_binding`） | 导出 `runtime_dim_symbols`、`dim_bounds` 与 `external_dim_bindings`，将各符号映射为物理标量形参 `dim_<symbol>`。 |
-| 后端发射 | `src/flagmega/codegen/cpp/renderer.py`、`src/flagmega/runtime/backends/cpp/library.py` | C++ 填充 `native_runtime_dimensions` 并导出 `flagmega_launch_dynamic(args, stream[, scratch], const int64_t* dims)` 替代 `flagmega_launch`；Triton 将动态维标量追加至动态发射描述符。 |
-| 运行时校验 | `src/flagmega/runtime/entries/shape_unification.py`（`resolve_runtime_dims`） | 在外部输入张量上统一直接 `DimVar` 轴，校验 `dim_bounds`、`<= 2^31 - 1` 与跨步，并由 `evaluate_external_shape` 推导输出形状。 |
+| 后端发射 | `src/flagmega/codegen/cpp/ftt/include/ftt/runtime.h`、`src/flagmega/codegen/cpp/renderer.py`、`src/flagmega/runtime/backends/cpp/library.py` | C++ 全平台（GPU / CPU / Hexagon / K3 / MCU）与静/动态 shape 共享统一 ABI v3 入口 `flagmega_launch(void **arguments, const flagmega_dim_t *dims, uint32_t dim_count, const FlagmegaLaunchContext *ctx)` 与 `flagmega_dim_count()`，内部形参统一使用 64 位 `ftt::dim_t`；Triton 将动态维标量追加至动态发射描述符。 |
+| 运行时校验 | `src/flagmega/runtime/core/shape_unification.py`（`resolve_runtime_dims`） | 在外部输入张量上统一直接 `DimVar` 轴，校验 `dim_bounds`、`<= 2^31 - 1` 与跨步，并由 `evaluate_external_shape` 推导输出形状。 |
 
 ### 泛化性与当前限制
 
-- **硬件无关与后端差异**：`DimVar`、仿射内存池规划、`dim_bounds` 与 `resolve_runtime_dims` 均硬件无关；各后端仅需提供传递整数维度的发射桩（Triton 标量参数、C++ `flagmega_launch_dynamic`、Hexagon `valid_rows`、K3 `dim_tokens`）。
+- **硬件无关与后端差异**：`DimVar`、仿射内存池规划、`dim_bounds`、`resolve_runtime_dims` 以及 C++ ABI v3 的 `flagmega_dim_t` / `ftt::runtime::validate_launch` / `bind_dim` 全部硬件无关，新增后端零适配继承；各平台仅负责调度执行。
 - **当前限制**：维度严格限定于编译期声明的 `[min, max]`（每次发射均校验）；启用动态维度会禁用 C++ 步进图捕获（`_can_capture_backend` 拒绝 `_runtime_dim_names`）；Kernel tile 几何仍为静态，尾部通过掩码处理。详见[特性支持矩阵](../reference/features.zh-CN.md#3-shape批处理与在线服务)。
 
 <a id="continuous-batching"></a>
@@ -77,9 +77,9 @@ flowchart LR
 
 | 组件 | 核心模块与符号 | 单步数据流职责 |
 | --- | --- | --- |
-| 调度器 | `src/flagmega/serving/scheduler.py`（`ContinuousBatchScheduler`、`BatchStepPlan`） | Decode 优先与分块 Prefill 调度；独立约束 `max_batched_tokens`、`max_num_seqs`、`max_blocks_per_seq` 与 `max_logits_rows`；准入（`_admit`）按最坏情况预留 KV 页避免死锁，并打包扁平元数据（`query_start_loc`、`seq_lens`、`slot_mapping`、`block_table`、`state_slots`）。 |
+| 调度器 | `src/flagmega/serving/engine/scheduler.py`（`ContinuousBatchScheduler`、`BatchStepPlan`） | Decode 优先与分块 Prefill 调度；独立约束 `max_batched_tokens`、`max_num_seqs`、`max_blocks_per_seq` 与 `max_logits_rows`；准入（`_admit`）按最坏情况预留 KV 页避免死锁，并打包扁平元数据（`query_start_loc`、`seq_lens`、`slot_mapping`、`block_table`、`state_slots`）。 |
 | 执行器 | `src/flagmega/serving/ragged.py`（`RaggedExecutor`） | 校验 ragged `RefType` 入口契约（`input_ids`、`positions`、`logits_indices` 及状态）；预分配固定地址设备缓冲与 CUDA 锁页暂存缓冲（`_staging` + `_staging_event`）以保持图重放地址稳定；清零新准入循环状态槽并向 `MultiBucketCallGraphRuntime` 或单桶 ragged 运行时提交紧凑切片。 |
-| 宿主机引擎 | `src/flagmega/serving/continuous_engine.py`（`ContinuousBatchEngine`） | 驱动同步宿主机主循环（`step`、`generate_batch`、`run_until_complete`），对选定 logit 行采样（贪心快路径或 `sample_logits`），统计 TTFT/ITL/Prefill 指标并触发 token 回调。 |
+| 宿主机引擎 | `src/flagmega/serving/engine/continuous.py`（`ContinuousBatchEngine`） | 驱动同步宿主机主循环（`step`、`generate_batch`、`run_until_complete`），对选定 logit 行采样（贪心快路径或 `sample_logits`），统计 TTFT/ITL/Prefill 指标并触发 token 回调。 |
 | 算子核 | `src/flagmega/codegen/triton/renderers/attention/ragged.py`（`ragged_paged_attention_call`、`ragged_kv_update_call`） | 在一维 token 流上完成 ragged KV 写入与分页注意力计算（支持在线 softmax、`int8_g64` 量化 KV 与稀疏 DSA 索引）；CPU C++ 后端提供 `cpu_native` ragged paged attention。 |
 
 ### 泛化性与当前限制
@@ -96,7 +96,7 @@ flowchart LR
 
 ### 实现架构
 
-- **宿主机页与前缀管理器（`src/flagmega/serving/block_manager.py`）**：`PagedKVBlockManager` 通过五组数据结构管理 `num_blocks` 个 `block_size` 大小的物理页：空闲栈（`_free`）、每请求页表（`_tables`）、引用计数（`_references`）、内容寻址前缀表（`_cache`：`(parent_sha256, token_block) -> (page, hash)`）以及零引用缓存页的 `OrderedDict` LRU 队列（`_idle`）。
+- **宿主机页与前缀管理器（`src/flagmega/serving/engine/block_manager.py`）**：`PagedKVBlockManager` 通过五组数据结构管理 `num_blocks` 个 `block_size` 大小的物理页：空闲栈（`_free`）、每请求页表（`_tables`）、引用计数（`_references`）、内容寻址前缀表（`_cache`：`(parent_sha256, token_block) -> (page, hash)`）以及零引用缓存页的 `OrderedDict` LRU 队列（`_idle`）。
 - **生命周期与淘汰流程**：
   1. **准入命中（`reuse_prefix`）**：逐页匹配并固定已满前缀页，至少保留最后一个未缓存 token 以产出提示词 logits；命中页从 `_idle` 移出并递增 `_references`。
   2. **按需分配（`allocate_pages`）**：优先从 `_free` 弹出空闲页，仅当 `_free` 耗尽时按 LRU 从 `_idle` 淘汰最久未用页。
@@ -123,7 +123,7 @@ flowchart LR
 | `KdaState` | `src/flagmega/runtime/states/kda.py`（ABI `abi/states/kda.py`） | 按非连续 `layer_ids` 索引的堆叠 `convolution` 与 `recurrent` 池（适配交错 KDA/MLA），支持分布式 `logical_types` 与 `chip_index`。 |
 | `DsaIndexerState` | `src/flagmega/runtime/states/dsa_indexer.py`（ABI `abi/states/dsa_indexer.py`） | 打包 `BF16` 稀疏索引缓存（宽 `2*index_head_dim+1`），同时支持旧版连续与分页（`indexer_cache_pool` + `block_table`/`slot_mapping`）布局。 |
 | `CompositeModelState` | `src/flagmega/runtime/states/composite.py` | 将 `kda`、`paged`、`next_kda` 与可选 `dsa` 组合为统一的持久化复合解码状态容器。 |
-| `RecurrentStateSlotManager` | `src/flagmega/serving/block_manager.py` | 为每条活跃请求分配 `[0, max_state_slots)` 内的独占物理槽；`RaggedExecutor` 将 `state_slots` 与 `query_start_loc` 绑定至 GDN/KDA 状态，并在首次准入时清零 `convolution[:, slot]` 与 `recurrent[:, slot]`（`new_state_slots`）。 |
+| `RecurrentStateSlotManager` | `src/flagmega/serving/engine/block_manager.py` | 为每条活跃请求分配 `[0, max_state_slots)` 内的独占物理槽；`RaggedExecutor` 将 `state_slots` 与 `query_start_loc` 绑定至 GDN/KDA 状态，并在首次准入时清零 `convolution[:, slot]` 与 `recurrent[:, slot]`（`new_state_slots`）。 |
 
 ### 泛化性与当前限制
 
@@ -141,16 +141,16 @@ flowchart LR
 
 | 模块面 | 源码位置 | 路由与契约 |
 | --- | --- | --- |
-| Ollama 协议 | `src/flagmega/serving/server.py`、`serving/http/routes_ollama.py` | `OllamaServer`（`ThreadingHTTPServer`）提供 `/api/generate`、`/api/chat`、`/api/pull`、`/api/show`、`/api/tags`、`/api/ps`、`/api/delete`、`/api/hardware`、`/api/version` 与 NDJSON 流式响应。 |
-| OpenAI 协议 | `src/flagmega/serving/http/routes_openai.py` | 提供 `/v1/models`、`/v1/chat/completions`、`/v1/completions` 与 SSE 流（支持 `reasoning_content`、`tool_calls`）。 |
-| Anthropic 协议 | `src/flagmega/serving/http/routes_anthropic.py`、`anthropic_stream.py` | 提供 `/v1/messages` 与 `/v1/messages/count_tokens`，按 Anthropic SSE 事件格式输出。 |
-| 模型生命周期 | `src/flagmega/serving/manager.py`（`ModelManager`） | 协调 `ModelStore`、Tokenizer 加载、`keep_alive` 超时卸载、推理互斥（`_infer_lock`）与后端派发（`ArtifactBackend`、`ArmGgmlSession`、`HexagonGgmlServerSession`）。 |
-| 精简导出 | `src/flagmega/serving/serve_export.py`（`export_serve_artifact`） | 导出最小 `ServeArtifact`，预解析 kernel 启动选项、`external_writes`、`zeroed_views`、可选 `bank_graph_split_plan`、额外 C++ `--prefill-artifact` 程序或 DFlash2 资产。 |
-| 端侧 GGML | `src/flagmega/serving/arm_ggml/`、`src/flagmega/serving/hexagon_ggml.py` | `arm_ggml`（`flagmega.arm-ggml/v1`，`armv9-cix-p1` / `cpu-aarch64`）校验 SHA-256 锚定的 `arm-ggml.json` 与 9 个必选文件（`rows=[1, 512, 128, 32, 8]`），在 `0700` 临时目录渲染 `share.map` / `ggml-cpu.manifest` 并拉起受管 `llama-server`（`ArmGgmlSession`）；`hexagon_ggml`（`flagmega.hexagon-ggml-serve/v1`）打包与校验解压后的 Hexagon `release.json` 运行时包（分片 manifest、DSP `libhexagon_buffer_runner_skel.so`、宿主机 DLL、`derived.bin`/`init.bin`）供 `HexagonGgmlServerSession` 加载。 |
+| Ollama 协议 | `src/flagmega/serving/transport/server.py`、`serving/transport/routes_ollama.py` | `OllamaServer`（`ThreadingHTTPServer`）提供 `/api/generate`、`/api/chat`、`/api/pull`、`/api/show`、`/api/tags`、`/api/ps`、`/api/delete`、`/api/hardware`、`/api/version` 与 NDJSON 流式响应。 |
+| OpenAI 协议 | `src/flagmega/serving/transport/routes_openai.py` | 提供 `/v1/models`、`/v1/chat/completions`、`/v1/completions` 与 SSE 流（支持 `reasoning_content`、`tool_calls`）。 |
+| Anthropic 协议 | `src/flagmega/serving/transport/routes_anthropic.py`、`anthropic_stream.py` | 提供 `/v1/messages` 与 `/v1/messages/count_tokens`，按 Anthropic SSE 事件格式输出。 |
+| 模型生命周期 | `src/flagmega/serving/lifecycle/manager.py`（`ModelManager`） | 协调 `ModelStore`、Tokenizer 加载、`keep_alive` 超时卸载、推理互斥（`_infer_lock`）与后端派发（`ArtifactBackend`、`ArmGgmlSession`、`HexagonGgmlServerSession`）。 |
+| 精简导出 | `src/flagmega/serving/registry/serve_export.py`（`export_serve_artifact`） | 导出最小 `ServeArtifact`，预解析 kernel 启动选项、`external_writes`、`zeroed_views`、可选 `bank_graph_split_plan`、额外 C++ `--prefill-artifact` 程序或 DFlash2 资产。 |
+| 端侧 GGML | `src/flagmega/serving/providers/arm_ggml/`、`src/flagmega/serving/providers/hexagon/` | `arm_ggml`（`flagmega.arm-ggml/v1`，`armv9-cix-p1` / `cpu-aarch64`）校验 SHA-256 锚定的 `arm-ggml.json` 与 9 个必选文件（`rows=[1, 512, 128, 32, 8]`），在 `0700` 临时目录渲染 `share.map` / `ggml-cpu.manifest` 并拉起受管 `llama-server`（`ArmGgmlSession`）；`hexagon_ggml`（`flagmega.hexagon-ggml-serve/v1`）打包与校验解压后的 Hexagon `release.json` 运行时包（分片 manifest、DSP `libhexagon_buffer_runner_skel.so`、宿主机 DLL、`derived.bin`/`init.bin`）供 `HexagonGgmlServerSession` 加载。 |
 
 ### 泛化性与当前限制
 
-- **硬件无关与后端差异**：L6 HTTP 路由、流式编码器与 `ModelManager` 硬件无关（新目标在 `serving/models/hardware_catalog.py` 登记即可）；`arm_ggml` 与 `hexagon_ggml` 隔离了特定平台的 GGML 校验及子进程/DSP 会话逻辑。
+- **硬件无关与后端差异**：L6 HTTP 路由、流式编码器与 `ModelManager` 硬件无关（新目标在 `serving/registry/hardware/catalog.py` 登记即可）；`arm_ggml` 与 `hexagon_ggml` 隔离了特定平台的 GGML 校验及子进程/DSP 会话逻辑。
 - **当前限制**：单机服务，不含内置多机路由、鉴权限流或动态 LoRA 热插拔；`arm_ggml` 与 `hexagon_ggml` 会话走单请求（`-np 1`）路径，未接入 `ContinuousBatchEngine`；SpacemiT K3 尚未接入 HTTP 硬件目录。详见[特性支持矩阵](../reference/features.zh-CN.md#3-shape批处理与在线服务)与[ABI、Artifact 与运行时隔离](04-abi-artifacts-and-runtime.zh-CN.md)。
 
 ## 验证命令与相关文档

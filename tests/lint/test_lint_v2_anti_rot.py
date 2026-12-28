@@ -38,7 +38,7 @@ def findings(root, *rules, **options):
      "@compile_kernel()\ndef kernel(): pass", "runtime/hal/vendor/driver.c", "/* Driver glue */"),
     ("arch/no-runtime-kernels", "runtime/hal/driver.py", "@tl.jit\ndef work(): pass",
      "runtime/native/helper.c", ""),
-    ("arch/no-runtime-kernels", "runtime/core/work.cu", "", "runtime/device/hexagon_host/helper.c", ""),
+    ("arch/no-runtime-kernels", "runtime/core/work.cu", "", "runtime/hal/hexagon/common/helper.c", ""),
     ("arch/no-runtime-kernels", "runtime/backends/demo_adapters/activation.py", "pass",
      "runtime/backends/demo/activation.py", "pass"),
     ("arch/no-runtime-kernels", "runtime/backends/kernels/activation.py", "pass",
@@ -362,3 +362,28 @@ def test_schedule_config_purity_rejects_infeasible_toml_rule(tmp_path):
     write(tmp_path, SOURCE + "targets/demo/chip.toml", bad_fusion)
     result = findings(tmp_path, SCHEDULE_PURITY)
     assert len(result) == 1 and "Unsupported quantization encoding" in result[0]["message"]
+
+
+def test_schedule_config_purity_rejects_hardcoded_tile_in_bindings(tmp_path):
+    write(
+        tmp_path,
+        SOURCE + "codegen/triton/families/bindings/attention/demo.py",
+        "def attn_call(raw):\n"
+        "    params = raw.get('parameters', {})\n"
+        "    block_size = 16 if raw['width'] > 128 else 32\n"
+        "    return {'tile_kv': block_size, 'k_tile': min(64, raw['k'])}\n",
+    )
+    result = findings(tmp_path, SCHEDULE_PURITY)
+    assert len(result) == 2
+    assert any("shape-threshold" in item["message"] for item in result)
+    assert any("tile clamp" in item["message"] for item in result)
+
+    write(
+        tmp_path,
+        SOURCE + "codegen/triton/families/bindings/attention/demo.py",
+        "def attn_call(raw):\n"
+        "    params = raw.get('parameters', {})\n"
+        "    block_size = int(params.get('tile_kv', 32))\n"
+        "    return {'tile_kv': block_size, 'k_tile': min(int(params.get('tile_k', 128)), raw['k'])}\n",
+    )
+    assert findings(tmp_path, SCHEDULE_PURITY) == []

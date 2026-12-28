@@ -65,7 +65,7 @@ def _fixture(tmp_path, *, axis=0, cyclic=False, reshape=False):
 def test_source_snapshots_load_exact_dense_chip_layout(tmp_path, axis, cyclic, reshape, device):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA source transfer requires a GPU")
-    from flagmega.runtime.memory.source_rdata import load_source_rdata
+    from flagmega.runtime.memory.readonly.source_loader import load_source_rdata
     from flagmega.artifacts.rdata import _extract_local_shard
     module, checkpoint, source = _fixture(tmp_path, axis=axis, cyclic=cyclic, reshape=reshape)
     assets = tmp_path / "assets"
@@ -213,7 +213,7 @@ def test_source_snapshots_are_preserved_by_private_artifact_cache(tmp_path):
 def test_permuted_vector_packing_transfers_without_cpu_reordering(tmp_path, device, lanes, axes):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA source transfer requires a GPU")
-    from flagmega.runtime.memory.source_rdata import load_source_rdata
+    from flagmega.runtime.memory.readonly.source_loader import load_source_rdata
     from flagmega.ir.types.tensor_geometry import pack_physical
     root = tmp_path / "checkpoint"
     root.mkdir()
@@ -276,15 +276,27 @@ _DRIVERS = {
 
 
 def _registered_file(tmp_path, monkeypatch, build, **statuses):
-    from flagmega.runtime.memory import source_rdata
+    from flagmega.runtime.hal.amd import memory as amd_mem
+    from flagmega.runtime.hal.nvidia import memory as nv_mem
+    from flagmega.runtime.offload import bank_storage
+
     hip_version, library, names, _ = _DRIVERS[build]
     driver = _FakeDriver(names, **statuses)
     opened = []
     monkeypatch.setattr(torch.version, "hip", hip_version, raising=False)
-    monkeypatch.setattr(source_rdata.ctypes, "CDLL", lambda name: opened.append(name) or driver)
+    mem_mod = amd_mem if build == "hip" else nv_mem
+    orig_fn = amd_mem.hip_memory_driver if build == "hip" else nv_mem.cuda_memory_driver
+    fn_name = "hip_memory_driver" if build == "hip" else "cuda_memory_driver"
+
+    def _fake_driver():
+        orig_fn.cache_clear()
+        return orig_fn()
+
+    monkeypatch.setattr(mem_mod.ctypes, "CDLL", lambda name: opened.append(name) or driver)
+    monkeypatch.setattr(mem_mod, fn_name, _fake_driver)
     path = tmp_path / "source.bin"
     path.write_bytes(bytes(range(64)))
-    return source_rdata._RegisteredFile, path, driver, opened, library
+    return bank_storage._RegisteredFile, path, driver, opened, library
 
 
 @pytest.mark.parametrize("build", ["hip", "cuda"])

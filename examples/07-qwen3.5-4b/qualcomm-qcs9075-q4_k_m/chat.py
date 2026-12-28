@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Board: chat with a build through FlagMega's chat CLI (flagmega.serving.chat_cli), unmodified.
+"""Board: chat with a build through FlagMega's chat CLI (flagmega.serving.transport.chat_cli), unmodified.
 
     python chat.py --artifact BUILD/decode-s0,BUILD/decode-s1,BUILD/decode-s2 \
         --prefill-artifact BUILD/prefill320-s0,BUILD/prefill320-s1,BUILD/prefill320-s2 \
@@ -89,7 +89,7 @@ def load_tokenizer(checkpoint, backend):
 
 
 def main(argv=None):
-    from flagmega.serving import chat_cli
+    from flagmega.serving.transport import chat_cli
     chat_cli.load_tokenizer = load_tokenizer
     return chat_cli.main(argv)
 

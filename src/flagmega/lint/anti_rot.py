@@ -31,7 +31,7 @@ _FTT_HEADERS = (
     "quant_codec*.h", "memory.h", "runtime.h", "distributed.h", "host_api.h",
 )
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
-_RUNTIME_NATIVE = (Path("runtime/device/hexagon_host"), Path("runtime/native"))
+_RUNTIME_NATIVE = (Path("runtime/hal/hexagon/common"), Path("runtime/native"))
 _RUN_STEM = re.compile(r"^_?r\d{2,}_|_r\d{3}_")
 _ADAPTER_STEM = re.compile(r"^[a-z]+\d{2,}$")
 _VARIANT_STEM = re.compile(r"_t\d+$|_v[2-9]$")
@@ -290,3 +290,68 @@ def check_ftt_boundary(paths: Iterable[Path]) -> Iterator[Finding]:
         if (path.is_relative_to(FTT_ARCH) and len(path.parts) > len(FTT_ARCH.parts) + 1
                 and not any(fnmatchcase(path.name, pattern) for pattern in _FTT_HEADERS)):
             yield Finding(FTT_BOUNDARY, (SOURCE_DIRECTORY / path).as_posix(), 1, "Expected an ISA-binding header")
+
+
+_TILE_BINDING_KEYS = frozenset({
+    "tile_m", "tile_n", "tile_k", "tile_kv", "k_tile", "block_size", "bd_out", "conv_bm", "conv_bn", "conv_bk",
+})
+
+
+def _has_large_int_literal(node: ast.AST) -> bool:
+    return any(isinstance(p, ast.Constant) and type(p.value) is int and p.value >= 16 for p in ast.walk(node))
+
+
+def _is_hardcoded_tile_clamp(value: ast.AST) -> bool:
+    return (
+        isinstance(value, ast.Call)
+        and name_of(value.func) == "min"
+        and any(isinstance(arg, ast.Constant) and type(arg.value) is int and arg.value >= 16 for arg in value.args)
+    )
+
+
+def check_binding_schedule_hardcodes(source: PythonSource, rule: str) -> Iterator[Finding]:
+    """Forbid hardcoded shape-threshold tile/schedule choices in Triton family bindings."""
+    parts = source.path.parts
+    if parts[:3] != ("codegen", "triton", "families") or "platforms" in parts:
+        return
+    if source.path.name == "legacy_cost_estimates.py":
+        return
+    in_bindings = "bindings" in parts
+    if not in_bindings and len(parts) != 4:
+        return
+    for fn in ast.walk(source.tree):
+        if not isinstance(fn, _FUNCTIONS):
+            continue
+        is_binding_fn = in_bindings or fn.name.endswith("_call")
+        if not is_binding_fn and fn.name != "propose":
+            continue
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Constant) and node.value == "corex_dynamic":
+                yield source.finding(
+                    rule, node.lineno,
+                    "Vendor-prefixed flag 'corex_dynamic' is forbidden; use 'dynamic_active_prefix'",
+                )
+            if isinstance(node, ast.IfExp) and isinstance(node.test, ast.Compare) and _has_large_int_literal(node.test):
+                yield source.finding(
+                    rule, node.lineno,
+                    "Hardcoded shape-threshold tile/schedule choice in Python binding; "
+                    "declare in target/portable TOML rules or policy_thresholds instead",
+                )
+            if not is_binding_fn:
+                continue
+            if isinstance(node, ast.Assign) and _is_hardcoded_tile_clamp(node.value):
+                names = {t.id for t in node.targets if isinstance(t, ast.Name)}
+                if names & _TILE_BINDING_KEYS:
+                    yield source.finding(
+                        rule, node.lineno,
+                        "Hardcoded literal tile clamp in binding; read tile bound from TOML parameters",
+                    )
+            elif isinstance(node, ast.Dict):
+                for key, val in zip(node.keys, node.values, strict=False):
+                    if (isinstance(key, ast.Constant) and key.value in _TILE_BINDING_KEYS
+                            and _is_hardcoded_tile_clamp(val)):
+                        yield source.finding(
+                            rule, val.lineno,
+                            f"Hardcoded literal tile clamp for {key.value!r} in binding; "
+                            "read tile bound from TOML parameters",
+                        )

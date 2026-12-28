@@ -9,13 +9,13 @@ from pathlib import Path
 import pytest
 
 from flagmega.cli import main as cli_main
-from flagmega.serving.hardware import resolve_hardware
-from flagmega.serving.hub import HUB_INDEX_SCHEMA, HuggingFaceHubClient
-from flagmega.serving.manager import ModelManager, ServeConfig
-from flagmega.serving.server import OllamaServer
-from flagmega.serving.store import ModelStore
-from tests.serving.conftest import FakeBackend
-from tests.serving.test_hub_and_store import (
+from flagmega.serving.registry.hardware.resolve import resolve_hardware
+from flagmega.serving.registry.hub.ref import HUB_INDEX_SCHEMA, HuggingFaceHubClient
+from flagmega.serving.lifecycle.manager import ModelManager, ServeConfig
+from flagmega.serving.transport.server import OllamaServer
+from flagmega.serving.registry.store import ModelStore
+from flagmega.serving.core.tests.fixtures import FakeBackend
+from flagmega.serving.registry.tests.test_hub_and_store import (
     _collect_repo_bytes,
     _make_fake_executable_artifact,
     _make_tokenizer_dir,

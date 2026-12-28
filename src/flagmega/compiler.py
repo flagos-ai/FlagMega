@@ -338,6 +338,12 @@ class Compiler:
     def _compile_specialized_buckets(self, module, declaration, specs, anchor, on_boundary):
         # Specialize before graph fusion. Static decode and interval prefill
         # choose different fusions, then share one readonly layout.
+        offload_options = self._offload_options()
+        if offload_options is not None:
+            from flagmega.passes.core.plan_offload import plan_offload
+
+            session = self.host.create_session(self.options, module=_profile_entry(module))
+            module = plan_offload(module, session.target, offload_options)
         stages = []
         for spec in specs:
             selected = {**declaration, "bucket": spec.id}

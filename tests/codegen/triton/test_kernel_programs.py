@@ -16,7 +16,7 @@ from flagmega.abi.package.package_plan import plain_package_value
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.runtime import load
-from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
 from tests.devices import is_nvidia_sm90
 
 

@@ -115,6 +115,7 @@ def describe(module, abi, config):
         "block_threads": 1,
         "warp_size": 1,
         "launch_admission": "native-k3/v1",
+        "launch_abi_version": 3,
         "runtime_binding": root,
         "signature_arguments": [*root["signature"], *dimensions.values()],
         "dynamic_argument_indices": [

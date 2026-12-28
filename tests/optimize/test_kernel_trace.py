@@ -152,7 +152,7 @@ class FakeGraphClock:
 
 @pytest.fixture(autouse=True)
 def _no_real_launch(monkeypatch: pytest.MonkeyPatch) -> None:
-    from flagmega.runtime.core.prepared import PreparedKernel
+    from flagmega.runtime.backends.triton.prepared import PreparedKernel
 
     monkeypatch.setattr(PreparedKernel, "launch", lambda self, *arguments, stream=None: None)
 
@@ -175,7 +175,7 @@ class FakeBackend:
                 backend.resets += 1
 
             def step(self) -> None:
-                from flagmega.runtime.core.prepared import PreparedKernel
+                from flagmega.runtime.backends.triton.prepared import PreparedKernel
 
                 backend.steps += 1
                 for name in backend.kernels:

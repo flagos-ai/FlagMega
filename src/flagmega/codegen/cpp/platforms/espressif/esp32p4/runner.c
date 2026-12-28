@@ -10,9 +10,18 @@
 #include <time.h>
 
 typedef void (*OperatorEvent)(void *, unsigned, int);
-int flagmega_launch(void **, void *);
+typedef int64_t flagmega_dim_t;
+typedef struct FlagmegaLaunchContext {
+    uint32_t struct_size;
+    uint32_t flags;
+    void *stream;
+    void *scratch;
+    void *platform_ctx;
+} FlagmegaLaunchContext;
+int flagmega_launch(void **, const flagmega_dim_t *, uint32_t, const FlagmegaLaunchContext *);
 int flagmega_launch_profiled(void **, OperatorEvent, void *);
 int flagmega_argument_count(void);
+int flagmega_dim_count(void);
 unsigned flagmega_operator_count(void);
 void flagmega_argument_layout(unsigned, unsigned *, unsigned *, char *);
 
@@ -154,7 +163,7 @@ int main(int argc, char **argv) {
     for (unsigned run = 0; run < runs; ++run) {
         for (unsigned i = 0; i < warmup; ++i) {
             set_inputs(buffers, count, inputs + i % cases * input_size);
-            if (flagmega_launch(arguments, NULL))
+            if (flagmega_launch(arguments, NULL, 0u, NULL))
                 goto cleanup;
         }
         uint64_t total_ns = 0, total_cycles = 0;
@@ -165,7 +174,7 @@ int main(int argc, char **argv) {
             const uint64_t start_ns = monotonic_ns();
             const uint64_t start_cycles = cycle();
             const int status = profile ? flagmega_launch_profiled(arguments, record_event, window + 1)
-                                       : flagmega_launch(arguments, NULL);
+                                       : flagmega_launch(arguments, NULL, 0u, NULL);
             total_cycles += cycle() - start_cycles;
             const uint64_t end_ns = monotonic_ns();
             total_ns += end_ns - start_ns;

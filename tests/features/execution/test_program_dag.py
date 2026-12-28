@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega.errors import RuntimeContractError
-from flagmega.runtime.core.prepared import ResourceContract
+from flagmega.runtime.backends.triton.prepared import ResourceContract
 from flagmega.runtime.programs.program_dag import ProgramDAG
 
 

@@ -21,6 +21,7 @@ facts = { required_codegen_backend = "triton" }
 [[implementations]]
 family = "sdpa"
 variant = "portable"
+parameters = { max_head_tile = 256, chunked_d_tile = 128, tile_kv = 32 }
 facts = { required_codegen_backend = "triton" }
 
 [[implementations]]
@@ -49,6 +50,12 @@ variant = "portable"
 facts = { required_codegen_backend = "triton" }
 
 [[implementations]]
+family = "dynamic_conv"
+variant = "portable"
+parameters = { tile_channels = 128 }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
 family = "gather_rows"
 variant = "portable"
 facts = { required_codegen_backend = "triton" }
@@ -61,6 +68,7 @@ facts = { required_codegen_backend = "triton" }
 [[implementations]]
 family = "conv2d"
 variant = "portable"
+parameters = { conv_bm = 32, conv_bn = 64, conv_bk = 32, conv_bk_fallback = 16 }
 contract = { fusion_kinds = ["conv_epilogue"] }
 facts = { required_codegen_backend = "triton" }
 
@@ -356,7 +364,7 @@ facts = { required_codegen_backend = "triton" }
 [[implementations]]
 family = "grouped_matmul"
 variant = "portable"
-parameters = { tile_n = 32 }
+parameters = { tile_n = 32, tile_k = 64 }
 facts = { required_codegen_backend = "triton" }
 
 [[implementations]]
@@ -879,6 +887,25 @@ variant = "sm120_dynamic"
 platform = "nvidia"
 architecture = "sm120"
 template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_mma.py.jinja"
+
+[[shared_templates]]
+family = "quantized_matmul"
+variant = "sm120_q8_mma"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "dynamic_conv"
+variant = "portable"
+template = "kernels/recurrent/depthwise_state_convolution/portable.py.jinja"
+
+[[shared_templates]]
+family = "dynamic_conv"
+variant = "sm120_fast"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/recurrent/gdn_convolution/platforms/nvidia/sm120/conv_l2.py.jinja"
 
 [[shared_templates]]
 family = "sparse_index_select"

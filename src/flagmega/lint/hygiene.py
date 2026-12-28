@@ -17,8 +17,6 @@ MODULE_HYGIENE = "arch/module-hygiene"
 _FACADE_LIMITS = {
     "ir/functional.py": 200,
     "pattern_match/functional.py": 200,
-    "runtime/core/module.py": 150,
-    "runtime/backends/cpp/module.py": 100,
     "passes/tir/bufferize/planner.py": 300,
     "passes/functions/propagate_distributed_boundary_layout.py": 150,
     "codegen/triton/programs/pipeline_source.py": 150,

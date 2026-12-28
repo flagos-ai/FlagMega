@@ -19,11 +19,12 @@ from types import SimpleNamespace
 
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.artifacts.program_sources import program_source_records
-from flagmega.artifacts.reader import VerifiedCppProgramBundle, VerifiedMultiBucketPackage
 from flagmega.artifacts.reader import _read_artifact as load_artifact
 from flagmega.contracts.runtime import load_runtime_host
 from flagmega.errors import ArtifactError
 from flagmega.runtime.core.registry import package_registry as package_registry
+from flagmega.runtime.core.registry import resolve_package_loader
+from flagmega.runtime.programs.extension import validate_extension_adapters
 
 _SOURCE_LINES_LOCK = threading.RLock()
 _SOURCE_LINES_MAP: dict[str, list[str]] = {}
@@ -175,42 +176,12 @@ def load(path: str | Path, *, device: str | None = None, shared_rdata=None, diag
     )
 
 
-def _load_cpp_bundle(artifact, manifest, module, package, packages, resolve_hal, *, device, trust_verified):
-    if "host_staging" not in manifest:
-        raise ArtifactError("C++ multi-program serve bundles currently require host-staged decode/prefill entries.")
-    from flagmega.runtime.programs.cpp_bundle_runtime import HostStagedCppBundleRuntime
-
-    shared_host = {"host_staging": manifest["host_staging"]}
-    children = tuple(
-        (
-            program.tokens,
-            _create_runtime(
-                artifact,
-                {**program.manifest, **shared_host},
-                program.module,
-                None,
-                packages,
-                resolve_hal,
-                trust_verified=trust_verified,
-            ),
-        )
-        for program in package.programs
-    )
-    leading_nbytes = int(manifest["shared_leading_rdata"]["nbytes"])
-    result = HostStagedCppBundleRuntime(
-        artifact, manifest, module, children, leading_nbytes=leading_nbytes,
-    )
-    if trust_verified:
-        result._trust_verified = True
-    return result.load(device) if device is not None else result
-
-
 def load_with_registry(path, packages, resolve_hal, *, device=None, shared_rdata=None,
                        diagnostic_resources=None, frozen_native=None, expert_bank_pins=None,
                        trust_verified: bool = False, worker_count=None):
     artifact = Path(path).resolve()
     if frozen_native is not None:
-        from flagmega.runtime.backends.triton.frozen_native import FrozenNativeSpecializations
+        from flagmega.runtime.backends.triton.precompiled.frozen_native import FrozenNativeSpecializations
         if type(frozen_native) is not FrozenNativeSpecializations:
             raise ArtifactError("frozen_native requires typed FrozenNativeSpecializations.")
     if diagnostic_resources is not None:
@@ -223,46 +194,14 @@ def load_with_registry(path, packages, resolve_hal, *, device=None, shared_rdata
         artifact, verify_rdata_payload=False, expert_bank_pins=expert_bank_pins,
         trust_verified=trust_verified,
     )
-    if isinstance(package, VerifiedCppProgramBundle):
-        if any(value is not None for value in (shared_rdata, diagnostic_resources, frozen_native)):
-            raise ArtifactError("C++ serve bundles own their shared pools and program contracts.")
-        return _load_cpp_bundle(
+    package_loader = resolve_package_loader(package)
+    if package_loader is not None:
+        return package_loader(
             artifact, manifest, module, package, packages, resolve_hal,
-            device=device, trust_verified=trust_verified,
+            create_runtime=_create_runtime, device=device, shared_rdata=shared_rdata,
+            diagnostic_resources=diagnostic_resources, frozen_native=frozen_native,
+            trust_verified=trust_verified,
         )
-    if isinstance(package, VerifiedMultiBucketPackage):
-        if any(value is not None for value in (shared_rdata, diagnostic_resources, frozen_native)):
-            raise ArtifactError("Multi-bucket artifacts own their shared pools and program contracts.")
-        from flagmega.runtime.programs.multi_bucket_runtime import (
-            HostStagedMultiBucketRuntime,
-            MultiBucketCallGraphRuntime,
-        )
-
-        shared = {"rdata": manifest["shared_readonly"]}
-        for key in ("host_staging", "expert_bank"):
-            if key in manifest:
-                shared[key] = manifest[key]
-        host_staged = "host_staging" in shared
-
-        from flagmega.runtime.backends.triton.precompiled_cubins import artifact_semantic_hash_of
-
-        root_hash = artifact_semantic_hash_of(manifest)
-        host_adapter_id = next((bucket.spec.id for bucket in package.buckets
-                                if bucket.spec.ranges.get("tokens") == (1, 1)), manifest["anchor_bucket_id"])
-        children = tuple(
-            (bucket.spec, _create_runtime(
-                artifact, {**bucket.manifest, **shared}, bucket.module, bucket.package, packages, resolve_hal,
-                multi_bucket=not (host_staged and bucket.spec.id == host_adapter_id),
-                trust_verified=trust_verified,
-                root_semantic_hash=root_hash,
-            ))
-            for bucket in package.buckets
-        )
-        runtime = HostStagedMultiBucketRuntime if host_staged else MultiBucketCallGraphRuntime
-        result = runtime(artifact, manifest, module, package.abi, children)
-        if trust_verified:
-            result._trust_verified = True
-        return result.load(device) if device is not None else result
     result = _create_runtime(
         artifact, manifest, module, package, packages, resolve_hal,
         diagnostic_resources=diagnostic_resources, frozen_native=frozen_native,
@@ -307,9 +246,7 @@ def _create_runtime(artifact, manifest, module, package, packages, resolve_hal, 
         # Bind source/config/evidence bytes before source import or device load.
         diagnostic_context = diagnostic_resources.bind(artifact, manifest)
     adapter = packages.resolve(f"multi_bucket.{kind}" if multi_bucket else kind, target)
-    if module is not None and module.metadata.get("expert_bank") is not None and (
-            not adapter.supports_specializations or manifest.get("expert_bank") is None):
-        raise ArtifactError("Expert bank requires a verified Triton artifact and its packed assets.")
+    validate_extension_adapters(module, manifest, adapter)
     if frozen_context is not None and not adapter.supports_specializations:
         raise ArtifactError("Frozen native selection requires the normal TIR call-graph adapter.")
     if diagnostic_context is not None and not adapter.supports_specializations:
@@ -327,7 +264,7 @@ def _create_runtime(artifact, manifest, module, package, packages, resolve_hal, 
     else:
         kernel = None
         if frozen_context is None and diagnostic_context is None:
-            from flagmega.runtime.backends.triton.precompiled_cubins import PrecompiledCubinBundle
+            from flagmega.runtime.backends.triton.precompiled import PrecompiledCubinBundle
 
             kernel = PrecompiledCubinBundle.try_build_direct_proxies(
                 artifact,

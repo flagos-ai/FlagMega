@@ -4,28 +4,35 @@
 
 from __future__ import annotations
 
-from flagmega.runtime.entries.tensor_abi import _torch
+from flagmega.runtime.core.tensor_abi import _torch
+from flagmega.runtime.hal import device_graph_cls, device_namespace
 
 
 def _replay_dense_segment(graphs, stream, begin, end, launch):
     key = (begin, end)
     if key not in graphs:
-        cuda = _torch().cuda
-        graph = cuda.CUDAGraph()
-        try:
-            # Scratch, argument bindings and grids are already prepared.
-            # Capture directly to avoid the graph context's device-wide sync.
-            with cuda.stream(stream):
-                graph.capture_begin(capture_error_mode="thread_local")
-                try:
-                    for index in range(begin, end):
-                        launch(index)
-                finally:
-                    graph.capture_end()
-        except RuntimeError:
+        torch = _torch()
+        device = getattr(stream, "device", None)
+        namespace = device_namespace(torch, device)
+        graph_cls = device_graph_cls(torch, device)
+        if namespace is None or graph_cls is None:
             graphs[key] = None
         else:
-            graphs[key] = graph
+            graph = graph_cls()
+            try:
+                # Scratch, argument bindings and grids are already prepared.
+                # Capture directly to avoid the graph context's device-wide sync.
+                with namespace.stream(stream):
+                    graph.capture_begin(capture_error_mode="thread_local")
+                    try:
+                        for index in range(begin, end):
+                            launch(index)
+                    finally:
+                        graph.capture_end()
+            except RuntimeError:
+                graphs[key] = None
+            else:
+                graphs[key] = graph
     graph = graphs[key]
     if graph is None:
         return False
@@ -50,7 +57,7 @@ class _DynamicWeightStagedProgram:
         if self._bindings is None:
             self.prepared.launch(*arguments, stage_weights, stream=stream, **options)
             return
-        from flagmega.runtime.programs.program_arguments import project_arguments
+        from flagmega.runtime.backends.triton.program_arguments import project_arguments
 
         roots = {**self._static_roots, **dict(zip(self._root_dynamic, arguments, strict=True))}
         self.prepared.launch(*project_arguments(self._bindings, roots), stage_weights, stream=stream, **options)

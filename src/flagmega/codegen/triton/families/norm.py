@@ -270,7 +270,7 @@ def l2_normalization_call(raw):
     base_tile = int(raw["parameters"]["elements_per_program"])
     domain = local_reduction_domain(
         source["abi"], axes, base_tile,
-        dynamic_rows=bool(raw.get("dynamic_active_prefix") or raw.get("corex_dynamic", False)),
+        dynamic_rows=bool(raw.get("dynamic_active_prefix", False)),
     )
     capacity = int(domain["capacity"])
     from flagmega.contracts.hardware_model import PolicyThresholds

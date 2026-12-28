@@ -19,25 +19,25 @@ from flagmega.errors import ArtifactError, IRVerificationError, RuntimeContractE
 from flagmega.ir import verify_buffer_plan
 from flagmega.ir.types.dim_expr import Dimension
 from flagmega.runtime.core.lifecycle import RuntimeModule
-from flagmega.runtime.entries.tensor_descriptor import TensorDescriptorCache
+from flagmega.runtime.core.tensor_descriptor import TensorDescriptorCache
 from flagmega.runtime.hal import builtin_device_hal
 from flagmega.runtime.hal.base import DeviceHal
-from flagmega.runtime.memory.readonly_residency import MADV_HUGEPAGE as MADV_HUGEPAGE
-from flagmega.runtime.memory.readonly_residency import MADV_WILLNEED as MADV_WILLNEED
-from flagmega.runtime.memory.readonly_residency import MAP_ANONYMOUS as MAP_ANONYMOUS
-from flagmega.runtime.memory.readonly_residency import MAP_FIXED as MAP_FIXED
-from flagmega.runtime.memory.readonly_residency import MAP_PRIVATE as MAP_PRIVATE
-from flagmega.runtime.memory.readonly_residency import PROT_READ as PROT_READ
-from flagmega.runtime.memory.readonly_residency import PROT_WRITE as PROT_WRITE
-from flagmega.runtime.memory.readonly_residency import _apply_rdata_memory_policy as _apply_rdata_memory_policy
-from flagmega.runtime.memory.readonly_residency import _rdata_memory_actions as _rdata_memory_actions
-from flagmega.runtime.memory.readonly_residency import _rdata_memory_policy_from_env as _rdata_memory_policy_from_env
+from flagmega.runtime.memory.readonly.residency import MADV_HUGEPAGE as MADV_HUGEPAGE
+from flagmega.runtime.memory.readonly.residency import MADV_WILLNEED as MADV_WILLNEED
+from flagmega.runtime.memory.readonly.residency import MAP_ANONYMOUS as MAP_ANONYMOUS
+from flagmega.runtime.memory.readonly.residency import MAP_FIXED as MAP_FIXED
+from flagmega.runtime.memory.readonly.residency import MAP_PRIVATE as MAP_PRIVATE
+from flagmega.runtime.memory.readonly.residency import PROT_READ as PROT_READ
+from flagmega.runtime.memory.readonly.residency import PROT_WRITE as PROT_WRITE
+from flagmega.runtime.memory.readonly.residency import _apply_rdata_memory_policy as _apply_rdata_memory_policy
+from flagmega.runtime.memory.readonly.residency import _rdata_memory_actions as _rdata_memory_actions
+from flagmega.runtime.memory.readonly.residency import _rdata_memory_policy_from_env as _rdata_memory_policy_from_env
 from flagmega.runtime.programs.execution.call_graph_capture import _CapturedCallGraph as _CapturedCallGraph
-from flagmega.runtime.programs.execution.call_graph_capture import _ExpertBankCapture as _ExpertBankCapture
 from flagmega.runtime.programs.execution.call_graph_capture_impl import CallGraphCapture
 from flagmega.runtime.programs.execution.call_graph_dispatch import CallGraphDispatch
 from flagmega.runtime.programs.execution.call_graph_pools import CallGraphPools
 from flagmega.runtime.programs.execution.call_graph_resources import CallGraphResources
+from flagmega.runtime.programs.extension import build_call_graph_extension
 from flagmega.runtime.programs.function_offsets import (
     validate_function_offset_tables,
 )
@@ -77,31 +77,7 @@ class BaseCallGraphRuntime(CallGraphPools, CallGraphCapture, CallGraphDispatch, 
             if getattr(ir_module, "is_serve_artifact", False)
             else verify_buffer_plan(ir_module)
         )
-        self._expert_bank = self.buffer_plan.expert_bank if ir_module.metadata.get("expert_bank") is not None else None
-        if self._expert_bank is not None:
-            from flagmega.abi.package.package_plan import plain_package_value
-            from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
-            from flagmega.abi.programs.contracts import KERNEL_PROGRAM_STRUCTURED_SCHEMA
-
-            bank_schemas = {"flagmega.kernel-programs/v4-functions", "flagmega.kernel-programs/v7-mesh-dag"}
-            if self._expert_bank.nvfp4 is not None:
-                bank_schemas = {KERNEL_PROGRAM_STRUCTURED_SCHEMA}
-            binding_mismatch = (
-                False
-                if self._trust_verified or getattr(ir_module, "is_serve_artifact", False)
-                else plain_package_value(describe_function_runtime_binding(ir_module)) != plain_package_value(binding)
-            )
-            if (binding_mismatch
-                    or self.codegen.get("kernel_program_schema") not in bank_schemas
-                    or self.codegen.get("distributed_device_dptr")
-                    or self.codegen.get("device_window_storage") is not None):
-                raise ArtifactError("Expert bank requires its verified single-device function program ABI.")
-            self._bank_lock = RLock()
-            self._bank_mapping = None
-            self._bank_stream = None
-            self._bank_capture = None
-            self._bank_external_writes = frozenset()
-            self._bank_launch_specs = None
+        self._execution_extension = build_call_graph_extension(self)
         persistent_request = ir_module.metadata.get("persistent_window_resources")
         persistent_plan = self.codegen.get("persistent_window_resources")
         if persistent_request is not None or persistent_plan is not None:
@@ -121,14 +97,6 @@ class BaseCallGraphRuntime(CallGraphPools, CallGraphCapture, CallGraphDispatch, 
         # tuple once its entries have been admitted.
         self._prepared: tuple | None = None
         self._program_dag = None
-        self._bank_gather_stream = None
-        self._bank_gather_schedule = ()
-        self._bank_gather_events = None
-        self._bank_gather_input_ready = None
-        self._bank_gather_input_publishers = frozenset()
-        self._bank_shared_stream = None
-        self._bank_shared_events = None
-        self._bank_shared_schedule = ()
         self._step_graphs = OrderedDict()
         self._seen_step_graph_keys = OrderedDict()
         self._step_graph_stream = None
@@ -248,14 +216,18 @@ class BaseCallGraphRuntime(CallGraphPools, CallGraphCapture, CallGraphDispatch, 
         return tuple(self.runtime_binding["arguments"])
 
 
+    def _active_extension(self):
+        return getattr(self, "_execution_extension", None)
+
     def load(self, device: str = "cuda:0", *, shared_rdata=None, workspace=None) -> BaseCallGraphRuntime:
         """Load weights and scratch, optionally binding caller-owned invocation scratch.
 
         The caller must order all users of shared scratch on the same stream
         and keep inputs and outputs disjoint from that scratch.
         """
-        if getattr(self, "_expert_bank", None) is not None and workspace is not None:
-            raise RuntimeContractError("Expert bank execution requires a private workspace.")
+        extension = self._active_extension()
+        if extension is not None:
+            extension.validate_load_options(self, workspace=workspace)
         return self._load(device, shared_rdata=shared_rdata, workspace=workspace)
 
     def load_with_shared_rdata(self, device, shared_rdata):
@@ -272,11 +244,10 @@ class BaseCallGraphRuntime(CallGraphPools, CallGraphCapture, CallGraphDispatch, 
 
 
     def close(self, *, synchronize=True):
-        if getattr(self, "_expert_bank", None) is None:
+        extension = self._active_extension()
+        if extension is None:
             return super().close(synchronize=synchronize)
-        with self._bank_lock:
-            # Mapped reads and captured pointers always retire before release.
-            return super().close(synchronize=False)
+        return extension.close(self, super().close, synchronize=synchronize)
 
 
     def _prepare_backend(self, external_arguments) -> None:

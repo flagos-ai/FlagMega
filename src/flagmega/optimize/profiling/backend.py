@@ -21,7 +21,7 @@ from typing import Any
 from flagmega.optimize.errors import StateError
 from flagmega.optimize.profiling.runner import _ArtifactRunner
 from flagmega.optimize.profiling.schema import TRACE_FILENAME
-from flagmega.runtime.core.device_backend import device_namespace, torch_stream
+from flagmega.runtime.hal import device_namespace, torch_stream
 
 
 def _rows_underattributed(
@@ -247,7 +247,7 @@ class _EventProfiler:
         self._original: Any = None
 
     def __enter__(self) -> _EventProfiler:
-        from flagmega.runtime.core.prepared import PreparedKernel
+        from flagmega.runtime.backends.triton.prepared import PreparedKernel
 
         self._original = PreparedKernel.launch
         profiler = self
@@ -267,7 +267,7 @@ class _EventProfiler:
         return self
 
     def __exit__(self, *exc: Any) -> bool:
-        from flagmega.runtime.core.prepared import PreparedKernel
+        from flagmega.runtime.backends.triton.prepared import PreparedKernel
 
         if self._original is not None:
             PreparedKernel.launch = self._original

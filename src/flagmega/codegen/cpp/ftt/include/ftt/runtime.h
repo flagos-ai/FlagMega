@@ -2,72 +2,87 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #pragma once
+#include <stdint.h>
 #include "compiler_defs.h"
-#if defined(FTT_ARCH_SPACEMIT_K3)
-#include "arch/spacemit/arch_types.h"
-#elif !defined(FTT_ARCH_ESPRESSIF_ESP32P4) && !defined(FTT_ARCH_HEXAGON)
+#if !defined(FTT_ARCH_SPACEMIT_K3) && !defined(FTT_ARCH_ESPRESSIF_ESP32P4) && !defined(FTT_ARCH_HEXAGON)
 // The multi-program ABI (NVIDIA program packages) is laid out for 64-bit
-// pointers; ESP32-P4 and Hexagon use the single-entry ABI below.
+// pointers; ESP32-P4, Hexagon, and SpacemiT K3 use the unified single-entry ABI below.
 #include "program_abi.h"
 #endif
 #if !defined(FTT_DEVICE_PASS) && defined(FTT_ARCH_CPU)
 #include "arch/cpu/primitive_ops.h"
 #endif
 
-// FlagMega runtime ABI for generated C++ packages.
+// FlagMega unified runtime ABI v3 for generated C++ packages.
 //
-// A generated package is built into one shared library and called from the
-// Python runtime through `ctypes`, so the boundary has to be plain C: no
-// name mangling, no C++ objects crossing it, no exceptions escaping.  Three
-// symbols make up the contract, and `codegen/cpp/package.py` writes the
-// host side of them from the artifact's own runtime binding:
+// Every target (GPU, CPU, Hexagon DSP, SpacemiT K3, bare-metal MCU) and both
+// static and dynamic shapes share one architecture-agnostic C entry point:
 //
-//   flagmega_launch(void **arguments, void *stream)
-//       Launch the entry in the artifact's declared grid.  `arguments` is a
-//       flat array of device pointers in exactly the order the artifact's
-//       `runtime_binding["signature"]` lists -- external buffers first, then
-//       memory pools.  The Python side passes `tensor.data_ptr()` values, so
-//       every entry is already a device address; the generated host function
-//       casts each to its element type.  `stream` is a `cudaStream_t` the
-//       caller owns (the current torch stream, in practice).
+//   flagmega_launch(void **arguments, const flagmega_dim_t *dims,
+//                   uint32_t dim_count, const FlagmegaLaunchContext *ctx)
+//       `arguments` holds external buffer and memory-pool pointers in runtime
+//       binding order (length = flagmega_argument_count()).
+//       `dims` holds runtime dimension extents in sorted symbol order
+//       (length = flagmega_dim_count(); NULL allowed when dim_count == 0).
+//       `ctx` carries optional stream, barrier scratch, or platform context
+//       (NULL allowed on synchronous targets that need none of them).
 //
-//   flagmega_argument_count()
-//       The expected length of that array, so a signature mismatch between a
-//       rebuilt library and a stale manifest is caught before a launch reads
-//       past the end of the array.
+//   flagmega_argument_count()  -- expected length of `arguments`
+//   flagmega_dim_count()       -- expected length of `dims` (0 for static)
+//   flagmega_abi_version()     -- FLAGMEGA_CPP_ABI_VERSION (3)
 //
-//   flagmega_abi_version()
-//       Bumped whenever the three signatures above change shape.
-//
-// The launch function returns the backend's own error code (0 on success),
-// not a FlagMega-specific one: the Python side reports it through the same
-// path as any other driver error.
+// Return codes:
+//   0   -- success
+//   -1  -- ABI contract error (null pointer, struct_size/flags/dim_count mismatch)
+//   -2  -- runtime dimension outside its compiled [min, max] bounds
+//   > 0 -- backend driver error code
 
-#if defined(FTT_ARCH_NVIDIA) || defined(FTT_ARCH_AMD)
-#define FLAGMEGA_CPP_ABI_VERSION 2
-#else
-#define FLAGMEGA_CPP_ABI_VERSION 1
-#endif
+#define FLAGMEGA_CPP_ABI_VERSION 3
+
+typedef int64_t flagmega_dim_t;
+
+typedef struct FlagmegaLaunchContext {
+    uint32_t struct_size;
+    uint32_t flags;
+    void *stream;
+    void *scratch;
+    void *platform_ctx;
+} FlagmegaLaunchContext;
 
 extern "C" {
 
-// Defined by every generated package.
-#if defined(FTT_ARCH_SPACEMIT_K3)
-int flagmega_k3_launch(void **arguments, ftt::k3::LaunchContext *context, int dim_tokens);
-#elif defined(FTT_ARCH_NVIDIA) || defined(FTT_ARCH_AMD)
-// ABI v2 adds runtime-owned scratch, independently of the buffer argument
-// signature. Each runtime owns its counters across capture and graph replay.
-int flagmega_launch(void **arguments, void *stream, void *scratch);
-#else
-int flagmega_launch(void **arguments, void *stream);
-#endif
+int flagmega_launch(void **arguments,
+                    const flagmega_dim_t *dims,
+                    uint32_t dim_count,
+                    const FlagmegaLaunchContext *ctx);
 int flagmega_argument_count();
+int flagmega_dim_count();
 int flagmega_abi_version();
 
 } // extern "C"
 
 namespace ftt {
 namespace runtime {
+
+static_assert(sizeof(dim_t) == sizeof(flagmega_dim_t), "ftt::dim_t must be 64-bit signed");
+
+inline int validate_launch(void **arguments, int expected_args,
+                           const flagmega_dim_t *dims, uint32_t dim_count, uint32_t expected_dims,
+                           const FlagmegaLaunchContext *ctx) {
+    if (expected_args > 0 && arguments == nullptr) return -1;
+    if (dim_count != expected_dims) return -1;
+    if (expected_dims > 0 && dims == nullptr) return -1;
+    if (ctx != nullptr && (ctx->struct_size != sizeof(*ctx) || ctx->flags != 0u)) return -1;
+    return 0;
+}
+
+inline int bind_dim(const flagmega_dim_t *dims, uint32_t index,
+                    flagmega_dim_t low, flagmega_dim_t high, dim_t &out) {
+    const flagmega_dim_t value = dims[index];
+    if (value < low || value > high) return -2;
+    out = static_cast<dim_t>(value);
+    return 0;
+}
 
 // Grid/block geometry for one generated entry.  The values come from the
 // artifact's launch contract, so they are compile-time constants in the

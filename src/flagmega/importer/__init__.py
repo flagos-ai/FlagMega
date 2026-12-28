@@ -21,6 +21,7 @@ from flagmega.importer.core.source import (
 )
 from flagmega.importer.ggml_decoder import GgmlDecoderConfig, GgmlDecoderImporter
 from flagmega.importer.gguf_in_place import InPlaceGGUFCheckpoint
+from flagmega.importer.models.dflash2 import DFlash2Config, DFlash2Importer
 from flagmega.importer.models.qwen3.importer import (
     Qwen3LayerConfig,
     Qwen3LayerImporter,
@@ -53,6 +54,8 @@ __all__ = [
     "Qwen35LayerConfig",
     "Qwen35MTPImporter",
     "import_qwen35_mtp",
+    "DFlash2Config",
+    "DFlash2Importer",
     "DFlashImporter",
     "import_dflash",
     "Qwen35MoeConfig",

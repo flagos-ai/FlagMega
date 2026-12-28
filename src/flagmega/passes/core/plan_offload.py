@@ -52,9 +52,9 @@ class _ExpertGroup:
 
 def _storage_bytes(value_type) -> int:
     if isinstance(value_type, QuantizedTensorType):
-        dims = [axis.fixed_value for axis in value_type.shape]
-        if any(d is None for d in dims):
+        if not all(axis.is_fixed for axis in value_type.shape):
             return 0
+        dims = [axis.fixed_value for axis in value_type.shape]
         total = prod(dims)
         enc = value_type.encoding
         if enc.name == "nvfp4":
@@ -64,26 +64,31 @@ def _storage_bytes(value_type) -> int:
         blocks = (total + enc.block_elements - 1) // enc.block_elements
         return blocks * enc.block_bytes
     if isinstance(value_type, TensorType):
-        dims = [axis.fixed_value for axis in value_type.shape]
-        if any(d is None for d in dims):
+        if not all(axis.is_fixed for axis in value_type.shape):
             return 0
+        dims = [axis.fixed_value for axis in value_type.shape]
         return prod(dims) * value_type.dtype.itemsize
     return 0
 
 
 def _dense_storage_bytes(module: IRModule, expert_subgraph_ids: set[str]) -> int:
+    weight_ids = {
+        node.id for node in module.nodes
+        if node.op in ("builtin.weight", "builtin.const_asset") and node.id not in expert_subgraph_ids
+    }
     repacked_sources: set[str] = set()
     total = 0
     for node in module.nodes:
-        if node.op == "tensors.repack" and node.id not in expert_subgraph_ids:
+        if node.op == "tensors.repack" and node.id not in expert_subgraph_ids and any(
+            inp in weight_ids for inp in node.inputs
+        ):
             repacked_sources.update(node.inputs)
             if isinstance(node.type, TupleType):
                 total += sum(_storage_bytes(field) for field in node.type.fields)
             else:
                 total += _storage_bytes(node.type)
     for node in module.nodes:
-        if (node.op in ("builtin.weight", "builtin.const_asset")
-                and node.id not in expert_subgraph_ids and node.id not in repacked_sources):
+        if node.id in weight_ids and node.id not in repacked_sources:
             total += _storage_bytes(node.type)
     return total
 
@@ -268,15 +273,9 @@ def _build_bank_layouts(groups: list[_ExpertGroup], options: OffloadOptions, tot
     else:
         resident_count = total_resident // num_layers
     tiered = TieredWeightBankLayout(
-        bank_id="experts",
-        num_layers=num_layers,
-        num_experts=first.num_experts,
-        top_k=first.top_k,
-        component_shapes=first.component_shapes,
-        logical_dtype=first.logical_dtype,
-        encoding=first.encoding,
-        resident_count=resident_count,
-        resident_ids=resident_ids,
+        bank_id="experts", num_layers=num_layers, num_experts=first.num_experts, top_k=first.top_k,
+        component_shapes=first.component_shapes, logical_dtype=first.logical_dtype,
+        encoding=first.encoding, resident_count=resident_count, resident_ids=resident_ids,
     )
     expert_bank_obj: ExpertBank | None = None
     if (first.encoding == "nvfp4" and len(first.component_shapes) == 3
@@ -284,13 +283,9 @@ def _build_bank_layouts(groups: list[_ExpertGroup], options: OffloadOptions, tot
             and first.component_shapes[2] == (first.component_shapes[0][1], first.component_shapes[0][0])):
         inter, hidden = first.component_shapes[0]
         expert_bank_obj = nvfp4_bank(NVFP4ExpertLayout(
-            num_layers=num_layers,
-            num_experts=first.num_experts,
-            top_k=first.top_k,
-            hidden_dim=hidden,
-            intermediate_dim=inter,
-            resident_count=resident_count,
-            resident_ids=resident_ids,
+            num_layers=num_layers, num_experts=first.num_experts, top_k=first.top_k,
+            hidden_dim=hidden, intermediate_dim=inter,
+            resident_count=resident_count, resident_ids=resident_ids,
         ))
     return tiered, expert_bank_obj
 
@@ -381,18 +376,13 @@ def _emit_group_bank_ops(g: _ExpertGroup, node_map: dict[str, Node], root_ids: d
             wait_type = orig_wtype
             enc_attr = None
         emitted.append(Node(
-            id=wait_id,
-            op="mem.bank_wait",
+            id=wait_id, op="mem.bank_wait",
             inputs=(stage_id, slots_id, root_ids["resident_base"], root_ids["cold_mapped_base"]),
-            type=wait_type,
-            effect=effect("read", "bank_stage"),
+            type=wait_type, effect=effect("read", "bank_stage"),
             attrs={
                 "logical_shape": (g.num_experts, *g.component_shapes[comp_idx]),
-                "logical_dtype": g.logical_dtype,
-                "encoding": enc_attr,
-                "component": comp_idx,
-                "layer_id": g.layer_id,
-                "bank_id": "experts",
+                "logical_dtype": g.logical_dtype, "encoding": enc_attr,
+                "component": comp_idx, "layer_id": g.layer_id, "bank_id": "experts",
             },
         ))
         staged_weight_for[gmm_node.id] = wait_id
@@ -403,7 +393,16 @@ def plan_offload(module: IRModule, target, options: OffloadOptions | None) -> IR
     """Lower oversized MoE expert weight banks into TieredWeightBank + mem.bank_* IR ops."""
     if options is None or options.policy in (None, "none"):
         return module
-    if "expert_bank" in module.metadata or "tiered_banks" in module.metadata:
+    if "tiered_banks" in module.metadata:
+        mode = _stage_mode_for_module(module, module.function_map[module.entry])
+        nodes = tuple(
+            replace(n, attrs={**n.attrs, "mode": mode})
+            if n.op == "mem.bank_stage_async" and n.attrs.get("mode") != mode
+            else n
+            for n in module.nodes
+        )
+        return module if nodes == module.nodes else verify_module(replace(module, nodes=nodes))
+    if "expert_bank" in module.metadata:
         return module
 
     entry = module.function_map[module.entry]

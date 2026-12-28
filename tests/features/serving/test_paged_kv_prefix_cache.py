@@ -4,7 +4,7 @@
 import pytest
 
 from flagmega.serving import ContinuousBatchScheduler, PagedKVBlockManager, RecurrentStateSlotManager
-from flagmega.serving.scheduler import SequenceRequest
+from flagmega.serving.engine.scheduler import SequenceRequest
 
 
 def test_page_pool_and_prefix_cache():

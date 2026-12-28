@@ -13,7 +13,7 @@ from flagmega.codegen.triton.tir_package import describe_tir_package
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError
 from flagmega.options import CompileOptions
-from flagmega.runtime.programs.kernel_programs import verified_kernel_programs
+from flagmega.runtime.backends.triton.kernel_programs import verified_kernel_programs
 from tests.codegen.triton.test_kernel_programs import import_source
 
 

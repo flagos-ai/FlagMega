@@ -3,7 +3,7 @@
 
 import torch
 
-from flagmega.runtime.memory import host_staging
+from flagmega.runtime.memory.host_tables import ngram_hash as host_staging
 
 
 def test_batched_ngram_rows_match_decode_across_chunks():
