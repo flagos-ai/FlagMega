@@ -146,7 +146,13 @@ from flagmega.codegen.triton.families.fused_blocks import (
     swiglu_call,
 )
 from flagmega.codegen.triton.families.layout import gather_rows_call
-from flagmega.codegen.triton.families.moe import grouped_matmul_call, moe_combine_call, moe_route_call
+from flagmega.codegen.triton.families.moe import (
+    bank_resolve_call,
+    bank_stage_async_call,
+    grouped_matmul_call,
+    moe_combine_call,
+    moe_route_call,
+)
 from flagmega.codegen.triton.families.norm import _layer_norm_call, _rms_norm_call, l2_normalization_call
 from flagmega.codegen.triton.families.quantized_matmul import quantized_matmul_call
 from flagmega.codegen.triton.families.reduce import reduce_sum_call, softmax_call, top_k_call
@@ -168,6 +174,8 @@ _FAMILY_ENCODERS.update({
     "gather": gather_call,
     "embedding": _embedding_call,
     "moe_route": moe_route_call,
+    "bank_resolve": bank_resolve_call,
+    "bank_stage_async": bank_stage_async_call,
     "grouped_matmul": grouped_matmul_call,
     "quantized_matmul": quantized_matmul_call,
     "quantize_nvfp4": quantize_nvfp4_call,

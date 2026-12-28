@@ -86,7 +86,9 @@ class FunctionPlanning:
                 from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
 
                 dispatch = kernel_dispatch_for_call(self.module, node)
-                if dispatch is not None and dispatch.semantic_op == "nn.routed_experts_gather":
+                if dispatch is not None and dispatch.semantic_op in {
+                    "nn.routed_experts_gather", "mem.bank_stage_async",
+                }:
                     self.bindings[node.id] = (self._bind_expert_bank_root(function, node.id, node.type, "stage_base"),)
                     kernel_record = self._plan_kernel_workspaces(
                         function, node, index, function_end, call_end=use_ends.get(node.id, index)

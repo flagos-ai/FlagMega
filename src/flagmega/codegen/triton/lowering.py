@@ -128,7 +128,7 @@ class TritonTirLoweringPolicy:
             require_fusion(node, tuple(module.node_map[value] for value in node.inputs))
             inputs = tuple(resolve(input_id) for input_id in node.inputs)
             if _lower_structural_node(node, nodes, inputs, module, distribution_adapters):
-                if node.op == "tensors.quantize":
+                if node.op in {"tensors.quantize", "mem.bank_wait"}:
                     physical_operand_types[node.id] = nodes[-1].type
                 elif node.op == "builtin.get_item" and inputs[0] in physical_operand_types:
                     item_type = physical_operand_types[inputs[0]].fields[int(node.attrs["index"])]

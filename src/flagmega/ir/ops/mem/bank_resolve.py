@@ -20,6 +20,7 @@ class BankResolve(OpDefinition):
     standalone_task_domain = True
     bank_offsets = input_parameter(dense_tensor | is_ref(), memory_effect=MemoryEffect.READ)
     indices = input_parameter(dense_tensor, memory_effect=MemoryEffect.READ)
+    layer_desc = input_parameter(dense_tensor | is_ref(), memory_effect=MemoryEffect.READ)
     layer_id = attribute_parameter()
     bank_id = attribute_parameter(default="experts")
     num_experts = attribute_parameter()
@@ -57,5 +58,5 @@ class BankResolve(OpDefinition):
             raise IRSchemaError("mem.bank_resolve indices must be an integer tensor [tokens, routes].")
         return TupleType((
             tensor_type(DType.INT64, indices.shape),
-            tensor_type(DType.INT32, indices.shape),
+            tensor_type(DType.INT64, indices.shape),
         ))

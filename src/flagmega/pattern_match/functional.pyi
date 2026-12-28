@@ -317,6 +317,7 @@ class _mem:
     def is_bank_resolve(
         bank_offsets: PatternInput = ...,
         indices: PatternInput = ...,
+        layer_desc: PatternInput = ...,
         *,
         layer_id: Any = ...,
         bank_id: Any = ...,
@@ -331,10 +332,10 @@ class _mem:
     def is_bank_stage_async(
         cold_bank: PatternInput = ...,
         miss_plan: PatternInput = ...,
-        stage_buffer: PatternInput = ...,
         *,
         layer_id: Any = ...,
         bank_id: Any = ...,
+        stage_bytes: Any = ...,
         mode: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
@@ -342,10 +343,10 @@ class _mem:
     ) -> CallPattern: ...
     @staticmethod
     def is_bank_wait(
-        token: PatternInput = ...,
+        stage_buffer: PatternInput = ...,
         resolved_slots: PatternInput = ...,
         resident_bank: PatternInput = ...,
-        stage_buffer: PatternInput = ...,
+        cold_bank: PatternInput = ...,
         *,
         logical_shape: Any = ...,
         logical_dtype: Any = ...,

@@ -19,6 +19,23 @@ def _lower_structural_node(node, nodes, inputs, module, distribution_adapters):
         types = tuple(module.node_map[value].type for value in node.inputs)
         nodes.append(replace(node, op="builtin.tuple", inputs=inputs, type=TupleType(types), attrs={}))
         return True
+    if node.op == "mem.bank_wait":
+        from flagmega.ir import TupleType
+        from flagmega.ir.core.node import PURE
+
+        # Bank views bind existing (token, resolved_slots, resident_base, stage_base)
+        # buffers without allocating a materialized [E, N, K] weight tensor.
+        types = tuple(module.node_map[value].type for value in node.inputs)
+        nodes.append(replace(
+            node,
+            op="builtin.tuple",
+            inputs=inputs,
+            type=TupleType(types),
+            effect=PURE,
+            attrs={},
+            metadata={**dict(node.metadata), "lowered_from": "mem.bank_wait"},
+        ))
+        return True
     if node.op in {"nn.gdn_state_slice", "tir.ref_slice"}:
         from flagmega.ir.schemas.states.gdn import is_ragged_gdn_type
 

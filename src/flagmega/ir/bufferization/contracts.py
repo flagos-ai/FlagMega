@@ -172,6 +172,10 @@ def _nvfp4_epochs(module, plan):
     """Prove the shared slot's gather, projection and reuse ordering in the entry."""
     from flagmega.ir.schemas.program_execution import ProgramExecution, ProgramInvocation
 
+    if "tiered_banks" in module.metadata and module.metadata.get("kernel_program_execution") is None:
+        # Explicit mem.bank_resolve / mem.bank_stage_async / mem.bank_wait SSA
+        # tokens and bank_stage effects enforce staging order directly in the DAG.
+        return ()
     execution = module.metadata.get("kernel_program_execution")
     if execution is None:
         raise IRVerificationError("ModelOpt expert bank requires structured execution.")

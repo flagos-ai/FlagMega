@@ -21,9 +21,9 @@ class BankStageAsync(OpDefinition):
     standalone_task_domain = True
     cold_bank = input_parameter(dense_tensor | is_ref(), memory_effect=MemoryEffect.READ)
     miss_plan = input_parameter(dense_tensor, memory_effect=MemoryEffect.READ)
-    stage_buffer = input_parameter(dense_tensor, memory_effect=MemoryEffect.WRITE)
     layer_id = attribute_parameter()
     bank_id = attribute_parameter(default="experts")
+    stage_bytes = attribute_parameter()
     mode = attribute_parameter(default="auto")
 
     @classmethod
@@ -33,6 +33,8 @@ class BankStageAsync(OpDefinition):
             raise IRSchemaError("mem.bank_stage_async layer_id must be a non-negative integer.")
         if not isinstance(attrs["bank_id"], str) or not attrs["bank_id"].strip():
             raise IRSchemaError("mem.bank_stage_async bank_id must be a non-empty string.")
+        if type(attrs["stage_bytes"]) is not int or attrs["stage_bytes"] <= 0:
+            raise IRSchemaError("mem.bank_stage_async stage_bytes must be a positive integer.")
         if attrs["mode"] not in _STAGE_MODES:
             raise IRSchemaError(f"mem.bank_stage_async mode must be one of {sorted(_STAGE_MODES)}.")
         return attrs
@@ -44,9 +46,6 @@ class BankStageAsync(OpDefinition):
     @classmethod
     def infer_type(cls, inputs, attrs):
         miss_plan = tensor_of(cls.miss_plan.type_of(inputs))
-        stage_buffer = tensor_of(cls.stage_buffer.type_of(inputs))
         if miss_plan.rank != 2 or miss_plan.dtype not in (DType.INT32, DType.INT64):
             raise IRSchemaError("mem.bank_stage_async miss_plan must be an integer tensor [tokens, routes].")
-        if stage_buffer.rank != 1 or stage_buffer.dtype != DType.UINT8:
-            raise IRSchemaError("mem.bank_stage_async stage_buffer must be a 1-D uint8 byte buffer.")
-        return tensor_type(DType.INT64, (1,))
+        return tensor_type(DType.UINT8, (attrs["stage_bytes"],))

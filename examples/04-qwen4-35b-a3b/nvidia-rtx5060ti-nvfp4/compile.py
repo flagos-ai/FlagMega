@@ -177,9 +177,15 @@ def main() -> int:
         env["FLAGMEGA_QWEN4_DYNAMIC_EXPERT_SLOTS"] = str(slots)
     placement = ["--placement", args.placement] if args.placement is not None else []
     dump_stages = ["--dump-stages", args.dump_stages] if args.dump_stages is not None else []
+    offload_flags = ["--offload", "auto", "--weight-budget-mib", str(args.weight_budget_mib or 13100)]
+    if expert_profile is not None:
+        offload_flags += ["--expert-profile", str(expert_profile)]
+    if args.dynamic_expert_slots is not None:
+        offload_flags += ["--dynamic-expert-slots", str(args.dynamic_expert_slots)]
     compile_model = [sys.executable, "-m", "flagmega", "compile", "--model", str(args.checkpoint.resolve()),
                      "--full-model", "--target", "nvidia-sm120", "--topology",
-                     "nvidia-rtx5060ti", *placement, *dump_stages, "--codegen-backend", "triton", "--json"]
+                     "nvidia-rtx5060ti", *placement, *offload_flags, *dump_stages,
+                     "--codegen-backend", "triton", "--json"]
     if args.bufferize_opt_level is not None:
         compile_model += ["--bufferize-opt-level", args.bufferize_opt_level]
     if args.checkpoint_integrity_report is not None:

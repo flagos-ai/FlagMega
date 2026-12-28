@@ -182,6 +182,7 @@ class _mem:
     def bank_resolve(
         bank_offsets: Node,
         indices: Node,
+        layer_desc: Node,
         *,
         layer_id: Any,
         bank_id: Any = ...,
@@ -195,20 +196,20 @@ class _mem:
     def bank_stage_async(
         cold_bank: Node,
         miss_plan: Node,
-        stage_buffer: Node,
         *,
         layer_id: Any,
         bank_id: Any = ...,
+        stage_bytes: Any,
         mode: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
     def bank_wait(
-        token: Node,
+        stage_buffer: Node,
         resolved_slots: Node,
         resident_bank: Node,
-        stage_buffer: Node,
+        cold_bank: Node,
         *,
         logical_shape: Any,
         logical_dtype: Any,

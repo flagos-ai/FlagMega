@@ -99,21 +99,23 @@ def test_mem_bank_ops_build_and_verify():
     class _MemOps(Module):
         def forward(self):
             offsets = self.input("expert_offsets", tensor_type("int64", (1, 8, 2)), id="expert_offsets")
+            layer_desc = self.input("layer_desc", tensor_type("int64", (1, 18)), id="layer_desc")
             cold = self.input("cold_mapped_base", tensor_type("uint8", (4096,)), id="cold_mapped_base")
             resident = self.input("resident_base", tensor_type("uint8", (4096,)), id="resident_base")
-            stage = self.input("stage_base", tensor_type("uint8", (4096,)), id="stage_base")
             ids = self.input("ids", tensor_type("int32", (4, 2)), id="ids")
             x = self.input("x", tensor_type("bfloat16", (4, 64)), id="x")
 
-            resolved = F.mem.bank_resolve(offsets, ids, layer_id=0, num_experts=8, top_k=2, cache_enabled=True)
+            resolved = F.mem.bank_resolve(
+                offsets, ids, layer_desc, layer_id=0, num_experts=8, top_k=2, cache_enabled=True,
+            )
             slots, miss = F.tensors.get_items(resolved, 0, 1)
-            tok = F.mem.bank_stage_async(cold, miss, stage, layer_id=0, mode="async_copy_stream")
+            stage = F.mem.bank_stage_async(cold, miss, layer_id=0, stage_bytes=8192, mode="async_copy_stream")
             w = F.mem.bank_wait(
-                tok, slots, resident, stage,
+                stage, slots, resident, cold,
                 logical_shape=(8, 32, 64), logical_dtype="bfloat16", encoding="nvfp4", component=0, layer_id=0,
             )
             y = F.nn.grouped_matmul(x, w, ids)
-            self.function("main", (offsets, cold, resident, stage, ids, x), (y,))
+            self.function("main", (offsets, layer_desc, cold, resident, ids, x), (y,))
 
     module = verify_module(_MemOps(dialect="high_level", stage="imported", entry="main").build())
     resolve_node = next(n for n in module.nodes if n.op == "mem.bank_resolve")
@@ -182,3 +184,27 @@ def test_compile_options_validates_offload_fields():
         CompileOptions(weight_budget_mib=0)
     with pytest.raises(ValueError):
         CompileOptions(dynamic_expert_slots=300)
+
+
+@pytest.mark.parametrize("quantized", [False, True])
+def test_end_to_end_offloaded_moe_compile_and_triton_codegen(quantized, tmp_path):
+    import ast
+
+    from flagmega.codegen.triton import renderer as tr
+    from flagmega.compiler import Compiler
+
+    mod = _build_moe_module(quantized=quantized)
+    opts = CompileOptions(target="nvidia-sm120", codegen_backend="triton", offload_policy="host", weight_budget_mib=1)
+    comp = Compiler(opts)
+    result = comp.compile(mod)
+    assert result.module.stage == "bufferized_tir"
+    assert "tiered_banks" in result.module.metadata
+    assert ("expert_bank" in result.module.metadata) is quantized
+
+    out = tmp_path / ("nvfp4" if quantized else "bf16")
+    tr.render_triton_package(result.module, out)
+    src = (out / "generated_kernels.py").read_text()
+    ast.parse(src)
+    assert "bank_resolve" in src
+    assert "bank_stage_async" in src
+    assert "grouped_matmul" in src

@@ -223,7 +223,7 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
     )
     structured_bank = (
         expert_bank and module.metadata["expert_bank"].get("nvfp4") is not None
-        and "kernel_program_execution" in module.metadata
+        and ("kernel_program_execution" in module.metadata or "tiered_banks" in module.metadata)
     )
     if expert_bank and not shared and not structured_bank:
         raise CodegenError("Expert bank programs require a verified function projection and dependency DAG.")

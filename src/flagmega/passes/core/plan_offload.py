@@ -71,6 +71,23 @@ def _storage_bytes(value_type) -> int:
     return 0
 
 
+def _dense_storage_bytes(module: IRModule, expert_subgraph_ids: set[str]) -> int:
+    repacked_sources: set[str] = set()
+    total = 0
+    for node in module.nodes:
+        if node.op == "tensors.repack" and node.id not in expert_subgraph_ids:
+            repacked_sources.update(node.inputs)
+            if isinstance(node.type, TupleType):
+                total += sum(_storage_bytes(field) for field in node.type.fields)
+            else:
+                total += _storage_bytes(node.type)
+    for node in module.nodes:
+        if (node.op in ("builtin.weight", "builtin.const_asset")
+                and node.id not in expert_subgraph_ids and node.id not in repacked_sources):
+            total += _storage_bytes(node.type)
+    return total
+
+
 def _collect_ancestors(node_map: dict[str, Node], root_id: str, stop_ops: frozenset[str]) -> set[str]:
     visited: set[str] = set()
     stack = [root_id]
@@ -89,30 +106,44 @@ def _collect_ancestors(node_map: dict[str, Node], root_id: str, stop_ops: frozen
 def _load_ranked_profile(
     path: Path, num_layers: int, num_experts: int, total_resident: int, *, preserve_rank: bool = False,
 ) -> tuple[tuple[int, ...], ...]:
-    """Read a frequency-ranked expert profile (binary uint32/uint64 or JSON 2D counts)."""
+    """Read a frequency-ranked expert profile (v1 binary .prof or JSON 2D counts)."""
     raw = Path(path).read_bytes()
-    expected = num_layers * num_experts
-    counts: list[list[int]]
+    slots = num_layers * num_experts
     if raw[:1] in (b"[", b"{"):
         parsed = json.loads(raw.decode("utf-8"))
         rows = parsed["counts"] if isinstance(parsed, dict) else parsed
         counts = [[int(v) for v in row] for row in rows]
-    elif len(raw) == expected * 8:
-        flat = struct.unpack(f"<{expected}Q", raw)
-        counts = [list(flat[i * num_experts:(i + 1) * num_experts]) for i in range(num_layers)]
-    elif len(raw) == expected * 4:
-        flat = struct.unpack(f"<{expected}I", raw)
-        counts = [list(flat[i * num_experts:(i + 1) * num_experts]) for i in range(num_layers)]
+        if len(counts) != num_layers or any(len(row) != num_experts for row in counts):
+            raise StageError(f"Expert profile shape does not match ({num_layers}, {num_experts}).")
+        ranked_pairs = [
+            (layer, expert)
+            for _, layer, expert in sorted(
+                ((counts[layer][expert], layer, expert)
+                 for layer in range(num_layers) for expert in range(num_experts)),
+                key=lambda item: (-item[0], item[1], item[2]),
+            )
+        ]
     else:
-        raise StageError(f"Unsupported expert profile format or size ({len(raw)} bytes): {path}")
-    if len(counts) != num_layers or any(len(row) != num_experts for row in counts):
-        raise StageError(f"Expert profile shape does not match ({num_layers}, {num_experts}).")
-    ranked_global = sorted(
-        ((counts[layer][expert], layer, expert) for layer in range(num_layers) for expert in range(num_experts)),
-        key=lambda item: (-item[0], item[1], item[2]),
-    )
+        header = struct.Struct("<5I")
+        record = struct.Struct("<HH")
+        if len(raw) < header.size:
+            raise StageError(f"Unsupported expert profile format or size ({len(raw)} bytes): {path}")
+        version, layers, experts, total_slots, entries = header.unpack_from(raw)
+        records_end = header.size + entries * record.size
+        if ((version, layers, experts, total_slots) != (1, num_layers, num_experts, slots)
+                or entries > slots or len(raw) < records_end):
+            raise StageError(f"Expert profile header or size does not match ({num_layers}x{num_experts}): {path}")
+        ranked_pairs = list(record.iter_unpack(memoryview(raw)[header.size:records_end]))
+        seen = set(ranked_pairs)
+        if len(seen) != entries or any(layer >= layers or expert >= experts for layer, expert in ranked_pairs):
+            raise StageError(f"Expert profile contains duplicate or out-of-range slots: {path}")
+        if entries < total_resident:
+            ranked_pairs.extend(
+                (layer, expert) for layer in range(layers) for expert in range(experts)
+                if (layer, expert) not in seen
+            )
     selected: list[list[int]] = [[] for _ in range(num_layers)]
-    for _, layer, expert in ranked_global[:total_resident]:
+    for layer, expert in ranked_pairs[:total_resident]:
         selected[layer].append(expert)
     if preserve_rank:
         return tuple(tuple(row) for row in selected)
@@ -178,10 +209,14 @@ def _discover_expert_groups(module: IRModule, entry: Function) -> list[_ExpertGr
 
 
 def _stage_mode_for_module(module: IRModule, entry: Function) -> str:
+    from flagmega.ir.bufferization.leaves import buffer_leaves
+    from flagmega.ir.core.model import logical_type
+
     bounds = dim_variable_bounds(
         variable
         for node_id in entry.parameters
-        for axis in tensor_of(module.node_map[node_id].type).shape
+        for _, leaf, _ in buffer_leaves(node_id, module.node_map[node_id].type)
+        for axis in logical_type(leaf).shape
         for variable in iter_dim_vars(axis)
     )
     tok = bounds.get("tokens")
@@ -268,10 +303,13 @@ def _ensure_bank_roots(module: IRModule, entry: Function, tiered: TieredWeightBa
             ("cold_mapped_base", "uint8", (max(128, tiered.cold_bytes),)),
             ("layer_desc", "int64", (tiered.num_layers, 18)),
             ("expert_offsets", "int64", (tiered.num_layers, tiered.num_experts, 2)),
-            ("stage_base", "uint8", (tiered.top_k * tiered.slot_bytes,)),
         )
         if expert_bank_obj is None
-        else tuple((name, root.dtype, root.shape) for name, root in expert_bank_obj.roots.items())
+        else tuple(
+            (name, root.dtype, root.shape)
+            for name, root in expert_bank_obj.roots.items()
+            if name != "stage_base"
+        )
     )
     existing_ids = set(module.node_map)
     root_nodes: list[Node] = []
@@ -296,10 +334,10 @@ def _ensure_bank_roots(module: IRModule, entry: Function, tiered: TieredWeightBa
 
 
 def _emit_group_bank_ops(g: _ExpertGroup, node_map: dict[str, Node], root_ids: dict[str, str],
-                         fresh_id, *, stage_mode: str, cache_enabled: bool):
+                         fresh_id, *, stage_bytes: int, stage_mode: str, cache_enabled: bool):
     indices_type = tensor_of(node_map[g.indices_id].type)
     slots_type = tensor_type(DType.INT64, indices_type.shape)
-    miss_type = tensor_type(DType.INT32, indices_type.shape)
+    miss_type = tensor_type(DType.INT64, indices_type.shape)
     resolve_id = fresh_id(f"bank_resolve_l{g.layer_id}")
     slots_id = fresh_id(f"bank_slots_l{g.layer_id}")
     miss_id = fresh_id(f"bank_miss_l{g.layer_id}")
@@ -308,7 +346,7 @@ def _emit_group_bank_ops(g: _ExpertGroup, node_map: dict[str, Node], root_ids: d
         Node(
             id=resolve_id,
             op="mem.bank_resolve",
-            inputs=(root_ids["expert_offsets"], g.indices_id),
+            inputs=(root_ids["expert_offsets"], g.indices_id, root_ids["layer_desc"]),
             type=TupleType((slots_type, miss_type)),
             effect=effect("read_write", "bank_cache") if cache_enabled else PURE,
             attrs={
@@ -321,10 +359,13 @@ def _emit_group_bank_ops(g: _ExpertGroup, node_map: dict[str, Node], root_ids: d
         Node(
             id=stage_id,
             op="mem.bank_stage_async",
-            inputs=(root_ids["cold_mapped_base"], miss_id, root_ids["stage_base"]),
-            type=tensor_type(DType.INT64, (1,)),
+            inputs=(root_ids["cold_mapped_base"], miss_id),
+            type=tensor_type(DType.UINT8, (stage_bytes,)),
             effect=effect("read_write", "bank_stage"),
-            attrs={"layer_id": g.layer_id, "bank_id": "experts", "mode": stage_mode},
+            attrs={
+                "layer_id": g.layer_id, "bank_id": "experts",
+                "stage_bytes": stage_bytes, "mode": stage_mode,
+            },
         ),
     ]
     staged_weight_for: dict[str, str] = {}
@@ -342,7 +383,7 @@ def _emit_group_bank_ops(g: _ExpertGroup, node_map: dict[str, Node], root_ids: d
         emitted.append(Node(
             id=wait_id,
             op="mem.bank_wait",
-            inputs=(stage_id, slots_id, root_ids["resident_base"], root_ids["stage_base"]),
+            inputs=(stage_id, slots_id, root_ids["resident_base"], root_ids["cold_mapped_base"]),
             type=wait_type,
             effect=effect("read", "bank_stage"),
             attrs={
@@ -381,11 +422,7 @@ def plan_offload(module: IRModule, target, options: OffloadOptions | None) -> IR
     expert_subgraph_ids: set[str] = set()
     for root_id in {node.inputs[1] for g in groups for node in g.nodes}:
         expert_subgraph_ids.update(_collect_ancestors(node_map, root_id, frozenset({"builtin.var"})))
-    dense_bytes = sum(
-        _storage_bytes(node.type)
-        for node in module.nodes
-        if node.op in ("builtin.weight", "builtin.const_asset") and node.id not in expert_subgraph_ids
-    )
+    dense_bytes = _dense_storage_bytes(module, expert_subgraph_ids)
     num_layers = len(groups)
     slot_bytes = TieredWeightBankLayout(
         bank_id="experts", num_layers=num_layers, num_experts=first.num_experts, top_k=first.top_k,
@@ -421,11 +458,12 @@ def plan_offload(module: IRModule, target, options: OffloadOptions | None) -> IR
     staged_weight_for: dict[str, str] = {}
     ordered_nodes: list[Node] = list(root_nodes)
 
+    stage_bytes = first.top_k * tiered.slot_bytes
     for node in module.nodes:
         if node.id in first_node_by_group:
             emitted, mapping = _emit_group_bank_ops(
                 first_node_by_group[node.id], node_map, root_ids, fresh_id,
-                stage_mode=stage_mode, cache_enabled=cache_enabled,
+                stage_bytes=stage_bytes, stage_mode=stage_mode, cache_enabled=cache_enabled,
             )
             ordered_nodes.extend(emitted)
             staged_weight_for.update(mapping)

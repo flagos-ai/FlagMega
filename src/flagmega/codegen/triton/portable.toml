@@ -342,6 +342,18 @@ parameters = { tile_n = 32 }
 facts = { required_codegen_backend = "triton" }
 
 [[implementations]]
+family = "bank_resolve"
+variant = "portable"
+parameters = { tile_n = 32 }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "bank_stage_async"
+variant = "portable"
+parameters = { tile_n = 32 }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
 family = "grouped_matmul"
 variant = "portable"
 parameters = { tile_n = 32 }
@@ -880,6 +892,16 @@ template = "families/templates/moe.py.jinja"
 
 [[shared_templates]]
 family = "moe_route"
+variant = "portable"
+template = "families/templates/moe.py.jinja"
+
+[[shared_templates]]
+family = "bank_resolve"
+variant = "portable"
+template = "families/templates/moe.py.jinja"
+
+[[shared_templates]]
+family = "bank_stage_async"
 variant = "portable"
 template = "families/templates/moe.py.jinja"
 

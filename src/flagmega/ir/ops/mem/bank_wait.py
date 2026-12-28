@@ -21,10 +21,10 @@ _PLANAR_EXPERT_LAYOUT = StorageLayout("planar_expert", alignment_bytes=128)
 @op_definition("mem.bank_wait", namespace="mem", functional_name="bank_wait")
 class BankWait(OpDefinition):
     standalone_task_domain = True
-    token = input_parameter(dense_tensor, memory_effect=MemoryEffect.READ)
+    stage_buffer = input_parameter(dense_tensor, memory_effect=MemoryEffect.READ)
     resolved_slots = input_parameter(dense_tensor, memory_effect=MemoryEffect.READ)
     resident_bank = input_parameter(dense_tensor | is_ref(), memory_effect=MemoryEffect.READ)
-    stage_buffer = input_parameter(dense_tensor, memory_effect=MemoryEffect.READ)
+    cold_bank = input_parameter(dense_tensor | is_ref(), memory_effect=MemoryEffect.READ)
     logical_shape = attribute_parameter()
     logical_dtype = attribute_parameter()
     encoding = attribute_parameter(default=None)
@@ -69,15 +69,12 @@ class BankWait(OpDefinition):
 
     @classmethod
     def infer_type(cls, inputs, attrs):
-        token = tensor_of(cls.token.type_of(inputs))
-        resolved = tensor_of(cls.resolved_slots.type_of(inputs))
         stage_buffer = tensor_of(cls.stage_buffer.type_of(inputs))
-        if token.rank != 1 or token.dtype != DType.INT64:
-            raise IRSchemaError("mem.bank_wait token must be a 1-D int64 staging token.")
-        if resolved.rank != 2 or resolved.dtype != DType.INT64:
-            raise IRSchemaError("mem.bank_wait resolved_slots must be an int64 tensor [tokens, routes].")
+        resolved = tensor_of(cls.resolved_slots.type_of(inputs))
         if stage_buffer.rank != 1 or stage_buffer.dtype != DType.UINT8:
             raise IRSchemaError("mem.bank_wait stage_buffer must be a 1-D uint8 byte buffer.")
+        if resolved.rank != 2 or resolved.dtype != DType.INT64:
+            raise IRSchemaError("mem.bank_wait resolved_slots must be an int64 tensor [tokens, routes].")
         logical_shape = tuple(attrs["logical_shape"])
         logical_dtype = data_type(attrs["logical_dtype"])
         if attrs["encoding"] is None:

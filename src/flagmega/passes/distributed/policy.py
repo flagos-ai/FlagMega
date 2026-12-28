@@ -119,6 +119,9 @@ class FttDistributionPolicy:
             "nn.moe_route",
             "nn.grouped_matmul",
             "nn.moe_combine",
+            "mem.bank_resolve",
+            "mem.bank_stage_async",
+            "mem.bank_wait",
             "tensors.quantize",
         })))
 
