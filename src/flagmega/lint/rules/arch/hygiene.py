@@ -14,6 +14,7 @@ from pathlib import Path
 from flagmega.compiler.core.codegen.categories import KERNEL_FAMILY_CATEGORIES, OP_CATEGORY_SET
 from flagmega.lint.core.context import LintContext
 from flagmega.lint.core.sources import SOURCE_DIRECTORY, Finding, PythonSource, imports
+from flagmega.lint.core.vocab import ALLOWED_VENDORS
 
 MODULE_HYGIENE = "arch/module-hygiene"
 _FACADE_LIMITS = {
@@ -22,7 +23,6 @@ _FACADE_LIMITS = {
     "compiler/core/passes/tir/bufferize/planner.py": 300,
     "compiler/core/passes/functions/propagate_distributed_boundary_layout.py": 150,
     "compiler/core/codegen/triton/programs/pipeline_source.py": 150,
-    "compiler/core/codegen/triton/kernel_call_renderers.py": 250,
 }
 _MAX_MODULE_LINES = 2500
 _CALLABLE_EXPORTS = {
@@ -41,7 +41,7 @@ _META_PATH_MUTATORS = frozenset({
 
 _TRITON = "compiler/core/codegen/triton"
 _TRITON_FILES = {
-    "__init__.py", "backend.py", "cost_model.py", "implementation.py", "kernel_call_renderers.py",
+    "__init__.py", "backend.py", "cost_hooks.py", "cost_model.py", "implementation.py",
     "lowering.py", "module.py.jinja", "portable.toml", "program_emitter.py", "programs.py.jinja",
     "registry.py", "renderer.py", "scheduler.py", "selection.py", "synthesizer.py", "templates.py",
     "tir_package.py",
@@ -50,6 +50,8 @@ _TRITON_PACKAGES = {
     "descriptors", "entrypoints", "families", "formats",
     "kernels", "layout", "programs", "traits",
 }
+_TRITON_CORE_FAMILY_FILES = {"__init__.py", "legacy_cost_estimates.py", "legacy_workload.py"}
+_TRITON_CORE_FAMILY_DIRS = {"bindings", "microkernel", "platforms", "selection", "templates"}
 _RENDERERS = "flagmega.compiler.core.codegen.triton.families.bindings"
 _LEVELS = {
     category: level
@@ -64,7 +66,9 @@ _LEVELS = {
 }
 _CATEGORY_ROOTS = {
     f"{_TRITON}/families/bindings": {"__init__.py", "common.py"},
-    f"{_TRITON}/families/selection": {"__init__.py", "core.py", "dispatch.py", "loader.py", "workspaces.py"},
+    f"{_TRITON}/families/selection": {
+        "__init__.py", "core.py", "dispatch.py", "fixed_tensor_tiles.py", "loader.py", "workspaces.py",
+    },
     f"{_TRITON}/families/microkernel": {"__init__.py", "core.py", "materialization.py", "selection.py"},
     "ir/ops/nn": {"__init__.py"},
 }
@@ -221,30 +225,108 @@ def _catalog_layout(root: Path) -> Iterator[Finding]:
                 yield _layout_finding(root, file, "Put new Triton implementation modules in a backend package")
 
 
-def _kernel_layout(root: Path) -> Iterator[Finding]:
-    from flagmega.compiler.core.codegen.triton.programs import call_render_registry as _  # noqa: F401
-
-    for name in (f"{_TRITON}/kernels", "compiler/core/codegen/cpp/templates/kernels"):
-        base = root / name
+def _core_codegen_layout(root: Path) -> Iterator[Finding]:
+    """Ensure core codegen stays free of per-op templates and per-op family modules."""
+    for core_dir in (
+        f"{_TRITON}/kernels",
+        "compiler/core/codegen/cpp/templates/kernels",
+        "compiler/core/codegen/cpp/templates/shared",
+    ):
+        base = root / core_dir
         if not base.is_dir():
             continue
         for file in sorted(base.iterdir()):
             if file.is_file() and file.name != "__init__.py":
-                yield _layout_finding(root, file, "Place kernel templates under their operator category")
+                yield _layout_finding(
+                    root, file, "Place operator kernel templates under compiler/ops/<category>/codegen/",
+                )
         for directory in sorted(_live_dirs(base)):
-            category = directory.name
-            if category == "_shared":
+            if directory.name != "_shared":
+                yield _layout_finding(
+                    root, directory,
+                    "Operator kernel templates belong under compiler/ops/<category>/codegen/",
+                )
+    families_root = root / f"{_TRITON}/families"
+    if not families_root.is_dir():
+        return
+    for file in sorted(families_root.glob("*.py")):
+        if file.name not in _TRITON_CORE_FAMILY_FILES:
+            yield _layout_finding(
+                root, file,
+                "Operator Triton selection modules belong under compiler/ops/<category>/codegen/triton/",
+            )
+    for directory in sorted(_live_dirs(families_root)):
+        if directory.name not in _TRITON_CORE_FAMILY_DIRS:
+            yield _layout_finding(
+                root, directory,
+                "Operator Triton packages belong under compiler/ops/<category>/codegen/triton/",
+            )
+
+
+def _target_toml_layout(root: Path) -> Iterator[Finding]:
+    """Ensure bundled vendor target TOMLs hold hardware profiles, not per-op implementations or schedule rules."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib
+
+    targets_root = root / "compiler/targets"
+    if not targets_root.is_dir():
+        return
+    for vendor_dir in sorted(targets_root.iterdir()):
+        if not vendor_dir.is_dir() or vendor_dir.name not in ALLOWED_VENDORS:
+            continue
+        for toml_path in sorted(vendor_dir.glob("*.toml")):
+            try:
+                doc = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
                 continue
-            if category not in OP_CATEGORY_SET:
-                yield _layout_finding(root, directory, "Expected an operator category directory")
-            for family in sorted(_live_dirs(directory)):
+            op_impls = [e for e in doc.get("implementations", ()) if e.get("family") != "buffer_plan"]
+            if op_impls:
+                yield _layout_finding(
+                    root, toml_path,
+                    "Place operator [[implementations]] under compiler/ops/<category>/codegen/platforms/",
+                )
+            if doc.get("schedule_rules"):
+                yield _layout_finding(
+                    root, toml_path,
+                    "Place operator [[schedule_rules]] under compiler/ops/<category>/codegen/platforms/",
+                )
+            if doc.get("fusion_rules"):
+                yield _layout_finding(
+                    root, toml_path,
+                    "Place operator [[fusion_rules]] under compiler/ops/fused/codegen/platforms/",
+                )
+
+
+def _kernel_layout(root: Path) -> Iterator[Finding]:
+    from flagmega.compiler.core.codegen.triton.programs import call_render_registry as _  # noqa: F401
+
+    yield from _core_codegen_layout(root)
+    yield from _target_toml_layout(root)
+    ops_root = root / "compiler/ops"
+    if not ops_root.is_dir():
+        return
+    for category_dir in sorted(_live_dirs(ops_root)):
+        category = category_dir.name
+        if category not in OP_CATEGORY_SET:
+            continue
+        for tpl_root in (
+            category_dir / "codegen/triton/templates",
+            category_dir / "codegen/cpp/templates/kernels",
+        ):
+            if not tpl_root.is_dir():
+                continue
+            for file in sorted(tpl_root.iterdir()):
+                if file.is_file() and file.name != "__init__.py":
+                    yield _layout_finding(root, file, "Place kernel templates under their family")
+            for family in sorted(_live_dirs(tpl_root)):
+                if family.name == "_synthesized":
+                    continue
                 if KERNEL_FAMILY_CATEGORIES.declared_category(family.name) != category:
                     yield _layout_finding(
                         root, family, f"Kernel family {family.name!r} is outside its registered category",
                     )
-            for file in sorted(directory.iterdir()):
-                if file.is_file() and file.name != "__init__.py":
-                    yield _layout_finding(root, file, "Place kernel templates under their family")
 
 
 def _renderer_edges(sources: Mapping[str, PythonSource]) -> Iterator[Finding]:

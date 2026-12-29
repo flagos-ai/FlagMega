@@ -5,7 +5,7 @@ from tests.compiler_host import compiler_for_target
 
 import pytest
 
-from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _canonical_writer_active
+from flagmega.compiler.core.codegen.triton.layout.distributed import _canonical_writer_active
 from tests.codegen.triton.distribution.test_rank_generic_mesh import _distributed_abi
 from tests.devices import is_nvidia_sm90
 

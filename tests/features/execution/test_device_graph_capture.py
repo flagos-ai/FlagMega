@@ -210,3 +210,191 @@ def test_runtime_hal_dispatches_without_vendor_hardcoding():
     source = Path(hal.__file__).read_text(encoding="utf-8")
     for forbidden in ("torch_gcu", "torch_npu", "NPUGraph", "GCUGraph", "TORCH_GCU"):
         assert forbidden not in source
+
+
+def test_cpp_runtime_shares_unified_step_graph_capture_for_dynamic_dims_and_cpp_programs(monkeypatch):
+    from collections import OrderedDict
+    from contextlib import contextmanager
+    from threading import RLock
+    from types import SimpleNamespace
+
+    from flagmega.errors import RuntimeContractError
+    from flagmega.runtime.backends.cpp import runtime as cpp_mod
+    from flagmega.runtime.backends.cpp.runtime import CppCallGraphRuntime
+    from flagmega.runtime.hal import NvidiaDeviceHal
+    from flagmega.runtime.hal.base import BaseDeviceHal
+    from flagmega.runtime.programs.call_graph_runtime import BaseCallGraphRuntime
+    from flagmega.runtime.programs.execution import call_graph_capture_impl as capture_mod
+
+    # 1. Unified HAL capability & unified _launch_external ownership.
+    assert CppCallGraphRuntime._launch_external is BaseCallGraphRuntime._launch_external
+    assert NvidiaDeviceHal().supports_device_graph("cuda:0") is True
+    assert BaseDeviceHal().supports_device_graph("cpu") is False
+
+    # 2. Simulate accelerator capture lifecycle for C++ single-kernel dynamic dims & cpp_programs.
+    fake_torch, FakeStream, events = _fake_accelerator_env("cuda", "cuda_stream", "CUDAGraph")
+    capturing_state = {"active": False}
+
+    class FakeTensor(fake_torch.Tensor):
+        def __init__(self, ptr: int, shape: tuple[int, ...]):
+            self._ptr = ptr
+            self.dtype = "float32"
+            self.shape = shape
+            self._stride = (shape[1], 1) if len(shape) == 2 else (1,)
+
+        def data_ptr(self) -> int:
+            return self._ptr
+
+        def stride(self) -> tuple[int, ...]:
+            return self._stride
+
+    fake_torch.Tensor = FakeTensor
+    orig_graph_ctx = fake_torch.cuda.graph
+
+    @contextmanager
+    def tracked_graph_ctx(graph, *, stream=None, **options):
+        capturing_state["active"] = True
+        try:
+            with orig_graph_ctx(graph, stream=stream, **options):
+                yield
+        finally:
+            capturing_state["active"] = False
+
+    fake_torch.cuda.graph = tracked_graph_ctx
+    fake_torch.cuda.is_current_stream_capturing = lambda: capturing_state["active"]
+    monkeypatch.setattr(capture_mod, "_torch", lambda: fake_torch)
+    monkeypatch.setattr(cpp_mod, "is_capturing", lambda _t, _d: capturing_state["active"])
+    monkeypatch.setattr(cpp_mod, "device_namespace", lambda _t, _d: fake_torch.cuda)
+    monkeypatch.setattr(cpp_mod, "device_guard", lambda _t, _d: orig_graph_ctx.__wrapped__(None) if False else capture_mod.nullcontext())
+    monkeypatch.setattr(cpp_mod, "stream_handle", lambda s: s.cuda_stream if hasattr(s, "cuda_stream") else int(s))
+    monkeypatch.delenv("FLAGMEGA_DISABLE_CUDA_GRAPH", raising=False)
+    monkeypatch.delenv("FLAGMEGA_DISABLE_DEVICE_GRAPH", raising=False)
+
+    # 2a. C++ single-kernel with dynamic runtime_dims + fixed graph stream.
+    launched = []
+
+    class FakeLib:
+        def launch(self, ptrs, stream, *, scratch=0, runtime_dims=()):
+            launched.append((ptrs, stream, scratch, runtime_dims, capturing_state["active"]))
+
+    rt = CppCallGraphRuntime.__new__(CppCallGraphRuntime)
+    rt._device = "cuda:0"
+    rt.hal = NvidiaDeviceHal()
+    rt._hal_launcher = None
+    rt.codegen = {"symbol": "main"}
+    rt.runtime_binding = {"pools": []}
+    rt._pool_values = {}
+    rt._runtime_dim_names = ("tokens",)
+    rt._fixed_graph_stream = FakeStream(505, "cuda:0")
+    rt._graph_pool = None
+    rt._step_graphs = OrderedDict()
+    rt._seen_step_graph_keys = OrderedDict()
+    rt._step_graph_stream = None
+    rt._step_graph_last_stream = None
+    rt._step_graph_lock = RLock()
+    rt.graph_replay_count = 0
+    rt._prepared = ()
+    rt._execution_extension = None
+    rt._function_offset_affine = ()
+    rt._dynamic_descriptor_indices = ()
+    rt._cpp_scratch = None
+    rt._cpp_program_frame = None
+    rt._cpp_library = lambda: FakeLib()
+    rt._require_prepared = lambda: None
+    rt._validate_external_arguments = lambda args: {"tokens": args[0].shape[0]}
+    rt._active_extension = lambda: None
+    rt._step_graph_compatible = rt._cpp_step_graph_compatible(multi_program=False)
+    assert rt._step_graph_compatible is True
+
+    # Two distinct dynamic shapes capture two distinct graphs and replay cleanly on repeat.
+    t2 = FakeTensor(1000, (2, 4))
+    t5 = FakeTensor(1000, (5, 4))
+    rt._launch_external((t2,))  # warmup eager
+    rt._launch_external((t2,))  # managed capture + replay
+    rt._launch_external((t2,))  # cached replay (no extra launch)
+    rt._launch_external((t5,))  # warmup eager for tokens=5
+    rt._launch_external((t5,))  # managed capture + replay for tokens=5
+    rt._launch_external((t5,))  # cached replay for tokens=5
+    assert rt.graph_replay_count == 4
+    assert len(rt._step_graphs) == 2
+    assert [entry[3] for entry in launched] == [(2,), (2,), (5,), (5,)]
+    assert [entry[4] for entry in launched] == [False, True, False, True]
+
+    # Raw unmanaged capture around dynamic dims is still rejected safely.
+    capturing_state["active"] = True
+    try:
+        with pytest.raises(RuntimeContractError, match="Native runtime dimensions require an eager launch"):
+            rt._launch_prepared((t2,))
+    finally:
+        capturing_state["active"] = False
+
+    # 2b. C++ multi-program cpp_programs captures per-graph CppProgramFrame and retires on clear/eviction.
+    retired_frames = []
+
+    class FakeCppFrame:
+        def __init__(self, library, roots, *, device, scratch=0, scratch_bytes=0):
+            self.library = library
+            self.roots = roots
+            self.device = device
+            self.scratch = scratch
+            self.scratch_bytes = scratch_bytes
+            self.pending = False
+            self.captured = False
+
+        def bind(self, roots):
+            self.roots = roots
+
+        def enqueue(self, stream, *, capturing=False):
+            self.pending = True
+            self.captured |= capturing
+
+        def complete(self, wait, *, graph_released=False):
+            wait()
+            assert graph_released is True
+            self.pending = self.captured = False
+            retired_frames.append(self)
+
+    fake_prog_lib = SimpleNamespace(counter_epoch_plan=None, profile=None)
+    prog_rt = CppCallGraphRuntime.__new__(CppCallGraphRuntime)
+    prog_rt._device = "cuda:0"
+    prog_rt.hal = NvidiaDeviceHal()
+    prog_rt._hal_launcher = None
+    prog_rt.codegen = {"symbol": "main", "cpp_programs": {"entries": []}}
+    prog_rt.runtime_binding = {"pools": []}
+    prog_rt._pool_values = {}
+    prog_rt._runtime_dim_names = ()
+    prog_rt._fixed_graph_stream = None  # No fixed stream needed for static multi-program!
+    prog_rt._graph_pool = None
+    prog_rt._step_graphs = OrderedDict()
+    prog_rt._seen_step_graph_keys = OrderedDict()
+    prog_rt._step_graph_stream = None
+    prog_rt._step_graph_last_stream = None
+    prog_rt._step_graph_lock = RLock()
+    prog_rt.graph_replay_count = 0
+    prog_rt._prepared = ()
+    prog_rt._execution_extension = None
+    prog_rt._function_offset_affine = ()
+    prog_rt._dynamic_descriptor_indices = ()
+    prog_rt._cpp_program_frame = FakeCppFrame(fake_prog_lib, (), device=0)
+    prog_rt._require_prepared = lambda: None
+    prog_rt._validate_external_arguments = lambda _args: {}
+    prog_rt._active_extension = lambda: None
+    prog_rt._step_graph_compatible = prog_rt._cpp_step_graph_compatible(multi_program=True)
+    assert prog_rt._step_graph_compatible is True
+
+    monkeypatch.setattr(cpp_mod, "_cpp_program_stream", lambda _t, _d, s: capture_mod.nullcontext(s))
+    prog_arg = FakeTensor(2000, (1, 4))
+    prog_rt._launch_external((prog_arg,))  # warmup eager on base frame
+    prog_rt._launch_external((prog_arg,))  # managed capture allocates per-graph FakeCppFrame
+    prog_rt._launch_external((prog_arg,))  # cached replay
+    assert prog_rt.graph_replay_count == 2
+    assert len(prog_rt._step_graphs) == 1
+    captured_entry = next(iter(prog_rt._step_graphs.values()))
+    assert isinstance(captured_entry.native_graph, FakeCppFrame)
+    assert captured_entry.native_graph is not prog_rt._cpp_program_frame
+    assert captured_entry.native_graph.captured is True
+
+    prog_rt._clear_step_graphs()
+    assert retired_frames == [captured_entry.native_graph]
+    assert captured_entry.native_graph.captured is False
+    assert captured_entry.native_graph.pending is False

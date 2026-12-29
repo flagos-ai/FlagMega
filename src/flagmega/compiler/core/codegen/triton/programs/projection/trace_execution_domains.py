@@ -147,7 +147,7 @@ class _ExecutionDomains:
         import ast
         from pathlib import Path
 
-        from flagmega.compiler.core.codegen.triton import kernel_call_renderers as renderers
+        from flagmega.compiler.core.codegen.triton.programs import call_render_registry as renderers
         from flagmega.compiler.core.codegen.triton.programs.trace_config import digest
         from flagmega.compiler.core.codegen.triton.tir_package import _kernel_source_event, _mesh_context
 

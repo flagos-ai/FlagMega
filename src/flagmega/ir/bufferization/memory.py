@@ -58,10 +58,19 @@ class MemorySpace:
     allocation_policy: AllocationPolicy = AllocationPolicy.GRANULARITY_ALIGNED
     allocation_scope: MemoryAllocationScope = MemoryAllocationScope.FUNCTION
     sharing_scope: MemorySharingScope = MemorySharingScope.CHIP
+    device_domain: str = "default"
 
     def __post_init__(self) -> None:
         if not self.name or not self.kind:
             raise IRSchemaError("A memory space requires non-empty name and kind.")
+        if (
+            not isinstance(self.device_domain, str)
+            or not self.device_domain
+            or self.device_domain.strip() != self.device_domain
+        ):
+            raise IRSchemaError(
+                f"MemorySpace device_domain must be a non-empty stripped string, got {self.device_domain!r}."
+            )
         if self.granularity <= 0 or self.granularity & (self.granularity - 1):
             raise IRSchemaError("Memory-space granularity must be a positive power of two.")
         if self.maximum_bytes <= 0:
@@ -108,7 +117,7 @@ class MemorySpace:
         return result
 
     def to_data(self) -> dict[str, object]:
-        return {
+        data: dict[str, object] = {
             "name": self.name,
             "kind": self.kind,
             "granularity": self.granularity,
@@ -118,6 +127,9 @@ class MemorySpace:
             "allocation_scope": self.allocation_scope.value,
             "sharing_scope": self.sharing_scope.value,
         }
+        if self.device_domain != "default":
+            data["device_domain"] = self.device_domain
+        return data
 
     @classmethod
     def from_data(cls, data: Mapping[str, Any]) -> MemorySpace:
@@ -136,6 +148,7 @@ class MemorySpace:
             sharing_scope=MemorySharingScope(
                 str(data["sharing_scope"])
             ),
+            device_domain=str(data.get("device_domain", "default")),
         )
 
 

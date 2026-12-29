@@ -3,7 +3,7 @@
 """An agent-defined pipeline must schedule without a family-specific encoder."""
 from copy import deepcopy
 
-from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _bind_transfer_pipeline_parameters
+from flagmega.compiler.core.codegen.triton.families.bindings.common import _bind_transfer_pipeline_parameters
 from flagmega.compiler.core.codegen.triton.programs.pipeline_source import _Context, _PipelineSourceBuilder
 from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package
 from flagmega.ir import KernelInvoke

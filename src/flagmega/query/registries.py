@@ -123,16 +123,35 @@ def _target_assets(graph: CodebaseGraph, root: Path, vendor: str, arch: str) -> 
     platform_modules = [module for module in graph.modules.values()
                         if _platform_file(Path(module.path), vendor, arch)]
     codegen = root / SOURCE_DIRECTORY / "compiler/core/codegen"
-    platform_files = [path for path in sorted(codegen.rglob("*")) if path.is_file()
-                      and (_platform_file(path.relative_to(codegen), vendor, arch)
-                           or path.parent == codegen / "cpp/ftt/include/ftt/arch" / vendor)]
+    ops_dir = root / SOURCE_DIRECTORY / "compiler/ops"
+    platform_files = [
+        path for path in sorted(codegen.rglob("*")) if path.is_file()
+        and (_platform_file(path.relative_to(codegen), vendor, arch)
+             or path.parent == codegen / "cpp/ftt/include/ftt/arch" / vendor)
+    ]
+    if ops_dir.is_dir():
+        platform_files.extend(
+            path for path in sorted(ops_dir.rglob("*")) if path.is_file()
+            and _platform_file(path.relative_to(ops_dir), vendor, arch)
+        )
+    target_toml = root / SOURCE_DIRECTORY / "compiler/targets" / vendor / f"{arch}.toml"
+    op_catalogs = [
+        path.relative_to(root).as_posix()
+        for path in platform_files
+        if path.suffix == ".toml"
+    ]
+    catalogs = (
+        [target_toml.relative_to(root).as_posix(), *op_catalogs]
+        if target_toml.is_file()
+        else ["src/flagmega/compiler/core/codegen/triton/portable.toml", *op_catalogs]
+    )
     return {
-        "catalogs": [f"src/flagmega/compiler/targets/{vendor}/{arch}.toml"]
-        if (root / SOURCE_DIRECTORY / "compiler/targets" / vendor / f"{arch}.toml").is_file()
-        else ["src/flagmega/compiler/core/codegen/triton/portable.toml"],
+        "catalogs": catalogs,
         "microkernels": [
             m.path for m in platform_modules
-            if ".families.microkernel." in m.module or ".families.platforms." in m.module
+            if ".families.microkernel." in m.module
+            or ".families.platforms." in m.module
+            or ".codegen.triton." in m.module
         ],
         "templates": [path.relative_to(root).as_posix() for path in platform_files if path.suffix == ".jinja"],
         "native_assets": [path.relative_to(root).as_posix() for path in platform_files

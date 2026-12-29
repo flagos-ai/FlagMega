@@ -10,7 +10,15 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, StrictUndefined, TemplateError
+from jinja2 import (
+    ChoiceLoader,
+    DictLoader,
+    Environment,
+    FileSystemLoader,
+    FunctionLoader,
+    StrictUndefined,
+    TemplateError,
+)
 
 from flagmega.compiler.core.codegen.categories import KERNEL_FAMILY_CATEGORIES
 from flagmega.compiler.core.codegen.triton.families.selection.loader import _load_portable_doc
@@ -131,40 +139,95 @@ def _target_template_context(context: Mapping[str, object]) -> dict[str, object]
             triton_scalar_broadcast_splat=True,
             triton_explicit_i32_byte_loads=True,
             triton_avoid_u16_pointer_load=True,
-            embedding_small_block_encodings=("Q4_0", "Q8_0"),
-            embedding_row_tasks=True,
             warp_gemv_tiled=True,
             warp_gemv_header_suffix=header,
             greedy_tiled_single_owner=True,
             greedy_header_suffix=header,
         )
     elif platform == "nvidia":
-        attention = "kernels/attention"
         defaults.update(
             launch_helpers_template="entrypoints/platforms/nvidia/launch_helpers.py.jinja",
-            bounded_trig_template=f"{attention}/rotary_embedding/platforms/nvidia/bounded_trig.py.jinja",
-            pack_int8_template=f"{attention}/update_paged_attention_kv_cache/platforms/nvidia/pack_int8.py.jinja",
-        )
-        if context.get("target_architecture") == "sm120":
-            defaults["embedding_codebook_template"] = "kernels/_shared/ggml/platforms/nvidia/iq4_codebook.py.jinja"
-    elif platform == "amd":
-        defaults.update(
-            embedding_kernel_header_suffix=" platform=amd",
-            embedding_native_helpers_template="kernels/_shared/ggml/platforms/amd/native_gguf.py.jinja",
-            embedding_iq4_lookup_expr="_flagmega_amd_signed_byte(_flagmega_amd_iq4_nl_lookup(code.to(tl.uint32)), 0)",
         )
     if context.get("amd_prefetch") or context.get("amd_uniform_parameters"):
         defaults["scalar_parameters_template"] = "entrypoints/platforms/amd/scalar_parameters.py.jinja"
+    from flagmega.compiler.ops import ensure_triton_op_codegen_loaded
+
+    ensure_triton_op_codegen_loaded()
+    if isinstance(platform, str):
+        for hook in _PLATFORM_TEMPLATE_CONTEXT_HOOKS.get(platform, ()):
+            defaults.update(hook(context))
     return {**defaults, **context}
+
+
+_REGISTERED_TEMPLATE_RECIPES: dict[str, object] = {}
+_PLATFORM_TEMPLATE_CONTEXT_HOOKS: dict[str, list[object]] = {}
+
+
+def register_triton_template_recipes(recipes: Mapping[str, object]) -> None:
+    """Register programmatic Triton template recipes from an op codegen slice."""
+    for path, recipe in recipes.items():
+        existing = _REGISTERED_TEMPLATE_RECIPES.get(path)
+        if existing is not None and existing != recipe:
+            raise CodegenError(f"Triton template recipe {path!r} is already registered.")
+        _REGISTERED_TEMPLATE_RECIPES[path] = recipe
+
+
+def register_triton_template_context_hook(platform: str, hook) -> None:
+    """Register an op-owned platform template context contributor."""
+    hooks = _PLATFORM_TEMPLATE_CONTEXT_HOOKS.setdefault(platform, [])
+    if hook not in hooks:
+        hooks.append(hook)
+
+
+@cache
+def _op_triton_template_roots() -> dict[str, Path]:
+    from flagmega.compiler.ops import iter_op_triton_template_roots
+
+    return dict(iter_op_triton_template_roots())
+
+
+def _resolve_op_triton_template_path(relative: str) -> Path | None:
+    roots = _op_triton_template_roots()
+    if relative.startswith("kernels/"):
+        rest = relative[len("kernels/"):]
+        if "/" in rest:
+            category, tail = rest.split("/", 1)
+            root = roots.get(category)
+            if root is not None:
+                candidate = root / tail
+                if candidate.is_file():
+                    return candidate
+    elif relative.startswith("families/templates/"):
+        tail = relative[len("families/templates/"):]
+        for root in roots.values():
+            candidate = root / "_synthesized" / tail
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _op_triton_template_dir_exists(relative: str) -> bool:
+    if not relative.startswith("kernels/"):
+        return False
+    rest = relative[len("kernels/"):]
+    if "/" not in rest:
+        return False
+    category, tail = rest.split("/", 1)
+    root = _op_triton_template_roots().get(category)
+    return root is not None and (root / tail).is_dir()
+
+
+def _load_op_triton_template(name: str) -> str | None:
+    path = _resolve_op_triton_template_path(name)
+    return None if path is None else path.read_text(encoding="utf-8")
 
 
 @cache
 def _family_sources() -> dict[str, str]:
-    from flagmega.compiler.core.codegen.triton.families import distributed, elementwise, kv_cache, matmul
+    from flagmega.compiler.core.codegen.triton.families.selection import ensure_triton_candidate_providers_loaded
 
-    families = (distributed, elementwise, kv_cache, matmul)
-    sources = {path: recipe.source() for family in families
-               for path, recipe in family.template_recipes().items()}
+    ensure_triton_candidate_providers_loaded()
+    sources = {path: recipe.source() for path, recipe in _REGISTERED_TEMPLATE_RECIPES.items()}
     for path, recipe in _declarative_template_recipes().items():
         sources[path] = recipe.source()
     return sources
@@ -180,8 +243,11 @@ class TritonTemplateRegistry:
         # The logical template name still distinguishes different variants in
         # the same call graph and in descriptors saved before consolidation.
         self._family_sources = {} if self._is_custom_root else _family_sources()
+        loaders = [FileSystemLoader(str(self.root))]
+        if not self._is_custom_root:
+            loaders.extend((FunctionLoader(_load_op_triton_template), DictLoader(self._family_sources)))
         self.environment = Environment(
-            loader=ChoiceLoader((FileSystemLoader(str(self.root)), DictLoader(self._family_sources))),
+            loader=ChoiceLoader(tuple(loaders)),
             undefined=StrictUndefined,
             extensions=("jinja2.ext.do",),
             trim_blocks=True,
@@ -243,7 +309,11 @@ class TritonTemplateRegistry:
         if spec.platform is not None:
             platform_stems = tuple(dict.fromkeys((spec.variant.removeprefix(f"{spec.platform}_"), spec.variant)))
             common = f"platforms/{spec.platform}/common/"
-            if any((self.root / base / common).is_dir() for base in bases):
+            if any(
+                (self.root / base / common).is_dir()
+                or (not self._is_custom_root and _op_triton_template_dir_exists(f"{base}/{common}"))
+                for base in bases
+            ):
                 locations.append((common, platform_stems))
             locations.append((f"platforms/{spec.platform}/", platform_stems))
         locations.append(("", (spec.variant,)))
@@ -259,7 +329,11 @@ class TritonTemplateRegistry:
     def resolve(self, spec: KernelTemplateSpec) -> str:
         candidates = self.candidates(spec)
         for relative in candidates:
-            if relative in self._family_sources or (self.root / relative).is_file():
+            if (
+                relative in self._family_sources
+                or (self.root / relative).is_file()
+                or (not self._is_custom_root and _resolve_op_triton_template_path(relative) is not None)
+            ):
                 return relative
         raise CodegenError(
             f"No Triton template implements {spec.kernel}/{spec.variant}; "
@@ -315,4 +389,6 @@ __all__ = [
     "RenderedKernelTemplate",
     "TritonTemplateRegistry",
     "module_template_target",
+    "register_triton_template_context_hook",
+    "register_triton_template_recipes",
 ]

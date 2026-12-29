@@ -1,0 +1,33 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Declarative norm Triton implementation catalog.
+
+declared_families = ["add_rms_norm_q8", "dual_rms_norm_q8", "gather_reduce_add_norm_stats", "norm_apply_q8"]
+
+[[implementations]]
+family = "l2_normalization"
+variant = "portable"
+priority = 100
+parameters = { elements_per_program = 256 }
+contract = { indexing = "local" }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "rms_norm"
+variant = "portable"
+priority = 100
+parameters = { block_size = 128 }
+contract = { schedule = "local", fuse_consumer = false, fusion_kinds = ["rms_norm_silu", "rms_norm_cast", "l2_norm_scale_mul"] }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "layer_norm"
+variant = "portable"
+parameters = { block_size = 128 }
+contract = { schedule = "local" }
+facts = { portable_triton = true }
+
+[[shared_templates]]
+family = "layer_norm"
+variant = "portable"
+template = "kernels/norm/rms_norm/portable.py.jinja"

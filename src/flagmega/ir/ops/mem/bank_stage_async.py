@@ -26,6 +26,8 @@ _STAGE_MODES = frozenset({"auto", "device_zero_copy", "async_copy_stream"})
 class BankStageAsync(OpDefinition):
     distribution_strategy = "broadcast"
     standalone_task_domain = True
+    cross_device_domain = True
+    execution_queue_kind = "copy"
     cold_bank = input_parameter(dense_tensor | is_ref(), memory_effect=MemoryEffect.READ)
     miss_plan = input_parameter(dense_tensor, memory_effect=MemoryEffect.READ)
     cache_targets = variadic_input_parameter(dense_tensor | is_ref(), memory_effect=MemoryEffect.READ_WRITE)

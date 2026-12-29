@@ -17,6 +17,8 @@ from flagmega.ir.core.model import (
     canonical_attributes,
     contains_distributed,
     logical_type,
+    type_device_domains,
+    with_device_domain,
 )
 from flagmega.ir.ops.verification import context_independent_verifier
 
@@ -43,12 +45,41 @@ class PreparedCall:
 
 class OpCallVerification:
     @classmethod
+    def check_device_domains(cls, inputs: Sequence[Node]) -> str | None:
+        """Validate single-domain homogeneity for ordinary ops and return the common domain."""
+        if getattr(cls, "cross_device_domain", False):
+            return None
+        domains = frozenset().union(*(type_device_domains(value.type) for value in inputs))
+        if len(domains) > 1:
+            raise IRSchemaError(
+                f"{getattr(cls, 'op_name', None) or cls.__name__} cannot mix operands across "
+                f"device domains {tuple(sorted(domains))}; insert an explicit mem.copy/mem.gather op."
+            )
+        return next(iter(domains)) if len(domains) == 1 else None
+
+    @classmethod
+    def propagate_device_domain(cls, inputs: Sequence[Node], result_type: IRType) -> IRType:
+        """Enforce single-domain homogeneity and propagate device_domain for ordinary ops."""
+        domain = cls.check_device_domains(inputs)
+        if domain is not None:
+            result_domains = type_device_domains(result_type)
+            if result_domains and result_domains != frozenset((domain,)):
+                raise IRSchemaError(
+                    f"{getattr(cls, 'op_name', None) or cls.__name__} result device_domain "
+                    f"{tuple(sorted(result_domains))} contradicts input device_domain {domain!r}; "
+                    "insert an explicit mem.copy/mem.gather op."
+                )
+            return with_device_domain(result_type, domain, preserve_existing=False)
+        return result_type
+
+    @classmethod
     @context_independent_verifier
     def verify(cls, node: Node, module: IRModule) -> None:
         cls.verify_arity(node)
         inputs = tuple(module.node_map[value] for value in node.inputs)
         try:
             attrs = cls.normalize_attrs(node.attrs)
+            cls.check_device_domains(inputs)
             distributed_semantic = (
                 not node.op.startswith("distributed.")
                 and (contains_distributed(node.type) or any(contains_distributed(value.type) for value in inputs))
@@ -93,12 +124,12 @@ class OpCallVerification:
                 )
                 from flagmega.ir.fusion.op_fusion import semantic_inputs
                 cls.verify_parameter_types(semantic_inputs(cls, logical_inputs, attrs))
-                inferred_type = cls.infer_type(logical_inputs, attrs)
+                inferred_type = cls.propagate_device_domain(inputs, cls.infer_type(logical_inputs, attrs))
                 inferred_effect = cls.infer_effect(logical_inputs, attrs)
             elif not distributed_inferred:
                 from flagmega.ir.fusion.op_fusion import semantic_inputs
                 cls.verify_parameter_types(semantic_inputs(cls, inputs, attrs))
-                inferred_type = cls.infer_type(inputs, attrs)
+                inferred_type = cls.propagate_device_domain(inputs, cls.infer_type(inputs, attrs))
                 inferred_effect = cls.infer_effect(inputs, attrs)
         except (IRSchemaError, KeyError, TypeError, ValueError) as error:
             raise IRVerificationError(str(error), stage=module.stage, node_id=node.id) from error

@@ -99,6 +99,10 @@ class ScheduleProblem:
                      (self.activation_encoding, self.weight_encoding) if name is not None))
 
 
+_SUPPORTED_CLUSTER_SIZES = frozenset({1, 2, 4, 8, 16})
+_SUPPORTED_PROGRAM_KINDS = frozenset({"ordinary", "persistent"})
+
+
 @dataclass(frozen=True)
 class ScheduleCandidate:
     tile_m: int
@@ -111,6 +115,28 @@ class ScheduleCandidate:
     use_pdl: bool = False
     layout_hint: str | None = None
     maxnreg: int | None = None
+    cluster_size: int = 1
+    program_kind: str | None = None
+    num_blocks: int | None = None
+    ctas_per_sm: int | None = None
+
+    def __post_init__(self) -> None:
+        if type(self.cluster_size) is not int or self.cluster_size not in _SUPPORTED_CLUSTER_SIZES:
+            raise ValueError(
+                f"cluster_size must be a power of two in {sorted(_SUPPORTED_CLUSTER_SIZES)}, "
+                f"got {self.cluster_size!r}."
+            )
+        if self.program_kind is not None and self.program_kind not in _SUPPORTED_PROGRAM_KINDS:
+            raise ValueError(
+                f"program_kind must be one of {sorted(_SUPPORTED_PROGRAM_KINDS)} or None, "
+                f"got {self.program_kind!r}."
+            )
+        for name in ("num_blocks", "ctas_per_sm"):
+            value = getattr(self, name)
+            if value is not None and (type(value) is not int or value < 1):
+                raise ValueError(f"{name} must be a positive integer or None, got {value!r}.")
+        if self.program_kind == "ordinary" and self.num_blocks is not None:
+            raise ValueError("Ordinary program_kind cannot set num_blocks; use program_kind='persistent'.")
 
 
 @dataclass(frozen=True)

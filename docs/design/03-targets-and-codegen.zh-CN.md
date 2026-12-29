@@ -64,8 +64,8 @@ flowchart TD
 
 | 类型 | 放置位置 | 评审检查项 |
 | --- | --- | --- |
-| 微内核（Microkernel） | `compiler/core/codegen/triton/families/microkernel/<category>/`（含平台变体） | 所选家族、合法形状与格式以及声明的资源需求 |
-| 模板（Template） | `compiler/core/codegen/triton/kernels/` 或 `compiler/core/codegen/cpp/templates/kernels/` | 显式绑定参数与启动假设、规范家族归属以及合法的 Jinja AST |
+| 微内核（Microkernel） | `compiler/ops/<category>/codegen/triton/templates/`（含平台变体） | 所选家族、合法形状与格式以及声明的资源需求 |
+| 模板（Template） | `compiler/ops/<category>/codegen/triton/templates/` 或 `compiler/ops/<category>/codegen/cpp/templates/kernels/` | 显式绑定参数与启动假设、规范家族归属以及合法的 Jinja AST |
 | 运行时 Kernel | `runtime/backends/` 下的后端运行时 kernel 包 | 该操作归运行时所有，且在屏蔽编译器 import 时仍可执行 |
 
 评审量化变体时，应将数据类型从 IR 声明和 catalog 条件一路追踪到模板内部。缩放因子舍入方式的变更属于显式数值契约，模板的职责仅在于利用可用设备指令落实该契约。
@@ -73,7 +73,7 @@ flowchart TD
 <a id="kernel-families"></a>
 ## Kernel 家族
 
-`compiler/core/codegen/triton/families/` 下的 Triton 家族模块将语义算子及其启动与操作数契约绑定到共享源码，公共模板存放在 `families/templates/` 或 `kernels/<category>/<family>/`。实现 ID 继续在 checkpoint 中唯一标识调度方案，模板配方则将该 ID 绑定到 tile 几何、操作数搬运或归约顺序等参数。
+`compiler/ops/<category>/codegen/triton/` 下的 Triton 家族模块将语义算子及其启动与操作数契约绑定到共享源码，公共模板存放在 `families/templates/` 或 `kernels/<category>/<family>/`。实现 ID 继续在 checkpoint 中唯一标识调度方案，模板配方则将该 ID 绑定到 tile 几何、操作数搬运或归约顺序等参数。
 
 | 算子或家族 | 模板行为 |
 | --- | --- |

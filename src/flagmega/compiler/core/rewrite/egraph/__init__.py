@@ -13,6 +13,16 @@ from flagmega.compiler.core.rewrite.egraph.rewriter import (
     NodeCost,
     RewriteIteration,
 )
+from flagmega.compiler.core.rewrite.egraph.schedule_estimators import (
+    default_hardware_schedule_cost,
+    default_topology_schedule_cost,
+    queue_kind_for_op,
+)
+from flagmega.compiler.core.rewrite.egraph.schedule_types import (
+    NodeScheduleCost,
+    NodeScheduleCostFn,
+    ScheduleHardwareBudget,
+)
 
 __all__ = [
     "AlternativeSelector",
@@ -22,10 +32,16 @@ __all__ = [
     "EGraphExtractor",
     "EGraphRewriter",
     "EGraphSession",
-    "find_egraph_matches",
     "ENode",
     "ExtractionResult",
     "ForcedChoice",
     "NodeCost",
+    "NodeScheduleCost",
+    "NodeScheduleCostFn",
     "RewriteIteration",
+    "ScheduleHardwareBudget",
+    "default_hardware_schedule_cost",
+    "default_topology_schedule_cost",
+    "find_egraph_matches",
+    "queue_kind_for_op",
 ]

@@ -47,17 +47,6 @@ max_region_ops = 4
 max_live_intermediates = 4
 max_sram_fraction = 0.70
 
-[[schedule_rules]]
-op_kind = "matmul"
-variant = "gemv_tn32"
-m_range = [1, 1]
-tile_m = 1
-tile_n = 32
-tile_k = 128
-num_warps = 1
-rationale = "Hexagon HVX output-axis vectorized GEMV tile"
-
-# --- Declarative catalog & implementations ---
 [catalog]
 name = "hexagon-v81-cpp/v1"
 inherit_portable = true
@@ -70,27 +59,3 @@ cap_warps_to_hardware = true
 max_warps_fallback = 4
 override_requires_empty = ["tir.block_fp8.simt", "tir.matmul_glu.simt"]
 override_facts = { paged_attention_partial = { online_fp16_probabilities = true } }
-
-
-[[implementations]]
-family = "quantized_matmul"
-variant = "cpu_native"
-priority = 10
-parameters = { tile_n = 16 }
-contract = { activation_modes = ["none", "int16_block32", "fp16_hmx"] }
-facts = { required_codegen_backend = "cpp" }
-
-[[implementations]]
-family = "routed_experts"
-variant = "hvx"
-priority = 10
-contract = { routing = "softmax_top_k_renormalized" }
-
-[[implementations]]
-id = "tir.dense_matmul.gemv_tn32"
-family = "dense_matmul"
-variant = "gemv"
-priority = 85
-parameters = { block_k = 128, tile_n = 32 }
-contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "output_axis", distribution_kind = "canonical" }
-facts = { portable_triton = true }

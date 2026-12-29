@@ -176,7 +176,7 @@ class TritonTirSelectionPolicy:
                 ))
         base = next(candidate for candidate in candidates if candidate.id == default_candidate)
         default_launch = "default"
-        if getattr(implementation_catalog_for(target), "use_cost_model", False) and base.facts.get("launch_geometry"):
+        if len(values) > 1:
             default_launch = choose_best_launch_geometry(module, node, target, base, values)
         return SelectionPoint(
             f"launch.{node.id}",

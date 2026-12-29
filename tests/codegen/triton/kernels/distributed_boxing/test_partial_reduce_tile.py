@@ -4,7 +4,7 @@
 
 import pytest
 
-from flagmega.compiler.core.codegen.triton.kernel_call_renderers import prepare_kernel_calls
+from flagmega.compiler.core.codegen.triton.programs.call_render_registry import prepare_kernel_calls
 from .test_partial_reduce_local_abi import _abi, _raw
 
 

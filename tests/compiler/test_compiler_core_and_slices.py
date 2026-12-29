@@ -169,7 +169,7 @@ def test_core_evaluators_fusion_matchers_triton_providers_and_targets_auto_disco
     assert {"nvidia-sm90", "nvidia-sm120", "amd-gfx1201", "ascend-910", "hexagon-v81", "cpu-aarch64"} <= names
 
     # All built-in Triton family call encoders auto-discover via @register_builtin_family_encoder.
-    from flagmega.compiler.core.codegen.triton import kernel_call_renderers as kcr
+    from flagmega.compiler.core.codegen.triton.programs import call_render_registry as kcr
 
     assert len(kcr._FAMILY_ENCODERS) >= 50
     assert {"rms_norm", "swiglu", "norm_rope", "dense_matmul", "ragged_paged_attention"} <= set(kcr._FAMILY_ENCODERS)

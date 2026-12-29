@@ -68,6 +68,8 @@ def _apply_launch_geometry(module, node, point, selections, candidate_id, parame
         updates["kernel_num_warps"] = geometry.num_warps
     if geometry.maxnreg is not None:
         updates["kernel_maxnreg"] = geometry.maxnreg
+    if geometry.cluster_size is not None:
+        updates["kernel_cluster_size"] = geometry.cluster_size
     for key, value in updates.items():
         if key in node.metadata and node.metadata[key] != value:
             raise IRVerificationError(
@@ -77,6 +79,25 @@ def _apply_launch_geometry(module, node, point, selections, candidate_id, parame
                 node_id=node.id,
             )
     _apply_task_mapping_contract(geometry, module, node, parameters, record)
+    if geometry.cluster_size is not None and isinstance(parameters.get("task_mapping"), Mapping):
+        from flagmega.ir.schemas.launch_recipe import TASK_LAUNCH_SCHEMA, TaskLaunchRecipe
+
+        current = dict(parameters["task_mapping"])
+        if current.get("schema") == TASK_LAUNCH_SCHEMA and "work_size" in current:
+            if geometry.cluster_size == 1:
+                current.pop("cluster_size", None)
+            else:
+                current["cluster_size"] = geometry.cluster_size
+            try:
+                TaskLaunchRecipe.from_data(current)
+            except IRSchemaError as error:
+                raise IRVerificationError(
+                    f"Launch geometry {record.candidate_id!r} has incompatible cluster_size "
+                    f"for its task mapping: {error}",
+                    stage=module.stage,
+                    node_id=node.id,
+                ) from error
+            parameters["task_mapping"] = current
     return updates
 
 

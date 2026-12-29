@@ -12,6 +12,7 @@ from flagmega.compiler.core.rewrite import RewriteRedirect, RewriteResult, Rewri
 from flagmega.compiler.core.rewrite.egraph.extractor import EGraphExtractor, ExtractionResult, ForcedChoice, NodeCost
 from flagmega.compiler.core.rewrite.egraph.graph import EGraph
 from flagmega.compiler.core.rewrite.egraph.matcher import find_egraph_matches
+from flagmega.compiler.core.rewrite.egraph.schedule_cost import NodeScheduleCostFn, ScheduleHardwareBudget
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, Node, verify_module
 
@@ -49,6 +50,8 @@ class EGraphSession:
         self.graph: EGraph | None = None
         self.cost: NodeCost | None = None
         self.cost_model: str | None = None
+        self.schedule_cost: NodeScheduleCostFn | None = None
+        self.hardware_budget: ScheduleHardwareBudget | None = None
         self.forced: list[ForcedChoice] = []
         self.last_extraction: ExtractionResult | None = None
 
@@ -61,6 +64,8 @@ class EGraphSession:
         self.graph.add_module(self.module)
         self.cost = None
         self.cost_model = None
+        self.schedule_cost = None
+        self.hardware_budget = None
         self.forced.clear()
         self.last_extraction = None
 
@@ -141,7 +146,12 @@ class EGraphSession:
             stage=module.stage,
         )
 
-    def extract(self) -> IRModule:
+    def extract(
+        self,
+        *,
+        schedule_cost: NodeScheduleCostFn | None = None,
+        hardware_budget: ScheduleHardwareBudget | None = None,
+    ) -> IRModule:
         module, graph = self._require_constructed()
         self.last_extraction = EGraphExtractor(
             graph,
@@ -149,6 +159,8 @@ class EGraphSession:
             cost=self.cost,
             cost_model=self.cost_model,
             forced=tuple(self.forced),
+            schedule_cost=schedule_cost if schedule_cost is not None else self.schedule_cost,
+            hardware_budget=hardware_budget if hardware_budget is not None else self.hardware_budget,
         ).extract()
         return self.last_extraction.module
 
@@ -284,6 +296,8 @@ class EGraphRewriter:
         cost: NodeCost | None = None,
         cost_model: str | None = None,
         selector: AlternativeSelector | None = None,
+        schedule_cost: NodeScheduleCostFn | None = None,
+        hardware_budget: ScheduleHardwareBudget | None = None,
         node_limit: int = 10000,
         class_limit: int = 5000,
         max_iterations: int = 32,
@@ -292,6 +306,8 @@ class EGraphRewriter:
         self.cost = cost
         self.cost_model = cost_model
         self.selector = selector
+        self.schedule_cost = schedule_cost
+        self.hardware_budget = hardware_budget
         self.node_limit = node_limit
         self.class_limit = class_limit
         self.max_iterations = max_iterations
@@ -309,7 +325,10 @@ class EGraphRewriter:
             selector=self.selector,
             max_iterations=self.max_iterations,
         )
-        result = session.extract()
+        result = session.extract(
+            schedule_cost=self.schedule_cost,
+            hardware_budget=self.hardware_budget,
+        )
         self.last_graph = session.graph
         self.last_extraction = session.last_extraction
         return result

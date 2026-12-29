@@ -45,7 +45,7 @@ flagmega query recipe add-microkernel --json
 
 如果使用厂商 C++ 设备编译器或自定义 C++ 运行时，请选择此路线。它可以复用相同的 target 与
 共享 ABI。需要在 `compiler/core/codegen/cpp/ftt/include/ftt/arch/<vendor>/` 下提供架构头文件，并在
-`compiler/core/codegen/cpp/templates/kernels/<category>/<family>/` 下提供 kernel 模板。共享 FTT 接口在
+`compiler/ops/<category>/codegen/cpp/templates/kernels/<family>/` 下提供 kernel 模板。共享 FTT 接口在
 调用方持有的内存之上提供静态形状的向量与张量运算。
 
 该后端会预先编译出共享库（AOT）。请在 `runtime/backends/cpp/` 中接入共享库加载与分派，并将

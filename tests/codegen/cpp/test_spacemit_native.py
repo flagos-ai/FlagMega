@@ -24,7 +24,7 @@ def test_k3_library_requires_riscv_elf(tmp_path, prefix):
         CppCodegenBackend().verify_manifest_codegen(tmp_path, manifest, sections)
 
 
-@pytest.mark.parametrize("target", ["spacemit-k3", "espressif-esp32p4"])
+@pytest.mark.parametrize("target", ["spacemit-k3", "espressif-esp32p4", "hexagon-v73", "hexagon-v81"])
 def test_native_executable_requires_a_library(tmp_path, target):
     backend = CppCodegenBackend()
     manifest = {"target": target, "codegen": {"library": None}}
@@ -32,8 +32,6 @@ def test_native_executable_requires_a_library(tmp_path, target):
     with pytest.raises(ArtifactError, match="requires a built library"):
         backend.verify_manifest_codegen(tmp_path, manifest, {})
     assert "codegen.library" in backend.required_sections(manifest)
-    with pytest.raises(CodegenError, match="requires a built library"):
-        backend.validate_options({"cpp_build_library": False}, target=target, emit_executable=True)
 
 
 def test_k3_verifier_rejects_non_object_runner_layout(tmp_path, monkeypatch):

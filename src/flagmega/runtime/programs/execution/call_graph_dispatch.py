@@ -157,8 +157,6 @@ class CallGraphDispatch:
         kernel_indices=None,
     ) -> None:
         self._require_prepared()
-        if self._prepared is None:
-            raise RuntimeContractError("Artifact must be prepared before launch.")
         extension = self._active_extension()
         runtime_dims = (
             self._runtime_dims_for_arguments(external_arguments)

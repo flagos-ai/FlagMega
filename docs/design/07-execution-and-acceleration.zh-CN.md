@@ -20,7 +20,7 @@ flowchart LR
 | [§2](#program-dag) | 多程序 DAG 与并发分区 | `ir/schemas/program_order.py`, `compiler/core/codegen/cpp/programs.py` | `runtime/programs/program_dag.py`, `hal/nvidia/function_config.py`, `pipelines/hexagon/part.py` | 良好 · 配置/参数级 |
 | [§3](#pdl) | PDL 程序化依赖发射 | `compiler/core/codegen/triton/programs/structured/pdl.py`, `abi/programs/launch.py` | `runtime/hal/nvidia/hal.py`, `runtime/hal/nvidia/direct_cubin.py` | 低 · 硬件绑定 |
 | [§4](#device-graph-capture) | 设备图捕获与回放 | `abi/package/runtime_binding.py` | `runtime/programs/execution/call_graph_capture_impl.py`, `runtime/hal/` | 较高 · 仅少量参数/声明 |
-| [§5](#tma-tensor-map) | 硬件 Tensor Map / TMA 异步拷贝 | `compiler/core/codegen/triton/families/layout/tensor_map.py`, `dense_descriptors.py` | `runtime/core/tensor_descriptor.py`, `runtime/hal/nvidia/tensor_map.py` | 低 · 硬件绑定 |
+| [§5](#tma-tensor-map) | 硬件 Tensor Map / TMA 异步拷贝 | `compiler/core/codegen/triton/layout/tensor_map.py`, `dense_descriptors.py` | `runtime/core/tensor_descriptor.py`, `runtime/hal/nvidia/tensor_map.py` | 低 · 硬件绑定 |
 | [§6](#matrix-engines) | Warp 特化与硬件 MMA 引擎 | `compiler/targets/<vendor>/`, `compiler/core/codegen/triton/families/selection/loader.py` | 按目标选择的 Triton/TLE 与 C++/FTT 微内核 | 中等 · 内核/HAL 级 |
 | [§7](#l2-prefetch) | L2 权重预取 | `compiler/core/codegen/triton/layout/platforms/amd/prefetch.py`, `launch_helpers.py.jinja` | 内联 PTX `prefetch.global.L2` / RDNA `s_prefetch_data` | 中等 · 内核/HAL 级 |
 | [§8](#operator-profiling) | 算子性能剖析与类型化图追踪 | `compiler/core/codegen/backend_options.py`, `compiler/core/codegen/cpp/operator_profile.py` | `runtime/profiling/{operator_profile,diagnostic_resources,graph_trace}.py` | 良好 · 配置/参数级 |
@@ -110,7 +110,7 @@ flowchart LR
 Hopper 与 Blackwell 的张量内存加速器（TMA）可在硬件侧完成多维权重分块的异步全局到共享内存搬运、越界裁剪、Swizzle 与 L2 提升，将 Warp 线程从繁琐的地址计算与标量加载中解放出来。
 
 ### 实现架构
-- **编译期布局与核函数生成。** `compiler/core/codegen/triton/families/layout/tensor_map.py`（`packed_distributed_tensor_map_table_request`、`packed_affine_tensor_map_table_request`、`packed_owner_prefix_tensor_map_table_request`）与 `compiler/core/codegen/triton/families/bindings/matmul/dense_descriptors.py` 生成类型化的 Tensor Map 表请求；核函数模板发出 `tle.gpu.tensor_map_fenceproxy_acquire` 与 `tle.gpu.reinterpret_tensor_map` 消费驻留设备的描述符表。
+- **编译期布局与核函数生成。** `compiler/core/codegen/triton/layout/tensor_map.py`（`packed_distributed_tensor_map_table_request`、`packed_affine_tensor_map_table_request`、`packed_owner_prefix_tensor_map_table_request`）与 `compiler/ops/matmul/codegen/triton/bindings/dense_descriptors.py` 生成类型化的 Tensor Map 表请求；核函数模板发出 `tle.gpu.tensor_map_fenceproxy_acquire` 与 `tle.gpu.reinterpret_tensor_map` 消费驻留设备的描述符表。
 - **运行时 128 字节描述符编码。** `runtime/core/tensor_descriptor.py` 强制 128 字节表项尺寸与 128 字节设备缓冲区对齐（`tensor_map_alignment_bytes = 128`），并经由 `DeviceHal.encode_tensor_map_descriptor` 委托编码（`NvidiaDeviceHal` → `runtime/hal/nvidia/tensor_map.py`）。`encode_tma_descriptor_for_driver` 优先调用 FlagTree 返回字节串的 `encode_tma_descriptor`，若驱动仅暴露不透明对象接口 `fill_tma_descriptor`，则回退至 `encode_tma_descriptor` 经 `ctypes` 直接调用 `libcuda.so.1` 的 `cuTensorMapEncodeTiled`：校验 1D–5D 维度，将 Python 最慢到最快维序反转为 CUDA 最快到最慢维序，推导字节步长并配置 `_L2_PROMOTION_128B` 与 `_INTERLEAVE_NONE`，输出对齐的 128 字节载荷。
 
 ### 泛化性与局限

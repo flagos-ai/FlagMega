@@ -115,6 +115,17 @@ def verify_module(
 
     _verify_selections(module, node_map)
 
+    if "transfer_plan" in module.metadata:
+        from flagmega.ir.schemas.program_execution import ProgramExecution, verify_execution_dag
+
+        raw_plan = module.metadata["transfer_plan"]
+        if not isinstance(raw_plan, dict) and not hasattr(raw_plan, "get"):
+            raise IRVerificationError("transfer_plan metadata must be a mapping.", stage=module.stage)
+        raw_exec = raw_plan.get("execution")
+        if raw_exec is None:
+            raise IRVerificationError("transfer_plan requires an execution plan.", stage=module.stage)
+        verify_execution_dag(ProgramExecution.from_data(raw_exec), valid_buffers=set(node_map))
+
     _VERIFIED_MODULES[id(module)] = module
     return module
 

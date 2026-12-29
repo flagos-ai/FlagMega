@@ -97,6 +97,26 @@ def template_root(path: Path, codegen: Path) -> Path:
     )
 
 
+def template_logical_key(path: Path) -> tuple[str, str] | None:
+    """Map a source-relative ``.jinja`` path to ``(backend, logical_template_name)``."""
+    parts = path.parts
+    if len(parts) >= 5 and parts[:4] == ("compiler", "core", "codegen", "triton"):
+        return "triton", Path(*parts[4:]).as_posix()
+    if len(parts) >= 6 and parts[:5] == ("compiler", "core", "codegen", "cpp", "templates"):
+        return "cpp", Path(*parts[5:]).as_posix()
+    if len(parts) >= 7 and parts[:2] == ("compiler", "ops") and parts[3] == "codegen" and parts[5] == "templates":
+        category = parts[2]
+        backend = parts[4]
+        rest = parts[6:]
+        if backend == "triton":
+            if rest[0] == "_synthesized" and len(rest) >= 2:
+                return "triton", f"families/templates/{Path(*rest[1:]).as_posix()}"
+            return "triton", f"kernels/{category}/{Path(*rest).as_posix()}"
+        if backend == "cpp" and rest[0] in {"kernels", "shared"} and len(rest) >= 2:
+            return "cpp", f"{rest[0]}/{category}/{Path(*rest[1:]).as_posix()}"
+    return None
+
+
 __all__ = [
     "BRANCH_NODES",
     "FUNCTION_NODES",
@@ -106,5 +126,6 @@ __all__ = [
     "environment_mutations",
     "import_aliases",
     "name_of",
+    "template_logical_key",
     "template_root",
 ]

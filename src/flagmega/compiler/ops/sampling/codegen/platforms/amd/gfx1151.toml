@@ -1,0 +1,12 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# amd/gfx1151 implementations and schedule rules for sampling operators.
+
+[[implementations]]
+id = "tir.greedy_sample.local_argmax"
+family = "greedy_sample"
+variant = "distributed_argmax"
+priority = 200
+parameters = { vocab_tile = 1024, single_owner = true }
+contract = { tie_break = "lowest_index", single_owner = true }
+facts = { portable_triton = true, internal_grid_barriers = 0 }

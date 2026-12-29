@@ -1,0 +1,8 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# amd/gfx1151 fusion rules.
+
+[[fusion_rules]]
+pattern = "norm_rope"
+action = "forbid"
+rationale = "gfx1151 disables fused rms_norm_rope due to LDS/VGPR pressure on RDNA 3.5"

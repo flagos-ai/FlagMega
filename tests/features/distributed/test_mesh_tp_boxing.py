@@ -5,7 +5,7 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.core.codegen.triton.families.distributed import _leaf_transitions
+from flagmega.compiler.ops.distributed.codegen.triton.select import _leaf_transitions
 from flagmega.compiler.targets import NvidiaSm90Target
 
 

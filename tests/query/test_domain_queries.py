@@ -37,8 +37,8 @@ def test_operator_definitions_and_references(graph):
     assert "epsilon" in [item["name"] for item in definition["attributes"]]
     assert any(row["path"].endswith("ops/norm/evaluate.py") for row in result["evaluator_providers"])
     assert any(row["path"].endswith("ops/fused/fuse_regions.py") for row in result["passes"])
-    assert any(row["path"].endswith("families/norm.py") for row in result["candidates"])
-    assert any(row["path"].endswith("kernels/norm/rms_norm/portable.py.jinja") for row in result["templates"])
+    assert any(row["path"].endswith("ops/norm/codegen/triton/select.py") for row in result["candidates"])
+    assert any(row["path"].endswith("ops/norm/codegen/triton/templates/rms_norm/portable.py.jinja") for row in result["templates"])
     assert result["tests"]
     matmul = query_op(graph, ROOT, "math.matmul")
     assert matmul["definitions"][0]["path"].startswith("src/flagmega/ir/ops/math/")
@@ -207,14 +207,17 @@ def test_primary_extension_implementations_and_registrations(graph):
 
 def test_placement_and_recipes():
     placement = query_where("microkernel", "nvidia/sm120", "quantized")
-    assert placement["directory"] == "src/flagmega/compiler/core/codegen/triton/families/microkernel/quantized/platforms/nvidia/sm120"
+    assert placement["directory"] == "src/flagmega/compiler/ops/quantized/codegen/triton/templates/<family>/platforms/nvidia/sm120"
     assert placement["layer"] == "L4" and placement["allowed_import_layers"] == ["L0", "L1", "L2", "L4"]
     assert query_where("renderer", category="quantized", dtype="iq4_xs_q8_1")["directory"].endswith(
-        "/families/bindings/quantized/iq4_xs_q8_1"
+        "compiler/ops/quantized/codegen/triton/bindings/iq4_xs_q8_1"
     )
     assert query_where("runtime-kernel")["directory"].endswith("/kernels/portable")
     catalog = query_where("catalog", "nvidia/sm120")
     assert catalog["directory"].endswith("/targets/nvidia") and catalog["filename"] == "sm120.toml"
+    op_catalog = query_where("catalog", "nvidia/sm120", category="quantized")
+    assert op_catalog["directory"].endswith("/ops/quantized/codegen/platforms/nvidia")
+    assert op_catalog["filename"] == "sm120.toml"
     assert query_where("target-pass", "ascend/c220")["filename"] == "<verb>_<name>.py"
     assert query_where("test")["layer"] is None
     expected = {"add-op", "add-microkernel", "add-target", "add-quant-format", "add-pass", "add-importer"}
@@ -261,10 +264,9 @@ def test_call_graph_base_lookup_resolves_current_source(graph):
 
 
 def test_where_quantized_and_runtime_placement():
-    for role in ("renderer", "microkernel"):
-        placement = query_where(role, "nvidia/sm120", dtype="nvfp4")
-        assert placement["filename"] == "nvfp4_<name>.py"
-    assert query_where("microkernel", dtype="nvfp4")["filename"] == "nvfp4_<name>.py"
+    assert query_where("renderer", "nvidia/sm120", dtype="nvfp4")["filename"] == "nvfp4_<name>.py"
+    assert query_where("microkernel", "nvidia/sm120", dtype="nvfp4")["filename"] == "nvfp4_<variant>.py.jinja"
+    assert query_where("microkernel", dtype="nvfp4")["filename"] == "nvfp4_<variant>.py.jinja"
     assert query_where("cuda-asset")["directory"].endswith("/cuda/nvidia/<arch>")
     for role in ("hal", "runtime-kernel"):
         domains = query_where(role)["allowed_import_domains"]

@@ -407,3 +407,252 @@ def test_sm120_contiguous_m1_threshold_comes_from_toml():
     assert _check(128) is None
     wide = _check(256)
     assert wide is not None and wide["tile_m"] == 16 and wide["tile_n"] == 64
+
+
+def test_schedule_rule_and_launch_geometry_cluster_size_and_num_blocks():
+    from flagmega.compiler.core.codegen.triton.families.selection.core import (
+        TritonCandidateContext,
+        propose_ragged,
+    )
+    from flagmega.compiler.core.codegen.triton.families.selection.dispatch import apply_rule_launch_options
+    from flagmega.compiler.core.codegen.triton.implementation import TritonImplementation, TritonImplementationModel
+    from flagmega.compiler.core.codegen.triton.programs.projection.kernel_program_launch import _build_program_launch
+    from flagmega.errors import CodegenError, IRSchemaError
+    from flagmega.ir import IRBuilder, LaunchGeometry
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+
+    rule = ScheduleTuningRule.from_data({
+        "op_kind": "matmul",
+        "variant": "sm120_mma",
+        "tile_m": 64,
+        "tile_n": 64,
+        "tile_k": 128,
+        "num_warps": 4,
+        "maxnreg": 128,
+        "cluster_size": 2,
+        "program_kind": "persistent",
+        "num_blocks": 128,
+        "ctas_per_sm": 2,
+    })
+    assert rule.candidate.cluster_size == 2
+    assert rule.candidate.program_kind == "persistent"
+    assert rule.candidate.num_blocks == 128
+    assert rule.candidate.ctas_per_sm == 2
+    roundtrip = ScheduleTuningRule.from_data(rule.to_data())
+    assert roundtrip == rule
+    toml_text = rule.to_toml_block(table_name="schedule_rules")
+    assert "cluster_size = 2" in toml_text
+    assert 'program_kind = "persistent"' in toml_text
+    assert "num_blocks = 128" in toml_text
+    assert "ctas_per_sm = 2" in toml_text
+
+    with pytest.raises(ValueError, match="cluster_size"):
+        ScheduleTuningRule.from_data({
+            "op_kind": "matmul", "tile_m": 16, "tile_n": 16, "tile_k": 16, "cluster_size": 3,
+        })
+    with pytest.raises(ValueError, match="Ordinary program_kind cannot set num_blocks"):
+        ScheduleTuningRule.from_data({
+            "op_kind": "matmul", "tile_m": 16, "tile_n": 16, "tile_k": 16,
+            "program_kind": "ordinary", "num_blocks": 64,
+        })
+
+    # LaunchGeometry v2 supports cluster_size and round-trips cleanly.
+    geom = LaunchGeometry(cluster_size=4, base_candidate="tir.dense_matmul.mma")
+    assert geom.variant == "cluster-4"
+    assert LaunchGeometry.from_data(geom.to_data()) == geom
+    with pytest.raises(IRSchemaError, match="cluster_size"):
+        LaunchGeometry(cluster_size=3)
+
+    # propose_ragged turns schedule rule launch options into persistent TaskLaunchRecipe + schedule_configured fact.
+    bound = apply_rule_launch_options(rule, {"compute_num_warps": 4})
+    builder = IRBuilder(dialect="high_level", stage="distribute")
+    t = tensor_type("bfloat16", (64, 128))
+    x = builder.var("x", t, id="x")
+    w = builder.var("w", tensor_type("bfloat16", (128, 128)), id="w")
+    y = builder.call("math.matmul", (x, w), t, id="y", attrs={"transpose_a": False, "transpose_b": True})
+    builder.function("main", (x, w), (y,))
+    mod = builder.build(entry="main")
+    impl = TritonImplementation("tir.dense_matmul.sm120_mma", "dense_matmul", "sm120_mma", {}, {})
+    ctx = TritonCandidateContext(
+        module=mod, target=None, projection_norm_matches={}, projection_logits_matches={},
+        norm_consumer_matches={}, reusable_node_ids=frozenset(), cooperative_grid=False,
+        implementation_model=TritonImplementationModel((impl,)),
+    )
+    proposal = propose_ragged(mod.node_map["y"], ctx, "dense_matmul", 256, implementations=(impl,),
+                              semantic_parameters=bound)
+    cand = proposal.candidates[0]
+    assert cand.facts["schedule_configured"] is True
+    assert cand.parameters["cluster_size"] == 2
+    assert "_schedule_configured" not in cand.parameters
+    recipe = TaskLaunchRecipe.from_data(cand.parameters["task_mapping"])
+    assert recipe.program_kind.value == "persistent"
+    assert recipe.max_ctas == 128
+    assert recipe.ctas_per_sm == 2
+    assert recipe.resolve(sm_count=128) == (128, 1, 1)
+
+    # Program launch forwards cluster_size -> compile_options["num_ctas"] and rejects mismatches.
+    launch = _build_program_launch(
+        streams=None, device_completion={}, symbol="prog", segment=[], device_channels={},
+        visited_events=[], warps=4,
+        selected={"y": {"family": "dense_matmul", "variant": "sm120_mma", "parameters": {"cluster_size": 2}}},
+        request={"calls": ["y"]}, task_owner=None,
+        descriptor={"dynamic_argument_indices": [], "platform": "nvidia", "target": "nvidia-sm120"},
+        grid=[128, 1, 1], external_writes={}, module=mod, contiguous_gdn=None,
+        corex_local=False, corex_single_cta=False,
+    )
+    assert launch["compile_options"]["num_ctas"] == 2
+
+    with pytest.raises(CodegenError, match="disagree on cluster_size"):
+        _build_program_launch(
+            streams=None, device_completion={}, symbol="prog", segment=[], device_channels={},
+            visited_events=[], warps=4,
+            selected={
+                "y0": {"family": "dense_matmul", "variant": "a", "parameters": {"cluster_size": 2}},
+                "y1": {"family": "dense_matmul", "variant": "b", "parameters": {"cluster_size": 4}},
+            },
+            request={"calls": ["y0", "y1"]}, task_owner=None,
+            descriptor={"dynamic_argument_indices": [], "platform": "nvidia", "target": "nvidia-sm120"},
+            grid=[128, 1, 1], external_writes={}, module=mod, contiguous_gdn=None,
+            corex_local=False, corex_single_cta=False,
+        )
+
+
+def test_config_first_priority_overrides_cost_model_and_protects_configured_launch(tmp_path, monkeypatch):
+    from flagmega.compiler.core.codegen.triton.cost_model import (
+        CostContext,
+        choose_best_implementation,
+        choose_best_launch_geometry,
+    )
+    from flagmega.compiler.core.codegen.triton.implementation import TritonImplementation, TritonImplementationModel
+    from flagmega.ir import Candidate, IRBuilder, LaunchGeometry
+
+    target = NvidiaSm120Target()
+    builder = IRBuilder(dialect="high_level", stage="distribute")
+    x = builder.var("x", tensor_type("bfloat16", (1, 128)), id="x")
+    w = builder.var("w", tensor_type("bfloat16", (128, 128)), id="w")
+    y = builder.call("math.matmul", (x, w), tensor_type("bfloat16", (1, 128)), id="y",
+                     attrs={"transpose_a": False, "transpose_b": True})
+    builder.function("main", (x, w), (y,))
+    mod = builder.build(entry="main")
+    node = mod.node_map["y"]
+
+    impl_hi = TritonImplementation(
+        "tir.dense_matmul.packed_hi", "dense_matmul", "packed_hi",
+        {"tile_n": 8, "packed_layout": True, "compute_num_warps": 4}, {}, priority=500,
+    )
+    impl_alt = TritonImplementation(
+        "tir.dense_matmul.custom_alt", "dense_matmul", "custom_alt",
+        {"tile_n": 4, "packed_layout": True, "compute_num_warps": 8}, {}, priority=10,
+    )
+    model = TritonImplementationModel((impl_hi, impl_alt), name="unit", use_cost_model=True)
+    c_hi = Candidate(impl_hi.id, {"family": "dense_matmul", "variant": "packed_hi", **impl_hi.parameters}, {})
+    c_alt = Candidate(impl_alt.id, {"family": "dense_matmul", "variant": "custom_alt", **impl_alt.parameters}, {})
+    ctx = CostContext(mod, target, node, (c_hi, c_alt))
+
+    # Without external config, priority hook / cost model picks high-priority packed_hi.
+    assert choose_best_implementation(model, "dense_matmul", (c_hi.id, c_alt.id), ctx) == c_hi.id
+
+    # Tier 2 external tuning file beats both priority hooks and roofline cost model.
+    override = tmp_path / "ext_priority.toml"
+    override.write_text(
+        'schema = "flagmega.schedule-tuning/v1"\n\n'
+        '[[rules]]\n'
+        'target = "nvidia-sm120"\n'
+        'op_kind = "matmul"\n'
+        'variant = "custom_alt"\n'
+        'dtype = "bfloat16"\n'
+        'm_range = [1, 16]\n'
+        'tile_m = 1\n'
+        'tile_n = 4\n'
+        'tile_k = 128\n'
+        'num_warps = 8\n'
+    )
+    monkeypatch.setenv(TUNING_FILE_ENV, str(override))
+    assert choose_best_implementation(model, "dense_matmul", (c_hi.id, c_alt.id), ctx) == c_alt.id
+
+    # Configured candidates keep "default" launch geometry and are NOT silently rewritten by roofline.
+    monkeypatch.delenv(TUNING_FILE_ENV, raising=False)
+    base_impl = target.implementation_catalog("triton").implementations[0]
+    configured_base = Candidate(
+        base_impl.id,
+        {"family": base_impl.family, "variant": base_impl.variant, **base_impl.parameters},
+        {"schedule_configured": True, "launch_geometry": {"num_warps": (4, 8), "maxnreg": (64, 128)}},
+    )
+    launch_candidates = (
+        Candidate("default", {}, {"owner": "implementation"}),
+        Candidate(
+            "alt",
+            {"geometry": LaunchGeometry(num_warps=8, maxnreg=64, base_candidate=base_impl.id).to_data()},
+            {"owner": "launch-geometry"},
+        ),
+    )
+    assert choose_best_launch_geometry(mod, node, target, configured_base, launch_candidates) == "default"
+
+
+def test_task_launch_recipe_split_k_and_cluster_size_alignment():
+    from flagmega.abi.package.call_abi import dynamic_grid_expressions
+    from flagmega.compiler.core.codegen.triton.layout.lowering_launch import _apply_launch_geometry
+    from flagmega.errors import IRSchemaError, IRVerificationError
+    from flagmega.ir import Candidate, IRBuilder, LaunchGeometry, SelectionPoint, SelectionRecord
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+    from flagmega.ir.types.dim_expr import DimVar, Dimension, evaluate_dim
+
+    # Default split_k=1 and cluster_size=1 stay omitted in serialized payload.
+    plain = TaskLaunchRecipe(16, 4, "ordinary")
+    assert set(plain.to_data()) == {"schema", "work_size", "tile_size", "program_kind", "max_ctas", "ctas_per_sm"}
+
+    # Ordinary: split_k multiplies tasks and cluster_size rounds grid up to a multiple of cluster_size.
+    ord_recipe = TaskLaunchRecipe(5, 1, "ordinary", split_k=2, cluster_size=4)
+    assert ord_recipe.task_count == 10
+    assert ord_recipe.grid_upper_bound == (12, 1, 1)
+    assert ord_recipe.resolve(sm_count=128) == (12, 1, 1)
+    assert TaskLaunchRecipe.from_data(ord_recipe.to_data()) == ord_recipe
+
+    # Persistent: large work caps at cluster-aligned SM limit; small work rounds up to cluster_size.
+    pers_large = TaskLaunchRecipe(1000, 1, "persistent", ctas_per_sm=1, cluster_size=4)
+    assert pers_large.resolve(sm_count=170) == (168, 1, 1)
+    pers_small = TaskLaunchRecipe(5, 1, "persistent", ctas_per_sm=1, cluster_size=4)
+    assert pers_small.resolve(sm_count=170) == (8, 1, 1)
+    pers_capped = TaskLaunchRecipe(1000, 1, "persistent", max_ctas=64, ctas_per_sm=1, cluster_size=4)
+    assert pers_capped.resolve(sm_count=170) == (64, 1, 1)
+
+    # Symbolic dynamic size: works for both ordinary dynamic_grid_expressions and persistent resolve().
+    tokens = DimVar("tokens", 1, 64)
+    sym_ord = TaskLaunchRecipe(tokens * 3, 1, "ordinary", split_k=2, cluster_size=4)
+    exprs = dynamic_grid_expressions(sym_ord)
+    assert exprs is not None
+    assert evaluate_dim(Dimension.from_data(exprs[0]), {"tokens": 1}) == 8  # ceil_up(1*3*2, 4) == 8
+    assert evaluate_dim(Dimension.from_data(exprs[0]), {"tokens": 2}) == 12  # ceil_up(2*3*2, 4) == 12
+    assert sym_ord.grid_upper_bound == (384, 1, 1)
+
+    sym_pers = TaskLaunchRecipe(tokens * 3, 1, "persistent", ctas_per_sm=1, cluster_size=4)
+    assert sym_pers.resolve(sm_count=170, runtime_dims={"tokens": 1}) == (4, 1, 1)
+    assert sym_pers.resolve(sm_count=170, runtime_dims={"tokens": 64}) == (168, 1, 1)
+
+    # Invalid alignment or cluster_size rejected loudly.
+    with pytest.raises(IRSchemaError, match="multiple of cluster_size"):
+        TaskLaunchRecipe(100, 1, "persistent", max_ctas=6, cluster_size=4)
+    with pytest.raises(IRSchemaError, match="cluster_size"):
+        TaskLaunchRecipe(100, 1, "ordinary", cluster_size=3)
+
+    # Lowering LaunchGeometry(cluster_size=4) propagates cluster_size into task_mapping and validates alignment.
+    builder = IRBuilder(dialect="high_level", stage="select_tir")
+    x = builder.var("x", tensor_type("bfloat16", (1, 16)), id="x")
+    y = builder.call("nn.rms_norm", (x,), tensor_type("bfloat16", (1, 16)), id="y")
+    builder.function("main", (x,), (y,))
+    mod = builder.build(entry="main")
+    geom = LaunchGeometry(cluster_size=4, base_candidate="tir.base")
+    point = SelectionPoint(
+        "launch.y", "launch",
+        (Candidate("default", {}, {}), Candidate("c4", {"geometry": geom.to_data()}, {})),
+        "default", owner="y",
+    )
+    selections = {"launch.y": SelectionRecord("launch.y", "c4", "manual", "unit")}
+    params = {"task_mapping": TaskLaunchRecipe(100, 1, "persistent", max_ctas=64).to_data()}
+    updates = _apply_launch_geometry(mod, mod.node_map["y"], point, selections, "tir.base", params)
+    assert updates["kernel_cluster_size"] == 4
+    assert params["task_mapping"]["cluster_size"] == 4
+
+    bad_params = {"task_mapping": TaskLaunchRecipe(100, 1, "persistent", max_ctas=6).to_data()}
+    with pytest.raises(IRVerificationError, match="incompatible cluster_size"):
+        _apply_launch_geometry(mod, mod.node_map["y"], point, selections, "tir.base", bad_params)

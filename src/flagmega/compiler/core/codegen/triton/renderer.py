@@ -78,7 +78,7 @@ def render_triton_package(
                 f"Selected implementation {call.get('implementation')!r} requires codegen backend {required!r}."
             )
         if call.get("family") == "gdn_recurrent" and not isinstance(call.get("active_rows"), str):
-            from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _MAX_OWNER_LOCAL_ROWS
+            from flagmega.compiler.core.codegen.triton.families.bindings.common import _MAX_OWNER_LOCAL_ROWS
             if int(call.get("local_m", 1)) > _MAX_OWNER_LOCAL_ROWS:
                 raise CodegenError("TIR GDN recurrent supports at most "
                                    f"{_MAX_OWNER_LOCAL_ROWS} owner-local rows; got {call['local_m']}.")

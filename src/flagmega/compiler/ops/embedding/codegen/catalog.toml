@@ -1,0 +1,9 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Declarative embedding Triton implementation catalog.
+
+[[implementations]]
+family = "embedding"
+variant = "decode"
+parameters = { elements_per_program = 16 }
+facts = { portable_triton = true }

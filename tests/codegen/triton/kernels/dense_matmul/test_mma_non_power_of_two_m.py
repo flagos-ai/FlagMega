@@ -10,7 +10,7 @@ the padding rows, so the result is unchanged.
 
 import pytest
 
-from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _dense_matmul_call
+from flagmega.compiler.ops.matmul.codegen.triton.bindings.matmul import _dense_matmul_call
 from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 
 

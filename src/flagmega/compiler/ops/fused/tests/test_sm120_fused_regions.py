@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from flagmega.compiler.core.codegen.triton.families.recurrent import gdn_prefill_work
+from flagmega.compiler.ops.recurrent.codegen.triton.select import gdn_prefill_work
 from flagmega.compiler.models.qwen4_moe.decoder import hyper_mix_primitives
 from flagmega.compiler.ops.fused.fuse_structured_regions import form_structured_fused_regions
 from flagmega.ir import DimVar, DType, F, Module, VectorType, tensor_type

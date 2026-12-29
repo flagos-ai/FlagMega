@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.core.codegen.triton.families.matmul import (
+from flagmega.compiler.ops.matmul.codegen.triton.select import (
     _projection_norm_match,
     _supports_local_rows,
 )

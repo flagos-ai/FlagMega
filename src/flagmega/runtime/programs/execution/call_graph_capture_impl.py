@@ -66,6 +66,18 @@ class CallGraphCapture:
         extension = getattr(self, "_execution_extension", None)
         return nullcontext() if extension is None else extension.capture_guard(self)
 
+    def _step_graph_capture_context(self):
+        """Backend-specific context active while recording a managed step graph."""
+        return nullcontext()
+
+    def _bind_captured_step_graph(self, graph, bindings, stream) -> _CapturedCallGraph:
+        """Package a newly captured step graph with any backend-owned resources."""
+        return _CapturedCallGraph(graph, bindings, stream)
+
+    def _retire_step_graph(self, entry: _CapturedCallGraph, *, synchronized: bool = False) -> None:
+        """Release backend-owned resources attached to an evicted or cleared step graph."""
+        del entry, synchronized
+
     def _clear_step_graphs(self):
         if not hasattr(self, "_step_graph_lock"):
             return
@@ -80,7 +92,10 @@ class CallGraphCapture:
                         namespace.synchronize(self._device)
                     else:
                         synchronize_device(torch, self._device)
+                evicted = tuple(self._step_graphs.values())
                 self._step_graphs.clear()
+                for entry in evicted:
+                    self._retire_step_graph(entry, synchronized=True)
             self._seen_step_graph_keys.clear()
             self._step_graph_last_stream = None
 
@@ -132,19 +147,26 @@ class CallGraphCapture:
                     graph = graph_cls()
                     pool = self._graph_pool
                     capture_options = {} if pool is None else {"pool": pool}
-                    with self._workspace_capture_guard(), graph_ctx(graph, stream=capture, **capture_options):
+                    with (
+                        self._workspace_capture_guard(),
+                        self._step_graph_capture_context(),
+                        graph_ctx(graph, stream=capture, **capture_options),
+                    ):
                         self._enqueue_external(arguments, stream=capture_handle, dynamic_descriptors=descriptors)
                     # Each graph owns its descriptor addresses even when another
                     # binding replaces the corresponding descriptor cache entries.
-                    self._step_graphs[key] = _CapturedCallGraph(graph, (*arguments, *descriptors), caller)
+                    self._step_graphs[key] = self._bind_captured_step_graph(
+                        graph, (*arguments, *descriptors), caller,
+                    )
                     del self._seen_step_graph_keys[key]
                 else:
                     graph = cached.graph
                 self._step_graphs.move_to_end(key)
                 if len(self._step_graphs) > 8:
                     # Cached addresses must stay alive until their final replay completes.
-                    next(iter(self._step_graphs.values())).stream.synchronize()
-                    self._step_graphs.popitem(last=False)
+                    _, evicted = self._step_graphs.popitem(last=False)
+                    evicted.stream.synchronize()
+                    self._retire_step_graph(evicted, synchronized=True)
                 with namespace.stream(caller):
                     graph.replay()
                 self.graph_replay_count += 1

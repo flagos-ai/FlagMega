@@ -10,6 +10,11 @@ from pathlib import Path
 
 from flagmega.errors import ArtifactError, RuntimeContractError
 from flagmega.io.artifact_paths import resolve_artifact_path
+from flagmega.runtime.backends.cpp.cpp_launch import (
+    _bind_cpp_captured_graph,
+    _managed_cpp_capture_context,
+    _retire_cpp_captured_graph,
+)
 from flagmega.runtime.backends.cpp.cpp_launch import _cpp_program_stream as _cpp_program_stream
 from flagmega.runtime.backends.cpp.cpp_launch import _device_pointer as _device_pointer
 from flagmega.runtime.backends.cpp.cpp_launch import device_guard as device_guard
@@ -163,6 +168,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
         launcher = getattr(self, "_hal_launcher", None)
         if launcher is not None:
             launcher.prepare(external_arguments)
+            self._step_graph_compatible = False
             self._prepared = ()
             self.prepare_count += 1
             self._mark_prepared()
@@ -208,21 +214,41 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
                     raise
                 self._operator_clock_output=torch.empty((4,),dtype=torch.uint64,device=self._device)
                 self._operator_clock_state={'known_complete':True,'pending':False,'raw':None,'error':None}
+        self._clear_step_graphs()
+        self._step_graph_compatible = self._cpp_step_graph_compatible(multi_program=False)
         self._prepared = ()
         self.prepare_count += 1
         self._mark_prepared()
 
-    def _can_capture_backend(self) -> bool:
-        # Managed program frames have their own graph lifetime protocol.
-        return (getattr(self, "_hal_launcher", None) is None
-                and getattr(self, "_fixed_graph_stream", None) is not None and not self._runtime_dim_names
-                and self.codegen.get("cpp_programs") is None and self.codegen.get("operator_profile") is None)
+    def _cpp_step_graph_compatible(self, *, multi_program: bool = False) -> bool:
+        if not self._can_capture_backend():
+            return False
+        has_fixed_stream = getattr(self, "_fixed_graph_stream", None) is not None
+        if self._runtime_dim_names and not has_fixed_stream:
+            return False
+        if not multi_program and not has_fixed_stream:
+            return False
+        return has_fixed_stream or self._device_hal.supports_device_graph(self._device)
 
-    def _launch_external(self, external_arguments, *, stream=None, capture_graph=True):
-        if (capture_graph and self._can_capture_backend()
-                and self._replay_step_graph(external_arguments, stream)):
-            return
-        self._launch_prepared(external_arguments, stream=stream)
+    def _can_capture_backend(self) -> bool:
+        if getattr(self, "_hal_launcher", None) is not None:
+            return False
+        if self.codegen.get("operator_profile") is not None:
+            return False
+        frame = getattr(self, "_cpp_program_frame", None)
+        return not (
+            frame is not None
+            and (frame.library.counter_epoch_plan is not None or frame.library.profile is not None)
+        )
+
+    def _step_graph_capture_context(self):
+        return _managed_cpp_capture_context(self)
+
+    def _bind_captured_step_graph(self, graph, bindings, stream):
+        return _bind_cpp_captured_graph(self, graph, bindings, stream)
+
+    def _retire_step_graph(self, entry, *, synchronized: bool = False) -> None:
+        _retire_cpp_captured_graph(entry, synchronized=synchronized)
 
     @property
     def resource_report(self):
@@ -270,7 +296,8 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
         else:
             stream = stream_handle(stream)
         scratch = getattr(self, "_cpp_scratch", None)
-        if scratch is not None:
+        managed_capture = getattr(self, "_capturing_managed_step_graph", False)
+        if scratch is not None and not managed_capture:
             previous = self._cpp_scratch_stream
             if previous is not None and previous != int(stream):
                 raise RuntimeContractError("A C++ runtime with launch scratch is bound to its first device stream; "
@@ -279,7 +306,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
         with device_guard(torch, self._device):
             options = {}
             if dims:
-                if is_capturing(torch, self._device):
+                if is_capturing(torch, self._device) and not managed_capture:
                     raise RuntimeContractError("Native runtime dimensions require an eager launch.")
                 options["runtime_dims"] = tuple(dims[symbol] for symbol in self._runtime_dim_names)
             self._cpp_library().launch(
@@ -323,6 +350,8 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
                 trace_bytes = library.profile['trace_nbytes']
                 self._cpp_program_trace = torch.empty((trace_bytes // 8,), dtype=torch.uint64, device=self._device)
                 self._cpp_program_frame.configure_trace(self._cpp_program_trace.data_ptr(), trace_bytes)
+        self._clear_step_graphs()
+        self._step_graph_compatible = self._cpp_step_graph_compatible(multi_program=True)
         self._prepared = ()
         self.prepare_count += 1
         self._mark_prepared()
@@ -333,12 +362,13 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
         with _cpp_program_stream(torch, self._device, stream) as selected:
             frame = self._cpp_program_frame
             capturing = is_capturing(torch, self._device)
-            if capturing and self._runtime_dim_names:
+            managed_capture = getattr(self, "_capturing_managed_step_graph", False)
+            if capturing and self._runtime_dim_names and not managed_capture:
                 raise RuntimeContractError("Native runtime dimensions require an eager launch.")
             if frame.library.counter_epoch_plan is not None:
                 frame.submit(roots, selected, capturing=capturing)
             else:
-                if capturing and getattr(self, "_capturing_managed_step_graph", False):
+                if capturing and managed_capture:
                     frame = type(frame)(frame.library, roots, device=frame.device,
                         scratch=frame.scratch, scratch_bytes=frame.scratch_bytes)
                     self._cpp_captured_frame = frame
@@ -397,6 +427,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
 
 
     def close(self, *, synchronize=True):
+        self._clear_step_graphs()
         frame = getattr(self, '_cpp_program_frame', None)
         if frame is not None and frame.pending and synchronize:
             import torch

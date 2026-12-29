@@ -3,7 +3,7 @@
 
 import pytest
 
-from flagmega.compiler.core.codegen.triton.kernel_call_renderers import (
+from flagmega.compiler.core.codegen.triton.layout.distributed import (
     _canonical_writer_active,
     _distributed_unique_writer_active,
     _partial_group_owner_expression,

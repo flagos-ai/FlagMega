@@ -214,7 +214,14 @@ def test_verify_checkpoint_softmax_import(tmp_path, module, expected):
         "compiler/core/passes/tir/lowering/plan_storage_alignments.py",
         "compiler/core/passes/distributed/search/independent_task_domain.py",
     ), "flagmega.compiler.core.codegen"),
-    (("compiler/ops/fused",), "flagmega.compiler.core.codegen"),
+    ((
+        "compiler/ops/fused/fuse_egraph_regions.py",
+        "compiler/ops/fused/fuse_gated_blocks.py",
+        "compiler/ops/fused/fuse_moe_regions.py",
+        "compiler/ops/fused/fuse_quantized_activations.py",
+        "compiler/ops/fused/fuse_regions.py",
+        "compiler/ops/fused/fuse_structured_regions.py",
+    ), "flagmega.compiler.core.codegen"),
 ])
 def test_layer_imports(paths, forbidden):
     violations = []

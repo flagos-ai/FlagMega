@@ -11,9 +11,7 @@ import numpy as np
 import pytest
 from jinja2 import Environment, FileSystemLoader
 
-from flagmega.compiler.core.codegen import triton as triton_codegen
-
-TEMPLATE_ROOT = Path(triton_codegen.__file__).resolve().parent
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 
 
 def _load_triton_module(tmp_path: Path, name: str, body: str):
@@ -27,7 +25,7 @@ def _load_triton_module(tmp_path: Path, name: str, body: str):
 
 
 def _render(template_rel: str, call: dict[str, object]) -> str:
-    env = Environment(loader=FileSystemLoader(str(TEMPLATE_ROOT)))
+    env = Environment(loader=TritonTemplateRegistry().environment.loader)
     return env.get_template(template_rel).render(render_calls=[call])
 
 
@@ -105,8 +103,8 @@ def test_bank_stage_async_renders_multi_cta_uint32_copy():
 
 
 def test_sm120_candidate_selection_for_tiled_gemm_q6k_and_q8_mma():
-    from flagmega.compiler.core.codegen.triton.families.matmul import DenseMatmulCandidateProvider
-    from flagmega.compiler.core.codegen.triton.families.quantized_matmul import propose_quantized_matmul
+    from flagmega.compiler.ops.matmul.codegen.triton.select import DenseMatmulCandidateProvider
+    from flagmega.compiler.ops.quantized.codegen.triton.select import propose_quantized_matmul
     from flagmega.compiler.core.codegen.triton.families.selection.core import TritonCandidateContext
     from flagmega.ir import (
         Dimension,
@@ -926,7 +924,7 @@ def test_gpu_gdn_transactional_verify_matches_reference(tmp_path):
 
 
 def test_update_paged_attention_kv_cache_microkernel_transactional_verify():
-    from flagmega.compiler.core.codegen.triton.families.attention import AttentionPrimitiveSemanticTIRCandidateProvider
+    from flagmega.compiler.ops.attention.codegen.triton.select import AttentionPrimitiveSemanticTIRCandidateProvider
     from flagmega.compiler.core.codegen.triton.families.selection.core import TritonCandidateContext
     from flagmega.compiler.core.codegen.triton.implementation import TritonImplementationModel
     from flagmega.ir import Dimension, DType, Function, IRModule, Node, RefType, TensorType
@@ -1064,7 +1062,7 @@ def test_last_axis_vector_repack_lowers_to_zero_copy_buffer_view():
 
 
 def test_gdn_convolution_persistent_uses_active_token_extent():
-    from flagmega.compiler.core.codegen.triton.families.bindings.recurrent.gdn import _gdn_convolution_call
+    from flagmega.compiler.ops.recurrent.codegen.triton.bindings.gdn import _gdn_convolution_call
 
     tokens_dim = {"kind": "symbolic", "name": "tokens", "minimum": 1, "maximum": 16}
     abi_2d = {
@@ -1545,9 +1543,9 @@ def test_gpu_v12_batch_invariant_dense_q6k_q8_and_grouped_nvfp4_zero_spill_parit
 
 
 def test_transactional_verify_sparse_attention_uses_per_token_index_selection():
-    from flagmega.compiler.core.codegen.triton.families.attention import AttentionPrimitiveSemanticTIRCandidateProvider
+    from flagmega.compiler.ops.attention.codegen.triton.select import AttentionPrimitiveSemanticTIRCandidateProvider
     from flagmega.compiler.core.codegen.triton.families.selection.core import TritonCandidateContext
-    from flagmega.compiler.core.codegen.triton.families.sparse_attention import (
+    from flagmega.compiler.ops.attention.codegen.triton.sparse_attention import (
         SparseIndexCandidateProvider,
         paged_sparse_index_select_call,
     )

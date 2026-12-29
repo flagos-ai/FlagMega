@@ -1,0 +1,129 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# nvidia/sm120 implementations and schedule rules for attention operators.
+
+[[implementations]]
+family = "paged_sparse_index_select"
+variant = "sm120_parallel"
+requires = ["ptx"]
+standalone_tasks = true
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "sm120_gqa_decode"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+parameters = { num_splits = 16 }
+kernel_scheme = "gqa_decode_int8"
+contract = { supported_head_dims = [64, 128, 256], supported_dtypes = ["bfloat16", "float16", "float32"] }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "sm120_flash"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "flash_attention"
+contract = { supported_head_dims = [64, 128, 256], supported_dtypes = ["bfloat16", "float16", "float32"] }
+
+[[implementations]]
+family = "sdpa"
+variant = "sm120_flash"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "flash_attention"
+contract = { min_head_dim = 32, head_dim_alignment = 16, max_single_pass_head_dim = 256, split_head_dim_tile = 128, supported_dtypes = ["bfloat16"] }
+
+[[implementations]]
+id = "tir.rotary_embedding.sm120_prefill"
+family = "rotary_embedding"
+variant = "sm120_prefill"
+priority = 200
+parameters = { elements_per_program = 128 }
+contract = { multi_token_task = true, prefill_op = "nn.rotary_embedding" }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, independent_prefill = true }
+
+[[implementations]]
+id = "tir.update_paged_attention_kv_cache.sm120_prefill"
+family = "update_paged_attention_kv_cache"
+variant = "sm120_prefill"
+priority = 200
+parameters = { elements_per_program = 256 }
+contract = { multi_token_task = true, prefill_op = "nn.update_paged_attention_kv_cache" }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, independent_prefill = true, isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_parallel"
+fusion_role = "paged_sparse_index"
+m_range = [1, 16]
+tile_m = 1
+tile_n = 8
+tile_k = 128
+num_warps = 4
+num_stages = 1
+rationale = "SM120 two-phase parallel paged sparse indexer for decode/verify (M<=16, TILE_P=8 0 spill, 36-CTA score + L2 top-K)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_gqa_decode"
+m_range = [1, 16]
+k_range = [1, 256]
+tile_m = 1
+tile_n = 32
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 batch-invariant Split-K GQA INT8/BF16 FlashDecode (M<=16, S=16, BK=32, 4 warps, 0 spill, BI=0.0)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+m_range = [8, 15]
+k_range = [1, 128]
+tile_m = 16
+tile_n = 64
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "SM120 BF16 FlashAttention-2 16x64 small-block prefix-KV schedule (8<=M<=15, D<=128, e.g. DFlash2 draft)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+m_range = [16, 256]
+k_range = [1, 128]
+tile_m = 32
+tile_n = 64
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "SM120 BF16 FlashAttention-2 32x64 tiled QxKV MMA schedule for short prefill (D<=128)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+m_range = [257, 1048576]
+k_range = [1, 128]
+tile_m = 64
+tile_n = 32
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "SM120 BF16 FlashAttention-2 64x32 double-buffered TLE-pinned QxKV MMA (2 CTAs/SM, 0 spill, D<=128)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+m_range = [16, 1048576]
+k_range = [129, 256]
+tile_m = 32
+tile_n = 64
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 BF16 FlashAttention-2 GQA-grouped 32x64 schedule for wide head_dim=256 prefill (4 warps, 0 spill, 7.5-8.1x faster)"

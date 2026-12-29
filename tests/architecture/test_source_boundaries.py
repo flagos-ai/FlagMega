@@ -140,7 +140,7 @@ def test_op_categorized_directory_taxonomy():
     triton = "compiler/core/codegen/triton"
     dirs = categorized(
         triton,
-        set("""__init__.py backend.py cost_model.py implementation.py kernel_call_renderers.py lowering.py
+        set("""__init__.py backend.py cost_hooks.py cost_model.py implementation.py lowering.py
         module.py.jinja portable.toml program_emitter.py programs.py.jinja
         registry.py renderer.py scheduler.py selection.py synthesizer.py templates.py tir_package.py""".split()),
         allowed_dirs=set("assets entrypoints families formats kernels layout "
@@ -148,31 +148,41 @@ def test_op_categorized_directory_taxonomy():
     )
     assert dirs == set("entrypoints families formats kernels layout "
                        "programs traits".split())
+    assert not (SOURCE / f"{triton}/kernel_call_renderers.py").exists()
     assert not _has_live_files(SOURCE / "compiler/core/codegen/triton/abi")
     assert not _has_live_files(SOURCE / "compiler/core/codegen/triton/candidates")
     assert not _has_live_files(SOURCE / "compiler/core/codegen/triton/catalogs")
     assert not _has_live_files(SOURCE / "compiler/core/codegen/triton/microkernels")
     assert not _has_live_files(SOURCE / "compiler/core/codegen/triton/renderers")
 
+    # Core codegen kernels/ must contain only _shared; per-op templates live under compiler/ops/<cat>/codegen/.
     triton_kernels = f"{triton}/kernels"
-    cpp_kernels = "compiler/core/codegen/cpp/templates/kernels"
+    assert categorized(triton_kernels, {"__init__.py"}, allowed_dirs={"_shared"}) == {"_shared"}
     assert not _has_live_files(SOURCE / "compiler/core/codegen/cpp/kernels")
+    assert not _has_live_files(SOURCE / "compiler/core/codegen/cpp/templates/kernels")
+    assert not _has_live_files(SOURCE / "compiler/core/codegen/cpp/templates/shared")
+
     families = {}
-    for root, root_files in ((triton_kernels, {"__init__.py"}), (cpp_kernels, set())):
-        categories = categorized(root, root_files, allowed_dirs=OP_CATEGORY_SET | {"_shared"})
-        for category in categories - {"_shared"}:
-            family_dirs, files = contents(f"{root}/{category}")
-            assert files <= {"__init__.py"}, (root, category, files)
-            for family in family_dirs:
-                assert KERNEL_FAMILY_CATEGORIES.get(family) == category, (root, category, family)
-                if root == triton_kernels:
+    for category in sorted(OP_CATEGORY_SET):
+        for rel_root, is_triton in (
+            (f"compiler/ops/{category}/codegen/triton/templates", True),
+            (f"compiler/ops/{category}/codegen/cpp/templates/kernels", False),
+        ):
+            if not (SOURCE / rel_root).is_dir():
+                continue
+            family_dirs, files = contents(rel_root)
+            assert files <= {"__init__.py"}, (rel_root, category, files)
+            for family in family_dirs - {"_synthesized"}:
+                assert KERNEL_FAMILY_CATEGORIES.get(family) == category, (rel_root, category, family)
+                if is_triton:
                     families[family] = category
     assert {"dense_matmul", "ragged_paged_attention", "gated_delta_net", "rms_norm", "embedding"} <= families.keys()
 
     triton_categories = OP_CATEGORY_SET | {"platforms"}
-    categorized(f"{triton}/families/bindings", {"__init__.py", "common.py"}, allowed_dirs=triton_categories)
+    categorized(f"{triton}/families/bindings", {"__init__.py", "common.py"}, allowed_dirs=set())
     categorized(
-        f"{triton}/families/selection", {"__init__.py", "core.py", "dispatch.py", "loader.py", "workspaces.py"},
+        f"{triton}/families/selection",
+        {"__init__.py", "core.py", "dispatch.py", "fixed_tensor_tiles.py", "loader.py", "workspaces.py"},
         allowed_dirs=triton_categories,
     )
     categorized(f"{triton}/families/microkernel", {"__init__.py", "core.py", "materialization.py", "selection.py"},
@@ -218,86 +228,44 @@ def test_op_categorized_directory_taxonomy_ignores_bytecode_only_directory(tmp_p
 
 
 def test_all_jinja_template_includes_resolve():
+    from flagmega.lint.core.ast_utils import template_logical_key
+
     environment = Environment(extensions=("jinja2.ext.do",))
+    existing = set()
+    files = []
+    for scan_root in (SOURCE / "compiler/core/codegen", SOURCE / "compiler/ops"):
+        for file in sorted(scan_root.rglob("*.jinja")):
+            key = template_logical_key(file.relative_to(SOURCE))
+            if key is not None:
+                existing.add(key)
+                files.append((file, key[0]))
+    core_roots = {
+        "triton": SOURCE / "compiler/core/codegen/triton",
+        "cpp": SOURCE / "compiler/core/codegen/cpp/templates",
+    }
     missing = []
-    for root in (SOURCE / "compiler/core/codegen/triton", SOURCE / "compiler/core/codegen/cpp/templates"):
-        for file in sorted(root.rglob("*.jinja")):
-            tree = environment.parse(file.read_text(), filename=str(file))
-            for reference in meta.find_referenced_templates(tree):
-                if reference is not None and not (root / reference).is_file():
-                    missing.append((file.relative_to(root), reference))
+    for file, backend in files:
+        tree = environment.parse(file.read_text(), filename=str(file))
+        for reference in meta.find_referenced_templates(tree):
+            if (
+                reference is not None
+                and (backend, reference) not in existing
+                and not (core_roots[backend] / reference).is_file()
+            ):
+                missing.append((file.relative_to(SOURCE), reference))
     assert not missing
 
 
-def test_kernel_call_renderers_is_a_thin_facade():
-    from flagmega.compiler.core.codegen.triton import kernel_call_renderers as facade
+def test_kernel_call_renderers_facade_is_retired_and_op_bindings_stay_acyclic():
+    from flagmega.compiler.core.codegen.triton.programs import call_render_registry
 
     root = SOURCE / "compiler/core/codegen/triton"
-    assert len((root / "kernel_call_renderers.py").read_text().splitlines()) < 250
-    levels = {
-        category: level
-        for level, categories in enumerate((
-            ("common",),
-            ("distributed",),
-            ("tensor", "elementwise"),
-            ("quantized", "norm"),
-            ("matmul", "attention", "recurrent", "moe", "residual", "embedding", "sampling"),
-        ))
-        for category in categories
-    }
-    prefix = "flagmega.compiler.core.codegen.triton.families.bindings"
-    files = {}
-    for file in sorted((root / "families/bindings").rglob("*.py")):
-        parts = file.relative_to(root / "families/bindings").with_suffix("").parts
-        module_parts = parts[:-1] if file.name == "__init__.py" else parts
-        files[".".join((prefix, *module_parts))] = file
-
-    def category(name):
-        return name.removeprefix(prefix + ".").split(".", 1)[0]
-
-    dependencies = {module: set() for module in files}
-    for module, file in files.items():
+    assert not (root / "kernel_call_renderers.py").exists()
+    assert callable(call_render_registry.prepare_kernel_calls)
+    for file in sorted((SOURCE / "compiler/ops").rglob("*.py")):
         for lineno, parent, names in _imports(file):
             for name in (parent, *names):
                 assert name != "flagmega.compiler.core.codegen.triton.kernel_call_renderers", (file, lineno)
-            for name in names:
-                # Resolve imported submodules first, then symbol imports from a module.
-                target = name if name in files or parent is None else parent
-                if target == prefix:
-                    continue
-                if target.startswith(prefix + "."):
-                    assert target in files, (file, lineno, target)
-                    assert module != prefix, (file, lineno, target)
-                    caller, callee = category(module), category(target)
-                    assert (caller == callee and caller != "common"
-                            or levels[callee] < levels[caller]), (file, lineno, target)
-                    dependencies[module].add(target)
-
-    checked = set()
-
-    def visit(module, path):
-        assert module not in path, (*path, module)
-        if module not in checked:
-            for target in dependencies[module]:
-                visit(target, (*path, module))
-            checked.add(module)
-
-    for module in dependencies:
-        visit(module, ())
-    required = """
-        prepare_kernel_calls register_family_encoder supports_vectorized_q8
-        _FAMILY_ENCODERS _MAX_OWNER_LOCAL_ROWS _access_in_result_domain
-        _bind_transfer_pipeline_parameters _buffer _buffers _call_runtime_arguments
-        _next_power_of_two _parameter _pointer _same_suffix_local_mapping
-        _scalar_expression _scalar_last_axis_domain _scalar_local_domain _static_shape
-        _triton_dtype _unflattened_coordinates _canonical_writer_active
-        _compact_source_coordinates _cross_chip_partial_source _distributed_unique_writer_active
-        _exclusive_participation_active _linear_owner_expression _mesh_coordinate
-        _partial_group_owner_expression _partial_group_owner_expression_for_axes
-        _physical_component_owner _dense_matmul_call
-        _k_major_n8_k16_k_contiguity _elementwise_call
-    """.split()
-    assert not [name for name in required if not hasattr(facade, name)]
 
 
 def test_functional_and_pattern_match_match_op_definitions():

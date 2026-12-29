@@ -47,7 +47,7 @@ Paths are relative to `src/flagmega/` unless they start with `examples/` or `tes
 | `compiler/core/passes/`, `compiler/ops/fused/` | IR/TIR operator fusion before bufferization and codegen (enforced by `arch/no-post-codegen-fusion`) |
 | `compiler/core/codegen/cpp/build.py` | Compiler flags per architecture; links many programs into one library |
 | `compiler/core/codegen/cpp/platforms/hexagon/chunks.py`, `chunk_projection.py`, `dispatch_source.py`, `launch.py` | Native chunked rdata layout table, chunk-lifetime projection, FastRPC dispatch source, and launch capabilities |
-| `compiler/core/codegen/cpp/templates/kernels/**/platforms/hexagon/` | Kernel templates |
+| `compiler/ops/<category>/codegen/cpp/templates/kernels/**/platforms/hexagon/` | Kernel templates |
 | `compiler/core/codegen/cpp/ftt/include/ftt/arch/hexagon/` | HVX, HMX and DMA kernels |
 | `compiler/models/ggml_decoder.py`, `compiler/models/qwen4/partition.py` | Model graphs |
 | `compiler/core/importer/gguf_in_place.py` | Reads GGUF tensors without changing their bytes |

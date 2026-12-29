@@ -1,0 +1,25 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Declarative sampling Triton implementation catalog.
+
+[[implementations]]
+family = "greedy_sample"
+variant = "distributed_argmax"
+priority = 100
+requires = ["cooperative_grid"]
+parameters = { vocab_tile = 1024 }
+contract = { tie_break = "lowest_index" }
+facts = { internal_grid_barriers = 1 }
+
+[[ordinary_decode_implementations]]
+id = "tir.greedy_sample.local_argmax"
+family = "greedy_sample"
+variant = "distributed_argmax"
+priority = 50
+parameters = { vocab_tile = 1024, single_owner = true }
+contract = { tie_break = "lowest_index", single_owner = true }
+
+[[template_recipes]]
+path = "kernels/sampling/greedy_sample/platforms/nvidia/sm120/two_pass.py.jinja"
+template = "kernels/sampling/greedy_sample/distributed_argmax.py.jinja"
+params = { sampling_two_pass = true }

@@ -10,7 +10,7 @@ from flagmega.errors import CodegenError
 
 def local_reduction_domain(abi, axes, maximum_tile, *, row_index="_fm_row", reduction_index="_fm_offsets",
                            lane_wise=False, dynamic_rows=False):
-    from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _unflattened_coordinates
+    from flagmega.compiler.core.codegen.triton.families.bindings.common import _unflattened_coordinates
 
     shape = tuple(int(dim) for dim in abi["local_capacity_shape"])
     lanes = int(abi.get("scalar_lane_count", 1))

@@ -48,7 +48,7 @@ def _plan_fixed_tensor(self, request):
     result_type = request.result_type
     params = request.params
 
-    from flagmega.compiler.core.codegen.triton.families.fixed_tensor_tiles import (
+    from flagmega.compiler.core.codegen.triton.families.selection.fixed_tensor_tiles import (
         fixed_concat_tile_count,
         fixed_tensor_tile_count,
     )

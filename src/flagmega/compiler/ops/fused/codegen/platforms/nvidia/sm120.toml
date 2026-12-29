@@ -1,0 +1,34 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# nvidia/sm120 fusion rules.
+
+[[fusion_rules]]
+pattern = "residual_stream_mix"
+action = "prefer"
+ops_range = [2, 20]
+rationale = "Fuse Hyper-Connections norm+q8_down+q8_0 up-projection+collapse into SM120 DP4A/INT8-TC kernels"
+
+[[fusion_rules]]
+pattern = "routed_moe_mlp"
+action = "prefer"
+ops_range = [5, 12]
+rationale = "Fuse indirect-bank NVFP4 routed gate+up+SwiGLU+down+combine (+ optional gated shared expert) into SM120 W4A4 FP4 Tensor Core region"
+
+[[fusion_rules]]
+pattern = "residual_norm"
+action = "prefer"
+ops_range = [3, 6]
+rationale = "Gated residual add + LayerNorm (3-4 ops) fuses into single-pass gated_residual_norm on SM120"
+
+[[fusion_rules]]
+pattern = "norm_quant"
+action = "prefer"
+weight_encoding = "q8_0"
+m_range = [1, 8]
+rationale = "Decode RMSNorm+Q8_0 quantization elides intermediate FP32/BF16 round-trip on SM120"
+
+[[fusion_rules]]
+pattern = "matmul_epilogue"
+action = "prefer"
+ops_range = [3, 6]
+rationale = "SM120 tiled matmul+epilogue/split kernels (q6_k_split, q6_k_swiglu, paired_glu) stream per tile, not full-row SRAM"

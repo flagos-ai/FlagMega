@@ -35,6 +35,9 @@ def ensure_triton_candidate_providers_loaded() -> None:
     global _LOADED
     if _LOADED:
         return
+    from flagmega.compiler.ops import ensure_triton_op_codegen_loaded
+
+    ensure_triton_op_codegen_loaded()
     for entry in sorted(_FAMILIES_ROOT.iterdir(), key=lambda p: p.name):
         if entry.name.startswith((".", "_")):
             continue

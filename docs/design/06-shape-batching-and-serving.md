@@ -64,7 +64,7 @@ Static-point buckets force callers either to pad ragged batches up to the next c
 ### Generalization & Limitations
 
 - **Portability**: `DimVar`, affine pool planning, `dim_bounds`, `resolve_runtime_dims`, and the C++ ABI v3 `flagmega_dim_t` / `ftt::runtime::validate_launch` / `bind_dim` contract are completely hardware-agnostic and inherited automatically by new backends.
-- **Limitations**: Extents are strictly bounded by compile-time `[min, max]` (validated on every launch); dynamic dims disable C++ step-graph capture (`_can_capture_backend` rejects `_runtime_dim_names`); kernel tile geometry stays static with masked tails. See the [Feature Matrix](../reference/features.md#3-shape-batching--serving).
+- **Limitations**: Extents are strictly bounded by compile-time `[min, max]` (validated on every launch); managed step-graph capture for dynamic dims (shared by both Triton and C++/FTT via `CallGraphCapture` when bound to a fixed graph stream) caches one device graph per distinct `(stream, tensor addresses, runtime_dims)` tuple, while raw unmanaged capture around dynamic dims is rejected; kernel tile geometry stays static with masked tails. **TODO (Planned)**: zero-padding single-graph dynamic execution via persistent kernels (`program_kind = "persistent"`) reading `runtime_dims` from a fixed device-side scalar slot buffer. See the [Feature Matrix](../reference/features.md#3-shape-batching--serving).
 
 <a id="continuous-batching"></a>
 ## 3. Continuous Batching & Ragged Execution
@@ -80,7 +80,7 @@ Static batching stalls fast sequences behind slow ones and wastes compute paddin
 | Scheduler | `src/flagmega/serving/engine/scheduler.py` (`ContinuousBatchScheduler`, `BatchStepPlan`) | Decode-first scheduling with chunked prefill; independently enforces `max_batched_tokens`, `max_num_seqs`, `max_blocks_per_seq`, and `max_logits_rows`; reserves worst-case KV pages on `_admit` to prevent deadlock and packs flat metadata (`query_start_loc`, `seq_lens`, `slot_mapping`, `block_table`, `state_slots`). |
 | Executor | `src/flagmega/serving/engine/ragged.py` (`RaggedExecutor`) | Validates ragged `RefType` entry contracts (`input_ids`, `positions`, `logits_indices`, states); pre-allocates fixed-address device buffers and CUDA pinned staging (`_staging` + `_staging_event`) for stable graph addresses; zeroes newly admitted recurrent slots and submits compact slices to `MultiBucketCallGraphRuntime` or a single ragged runtime. |
 | Host Engine | `src/flagmega/serving/engine/continuous.py` (`ContinuousBatchEngine`) | Drives the synchronous host loop (`step`, `generate_batch`, `run_until_complete`), samples selected logit rows (greedy fast path or `sample_logits`), tracks TTFT/ITL/prefill metrics, and invokes token callbacks. |
-| Kernels | `src/flagmega/compiler/core/codegen/triton/families/bindings/attention/ragged.py` (`ragged_paged_attention_call`, `ragged_kv_update_call`) | Lowers ragged KV writes and paged attention over 1D token streams (supporting online softmax, `int8_g64` quantized KV, and sparse DSA indices); CPU C++ provides `cpu_native` ragged paged attention. |
+| Kernels | `src/flagmega/compiler/ops/attention/codegen/triton/bindings/ragged.py` (`ragged_paged_attention_call`, `ragged_kv_update_call`) | Lowers ragged KV writes and paged attention over 1D token streams (supporting online softmax, `int8_g64` quantized KV, and sparse DSA indices); CPU C++ provides `cpu_native` ragged paged attention. |
 
 ### Generalization & Limitations
 

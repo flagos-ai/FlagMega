@@ -287,7 +287,7 @@ def render(spec: ModelSpec, checkpoint, out: Path, *, target: str, context: int,
             module = import_part(spec, checkpoint, index, phase=phase, tokens=tokens, context=context)
             compiled = Compiler(options).compile(module).module
             write_artifact(compiled, directory, target=target, checkpoint=checkpoint, emit_executable=True,
-                           codegen_backend="cpp", cpp_build_library=False)
+                           codegen_backend="cpp")
             if phase == "prefill":  # the part's decode weights: one copy on disk
                 weights.unlink(missing_ok=True)
                 os.link(decode_weights, weights)

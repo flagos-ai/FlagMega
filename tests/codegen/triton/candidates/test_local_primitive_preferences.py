@@ -5,8 +5,8 @@ from dataclasses import replace
 
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.core.codegen.triton.families.layout import TensorTransformCandidateProvider
-from flagmega.compiler.core.codegen.triton.families.reduce import ReductionCandidateProvider
+from flagmega.compiler.ops.tensor.codegen.triton.select import TensorTransformCandidateProvider
+from flagmega.compiler.ops.elementwise.codegen.triton.reduce import ReductionCandidateProvider
 from flagmega.compiler.core.codegen.triton.families.selection.core import TritonCandidateContext
 from flagmega.compiler.core.codegen.triton.implementation import TritonImplementation, TritonImplementationModel
 

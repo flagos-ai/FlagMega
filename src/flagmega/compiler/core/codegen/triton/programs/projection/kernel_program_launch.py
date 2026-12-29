@@ -134,6 +134,19 @@ def _build_program_launch(
         launch["compile_options"] = {"num_stages": stage_count}
     target = descriptor.get("target") or getattr(module, "metadata", {}).get("target")
     node_map = getattr(module, "node_map", {})
+    cluster_sizes = {
+        int(size)
+        for call_id, call in selected.items()
+        if (size := getattr(node_map.get(call_id), "metadata", {}).get(
+            "kernel_cluster_size",
+            call.get("parameters", {}).get("cluster_size"),
+        )) is not None and int(size) != 1
+    }
+    if len(cluster_sizes) > 1:
+        raise CodegenError(f"Kernel program calls disagree on cluster_size: {sorted(cluster_sizes)}.")
+    if cluster_sizes:
+        (cluster_size,) = cluster_sizes
+        launch["compile_options"] = {**launch.get("compile_options", {}), "num_ctas": cluster_size}
     if any(
         getattr(node_map.get(call), "metadata", {}).get("lowered_from") == "nn.gated_delta_net"
         and (

@@ -29,6 +29,10 @@ def _step_graph_kernel_compatible(self, kernel):
 def _launch_prepared(
     self, external_arguments, *, stream=None, dynamic_descriptors=(), runtime_dims=None, kernel_indices=None
 ):
+    if self._prepared is None:
+        from flagmega.errors import RuntimeContractError
+
+        raise RuntimeContractError("Artifact must be prepared before launch.")
     # Launched in order on the caller's stream (or the current stream,
     # when `stream` is None -- see PreparedKernel.launch). CUDA/CoreX
     # serializes kernel launches on one stream by construction: by the

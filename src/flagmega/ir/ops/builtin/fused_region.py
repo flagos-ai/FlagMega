@@ -20,6 +20,7 @@ _PATTERNS = frozenset({
 @op_definition("builtin.fused_region", namespace="builtin", functional_name="fused_region")
 class FusedRegion(OpDefinition):
     supports_broadcast_lifting = False
+    cross_device_domain = True
     operands = variadic_input_parameter(is_ir_type())
     region = attribute_parameter()
     pattern = attribute_parameter(default="custom_dag")

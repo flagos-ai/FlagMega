@@ -1,0 +1,99 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# nvidia/sm120 implementations and schedule rules for elementwise and Hyper-Connections operators.
+
+[[implementations]]
+family = "hc_up_collapse"
+variant = "sm120_hc8_up_tc_m8"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+weight_encoding = "q8_0"
+fusion_kinds = ["hc_up_collapse"]
+kernel_scheme = "hc8_up_tc_m8"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "hc_up_collapse"
+variant = "sm120_hc8_up_prefill"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+weight_encoding = "q8_0"
+fusion_kinds = ["hc_up_collapse"]
+kernel_scheme = "hc8_up_prefill"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "hc_norm_down"
+variant = "sm120_hc8_norm_dp4a_m8"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "q8_0"
+fusion_role = "hc_norm_down"
+fusion_kinds = ["hc_norm_down"]
+kernel_scheme = "hc8_norm_dp4a_m8"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "hc_norm_down"
+variant = "sm120_hc8_norm_int8_mma"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+weight_encoding = "q8_0"
+fusion_role = "hc_norm_down"
+fusion_kinds = ["hc_norm_down"]
+kernel_scheme = "hc8_norm_int8_mma"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_hc8_norm_dp4a_m8"
+weight_encoding = "q8_0"
+fusion_role = "hc_norm_down"
+m_range = [1, 16]
+tile_m = 8
+tile_n = 4
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 fused [inject+]RMSNorm+Q8_prep + DP4A down for HC8 decode/verify (saves 121 launches & DRAM passes, BI=0.0, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_hc8_norm_int8_mma"
+weight_encoding = "q8_0"
+fusion_role = "hc_norm_down"
+m_range = [17, 1048576]
+tile_m = 64
+tile_n = 64
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "SM120 fused [inject+]RMSNorm+INT8_pack + INT8-TC GEMM for HC8 prefill (elides streams/norm re-reads, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "residual_stream_mix"
+variant = "sm120_hc8_up_tc_m8"
+weight_encoding = "q8_0"
+m_range = [1, 16]
+tile_m = 8
+tile_n = 32
+tile_k = 256
+num_warps = 8
+num_stages = 1
+rationale = "SM120 batch-invariant INT8-TC 4-stream HC8 up-collapse for decode/verify (M<=16, TILE_N=32 w=8, 2.26ms/81L, BI=0.0, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "residual_stream_mix"
+variant = "sm120_hc8_up_prefill"
+weight_encoding = "q8_0"
+m_range = [17, 1048576]
+tile_m = 64
+tile_n = 32
+tile_k = 64
+num_warps = 4
+num_stages = 2
+rationale = "SM120 BF16-TC 4-stream HC8 up-collapse for prefill (M>=17, 64x32x64 S=2, 1.82x faster at 14.7ms/81L, 0 spill)"

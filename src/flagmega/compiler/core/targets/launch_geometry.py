@@ -49,6 +49,9 @@ def launch_geometry_candidates(
         variants.extend(
             LaunchGeometry(maxnreg=value, base_candidate=candidate.id)
             for value in _declared_launch_values(declared, "maxnreg"))
+        variants.extend(
+            LaunchGeometry(cluster_size=value, base_candidate=candidate.id)
+            for value in _declared_launch_values(declared, "cluster_size"))
         for warps, cap in declared.get("warp_register_pairs", ()):
             geometry = LaunchGeometry(num_warps=warps, maxnreg=cap, base_candidate=candidate.id)
             if geometry.num_warps >= required:

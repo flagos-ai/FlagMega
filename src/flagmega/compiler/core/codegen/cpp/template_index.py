@@ -41,156 +41,33 @@ def _variants(directory: str, body: str, names: str, *, variant_option: str = ""
     return result
 
 
-TEMPLATE_ALIASES = {
-    **_variants(
-        "tensor/repack", "shared/tensor/tensor_transform.cpp.jinja", "portable",
-        options=(("transform_family", '"repack"'),),
-    ),
-    **_variants(
-        "sampling/greedy_sample/platforms/cpu_worker",
-        "kernels/sampling/greedy_sample/distributed_argmax.cpp.jinja",
-        "distributed_argmax", options=(("sampling_worker", "true"),),
-    ),
-    **_variants(
-        "attention/rotary_embedding", "shared/attention/rotary_embedding.cpp.jinja",
-        "decode",
-    ),
-    **_variants(
-        "attention/rotary_embedding/platforms/hexagon",
-        "shared/attention/platforms/hexagon/rotary_embedding.cpp.jinja",
-        "decode",
-    ),
-    **_variants(
-        "attention/update_paged_attention_kv_cache", "shared/attention/update_paged_attention_kv_cache.cpp.jinja",
-        "decode",
-        guarded=False,
-    ),
-    **_variants(
-        "attention/update_paged_attention_kv_cache/platforms/cpu_worker",
-        "shared/attention/update_paged_attention_kv_cache.cpp.jinja", "decode",
-        options=(("worker", "true"),), guarded=False,
-    ),
-    **_variants(
-        "distributed/distributed_boxing", "shared/distributed/distributed_boxing.cpp.jinja",
-        "gather_reduce_scatter tensor_load tensor_store",
-        variant_option="distributed_boxing_variant",
-    ),
-    **_variants(
-        "distributed/distributed_boxing/platforms/cpu_worker", "shared/distributed/distributed_boxing.cpp.jinja",
-        "tensor_load tensor_store",
-        variant_option="distributed_boxing_variant",
-        options=(('distributed_boxing_worker', 'true'),),
-    ),
-    **_variants(
-        "elementwise/elementwise", "shared/elementwise/elementwise.cpp.jinja",
-        "add cast div mul scale sigmoid signed_root_sigmoid silu",
-        variant_option="elementwise_variant",
-    ),
-    **_variants(
-        "elementwise/elementwise", "shared/elementwise/elementwise.cpp.jinja",
-        "elu",
-        variant_option="elementwise_variant",
-        guarded=False,
-    ),
-    **_variants(
-        "elementwise/elementwise/platforms/hexagon", "shared/elementwise/elementwise.cpp.jinja",
-        "add cast div mul scale sigmoid signed_root_sigmoid silu",
-        variant_option="elementwise_variant", options=(
-            ("elementwise_ukernel_header", '"ftt/arch/hexagon/ukernels_elementwise.h"'),
-            ("elementwise_vector_template",
-             '"kernels/elementwise/elementwise/platforms/hexagon/apply_vectors.cpp.jinja"'),
-            ("use_full_capacity_loop", "true"),
-            ("emit_cpu_attention_diagnostic", "false"),
-        ),
-    ),
-    **_variants(
-        "elementwise/reduce_sum", "shared/elementwise/reduce_sum.cpp.jinja",
-        "portable tiled_rows",
-        variant_option="reduce_sum_variant",
-    ),
-    **_variants(
-        "embedding/embedding", "shared/embedding/embedding.cpp.jinja",
-        "decode",
-    ),
-    **_variants(
-        "embedding/embedding/platforms/hexagon", "shared/embedding/platforms/hexagon/embedding.cpp.jinja",
-        "decode",
-    ),
-    **_variants(
-        "matmul/dense_matmul", "shared/matmul/dense_matmul.cpp.jinja",
-        "gemv packed_k_major_gemv split_k_n_packed_k_major_gemv split_k_packed_k_major_gemv",
-        variant_option="dense_matmul_variant",
-    ),
-    **_variants(
-        "matmul/dense_matmul/platforms/cpu_worker", "shared/matmul/dense_matmul.cpp.jinja",
-        "gemv",
-        variant_option="dense_matmul_variant",
-        options=(('dense_worker', 'true'),),
-    ),
-    **_variants(
-        "tensor/broadcast_to/platforms/cpu_worker", "kernels/tensor/broadcast_to/portable.cpp.jinja",
-        "portable",
-        options=(('broadcast_worker', 'true'),),
-        guarded=False,
-    ),
-    **_variants(
-        "tensor/pad/platforms/cpu_worker", "shared/tensor/tensor_transform.cpp.jinja",
-        "portable",
-        options=(("transform_family", '"pad"'), ("transform_worker", "true")),
-    ),
-    **_variants(
-        "tensor/pad", "shared/tensor/tensor_transform.cpp.jinja",
-        "portable",
-        options=(('transform_family', '"pad"'),),
-    ),
-    **_variants(
-        "tensor/slice/platforms/cpu_worker", "shared/tensor/tensor_transform.cpp.jinja",
-        "portable",
-        options=(("transform_family", '"slice"'), ("transform_worker", "true")),
-    ),
-    **_variants(
-        "tensor/slice", "shared/tensor/tensor_transform.cpp.jinja",
-        "portable",
-        options=(('transform_family', '"slice"'),),
-    ),
-    **_variants(
-        "elementwise/elementwise/platforms/cpu_worker", "shared/elementwise/elementwise.cpp.jinja",
-        "add mul signed_root_sigmoid sigmoid silu",
-        variant_option="elementwise_variant",
-        options=(("worker", "true"),),
-        guarded=False,
-    ),
-    **_variants(
-        "attention/rotary_embedding/platforms/cpu_worker", "shared/attention/rotary_embedding.cpp.jinja",
-        "decode", options=(("worker", "true"),),
-    ),
-    **_variants(
-        "elementwise/reduce_sum/platforms/cpu_worker", "shared/elementwise/reduce_sum.cpp.jinja",
-        "portable", variant_option="reduce_sum_variant",
-        options=(("worker", "true"),),
-    ),
-    **_variants(
-        "sampling/greedy_sample/platforms/hexagon", "kernels/sampling/greedy_sample/distributed_argmax.cpp.jinja",
-        "distributed_argmax", options=(("argmax_ukernel_header", '"ftt/arch/hexagon/ukernels_hvx.h"'),),
-        guarded=False,
-    ),
+TEMPLATE_ALIASES: dict[str, TemplateAlias] = {}
 
-    **_variants(
-        "recurrent/gdn_convolution/platforms/hexagon",
-        "kernels/recurrent/gdn_convolution/platforms/hexagon/portable.cpp.jinja",
-        "persistent", options=(
-            ("convolution_family", '"gdn_convolution"'),
-            ("convolution_vector_template", '"kernels/recurrent/gdn_convolution/platforms/hexagon/portable.cpp.jinja"'),
-            ("convolution_vector_headers", '("ftt/kernels/recurrent_rows.h", "ftt/arch/hexagon/host_api.h")'),
-        ),
-    ),
-    **{
-        path: alias
-        for family in ("gdn_convolution", )
-        for platform, options in (("", ()), ("/platforms/cpu_worker", (("worker", "true"),)))
-        for path, alias in _variants(
-            f"recurrent/{family}{platform}", "shared/recurrent/causal_conv1d.cpp.jinja", "persistent",
-            options=(("convolution_family", f'"{family}"'), *options),
-        ).items()
-    },
-}
+
+def register_cpp_template_variants(
+    directory: str,
+    body: str,
+    names: str,
+    *,
+    variant_option: str = "",
+    options: tuple[tuple[str, str], ...] = (),
+    guarded: bool = True,
+) -> None:
+    """Register C++ template aliases from an op codegen slice."""
+    for path, alias in _variants(
+        directory, body, names, variant_option=variant_option, options=options, guarded=guarded,
+    ).items():
+        existing = TEMPLATE_ALIASES.get(path)
+        if existing is not None and existing != alias:
+            raise ValueError(f"C++ template alias {path!r} is already registered.")
+        TEMPLATE_ALIASES[path] = alias
+
+
+def get_cpp_template_alias(name: str) -> TemplateAlias | None:
+    from flagmega.compiler.ops import ensure_cpp_op_codegen_loaded
+
+    ensure_cpp_op_codegen_loaded()
+    return TEMPLATE_ALIASES.get(name)
+
+
+__all__ = ["TEMPLATE_ALIASES", "TemplateAlias", "get_cpp_template_alias", "register_cpp_template_variants"]

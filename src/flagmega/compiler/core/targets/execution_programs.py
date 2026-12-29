@@ -18,6 +18,7 @@ from flagmega.ir.schemas.execution_mesh import (
     effective_execution_mesh,
     placement_for_execution_mesh,
 )
+from flagmega.ir.schemas.program_order import module_stream_schedule, program_ancestors
 from flagmega.ir.types.distributed_type import placement_from_data
 
 # These Ascend templates use vector operations and no workspace.
@@ -81,6 +82,20 @@ def _merge_ascend_siblings(module):
     )
 
 
+def _resolve_grid_mesh_data(module, target, kernels, launch, ordinary, isolated, has_concurrent_streams):
+    data = launch.get('grid_mesh')
+    if data is None and (ordinary or has_concurrent_streams):
+        data = target.distributed_placements(module)[0].to_data()
+    if data is None and isolated:
+        placements = {(node.type.fields[0] if isinstance(node.type, TupleType) else node.type).placement
+                      for node in kernels if node.id in isolated}
+        if len(placements) == 1:
+            data = next(iter(placements)).to_data()
+    if not isinstance(data, Mapping):
+        raise IRVerificationError('Execution mesh edits require a selected data placement.', stage=module.stage)
+    return data
+
+
 def plan_execution_programs(module, target, kernels):
     """Keep legacy uniform search, applying explicit execution edits as cuts.
 
@@ -101,23 +116,18 @@ def plan_execution_programs(module, target, kernels):
     single_cta_diagnostic = getattr(target, "single_cta_diagnostic", False)
     ordinary = ordinary_decode or single_cta_diagnostic
     isolated = {node.id for node in kernels if _isolated_native(node)}
+    stream_schedule = module_stream_schedule(module)
+    has_concurrent_streams = stream_schedule is not None and stream_schedule.stream_count > 1
+    stream_entries = {} if stream_schedule is None else stream_schedule.entry_map
     if (
         not ordinary
         and not isolated
+        and not has_concurrent_streams
         and not any(effective_execution_mesh(module, node) is not None for node in module.nodes)
     ):
         return module
     launch = module.metadata.get('launch_contract', {})
-    data = launch.get('grid_mesh')
-    if data is None and ordinary:
-        data = target.distributed_placements(module)[0].to_data()
-    if data is None and isolated:
-        placements = {(node.type.fields[0] if isinstance(node.type, TupleType) else node.type).placement
-                      for node in kernels if node.id in isolated}
-        if len(placements) == 1:
-            data = next(iter(placements)).to_data()
-    if not isinstance(data, Mapping):
-        raise IRVerificationError('Execution mesh edits require a selected data placement.', stage=module.stage)
+    data = _resolve_grid_mesh_data(module, target, kernels, launch, ordinary, isolated, has_concurrent_streams)
     placement = placement_from_data(data)
     default = ExecutionMesh.fixed(tuple(size for size, level in zip(
         placement.hierarchy, placement.hierarchy_levels, strict=True) if level == 'b') or (1,))
@@ -132,6 +142,7 @@ def plan_execution_programs(module, target, kernels):
     programs = []
     functions, active = {}, set()
     structured = ordinary or bool(isolated)
+    stream_ctx = _build_stream_call_context(module, by_id, stream_entries) if has_concurrent_streams else None
 
     emit_group = _group_program_emitter(placement, isolated, target, module, programs, ProgramInvocation)
 
@@ -158,7 +169,8 @@ def plan_execution_programs(module, target, kernels):
                 continue
             group = _extend_program_group(
                 unit, ordinary, isolated, target, name, module,
-                ordinary_decode or single_cta_diagnostic, group, steps, emit_group
+                ordinary_decode or single_cta_diagnostic, group, steps, emit_group,
+                stream_ctx=stream_ctx,
             )
         if group is not None:
             steps.append(emit_group(name, group))
@@ -168,6 +180,8 @@ def plan_execution_programs(module, target, kernels):
     plan_function(module.entry)
     if not programs:
         raise IRVerificationError("Execution mesh edits produced no executable programs.", stage=module.stage)
+    if stream_ctx is not None and not structured:
+        _attach_stream_program_dependencies(module, programs, stream_ctx)
     metadata = _finish_program_plan_metadata(
         programs,
         kernels,
@@ -261,7 +275,81 @@ def _group_program_emitter(placement, isolated, target, module, programs, invoca
     return emit_group
 
 
-def _extend_program_group(unit, ordinary, isolated, target, name, module, isolate_calls, group, steps, emit_group):
+def _stream_binding_for_call(call_id: str, stream_entries):
+    if not stream_entries:
+        return None
+    binding = stream_entries.get(call_id)
+    if binding is not None:
+        return binding
+    base, sep, _ = call_id.partition(".vectorized.")
+    return stream_entries.get(base) if sep else None
+
+
+def _build_stream_call_context(module, by_id, stream_entries):
+    """Precompute call-level dataflow and cross-stream fork/join boundaries."""
+    call_inputs: dict[str, frozenset[str]] = {}
+    consumers: dict[str, set[str]] = {cid: set() for cid in by_id}
+    lanes: dict[str, tuple[str, int] | None] = {}
+    bindings: dict[str, object] = {}
+
+    for cid in by_id:
+        binding = _stream_binding_for_call(cid, stream_entries)
+        bindings[cid] = binding
+        lanes[cid] = (
+            None
+            if binding is None
+            else (binding.device_domain, binding.queue_kind.value, binding.stream_index)
+        )
+        direct: set[str] = set()
+        if cid in module.node_map:
+            stack = list(module.node_map[cid].inputs)
+            visited: set[str] = set()
+            while stack:
+                inp = stack.pop()
+                if inp in visited or inp not in module.node_map:
+                    continue
+                visited.add(inp)
+                if inp in by_id:
+                    direct.add(inp)
+                else:
+                    stack.extend(module.node_map[inp].inputs)
+        call_inputs[cid] = frozenset(direct)
+        for dep in direct:
+            consumers[dep].add(cid)
+
+    fork_calls = frozenset(
+        cid for cid, cons in consumers.items()
+        if any(lanes.get(other) is not None and lanes.get(other) != lanes.get(cid) for other in cons)
+    )
+    entry_lanes = {
+        nid: (entry.device_domain, entry.queue_kind.value, entry.stream_index)
+        for nid, entry in stream_entries.items()
+    }
+    cross_lane_inputs = frozenset(
+        cid for cid, deps in call_inputs.items()
+        if any(lanes.get(dep) is not None and lanes.get(dep) != lanes.get(cid) for dep in deps)
+        or (
+            bindings.get(cid) is not None
+            and any(
+                entry_lanes.get(dep) is not None and entry_lanes.get(dep) != lanes.get(cid)
+                for dep in bindings[cid].depends_on
+            )
+        )
+    )
+    return {
+        "entries": stream_entries,
+        "bindings": bindings,
+        "lanes": lanes,
+        "call_inputs": call_inputs,
+        "fork_calls": fork_calls,
+        "cross_lane_inputs": cross_lane_inputs,
+    }
+
+
+def _extend_program_group(
+    unit, ordinary, isolated, target, name, module, isolate_calls, group, steps, emit_group,
+    *, stream_ctx=None,
+):
     identity, (mesh, kind, requested_warps, maxnreg, geometry, static_shared), members = unit
     if ordinary or identity in isolated:
         kind = KernelProgramKind.ORDINARY
@@ -273,12 +361,88 @@ def _extend_program_group(unit, ordinary, isolated, target, name, module, isolat
     if single_cta_entry:
         geometry = (1, 1, 1)
         requested_warps = requested_warps or target.plan_launch(module, members)['num_warps']
+    stream_key = None if stream_ctx is None else stream_ctx["lanes"].get(identity)
+    binding = None if stream_ctx is None else stream_ctx["bindings"].get(identity)
+    binding_node = None if binding is None else binding.node_id
     key = (mesh.fusion_key, kind, requested_warps, maxnreg, geometry, static_shared,
+           stream_key,
            identity if (isolate_calls and not single_cta_entry) or identity in isolated else None)
-    if group is None or mesh.fusion_key is None or group['key'] != key:
+    must_split = group is None or mesh.fusion_key is None or group['key'] != key
+    if not must_split and stream_ctx is not None:
+        same_scheduled_node = binding_node is not None and binding_node == group['last_binding_node']
+        if (
+            group['has_fork_output']
+            or (identity in stream_ctx['cross_lane_inputs'] and not same_scheduled_node)
+            or (
+                group['has_cross_lane_input']
+                and not same_scheduled_node
+                and not (stream_ctx['call_inputs'].get(identity, frozenset()) & group['call_set'])
+            )
+        ):
+            must_split = True
+    if must_split:
         if group is not None:
             steps.append(emit_group(name, group))
-        group = {'key': key, 'mesh': mesh, 'kind': kind, 'nodes': [], 'calls': []}
+        group = {
+            'key': key, 'mesh': mesh, 'kind': kind, 'nodes': [], 'calls': [],
+            'call_set': set(), 'has_fork_output': False, 'has_cross_lane_input': False,
+            'last_binding_node': None,
+        }
     group['nodes'].extend(members)
     group['calls'].append(identity)
+    group['call_set'].add(identity)
+    group['last_binding_node'] = binding_node
+    if stream_ctx is not None:
+        if identity in stream_ctx['fork_calls']:
+            group['has_fork_output'] = True
+        if identity in stream_ctx['cross_lane_inputs']:
+            group['has_cross_lane_input'] = True
     return group
+
+
+def _attach_stream_program_dependencies(module, programs, stream_ctx) -> None:
+    """Populate explicit ``depends_on`` edges on partitioned programs from IR dataflow & StreamSchedule."""
+    stream_entries = stream_ctx["entries"]
+    call_inputs = stream_ctx["call_inputs"]
+    owner: dict[str, str] = {}
+    order: dict[str, int] = {}
+    for idx, program in enumerate(programs):
+        symbol = program["symbol"]
+        order[symbol] = idx
+        for call_id in program["calls"]:
+            owner[call_id] = symbol
+
+    lane_history: dict[tuple[str, str, int], list[tuple[float, str]]] = {}
+    eps = 1e-6
+    for program in programs:
+        symbol = program["symbol"]
+        my_idx = order[symbol]
+        dep_set: set[str] = set()
+
+        scheduled_bindings = [stream_entries[cid] for cid in program["calls"] if cid in stream_entries]
+        for call_id in program["calls"]:
+            for inp in call_inputs.get(call_id, ()):
+                dep_sym = owner.get(inp)
+                if dep_sym is not None and dep_sym != symbol and order[dep_sym] < my_idx:
+                    dep_set.add(dep_sym)
+        for binding in scheduled_bindings:
+            for dep_node in binding.depends_on:
+                dep_sym = owner.get(dep_node)
+                if dep_sym is not None and dep_sym != symbol and order[dep_sym] < my_idx:
+                    dep_set.add(dep_sym)
+
+        if scheduled_bindings:
+            min_start = min(b.start_us for b in scheduled_bindings)
+            max_end = max(b.end_us for b in scheduled_bindings)
+            lanes = {(b.device_domain, b.queue_kind.value, b.stream_index) for b in scheduled_bindings}
+            for lane in lanes:
+                for prev_end, prev_sym in reversed(lane_history.get(lane, ())):
+                    if prev_end <= min_start + eps:
+                        if prev_sym != symbol and order[prev_sym] < my_idx:
+                            dep_set.add(prev_sym)
+                        break
+                lane_history.setdefault(lane, []).append((max_end, symbol))
+
+        program["depends_on"] = tuple(sorted(dep_set, key=order.__getitem__))
+
+    program_ancestors(programs)

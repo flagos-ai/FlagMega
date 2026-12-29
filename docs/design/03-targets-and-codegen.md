@@ -74,8 +74,8 @@ them by permitted import level, including the shared helper layer.
 
 | Kind | Placement | Reviewer checks |
 | --- | --- | --- |
-| Microkernel | `compiler/core/codegen/triton/families/microkernel/<category>/`, with platform variants | Selected family, admissible shapes and formats, and declared resources |
-| Template | `compiler/core/codegen/triton/kernels/` or `compiler/core/codegen/cpp/templates/kernels/` | Explicit binding parameters and launch assumptions, canonical family, and valid Jinja AST |
+| Microkernel | `compiler/ops/<category>/codegen/triton/templates/`, with platform variants | Selected family, admissible shapes and formats, and declared resources |
+| Template | `compiler/ops/<category>/codegen/triton/templates/` or `compiler/ops/<category>/codegen/cpp/templates/kernels/` | Explicit binding parameters and launch assumptions, canonical family, and valid Jinja AST |
 | Runtime kernel | Backend runtime kernel package under `runtime/backends/` | The runtime owns the operation and can execute it with compiler imports blocked |
 
 When reviewing a quantized variant, follow the data type from the IR declaration and
@@ -85,7 +85,7 @@ instructions.
 
 ## Kernel families
 
-Triton family modules under `compiler/core/codegen/triton/families/` bind the semantic
+Triton family modules under `compiler/ops/<category>/codegen/triton/` bind the semantic
 operation and its launch and operand contracts to shared source. Common
 templates live in `families/templates/` or `kernels/<category>/<family>/`.
 The implementation ID continues to identify the schedule in a checkpoint.

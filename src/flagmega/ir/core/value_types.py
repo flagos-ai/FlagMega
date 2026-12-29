@@ -88,10 +88,13 @@ class TensorType(IRType):
     dtype: DataType
     shape: tuple[Dimension, ...]
     layout: TensorLayout = field(default_factory=TensorLayout)
+    device_domain: str | None = None
 
     @cached_property
     def _structural_hash(self) -> int:
-        return hash((self.dtype, self.shape, self.layout))
+        if self.device_domain is None:
+            return hash((self.dtype, self.shape, self.layout))
+        return hash((self.dtype, self.shape, self.layout, self.device_domain))
 
     def __hash__(self) -> int:
         return self._structural_hash
@@ -104,6 +107,14 @@ class TensorType(IRType):
                 raise IRSchemaError(f"Tensor dimensions cannot be negative, got {dimension.fixed_value}.")
             if dimension.minimum is not None and dimension.minimum < 0:
                 raise IRSchemaError(f"Tensor dimension {dimension} has a negative lower bound.")
+        if self.device_domain is not None and (
+            not isinstance(self.device_domain, str)
+            or not self.device_domain
+            or self.device_domain.strip() != self.device_domain
+        ):
+            raise IRSchemaError(
+                f"TensorType device_domain must be a non-empty stripped string, got {self.device_domain!r}."
+            )
         object.__setattr__(self, "shape", shape)
 
     @property
@@ -111,12 +122,15 @@ class TensorType(IRType):
         return len(self.shape)
 
     def to_data(self) -> dict[str, object]:
-        return {
+        data: dict[str, object] = {
             "kind": "tensor",
             "dtype": data_type_to_data(self.dtype),
             "shape": [value.to_data() for value in self.shape],
             "layout": self.layout.to_data(),
         }
+        if self.device_domain is not None:
+            data["device_domain"] = self.device_domain
+        return data
 
 
 @dataclass(frozen=True)
@@ -263,8 +277,77 @@ def tensor_type(
     shape: Sequence[int | str | Dimension],
     *,
     layout: TensorLayout | None = None,
+    device_domain: str | None = None,
 ) -> TensorType:
-    return TensorType(data_type(dtype), tuple(dim(value) for value in shape), layout or TensorLayout())
+    return TensorType(
+        data_type(dtype),
+        tuple(dim(value) for value in shape),
+        layout or TensorLayout(),
+        device_domain=device_domain,
+    )
+
+
+def type_device_domain(value: IRType) -> str | None:
+    """Return the single explicit device_domain carried by an IR type, or None."""
+    if isinstance(value, TensorType):
+        return value.device_domain
+    if isinstance(value, QuantizedTensorType):
+        return value.device_domain
+    if isinstance(value, DistributedType):
+        return value.tensor.device_domain
+    return None
+
+
+def type_device_domains(value: IRType) -> frozenset[str]:
+    """Return all explicit (non-None) device_domains referenced anywhere inside an IR type."""
+    if isinstance(value, TensorType):
+        return frozenset() if value.device_domain is None else frozenset((value.device_domain,))
+    if isinstance(value, QuantizedTensorType):
+        return frozenset() if value.device_domain is None else frozenset((value.device_domain,))
+    if isinstance(value, DistributedType):
+        return type_device_domains(value.tensor)
+    if isinstance(value, TupleType):
+        domains: set[str] = set()
+        for item in value.fields:
+            domains.update(type_device_domains(item))
+        return frozenset(domains)
+    if isinstance(value, RefType):
+        domains = set()
+        for _, field_type in value.fields:
+            domains.update(type_device_domains(field_type))
+        return frozenset(domains)
+    return frozenset()
+
+
+def with_device_domain(
+    value: IRType,
+    device_domain: str | None,
+    *,
+    preserve_existing: bool = False,
+) -> IRType:
+    """Return an IRType stamped with ``device_domain`` across tensor/distributed/tuple leaves."""
+    if isinstance(value, TensorType):
+        if preserve_existing and value.device_domain is not None:
+            return value
+        if value.device_domain == device_domain:
+            return value
+        return replace(value, device_domain=device_domain)
+    if isinstance(value, QuantizedTensorType):
+        if preserve_existing and value.device_domain is not None:
+            return value
+        if value.device_domain == device_domain:
+            return value
+        return replace(value, device_domain=device_domain)
+    if isinstance(value, DistributedType):
+        updated = with_device_domain(value.tensor, device_domain, preserve_existing=preserve_existing)
+        return value if updated is value.tensor else replace(value, tensor=updated)  # type: ignore[arg-type]
+    if isinstance(value, TupleType):
+        fields = tuple(
+            with_device_domain(item, device_domain, preserve_existing=preserve_existing)
+            for item in value.fields
+        )
+        return value if fields == value.fields else replace(value, fields=fields)
+    return value
 
 
 def logical_type(value: IRType) -> IRType:
@@ -312,10 +395,12 @@ def type_from_data(data: Mapping[str, Any]) -> IRType:
     if kind == "quantized_tensor":
         return QuantizedTensorType.from_data(data)
     if kind == "tensor":
+        raw_domain = data.get("device_domain")
         return TensorType(
             data_type_from_data(data["dtype"]),
             tuple(Dimension.from_data(value) for value in data.get("shape", ())),
             TensorLayout.from_data(data.get("layout", {})),
+            device_domain=None if raw_domain is None else str(raw_domain),
         )
     if kind == "tuple":
         return TupleType(

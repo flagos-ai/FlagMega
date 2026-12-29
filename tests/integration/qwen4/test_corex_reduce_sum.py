@@ -3,7 +3,7 @@
 """Verify CoreX ordinary staged_routing and reduce_sum tiles."""
 
 from flagmega.compiler.core.codegen.triton.layout.single_owner import COREX_OWNER
-from flagmega.compiler.core.codegen.triton.families.bindings.elementwise.reduce_sum import corex_hc_recipe
+from flagmega.compiler.ops.elementwise.codegen.triton.bindings.reduce_sum import corex_hc_recipe
 from flagmega.ir import DType, DimVar, DistributedType, Placement, SBP, TaskLaunchRecipe, VectorType, tensor_type
 
 

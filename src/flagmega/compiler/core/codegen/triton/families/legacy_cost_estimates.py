@@ -2,12 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Cycle estimates for legacy catalog implementations with fixed launch ABIs."""
 
-from math import ceil, prod
+from math import ceil
 
-from flagmega.compiler.core.codegen.triton.families.legacy_workload import CostContext, _shape
-from flagmega.ir import local_tensor_type
-from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_of
-from flagmega.ir.tir.kernels.microkernel_registry import MicroKernelCostContext
+from flagmega.compiler.core.codegen.triton.cost_hooks import family_cost_hooks
+from flagmega.compiler.core.codegen.triton.families.legacy_workload import CostContext
 
 
 def _estimate_memory_cycles(
@@ -29,6 +27,7 @@ def _estimate_memory_cycles(
     waves,
     context,
 ):
+    hooks = family_cost_hooks(implementation.family)
     dram = topology.dram_bandwidth_gbps * 1000 / topology.clock_mhz
     l2 = 4 * dram
     read_bytes = work.read_bytes
@@ -43,7 +42,7 @@ def _estimate_memory_cycles(
     streaming = bool(evict or params.get("streaming_load") or (isinstance(cache, str) and cache.startswith(".L2::")))
     l2_fraction = (0.85 if working_set <= topology.l2_cache_bytes / 2 and not evict
                    else 0.35 if topology.l2_cache_bytes / 2 < working_set <= topology.l2_cache_bytes else 0.0)
-    if implementation.family.startswith("routed_bank") or params.get("iq4_schedule"):
+    if (hooks is not None and hooks.zero_l2_fraction) or params.get("iq4_schedule"):
         # Routed populations and layer-local streaming projections rotate
         # their weights between steps. Repeated activation reads still hit L2.
         l2_fraction = 0
@@ -81,36 +80,30 @@ def _estimate_memory_cycles(
         # Each warp issues its share of a reduction tile. Spread the fixed
         # instruction and reduction cost over the N rows owned by that CTA.
         mem += waves * ceil(work.reduction / params["block_k"]) * (32 + 4 * warps)
-    if implementation.family == "paged_attention_gated_combine" and isinstance(context, MicroKernelCostContext):
-        dispatch = kernel_dispatch_of(context.function)
-        out = local_tensor_type(context.function.parameter_map[dispatch.outputs[0]].type)
-        extent = prod(_shape(out))
-        tile = params["elements_per_program"]
-        mem *= ceil(extent / tile) * tile / extent
-    if implementation.family == "staged_routing":
-        # The single-warp tile avoids CTA-wide reductions over sorted routes.
-        if implementation.variant == "warp":
-            mem /= max(1, 4 / warps) * 4
-        mem *= params["elements_per_program"]
+    if hooks is not None and hooks.memory_adjust is not None:
+        mem = hooks.memory_adjust(
+            mem=mem, implementation=implementation, params=params, warps=warps, context=context,
+        )
     return mem, l2, streaming
 
 
 def _tensor_macs_per_sm_cycle(topology, capability, max_ctas, implementation, context) -> float:
+    hooks = family_cost_hooks(implementation.family)
     mma_v3 = bool(getattr(capability, "supports_mma_v3", False))
+    scale = (
+        hooks.tensor_macs_scale(mma_v3=mma_v3, implementation=implementation)
+        if hooks is not None and hooks.tensor_macs_scale is not None
+        else 1.0
+    )
     target = getattr(context, "target", None)
     hardware = getattr(target, "hardware", None)
     if hardware is not None and (peak := hardware.peak_tflops_for("bfloat16")) > 0 and topology.clock_mhz > 0:
         unit_count = hardware.compute.count or topology.sm_count
         if unit_count > 0:
             # 1 MAC = 2 FLOPs; TFLOPS / (SMs * MHz) * 1e6 = FLOPs/SM/cycle.
-            derived = (peak * 1e6) / (2.0 * unit_count * topology.clock_mhz)
-            if implementation.family == "block_fp8" and mma_v3:
-                derived *= 2.0
-            return derived
+            return float((peak * 1e6) / (2.0 * unit_count * topology.clock_mhz) * scale)
     tensor_macs = 512 if max_ctas == 16 else 2048 if mma_v3 else 1024
-    if implementation.family == "block_fp8" and mma_v3:
-        tensor_macs *= 2
-    return float(tensor_macs)
+    return float(tensor_macs * scale)
 
 
 def _dequant_overhead(implementation, params, context) -> float:
@@ -172,51 +165,12 @@ def _adjust_family_cycles(
         # header pipeline also overlaps decode with the next K block load.
         mem *= 0.55 if params.get("dp4a_tile_n", 0) >= warps else 1
         compute *= 0.8
-    if implementation.family == "gdn_recurrent" and facts.get("whole_head_cta"):
-        # The direct entries duplicate the input preparation and output
-        # normalization across state tiles. Phased entries materialize both.
-        if not facts.get("phased_whole_head"):
-            compute *= 4
-            # Direct kernels join state tiles inside a head through global
-            # scratch, even when there is no grid-wide barrier.
-            compute += 2 * topology.grid_sync_cycles
-        elif warps == 1:
-            # Warp-only state slices issue twice as many loads and stores for
-            # their narrow value columns and share fewer contiguous sectors.
-            compute *= 4
-            mem *= 1.3
-    if implementation.variant == "wgmma" and implementation.family in ("kda_input_projection", "partitioned_linear"):
-        # A dedicated producer warpgroup reserves CTA resources in every
-        # stage of the fused entry, including the unrelated SIMT stages.
-        mem += topology.grid_sync_cycles
-    if implementation.family == "gated_block_fp8" and dp4a:
-        if warps > tile:
-            # Split-K adds a CTA reduction and rereads the activation tile.
-            compute *= warps / tile
-            mem *= warps / tile
-        if params.get("iq4_int8_dp4a"):
-            compute *= 0.75
-        if warps > 16:
-            mem *= warps / 16
-            compute *= warps / 16
-    if implementation.family in ("routed_bank_gate_up", "routed_bank_down"):
-        # Staging amortizes activation/header loads over the output tile.
-        # Streaming weights leave cache capacity available for that staging.
-        if params.get("pre_load"):
-            if streaming:
-                mem *= 0.86
-        else:
-            mem *= 1.18
-        if warps > 16:
-            compute *= warps / 16
-            mem *= warps / 16
-        if registers >= floor:
-            mem *= 1 + (registers - floor) / 256
-    if implementation.family == "gated_residual_inject" and warps > 4:
-        penalty = (warps / 4) ** 2
-        compute *= penalty
-        mem *= penalty
-    if implementation.family == "dense_matmul" and implementation.variant == "mma" and work.rows > 1:
-        # Unpacked tiled TC loads reuse the same K tile over the local rows.
-        compute *= 0.75
+    hooks = family_cost_hooks(implementation.family)
+    if hooks is not None and hooks.cycle_adjust is not None:
+        mem, compute = hooks.cycle_adjust(
+            params=params, mem=mem, warps=warps, compute=compute,
+            implementation=implementation, facts=facts, topology=topology,
+            dp4a=dp4a, tile=tile, streaming=streaming, registers=registers,
+            floor=floor, work=work,
+        )
     return mem, compute

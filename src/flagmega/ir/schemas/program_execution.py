@@ -12,23 +12,196 @@ from dataclasses import dataclass
 from flagmega.errors import IRSchemaError, IRVerificationError
 
 PROGRAM_EXECUTION_SCHEMA = 'flagmega.structured-program-execution/v1'
+_VALID_QUEUE_KINDS = frozenset({'compute', 'copy', 'collective'})
+_VALID_TRANSFER_KINDS = frozenset({'copy', 'gather', 'scatter', 'bank_stage'})
+_VALID_COPY_KINDS = frozenset({'h2d', 'd2h', 'd2d', 'h2h'})
+_VALID_ACTION_KINDS = frozenset({'resolve_indirect_transfer', 'update_graph_memcpy', 'host_callback'})
 
 
-def _name(value):
+def _name(value, label: str = 'name'):
     if not isinstance(value, str) or not value or value.strip() != value:
-        raise IRSchemaError('Structured execution requires nonempty, unpadded names.')
+        raise IRSchemaError(f'Structured execution requires nonempty, unpadded string for {label}.')
     return value
+
+
+def _optional_name(value, label: str) -> str | None:
+    return None if value is None else _name(value, label)
+
+
+def _str_tuple(values, label: str, *, unique: bool = False) -> tuple[str, ...]:
+    if not isinstance(values, (tuple, list)):
+        raise IRSchemaError(f'{label} must be a sequence of strings.')
+    items = tuple(_name(item, label) for item in values)
+    if unique and len(set(items)) != len(items):
+        raise IRSchemaError(f'{label} entries must be unique non-empty strings.')
+    return items
 
 
 @dataclass(frozen=True)
 class ProgramInvocation:
     symbol: str
+    device_domain: str | None = None
+    queue_kind: str | None = None
+    stream_index: int | None = None
+    depends_on: tuple[str, ...] = ()
 
     def __post_init__(self):
-        _name(self.symbol)
+        _name(self.symbol, 'ProgramInvocation.symbol')
+        _optional_name(self.device_domain, 'ProgramInvocation.device_domain')
+        if self.queue_kind is not None and self.queue_kind not in _VALID_QUEUE_KINDS:
+            raise IRSchemaError(f'Unknown ProgramInvocation queue_kind {self.queue_kind!r}.')
+        if self.stream_index is not None and (type(self.stream_index) is not int or self.stream_index < 0):
+            raise IRSchemaError('ProgramInvocation stream_index must be a non-negative int.')
+        object.__setattr__(self, 'depends_on', _str_tuple(self.depends_on, 'ProgramInvocation.depends_on', unique=True))
 
     def to_data(self):
-        return {'kind': 'program', 'symbol': self.symbol}
+        data = {'kind': 'program', 'symbol': self.symbol}
+        if self.device_domain is not None:
+            data['device_domain'] = self.device_domain
+        if self.queue_kind is not None:
+            data['queue_kind'] = self.queue_kind
+        if self.stream_index is not None:
+            data['stream_index'] = self.stream_index
+        if self.depends_on:
+            data['depends_on'] = list(self.depends_on)
+        return data
+
+
+@dataclass(frozen=True)
+class TransferInvocation:
+    """Static or indirect asynchronous cross-domain memory transfer step."""
+
+    name: str
+    src_device_domain: str
+    dst_device_domain: str
+    src_buffer: str
+    dst_buffer: str
+    nbytes: int | None = None
+    indirect_indices_buffer: str | None = None
+    axis: int = 0
+    prefetch_depth: int = 1
+    stream_index: int = 0
+    depends_on: tuple[str, ...] = ()
+    transfer_kind: str = 'copy'
+    copy_kind: str | None = None
+    extra_inputs: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        _name(self.name, 'TransferInvocation.name')
+        _name(self.src_device_domain, 'TransferInvocation.src_device_domain')
+        _name(self.dst_device_domain, 'TransferInvocation.dst_device_domain')
+        _name(self.src_buffer, 'TransferInvocation.src_buffer')
+        _name(self.dst_buffer, 'TransferInvocation.dst_buffer')
+        _optional_name(self.indirect_indices_buffer, 'TransferInvocation.indirect_indices_buffer')
+        if self.transfer_kind not in _VALID_TRANSFER_KINDS:
+            raise IRSchemaError(f'Unknown TransferInvocation transfer_kind {self.transfer_kind!r}.')
+        if self.copy_kind is not None and self.copy_kind not in _VALID_COPY_KINDS:
+            raise IRSchemaError(f'Unknown TransferInvocation copy_kind {self.copy_kind!r}.')
+        if self.nbytes is not None and (type(self.nbytes) is not int or self.nbytes < 0):
+            raise IRSchemaError('TransferInvocation nbytes must be a non-negative int or None.')
+        if type(self.axis) is not int or self.axis < 0:
+            raise IRSchemaError('TransferInvocation axis must be a non-negative int.')
+        if type(self.prefetch_depth) is not int or self.prefetch_depth < 1:
+            raise IRSchemaError('TransferInvocation prefetch_depth must be a positive int.')
+        if type(self.stream_index) is not int or self.stream_index < 0:
+            raise IRSchemaError('TransferInvocation stream_index must be a non-negative int.')
+        deps = _str_tuple(self.depends_on, 'TransferInvocation.depends_on', unique=True)
+        object.__setattr__(self, 'depends_on', deps)
+        object.__setattr__(self, 'extra_inputs', _str_tuple(self.extra_inputs, 'TransferInvocation.extra_inputs'))
+
+    @property
+    def is_indirect(self) -> bool:
+        return self.indirect_indices_buffer is not None
+
+    def to_data(self):
+        data = {
+            'kind': 'transfer',
+            'name': self.name,
+            'src_device_domain': self.src_device_domain,
+            'dst_device_domain': self.dst_device_domain,
+            'src_buffer': self.src_buffer,
+            'dst_buffer': self.dst_buffer,
+            'axis': self.axis,
+            'prefetch_depth': self.prefetch_depth,
+            'stream_index': self.stream_index,
+            'transfer_kind': self.transfer_kind,
+        }
+        if self.copy_kind is not None:
+            data['copy_kind'] = self.copy_kind
+        if self.nbytes is not None:
+            data['nbytes'] = self.nbytes
+        if self.indirect_indices_buffer is not None:
+            data['indirect_indices_buffer'] = self.indirect_indices_buffer
+        if self.extra_inputs:
+            data['extra_inputs'] = list(self.extra_inputs)
+        if self.depends_on:
+            data['depends_on'] = list(self.depends_on)
+        return data
+
+
+@dataclass(frozen=True)
+class HostActionInvocation:
+    """Explicit host-side synchronization or dynamic transfer-resolution step."""
+
+    name: str
+    action_kind: str
+    inputs: tuple[str, ...] = ()
+    outputs: tuple[str, ...] = ()
+    depends_on: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        _name(self.name, 'HostActionInvocation.name')
+        if self.action_kind not in _VALID_ACTION_KINDS:
+            raise IRSchemaError(f'Unknown HostActionInvocation action_kind {self.action_kind!r}.')
+        object.__setattr__(self, 'inputs', _str_tuple(self.inputs, 'HostActionInvocation.inputs'))
+        object.__setattr__(self, 'outputs', _str_tuple(self.outputs, 'HostActionInvocation.outputs'))
+        object.__setattr__(
+            self, 'depends_on', _str_tuple(self.depends_on, 'HostActionInvocation.depends_on', unique=True),
+        )
+
+    def to_data(self):
+        data = {
+            'kind': 'host_action',
+            'name': self.name,
+            'action_kind': self.action_kind,
+            'inputs': list(self.inputs),
+            'outputs': list(self.outputs),
+        }
+        if self.depends_on:
+            data['depends_on'] = list(self.depends_on)
+        return data
+
+
+@dataclass(frozen=True)
+class GraphCaptureRegion:
+    """Explicit device-graph boundary covering kernel, transfer, and host nodes."""
+
+    name: str
+    device_domain: str
+    steps: tuple[ProgramInvocation | TransferInvocation | HostActionInvocation, ...]
+    capture_mode: str = 'explicit_graph'
+
+    def __post_init__(self):
+        _name(self.name, 'GraphCaptureRegion.name')
+        _name(self.device_domain, 'GraphCaptureRegion.device_domain')
+        if self.capture_mode not in {'explicit_graph', 'stream_capture'}:
+            raise IRSchemaError(f'Unknown GraphCaptureRegion capture_mode {self.capture_mode!r}.')
+        steps = tuple(self.steps)
+        if not steps or any(
+            not isinstance(item, (ProgramInvocation, TransferInvocation, HostActionInvocation))
+            for item in steps
+        ):
+            raise IRSchemaError('GraphCaptureRegion requires non-empty Program/Transfer/HostAction steps.')
+        object.__setattr__(self, 'steps', steps)
+
+    def to_data(self):
+        return {
+            'kind': 'graph_region',
+            'name': self.name,
+            'device_domain': self.device_domain,
+            'capture_mode': self.capture_mode,
+            'steps': [step.to_data() for step in self.steps],
+        }
 
 
 @dataclass(frozen=True)
@@ -37,8 +210,8 @@ class CallInvocation:
     callee: str
 
     def __post_init__(self):
-        _name(self.call)
-        _name(self.callee)
+        _name(self.call, 'CallInvocation.call')
+        _name(self.callee, 'CallInvocation.callee')
 
     def to_data(self):
         return {'kind': 'call', 'call': self.call, 'callee': self.callee}
@@ -53,8 +226,8 @@ class LoopInvocation:
     step: int
 
     def __post_init__(self):
-        _name(self.call)
-        _name(self.callee)
+        _name(self.call, 'LoopInvocation.call')
+        _name(self.callee, 'LoopInvocation.callee')
         if any(type(v) is not int for v in (self.start, self.stop, self.step)) or self.step == 0:
             raise IRSchemaError('Structured loop bounds must be integers with a nonzero step.')
 
@@ -63,27 +236,69 @@ class LoopInvocation:
                 'start': self.start, 'stop': self.stop, 'step': self.step}
 
 
+ExecutionStep = (
+    ProgramInvocation | CallInvocation | LoopInvocation
+    | TransferInvocation | HostActionInvocation | GraphCaptureRegion
+)
+
+
 def invocation_from_data(data):
     if not isinstance(data, Mapping):
         raise IRSchemaError('Structured invocation must be a mapping.')
     kind = data.get('kind')
     if not isinstance(kind, str):
         raise IRSchemaError('Structured invocation kind must be named.')
-    cls = {'program': ProgramInvocation, 'call': CallInvocation, 'loop': LoopInvocation}.get(kind)
-    if cls is None or set(data) != {'kind', *cls.__dataclass_fields__}:
+    if kind == 'graph_region':
+        allowed = {'kind', 'name', 'device_domain', 'steps', 'capture_mode'}
+        if not {'name', 'device_domain', 'steps'}.issubset(data) or not set(data).issubset(allowed):
+            raise IRSchemaError('GraphCaptureRegion has unknown or missing fields.')
+        raw_steps = data['steps']
+        if not isinstance(raw_steps, (tuple, list)):
+            raise IRSchemaError('GraphCaptureRegion steps must be a sequence.')
+        return GraphCaptureRegion(
+            name=_name(data['name'], 'GraphCaptureRegion.name'),
+            device_domain=_name(data['device_domain'], 'GraphCaptureRegion.device_domain'),
+            steps=tuple(invocation_from_data(step) for step in raw_steps),
+            capture_mode=_name(data.get('capture_mode', 'explicit_graph'), 'GraphCaptureRegion.capture_mode'),
+        )
+    cls_map = {
+        'program': ProgramInvocation,
+        'call': CallInvocation,
+        'loop': LoopInvocation,
+        'transfer': TransferInvocation,
+        'host_action': HostActionInvocation,
+    }
+    cls = cls_map.get(kind)
+    if cls is None:
         raise IRSchemaError('Structured invocation has an unknown kind or fields.')
-    return cls(**{key: data[key] for key in cls.__dataclass_fields__})
+    fields = cls.__dataclass_fields__
+    if not set(data).issubset({'kind', *fields}):
+        raise IRSchemaError('Structured invocation has an unknown kind or fields.')
+    kwargs = {}
+    for key, f in fields.items():
+        if key in data:
+            val = data[key]
+            if key in {'depends_on', 'inputs', 'outputs', 'extra_inputs'}:
+                val = _str_tuple(val, f'{kind}.{key}')
+            kwargs[key] = val
+        elif f.default is f.default_factory:
+            raise IRSchemaError('Structured invocation has an unknown kind or fields.')
+    return cls(**kwargs)
 
 
 @dataclass(frozen=True)
 class FunctionProgramExecution:
     function: str
-    steps: tuple[ProgramInvocation | CallInvocation | LoopInvocation, ...]
+    steps: tuple[ExecutionStep, ...]
 
     def __post_init__(self):
-        _name(self.function)
+        _name(self.function, 'FunctionProgramExecution.function')
         object.__setattr__(self, 'steps', tuple(self.steps))
-        if any(not isinstance(v, (ProgramInvocation, CallInvocation, LoopInvocation)) for v in self.steps):
+        valid = (
+            ProgramInvocation, CallInvocation, LoopInvocation,
+            TransferInvocation, HostActionInvocation, GraphCaptureRegion,
+        )
+        if any(not isinstance(v, valid) for v in self.steps):
             raise IRSchemaError('Structured function steps require typed invocations.')
 
     def to_data(self):
@@ -96,7 +311,7 @@ class ProgramExecution:
     functions: tuple[FunctionProgramExecution, ...]
 
     def __post_init__(self):
-        _name(self.entry)
+        _name(self.entry, 'ProgramExecution.entry')
         object.__setattr__(self, 'functions', tuple(self.functions))
         if any(not isinstance(v, FunctionProgramExecution) for v in self.functions):
             raise IRSchemaError('Structured execution functions require typed definitions.')
@@ -113,16 +328,18 @@ class ProgramExecution:
         if (not isinstance(data, Mapping) or set(data) != {'schema', 'entry', 'functions'}
                 or data['schema'] != PROGRAM_EXECUTION_SCHEMA):
             raise IRSchemaError('Unknown structured execution schema or fields.')
-        functions = []
         if not isinstance(data['functions'], (tuple, list)):
             raise IRSchemaError('Structured execution functions must be a sequence.')
+        functions = []
         for value in data['functions']:
             if (not isinstance(value, Mapping) or set(value) != {'function', 'steps'}
                     or not isinstance(value['steps'], (tuple, list))):
                 raise IRSchemaError('Unknown structured function execution fields.')
-            functions.append(FunctionProgramExecution(value['function'], tuple(
-                invocation_from_data(step) for step in value['steps'])))
-        return cls(data['entry'], tuple(functions))
+            functions.append(FunctionProgramExecution(
+                _name(value['function'], 'function'),
+                tuple(invocation_from_data(step) for step in value['steps']),
+            ))
+        return cls(_name(data['entry'], 'entry'), tuple(functions))
 
 
 def loop_invocation(module, node):
@@ -136,113 +353,17 @@ def execution_item_identity(function, node):
     return f'{function}.{node.id}_iv' if node.op == 'control.for' else node.id
 
 
+def verify_execution_dag(
+    execution: ProgramExecution,
+    *,
+    valid_buffers: set[str] | frozenset[str] | None = None,
+) -> None:
+    from flagmega.ir.schemas.program_execution_verify import verify_execution_dag as _verify
+
+    _verify(execution, valid_buffers=valid_buffers)
+
+
 def verify_program_execution(module):
-    data = module.metadata.get('kernel_program_execution')
-    requests = module.metadata.get('kernel_program_partition', ())
-    if data is None:
-        if isinstance(requests, (tuple, list)) and any(isinstance(p, Mapping) and 'function' in p for p in requests):
-            raise IRVerificationError('Scoped programs require a structured execution plan.', stage=module.stage)
-        return None
+    from flagmega.ir.schemas.program_execution_verify import verify_program_execution as _verify
 
-    def fail(message):
-        raise IRVerificationError('Structured execution ' + message, stage=module.stage)
-
-    try:
-        plan = ProgramExecution.from_data(data)
-    except IRSchemaError as error:
-        fail(str(error))
-    # A per-function checkpoint retains the complete interprocedural plan,
-    # just like ExecutionFunction schedules. Verify its local typed body and
-    # the complete plan structure; directory loading restores the entry and
-    # verifies every body together after removing the explicit fragment mark.
-    fragment = module.metadata.get('_dump_function_fragment') is True
-    graph_names = set(module.function_map)
-    declared_names = graph_names
-    if fragment:
-        signatures = module.metadata.get('function_signatures')
-        if (len(graph_names) != 1 or not isinstance(signatures, Mapping)
-                or not graph_names.issubset(signatures)
-                or plan.entry not in signatures):
-            fail('dump fragment requires complete function signatures.')
-        declared_names = set(signatures)
-    elif plan.entry != module.entry:
-        fail('entry differs from the typed module.')
-    if not isinstance(requests, (tuple, list)) or not requests:
-        fail('requires scoped program definitions.')
-    programs = {}
-    for request in requests:
-        if (not isinstance(request, Mapping) or not isinstance(request.get('symbol'), str)
-                or request['symbol'] in programs or not isinstance(request.get('function'), str)
-                or request['function'] not in declared_names
-                or not isinstance(request.get('calls'), (tuple, list)) or not request['calls']):
-            fail('has invalid or duplicate scoped program definitions.')
-        tasks = request.get('tasks_per_owner', 1)
-        if ('depends_on' in request or type(tasks) is not int or tasks < 1
-                or (tasks > 1 and (request.get('program_kind') != 'ordinary'
-                                   or request.get('requires_grid_wide_sync', False) is not False))):
-            fail('requires serial invocation order and each selected program task contract.')
-        programs[request['symbol']] = request
-    functions = {f.function: f for f in plan.functions}
-    # Use the same graph reachability as function buffer planning; bound
-    # parameters stop the walk, even for a body shared by multiple loops.
-    from flagmega.ir.core.graph_walk import function_nodes
-    used = set()
-    _verify_program_function_steps(plan, declared_names, fail, module, function_nodes, programs, used, functions)
-    if used != set(programs):
-        fail('contains unreferenced program definitions.')
-    _verify_program_call_closure(fail, functions, plan)
-    return plan
-
-
-def _verify_program_call_closure(fail, functions, plan):
-    visited, active = set(), set()
-
-    def visit(name):
-        if name in active:
-            fail('does not permit a recursive invocation graph.')
-        if name in visited:
-            return
-        active.add(name)
-        for step in functions[name].steps:
-            if not isinstance(step, ProgramInvocation):
-                visit(step.callee)
-        active.remove(name)
-        visited.add(name)
-    visit(plan.entry)
-    if visited != set(functions):
-        fail('contains unreachable function definitions.')
-
-
-def _verify_program_function_steps(plan, declared_names, fail, module, function_nodes, programs, used, functions):
-    for function in plan.functions:
-        if function.function not in declared_names:
-            fail('references an unknown typed function.')
-        local = function.function in module.function_map
-        nodes = (tuple(n for n in function_nodes(module, module.function_map[function.function])
-                       if n.op in {'tir.call', 'control.for'}) if local else ())
-        by_id = {n.id: n for n in nodes}
-        actual = []
-        for step in function.steps:
-            if isinstance(step, ProgramInvocation):
-                request = programs.get(step.symbol)
-                if request is None or request['function'] != function.function or step.symbol in used:
-                    fail('program reference disagrees with its function scope or repeats a definition.')
-                used.add(step.symbol)
-                actual.extend(request['calls'])
-                continue
-            if step.callee not in functions:
-                fail('call reference differs from its typed invocation or callee scope.')
-            if not local:
-                continue
-            node = by_id.get(step.call)
-            if node is None or str(node.attrs.get('callee', '')) != step.callee:
-                fail('call reference differs from its typed invocation or callee scope.')
-            if isinstance(step, LoopInvocation):
-                if node.op != 'control.for' or step != loop_invocation(module, node):
-                    fail('loop bounds or kind differ from the typed For.')
-            elif node.op != 'tir.call' or step.callee not in declared_names:
-                fail('function invocation differs from its typed call.')
-            actual.append(execution_item_identity(function.function, node))
-        expected = [execution_item_identity(function.function, n) for n in nodes]
-        if local and actual != expected:
-            fail('must preserve every scoped executable item in its original order.')
+    return _verify(module)

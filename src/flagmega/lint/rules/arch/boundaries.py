@@ -154,7 +154,17 @@ def check_opaque_artifacts(paths: Iterable[Path]) -> Iterator[Finding]:
         # Strip both extensions from templates such as kernel.py.jinja.
         stem = path.with_suffix("").stem if path.suffix == ".jinja" else path.stem
         in_adapter = path.parts[0] == "runtime" or any(map(_adapter_directory, path.parts[:-1]))
-        in_kernels = path.is_relative_to("compiler/core/codegen/triton/kernels") and path.suffix == ".jinja"
+        in_kernels = (
+            (
+                path.is_relative_to("compiler/core/codegen/triton/kernels")
+                or (
+                    len(path.parts) >= 6
+                    and path.parts[:2] == ("compiler", "ops")
+                    and path.parts[3:6] == ("codegen", "triton", "templates")
+                )
+            )
+            and path.suffix == ".jinja"
+        )
         if (_RUN_STEM.search(stem) or in_adapter and _ADAPTER_STEM.fullmatch(stem)
                 or in_kernels and _VARIANT_STEM.search(stem)):
             yield Finding(

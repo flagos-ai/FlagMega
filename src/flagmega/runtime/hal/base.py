@@ -120,6 +120,7 @@ class DeviceHal(Protocol):
         launch_pdl: bool | None = None,
     ) -> dict[str, object]: ...
     def supports_triton_step_graph(self, device: Any) -> bool: ...
+    def supports_device_graph(self, device: Any) -> bool: ...
     def minimum_workspace_bytes(self, codegen: Mapping[str, object]) -> int: ...
     def triton_program_context(self, module: Any) -> Any: ...
     def triton_program_grid(self, grid: tuple, partition: Mapping, device: Any) -> tuple: ...
@@ -261,6 +262,11 @@ class BaseDeviceHal:
 
     def supports_triton_step_graph(self, device):
         return False
+
+    def supports_device_graph(self, device):
+        """Return whether this device HAL supports managed device-graph capture (Triton & C++)."""
+        fn = getattr(self, "supports_triton_step_graph", None)
+        return False if fn is None else bool(fn(device))
 
     def minimum_workspace_bytes(self, codegen: Mapping[str, object]) -> int:
         """Return the device-specific minimum for private trace workspace."""
@@ -423,7 +429,6 @@ class BaseDeviceHal:
         if self.is_unified_memory or self.device_type == "cpu":
             return None
         import torch
-
         namespace = self.device_namespace(torch)
         if namespace is None:
             raise RuntimeContractError(f"Device {device!r} does not provide streams.")
@@ -433,7 +438,6 @@ class BaseDeviceHal:
         if self.is_unified_memory or self.device_type == "cpu":
             return None
         import torch
-
         namespace = self.device_namespace(torch)
         return None if namespace is None else namespace.current_stream(device)
 
@@ -441,7 +445,6 @@ class BaseDeviceHal:
         if self.is_unified_memory or self.device_type == "cpu":
             return None
         import torch
-
         namespace = self.device_namespace(torch)
         return None if namespace is None else namespace.Event(enable_timing=enable_timing)
 
@@ -449,7 +452,6 @@ class BaseDeviceHal:
         if self.is_unified_memory or self.device_type == "cpu":
             return
         import torch
-
         namespace = self.device_namespace(torch)
         if namespace is not None and getattr(namespace, "is_available", lambda: True)():
             namespace.synchronize(device)
@@ -458,7 +460,6 @@ class BaseDeviceHal:
         if self.is_unified_memory:
             if nbytes > 0 and dst != src:
                 import ctypes
-
                 ctypes.memmove(dst, src, nbytes)
             return
         raise RuntimeContractError(f"Async {label} memcpy is not implemented for platform {self.platform!r}.")
@@ -492,3 +493,7 @@ class BaseDeviceHal:
 
     def vmm_backend(self, device_index: int = 0) -> Any:
         raise RuntimeContractError(f"Virtual memory management (VMM) is not supported for platform {self.platform!r}.")
+
+    def create_graph_builder(self, device: Any = None) -> Any | None:
+        del device
+        return None

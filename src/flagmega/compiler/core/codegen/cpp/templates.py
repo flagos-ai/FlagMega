@@ -29,11 +29,48 @@ from flagmega.compiler.core.codegen.categories import KERNEL_FAMILY_CATEGORIES
 from flagmega.compiler.core.codegen.cpp.expressions import cpp_scalar_type, translate
 from flagmega.compiler.core.codegen.cpp.fusion import elementwise_program, ordered_casts
 from flagmega.compiler.core.codegen.cpp.template_data.context import template_context
-from flagmega.compiler.core.codegen.cpp.template_data.sections import TEMPLATE_SECTIONS
-from flagmega.compiler.core.codegen.cpp.template_index import TEMPLATE_ALIASES
+from flagmega.compiler.core.codegen.cpp.template_data.sections import (
+    get_cpp_section_header_suffix,
+    get_cpp_template_section,
+)
+from flagmega.compiler.core.codegen.cpp.template_index import get_cpp_template_alias
 from flagmega.errors import CodegenError
 
 _SNAKE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+def _op_cpp_template_roots() -> dict[str, Path]:
+    from flagmega.compiler.ops import iter_op_cpp_template_roots
+
+    return dict(iter_op_cpp_template_roots())
+
+
+def _resolve_op_cpp_template_path(relative: str) -> Path | None:
+    roots = _op_cpp_template_roots()
+    if relative.startswith("kernels/"):
+        rest = relative[len("kernels/"):]
+        if "/" in rest:
+            category, tail = rest.split("/", 1)
+            root = roots.get(category)
+            if root is not None:
+                candidate = root / "kernels" / tail
+                if candidate.is_file():
+                    return candidate
+    elif relative.startswith("shared/"):
+        rest = relative[len("shared/"):]
+        if "/" in rest:
+            category, tail = rest.split("/", 1)
+            root = roots.get(category)
+            if root is not None:
+                candidate = root / "shared" / tail
+                if candidate.is_file():
+                    return candidate
+    return None
+
+
+def _load_op_cpp_template(name: str) -> str | None:
+    path = _resolve_op_cpp_template_path(name)
+    return None if path is None else path.read_text(encoding="utf-8")
 
 
 @dataclass(frozen=True)
@@ -65,7 +102,11 @@ class CppTemplateRegistry:
         self._is_custom_root = self.root.resolve() != self._default_root
         loader = FileSystemLoader(str(self.root))
         if not self._is_custom_root:
-            loader = ChoiceLoader([loader, FunctionLoader(self._builtin_source)])
+            loader = ChoiceLoader([
+                loader,
+                FunctionLoader(_load_op_cpp_template),
+                FunctionLoader(self._builtin_source),
+            ])
         self.environment = Environment(
             loader=loader,
             undefined=StrictUndefined,
@@ -109,20 +150,16 @@ class CppTemplateRegistry:
 
     @staticmethod
     def _builtin_source(name: str) -> str | None:
-        alias = TEMPLATE_ALIASES.get(name)
+        alias = get_cpp_template_alias(name)
         if alias is not None:
             return alias.source()
         if name == "entrypoints/call_graph_profile.cpp.jinja":
             return '{% set cpp_profile = true %}{% include "entrypoints/call_graph.cpp.jinja" %}'
-        section = TEMPLATE_SECTIONS.get(name)
+        section = get_cpp_template_section(name)
         if section is None:
             return None
         template, component = section
-        suffix = {
-            "dense_matmul_warp_rows": " platform=amd",
-            "gated_attention": " platform=amd",
-            "norm_stats_worker_local": " platform=cpu_worker",
-        }.get(component, "")
+        suffix = get_cpp_section_header_suffix(component)
         return (
             f'{{% set cpp_section = "{component}" %}}\n'
             f'{{% set cpp_kernel_header_suffix = "{suffix}" %}}\n'
@@ -132,7 +169,13 @@ class CppTemplateRegistry:
     def _exists(self, relative: str) -> bool:
         if (self.root / relative).is_file():
             return True
-        return not self._is_custom_root and (relative in TEMPLATE_ALIASES or relative in TEMPLATE_SECTIONS)
+        if self._is_custom_root:
+            return False
+        return (
+            _resolve_op_cpp_template_path(relative) is not None
+            or get_cpp_template_alias(relative) is not None
+            or get_cpp_template_section(relative) is not None
+        )
 
     def available(self, spec: CppKernelTemplateSpec) -> bool:
         return any(self._exists(relative) for relative in self.candidates(spec))

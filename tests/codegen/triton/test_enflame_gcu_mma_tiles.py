@@ -4,7 +4,7 @@
 
 import pytest
 
-from flagmega.compiler.core.codegen.triton.families.bindings.matmul.gemv import _select_gcu_dsm_tiles
+from flagmega.compiler.ops.matmul.codegen.triton.bindings.gemv import _select_gcu_dsm_tiles
 
 _PARAMS = {"tile_m": 256, "tile_n": 256, "block_k": 256,
            "dsm_budget_bytes": 256 * 1024}

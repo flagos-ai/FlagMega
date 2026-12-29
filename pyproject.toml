@@ -52,6 +52,8 @@ flagmega = [
     "ir/functional.pyi",
     "compiler/targets/*.toml",
     "compiler/targets/*/*.toml",
+    "compiler/ops/*/codegen/**/*.toml",
+    "compiler/ops/*/codegen/**/*.jinja",
     "compiler/core/rewrite/pattern_match/functional.pyi",
     "compiler/core/codegen/triton/*.toml",
     "compiler/core/codegen/triton/**/*.jinja",

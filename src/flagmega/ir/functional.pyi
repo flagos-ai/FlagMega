@@ -220,6 +220,37 @@ class _mem:
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
+    @staticmethod
+    def copy(
+        value: Node,
+        dst_device_domain: Any,
+        *,
+        dst_memory_space: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def gather(
+        table: Node,
+        indices: Node,
+        dst_device_domain: Any,
+        *,
+        axis: Any = ...,
+        prefetch_depth: Any = ...,
+        dst_memory_space: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def scatter(
+        table: Node,
+        indices: Node,
+        values: Node,
+        *,
+        axis: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
 
 
 class _nn:

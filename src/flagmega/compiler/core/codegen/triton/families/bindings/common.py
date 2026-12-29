@@ -274,7 +274,21 @@ _FAMILY_ENCODERS = {}
 _LOCAL_FAMILY_ENCODERS = {}
 
 
-_BINDINGS_PACKAGE_PREFIX = "flagmega.compiler.core.codegen.triton.families.bindings."
+_BINDINGS_PACKAGE_PREFIXES = (
+    "flagmega.compiler.ops.",
+    "flagmega.compiler.core.codegen.triton.families.bindings.",
+)
+
+
+def _infer_encoder_category(module_name: str) -> str | None:
+    from flagmega.compiler.core.codegen.categories import OP_CATEGORY_SET
+
+    for prefix in _BINDINGS_PACKAGE_PREFIXES:
+        if module_name.startswith(prefix):
+            candidate = module_name[len(prefix):].split(".", 1)[0]
+            if candidate in OP_CATEGORY_SET:
+                return candidate
+    return None
 
 
 def register_builtin_family_encoder(*families: str, category: str | None = None):
@@ -283,13 +297,7 @@ def register_builtin_family_encoder(*families: str, category: str | None = None)
         raise CodegenError("register_builtin_family_encoder requires nonempty identifier family names.")
 
     def _decorator(encoder):
-        resolved_category = category
-        if resolved_category is None and encoder.__module__.startswith(_BINDINGS_PACKAGE_PREFIX):
-            from flagmega.compiler.core.codegen.categories import OP_CATEGORY_SET
-
-            candidate = encoder.__module__[len(_BINDINGS_PACKAGE_PREFIX):].split(".", 1)[0]
-            if candidate in OP_CATEGORY_SET:
-                resolved_category = candidate
+        resolved_category = category or _infer_encoder_category(encoder.__module__)
         if resolved_category is not None:
             from flagmega.compiler.core.codegen.categories import register_declared_kernel_family
         for family in families:

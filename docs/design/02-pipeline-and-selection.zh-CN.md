@@ -81,14 +81,35 @@ flagmega artifact verify "$WORK_DIR/artifact"
 <a id="code-enforced-guardrails"></a>
 ## 代码级强制护栏
 
+<a id="egraph-stream-makespan"></a>
+### E-graph 并发 Makespan 提取与一等 `StreamSchedule`
+
+`EGraphRewriter`（`src/flagmega/compiler/core/rewrite/egraph/`）基于 OR-Tools CP-SAT 支持两种全局提取模式：
+
+- **加性代价模式（默认）**：在无环表达 DAG 上最小化 $\sum c_n x_n$。
+- **资源受限 Makespan 调度模式**（`schedule_cost` + `ScheduleHardwareBudget`，见 `src/flagmega/compiler/core/rewrite/egraph/schedule_cost.py`）：为候选 e-node 构建 CP-SAT `OptionalIntervalVar`、带跨队列同步开销的数据依赖偏序以及多引擎累计资源约束（`AddCumulative` / `AddNoOverlap`，统一建模 SM 计算单元、显存带宽、异步 Copy/DMA 与 Collective 通信队列），以端到端**关键路径（Makespan）**为主目标、总功为次目标联合权衡代数重写、融合与多流并发。
+- **一等 `StreamSchedule` IR 契约**（`src/flagmega/ir/schemas/program_order.py`）：与张量空间 `Placement` 正交，通过区间图着色（`assign_streams_by_intervals`）按 `(device_domain, QueueKind)`（`compute` / `copy` / `collective`）为正耗时区间自动分配理论最少 `stream_index`，并由 `plan_execution_programs` 自动生成带显式 `depends_on` 的并发多程序 DAG，结合严格的 happens-before 生命周期闭包无缝衔接 `bufferize` 与运行时 `ProgramDAG`。
+
+<a id="heterogeneous-device-domain-and-explicit-graphs"></a>
+### 异构 `device_domain`、统一搬运/Offload 与显式设备图执行
+
+FlagMega 按三轴正交原则区分**异构 MPMD 设备域**与**同构 SPMD 网格**，在中前端保持单 Module 联合优化，到后端按 Target 与图边界拆分子程序执行：
+
+- **异构设备域（`device_domain`）**：作为一等类型字段挂在 `TensorType`、`QuantizedTensorType`、`MemorySpace` 与 `NodeStreamBinding` 上（在 `.script` 中显示为 `@<device_domain>`，在 `.py` checkpoint 中无损往返）。普通计算算子与零拷贝视图（`tir.buffer_view`、单域 `tir.kernel`）在校验期强制禁止隐式跨 `device_domain` 混用，跨端访问必须经显式 `mem.*` 搬运算子。
+- **同构多卡/多节点网格（`Placement(c/d/b)` + `SBP`）**：与 `device_domain` 零重叠——`SBP` 继续负责单个设备域内部的对称分片与集合通信（`distributed.boxing` 声明式归属 `QueueKind.COLLECTIVE`），与跨端搬运（`QueueKind.COPY`）和本地计算（`QueueKind.COMPUTE`）在 `HeterogeneousTopology`（`src/flagmega/ir/schemas/heterogeneous_topology.py`）和 `schedule_estimators.py` / `schedule_cost.py` 下实现**三路重叠 CP-SAT Makespan 联合求解**。
+- **统一跨端搬运与 MoE Offload 原语（`mem.copy` / `mem.gather` / `mem.scatter`）**：纳入核心 `mem` dialect（`src/flagmega/ir/ops/mem/`），声明 `cross_device_domain = True` 与 `execution_queue_kind = "copy"`。其中 `mem.gather` 将 MoE 专家权重 offload、大词表 Embedding offload 与 Host KV-Cache 换入统一为同一种模型无关原语；`plan_transfers`（`src/flagmega/compiler/core/passes/core/plan_transfers.py`）将其降级为经校验的 `ProgramExecution`（`TransferInvocation` / `HostActionInvocation` / `GraphCaptureRegion`），并对动态间接 gather 自动在路由边界切分为“前置图 → 启动间隙 Host 索引解析与原地 memcpy 参数更新 → 下游并发图”两阶段边界。
+- **显式设备图构建（`cuGraphAddNode`）**：通过硬件无关协议 `ExecutionGraphBuilder`（`src/flagmega/runtime/hal/graph_builder.py`）与统一编排器 `HeterogeneousOrchestrator`（`src/flagmega/runtime/programs/orchestrator.py`），在 NVIDIA HAL 上调用 CUDA 12.3+ `cuGraphAddNode` + `cuGraphExecNodeSetParams`（`src/flagmega/runtime/hal/nvidia/graph_builder.py`）直接按 DAG 构图并支持动态搬运原地更新地址；销毁与 GC 前强制同步已发射流以保护回调生命周期，在不支持显式构图的驱动上平滑回退至多流 HAL 执行。
+
 <a id="analytical-schedule-solver-and-declarative-tuning-rules"></a>
 ### 解析调度求解器与声明式调优规则
 
-Tile 与启动调度（`ScheduleSolver` / `TritonScheduler`）按三层确定性优先级求解，并对跨层重复形状做 O(1) 缓存复用：
+Kernel 变体与启动几何选择在通过硬合法性过滤（硬件能力、`dtype`/对齐/编码契约与共享内存上限）后，严格遵循**配置优先的五级确定性优先级**：
 
-1. **外部覆写表**（`FLAGMEGA_SCHEDULE_TUNING_FILE`，`flagmega.schedule-tuning/v1` TOML/JSON），便于实验级覆写而无需改编译器源码。
-2. **内置目标规则**（`src/flagmega/compiler/targets/<vendor>/<arch>.toml` 中的 `[[schedule_rules]]`、`[calibration]` 与 `[policy_thresholds]`，支持 `extends = "../base_gpu.toml"` 继承以及可选 `nbytes_range`/`elements_range` 匹配），统一驱动 **kernel `variant` + tile/warp/stage/maxnreg 联合分发**：算子 family provider 仅按硬件 capability、量化编码与对齐约束筛出合法变体集合 `allowed_variants` 并交给 `lookup_schedule_rule`，由 TOML 规则同时决定命中的实现变体（如 `nvidia_dp4a`、`sm120_nvfp4_mma`、`sm120_nvfp4_gemv`、`sm120_flash`、`local` 等）与启动几何参数。可用 `flagmega query schedule --m ... --n ... --k ... --allowed-variants ...` 直接查询某形状的解析结果，或使用 `--format table|tree|mermaid` 直接渲染紧凑规则表、ASCII 决策树与 Mermaid 流程图（GitHub Pages 构建期间也会自动从各目标 TOML 生成 `vendors/schedules/` 下的 Markdown 规则表与 Mermaid 决策树页面）。
-3. **硬件无关 Python 启发式剪枝**（`contracts/schedule_heuristics.py`），仅在启发式候选均不满足资源约束时才回退至穷举搜索。
+1. **显式节点级决策**（`--decisions` 或手工编辑 IR checkpoint 中的 `tir.<node>` / `launch.<node>`）。
+2. **外部覆写表**（`FLAGMEGA_SCHEDULE_TUNING_FILE`，`flagmega.schedule-tuning/v1` TOML/JSON），同时覆盖单阶段调度算子与多候选算子族，实验级调优无需改编译器源码。
+3. **内置目标声明式规则**（`src/flagmega/compiler/ops/<category>/codegen/platforms/<vendor>/<arch>.toml` 中的 `[[schedule_rules]]`，结合 `src/flagmega/compiler/targets/<vendor>/<arch>.toml` 的硬件上限/`[calibration]`/`[policy_thresholds]` 及 `extends = "../base_gpu.toml"` 继承与 `nbytes_range`/`elements_range` 匹配），统一驱动 **kernel `variant` + `tile`/`num_warps`/`num_stages`/`maxnreg`/`cluster_size`/`program_kind`/`num_blocks`/`ctas_per_sm` 联合分发**。由声明式规则配置的候选在 `launch.<node>` 阶段保持 `default`，不会被 cost model 静默改写。可用 `flagmega query schedule --m ... --n ... --k ... --allowed-variants ...` 直接查询解析结果，或用 `--format table|tree|mermaid` 渲染规则表、决策树与流程图。
+4. **目标显式 `priority` 策略与解析 Roofline 代价模型**（`cost_model.py`、`ScheduleSolver` / `contracts/schedule_heuristics.py`），仅在未命中声明式配置时生效。
+5. **Portable / Local 回退实现**，确保所有目标均具备可执行基线。
 
 每条声明式规则都会依据目标 `HardwareModel` 做资源合法性校验（量化分组对齐、`max_threads_per_block`、`max_warps_per_block`、`max_blocks_per_unit`、寄存器与片上内存），同时校验死规则遮蔽（dead rule shadowing）与 `extra_params` 字段白名单，并受 `flagmega lint`（`arch/schedule-config-purity`）与 `flagmega opt tuning validate` 门禁保护。
 

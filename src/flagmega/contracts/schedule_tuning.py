@@ -234,6 +234,14 @@ class ScheduleTuningRule:
             data["layout_hint"] = c.layout_hint
         if c.maxnreg is not None:
             data["maxnreg"] = c.maxnreg
+        if c.cluster_size != 1:
+            data["cluster_size"] = c.cluster_size
+        if c.program_kind is not None:
+            data["program_kind"] = c.program_kind
+        if c.num_blocks is not None:
+            data["num_blocks"] = c.num_blocks
+        if c.ctas_per_sm is not None:
+            data["ctas_per_sm"] = c.ctas_per_sm
         for key in ("target", "op_kind", "dtype", "weight_encoding", "activation_encoding", "fusion_role", "variant"):
             value = getattr(self, key)
             if value is not None:
@@ -257,7 +265,8 @@ class ScheduleTuningRule:
             "target", "op_kind", "variant", "dtype", "weight_encoding", "activation_encoding", "fusion_role",
             "m_range", "n_range", "k_range", "nbytes_range", "elements_range",
             "tile_m", "tile_n", "tile_k", "split_k", "num_warps", "num_stages", "vector_width",
-            "use_pdl", "layout_hint", "maxnreg", "rationale",
+            "use_pdl", "layout_hint", "maxnreg", "cluster_size", "program_kind", "num_blocks", "ctas_per_sm",
+            "rationale",
         )
         lines = [f"[[{table_name}]]"]
         for key in order:
@@ -285,6 +294,10 @@ class ScheduleTuningRule:
             use_pdl=bool(data.get("use_pdl", False)),
             layout_hint=_optional_str(data.get("layout_hint"), "layout_hint"),
             maxnreg=_optional_positive_int(data.get("maxnreg"), "maxnreg"),
+            cluster_size=int(data.get("cluster_size", 1)),
+            program_kind=_optional_str(data.get("program_kind"), "program_kind"),
+            num_blocks=_optional_positive_int(data.get("num_blocks"), "num_blocks"),
+            ctas_per_sm=_optional_positive_int(data.get("ctas_per_sm"), "ctas_per_sm"),
         )
         return cls(
             candidate=candidate,
@@ -406,6 +419,41 @@ def register_schedule_rules(target_name: str, rules: tuple[ScheduleTuningRule, .
         _REGISTERED_RULES.pop(target_name, None)
 
 
+def lookup_schedule_rule_with_source(
+    hardware_or_target: HardwareModel | str | None,
+    problem: ScheduleProblem,
+    *,
+    variant: str | None = None,
+    allowed_variants: Collection[str] | None = None,
+    tuning: ScheduleTuningTable | None = None,
+    external_only: bool = False,
+) -> tuple[ScheduleTuningRule | None, str | None]:
+    """Return ``(rule, source)`` where ``source`` is ``'external'`` or ``'builtin'``.
+
+    External tuning rules (``FLAGMEGA_SCHEDULE_TUNING_FILE`` or ``tuning``) always
+    take strict priority over bundled platform ``[[schedule_rules]]``.
+    """
+    if hardware_or_target is None:
+        return None, None
+    if isinstance(hardware_or_target, str):
+        target_name = hardware_or_target
+        builtin_rules = _REGISTERED_RULES.get(target_name, ())
+    else:
+        target_name = hardware_or_target.target_name
+        builtin_rules = hardware_or_target.schedule_rules or _REGISTERED_RULES.get(target_name, ())
+    table = default_tuning_table() if tuning is None else tuning
+    external = table.lookup_rules(target_name, problem, variant=variant, allowed_variants=allowed_variants)
+    if external:
+        return external[0], "external"
+    if not external_only and builtin_rules:
+        builtin = ScheduleTuningTable(rules=builtin_rules).lookup_rules(
+            target_name, problem, variant=variant, allowed_variants=allowed_variants,
+        )
+        if builtin:
+            return builtin[0], "builtin"
+    return None, None
+
+
 def lookup_schedule_rule(
     hardware_or_target: HardwareModel | str | None,
     problem: ScheduleProblem,
@@ -420,24 +468,13 @@ def lookup_schedule_rule(
     When ``allowed_variants`` is set (and ``variant`` is None), rules whose
     ``variant`` is in ``allowed_variants`` (or wildcard ``None``) compete by
     specificity, letting TOML ``[[schedule_rules]]`` select both the variant
-    and its tile/warp parameters in one lookup.
+    and its tile/warp/launch parameters in one lookup.
     """
-    if hardware_or_target is None:
-        return None
-    if isinstance(hardware_or_target, str):
-        target_name = hardware_or_target
-        builtin_rules = _REGISTERED_RULES.get(target_name, ())
-    else:
-        target_name = hardware_or_target.target_name
-        builtin_rules = hardware_or_target.schedule_rules or _REGISTERED_RULES.get(target_name, ())
-    table = default_tuning_table() if tuning is None else tuning
-    external = table.lookup_rules(target_name, problem, variant=variant, allowed_variants=allowed_variants)
-    if external:
-        return external[0]
-    if builtin_rules:
-        builtin = ScheduleTuningTable(rules=builtin_rules).lookup_rules(
-            target_name, problem, variant=variant, allowed_variants=allowed_variants,
-        )
-        if builtin:
-            return builtin[0]
-    return None
+    rule, _ = lookup_schedule_rule_with_source(
+        hardware_or_target,
+        problem,
+        variant=variant,
+        allowed_variants=allowed_variants,
+        tuning=tuning,
+    )
+    return rule

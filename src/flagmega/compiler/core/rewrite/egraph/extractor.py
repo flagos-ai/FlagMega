@@ -13,8 +13,16 @@ from typing import IO
 
 from flagmega.compiler.core.diagnostics import DumpFlags, DumpScope
 from flagmega.compiler.core.rewrite.egraph.graph import EClassView, EGraph, ENode, attrs_key_for, runtime_boundary
+from flagmega.compiler.core.rewrite.egraph.schedule_cost import (
+    NodeScheduleCostFn,
+    ScheduleHardwareBudget,
+    add_schedule_constraints,
+    attach_materialized_stream_schedule,
+    evaluate_node_schedule_cost,
+)
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, Node, verify_module
+from flagmega.ir.schemas.program_order import StreamSchedule
 from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
 
 NodeCost = Callable[[Node, IRModule], float]
@@ -36,6 +44,8 @@ class ExtractionResult:
     costs: Mapping[ENode, float]
     picks: Mapping[ENode, bool]
     cost_model: str
+    makespan_us: float | None = None
+    stream_schedule: StreamSchedule | None = None
 
 
 class EGraphExtractor:
@@ -57,12 +67,18 @@ class EGraphExtractor:
         cost: NodeCost | None = None,
         cost_model: str | None = None,
         forced: tuple[ForcedChoice, ...] = (),
+        schedule_cost: NodeScheduleCostFn | None = None,
+        hardware_budget: ScheduleHardwareBudget | None = None,
     ) -> None:
         self.graph = graph
         self.module = module
         self.cost = cost or (lambda _node, _module: 1.0)
+        self.schedule_cost = schedule_cost
+        self.hardware_budget = hardware_budget or ScheduleHardwareBudget()
         self.cost_model = cost_model or (
-            "structural-unit/v1" if cost is None else "custom-callable/unversioned"
+            "egraph-makespan/v1"
+            if schedule_cost is not None
+            else ("structural-unit/v1" if cost is None else "custom-callable/unversioned")
         )
         if not self.cost_model:
             raise ValueError("EGraph extraction requires a cost model identifier.")
@@ -75,7 +91,16 @@ class EGraphExtractor:
             return ExtractionResult(self.module, "EMPTY", 0.0, {}, {}, self.cost_model)
         classes = self.graph.reachable(roots)
         nodes = tuple(node for view in classes for node in view.nodes)
-        costs = {node: self._node_cost(node) for node in nodes}
+        schedule_costs = (
+            {node: evaluate_node_schedule_cost(self.schedule_cost, node, self.module) for node in nodes}
+            if self.schedule_cost is not None
+            else None
+        )
+        costs = (
+            {node: schedule_costs[node].duration_us for node in nodes}
+            if schedule_costs is not None
+            else {node: self._node_cost(node) for node in nodes}
+        )
 
         model = cp_model.CpModel()
         variables = {
@@ -117,17 +142,23 @@ class EGraphExtractor:
             selected = self._resolve_choice(choice, class_map)
             model.Add(variables[selected] == 1)
 
-        # CP-SAT uses integer coefficients. The large tie base preserves the
-        # primary fixed-point cost, then deterministically prefers original and
-        # earlier representatives when the target cost is equal.
-        tie_bound = sum(sum(node.ordinal + 1 for node in view.nodes if not node.original) for view in classes)
-        tie_base = tie_bound + 1
-        coefficients = {
-            node: int(round(costs[node] * self._COST_SCALE)) * tie_base
-            + (0 if node.original else node.ordinal + 1)
-            for node in nodes
-        }
-        model.Minimize(sum(coefficients[node] * variables[node] for node in nodes))
+        scheduled_model = None
+        if schedule_costs is not None:
+            scheduled_model = add_schedule_constraints(
+                cp_model, model, self.graph, classes, nodes, variables, schedule_costs, self.hardware_budget,
+            )
+        else:
+            # CP-SAT uses integer coefficients. The large tie base preserves the
+            # primary fixed-point cost, then deterministically prefers original and
+            # earlier representatives when the target cost is equal.
+            tie_bound = sum(sum(node.ordinal + 1 for node in view.nodes if not node.original) for view in classes)
+            tie_base = tie_bound + 1
+            coefficients = {
+                node: int(round(costs[node] * self._COST_SCALE)) * tie_base
+                + (0 if node.original else node.ordinal + 1)
+                for node in nodes
+            }
+            model.Minimize(sum(coefficients[node] * variables[node] for node in nodes))
         validation = model.Validate()
         if validation:
             raise IRVerificationError(f"OR-Tools EGraph extraction model is invalid: {validation}")
@@ -189,8 +220,19 @@ class EGraphExtractor:
                 )
                 for node in sorted((node for node, picked in picks.items() if picked), key=lambda value: value.ordinal):
                     stream.write(f"pick n{node.ordinal}: {node.op} source={node.source_node} cost={costs[node]:.12g}\n")
-        post = _materialize(self.graph, self.module, picks)
-        return ExtractionResult(post, status, objective, costs, picks, self.cost_model)
+        post, class_values = _materialize_with_map(self.graph, self.module, picks)
+        makespan_us = None
+        stream_schedule = None
+        if scheduled_model is not None:
+            post, stream_schedule = attach_materialized_stream_schedule(
+                post, classes, class_values, picks, solver, scheduled_model, cost_model=self.cost_model,
+            )
+            makespan_us = stream_schedule.makespan_us
+            objective = makespan_us
+        return ExtractionResult(
+            post, status, objective, costs, picks, self.cost_model,
+            makespan_us=makespan_us, stream_schedule=stream_schedule,
+        )
 
     def _node_cost(self, node: ENode) -> float:
         value = 0.0 if node.op == "egraph.opaque" else float(self.cost(node.node, self.module))
@@ -245,6 +287,13 @@ class _CostCallback:
 
 
 def _materialize(graph: EGraph, module: IRModule, picks: Mapping[ENode, bool]) -> IRModule:
+    post, _ = _materialize_with_map(graph, module, picks)
+    return post
+
+
+def _materialize_with_map(
+    graph: EGraph, module: IRModule, picks: Mapping[ENode, bool],
+) -> tuple[IRModule, dict[int, str]]:
     selected, original_order, original_by_class = _index_selected_representatives(graph, picks, module)
 
     emitted: list[Node] = []
@@ -335,7 +384,7 @@ def _materialize(graph: EGraph, module: IRModule, picks: Mapping[ENode, bool]) -
         selection_points=points,
         selections=tuple(record for record in module.selections if record.point_id in point_ids),
     )
-    return verify_module(post)
+    return verify_module(post), class_values
 
 
 def _index_selected_representatives(graph, picks, module):

@@ -52,13 +52,6 @@ max_region_ops = 6
 max_live_intermediates = 6
 max_sram_fraction = 0.75
 
-[[fusion_rules]]
-pattern = "norm_quant"
-action = "prefer"
-weight_encoding = "q8_0"
-m_range = [1, 8]
-rationale = "Decode RMSNorm+Q8_0 quantization saves launch and HBM round-trip on SM90"
-
 # --- Declarative catalog & implementations ---
 [catalog]
 name = "nvidia-sm90/v1"
