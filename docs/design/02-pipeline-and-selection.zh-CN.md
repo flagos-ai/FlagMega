@@ -81,6 +81,15 @@ flagmega artifact verify "$WORK_DIR/artifact"
 <a id="code-enforced-guardrails"></a>
 ## 代码级强制护栏
 
+<a id="egraph-stream-makespan"></a>
+### E-graph 并发 Makespan 提取与一等 `StreamSchedule`
+
+`EGraphRewriter`（`src/flagmega/compiler/core/rewrite/egraph/`）基于 OR-Tools CP-SAT 支持两种全局提取模式：
+
+- **加性代价模式（默认）**：在无环表达 DAG 上最小化 $\sum c_n x_n$。
+- **资源受限 Makespan 调度模式**（`schedule_cost` + `ScheduleHardwareBudget`，见 `src/flagmega/compiler/core/rewrite/egraph/schedule_cost.py`）：为候选 e-node 构建 CP-SAT `OptionalIntervalVar`、带跨队列同步开销的数据依赖偏序以及多引擎累计资源约束（`AddCumulative` / `AddNoOverlap`，统一建模 SM 计算单元、显存带宽、异步 Copy/DMA 与 Collective 通信队列），以端到端**关键路径（Makespan）**为主目标、总功为次目标联合权衡代数重写、融合与多流并发。
+- **一等 `StreamSchedule` IR 契约**（`src/flagmega/ir/schemas/program_order.py`）：与张量空间 `Placement` 正交，通过区间图着色（`assign_streams_by_intervals`）按 `QueueKind`（`compute` / `copy` / `collective`）自动分配理论最少 `stream_index`，并由 `plan_execution_programs` 自动生成带显式 `depends_on` 的并发多程序 DAG，无缝衔接 `bufferize` 与运行时 `ProgramDAG`。
+
 <a id="analytical-schedule-solver-and-declarative-tuning-rules"></a>
 ### 解析调度求解器与声明式调优规则
 

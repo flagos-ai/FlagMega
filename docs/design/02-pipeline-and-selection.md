@@ -130,6 +130,24 @@ in Python IR, where the compiler can validate them and recompute dependent decis
 
 ## Code-enforced guardrails
 
+### Equivalence and extraction
+
+`EGraphRewriter` (`src/flagmega/compiler/core/rewrite/egraph/`) runs bounded equality
+saturation over pure IR islands and extracts globally with OR-Tools CP-SAT:
+
+- **Additive mode** (default): minimizes $\sum c_n x_n$ over an acyclic expression DAG.
+- **Resource-constrained makespan mode** (`schedule_cost` + `ScheduleHardwareBudget` in
+  `src/flagmega/compiler/core/rewrite/egraph/schedule_cost.py`): attaches optional CP-SAT
+  execution intervals (`OptionalIntervalVar`), dependency precedence with cross-queue sync
+  overhead, and cumulative engine limits (`AddCumulative` / `AddNoOverlap` across compute
+  units, memory bandwidth, copy/DMA engines, and collective engines) to minimize end-to-end
+  **makespan** (critical path) with total work as tie-breaker.
+- **First-class `StreamSchedule` IR contract** (`src/flagmega/ir/schemas/program_order.py`):
+  orthogonal to tensor `Placement`, exact interval-graph coloring (`assign_streams_by_intervals`)
+  maps solved intervals onto minimal streams per `QueueKind` (`compute` / `copy` / `collective`),
+  and `plan_execution_programs` automatically synthesizes explicit `depends_on` concurrent
+  program DAGs consumed directly by `bufferize` and runtime `ProgramDAG`.
+
 ### Analytical schedule solver and declarative tuning rules
 
 Kernel variant and launch selection obeys a strict **config-first precedence stack**
