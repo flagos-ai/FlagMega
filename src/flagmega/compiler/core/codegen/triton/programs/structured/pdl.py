@@ -13,7 +13,7 @@ def enable_bounded_pdl(projected):
     for program in projected["programs"]:
         calls = program["render_calls"]
         if program.get("pipeline_schedule") is not None or any(
-            "native_phase" in call or "cold_stage_phase" in call for call in calls
+            "cold_stage_phase" in call for call in calls
         ):
             entries.discard(program["symbol"])
         if program["symbol"] not in entries:
@@ -29,7 +29,20 @@ def enable_bounded_pdl(projected):
                          or call.get("parameters", {}).get("mma_verify_pipeline")
                          or (call.get("variant") == "mma" and program["symbol"] in shared_entries))
                     or call.get("jit_entry") == "grouped_project_compact_m8"
-                    or call.get("compact_resident_down_prefetch") and call.get("jit_entry") == "quantize_activated_m8"):
+                    or call.get("compact_resident_down_prefetch") and call.get("jit_entry") == "quantize_activated_m8"
+                    or call.get("variant") == "sm120_q6_k_dp4a" and call.get("native_phase") == "dp4a"
+                    or call.get("variant") == "sm120_q8_dp4a_m8" and call.get("native_phase") == "dp4a"
+                    or call.get("family") == "hc_norm_down"
+                    and call.get("variant") == "sm120_hc8_norm_dp4a_m8"
+                    and call.get("native_phase") in ("dp4a", "up_collapse")
+                    or call.get("family") == "hc_up_collapse" and call.get("variant") == "sm120_hc8_up_tc_m8"
+                    or call.get("family") == "routed_nvfp4_mlp"
+                    and call.get("variant") == "sm120_compact_m8"
+                    and call.get("native_phase") in (
+                        "plan", "res_gate_up", "res_quant_act", "res_down",
+                        "cold_gate_up", "cold_quant_act", "cold_down", "combine",
+                    )
+                    or call.get("family") == "dense_matmul" and call.get("variant") == "sm120_router_warp_fma"):
                 program["handles_pdl"] = True
     for launch in launches:
         if launch["entry_symbol"] in entries:

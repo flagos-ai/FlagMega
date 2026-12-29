@@ -14,6 +14,7 @@ from flagmega.compiler.core.codegen.triton.layout.operand_bindings import (
     _buffers,
     _next_power_of_two,
     _pointer,
+    _scalar_expression,
     _static_shape,
 )
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
@@ -46,6 +47,19 @@ def _bank_layout(module, bank_id: str) -> TieredWeightBankLayout | None:
     )
 
 
+def _bank_stage_owned_by_routed_mlp(module, stage_id: str) -> bool:
+    waits = [n.id for n in module.nodes if stage_id in n.inputs]
+    if not waits or not all(module.node_map[wid].op == "mem.bank_wait" for wid in waits):
+        return False
+    wait_set = set(waits)
+    consumers = [n for n in module.nodes if wait_set.intersection(n.inputs)]
+    return bool(consumers) and all(
+        n.op == "builtin.fused_region"
+        and (n.attrs.get("schedule_hint") or {}).get("fusion_kind") == "routed_nvfp4_mlp"
+        for n in consumers
+    )
+
+
 def _bank_component_offset(module, bank_id: str, component: int) -> tuple[int, int]:
     layout = _bank_layout(module, bank_id)
     if layout is None:
@@ -74,6 +88,17 @@ class MoeCandidateProvider:
                 m_max = tokens.fixed_value if tokens.is_fixed else (tokens.maximum or 1)
                 params["stage_all_tokens"] = len(node.inputs) >= 4 and m_max <= 16
                 impls = context.implementations(family, node=node)
+                if m_max > 16 and _bank_stage_owned_by_routed_mlp(context.module, node.id):
+                    params["skip_stage"] = True
+                    return propose_ragged(
+                        node, context, family, 1,
+                        implementations=impls or None, semantic_parameters=params,
+                    )
+                if params["stage_all_tokens"]:
+                    return propose_ragged(
+                        node, context, family, 32,
+                        implementations=impls or None, semantic_parameters=params,
+                    )
                 stage_chunks = int(impls[0].parameters.get("stage_chunks", 1)) if impls else 1
                 return propose_ragged(
                     node, context, family, routes.fixed_value * stage_chunks,
@@ -272,8 +297,13 @@ def bank_resolve_call(raw):
         if use_clock_cache
         else {}
     )
+    layer_id_attr = attrs.get("layer_id")
+    if layer_id_attr is not None:
+        layer_id_expr: int | str = int(layer_id_attr)
+    else:
+        layer_id_expr = _scalar_expression(raw["inputs"][3]["buffers"][0])
     return {
-        "layer_id": int(attrs["layer_id"]),
+        "layer_id": layer_id_expr,
         "num_experts": int(attrs["num_experts"]),
         "num_layers": int(params.get("num_layers", 1)),
         "slot_bytes": int(params.get("slot_bytes", 0)),
@@ -303,17 +333,25 @@ def bank_stage_async_call(raw):
     extra = {
         "quant_helper": (
             "from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.bank_clock_cache "
-            "import stage_bank_slot as _stage_bank_slot"
+            "import stage_bank_flat as _stage_bank_flat, stage_bank_slot as _stage_bank_slot"
         ),
     }
     if has_targets:
         resolved_slots = raw["inputs"][2]["buffers"][0]
         resident_bank = raw["inputs"][3]["buffers"][0]
+        miss_strides = miss_plan["abi"]["scalar_storage_strides"]
+        slot_strides = resolved_slots["abi"]["scalar_storage_strides"]
         extra.update(
             {
                 "has_resident_target": True,
                 "stage_all_tokens": stage_all_tokens,
                 "tokens": emit_active_extent(miss_plan["abi"], 0),
+                "miss_ptr": _pointer(miss_plan),
+                "slots_ptr": _pointer(resolved_slots),
+                "miss_tok_stride": miss_strides[0],
+                "miss_route_stride": miss_strides[1],
+                "slot_tok_stride": slot_strides[0],
+                "slot_route_stride": slot_strides[1],
                 "miss_entry_tok": _access(miss_plan, "_fm_token", "_fm_route"),
                 "slot_entry_tok": _access(resolved_slots, "_fm_token", "_fm_route"),
                 "resident_base": _pointer(resident_bank),
@@ -324,6 +362,7 @@ def bank_stage_async_call(raw):
         "slot_bytes": int(params.get("slot_bytes", 0)),
         "stage_chunks": stage_chunks,
         "stage_vec_bytes": stage_vec_bytes,
+        "skip_stage": bool(params.get("skip_stage", False)),
         "cold_base": _pointer(cold_bank),
         "miss_entry": _access(miss_plan, "0", "_fm_route"),
         "stage_base": _pointer(stage_buffer),

@@ -77,12 +77,24 @@ def {{ call.symbol }}({{ call.signature }}):
         l = tl.zeros(({{ call.tile_m }},), tl.float32)
         acc = tle.gpu.set_layout(tl.zeros(({{ call.tile_m }}, {{ call.tile_d }}), tl.float32), mma_layout)
 {% if call.has_prefix %}
+{% if call.has_prefix_bounds | default(false) %}
+        p_start = tl.load({{ call.prefix_bounds }} + 0)
+        p_limit = tl.load({{ call.prefix_bounds }} + 1)
+        p_len = tl.maximum(p_limit - p_start, 0)
+{% else %}
         p_len = {{ call.prefix_tokens }}
+{% endif %}
         for kv_tile in tl.range(0, tl.cdiv(p_len, {{ call.tile_n }}), num_stages={{ call.num_stages }}):
             pos = kv_tile * {{ call.tile_n }} + col
             k_valid = pos < p_len
+{% if call.has_prefix_bounds | default(false) %}
+            slot = (p_start + pos) % {{ call.prefix_cap }}
+            k = tl.load({{ call.prefix_key }} + kv_off + slot[None, :] * {{ call.kv_heads * call.head_dim }} + dim[:, None], d_mask[:, None] & k_valid[None, :], other=0).to(tl.bfloat16)
+            v = tl.load({{ call.prefix_value }} + kv_off + slot[:, None] * {{ call.kv_heads * call.head_dim }} + dim[None, :], k_valid[:, None] & d_mask[None, :], other=0).to(tl.bfloat16)
+{% else %}
             k = tl.load({{ call.prefix_key }} + kv_off + pos[None, :] * {{ call.kv_heads * call.head_dim }} + dim[:, None], d_mask[:, None] & k_valid[None, :], other=0).to(tl.bfloat16)
             v = tl.load({{ call.prefix_value }} + kv_off + pos[:, None] * {{ call.kv_heads * call.head_dim }} + dim[None, :], k_valid[:, None] & d_mask[None, :], other=0).to(tl.bfloat16)
+{% endif %}
             qk_acc = tle.gpu.set_layout(tl.zeros(({{ call.tile_m }}, {{ call.tile_n }}), tl.float32), mma_layout)
             scores = tl.where(k_valid[None, :], tl.dot(q, k, qk_acc), -float("inf"))
             new_m = tl.maximum(m, tl.max(scores, 1))

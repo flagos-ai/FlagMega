@@ -196,22 +196,28 @@ from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.nvfp
     dispatch_prefill_moe_phase as _sm120_dispatch_prefill_moe_phase,
 )
 {% set phase_map = {"count": 0, "prefix": 1, "scatter": 2, "quant_x": 3, "gate_up": 4, "quant_act": 5, "down": 6, "combine": 7} %}
-
+{% macro _prefill_moe_call(call, mode, extra_args) -%}
+_sm120_dispatch_prefill_moe_phase(
+        {{ call.x_ptr }}, {{ call.ids_ptr }}, {{ call.scores_ptr }}, {{ call.slots_ptr }}, {{ call.resident_ptr }}, {{ call.cold_ptr }}, {{ call.out_ptr }},
+        {{ call.moe_counts_ptr }}, {{ call.moe_block_offs_ptr }}, {{ call.moe_offsets_ptr }}, {{ call.moe_expert_slots_ptr }},
+        {{ call.moe_sorted_tok_ptr }}, {{ call.moe_sorted_route_ptr }}, {{ call.moe_a_codes_ptr }}, {{ call.moe_a_scales_ptr }}, {{ call.moe_a_globals_ptr }},
+        {{ call.moe_act_bf16_ptr }}, {{ call.moe_act_codes_ptr }}, {{ call.moe_act_scales_ptr }}, {{ call.moe_act_globals_ptr }}, {{ call.moe_parts_ptr }},
+        {{ call.tokens }}, {{ call.x_stride }}, {{ call.out_stride }}, {{ call.gate_off }}, {{ call.up_off }}, {{ call.down_off }},
+        {{ call.experts }}, {{ call.top_k }}, {{ call.inter }}, {{ call.k }}, {{ call.max_blocks }},
+        {{ call.tile_m }}, {{ call.tile_n }}, {{ call.tile_k }}, {{ call.num_stages }}, {{ call.out_dtype }}, {{ phase_map[call.native_phase] }}, {{ mode }}{{ extra_args }},
+        SharedOut={{ call.shared_out_ptr }}, SharedGate={{ call.shared_gate_ptr }}, shared_stride={{ call.shared_out_stride }}, shared_gate_stride={{ call.shared_gate_stride }}, HAS_SHARED={{ call.has_shared_gate }},
+    )
+{%- endmacro %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
-    _sm120_dispatch_prefill_moe_phase(
-        {{ call.x_ptr }}, {{ call.ids_ptr }}, {{ call.scores_ptr }},
-        {{ call.stage_ptr }}, {{ call.slots_ptr }}, {{ call.resident_ptr }}, {{ call.cold_ptr }}, {{ call.out_ptr }},
-        {{ call.moe_counts_ptr }}, {{ call.moe_block_offs_ptr }}, {{ call.moe_offsets_ptr }},
-        {{ call.moe_sorted_tok_ptr }}, {{ call.moe_sorted_route_ptr }},
-        {{ call.moe_a_codes_ptr }}, {{ call.moe_a_scales_ptr }}, {{ call.moe_a_globals_ptr }},
-        {{ call.moe_act_bf16_ptr }}, {{ call.moe_act_codes_ptr }}, {{ call.moe_act_scales_ptr }},
-        {{ call.moe_act_globals_ptr }}, {{ call.moe_parts_ptr }},
-        {{ call.tokens }}, {{ call.x_stride }}, {{ call.out_stride }},
-        {{ call.gate_off }}, {{ call.up_off }}, {{ call.down_off }}, {{ call.slot_bytes }},
-        {{ call.experts }}, {{ call.top_k }}, {{ call.inter }}, {{ call.k }}, {{ call.max_blocks }},
-        {{ call.tile_m }}, {{ call.tile_n }}, {{ call.tile_k }}, {{ call.num_stages }},
-        {{ call.out_dtype }}, {{ phase_map[call.native_phase] }},
-    )
+    {{ _prefill_moe_call(call, 0, "") }}
+{% if call.cold_stage_phase is defined %}
+{% set sp = call.cold_stage_phase %}
+{% for mode in ((1,) if sp == 1 else (1, 2)) %}
+@triton.jit
+def {{ call.symbol }}_stage_{{ mode }}({{ call.signature }}, _fm_stage_map{% if sp in (4, 6) %}, _fm_stage_weights, _fm_slot_bytes: tl.constexpr{% endif %}):
+    {{ _prefill_moe_call(call, mode, ", _fm_stage_map, _fm_stage_weights, _fm_slot_bytes" if sp in (4, 6) else ", _fm_stage_map") }}
+{% endfor %}
+{% endif %}
 
 {% endfor %}

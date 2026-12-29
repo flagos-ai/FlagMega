@@ -86,13 +86,14 @@ class FunctionPlanning:
             ):
                 continue
             if (self.expert_bank is not None and self.expert_bank.nvfp4 is not None
-                    and function.name == self.module.entry and node.op in {"tir.call", "tir.kernel"}):
+                    and node.op in {"tir.call", "tir.kernel"}):
                 from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
 
                 dispatch = kernel_dispatch_for_call(self.module, node)
-                if dispatch is not None and dispatch.semantic_op in {
-                    "nn.routed_experts_gather", "mem.bank_stage_async",
-                }:
+                if dispatch is not None and (
+                    dispatch.semantic_op == "mem.bank_stage_async"
+                    or (function.name == self.module.entry and dispatch.semantic_op == "nn.routed_experts_gather")
+                ):
                     self.bindings[node.id] = (self._bind_expert_bank_root(function, node.id, node.type, "stage_base"),)
                     kernel_record = self._plan_kernel_workspaces(
                         function, node, index, function_end, call_end=use_ends.get(node.id, index)

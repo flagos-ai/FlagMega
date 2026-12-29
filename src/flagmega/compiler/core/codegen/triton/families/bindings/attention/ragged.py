@@ -114,10 +114,44 @@ def ragged_paged_attention_call(raw):
         result["storage_rows"] = result["block"]
     tile_m = params.get("flash_tile_m", params.get("tile_m", 64))
     tile_n = params.get("flash_tile_n", params.get("tile_n", 64))
+    gqa_decode_extra = {}
+    if raw.get("variant") == "sm120_gqa_decode":
+        seq_ax, head_ax, dim_ax = (attrs["layout"].index(ax) for ax in ("seq", "head", "dim"))
+        q_strides = tuple(int(v) for v in query["abi"]["scalar_storage_strides"])
+        q_lanes = int(query["abi"].get("scalar_lane_count", 1))
+        o_strides = tuple(int(v) for v in output["abi"]["scalar_storage_strides"])
+        o_lanes = int(output["abi"].get("scalar_lane_count", 1))
+        max_tokens = int(params.get("max_tokens", _shape(query)[seq_ax]))
+        num_splits = int(params.get("num_splits", 16))
+        num_warps = int(params.get("num_warps", 4))
+        g_group = heads // result["heads"]
+        gqa_decode_extra = {
+            "gqa_partial_m": _pointer(_buffer(raw, "workspaces", "gqa_partial_m")),
+            "gqa_partial_l": _pointer(_buffer(raw, "workspaces", "gqa_partial_l")),
+            "gqa_partial_acc": _pointer(_buffer(raw, "workspaces", "gqa_partial_acc")),
+            "q_stride_t": q_strides[seq_ax],
+            "q_stride_h": q_strides[head_ax],
+            "q_stride_d": q_strides[dim_ax] // q_lanes,
+            "out_stride_t": o_strides[seq_ax],
+            "out_stride_h": o_strides[head_ax],
+            "out_stride_d": o_strides[dim_ax] // o_lanes,
+            "out_dtype": _dtype(output),
+            "g_pad": max(16, _next_power_of_two(g_group)),
+            "num_splits": num_splits,
+            "num_stages": int(params.get("num_stages", 1)),
+            "native_phases": (
+                ("split_k", (max_tokens, result["heads"], num_splits), num_warps, None),
+                ("reduce", (max_tokens, heads, 1), 4, None),
+            ),
+        }
+    gqa_group = heads // result["heads"] if result["heads"] > 0 else 1
+    gqa_q_tok = tile_m // gqa_group if (not gqa_decode_extra and gqa_group >= 4 and tile_m % gqa_group == 0) else 0
+    flash_head_expr = "q_heads[:, None]" if gqa_q_tok else "head"
     return {
         **result,
         "quantized_cache": _input(raw, "state")["abi"]["scalar_dtype"] == "uint8",
         "query": _pointer(query), "output": _pointer(output), "query_heads": heads,
+        "gqa_group": gqa_group, "gqa_q_tok": gqa_q_tok,
         "tile_d": _next_power_of_two(result["width"]), "tile_kv": _next_power_of_two(block_size),
         "tile_m": tile_m, "tile_n": tile_n,
         "num_stages": params.get("flash_num_stages", 2),
@@ -132,8 +166,9 @@ def ragged_paged_attention_call(raw):
         "index_offset": emit_local_scalar_offset(indices["abi"], ("token", "begin + row")) if indices else None,
         "query_offset": _attention_offset(raw, query, "token", "head", "dim"),
         "output_offset": _attention_offset(raw, output, "token", "head", "dim"),
-        "flash_query_offset": _attention_offset(raw, query, "q_rows[:, None]", "head", "dim[None, :]"),
-        "flash_output_offset": _attention_offset(raw, output, "q_rows[:, None]", "head", "dim[None, :]"),
+        "flash_query_offset": _attention_offset(raw, query, "q_rows[:, None]", flash_head_expr, "dim[None, :]"),
+        "flash_output_offset": _attention_offset(raw, output, "q_rows[:, None]", flash_head_expr, "dim[None, :]"),
+        **gqa_decode_extra,
     }
 
 
@@ -146,8 +181,13 @@ def sdpa_call(raw):
         any(field["formal"] == "prefix_kv" and field["buffers"] for field in raw["inputs"])
         and any(field["formal"] == "prefix_kv_1" and field["buffers"] for field in raw["inputs"])
     )
+    has_prefix_bounds = has_prefix and any(
+        field["formal"] == "prefix_kv_2" and field["buffers"] for field in raw["inputs"]
+    )
     prefix_key = _input(raw, "prefix_kv") if has_prefix else None
     prefix_value = _input(raw, "prefix_kv_1") if has_prefix else None
+    prefix_bounds = _input(raw, "prefix_kv_2") if has_prefix_bounds else None
+    prefix_cap = _shape(prefix_key)[0] if has_prefix else 0
     output = _output(raw)
     attrs = raw["semantic_attrs"]
     params = raw.get("parameters", {})
@@ -169,8 +209,11 @@ def sdpa_call(raw):
         "key": _pointer(key),
         "value": _pointer(value),
         "has_prefix": has_prefix,
+        "has_prefix_bounds": has_prefix_bounds,
         "prefix_key": _pointer(prefix_key) if has_prefix else None,
         "prefix_value": _pointer(prefix_value) if has_prefix else None,
+        "prefix_bounds": _pointer(prefix_bounds) if has_prefix_bounds else None,
+        "prefix_cap": prefix_cap,
         "prefix_tokens": _axis(prefix_key, 0) if has_prefix else "0",
         "output": _pointer(output),
         "q_tokens": _axis(query, 0),

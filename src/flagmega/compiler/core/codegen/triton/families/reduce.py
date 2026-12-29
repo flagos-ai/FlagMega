@@ -185,7 +185,9 @@ def verify_row_task_mapping(node, context):
 
     if (not getattr(context.target, "enable_verify_row_tasks", False)
             or context.module.metadata.get(BINDING_KEY, {}).get("role") != SPECULATIVE_VERIFY_ROLE
-            or effective_execution_mesh(context.module, node) != ExecutionMesh.dynamic()):
+            or effective_execution_mesh(context.module, node) not in (
+                None, ExecutionMesh.fixed((1,)), ExecutionMesh.dynamic(),
+            )):
         return {}
     rows = verify_reduction_rows(node, context.module.node_map[node.inputs[0]].type)
     if rows is None:

@@ -27,11 +27,22 @@ def {{ call.symbol }}({{ call.signature }}):
     denom = 0.0
     acc = tl.zeros(({{ call.tile_d }},), tl.float32)
 {% if call.has_prefix %}
+{% if call.has_prefix_bounds | default(false) %}
+    p_start = tl.load({{ call.prefix_bounds }} + 0)
+    p_limit = tl.load({{ call.prefix_bounds }} + 1)
+    p_len = tl.maximum(p_limit - p_start, 0)
+{% else %}
     p_len = {{ call.prefix_tokens }}
+{% endif %}
     for begin in tl.range(0, p_len, {{ call.tile_kv }}):
         pos = begin + row
         valid = pos < p_len
+{% if call.has_prefix_bounds | default(false) %}
+        slot = (p_start + pos) % {{ call.prefix_cap }}
+        kv_addr = (slot * {{ call.kv_heads }} + kv_head)[:, None] * {{ call.head_dim }} + dim[None, :]
+{% else %}
         kv_addr = (pos * {{ call.kv_heads }} + kv_head)[:, None] * {{ call.head_dim }} + dim[None, :]
+{% endif %}
         kv_mask = valid[:, None] & d_mask[None, :]
         k = tl.load({{ call.prefix_key }} + kv_addr, kv_mask, other=0).to(tl.float32)
         v = tl.load({{ call.prefix_value }} + kv_addr, kv_mask, other=0).to(tl.float32)

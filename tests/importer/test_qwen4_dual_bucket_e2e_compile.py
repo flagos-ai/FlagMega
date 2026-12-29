@@ -286,8 +286,12 @@ def test_speculative_prefill_preserves_each_layers_routes(
         module = verify_module(refine_shape_bucket(imported, bucket=bucket))
         routes = [node for node in module.nodes if node.op == "nn.moe_route"]
         projections = [node for node in module.nodes if node.op == "nn.grouped_matmul"]
-        assert len(routes) == len(importer.layers)
-        assert len(projections) == 3 * len(importer.layers)
+        mlp_calls = [
+            node for node in module.nodes
+            if node.op == "builtin.call" and node.attrs.get("callee") == "mlp_layer"
+        ]
+        assert len(routes) == 1 and len(mlp_calls) == len(importer.layers)
+        assert len(projections) == 3
         for route in routes:
             indices, = [node for node in module.nodes if node.op == "builtin.get_item"
                         and node.inputs == (route.id,) and node.attrs["index"] == 0]
@@ -307,4 +311,8 @@ def test_speculative_prefill_preserves_each_layers_routes(
     importer.dflash_verify = False
     importer.dflash_taps = ()
     decode = verify_module(refine_shape_bucket(importer.import_module(), bucket="decode"))
-    assert sum(node.op == "nn.moe_route" for node in decode.nodes) == len(importer.layers)
+    assert sum(node.op == "nn.moe_route" for node in decode.nodes) == 1
+    assert sum(
+        node.op == "builtin.call" and node.attrs.get("callee") == "mlp_layer"
+        for node in decode.nodes
+    ) == len(importer.layers)

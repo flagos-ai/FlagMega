@@ -1,21 +1,137 @@
 # flagmega-kernel: ragged_paged_attention/sm120_flash platform=nvidia arch=sm120
 {% import "entrypoints/_common.py.jinja" as entry with context %}
+{% if render_calls | default([]) | selectattr("variant", "equalto", "sm120_gqa_decode") | list %}
+from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.attention.gqa_decode_int8 import (
+    gqa_decode_reduce as _gqa_decode_reduce,
+    gqa_decode_split_k as _gqa_decode_split_k,
+)
+{% endif %}
+{% if render_calls | default([]) | selectattr("family", "equalto", "paged_sparse_index_select") | selectattr("variant", "equalto", "sm120_parallel") | list %}
+from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.attention.sparse_indexer import (
+    sm120_sparse_index_score as _sm120_sparse_index_score,
+    sm120_sparse_index_topk as _sm120_sparse_index_topk,
+)
+{% endif %}
+{% for call in render_calls | default([]) if call.family == "paged_sparse_index_select" and call.variant == "sm120_parallel" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{% if call.native_phase == "score" %}
+    _sm120_sparse_index_score(
+        {{ call.query }}, {{ call.cache }}, {{ call.pages }}, {{ call.slots }}, {{ call.norm }}, {{ call.rank_keys_ptr }},
+        {{ call.tokens }}, {{ call.layer }},
+        {{ call.query_strides[0] }}, {{ call.query_strides[1] }},
+        {{ call.cache_strides[0] }}, {{ call.cache_strides[1] }}, {{ call.cache_strides[3] }},
+        {{ call.heads }}, {{ call.heads_pad }}, {{ call.width }}, {{ call.tile_d }}, {{ call.tile_p }},
+        {{ call.block }}, {{ call.pool }}, {{ "True" if call.pooled else "False" }},
+        {{ call.budget }}, {{ call.query_block }}, {{ call.rotary }},
+        {{ call.theta }}, {{ call.epsilon }}, {{ call.max_groups }}, {{ call.dtype }},
+    )
+{% else %}
+    _sm120_sparse_index_topk(
+        {{ call.slots }}, {{ call.rank_keys_ptr }}, {{ call.result }}, {{ call.tokens }},
+        {{ call.pool }}, {{ call.budget }}, {{ call.query_block }},
+        {{ call.k_groups }}, {{ call.k_pad }}, {{ call.tile_out }}, {{ call.max_groups }},
+    )
+{% endif %}
+
+{% endfor %}
+{% for call in render_calls | default([]) if call.family == "ragged_paged_attention" and call.variant == "sm120_gqa_decode" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{% if call.native_phase == "split_k" %}
+    _gqa_decode_split_k(
+        {{ call.query }},
+        {{ call.cache }},
+        {{ call.pages }},
+        {{ call.slots }},
+        {{ call.offsets }},
+        {{ call.lengths }},
+        {{ call.indices if call.indices else call.slots }},
+        {{ call.gqa_partial_m }},
+        {{ call.gqa_partial_l }},
+        {{ call.gqa_partial_acc }},
+        {{ call.tokens }},
+        {{ call.sequences }},
+        {{ call.layer }},
+        {{ call.index_width if call.indices else 0 }},
+        {{ call.index_row_stride if call.indices else 0 }},
+        q_stride_t={{ call.q_stride_t }},
+        q_stride_h={{ call.q_stride_h }},
+        q_stride_d={{ call.q_stride_d }},
+        Q_HEADS={{ call.query_heads }},
+        KV_HEADS={{ call.heads }},
+        G_PAD={{ call.g_pad }},
+        HEAD_DIM={{ call.width }},
+        TILE_D={{ call.tile_d }},
+        BLOCK_KV={{ call.tile_kv }},
+        NUM_SPLITS={{ call.num_splits }},
+        BLOCK_SIZE={{ call.block }},
+        STORAGE_ROWS={{ call.storage_rows }},
+        NUM_LAYERS={{ call.layers }},
+        PAGE_WIDTH={{ call.page_width }},
+        SCALE_LOG2={{ call.scale }} * 1.4426950408889634,
+        QUANTIZED_CACHE={{ "True" if call.quantized_cache else "False" }},
+        HAS_INDICES={{ "True" if call.indices else "False" }},
+        IS_RAGGED={{ "True" if call.is_ragged_state else "False" }},
+        NUM_STAGES={{ call.num_stages }},
+    )
+{% elif call.native_phase == "reduce" %}
+    _gqa_decode_reduce(
+        {{ call.gqa_partial_m }},
+        {{ call.gqa_partial_l }},
+        {{ call.gqa_partial_acc }},
+        {{ call.output }},
+        {{ call.slots }},
+        {{ call.offsets }},
+        {{ call.lengths }},
+        {{ call.tokens }},
+        {{ call.sequences }},
+        {{ call.index_width if call.indices else 0 }},
+        out_stride_t={{ call.out_stride_t }},
+        out_stride_h={{ call.out_stride_h }},
+        out_stride_d={{ call.out_stride_d }},
+        Q_HEADS={{ call.query_heads }},
+        HEAD_DIM={{ call.width }},
+        TILE_D={{ call.tile_d }},
+        BLOCK_KV={{ call.tile_kv }},
+        NUM_SPLITS={{ call.num_splits }},
+        HAS_INDICES={{ "True" if call.indices else "False" }},
+        IS_RAGGED={{ "True" if call.is_ragged_state else "False" }},
+        OUT_DTYPE={{ call.out_dtype }},
+    )
+{% endif %}
+
+{% endfor %}
 {% for call in render_calls | default([]) if call.family == "ragged_paged_attention" and call.variant == "sm120_flash" %}
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
     tokens = {{ call.tokens }}
-    total_tasks = tl.cdiv(tokens, {{ call.tile_m }}) * {{ call.query_heads }}
+{% set gqa_packed = call.gqa_q_tok | default(0) > 0 %}
+{% set q_step = call.gqa_q_tok if gqa_packed else call.tile_m %}
+    total_tasks = tl.cdiv(tokens, {{ q_step }}) * {{ call.heads if gqa_packed else call.query_heads }}
     dim = tl.arange(0, {{ call.tile_d }})
     col = tl.arange(0, {{ call.tile_n }})
     scale_log2: tl.constexpr = {{ call.scale }} * 1.4426950408889634
+{% if gqa_packed %}
+    row_idx = tl.arange(0, {{ call.tile_m }})
+    q_tok_off = row_idx // {{ call.gqa_group }}
+    q_head_off = row_idx % {{ call.gqa_group }}
+{% endif %}
     for task in tl.range(tl.program_id(0), total_tasks, tl.num_programs(0)):
+{% if gqa_packed %}
+        kv_head = task % {{ call.heads }}
+        q_block = task // {{ call.heads }}
+        q_rows = q_block * {{ q_step }} + q_tok_off
+        q_heads = kv_head * {{ call.gqa_group }} + q_head_off
+{% else %}
         head = task % {{ call.query_heads }}
         q_block = task // {{ call.query_heads }}
         kv_head = head // {{ call.query_heads // call.heads }}
-        q_rows = q_block * {{ call.tile_m }} + tl.arange(0, {{ call.tile_m }})
+        q_rows = q_block * {{ q_step }} + tl.arange(0, {{ call.tile_m }})
+{% endif %}
         q_valid = q_rows < tokens
         # Locate the owning sequence for the leading token of this Q tile.
-        q_lead = tl.minimum(q_block * {{ call.tile_m }}, tl.maximum(tokens - 1, 0))
+        q_lead = tl.minimum(q_block * {{ q_step }}, tl.maximum(tokens - 1, 0))
         lo = 0
         hi = {{ call.sequences }}
         while lo + 1 < hi:
@@ -30,13 +146,13 @@ def {{ call.symbol }}({{ call.signature }}):
         # Every row in the tile checks its own causal prefix within sequence lo.
         row_seq_mask = q_valid & (q_rows >= q_start) & (q_rows < q_end)
         prefix_rows = kv_length - q_end + q_rows + 1
-        max_prefix = tl.minimum(kv_length, kv_length - q_end + tl.minimum((q_block + 1) * {{ call.tile_m }}, q_end))
-        q_last = tl.minimum((q_block + 1) * {{ call.tile_m }}, q_end) - 1
+        max_prefix = tl.minimum(kv_length, kv_length - q_end + tl.minimum((q_block + 1) * {{ q_step }}, q_end))
+        q_last = tl.minimum((q_block + 1) * {{ q_step }}, q_end) - 1
 {% else %}
         base_pos = tl.load({{ call.slots }}).to(tl.int32)
         row_seq_mask = q_valid
         prefix_rows = base_pos + q_rows + 1
-        q_last = tl.minimum((q_block + 1) * {{ call.tile_m }}, tokens) - 1
+        q_last = tl.minimum((q_block + 1) * {{ q_step }}, tokens) - 1
         max_prefix = base_pos + q_last + 1
 {% endif %}
 
@@ -67,16 +183,18 @@ def {{ call.symbol }}({{ call.signature }}):
             k_addr = (plane + row_in_page * {{ call.width }})[:, None] + dim[None, :]
             kv_mask = k_valid[:, None] & (dim[None, :] < {{ call.width }})
 {% if call.quantized_cache %}
-            scale_idx = row_in_page[:, None] * {{ call.width // 64 }} + dim[None, :] // 64
             k_raw = tl.load({{ call.cache }} + k_addr, kv_mask, other=0)
             k_sc_base = ({{ call.cache }} + plane + {{ call.block * call.heads * call.width }}).to(tl.pointer_type(tl.float16))
+{% if call.width == call.tile_d and call.width % 64 == 0 %}
+            grp = tl.arange(0, {{ call.width // 64 }})
+            k_sc = tl.load(k_sc_base[:, None] + row_in_page[:, None] * {{ call.width // 64 }} + grp[None, :], k_valid[:, None], other=0.0).to(tl.float32)
+            k = (k_raw.to(tl.int8, bitcast=True).to(tl.float32).reshape({{ call.tile_n }}, {{ call.width // 64 }}, 64) * k_sc[:, :, None]).reshape({{ call.tile_n }}, {{ call.tile_d }}).to(tl.bfloat16)
+{% else %}
+            scale_idx = row_in_page[:, None] * {{ call.width // 64 }} + dim[None, :] // 64
             k = (k_raw.to(tl.int8, bitcast=True).to(tl.float32) * tl.load(k_sc_base[:, None] + scale_idx, kv_mask, other=0.0)).to(tl.bfloat16)
-            v_raw = tl.load({{ call.cache }} + k_addr + {{ call.storage_rows * call.heads * call.width }}, kv_mask, other=0)
-            v_sc_base = ({{ call.cache }} + plane + {{ (call.storage_rows + call.block) * call.heads * call.width }}).to(tl.pointer_type(tl.float16))
-            v = (v_raw.to(tl.int8, bitcast=True).to(tl.float32) * tl.load(v_sc_base[:, None] + scale_idx, kv_mask, other=0.0)).to(tl.bfloat16)
+{% endif %}
 {% else %}
             k = tl.load({{ call.cache }} + k_addr, kv_mask, other=0).to(tl.bfloat16)
-            v = tl.load({{ call.cache }} + k_addr + {{ call.storage_rows * call.heads * call.width }}, kv_mask, other=0).to(tl.bfloat16)
 {% endif %}
 
             scores = tl.dot(q, tl.trans(k)) * scale_log2
@@ -87,6 +205,18 @@ def {{ call.symbol }}({{ call.signature }}):
             alpha = tl.where(m == -float("inf"), 0.0, tl.math.exp2(m - safe_m))
             p = tl.where(causal_mask, tl.math.exp2(scores - safe_m[:, None]), 0.0)
             l = l * alpha + tl.sum(p, 1)
+{% if call.quantized_cache %}
+            v_raw = tl.load({{ call.cache }} + k_addr + {{ call.storage_rows * call.heads * call.width }}, kv_mask, other=0)
+            v_sc_base = ({{ call.cache }} + plane + {{ (call.storage_rows + call.block) * call.heads * call.width }}).to(tl.pointer_type(tl.float16))
+{% if call.width == call.tile_d and call.width % 64 == 0 %}
+            v_sc = tl.load(v_sc_base[:, None] + row_in_page[:, None] * {{ call.width // 64 }} + grp[None, :], k_valid[:, None], other=0.0).to(tl.float32)
+            v = (v_raw.to(tl.int8, bitcast=True).to(tl.float32).reshape({{ call.tile_n }}, {{ call.width // 64 }}, 64) * v_sc[:, :, None]).reshape({{ call.tile_n }}, {{ call.tile_d }}).to(tl.bfloat16)
+{% else %}
+            v = (v_raw.to(tl.int8, bitcast=True).to(tl.float32) * tl.load(v_sc_base[:, None] + scale_idx, kv_mask, other=0.0)).to(tl.bfloat16)
+{% endif %}
+{% else %}
+            v = tl.load({{ call.cache }} + k_addr + {{ call.storage_rows * call.heads * call.width }}, kv_mask, other=0).to(tl.bfloat16)
+{% endif %}
             acc = tl.dot(p.to(tl.bfloat16), v, acc * alpha[:, None])
             m = new_m
 

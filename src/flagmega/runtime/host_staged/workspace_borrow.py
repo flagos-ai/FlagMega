@@ -57,9 +57,15 @@ class HostStagedWorkspaceBorrow:
                 max(plan["staging_offset"] for plan in prefill_plans.values())
                 + max(plan["total_bytes"] - plan["staging_offset"] for plan in prefill_plans.values())
             )
-            drafter_reserve_mib = 450 if self.has_dflash2_verify else 0
-            # The unified path loads one set of small-token CUDA modules.
-            backbone_reserve_mib = 220 if getattr(self, "_unified_small_t", False) else 276
+            drafter_reserve_mib = 640 if self.has_dflash2_verify else 0
+            # Scale CUDA module headroom with unique compiled program sources across buckets.
+            base_reserve_mib = 220 if getattr(self, "_unified_small_t", False) else 276
+            unique_sources = len({
+                rec.get("source_sha256") or rec.get("symbol")
+                for rt in self._runtimes.values()
+                for rec in (getattr(rt, "codegen", None) or {}).get("program_sources", ())
+            })
+            backbone_reserve_mib = max(base_reserve_mib, (unique_sources * 35 + 99) // 100)
             # Serialized width captures reuse the same allocator pool.
             graph_reserve_mib = 4 * (LEGACY_VERIFY_TOKENS - 1) if self._graph_pool is not None else 0
             small_runtime._bank_headroom_bytes = (

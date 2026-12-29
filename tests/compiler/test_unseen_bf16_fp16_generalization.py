@@ -204,8 +204,12 @@ def test_single_token_dense_decode_is_ordinary(tmp_path, target_type, dtype, wid
     assert module.metadata["single_gpu_ordinary_decode"]
     kernels = render_triton_package(module, tmp_path)["kernels"]
     assert all(not kernel["requires_grid_wide_sync"] and kernel["program_kind"] == "ordinary" for kernel in kernels)
-    attention, = (kernel for kernel in kernels if "paged_attention" in kernel["calls"])
-    assert attention["grid"] == [width // 64, 1, 1]
+    attn_kernels = [kernel for kernel in kernels if "paged_attention" in kernel["calls"]]
+    if target_type is NvidiaSm120Target:
+        assert len(attn_kernels) == 2
+    else:
+        attention, = attn_kernels
+        assert attention["grid"] == [width // 64, 1, 1]
     source = read_program_sources(tmp_path)
     compile(source, "generated_kernels.py", "exec")
     assert f"tl.{dtype.value}" in source

@@ -211,7 +211,8 @@ def test_modelopt_import_preserves_dense_storage(modelopt_checkpoint):
     graph = import_model(str(modelopt_checkpoint))
     assert graph.node_map["w_lm_head_weight"].type.dtype == DType.BFLOAT16
     projections = [node for node in graph.nodes if node.op == "nn.grouped_matmul"]
-    assert len(projections) == 6
+    mlp_calls = [node for node in graph.nodes if node.op == "builtin.call" and node.attrs.get("callee") == "mlp_layer"]
+    assert len(projections) == 3 and len(mlp_calls) == 2
     for node in projections:
         weight = graph.node_map[node.inputs[1]]
         assert weight.type.encoding.name == "nvfp4"
@@ -236,7 +237,7 @@ def test_modelopt_fp32_int8_projections_keep_host_embedding_and_merge_hc_and_gdn
     assert graph.node_map["token_embedding_row"].type.dtype == DType.BFLOAT16
     assert graph.node_map["decode_linear_streams"].type.dtype == DType.FLOAT32
     assert graph.node_map["decode_linear_qkvzba"].type.dtype == DType.FLOAT32
-    for kind in ("linear", "qsa"):
+    for kind in ("linear", "qsa_deferred"):
         for site in ("attn", "mlp"):
             projection = graph.node_map[f"decode_{kind}_{site}_hc_down"]
             codes, scales = _codes_scales(graph, projection)
@@ -254,8 +255,8 @@ def test_modelopt_merges_same_input_int8_projections(modelopt_checkpoint, monkey
     graph = import_model(str(modelopt_checkpoint))
 
     projections = _packed_projections(graph)
-    for name in ("decode_linear_qkvz", "decode_qsa_qkv_index", "decode_linear_shared_gate_up",
-                 "decode_qsa_shared_gate_up"):
+    for name in ("decode_linear_qkvz", "decode_qsa_deferred_qkv_index", "decode_linear_shared_gate_up",
+                 "decode_qsa_deferred_shared_gate_up"):
         projection = projections[name]
         codes, scales = _codes_scales(graph, projection)
         assert codes.type.dtype.value == "uint8"
@@ -286,8 +287,8 @@ def test_modelopt_compiles_verified_artifact(modelopt_checkpoint, tmp_path, monk
     manifest = json.loads((artifact / "artifact.json").read_text())
     lowered = load_module(artifact / "ir/final.py")
     plan = lowered.metadata["codegen_package_plan"]
-    assert sum(call["family"] == "grouped_matmul" for call in plan["calls"]) == 6
-    assert sum(call["family"] == "moe_route" for call in plan["calls"]) == 2
+    assert sum(call["family"] == "grouped_matmul" for call in plan["calls"]) == 3
+    assert sum(call["family"] == "moe_route" for call in plan["calls"]) == 1
     descriptor = manifest["host_staging"]
     sources = [artifact / source["path"] for source in descriptor["sources"]]
     identities = [(path.stat().st_ino, path.stat().st_ctime_ns) for path in sources]

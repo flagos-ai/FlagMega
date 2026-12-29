@@ -25,6 +25,15 @@ def {{ call.symbol }}({{ call.signature }}):
         other_gamma = 1.0 + tl.load({{ call.norm }} + paired, dims < {{ call.rotary }}, other=0).to(tl.float32)
         sign = tl.where(dims < {{ call.rotary // 2 }}, -1.0, 1.0)
         row_count = (row_limit - row_first).to(tl.float32)
+{% for h in range(call.heads) %}
+        q_{{ h }} = tl.zeros(({{ call.tile_d }},), tl.float32)
+        for row in tl.range(row_first, row_limit):
+            q_{{ h }} += tl.load(
+                {{ call.query }} + row * {{ call.query_strides[0] }} + {{ h * call.query_strides[1] }} + dims,
+                dims < {{ call.width }}, other=0.0,
+            ).to(tl.float32)
+        q_{{ h }} = q_{{ h }} / row_count
+{% endfor %}
         n_sub: tl.constexpr = {{ call.k_pad // call.tile_p }}
         sub_idx = tl.arange(0, n_sub)
         p_idx = tl.arange(0, {{ call.tile_p }})
@@ -65,13 +74,9 @@ def {{ call.symbol }}({{ call.signature }}):
                     rotated = key * tl.cos(phase) + partner * sign[None, :] * tl.sin(phase)
                     key = tl.where(dims[None, :] < {{ call.rotary }}, rotated.to({{ call.dtype }}).to(tl.float32), key)
                     score = tl.zeros(({{ call.tile_p }},), tl.float32)
-                    for head in tl.range({{ call.heads }}):
-                        q = tl.zeros(({{ call.tile_d }},), tl.float32)
-                        for row in tl.range(row_first, row_limit):
-                            q += tl.load({{ call.query }} + row * {{ call.query_strides[0] }}
-                                         + head * {{ call.query_strides[1] }} + dims,
-                                         dims < {{ call.width }}, other=0).to(tl.float32)
-                        score += tl.maximum(tl.sum(key * q[None, :], 1) / row_count, 0.0)
+{% for h in range(call.heads) %}
+                    score += tl.maximum(tl.sum(key * q_{{ h }}[None, :], 1), 0.0)
+{% endfor %}
                     score_bits = score.to(tl.int32, bitcast=True)
                     ordered = tl.where(score_bits < 0, score_bits ^ 0x7FFFFFFF, score_bits)
                     inv_group = (0x7FFFFFFF - group.to(tl.int32)).to(tl.int64)

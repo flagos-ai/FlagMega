@@ -17,7 +17,7 @@ from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
     is_portable_variant,
     select_scheduled_implementation,
 )
-from flagmega.compiler.core.codegen.triton.layout.operand_bindings import _buffer
+from flagmega.compiler.core.codegen.triton.layout.operand_bindings import _buffer, _scalar_expression
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent
 from flagmega.contracts.schedule_solver import ScheduleProblem
 from flagmega.ir import DType, Node, logical_type
@@ -67,6 +67,9 @@ def propose_routed_nvfp4_mlp(node: Node, context, hint: Mapping[str, object]):
         "up_offset": up_off,
         "down_offset": down_off,
         "slot_bytes": slot_bytes,
+        "layer_id": int(hint["layer_id"]) if hint.get("layer_id") is not None else None,
+        "has_layer_id_input": bool(hint.get("has_layer_id_input", False)),
+        "has_shared_gate": bool(hint.get("has_shared_gate", False)),
         "tile_m": rule.candidate.tile_m,
         "tile_n": rule.candidate.tile_n,
         "tile_k": rule.candidate.tile_k,
@@ -93,6 +96,9 @@ def routed_nvfp4_mlp_call(raw) -> dict[str, object]:
     k = int(params["hidden_size"])
     inter = int(params["intermediate_size"])
     warps = int(params.get("compute_num_warps", 4))
+    has_shared = bool(params.get("has_shared_gate", False)) and len(raw["inputs"]) >= 8
+    shared_out_buf = raw["inputs"][6]["buffers"][0] if has_shared else None
+    shared_gate_buf = raw["inputs"][7]["buffers"][0] if has_shared else None
     common = {
         "x_ptr": _pointer(x_buf),
         "x_stride": x_buf["abi"]["scalar_storage_strides"][0],
@@ -104,6 +110,11 @@ def routed_nvfp4_mlp_call(raw) -> dict[str, object]:
         "cold_ptr": _pointer(cold_buf),
         "out_ptr": _pointer(out_buf),
         "out_stride": out_buf["abi"]["scalar_storage_strides"][0],
+        "shared_out_ptr": _pointer(shared_out_buf) if shared_out_buf is not None else "None",
+        "shared_gate_ptr": _pointer(shared_gate_buf) if shared_gate_buf is not None else "None",
+        "shared_out_stride": shared_out_buf["abi"]["scalar_storage_strides"][0] if shared_out_buf is not None else 0,
+        "shared_gate_stride": shared_gate_buf["abi"]["scalar_storage_strides"][0] if shared_gate_buf is not None else 1,
+        "has_shared_gate": has_shared,
         "tokens": tokens,
         "out_dtype": out_dtype,
         "experts": experts,
@@ -138,26 +149,56 @@ def routed_nvfp4_mlp_call(raw) -> dict[str, object]:
             "native_phases": (
                 ("plan", (1, 1, 1), 4, None),
                 ("quant_x", (4, 1, 1), 4, None),
-                ("gate_up", (144, 1, 1), warps, None),
-                ("quant_act", (32, 1, 1), 4, None),
-                ("down", (144, 1, 1), warps, None),
+                ("res_gate_up", (288, 1, 1), warps, None),
+                ("res_quant_act", (32, 1, 1), 4, None),
+                ("res_down", (144, 1, 1), warps, None),
+                ("cold_gate_up", (288, 1, 1), warps, None),
+                ("cold_quant_act", (32, 1, 1), 4, None),
+                ("cold_down", (144, 1, 1), warps, None),
                 ("combine", (64, 1, 1), 4, None),
             ),
         }
-    max_blocks = max(1, -(-(m_cap * top_k) // 512))
+    max_blocks = max(3, -(-(m_cap * top_k) // 512))
+    has_layer_id_input = bool(params.get("has_layer_id_input", False))
+    layer_id_attr = params.get("layer_id")
+    layer_expr: int | str | None = (
+        _scalar_expression(raw["inputs"][-1]["buffers"][0])
+        if has_layer_id_input
+        else (int(layer_id_attr) if layer_id_attr is not None else None)
+    )
+    tile_n = int(params["tile_n"])
+    gate_tiles = -(-inter // tile_n)
+    down_tiles = -(-k // 128)
+
+    def _stage_extra(
+        stage_phase: int, *, flat_resident_grid: tuple[int, int, int] | None = None,
+    ) -> dict[str, object] | None:
+        if layer_expr is None:
+            return None
+        extra: dict[str, object] = {
+            "cold_stage_phase": stage_phase,
+            "grouped_layer": layer_expr,
+            "grouped_layer_operand": has_layer_id_input,
+            "grouped_experts": experts,
+        }
+        if flat_resident_grid is not None:
+            extra["resident_gate_grid"] = flat_resident_grid
+        return extra
+
     return {
         **common,
         "max_blocks": max_blocks,
         "moe_counts_ptr": _pointer(_buffer(raw, "workspaces", "moe_counts")),
         "moe_block_offs_ptr": _pointer(_buffer(raw, "workspaces", "moe_block_offs")),
+        "moe_expert_slots_ptr": _pointer(_buffer(raw, "workspaces", "moe_expert_slots")),
         "native_phases": (
             ("count", (36, 1, 1), 4, None),
-            ("prefix", (1, 1, 1), 4, None),
+            ("prefix", (1, 1, 1), 4, None, _stage_extra(1)),
             ("scatter", (36, 1, 1), 4, None),
             ("quant_x", (144, 1, 1), 4, None),
-            ("gate_up", (216, 1, 1), warps, None),
-            ("quant_act", (144, 1, 1), 4, None),
-            ("down", (216, 1, 1), warps, None),
+            ("gate_up", (gate_tiles, experts, 1), warps, None, _stage_extra(4, flat_resident_grid=(144, 1, 1))),
+            ("quant_act", (2, experts, 1) if layer_expr is not None else (144, 1, 1), 4, None, _stage_extra(5)),
+            ("down", (down_tiles, experts, 1), warps, None, _stage_extra(6, flat_resident_grid=(144, 1, 1))),
             ("combine", (144, 1, 1), 4, None),
         ),
     }

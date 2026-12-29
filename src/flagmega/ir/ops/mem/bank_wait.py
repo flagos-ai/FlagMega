@@ -53,8 +53,8 @@ class BankWait(OpDefinition):
                 raise IRSchemaError("mem.bank_wait encoding must be a quantization encoding name or mapping.")
         if type(attrs["component"]) is not int or attrs["component"] < 0:
             raise IRSchemaError("mem.bank_wait component must be a non-negative integer.")
-        if type(attrs["layer_id"]) is not int or attrs["layer_id"] < 0:
-            raise IRSchemaError("mem.bank_wait layer_id must be a non-negative integer.")
+        if attrs["layer_id"] is not None and (type(attrs["layer_id"]) is not int or attrs["layer_id"] < 0):
+            raise IRSchemaError("mem.bank_wait layer_id must be a non-negative integer or None.")
         if not isinstance(attrs["bank_id"], str) or not attrs["bank_id"].strip():
             raise IRSchemaError("mem.bank_wait bank_id must be a non-empty string.")
         return {

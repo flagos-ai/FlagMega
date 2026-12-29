@@ -3,6 +3,27 @@
 {% if render_calls | selectattr("verify_conv_trace", "defined") | list %}
 from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_state import _verify_conv
 {% endif %}
+{% if render_calls | selectattr("family", "equalto", "gated_delta_net") | selectattr("variant", "equalto", "sm120_chunked_wy") | list %}
+from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.gdn_chunked_wy import (
+    dispatch_sm120_chunked_wy_phase as _sm120_chunked_wy_phase,
+)
+{% endif %}
+{% if render_calls | selectattr("family", "equalto", "gated_delta_net") | selectattr("variant", "equalto", "sm120_verify_scan") | list %}
+from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.gdn_chunked_wy import (
+    sm120_verify_scan_head as _sm120_verify_scan_head,
+)
+{% endif %}
+{% for call in render_calls if call.family == "gated_delta_net" and call.variant == "sm120_chunked_wy" %}
+{% set wy_phase_map = {"prepare": 0, "update": 1, "norm": 2} %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _sm120_chunked_wy_phase({{ call.qkv }}, {{ call.z }}, {{ call.b_weight }}, {{ call.a_weight }}, {{ call.a_log }}, {{ call.dt_bias }}, {{ call.norm_weight }}, {{ call.state }}, {{ call.state_out }}, {{ call.output }}, {{ call.wy }}, {{ call.wy_qk }}, {{ call.wy_core }}, {{ call.tokens }}, {{ call.heads }}, {{ call.key_heads }}, {{ call.qkv_stride }}, {{ call.qkv_dtype }}, {{ call.gate_dtype }}, {{ call.output_dtype }}, {{ call.tiled }}, {{ call.add_epsilon }}, {{ call.round_qk }}, {{ call.round_beta }}, {{ call.round_core }}, {{ call.sigmoid_gate }}, {{ call.epsilon }}, {{ call.qk_epsilon }}, {{ wy_phase_map[call.native_phase] }})
+{% endfor %}
+{% for call in render_calls if call.family == "gated_delta_net" and call.variant == "sm120_verify_scan" %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _sm120_verify_scan_head({{ call.qkv }}, {{ call.z }}, {{ call.b_weight }}, {{ call.a_weight }}, {{ call.a_log }}, {{ call.dt_bias }}, {{ call.norm_weight }}, {{ call.state }}, {{ call.trace_k }}, {{ call.trace_delta }}, {{ call.trace_decay }}, {{ call.output }}, {{ call.tokens }}, {{ call.heads }}, {{ call.key_heads }}, {{ call.qkv_stride }}, {{ call.qkv_dtype }}, {{ call.gate_dtype }}, {{ call.output_dtype }}, {{ call.tiled }}, {{ call.add_epsilon }}, {{ call.round_qk }}, {{ call.round_beta }}, {{ call.round_core }}, {{ call.sigmoid_gate }}, {{ call.epsilon }}, {{ call.qk_epsilon }})
+{% endfor %}
 {% for call in render_calls if call.family == "gdn_convolution" and call.variant == "sm120_prefill" %}
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):

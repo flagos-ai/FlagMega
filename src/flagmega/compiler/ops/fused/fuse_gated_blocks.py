@@ -211,7 +211,96 @@ def _match_gated_add_parts(node: Node, node_map: Mapping[str, Node], uses: Count
     return None
 
 
-def _match_outer_gated_add_parts(node: Node, node_map: Mapping[str, Node], uses: Counter[str], protected: set[str]):
+def _match_sigmoid_scale_post_ops(post) -> float | None:
+    """Match post_ops representing sigmoid followed by math.scale."""
+    if not post:
+        return None
+    if len(post) == 1 and isinstance(post[0], Fusion):
+        ns = post[0].nodes
+        if (
+            len(ns) == 3 and ns[0].op == "builtin.var"
+            and ns[1].op == "math.sigmoid" and ns[1].inputs == (ns[0].id,)
+            and ns[2].op == "math.scale" and ns[2].inputs == (ns[1].id,)
+            and post[0].output == ns[2].id
+        ):
+            return float(ns[2].attrs["scale"])
+    if len(post) == 2 and all(isinstance(p, Fusion) and len(p.nodes) == 2 for p in post):
+        s_op, sc_op = post[0].nodes[1], post[1].nodes[1]
+        if s_op.op == "math.sigmoid" and sc_op.op == "math.scale":
+            return float(sc_op.attrs["scale"])
+    return None
+
+
+def _unpack_outer_gate_slice(
+    gate: Node, streams: int, node_map: Mapping[str, Node], uses: Counter[str], protected: set[str],
+):
+    """Peel optional scale(sigmoid(scale(slice(raw, off:off+streams), s1)), s2)."""
+    if uses[gate.id] != 1 or gate.id in protected:
+        return gate, (), (), {}
+    body: list[Node] = []
+    dead: list[str] = []
+    cur: Node | None = gate
+    in_scale: float | None = None
+    out_scale: float | None = None
+    if cur.op == "math.scale" and not cur.attrs.get("pre_ops"):
+        post = cur.attrs.get("post_ops") or ()
+        if post and (os_val := _match_sigmoid_scale_post_ops(post)) is not None:
+            in_scale = float(cur.attrs["scale"])
+            out_scale = os_val
+            s1_id, sig_id = f"{cur.id}_s1", f"{cur.id}_sig"
+            body.append(Node(cur.id, "math.scale", (sig_id,), cur.type, attrs={"scale": out_scale}))
+            body.append(Node(sig_id, "math.sigmoid", (s1_id,), cur.type))
+            body.append(Node(s1_id, "math.scale", cur.inputs, cur.type, attrs={"scale": in_scale}))
+            dead.append(cur.id)
+            cur = node_map.get(cur.inputs[0])
+        elif not post:
+            out_scale = float(cur.attrs["scale"])
+            sig = node_map.get(cur.inputs[0])
+            if (
+                sig is not None and sig.op == "math.sigmoid" and not has_ops(sig.attrs)
+                and uses[sig.id] == 1 and sig.id not in protected
+            ):
+                sc1 = node_map.get(sig.inputs[0])
+                if (
+                    sc1 is not None and sc1.op == "math.scale" and not has_ops(sc1.attrs)
+                    and uses[sc1.id] == 1 and sc1.id not in protected
+                ):
+                    in_scale = float(sc1.attrs["scale"])
+                    body.extend((replace(cur, metadata={}), replace(sig, metadata={}), replace(sc1, metadata={})))
+                    dead.extend((cur.id, sig.id, sc1.id))
+                    cur = node_map.get(sc1.inputs[0])
+    if cur is None or in_scale is None or out_scale is None:
+        return gate, (), (), {}
+    if (
+        cur.op != "tensors.slice" or has_ops(cur.attrs)
+        or uses[cur.id] != 1 or cur.id in protected
+    ):
+        return gate, (), (), {}
+    raw = node_map.get(cur.inputs[0])
+    if raw is None:
+        return gate, (), (), {}
+    raw_t = logical_type(raw.type)
+    if not (isinstance(raw_t, TensorType) and raw_t.rank == 2 and raw_t.shape[1].is_fixed):
+        return gate, (), (), {}
+    ranges = Slice.ranges(raw_t, cur.attrs)
+    if len(ranges) != 1 or ranges[0][0] != 1:
+        return gate, (), (), {}
+    sl = ranges[0][1]
+    if sl.step != 1 or sl.stop - sl.start != streams:
+        return gate, (), (), {}
+    body.append(replace(cur, metadata={}))
+    dead.append(cur.id)
+    hint = {
+        "gate_col_offset": int(sl.start),
+        "gate_in_scale": in_scale,
+        "gate_out_scale": out_scale,
+    }
+    return raw, tuple(reversed(body)), tuple(dead), hint
+
+
+def _match_outer_gated_add_parts(
+    node: Node, node_map: Mapping[str, Node], uses: Counter[str], protected: set[str], *, peel_gate: bool = True,
+):
     """Match res[T, C*H] + reshape(bcast(reshape(branch[T, H])) * bcast(reshape(gate[T, C])), [T, C*H])."""
     if node.op != "math.add" or has_ops(node.attrs) or not _is_single_owner_float(node.type):
         return None
@@ -276,7 +365,16 @@ def _match_outer_gated_add_parts(node: Node, node_map: Mapping[str, Node], uses:
                 or len({res.id, branch.id, gate.id}) != 3
             ):
                 continue
+            if peel_gate:
+                raw_gate, gate_body, gate_dead, gate_hint = _unpack_outer_gate_slice(
+                    gate, streams, node_map, uses, protected,
+                )
+            else:
+                raw_gate, gate_body, gate_dead, gate_hint = gate, (), (), {}
+            if len({res.id, branch.id, raw_gate.id}) != 3:
+                continue
             body = (
+                *gate_body,
                 replace(r_br, metadata={}),
                 replace(b_br, metadata={}),
                 replace(r_g, metadata={}),
@@ -284,9 +382,9 @@ def _match_outer_gated_add_parts(node: Node, node_map: Mapping[str, Node], uses:
                 replace(mul, metadata={}),
                 replace(delta, metadata={}),
             )
-            retired = (r_br.id, b_br.id, r_g.id, b_g.id, mul.id, delta.id)
-            chain = (b_br, b_g, mul, node)
-            return res, branch, gate, streams, hidden, body, retired, chain
+            retired = (*gate_dead, r_br.id, b_br.id, r_g.id, b_g.id, mul.id, delta.id)
+            chain = (*(node_map[nid] for nid in gate_dead if nid in node_map), b_br, b_g, mul, node)
+            return res, branch, raw_gate, streams, hidden, body, retired, chain, gate_hint
     return None
 
 
@@ -308,7 +406,7 @@ def _match_gated_residual_add(node: Node, node_map: Mapping[str, Node], uses: Co
     outer = _match_outer_gated_add_parts(node, node_map, uses, protected)
     if outer is None:
         return None
-    res, branch, gate, streams, hidden, body, retired, chain = outer
+    res, branch, gate, streams, hidden, body, retired, chain, gate_hint = outer
     out_node = replace(node, metadata={})
     fused = _build_region_node(
         node.id, (res, branch, gate),
@@ -320,6 +418,7 @@ def _match_gated_residual_add(node: Node, node_map: Mapping[str, Node], uses: Co
             "outer_mode": True,
             "streams": streams,
             "hidden": hidden,
+            **gate_hint,
         },
         metadata=node.metadata,
     )

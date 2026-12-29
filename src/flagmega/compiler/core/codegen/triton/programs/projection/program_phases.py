@@ -48,7 +48,7 @@ def _expand_phased_programs(programs, streams, module, launches, architecture):
             for phase in _expand_prefill_cache_update(program, launch)
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
-    if any(call.get("variant") == "sm120_chunked_wy" for program in programs
+    if any(call.get("variant") == "sm120_chunked_wy" and "native_phases" not in call for program in programs
            for call in program["render_calls"]):
         if streams is not None:
             raise CodegenError("SM120 chunked WY requires ordered program launches.")

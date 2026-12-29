@@ -61,6 +61,15 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
 
     _reserve_attention_workspaces(family, variant, module, node, topology, candidate, workspace)
     _reserve_quantized_workspaces(family, variant, module, node, candidate, workspace)
+    if family == "gated_delta_net" and variant == "sm120_chunked_wy":
+        tok_dim = tensor_of(node.type.fields[0]).shape[0]
+        m_max = tok_dim.fixed_value if tok_dim.is_fixed else (tok_dim.maximum or 1)
+        max_chunks = max(1, -(-m_max // 32))
+        heads = int(node.attrs["num_value_heads"])
+        key_heads = int(node.attrs["num_key_heads"])
+        workspace("wy", DType.FLOAT16, (max_chunks, heads, 32, 68), 128)
+        workspace("wy_qk", DType.FLOAT16, (max_chunks, key_heads, 32, 256), 128)
+        workspace("wy_core", DType.FLOAT32, (tok_dim, heads * 128), 128)
 
 
     if family == "greedy_sample" and variant in ("distributed_argmax", "sm120_two_pass"):
@@ -147,6 +156,32 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
 
 
 def _reserve_attention_workspaces(family, variant, module, node, topology, candidate, workspace):
+    if family == "paged_sparse_index_select" and variant == "sm120_parallel":
+        from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+
+        query = tensor_of(module.node_map[node.inputs[0]].type)
+        config = paged_attention_state_config_from_type(module.node_map[node.inputs[1]].type)
+        pool = int(node.attrs["pool_size"])
+        m_max = query.shape[0].fixed_value if query.shape[0].is_fixed else (query.shape[0].maximum or 1)
+        workspace("sparse_rank_keys", DType.INT64, (m_max, config.max_sequence_length // pool), 128)
+        return
+    if family == "ragged_paged_attention" and variant == "sm120_gqa_decode":
+        from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+
+        query = tensor_of(module.node_map[node.inputs[0]].type)
+        config = paged_attention_state_config_from_type(module.node_map[node.inputs[1]].type)
+        layout = node.attrs["layout"]
+        tok_dim = query.shape[layout.index("seq")]
+        m_max = int(candidate.parameters.get(
+            "max_tokens",
+            tok_dim.fixed_value if tok_dim.is_fixed else (tok_dim.maximum or 1),
+        ))
+        q_heads = query.shape[layout.index("head")].fixed_value
+        splits = int(candidate.parameters.get("num_splits", 16))
+        workspace("gqa_partial_m", DType.FLOAT32, (m_max, q_heads, splits), 128)
+        workspace("gqa_partial_l", DType.FLOAT32, (m_max, q_heads, splits), 128)
+        workspace("gqa_partial_acc", DType.FLOAT32, (m_max, q_heads, splits, config.head_dim), 128)
+        return
     if family == "paged_attention_split" and variant == "ordinary_split_kv":
         from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 
@@ -168,7 +203,31 @@ def _reserve_quantized_workspaces(family, variant, module, node, candidate, work
     if family == "routed_nvfp4_mlp":
         _reserve_routed_nvfp4_workspaces(variant, module, node, candidate, workspace)
         return
-    if family != "quantized_matmul":
+    if family == "hc_norm_down":
+        x_t = tensor_of(module.node_map[node.inputs[0]].type)
+        tok_dim = x_t.shape[0]
+        m_max = tok_dim.fixed_value if tok_dim.is_fixed else (tok_dim.maximum or 1)
+        k = int(candidate.parameters["width"])
+        n = int(candidate.parameters["out_width"])
+        has_up = bool(candidate.parameters.get("has_up_collapse", False))
+        if has_up:
+            workspace("hc_inv_rms", DType.FLOAT32, (tok_dim, 4), 128)
+            workspace("hc_down", DType.FLOAT32, (tok_dim, n), 128)
+        if variant == "sm120_hc8_norm_dp4a_m8":
+            groups = -(-m_max // 8)
+            workspace("q8_codes", DType.INT32, (groups * 2 * k,), 128)
+            workspace("q8_scales", DType.FLOAT32, (groups * (k // 4),), 128)
+        else:
+            segs = k // 2048
+            workspace("hc_x_i8", DType.UINT8, (tok_dim, k), 128)
+            workspace("hc_x_sc", DType.FLOAT32, (tok_dim, segs), 128)
+            workspace("hc_w_i8", DType.UINT8, (n, k), 128)
+            workspace("hc_w_sc", DType.FLOAT32, (n, segs), 128)
+            if has_up:
+                workspace("hc_hi", DType.UINT8, (tok_dim, 256), 128)
+                workspace("hc_hs", DType.FLOAT32, (tok_dim, 8), 128)
+        return
+    if family not in ("quantized_matmul", "q6_k_swiglu", "q6_k_split"):
         return
     if variant == "sm120_q6_k_dp4a":
         lhs = tensor_of(module.node_map[node.inputs[0]].type)
@@ -179,11 +238,31 @@ def _reserve_quantized_workspaces(family, variant, module, node, candidate, work
         workspace("q8_scales", DType.FLOAT16, (groups * (k // 4),), 128)
     elif variant == "sm120_q6_k_int8_mma":
         lhs = tensor_of(module.node_map[node.inputs[0]].type)
+        k = lhs.shape[-1].fixed_value
+        if family == "q6_k_split":
+            n = sum(tensor_of(f).shape[-1].fixed_value for f in node.type.fields)
+        else:
+            out = tensor_of(node.type)
+            n = out.shape[-1].fixed_value * (2 if family == "q6_k_swiglu" else 1)
+        workspace("dense_value", DType.UINT8, (lhs.shape[0], k * 2), 128)
+        workspace("dense_weight", DType.UINT8, (n, k * 2), 128)
+    elif variant == "sm120_q8_dp4a_m8":
+        lhs = tensor_of(module.node_map[node.inputs[0]].type)
+        m_max = lhs.shape[0].fixed_value if lhs.shape[0].is_fixed else (lhs.shape[0].maximum or 1)
+        k = lhs.shape[-1].fixed_value
+        groups = -(-m_max // 8)
+        workspace("q8_codes", DType.INT32, (groups * 2 * k,), 128)
+        workspace("q8_scales", DType.FLOAT32, (groups * (k // 4),), 128)
+    elif variant == "sm120_q8_int8_mma":
+        lhs = tensor_of(module.node_map[node.inputs[0]].type)
         out = tensor_of(node.type)
         k = lhs.shape[-1].fixed_value
         n = out.shape[-1].fixed_value
-        workspace("dense_value", DType.UINT8, (lhs.shape[0], k * 2), 128)
-        workspace("dense_weight", DType.UINT8, (n, k * 2), 128)
+        segs = k // 2048
+        workspace("hc_x_i8", DType.UINT8, (lhs.shape[0], k), 128)
+        workspace("hc_x_sc", DType.FLOAT32, (lhs.shape[0], segs), 128)
+        workspace("hc_w_i8", DType.UINT8, (n, k), 128)
+        workspace("hc_w_sc", DType.FLOAT32, (n, segs), 128)
 
 
 def _reserve_routed_nvfp4_workspaces(variant, module, node, candidate, workspace):
@@ -202,17 +281,19 @@ def _reserve_routed_nvfp4_workspaces(variant, module, node, candidate, workspace
     workspace("moe_act_codes", DType.UINT8, (tok_dim, top_k, inter // 2), 128)
     workspace("moe_act_scales", DType.UINT8, (tok_dim, top_k, inter // 16), 128)
     workspace("moe_act_globals", DType.FLOAT32, (tok_dim, top_k), 128)
-    workspace("moe_parts", DType.BFLOAT16, (tok_dim, top_k, k), 128)
     if variant == "sm120_compact_m8":
-        workspace("moe_offsets", DType.INT32, (129,), 128)
+        workspace("moe_parts", DType.BFLOAT16, (tok_dim, top_k, k), 128)
+        workspace("moe_offsets", DType.INT32, (258,), 128)
         workspace("moe_sorted_tok", DType.INT32, (128,), 128)
         workspace("moe_sorted_route", DType.INT32, (128,), 128)
         workspace("moe_expert_bases", DType.INT64, (128,), 128)
-        workspace("moe_unique_count", DType.INT32, (1,), 128)
+        workspace("moe_unique_count", DType.INT32, (2,), 128)
     else:
-        max_blocks = max(1, -(-(m_max * top_k) // 512))
+        workspace("moe_parts", DType.INT32, (tok_dim, k), 128)
+        max_blocks = max(3, -(-(m_max * top_k) // 512))
         workspace("moe_counts", DType.INT32, (experts, max_blocks), 128)
         workspace("moe_block_offs", DType.INT32, (experts, max_blocks), 128)
         workspace("moe_offsets", DType.INT32, (experts + 1,), 128)
+        workspace("moe_expert_slots", DType.INT64, (experts,), 128)
         workspace("moe_sorted_tok", DType.INT32, (tok_dim, top_k), 128)
         workspace("moe_sorted_route", DType.INT32, (tok_dim, top_k), 128)

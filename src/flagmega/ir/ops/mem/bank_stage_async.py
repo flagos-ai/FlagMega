@@ -29,7 +29,7 @@ class BankStageAsync(OpDefinition):
     cold_bank = input_parameter(dense_tensor | is_ref(), memory_effect=MemoryEffect.READ)
     miss_plan = input_parameter(dense_tensor, memory_effect=MemoryEffect.READ)
     cache_targets = variadic_input_parameter(dense_tensor | is_ref(), memory_effect=MemoryEffect.READ_WRITE)
-    layer_id = attribute_parameter()
+    layer_id = attribute_parameter(default=None)
     bank_id = attribute_parameter(default="experts")
     stage_bytes = attribute_parameter()
     mode = attribute_parameter(default="auto")
@@ -37,8 +37,8 @@ class BankStageAsync(OpDefinition):
     @classmethod
     def normalize_attrs(cls, attributes):
         attrs = super().normalize_attrs(attributes)
-        if type(attrs["layer_id"]) is not int or attrs["layer_id"] < 0:
-            raise IRSchemaError("mem.bank_stage_async layer_id must be a non-negative integer.")
+        if attrs["layer_id"] is not None and (type(attrs["layer_id"]) is not int or attrs["layer_id"] < 0):
+            raise IRSchemaError("mem.bank_stage_async layer_id must be a non-negative integer or None.")
         if not isinstance(attrs["bank_id"], str) or not attrs["bank_id"].strip():
             raise IRSchemaError("mem.bank_stage_async bank_id must be a non-empty string.")
         if type(attrs["stage_bytes"]) is not int or attrs["stage_bytes"] <= 0:

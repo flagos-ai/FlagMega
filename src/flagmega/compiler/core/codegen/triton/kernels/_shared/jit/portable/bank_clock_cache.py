@@ -14,7 +14,7 @@ def clock_bank_resolve(
     resolved_ptr,
     miss_ptr,
     tokens,
-    LAYER_ID: tl.constexpr,
+    LAYER_ID,
     NUM_LAYERS: tl.constexpr,
     NUM_EXPERTS: tl.constexpr,
     ROUTES: tl.constexpr,
@@ -60,6 +60,8 @@ def clock_bank_resolve(
     ref_words = tl.load(cache_row + 6 + w_idx, mask=s_valid, other=0)
     ref_mask = ((ref_words >> b_idx) & 1) != 0
     pin_mask = tl.zeros((256,), tl.int1)
+    staged_mask = tl.zeros((256,), tl.int1)
+    cold_flag: tl.constexpr = 1 << 62
     for tok in tl.range(0, tokens):
         for route in tl.static_range(ROUTES):
             expert = tl.load(indices_ptr + tok * IDX_TOK_STRIDE + route * IDX_ROUTE_STRIDE).to(tl.int64)
@@ -75,7 +77,8 @@ def clock_bank_resolve(
             miss_out = miss_ptr + tok * MISS_TOK_STRIDE + route * MISS_ROUTE_STRIDE
             if res_off >= 0:
                 hits += 1
-                tl.store(res_out, res_begin + res_off)
+                is_staged = tl.sum((s_valid & (owners == expert) & staged_mask).to(tl.int32), 0) != 0
+                tl.store(res_out, tl.where(is_staged, (res_begin + res_off) | cold_flag, res_begin + res_off))
                 tl.store(miss_out, -1)
             else:
                 cold_off = tl.load(offsets_base + entry + 1)
@@ -95,6 +98,7 @@ def clock_bank_resolve(
                     v_mask = s_idx == victim
                     pin_mask = pin_mask | v_mask
                     ref_mask = ref_mask | v_mask
+                    staged_mask = staged_mask | v_mask
                     hand = (victim + 1) % slot_count
                     old_exp = tl.load(cache_row + 10 + victim)
                     old_entry = (LAYER_ID * NUM_EXPERTS + old_exp) * 2
@@ -105,7 +109,7 @@ def clock_bank_resolve(
                     tl.debug_barrier()
                     owners = tl.where(v_mask, expert, owners)
                     misses += 1
-                    tl.store(res_out, res_begin + new_res)
+                    tl.store(res_out, (res_begin + new_res) | cold_flag)
                     tl.store(miss_out, abs_cold)
                 else:
                     misses += 1
@@ -151,3 +155,54 @@ def stage_bank_slot(
             idx = off + copy
             mask = idx < end_b
             tl.store(dst_base + idx, tl.load(cold_base + miss_off + idx, mask, other=0), mask)
+
+
+@triton.jit
+def stage_bank_flat(
+    cold_base,
+    resident_base,
+    stage_base,
+    miss_ptr,
+    slots_ptr,
+    tokens,
+    ROUTES: tl.constexpr,
+    SLOT_BYTES: tl.constexpr,
+    STAGE_VEC_BYTES: tl.constexpr,
+    MISS_TOK_STRIDE: tl.constexpr,
+    MISS_ROUTE_STRIDE: tl.constexpr,
+    SLOT_TOK_STRIDE: tl.constexpr,
+    SLOT_ROUTE_STRIDE: tl.constexpr,
+):
+    """Flat multi-CTA cold expert copier with single-load early exit on zero misses."""
+    total_pairs = tokens * ROUTES
+    lane = tl.arange(0, 128)
+    live = lane < total_pairs
+    tok_l = lane // ROUTES
+    route_l = lane % ROUTES
+    miss_v = tl.load(miss_ptr + tok_l * MISS_TOK_STRIDE + route_l * MISS_ROUTE_STRIDE, live, -1).to(tl.int64)
+    is_miss = live & (miss_v >= 0)
+    if tl.sum(is_miss.to(tl.int32), 0) == 0:
+        return
+    slot_mask: tl.constexpr = (1 << 62) - 1
+    pid = tl.program_id(0)
+    n_ctas = tl.num_programs(0)
+    total_words: tl.constexpr = SLOT_BYTES // 4
+    vec_w: tl.constexpr = STAGE_VEC_BYTES // 4
+    copy = tl.arange(0, vec_w)
+    for tok in tl.range(0, tokens):
+        for route in tl.static_range(ROUTES):
+            m_off = tl.load(miss_ptr + tok * MISS_TOK_STRIDE + route * MISS_ROUTE_STRIDE).to(tl.int64)
+            if m_off >= 0:
+                s_val = tl.load(slots_ptr + tok * SLOT_TOK_STRIDE + route * SLOT_ROUTE_STRIDE).to(tl.int64)
+                if (s_val >= 0) | (tok == 0):
+                    clean_slot = s_val & slot_mask
+                    dst_b = tl.where(s_val >= 0, resident_base + clean_slot, stage_base + route * SLOT_BYTES)
+                    chunk_w = (total_words + n_ctas - 1) // n_ctas
+                    start_w = pid * chunk_w
+                    end_w = tl.minimum(start_w + chunk_w, total_words)
+                    src_w = (cold_base + m_off).to(tl.pointer_type(tl.uint32))
+                    dst_w = dst_b.to(tl.pointer_type(tl.uint32))
+                    for off in tl.range(start_w, end_w, vec_w):
+                        idx = off + copy
+                        mask = idx < end_w
+                        tl.store(dst_w + idx, tl.load(src_w + idx, mask, other=0), mask)

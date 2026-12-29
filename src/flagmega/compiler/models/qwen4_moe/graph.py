@@ -333,15 +333,21 @@ class _Qwen4MoeGraph(_GraphWeights, Module):
             if importer.dflash_verify:
                 *fields, tap = fields
                 taps[layer] = tap
-            streams, states = self._layer_mlp(fields, weights, layer)
+            streams, pending, states = self._layer_mlp(fields, weights, layer)
             if is_linear:
                 gdn, *token_slots = states
             else:
                 paged, index = states
             if layer in tap_layers:
+                if pending:
+                    streams = hyper_inject(streams, *pending, c, round_residual_product=True)
+                    pending = ()
                 self._record_dflash_tap(taps, layer, streams, num_tokens)
 
         if num_tokens > 1:
+            if pending:
+                streams = hyper_inject(streams, *pending, c, round_residual_product=True)
+                pending = ()
             logits, token = self._decode_head(streams, prefix)
             hidden_streams = (F.tensors.reshape(streams, (num_tokens, c.hc_width), name="hidden_streams"),)
             if tap_layers:
@@ -361,7 +367,11 @@ class _Qwen4MoeGraph(_GraphWeights, Module):
             tap_output = F.tensors.concat(*(taps[layer] for layer in importer.dflash_taps), axis=1, name="dflash_taps")
             auxiliary = (tap_output, hidden)
         elif importer.enable_prefill:
+            if pending:
+                streams = hyper_inject(streams, *pending, self.config, round_residual_product=True)
             streams = F.tensors.slice(streams, starts=(-1,), ends=(None,), axes=(0,), name="last_streams")
+        elif pending:
+            streams = hyper_inject(streams, *pending, self.config, round_residual_product=True)
         logits, token = self._decode_head(streams, prefix, mixed=bool(auxiliary))
         self.function("main", params, (logits, token, *state, *auxiliary))
 

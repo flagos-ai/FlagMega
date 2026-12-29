@@ -45,18 +45,24 @@ supports_async_dma = true
 launch_overhead_us = 1.1
 
 [fusion]
-enabled_patterns = ["matmul_epilogue", "conv_epilogue", "norm_quant", "norm_epilogue", "norm_rope", "elementwise_chain", "routed_moe_mlp"]
+enabled_patterns = ["matmul_epilogue", "conv_epilogue", "norm_quant", "norm_epilogue", "norm_rope", "elementwise_chain", "routed_moe_mlp", "residual_stream_mix"]
 minimum_savings_bytes = 1
 minimum_benefit_us = 0.5
-max_region_ops = 6
-max_live_intermediates = 6
+max_region_ops = 20
+max_live_intermediates = 10
 max_sram_fraction = 0.75
+
+[[fusion_rules]]
+pattern = "residual_stream_mix"
+action = "prefer"
+ops_range = [2, 20]
+rationale = "Fuse Hyper-Connections norm+q8_down+q8_0 up-projection+collapse into SM120 DP4A/INT8-TC kernels"
 
 [[fusion_rules]]
 pattern = "routed_moe_mlp"
 action = "prefer"
-ops_range = [6, 6]
-rationale = "Fuse indirect-bank NVFP4 routed gate+up+SwiGLU+down+combine into SM120 W4A4 FP4 Tensor Core region"
+ops_range = [5, 12]
+rationale = "Fuse indirect-bank NVFP4 routed gate+up+SwiGLU+down+combine (+ optional gated shared expert) into SM120 W4A4 FP4 Tensor Core region"
 
 [[fusion_rules]]
 pattern = "residual_norm"
@@ -70,6 +76,12 @@ action = "prefer"
 weight_encoding = "q8_0"
 m_range = [1, 8]
 rationale = "Decode RMSNorm+Q8_0 quantization elides intermediate FP32/BF16 round-trip on SM120"
+
+[[fusion_rules]]
+pattern = "matmul_epilogue"
+action = "prefer"
+ops_range = [3, 6]
+rationale = "SM120 tiled matmul+epilogue/split kernels (q6_k_split, q6_k_swiglu, paired_glu) stream per tile, not full-row SRAM"
 
 [[implementations]]
 family = "quantized_matmul"
@@ -162,6 +174,13 @@ fusion_kinds = ["quantize_nvfp4"]
 kernel_scheme = "nvfp4_dynamic"
 
 [[implementations]]
+family = "paged_sparse_index_select"
+variant = "sm120_parallel"
+requires = ["ptx"]
+standalone_tasks = true
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
 family = "routed_nvfp4_mlp"
 variant = "sm120_compact_m8"
 requires_feature = "fp4_mma"
@@ -205,6 +224,100 @@ contract = { k_alignment = 64, scale_block = [1, 32], allowed_dequant_dtypes = [
 
 [[implementations]]
 family = "quantized_matmul"
+variant = "sm120_q8_dp4a_m8"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "q8_0"
+kernel_scheme = "q8_dp4a_m8"
+contract = { k_alignment = 256, scale_block = [1, 32], allowed_dequant_dtypes = ["bfloat16"] }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm120_q8_int8_mma"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+weight_encoding = "q8_0"
+kernel_scheme = "q8_int8_mma"
+contract = { k_alignment = 2048, scale_block = [1, 32], allowed_dequant_dtypes = ["bfloat16"] }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "hc_up_collapse"
+variant = "sm120_hc8_up_tc_m8"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+weight_encoding = "q8_0"
+fusion_kinds = ["hc_up_collapse"]
+kernel_scheme = "hc8_up_tc_m8"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "hc_up_collapse"
+variant = "sm120_hc8_up_prefill"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+weight_encoding = "q8_0"
+fusion_kinds = ["hc_up_collapse"]
+kernel_scheme = "hc8_up_prefill"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "hc_norm_down"
+variant = "sm120_hc8_norm_dp4a_m8"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "q8_0"
+fusion_role = "hc_norm_down"
+fusion_kinds = ["hc_norm_down"]
+kernel_scheme = "hc8_norm_dp4a_m8"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "hc_norm_down"
+variant = "sm120_hc8_norm_int8_mma"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+weight_encoding = "q8_0"
+fusion_role = "hc_norm_down"
+fusion_kinds = ["hc_norm_down"]
+kernel_scheme = "hc8_norm_int8_mma"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_hc8_norm_dp4a_m8"
+weight_encoding = "q8_0"
+fusion_role = "hc_norm_down"
+m_range = [1, 16]
+tile_m = 8
+tile_n = 4
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 fused [inject+]RMSNorm+Q8_prep + DP4A down for HC8 decode/verify (saves 121 launches & DRAM passes, BI=0.0, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_hc8_norm_int8_mma"
+weight_encoding = "q8_0"
+fusion_role = "hc_norm_down"
+m_range = [17, 1048576]
+tile_m = 64
+tile_n = 64
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "SM120 fused [inject+]RMSNorm+INT8_pack + INT8-TC GEMM for HC8 prefill (elides streams/norm re-reads, 0 spill)"
+
+[[implementations]]
+family = "quantized_matmul"
 variant = "sm120_q8_dp4a3_head"
 requires_feature = "dp4a"
 requires = ["ptx"]
@@ -233,6 +346,131 @@ standalone_tasks = true
 weight_encoding = "q6_k"
 kernel_scheme = "q6_k_int8_mma"
 contract = { k_alignment = 256, allowed_activation_modes = ["none", "ggml_q8_1", "q8_1_rne"] }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "q6_k_swiglu"
+variant = "sm120_q6_k_dp4a"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "q6_k"
+fusion_role = "q6_k_swiglu"
+fusion_kinds = ["q6_k_swiglu"]
+kernel_scheme = "q6_k_dp4a_m8"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "q6_k_swiglu"
+variant = "sm120_q6_k_int8_mma"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+weight_encoding = "q6_k"
+fusion_role = "q6_k_swiglu"
+fusion_kinds = ["q6_k_swiglu"]
+kernel_scheme = "q6_k_int8_mma"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_dp4a"
+weight_encoding = "q6_k"
+fusion_role = "q6_k_swiglu"
+m_range = [1, 16]
+tile_m = 8
+tile_n = 4
+tile_k = 512
+num_warps = 4
+num_stages = 1
+rationale = "SM120 fused Q6_K Gate+Up SwiGLU DP4A for small-M decode/verify (shares Q8_1 activations, BI=0.0, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_int8_mma"
+weight_encoding = "q6_k"
+fusion_role = "q6_k_swiglu"
+m_range = [17, 1048576]
+tile_m = 64
+tile_n = 64
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 fused Q6_K Gate+Up SwiGLU INT8-TC GEMM for prefill (64x64x128 dual accumulators, 0 spill)"
+
+[[implementations]]
+family = "q6_k_split"
+variant = "sm120_q6_k_dp4a"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "q6_k"
+fusion_role = "q6_k_split"
+fusion_kinds = ["q6_k_split"]
+kernel_scheme = "q6_k_dp4a_m8"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "q6_k_split"
+variant = "sm120_q6_k_int8_mma"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+weight_encoding = "q6_k"
+fusion_role = "q6_k_split"
+fusion_kinds = ["q6_k_split"]
+kernel_scheme = "q6_k_int8_mma"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_dp4a"
+weight_encoding = "q6_k"
+fusion_role = "q6_k_split"
+m_range = [1, 16]
+tile_m = 8
+tile_n = 8
+tile_k = 512
+num_warps = 4
+num_stages = 1
+rationale = "SM120 fused Q6_K multi-output column split DP4A for small-M decode/verify (zero slice copies, BI=0.0, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_int8_mma"
+dtype = "bfloat16"
+weight_encoding = "q6_k"
+fusion_role = "q6_k_split"
+m_range = [17, 1048576]
+tile_m = 128
+tile_n = 128
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 fused Q6_K multi-output column split INT8-TC GEMM for BF16 prefill inputs (128x128x64 W=4 S=3, 155 TFLOPs, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_int8_mma"
+weight_encoding = "q6_k"
+fusion_role = "q6_k_split"
+m_range = [17, 1048576]
+tile_m = 64
+tile_n = 128
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 fused Q6_K multi-output column split INT8-TC GEMM for FP32 prefill inputs (64x128x64 W=4 S=3, 134 TFLOPs, 0 spill)"
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "sm120_gqa_decode"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+parameters = { num_splits = 16 }
+kernel_scheme = "gqa_decode_int8"
+contract = { supported_head_dims = [64, 128, 256], supported_dtypes = ["bfloat16", "float16", "float32"] }
 facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
 
 [[implementations]]
@@ -483,17 +721,82 @@ rationale = "SM120 exact FP32 dot over dp4a_3_3_2 bit-plane LM head (8 rows/CTA,
 
 [[schedule_rules]]
 op_kind = "matmul"
+variant = "sm120_q8_dp4a_m8"
+weight_encoding = "q8_0"
+m_range = [1, 16]
+n_range = [1, 512]
+k_range = [2048, 1048576]
+tile_m = 8
+tile_n = 4
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 batch-invariant single-launch q8_0 DP4A for narrow long-K projections (hc_down; 4 rows/CTA, 4 warps, 4.2x faster, BI=0.0, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q8_int8_mma"
+weight_encoding = "q8_0"
+m_range = [17, 1048576]
+n_range = [1, 512]
+k_range = [2048, 1048576]
+tile_m = 64
+tile_n = 64
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "SM120 4x2048 INT8-TC GEMM for narrow long-K q8_0 prefill projections (hc_down; 2x BF16 MMA throughput, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "residual_stream_mix"
+variant = "sm120_hc8_up_tc_m8"
+weight_encoding = "q8_0"
+m_range = [1, 16]
+tile_m = 8
+tile_n = 32
+tile_k = 256
+num_warps = 8
+num_stages = 1
+rationale = "SM120 batch-invariant INT8-TC 4-stream HC8 up-collapse for decode/verify (M<=16, TILE_N=32 w=8, 2.26ms/81L, BI=0.0, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "residual_stream_mix"
+variant = "sm120_hc8_up_prefill"
+weight_encoding = "q8_0"
+m_range = [17, 1048576]
+tile_m = 64
+tile_n = 32
+tile_k = 64
+num_warps = 4
+num_stages = 2
+rationale = "SM120 BF16-TC 4-stream HC8 up-collapse for prefill (M>=17, 64x32x64 S=2, 1.82x faster at 14.7ms/81L, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
 variant = "sm120_q8_mma"
 weight_encoding = "q8_0"
 m_range = [1, 16]
 n_range = [1, 512]
-k_range = [1024, 1048576]
+k_range = [1024, 2047]
 tile_m = 1
 tile_n = 1
 tile_k = 1024
 num_warps = 4
 num_stages = 1
-rationale = "SM120 group-32 INT8 (q8_0) small-N long-K GEMV schedule (1x1x1024, 42 regs, 0 spill, 9.5 us on hc_down)"
+rationale = "SM120 group-32 INT8 (q8_0) small-N medium-K GEMV schedule (1024<=K<2048)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q8_mma"
+weight_encoding = "q8_0"
+m_range = [2, 8]
+k_range = [256, 1048576]
+tile_m = 8
+tile_n = 32
+tile_k = 256
+num_warps = 4
+num_stages = 2
+rationale = "SM120 3D-batched group-32 INT8 (q8_0) TC GEMM for M=2..8 blocks (post-dot scale FMA, evict_first, 3.5-4.7x faster, 0 spill)"
 
 [[schedule_rules]]
 op_kind = "matmul"
@@ -518,6 +821,30 @@ tile_k = 64
 num_warps = 4
 num_stages = 2
 rationale = "SM120 group-32 INT8 (q8_0) BF16-MMA batched projection schedule (M>=17)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_parallel"
+fusion_role = "paged_sparse_index"
+m_range = [1, 16]
+tile_m = 1
+tile_n = 8
+tile_k = 128
+num_warps = 4
+num_stages = 1
+rationale = "SM120 two-phase parallel paged sparse indexer for decode/verify (M<=16, TILE_P=8 0 spill, 36-CTA score + L2 top-K)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_gqa_decode"
+m_range = [1, 16]
+k_range = [1, 256]
+tile_m = 1
+tile_n = 32
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 batch-invariant Split-K GQA INT8/BF16 FlashDecode (M<=16, S=16, BK=32, 4 warps, 0 spill, BI=0.0)"
 
 [[schedule_rules]]
 op_kind = "attention"
@@ -561,11 +888,11 @@ variant = "sm120_flash"
 m_range = [16, 1048576]
 k_range = [129, 256]
 tile_m = 32
-tile_n = 32
+tile_n = 64
 tile_k = 256
-num_warps = 8
+num_warps = 4
 num_stages = 1
-rationale = "SM120 BF16 FlashAttention-2 32x32 schedule for wide head_dim=256 prefill (8 warps, 0 spill, 32KB SMEM)"
+rationale = "SM120 BF16 FlashAttention-2 GQA-grouped 32x64 schedule for wide head_dim=256 prefill (4 warps, 0 spill, 7.5-8.1x faster)"
 
 [[schedule_rules]]
 op_kind = "matmul"
@@ -598,15 +925,29 @@ rationale = "SM120 batch-invariant Q6_K DP4A projection over 1..16 tokens (N<102
 [[schedule_rules]]
 op_kind = "matmul"
 variant = "sm120_q6_k_int8_mma"
+dtype = "bfloat16"
+weight_encoding = "q6_k"
+m_range = [17, 1048576]
+k_range = [256, 1048576]
+tile_m = 128
+tile_n = 128
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 Q6_K unpack + per-row INT8 Tensor Core GEMM for BF16 prefill inputs (128x128x64 W=4 S=3, 168 TFLOPs, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_int8_mma"
 weight_encoding = "q6_k"
 m_range = [17, 1048576]
 k_range = [256, 1048576]
 tile_m = 64
 tile_n = 128
 tile_k = 256
-num_warps = 8
+num_warps = 4
 num_stages = 1
-rationale = "SM120 Q6_K unpack + per-row INT8 Tensor Core GEMM for prefill (64x128x64, 8 warps, 3.3x faster, 0 spill)"
+rationale = "SM120 Q6_K unpack + per-row INT8 Tensor Core GEMM for FP32 prefill inputs (64x128x64 W=4 S=3, 146 TFLOPs, 0 spill)"
 
 [[schedule_rules]]
 op_kind = "matmul"
@@ -894,6 +1235,63 @@ contract = { input_kind = "contiguous", epilogue = "none", vectorization_kind = 
 facts = { sm120_projection = true, required_codegen_backend = "triton" }
 
 [[implementations]]
+family = "dense_matmul"
+variant = "sm120_router_warp_fma"
+standalone_tasks = true
+kernel_scheme = "router_warp_fma"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "dense_matmul"
+variant = "sm120_mma"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "dense_mma"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+id = "tir.rotary_embedding.sm120_prefill"
+family = "rotary_embedding"
+variant = "sm120_prefill"
+priority = 200
+parameters = { elements_per_program = 128 }
+contract = { multi_token_task = true, prefill_op = "nn.rotary_embedding" }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, independent_prefill = true }
+
+[[implementations]]
+id = "tir.update_paged_attention_kv_cache.sm120_prefill"
+family = "update_paged_attention_kv_cache"
+variant = "sm120_prefill"
+priority = 200
+parameters = { elements_per_program = 256 }
+contract = { multi_token_task = true, prefill_op = "nn.update_paged_attention_kv_cache" }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, independent_prefill = true, isolated_launch = true }
+
+[[implementations]]
+family = "gdn_convolution"
+variant = "sm120_prefill"
+priority = 200
+parameters = { tile_channels = 64 }
+contract = { multi_token_task = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "gated_delta_net"
+variant = "sm120_chunked_wy"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+kernel_scheme = "sm120_chunked_wy"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "gated_delta_net"
+variant = "sm120_verify_scan"
+standalone_tasks = true
+kernel_scheme = "sm120_verify_scan"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
 family = "greedy_sample"
 variant = "sm120_two_pass"
 priority = 200
@@ -926,17 +1324,109 @@ maxnreg = 64
 rationale = "SM120 L2-prefetched GDN convolution uses 128-channel tiles, 4 warps, 64 regs"
 
 [[schedule_rules]]
+op_kind = "recurrent"
+variant = "sm120_chunked_wy"
+m_range = [17, 1048576]
+tile_m = 32
+tile_n = 32
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "SM120 3-phase FP16-TC chunked-WY GDN prefill keeping 128x32 state resident in registers (2.6x faster, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "recurrent"
+variant = "sm120_verify_scan"
+m_range = [1, 16]
+tile_m = 1
+tile_n = 128
+tile_k = 128
+num_warps = 8
+num_stages = 1
+rationale = "SM120 single-pass 8-warp register-resident GDN transactional verify scan (BI=0.0, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_router_warp_fma"
+dtype = "float32"
+m_range = [1, 16]
+n_range = [1, 8192]
+k_range = [256, 16384]
+tile_m = 8
+tile_n = 4
+tile_k = 128
+num_warps = 4
+num_stages = 1
+rationale = "SM120 batch-invariant FP32 warp-FMA for small-M projections (router, ba, shared_gate, index_qk, ple; BI=0.0, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_router_warp_fma"
+dtype = "bfloat16"
+m_range = [1, 16]
+n_range = [1, 8192]
+k_range = [256, 16384]
+tile_m = 8
+tile_n = 4
+tile_k = 128
+num_warps = 4
+num_stages = 1
+rationale = "SM120 multi-CTA warp-FMA for small-M BF16->FP32 projections (DFlash2 conv_proj; 15x faster than 1-CTA fallback, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_mma"
+dtype = "float32"
+m_range = [17, 1048576]
+n_range = [1, 15]
+k_range = [64, 16384]
+tile_m = 32
+tile_n = 1
+tile_k = 128
+num_warps = 4
+num_stages = 1
+rationale = "SM120 vectorized FP32-FMA for narrow-N (N<16, e.g. shared_gate) prefill projections"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_mma"
+dtype = "float32"
+m_range = [17, 1048576]
+n_range = [16, 128]
+k_range = [64, 16384]
+tile_m = 32
+tile_n = 32
+tile_k = 64
+num_warps = 4
+num_stages = 3
+rationale = "SM120 BF16 Tensor Core MMA for medium-N (16..128, e.g. GDN a/b) prefill FP32 projections"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_mma"
+dtype = "float32"
+m_range = [17, 1048576]
+n_range = [129, 1048576]
+k_range = [64, 16384]
+tile_m = 64
+tile_n = 64
+tile_k = 64
+num_warps = 4
+num_stages = 3
+rationale = "SM120 BF16 Tensor Core MMA for wide-N (router, index_qk, PLE) prefill FP32 projections (6-10x faster than IEEE tiled_gemm)"
+
+[[schedule_rules]]
 op_kind = "grouped_matmul"
 variant = "sm120_compact_m8"
 weight_encoding = "nvfp4"
 activation_encoding = "nvfp4"
 m_range = [1, 16]
 tile_m = 16
-tile_n = 64
+tile_n = 32
 tile_k = 256
 num_warps = 4
-num_stages = 2
-rationale = "SM120 compact batch-invariant W4A4 FP4 routed MoE MLP (M<=16, 16x64x256, 0 spill)"
+num_stages = 3
+rationale = "SM120 compact batch-invariant W4A4 FP4 routed MoE MLP (BN=32 S=3 gate_up 2.4x faster at T=1, 0 spill)"
 
 [[schedule_rules]]
 op_kind = "grouped_matmul"
@@ -949,7 +1439,7 @@ tile_n = 64
 tile_k = 256
 num_warps = 4
 num_stages = 2
-rationale = "SM120 counting-sort W4A4 FP4 routed MoE MLP for prefill (64x64x256, 9.3x faster, 0 spill)"
+rationale = "SM120 flat-worklist W4A4 FP4 routed MoE MLP for prefill (64x64x256 halves weight reloads vs BM=32, 0 spill)"
 
 [[schedule_rules]]
 op_kind = "grouped_matmul"

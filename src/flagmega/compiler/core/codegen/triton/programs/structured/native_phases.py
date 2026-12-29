@@ -91,8 +91,10 @@ class StructuredNativePhases:
                     {**launch, "grid": list(grid), "compile_options": compile_options}, environment, path=path)
 
     def _launch_native_phases(self, phases, call, environment, program, template, launch, name, path):
-        for phase, grid, num_warps, cap in phases:
-            phase_call = {**call, "native_phase": phase}
+        for entry in phases:
+            phase, grid, num_warps, cap = entry[:4]
+            extra = entry[4] if len(entry) > 4 and entry[4] else {}
+            phase_call = {**call, "native_phase": phase, **extra}
             if call["family"] in {"gdn_fused_q8", "gqa_decode_attn"}:
                 key = (program["symbol"], phase)
                 if key not in self.native_entries:

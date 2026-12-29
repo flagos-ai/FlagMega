@@ -174,22 +174,66 @@ def _q6_dot_m8(
 
 
 @tr.jit
+def _store_split_1d(
+    out0, st0, out1, st1, out2, st2, out3, st3,
+    col0, row, tok, val, mask,
+    NUM_SPLITS: tl.constexpr, S1: tl.constexpr, S2: tl.constexpr, S3: tl.constexpr,
+):
+    t64 = tok.to(tl.int64)
+    if NUM_SPLITS == 1:
+        tl.store(out0 + t64 * st0 + row, val, mask)
+    elif NUM_SPLITS == 2:
+        if col0 < S1:
+            tl.store(out0 + t64 * st0 + row, val, mask)
+        else:
+            tl.store(out1 + t64 * st1 + (row - S1), val, mask)
+    elif NUM_SPLITS == 3:
+        if col0 < S1:
+            tl.store(out0 + t64 * st0 + row, val, mask)
+        elif col0 < S2:
+            tl.store(out1 + t64 * st1 + (row - S1), val, mask)
+        else:
+            tl.store(out2 + t64 * st2 + (row - S2), val, mask)
+    else:
+        if col0 < S1:
+            tl.store(out0 + t64 * st0 + row, val, mask)
+        elif col0 < S2:
+            tl.store(out1 + t64 * st1 + (row - S1), val, mask)
+        elif col0 < S3:
+            tl.store(out2 + t64 * st2 + (row - S2), val, mask)
+        else:
+            tl.store(out3 + t64 * st3 + (row - S3), val, mask)
+
+
+@tr.jit
 def _q6_project_quad(
-    codes, scales, weight, out, out_stride, row, lane, active, base, tokens, quad,
+    codes, scales, weight, out, out_stride, col0, row, lane, active, base, tokens, quad,
     K: tl.constexpr, N: tl.constexpr, TILE_N: tl.constexpr, LAYOUT: tl.constexpr,
     UNROLL: tl.constexpr, EVICTION: tl.constexpr, OUT_DTYPE: tl.constexpr, PDL: tl.constexpr,
+    PAIRED_SWIGLU: tl.constexpr = False, GATE_FIRST: tl.constexpr = True,
+    NUM_SPLITS: tl.constexpr = 1, S1: tl.constexpr = 0, S2: tl.constexpr = 0, S3: tl.constexpr = 0,
+    out1=None, st1=0, out2=None, st2=0, out3=None, st3=0,
 ):
     vals = _q6_dot_m8(
         codes, scales, weight, row, lane, active, K, TILE_N, LAYOUT, quad, UNROLL, EVICTION, PDL and K == 512,
     )
+    if PAIRED_SWIGLU:
+        up_vals = _q6_dot_m8(
+            codes, scales, weight, row + N, lane, active, K, TILE_N, LAYOUT, quad, UNROLL, EVICTION, False,
+        )
     if PDL:
         pdl.launch_dependents()
     for t in tl.static_range(len(vals)):
         token = t if quad is None else quad * 4 + t
-        tl.store(
-            out + (base + token).to(tl.int64) * out_stride + row,
-            vals[t].to(OUT_DTYPE),
-            active & (base + token < tokens),
+        value = vals[t]
+        if PAIRED_SWIGLU:
+            gate_v = vals[t] if GATE_FIRST else up_vals[t]
+            up_v = up_vals[t] if GATE_FIRST else vals[t]
+            value = (gate_v * tl.sigmoid(gate_v)) * up_v
+        _store_split_1d(
+            out, out_stride, out1, st1, out2, st2, out3, st3,
+            col0, row, base + token, value.to(OUT_DTYPE), active & (base + token < tokens),
+            NUM_SPLITS, S1, S2, S3,
         )
 
 
@@ -199,20 +243,16 @@ def q6_k_dp4a_m8(
     K: tl.constexpr, N: tl.constexpr, TILE_N: tl.constexpr,
     WARPS: tl.constexpr = 4, GROUPS: tl.constexpr = 1,
     OUT_DTYPE: tl.constexpr = tl.float32, PDL: tl.constexpr = False,
+    PAIRED_SWIGLU: tl.constexpr = False, GATE_FIRST: tl.constexpr = True,
+    NUM_SPLITS: tl.constexpr = 1, S1: tl.constexpr = 0, S2: tl.constexpr = 0, S3: tl.constexpr = 0,
+    out1=None, st1=0, out2=None, st2=0, out3=None, st3=0,
 ):
     """Share each aligned Q6_K tile across up to eight activation rows (batch-invariant)."""
     tl.static_assert(K % 512 == 0)
     layout: tl.constexpr = gpu.BlockEncoding([1, 1], [1, 32], [WARPS, 1], [1, 0])
-    task = tl.program_id(0)
-    tiles_n: tl.constexpr = tr.cdiv(N, TILE_N)
-    group = task // tiles_n if GROUPS > 1 else 0
-    base = group * 8
-    if GROUPS > 1 and base >= tokens:
-        return
-    tile = task % tiles_n if GROUPS > 1 else task
-    codes += base * (K // 4)
-    scales += base * (K // 32)
-    row = tile * TILE_N + gpu.set_layout(tl.arange(0, TILE_N), gpu.SlicedEncoding(1, layout))
+    tile = tl.program_id(0)
+    col0 = tile * TILE_N
+    row = col0 + gpu.set_layout(tl.arange(0, TILE_N), gpu.SlicedEncoding(1, layout))
     lane = gpu.set_layout(tl.arange(0, 32), gpu.SlicedEncoding(0, layout))
     weight = packed.to(tl.pointer_type(tl.uint32))
     active = row < N
@@ -221,13 +261,20 @@ def q6_k_dp4a_m8(
         pdl.prefetch_immutable(first_weight, active)
         pdl.prefetch_immutable(first_weight + 32, active)
         pdl.wait()
-    if tokens <= base + 4:
-        _q6_project_quad(
-            codes, scales, weight, out, out_stride, row, lane, active, base, tokens, 0,
-            K, N, TILE_N, layout, 2, "evict_first", OUT_DTYPE, PDL,
-        )
-    else:
-        _q6_project_quad(
-            codes, scales, weight, out, out_stride, row, lane, active, base, tokens, None,
-            K, N, TILE_N, layout, 2, "evict_first", OUT_DTYPE, PDL,
-        )
+    num_groups = tl.cdiv(tokens, 8) if GROUPS > 1 else 1
+    for group in tl.range(0, num_groups):
+        base = group * 8
+        g_codes = codes + base * (K // 4)
+        g_scales = scales + base * (K // 32)
+        if tokens <= base + 4:
+            _q6_project_quad(
+                g_codes, g_scales, weight, out, out_stride, col0, row, lane, active, base, tokens, 0,
+                K, N, TILE_N, layout, 2, "evict_first", OUT_DTYPE, PDL and (group == num_groups - 1),
+                PAIRED_SWIGLU, GATE_FIRST, NUM_SPLITS, S1, S2, S3, out1, st1, out2, st2, out3, st3,
+            )
+        else:
+            _q6_project_quad(
+                g_codes, g_scales, weight, out, out_stride, col0, row, lane, active, base, tokens, None,
+                K, N, TILE_N, layout, 2, "evict_first", OUT_DTYPE, PDL and (group == num_groups - 1),
+                PAIRED_SWIGLU, GATE_FIRST, NUM_SPLITS, S1, S2, S3, out1, st1, out2, st2, out3, st3,
+            )

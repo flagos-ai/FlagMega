@@ -261,11 +261,11 @@ def compact_screen4_m8(screened_upper, threshold, candidates, count, N: tl.const
 
 @tr.jit
 def _head_load6(hi2, b5, b4, mid2, off, valid):
-    high = tl.load(hi2.to(tl.pointer_type(tl.uint64)) + off, valid, 0)
+    high = tl.load(hi2.to(tl.pointer_type(tl.uint64)) + off, valid, 0, eviction_policy="evict_first")
     lo, hi = high.to(tl.uint32), (high >> 32).to(tl.uint32)
-    b5word = tl.load(b5 + off, valid, 0)
-    b4word = tl.load(b4 + off, valid, 0)
-    mid = tl.load(mid2.to(tl.pointer_type(tl.uint64)) + off, valid, 0)
+    b5word = tl.load(b5 + off, valid, 0, eviction_policy="evict_first")
+    b4word = tl.load(b4 + off, valid, 0, eviction_policy="evict_first")
+    mid = tl.load(mid2.to(tl.pointer_type(tl.uint64)) + off, valid, 0, eviction_policy="evict_first")
     mlo, mhi = mid.to(tl.uint32), (mid >> 32).to(tl.uint32)
     words = ()
     for g in tl.static_range(8):
@@ -319,7 +319,7 @@ def _exact_head_dot(
         off = row[:, None] * (K // 32) + block[None, :]
         scale = tl.load(weight_scales + off, valid[:, None], 0.0).to(tl.float32)
         words = _head_load6(hi2, b5, b4, mid2, off, valid[:, None])
-        low = tl.load(lo2.to(tl.pointer_type(tl.uint64)) + off, valid[:, None], 0)
+        low = tl.load(lo2.to(tl.pointer_type(tl.uint64)) + off, valid[:, None], 0, eviction_policy="evict_first")
         low0, low1 = low.to(tl.uint32), (low >> 32).to(tl.uint32)
         dot = gpu.set_layout(tl.zeros((row.shape[0], 32), tl.float32), LAYOUT)
         for g in tl.static_range(8):
@@ -477,6 +477,7 @@ def dp4a3_head_matmul_tile(
         row = pn * 8 + row_off
         valid = row < N
         score = _exact_head_dot(
-            x_ptr + tok.to(tl.int64) * x_stride, hi2, b5, b4, mid2, lo2, scales_ptr, row, valid, K, layout, False,
+            x_ptr + tok.to(tl.int64) * x_stride, hi2, b5, b4, mid2, lo2, scales_ptr, row, valid, K, layout,
+            x_ptr.dtype.element_ty == tl.float32,
         )
         tl.store(out_ptr + tok.to(tl.int64) * out_stride + row, score.to(OUT_DTYPE), valid)

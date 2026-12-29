@@ -61,9 +61,22 @@ def gated_delta_net_call(raw):
         if transactional
         else {"transactional_verify": False}
     )
+    extra: dict[str, object] = {}
+    if raw.get("variant") == "sm120_chunked_wy":
+        extra = {
+            "wy": _pointer(_buffer(raw, "workspaces", "wy")),
+            "wy_qk": _pointer(_buffer(raw, "workspaces", "wy_qk")),
+            "wy_core": _pointer(_buffer(raw, "workspaces", "wy_core")),
+            "native_phases": (
+                ("prepare", (216, 1, 1), 4, None),
+                ("update", (heads * 4, 1, 1), 4, None),
+                ("norm", (216, 1, 1), 4, None),
+            ),
+        }
     return {
         **state_fields,
         **trace_fields,
+        **extra,
         **{name: _pointer(_buffer(raw, "inputs", name))
            for name in ("qkv", "z", "b_weight", "a_weight", "a_log", "dt_bias", "norm_weight")},
         "output": _pointer(result), "ragged": ragged, "kda": kda, "deferred": deferred,

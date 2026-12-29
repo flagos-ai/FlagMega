@@ -132,21 +132,24 @@ def candidate_selector_walk_torch(
     confidences: list[float] = []
     hidden_f = selector_hidden.to(device=device, dtype=torch.float32)
     logits_f = candidate_logits.to(device=device, dtype=torch.float32)
+    valid_all = candidate_ids >= 0
+    has_invalid = not bool(valid_all.all().item())
+    safe_all = (torch.where(valid_all, candidate_ids, 0) if has_invalid else candidate_ids).to(
+        device=succ_codebook.device, dtype=torch.int64,
+    )
+    # Single batched gather across all steps x K candidates.
+    succ_all = succ_codebook.index_select(0, safe_all.reshape(-1)).reshape(
+        steps, int(candidate_ids.shape[1]), int(succ_codebook.shape[1]),
+    ).to(device=device, dtype=torch.float32)
+    ids_list = candidate_ids.tolist()
 
     for step in range(steps):
-        ids_row = candidate_ids[step]
-        valid = ids_row >= 0
-        safe_ids = torch.where(valid, ids_row, torch.zeros_like(ids_row)).to(torch.int64)
         pred_vec = pred_codebook[prev].to(device=device, dtype=torch.float32)
-        succ_mat = succ_codebook.index_select(0, safe_ids.to(succ_codebook.device)).to(
-            device=device, dtype=torch.float32,
-        )
-        ph = pred_vec * hidden_f[step]
-        bonus = torch.matmul(succ_mat, ph)
-        scores = torch.where(valid, logits_f[step] + bonus, torch.full_like(logits_f[step], float("-inf")))
-        # Left tie-breaking argmax: torch.argmax returns the first occurrence of the maximum.
+        scores = logits_f[step] + torch.mv(succ_all[step], pred_vec * hidden_f[step])
+        if has_invalid:
+            scores = scores.masked_fill(~valid_all[step], float("-inf"))
         pick = int(torch.argmax(scores).item())
-        prev = int(ids_row[pick].item())
+        prev = int(ids_list[step][pick])
         chosen.append(prev)
         max_score = scores[pick]
         denom = torch.exp(scores - max_score).sum()

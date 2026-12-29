@@ -151,7 +151,7 @@ def test_declarative_fusion_rules_and_sram_budget(tmp_path, monkeypatch):
 
     module = _graph("norm_quant")
     hardware = load_hardware_model("nvidia-sm120")
-    assert hardware.fusion.max_region_ops == 6
+    assert hardware.fusion.max_region_ops == 20
     assert any(rule.pattern == "norm_quant" and rule.action == "prefer" for rule in hardware.fusion.rules)
 
     # External tuning override can forbid a pattern without touching compiler code.

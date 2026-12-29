@@ -834,6 +834,13 @@ evicts = [false, true]
 # --- Declarative shared template aliases & synthesized recipes ---
 
 [[shared_templates]]
+family = "paged_sparse_index_select"
+variant = "sm120_parallel"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/attention/ragged_paged_attention/platforms/nvidia/sm120/flash.py.jinja"
+
+[[shared_templates]]
 family = "conv2d"
 variant = "portable"
 template = "kernels/elementwise/reduce_sum/portable.py.jinja"
@@ -961,6 +968,34 @@ architecture = "sm120"
 template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
 
 [[shared_templates]]
+family = "q6_k_swiglu"
+variant = "sm120_q6_k_dp4a"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "q6_k_swiglu"
+variant = "sm120_q6_k_int8_mma"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "q6_k_split"
+variant = "sm120_q6_k_dp4a"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "q6_k_split"
+variant = "sm120_q6_k_int8_mma"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
 family = "routed_nvfp4_mlp"
 variant = "sm120_compact_m8"
 platform = "nvidia"
@@ -983,6 +1018,83 @@ template = "kernels/recurrent/depthwise_state_convolution/portable.py.jinja"
 family = "gated_delta_net"
 variant = "chunked_wy"
 template = "kernels/recurrent/gated_delta_net/portable.py.jinja"
+
+[[shared_templates]]
+family = "gated_delta_net"
+variant = "sm120_chunked_wy"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/recurrent/gdn_convolution/platforms/nvidia/sm120/prefill.py.jinja"
+
+[[shared_templates]]
+family = "gated_delta_net"
+variant = "sm120_verify_scan"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/recurrent/gdn_convolution/platforms/nvidia/sm120/prefill.py.jinja"
+
+[[shared_templates]]
+family = "gdn_convolution"
+variant = "sm120_prefill"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/recurrent/gdn_convolution/platforms/nvidia/sm120/prefill.py.jinja"
+
+[[shared_templates]]
+family = "dense_matmul"
+variant = "sm120_router_warp_fma"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/dense_matmul/platforms/nvidia/sm120/contiguous.py.jinja"
+
+[[shared_templates]]
+family = "dense_matmul"
+variant = "sm120_mma"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/dense_matmul/platforms/nvidia/sm120/contiguous.py.jinja"
+
+[[shared_templates]]
+family = "hc_up_collapse"
+variant = "sm120_hc8_up_tc_m8"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/dense_matmul/platforms/nvidia/sm120/contiguous.py.jinja"
+
+[[shared_templates]]
+family = "hc_up_collapse"
+variant = "sm120_hc8_up_prefill"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/dense_matmul/platforms/nvidia/sm120/contiguous.py.jinja"
+
+[[shared_templates]]
+family = "hc_norm_down"
+variant = "sm120_hc8_norm_dp4a_m8"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/dense_matmul/platforms/nvidia/sm120/contiguous.py.jinja"
+
+[[shared_templates]]
+family = "hc_norm_down"
+variant = "sm120_hc8_norm_int8_mma"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/dense_matmul/platforms/nvidia/sm120/contiguous.py.jinja"
+
+[[shared_templates]]
+family = "quantized_matmul"
+variant = "sm120_q8_dp4a_m8"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "quantized_matmul"
+variant = "sm120_q8_int8_mma"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
 
 [[shared_templates]]
 family = "dynamic_conv"
@@ -1069,6 +1181,13 @@ variant = "sm120_prefill"
 platform = "nvidia"
 architecture = "sm120"
 template = "kernels/attention/rotary_embedding/decode.py.jinja"
+
+[[shared_templates]]
+family = "ragged_paged_attention"
+variant = "sm120_gqa_decode"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/attention/ragged_paged_attention/platforms/nvidia/sm120/flash.py.jinja"
 
 [[shared_templates]]
 family = "update_paged_attention_kv_cache"

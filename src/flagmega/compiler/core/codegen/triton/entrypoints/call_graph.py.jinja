@@ -203,8 +203,7 @@ def {{ symbol }}(
 {% for argument in scoped_entry_arguments | default(()) %}
     {{ argument.name }} = _flagmega_block_scope_base({{ argument.name }}.to(tl.pointer_type(tl.uint8)), {{ argument.stride }}).to(tl.pointer_type({{ argument.dtype }}))
 {% endfor %}
-{% set wrap_pdl = launch_pdl | default(false) and not (handles_pdl | default(false))
-    and not (render_calls | selectattr("native_phase", "defined") | list) %}
+{% set wrap_pdl = launch_pdl | default(false) and not (handles_pdl | default(false)) %}
 {% if wrap_pdl %}
 {{ launch_helpers.wait() }}
 {% endif %}

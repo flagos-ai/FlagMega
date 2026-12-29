@@ -177,9 +177,9 @@ def test_sm120_candidate_selection_for_tiled_gemm_q6k_and_q8_mma():
         norm_consumer_matches={}, reusable_node_ids=frozenset(), cooperative_grid=False,
         implementation_model=target.triton_implementation_model,
     )
-    assert DenseMatmulCandidateProvider().propose(mm, ctx).default_candidate == "tir.dense_matmul.tiled_gemm"
+    assert DenseMatmulCandidateProvider().propose(mm, ctx).default_candidate == "tir.dense_matmul.sm120_mma"
     assert propose_quantized_matmul(mm_hc, ctx).default_candidate == "tir.quantized_matmul.sm120_q8_mma"
-    assert propose_quantized_matmul(mm_q6, ctx).default_candidate == "tir.quantized_matmul.q6_k_mma"
+    assert propose_quantized_matmul(mm_q6, ctx).default_candidate == "tir.quantized_matmul.sm120_q6_k_int8_mma"
 
 
 def _pack_q6_k(rows: int, k: int, seed: int = 123) -> tuple[np.ndarray, np.ndarray]:
@@ -1396,7 +1396,7 @@ def test_v12_schedule_rules_select_batch_invariant_gemv_mma_and_grouped_nvfp4():
     r_q6 = lookup_schedule_rule(hw, ScheduleProblem("matmul", m=16, n=2048, k=4096, dtype=DType.BFLOAT16, weight_encoding="q6_k"), variant="q6_k_mma")
     assert r_q6 is not None and (r_q6.candidate.tile_m, r_q6.candidate.tile_n, r_q6.candidate.tile_k) == (16, 32, 256)
     r_q8 = lookup_schedule_rule(hw, ScheduleProblem("matmul", m=16, n=260, k=8192, dtype=DType.FLOAT32, weight_encoding="q8_0"), variant="sm120_q8_mma")
-    assert r_q8 is not None and (r_q8.candidate.tile_m, r_q8.candidate.tile_n, r_q8.candidate.tile_k) == (1, 1, 1024)
+    assert r_q8 is not None and (r_q8.candidate.tile_m, r_q8.candidate.tile_n, r_q8.candidate.tile_k) == (16, 64, 64)
     # Grouped NVFP4 small-M TILE_K=512 (and K<512 fallback 256) + prefill straggler-free N-tile partitioning
     r_g_sm = lookup_schedule_rule(hw, ScheduleProblem("grouped_matmul", m=16, n=512, k=2048, dtype=DType.BFLOAT16, weight_encoding="nvfp4"), variant="nvfp4_gemv")
     assert r_g_sm is not None and (r_g_sm.candidate.tile_m, r_g_sm.candidate.tile_n, r_g_sm.candidate.tile_k) == (1, 8, 512)
@@ -1622,6 +1622,6 @@ def test_transactional_verify_sparse_attention_uses_per_token_index_selection():
 
     prop_att_v = AttentionPrimitiveSemanticTIRCandidateProvider().propose(att_v, ctx_v)
     prop_att_p = AttentionPrimitiveSemanticTIRCandidateProvider().propose(att_p, ctx_p)
-    assert prop_att_v is not None and prop_att_v.default_candidate == "tir.ragged_paged_attention.portable"
+    assert prop_att_v is not None and prop_att_v.default_candidate == "tir.ragged_paged_attention.sm120_gqa_decode"
     assert prop_att_p is not None and prop_att_p.default_candidate == "tir.ragged_paged_attention.sm120_flash"
     assert callable(paged_sparse_index_select_call)

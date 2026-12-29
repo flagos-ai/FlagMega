@@ -318,7 +318,7 @@ class _mem:
         bank_offsets: PatternInput = ...,
         indices: PatternInput = ...,
         layer_desc: PatternInput = ...,
-        *,
+        *dynamic_layer: PatternInput,
         layer_id: Any = ...,
         bank_id: Any = ...,
         num_experts: Any = ...,

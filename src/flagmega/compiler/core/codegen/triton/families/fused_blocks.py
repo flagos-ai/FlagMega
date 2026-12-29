@@ -73,18 +73,27 @@ def norm_rope_call(raw) -> dict[str, object]:
     table = _arg(raw, 2)
     result = _out(raw, 0)
     _, heads, head_dim = _static_shape(value["abi"], "local_capacity_shape")
-    half = head_dim // 2
+    _, _, half = _static_shape(table["abi"], "local_capacity_shape")
+    rotary_dim = half * 2
+    tail_dim = head_dim - rotary_dim
     attrs = raw.get("semantic_attrs", {})
     out_dtype = _triton_dtype(result["abi"]["scalar_dtype"])
+    norm_dtype = _triton_dtype(attrs["norm_dtype"]) if "norm_dtype" in attrs else out_dtype
+    rope_in_dtype = _triton_dtype(attrs["rope_in_dtype"]) if "rope_in_dtype" in attrs else norm_dtype
+    rope_out_dtype = _triton_dtype(attrs["rope_out_dtype"]) if "rope_out_dtype" in attrs else out_dtype
     table_dtype = _triton_dtype(table["abi"]["scalar_dtype"])
-    work_dtype = out_dtype if attrs.get("round_products", False) else table_dtype
+    work_dtype = rope_out_dtype if attrs.get("round_products", False) else table_dtype
     row_stride = value["abi"]["scalar_storage_strides"][0]
     head_stride = value["abi"]["scalar_storage_strides"][1]
     out_row_stride = result["abi"]["scalar_storage_strides"][0]
     interleaved = bool(attrs.get("interleaved", False))
     packed_bf16 = (
         interleaved
+        and tail_dim == 0
         and out_dtype == "tl.bfloat16"
+        and norm_dtype == "tl.bfloat16"
+        and rope_in_dtype == "tl.bfloat16"
+        and rope_out_dtype == "tl.bfloat16"
         and _triton_dtype(value["abi"]["scalar_dtype"]) == "tl.bfloat16"
         and row_stride % 2 == 0
         and head_stride % 2 == 0
@@ -98,8 +107,11 @@ def norm_rope_call(raw) -> dict[str, object]:
         "rows": emit_active_extent(value["abi"], 0),
         "heads": heads,
         "head_dim": head_dim,
+        "rotary_dim": rotary_dim,
         "half": half,
-        "tile_h": min(32, _next_power_of_two(heads)),
+        "tail_dim": tail_dim,
+        "tile_tail": _next_power_of_two(tail_dim) if tail_dim else 1,
+        "tile_h": min(8 if tail_dim else 32, _next_power_of_two(heads)),
         "tile_half": _next_power_of_two(half),
         "row_stride": row_stride,
         "head_stride": head_stride,
@@ -110,6 +122,9 @@ def norm_rope_call(raw) -> dict[str, object]:
         "interleaved": interleaved,
         "packed_bf16_interleaved": packed_bf16,
         "work_dtype": work_dtype,
+        "norm_dtype": norm_dtype,
+        "rope_in_dtype": rope_in_dtype,
+        "rope_out_dtype": rope_out_dtype,
         "out_dtype": out_dtype,
     }
 
@@ -124,6 +139,14 @@ def gated_residual_add_call(raw) -> dict[str, object]:
     tile_n = int(raw.get("parameters", {}).get("tile_n", min(1024, _next_power_of_two(width))))
     attrs = raw.get("semantic_attrs", {})
     outer_mode = bool(attrs.get("outer_mode", False))
+    gate_extra = {}
+    if outer_mode:
+        gate_extra["gate_stride"] = int(gate["abi"]["scalar_storage_strides"][0])
+        if "gate_col_offset" in attrs:
+            gate_extra["gate_col_offset"] = int(attrs["gate_col_offset"])
+        if "gate_out_scale" in attrs:
+            gate_extra["gate_in_scale"] = repr(float(attrs["gate_in_scale"]))
+            gate_extra["gate_out_scale"] = repr(float(attrs["gate_out_scale"]))
     return {
         "res": _pointer(res),
         "branch": _pointer(branch),
@@ -137,6 +160,7 @@ def gated_residual_add_call(raw) -> dict[str, object]:
         "streams": int(attrs.get("streams", 1)),
         "hidden": int(attrs.get("hidden", width)),
         "out_dtype": _triton_dtype(dst["abi"]["scalar_dtype"]),
+        **gate_extra,
     }
 
 
@@ -290,12 +314,32 @@ class FusedRegionCandidateProvider:
             return self._propose_row_region(node, context, "gated_residual_norm", tuple_out=True)
         if kind == "paired_glu":
             return self._propose_paired_glu(node, context)
+        if kind == "q6_k_swiglu":
+            from flagmega.compiler.core.codegen.triton.families.block_quant_matmul import propose_q6_k_swiglu
+
+            return propose_q6_k_swiglu(node, context, hint)
+        if kind == "q6_k_split":
+            from flagmega.compiler.core.codegen.triton.families.block_quant_matmul import propose_q6_k_split
+
+            return propose_q6_k_split(node, context, hint)
         if kind == "quantize_nvfp4":
             return self._propose_quantize_nvfp4(node, context, hint)
         if kind == "routed_nvfp4_mlp":
             from flagmega.compiler.core.codegen.triton.families.routed_nvfp4_mlp import propose_routed_nvfp4_mlp
 
             return propose_routed_nvfp4_mlp(node, context, hint)
+        if kind == "hc_up_collapse":
+            from flagmega.compiler.core.codegen.triton.families.bindings.elementwise.hc_up_collapse import (
+                propose_hc_up_collapse,
+            )
+
+            return propose_hc_up_collapse(node, context, hint)
+        if kind == "hc_norm_down":
+            from flagmega.compiler.core.codegen.triton.families.bindings.elementwise.hc_norm_down import (
+                propose_hc_norm_down,
+            )
+
+            return propose_hc_norm_down(node, context, hint)
         if kind in ("quantize_q8_1", "rms_norm_q8_1", "add_rms_norm_q8_1"):
             return self._propose_quantize_q8_1(node, context, kind, hint)
         return None

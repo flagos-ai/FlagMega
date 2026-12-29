@@ -152,18 +152,54 @@ def q6_k_unpack(
 
 
 @triton.jit
+def _store_split_2d(
+    out0, st0, out1, st1, out2, st2, out3, st3,
+    col0, m, n, val, mask,
+    NUM_SPLITS: tl.constexpr, S1: tl.constexpr, S2: tl.constexpr, S3: tl.constexpr,
+):
+    m64 = m[:, None].to(tl.int64)
+    if NUM_SPLITS == 1:
+        tl.store(out0 + m64 * st0 + n[None, :], val, mask)
+    elif NUM_SPLITS == 2:
+        if col0 < S1:
+            tl.store(out0 + m64 * st0 + n[None, :], val, mask)
+        else:
+            tl.store(out1 + m64 * st1 + (n - S1)[None, :], val, mask)
+    elif NUM_SPLITS == 3:
+        if col0 < S1:
+            tl.store(out0 + m64 * st0 + n[None, :], val, mask)
+        elif col0 < S2:
+            tl.store(out1 + m64 * st1 + (n - S1)[None, :], val, mask)
+        else:
+            tl.store(out2 + m64 * st2 + (n - S2)[None, :], val, mask)
+    else:
+        if col0 < S1:
+            tl.store(out0 + m64 * st0 + n[None, :], val, mask)
+        elif col0 < S2:
+            tl.store(out1 + m64 * st1 + (n - S1)[None, :], val, mask)
+        elif col0 < S3:
+            tl.store(out2 + m64 * st2 + (n - S2)[None, :], val, mask)
+        else:
+            tl.store(out3 + m64 * st3 + (n - S3)[None, :], val, mask)
+
+
+@triton.jit
 def q6_k_int8_mma(
     dense_value, dense_weight, output, tokens, out_stride,
     N: tl.constexpr, K: tl.constexpr,
     BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
     STAGES: tl.constexpr, GROUP_M: tl.constexpr, OUT_DTYPE: tl.constexpr,
+    PAIRED_SWIGLU: tl.constexpr = False, GATE_FIRST: tl.constexpr = True,
+    NUM_SPLITS: tl.constexpr = 1, S1: tl.constexpr = 0, S2: tl.constexpr = 0, S3: tl.constexpr = 0,
+    out1=None, st1=0, out2=None, st2=0, out3=None, st3=0,
 ):
     """Per-row INT8 Tensor Core GEMM (tokens >= 256) with spill-free BF16 fallback (< 256)."""
     tl.static_assert(BLOCK_K % 64 == 0 and K % BLOCK_K == 0)
     tiles_n: tl.constexpr = triton.cdiv(N, BLOCK_N)
+    w_rows: tl.constexpr = 2 * N if PAIRED_SWIGLU else N
     tiles_m = tl.cdiv(tokens, BLOCK_M)
     total_tasks = tiles_m * tiles_n
-    group_size: tl.constexpr = 8 if N >= 9216 else GROUP_M
+    group_size: tl.constexpr = 8 if w_rows >= 9216 else GROUP_M
     base_tid = tl.program_id(0) + tl.num_programs(0) * (tl.program_id(1) + tl.num_programs(1) * tl.program_id(2))
     stride = tl.num_programs(0) * tl.num_programs(1) * tl.num_programs(2)
     for task in tl.range(base_tid, total_tasks, stride):
@@ -173,26 +209,39 @@ def q6_k_int8_mma(
         in_group = task % (group_size * tiles_n)
         tile_m = first_m + in_group % group_m
         tile_n = in_group // group_m
+        col0 = tile_n * BLOCK_N
         m = tile_m * BLOCK_M + tl.arange(0, BLOCK_M)
-        n = tile_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        n = col0 + tl.arange(0, BLOCK_N)
         if tokens >= 256:
             a, a_scale = _row_int8_buffers(dense_value, tokens, K)
-            b, b_scale = _row_int8_buffers(dense_weight, N, K)
+            b, b_scale = _row_int8_buffers(dense_weight, w_rows, K)
+            cap_128: tl.constexpr = PAIRED_SWIGLU or (BLOCK_M == 128 and BLOCK_N == 128)
+            bk_i8: tl.constexpr = 128 if cap_128 and BLOCK_K > 128 else BLOCK_K
             acc_i32 = tl.zeros((BLOCK_M, BLOCK_N), tl.int32)
-            for block in tl.range(K // BLOCK_K, num_stages=3):
-                k = block * BLOCK_K + tl.arange(0, BLOCK_K)
+            acc_up = tl.zeros((BLOCK_M, BLOCK_N), tl.int32) if PAIRED_SWIGLU else None
+            for block in tl.range(K // bk_i8, num_stages=2 if PAIRED_SWIGLU else 3):
+                k = block * bk_i8 + tl.arange(0, bk_i8)
                 x = tl.load(a + m[:, None].to(tl.int64) * K + k[None, :], m[:, None] < tokens, 0)
                 w = tl.load(b + n[:, None].to(tl.int64) * K + k[None, :], n[:, None] < N, 0)
                 acc_i32 = tl.dot(x, tl.trans(w), acc_i32, out_dtype=tl.int32)
+                if PAIRED_SWIGLU:
+                    w2 = tl.load(b + (n + N)[:, None].to(tl.int64) * K + k[None, :], n[:, None] < N, 0)
+                    acc_up = tl.dot(x, tl.trans(w2), acc_up, out_dtype=tl.int32)
             sa = tl.load(a_scale + m, m < tokens, 0)
             sb = tl.load(b_scale + n, n < N, 0)
             result = acc_i32.to(tl.float32) * sa[:, None] * sb[None, :]
-            tl.store(
-                output + m[:, None].to(tl.int64) * out_stride + n[None, :],
-                result.to(OUT_DTYPE),
-                (m[:, None] < tokens) & (n[None, :] < N),
+            if PAIRED_SWIGLU:
+                sb2 = tl.load(b_scale + (n + N), n < N, 0)
+                res2 = acc_up.to(tl.float32) * sa[:, None] * sb2[None, :]
+                g = result if GATE_FIRST else res2
+                u = res2 if GATE_FIRST else result
+                result = (g * tl.sigmoid(g)) * u
+            _store_split_2d(
+                output, out_stride, out1, st1, out2, st2, out3, st3,
+                col0, m, n, result.to(OUT_DTYPE), (m[:, None] < tokens) & (n[None, :] < N),
+                NUM_SPLITS, S1, S2, S3,
             )
-        elif BLOCK_M == 128 and BLOCK_N == 128:
+        elif BLOCK_M == 128 and BLOCK_N == 128 and not PAIRED_SWIGLU:
             val_bf16 = dense_value.to(tl.pointer_type(tl.bfloat16))
             wt_bf16 = dense_weight.to(tl.pointer_type(tl.bfloat16))
             for half in range(2):
@@ -205,22 +254,32 @@ def q6_k_int8_mma(
                         x = tl.load(val_bf16 + mh[:, None].to(tl.int64) * K + k[None, :], mh[:, None] < tokens, 0)
                         w = tl.trans(tl.load(wt_bf16 + n[:, None].to(tl.int64) * K + k[None, :], n[:, None] < N, 0))
                         acc_h = tl.dot(x, w, acc_h)
-                    tl.store(
-                        output + mh[:, None].to(tl.int64) * out_stride + n[None, :],
-                        acc_h.to(OUT_DTYPE),
-                        (mh[:, None] < tokens) & (n[None, :] < N),
+                    _store_split_2d(
+                        output, out_stride, out1, st1, out2, st2, out3, st3,
+                        col0, mh, n, acc_h.to(OUT_DTYPE), (mh[:, None] < tokens) & (n[None, :] < N),
+                        NUM_SPLITS, S1, S2, S3,
                     )
         else:
             val_bf16 = dense_value.to(tl.pointer_type(tl.bfloat16))
             wt_bf16 = dense_weight.to(tl.pointer_type(tl.bfloat16))
             acc_f32 = tl.zeros((BLOCK_M, BLOCK_N), tl.float32)
+            acc_up_f = tl.zeros((BLOCK_M, BLOCK_N), tl.float32) if PAIRED_SWIGLU else None
             for block in tl.range(K // BLOCK_K, num_stages=STAGES):
                 k = block * BLOCK_K + tl.arange(0, BLOCK_K)
                 x = tl.load(val_bf16 + m[:, None].to(tl.int64) * K + k[None, :], m[:, None] < tokens, 0)
                 w = tl.trans(tl.load(wt_bf16 + n[:, None].to(tl.int64) * K + k[None, :], n[:, None] < N, 0))
                 acc_f32 = tl.dot(x, w, acc_f32)
-            tl.store(
-                output + m[:, None].to(tl.int64) * out_stride + n[None, :],
-                acc_f32.to(OUT_DTYPE),
-                (m[:, None] < tokens) & (n[None, :] < N),
+                if PAIRED_SWIGLU:
+                    w2 = tl.trans(
+                        tl.load(wt_bf16 + (n + N)[:, None].to(tl.int64) * K + k[None, :], n[:, None] < N, 0)
+                    )
+                    acc_up_f = tl.dot(x, w2, acc_up_f)
+            if PAIRED_SWIGLU:
+                g = acc_f32 if GATE_FIRST else acc_up_f
+                u = acc_up_f if GATE_FIRST else acc_f32
+                acc_f32 = (g * tl.sigmoid(g)) * u
+            _store_split_2d(
+                output, out_stride, out1, st1, out2, st2, out3, st3,
+                col0, m, n, acc_f32.to(OUT_DTYPE), (m[:, None] < tokens) & (n[None, :] < N),
+                NUM_SPLITS, S1, S2, S3,
             )

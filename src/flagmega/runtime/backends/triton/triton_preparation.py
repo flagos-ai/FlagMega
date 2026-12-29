@@ -266,19 +266,31 @@ def _prepare_staged_variants(
         )
 
     prepared = []
+    cold_base = None
     for variant, stage_args, dynamic_weights in kernels:
         dyn_indices = (
             (*spec["dynamic_argument_indices"], len(arguments) + 1)
             if dynamic_weights
             else spec["dynamic_argument_indices"]
         )
-        alternative = prepare_jit_kernel(
-            variant, (*arguments, *stage_args), dyn_indices,
-            grid=getattr(variant, "flagmega_stage_grid", stage_grid), contract=contract,
-            allocation_device=self._device, **options,
-        )
-        if not getattr(self.ir_module, "is_serve_artifact", False):
-            self._triton_hal_method("verify_triton_program_resources")(spec, alternative, program_context)
+        if phase != 1 and variant is cold and cold_base is not None:
+            dyn_set = set(dyn_indices)
+            replacements = {
+                len(arguments) + offset: value
+                for offset, value in enumerate(stage_args)
+                if (len(arguments) + offset) not in dyn_set
+            }
+            alternative = cold_base.with_static_arguments(replacements)
+        else:
+            alternative = prepare_jit_kernel(
+                variant, (*arguments, *stage_args), dyn_indices,
+                grid=getattr(variant, "flagmega_stage_grid", stage_grid), contract=contract,
+                allocation_device=self._device, **options,
+            )
+            if not getattr(self.ir_module, "is_serve_artifact", False):
+                self._triton_hal_method("verify_triton_program_resources")(spec, alternative, program_context)
+            if phase != 1 and variant is cold:
+                cold_base = alternative
         if dynamic_weights:
             prepared.append(_DynamicWeightStagedProgram(
                 alternative, bindings, spec["dynamic_argument_indices"],

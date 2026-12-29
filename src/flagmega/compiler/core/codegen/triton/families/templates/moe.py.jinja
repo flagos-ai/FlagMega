@@ -66,9 +66,9 @@ def {{ call.symbol }}({{ call.signature }}):
     _fm_token = _fm_task // {{ call.routes }}
     _fm_route = _fm_task % {{ call.routes }}
     _fm_expert = tl.load({{ call.expert_index }}).to(tl.int64)
-    _fm_res_begin = tl.load({{ call.layer_desc_base }} + {{ call.layer_id * 18 + 2 }})
-    _fm_cold_begin = tl.load({{ call.layer_desc_base }} + {{ call.layer_id * 18 + 4 }})
-    _fm_entry = ({{ call.layer_id }} * {{ call.num_experts }} + _fm_expert) * 2
+    _fm_res_begin = tl.load({{ call.layer_desc_base }} + ({{ call.layer_id }}) * 18 + 2)
+    _fm_cold_begin = tl.load({{ call.layer_desc_base }} + ({{ call.layer_id }}) * 18 + 4)
+    _fm_entry = (({{ call.layer_id }}) * {{ call.num_experts }} + _fm_expert) * 2
     _fm_res_off = tl.load({{ call.offsets_base }} + _fm_entry)
     _fm_cold_off = tl.load({{ call.offsets_base }} + _fm_entry + 1)
     _fm_is_cold = _fm_res_off < 0
@@ -80,24 +80,27 @@ def {{ call.symbol }}({{ call.signature }}):
     tl.store({{ call.miss_out }}, _fm_miss)
 {% endif %}
 {% elif call.family == "bank_stage_async" %}
+{% if call.skip_stage | default(false) %}
+    pass
+{% elif call.has_resident_target | default(false) and call.stage_all_tokens | default(false) %}
+    _stage_bank_flat({{ call.cold_base }}, {{ call.resident_base }}, {{ call.stage_base }}, {{ call.miss_ptr }}, {{ call.slots_ptr }}, {{ call.tokens }}, {{ call.routes }}, {{ call.slot_bytes }}, {{ call.stage_vec_bytes }}, {{ call.miss_tok_stride }}, {{ call.miss_route_stride }}, {{ call.slot_tok_stride }}, {{ call.slot_route_stride }})
+{% else %}
     _fm_task = tl.program_id(0)
     _fm_route = _fm_task // {{ call.stage_chunks }}
     _fm_chunk = _fm_task % {{ call.stage_chunks }}
 {% if call.has_resident_target | default(false) %}
-{% if call.stage_all_tokens | default(false) %}
-    for _fm_token in tl.range(0, {{ call.tokens }}):
-{% else %}
     for _fm_token in tl.static_range(1):
-{% endif %}
         _fm_miss = tl.load({{ call.miss_entry_tok }}).to(tl.int64)
         if _fm_miss >= 0:
             _fm_slot = tl.load({{ call.slot_entry_tok }}).to(tl.int64)
-            _fm_dst_base = tl.where(_fm_slot >= 0, {{ call.resident_base }} + _fm_slot, {{ call.stage_base }} + _fm_route * {{ call.slot_bytes }})
-            _stage_bank_slot({{ call.cold_base }}, _fm_dst_base, _fm_miss, _fm_chunk, {{ call.slot_bytes }}, {{ call.stage_chunks }}, {{ call.stage_vec_bytes }})
+            if (_fm_slot >= 0) | (_fm_token == 0):
+                _fm_dst_base = tl.where(_fm_slot >= 0, {{ call.resident_base }} + (_fm_slot & ((1 << 62) - 1)), {{ call.stage_base }} + _fm_route * {{ call.slot_bytes }})
+                _stage_bank_slot({{ call.cold_base }}, _fm_dst_base, _fm_miss, _fm_chunk, {{ call.slot_bytes }}, {{ call.stage_chunks }}, {{ call.stage_vec_bytes }})
 {% else %}
     _fm_miss = tl.load({{ call.miss_entry }}).to(tl.int64)
     if _fm_miss >= 0:
         _stage_bank_slot({{ call.cold_base }}, {{ call.stage_base }} + _fm_route * {{ call.slot_bytes }}, _fm_miss, _fm_chunk, {{ call.slot_bytes }}, {{ call.stage_chunks }}, {{ call.stage_vec_bytes }})
+{% endif %}
 {% endif %}
 {% elif call.family == "grouped_matmul" and call.variant == "nvfp4_mma" %}
     _fm_base_tid = tl.program_id(0) + tl.num_programs(0) * (tl.program_id(1) + tl.num_programs(1) * tl.program_id(2))

@@ -12,7 +12,7 @@ from flagmega.ir.types.type_pattern import is_ir_type
 
 _PATTERNS = frozenset({
     "matmul_epilogue", "conv_epilogue", "norm_quant", "norm_epilogue", "norm_rope",
-    "residual_norm", "elementwise_chain",
+    "residual_norm", "elementwise_chain", "routed_moe_mlp",
     "attention_epilogue", "residual_stream_mix", "custom_dag",
 })
 

@@ -278,10 +278,23 @@ def test_dflash2_importer_generic_non_qwen_config_and_numerical_parity(is_causal
         dpos = torch.arange(prefix_len, prefix_len + cfg.block_size, dtype=torch.int32)
         prefix_ks = [kv_ir[2 * i][:prefix_len] for i in range(cfg.num_hidden_layers)]
         prefix_vs = [kv_ir[2 * i + 1][:prefix_len] for i in range(cfg.num_hidden_layers)]
-        inputs = {"block_embeds": block, "positions": dpos}
+        ring_ks = [
+            torch.zeros((cfg.sliding_window, cfg.num_key_value_heads, cfg.head_dim), dtype=torch.bfloat16)
+            for _ in range(cfg.num_hidden_layers)
+        ]
+        ring_vs = [
+            torch.zeros((cfg.sliding_window, cfg.num_key_value_heads, cfg.head_dim), dtype=torch.bfloat16)
+            for _ in range(cfg.num_hidden_layers)
+        ]
+        if prefix_len > 0:
+            for i in range(cfg.num_hidden_layers):
+                ring_ks[i][:prefix_len].copy_(prefix_ks[i])
+                ring_vs[i][:prefix_len].copy_(prefix_vs[i])
+        bounds = torch.tensor([0, prefix_len], dtype=torch.int32)
+        inputs = {"block_embeds": block, "positions": dpos, "prefix_bounds": bounds}
         for i in range(cfg.num_hidden_layers):
-            inputs[f"prefix_k_{i}"] = prefix_ks[i]
-            inputs[f"prefix_v_{i}"] = prefix_vs[i]
+            inputs[f"prefix_k_{i}"] = ring_ks[i]
+            inputs[f"prefix_v_{i}"] = ring_vs[i]
         out_ir = ev.run(draft_ir, inputs)
         out_ref = _ref_draft(cfg, values, block, dpos, prefix_ks, prefix_vs)
         assert len(out_ir) == len(out_ref) == 2
@@ -317,8 +330,8 @@ def test_compiled_dflash2_drafter_and_speculative_session_end_to_end_cpu():
     def run_commit(taps, positions):
         return ev.run(commit_ir, {"taps": taps, "positions": positions})
 
-    def run_draft(block_embeds, positions, prefix_ks, prefix_vs):
-        inputs = {"block_embeds": block_embeds, "positions": positions}
+    def run_draft(block_embeds, positions, prefix_bounds, prefix_ks, prefix_vs):
+        inputs = {"block_embeds": block_embeds, "positions": positions, "prefix_bounds": prefix_bounds}
         for i in range(cfg.num_hidden_layers):
             inputs[f"prefix_k_{i}"] = prefix_ks[i]
             inputs[f"prefix_v_{i}"] = prefix_vs[i]
@@ -331,6 +344,7 @@ def test_compiled_dflash2_drafter_and_speculative_session_end_to_end_cpu():
         embed_table_or_fn=embed_table,
         head_weights=head_weights,
         device="cpu",
+        ring_abi=True,
     )
     assert isinstance(drafter, DrafterRuntime)
     assert drafter.hidden_size == 64
@@ -497,9 +511,9 @@ def test_compiled_drafter_shortlist_selector_and_multi_target_packaging(tmp_path
     drafter = CompiledDFlash2DrafterRuntime.from_callables(
         cfg,
         commit_fn=lambda taps, pos: ev.run(commit_ir, {"taps": taps, "positions": pos}),
-        draft_fn=lambda block, pos, pks, pvs: ev.run(
+        draft_fn=lambda block, pos, bounds, pks, pvs: ev.run(
             draft_ir,
-            {"block_embeds": block, "positions": pos,
+            {"block_embeds": block, "positions": pos, "prefix_bounds": bounds,
              **{f"prefix_k_{i}": pk for i, pk in enumerate(pks)},
              **{f"prefix_v_{i}": pv for i, pv in enumerate(pvs)}},
         ),
@@ -509,6 +523,7 @@ def test_compiled_drafter_shortlist_selector_and_multi_target_packaging(tmp_path
         selector_pred=pred,
         selector_succ=succ,
         device="cpu",
+        ring_abi=True,
     )
     drafter.note_prompt([50, 51, 52])
     assert 50 in drafter.vocab.active_token_ids()

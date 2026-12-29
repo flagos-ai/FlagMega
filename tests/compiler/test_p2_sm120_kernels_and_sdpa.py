@@ -181,8 +181,8 @@ def test_ragged_paged_attention_dispatches_sm120_flash_for_prefill_and_local_for
     assert "# flagmega-kernel: ragged_paged_attention/sm120_flash" in _compile_source(
         build_rpa(64), "nvidia-sm120", tmp_path / "rpa_prefill"
     )
-    assert "# flagmega-kernel: ragged_paged_attention/portable" in _compile_source(
-        build_rpa(1), "nvidia-sm120", tmp_path / "rpa_decode"
-    )
+    decode_src = _compile_source(build_rpa(1), "nvidia-sm120", tmp_path / "rpa_decode")
+    assert "# flagmega-kernel: ragged_paged_attention/sm120_flash" in decode_src
+    assert "_gqa_decode_split_k(" in decode_src
     assert isinstance(NvidiaSm120Target(), NvidiaSm120Target)
     assert isinstance(NvidiaSm90Target(), NvidiaSm90Target)

@@ -238,38 +238,76 @@ def _match_norm_epilogue(node: Node, node_map: Mapping[str, Node], uses: Counter
 
 @register_fusion_matcher(name="FuseNormRope", pattern="norm_rope", root_op="nn.rope", order=50)
 def _match_norm_rope(node: Node, node_map: Mapping[str, Node], uses: Counter[str], protected: set[str]):
-    if node.op != "nn.rope" or has_ops(node.attrs) or not _is_single_owner_float(node.type):
+    if has_ops(node.attrs) or not _is_single_owner_float(node.type):
         return None
-    norm, table = node_map.get(node.inputs[0]), node_map.get(node.inputs[1])
+    post_cast: Node | None = None
+    rope = node
+    if node.op == "tensors.cast":
+        cand = node_map.get(node.inputs[0])
+        if (
+            cand is None or cand.op != "nn.rope" or has_ops(cand.attrs)
+            or uses[cand.id] != 1 or cand.id in protected or not _is_single_owner_float(cand.type)
+        ):
+            return None
+        post_cast, rope = node, cand
+    elif node.op != "nn.rope":
+        return None
+    pre_cast: Node | None = None
+    inp0, table = node_map.get(rope.inputs[0]), node_map.get(rope.inputs[1])
+    if (
+        inp0 is not None and inp0.op == "tensors.cast" and not has_ops(inp0.attrs)
+        and uses[inp0.id] == 1 and inp0.id not in protected and _is_single_owner_float(inp0.type)
+    ):
+        pre_cast = inp0
+        norm = node_map.get(pre_cast.inputs[0])
+    else:
+        norm = inp0
     if (
         norm is None or table is None or norm.op != "nn.rms_norm" or has_ops(norm.attrs)
         or uses[norm.id] != 1 or norm.id in protected or not _is_single_owner_float(norm.type)
     ):
         return None
-    norm_t, table_t = logical_type(norm.type), logical_type(table.type)
+    norm_t, rope_t, table_t = logical_type(norm.type), logical_type(rope.type), logical_type(table.type)
+    interleaved = bool(rope.attrs.get("interleaved", False))
     if (
         norm_t.rank != 3 or not norm_t.shape[1].is_fixed or not norm_t.shape[2].is_fixed
         or norm_t.shape[2].fixed_value > _MAX_SINGLE_PASS_NORM_DIM
-        or not table_t.shape[2].is_fixed or table_t.shape[2].fixed_value * 2 != norm_t.shape[2].fixed_value
+        or not table_t.shape[2].is_fixed
     ):
+        return None
+    head_dim = norm_t.shape[2].fixed_value
+    rotary_dim = table_t.shape[2].fixed_value * 2
+    if rotary_dim <= 0 or rotary_dim > head_dim or (interleaved and rotary_dim != head_dim):
         return None
     val, w = node_map[norm.inputs[0]], node_map[norm.inputs[1]]
     if len({val.id, w.id, table.id}) != 3:
         return None
-    out_node = replace(node, metadata={})
+    chain = [norm]
+    if pre_cast is not None:
+        chain.append(pre_cast)
+    chain.append(rope)
+    if post_cast is not None:
+        chain.append(post_cast)
+    body = tuple(replace(item, metadata={}) for item in chain)
+    dead = tuple(item.id for item in chain[:-1])
+    rope_in_dtype = logical_type(pre_cast.type).dtype.value if pre_cast is not None else norm_t.dtype.value
     fused = _build_region_node(
-        node.id, (val, w, table), (replace(norm, metadata={}), out_node), (out_node.id,),
+        node.id, (val, w, table), body, (node.id,),
         pattern="norm_rope",
         schedule_hint={
             "fusion_kind": "norm_rope",
             "epsilon": float(norm.attrs.get("epsilon", 0.0)),
             "weight_bias": float(norm.attrs.get("weight_bias", 0.0)),
-            "interleaved": bool(node.attrs.get("interleaved", False)),
-            "round_products": bool(node.attrs.get("round_products", False)),
+            "interleaved": interleaved,
+            "round_products": bool(rope.attrs.get("round_products", False)),
+            "rotary_dim": rotary_dim,
+            "norm_dtype": norm_t.dtype.value,
+            "rope_in_dtype": rope_in_dtype,
+            "rope_out_dtype": rope_t.dtype.value,
         },
         metadata=node.metadata,
     )
-    return fused, (norm.id,), (norm, node), "norm_rope", "norm_rope"
+    return fused, dead, tuple(chain), "norm_rope", "norm_rope"
 
 
 def _apply_multi_output_regions(
@@ -298,7 +336,14 @@ def _apply_multi_output_regions(
             if matched is None:
                 continue
             emitted, dead, chain, pattern, kind = matched
-            if any(pos[u] < pos[node.id] for u in users_by_id.get(dead[0], ()) if u != node.id):
+            dead_set = set(dead) | {node.id}
+            emitted_ids = {item.id for item in emitted if item.id in dead_set and item.id != node.id}
+            if any(
+                pos[u] < pos[node.id]
+                for eid in (emitted_ids or {dead[0]})
+                for u in users_by_id.get(eid, ())
+                if u not in dead_set
+            ):
                 continue
             if any(d in retired for d in dead) or not allow(pattern, kind, chain):
                 continue
@@ -329,10 +374,10 @@ def _apply_single_output_regions(
     uses = Counter(inp for n in nodes for inp in n.inputs)
     retired: set[str] = set()
     replaced: dict[str, Node] = {}
-    for node in nodes:
-        if node.id in retired:
-            continue
-        for matcher in matchers:
+    for matcher in matchers:
+        for node in reversed(nodes):
+            if node.id in retired or node.id in replaced:
+                continue
             matched = matcher(node, node_map, uses, protected)
             if matched is None:
                 continue
@@ -341,7 +386,6 @@ def _apply_single_output_regions(
                 continue
             replaced[node.id] = fused
             retired.update(dead)
-            break
     if not replaced:
         return nodes, False
     return [replaced.get(node.id, node) for node in nodes if node.id not in retired], True
@@ -364,19 +408,26 @@ def form_structured_fused_regions(
     protected = {value for fn in module.functions for value in (*fn.parameters, *fn.outputs)}
     protected.update(point.owner for point in module.selection_points if point.kind == "tir")
 
-    def _allow(pattern: str, kind: str, chain: tuple[Node, ...]) -> bool:
-        if kinds is not None and kind not in kinds:
-            return False
-        if policy_evaluator is not None and not bool(policy_evaluator(pattern, chain)):
-            return False
-        if cost_fn is not None and chain:
-            # Verify the fused region strictly reduces cost over unfused primitives.
-            prim_cost = sum(cost_fn(n, module) for n in chain if n.id in module.node_map)
-            return prim_cost > 0.0
-        return True
+    def _make_allow(cur_module: IRModule) -> Callable[[str, str, tuple[Node, ...]], bool]:
+        def _allow(pattern: str, kind: str, chain: tuple[Node, ...]) -> bool:
+            if kinds is not None and kind not in kinds:
+                return False
+            if policy_evaluator is not None and not bool(policy_evaluator(pattern, chain)):
+                return False
+            if cost_fn is not None and chain:
+                # Verify the fused region strictly reduces cost over unfused primitives.
+                prim_cost = sum(cost_fn(n, cur_module) for n in chain if n.id in cur_module.node_map)
+                return prim_cost > 0.0
+            return True
+        return _allow
 
-    nodes, changed1 = _apply_multi_output_regions(list(module.nodes), protected, _allow)
-    nodes, changed2 = _apply_single_output_regions(nodes, protected, _allow)
+    nodes, changed1 = _apply_multi_output_regions(list(module.nodes), protected, _make_allow(module))
+    if changed1:
+        cur_mod = replace(module, nodes=tuple(nodes))
+        nodes, changed1b = _apply_multi_output_regions(nodes, protected, _make_allow(cur_mod))
+        changed1 = changed1 or changed1b
+    cur_mod2 = replace(module, nodes=tuple(nodes)) if changed1 else module
+    nodes, changed2 = _apply_single_output_regions(nodes, protected, _make_allow(cur_mod2))
     if not (changed1 or changed2):
         return module
     kept_ids = {n.id for n in nodes}

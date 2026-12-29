@@ -101,11 +101,11 @@ class TensorTransformCandidateProvider:
         )
         scalar_elements = (rows * prod(dim.fixed_value for dim in features) * getattr(result.dtype, "lane_count", 1)
                            if tiled else None)
+        enable_verify = getattr(context.target, "enable_verify_row_tasks", False)
         base_ragged = {"concat", "broadcast_to", "repack", "pad", "permute"}
         ragged_tasks = tiled and not rows.is_fixed and family in (
             base_ragged | {"slice"} if mesh == ExecutionMesh.dynamic() else base_ragged
         )
-        enable_verify = getattr(context.target, "enable_verify_row_tasks", False)
         use_linear_task_loop = (
             not enable_verify
             and hardware is not None
@@ -149,7 +149,9 @@ class TensorTransformCandidateProvider:
             elif fixed_tasks or ragged_tasks:
                 task_tile = 512 if fixed_tasks else max(tile, 256)
                 recipe = TaskLaunchRecipe(scalar_elements, task_tile, "ordinary").to_data()
-                if node.op == "tensors.slice" and enable_verify:
+                if node.op == "tensors.slice" and (
+                    enable_verify or (hardware is not None and hardware.execution_model == "simt")
+                ):
                     tuned = prefill_slice_recipe(recipe)
                     if tuned is not None:
                         recipe = tuned.to_data()

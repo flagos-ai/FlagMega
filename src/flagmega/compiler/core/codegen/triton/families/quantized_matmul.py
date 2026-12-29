@@ -53,11 +53,20 @@ def _weight_bit_planes(node, context) -> str | None:
     bp = codes_node.metadata.get("bit_planes")
     if isinstance(bp, str) and bp:
         return bp
+    cur = codes_node
+    for _ in range(4):
+        if cur.op == "tensors.repack":
+            opt_bp = (cur.attrs.get("options") or {}).get("bit_planes")
+            return opt_bp if isinstance(opt_bp, str) and opt_bp else None
+        if cur.inputs and cur.inputs[0] in context.module.node_map:
+            cur = context.module.node_map[cur.inputs[0]]
+        else:
+            break
     meta = context.module.metadata
     if meta.get("int8_head_bit_planes") == "dp4a_3_3_2":
         head_key = meta.get("dflash_head_key")
-        wkey = codes_node.attrs.get("key") or codes_node.metadata.get("weight_key") or ""
-        if head_key and (wkey == f"{head_key}.codes" or wkey.startswith(f"{head_key}.codes.reshard.")):
+        wkey = codes_node.attrs.get("key") or codes_node.metadata.get("weight_key") or codes_node.id or ""
+        if head_key and (wkey == f"{head_key}.codes" or wkey.startswith(f"{head_key}.codes.")):
             return "dp4a_3_3_2"
     return None
 
@@ -110,22 +119,10 @@ def _bind_quantized_rule(impl, rule, tokens, width, k, params, *, lhs_node=None)
         return bind_gemv_schedule(impl, rule, tokens, width, k, params)
     if scheme == "q8_dp4a3_head":
         return bind_gemv_schedule(impl, rule, tokens, width, k, params)
-    if scheme == "q6_k_dp4a_m8":
-        if k % 512 != 0:
-            return None
-        return impl, None, {
-            **params, "kernel_scheme": scheme, "tile_n": rule.candidate.tile_n,
-            "compute_num_warps": rule.candidate.num_warps,
-        }
-    if scheme == "q6_k_int8_mma":
-        if k % 256 != 0:
-            return None
-        return impl, None, {
-            **params, "kernel_scheme": scheme,
-            "mma_tile_m": rule.candidate.tile_m, "mma_tile_n": rule.candidate.tile_n,
-            "mma_tile_k": 64, "mma_num_stages": 3,
-            "compute_num_warps": rule.candidate.num_warps,
-        }
+    if scheme in ("q6_k_dp4a_m8", "q6_k_int8_mma", "q8_dp4a_m8", "q8_int8_mma"):
+        from flagmega.compiler.core.codegen.triton.families.block_quant_matmul import bind_phased_quant_rule
+
+        return bind_phased_quant_rule(impl, rule, scheme, k, params)
     return None
 
 
@@ -355,6 +352,10 @@ def quantized_matmul_call(raw):
         from flagmega.compiler.core.codegen.triton.families.block_quant_matmul import encode_q6_k_phased_call
 
         return encode_q6_k_phased_call(raw, scheme, source, result, width, k)
+    if scheme in ("q8_dp4a_m8", "q8_int8_mma"):
+        from flagmega.compiler.core.codegen.triton.families.block_quant_matmul import encode_q8_phased_call
+
+        return encode_q8_phased_call(raw, scheme, source, result, width, k)
     if scheme == "q6_k_mma":
         from flagmega.compiler.core.codegen.triton.families.bindings.common import _triton_dtype
 

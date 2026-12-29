@@ -138,19 +138,29 @@ class DFlash2Importer:
             meta["checkpoint_path"] = str(checkpoint_path)
         return meta
 
-    def import_commit_module(self, *, max_tokens: int | None = None) -> IRModule:
+    def import_commit_module(
+        self, *, max_tokens: int | None = None, fixed_tokens: int | None = None,
+    ) -> IRModule:
         """Build the High-Level IR module that projects target taps into per-layer KV."""
         config = self.config
-        limit = self.max_commit_tokens if max_tokens is None else int(max_tokens)
-        if limit <= 0:
-            raise ImporterError("max_tokens must be positive.")
-        tokens = dim("tokens", 1, limit)
+        if fixed_tokens is not None:
+            fixed = int(fixed_tokens)
+            if fixed <= 0:
+                raise ImporterError("fixed_tokens must be positive.")
+            tokens: object = fixed
+            limit = fixed
+        else:
+            limit = self.max_commit_tokens if max_tokens is None else int(max_tokens)
+            if limit <= 0:
+                raise ImporterError("max_tokens must be positive.")
+            tokens = dim("tokens", 1, limit)
         builder = IRBuilder(
             dialect="high_level",
             stage="imported",
             metadata={
                 **self._base_metadata("commit"),
                 "max_commit_tokens": limit,
+                **({"dflash2_fixed_commit_tokens": limit} if fixed_tokens is not None else {}),
             },
         )
         taps = builder.var("taps", tensor_type(DType.BFLOAT16, (tokens, config.tap_width)), id="taps")
@@ -225,17 +235,19 @@ class DFlash2Importer:
         """Build the High-Level IR module that runs the DFlash2 draft block."""
         config = self.config
         seq_len = config.block_size
-        prefix_tokens = dim("prefix_tokens", 0, config.sliding_window)
         builder = IRBuilder(
             dialect="high_level",
             stage="imported",
-            metadata=self._base_metadata("draft"),
+            metadata={**self._base_metadata("draft"), "dflash2_ring_abi": True},
         )
         block_embeds = builder.var(
             "block_embeds", tensor_type(DType.BFLOAT16, (seq_len, config.hidden_size)), id="block_embeds",
         )
         positions = builder.var("positions", tensor_type(DType.INT32, (seq_len,)), id="positions")
-        prefix_kv_type = tensor_type(DType.BFLOAT16, (prefix_tokens, config.num_key_value_heads, config.head_dim))
+        prefix_bounds = builder.var("prefix_bounds", tensor_type(DType.INT32, (2,)), id="prefix_bounds")
+        prefix_kv_type = tensor_type(
+            DType.BFLOAT16, (config.sliding_window, config.num_key_value_heads, config.head_dim),
+        )
         prefix_ks = [
             builder.var(f"prefix_k_{idx}", prefix_kv_type, id=f"prefix_k_{idx}")
             for idx in range(config.num_hidden_layers)
@@ -317,6 +329,7 @@ class DFlash2Importer:
                 residual,
                 prefix_k=prefix_ks[idx],
                 prefix_v=prefix_vs[idx],
+                prefix_bounds=prefix_bounds,
                 cosine=cosine,
                 sine=sine,
                 weights=weights,
@@ -340,7 +353,7 @@ class DFlash2Importer:
                 scaled = F.math.scale(hidden_fp32, scale=config.output_multiplier)
                 hidden = F.tensors.cast(scaled, DType.BFLOAT16, name="scaled_hidden")
 
-        parameters = [block_embeds, positions, *prefix_ks, *prefix_vs]
+        parameters = [block_embeds, positions, prefix_bounds, *prefix_ks, *prefix_vs]
         if self.has_selector and config.selector_rank > 0:
             sel_w = self._linear_weight(
                 builder, "selector_hidden_w", "candidate_selector.hidden_projection.weight",

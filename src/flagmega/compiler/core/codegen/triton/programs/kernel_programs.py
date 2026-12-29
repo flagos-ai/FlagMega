@@ -99,6 +99,7 @@ def describe_kernel_programs(module, plan, descriptor):
             _reuse_screened_candidates(projected["programs"], projected["kernels"])
         if module.metadata.get("sm120_nvfp4_overlap_gather"):
             projected = _overlap_nvfp4_gather(module, projected, descriptor["runtime_binding"])
+        _overlap_compact_bank_stage(projected)
         if module.metadata.get("compact_shared_expert_overlap"):
             from flagmega.abi.programs.shared_expert import shared_expert_launch_options
 
@@ -125,6 +126,47 @@ def describe_kernel_programs(module, plan, descriptor):
     for program, launch in zip(projected["programs"], projected["kernels"], strict=True):
         launch.update(ascend_program_options(descriptor.get("platform"), program["render_calls"]))
     return projected
+
+
+def _overlap_compact_bank_stage(projected):
+    """Overlap small-T bank_stage_async PCIe copies on stream 1 with shared + resident MoE compute."""
+    launches = projected["kernels"]
+    by_entry = {p["symbol"]: p for p in projected["programs"]}
+
+    def _single_call(launch):
+        prog = by_entry.get(launch.get("entry_symbol"))
+        if prog is None or len(prog.get("render_calls", ())) != 1:
+            return None
+        return prog["render_calls"][0]
+
+    for i, launch in enumerate(launches):
+        call = _single_call(launch)
+        if (
+            call is None
+            or call.get("family") != "bank_stage_async"
+            or not call.get("stage_all_tokens")
+            or call.get("skip_stage")
+            or launch.get("requires_grid_wide_sync")
+            or launch.get("stream_index", 0) != 0
+        ):
+            continue
+        path = launch.get("call_path")
+        for j in range(i + 1, len(launches)):
+            nxt = launches[j]
+            if nxt.get("call_path") != path or nxt.get("requires_grid_wide_sync") or nxt.get("stream_index", 0) != 0:
+                break
+            ncall = _single_call(nxt)
+            if ncall is not None and ncall.get("family") in ("bank_resolve", "bank_stage_async"):
+                break
+            if (
+                ncall is not None
+                and ncall.get("family") == "routed_nvfp4_mlp"
+                and ncall.get("variant") == "sm120_compact_m8"
+                and ncall.get("native_phase") == "cold_gate_up"
+            ):
+                launches[i] = {**launch, "stream_index": 1, "fork_gather": True}
+                launches[j] = {**nxt, "join_gather": True}
+                break
 
 
 def _overlap_nvfp4_gather(module, projected, runtime_binding):

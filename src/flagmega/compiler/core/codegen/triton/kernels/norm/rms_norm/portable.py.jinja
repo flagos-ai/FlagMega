@@ -157,7 +157,10 @@ def {{ call.symbol }}({{ call.signature }}):
         _fm_c = _fm_col // {{ call.hidden }}
         _fm_h = _fm_col % {{ call.hidden }}
         _fm_br = tl.load({{ call.branch }} + _fm_row.to(tl.int64) * {{ call.hidden }} + _fm_h, mask=_fm_mask, other=0.0)
-        _fm_gate = tl.load({{ call.gate }} + _fm_row.to(tl.int64) * {{ call.streams }} + _fm_c, mask=_fm_mask, other=0.0)
+        _fm_gate = tl.load({{ call.gate }} + _fm_row.to(tl.int64) * {{ call.gate_stride | default(call.streams) }} + {{ call.gate_col_offset | default(0) }} + _fm_c, mask=_fm_mask, other=0.0)
+{% if call.gate_out_scale is defined %}
+        _fm_gate = (tl.sigmoid(_fm_gate.to(tl.float32) * {{ call.gate_in_scale }}) * {{ call.gate_out_scale }}).to({{ call.out_dtype }})
+{% endif %}
 {% else %}
         _fm_br = tl.load({{ call.branch }} + _fm_off, mask=_fm_mask, other=0.0)
         _fm_gate = tl.load({{ call.gate }} + _fm_col, mask=_fm_mask, other=0.0)

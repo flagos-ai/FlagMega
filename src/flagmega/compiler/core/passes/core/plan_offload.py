@@ -11,8 +11,13 @@ from dataclasses import dataclass, replace
 from math import prod
 from pathlib import Path
 
+from flagmega.compiler.core.passes.core.plan_offload_callee import (
+    discover_callee_expert_site,
+    emit_group_bank_ops,
+    rewrite_callee_bank_ops,
+)
 from flagmega.errors import StageError
-from flagmega.ir import DType, IRModule, Node, QuantizedTensorType, TensorType, tensor_type, verify_module
+from flagmega.ir import IRModule, Node, QuantizedTensorType, TensorType, tensor_type, verify_module
 from flagmega.ir.bufferization.memory_pool import (
     ExpertBank,
     NVFP4ExpertLayout,
@@ -20,13 +25,10 @@ from flagmega.ir.bufferization.memory_pool import (
     nvfp4_bank,
 )
 from flagmega.ir.core.graph_walk import function_nodes
-from flagmega.ir.core.model import Function, TupleType, effect
-from flagmega.ir.core.node import PURE
+from flagmega.ir.core.model import Function, TupleType
 from flagmega.ir.types.dim_expr import dim_variable_bounds, iter_dim_vars
 from flagmega.ir.types.distributed_inference import tensor_of
-from flagmega.ir.types.quantized_type import StorageLayout
 
-_PLANAR_EXPERT_LAYOUT = StorageLayout("planar_expert", alignment_bytes=128)
 _RESERVE_FRACTION = 0.85
 
 
@@ -328,71 +330,6 @@ def _ensure_bank_roots(module: IRModule, entry: Function, tiered: TieredWeightBa
     return root_nodes, new_params, existing_ids, root_ids
 
 
-def _emit_group_bank_ops(g: _ExpertGroup, node_map: dict[str, Node], root_ids: dict[str, str],
-                         fresh_id, *, stage_bytes: int, stage_mode: str, cache_enabled: bool):
-    indices_type = tensor_of(node_map[g.indices_id].type)
-    slots_type = tensor_type(DType.INT64, indices_type.shape)
-    miss_type = tensor_type(DType.INT64, indices_type.shape)
-    resolve_id = fresh_id(f"bank_resolve_l{g.layer_id}")
-    slots_id = fresh_id(f"bank_slots_l{g.layer_id}")
-    miss_id = fresh_id(f"bank_miss_l{g.layer_id}")
-    stage_id = fresh_id(f"bank_stage_l{g.layer_id}")
-    emitted: list[Node] = [
-        Node(
-            id=resolve_id,
-            op="mem.bank_resolve",
-            inputs=(root_ids["expert_offsets"], g.indices_id, root_ids["layer_desc"]),
-            type=TupleType((slots_type, miss_type)),
-            effect=effect("read_write", "bank_cache") if cache_enabled else PURE,
-            attrs={
-                "layer_id": g.layer_id, "bank_id": "experts",
-                "num_experts": g.num_experts, "top_k": g.top_k, "cache_enabled": cache_enabled,
-            },
-        ),
-        Node(id=slots_id, op="builtin.get_item", inputs=(resolve_id,), type=slots_type, attrs={"index": 0}),
-        Node(id=miss_id, op="builtin.get_item", inputs=(resolve_id,), type=miss_type, attrs={"index": 1}),
-        Node(
-            id=stage_id,
-            op="mem.bank_stage_async",
-            inputs=(
-                (root_ids["cold_mapped_base"], miss_id, slots_id, root_ids["resident_base"])
-                if cache_enabled
-                else (root_ids["cold_mapped_base"], miss_id)
-            ),
-            type=tensor_type(DType.UINT8, (stage_bytes,)),
-            effect=effect("read_write", "bank_stage"),
-            attrs={
-                "layer_id": g.layer_id, "bank_id": "experts",
-                "stage_bytes": stage_bytes, "mode": stage_mode,
-            },
-        ),
-    ]
-    staged_weight_for: dict[str, str] = {}
-    for comp_idx, gmm_node in enumerate(g.nodes):
-        orig_wtype = node_map[gmm_node.inputs[1]].type
-        wait_id = fresh_id(f"bank_wait_l{g.layer_id}_c{comp_idx}")
-        if isinstance(orig_wtype, QuantizedTensorType):
-            wait_type = QuantizedTensorType(
-                orig_wtype.logical_dtype, orig_wtype.shape, orig_wtype.encoding, layout=_PLANAR_EXPERT_LAYOUT,
-            )
-            enc_attr = orig_wtype.encoding.to_data()
-        else:
-            wait_type = orig_wtype
-            enc_attr = None
-        emitted.append(Node(
-            id=wait_id, op="mem.bank_wait",
-            inputs=(stage_id, slots_id, root_ids["resident_base"], root_ids["cold_mapped_base"]),
-            type=wait_type, effect=effect("read", "bank_stage"),
-            attrs={
-                "logical_shape": (g.num_experts, *g.component_shapes[comp_idx]),
-                "logical_dtype": g.logical_dtype, "encoding": enc_attr,
-                "component": comp_idx, "layer_id": g.layer_id, "bank_id": "experts",
-            },
-        ))
-        staged_weight_for[gmm_node.id] = wait_id
-    return emitted, staged_weight_for
-
-
 def plan_offload(module: IRModule, target, options: OffloadOptions | None) -> IRModule:
     """Lower oversized MoE expert weight banks into TieredWeightBank + mem.bank_* IR ops."""
     if options is None or options.policy in (None, "none"):
@@ -411,8 +348,20 @@ def plan_offload(module: IRModule, target, options: OffloadOptions | None) -> IR
 
     entry = module.function_map[module.entry]
     groups = _discover_expert_groups(module, entry)
+    callee_site = None
     if not groups:
-        return module
+        callee_site = discover_callee_expert_site(module, entry)
+        if callee_site is None:
+            return module
+        groups = [
+            _ExpertGroup(
+                layer_id=i, indices_id=callee_site.indices_id, nodes=callee_site.gmm_nodes,
+                num_experts=callee_site.num_experts, top_k=callee_site.top_k,
+                component_shapes=callee_site.component_shapes,
+                logical_dtype=callee_site.logical_dtype, encoding=callee_site.encoding,
+            )
+            for i in range(len(callee_site.call_nodes))
+        ]
     first = groups[0]
     if any(
         (g.num_experts, g.top_k, g.component_shapes, g.logical_dtype, g.encoding)
@@ -423,7 +372,12 @@ def plan_offload(module: IRModule, target, options: OffloadOptions | None) -> IR
 
     node_map = module.node_map
     expert_subgraph_ids: set[str] = set()
-    for root_id in {node.inputs[1] for g in groups for node in g.nodes}:
+    root_weight_ids = (
+        {call.inputs[idx] for call in callee_site.call_nodes for idx in callee_site.bank_param_indices}
+        if callee_site is not None
+        else {node.inputs[1] for g in groups for node in g.nodes}
+    )
+    for root_id in root_weight_ids:
         expert_subgraph_ids.update(_collect_ancestors(node_map, root_id, frozenset({"builtin.var"})))
     dense_bytes = _dense_storage_bytes(module, expert_subgraph_ids)
     num_layers = len(groups)
@@ -456,31 +410,36 @@ def plan_offload(module: IRModule, target, options: OffloadOptions | None) -> IR
 
     stage_mode = _stage_mode_for_module(module, entry)
     cache_enabled = bool(options.dynamic_expert_slots and options.dynamic_expert_slots > 0)
-    first_node_by_group = {g.nodes[0].id: g for g in groups}
-    component_nodes = {node.id for g in groups for node in g.nodes}
-    staged_weight_for: dict[str, str] = {}
-    ordered_nodes: list[Node] = list(root_nodes)
-
     stage_bytes = first.top_k * tiered.slot_bytes
-    for node in module.nodes:
-        if node.id in first_node_by_group:
-            emitted, mapping = _emit_group_bank_ops(
-                first_node_by_group[node.id], node_map, root_ids, fresh_id,
-                stage_bytes=stage_bytes, stage_mode=stage_mode, cache_enabled=cache_enabled,
-            )
-            ordered_nodes.extend(emitted)
-            staged_weight_for.update(mapping)
-        if node.id in component_nodes:
-            ordered_nodes.append(replace(
-                node,
-                inputs=(node.inputs[0], staged_weight_for[node.id], *node.inputs[2:]),
-                metadata={**node.metadata, "tiered_bank": "experts"},
-            ))
-        else:
-            ordered_nodes.append(node)
-
-    new_entry = replace(entry, parameters=tuple(new_params))
-    new_functions = tuple(new_entry if fn.name == entry.name else fn for fn in module.functions)
+    if callee_site is not None:
+        new_functions, new_nodes = rewrite_callee_bank_ops(
+            module, entry, callee_site, root_nodes, new_params, root_ids, fresh_id,
+            stage_bytes=stage_bytes, stage_mode=stage_mode, cache_enabled=cache_enabled,
+        )
+    else:
+        first_node_by_group = {g.nodes[0].id: g for g in groups}
+        component_nodes = {node.id for g in groups for node in g.nodes}
+        staged_weight_for: dict[str, str] = {}
+        ordered_nodes: list[Node] = list(root_nodes)
+        for node in module.nodes:
+            if node.id in first_node_by_group:
+                emitted, mapping = emit_group_bank_ops(
+                    first_node_by_group[node.id], node_map, root_ids, fresh_id,
+                    stage_bytes=stage_bytes, stage_mode=stage_mode, cache_enabled=cache_enabled,
+                )
+                ordered_nodes.extend(emitted)
+                staged_weight_for.update(mapping)
+            if node.id in component_nodes:
+                ordered_nodes.append(replace(
+                    node,
+                    inputs=(node.inputs[0], staged_weight_for[node.id], *node.inputs[2:]),
+                    metadata={**node.metadata, "tiered_bank": "experts"},
+                ))
+            else:
+                ordered_nodes.append(node)
+        new_entry = replace(entry, parameters=tuple(new_params))
+        new_functions = tuple(new_entry if fn.name == entry.name else fn for fn in module.functions)
+        new_nodes = tuple(ordered_nodes)
 
     new_metadata = dict(module.metadata)
     new_metadata["tiered_banks"] = {"experts": tiered.to_data()}
@@ -495,5 +454,5 @@ def plan_offload(module: IRModule, target, options: OffloadOptions | None) -> IR
             slots = int(options.dynamic_expert_slots)
             new_metadata["nvfp4_cache_victims"] = tuple(tuple(reversed(row[-slots:])) for row in ranked)
 
-    updated = replace(module, functions=new_functions, nodes=tuple(ordered_nodes), metadata=new_metadata)
+    updated = replace(module, functions=new_functions, nodes=new_nodes, metadata=new_metadata)
     return verify_module(_prune_dead_nodes(updated))

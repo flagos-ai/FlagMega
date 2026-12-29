@@ -293,7 +293,16 @@ from flagmega.compiler.ops.attention.evaluate_sparse import (  # noqa: E402
 @register_evaluator("nn.scaled_dot_product_attention")
 def evaluate_sdpa(_op_def, node, arguments, context):
     torch = context.torch
-    if len(arguments) == 5:
+    if len(arguments) == 6:
+        q, k, v, pk_ring, pv_ring, bounds = arguments
+        start = int(bounds[0].item())
+        limit = int(bounds[1].item())
+        if limit > start:
+            cap = int(pk_ring.shape[0])
+            order = torch.arange(start, limit, dtype=torch.int64, device=pk_ring.device) % cap
+            k = torch.cat((pk_ring.index_select(0, order), k), dim=0)
+            v = torch.cat((pv_ring.index_select(0, order), v), dim=0)
+    elif len(arguments) == 5:
         q, k, v, pk, pv = arguments
         k = torch.cat((pk, k), dim=0)
         v = torch.cat((pv, v), dim=0)

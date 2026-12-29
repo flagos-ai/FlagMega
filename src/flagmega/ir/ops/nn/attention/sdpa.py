@@ -61,8 +61,11 @@ class ScaledDotProductAttention(OpDefinition):
 
     @classmethod
     def infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> IRType:
-        if len(inputs) not in (3, 5):
-            raise IRSchemaError("nn.scaled_dot_product_attention expects (q, k, v) or (q, k, v, prefix_k, prefix_v).")
+        if len(inputs) not in (3, 5, 6):
+            raise IRSchemaError(
+                "nn.scaled_dot_product_attention expects (q, k, v), (q, k, v, prefix_k, prefix_v), "
+                "or (q, k, v, prefix_k, prefix_v, prefix_bounds)."
+            )
         q_type = cls.query.type_of(inputs)
         k_type = cls.key.type_of(inputs)
         v_type = cls.value.type_of(inputs)
@@ -83,7 +86,7 @@ class ScaledDotProductAttention(OpDefinition):
             raise IRSchemaError("nn.scaled_dot_product_attention Q/K/V shapes are incompatible.")
         if q_heads.fixed_value % k_heads.fixed_value != 0:
             raise IRSchemaError("nn.scaled_dot_product_attention query heads must be a multiple of KV heads.")
-        if len(inputs) == 5:
+        if len(inputs) in (5, 6):
             pk_type = inputs[3].type
             pv_type = inputs[4].type
             all_types.extend((pk_type, pv_type))
@@ -92,6 +95,17 @@ class ScaledDotProductAttention(OpDefinition):
                 raise IRSchemaError("nn.scaled_dot_product_attention prefix KV must be rank-3 matching Q dtype.")
             if pk.shape[0] != pv.shape[0] or pk.shape[1:] != (k_heads, k_dim) or pv.shape[1:] != (v_heads, v_dim):
                 raise IRSchemaError("nn.scaled_dot_product_attention prefix KV shape is incompatible with K/V.")
+        if len(inputs) == 6:
+            bounds_type = inputs[5].type
+            all_types.append(bounds_type)
+            bounds = tensor_of(bounds_type)
+            if (
+                bounds.dtype != DType.INT32
+                or bounds.rank != 1
+                or not bounds.shape[0].is_fixed
+                or bounds.shape[0].fixed_value != 2
+            ):
+                raise IRSchemaError("nn.scaled_dot_product_attention prefix_bounds must be int32[2].")
         logical = tensor_type(q.dtype, (q.shape[0], q_heads, v_dim), layout=q.layout)
         placement = placement_of(*all_types)
         if placement is None:

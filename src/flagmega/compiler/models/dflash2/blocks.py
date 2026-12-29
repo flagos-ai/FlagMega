@@ -46,6 +46,7 @@ def build_dflash2_layer(
     *,
     prefix_k: Node,
     prefix_v: Node,
+    prefix_bounds: Node | None = None,
     cosine: Node,
     sine: Node,
     weights: dict[str, Node],
@@ -101,8 +102,11 @@ def build_dflash2_layer(
     with construction_scope(builder):
         q = apply_rotary(q, cosine, sine, name=f"{tag}_q_rope")
         k = apply_rotary(k, cosine, sine, name=f"{tag}_k_rope")
+        sdpa_inputs = (q, k, v, prefix_k, prefix_v) if prefix_bounds is None else (
+            q, k, v, prefix_k, prefix_v, prefix_bounds,
+        )
         attended = F.nn.scaled_dot_product_attention(
-            q, k, v, prefix_k, prefix_v,
+            *sdpa_inputs,
             scale=config.head_dim ** -0.5,
             causal=config.is_causal,
             name=f"{tag}_sdpa",

@@ -38,6 +38,43 @@ def test_shared_expert_stream_is_excluded_from_pdl():
     assert all("launch_pdl" not in launch for launch in launches[1:])
 
 
+def test_native_phase_gets_pdl_while_cold_stage_excluded():
+    ordinary = {"program_kind": "ordinary", "invocation_kind": "program"}
+    launches = [
+        {**ordinary, "entry_symbol": "native_op"},
+        {**ordinary, "entry_symbol": "q6_dp4a_op"},
+        {**ordinary, "entry_symbol": "compact_down_op"},
+        {**ordinary, "entry_symbol": "hc_up_op"},
+        {**ordinary, "entry_symbol": "cold_stage_op"},
+    ]
+    programs = [
+        {"symbol": "native_op", "render_calls": [{"native_phase": "prep"}]},
+        {"symbol": "q6_dp4a_op", "render_calls": [{"variant": "sm120_q6_k_dp4a", "native_phase": "dp4a"}]},
+        {"symbol": "compact_down_op", "render_calls": [
+            {"family": "routed_nvfp4_mlp", "variant": "sm120_compact_m8", "native_phase": "res_down"},
+        ]},
+        {"symbol": "hc_up_op", "render_calls": [{"family": "hc_up_collapse", "variant": "sm120_hc8_up_tc_m8"}]},
+        {"symbol": "cold_stage_op", "render_calls": [{"native_phase": "gate_up", "cold_stage_phase": 4}]},
+    ]
+    enable_bounded_pdl({"kernels": launches, "programs": programs})
+    assert programs[0].get("launch_pdl") is True and not programs[0].get("handles_pdl")
+    assert programs[1].get("launch_pdl") is True and programs[1].get("handles_pdl") is True
+    assert programs[2].get("launch_pdl") is True and programs[2].get("handles_pdl") is True
+    assert programs[3].get("launch_pdl") is True and programs[3].get("handles_pdl") is True
+    assert "launch_pdl" not in programs[4]
+    assert "launch_pdl" not in launches[4]
+
+
+def test_call_graph_wraps_pdl_for_native_phase_without_handles_pdl():
+    from pathlib import Path
+
+    tpl = Path(
+        "src/flagmega/compiler/core/codegen/triton/entrypoints/call_graph.py.jinja"
+    ).read_text(encoding="utf-8")
+    assert 'and not (render_calls | selectattr("native_phase", "defined") | list)' not in tpl
+    assert "{% set wrap_pdl = launch_pdl | default(false) and not (handles_pdl | default(false)) %}" in tpl
+
+
 def test_trace_layout():
     arena = VerifyTraceArena(device="cpu")
     assert arena.gdn_conv_qkv.shape == (30, 8, 8192)

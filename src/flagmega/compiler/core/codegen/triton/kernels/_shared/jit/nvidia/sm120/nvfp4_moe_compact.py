@@ -8,6 +8,7 @@ import triton
 import triton.experimental.tle.language as tle
 import triton.language as tl
 
+from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120 import pdl
 from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.nvfp4_moe_prefill import (
     _weight_tile,
     combine_routes_fp32,
@@ -21,8 +22,11 @@ def compact_route_plan(
     Ids, Slots, Resident, Stage, Cold,
     Offsets, SortedTokens, SortedRoutes, ExpertBases, UniqueCount,
     tokens, TOP_K: tl.constexpr, SLOT_BYTES: tl.constexpr, ROUTE_CAP: tl.constexpr = 128,
+    PDL: tl.constexpr = True,
 ):
-    """Single-CTA sort of up to 128 route pairs into deduplicated expert groups."""
+    """Single-CTA sort of up to 128 route pairs split into resident (tier 0) and cold (tier 1) lists."""
+    if PDL:
+        pdl.wait()
     route_count = tokens * TOP_K
     bits: tl.constexpr = 7 if ROUTE_CAP == 128 else 6
     mask: tl.constexpr = ROUTE_CAP - 1
@@ -38,12 +42,13 @@ def compact_route_plan(
     unique = tl.sum(head.to(tl.int32), 0)
     tl.store(Offsets + group, lane, head)
     tl.store(Offsets + unique, route_count)
-    tl.store(UniqueCount, unique)
     tl.store(SortedTokens + lane, pair // TOP_K, live)
     tl.store(SortedRoutes + lane, pair % TOP_K, live)
 
+    slot_mask: tl.constexpr = (1 << 62) - 1
     slot_off = tl.load(Slots + pair, head, 0)
-    is_cold = slot_off < 0
+    is_neg = slot_off < 0
+    is_cold = is_neg | ((slot_off >> 62) != 0)
     tok = pair // TOP_K
     route = pair % TOP_K
     cold_ptr = tl.where(
@@ -51,8 +56,22 @@ def compact_route_plan(
         Stage.to(tl.int64) + route.to(tl.int64) * SLOT_BYTES,
         Cold.to(tl.int64) + (~slot_off),
     )
-    base_ptr = tl.where(is_cold, cold_ptr, Resident.to(tl.int64) + slot_off)
+    clean_off = slot_off & slot_mask
+    base_ptr = tl.where(is_neg, cold_ptr, Resident.to(tl.int64) + clean_off)
     tl.store(ExpertBases + group, base_ptr, head)
+
+    res_head = head & (~is_cold)
+    cold_head = head & is_cold
+    res_rank = tl.cumsum(res_head.to(tl.int32)) - 1
+    cold_rank = tl.cumsum(cold_head.to(tl.int32)) - 1
+    res_count = tl.sum(res_head.to(tl.int32), 0)
+    cold_count = tl.sum(cold_head.to(tl.int32), 0)
+    tl.store(Offsets + 129 + res_rank, group, res_head)
+    tl.store(Offsets + 193 + cold_rank, group, cold_head)
+    if PDL:
+        pdl.launch_dependents()
+    tl.store(UniqueCount + 0, res_count)
+    tl.store(UniqueCount + 1, cold_count)
 
 
 @triton.jit
@@ -61,19 +80,29 @@ def compact_gate_up_swiglu_fp4(
     ACodes, AScales, AGlobals, ActOut,
     GATE_OFF: tl.constexpr, UP_OFF: tl.constexpr,
     N: tl.constexpr, K: tl.constexpr,
-    BM: tl.constexpr = 16, BN: tl.constexpr = 128, BK: tl.constexpr = 256, STAGES: tl.constexpr = 2,
+    BM: tl.constexpr = 16, BN: tl.constexpr = 32, BK: tl.constexpr = 256, STAGES: tl.constexpr = 3,
+    TIER: tl.constexpr = 0, PDL: tl.constexpr = True,
 ):
-    """Fused W4A4 FP4 gate+up+SwiGLU over deduplicated active experts (batch-invariant)."""
-    unique = tl.load(UniqueCount)
+    """Fused W4A4 FP4 gate+up+SwiGLU over deduplicated resident (tier 0) or cold (tier 1) experts."""
+    if PDL:
+        pdl.wait()
+    count = tl.load(UniqueCount + TIER)
+    if count == 0:
+        if PDL:
+            pdl.launch_dependents()
+        return
+    list_base: tl.constexpr = 129 if TIER == 0 else 193
     tiles_n: tl.constexpr = triton.cdiv(N, BN)
+    total = count * tiles_n
     base_tid = tl.program_id(0)
     stride = tl.num_programs(0)
     col = tl.arange(0, 2 * BN)
     out_n_off = tl.arange(0, BN)
     layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [1, 4], [16, 8])
-    for task in tl.range(base_tid, unique * tiles_n, stride):
-        group = task // tiles_n
+    for task in tl.range(base_tid, total, stride):
+        rank = task // tiles_n
         pn = task % tiles_n
+        group = tl.load(Offsets + list_base + rank)
         start = tl.load(Offsets + group)
         end = tl.load(Offsets + group + 1)
         bank = tl.load(ExpertBases + group).to(tl.pointer_type(tl.uint8))
@@ -103,26 +132,37 @@ def compact_gate_up_swiglu_fp4(
         up_res *= amax[:, None] * gs_up
         act = (gate_res * tl.sigmoid(gate_res)) * up_res
         dst = tle.gpu.set_layout(ActOut + m[:, None].to(tl.int64) * N + out_n[None, :], layout)
+        if PDL and task + stride >= total:
+            pdl.launch_dependents()
         tl.store(dst, act.to(tl.bfloat16), m_ok[:, None] & valid_out_n[None, :])
 
 
 @triton.jit
 def compact_quantize_act_fp4(
-    ActIn, ActCodes, ActScales, ActGlobals, tokens,
-    TOP_K: tl.constexpr, WIDTH: tl.constexpr, ROWS: tl.constexpr = 4,
+    Offsets, UniqueCount, ActIn, ActCodes, ActScales, ActGlobals,
+    WIDTH: tl.constexpr, ROWS: tl.constexpr = 4, TIER: tl.constexpr = 0, PDL: tl.constexpr = True,
 ):
-    """Quantize [tokens * TOP_K, WIDTH] sorted SwiGLU activations to NVFP4."""
-    rows = tokens * TOP_K
-    total_tiles = tl.cdiv(rows, ROWS)
+    """Quantize sorted SwiGLU activations belonging to resident (tier 0) or cold (tier 1) experts."""
+    if PDL:
+        pdl.wait()
+        pdl.launch_dependents()
+    count = tl.load(UniqueCount + TIER)
+    if count == 0:
+        return
+    list_base: tl.constexpr = 129 if TIER == 0 else 193
     base_tid = tl.program_id(0)
     stride = tl.num_programs(0)
     col = tl.arange(0, WIDTH)
     r_idx = tl.arange(0, ROWS)
-    for tile in tl.range(base_tid, total_tiles, stride):
-        row = tile * ROWS + r_idx
-        active = row < rows
-        x = tl.load(ActIn + row[:, None].to(tl.int64) * WIDTH + col[None, :], active[:, None], 0.0).to(tl.float32)
-        quantize_activation_tile(x, ActCodes, ActScales, ActGlobals, row, active, WIDTH, ROWS)
+    for rank in tl.range(base_tid, count, stride):
+        group = tl.load(Offsets + list_base + rank)
+        start = tl.load(Offsets + group)
+        end = tl.load(Offsets + group + 1)
+        for begin in tl.range(start, end, ROWS):
+            row = begin + r_idx
+            active = row < end
+            x = tl.load(ActIn + row[:, None].to(tl.int64) * WIDTH + col[None, :], active[:, None], 0.0).to(tl.float32)
+            quantize_activation_tile(x, ActCodes, ActScales, ActGlobals, row, active, WIDTH, ROWS)
 
 
 @triton.jit
@@ -131,22 +171,28 @@ def compact_down_fp4(
     ActCodes, ActScales, ActGlobals, PartsOut,
     DOWN_OFF: tl.constexpr, TOP_K: tl.constexpr,
     N: tl.constexpr, K: tl.constexpr,
-    BM: tl.constexpr = 16, BN: tl.constexpr = 128,
+    BM: tl.constexpr = 16, BN: tl.constexpr = 64, BK: tl.constexpr = 256, STAGES: tl.constexpr = 2,
+    TIER: tl.constexpr = 0, PDL: tl.constexpr = True,
 ):
-    """Compact W4A4 FP4 down projection over deduplicated active experts (batch-invariant)."""
+    """Pipelined W4A4 FP4 down projection over resident (tier 0) or cold (tier 1) experts."""
     tl.static_assert(K == 512)
-    unique = tl.load(UniqueCount)
+    if PDL:
+        pdl.wait()
+    count = tl.load(UniqueCount + TIER)
+    if count == 0:
+        if PDL:
+            pdl.launch_dependents()
+        return
+    list_base: tl.constexpr = 129 if TIER == 0 else 193
     tiles_n: tl.constexpr = triton.cdiv(N, BN)
+    total = count * tiles_n
     base_tid = tl.program_id(0)
     stride = tl.num_programs(0)
-    kk0 = tl.arange(0, 128)
-    gg0 = tl.arange(0, 16)
-    kk1 = 128 + tl.arange(0, 128)
-    gg1 = 16 + tl.arange(0, 16)
     layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [1, 4], [16, 8])
-    for task in tl.range(base_tid, unique * tiles_n, stride):
-        group = task // tiles_n
+    for task in tl.range(base_tid, total, stride):
+        rank = task // tiles_n
         pn = task % tiles_n
+        group = tl.load(Offsets + list_base + rank)
         start = tl.load(Offsets + group)
         end = tl.load(Offsets + group + 1)
         bank = tl.load(ExpertBases + group).to(tl.pointer_type(tl.uint8))
@@ -156,24 +202,24 @@ def compact_down_fp4(
         valid_n = n < N
         m = start + tl.arange(0, BM)
         m_ok = m < end
-        w0, sw0 = _weight_tile(w_down, n, kk0, gg0, valid_n, N, K)
-        a0 = tl.load(ActCodes + m[:, None].to(tl.int64) * (K // 2) + kk0[None, :], m_ok[:, None], 0)
-        sa0 = tl.load(ActScales + m[:, None].to(tl.int64) * (K // 16) + gg0[None, :], m_ok[:, None], 0).to(
-            tl.float8e4nv, bitcast=True
-        )
-        acc = tl.dot_scaled(a0, sa0, "e2m1", w0, sw0, "e2m1", tl.zeros((BM, BN), tl.float32))
-        w1, sw1 = _weight_tile(w_down, n, kk1, gg1, valid_n, N, K)
-        a1 = tl.load(ActCodes + m[:, None].to(tl.int64) * (K // 2) + kk1[None, :], m_ok[:, None], 0)
-        sa1 = tl.load(ActScales + m[:, None].to(tl.int64) * (K // 16) + gg1[None, :], m_ok[:, None], 0).to(
-            tl.float8e4nv, bitcast=True
-        )
-        acc = tl.dot_scaled(a1, sa1, "e2m1", w1, sw1, "e2m1", acc)
+        acc = tl.zeros((BM, BN), tl.float32)
+        for k_step in tl.range(0, K // BK, num_stages=STAGES):
+            kk = k_step * (BK // 2) + tl.arange(0, BK // 2)
+            gg = k_step * (BK // 16) + tl.arange(0, BK // 16)
+            w, sw = _weight_tile(w_down, n, kk, gg, valid_n, N, K, "evict_first")
+            a = tl.load(ActCodes + m[:, None].to(tl.int64) * (K // 2) + kk[None, :], m_ok[:, None], 0)
+            sa = tl.load(ActScales + m[:, None].to(tl.int64) * (K // 16) + gg[None, :], m_ok[:, None], 0).to(
+                tl.float8e4nv, bitcast=True,
+            )
+            acc = tl.dot_scaled(a, sa, "e2m1", w, sw, "e2m1", acc)
         amax = tl.load(ActGlobals + m, m_ok, 0.0)
         result = acc * (amax[:, None] * wscale)
         tok = tl.load(SortedTokens + m, m_ok, 0)
         route = tl.load(SortedRoutes + m, m_ok, 0)
         dest = tok * TOP_K + route
         out_ptr = tle.gpu.set_layout(PartsOut + dest[:, None].to(tl.int64) * N + n[None, :], layout)
+        if PDL and task + stride >= total:
+            pdl.launch_dependents()
         tl.store(out_ptr, result.to(tl.bfloat16), m_ok[:, None] & valid_n[None, :])
 
 
@@ -187,26 +233,43 @@ def dispatch_compact_moe_phase(
     TOP_K: tl.constexpr, INTER: tl.constexpr, K: tl.constexpr,
     BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr, STAGES: tl.constexpr,
     OUT_DTYPE: tl.constexpr, PHASE: tl.constexpr,
+    SharedOut=None, SharedGate=None, shared_stride=0, shared_gate_stride=1,
+    HAS_SHARED: tl.constexpr = False, PDL: tl.constexpr = False,
 ):
-    """Unified multi-phase dispatcher for SM120 compact M<=16 W4A4 FP4 routed MoE."""
+    """Unified multi-phase dispatcher for SM120 compact M<=16 W4A4 FP4 routed MoE with resident/cold split."""
     if PHASE == 0:
         compact_route_plan(
             Ids, Slots, Resident, Stage, Cold, Offsets, SortedTok, SortedRoute, ExpertBases, UniqueCount,
-            tokens, TOP_K, SLOT_BYTES, 128,
+            tokens, TOP_K, SLOT_BYTES, 128, PDL,
         )
     elif PHASE == 1:
         quantize_rows_fp4(X, ACodes, AScales, AGlobals, tokens, x_stride, K, 4)
     elif PHASE == 2:
         compact_gate_up_swiglu_fp4(
             Offsets, SortedTok, ExpertBases, UniqueCount, ACodes, AScales, AGlobals, ActBf16,
-            GATE_OFF, UP_OFF, INTER, K, BM, BN, BK, STAGES,
+            GATE_OFF, UP_OFF, INTER, K, BM, BN, BK, STAGES, 0, PDL,
         )
     elif PHASE == 3:
-        compact_quantize_act_fp4(ActBf16, ActCodes, ActScales, ActGlobals, tokens, TOP_K, INTER, 4)
+        compact_quantize_act_fp4(Offsets, UniqueCount, ActBf16, ActCodes, ActScales, ActGlobals, INTER, 4, 0, PDL)
     elif PHASE == 4:
         compact_down_fp4(
             Offsets, SortedTok, SortedRoute, ExpertBases, UniqueCount,
-            ActCodes, ActScales, ActGlobals, Parts, DOWN_OFF, TOP_K, K, INTER, BM, 128,
+            ActCodes, ActScales, ActGlobals, Parts, DOWN_OFF, TOP_K, K, INTER, BM, 64, 256, 2, 0, PDL,
+        )
+    elif PHASE == 5:
+        compact_gate_up_swiglu_fp4(
+            Offsets, SortedTok, ExpertBases, UniqueCount, ACodes, AScales, AGlobals, ActBf16,
+            GATE_OFF, UP_OFF, INTER, K, BM, BN, BK, STAGES, 1, PDL,
+        )
+    elif PHASE == 6:
+        compact_quantize_act_fp4(Offsets, UniqueCount, ActBf16, ActCodes, ActScales, ActGlobals, INTER, 4, 1, PDL)
+    elif PHASE == 7:
+        compact_down_fp4(
+            Offsets, SortedTok, SortedRoute, ExpertBases, UniqueCount,
+            ActCodes, ActScales, ActGlobals, Parts, DOWN_OFF, TOP_K, K, INTER, BM, 64, 256, 2, 1, PDL,
         )
     else:
-        combine_routes_fp32(Parts, Scores, Output, tokens, out_stride, TOP_K, K, 256, OUT_DTYPE)
+        combine_routes_fp32(
+            Parts, Scores, Output, tokens, out_stride, TOP_K, K, 256, OUT_DTYPE,
+            SharedOut, SharedGate, shared_stride, shared_gate_stride, HAS_SHARED, PDL,
+        )

@@ -89,7 +89,8 @@ class GdnCandidateProvider:
                 return _proposal((context.configure_implementation(
                     impl, semantic_parameters={"task_mapping": recipe.to_data()},
                 ),))
-        if effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic():
+        tok_dim = tensor_of(node.type.fields[0]).shape[0]
+        if effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic() or not tok_dim.is_fixed:
             prefill = context.implementations(family, node=node, multi_token_task=True)
             if prefill and (work := gdn_prefill_work(node, context.module)):
                 return _propose_multi_token_task(node, context, family, prefill, work)
@@ -155,12 +156,13 @@ class GdnCandidateProvider:
 
     @staticmethod
     def _propose_delta_net(node, context):
-        from flagmega.compiler.core.codegen.triton.families.selection.core import propose_ragged
+        from flagmega.compiler.core.codegen.triton.families.selection.core import _proposal, propose_ragged
         from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
             is_portable_variant,
             select_scheduled_implementation,
         )
         from flagmega.contracts.schedule_solver import ScheduleProblem
+        from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
 
         attrs = node.attrs
         if attrs.get("variant") != "kda" and not attrs.get("preprojected_gates"):
@@ -168,7 +170,8 @@ class GdnCandidateProvider:
         if not all_broadcast(node.type.fields[0]):
             return None
         state = context.module.node_map[node.inputs[0]].type
-        sequences = gdn_state_config_from_type(state).num_seqs if is_ragged_gdn_type(state) else 1
+        ragged = is_ragged_gdn_type(state)
+        sequences = gdn_state_config_from_type(state).num_seqs if ragged else 1
         work = sequences * attrs["num_value_heads"]
         candidates = context.implementations("gated_delta_net", node=node)
         hardware = getattr(context.target, "hardware", None)
@@ -182,9 +185,26 @@ class GdnCandidateProvider:
             tokens_dim = tensor_of(node.type.fields[0]).shape[0]
             m_max = tokens_dim.fixed_value if tokens_dim.is_fixed else (tokens_dim.maximum or 1)
             out_dtype = tensor_of(node.type.fields[0]).dtype
-            problem = ScheduleProblem(
-                "recurrent", m=m_max, n=int(attrs["value_head_dim"]), k=int(attrs["key_head_dim"]), dtype=out_dtype,
-            )
+            dk, dv = int(attrs["key_head_dim"]), int(attrs["value_head_dim"])
+            transactional = is_transactional_verify(context.module.metadata)
+            problem = ScheduleProblem("recurrent", m=m_max, n=dv, k=dk, dtype=out_dtype)
+            if not ragged and dk == 128 and dv == 128:
+                schemes = ("sm120_verify_scan",) if transactional else ("sm120_chunked_wy", "chunked_wy")
+                impl, rule = select_scheduled_implementation(
+                    hardware, candidates, problem,
+                    predicate=lambda c: c.contract.get("kernel_scheme") in schemes,
+                )
+                if impl is not None and rule is not None and not is_portable_variant(impl.variant):
+                    scheme = impl.contract.get("kernel_scheme")
+                    params = {
+                        "chunk_size": int(rule.candidate.tile_m),
+                        "compute_num_warps": int(rule.candidate.num_warps),
+                    }
+                    if scheme == "sm120_chunked_wy":
+                        return _proposal((context.configure_implementation(impl, semantic_parameters=params),))
+                    return propose_ragged(
+                        node, context, "gated_delta_net", work, implementations=(impl,), semantic_parameters=params,
+                    )
             impl, rule = select_scheduled_implementation(
                 hardware, candidates, problem,
                 predicate=lambda c: c.contract.get("kernel_scheme") == "chunked_wy",
@@ -242,7 +262,9 @@ def gdn_prefill_work(node, module):
     if convolution:
         if (width.fixed_value != 8192 or attrs["conv_kernel_size"] != 4
                 or tuple(d.fixed_value for d in fields["convolution"].shape[-2:]) != (1024, 3)
-                or fields["convolution"].dtype != VectorType(DType.FLOAT32, (8,))):
+                or fields["convolution"].dtype not in (
+                    VectorType(DType.FLOAT32, (8,)), VectorType(DType.BFLOAT16, (8,)),
+                )):
             return None
         work = 8192 // 64
     else:

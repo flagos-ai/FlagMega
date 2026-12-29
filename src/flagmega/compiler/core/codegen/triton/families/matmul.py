@@ -143,12 +143,9 @@ class DenseMatmulCandidateProvider:
         distribution_contract = dense_matmul_distribution_contract(
             node, context.module
         )
-        compact = _propose_contiguous_matmul(node, context, vector_contract, distribution_contract)
-        if compact is not None:
-            return compact
-        tiled = _propose_tiled_gemm(node, context, vector_contract, distribution_contract)
-        if tiled is not None:
-            return tiled
+        for proposer in (_propose_router_warp_fma, _propose_dense_mma, _propose_contiguous_matmul, _propose_tiled_gemm):
+            if (proposal := proposer(node, context, vector_contract, distribution_contract)) is not None:
+                return proposal
         return self._propose_logical(
             node, context, vector_contract, distribution_contract
         )
@@ -168,6 +165,137 @@ def _mma_warps(bm: int, bn: int, warps: int) -> list[int]:
         layout[axis] *= 2
         reps[axis] = max(1, reps[axis] // 2)
     return layout
+
+
+def _propose_router_warp_fma(node, context, vector_contract, distribution_contract):
+    from flagmega.compiler.core.codegen.triton.families.dense_matmul.dense_predicates import (
+        _configure_dense_implementation,
+        _scalar_dtype,
+    )
+    from flagmega.compiler.core.codegen.triton.families.selection.core import _proposal
+    from flagmega.compiler.core.codegen.triton.families.selection.dispatch import select_scheduled_implementation
+    from flagmega.contracts.schedule_solver import ScheduleProblem
+    from flagmega.ir.fusion.op_fusion import has_ops
+
+    hardware = getattr(context.target, "hardware", None)
+    if (
+        hardware is None
+        or node.attrs.get("transpose_a")
+        or not node.attrs.get("transpose_b")
+        or has_ops(node.attrs)
+    ):
+        return None
+    lhs_t = logical_type(context.module.node_map[node.inputs[0]].type)
+    rhs_t = logical_type(context.module.node_map[node.inputs[1]].type)
+    out_t = logical_type(node.type)
+    lhs_dtype = _scalar_dtype(lhs_t)
+    rhs_dtype = _scalar_dtype(rhs_t)
+    if (
+        not (isinstance(lhs_t, TensorType) and isinstance(rhs_t, TensorType) and isinstance(out_t, TensorType))
+        or lhs_t.rank != 2 or rhs_t.rank != 2 or out_t.rank != 2
+        or lhs_dtype not in {DType.FLOAT32, DType.BFLOAT16}
+        or rhs_dtype not in {DType.FLOAT32, DType.BFLOAT16}
+        or lhs_dtype != rhs_dtype
+        or _scalar_dtype(out_t) != DType.FLOAT32
+    ):
+        return None
+    m_dim, k_dim = lhs_t.shape
+    n_dim = out_t.shape[1]
+    if not (k_dim.is_fixed and n_dim.is_fixed):
+        return None
+    m_max = m_dim.fixed_value if m_dim.is_fixed else (m_dim.maximum or 1)
+    n, k = n_dim.fixed_value, k_dim.fixed_value
+    if k % 128 != 0 or not distribution_contract.get("all_broadcast", True):
+        return None
+    candidates = context.implementations("dense_matmul", node=node)
+    problem = ScheduleProblem("matmul", m=m_max, n=n, k=k, dtype=lhs_dtype)
+    impl, rule = select_scheduled_implementation(
+        hardware, candidates, problem,
+        predicate=lambda c: c.contract.get("kernel_scheme") == "router_warp_fma",
+        allow_portable=False,
+    )
+    if impl is None or rule is None:
+        return None
+    rows = int(rule.candidate.tile_n)
+    token_tile = int(rule.candidate.tile_m)
+    work = -(-m_max // token_tile) * -(-n // rows)
+    candidate = _configure_dense_implementation(
+        context, impl, vector_contract, distribution_contract,
+        semantic_parameters={
+            "rows": rows,
+            "tile_n": rows,
+            "block_k": int(rule.candidate.tile_k),
+            "token_tile": token_tile,
+            "compute_num_warps": rows,
+            "task_mapping": TaskLaunchRecipe(work, 1, "ordinary").to_data(),
+        },
+    )
+    return _proposal((candidate,))
+
+
+def _propose_dense_mma(node, context, vector_contract, distribution_contract):
+    from flagmega.compiler.core.codegen.triton.families.dense_matmul.dense_predicates import (
+        _configure_dense_implementation,
+        _scalar_dtype,
+    )
+    from flagmega.compiler.core.codegen.triton.families.selection.core import _proposal
+    from flagmega.compiler.core.codegen.triton.families.selection.dispatch import select_scheduled_implementation
+    from flagmega.contracts.schedule_solver import ScheduleProblem
+    from flagmega.ir.fusion.op_fusion import has_ops
+
+    hardware = getattr(context.target, "hardware", None)
+    if (
+        hardware is None
+        or node.attrs.get("transpose_a")
+        or not node.attrs.get("transpose_b")
+        or has_ops(node.attrs)
+    ):
+        return None
+    lhs_t = logical_type(context.module.node_map[node.inputs[0]].type)
+    rhs_t = logical_type(context.module.node_map[node.inputs[1]].type)
+    out_t = logical_type(node.type)
+    if (
+        not (isinstance(lhs_t, TensorType) and isinstance(rhs_t, TensorType) and isinstance(out_t, TensorType))
+        or lhs_t.rank != 2 or rhs_t.rank != 2 or out_t.rank != 2
+        or _scalar_dtype(lhs_t) not in {DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16}
+        or _scalar_dtype(rhs_t) not in {DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16}
+        or _scalar_dtype(out_t) != DType.FLOAT32
+    ):
+        return None
+    m_dim, k_dim = lhs_t.shape
+    n_dim = out_t.shape[1]
+    if not (k_dim.is_fixed and n_dim.is_fixed):
+        return None
+    m_max = m_dim.fixed_value if m_dim.is_fixed else (m_dim.maximum or 1)
+    n, k = n_dim.fixed_value, k_dim.fixed_value
+    if not distribution_contract.get("all_broadcast", True):
+        return None
+    candidates = context.implementations("dense_matmul", node=node)
+    problem = ScheduleProblem("matmul", m=m_max, n=n, k=k, dtype=DType.FLOAT32)
+    impl, rule = select_scheduled_implementation(
+        hardware, candidates, problem,
+        predicate=lambda c: c.contract.get("kernel_scheme") == "dense_mma",
+        allow_portable=False,
+    )
+    if impl is None or rule is None:
+        return None
+    sm_count = max(1, int(getattr(getattr(hardware, "compute", None), "count", 36)))
+    tile_m = int(rule.candidate.tile_m)
+    tile_n = int(rule.candidate.tile_n)
+    max_tiles = -(-m_max // tile_m) * (n if n < 16 else -(-n // tile_n))
+    work = min(sm_count * 4, max(1, max_tiles))
+    candidate = _configure_dense_implementation(
+        context, impl, vector_contract, distribution_contract,
+        semantic_parameters={
+            "tile_m": tile_m,
+            "tile_n": tile_n,
+            "tile_k": int(rule.candidate.tile_k),
+            "num_stages": int(rule.candidate.num_stages),
+            "compute_num_warps": int(rule.candidate.num_warps),
+            "task_mapping": TaskLaunchRecipe(work, 1, "ordinary").to_data(),
+        },
+    )
+    return _proposal((candidate,))
 
 
 def _propose_contiguous_matmul(node, context, vector_contract, distribution_contract):

@@ -213,7 +213,7 @@ def _verify_expert_bank(module, plan):
             continue
         root = roots[buffer.storage]
         if (buffer.physical_id != f"expert_bank:{root.name}"
-                or buffer.function != module.entry
+                or (buffer.function != module.entry and root.name != "stage_base")
                 or buffer.shape != root.shape or buffer.dtype != DType(root.dtype)
                 or buffer.nbytes != root.nbytes or buffer.offset != 0
                 or buffer.alignment != root.alignment

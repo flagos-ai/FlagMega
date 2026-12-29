@@ -9,7 +9,6 @@ from flagmega.compiler.models.qwen3_5.decoder import build_moe
 from flagmega.compiler.models.qwen4_moe.decoder import (
     INT8_BLOCK_K,
     dense_shared_expert,
-    hyper_inject,
     linear,
     packed_moe,
 )
@@ -176,15 +175,80 @@ class _GraphWeights:
             decoders[signature] = self.decoder(kind, rotary, deferred=deferred)
         decoder, weight_keys, result_types = decoders[signature]
         return decoder, weight_keys, result_types, self.dense_layer_weights(kind, layer_prefix, ordinal, layer)
+    def _build_modelopt_mlp_layer(self, mixed, mlp_weights, shared=None):
+        name = "mlp_layer"
+        params = []
+
+        def parameter(key, source_type, metadata=None):
+            value = self.input(
+                key, source_type, id=f"{name}_{key.replace('.', '_')}",
+                metadata={"function_parameter": name, **(metadata or {})},
+            )
+            params.append(value)
+            return value
+
+        mixed_param = parameter("mixed", mixed.type)
+        shared_param = None if shared is None else parameter("shared", shared.type)
+        formals = {}
+        weight_keys = tuple(mlp_weights)
+        arg_specs = []
+        for key in weight_keys:
+            weight = mlp_weights[key]
+            if not isinstance(weight, tuple) and getattr(weight, "op", None) == "tensors.quantize":
+                nodes_by_id = {n.id: n for n in self.builder._nodes}
+                raw_nodes = tuple(nodes_by_id[inp] for inp in weight.inputs)
+                local_raw = tuple(
+                    parameter(f"{key}_q{index}", part.type)
+                    for index, part in enumerate(raw_nodes)
+                )
+                formals[key] = F.tensors.quantize(*local_raw, **dict(weight.attrs))
+                arg_specs.append((key, "quantize"))
+                continue
+            parts = weight if isinstance(weight, tuple) else (weight,)
+            local = tuple(
+                parameter(
+                    f"{key}_{index}" if len(parts) > 1 else key,
+                    part.type,
+                    {field: part.metadata[field] for field in ("gguf_encoding", "bf16_weight_fp32_gemv")
+                     if field in part.metadata},
+                )
+                for index, part in enumerate(parts)
+            )
+            formals[key] = local if isinstance(weight, tuple) else local[0]
+            arg_specs.append((key, "direct"))
+        result = self._modelopt_mlp_delta(mixed_param, formals, prefix=name, shared=shared_param)
+        self.function(
+            name, params, (result,),
+            attrs={"calling_convention": "device", "noinline": True, "reusable": True},
+        )
+        return name, tuple(arg_specs), result.type
+
     def _layer_mlp(self, fields, weights, layer):
         importer = self.importer
         if not importer.expert_bank:
             streams, *states = fields
-            return streams, states
+            return streams, (), states
         streams, mixed, injection, *rest = fields
         shared, states = (None, rest) if importer.int8_fp32_streams else (rest[0], rest[1:])
-        delta = self._modelopt_mlp_delta(mixed, weights, prefix=f"layer_{layer}", shared=shared)
-        return hyper_inject(streams, delta, injection, self.config), states
+        mlp_weights = {key: weight for key, weight in weights.items() if self._mlp_weight(key)}
+        spec = getattr(self, "_mlp_layer_spec", None)
+        if spec is None:
+            spec = self._build_modelopt_mlp_layer(mixed, mlp_weights, shared=shared)
+            self._mlp_layer_spec = spec
+        callee, arg_specs, result_type = spec
+        mlp_args = [mixed] if shared is None else [mixed, shared]
+        for key, mode in arg_specs:
+            weight = mlp_weights[key]
+            if mode == "quantize":
+                nodes_by_id = {n.id: n for n in self.builder._nodes}
+                mlp_args.extend(nodes_by_id[inp] for inp in weight.inputs)
+            else:
+                mlp_args.extend(weight if isinstance(weight, tuple) else (weight,))
+        delta = F.builtin.call(
+            *mlp_args, callee=callee, result_type=result_type,
+            name=f"layer_{layer}_mlp", metadata={"layer_index": layer},
+        )
+        return streams, (delta, injection), states
 
     def dense_layer_weights(self, kind, layer_prefix, ordinal, layer):
         importer = self.importer

@@ -130,7 +130,7 @@ def _launch_cold_staged(self, stager, arguments, stream, grids, *, active_tokens
             entry.launch(*arguments, stream=stream, **options)
 
     compute = self._bank_stream
-    schedule = self._bank_gather_schedule
+    schedule = getattr(self, "_bank_gather_schedule", ())
     graphs = self._cold_prefill_graphs(compute, arguments, grids, stream, active_tokens, schedule)
     try:
         warmup_prompt_tokens = getattr(self, "_prefill_clock_tokens", 0)

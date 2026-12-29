@@ -4,6 +4,10 @@
 
 from flagmega.compiler.core.codegen.triton.families.bindings.common import register_builtin_family_encoder
 from flagmega.compiler.core.codegen.triton.families.selection.core import register_triton_candidate_provider
+from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
+    is_portable_variant,
+    select_scheduled_implementation,
+)
 from flagmega.compiler.core.codegen.triton.layout.operand_bindings import (
     _buffer,
     _next_power_of_two,
@@ -13,6 +17,7 @@ from flagmega.compiler.core.codegen.triton.layout.operand_bindings import (
     _triton_dtype,
 )
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
+from flagmega.contracts.schedule_solver import ScheduleProblem
 from flagmega.ir import RefType, type_from_data
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.types.distributed_inference import tensor_of
@@ -23,7 +28,7 @@ class SparseIndexCandidateProvider:
     op_names = frozenset({"nn.sparse_index_select"})
 
     def propose(self, node, context):
-        from flagmega.compiler.core.codegen.triton.families.selection.core import propose_ragged
+        from flagmega.compiler.core.codegen.triton.families.selection.core import _proposal, propose_ragged
 
         key_type = context.module.node_map[node.inputs[1]].type
         query = tensor_of(context.module.node_map[node.inputs[0]].type)
@@ -40,9 +45,31 @@ class SparseIndexCandidateProvider:
                 return None
             from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
 
-            params = {"transactional_verify": True} if is_transactional_verify(context.module.metadata) else None
+            params = {"transactional_verify": True} if is_transactional_verify(context.module.metadata) else {}
+            hardware = getattr(context.target, "hardware", None)
+            m_dim = query.shape[0]
+            m_max = m_dim.fixed_value if m_dim.is_fixed else (m_dim.maximum or 1)
+            if hardware is not None and context.codegen_backend in (None, "triton"):
+                candidates = context.implementations("paged_sparse_index_select", node=node)
+                problem = ScheduleProblem(
+                    "attention", m=m_max, n=int(node.attrs["topk"]), k=config.head_dim,
+                    dtype=query.dtype, fusion_role="paged_sparse_index",
+                )
+                impl, rule = select_scheduled_implementation(hardware, candidates, problem, allow_portable=False)
+                if impl is not None and rule is not None and not is_portable_variant(impl.variant):
+                    sched_params = {
+                        **params,
+                        "tile_p": int(rule.candidate.tile_n),
+                        "compute_num_warps": int(rule.candidate.num_warps),
+                    }
+                    return _proposal((context.configure_implementation(impl, semantic_parameters=sched_params),))
+            portable = tuple(
+                impl for impl in context.implementations("paged_sparse_index_select", node=node)
+                if is_portable_variant(impl.variant)
+            )
             return propose_ragged(
-                node, context, "paged_sparse_index_select", query.shape[0], semantic_parameters=params,
+                node, context, "paged_sparse_index_select", query.shape[0],
+                implementations=portable or None, semantic_parameters=params or None,
             )
         heads = query.shape[1].fixed_value if query.rank == 3 else 1
         return propose_ragged(node, context, "sparse_index_select", query.shape[0] * heads)
@@ -92,13 +119,13 @@ def paged_sparse_index_select_call(raw):
     attrs = raw["semantic_attrs"]
     ratio = attrs["pool_size"]
     k_groups = attrs["topk"] // ratio
-    tile_p = 8
+    tile_p = int(raw.get("parameters", {}).get("tile_p", 16))
     k_pad = max(tile_p, _next_power_of_two(k_groups))
-    _, heads, width = _static_shape(query["abi"], "local_capacity_shape")
-    return {
+    m_cap, heads, width = _static_shape(query["abi"], "local_capacity_shape")
+    call = {
         "cache": _pointer(cache), "pages": _pointer(pages), "slots": _pointer(slots),
         "query": _pointer(query), "norm": _pointer(norm), "result": _pointer(result),
-        "layer": _scalar_expression(layer), "heads": heads, "width": width,
+        "layer": _scalar_expression(layer), "heads": heads, "heads_pad": _next_power_of_two(heads), "width": width,
         "tile_d": _next_power_of_two(width), "tile_p": tile_p, "k_groups": k_groups, "k_pad": k_pad,
         "tile_out": _next_power_of_two(attrs["topk"] + ratio - 1),
         "tokens": emit_active_extent(query["abi"], 0), "cache_strides": cache["abi"]["scalar_storage_strides"],
@@ -108,3 +135,15 @@ def paged_sparse_index_select_call(raw):
         "rotary": attrs["rotary_dim"], "theta": attrs["theta"],
         "epsilon": attrs["epsilon"], "dtype": _triton_dtype(cache["abi"]["scalar_dtype"]),
     }
+    if raw.get("variant") == "sm120_parallel":
+        warps = int(raw.get("parameters", {}).get("compute_num_warps", 4))
+        max_groups = config.max_sequence_length // ratio
+        call.update(
+            max_groups=max_groups,
+            rank_keys_ptr=_pointer(_buffer(raw, "workspaces", "sparse_rank_keys")),
+            native_phases=(
+                ("score", (36, m_cap, 1), warps, None),
+                ("topk", (m_cap, 1, 1), 4, None),
+            ),
+        )
+    return call
