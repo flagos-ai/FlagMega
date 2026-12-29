@@ -478,7 +478,7 @@ class _math:
         value: Node,
         weight: Node,
         weight_scale: Node,
-        *,
+        *prefill_weight: Node,
         weight_block_n: Any,
         weight_block_k: Any,
         weight_encoding: Any = ...,
@@ -539,6 +539,14 @@ class _math:
     ) -> Node: ...
     @staticmethod
     def mul(lhs: Node, rhs: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
+    def pack_int8_projection_weight(
+        weight: Node,
+        scale: Node,
+        *,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
     @staticmethod
     def packed_block_scaled_matmul(
         value: Node,
@@ -603,7 +611,11 @@ class _math:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def scale(value: Node, *, scale: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
     def sigmoid(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
+    def signed_root_sigmoid(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def silu(value: Node, *, math_mode: Any = ..., name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
@@ -985,10 +997,11 @@ class _nn:
         conv_weight: Node,
         state_out: Node | None = ...,
         *,
-        conv_kernel_size: Any,
-        round_products: Any = ...,
-        round_before_activation: Any = ...,
-        accumulation_order: Any = ...,
+        conv_kernel_size: int,
+        round_products: bool = ...,
+        round_before_activation: bool = ...,
+        accumulation_order: str = ...,
+        token_states: Sequence[Node] = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1020,10 +1033,12 @@ class _nn:
         output_gate: Any = ...,
         b_weight_encoding: Any = ...,
         a_weight_encoding: Any = ...,
+        projection_activation_quantization: Any = ...,
         value_head_order: Any = ...,
         packed_projection_q8_1: Any = ...,
         preprojected_gates: Any = ...,
         phase_plan: Any = ...,
+        deferred_updates: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1077,6 +1092,7 @@ class _nn:
         inject_post_scale: Any = ...,
         gate_reduction: Any = ...,
         round_output_bf16: Any = ...,
+        preweighted_parts: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1142,14 +1158,46 @@ class _nn:
     @staticmethod
     def greedy_sample(logits: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
+    def hc8_pre_mix(
+        streams: Node,
+        residual: Node,
+        injection: Node,
+        norm_weight: Node,
+        down_weight: Node,
+        down_scale: Node,
+        up_weight: Node,
+        up_scale: Node,
+        *,
+        epsilon: Any,
+        weight_bias: Any = ...,
+        stream_scale: Any,
+        capture_tap: Any = ...,
+        round_residual_product: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def hc8_up_collapse(
         norm_x: Node,
         head: Node,
         up_weight: Node,
         up_scale: Node,
-        *,
+        *reconstruction: Node,
         hc_count: Any,
         stream_scale: Any,
+        capture_tap: Any = ...,
+        tap_window: Any = ...,
+        output_dtype: Any = ...,
+        weight_bias: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def hc_gate_scale(
+        inject: Node,
+        value: Node,
+        *,
+        gate_multiplier: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1184,6 +1232,9 @@ class _nn:
         epsilon: Any,
         weight_bias: Any = ...,
         output_dtype: Any = ...,
+        round_residual_product: Any = ...,
+        round_output_bf16: Any = ...,
+        emit_inv_rms: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1478,6 +1529,7 @@ class _nn:
         epsilon: Any,
         use_mean: Any,
         round_before_scale: Any = ...,
+        wider_parameters: Any = ...,
         output_dtype: Any = ...,
         input_dtype: Any = ...,
         math_mode: Any = ...,
@@ -1575,6 +1627,8 @@ class _nn:
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
+    @staticmethod
+    def pack_q4_0x8_weight(weight: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def pack_q6_k_weight(weight: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
@@ -1697,7 +1751,26 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def ple_convolution(
+        normalized: Node,
+        state: Node,
+        conv_weight: Node,
+        *,
+        conv_kernel_size: Any,
+        dilation: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def ple_gate(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
+    def ple_gate_arm(
+        value: Node,
+        *,
+        floor_epsilon: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
     @staticmethod
     def ple_gated_norm(
         gate: Node,
@@ -1705,6 +1778,21 @@ class _nn:
         conv_scale: Node,
         *,
         epsilon: Any,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def ple_gated_short_conv(
+        value: Node,
+        history: Node,
+        weight: Node,
+        gate: Node,
+        conv_scale: Node,
+        residual: Node,
+        *,
+        dilation: Any,
+        epsilon: Any,
+        output_dtype: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1731,6 +1819,8 @@ class _nn:
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
+    @staticmethod
+    def ple_state_slice(state: Node, layer_id: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def pointwise_activation(value: Node, *, mode: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
@@ -1821,6 +1911,68 @@ class _nn:
         theta: Any,
         epsilon: Any,
         selection_order: Any = ...,
+        query_block: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def quantized_moe_decode(
+        value: Node,
+        router_weight: Node,
+        gate_weight: Node,
+        up_weight: Node,
+        down_weight: Node,
+        *,
+        top_k: Any,
+        activation: Any = ...,
+        gate_weight_encoding: Any = ...,
+        up_weight_encoding: Any = ...,
+        down_weight_encoding: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def quantized_moe_packed_shared_decode(
+        value: Node,
+        router_weight: Node,
+        expert_bank: Node,
+        shared_gate_weight: Node,
+        shared_up_weight: Node,
+        shared_down_weight: Node,
+        shared_gate_row: Node,
+        *,
+        top_k: Any,
+        intermediate_size: Any,
+        activation: Any = ...,
+        gate_weight_encoding: Any = ...,
+        up_weight_encoding: Any = ...,
+        down_weight_encoding: Any = ...,
+        shared_gate_weight_encoding: Any = ...,
+        shared_up_weight_encoding: Any = ...,
+        shared_down_weight_encoding: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def quantized_moe_shared_decode(
+        value: Node,
+        router_weight: Node,
+        gate_weight: Node,
+        up_weight: Node,
+        down_weight: Node,
+        shared_gate_weight: Node,
+        shared_up_weight: Node,
+        shared_down_weight: Node,
+        shared_gate_row: Node,
+        *,
+        top_k: Any,
+        activation: Any = ...,
+        gate_weight_encoding: Any = ...,
+        up_weight_encoding: Any = ...,
+        down_weight_encoding: Any = ...,
+        shared_gate_weight_encoding: Any = ...,
+        shared_up_weight_encoding: Any = ...,
+        shared_down_weight_encoding: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -2023,6 +2175,9 @@ class _nn:
         weight_encoding: Any = ...,
         activation_quantization: Any = ...,
         output_dtype: Any = ...,
+        tokens: Any = ...,
+        per_route: Any = ...,
+        group_rows: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -2037,6 +2192,31 @@ class _nn:
         activation_quantization: Any = ...,
         activation: Any = ...,
         output_dtype: Any = ...,
+        tokens: Any = ...,
+        group_rows: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def routed_experts(
+        value: Node,
+        router_weight: Node,
+        gate_weight: Node,
+        up_weight: Node,
+        down_weight: Node,
+        shared: Node,
+        shared_gate_weight: Node,
+        router_bias: Node,
+        *,
+        top_k: Any,
+        intermediate_size: Any,
+        gate_encoding: Any,
+        up_encoding: Any,
+        down_encoding: Any,
+        activation_quantization: Any = ...,
+        normalize: Any = ...,
+        scoring: Any = ...,
+        scaling: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -2136,10 +2316,14 @@ class _nn:
         ids: Node,
         scores: Node,
         hidden: Node,
+        layer_index: Node | None = ...,
         *,
-        layer_id: Any,
+        layer_id: Any = ...,
         intermediate_dim: Any,
         preactivated: Any = ...,
+        return_parts: Any = ...,
+        preweighted_parts: Any = ...,
+        fixed_point: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -2392,6 +2576,80 @@ class _shapes:
     ) -> Node: ...
 
 
+class _spacemit_k3:
+    @staticmethod
+    def pack_panel(weight: Node, *, panel_kind: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
+    def packed_block_scaled_matmul(
+        value: Node,
+        weight: Node,
+        *,
+        weight_encoding: Any,
+        activation_quantization: Any = ...,
+        weight_shape: Any,
+        panel_kind: Any,
+        output_lanes: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def packed_gdn_convolution(
+        qkv: Node,
+        state: Node,
+        conv_weight: Node,
+        state_out: Node | None = ...,
+        *,
+        conv_kernel_size: Any,
+        round_products: Any = ...,
+        round_before_activation: Any = ...,
+        accumulation_order: Any = ...,
+        panel_kind: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def packed_matmul(
+        a: Node,
+        b: Node,
+        *,
+        transpose_a: Any = ...,
+        transpose_b: Any = ...,
+        weight_shape: Any,
+        weight_dtype: Any,
+        panel_kind: Any,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def packed_routed_bank_down(
+        value: Node,
+        router_expert_ids: Node,
+        down_weight: Node,
+        router_expert_weights: Node,
+        *,
+        weight_encoding: Any = ...,
+        activation_quantization: Any = ...,
+        weight_shape: Any,
+        panel_kind: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def packed_routed_bank_gate_up(
+        value: Node,
+        router_expert_ids: Node,
+        gate_weight: Node,
+        up_weight: Node,
+        *,
+        weight_encoding: Any = ...,
+        activation_quantization: Any = ...,
+        weight_shape: Any,
+        panel_kind: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+
+
 class _tensors:
     @staticmethod
     def bitcast(value: Node, dtype: Any, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
@@ -2595,6 +2853,7 @@ class F:
     math: type[_math]
     nn: type[_nn]
     shapes: type[_shapes]
+    spacemit_k3: type[_spacemit_k3]
     tensors: type[_tensors]
     tir: type[_tir]
 

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Package and verify the byte ranges needed for host-staged n-gram lookup."""
 
+import hashlib
 import os
 from collections.abc import Mapping
 from math import prod
@@ -18,9 +19,12 @@ from flagmega.errors import ArtifactError
 from flagmega.io.checkpoint_storage import CheckpointStorage
 from flagmega.io.file_integrity import clone_file, file_identity, hash_file
 from flagmega.ir import DType, TensorType, logical_type, tensor_type
+from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
 from flagmega.ir.schemas.host_staging import HOST_STAGING_DIMENSIONS as _DIMENSIONS
 from flagmega.ir.schemas.host_staging import HOST_STAGING_INDEX_FIELDS as _INDEX_FIELDS
 from flagmega.ir.schemas.host_staging import host_staging_table_indices as _table_indices
+from flagmega.ir.schemas.states.speculative_verify import verify_uses_external_head
+from flagmega.ir.types.dim_expr import dim_min
 
 HOST_STAGING_SCHEMA = "flagmega.host-staging/v1"
 HOST_STAGING_SOURCE_KIND = "host_staging.source/v1"
@@ -101,17 +105,84 @@ def _pack_q8_0_host_staging(module, checkpoint, destination, directory, config, 
     return descriptor, sections
 
 
-def pack_host_staging(module, checkpoint: CheckpointStorage, destination, *, require_reflink=False):
+def _pack_gguf_host_staging(module, destination, directory, config, paths, tables, embedding):
+    """Extract only the referenced GGUF embedding/PLE byte slices into self-contained host_tables/*.bin."""
+    chunk_bytes = 8 * 1024 * 1024
+    sources, sections = [], []
+
+    def copy_spans(spans):
+        index = len(sources)
+        target = directory / f"{index:04d}.bin"
+        hasher = hashlib.sha256()
+        total = 0
+        with TemporaryDirectory(prefix=".host-gguf-", dir=directory) as tmp:
+            staged = Path(tmp) / target.name
+            with staged.open("wb") as out:
+                for span in spans:
+                    src_idx = span.get("source")
+                    if type(src_idx) is not int or not 0 <= src_idx < len(paths):
+                        raise ArtifactError("Host staging source is out of bounds.")
+                    src_path = paths[src_idx]
+                    remaining = int(span["nbytes"])
+                    with src_path.open("rb") as inp:
+                        inp.seek(int(span["offset"]))
+                        while remaining > 0:
+                            data = inp.read(min(chunk_bytes, remaining))
+                            if not data:
+                                raise ArtifactError(f"Unexpected EOF while staging host table from {src_path}.")
+                            out.write(data)
+                            hasher.update(data)
+                            remaining -= len(data)
+                            total += len(data)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(staged, target)
+        digest = hasher.hexdigest()
+        rel = f"assets/host_tables/{target.name}"
+        sources.append({"path": rel, "nbytes": total, "sha256": digest})
+        remember_snapshot_digest(target, digest, file_identity(target))
+        sections.append(record_section(
+            destination, target, name=f"host_staging.source.{index}", kind=HOST_STAGING_SOURCE_KIND,
+            known_sha256=digest, known_nbytes=total,
+        ))
+        return {"source": index, "offset": 0, "nbytes": total}
+
+    if embedding is not None:
+        embedding.update(copy_spans([embedding]))
+    for table in tables:
+        shards = table["shards"]
+        if any("weight_scale" in shard for shard in shards):
+            for shard in shards:
+                scale = shard.get("weight_scale")
+                shard.update(copy_spans([shard]))
+                if scale is not None:
+                    shard["weight_scale"] = {**scale, **copy_spans([scale])}
+        else:
+            span = copy_spans(shards)
+            table["shards"] = [{**span, "row_end": shards[-1]["row_end"]}]
+    descriptor = _descriptor(config, sources, tables, embedding)
+    _validate_descriptor(descriptor)
+    verify_host_staging_abi(module, descriptor)
+    return descriptor, sections
+
+
+def pack_host_staging(module, checkpoint: CheckpointStorage, destination, *,
+                      require_reflink=False):
     generic = module.metadata.get("host_staging_tables")
     if generic is None:
         return None, []
     config, paths, tables, embedding = _generic_tables(generic)
-
     destination = Path(destination)
     directory = destination / "assets" / "host_tables"
     directory.mkdir(parents=True, exist_ok=True)
     if module.metadata.get("host_table_storage") == "q8_0":
         return _pack_q8_0_host_staging(module, checkpoint, destination, directory, config, paths, tables, embedding)
+    # GGUF host tables can share source files with the device weights.
+    pack_spans = all(path.suffix.lower() == ".gguf" for path in paths)
+    if (pack_spans
+            or (embedding is not None and (embedding.get("encoding") == "gguf" or "ggml_type" in embedding))
+            or any(table.get("encoding") == "gguf" or "ggml_type" in table for table in tables)):
+        return _pack_gguf_host_staging(module, destination, directory, config, paths, tables, embedding)
 
     unique_paths = sorted(set(paths))
     source_indices = {path: index for index, path in enumerate(unique_paths)}
@@ -182,6 +253,8 @@ def _validate_descriptor(descriptor):
     sources = _object_list(descriptor.get("sources"), "sources")
     if not _integers([source.get("nbytes") for source in sources], len(sources), minimum=1):
         raise ArtifactError("Host staging source sizes must be positive integers.")
+    if descriptor.get("storage") is not None:
+        raise ArtifactError("Unknown host staging storage kind.")
     used_sources = set()
     tables = descriptor.get("tables")
     embedding = descriptor.get("token_embedding")
@@ -198,14 +271,23 @@ def _validate_descriptor(descriptor):
         fp8 = source_dtype == "float8_e4m3fn"
         encoding = table.get("encoding")
         q8_0 = encoding == "q8_0"
+        native = encoding == "gguf"
+        ggml_type = table.get("ggml_type")
+        supported_native = {"IQ4_NL", "Q4_0", "Q8_0"}
+        native_type = isinstance(ggml_type, str) and ggml_type in supported_native
+        if native and not native_type:
+            raise ArtifactError("Invalid native host staging table encoding.")
         if (type(row_bytes) is not int or row_bytes <= 0 or not _integers(shape, 2, minimum=1)
                 or not isinstance(dtype, str) or dtype not in _HOST_DTYPES
                 or (fp8 and (dtype == "uint8" or tuple(shape) != (1, heads * row_bytes)))
-                or encoding not in (None, "q8_0")
+                or encoding not in (None, "q8_0", "gguf")
+                or (native and (dtype != "float32" or row_bytes % BLOCK_BYTES[ggml_type]
+                                or tuple(shape) != (1, heads * row_bytes // BLOCK_BYTES[ggml_type]
+                                                    * block_elements(ggml_type))))
                 or (q8_0 and (source_dtype != "q8_0" or dtype == "uint8" or type(table.get("block_size")) is not int
                               or table["block_size"] != 32 or row_bytes % 34
                               or tuple(shape) != (1, heads * (row_bytes // 34) * 32)))
-                or (not fp8 and not q8_0 and (source_dtype != dtype or dtype == "float32"
+                or (not fp8 and not q8_0 and not native and (source_dtype != dtype or dtype == "float32"
                                  or prod(shape) * _HOST_DTYPES[dtype].itemsize != heads * row_bytes))
                 or (dtype == "uint8" and tuple(shape) != (heads, row_bytes))
                 or (dtype != "uint8" and shape[0] != 1)
@@ -236,7 +318,8 @@ def _validate_token_embedding(embedding, sources, vocab, table_count):
             or encoding not in (None, "q8_0")
             or (q8_0 and (type(row_bytes) is not int or width % 32 or row_bytes != width // 32 * 34
                           or type(embedding.get("block_size")) is not int
-                          or embedding["block_size"] != 32 or offset != 0 or nbytes != sources[source]["nbytes"]))
+                          or embedding["block_size"] != 32
+                          or offset != 0 or nbytes != sources[source]["nbytes"]))
             or nbytes != vocab * row_bytes
             or offset + nbytes > sources[source]["nbytes"] or parameter != 4 + 2 * table_count
             or (padding is not None and (type(padding) is not int or not 0 <= padding < vocab))):
@@ -273,6 +356,38 @@ def _validate_table_shards(table, sources, used_sources, row_bytes, fp8, q8_0, s
 
 
 
+def _verify_host_staging_entry_shape(module, entry, parameters, tables, embedding, descriptor, tokens):
+    slots = int(module.metadata.get("rollback_slots", tokens - 1))
+    external_head = verify_uses_external_head(module.metadata)
+    head_outputs = 0 if external_head else 2
+    base_outputs = head_outputs + 3 + len(tables)
+    has_taps = "dflash_tap_layers" in module.metadata
+    taps_only = module.metadata.get("prefill_taps_only") is True
+    auxiliary_count = (1 if taps_only else 2) if has_taps else 0
+    if tokens > 1:
+        extra = len(entry.outputs) - 5 - len(tables) - slots - (len(tables) if slots else 0) - 1
+        if (len(parameters) != 4 + 2 * len(tables) + (embedding is not None) + slots + (slots > 0)
+                + 2 * bool(module.metadata.get("prefill_kept_rows"))
+                or extra not in (0, 1)):
+            raise ArtifactError("Host staging table count does not match the entry ABI.")
+        expected_shape = (tokens if slots else 1, descriptor["vocab_size"])
+    else:
+        if (len(parameters) != 4 + 2 * len(tables) + (embedding is not None)
+                or len(entry.outputs) != base_outputs + auxiliary_count):
+            raise ArtifactError("Host staging table count does not match the entry ABI.")
+        if external_head:
+            if not has_taps or taps_only or tuple(module.node_map[node].type for node in entry.outputs[:3]) != tuple(
+                    module.node_map[node].type for node in parameters[1:4]):
+                raise ArtifactError("External verification head requires state and tap outputs.")
+            return head_outputs, has_taps, taps_only, auxiliary_count
+        expected_shape = (1, descriptor["vocab_size"])
+    logits = logical_type(module.node_map[entry.outputs[0]].type)
+    if (not isinstance(logits, TensorType)
+            or tuple(dim.fixed_value if dim.is_fixed else None for dim in logits.shape) != expected_shape):
+        raise ArtifactError("Host staging vocabulary does not match the entry logits shape.")
+    return head_outputs, has_taps, taps_only, auxiliary_count
+
+
 def verify_host_staging_abi(module, descriptor):
     tables = descriptor["tables"]
     entry = module.function_map[module.entry]
@@ -293,20 +408,29 @@ def verify_host_staging_abi(module, descriptor):
             or any(table.get("encoding") != "q8_0" for table in tables)
     ):
         raise ArtifactError("Q8_0 host table staging requires Q8_0 storage descriptors.")
-    if len(parameters) != 4 + 2 * len(tables) + (embedding is not None) or len(entry.outputs) != 5 + len(tables):
-        raise ArtifactError("Host staging table count does not match the entry ABI.")
-    logits = logical_type(module.node_map[entry.outputs[0]].type)
-    expected_shape = (1, descriptor["vocab_size"])
-    if (not isinstance(logits, TensorType)
-            or tuple(dim.fixed_value if dim.is_fixed else None for dim in logits.shape) != expected_shape):
-        raise ArtifactError("Host staging vocabulary does not match the entry logits shape.")
+    # The descriptor holds one token's rows; a fixed multi-token step stages one per token, and a
+    # verify step also takes T - 1 GDN states and updates and returns rollback PLE histories.
+    tokens = int(module.metadata.get("tokens_per_call", 1))
+    head_outputs, has_taps, taps_only, auxiliary_count = _verify_host_staging_entry_shape(
+        module, entry, parameters, tables, embedding, descriptor, tokens,
+    )
     ids_node = module.node_map.get(parameters[0])
     ids = logical_type(ids_node.type) if ids_node is not None else None
+    if has_taps and tokens == 1:
+        taps = logical_type(module.node_map[entry.outputs[-auxiliary_count]].type)
+        head_input = None if taps_only else logical_type(module.node_map[entry.outputs[-1]].type)
+        if not isinstance(ids, TensorType) or ids.rank != 1:
+            raise ArtifactError("DFlash2 host staging requires a vector of token IDs.")
+        window = module.metadata.get("prefill_tap_window")
+        tap_rows = dim_min(ids.shape[0], window) if window else ids.shape[0]
+        if (taps != tensor_type(DType.BFLOAT16, (tap_rows, 10240))
+                or not taps_only and head_input != tensor_type(DType.FLOAT32, (ids.shape[0], 2048))):
+            raise ArtifactError("DFlash2 tap and head outputs do not match the host staging ABI.")
 
     def expected_row(dtype, shape):
         if shape[0] == 1 and dtype != DType.UINT8 and isinstance(ids, TensorType) and ids.rank == 1:
             return tensor_type(dtype, (ids.shape[0], *shape[1:]))
-        return tensor_type(dtype, shape)
+        return tensor_type(dtype, (tokens * shape[0], *shape[1:]))
 
     if embedding is not None:
         parameter = parameters[embedding["rows_parameter_index"]]
@@ -321,7 +445,8 @@ def verify_host_staging_abi(module, descriptor):
     for table in tables:
         rows, history = (logical_type(module.node_map[parameters[table[key]]].type)
                          for key in _INDEX_FIELDS[:2])
-        next_history = logical_type(module.node_map[entry.outputs[table[_INDEX_FIELDS[2]]]].type)
+        output_index = table[_INDEX_FIELDS[2]] - (2 - head_outputs)
+        next_history = logical_type(module.node_map[entry.outputs[output_index]].type)
         if (rows != expected_row(_HOST_DTYPES[table["host_dtype"]], table["host_shape"])
                 or not isinstance(history, TensorType) or history != next_history):
             raise ArtifactError("Host staging rows or history do not match the entry ABI.")

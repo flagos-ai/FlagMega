@@ -98,6 +98,9 @@ class TargetBuildContext:
     codegen_backend: str | None = None
     module_profile: ModuleProfile | None = None
     catalog_provider: Callable[[str, str], ImplementationCatalog | None] | None = None
+    execution_policy: str | None = None
+    worker_count: int | None = None
+    weight_quantization: str | None = None
 
 
 class Target(Protocol):
@@ -113,6 +116,9 @@ class Target(Protocol):
 
     @property
     def supports_symbolic_checkpoints(self) -> bool: ...
+
+    @property
+    def specializes_buckets_before_fusion(self) -> bool: ...
 
     @property
     def execution_domain_policy(self) -> TargetExecutionDomainPolicy | None: ...
@@ -218,3 +224,21 @@ class Target(Protocol):
     ) -> IRModule: ...
 
     def verify(self, module: IRModule) -> None: ...
+
+
+_target_implementation_catalog_loader: Callable[[str], ImplementationCatalog | None] | None = None
+
+
+def register_target_implementation_catalog_loader(
+    loader: Callable[[str], ImplementationCatalog | None],
+) -> None:
+    """Register the host-owned lookup used to restore catalog defaults on resume."""
+    global _target_implementation_catalog_loader
+    _target_implementation_catalog_loader = loader
+
+
+def resolve_target_implementation_catalog(target_name: str) -> ImplementationCatalog | None:
+    """Resolve a target's current implementation catalog through the host seam."""
+    if _target_implementation_catalog_loader is None:
+        return None
+    return _target_implementation_catalog_loader(target_name)

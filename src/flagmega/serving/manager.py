@@ -18,13 +18,13 @@ from flagmega.serving.backend import ArtifactBackend
 from flagmega.serving.chat import TextStream, load_tokenizer
 from flagmega.serving.engine import GenerationResult, TextGenerationEngine
 from flagmega.serving.hardware import HardwareProfile, resolve_hardware
+from flagmega.serving.hexagon_ggml import HEXAGON_GGML_BACKEND, HexagonGgmlServerSession
 from flagmega.serving.hub import ProgressCallback, parse_model_ref
 from flagmega.serving.protocol import (
     ParsedToolCall,
     StreamingOutputSplitter,
     normalize_chat_messages,
     normalize_tools,
-    parse_assistant_output,
 )
 from flagmega.serving.sampling import SamplingConfig
 from flagmega.serving.store import InstalledModel, ModelStore
@@ -216,6 +216,7 @@ class ServeConfig:
     default_hub: str = "auto"
     hub_token: str | None = None
     checkpoint_override: Path | None = None
+    speculative_decoding: bool = True
 
 
 @dataclass(frozen=True)
@@ -241,19 +242,41 @@ class CompletionOutput:
             "total_duration": round(metrics.total_ms * 1_000_000),
             "load_duration": self.load_duration_ns,
             "prompt_eval_count": metrics.prompt_tokens,
+            "prefill_token_count": metrics.prefill_tokens,
+            "cached_prompt_tokens": metrics.cached_tokens,
             "prompt_eval_duration": round(metrics.prefill_ms * 1_000_000),
             "eval_count": metrics.output_tokens,
             "eval_duration": round(eval_ms * 1_000_000),
+            **({"speculative": metrics.speculative} if metrics.speculative is not None else {}),
         }
 
 
 def _default_backend_loader(record: InstalledModel, config: ServeConfig) -> Any:
+    from flagmega.serving.arm_ggml import ARM_GGML_BACKEND, ARM_GGML_HARDWARE, has_arm_ggml
+
+    if (
+        record.backend == ARM_GGML_BACKEND
+        or (record.backend == "cpp" and not record.managed and has_arm_ggml(record.artifact_dir))
+    ):
+        from flagmega.serving.arm_ggml.session import ArmGgmlSession
+
+        if config.hardware.hardware != ARM_GGML_HARDWARE or (config.device or config.hardware.device) != "cpu":
+            raise ArtifactError(f"ARM ggml bundle requires {ARM_GGML_HARDWARE} with device cpu.")
+        return ArmGgmlSession(record.artifact_dir, ctx_size=config.ctx_size)
+    if record.backend == HEXAGON_GGML_BACKEND:
+        return HexagonGgmlServerSession.load(
+            record.artifact_dir,
+            gguf_override=config.checkpoint_override,
+            ctx_size=config.ctx_size,
+            trust_verified=config.fast_load,
+        )
     device = config.device or config.hardware.device or "cuda:0"
     use_graph = config.cuda_graph and str(device).startswith("cuda")
     options: dict[str, Any] = {
         "device": device,
         "cuda_graph": use_graph,
         "warmups": config.warmups,
+        "speculative_decoding": config.speculative_decoding,
     }
     if config.fast_load:
         options["trust_verified"] = True
@@ -361,6 +384,10 @@ class ModelManager:
                 info["flagmega.context_length"] = loaded.engine.capacity
                 info["flagmega.vocab_size"] = loaded.backend.vocab_size
                 info["flagmega.num_layers"] = getattr(loaded.backend, "num_layers", None)
+                spec = getattr(loaded.backend, "speculative_session", None)
+                if spec is not None:
+                    info["flagmega.speculative_decoding"] = spec.method
+                    info["flagmega.speculative_requests"] = loaded.engine.speculative_requests
         return {
             "modelfile": f"FROM {record.source or record.artifact_dir}\n",
             "parameters": "",
@@ -493,8 +520,12 @@ class ModelManager:
         started = time.perf_counter()
         backend = self._backend_loader(record, self.config)
         try:
-            tokenizer, eos = self._tokenizer_loader(record, backend, self.config)
-            engine = TextGenerationEngine(backend, eos_token_ids=eos, context_size=self.config.ctx_size)
+            if getattr(backend, "is_text_bridge", False):
+                tokenizer, eos = None, ()
+                engine = backend.engine_view
+            else:
+                tokenizer, eos = self._tokenizer_loader(record, backend, self.config)
+                engine = TextGenerationEngine(backend, eos_token_ids=eos, context_size=self.config.ctx_size)
         except BaseException:
             backend.close()
             raise
@@ -587,6 +618,8 @@ class ModelManager:
     ) -> int:
         """Count the exact tokenized prompt length for a chat request."""
         loaded, _ = self.ensure_loaded(model_name, fallback_model=fallback_model)
+        if getattr(loaded.backend, "is_text_bridge", False):
+            return loaded.backend.count_chat_tokens(messages, tools=tools)
         tokens, _ = self._encode_messages(
             loaded.tokenizer,
             messages,
@@ -609,6 +642,7 @@ class ModelManager:
         parse_structured: bool = False,
         starts_in_thinking: bool = False,
         tool_id_prefix: str = "toolu_",
+        tools: Sequence[Mapping[str, Any]] | None = None,
     ) -> CompletionOutput:
         if not prompt_tokens:
             raise ServingRequestError("Prompt encoded to zero tokens.")
@@ -630,7 +664,12 @@ class ModelManager:
                 elif kind == "text":
                     on_chunk(delta)
 
-            splitter = StreamingOutputSplitter(_dispatch_delta, starts_in_thinking=starts_in_thinking)
+            splitter = StreamingOutputSplitter(
+                _dispatch_delta,
+                starts_in_thinking=starts_in_thinking,
+                id_prefix=tool_id_prefix,
+                tools=tools,
+            )
             stream = _StopAwareStream(loaded.tokenizer, splitter.feed, stops, skip_special_tokens=False)
         else:
             stream = _StopAwareStream(loaded.tokenizer, on_chunk, stops, skip_special_tokens=True)
@@ -648,12 +687,8 @@ class ModelManager:
             splitter.finish()
         reason = "stop" if stream.stopped else result.finish_reason
         context = (*result.prompt_tokens, *result.token_ids)
-        if parse_structured:
-            parsed = parse_assistant_output(
-                stream.text,
-                starts_in_thinking=starts_in_thinking,
-                id_prefix=tool_id_prefix,
-            )
+        if splitter is not None:
+            parsed = splitter.parsed()
             return CompletionOutput(
                 model=loaded.record.name,
                 text=parsed.content,
@@ -701,21 +736,108 @@ class ModelManager:
         with self._infer_lock:
             loaded, load_ns = self.ensure_loaded(model_name, keep_alive=keep_alive, allow_auto_pull=allow_auto_pull)
             try:
-                started = time.perf_counter()
-                tokens = self._encode_prompt(loaded.tokenizer, prompt, system=system, raw=raw)
-                tokenization_ms = (time.perf_counter() - started) * 1000
-                output = self._run_tokens(
-                    loaded,
-                    tokens,
-                    options=options,
-                    on_chunk=on_chunk,
-                    load_ns=load_ns,
-                    started=started,
-                    tokenization_ms=tokenization_ms,
-                )
+                if getattr(loaded.backend, "is_text_bridge", False):
+                    text, reason, result = loaded.backend.generate_text(
+                        prompt,
+                        system=system,
+                        raw=raw,
+                        options=options,
+                        on_chunk=on_chunk,
+                    )
+                    output = CompletionOutput(
+                        model=loaded.record.name,
+                        text=text,
+                        done_reason=reason,
+                        context=(),
+                        load_duration_ns=load_ns,
+                        result=result,
+                    )
+                else:
+                    started = time.perf_counter()
+                    tokens = self._encode_prompt(loaded.tokenizer, prompt, system=system, raw=raw)
+                    tokenization_ms = (time.perf_counter() - started) * 1000
+                    output = self._run_tokens(
+                        loaded,
+                        tokens,
+                        options=options,
+                        on_chunk=on_chunk,
+                        load_ns=load_ns,
+                        started=started,
+                        tokenization_ms=tokenization_ms,
+                    )
             finally:
                 self._apply_keep_alive_post(loaded, keep_alive)
             return output
+
+    def _chat_via_text_bridge(
+        self,
+        loaded: LoadedModel,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tools: Sequence[Mapping[str, Any]] | None,
+        options: Mapping[str, Any] | None,
+        on_chunk: Callable[[str], None],
+        on_delta: Callable[[str, str], None] | None,
+        tool_id_prefix: str,
+        load_ns: int,
+    ) -> CompletionOutput:
+        def _dispatch_delta(kind: str, delta: str) -> None:
+            if on_delta is not None:
+                on_delta(kind, delta)
+            elif kind == "text":
+                on_chunk(delta)
+
+        splitter = StreamingOutputSplitter(
+            _dispatch_delta,
+            starts_in_thinking=False,
+            id_prefix=tool_id_prefix,
+            tools=tools,
+        )
+        bridge_thinking: list[str] = []
+        saw_bridge_content = False
+
+        def _bridge_chunk(chunk: str) -> None:
+            nonlocal saw_bridge_content
+            if chunk:
+                saw_bridge_content = True
+                splitter.feed(chunk)
+
+        def _bridge_delta(kind: str, delta: str) -> None:
+            if kind == "thinking":
+                if delta:
+                    bridge_thinking.append(delta)
+                    _dispatch_delta("thinking", delta)
+            else:
+                _bridge_chunk(delta)
+
+        raw_text, raw_thinking, reason, result = loaded.backend.chat_text(
+            messages,
+            tools=tools,
+            options=options,
+            on_chunk=_bridge_chunk,
+            on_delta=_bridge_delta,
+        )
+        if not bridge_thinking and raw_thinking:
+            _dispatch_delta("thinking", raw_thinking)
+        if not saw_bridge_content and raw_text:
+            splitter.feed(raw_text)
+        splitter.finish()
+        parsed = splitter.parsed()
+        explicit_thinking = ("".join(bridge_thinking) or raw_thinking).strip()
+        if explicit_thinking and parsed.thinking:
+            combined_thinking = f"{explicit_thinking}\n{parsed.thinking}"
+        else:
+            combined_thinking = explicit_thinking or parsed.thinking
+        return CompletionOutput(
+            model=loaded.record.name,
+            text=parsed.content,
+            done_reason=reason,
+            context=(),
+            load_duration_ns=load_ns,
+            result=result,
+            thinking=combined_thinking,
+            tool_calls=parsed.tool_calls,
+        )
 
     def chat(
         self,
@@ -769,27 +891,40 @@ class ModelManager:
                 fallback_model=fallback_model,
             )
             try:
-                started = time.perf_counter()
-                tokens, starts_in_thinking = self._encode_messages(
-                    loaded.tokenizer,
-                    messages,
-                    tools=tools,
-                    template_kwargs=template_kwargs,
-                )
-                tokenization_ms = (time.perf_counter() - started) * 1000
-                output = self._run_tokens(
-                    loaded,
-                    tokens,
-                    options=options,
-                    on_chunk=on_chunk,
-                    on_delta=on_delta,
-                    parse_structured=True,
-                    starts_in_thinking=starts_in_thinking,
-                    tool_id_prefix=tool_id_prefix,
-                    load_ns=load_ns,
-                    started=started,
-                    tokenization_ms=tokenization_ms,
-                )
+                if getattr(loaded.backend, "is_text_bridge", False):
+                    output = self._chat_via_text_bridge(
+                        loaded,
+                        messages,
+                        tools=tools,
+                        options=options,
+                        on_chunk=on_chunk,
+                        on_delta=on_delta,
+                        tool_id_prefix=tool_id_prefix,
+                        load_ns=load_ns,
+                    )
+                else:
+                    started = time.perf_counter()
+                    tokens, starts_in_thinking = self._encode_messages(
+                        loaded.tokenizer,
+                        messages,
+                        tools=tools,
+                        template_kwargs=template_kwargs,
+                    )
+                    tokenization_ms = (time.perf_counter() - started) * 1000
+                    output = self._run_tokens(
+                        loaded,
+                        tokens,
+                        options=options,
+                        on_chunk=on_chunk,
+                        on_delta=on_delta,
+                        parse_structured=True,
+                        starts_in_thinking=starts_in_thinking,
+                        tool_id_prefix=tool_id_prefix,
+                        tools=tools,
+                        load_ns=load_ns,
+                        started=started,
+                        tokenization_ms=tokenization_ms,
+                    )
             finally:
                 self._apply_keep_alive_post(loaded, keep_alive)
             return output

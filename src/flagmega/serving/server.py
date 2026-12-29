@@ -21,6 +21,7 @@ from typing import Any
 from flagmega._version import __version__
 from flagmega.errors import FlagMegaError
 from flagmega.serving.hardware import resolve_hardware
+from flagmega.serving.hub import parse_model_ref
 from flagmega.serving.manager import (
     CompletionOutput,
     ContextLengthExceededError,
@@ -37,6 +38,8 @@ from flagmega.serving.protocol import (
     anthropic_message_response,
     anthropic_stop_reason,
     anthropic_to_chat_messages,
+    anthropic_usage,
+    strict_json_loads,
 )
 from flagmega.serving.store import ModelStore
 
@@ -94,7 +97,7 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
         super().log_message(format, *args)
 
     def _send_json(self, status: int, payload: Mapping[str, Any]) -> None:
-        body = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        body = (json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -121,17 +124,17 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _write_ndjson(self, payload: Mapping[str, Any]) -> None:
-        line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        line = (json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
         self.wfile.write(line)
         self.wfile.flush()
 
     def _write_sse(self, data: str | Mapping[str, Any]) -> None:
-        serialized = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
+        serialized = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, allow_nan=False)
         self.wfile.write(f"data: {serialized}\n\n".encode())
         self.wfile.flush()
 
     def _write_sse_event(self, event: str, data: Mapping[str, Any]) -> None:
-        serialized = json.dumps(data, ensure_ascii=False)
+        serialized = json.dumps(data, ensure_ascii=False, allow_nan=False)
         self.wfile.write(f"event: {event}\ndata: {serialized}\n\n".encode())
         self.wfile.flush()
 
@@ -147,7 +150,7 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
             return {}
         body = self.rfile.read(length)
         try:
-            parsed = json.loads(body.decode("utf-8"))
+            parsed = strict_json_loads(body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as error:
             raise ServingRequestError(f"Invalid JSON request body: {error}") from error
         if not isinstance(parsed, dict):
@@ -572,6 +575,7 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
                     done_reason=result.done_reason,
                     input_tokens=metrics.prompt_tokens,
                     output_tokens=metrics.output_tokens,
+                    cached_tokens=metrics.cached_tokens,
                 ),
             )
             return
@@ -670,7 +674,7 @@ class _AnthropicStreamWriter:
         self._active_kind: str | None = None
         self._emitted_blocks = 0
 
-    def _ensure_started(self, *, model: str | None = None, input_tokens: int = 0) -> None:
+    def _ensure_started(self, *, model: str | None = None, input_tokens: int = 0, cached_tokens: int = 0) -> None:
         if self.started:
             return
         self._handler._start_stream("text/event-stream")
@@ -685,7 +689,7 @@ class _AnthropicStreamWriter:
                 "content": [],
                 "stop_reason": None,
                 "stop_sequence": None,
-                "usage": {"input_tokens": int(input_tokens), "output_tokens": 0},
+                "usage": anthropic_usage(input_tokens, 0, cached_tokens),
             },
         })
 
@@ -730,7 +734,9 @@ class _AnthropicStreamWriter:
 
     def finish(self, output: CompletionOutput) -> None:
         metrics = output.result.metrics
-        self._ensure_started(model=output.model, input_tokens=metrics.prompt_tokens)
+        self._ensure_started(
+            model=output.model, input_tokens=metrics.prompt_tokens, cached_tokens=metrics.cached_tokens,
+        )
         self._close_active_block()
         for call in output.tool_calls:
             self._block_index += 1
@@ -750,7 +756,7 @@ class _AnthropicStreamWriter:
                 "index": self._block_index,
                 "delta": {
                     "type": "input_json_delta",
-                    "partial_json": json.dumps(call.arguments, ensure_ascii=False),
+                    "partial_json": json.dumps(call.arguments, ensure_ascii=False, allow_nan=False),
                 },
             })
             self._handler._write_sse_event("content_block_stop", {
@@ -774,10 +780,7 @@ class _AnthropicStreamWriter:
                 "stop_reason": anthropic_stop_reason(output.done_reason, bool(output.tool_calls)),
                 "stop_sequence": None,
             },
-            "usage": {
-                "input_tokens": int(metrics.prompt_tokens),
-                "output_tokens": int(metrics.output_tokens),
-            },
+            "usage": anthropic_usage(metrics.prompt_tokens, metrics.output_tokens, metrics.cached_tokens),
         })
         self._handler._write_sse_event("message_stop", {"type": "message_stop"})
 
@@ -944,7 +947,7 @@ def add_serve_subparser(subparsers: Any) -> argparse.ArgumentParser:
     serve.add_argument(
         "--hardware", default="auto",
         help="Exact hardware card model (auto, nvidia-rtx5060ti, nvidia-rtx5090, nvidia-h800-sxm, "
-        "amd-r9700, amd-w7900, ascend-910b-24aic, iluvatar-bi-v150, ...)",
+        "amd-r9700, amd-w7900, ascend-910b-24aic, iluvatar-mr100, ...)",
     )
     serve.add_argument("--device", default="auto", help="Execution device (auto, cuda:0, npu:0, cpu)")
     serve.add_argument(
@@ -958,6 +961,10 @@ def add_serve_subparser(subparsers: Any) -> argparse.ArgumentParser:
     )
     serve.add_argument("-c", "--ctx-size", type=int, help="Optional context length limit")
     serve.add_argument("--cuda-graph", action=argparse.BooleanOptionalAction, default=True)
+    serve.add_argument(
+        "--speculative-decoding", action=argparse.BooleanOptionalAction, default=True,
+        help="Use the speculative provider declared by the artifact for eligible requests (default: enabled)",
+    )
     serve.add_argument(
         "--fast-load", action="store_true",
         help="Skip redundant integrity re-hashing for already-verified local artifacts at load time",
@@ -1016,7 +1023,7 @@ def run_serve_command(
             )
             return 0
 
-        model_store = store or ModelStore(args.models_dir)
+        model_store = store or ModelStore(args.models_dir, strict_full_verify=not bool(args.fast_load))
         if args.list_models:
             models = [item.to_ollama_tag() for item in model_store.list_models()]
             _emit_cli_payload(
@@ -1047,6 +1054,7 @@ def run_serve_command(
             default_hub=args.hub,
             hub_token=args.token,
             checkpoint_override=args.checkpoint,
+            speculative_decoding=args.speculative_decoding,
         )
         manager = manager_factory(model_store, config) if manager_factory else ModelManager(model_store, config)
         progress_fn = None if args.json_output else _cli_progress
@@ -1078,7 +1086,8 @@ def run_serve_command(
         default_model: str | None = None
         if args.model:
             existing = model_store.get_model(args.name or args.model) or model_store.get_model(args.model)
-            if existing is not None and existing.artifact_dir.is_dir():
+            ref = parse_model_ref(args.model, hub=args.hub, revision=args.revision)
+            if ref.kind != "local" and existing is not None and existing.artifact_dir.is_dir():
                 record = existing
             else:
                 record = manager.pull(
@@ -1091,19 +1100,19 @@ def run_serve_command(
                     progress=progress_fn,
                 )
             default_model = record.name
-            if args.preload:
-                print(f"[flagmega serve] loading {record.name} on {profile.device}...", file=sys.stderr, flush=True)
-                manager.ensure_loaded(record.name)
 
         server = OllamaServer((args.host, int(args.port)), manager, default_model=default_model)
-        host, port = server.server_address[:2]
-        print(
-            f"FlagMega Ollama-compatible server listening on http://{host}:{port} "
-            f"(hardware={profile.hardware}, target={profile.target}, device={profile.device})",
-            file=sys.stderr,
-            flush=True,
-        )
         try:
+            if args.preload and default_model is not None:
+                print(f"[flagmega serve] loading {default_model} on {profile.device}...", file=sys.stderr, flush=True)
+                manager.ensure_loaded(default_model)
+            host, port = server.server_address[:2]
+            print(
+                f"FlagMega Ollama-compatible server listening on http://{host}:{port} "
+                f"(hardware={profile.hardware}, target={profile.target}, device={profile.device})",
+                file=sys.stderr,
+                flush=True,
+            )
             server.serve_forever()
         except KeyboardInterrupt:
             pass

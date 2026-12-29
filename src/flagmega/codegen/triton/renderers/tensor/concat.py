@@ -25,7 +25,9 @@ def concat_call(raw):
     if Concat.infer_type(inputs, raw["semantic_attrs"]) != result_type:
         raise CodegenError("Concat call ABI does not match its inferred local-shard contract.")
     axis = normalize_axis(raw["semantic_attrs"]["axis"], tensor_of(result_type).rank)
-    tile = int(raw["parameters"]["elements_per_program"])
+    tile = raw["parameters"].get("task_mapping", {}).get(
+        "tile_size", int(raw["parameters"]["elements_per_program"]),
+    )
     entries = []
     output_start = 0
     running_tiles = 0
@@ -57,6 +59,7 @@ def concat_call(raw):
         output_start += extent
     return {
         **({"tile_task": True} if "task_mapping" in raw["parameters"] else {}),
+        **({"requires_task_launch": True} if raw["parameters"].get("corex_tensor_tiles") is True else {}),
         "entries": entries, "result": _pointer(result), "tile": tile, "total_tiles": running_tiles,
         "writer_active": _canonical_writer_active(result["abi"])
     }

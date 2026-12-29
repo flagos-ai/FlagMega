@@ -21,7 +21,10 @@ from flagmega.ir.ops.nn.residual.hc_pre import (
     _TILED_U8,
 )
 from flagmega.ir.ops.tensors.slice import Slice
+from flagmega.ir.schemas.states.speculative_verify import MAX_SMALL_T, is_transactional_verify
+from flagmega.ir.types.dim_expr import is_bounded_rows
 from flagmega.passes.functions.lift_constant_expressions import lift_constant_parameter_expressions
+from flagmega.passes.graph.residual.form_token_rows import form_token_rows
 from flagmega.passes.tir.lowering.canonicalize_planar_q4_weights import (
     _claim_id,
     _make_planar_weights,
@@ -47,8 +50,7 @@ def _f32(node):
 
 
 def _constant(node, nodes):
-    if (node.op == "tensors.broadcast_to" and any(isinstance(dim, DimVar) for dim in _shape(node))
-            and not has_ops(node.attrs)):
+    if node.op == "tensors.broadcast_to" and not has_ops(node.attrs):
         node = nodes[node.inputs[0]]
     if node.op in {"builtin.scalar_const", "builtin.splat_const"}:
         return node.attrs.get("value")
@@ -108,10 +110,14 @@ def _normalization(flat, grouped, nodes):
         return None
     tokens, count, width = _shape(view)
     streams = nodes[view.inputs[0]]
-    if not _f32(streams) or _shape(streams) != (tokens, count * width) or _shape(flat) != _shape(streams):
+    if streams.op == "tensors.cast" and not has_ops(streams.attrs):
+        source = nodes[streams.inputs[0]]
+        if isinstance(source.type, TensorType) and source.type.dtype == DType.BFLOAT16:
+            streams = source
+    if _shape(streams) != (tokens, count * width) or _shape(flat) != _shape(streams):
         return None
     affine_shape = _shape(view)
-    if isinstance(tokens, DimVar) and affine.op == "tensors.broadcast_to":
+    if affine.op == "tensors.broadcast_to":
         if _shape(affine) != affine_shape or has_ops(affine.attrs):
             return None
         affine = nodes[affine.inputs[0]]
@@ -122,17 +128,29 @@ def _normalization(flat, grouped, nodes):
         weight = nodes[weight.inputs[0]]
     if any(not isinstance(dim, int) for dim in affine_shape) or _shape(weight) != affine_shape:
         return None
+    elements = prod(affine_shape)
+    if weight.op == "tensors.broadcast_to" and _shape(nodes[weight.inputs[0]]) in ((1, count, width), (count, width)):
+        weight, elements = nodes[weight.inputs[0]], count * width
     if weight.op == "tensors.reshape":
         weight = nodes[weight.inputs[0]]
     weight_shape = _shape(weight)
     if (not weight_shape or any(not isinstance(dim, int) for dim in weight_shape)
-            or prod(weight_shape) != prod(affine_shape)
+            or prod(weight_shape) != elements
             or weight.type.dtype not in (DType.FLOAT32, DType.BFLOAT16)):
         return None
     return streams, weight, count, norm.attrs["epsilon"], bias
 
 
-def _match_collapse(anchor, nodes):
+def _projection_operand(projection, nodes):
+    """The value a projection multiplies; an FP16-operand projection casts it itself and keeps that cast."""
+    value = nodes[projection.inputs[0]]
+    if (projection.attrs.get("activation_quantization") == "fp16_operands" and value.op == "tensors.cast"
+            and value.type.dtype == DType.FLOAT16):
+        return nodes[value.inputs[0]]
+    return value
+
+
+def _match_collapse(anchor, nodes, *, allow_dense_matmul: bool = False):
     if not _f32(anchor):
         return None
     scaled = _with_constant(_without_f32_cast(anchor, nodes), nodes, "math.mul")
@@ -146,6 +164,9 @@ def _match_collapse(anchor, nodes):
     if product.op != "math.mul" or not _f32(product):
         return None
     left, right = (nodes[value] for value in product.inputs)
+    allowed_matmuls = ("math.block_scaled_matmul", "math.matmul") if allow_dense_matmul else (
+        "math.block_scaled_matmul",
+    )
     for norm, gate in ((left, right), (right, left)):
         if gate.op != "tensors.reshape":
             continue
@@ -153,9 +174,9 @@ def _match_collapse(anchor, nodes):
         if sigmoid.op != "math.sigmoid":
             continue
         up = nodes[sigmoid.inputs[0]]
-        if up.op != "math.block_scaled_matmul" or not _f32(up):
+        if up.op not in allowed_matmuls or not _f32(up):
             continue
-        silu = nodes[up.inputs[0]]
+        silu = _projection_operand(up, nodes)
         if silu.op != "math.silu" or not _f32(silu):
             continue
         scaled_down = _with_constant(nodes[silu.inputs[0]], nodes, "math.mul")
@@ -163,14 +184,14 @@ def _match_collapse(anchor, nodes):
             continue
         start, down_scale = scaled_down
         down = nodes[start.inputs[0]] if start.op == "tensors.slice" else start
-        if down.op != "math.block_scaled_matmul" or not _f32(down):
+        if down.op not in allowed_matmuls or not _f32(down):
             continue
         if len(_shape(down)) != 2 or len(_shape(silu)) != 2:
             continue
         up_rank, rank = _shape(silu)[1], _shape(down)[1]
         if start is not down and _slice_range(start, nodes) != range(up_rank):
             continue
-        flat = nodes[down.inputs[0]]
+        flat = _projection_operand(down, nodes)
         normalization = _normalization(flat, _without_f32_cast(norm, nodes), nodes)
         if normalization is None or _shape(flat) != _shape(up) or _shape(norm) != _shape(gate):
             continue
@@ -204,7 +225,7 @@ def _injection_outputs(down, up_rank, rank, inject_scale, nodes, uses, returns):
     return outputs
 
 
-def form_hc_pre(module, *, cofusion=False):
+def form_hc_pre(module, *, cofusion=False, amd_prefill_fusions=False, verify_m8=False, narrow_query_norm=False):
     if module.stage not in {
         "decomposed", "dense_routing_formed", "iq4_q8_prepared", "hyper_inject_formed",
         "dsa_attention_formed", "interleaved_projection_formed", "dense_linear_formed",
@@ -236,13 +257,14 @@ def form_hc_pre(module, *, cofusion=False):
         return make_node("builtin.get_item", name, (value,), {"index": index}, metadata)
 
     _match_hc_pre_anchors(
-        module, replacements, nodes, fresh, item, updated_from, positions, insert_after, uses, returns
+        module, replacements, nodes, fresh, item, updated_from, positions, insert_after, uses, returns, verify_m8,
+        allow_dense_matmul=amd_prefill_fusions,
     )
 
     if not replacements:
         from flagmega.passes.graph.residual.rewrite_prefill_projections import narrow_prefill_attention_projections
 
-        return narrow_prefill_attention_projections(module)
+        return narrow_prefill_attention_projections(module, narrow_query_norm=narrow_query_norm)
     pending = [value for name in replacements for value in nodes[name].inputs]
     while pending:
         value = pending.pop()
@@ -266,9 +288,11 @@ def form_hc_pre(module, *, cofusion=False):
             result.append(node)
             live.update(node.inputs)
     formed = verify_module(replace(module, nodes=tuple(reversed(result)), functions=functions))
+    if amd_prefill_fusions:
+        formed = form_token_rows(_fuse_routed_tail(_fuse_collapse_rows(formed)))
     from flagmega.passes.graph.residual.rewrite_prefill_projections import narrow_prefill_attention_projections
 
-    formed = narrow_prefill_attention_projections(formed)
+    formed = narrow_prefill_attention_projections(formed, narrow_query_norm=narrow_query_norm)
     if cofusion is True:
         fused = _cofuse_q4_prologue(formed)
         if fused is not formed:
@@ -277,7 +301,8 @@ def form_hc_pre(module, *, cofusion=False):
 
 
 def _match_hc_pre_anchors(
-    module, replacements, nodes, fresh, item, updated_from, positions, insert_after, uses, returns
+    module, replacements, nodes, fresh, item, updated_from, positions, insert_after, uses, returns, verify_m8,
+    *, allow_dense_matmul: bool = False,
 ):
     sb = module.metadata.get("shape_bucket", {})
     binding = module.metadata.get("shape_bucket_binding", {})
@@ -285,11 +310,12 @@ def _match_hc_pre_anchors(
         str(sb.get("bucket") or "").startswith("prefill")
         or binding.get("is_static_point") is False
     )
+    verify = is_transactional_verify(module.metadata)
     for anchor in reversed(module.nodes):
         if (anchor.id in replacements
                 or symbolic_only and not any(isinstance(dim, DimVar) for dim in _shape(anchor))):
             continue
-        match = _match_collapse(anchor, nodes)
+        match = _match_collapse(anchor, nodes, allow_dense_matmul=allow_dense_matmul)
         if match is None:
             continue
         flat, down, silu, up, up_rank, rank, down_scale, stream_scale, normalization = match
@@ -298,14 +324,17 @@ def _match_hc_pre_anchors(
         streams, weight, count, epsilon, bias = normalization
         residual = streams.op == "math.add" and all(nodes[i].type == streams.type for i in streams.inputs)
         hyper_inject = (
-            symbolic_only and streams.op == "nn.hyper_inject"
-            and len(streams.inputs) == 3 and not streams.attrs.get("round_output_bf16")
+            (symbolic_only or verify) and streams.op == "nn.hyper_inject"
+            and len(streams.inputs) == 3
             and streams.id not in updated_from
-            and all(isinstance(nodes[i].type, TensorType) and nodes[i].type.dtype == DType.FLOAT32
-                    for i in streams.inputs)
+            and all(_f32(nodes[i]) for i in streams.inputs[1:])
         )
+        round_output = hyper_inject and streams.attrs.get("round_output_bf16", False)
+        rounding = {"round_residual_product": True} if (
+            hyper_inject and streams.metadata.get("round_residual_product")
+        ) else {}
         hc8_down = (
-            symbolic_only and down.op == "math.block_scaled_matmul"
+            (symbolic_only or verify) and down.op == "math.block_scaled_matmul"
             and down.attrs.get("weight_encoding") is None
             and down.attrs.get("activation_quantization") == "none"
             and down.attrs.get("weight_block_n") == 1 and down.attrs.get("weight_block_k") == 32
@@ -315,7 +344,7 @@ def _match_hc_pre_anchors(
             and nodes[down.inputs[2]].type.dtype == DType.FLOAT16
         )
         hc8_up = (
-            symbolic_only and up.op == "math.block_scaled_matmul"
+            (symbolic_only or verify) and up.op == "math.block_scaled_matmul"
             and up.attrs.get("weight_encoding") is None
             and up.attrs.get("activation_quantization") == "none"
             and up.attrs.get("weight_block_n") == 1 and up.attrs.get("weight_block_k") == 32
@@ -327,7 +356,42 @@ def _match_hc_pre_anchors(
             and nodes[up.inputs[2]].type.dtype == DType.FLOAT16
             and _shape(up)[1] == _shape(flat)[1] and _shape(silu)[1] % 32 == 0
         )
-        attrs = {"hc_count": count, "epsilon": epsilon, "weight_bias": bias}
+        tap = next((use for use in uses[anchor.id] if use.op == "tensors.cast"
+                    and use.metadata.get("dflash_tap") and use.type.dtype == DType.BFLOAT16), None)
+        if (verify_m8 and verify and hc8_down and hc8_up and not residual
+                and _f32(streams) and not round_output and _shape(streams)[1:] == (_HC_PACKED,)
+                and is_bounded_rows(streams.type.shape[0], max_rows=MAX_SMALL_T) and count == _HC_COUNT
+                and up_rank == _HC_RANK and rank in (_HC_RANK, _HC_RANK + _HC_COUNT)
+                and down_scale == 0.25 and prod(_shape(weight)) == _HC_PACKED):
+            gates = _injection_outputs(down, up_rank, rank, 0.25, nodes, uses, returns) if rank > up_rank else ()
+            if all(positions[user.id] > positions[anchor.id] for gate in gates for user in uses[gate.id]):
+                none = make_node("builtin.none", fresh(anchor.id + ".none"), (), {}, {})
+                base, delta, inject = ((nodes[name] for name in streams.inputs) if hyper_inject
+                                       else (streams, none, none))
+                mix = make_node(
+                    "nn.hc8_pre_mix", fresh(anchor.id + ".hc8"),
+                    (base, delta, inject, weight, *(nodes[name] for name in (*down.inputs[1:], *up.inputs[1:]))),
+                    {"epsilon": epsilon, "weight_bias": bias, "stream_scale": stream_scale,
+                     "capture_tap": tap is not None, **rounding},
+                    {**anchor.metadata, "execution_mesh": ExecutionMesh.dynamic().to_data(),
+                     "kernel_program_kind": "ordinary"},
+                )
+                result = ([] if hyper_inject else [none]) + [mix, item(mix, 0, anchor.id, anchor.metadata)]
+                index = 1
+                if tap is not None:
+                    replacements[tap.id] = (item(mix, index, tap.id, tap.metadata),)
+                    index += 1
+                for gate in gates:
+                    result.append(item(mix, index, gate.id, gate.metadata))
+                    replacements[gate.id] = ()
+                if hyper_inject:
+                    updated = item(mix, index + (rank > up_rank), fresh(streams.id + ".updated"), streams.metadata)
+                    updated_from[streams.id] = (positions[anchor.id], updated.id)
+                    result.append(updated)
+                replacements[anchor.id] = tuple(result)
+                continue
+        attrs = {"hc_count": count, "epsilon": epsilon, "weight_bias": bias, **rounding}
+        attrs.update({"round_output_bf16": True} if round_output else {})
         if hc8_down and hc8_up:
             attrs["output_dtype"] = "bfloat16"
         if residual or hyper_inject:
@@ -371,11 +435,16 @@ def _match_hc_pre_anchors(
                 replacements[output.id] = ()
         if hc8_up:
             replacements[up.id] = ()
-            replacements[anchor.id] = (make_node(
-                "nn.hc8_up_collapse", anchor.id,
+            collapse = make_node(
+                "nn.hc8_up_collapse", anchor.id if tap is None else fresh(anchor.id + ".tap"),
                 (actual_flat, head_node, nodes[up.inputs[1]], nodes[up.inputs[2]]),
-                {"hc_count": count, "stream_scale": stream_scale}, anchor.metadata,
-            ),)
+                {"hc_count": count, "stream_scale": stream_scale, "capture_tap": tap is not None}, anchor.metadata,
+            )
+            if tap is None:
+                replacements[anchor.id] = (collapse,)
+            else:
+                replacements[anchor.id] = (collapse, item(collapse, 0, anchor.id, anchor.metadata))
+                replacements[tap.id] = (item(collapse, 1, tap.id, tap.metadata),)
         else:
             replacements[anchor.id] = (make_node("nn.hc_pre_collapse", anchor.id, (actual_flat, up), {
                 "hc_count": count, "stream_scale": stream_scale,
@@ -480,7 +549,8 @@ def _plan_q4_prologue_cofusion(module, nodes, uses, returns, replacements, posit
                 or down.inputs[0] != norm.id or uses[down.id] != {gate.id} or down.id in returns):
             continue
         norm_op = nodes[norm.inputs[0]] if norm.op == "builtin.get_item" and norm.attrs["index"] == 1 else norm
-        if norm_op.op != "nn.hc_pre_norm" or norm_op.attrs["hc_count"] != _HC_COUNT or has_ops(norm_op.attrs):
+        if (norm_op.op != "nn.hc_pre_norm" or norm_op.attrs["hc_count"] != _HC_COUNT or has_ops(norm_op.attrs)
+                or len(norm_op.inputs) != 3 or not _f32(nodes[norm_op.inputs[0]])):
             continue
         residual = not isinstance(nodes[norm_op.inputs[1]].type, NoneType)
         if norm_op.id in replacements or any(positions[use] < positions[down.id] for use in uses[norm.id]):
@@ -525,3 +595,153 @@ def _plan_q4_prologue_cofusion(module, nodes, uses, returns, replacements, posit
             "nn.hc_up_collapse", collapse.id, (norm, head, up_planar),
             {"stream_scale": collapse.attrs["stream_scale"], "weight_layout": up_layout}, {**collapse.metadata, **task},
         ))
+
+
+def _fuse_routed_tail(module):
+    """Join the route sum, the gated shared expert and the injection that follow a prefill chunk's routed rows."""
+    nodes = module.node_map
+    uses = defaultdict(set)
+    for node in module.nodes:
+        for value in node.inputs:
+            uses[value].add(node.id)
+    returns = {value for function in module.functions for value in function.outputs}
+    fused = {}
+
+    def private(node, op):
+        return node.op == op and len(uses[node.id]) == 1 and node.id not in returns and not has_ops(node.attrs)
+
+    for inject in module.nodes:
+        if (inject.op != "nn.hyper_inject" or inject.attrs.get("round_output_bf16") or has_ops(inject.attrs)
+                or _shape(nodes[inject.inputs[2]])[1] != _HC_COUNT or not private(nodes[inject.inputs[1]], "math.add")):
+            continue
+        routed, shared = (nodes[value] for value in nodes[inject.inputs[1]].inputs)
+        if (not private(routed, "math.reduce_sum") or tuple(routed.attrs["axes"]) != (1,) or routed.attrs["keep_dims"]
+                or not private(shared, "math.mul")):
+            continue
+        stacked, down, spread = (nodes[value] for value in (routed.inputs[0], *shared.inputs))
+        if not private(stacked, "tensors.reshape") or not private(spread, "tensors.broadcast_to"):
+            continue
+        rows, gate = nodes[stacked.inputs[0]], nodes[spread.inputs[0]]
+        inject_shape = _shape(inject)
+        if (
+            rows.op != "nn.routed_bank_down"
+            or not rows.attrs.get("per_route")
+            or len(inject_shape) != 2
+            or not isinstance(inject_shape[0], int)
+            or not isinstance(inject_shape[1], int)
+            or inject_shape[0] < 16
+            or inject_shape[1] % (_HC_COUNT * 256)
+            or not _f32(down)
+            or not _f32(gate)
+            or _shape(gate) != (inject_shape[0], 1)
+        ):
+            continue
+        routed_source = rows
+        if (
+            module.metadata.get("floating_point_contract") != "strict"
+            and rows.attrs.get("activation_quantization") == "fp16_operands"
+            and rows.attrs.get("weight_encoding") == "Q4_0X8"
+            and _shape(inject)[0] >= 64
+            and uses[rows.id] == {stacked.id}
+            and rows.id not in returns
+            and rows.attrs.get("output_dtype", "float32") != "float16"
+        ):
+            routed_source = make_node(
+                "nn.routed_bank_down",
+                rows.id,
+                tuple(nodes[value] for value in rows.inputs),
+                {**rows.attrs, "output_dtype": "float16"},
+                rows.metadata,
+            )
+            fused[rows.id] = routed_source
+        fused[inject.id] = make_node("nn.hc_inject_routed_rows", inject.id, (
+            nodes[inject.inputs[0]], routed_source, down, gate, nodes[inject.inputs[2]]), {}, inject.metadata)
+        for node in (nodes[inject.inputs[1]], routed, shared, stacked, spread):
+            fused[node.id] = None
+    if not fused:
+        return module
+    metadata = dict(module.metadata)
+    if any(
+        node is not None and node.op == "nn.routed_bank_down" and node.attrs.get("output_dtype") == "float16"
+        for node in fused.values()
+    ):
+        contract = str(metadata.get("numerical_contract") or "default")
+        if "fp16-routed-moe" not in contract:
+            metadata["numerical_contract"] = f"{contract}+fp16-routed-moe"
+    return verify_module(replace(
+        module,
+        nodes=tuple(new for node in module.nodes if (new := fused.get(node.id, node)) is not None),
+        metadata=metadata,
+    ))
+
+
+def _fuse_collapse_rows(module):
+    """Join a collapse with the FP16-operand up projection that only feeds it, and the norm with its injection."""
+    nodes = module.node_map
+    uses = defaultdict(set)
+    for node in module.nodes:
+        for value in node.inputs:
+            uses[value].add(node.id)
+    returns = {value for function in module.functions for value in function.outputs}
+    positions = {node.id: index for index, node in enumerate(module.nodes)}
+    occupied, fused = set(nodes), {}
+    for collapse in module.nodes:
+        if (collapse.op != "nn.hc_pre_collapse" or has_ops(collapse.attrs)
+                or collapse.attrs["hc_count"] != _HC_COUNT):
+            continue
+        up = nodes[collapse.inputs[1]]
+        up_shape = _shape(up)
+        if (up.op != "math.block_scaled_matmul" or not _f32(up) or uses[up.id] != {collapse.id} or up.id in returns
+                or up.attrs.get("activation_quantization") != "fp16_operands" or up.attrs["weight_encoding"] != "Q4_0X8"
+                or up.attrs.get("weight_dequant_dtype") is not None or has_ops(up.attrs)
+                or len(up_shape) != 2 or not isinstance(up_shape[0], int) or not isinstance(up_shape[1], int)
+                or up_shape[0] < 16 or up_shape[1] % (_HC_COUNT * 256)):
+            continue
+        norm = nodes[collapse.inputs[0]]
+        if (norm.op != "nn.hc_pre_norm" or not isinstance(nodes[norm.inputs[1]].type, NoneType) or not _f32(norm)
+                or norm.id in returns or norm.id in fused or has_ops(norm.attrs)):
+            continue
+        streams, _, affine = (nodes[value] for value in norm.inputs)
+        downs = [nodes[value] for value in uses[norm.id] - {collapse.id}]
+        if (prod(_shape(affine)) != _shape(norm)[1]
+                or any(down.op != "math.block_scaled_matmul" or down.inputs[0] != norm.id
+                       or down.attrs.get("activation_quantization") != "fp16_operands" for down in downs)):
+            continue
+        # The injection joins when every other reader of the updated streams comes later.
+        inject = (streams.op == "nn.hyper_inject" and not streams.attrs.get("round_output_bf16")
+                  and streams.id not in fused
+                  and not has_ops(streams.attrs) and _shape(nodes[streams.inputs[2]])[1] == _HC_COUNT
+                  and all(positions[value] >= positions[norm.id] for value in uses[streams.id]))
+        none = make_node("builtin.none", _claim_id(f"{norm.id}.none", occupied), (), {}, {})
+        sources = tuple(nodes[value] for value in streams.inputs) if inject else (streams, none, none)
+        joined = make_node("nn.hc_inject_norm_rows", _claim_id(f"{norm.id}.rows", occupied), (*sources, affine), {
+            "hc_count": _HC_COUNT, "epsilon": norm.attrs["epsilon"], "weight_bias": norm.attrs["weight_bias"],
+        }, norm.metadata)
+        half, inverse = (make_node("builtin.get_item", _claim_id(f"{norm.id}.{label}", occupied), (joined,),
+                                   {"index": index + inject}, {}) for index, label in enumerate(("half", "inverse")))
+        updated = (
+            make_node("builtin.get_item", streams.id, (joined,), {"index": 0}, streams.metadata)
+            if inject
+            else streams
+        )
+        fused[norm.id] = (*(() if inject else (none,)), joined, *((updated,) if inject else ()), half, inverse)
+        if inject:
+            fused[streams.id] = ()
+        for down in downs:
+            down_attrs = (
+                dict(down.attrs)
+                if "output_data_type" in down.attrs
+                else {**down.attrs, "output_data_type": "float32"}
+            )
+            fused[down.id] = (replace(down, inputs=(half.id, *down.inputs[1:]), attrs=down_attrs),)
+        fused[collapse.id] = (make_node("nn.hc_up_collapse_rows", collapse.id, (
+            updated, inverse, affine, *(nodes[value] for value in up.inputs[:2])), {
+            "hc_count": _HC_COUNT, "stream_scale": collapse.attrs["stream_scale"],
+            "weight_bias": norm.attrs["weight_bias"],
+        }, collapse.metadata),)
+        fused[up.id] = ()
+    if not fused:
+        return module
+    result = replace(module, nodes=tuple(new for node in module.nodes for new in fused.get(node.id, (node,))))
+    live = {node.id for function in result.functions for node in function_nodes(result, function)}
+    return verify_module(replace(result, nodes=tuple(node for node in result.nodes if node.id in live)))

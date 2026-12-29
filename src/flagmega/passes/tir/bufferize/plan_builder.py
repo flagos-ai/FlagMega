@@ -96,8 +96,14 @@ class BufferizationOptions:
     # not yet been finalized.
     rdata_chip_sharding: bool = False
     pinned_readonly_plan: PinnedReadonlyPlan | None = None
+    # Constants of at least this many bytes lead the readonly pool, largest first.
+    rdata_leading_bytes: int = 0
 
     def __post_init__(self):
+        if (isinstance(self.rdata_leading_bytes, bool)
+                or not isinstance(self.rdata_leading_bytes, int)
+                or self.rdata_leading_bytes < 0):
+            raise ValueError("Bufferization rdata_leading_bytes must be a non-negative integer.")
         if self.optimization_level not in {"fast", "optimized"}:
             raise ValueError("Bufferization optimization_level must be 'fast' or 'optimized'.")
         if not isfinite(self.solver_time_seconds) or self.solver_time_seconds <= 0:
@@ -116,9 +122,12 @@ class BufferizationOptions:
             raise ValueError("Bufferization barrier_fixpoint_rounds must be a positive integer.")
 
     @classmethod
-    def generic(cls, *, alignment: int = 256) -> BufferizationOptions:
+    def generic(cls, *, alignment: int = 256, rdata_alignment: int | None = None) -> BufferizationOptions:
         if alignment <= 0 or alignment & (alignment - 1):
             raise IRVerificationError(f"Buffer alignment must be a positive power of two, got {alignment}.")
+        ro_alignment = alignment if rdata_alignment is None else rdata_alignment
+        if ro_alignment <= 0 or ro_alignment & (ro_alignment - 1):
+            raise IRVerificationError(f"Readonly buffer alignment must be a positive power of two, got {ro_alignment}.")
         maximum = (1 << 62) - 1
         return cls(
             (
@@ -135,7 +144,7 @@ class BufferizationOptions:
                 MemorySpace(
                     "rdata",
                     "readonly_device",
-                    alignment,
+                    ro_alignment,
                     maximum,
                     AllocationStrategy.LINEAR,
                     AllocationPolicy.GRANULARITY_ALIGNED,
@@ -223,6 +232,10 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
         self.allocation_records = []
         self.shared_space = spaces.get("shared")
         self.alias_analysis = AliasAnalysis()
+        self.full_value_reads = {value for function in module.functions for value in function.outputs}
+        self.full_value_reads.update(
+            value for node in module.nodes if node.op != "builtin.get_item" for value in node.inputs
+        )
         self.non_consumable_parameters = non_consumable_parameters(module)
         from flagmega.ir.schemas.program_order import program_ancestors
 
@@ -354,6 +367,14 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
             distributed_storage_kind=storage_kind,
         )
 
+    def _order_leading_ungrouped(self, ungrouped: list[object]) -> None:
+        if not self.options.rdata_leading_bytes:
+            return
+        sizes = {node.id: self._rdata_node_nbytes(node) for node in ungrouped}
+        ungrouped.sort(
+            key=lambda node: -sizes[node.id] if sizes[node.id] >= self.options.rdata_leading_bytes else 0,
+        )
+
     def _plan_rdata(self) -> None:
         pinned = self.options.pinned_readonly_plan
         self.pinned_readonly_allocations = None if pinned is None else pinned.physical_by_owner
@@ -391,6 +412,8 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
                 grouped[name] = []
                 group_order.append(name)
             grouped[name].append((node, hint))
+
+        self._order_leading_ungrouped(ungrouped)
 
         # Identical ungrouped WeightRefs share one immutable physical range.
         deduplicated: dict[tuple[object, ...], str] = {}
@@ -654,12 +677,17 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
                         output_leaf_ids,
                         result_index=field_index,
                     )
+                    if alias is None:
+                        alias = self._dead_parameter_result_alias(
+                            function, node, index, last_use, output_leaf_ids, field_index,
+                        )
                     field_ids = self._plan_value(
                         function,
                         node.id,
                         field_type,
                         index,
-                        self._field_live_end(node.id, field_index, index, last_use, get_item_users),
+                        max(use_ends.get(node.id, index),
+                            self._field_live_end(node.id, field_index, index, last_use, get_item_users)),
                         output_leaf_ids,
                         prefix=f"{node.id}.{field_index}",
                         field=str(field_index),
@@ -682,6 +710,8 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
                 ids.extend(ref_alias)
             else:
                 alias = self._named_inplace_alias(function, node, index, last_use, output_leaf_ids)
+                if alias is None:
+                    alias = self._dead_parameter_result_alias(function, node, index, last_use, output_leaf_ids)
                 ids.extend(
                     self._plan_value(
                         function,
@@ -1066,6 +1096,12 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
         return affine_specs
 
     def _allows_affine_pool(self, space: MemorySpace) -> bool:
+        from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
+
+        if is_transactional_verify(self.module.metadata):
+            # Packed verification operands keep their full tile and plane
+            # strides at every active token count.
+            return False
         if space.sharing_scope is MemorySharingScope.CHIP:
             return True
         if space.sharing_scope is not MemorySharingScope.BLOCK:
@@ -2047,6 +2083,22 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
             int(node.attrs["index"])
             for node in self.module.nodes
             if node.op == "builtin.get_item" and node.inputs and node.inputs[0] in rows
+        )
+
+    def _rdata_node_nbytes(self, node) -> int:
+        return sum(
+            _physical_nbytes(
+                value_type,
+                _maximum_shape(value_type, self.module.stage, node.id),
+                "rdata",
+                "readonly_data",
+                storage_kind=DistributedBufferStorageKind.CANONICAL_GLOBAL
+                if self._requires_canonical_global(node, value_type)
+                else _distributed_storage_kind(
+                    value_type, "rdata", "readonly_data", rdata_chip_sharding=self.rdata_chip_sharding
+                ),
+            )
+            for _, value_type, _ in _leaf_types(node.id, node.type)
         )
 
     @staticmethod

@@ -65,6 +65,34 @@ to the model being served. Context overflows return structured HTTP 400 errors (
 silently truncating conversation history), allowing clients like Claude Code to trigger
 their own compaction cleanly.
 
+### Speculative decoding
+
+An SM120 bundle exported with [`--dflash2-checkpoint`](../reference/cli.md#artifact-export-serve)
+includes the drafter, its vocabulary, and the target model's BF16 LM head.
+`flagmega serve` requires `temperature=0` for these bundles and uses the bundled
+provider for requests that fit its verification window. This works with streaming
+and tool calls. Draft kernels use FlagTree/Triton on the serving host.
+Use `--no-speculative-decoding` to serve the bundle with standard greedy decoding.
+The loaded model reports
+`flagmega.speculative_decoding` and `flagmega.speculative_requests` in `/api/show`.
+Ollama responses report the method and drafted and accepted token counts when speculation runs.
+
+### Reusing a conversation prefix
+
+The host-staged multi-bucket runtime uses the backend's required chunk size when
+specified. Dynamic backends use complete blocks at the artifact's maximum
+prefill size, then use half-size blocks and short chunks of up to 2,048 and 512
+tokens to fit the remainder. The server keeps the most recent checkpoint at
+each block size. A matching prefix retains its KV pages and restores its
+recurrent and draft state. When a longer request completes a block that was
+previously split into smaller chunks, prefill resumes from the block's start.
+Cold and cached requests use the same boundaries. A prefix mismatch or decoding
+mode change starts a clean prefill.
+
+Ollama responses report `cached_prompt_tokens` and `prefill_token_count`. Anthropic
+usage reports reused tokens as `cache_read_input_tokens` and newly evaluated tokens as
+`input_tokens`.
+
 ### Hub repository layout (branch-per-variant)
 
 A Hugging Face or ModelScope repository publishes precompiled FlagMega artifacts using a
@@ -110,6 +138,33 @@ branch-per-variant layout:
       "revision": "nvidia-h800-sxm-bf16",
       "min_vram_gb": 80,
       "backend": "triton"
+    },
+    {
+      "id": "amd-ryzen-ai-max-395-int4-gs32",
+      "hardware": ["amd-ryzen-ai-max-395"],
+      "target": "amd-gfx1151",
+      "quantization": "int4-gs32",
+      "revision": "amd-ryzen-ai-max-395-int4-gs32",
+      "min_vram_gb": 48,
+      "backend": "cpp"
+    },
+    {
+      "id": "qualcomm-x2-elite-extreme-q4_k_m",
+      "hardware": ["qualcomm-x2-elite-extreme"],
+      "target": "hexagon-v81",
+      "quantization": "q4_k_m",
+      "revision": "qualcomm-x2-elite-extreme-q4_k_m",
+      "min_vram_gb": 48,
+      "backend": "hexagon-ggml"
+    },
+    {
+      "id": "spacemit-k3-q4-k-m",
+      "hardware": ["spacemit-k3"],
+      "target": "spacemit-k3",
+      "quantization": "q4_k_m",
+      "revision": "spacemit-k3-q4-k-m",
+      "min_vram_gb": 32,
+      "backend": "cpp"
     }
   ]
 }
@@ -141,6 +196,66 @@ flagmega artifact publish /path/to/compiled-artifact \
   --private
 ```
 
+Publication checks declared quantization against `--quantization` before staging
+the export. The MR100 G32 example uses W4A16 weights, including when its routed
+outputs use BF16. Publish the default direct-cubin bundle through the serving
+export. The optional MMA libraries are local to the example.
+
+For AMD Ryzen AI Max+ 395 (`amd-gfx1151`, C++ HIP backend), deduplicate fixed-token prefill
+chunks with the decode program into one multi-program `flagmega.serve-artifact/v1` bundle
+sharing `assets/rdata_leading.bin`, then publish to `amd-ryzen-ai-max-395-int4-gs32`:
+
+```sh
+flagmega artifact export-serve /path/to/s1 \
+  --prefill-artifact /path/to/s256 \
+  --prefill-artifact /path/to/s1024 \
+  --prefill-artifact /path/to/s4096 \
+  --output /path/to/serve-bundle
+
+flagmega artifact publish /path/to/serve-bundle \
+  --repo FlagRelease/Qwen4-35B-A3B-FlagMega \
+  --hardware amd-ryzen-ai-max-395 \
+  --quantization int4-gs32 \
+  --checkpoint /path/to/amd-qwen4-onnx-checkpoint \
+  --min-vram-gb 48
+```
+
+For Qualcomm Snapdragon X2 Elite Extreme (Hexagon v81, Windows 11 ARM64), export an unpacked
+`ggml-flagos` Hexagon runtime bundle into a `flagmega.hexagon-ggml-serve/v1` artifact and
+publish it to the matching variant branch (`qualcomm-x2-elite-extreme-q4_k_m`):
+
+```sh
+flagmega artifact export-serve /path/to/unpacked-hexagon-runtime \
+  --output /path/to/hexagon-serve-artifact \
+  --hardware qualcomm-x2-elite-extreme \
+  --quantization q4_k_m \
+  --gguf /path/to/Qwen4-35B-A3B-Q4_K_M.gguf
+
+flagmega artifact publish /path/to/hexagon-serve-artifact \
+  --repo FlagRelease/Qwen4-35B-A3B-FlagMega \
+  --hardware qualcomm-x2-elite-extreme \
+  --quantization q4_k_m \
+  --branch qualcomm-x2-elite-extreme-q4_k_m \
+  --min-vram-gb 48
+```
+
+For SpacemiT K3 (`spacemit-k3`, native RISC-V C++/FTT backend with 64K context over
+4 KiB-aligned `assets/rdata.bin` and NVMe-staged `assets/host_tables/*.bin`), export and
+publish the dual-bucket `flagmega.serve-artifact/v1` bundle directly to `spacemit-k3-q4-k-m`,
+then serve on the board with zero extra flags:
+
+```sh
+flagmega artifact publish /path/to/k3-compiled-artifact \
+  --repo FlagRelease/Qwen4-35B-A3B-FlagMega \
+  --hardware spacemit-k3 \
+  --quantization q4_k_m \
+  --device cpu \
+  --min-vram-gb 32
+
+# On SpacemiT K3:
+flagmega serve FlagRelease/Qwen4-35B-A3B-FlagMega
+```
+
 ## Interactive chat CLI
 
 ```sh
@@ -163,8 +278,9 @@ With these intervals, the chat CLI consumes a prompt in chunks of up to 64 token
 runtime dispatches each actual chunk length to its matching bucket. A 20-token prompt
 uses `[17, 64]` with one selected logit row, and each subsequent decode step uses the
 `[1, 1]` CUDA Graph bucket on CUDA. An attention-only model reuses the exact cached
-prefix of the next turn and prefills its remaining suffix. Hybrid models replay the
-prompt to rebuild recurrent state. Use `--bucket decode` when compiling a single-token
+prefix of the next turn and prefills its remaining suffix. Host-staged multi-bucket
+models can also reuse a matching prompt checkpoint. A hybrid
+model with no matching state replays the prompt. Use `--bucket decode` when compiling a single-token
 artifact.
 
 ## Flags

@@ -6,7 +6,7 @@
   <a href="https://github.com/flagos-ai/FlagMega/actions/workflows/flagmega-ci.yml"><img src="https://github.com/flagos-ai/FlagMega/actions/workflows/flagmega-ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/flagos-ai/FlagMega/actions/workflows/docs.yml"><img src="https://github.com/flagos-ai/FlagMega/actions/workflows/docs.yml/badge.svg?branch=main" alt="Docs"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"></a>
-  <a href="docs/start/installation.md"><img src="https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-3776AB" alt="Python 3.10–3.12"></a>
+  <a href="docs/start/installation.md"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB" alt="Python 3.10+"></a>
   <a href="docs/design/03-targets-and-codegen.md"><img src="https://img.shields.io/badge/backends-NVIDIA%20%7C%20AMD%20%7C%20Iluvatar-76B900" alt="Backends"></a>
   <a href="docs/community/qq.md"><img src="https://img.shields.io/badge/QQ%20group-1085142103-12B7F5" alt="QQ group 1085142103"></a>
 </p>
@@ -203,7 +203,7 @@ Text decoders use bounded Ragged token, sequence, and logits dimensions. Select 
 for a single-token artifact, or compile the enabled interval buckets into one executable.
 
 **Targets** — `nvidia-sm90`, `nvidia-sm89`, `nvidia-sm120`, `amd-gfx1100`,
-`amd-gfx1201`, `iluvatar-bi-v150`, `ascend-910`, `espressif-esp32p4`. See [Targets](docs/design/03-targets-and-codegen.md).
+`amd-gfx1151`, `amd-gfx1201`, `iluvatar-bi-v150`, `ascend-910`, `espressif-esp32p4`, `hexagon-v73`, `hexagon-v81`. See [Targets](docs/design/03-targets-and-codegen.md).
 
 **Backends** — Triton Language Extensions (TLE) kernels by default; an ahead-of-time C++
 backend through FTT. Both consume the same buffer plan and call ABI.

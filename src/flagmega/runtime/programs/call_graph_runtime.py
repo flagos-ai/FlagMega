@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 from collections import OrderedDict
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from threading import RLock
 from typing import NamedTuple
@@ -19,8 +19,9 @@ from flagmega.abi.package.runtime_binding import (
     runtime_dimension_arguments,
 )
 from flagmega.artifacts.rdata import read_rdata_index, verify_rdata
-from flagmega.errors import ArtifactError, IRVerificationError, RuntimeContractError
+from flagmega.errors import ArtifactError, CodegenError, IRVerificationError, RuntimeContractError
 from flagmega.ir import RefType, VectorType, verify_buffer_plan
+from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
 from flagmega.ir.types.dim_expr import Dimension
 from flagmega.runtime.core.device_backend import device_namespace
 from flagmega.runtime.core.lifecycle import RuntimeModule, RuntimeState
@@ -37,6 +38,206 @@ from flagmega.runtime.programs.function_offsets import (
     validate_function_offset_tables,
 )
 
+# Linux libc ABI values for the ctypes residency path (_apply_rdata_memory_policy
+# loads libc.so.6 directly, so it cannot reuse the mmap module's constants).
+MADV_WILLNEED, MADV_HUGEPAGE = 3, 14
+MAP_PRIVATE, MAP_ANONYMOUS, MAP_FIXED = 0x02, 0x20, 0x10
+PROT_READ, PROT_WRITE = 0x1, 0x2
+
+
+def _map_readonly_rdata(torch, path, nbytes, offset, segment_nbytes, entries=()):
+    """Map one verified rdata image read-only instead of copying it into RSS.
+
+    The digest above already streamed the file, so its pages are hot in the OS
+    page cache and every process serving this artifact shares them.  The image
+    must never be permuted in place: a write faults instead of corrupting it.
+    """
+
+    import mmap
+    import warnings
+
+    policy = _rdata_memory_policy_from_env()
+    with open(path, "rb") as image:
+        if os.fstat(image.fileno()).st_size != nbytes:
+            raise ArtifactError("Readonly rdata image size does not match its index.")
+        if os.environ.get("FLAGMEGA_RDATA_ANON_THP") == "1":
+            mapping = _copy_rdata_to_anonymous_huge_pages(image, nbytes)
+        elif any(policy.values()):
+            mapping = mmap.mmap(image.fileno(), nbytes, flags=mmap.MAP_PRIVATE,
+                                prot=mmap.PROT_READ | mmap.PROT_WRITE)
+            _apply_rdata_memory_policy(mapping, entries, image_fd=image.fileno(), policy=policy)
+        else:
+            mapping = mmap.mmap(image.fileno(), nbytes, access=mmap.ACCESS_READ)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        host = torch.frombuffer(mapping, dtype=torch.uint8)
+    host._readonly_mapping = mapping
+    return host.narrow(0, offset, segment_nbytes)
+
+
+def _copy_rdata_to_anonymous_huge_pages(image, nbytes):
+    """Experimental (FLAGMEGA_RDATA_ANON_THP=1): serve rdata from 2 MiB pages.
+
+    File mappings cannot use transparent huge pages without
+    CONFIG_READ_ONLY_THP_FOR_FS, so every 4 KiB page of a multi-GiB image costs
+    its own TLB walk.  This copies the already verified image into an
+    anonymous MADV_HUGEPAGE mapping and drops the file's page cache so the
+    image is not resident twice.  The copy is private and not shared between
+    processes; the file stays the source of truth.
+    """
+
+    import mmap
+    import sys
+    import time
+
+    started = time.time()
+    mapping = mmap.mmap(-1, nbytes, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS,
+                        prot=mmap.PROT_READ | mmap.PROT_WRITE)
+    if hasattr(mmap, "MADV_HUGEPAGE"):
+        mapping.madvise(mmap.MADV_HUGEPAGE)
+    view = memoryview(mapping)
+    chunk = 64 << 20
+    try:
+        offset = 0
+        while offset < nbytes:
+            count = image.readinto(view[offset:min(offset + chunk, nbytes)])
+            if not count:
+                raise ArtifactError("Readonly rdata image ended before its indexed size.")
+            if hasattr(os, "posix_fadvise"):
+                os.posix_fadvise(image.fileno(), offset, count, os.POSIX_FADV_DONTNEED)
+            offset += count
+    finally:
+        view.release()
+    huge = None
+    try:
+        with open("/proc/self/smaps_rollup") as rollup:
+            huge = next((line.split()[1] for line in rollup if line.startswith("AnonHugePages:")), None)
+    except OSError:
+        pass
+    print(f"[flagmega-rdata] anonymous THP copy {nbytes / (1 << 30):.2f} GiB in {time.time() - started:.1f}s, "
+          f"process AnonHugePages {huge} kB", file=sys.stderr, flush=True)
+    return mapping
+
+
+def _rdata_memory_policy_from_env():
+    """Per-tensor rdata memory policy selected by comma-separated name substrings.
+
+    Default empty: the image stays a plain read-only file mapping.  ``willneed``
+    populates the page cache for a range, ``mlock`` pins it (needs RLIMIT_MEMLOCK
+    headroom or CAP_IPC_LOCK), and ``thp`` remaps the range to anonymous 2 MiB
+    pages (file mappings cannot use THP without CONFIG_READ_ONLY_THP_FOR_FS).
+    """
+
+    def split(name):
+        return tuple(part.strip() for part in os.environ.get(name, "").split(",") if part.strip())
+
+    return {
+        "willneed": split("FLAGMEGA_RDATA_WILLNEED_TENSORS"),
+        "mlock": split("FLAGMEGA_RDATA_MLOCK_TENSORS"),
+        "thp": split("FLAGMEGA_RDATA_THP_TENSORS"),
+        "exclude": split("FLAGMEGA_RDATA_EXCLUDE_TENSORS"),
+    }
+
+
+def _rdata_memory_actions(entries, policy):
+    """Pure selection of ``(kind, buffer, offset, nbytes)`` treatments per tensor.
+
+    A ``*`` pattern matches every tensor; ``exclude`` substrings suppress all
+    treatments for a tensor (e.g. pin the whole compute set except the PLE table).
+    THP supersedes WILLNEED for the same range: the range becomes anonymous and
+    fully resident during the sequential copy, so a file readahead hint is moot.
+    mlock is additive and may pin either a file range or the anonymous THP range.
+    """
+
+    actions = []
+    exclude = policy.get("exclude", ())
+    for entry in entries:
+        name = str(entry.get("buffer") or entry.get("key") or "")
+        if any(pattern in name for pattern in exclude):
+            continue
+        offset = int(entry["offset"])
+        nbytes = int(entry["nbytes"])
+
+        def matches(patterns, name=name):
+            return "*" in patterns or any(pattern in name for pattern in patterns)
+
+        if matches(policy.get("thp", ())):
+            actions.append(("thp", name, offset, nbytes))
+        elif matches(policy.get("willneed", ())):
+            actions.append(("willneed", name, offset, nbytes))
+        if matches(policy.get("mlock", ())):
+            actions.append(("mlock", name, offset, nbytes))
+    return actions
+
+
+def _apply_rdata_memory_policy(mapping, entries, *, image_fd=None, policy=None):
+    """Apply the selected per-tensor residency / huge-page policy to a mapping.
+
+    The mapping must be a writable private mapping so its base address can be
+    taken and individual ranges remapped.  Verified bytes are never permuted:
+    THP copies the exact image bytes into the anonymous range before dropping
+    the file's page cache for it.
+    """
+
+    import ctypes
+    import sys
+    import time
+
+    policy = _rdata_memory_policy_from_env() if policy is None else policy
+    actions = _rdata_memory_actions(entries, policy)
+    if not actions:
+        return
+    libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    libc.mmap.restype = ctypes.c_void_p
+    libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
+                          ctypes.c_int, ctypes.c_int, ctypes.c_long]
+    libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+    libc.mlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+    base = ctypes.addressof(ctypes.c_char.from_buffer(mapping))
+    page = os.sysconf("SC_PAGE_SIZE")
+    started = time.time()
+    for kind, name, offset, nbytes in actions:
+        # rdata tensors are 256-byte aligned, not page aligned; madvise/mlock and
+        # MAP_FIXED require whole pages.  Round the range out and copy the exact
+        # file bytes for the rounded range so neighbouring partial pages survive.
+        start = (offset // page) * page
+        length = ((offset + nbytes + page - 1) // page) * page - start
+        addr = base + start
+        if kind == "willneed":
+            if libc.madvise(addr, length, MADV_WILLNEED) != 0:
+                print(f"[flagmega-rdata] WILLNEED {name} failed errno={ctypes.get_errno()}",
+                      file=sys.stderr, flush=True)
+        elif kind == "thp":
+            if image_fd is None:
+                raise ArtifactError("Selective rdata THP requires the image file descriptor.")
+            new = libc.mmap(addr, length, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0)
+            if new != addr:
+                raise ArtifactError("Selective rdata THP MAP_FIXED remap did not land in place.")
+            libc.madvise(addr, length, MADV_HUGEPAGE)
+            chunk = 64 << 20
+            copied = 0
+            # The image need not be page-padded; the rounded range can extend past
+            # EOF.  Copy only the real bytes and leave the tail zero (unused).
+            file_size = os.fstat(image_fd).st_size
+            copy_len = min(length, max(0, file_size - start))
+            while copied < copy_len:
+                data = os.pread(image_fd, min(chunk, copy_len - copied), start + copied)
+                if not data:
+                    raise ArtifactError("Readonly rdata image ended before its indexed size.")
+                ctypes.memmove(addr + copied, data, len(data))
+                copied += len(data)
+            libc.mprotect(addr, length, PROT_READ)
+            if hasattr(os, "posix_fadvise"):
+                os.posix_fadvise(image_fd, start, length, os.POSIX_FADV_DONTNEED)
+        elif kind == "mlock" and libc.mlock(addr, length) != 0:
+            print(f"[flagmega-rdata] mlock {name} ({length / (1 << 30):.2f} GiB) failed "
+                  f"errno={ctypes.get_errno()} (RLIMIT_MEMLOCK / CAP_IPC_LOCK)",
+                  file=sys.stderr, flush=True)
+    print(f"[flagmega-rdata] memory policy {[(k, n) for k, n, _, _ in actions]} "
+          f"applied in {time.time() - started:.1f}s", file=sys.stderr, flush=True)
+
 
 class _CapturedCallGraph(NamedTuple):
     graph: object
@@ -44,6 +245,41 @@ class _CapturedCallGraph(NamedTuple):
     stream: object
     pre_graph: object = None
     post_graph: object = None
+    native_graph: object = None
+
+
+def _validate_source_root_specs(manifest, binding, codegen, pools, supported_dtypes):
+    views = tuple(codegen.get("source_root_views", ()))
+    binding_views = tuple(binding.get("source_root_views", ()))
+    if bool(views) != bool(binding_views):
+        raise ArtifactError("Source root views differ from the runtime binding.")
+    if not views:
+        return ()
+    if binding_views != views:
+        raise ArtifactError("Source root views differ from the runtime binding.")
+    pool_records = {str(pool["storage"]): pool for pool in pools}
+    names = set()
+    for view in views:
+        if not isinstance(view, Mapping):
+            raise ArtifactError("Source root view entries must be mappings.")
+        name, storage, dtype = (str(view.get(key, "")) for key in ("name", "storage", "dtype"))
+        itemsize = int(view.get("itemsize", 0))
+        nbytes = int(view.get("nbytes", -1))
+        pool = pool_records.get(storage)
+        expected_itemsize = supported_dtypes.get(dtype)
+        if (
+            not name.isidentifier()
+            or name in names
+            or pool is None
+            or str(view.get("pool_name")) != str(pool["name"])
+            or expected_itemsize is None
+            or itemsize != expected_itemsize
+            or nbytes != int(pool["nbytes"])
+            or nbytes % itemsize
+        ):
+            raise ArtifactError(f"Invalid source root view {storage}/{dtype}.")
+        names.add(name)
+    return views
 
 
 class BaseCallGraphRuntime(RuntimeModule):
@@ -126,6 +362,12 @@ class BaseCallGraphRuntime(RuntimeModule):
         self._program_dag = None
         self._bank_gather_stream = None
         self._bank_gather_schedule = ()
+        self._bank_gather_events = None
+        self._bank_gather_input_ready = None
+        self._bank_gather_input_publishers = frozenset()
+        self._bank_shared_stream = None
+        self._bank_shared_events = None
+        self._bank_shared_schedule = ()
         self._step_graphs = OrderedDict()
         self._seen_step_graph_keys = OrderedDict()
         self._step_graph_stream = None
@@ -141,7 +383,7 @@ class BaseCallGraphRuntime(RuntimeModule):
         self._function_offset_last_dims: list[int | None] = []
         self.prepare_count = 0
         self.graph_replay_count = 0
-        self._fixed_graph_stream = None
+        self._fixed_graph_stream = self._graph_pool = None
 
         arguments = tuple(binding.get("arguments", ()))
         pools = tuple(binding.get("pools", ()))
@@ -152,6 +394,12 @@ class BaseCallGraphRuntime(RuntimeModule):
             raise ArtifactError(
                 "TIR runtime binding signature does not match arguments and pools."
             )
+        self._source_root_views = _validate_source_root_specs(
+            self.manifest, binding, self.codegen, pools,
+            getattr(self.hal, "source_root_dtypes", {}),
+        )
+        typed_pool_names = {str(view["pool_name"]) for view in self._source_root_views}
+        source_roots = tuple(name for name in expected if name not in typed_pool_names)
         raw_specs = self.codegen.get("host_tensor_descriptor_specs", ())
         if not isinstance(raw_specs, (tuple, list)):
             raise ArtifactError(
@@ -190,11 +438,13 @@ class BaseCallGraphRuntime(RuntimeModule):
         self._counter_values = None
         self._function_offset_specs = validate_function_offset_tables(
             self.codegen.get("function_offset_tables", ()),
-            existing_names=(*expected, "device_dptr", *self._context_argument_names,
+            existing_names=(*expected, *(view["name"] for view in self._source_root_views),
+                            "device_dptr", *self._context_argument_names,
                             *self._counter_argument_names, *descriptor_names),
         )
         expected_codegen_signature = (
-            *expected,
+            *source_roots,
+            *(str(view["name"]) for view in self._source_root_views),
             *self._context_argument_names,
             *self._counter_argument_names,
             *descriptor_names,
@@ -212,7 +462,10 @@ class BaseCallGraphRuntime(RuntimeModule):
                 "host tensor descriptors and function offset tables."
             )
         external_names = {str(value["name"]) for value in arguments}
-        descriptor_base = len(expected) + len(self._context_argument_names) + len(self._counter_argument_names)
+        descriptor_base = (
+            len(source_roots) + len(self._source_root_views)
+            + len(self._context_argument_names) + len(self._counter_argument_names)
+        )
         self._dynamic_descriptor_indices = tuple(
             index
             for index, spec in enumerate(self._descriptor_specs)
@@ -306,8 +559,9 @@ class BaseCallGraphRuntime(RuntimeModule):
         return self._pool_values[name]
 
     def _load_bucket_pools(self, device, *, shared_rdata, workspace_pools, graph_stream=None,
-                           shared_expert_bank=None):
+                           shared_expert_bank=None, graph_pool=None):
         self._fixed_graph_stream = graph_stream
+        self._graph_pool = graph_pool
         return self._load(device, shared_rdata=shared_rdata, workspace_pools=workspace_pools,
                           shared_expert_bank=shared_expert_bank)
 
@@ -463,8 +717,10 @@ class BaseCallGraphRuntime(RuntimeModule):
     def _load_bank_pools(self, device, shared_expert_bank):
         from flagmega.runtime.memory.source_rdata import load_expert_bank
 
-        dynamic_cache = any(spec.get("expert_cache_phase") == "plan"
-                            for spec in self.codegen.get("kernels", ()))
+        dynamic_cache = any(
+            spec.get("expert_cache_phase") == "plan" or spec.get("fork_gather")
+            for spec in self.codegen.get("kernels", ())
+        )
         values = shared_expert_bank
         if values is None or not values:
             kv_reserve_bytes = 0
@@ -500,6 +756,7 @@ class BaseCallGraphRuntime(RuntimeModule):
             if shared_expert_bank is not None:
                 shared_expert_bank.update(values)
         self._tail_borrow = values.get("_tail_borrow")
+        self._resident_expert_count = values.get("_resident_expert_count")
         return {pool["name"]: values[pool["storage"]] for pool in self.runtime_binding["pools"]
                 if pool.get("expert_bank") is not None}
 
@@ -693,7 +950,10 @@ class BaseCallGraphRuntime(RuntimeModule):
                 raise RuntimeContractError("Expert bank context is already prepared.")
             torch = _torch()
             with torch.cuda.device(self._device):
-                stream = torch.cuda.Stream(device=self._device)
+                # Keep verification and inline prefix commits ordered on the same stream.
+                stream = self._fixed_graph_stream if is_transactional_verify(self.ir_module.metadata) else None
+                if stream is None:
+                    stream = torch.cuda.Stream(device=self._device)
                 self._prepare_backend(external_arguments)
                 schedule = tuple(
                     (spec.get("stream_index", 0), spec.get("fork_gather", False), spec.get("join_gather", False))
@@ -701,7 +961,21 @@ class BaseCallGraphRuntime(RuntimeModule):
                 )
                 if any(fork for _, fork, _ in schedule):
                     self._bank_gather_stream = torch.cuda.Stream(device=self._device)
+                    self._bank_gather_events = torch.cuda.Event(), torch.cuda.Event()
                     self._bank_gather_schedule = schedule
+                    self._bank_gather_input_publishers = frozenset(
+                        index for index, spec in enumerate(self.codegen["kernels"]) if spec.get("publish_gather_inputs")
+                    )
+                    if self._bank_gather_input_publishers:
+                        self._bank_gather_input_ready = torch.cuda.Event()
+                shared = tuple(
+                    (spec.get("fork_shared", False), spec.get("join_shared", False))
+                    for spec in self.codegen["kernels"]
+                )
+                if any(fork for fork, _ in shared):
+                    self._bank_shared_stream = torch.cuda.Stream(device=self._device)
+                    self._bank_shared_events = torch.cuda.Event(), torch.cuda.Event()
+                    self._bank_shared_schedule = shared
             self._bank_stream = stream
 
     def _launch_external_eager(self, external_arguments: tuple[object, ...], *, stream=None) -> None:
@@ -739,50 +1013,75 @@ class BaseCallGraphRuntime(RuntimeModule):
 
     @staticmethod
     def _step_graph_key(torch, stream, arguments):
-        return (stream.cuda_stream, tuple(
-            (value.data_ptr(), value.dtype, tuple(value.shape), tuple(value.stride()))
-            if isinstance(value, torch.Tensor) else (type(value), repr(value))
-            for value in arguments
-        ))
+        keys = []
+        for value in arguments:
+            if isinstance(value, torch.Tensor):
+                key = (value.data_ptr(), value.dtype, tuple(value.shape), tuple(value.stride()))
+            elif callable(getattr(value, "data_ptr", None)) and hasattr(value, "dtype"):
+                key = (value.data_ptr(), value.dtype)
+            else:
+                key = (type(value), repr(value))
+            keys.append(key)
+        return stream.cuda_stream, tuple(keys)
 
 
     def _step_graph_enabled(self):
         return os.environ.get("FLAGMEGA_DISABLE_CUDA_GRAPH") != "1" and self._can_capture_backend()
+
+    def _bank_graph_key(self, torch, stream, arguments):
+        tensors = self._step_graph_key(torch, stream, arguments)
+        if getattr(self, "_runtime_dim_names", None):
+            active = self._runtime_dims_for_arguments(arguments)
+            return tuple(active.items()), tensors
+        return tensors
+
+    def _bank_graph_capacity(self):
+        bounds = getattr(self, "runtime_binding", {}).get("dim_bounds", {}).get("tokens")
+        return max(8, 2 * (bounds[1] - bounds[0] + 1)) if bounds else 8
+
+    def _workspace_capture_guard(self):
+        tail_borrow = getattr(self, "_tail_borrow", None)
+        return nullcontext() if tail_borrow is None else tail_borrow.workspace_capture_guard()
 
     def _replay_bank_step_graph(self, arguments) -> bool:
         if not self._step_graph_enabled():
             return False
         torch = _torch()
         stream = self._bank_stream
-        key = self._step_graph_key(torch, stream, arguments)
+        key = self._bank_graph_key(torch, stream, arguments)
         cached = self._step_graphs.get(key)
         if cached is None:
             if key not in self._seen_step_graph_keys:
                 self._enqueue_bank_eager(arguments)
                 self._seen_step_graph_keys[key] = None
-                if len(self._seen_step_graph_keys) > 8:
+                if len(self._seen_step_graph_keys) > self._bank_graph_capacity():
                     self._seen_step_graph_keys.popitem(last=False)
                 return True
+            if getattr(self, "_runtime_dim_names", None):
+                self._sync_function_offset_tables(dict(key[0]))
             descriptors = self._materialize_dynamic_tensor_descriptors(arguments)
+            pool = getattr(self, "_graph_pool", None)
+            capture_options = {} if pool is None else {"pool": pool}
             split_plan = getattr(self, "_bank_graph_split_plan", None)
             if split_plan is not None:
                 pre_indices, post_indices = split_plan
                 pre_graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(pre_graph, stream=stream):
+                with self._workspace_capture_guard(), torch.cuda.graph(pre_graph, stream=stream, **capture_options):
                     self._enqueue_external(
                         arguments, stream=stream.cuda_stream, dynamic_descriptors=descriptors,
                         kernel_indices=pre_indices,
                     )
                 post_graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(post_graph, stream=stream):
+                with self._workspace_capture_guard(), torch.cuda.graph(post_graph, stream=stream, **capture_options):
                     self._enqueue_external(
                         arguments, stream=stream.cuda_stream, dynamic_descriptors=descriptors,
                         kernel_indices=post_indices,
                     )
                 graph = None
             else:
-                graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(graph, stream=stream):
+                native_verify = is_transactional_verify(getattr(getattr(self, "ir_module", None), "metadata", {}))
+                graph = torch.cuda.CUDAGraph(keep_graph=True) if native_verify else torch.cuda.CUDAGraph()
+                with self._workspace_capture_guard(), torch.cuda.graph(graph, stream=stream, **capture_options):
                     self._enqueue_external(arguments, stream=stream.cuda_stream, dynamic_descriptors=descriptors)
                 pre_graph = post_graph = None
             entry = _CapturedCallGraph(
@@ -792,17 +1091,60 @@ class BaseCallGraphRuntime(RuntimeModule):
             del self._seen_step_graph_keys[key]
         else:
             entry = cached
+        self._replay_bank_graph_entry(key, entry)
+        return True
+
+    def _replay_bank_graph_entry(self, key, entry):
+        if getattr(self, "_runtime_dim_names", None):
+            self._sync_function_offset_tables(dict(key[0]))
         if entry.graph is not None:
             self._replay_cached_bank_graph(key, entry.graph)
         else:
             self._replay_cached_bank_graph(key, entry.pre_graph)
             entry.post_graph.replay()
-        return True
+        self.graph_replay_count += 1
 
+    def _prebound_bank_graph(self, arguments, stream):
+        # Transactional verification stages its inputs on the fixed bank stream.
+        if (getattr(self, "_bank_lock", None) is None or self._bank_stream is not stream
+                or not self._step_graph_compatible):
+            return None
+        with self._bank_lock:
+            key = self._bank_graph_key(_torch(), stream, arguments)
+            return key if key in self._step_graphs else None
+
+    def _replay_prebound_bank_graph(self, key):
+        with self._bank_lock:
+            entry = self._step_graphs.get(key)
+            if entry is None or not self._step_graph_enabled():
+                return False
+            if _torch().cuda.is_current_stream_capturing():
+                raise RuntimeContractError("Use capture_expert_bank for capture of mapped expert roots.")
+            with self._bank_step_context():
+                self._replay_bank_graph_entry(key, entry)
+            return True
+
+    @contextmanager
+    def _prebound_native_verify_graph(self, key):
+        """Borrow the executable of a captured single-graph verification."""
+        with self._bank_lock:
+            entry = self._step_graphs.get(key)
+            if (entry is None or entry.graph is None or not self._step_graph_enabled()
+                    or _torch().cuda.is_current_stream_capturing()):
+                yield None
+                return
+            if entry.native_graph is None:
+                from flagmega.runtime.hal.nvidia.async_submit import cuda_async_submit
+
+                entry = entry._replace(native_graph=cuda_async_submit().instantiate(entry.graph))
+                self._step_graphs[key] = entry
+            self._sync_function_offset_tables(dict(key[0]))
+            self._step_graphs.move_to_end(key)
+            yield entry.native_graph
 
     def _replay_cached_bank_graph(self, key, graph):
         self._step_graphs.move_to_end(key)
-        if len(self._step_graphs) > 8:
+        if len(self._step_graphs) > self._bank_graph_capacity():
             self._bank_stream.synchronize()
             self._step_graphs.popitem(last=False)
         graph.replay()
@@ -863,7 +1205,9 @@ class BaseCallGraphRuntime(RuntimeModule):
                     if capture.cuda_stream != caller.cuda_stream:
                         capture.wait_stream(caller)
                     graph = torch.cuda.CUDAGraph()
-                    with torch.cuda.graph(graph, stream=capture):
+                    pool = self._graph_pool
+                    capture_options = {} if pool is None else {"pool": pool}
+                    with self._workspace_capture_guard(), torch.cuda.graph(graph, stream=capture, **capture_options):
                         self._enqueue_external(arguments, stream=capture.cuda_stream, dynamic_descriptors=descriptors)
                     # Each graph owns its descriptor addresses even when another
                     # binding replaces the corresponding descriptor cache entries.
@@ -945,11 +1289,15 @@ class BaseCallGraphRuntime(RuntimeModule):
             if join and (not skip_idle_wait or not stream.query()):
                 self._bank_stream.wait_stream(stream)
             try:
-                with torch.cuda.stream(self._bank_stream):
+                with torch.cuda.stream(self._bank_stream), self._bank_step_context():
                     yield
             finally:
                 if join:
                     stream.wait_stream(self._bank_stream)
+
+    @contextmanager
+    def _bank_step_context(self):
+        yield
 
     def capture_expert_bank(self, *external_arguments):
         """Capture a prepared bank invocation and retain all referenced addresses."""
@@ -966,7 +1314,7 @@ class BaseCallGraphRuntime(RuntimeModule):
                 if torch.cuda.is_current_stream_capturing():
                     raise RuntimeContractError("Expert bank capture requires an independent CUDA graph.")
                 graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(graph, stream=self._bank_stream):
+                with self._workspace_capture_guard(), torch.cuda.graph(graph, stream=self._bank_stream):
                     self._enqueue_external(args, stream=self._bank_stream.cuda_stream)
             self._bank_capture = _ExpertBankCapture(self, graph, args)
             return self._bank_capture
@@ -1069,10 +1417,57 @@ class BaseCallGraphRuntime(RuntimeModule):
                     write_end = limit
         return self._runtime_dims_for_arguments(external_arguments)
 
+    def _load_split_serve_rdata(self, torch, device: str, expected_nbytes: int, rdata_desc: Mapping, shared_rdata):
+        from flagmega.artifacts.manifest import hash_file, resolve_artifact_path
+        from flagmega.runtime.memory.mapped_readonly import MappedReadonlyPool
+
+        leading_path = resolve_artifact_path(self.artifact, rdata_desc["leading_image"])
+        tail_path = resolve_artifact_path(self.artifact, rdata_desc["tail_image"])
+        leading_nbytes = int(rdata_desc["leading_nbytes"])
+        tail_nbytes = int(rdata_desc["tail_nbytes"])
+        if leading_nbytes + tail_nbytes != expected_nbytes:
+            raise ArtifactError("Split serve rdata image size does not match its runtime binding.")
+        if isinstance(shared_rdata, MappedReadonlyPool):
+            pool = shared_rdata._bind_split_images(
+                leading_path,
+                leading_nbytes,
+                rdata_desc.get("leading_sha256"),
+                tail_path,
+                tail_nbytes,
+                rdata_desc.get("tail_sha256"),
+                device=device,
+                expected_nbytes=expected_nbytes,
+                verify_digests=not self._trust_verified,
+            )
+            return self._transform_readonly_pool(pool)
+        pool = torch.empty((expected_nbytes,), dtype=torch.uint8, device=device)
+        if leading_nbytes:
+            if (
+                not self._trust_verified
+                and isinstance(rdata_desc.get("leading_sha256"), str)
+                and hash_file(leading_path) != rdata_desc["leading_sha256"]
+            ):
+                raise ArtifactError(f"Split serve leading rdata digest mismatch: {leading_path.name}.")
+            pool[:leading_nbytes].copy_(
+                torch.from_file(str(leading_path), shared=False, size=leading_nbytes, dtype=torch.uint8)
+            )
+        if tail_nbytes:
+            if (
+                not self._trust_verified
+                and isinstance(rdata_desc.get("tail_sha256"), str)
+                and hash_file(tail_path) != rdata_desc["tail_sha256"]
+            ):
+                raise ArtifactError(f"Split serve tail rdata digest mismatch: {tail_path.name}.")
+            pool[leading_nbytes:].copy_(
+                torch.from_file(str(tail_path), shared=False, size=tail_nbytes, dtype=torch.uint8)
+            )
+        return self._transform_readonly_pool(pool)
+
     def _load_rdata(self, torch, device: str, expected_nbytes: int, *, shared_rdata=None):
         if shared_rdata is not None and self._has_readonly_device_layout():
             raise ArtifactError("Shared readonly canonical pools cannot bind a distinct device layout.")
-        if self.manifest.get("rdata") is None:
+        rdata_desc = self.manifest.get("rdata") or self.manifest.get("shared_readonly")
+        if rdata_desc is None:
             raise ArtifactError(
                 "Executable TIR artifact requires a packed rdata image."
             )
@@ -1089,7 +1484,10 @@ class BaseCallGraphRuntime(RuntimeModule):
             full_image = shared_rdata._bind_artifact_tensor(self.artifact, device, expected_nbytes)
             if full_image is not None:
                 return full_image
-        rdata_desc = self.manifest.get("rdata") or self.manifest.get("shared_readonly")
+        if (isinstance(rdata_desc, Mapping)
+                and isinstance(rdata_desc.get("leading_image"), str)
+                and isinstance(rdata_desc.get("tail_image"), str)):
+            return self._load_split_serve_rdata(torch, device, expected_nbytes, rdata_desc, shared_rdata)
         if isinstance(rdata_desc, Mapping) and isinstance(rdata_desc.get("dense_image"), str):
             from flagmega.artifacts.manifest import hash_file, resolve_artifact_path
 
@@ -1103,8 +1501,10 @@ class BaseCallGraphRuntime(RuntimeModule):
                 and hash_file(dense_path) != rdata_desc["sha256"]
             ):
                 raise ArtifactError("Dense serve rdata image SHA-256 digest mismatch.")
-            host = torch.from_file(str(dense_path), shared=False, size=segment_nbytes, dtype=torch.uint8)
-            pool = host.to(device=device)
+            if getattr(torch.version, "hip", None) and torch.device(device).type == "cuda":
+                pool = _stream_readonly_image(torch, dense_path, 0, segment_nbytes, device)
+                return self._transform_readonly_pool(pool)
+            pool = self._map_readonly_file(torch, dense_path, offset=0, nbytes=segment_nbytes, device=device)
             return self._transform_readonly_pool(pool)
         assets = self.artifact / "assets"
         published = read_rdata_index(assets)
@@ -1112,11 +1512,14 @@ class BaseCallGraphRuntime(RuntimeModule):
         if self._trust_verified:
             index = verify_rdata(assets, module=None, verify_image_bytes=False)
         else:
+            from flagmega.runtime.memory.mapped_readonly import MappedReadonlyPool
             # An index predating per-segment digests can only be verified whole, so
             # the scope follows what the image actually publishes.
             scope = chip if (isinstance(published.get("segment_sha256"), list)
                              or published.get("digest_kind") == "sha256-source-layout/v1") else None
-            index = verify_rdata(assets, module=self.ir_module, segment=scope, reuse_source_proofs=True)
+            deferred = isinstance(shared_rdata, MappedReadonlyPool)
+            index = verify_rdata(assets, module=self.ir_module, segment=None if deferred else scope,
+                                 verify_image_bytes=not deferred, reuse_source_proofs=True)
         if shared_rdata is not None:
             return shared_rdata._bind_verified(assets, index, self.ir_module, chip=chip,
                                                device=device, expected_nbytes=expected_nbytes)
@@ -1131,20 +1534,53 @@ class BaseCallGraphRuntime(RuntimeModule):
             raise ArtifactError(
                 "TIR rdata pool size does not match its runtime binding."
             )
-        host = torch.from_file(
-            str(self.artifact / "assets" / str(index["image"])),
-            shared=False,
-            size=int(index["nbytes"]),
-            dtype=torch.uint8,
+        if getattr(torch.version, "hip", None) and torch.device(device).type == "cuda":
+            pool = _stream_readonly_image(torch, self.artifact / "assets" / str(index["image"]),
+                                          chip * segment_nbytes, segment_nbytes, device)
+            return self._transform_readonly_pool(pool)
+        pool = self._map_readonly_file(
+            torch,
+            self.artifact / "assets" / str(index["image"]),
+            offset=chip * segment_nbytes,
+            nbytes=segment_nbytes,
+            device=device,
+            total_nbytes=int(index["nbytes"]),
+            entries=published.get("entries", ()),
         )
-        pool = host.narrow(0, chip * segment_nbytes, segment_nbytes).to(device=device)
         return self._transform_readonly_pool(pool)
+
+    def _map_readonly_file(
+        self,
+        torch,
+        path: Path,
+        *,
+        offset: int,
+        nbytes: int,
+        device,
+        total_nbytes: int | None = None,
+        entries=(),
+    ):
+        file_nbytes = int(total_nbytes) if total_nbytes is not None else offset + nbytes
+        if (
+            torch.device(device).type == "cpu"
+            and self.codegen.get("triton_readonly_device_layout") is None
+        ):
+            return _map_readonly_rdata(
+                torch,
+                path,
+                file_nbytes,
+                offset,
+                nbytes,
+                entries=entries,
+            )
+        host = torch.from_file(str(path), shared=False, size=file_nbytes, dtype=torch.uint8)
+        return host.narrow(0, offset, nbytes).to(device=device)
 
     def _release_resources(self) -> None:
         self._clear_step_graphs()
         self._step_graph_compatible = False
         self._step_graph_stream = None
-        self._fixed_graph_stream = None
+        self._fixed_graph_stream = self._graph_pool = None
         if getattr(self, "_expert_bank", None) is not None:
             if self._device is not None:
                 _torch().cuda.synchronize(self._device)
@@ -1152,23 +1588,29 @@ class BaseCallGraphRuntime(RuntimeModule):
                 self._bank_capture._reset()
                 self._bank_capture = None
             self._prepared = None
-            if self._bank_mapping is not None:
-                device = self._device
-                if device is None:
-                    self._bank_mapping.close()
-                else:
-                    with _torch().cuda.device(device):
-                        self._bank_mapping.close()
-                self._bank_mapping = None
             self._bank_stream = None
             self._bank_gather_stream = None
             self._bank_gather_schedule = ()
+            self._bank_gather_events = None
+            self._bank_gather_input_ready = None
+            self._bank_gather_input_publishers = frozenset()
+            self._bank_shared_stream = None
+            self._bank_shared_events = None
+            self._bank_shared_schedule = ()
             self._bank_launch_specs = None
         tail_borrow = getattr(self, "_tail_borrow", None)
         if tail_borrow is not None:
             tail_borrow.close()
+        # The restore worker reads pinned weight views until it stops.
+        if getattr(self, "_bank_mapping", None) is not None:
+            device = self._device
+            if device is None:
+                self._bank_mapping.close()
+            else:
+                with _torch().cuda.device(device):
+                    self._bank_mapping.close()
+            self._bank_mapping = None
         self._tail_borrow = None
-        self._cold_stager = None
         self._borrowed_cold_staging = None
         self._active_cold_staging = None
         self._expert_bank = None
@@ -1304,10 +1746,20 @@ class BaseCallGraphRuntime(RuntimeModule):
         # been materialized but before kernel preparation consumes its dptr.
         if self._needs_device_dptr and self._device_dptr is None:
             self._initialize_device_context(_torch(), self._device)
+        typed_pool_names = {str(view["pool_name"]) for view in self._source_root_views}
         pool_arguments = tuple(
             self._pool_values[str(pool["name"])]
             for pool in self.runtime_binding["pools"]
+            if str(pool["name"]) not in typed_pool_names
         )
+        typed_pool_arguments = ()
+        if self._source_root_views:
+            try:
+                typed_pool_arguments = self._device_hal.materialize_source_roots(
+                    _torch(), self._pool_values, self._source_root_views,
+                )
+            except (CodegenError, RuntimeError, TypeError, ValueError) as error:
+                raise RuntimeContractError(f"Could not materialize source root views: {error}") from error
         if self.codegen.get("q8_schedule", {}).get("resolved") == "vectorized":
             # Named offsets and lengths are verified from final IR at reload.
             # Confirm the alignment premise at the prepared device bases.
@@ -1318,7 +1770,9 @@ class BaseCallGraphRuntime(RuntimeModule):
         descriptors = self._materialize_tensor_descriptors(
             external_arguments
         )
-        arguments = (*external_arguments, *pool_arguments)
+        arguments = (
+            *external_arguments, *pool_arguments, *typed_pool_arguments,
+        )
         if self._needs_device_dptr:
             if self._device_dptr is None:
                 raise RuntimeContractError(
@@ -1374,6 +1828,28 @@ class BaseCallGraphRuntime(RuntimeModule):
     def _bind_diagnostic_resources(self, context) -> None:
         self.bind_diagnostic_resources(context)
 
+
+
+def _stream_readonly_image(torch, path, offset: int, nbytes: int, device):
+    """Copy a file segment to the device through one pinned buffer.
+
+    ROCm pins a private file mapping for the transfer, which turns every page into
+    anonymous memory: a 20 GB image then needs 20 GB of host memory at once.
+    """
+    pool = torch.empty((nbytes,), dtype=torch.uint8, device=device)
+    buffer = torch.empty((min(nbytes, 256 << 20),), dtype=torch.uint8, pin_memory=True)
+    view = memoryview(buffer.numpy())
+    with open(path, "rb", buffering=0) as source:
+        source.seek(offset)
+        position = 0
+        while position < nbytes:
+            count = source.readinto(view[:min(len(view), nbytes - position)])
+            if not count:
+                raise ArtifactError(f"Short readonly image read from {path}.")
+            pool[position:position + count].copy_(buffer[:count])
+            position += count
+    view.release()
+    return pool
 
 
 class _ExpertBankCapture:

@@ -9,6 +9,7 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, IRModule, Node, TensorType, get_definition, verify_module
 from flagmega.ir.core.graph_walk import function_nodes
 from flagmega.ir.types.axis import normalize_axis
+from flagmega.ir.types.dim_expr import dim_upper_bound
 from flagmega.rules.rewriter import DataflowRewriter
 
 
@@ -31,7 +32,40 @@ def _source_metadata(node):
     return {"source_location": location} if location is not None else {}
 
 
+def _recover_rows_projection(logits, softmax, nodes, private_to):
+    """A multi-token step's router: T rows of the decode projection, one matmul."""
+    shape = _fp32_shape(logits)
+    if (logits.op != "math.reduce_sum" or len(shape) != 2 or shape[0] < 2 or shape[1] <= 1
+            or logits.attrs["axes"] not in ((-1,), (2,)) or logits.attrs["keep_dims"]
+            or not private_to(logits, softmax)):
+        return logits
+    tokens, experts = shape
+    product = nodes[logits.inputs[0]]
+    if product.op != "math.mul" or not private_to(product, logits):
+        return logits
+    lhs, rhs = (nodes[value] for value in product.inputs)
+    for repeated, spread in ((lhs, rhs), (rhs, lhs)):
+        if (repeated.op != "tensors.broadcast_to" or spread.op != "tensors.broadcast_to"
+                or not private_to(repeated, product) or not private_to(spread, product)):
+            continue
+        view, weight = nodes[repeated.inputs[0]], nodes[spread.inputs[0]]
+        if view.op != "tensors.reshape" or weight.op == "tensors.cast" or not private_to(view, repeated):
+            continue
+        activation = nodes[view.inputs[0]]
+        act_shape = _fp32_shape(activation)
+        if len(act_shape) != 2 or act_shape[0] != tokens:
+            continue
+        width = act_shape[1]
+        if (_fp32_shape(view) == (tokens, 1, width) and _fp32_shape(weight) == (experts, width)
+                and _fp32_shape(repeated) == _fp32_shape(spread) == (tokens, experts, width)):
+            return _call("math.matmul", logits.id, (activation, weight),
+                         metadata=_source_metadata(logits), transpose_b=True, output_data_type="float32")
+    return logits
+
+
 def _recover_projection(logits, softmax, nodes, private_to):
+    if logits.op == "math.reduce_sum":
+        return _recover_rows_projection(logits, softmax, nodes, private_to)
     shape = _fp32_shape(logits)
     if (logits.op != "tensors.reshape" or len(shape) != 2 or shape[0] != 1 or shape[1] <= 1
             or not private_to(logits, softmax)):
@@ -79,7 +113,7 @@ def _renormalized(scores, users, nodes, protected, private_to):
 
 def _prefill_router_projection(logits, nodes):
     attrs = logits.attrs
-    if (logits.op != "math.matmul" or logits.type.rank != 2 or logits.type.shape[0].is_fixed
+    if (logits.op != "math.matmul" or logits.type.rank != 2 or dim_upper_bound(logits.type.shape[0]) == 1
             or attrs.get("transpose_a") or not attrs.get("transpose_b") or attrs.get("round_product")
             or attrs.get("pre_ops") or attrs.get("post_ops") or attrs.get("reduction_order", "relaxed") != "relaxed"):
         return logits

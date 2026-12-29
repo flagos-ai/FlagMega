@@ -12,7 +12,7 @@ from itertools import pairwise
 from math import prod
 from pathlib import Path
 
-from flagmega.artifacts.source_layout import component_layouts
+from flagmega.artifacts.source_layout import component_layouts, source_file
 from flagmega.errors import ArtifactError
 from flagmega.runtime.memory.source_rdata_windows import source_transfers
 
@@ -140,6 +140,7 @@ class _RegisteredFile:
         get_pointer.argtypes = (ctypes.POINTER(ctypes.c_uint64), ctypes.c_void_p, ctypes.c_uint)
         self._unregister.argtypes = (ctypes.c_void_p,)
         self.array = np.memmap(path, dtype=np.uint8, mode="r", offset=offset, shape=(nbytes,))
+        self.nbytes = self.array.nbytes
         self.registered = False
         self.address = int(self.array.ctypes.data)
         result = register(self.address, self.array.nbytes, register_flags)
@@ -172,6 +173,10 @@ class _MappedBankPointer:
     def __init__(self, owner, dtype):
         self._owner = owner
         self.dtype = dtype
+
+    @property
+    def nbytes(self):
+        return self._owner.nbytes
 
     @property
     def host_address(self):
@@ -236,6 +241,7 @@ class _PinnedBankArena:
         if result:
             raise ArtifactError(f"CUDA cannot allocate the pinned expert arena: driver status {result}.")
         self._host = host
+        self.nbytes = nbytes + shadow_nbytes
         self.address = host.value
         self.registered = True
 
@@ -292,7 +298,7 @@ def _verify_bank_addresses(bank, values):
 def _maybe_repack_for_kv_borrowing(
     bank, tables, resident_bytes, free, other_roots, *,
     dynamic_cache, promotions, kv_reserve_bytes, headroom_bytes,
-    dynamic_slots, victim_layers, profile_path,
+    dynamic_slots, victim_layers, profile_path, extra_resident_experts=None,
 ):
     if not (dynamic_cache and not promotions and bank.cold_bytes > 0):
         return None
@@ -304,6 +310,9 @@ def _maybe_repack_for_kv_borrowing(
     surplus = max(0, free - required - headroom_bytes)
     trim_slots = (overflow + slot_bytes - 1) // slot_bytes if overflow > 0 else 0
     promote_slots = (surplus // slot_bytes) if (kv_reserve_bytes > 0 and profile_path and trim_slots == 0) else 0
+    if extra_resident_experts is not None:
+        requested_slots = sum(map(len, extra_resident_experts))
+        promote_slots = requested_slots if requested_slots <= surplus // slot_bytes else 0
     reclaim_slots = (kv_reserve_bytes + slot_bytes - 1) // slot_bytes if kv_reserve_bytes > 0 else 0
     if not (trim_slots > 0 or reclaim_slots > 0 or promote_slots > 0):
         return None
@@ -313,6 +322,7 @@ def _maybe_repack_for_kv_borrowing(
         bank.nvfp4, tables, trim_slots=trim_slots, reclaim_slots=reclaim_slots,
         cold_bytes=bank.cold_bytes, promote_slots=promote_slots, dynamic_slots=dynamic_slots,
         victim_layers=victim_layers, profile_path=profile_path,
+        extra_resident_experts=extra_resident_experts,
     )
 
 
@@ -359,12 +369,17 @@ def _apply_extra_resident_experts(
 
     if not dynamic_cache or bank.nvfp4 is None:
         raise ArtifactError("Extra resident experts require the NVFP4 dynamic cache.")
+    if len(extra_resident_experts) != bank.nvfp4.num_layers:
+        raise ArtifactError("Invalid extra expert residency layer count.")
     extra_bytes = sum(len(layer) for layer in extra_resident_experts) * bank.nvfp4.slot_bytes
-    if kv_reserve_bytes > 0 or resident_bytes + extra_bytes + other_roots + headroom_bytes > free:
+    if resident_bytes + extra_bytes + other_roots + headroom_bytes > free:
         adjusted = _adjust_victims_for_resident(
             bank.nvfp4, tables["expert_offsets"], victim_layers, dynamic_slots, profile_path,
         )
         return tables, resident_bytes, resident_ranges, [], adjusted
+    if kv_reserve_bytes > 0:
+        # Repack the hot core and borrowable tail together while offsets still address the original images.
+        return tables, resident_bytes, resident_ranges, [], victim_layers
     tables, resident_bytes, resident_ranges, promotions = extend_resident_experts(
         bank.nvfp4, tables, extra_resident_experts,
     )
@@ -413,6 +428,7 @@ def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False,
                 dynamic_cache=dynamic_cache, promotions=promotions,
                 kv_reserve_bytes=kv_reserve_bytes, headroom_bytes=headroom_bytes,
                 dynamic_slots=dynamic_slots, victim_layers=victim_layers, profile_path=profile_path,
+                extra_resident_experts=extra_resident_experts,
             )
             if plan is not None:
                 tables = plan["tables"]
@@ -424,6 +440,8 @@ def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False,
                 reclaim_plan = plan["reclaim_plan"]
                 next_shadow_offset = plan["next_shadow_offset"]
                 repacked = True
+            resident_offsets = memoryview(tables["expert_offsets"]).cast("q")[::2]
+            values["_resident_expert_count"] = sum(offset >= 0 for offset in resident_offsets)
             required = resident_bytes + other_roots
             if required > free:
                 raise ArtifactError(f"ModelOpt expert bank requires {required} available device bytes, found {free}.")
@@ -494,6 +512,8 @@ def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False,
         if bank.nvfp4 is not None and mapping is not None:
             from flagmega.runtime.memory.expert_cache import TailBorrowController, cold_slot_sources
 
+            values["cold_mapped_base"].reclaim_shadow_start = bank.cold_bytes + len(trimmed_copies) * slot_bytes
+            values["cold_mapped_base"].reclaim_shadow_end = next_shadow_offset
             values["cold_mapped_base"].cold_slot_sources = cold_slot_sources(
                 bank.nvfp4, cache_data if cache_data is not None else tables["expert_offsets"], tables["layer_desc"],
             )
@@ -501,6 +521,9 @@ def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False,
                 values["_tail_borrow"] = TailBorrowController(
                     values["resident_base"], values["expert_offsets"], mapping, slot_bytes, reclaim_plan,
                     vmm_arena=vmm_arena,
+                )
+                values["_tail_borrow"].bind_clock_cache(
+                    bank.nvfp4, tables["layer_desc"], values["cold_mapped_base"].cold_slot_sources, profile_path,
                 )
         unwind.pop_all()
     return values, mapping
@@ -665,19 +688,23 @@ def load_source_rdata(root, index, module, *, chip, device, pool=None, buffer_id
     host = torch.from_file(str(root / index["image"]), shared=False, size=index["nbytes"], dtype=torch.uint8)
     _copy_packed_source_chunks(shared, buffer_ids, index, selected, buffers, chip, pool, host, size)
     if target.type == "cpu":
-        sources = [np.memmap(root / source["path"], dtype=np.uint8, mode="r") for source in index["sources"]]
-        output = pool.numpy()
-        for program in programs:
-            for offset, shape, maps in component_layouts(buffers[program["buffer"]], chip):
-                for start in range(0, prod(shape), 1024 * 1024):
-                    count = min(1024 * 1024, prod(shape) - start)
-                    child, addresses, valid = byte_addresses(program, shape, maps, start, count)
-                    piece = np.zeros(count, dtype=np.uint8)
-                    for i, operand in enumerate(program["operands"]):
-                        selected = valid & (child == i)
-                        piece[selected] = sources[operand["source"]][operand["offset"] + addresses[selected]]
-                    output[offset + start:offset + start + count] = piece
-        return pool
+        sources = [np.memmap(source_file(root, source), dtype=np.uint8, mode="r") for source in index["sources"]]
+        try:
+            output = pool.numpy()
+            for program in programs:
+                for offset, shape, maps in component_layouts(buffers[program["buffer"]], chip):
+                    for start in range(0, prod(shape), 1024 * 1024):
+                        count = min(1024 * 1024, prod(shape) - start)
+                        child, addresses, valid = byte_addresses(program, shape, maps, start, count)
+                        piece = np.zeros(count, dtype=np.uint8)
+                        for i, operand in enumerate(program["operands"]):
+                            selected = valid & (child == i)
+                            piece[selected] = sources[operand["source"]][operand["offset"] + addresses[selected]]
+                        output[offset + start:offset + start + count] = piece
+            return pool
+        finally:
+            for mm in sources:
+                mm._mmap.close()
     if target.type != "cuda":
         raise ArtifactError(f"Source-composed rdata does not support device {target}.")
     source_views = {}
@@ -686,7 +713,7 @@ def load_source_rdata(root, index, module, *, chip, device, pool=None, buffer_id
         if source not in source_views:
             descriptor = index["sources"][source]
             source_views[source] = torch.from_file(
-                str(root / descriptor["path"]), shared=False,
+                str(source_file(root, descriptor)), shared=False,
                 size=descriptor["nbytes"], dtype=torch.uint8)
         return source_views[source]
 
@@ -704,7 +731,7 @@ def _prefer_host_source_gather(root: Path) -> bool:
 
 def _materialize_program_via_host_gather(torch, np, pool, root, index, program, layouts) -> None:
     """Gather non-contiguous source rdata on CPU and copy to device without Triton."""
-    sources = [np.memmap(root / source["path"], dtype=np.uint8, mode="r") for source in index["sources"]]
+    sources = [np.memmap(source_file(root, source), dtype=np.uint8, mode="r") for source in index["sources"]]
     try:
         for offset, shape, maps in layouts:
             total = prod(shape)
@@ -774,7 +801,7 @@ def _materialize_device_sources(torch, target, programs, buffers, chip, index, s
                     for window in transfer.windows:
                         length = window.end - window.begin
                         try:
-                            mapping = _RegisteredFile(root / index["sources"][window.source]["path"],
+                            mapping = _RegisteredFile(source_file(root, index["sources"][window.source]),
                                                       window.begin, length)
                         except _ReadonlyRegistrationUnsupportedError:
                             view = source_view(window.source)
