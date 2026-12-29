@@ -36,12 +36,6 @@ variant = "portable"
 facts = { required_codegen_backend = "triton" }
 
 [[implementations]]
-family = "norm_rope"
-variant = "portable"
-contract = { fusion_kinds = ["norm_rope"] }
-facts = { required_codegen_backend = "triton" }
-
-[[implementations]]
 family = "rope"
 variant = "portable"
 priority = 100
@@ -69,11 +63,6 @@ variant = "decode_local"
 parameters = { elements_per_program = 128 }
 contract = { single_owner_ordinary = true }
 facts = { internal_grid_barriers = 0 }
-
-[[shared_templates]]
-family = "norm_rope"
-variant = "portable"
-template = "kernels/attention/rotary_positions/portable.py.jinja"
 
 [[shared_templates]]
 family = "sparse_index_select"

@@ -289,10 +289,15 @@ def test_kernel_layout_hygiene_catches_family_moved_into_wrong_valid_category(tm
     write(
         tmp_path,
         SOURCE + "compiler/targets/nvidia/sm120.toml",
-        '[[schedule_rules]]\nop_kind = "matmul"\ntile_m = 1\ntile_n = 16\ntile_k = 32\nnum_warps = 4\n',
+        '[[schedule_rules]]\nop_kind = "matmul"\ntile_m = 1\ntile_n = 16\ntile_k = 32\nnum_warps = 4\n'
+        '[[fusion_rules]]\npattern = "norm_quant"\naction = "prefer"\nrationale = "demo"\n',
     )
     target_findings = findings(tmp_path, "arch/module-hygiene")
     assert any(
         "compiler/ops/<category>/codegen/platforms/" in item["message"]
+        for item in target_findings
+    )
+    assert any(
+        "compiler/ops/fused/codegen/platforms/" in item["message"]
         for item in target_findings
     )

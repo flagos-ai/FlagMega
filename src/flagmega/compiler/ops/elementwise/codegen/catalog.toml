@@ -3,12 +3,6 @@
 # Declarative elementwise Triton implementation catalog.
 
 [[implementations]]
-family = "swiglu"
-variant = "portable"
-contract = { fusion_kinds = ["swiglu"] }
-facts = { required_codegen_backend = "triton" }
-
-[[implementations]]
 family = "softmax"
 variant = "portable"
 parameters = { elements_per_program = 256 }
@@ -225,7 +219,4 @@ parameters = { vector_groups = 32 }
 contract = { semantic_op = "math.silu", vectorization_kind = "typed_elements" }
 facts = { portable_triton = true }
 
-[[shared_templates]]
-family = "swiglu"
-variant = "portable"
-template = "kernels/elementwise/reduce_sum/portable.py.jinja"
+

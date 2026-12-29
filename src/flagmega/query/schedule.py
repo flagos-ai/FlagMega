@@ -163,15 +163,16 @@ def _load_toml_with_extends(path: Path, seen: frozenset[Path] = frozenset()) -> 
     return _merge_docs(merged, data)
 
 
-def _load_op_platform_rules(root: Path, path: Path, target_name: str) -> list[dict]:
+def _load_op_platform_rules(root: Path, path: Path, target_name: str) -> tuple[list[dict], list[dict]]:
     resolved = path.resolve()
     if len(resolved.parts) < 4 or resolved.parent.parent.name != "targets":
-        return []
+        return [], []
     ops_root = resolved.parent.parent.parent / "ops"
     if not ops_root.is_dir():
-        return []
+        return [], []
     vendor, arch = resolved.parent.name, resolved.stem
-    rules: list[dict] = []
+    schedule_rules: list[dict] = []
+    fusion_rules: list[dict] = []
     for domain in sorted(ops_root.iterdir(), key=lambda p: p.name):
         if not domain.is_dir() or domain.name.startswith((".", "_")):
             continue
@@ -180,11 +181,15 @@ def _load_op_platform_rules(root: Path, path: Path, target_name: str) -> list[di
             continue
         frag_data = _loads_toml(fragment.read_text(encoding="utf-8"))
         frag_rel = fragment.relative_to(root.resolve()).as_posix()
-        rules.extend(
+        schedule_rules.extend(
             {"source": frag_rel, "target": target_name, **rule}
             for rule in frag_data.get("schedule_rules", ())
         )
-    return rules
+        fusion_rules.extend(
+            {"source": frag_rel, "target": target_name, **rule}
+            for rule in frag_data.get("fusion_rules", ())
+        )
+    return schedule_rules, fusion_rules
 
 
 def load_target_toml(root: Path, path: Path) -> dict:
@@ -192,10 +197,11 @@ def load_target_toml(root: Path, path: Path) -> dict:
     data = _load_toml_with_extends(path)
     relative = path.relative_to(root).as_posix()
     target_name = str(data.get("target_name", ""))
-    op_rules = _load_op_platform_rules(root, path, target_name)
+    op_rules, op_fusions = _load_op_platform_rules(root, path, target_name)
     base_rules = [{"source": relative, "target": target_name, **rule} for rule in data.get("schedule_rules", ())]
+    base_fusions = [{"source": relative, "target": target_name, **rule} for rule in data.get("fusion_rules", ())]
     schedule_rules = [*op_rules, *base_rules]
-    fusion_rules = [{"source": relative, "target": target_name, **rule} for rule in data.get("fusion_rules", ())]
+    fusion_rules = [*op_fusions, *base_fusions]
     profile = {
         "path": relative,
         "target_name": target_name,

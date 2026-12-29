@@ -304,6 +304,9 @@ SUBSYSTEM_CONTRACTS: tuple[SubsystemBoundaryContract, ...] = (
             ),
             "compiler/core/codegen/categories.py": ("_PROGRAMMATIC_KERNEL_FAMILIES",),
             "compiler/core/codegen/cpp/bindings.py": ("qkv_parallel_linear", "dense_matmul_glu"),
+            "compiler/ops/fused/codegen/triton/select.py": (
+                "routed_nvfp4_mlp", "paired_glu", "quantize_nvfp4", "quantize_q8_1", "conv_epilogue",
+            ),
         },
         retired_compat_barrels=(
             "compiler/core/codegen/triton/kernel_call_renderers.py",

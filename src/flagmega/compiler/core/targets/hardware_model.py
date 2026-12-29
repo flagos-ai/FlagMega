@@ -59,17 +59,18 @@ def _merge_toml_docs(base: dict, child: dict) -> dict:
     return merged
 
 
-def _op_platform_fragments(resolved: Path) -> tuple[list[dict], list[dict]]:
-    """Collect op-owned implementations and schedule_rules for a target TOML."""
+def _op_platform_fragments(resolved: Path) -> tuple[list[dict], list[dict], list[dict]]:
+    """Collect op-owned implementations, schedule_rules, and fusion_rules for a target TOML."""
     if len(resolved.parts) < 4 or resolved.parent.parent.name != "targets":
-        return [], []
+        return [], [], []
     compiler_dir = resolved.parent.parent.parent
     ops_root = compiler_dir / "ops"
     if not ops_root.is_dir():
-        return [], []
+        return [], [], []
     vendor, arch = resolved.parent.name, resolved.stem
     impls: list[dict] = []
     rules: list[dict] = []
+    fusions: list[dict] = []
     for domain in sorted(ops_root.iterdir(), key=lambda p: p.name):
         if not domain.is_dir() or domain.name.startswith((".", "_")):
             continue
@@ -80,7 +81,8 @@ def _op_platform_fragments(resolved: Path) -> tuple[list[dict], list[dict]]:
             fragment = tomllib.load(source)
         impls.extend(fragment.get("implementations", ()))
         rules.extend(fragment.get("schedule_rules", ()))
-    return impls, rules
+        fusions.extend(fragment.get("fusion_rules", ()))
+    return impls, rules, fusions
 
 
 def load_toml_document(path: Path, *, _seen: frozenset[Path] = frozenset()) -> dict:
@@ -90,11 +92,13 @@ def load_toml_document(path: Path, *, _seen: frozenset[Path] = frozenset()) -> d
         raise ValueError(f"Cyclic TOML extends detected at {path}.")
     with resolved.open("rb") as source:
         data = tomllib.load(source)
-    op_impls, op_rules = _op_platform_fragments(resolved)
+    op_impls, op_rules, op_fusions = _op_platform_fragments(resolved)
     if op_impls:
         data["implementations"] = [*data.get("implementations", ()), *op_impls]
     if op_rules:
         data["schedule_rules"] = [*data.get("schedule_rules", ()), *op_rules]
+    if op_fusions:
+        data["fusion_rules"] = [*data.get("fusion_rules", ()), *op_fusions]
     extends = data.pop("extends", None)
     if extends is None:
         return data

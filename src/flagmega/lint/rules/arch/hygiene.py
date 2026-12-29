@@ -292,6 +292,11 @@ def _target_toml_layout(root: Path) -> Iterator[Finding]:
                     root, toml_path,
                     "Place operator [[schedule_rules]] under compiler/ops/<category>/codegen/platforms/",
                 )
+            if doc.get("fusion_rules"):
+                yield _layout_finding(
+                    root, toml_path,
+                    "Place operator [[fusion_rules]] under compiler/ops/fused/codegen/platforms/",
+                )
 
 
 def _kernel_layout(root: Path) -> Iterator[Finding]:

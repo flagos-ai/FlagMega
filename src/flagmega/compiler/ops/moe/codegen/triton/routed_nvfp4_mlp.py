@@ -18,11 +18,13 @@ from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
 )
 from flagmega.compiler.core.codegen.triton.layout.operand_bindings import _buffer
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent
+from flagmega.compiler.ops.fused.codegen.triton.select import register_fused_region_provider
 from flagmega.compiler.ops.moe.codegen.triton.select import _bank_component_offset
 from flagmega.contracts.schedule_solver import ScheduleProblem
 from flagmega.ir import DType, Node, logical_type
 
 
+@register_fused_region_provider("routed_nvfp4_mlp")
 def propose_routed_nvfp4_mlp(node: Node, context, hint: Mapping[str, object]):
     """Select an SM120 compact or prefill W4A4 FP4 multi-phase MoE implementation."""
     from flagmega.compiler.core.codegen.triton.families.selection.core import _proposal

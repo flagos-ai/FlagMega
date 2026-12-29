@@ -20,6 +20,7 @@ OP_CATEGORIES: tuple[str, ...] = (
     "embedding",
     "sampling",
     "distributed",
+    "fused",
 )
 OP_CATEGORY_SET: frozenset[str] = frozenset(OP_CATEGORIES)
 

@@ -14,6 +14,8 @@ import pytest
     "compiler/core/codegen/cpp/ftt/THIRD-PARTY-LICENSE",
     "compiler/ops/moe/codegen/triton/templates/_synthesized/moe.py.jinja",
     "compiler/ops/norm/codegen/catalog.toml",
+    "compiler/ops/fused/codegen/catalog.toml",
+    "compiler/ops/fused/codegen/platforms/nvidia/sm120.toml",
     "compiler/ops/quantized/codegen/platforms/nvidia/sm120.toml",
 ])
 def test_compiler_assets_are_available_from_installed_package(relative_path):

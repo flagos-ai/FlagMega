@@ -47,11 +47,6 @@ max_region_ops = 5
 max_live_intermediates = 4
 max_sram_fraction = 0.75
 
-[[fusion_rules]]
-pattern = "norm_rope"
-action = "forbid"
-rationale = "gfx1151 disables fused rms_norm_rope due to LDS/VGPR pressure on RDNA 3.5"
-
 [catalog]
 name = "amd-gfx1151/v1"
 inherit_portable = true

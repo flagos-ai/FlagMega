@@ -392,11 +392,11 @@ def _check_op_platform_toml(source_root: Path, path: Path) -> Iterator[Finding]:
     except (OSError, ValueError) as error:
         yield Finding(SCHEDULE_CONFIG_PURITY, relative, 1, f"Invalid op-platform TOML: {error}")
         return
-    extra = sorted(set(doc) - {"implementations", "schedule_rules"})
+    extra = sorted(set(doc) - {"implementations", "schedule_rules", "fusion_rules"})
     if extra:
         yield Finding(
             SCHEDULE_CONFIG_PURITY, relative, 1,
-            f"Op-platform TOML may only declare implementations/schedule_rules, not {extra}",
+            f"Op-platform TOML may only declare implementations/schedule_rules/fusion_rules, not {extra}",
         )
 
 
