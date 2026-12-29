@@ -1,0 +1,69 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# nvidia/sm120 implementations and schedule rules for attention operators.
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "sm120_flash"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "flash_attention"
+contract = { supported_head_dims = [64, 128, 256], supported_dtypes = ["bfloat16", "float16", "float32"] }
+
+[[implementations]]
+family = "sdpa"
+variant = "sm120_flash"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "flash_attention"
+contract = { min_head_dim = 32, head_dim_alignment = 16, max_single_pass_head_dim = 256, split_head_dim_tile = 128, supported_dtypes = ["bfloat16"] }
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+m_range = [8, 15]
+k_range = [1, 128]
+tile_m = 16
+tile_n = 64
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "SM120 BF16 FlashAttention-2 16x64 small-block prefix-KV schedule (8<=M<=15, D<=128, e.g. DFlash2 draft)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+m_range = [16, 256]
+k_range = [1, 128]
+tile_m = 32
+tile_n = 64
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "SM120 BF16 FlashAttention-2 32x64 tiled QxKV MMA schedule for short prefill (D<=128)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+m_range = [257, 1048576]
+k_range = [1, 128]
+tile_m = 64
+tile_n = 32
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "SM120 BF16 FlashAttention-2 64x32 double-buffered TLE-pinned QxKV MMA (2 CTAs/SM, 0 spill, D<=128)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+m_range = [16, 1048576]
+k_range = [129, 256]
+tile_m = 32
+tile_n = 32
+tile_k = 256
+num_warps = 8
+num_stages = 1
+rationale = "SM120 BF16 FlashAttention-2 32x32 schedule for wide head_dim=256 prefill (8 warps, 0 spill, 32KB SMEM)"

@@ -1,0 +1,12 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# amd/gfx1151 implementations and schedule rules for recurrent operators.
+
+[[implementations]]
+id = "tir.gdn_convolution.amd_prefill_tiles"
+family = "gdn_convolution"
+variant = "prefill_tiles"
+priority = 200
+parameters = { tile_channels = 32, tile_tokens = 32, warps_per_cta = 8 }
+contract = { tokens_min = 16 }
+facts = { internal_grid_barriers = 0, portable_triton = false, isolated_launch = true }

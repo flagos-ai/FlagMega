@@ -39,6 +39,19 @@ def iter_op_codegen_catalog_paths() -> tuple[Path, ...]:
     )
 
 
+def iter_op_platform_catalog_paths(vendor: str, arch: str, *, ops_root: Path | None = None) -> tuple[Path, ...]:
+    """Return all ``compiler/ops/<domain>/codegen/platforms/<vendor>/<arch>.toml`` paths."""
+    root = _OPS_ROOT if ops_root is None else ops_root
+    if not root.is_dir():
+        return ()
+    return tuple(
+        path
+        for domain in sorted(root.iterdir(), key=lambda p: p.name)
+        if domain.is_dir() and not domain.name.startswith((".", "_"))
+        and (path := domain / "codegen" / "platforms" / vendor / f"{arch}.toml").is_file()
+    )
+
+
 def iter_op_triton_template_roots() -> tuple[tuple[str, Path], ...]:
     """Return ``(category, root)`` pairs for every op category's Triton template directory."""
     return tuple(
@@ -143,5 +156,6 @@ __all__ = [
     "iter_evaluator_modules",
     "iter_op_codegen_catalog_paths",
     "iter_op_cpp_template_roots",
+    "iter_op_platform_catalog_paths",
     "iter_op_triton_template_roots",
 ]

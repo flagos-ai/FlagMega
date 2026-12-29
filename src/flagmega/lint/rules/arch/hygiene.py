@@ -14,6 +14,7 @@ from pathlib import Path
 from flagmega.compiler.core.codegen.categories import KERNEL_FAMILY_CATEGORIES, OP_CATEGORY_SET
 from flagmega.lint.core.context import LintContext
 from flagmega.lint.core.sources import SOURCE_DIRECTORY, Finding, PythonSource, imports
+from flagmega.lint.core.vocab import ALLOWED_VENDORS
 
 MODULE_HYGIENE = "arch/module-hygiene"
 _FACADE_LIMITS = {
@@ -262,10 +263,42 @@ def _core_codegen_layout(root: Path) -> Iterator[Finding]:
             )
 
 
+def _target_toml_layout(root: Path) -> Iterator[Finding]:
+    """Ensure bundled vendor target TOMLs hold hardware profiles, not per-op implementations or schedule rules."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib
+
+    targets_root = root / "compiler/targets"
+    if not targets_root.is_dir():
+        return
+    for vendor_dir in sorted(targets_root.iterdir()):
+        if not vendor_dir.is_dir() or vendor_dir.name not in ALLOWED_VENDORS:
+            continue
+        for toml_path in sorted(vendor_dir.glob("*.toml")):
+            try:
+                doc = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            op_impls = [e for e in doc.get("implementations", ()) if e.get("family") != "buffer_plan"]
+            if op_impls:
+                yield _layout_finding(
+                    root, toml_path,
+                    "Place operator [[implementations]] under compiler/ops/<category>/codegen/platforms/",
+                )
+            if doc.get("schedule_rules"):
+                yield _layout_finding(
+                    root, toml_path,
+                    "Place operator [[schedule_rules]] under compiler/ops/<category>/codegen/platforms/",
+                )
+
+
 def _kernel_layout(root: Path) -> Iterator[Finding]:
     from flagmega.compiler.core.codegen.triton.programs import call_render_registry as _  # noqa: F401
 
     yield from _core_codegen_layout(root)
+    yield from _target_toml_layout(root)
     ops_root = root / "compiler/ops"
     if not ops_root.is_dir():
         return

@@ -380,6 +380,26 @@ def _check_binding_schedule_hardcodes(source: PythonSource, rule: str) -> Iterat
                         )
 
 
+def _check_op_platform_toml(source_root: Path, path: Path) -> Iterator[Finding]:
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib
+
+    relative = (SOURCE_DIRECTORY / path).as_posix()
+    try:
+        doc = tomllib.loads((source_root / path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        yield Finding(SCHEDULE_CONFIG_PURITY, relative, 1, f"Invalid op-platform TOML: {error}")
+        return
+    extra = sorted(set(doc) - {"implementations", "schedule_rules"})
+    if extra:
+        yield Finding(
+            SCHEDULE_CONFIG_PURITY, relative, 1,
+            f"Op-platform TOML may only declare implementations/schedule_rules, not {extra}",
+        )
+
+
 def check_schedule_config_purity(
     source_root: Path, paths: Iterable[Path], sources: Iterable[PythonSource],
 ) -> Iterator[Finding]:
@@ -387,6 +407,13 @@ def check_schedule_config_purity(
     for path in paths:
         if path.parts[:2] == ("compiler", "targets") and len(path.parts) == 4 and path.suffix == ".toml":
             yield from _check_target_toml_rules(source_root, path)
+        elif (
+            len(path.parts) == 7
+            and path.parts[:2] == ("compiler", "ops")
+            and path.parts[3:5] == ("codegen", "platforms")
+            and path.suffix == ".toml"
+        ):
+            yield from _check_op_platform_toml(source_root, path)
 
     for source in sources:
         if source.path == Path("compiler/core/codegen/triton/implementation.py"):

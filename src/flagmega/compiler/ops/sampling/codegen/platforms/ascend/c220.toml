@@ -1,0 +1,19 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# ascend/c220 implementations and schedule rules for sampling operators.
+
+[[implementations]]
+id = "tir.greedy_sample.local_argmax"
+family = "greedy_sample"
+variant = "distributed_argmax"
+priority = 299
+parameters = { vocab_tile = 1024, single_owner = true }
+contract = { tie_break = "lowest_index", single_owner = true }
+
+[[implementations]]
+id = "tir.greedy_sample.ascend_two_phase_greedy_argmax"
+family = "greedy_sample"
+variant = "distributed_argmax"
+priority = 300
+parameters = { vocab_tile = 4096, single_owner = true }
+contract = { tie_break = "lowest_index", single_owner = true, ascend_two_phase = true }

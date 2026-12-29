@@ -1,0 +1,11 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# espressif/esp32p4 implementations and schedule rules for elementwise operators.
+
+[[implementations]]
+id = "tir.elementwise.elu.scalar"
+family = "elementwise"
+variant = "elu"
+priority = 10
+parameters = { elements_per_program = 128 }
+contract = { semantic_op = "nn.elu", vectorization_kind = "scalar" }

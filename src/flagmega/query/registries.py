@@ -134,10 +134,19 @@ def _target_assets(graph: CodebaseGraph, root: Path, vendor: str, arch: str) -> 
             path for path in sorted(ops_dir.rglob("*")) if path.is_file()
             and _platform_file(path.relative_to(ops_dir), vendor, arch)
         )
+    target_toml = root / SOURCE_DIRECTORY / "compiler/targets" / vendor / f"{arch}.toml"
+    op_catalogs = [
+        path.relative_to(root).as_posix()
+        for path in platform_files
+        if path.suffix == ".toml"
+    ]
+    catalogs = (
+        [target_toml.relative_to(root).as_posix(), *op_catalogs]
+        if target_toml.is_file()
+        else ["src/flagmega/compiler/core/codegen/triton/portable.toml", *op_catalogs]
+    )
     return {
-        "catalogs": [f"src/flagmega/compiler/targets/{vendor}/{arch}.toml"]
-        if (root / SOURCE_DIRECTORY / "compiler/targets" / vendor / f"{arch}.toml").is_file()
-        else ["src/flagmega/compiler/core/codegen/triton/portable.toml"],
+        "catalogs": catalogs,
         "microkernels": [
             m.path for m in platform_modules
             if ".families.microkernel." in m.module

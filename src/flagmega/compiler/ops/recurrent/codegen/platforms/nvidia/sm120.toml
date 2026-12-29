@@ -1,0 +1,26 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# nvidia/sm120 implementations and schedule rules for recurrent operators.
+
+[[implementations]]
+family = "dynamic_conv"
+variant = "sm120_fast"
+standalone_tasks = true
+parameters = { tile_channels = 256 }
+kernel_scheme = "dynamic_conv_sm120"
+
+[[implementations]]
+family = "gdn_convolution"
+variant = "sm120_conv_l2"
+kernel_scheme = "conv_l2"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, launch_geometry = { num_warps = [2, 4, 8], maxnreg = [48, 64, 80] } }
+
+[[schedule_rules]]
+op_kind = "recurrent"
+variant = "sm120_conv_l2"
+tile_m = 1
+tile_n = 128
+tile_k = 1
+num_warps = 4
+maxnreg = 64
+rationale = "SM120 L2-prefetched GDN convolution uses 128-channel tiles, 4 warps, 64 regs"

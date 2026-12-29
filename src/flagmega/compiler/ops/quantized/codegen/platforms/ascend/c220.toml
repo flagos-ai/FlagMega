@@ -1,0 +1,97 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# ascend/c220 implementations and schedule rules for quantized operators.
+
+[[implementations]]
+family = "swiglu_block_scaled_matmul"
+variant = "q4_0_planar"
+parameters = { planar_q4_0 = true, vector_cores = "$vector_core_num", compute_num_warps = 4 }
+contract = { weight_encoding = "Q4_0" }
+
+[[implementations]]
+id = "tir.block_fp8.ascend_simt"
+family = "block_fp8"
+variant = "simt"
+priority = 294
+parameters = { tile_n = 4 }
+contract = { weight_storage = "gguf" }
+
+[[implementations]]
+id = "tir.block_fp8.ascend_small_block"
+family = "block_fp8"
+variant = "simt"
+priority = 295
+parameters = { tile_n = 32 }
+contract = { weight_storage = "gguf", weight_encodings = ["Q4_0", "Q8_0"] }
+
+[[implementations]]
+id = "tir.block_fp8.ascend_wide_proj"
+family = "block_fp8"
+variant = "simt"
+priority = 296
+parameters = { tile_n = 16, wide_schedule = "proj", persistent_ascend = true, hc_epilogue_fusion = true }
+contract = { weight_storage = "gguf", weight_encodings = ["Q4_0", "Q8_0"], max_output_width = 65535 }
+
+[[implementations]]
+id = "tir.block_fp8.ascend_vocab_gemv"
+family = "block_fp8"
+variant = "simt"
+priority = 297
+parameters = { tile_n = 16, wide_schedule = "vocab", ascend_num_stages = 2, persistent_ascend = true }
+contract = { weight_encodings = ["Q4_0", "Q8_0"], min_output_width = 65536 }
+
+[[implementations]]
+id = "tir.block_fp8.ascend_planar_q4_0_gemv"
+family = "block_fp8"
+variant = "simt"
+priority = 298
+parameters = { tile_n = 64, tile_k = 256, wide_schedule = "vocab", planar_q4_0 = true, ascend_num_stages = 1, persistent_ascend = true }
+contract = { weight_encodings = ["Q4_0"], min_output_width = 65536 }
+
+[[implementations]]
+id = "tir.block_fp8.ascend_tiled_planar_q4_0_gemv"
+family = "block_fp8"
+variant = "simt"
+priority = 299
+parameters = { tile_n = 512, tile_k = 32, wide_schedule = "vocab", planar_q4_0 = true, ascend_num_stages = 2, persistent_ascend = true, planar_q4_0_tail_n = 64 }
+contract = { weight_encodings = ["Q4_0"], min_output_width = 65536, weight_layout = "tiled_transposed" }
+
+[[implementations]]
+id = "tir.block_fp8.ascend_split_k_planar_q4_0_gemv"
+family = "block_fp8"
+variant = "simt"
+priority = 300
+parameters = { tile_n = 512, tile_k = 32, wide_schedule = "vocab", planar_q4_0 = true, ascend_num_stages = 1, persistent_ascend = true, planar_q4_0_split_k = true }
+contract = { weight_encodings = ["Q4_0"], min_output_width = 65536, weight_layout = "tiled_transposed_f16_codes" }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "planar_q4_matrix"
+weight_encoding = "q4_0"
+m_range = [1, 1]
+n_range = [2, 48]
+k_range = [2048, 1048576]
+tile_m = 1
+tile_n = 2
+tile_k = 2048
+num_warps = 1
+num_stages = 2
+rationale = "Ascend c220 narrow planar Q4_0 matrix tile (width <= vector_cores)"
+extra_params = { planar_q4_loop_stages = 2 }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "planar_q4_matrix"
+weight_encoding = "q4_0"
+m_range = [1, 1]
+n_range = [192, 383]
+k_range = [4096, 1048576]
+tile_m = 1
+tile_n = 8
+tile_k = 1024
+num_warps = 1
+num_stages = 1
+rationale = "Ascend c220 medium-width planar Q4_0 matrix tile (4*cores <= width < 8*cores)"
+extra_params = { planar_q4_loop_stages = 1 }
+
+# --- Declarative catalog & implementations ---

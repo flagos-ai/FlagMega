@@ -1,0 +1,10 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# iluvatar/bi_v150 implementations and schedule rules for recurrent operators.
+
+[[implementations]]
+id = "tir.gdn_convolution.corex_tiles"
+family = "gdn_convolution"
+variant = "persistent"
+parameters = { tile_channels = 128, corex_gdn_tiles = true }
+facts = { internal_grid_barriers = 0, required_codegen_backend = "triton" }

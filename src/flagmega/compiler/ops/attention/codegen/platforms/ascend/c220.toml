@@ -1,0 +1,32 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# ascend/c220 implementations and schedule rules for attention operators.
+
+[[implementations]]
+family = "update_paged_attention_kv_cache"
+variant = "decode_local"
+priority = 300
+parameters = { elements_per_program = 256 }
+contract = { single_owner_ordinary = true }
+
+[[implementations]]
+family = "qsa_indexer"
+variant = "decode_phased"
+priority = 300
+parameters = { groups_per_tile = 16, score_tasks = "$vector_core_num", compute_num_warps = 4 }
+contract = { single_owner_ordinary = true }
+facts = { phased_qsa = true, internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "rms_norm_rope"
+variant = "decode"
+priority = 300
+parameters = { num_warps = 4, vector_cores = "$vector_core_num" }
+facts = { whole_head_cta = true, internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "dsa_paged_attention"
+variant = "gqa_split_kv"
+priority = 300
+parameters = { decode_schedule = "gqa_split_kv", split_tile = 64, q_group_max = 8, d_chunk = 128, partial_warps = 4, num_warps = 4, cube_cores = "$cube_core_num", ascend_cube_tile = 64, ascend_attention_options = { enable_ubuf_saving = true, enable_hivm_auto_cv_balance = true, set_workspace_multibuffer = 2, multibuffer = false, num_stages = 2 } }
+facts = { whole_head_cta = true, phased_whole_head = true, internal_grid_barriers = 0 }

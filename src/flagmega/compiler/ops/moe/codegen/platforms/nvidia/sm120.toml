@@ -1,0 +1,104 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# nvidia/sm120 implementations and schedule rules for moe operators.
+
+[[implementations]]
+family = "routed_nvfp4_mlp"
+variant = "sm120_compact_m8"
+requires_feature = "fp4_mma"
+requires = ["ptx", "wmma"]
+standalone_tasks = true
+weight_encoding = "nvfp4"
+fusion_kinds = ["routed_nvfp4_mlp"]
+kernel_scheme = "nvfp4_moe_compact"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "routed_nvfp4_mlp"
+variant = "sm120_prefill_w4a4"
+requires_feature = "fp4_mma"
+requires = ["ptx", "wmma"]
+standalone_tasks = true
+weight_encoding = "nvfp4"
+fusion_kinds = ["routed_nvfp4_mlp"]
+kernel_scheme = "nvfp4_moe_prefill"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "sm120_compact_m8"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [1, 16]
+tile_m = 16
+tile_n = 64
+tile_k = 256
+num_warps = 4
+num_stages = 2
+rationale = "SM120 compact batch-invariant W4A4 FP4 routed MoE MLP (M<=16, 16x64x256, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "sm120_prefill_w4a4"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [17, 1048576]
+tile_m = 64
+tile_n = 64
+tile_k = 256
+num_warps = 4
+num_stages = 2
+rationale = "SM120 counting-sort W4A4 FP4 routed MoE MLP for prefill (64x64x256, 9.3x faster, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "nvfp4_gemv"
+weight_encoding = "nvfp4"
+m_range = [1, 16]
+k_range = [512, 1048576]
+tile_m = 1
+tile_n = 8
+tile_k = 512
+num_warps = 4
+num_stages = 1
+rationale = "SM120 wide coalesced NVFP4 grouped GEMV (TILE_K=512, 1 scale load/16 elems, 1.55x faster, 40 regs, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "nvfp4_gemv"
+weight_encoding = "nvfp4"
+m_range = [1, 16]
+tile_m = 1
+tile_n = 8
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 wide coalesced NVFP4 grouped GEMV fallback for K<512 routed MoE (M<=16)"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "nvfp4_mma"
+weight_encoding = "nvfp4"
+m_range = [17, 1048576]
+n_range = [1, 1024]
+tile_m = 32
+tile_n = 64
+tile_k = 64
+num_warps = 4
+num_stages = 2
+extra_params = { n_tiles_per_cta = 1 }
+rationale = "SM120 expert-batched NVFP4 BF16-MMA for narrow-N prefill routed MoE (32x64x64, 1 N-tile/CTA eliminates hot-expert stragglers, 3.9x faster)"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "nvfp4_mma"
+weight_encoding = "nvfp4"
+m_range = [17, 1048576]
+n_range = [1025, 1048576]
+tile_m = 32
+tile_n = 64
+tile_k = 64
+num_warps = 4
+num_stages = 2
+extra_params = { n_tiles_per_cta = 2 }
+rationale = "SM120 expert-batched NVFP4 BF16-MMA for wide-N prefill routed MoE (32x64x64, 2 N-tiles/CTA, 1.54x faster on down)"

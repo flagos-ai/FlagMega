@@ -54,7 +54,7 @@ _ROLES = {
                               "<variant>.py.jinja", "tests/codegen/triton"),
     "candidate": _Placement("compiler/ops/{category}/codegen/triton{variant}", "select.py",
                             "tests/codegen/triton"),
-    "catalog": _Placement("compiler/targets/{vendor}", "{arch}.toml", "tests/codegen/triton"),
+    "catalog": _Placement("compiler/ops/{category}/codegen/platforms/{vendor}", "{arch}.toml", "tests/codegen/triton"),
     "template": _Placement("compiler/ops/{category}/codegen/triton/templates/{family}{platforms}",
                            "<variant>.py.jinja", "tests/codegen/triton"),
     "cuda-asset": _Placement(f"{_TRITON}/assets/cuda/{{platform}}", "<name>.cu (or .cuh)", "tests/codegen/triton"),
