@@ -15,7 +15,7 @@ from flagmega.abi.package.runtime_binding import (
     DEVICE_CONTEXT_ARGUMENTS,
     DEVICE_CONTEXT_HANDLES,
 )
-from flagmega.errors import RuntimeContractError
+from flagmega.errors import CodegenError, RuntimeContractError
 from flagmega.ir import RefType, VectorType
 from flagmega.runtime.core.scalar import validate_scalar_argument
 from flagmega.runtime.core.shape_unification import evaluate_external_shape, resolve_runtime_dims
@@ -309,10 +309,21 @@ class CallGraphDispatch:
         # been materialized but before kernel preparation consumes its dptr.
         if self._needs_device_dptr and self._device_dptr is None:
             self._initialize_device_context(_torch(), self._device)
+        typed_pool_names = {str(view["pool_name"]) for view in getattr(self, "_source_root_views", ())}
         pool_arguments = tuple(
             self._pool_values[str(pool["name"])]
             for pool in self.runtime_binding["pools"]
+            if str(pool["name"]) not in typed_pool_names
         )
+        typed_pool_arguments = ()
+        source_root_views = getattr(self, "_source_root_views", ())
+        if source_root_views:
+            try:
+                typed_pool_arguments = self._device_hal.materialize_source_roots(
+                    _torch(), self._pool_values, source_root_views,
+                )
+            except (CodegenError, RuntimeError, TypeError, ValueError) as error:
+                raise RuntimeContractError(f"Could not materialize source root views: {error}") from error
         if self.codegen.get("q8_schedule", {}).get("resolved") == "vectorized":
             # Named offsets and lengths are verified from final IR at reload.
             # Confirm the alignment premise at the prepared device bases.
@@ -323,7 +334,7 @@ class CallGraphDispatch:
         descriptors = self._materialize_tensor_descriptors(
             external_arguments
         )
-        arguments = (*external_arguments, *pool_arguments)
+        arguments = (*external_arguments, *pool_arguments, *typed_pool_arguments)
         if self._needs_device_dptr:
             if self._device_dptr is None:
                 raise RuntimeContractError(

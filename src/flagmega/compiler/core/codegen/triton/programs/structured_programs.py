@@ -52,8 +52,14 @@ class _StructuredPrograms(
         self.module, self.descriptor = module, descriptor
         self.plan = verify_program_execution(module)
         self.functions = {f.function: f for f in self.plan.functions}
-        self.bindings = {name: describe_function_runtime_binding(module, function_name=name)
-                         for name in self.functions}
+        self.bindings = {}
+        for name in self.functions:
+            binding = describe_function_runtime_binding(module, function_name=name)
+            if descriptor.get("source_root_views"):
+                from flagmega.abi.memory.source_roots import annotate_source_binding
+
+                annotate_source_binding(binding, tuple(descriptor.get("source_root_views", ())))
+            self.bindings[name] = binding
         self.definitions = {d['function']: d for d in descriptor['device_functions']}
         self.programs, self.launches = [], []
         self.templates, self.variants, self.utilities = {}, {}, {}

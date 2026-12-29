@@ -161,8 +161,11 @@ class PreparedKernel:
             import torch
 
             namespace = device_namespace(torch, self._allocation_device)
-            with namespace.device(self._allocation_device):
+            if namespace is None:
                 self._launch(arguments, stream=stream, grid=grid)
+            else:
+                with namespace.device(self._allocation_device):
+                    self._launch(arguments, stream=stream, grid=grid)
         else:
             self._launch(arguments, stream=stream, grid=grid)
 
@@ -339,6 +342,7 @@ def prepare_jit_kernel(
     grid: Sequence[int],
     contract: ResourceContract,
     allocation_device=None,
+    device_hal=None,
     **launch_options: object,
 ) -> PreparedKernel:
     """Compile one JIT specialization, validate resources, and bind statics."""
@@ -354,7 +358,9 @@ def prepare_jit_kernel(
         if allocation_device is not None:
             import torch
 
-            context = device_namespace(torch, allocation_device).device(allocation_device)
+            namespace = device_namespace(torch, allocation_device)
+            if namespace is not None:
+                context = namespace.device(allocation_device)
     with context:
         from flagmega.runtime.backends.triton.precompiled import (
             active_cubin_bundle,
@@ -385,7 +391,7 @@ def prepare_jit_kernel(
             recorder = active_cubin_recorder()
             if recorder is not None:
                 recorder.record(kernel, arguments, launch_options, compiled)
-        _validate_resources(compiled, contract, normalized_grid)
+        _validate_resources(compiled, contract, normalized_grid, device_hal=device_hal)
         return PreparedKernel(
             compiled,
             arguments,

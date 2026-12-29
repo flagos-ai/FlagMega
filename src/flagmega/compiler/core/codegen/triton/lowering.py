@@ -35,6 +35,14 @@ from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_executio
 from flagmega.ir.types.distributed_type import placement_from_data
 
 
+def codegen_template_target_metadata(target) -> dict[str, object]:
+    """Build the target-owned template namespace written into TIR metadata."""
+    return {
+        "platform": target.codegen_platform,
+        "architecture": target.codegen_architecture,
+    }
+
+
 def _is_vectorizable_semantic_op(op_name: str) -> bool:
     try:
         return bool(get_definition(op_name).vectorizable_semantic)
@@ -228,7 +236,14 @@ class TritonTirLoweringPolicy:
         # Logical broadcast does not imply one CTA: an implementation can
         # partition a complete chip tensor internally and publish chip writes.
         # Keep that selected execution requirement separate from SBP ownership.
-        distributed_grid = requires_distributed_grid(module)
+        distributed_grid = requires_distributed_grid(
+            module,
+            singleton_axes_are_replicated=bool(getattr(
+                getattr(getattr(target, "machine", None), "capability", None),
+                "singleton_mesh_axis_is_static",
+                False,
+            )),
+        )
         cooperative_grid = distributed_grid or any(
             "cooperative_grid" in node.attrs.get("facts", node.attrs.get("semantic_facts", {})).get("requires", ())
             for node in nodes if node.op == "tir.kernel"
@@ -254,10 +269,7 @@ class TritonTirLoweringPolicy:
                 implementation_catalog_for(target).snapshot()
             ),
             **getattr(target, "execution_metadata", lambda: {})(),
-            "codegen_template_target": {
-                "platform": target.codegen_platform,
-                "architecture": target.codegen_architecture,
-            },
+            "codegen_template_target": codegen_template_target_metadata(target),
             "launch_contract": {
                 "kind":
                 "single_prepared_entry",
@@ -315,4 +327,4 @@ class TritonTirLoweringPolicy:
         )
 
 
-__all__ = ["TritonTirLoweringPolicy"]
+__all__ = ["TritonTirLoweringPolicy", "codegen_template_target_metadata"]

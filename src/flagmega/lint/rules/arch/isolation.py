@@ -87,13 +87,56 @@ def check_plugins(sources: Mapping[str, PythonSource]) -> Iterator[Finding]:
                 yield source.finding(PLUGIN_ISOLATION, node.lineno, "Use the target build context")
 
 
+_VENDOR_OWNED_RUNTIME_PREFIXES = (
+    ("runtime", "hal"),
+    ("runtime", "backends", "triton", "kernels"),
+    ("runtime", "backends", "cpp", "platforms"),
+)
+
+
+def _platform_dispatcher_exports(source: PythonSource | None) -> set[str]:
+    if source is None:
+        return set()
+    for node in source.tree.body:
+        if (isinstance(node, ast.Assign)
+                and any(name_of(target) == "__all__" for target in node.targets)
+                and isinstance(node.value, (ast.List, ast.Tuple, ast.Set))):
+            return {
+                item.value for item in node.value.elts
+                if isinstance(item, ast.Constant) and isinstance(item.value, str)
+            }
+    return set()
+
+
+def _foreign_vendor_platform(path: Path, target: str) -> str | None:
+    package = "flagmega.abi.platforms"
+    if not target.startswith(package + "."):
+        return None
+    vendor = target[len(package) + 1:].split(".", 1)[0]
+    if not vendor:
+        return None
+    owner = next((
+        path.parts[len(prefix)]
+        for prefix in _VENDOR_OWNED_RUNTIME_PREFIXES
+        if path.parts[:len(prefix)] == prefix and len(path.parts) > len(prefix)
+    ), None)
+    return None if owner == vendor else vendor
+
+
 def check_runtime(sources: Mapping[str, PythonSource]) -> Iterator[Finding]:
     modules = set(sources)
+    platform_exports = _platform_dispatcher_exports(sources.get("flagmega.abi.platforms"))
     for source in sources.values():
         if source.path.parts[0] != "runtime":
             continue
+        reported: set[tuple[int, str]] = set()
         for edge in source.imports:
             target = edge.resolve(modules)
+            if (target == "flagmega.abi.platforms" and edge.parent == target
+                    and "flagmega.abi.platforms" in sources):
+                imported_name = edge.name.removeprefix(target + ".")
+                if imported_name != "*" and imported_name not in platform_exports:
+                    target = edge.name
             if not matches_module(target, "flagmega"):
                 continue
             try:
@@ -104,10 +147,17 @@ def check_runtime(sources: Mapping[str, PythonSource]) -> Iterator[Finding]:
                 "codegen", "codegen.cpp", "codegen.triton", "targets", "importer", "rules", "egraph", "evaluator",
             }:
                 yield source.finding(RUNTIME_ISOLATION, edge.line, f"Runtime imports compiler module {target}")
-        yield from _runtime_structure(source)
+                reported.add((edge.line, edge.name))
+            elif vendor := _foreign_vendor_platform(source.path, target):
+                yield source.finding(
+                    RUNTIME_ISOLATION, edge.line,
+                    f"Runtime imports another vendor's ABI platform package {target} ({vendor})",
+                )
+                reported.add((edge.line, edge.name))
+        yield from _runtime_structure(source, reported)
 
 
-def _runtime_structure(source: PythonSource) -> Iterator[Finding]:
+def _runtime_structure(source: PythonSource, reported: set[tuple[int, str]] | None = None) -> Iterator[Finding]:
     backend = {
         Path("runtime/backends/triton/runtime.py"): "TritonCallGraphRuntime",
         Path("runtime/backends/cpp/runtime.py"): "CppCallGraphRuntime",
@@ -119,7 +169,7 @@ def _runtime_structure(source: PythonSource) -> Iterator[Finding]:
             yield source.finding(RUNTIME_ISOLATION, 1, f"{name} must directly subclass BaseCallGraphRuntime")
     if source.path.parts[:3] == ("runtime", "hal", "nvidia"):
         for edge in source.imports:
-            if _OTHER_HAL.search(edge.name):
+            if (reported is None or (edge.line, edge.name) not in reported) and _OTHER_HAL.search(edge.name):
                 yield source.finding(RUNTIME_ISOLATION, edge.line, f"Non-NVIDIA import in NVIDIA HAL: {edge.name}")
         for node in ast.walk(source.tree):
             value = node.value if isinstance(node, ast.Constant) else name_of(node)

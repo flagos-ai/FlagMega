@@ -58,7 +58,10 @@ def fixture(tmp_path, monkeypatch):
     signature = {'a': '*u8', 'b': '*u8'}
     ast = ASTSource(kernel, signature=signature, attrs=attrs)
     codegen = dict(kind='tir_call_graph/v1', source='entry.py', symbol='entry', grid=[1, 1, 1], num_warps=4,
-                   dynamic_argument_indices=[0])
+                   dynamic_argument_indices=[0],
+                   runtime_binding=dict(arguments=[dict(name='a')],
+                                        pools=[dict(name='b', storage='workspace')],
+                                        signature=['a', 'b'], source_root_views=[]))
     manifest = dict(status='executable', semantic_hash='a' * 64, target='nvidia-sm90', codegen_backend='triton',
                     codegen=codegen)
     artifact = _write(root / 'artifact.json', manifest)
@@ -246,9 +249,9 @@ def test_projected_live_specialization_mismatch_rejects_before_resource_loading(
 
 
 def _public_fixture(fixture, monkeypatch):
+    from flagmega.runtime.backends.triton.prepared import ResourceContract
     from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime
     from flagmega.runtime.core import loader
-    from flagmega.runtime.backends.triton.prepared import ResourceContract
     root, manifest, data, kernel = fixture
     model = TritonCallGraphRuntime.__new__(TritonCallGraphRuntime)
     model.artifact, model.manifest, model.codegen = root, manifest, manifest['codegen']
@@ -256,6 +259,7 @@ def _public_fixture(fixture, monkeypatch):
     model.kernels = (kernel, )
     model.runtime_binding = dict(pools=[])
     model._pool_values = {}
+    model._source_root_views = ()
     model._needs_device_dptr = False
     model._function_offset_values = ()
     model._device, model._prepared, model.prepare_count = 'CPU-carrier', None, 0

@@ -43,6 +43,40 @@ from flagmega.runtime.programs.function_offsets import (
 )
 
 
+def _validate_source_root_specs(manifest, binding, codegen, pools, supported_dtypes):
+    views = tuple(codegen.get("source_root_views", ()))
+    binding_views = tuple(binding.get("source_root_views", ()))
+    if bool(views) != bool(binding_views):
+        raise ArtifactError("Source root views differ from the runtime binding.")
+    if not views:
+        return ()
+    if binding_views != views:
+        raise ArtifactError("Source root views differ from the runtime binding.")
+    pool_records = {str(pool["storage"]): pool for pool in pools}
+    names = set()
+    for view in views:
+        if not isinstance(view, Mapping):
+            raise ArtifactError("Source root view entries must be mappings.")
+        name, storage, dtype = (str(view.get(key, "")) for key in ("name", "storage", "dtype"))
+        itemsize = int(view.get("itemsize", 0))
+        nbytes = int(view.get("nbytes", -1))
+        pool = pool_records.get(storage)
+        expected_itemsize = supported_dtypes.get(dtype)
+        if (
+            not name.isidentifier()
+            or name in names
+            or pool is None
+            or str(view.get("pool_name")) != str(pool["name"])
+            or expected_itemsize is None
+            or itemsize != expected_itemsize
+            or nbytes != int(pool["nbytes"])
+            or nbytes % itemsize
+        ):
+            raise ArtifactError(f"Invalid source root view {storage}/{dtype}.")
+        names.add(name)
+    return views
+
+
 class BaseCallGraphRuntime(CallGraphPools, CallGraphCapture, CallGraphDispatch, CallGraphResources, RuntimeModule):
     """Own the validated call ABI, runtime allocations, and invocation lifecycle."""
 
@@ -123,6 +157,12 @@ class BaseCallGraphRuntime(CallGraphPools, CallGraphCapture, CallGraphDispatch, 
             raise ArtifactError(
                 "TIR runtime binding signature does not match arguments and pools."
             )
+        self._source_root_views = _validate_source_root_specs(
+            self.manifest, binding, self.codegen, pools,
+            getattr(self.hal, "source_root_dtypes", {}),
+        )
+        typed_pool_names = {str(view["pool_name"]) for view in self._source_root_views}
+        source_roots = tuple(name for name in expected if name not in typed_pool_names)
         raw_specs = self.codegen.get("host_tensor_descriptor_specs", ())
         if not isinstance(raw_specs, (tuple, list)):
             raise ArtifactError(
@@ -161,11 +201,13 @@ class BaseCallGraphRuntime(CallGraphPools, CallGraphCapture, CallGraphDispatch, 
         self._counter_values = None
         self._function_offset_specs = validate_function_offset_tables(
             self.codegen.get("function_offset_tables", ()),
-            existing_names=(*expected, "device_dptr", *self._context_argument_names,
+            existing_names=(*expected, *(view["name"] for view in self._source_root_views),
+                            "device_dptr", *self._context_argument_names,
                             *self._counter_argument_names, *descriptor_names),
         )
         expected_codegen_signature = (
-            *expected,
+            *source_roots,
+            *(str(view["name"]) for view in self._source_root_views),
             *self._context_argument_names,
             *self._counter_argument_names,
             *descriptor_names,
@@ -183,7 +225,10 @@ class BaseCallGraphRuntime(CallGraphPools, CallGraphCapture, CallGraphDispatch, 
                 "host tensor descriptors and function offset tables."
             )
         external_names = {str(value["name"]) for value in arguments}
-        descriptor_base = len(expected) + len(self._context_argument_names) + len(self._counter_argument_names)
+        descriptor_base = (
+            len(source_roots) + len(self._source_root_views)
+            + len(self._context_argument_names) + len(self._counter_argument_names)
+        )
         self._dynamic_descriptor_indices = tuple(
             index
             for index, spec in enumerate(self._descriptor_specs)

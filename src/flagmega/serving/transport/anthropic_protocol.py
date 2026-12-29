@@ -29,7 +29,7 @@ def _flatten_content_blocks(content: Any) -> str:
                 elif "content" in item:
                     parts.append(_flatten_content_blocks(item["content"]))
         return "\n".join(part for part in parts if part)
-    return json.dumps(content, ensure_ascii=False)
+    return json.dumps(content, ensure_ascii=False, allow_nan=False)
 
 
 def _anthropic_assistant_message(content: Sequence[Any]) -> dict[str, Any]:

@@ -36,9 +36,7 @@ class TritonCodegenBackend:
         return target.plan_execution_programs(module, kernels)
 
     def describe_package_abi(self, module):
-        return describe_execution_package(
-            module, pool_function_arguments=module.metadata["codegen_template_target"]["platform"] != "ascend"
-        ).to_data()
+        return describe_execution_package(module).to_data()
 
     def render_artifact(self, request: CodegenRenderRequest):
         codegen = render_triton_package(

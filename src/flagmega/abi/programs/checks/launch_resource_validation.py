@@ -49,7 +49,18 @@ def verify_launch_resources(codegen, abi, *, backend):
 
 
 def _verify_root_signature(codegen, binding, *, device_context):
-    root = list(binding["signature"])
+    source_root_views = tuple(codegen.get("source_root_views", ()))
+    typed_storages = {str(view["storage"]) for view in source_root_views}
+    typed_pool_names = {
+        str(pool["name"]) for pool in binding.get("pools", ())
+        if str(pool["storage"]) in typed_storages
+    }
+    root = [str(name) for name in binding["signature"] if str(name) not in typed_pool_names]
+    runtime_binding = codegen.get("runtime_binding", {})
+    binding_views = tuple(runtime_binding.get("source_root_views", ()))
+    if source_root_views != binding_views:
+        raise ArtifactError("Source root views differ from the typed runtime binding.")
+    root.extend(str(view["name"]) for view in source_root_views)
     if bool(codegen.get("distributed_device_dptr")) != device_context:
         raise ArtifactError("Executable device context differs from the typed TIR launch contract.")
     if device_context and "device_dptr" not in root:

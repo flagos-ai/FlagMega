@@ -140,7 +140,13 @@ def verify_runtime_binding(binding, typed, *, message="Runtime binding differs f
     expected = plain_package_value(typed)
     expected["signature"] = [name for name in expected["signature"]
                              if name not in {"device_dptr", "_flagmega_counters"}]
-    if plain_package_value(binding) != expected:
+    actual = plain_package_value(binding)
+    # Derived source roots are source/runtime aliases declared separately
+    # from the physical byte-pool allocation ABI. Their exact table is checked
+    # by _verify_root_signature after this physical binding comparison.
+    if isinstance(actual, dict):
+        actual.pop("source_root_views", None)
+    if actual != expected:
         raise ArtifactError(message)
 
 

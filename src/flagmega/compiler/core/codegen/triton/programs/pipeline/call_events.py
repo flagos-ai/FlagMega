@@ -330,7 +330,11 @@ class PipelineCallEvents:
             and str(value["call"]) == call.call_id
         )
         local_actuals = emit_function_call_arguments(
-            self.module, caller_binding, event, callee_binding=callee_binding
+            self.module,
+            caller_binding,
+            event,
+            callee_binding=callee_binding,
+            active_loop_vars=self.active_loop_vars,
         )
         signature = callee_binding["signature"]
         if len(local_actuals) != len(signature):

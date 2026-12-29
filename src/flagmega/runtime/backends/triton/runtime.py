@@ -101,7 +101,8 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
         for entry_kernel in self.kernels:
             verify_function_offset_source(
                 entry_kernel, self._function_offset_specs,
-                existing_names=(*expected, "device_dptr", *self._context_argument_names,
+                existing_names=(*expected, *(view["name"] for view in self._source_root_views),
+                                "device_dptr", *self._context_argument_names,
                                 *self._counter_argument_names, *descriptor_names),
             )
 

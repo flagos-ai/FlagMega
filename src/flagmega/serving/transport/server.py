@@ -15,6 +15,7 @@ from typing import Any
 
 from flagmega._version import __version__
 from flagmega.cli_schema import CLI_SCHEMA as CLI_SCHEMA
+from flagmega.serving.core.protocol import strict_json_loads
 from flagmega.serving.lifecycle.manager import (
     ModelManager,
     ModelNotFoundError,
@@ -78,7 +79,7 @@ class _OllamaRequestHandler(OllamaRoutes, OpenAIRoutes, AnthropicRoutes, BaseHTT
         super().log_message(format, *args)
 
     def _send_json(self, status: int, payload: Mapping[str, Any]) -> None:
-        body = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        body = (json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -105,17 +106,17 @@ class _OllamaRequestHandler(OllamaRoutes, OpenAIRoutes, AnthropicRoutes, BaseHTT
         self.end_headers()
 
     def _write_ndjson(self, payload: Mapping[str, Any]) -> None:
-        line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        line = (json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
         self.wfile.write(line)
         self.wfile.flush()
 
     def _write_sse(self, data: str | Mapping[str, Any]) -> None:
-        serialized = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
+        serialized = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, allow_nan=False)
         self.wfile.write(f"data: {serialized}\n\n".encode())
         self.wfile.flush()
 
     def _write_sse_event(self, event: str, data: Mapping[str, Any]) -> None:
-        serialized = json.dumps(data, ensure_ascii=False)
+        serialized = json.dumps(data, ensure_ascii=False, allow_nan=False)
         self.wfile.write(f"event: {event}\ndata: {serialized}\n\n".encode())
         self.wfile.flush()
 
@@ -131,7 +132,7 @@ class _OllamaRequestHandler(OllamaRoutes, OpenAIRoutes, AnthropicRoutes, BaseHTT
             return {}
         body = self.rfile.read(length)
         try:
-            parsed = json.loads(body.decode("utf-8"))
+            parsed = strict_json_loads(body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as error:
             raise ServingRequestError(f"Invalid JSON request body: {error}") from error
         if not isinstance(parsed, dict):

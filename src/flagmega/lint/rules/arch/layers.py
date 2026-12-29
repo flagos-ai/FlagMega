@@ -21,6 +21,8 @@ _DYNAMIC_LOADERS = {
     "flagmega.compiler.core.codegen.triton.families.selection",
     "flagmega.compiler.core.codegen.triton.programs.call_render_registry",
     "flagmega.optimize.workers.drivers",
+    # The ABI platform dispatcher is the sole optional vendor-contract loader.
+    "flagmega.abi.platforms",
 }
 
 ALLOWED_DEPENDENCIES = {

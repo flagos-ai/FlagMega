@@ -72,6 +72,8 @@ def _argument_types(
         # inputs and outputs carry buffer bindings.
         for group in (*call.get("inputs", ()), *call.get("outputs", ())):
             for buffer in group.get("buffers", ()):
+                if buffer.get("runtime_value_kind") == "immediate":
+                    continue
                 abi = buffer.get("abi")
                 argument = buffer.get("runtime_argument")
                 if isinstance(abi, Mapping) and isinstance(argument, str) and argument:

@@ -12,9 +12,25 @@ from flagmega.compiler.core.codegen.triton.layout.physical_access import (
     emit_scalar_immediate,
     emit_storage_pointer,
 )
+from flagmega.compiler.core.codegen.triton.programs.loop_iv import (
+    resolve_source_immediate,
+    resolve_source_view_abi,
+)
 from flagmega.compiler.core.codegen.triton.templates import COUNTER_SLOT_ARGUMENT
 from flagmega.errors import CodegenError
 from flagmega.ir import IRModule
+
+
+def _source_root_call_expressions(caller_binding, callee_binding, call_event):
+    views = callee_binding.get("source_root_views", ())
+    if not views:
+        return {}
+    from flagmega.abi.memory.source_roots import source_root_call_expression
+
+    return {
+        str(view["name"]): source_root_call_expression(caller_binding, view, call_event)
+        for view in views
+    }
 
 
 def emit_function_call_arguments(
@@ -23,6 +39,7 @@ def emit_function_call_arguments(
     call_event: Mapping[str, object],
     *,
     callee_binding: Mapping[str, object] | None = None,
+    active_loop_vars: Mapping[str, str] | None = None,
 ) -> tuple[str, ...]:
     """Emit actuals in the callee's verified flattened signature order."""
 
@@ -49,11 +66,26 @@ def emit_function_call_arguments(
             ) from error
         actual = str(edge["actual_runtime_argument"])
         if edge["actual_runtime_value_kind"] == "immediate":
+            actual = resolve_source_immediate(
+                module,
+                caller_binding,
+                str(edge["actual"]),
+                actual,
+                call_id=str(call_event["call"]),
+                active_loop_vars=active_loop_vars,
+            )
             expression = emit_scalar_immediate(edge["formal_abi"], actual)
         elif edge["actual_runtime_value_kind"] == "scalar":
             expression = actual
         else:
-            expression = emit_storage_pointer(edge["actual_abi"], actual)
+            actual_abi = resolve_source_view_abi(
+                module,
+                caller_binding,
+                edge["actual_abi"],
+                call_id=str(call_event["call"]),
+                active_loop_vars=active_loop_vars,
+            )
+            expression = emit_storage_pointer(actual_abi, actual)
         expressions[str(argument["name"])] = expression
 
     caller_pools = {
@@ -66,6 +98,8 @@ def emit_function_call_arguments(
     }
     for pool in callee_binding["pools"]:
         storage = str(pool["storage"])
+        if any(str(view["storage"]) == storage for view in callee_binding.get("source_root_views", ())):
+            continue
         try:
             caller_pool = caller_pools[storage]
         except KeyError as error:
@@ -85,10 +119,13 @@ def emit_function_call_arguments(
             expression = caller_pool_name
         expressions[str(pool["name"])] = expression
 
+    expressions.update(_source_root_call_expressions(caller_binding, callee_binding, call_event))
+
     callee_dims = runtime_dimension_arguments(callee_binding)
     try:
+        source_signature = callee_binding.get("source_signature", callee_binding["signature"])
         result = tuple(
-            expressions[str(name)] for name in callee_binding["signature"]
+            expressions[str(name)] for name in source_signature
             if name not in {"device_dptr", COUNTER_SLOT_ARGUMENT} and name not in callee_dims.values()
         )
     except KeyError as error:

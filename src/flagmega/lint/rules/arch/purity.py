@@ -45,8 +45,8 @@ _PORTABLE_SCHEDULE_FILES = frozenset({
 _SCHEDULE_PLATFORM_ATTRS = frozenset({"codegen_platform", "codegen_architecture", "compute_capability"})
 _SCHEDULE_PLATFORM_LITERALS = frozenset({
     "amd", "nvidia", "ascend", "iluvatar", "corex", "enflame", "hexagon", "spacemit",
-    "espressif", "hopper", "blackwell", "rdna",
-    "sm89", "sm90", "sm120", "gfx1100", "gfx1151", "gfx1201", "c220", "bi_v150", "mr100", "gcu400",
+    "espressif", "listenai", "hopper", "blackwell", "rdna",
+    "sm89", "sm90", "sm120", "gfx1100", "gfx1151", "gfx1201", "c220", "bi_v150", "mr100", "gcu400", "nebula",
 })
 _CATALOG_FORBIDDEN_SCHEDULE_KEYS = frozenset({
     "tile_m", "tile_n", "tile_k", "num_warps", "compute_num_warps", "maxnreg",
@@ -205,8 +205,13 @@ def check_abi_core_purity(sources: Iterable[PythonSource]) -> Iterator[Finding]:
                 and source.path.parts[:3] not in {("compiler", "core", "passes"), ("compiler", "core", "stages.py")}
                 and not _is_ops_transform(source.path)):
             continue
+        own_terms: frozenset[str] = frozenset()
+        if (len(source.path.parts) >= 3 and source.path.parts[:2] == ("abi", "platforms")
+                and source.path.parts[2] in ALLOWED_VENDORS):
+            own_vendor = source.path.parts[2]
+            own_terms = frozenset({own_vendor, *(ALLOWED_VENDORS[own_vendor] - {"common"})})
         for line, text in _purity_terms(source):
-            terms = {match.group().lower() for match in vocabulary.finditer(text)}
+            terms = {match.group().lower() for match in vocabulary.finditer(text)} - own_terms
             for term in sorted(terms):
                 yield source.finding(ABI_CORE_PURITY, line, f"Core or ABI vocabulary: {term}")
 

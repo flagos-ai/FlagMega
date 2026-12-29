@@ -175,6 +175,7 @@ def _prepare_backend(self, external_arguments: tuple[object, ...]) -> None:
                     grid=grid,
                     contract=contract,
                     allocation_device=self._device,
+                    device_hal=getattr(self, "_device_hal", None),
                     **options,
                 )
             else:
@@ -285,7 +286,7 @@ def _prepare_staged_variants(
             alternative = prepare_jit_kernel(
                 variant, (*arguments, *stage_args), dyn_indices,
                 grid=getattr(variant, "flagmega_stage_grid", stage_grid), contract=contract,
-                allocation_device=self._device, **options,
+                allocation_device=self._device, device_hal=getattr(self, "_device_hal", None), **options,
             )
             if not getattr(self.ir_module, "is_serve_artifact", False):
                 self._triton_hal_method("verify_triton_program_resources")(spec, alternative, program_context)

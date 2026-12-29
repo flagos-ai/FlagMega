@@ -63,25 +63,40 @@ def _rdna_launch_admission(compiled, grid, allocation_device):
 def _required_ub_bytes(compiled) -> int:
     return (int(getattr(compiled.metadata, "required_ub_bits", 0) or 0) + 7) // 8
 
-def _validate_resources(compiled, contract: ResourceContract, grid: Sequence[int] = (1,)) -> None:
+def _validate_hal_compiled_resources(compiled, contract, device_hal) -> bool:
+    validator = getattr(device_hal, "validate_compiled_resources", None)
+    if validator is None:
+        return False
+    validator(compiled, contract)
+    return True
+
+
+def _validate_non_gpu_resources(compiled, contract, device_hal) -> None:
+    if _validate_hal_compiled_resources(compiled, contract, device_hal):
+        return
+    metadata = compiled.metadata
+    target_backend = getattr(getattr(metadata, "target", None), "backend", None)
+    if target_backend != "npu":
+        raise RuntimeContractError("An NPU resource contract requires an NPU kernel.")
+    if hasattr(metadata, "tle_flags_launch_contract"):
+        raise RuntimeContractError("Ascend runtime does not support GPU tle_flags_launch_contract metadata.")
+    if contract.requires_grid_wide_sync or getattr(metadata, "launch_cooperative_grid", False):
+        raise RuntimeContractError("Ascend runtime does not support the GPU grid-wide barrier ABI.")
+    # Ascend's metadata.shared is launcher metadata, and its SIMD/Cube
+    # launch ABI does not report GPU warp, register, or spill usage.
+    ub_bytes = _required_ub_bytes(compiled)
+    if ub_bytes > contract.shared_memory_capacity_bytes:
+        raise RuntimeContractError(
+            f"Compiled kernel requires {ub_bytes} unified-buffer bytes; limit is "
+            f"{contract.shared_memory_capacity_bytes}.")
+    _ = compiled.run
+
+
+def _validate_resources(compiled, contract: ResourceContract, grid: Sequence[int] = (1,), *, device_hal=None) -> None:
     from flagmega.runtime.backends.triton.prepared import _normalize_grid
 
     if not contract.uses_gpu_occupancy:
-        metadata = compiled.metadata
-        if getattr(getattr(metadata, "target", None), "backend", None) != "npu":
-            raise RuntimeContractError("An Ascend resource contract requires an NPU kernel.")
-        if hasattr(metadata, "tle_flags_launch_contract"):
-            raise RuntimeContractError("Ascend runtime does not support GPU tle_flags_launch_contract metadata.")
-        if contract.requires_grid_wide_sync or getattr(metadata, "launch_cooperative_grid", False):
-            raise RuntimeContractError("Ascend runtime does not support the GPU grid-wide barrier ABI.")
-        # Ascend's metadata.shared is launcher metadata, and its SIMD/Cube
-        # launch ABI does not report GPU warp, register, or spill usage.
-        ub_bytes = _required_ub_bytes(compiled)
-        if ub_bytes > contract.shared_memory_capacity_bytes:
-            raise RuntimeContractError(
-                f"Compiled kernel requires {ub_bytes} unified-buffer bytes; limit is "
-                f"{contract.shared_memory_capacity_bytes}.")
-        _ = compiled.run
+        _validate_non_gpu_resources(compiled, contract, device_hal)
         return
     # Shared usage is available before driver loading. A failed load may cache
     # an error launcher without initializing the driver register counters.

@@ -88,6 +88,7 @@ class _PipelineSourceBuilder(
         self.handoffs: list[dict[str, object]] = []
         self.in_loop = False
         self.loop_variable = None
+        self.active_loop_vars: dict[str, str] = {}
         self.loop_trips = 0
         # True when this function itself receives a bank row index to forward.
         self.row_index_formal = False

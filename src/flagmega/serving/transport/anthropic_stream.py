@@ -120,7 +120,7 @@ class _AnthropicStreamWriter:
                 "index": self._block_index,
                 "delta": {
                     "type": "input_json_delta",
-                    "partial_json": json.dumps(call.arguments, ensure_ascii=False),
+                    "partial_json": json.dumps(call.arguments, ensure_ascii=False, allow_nan=False),
                 },
             })
             self._handler._write_sse_event("content_block_stop", {

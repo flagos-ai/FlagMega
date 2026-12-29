@@ -159,11 +159,19 @@ class PipelineControlFlow:
         # in the body function's ExecutionFunction. Visit that body so
         # the generated loop actually executes one iteration's work.
         from ..loop_carry import loop_copy
-        buffers = self.bindings[context.function_name]['call_abi'].get('loop_buffers', {})
-        def copies(source_field, result_field, statement=statement, buffers=buffers):
+        from ..loop_iv import loop_variable_identifier
+        caller_binding = self.bindings[context.function_name]
+        buffers = caller_binding['call_abi'].get('loop_buffers', {})
+        def copies(source_field, result_field, statement=statement, buffers=buffers, caller_binding=caller_binding):
             events = []
             for carry in statement.carry_bindings:
-                event = loop_copy(buffers[getattr(carry,source_field)], buffers[getattr(carry,result_field)])
+                event = loop_copy(
+                    buffers[getattr(carry,source_field)],
+                    buffers[getattr(carry,result_field)],
+                    module=self.module,
+                    caller_binding=caller_binding,
+                    active_loop_vars=self.active_loop_vars,
+                )
                 for key in ('source','source_offset','result','result_offset','active','writer_active','value'):
                     if isinstance(event.get(key),str):
                         event[key] = _substitute(event[key], context.actual_by_formal)
@@ -173,11 +181,14 @@ class PipelineControlFlow:
                          'axis_group_axes':(), 'loop_carry':True}
         carry_prologue = [*copies('initial','current'), carry_barrier] if statement.carry_bindings else []
         nested: list[dict[str, object]] = []
+        loop_local = loop_variable_identifier(statement.loop_var.name)
         outer_in_loop = self.in_loop
         outer_loop_variable = self.loop_variable
+        outer_active_loop_vars = self.active_loop_vars
         outer_loop_trips = self.loop_trips
         self.in_loop = True
-        self.loop_variable = statement.loop_var.name
+        self.loop_variable = loop_local
+        self.active_loop_vars = {**outer_active_loop_vars, statement.loop_var.name: loop_local}
         self.loop_trips = _trip_count(
             _static_bound(statement.domain.start),
             _static_bound(statement.domain.stop),
@@ -205,16 +216,17 @@ class PipelineControlFlow:
                 region_body, role, context,
                 (*region_path, statement.loop_var.name), nested,
             )
+            if statement.carry_bindings:
+                nested.append(carry_barrier)
+                nested.extend(copies('yielded','staging'))
+                nested.append(carry_barrier)
+                nested.extend(copies('staging','current'))
+                nested.append(carry_barrier)
         finally:
             self.in_loop = outer_in_loop
             self.loop_variable = outer_loop_variable
+            self.active_loop_vars = outer_active_loop_vars
             self.loop_trips = outer_loop_trips
-        if statement.carry_bindings:
-            nested.append(carry_barrier)
-            nested.extend(copies('yielded','staging'))
-            nested.append(carry_barrier)
-            nested.extend(copies('staging','current'))
-            nested.append(carry_barrier)
         # A trip-scoped stream closes once after the final trip, and
         # `tle.pipe.drain` requires that close to precede it in the
         # same async task, so the matching drain moves out with it.
@@ -242,7 +254,8 @@ class PipelineControlFlow:
 
         output.append({
             "kind": "loop",
-            "loop_var": statement.loop_var.name,
+            "call": f"{context.function_name}.{statement.loop_var.name}",
+            "loop_var": loop_local,
             # The manifest is JSON, so publish plain bounds rather
             # than DimConst objects.
             "start": _static_bound(statement.domain.start),

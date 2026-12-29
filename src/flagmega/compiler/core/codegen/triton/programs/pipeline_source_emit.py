@@ -126,7 +126,14 @@ def build_pipeline_source_schedule(
         )
         builder.in_loop = bool(in_loop)
         builder.incoming_readiness = incoming_readiness
-        builder.loop_variable = _induction_formal(module, name) if in_loop else None
+        formal = _induction_formal(module, name) if in_loop else None
+        if formal is not None:
+            formal = next(
+                (str(item["runtime_argument"]) for item in bindings[name].get("values", ())
+                 if item.get("role") == "parameter" and item.get("value") == formal and item.get("runtime_argument")),
+                formal,
+            )
+        builder.loop_variable = formal
         builder.host_scope = name in host_functions
         schedule = builder.build(body, context)
         native_schedules = {}
@@ -152,6 +159,8 @@ def build_pipeline_source_schedule(
             "logical_signature_arguments": list(signature),
             "typed_signature_arguments": list(source_signature),
             "function_pool_abi": pool_abi,
+            **({"source_root_views": bindings[name]["source_root_views"]}
+               if bindings[name].get("source_root_views") else {}),
             "host_tensor_descriptor_specs": builder.descriptor_specs,
             "schedule": schedule,
             **({'host_control_scope': True, 'native_program_schedules': native_schedules}

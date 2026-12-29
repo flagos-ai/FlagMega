@@ -174,6 +174,10 @@ def _annotate_wrappers(source_schedule, wrappers, encoded_calls):
                 call["trip_scoped_dynamic"] = True
 
 
+def _source_binding_signature(binding):
+    return tuple(str(value) for value in binding.get("source_signature", binding["signature"]))
+
+
 def _project_entry_schedule(
     services,
     module,
@@ -187,11 +191,13 @@ def _project_entry_schedule(
     architecture,
     mesh,
 ):
-    if runtime_dimension_arguments(bindings[module.entry]):
-        bindings = {
-            name: {**binding, "signature": [*binding["signature"], *runtime_dimension_arguments(binding).values()]}
-            for name, binding in bindings.items()
+    bindings = {
+        name: {
+            **binding,
+            "signature": [*_source_binding_signature(binding), *runtime_dimension_arguments(binding).values()],
         }
+        for name, binding in bindings.items()
+    }
     root_signature = bindings[module.entry]["signature"]
     root_actuals = {str(name): str(name) for name in root_signature}
     root_storage = {str(name): (str(name), 0) for name in root_signature}
@@ -315,12 +321,44 @@ def _thread_device_context(bindings, encoded_calls, needs_device_dptr):
                 call["signature"] = ", ".join(call["arguments"])
 
 
-def _project_kernel_calls(module, abi, services, bindings, function_names, platform, readonly_layout_policy):
+def _with_implementation_parameter_defaults(kernel_calls, defaults_by_implementation):
+    """Fill parameters absent from an older checkpoint before call encoding."""
+    if not defaults_by_implementation:
+        return kernel_calls
+    result = []
+    for call in kernel_calls:
+        defaults = defaults_by_implementation.get(call.get("implementation"))
+        if not defaults:
+            result.append(call)
+            continue
+        result.append({
+            **call,
+            "parameters": {**defaults, **call.get("parameters", {})},
+        })
+    return tuple(result)
+
+
+def _project_kernel_calls(
+    module,
+    abi,
+    services,
+    bindings,
+    function_names,
+    platform,
+    readonly_layout_policy,
+    implementation_parameter_defaults=None,
+):
     owned_origins = abi["owned_pool_origins"]
     prepare_kernel_calls = services.prepare_kernel_calls
+    kernel_calls = {
+        name: _with_implementation_parameter_defaults(
+            bindings[name]["call_abi"]["kernel_calls"], implementation_parameter_defaults
+        )
+        for name in function_names
+    }
     encoded_calls = {
         name: prepare_kernel_calls(
-            bindings[name]["call_abi"]["kernel_calls"],
+            kernel_calls[name],
             function_name=name,
             owned_pool_origins=owned_origins.get(name),
             platform=platform,
@@ -335,7 +373,7 @@ def _project_kernel_calls(module, abi, services, bindings, function_names, platf
         )
         encoded_calls = {
             name: prepare_kernel_calls(
-                bindings[name]["call_abi"]["kernel_calls"],
+                kernel_calls[name],
                 function_name=name,
                 readonly_device_views=nvidia_readonly_plan.views,
                 platform=platform,

@@ -38,7 +38,7 @@ def test_hardware_spec(path):
     assert model.peak_tflops_for("unknown") == 0
     assert all(model.supports(feature) for feature in model.features)
     assert not model.supports("unknown")
-    if model.vendor != "enflame":
+    if model.vendor not in {"enflame", "listenai"}:
         assert model.hbm_bandwidth_gbps > 0
     assert model == load_hardware_model(model.target_name)
     assert model == load_hardware_model(path.relative_to(_SPEC_ROOT).with_suffix("").as_posix())
@@ -46,7 +46,7 @@ def test_hardware_spec(path):
 
 def test_all_targets_expose_hardware_and_plugin_contract():
     models = {load_hardware_model(path).target_name for path in _SPEC_FILES}
-    assert len(models) == len(_SPEC_FILES) == 15
+    assert len(models) == len(_SPEC_FILES) == 16
     assert models == set(target_names())
     for name in models:
         plugin = get_target(name)

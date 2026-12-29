@@ -15,6 +15,7 @@ from flagmega.runtime.hal.enflame.hal import EnflameDeviceHal
 from flagmega.runtime.hal.hexagon.hal import HexagonDeviceHal
 from flagmega.runtime.hal.host import BaseHostHal, HostHal, LinuxHostHal, current_host_hal
 from flagmega.runtime.hal.iluvatar.hal import IluvatarDeviceHal
+from flagmega.runtime.hal.listenai.hal import ListenAIDeviceHal
 from flagmega.runtime.hal.nvidia.hal import NvidiaDeviceHal
 from flagmega.runtime.hal.spacemit.hal import SpacemitDeviceHal
 
@@ -22,7 +23,8 @@ from flagmega.runtime.hal.spacemit.hal import SpacemitDeviceHal
 def builtin_device_hals() -> tuple[DeviceHal, ...]:
     return (
         NvidiaDeviceHal(), AmdDeviceHal(), AscendDeviceHal(),
-        IluvatarDeviceHal(), CpuDeviceHal(), SpacemitDeviceHal(), EnflameDeviceHal(), HexagonDeviceHal(),
+        IluvatarDeviceHal(), ListenAIDeviceHal(), CpuDeviceHal(),
+        SpacemitDeviceHal(), EnflameDeviceHal(), HexagonDeviceHal(),
     )
 
 

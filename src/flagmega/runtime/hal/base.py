@@ -42,6 +42,9 @@ class DeviceHal(Protocol):
     supports_async_offload: bool
     supports_split_serve_vmm: bool
     prefers_stable_token_buffers: bool
+    # Element dtypes a backend can expose as derived source roots, mapped to
+    # their byte width. Empty means the backend derives no source roots.
+    source_root_dtypes: Mapping[str, int]
 
     def supports_target(self, target: str) -> bool: ...
     def supports_vmm(self, device_index: int = 0) -> bool: ...
@@ -62,13 +65,7 @@ class DeviceHal(Protocol):
     def is_capturing(self, torch: Any, device: Any) -> bool: ...
     def event_clock_source(self, device_name: str) -> str: ...
     def event_clock_resolution_ns(
-        self,
-        namespace: Any,
-        device: Any,
-        device_name: str,
-        *,
-        record: Any,
-        elapsed_ns: Any,
+        self, namespace: Any, device: Any, device_name: str, *, record: Any, elapsed_ns: Any,
     ) -> int: ...
     def diagnostic_resource_target_spec(self, target: str) -> DiagnosticTargetSpec | None: ...
     def memcpy_h2d_async(self, dst_device_ptr: int, src_host_ptr: int, nbytes: int, stream: Any) -> None: ...
@@ -83,9 +80,7 @@ class DeviceHal(Protocol):
     def query_device_properties(self, device: Any, target: str) -> DeviceProperties: ...
     def validate_device(self, torch: Any, device: Any, target: str) -> None: ...
     def runtime_device(self, torch: Any, device: Any, target: str) -> Any: ...
-    def map_readonly_file(
-        self, torch: Any, path: Any, *, offset: int, nbytes: int, device: Any,
-    ) -> Any | None: ...
+    def map_readonly_file(self, torch: Any, path: Any, *, offset: int, nbytes: int, device: Any) -> Any | None: ...
     def create_cpp_launcher(self, runtime: Any) -> Any | None: ...
     def validate_artifact_storage(self, manifest: Mapping[str, object], target: str) -> None: ...
     def validate_execution_contract(self, codegen: Mapping[str, object]) -> None: ...
@@ -93,15 +88,9 @@ class DeviceHal(Protocol):
     def supports_direct_binary_param_types(self, params: Sequence[tuple[int, str]]) -> bool: ...
     def direct_binary_integer_fits(self, ty: str, value: object) -> bool: ...
     def load_direct_binary_kernel(
-        self,
-        *,
-        binary_bytes: bytes,
-        binary_sha256: str,
-        metadata: Mapping[str, Any],
-        params: Sequence[tuple[int, str]],
-        pointer_alignments: Mapping[int, int],
-        device_index: int,
-        driver: Any = None,
+        self, *, binary_bytes: bytes, binary_sha256: str, metadata: Mapping[str, Any],
+        params: Sequence[tuple[int, str]], pointer_alignments: Mapping[int, int],
+        device_index: int, driver: Any = None,
     ) -> Any | None: ...
     def encode_tensor_map_descriptor(
         self, *, base_ptr: int, swizzle: int, item_size: int, host_dtype: int,
@@ -127,6 +116,9 @@ class DeviceHal(Protocol):
     def triton_program_options(self, module: Any, target: str, device: Any, spec: Mapping, grid: tuple,
                                contract: ResourceContract, context: Any) -> tuple[ResourceContract, dict]: ...
     def verify_triton_program_resources(self, spec: Mapping, instance: Any, context: Any) -> None: ...
+    def materialize_source_roots(
+        self, torch: Any, pool_values: Mapping[str, object], views: Any,
+    ) -> tuple[object, ...]: ...
     def compilation_knobs(self, target: str) -> Any: ...
     def verify_joint_dag_device(self, device: Any, target: str) -> DeviceProperties: ...
     def configure_joint_shared_carveout(
@@ -146,6 +138,10 @@ class BaseDeviceHal:
     supports_async_offload = False
     supports_split_serve_vmm = False
     prefers_stable_token_buffers = False
+    source_root_dtypes: Mapping[str, int] = {}
+
+    def source_root_dtype_itemsize(self, dtype: str) -> int | None:
+        return self.source_root_dtypes.get(dtype)
 
     def supports_target(self, target: str) -> bool:
         return target in self.shared_memory_limits
@@ -302,6 +298,11 @@ class BaseDeviceHal:
 
     def verify_triton_program_resources(self, spec, instance, context):
         pass
+
+    def materialize_source_roots(self, torch, pool_values, views):
+        raise RuntimeContractError(
+            f"Target platform {self.platform or 'unknown'} does not support source pointer roots."
+        )
 
     @contextmanager
     def compilation_knobs(self, target: str) -> Iterator[None]:

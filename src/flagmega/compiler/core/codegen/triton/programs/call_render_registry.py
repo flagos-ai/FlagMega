@@ -92,8 +92,29 @@ def prepare_kernel_calls(
         _bind_explicit_task_recipe(call, raw)
         call["participation_active"] = _exclusive_participation_active(raw)
         _bind_rendered_operands(call, raw, family)
+        _bind_typed_source_roots(call, encoder_raw)
         calls.append(call)
     return calls
+
+
+def _bind_typed_source_roots(call, encoder_raw) -> None:
+    typed_roots: list[str] = []
+    typed_pool_arguments: set[str] = set()
+    for group in ("inputs", "outputs", "workspaces"):
+        for formal in encoder_raw.get(group, ()):
+            for binding in formal.get("buffers", ()):
+                abi = binding.get("abi", {})
+                root = abi.get("source_root_argument")
+                if isinstance(root, str) and root not in typed_roots:
+                    typed_roots.append(root)
+                if isinstance(root, str) and abi.get("pooled") is True:
+                    typed_pool_arguments.add(str(binding.get("runtime_argument", "")))
+    if typed_roots:
+        call["arguments"] = [
+            *(argument for argument in call["arguments"] if argument not in typed_pool_arguments),
+            *(root for root in typed_roots if root not in call["arguments"]),
+        ]
+        call["signature"] = ", ".join(call["arguments"])
 
 
 __all__ = [

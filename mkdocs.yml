@@ -66,6 +66,8 @@ nav:
       - vendors/index.md
       - Live target and extension matrix: vendors/matrix.md
       - Live schedules & decision trees: vendors/schedules/index.md
+      - ListenAI Nebula: vendors/listenai.md
+      - ListenAI typed source roots: vendors/listenai-typed-pool-design.md
   - Architecture & Atlas:
       - design/index.md
       - Reviewing changes: guides/reviewing-changes.md
@@ -131,6 +133,8 @@ nav:
               - 开发者 Skill (flagmega opt): agents/skill.zh-CN.md
       - 硬件后端接入:
           - 厂商接入指南: vendors/index.zh-CN.md
+          - ListenAI Nebula: vendors/listenai.zh-CN.md
+          - ListenAI 类型化源指针根: vendors/listenai-typed-pool-design.zh-CN.md
       - 架构设计:
           - 设计评审总览: design/index.zh-CN.md
           - 变更评审指南: guides/reviewing-changes.zh-CN.md
