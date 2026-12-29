@@ -19,6 +19,14 @@ from flagmega.ir.fusion.projection_logits_argmax import ProjectionLogitsArgmaxMa
 from flagmega.ir.fusion.projection_residual_norm import ProjectionResidualNormMatch
 from flagmega.ir.tir.pipeline.transfer_pipeline_validation import transfer_dtype_mismatch
 
+_TRANSACTIONAL_VERIFY_FAMILIES: dict[str, object] = {}
+
+
+def register_transactional_verify_family(*families: str, modifier=None) -> None:
+    """Declare kernel families that participate in speculative transactional verify."""
+    for family in families:
+        _TRANSACTIONAL_VERIFY_FAMILIES[family] = modifier
+
 
 @dataclass(frozen=True)
 class TritonCandidateProposal:
@@ -83,15 +91,17 @@ class TritonCandidateContext:
         semantic = dict(semantic_parameters or {})
         from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
 
-        if is_transactional_verify(self.module.metadata) and implementation.family in (
-            "gdn_convolution", "gdn_recurrent", "gated_delta_net",
-            "update_paged_attention_kv_cache", "update_paged_attention_kv_cache_pair",
-            "ple_short_conv", "depthwise_state_convolution", "qsa_indexer",
-        ):
-            semantic["transactional_verify"] = True
-            if (implementation.family == "gdn_recurrent"
-                    and self.module.metadata.get("sm120_lazy_gdn_commit") is True):
-                semantic["lazy_gdn_commit"] = True
+        if is_transactional_verify(self.module.metadata):
+            from flagmega.compiler.core.codegen.triton.families.selection import (
+                ensure_triton_candidate_providers_loaded,
+            )
+
+            ensure_triton_candidate_providers_loaded()
+            if implementation.family in _TRANSACTIONAL_VERIFY_FAMILIES:
+                semantic["transactional_verify"] = True
+                modifier = _TRANSACTIONAL_VERIFY_FAMILIES[implementation.family]
+                if modifier is not None:
+                    modifier(semantic, self.module.metadata)
         conflicts = {
             name: (value, semantic[name])
             for name, value in implementation.parameters.items()

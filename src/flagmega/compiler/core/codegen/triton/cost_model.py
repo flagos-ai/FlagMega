@@ -4,6 +4,7 @@
 
 from math import ceil, inf, isfinite, prod, sqrt
 
+from flagmega.compiler.core.codegen.triton.cost_hooks import family_cost_hooks, op_grid_hook
 from flagmega.compiler.core.codegen.triton.families.legacy_cost_estimates import (
     _adjust_family_cycles,
     _estimate_compute_cycles,
@@ -11,7 +12,7 @@ from flagmega.compiler.core.codegen.triton.families.legacy_cost_estimates import
 )
 from flagmega.compiler.core.codegen.triton.families.legacy_workload import CostContext as CostContext
 from flagmega.compiler.core.codegen.triton.families.legacy_workload import Workload as Workload
-from flagmega.compiler.core.codegen.triton.families.legacy_workload import _shape, _workload
+from flagmega.compiler.core.codegen.triton.families.legacy_workload import _workload
 from flagmega.compiler.core.codegen.triton.implementation import implementation_catalog_for
 from flagmega.compiler.core.codegen.triton.scheduler import (
     legacy_fidelity_tier,
@@ -45,12 +46,17 @@ def shared_memory_legal_candidates(target, candidates):
 
 
 def _fidelity_tier(implementation, candidate, candidates):
-    facts = candidate.facts
-    if implementation.family == "routed_bank_down" and implementation.variant.startswith("dp4a_iq4_xs"):
-        facts = {**facts, "activation_requantization": "lossy_q8_1"}
-    rounding = ("iq4_exact_div", "iq4_round_to_even")
-    if not (implementation.family == "routed_bank_down" and implementation.variant.startswith("dp4a_q5_k")):
-        rounding += ("exact_div",)
+    hooks = family_cost_hooks(implementation.family)
+    facts = (
+        hooks.fidelity_facts(implementation=implementation, facts=candidate.facts)
+        if hooks is not None and hooks.fidelity_facts is not None
+        else candidate.facts
+    )
+    rounding = (
+        hooks.fidelity_rounding(implementation=implementation)
+        if hooks is not None and hooks.fidelity_rounding is not None
+        else ("iq4_exact_div", "iq4_round_to_even", "exact_div")
+    )
     return legacy_fidelity_tier(
         candidate.parameters, facts, tuple(other.parameters for other in candidates),
         comparable_fields=("tile_n", "dp4a_tile_n", "dp4a_warps", "compute_num_warps", "pre_load", "weight_cache"),
@@ -59,6 +65,7 @@ def _fidelity_tier(implementation, candidate, candidates):
 
 
 def _grid(context, impl, params, work, topology, geometry):
+    hooks = family_cost_hooks(impl.family)
     mapping = geometry.task_mapping if geometry and geometry.task_mapping else params.get("task_mapping")
     if mapping and "work_size" in mapping:
         recipe = TaskLaunchRecipe.from_data(mapping)
@@ -81,18 +88,19 @@ def _grid(context, impl, params, work, topology, geometry):
                 return 1
             op, attrs = dispatch.semantic_op, dispatch.semantic_attrs
             value = function.parameter_map[dispatch.arguments[0]].type
-        if op == "nn.rms_norm_rope":
-            shape = _shape(value)
-            if len(shape) >= 2:
-                return shape[-2]
+        grid_override = op_grid_hook(op)
+        if grid_override is not None and (custom := grid_override(value=value, attrs=attrs, params=params)) is not None:
+            return custom
         heads = int(attrs.get("num_value_heads", attrs.get("num_heads", 1)))
         if impl.facts.get("packed_head_projection"):
             return heads * (attrs["value_head_dim"] // params["tile_state"][1])
         return heads
     if params.get("inject_ctas"):
         return params["inject_ctas"]
-    if impl.family == "greedy_sample" and params.get("single_owner"):
-        return min(topology.sm_count, ceil(work.width / params["vocab_tile"]))
+    if hooks is not None and hooks.grid is not None:
+        custom_grid = hooks.grid(params=params, work=work, topology=topology)
+        if custom_grid is not None:
+            return custom_grid
     if isinstance(context, CostContext):
         mesh = effective_execution_mesh(context.module, context.node)
         owners = mesh.fixed_size if mesh is not None else None
@@ -185,18 +193,24 @@ def score_implementation(context, implementation, *, candidate=None, geometry=No
     threads = warps * capability.warp_size
     if threads > capability.max_threads_per_block:
         return inf
+    hooks = family_cost_hooks(implementation.family)
     tile = params.get("dp4a_tile_n", params.get("tile_n", 1))
     floor = min(64, 24 + 4 * ceil(tile / warps) + 8 * pipelined) if dp4a else 32
     if params.get("q6_k_dp4a"):
         floor = 64 if q6_prepared and warps <= 2 else 48
-    if implementation.family == "routed_bank_gate_up" and params.get("v4"):
-        floor = 40
-    if implementation.family == "routed_bank_down" and implementation.variant == "simt_iq4_xs_v4":
-        floor = 48
+    if hooks is not None and hooks.register_floor is not None:
+        custom_floor = hooks.register_floor(implementation=implementation, params=params)
+        if custom_floor is not None:
+            floor = custom_floor
+    custom_regs = (
+        hooks.default_registers(facts=facts, implementation=implementation)
+        if hooks is not None and hooks.default_registers is not None
+        else None
+    )
     registers = ((geometry.maxnreg if geometry is not None else None)
                  or facts.get("default_maxnreg") or params.get("maxnreg")
-                 or (48 if dp4a else 160 if facts.get("phased_whole_head")
-                     and implementation.family == "gdn_recurrent" else 96 if facts.get("whole_head_cta") else 64))
+                 or (48 if dp4a else custom_regs if custom_regs is not None
+                     else 96 if facts.get("whole_head_cta") else 64))
     spill = 1 + 0.35 * max(0, floor - registers) / 8
     if params.get("pre_load") and dp4a:
         shared += ceil(work.reduction / 32) * 36
@@ -210,8 +224,7 @@ def score_implementation(context, implementation, *, candidate=None, geometry=No
     coverage = min(1, grid * min(warps, 8) / (sm_count * 4))
     occupancy = min(1, sqrt(min(resident * warps, grid * warps / sm_count) / 12))
     active = min(grid, sm_count)
-    if (facts.get("phased_whole_head") and implementation.family == "gdn_recurrent"
-            or implementation.family == "routed_bank_gate_up"):
+    if hooks is not None and hooks.wave_efficiency_boost is not None and hooks.wave_efficiency_boost(facts=facts):
         # These grids are sized near one wave. Credit the additional
         # occupancy headroom without counting unscheduled CTA slots as read
         # or compute work for the first wave.
@@ -275,6 +288,7 @@ def choose_best_implementation(model, family, available, context):
         if impl.family == family and impl.priority > 0
     }
     workload = _workload(context, family)
+    hooks = family_cost_hooks(family)
     scored = []
     preferences = []
     has_prepared_q6 = any(candidate.parameters.get("prequantize_q8_1") for candidate in context.candidates)
@@ -287,7 +301,7 @@ def choose_best_implementation(model, family, available, context):
         cost = score_implementation(context, impl, candidate=candidate, workload=workload)
         declaration = candidate.facts.get("launch_geometry", {})
         if (candidate.parameters.get("dp4a_vector_header") or candidate.facts.get("phased_whole_head")
-                or family == "routed_bank_gate_up") and isinstance(context, CostContext):
+                or (hooks is not None and hooks.search_maxnreg)) and isinstance(context, CostContext):
             options = tuple(
                 score_implementation(context, impl, candidate=candidate, workload=workload,
                                      geometry=LaunchGeometry(maxnreg=cap))
@@ -311,10 +325,13 @@ def choose_best_implementation(model, family, available, context):
                 want_tile = rule.candidate.tile_n if rule is not None else (4 if paired else 8)
                 if candidate.parameters.get("tile_n") == want_tile:
                     cost *= 0.92
-            if family == "gdn_recurrent" and candidate.facts.get("whole_head_cta"):
-                cost *= 0.9 if candidate.facts.get("phased_whole_head") else 1
-            if family == "gdn_recurrent" and impl.variant.startswith("sm120_v4_split"):
-                cost -= _topology(context.target).grid_sync_cycles
+            if hooks is not None and hooks.score_adjust is not None:
+                cost = hooks.score_adjust(
+                    cost=cost,
+                    implementation=impl,
+                    candidate=candidate,
+                    topology=_topology(context.target),
+                )
 
             scored.append((tier, round(cost, 2), rank.get(candidate.id, inf), candidate.id))
             if candidate.id in rank:
@@ -322,25 +339,14 @@ def choose_best_implementation(model, family, available, context):
     if not scored:
         return None
     tier, fastest, _, _ = min(scored)
-    if family in ("staged_routing", "gdn_recurrent") and preferences:
-        native = [
-            entry for entry in preferences
-            if model.implementation(entry[-1]).variant in ("warp", "sm120_v4_split")
-        ]
-        if native:
-            return min(native)[-1]
-    if (family in ("block_fp8", "matmul_glu", "sparse_experts_gate_up", "sparse_experts_down",
-                   "partitioned_sparse_experts_down")
-            and preferences and isinstance(context, CostContext)
-            and (family != "block_fp8" or not context.node.attrs.get("weight_encoding"))):
-        return min(preferences)[-1]
-    # Keep the reviewed cooperative descriptor sequence. Their transport and
-    # producer/consumer overlap are already tuned for the persistent entry.
-    if (family in ("dense_matmul", "dense_matmul_glu", "qkv_parallel_linear")
-            and preferences and isinstance(context, CostContext)
-            and (context.node.op == "math.packed_dense_matmul"
-                 or any(c.parameters.get("packed_layout") for c in context.candidates))):
-        return min(preferences)[-1]
+    if hooks is not None and hooks.prefer_priority_candidate is not None and preferences:
+        preferred = hooks.prefer_priority_candidate(
+            model=model,
+            preferences=preferences,
+            context=context,
+        )
+        if preferred is not None:
+            return preferred
     within_tie = (score for score in scored if score[0] == tier
                   and score[1] <= fastest + abs(fastest) * 0.01)
     return min(within_tie, key=lambda score: (score[2], score[3]))[-1]

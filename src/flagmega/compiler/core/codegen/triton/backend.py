@@ -11,7 +11,6 @@ from flagmega.abi.programs.contracts import PROGRAM_SOURCE_KIND, program_source_
 from flagmega.compiler.core.codegen.artifact_sections import program_source_sections, verify_program_source_sections
 from flagmega.compiler.core.codegen.backend_options import validate_builtin_options
 from flagmega.compiler.core.codegen.package_diagnostics import dump_schedules
-from flagmega.compiler.core.codegen.triton.families.platforms.nvidia.sm120.decode import sm120_selection_policy
 from flagmega.compiler.core.codegen.triton.layout.platforms.nvidia.readonly_layout import validate_layout_section
 from flagmega.compiler.core.codegen.triton.renderer import render_triton_package
 from flagmega.contracts.codegen import ArtifactSectionSpec, CodegenRenderRequest
@@ -130,7 +129,6 @@ def builtin_tir_backend_services(*, cpp_template_available):
     from flagmega.compiler.core.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
         weight_only_gemv_geometry,
     )
-    from flagmega.compiler.core.codegen.triton.families.platforms.spacemit.k3.selection import K3BufferPlanningSelection
     from flagmega.compiler.core.codegen.triton.families.selection.loader import (
         load_target_catalog,
         ordinary_portable_implementation_model,
@@ -152,10 +150,7 @@ def builtin_tir_backend_services(*, cpp_template_available):
         lowering=TritonTirLoweringPolicy,
         microkernel_selection=lambda: TritonMicroKernelSelectionPolicy(default_triton_microkernel_registry()),
         rebind_selection=rebind_selection_policy,
-        selection_policies={
-            "spacemit-k3": K3BufferPlanningSelection,
-            "nvidia-sm120": sm120_selection_policy,
-        },
+        selection_policies={},
         geometry_providers={
             "ascend-inline-f16-projection": ascend_inline_f16_projection_geometry,
             "ascend-split-k-vocab": ascend_split_k_vocab_geometry,

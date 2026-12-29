@@ -41,7 +41,7 @@ _META_PATH_MUTATORS = frozenset({
 
 _TRITON = "compiler/core/codegen/triton"
 _TRITON_FILES = {
-    "__init__.py", "backend.py", "cost_model.py", "implementation.py",
+    "__init__.py", "backend.py", "cost_hooks.py", "cost_model.py", "implementation.py",
     "lowering.py", "module.py.jinja", "portable.toml", "program_emitter.py", "programs.py.jinja",
     "registry.py", "renderer.py", "scheduler.py", "selection.py", "synthesizer.py", "templates.py",
     "tir_package.py",

@@ -140,7 +140,7 @@ def test_op_categorized_directory_taxonomy():
     triton = "compiler/core/codegen/triton"
     dirs = categorized(
         triton,
-        set("""__init__.py backend.py cost_model.py implementation.py lowering.py
+        set("""__init__.py backend.py cost_hooks.py cost_model.py implementation.py lowering.py
         module.py.jinja portable.toml program_emitter.py programs.py.jinja
         registry.py renderer.py scheduler.py selection.py synthesizer.py templates.py tir_package.py""".split()),
         allowed_dirs=set("assets entrypoints families formats kernels layout "

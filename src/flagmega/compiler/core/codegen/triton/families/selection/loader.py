@@ -8,7 +8,6 @@ import os
 from collections.abc import Mapping
 from dataclasses import replace
 from functools import cache
-from itertools import product
 from pathlib import Path
 
 try:
@@ -30,7 +29,47 @@ from flagmega.ir.tir import (
 )
 
 _PORTABLE_TOML = Path(__file__).resolve().parents[2] / "portable.toml"
-PLATFORM_TEMPLATED_FP8_MMA = (("block_fp8", "mma"), ("matmul_glu", "mma"))
+_PLATFORM_TEMPLATED_VARIANTS: set[tuple[str, str]] = set()
+_HOST_DESCRIPTOR_ARGUMENTS: dict[str, tuple[str, ...]] = {}
+_CATALOG_GRID_EXPANDERS: dict[str, object] = {}
+_CATALOG_ADAPTERS: list[object] = []
+
+
+def register_platform_templated_variant(family: str, variant: str) -> None:
+    """Declare a (family, variant) pair that requires a platform-specific Triton template."""
+    _PLATFORM_TEMPLATED_VARIANTS.add((family, variant))
+
+
+def register_host_descriptor_arguments(family: str, arguments: tuple[str, ...]) -> None:
+    """Declare default canonical-global argument names for host tensor descriptors."""
+    existing = _HOST_DESCRIPTOR_ARGUMENTS.get(family)
+    if existing is not None and existing != arguments:
+        raise CodegenError(f"Host descriptor arguments for {family!r} already registered.")
+    _HOST_DESCRIPTOR_ARGUMENTS[family] = arguments
+
+
+def register_catalog_grid_expander(kind: str):
+    """Register a declarative catalog grid expander for ``kind``."""
+    def _decorator(expander):
+        existing = _CATALOG_GRID_EXPANDERS.get(kind)
+        if existing is not None and existing is not expander:
+            raise CodegenError(f"Catalog grid expander {kind!r} already registered.")
+        _CATALOG_GRID_EXPANDERS[kind] = expander
+        return expander
+
+    return _decorator
+
+
+def register_catalog_adapter(adapter) -> None:
+    """Register an op-owned catalog adaptation hook called during target catalog loading."""
+    if adapter not in _CATALOG_ADAPTERS:
+        _CATALOG_ADAPTERS.append(adapter)
+
+
+def _ensure_loader_hooks_loaded() -> None:
+    from flagmega.compiler.ops import ensure_triton_op_codegen_loaded
+
+    ensure_triton_op_codegen_loaded()
 
 
 def _resolve_placeholder(value, env: Mapping[str, object]):
@@ -119,7 +158,8 @@ def _spec_to_implementation(
     if default_backend is not None and "required_codegen_backend" not in facts and not spec.parameters:
         facts["required_codegen_backend"] = default_backend
     if facts.get("host_tensor_descriptor") and params.get("descriptor_kind") != "table":
-        arguments = {"dense_matmul": ("rhs",), "dense_matmul_glu": ("gate_weight", "up_weight")}.get(spec.family)
+        _ensure_loader_hooks_loaded()
+        arguments = _HOST_DESCRIPTOR_ARGUMENTS.get(spec.family)
         if arguments is not None and "canonical_global_arguments" not in facts:
             facts["canonical_global_arguments"] = arguments
     workspaces = align_shared_workspaces(tuple(_build_workspace(w, env) for w in spec.shared_workspaces))
@@ -142,49 +182,12 @@ def _expand_grid(grid: Mapping[str, object], env: Mapping[str, object]) -> tuple
     when = grid.get("when")
     if isinstance(when, Mapping) and not _when_matches(when, env):
         return ()
-    if grid.get("kind") != "split_n_gemv":
-        raise CodegenError(f"Unknown declarative implementation grid kind {grid.get('kind')!r}.")
-    out: list[TritonImplementation] = []
-    for dtype in grid["dtypes"]:
-        for transpose_b in grid["transpose_b_values"]:
-            suffix = "" if dtype == "float32" else f"_{dtype}"
-            if not transpose_b:
-                suffix += "_kn"
-            output_dtype = {"required_output_dtype": dtype} if dtype == "float32" else {}
-            contract = {
-                "supports_local_row_loop": True,
-                "input_kind": "logical",
-                "epilogue": "none",
-                "vectorization_kind": "scalar",
-                "distribution_kind": "canonical",
-                "required_input_dtype": dtype,
-                **output_dtype,
-                "transpose_b": bool(transpose_b),
-                "supports_task_launch_recipe": True,
-                "requires_dynamic_mesh": True,
-            }
-            for tile_n, block_k, warps, evict in product(
-                grid["tiles"], grid["block_ks"], grid["warps"], grid["evicts"],
-            ):
-                ev_suffix = "_ev" if evict else ""
-                impl_id = f"tir.dense_matmul.split_n_gemv{suffix}_tn{tile_n}_bk{block_k}_w{warps}{ev_suffix}"
-                out.append(
-                    TritonImplementation(
-                        impl_id,
-                        "dense_matmul",
-                        "split_n_gemv",
-                        {
-                            "tile_n": tile_n,
-                            "block_k": block_k,
-                            "compute_num_warps": warps,
-                            **({"exact_num_warps": warps} if warps < 4 else {}),
-                            **({"eviction_policy": "evict_first"} if evict else {}),
-                        },
-                        {**contract, "requires_full_reduction_tiles": True} if block_k > 512 else contract,
-                        facts={"portable_triton": True, "required_codegen_backend": "triton"},
-                    )
-                )
-    return tuple(out)
+    _ensure_loader_hooks_loaded()
+    kind = grid.get("kind")
+    expander = _CATALOG_GRID_EXPANDERS.get(str(kind))
+    if expander is None:
+        raise CodegenError(f"Unknown declarative implementation grid kind {kind!r}.")
+    return tuple(expander(grid, env))
 
 
 _CATALOG_LIST_KEYS = (
@@ -275,8 +278,9 @@ def _apply_overrides(impl: TritonImplementation, cfg: CatalogConfig, env: Mappin
         impl = replace(impl, contract={**impl.contract, **cfg.override_contract[impl.id]})
     if impl.id in cfg.override_parameters:
         impl = replace(impl, parameters={**impl.parameters, **cfg.override_parameters[impl.id]})
-    if cfg.bounded_accurate_trig and env.get("hopper_decode", True) and impl.family == "rotary_embedding":
-        impl = replace(impl, parameters={**impl.parameters, "bounded_accurate_trig": True})
+    _ensure_loader_hooks_loaded()
+    for adapter in _CATALOG_ADAPTERS:
+        impl = adapter(impl, cfg, env)
     return impl
 
 
@@ -404,13 +408,6 @@ def _build_target_catalog(
         if _when_matches(spec.when, env)
     ]
     grid_impls = [impl for grid in cfg.grids for impl in _expand_grid(grid, env)]
-    if env.get("enable_qkv_pipeline"):
-        extra_impls = [
-            replace(impl, priority=500)
-            if impl.id == "tir.qkv_parallel_linear.packed_gemv_async_smem_pipeline" else impl
-            for impl in extra_impls
-        ]
-
     triton_registry = None
     if cfg.filter_by_triton_template:
         from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
@@ -445,15 +442,16 @@ def _build_target_catalog(
 def without_untemplated_fp8_mma(
     model: TritonImplementationModel, platform: str, architecture: str, registry=None,
 ) -> TritonImplementationModel:
-    """Drop FP8 MMA variants with no Triton template on this platform."""
+    """Drop platform-templated MMA variants with no Triton template on this platform."""
     from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec
 
+    _ensure_loader_hooks_loaded()
     if registry is None:
         from flagmega.compiler.core.codegen.triton import tir_package
         registry = tir_package.TritonTemplateRegistry()
     dropped = set()
     for implementation in model.implementations:
-        if (implementation.family, implementation.variant) not in PLATFORM_TEMPLATED_FP8_MMA:
+        if (implementation.family, implementation.variant) not in _PLATFORM_TEMPLATED_VARIANTS:
             continue
         try:
             registry.resolve(KernelTemplateSpec(implementation.family, implementation.variant, platform, architecture))
@@ -468,9 +466,12 @@ def without_untemplated_fp8_mma(
 
 
 __all__ = [
-    "PLATFORM_TEMPLATED_FP8_MMA",
     "load_target_catalog",
     "ordinary_portable_implementation_model",
     "portable_triton_implementation_model",
+    "register_catalog_adapter",
+    "register_catalog_grid_expander",
+    "register_host_descriptor_arguments",
+    "register_platform_templated_variant",
     "without_untemplated_fp8_mma",
 ]

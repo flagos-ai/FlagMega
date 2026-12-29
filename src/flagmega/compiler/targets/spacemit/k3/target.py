@@ -6,7 +6,7 @@ from flagmega.compiler.core.passes.vectorize.packing import FttPackingPolicy
 from flagmega.compiler.core.targets.base import register_builtin_target
 from flagmega.compiler.core.targets.plugin import ConfiguredTarget
 from flagmega.compiler.targets.spacemit.k3.machine import SpacemitK3Machine
-from flagmega.contracts.tir_backend import default_tir_backend
+from flagmega.compiler.targets.spacemit.k3.selection import K3BufferPlanningSelection
 from flagmega.errors import CodegenError
 
 
@@ -36,7 +36,7 @@ class SpacemitK3Target(ConfiguredTarget):
                 vector_bytes=active_options.packing_vector_bytes, k_pack=active_options.packing_k_pack,
             ),
             triton_implementation_model=triton_implementation_model,
-            tir_selection_policy=default_tir_backend().selection_policy(self.name),
+            tir_selection_policy=K3BufferPlanningSelection(),
         )
 
     def implementation_catalog(self, backend_name=None):

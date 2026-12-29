@@ -140,10 +140,7 @@ class NvidiaSm120Target(ConfiguredTarget):
         has_gqa = "nn.gqa_decode_attn" in profile.ops
         selection = None
         if ordinary or has_gqa:
-            selection = default_tir_backend().selection_policy(
-                "nvidia-sm120",
-                machine.annotate_workspaces, ordinary=ordinary, has_gqa=has_gqa,
-            )
+            selection = default_tir_backend().selection(machine.annotate_workspaces)
         return ordinary, selection
 
     def prepare_pre_vectorize(self, module):
