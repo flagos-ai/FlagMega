@@ -48,6 +48,6 @@ def test_every_feature_row_links_to_design_doc_anchor():
                 in_sec = False
             elif in_sec and line.startswith("| ") and not line.startswith(("| Feature |", "| --- |")):
                 rows.append(line)
-        assert len(rows) == 46, f"{doc.name}: expected 46 feature rows, found {len(rows)}"
+        assert len(rows) == 45, f"{doc.name}: expected 45 feature rows, found {len(rows)}"
         unlinked = [row[:80] for row in rows if not row_link_re.match(row)]
         assert unlinked == [], f"{doc.name}: feature rows missing design doc anchor links: {unlinked}"

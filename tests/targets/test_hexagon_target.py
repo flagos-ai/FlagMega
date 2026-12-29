@@ -51,7 +51,7 @@ def test_query_target_exposes_hexagon(capability):
     assert info["native_assets"]
 
 
-def test_minimal_hexagon_compile_defaults_to_cpp_and_verifies_execution_plan(tmp_path):
+def test_minimal_hexagon_compile_defaults_to_cpp_and_verifies_execution_plan(tmp_path, monkeypatch):
     builder = ir.IRBuilder(dialect="high_level", stage="imported")
     vec = ir.tensor_type("float32", (1, 32))
     x = builder.var("x", vec, id="x")
@@ -74,18 +74,25 @@ def test_minimal_hexagon_compile_defaults_to_cpp_and_verifies_execution_plan(tmp
     ]) == 0
     assert cli_main(["artifact", "verify", str(artifact), "--json"]) == 0
 
-    # Source-only executable C++ artifact records & verifies hexagon_execution_plan.
+    # Executable C++ artifact always builds its library ahead of time and verifies hexagon_execution_plan.
     from flagmega.artifacts import load_artifact, write_artifact
     from flagmega.compiler import Compiler
+    from flagmega.compiler.core.codegen.cpp import package as cpp_package
     from flagmega.errors import ArtifactError
 
+    def _fake_build(_source, output, **_kwargs):
+        output.write_bytes(b"\x7fELFstub-hexagon-so")
+        return output
+
+    monkeypatch.setattr(cpp_package, "build_cpp_package", _fake_build)
     compiled = Compiler(CompileOptions(target="hexagon-v81")).compile(ir.load_module(imported)).module
     exec_art = tmp_path / "exec_artifact"
     write_artifact(
         compiled, exec_art, target="hexagon-v81", emit_executable=True,
-        codegen_backend="cpp", cpp_build_library=False,
+        codegen_backend="cpp",
     )
     manifest, _ = load_artifact(exec_art, backend=host.codegen_backends.get("cpp"))
+    assert manifest["codegen"]["library"] == "libflagmega_generated.so"
     plan = manifest["codegen"]["hexagon_execution_plan"]
     assert plan["schema"] == "hexagon-execution-plan/v1"
     assert not plan["launch_flags"]

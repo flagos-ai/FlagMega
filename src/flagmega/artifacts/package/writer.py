@@ -84,7 +84,6 @@ def write_artifact(
     backend_options: Mapping[str, object] | None = None,
     cpp_max_registers: int | None = None,
     cpp_operator_profile: str | None = None,
-    cpp_build_library: bool = True,
     triton_trace=None,
     readonly_layout_policy=None,
     dumper: Any = None,
@@ -96,8 +95,6 @@ def write_artifact(
     expert_bank_pins: Mapping[str, object] | None = None,
 ) -> Path:
     """Write an artifact, optionally requiring payload clones to share extents."""
-    if not cpp_build_library and (codegen_backend != "cpp" or not emit_executable):
-        raise ArtifactError("cpp_build_library=False requires an executable C++ artifact.")
     if type(require_reflink) is not bool:
         raise TypeError("require_reflink must be a bool")
     backend = _registered_codegen_backend(codegen_backend, backend)
@@ -106,7 +103,6 @@ def write_artifact(
         key: value for key, value in (
             ("cpp_max_registers", cpp_max_registers),
             ("cpp_operator_profile", cpp_operator_profile),
-            ("cpp_build_library", None if cpp_build_library else False),
             ("triton_trace", triton_trace),
             ("readonly_layout_policy", readonly_layout_policy),
         ) if value is not None
