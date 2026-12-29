@@ -103,7 +103,9 @@ def _incoming_completion(events):
 def _entry_item_id(event, function):
     # Match the structured identity used by describe_function_schedule.
     # A loop is one indivisible region; its body is never unrolled for cuts.
-    return f"{function}.{event['loop_var']}" if event["kind"] == "loop" else str(event["call"])
+    if event["kind"] == "loop":
+        return str(event["call"]) if "call" in event else f"{function}.{event['loop_var']}"
+    return str(event["call"])
 
 
 def _amd_native_gemv_geometry(encoding, rows, width, amd_tile):

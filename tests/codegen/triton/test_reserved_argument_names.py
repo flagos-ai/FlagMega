@@ -617,3 +617,425 @@ def test_paged_attention_mesh_identifies_the_workspace_pool_by_storage_not_by_sp
 @pytest.mark.gpu
 def test_a_renamed_workspace_pool_runs_and_matches_the_evaluator(tmp_path, renamed_pools):
     test_a_workspace_pool_beside_arguments_spelled_like_it_runs_and_matches_the_evaluator(tmp_path)
+
+
+def _loop_with_colliding_argument(
+    capture_name="loop_iv", *, formal_iv="iv", loop_name="loop", stop=3, step=1,
+):
+    """A ``control.for`` named ``loop`` whose caller passes a tensor parameter named ``loop_iv``."""
+    from flagmega.ir.ops.core import construction_scope
+
+    builder = fm.IRBuilder(dialect="high_level", stage="imported")
+    tensor = fm.tensor_type("float32", (4,))
+    index_type = fm.tensor_type("int64", ())
+    iv = builder.var(formal_iv, index_type, id=formal_iv)
+    carried = builder.var("carried", tensor, id="carried")
+    capture = builder.var("capture", tensor, id="capture")
+    with construction_scope(builder):
+        next_value = fm.F.math.add(carried, capture, name="body_add")
+    region = builder.region("body", (iv, carried, capture), (next_value,), iter_count=1)
+    value = builder.var("value", tensor, id="value")
+    captured = builder.var(capture_name, tensor, id=capture_name)
+    with construction_scope(builder):
+        lower = fm.F.builtin.scalar_const(index_type, 0, name="lower")
+        upper = fm.F.builtin.scalar_const(index_type, stop, name="upper")
+        stride = fm.F.builtin.scalar_const(index_type, step, name="stride")
+        result = fm.F.control.for_loop(
+            lower, upper, stride, value, body=region, captures=(captured,), name=loop_name,
+        )
+        output = fm.F.tensors.get_item(result, 0, name="output")
+    builder.function("main", (value, captured), (output,))
+    return builder.build(entry="main")
+
+
+def _two_loops_sharing_one_region():
+    """Two ``control.for`` nodes sharing one body ``Region`` (tests call-site-specific IV binding)."""
+    from flagmega.ir.ops.core import construction_scope
+
+    builder = fm.IRBuilder(dialect="high_level", stage="imported")
+    tensor = fm.tensor_type("float32", (4,))
+    index_type = fm.tensor_type("int64", ())
+    iv = builder.var("iv", index_type, id="iv")
+    carried = builder.var("carried", tensor, id="carried")
+    capture = builder.var("capture", tensor, id="capture")
+    with construction_scope(builder):
+        next_value = fm.F.math.add(carried, capture, name="body_add")
+    region = builder.region("body", (iv, carried, capture), (next_value,), iter_count=1)
+    value = builder.var("value", tensor, id="value")
+    captured = builder.var("loop_iv", tensor, id="loop_iv")
+    with construction_scope(builder):
+        lower = fm.F.builtin.scalar_const(index_type, 0, name="lower")
+        upper = fm.F.builtin.scalar_const(index_type, 2, name="upper")
+        stride = fm.F.builtin.scalar_const(index_type, 1, name="stride")
+        first = fm.F.control.for_loop(
+            lower, upper, stride, value, body=region, captures=(captured,), name="first_loop",
+        )
+        mid = fm.F.tensors.get_item(first, 0, name="mid")
+        second = fm.F.control.for_loop(
+            lower, upper, stride, mid, body=region, captures=(captured,), name="second_loop",
+        )
+        output = fm.F.tensors.get_item(second, 0, name="output")
+    builder.function("main", (value, captured), (output,))
+    return builder.build(entry="main")
+
+
+def _loop_with_scalar_colliding_argument(capture_name="loop_iv"):
+    """A ``control.for`` named ``loop`` whose caller captures a scalar argument named ``loop_iv``."""
+    from flagmega.ir.ops.core import construction_scope
+
+    builder = fm.IRBuilder(dialect="high_level", stage="imported")
+    tensor = fm.tensor_type("float32", (4,))
+    index_type = fm.tensor_type("int64", ())
+    scalar_f32 = fm.tensor_type("float32", ())
+    iv = builder.var("iv", index_type, id="iv")
+    carried = builder.var("carried", tensor, id="carried")
+    capture = builder.var("capture", scalar_f32, id="capture")
+    with construction_scope(builder):
+        broadcast = fm.F.tensors.broadcast_to(capture, shape=(4,), name="broadcast")
+        next_value = fm.F.math.add(carried, broadcast, name="body_add")
+    region = builder.region("body", (iv, carried, capture), (next_value,), iter_count=1)
+    value = builder.var("value", tensor, id="value")
+    captured = builder.var(capture_name, scalar_f32, id=capture_name)
+    with construction_scope(builder):
+        lower = fm.F.builtin.scalar_const(index_type, 0, name="lower")
+        upper = fm.F.builtin.scalar_const(index_type, 3, name="upper")
+        stride = fm.F.builtin.scalar_const(index_type, 1, name="stride")
+        result = fm.F.control.for_loop(
+            lower, upper, stride, value, body=region, captures=(captured,), name="loop",
+        )
+        output = fm.F.tensors.get_item(result, 0, name="output")
+    builder.function("main", (value, captured), (output,))
+    return builder.build(entry="main")
+
+
+@pytest.mark.parametrize("target", ["nvidia-sm90", "nvidia-sm120", "amd-gfx1201"])
+def test_triton_loop_induction_local_does_not_shadow_loop_iv_argument(tmp_path, target):
+    import json
+
+    _, path = _artifact(tmp_path, _loop_with_colliding_argument("loop_iv"), target)
+    source = (path / "generated_kernels.py").read_text()
+    assert not _rebound_parameters(source)
+    tree = ast.parse(source)
+    entry = next(
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "flagmega_main"
+    )
+    entry_params = [arg.arg for arg in entry.args.args]
+    assert "loop_iv" in entry_params
+    loops = [node for node in ast.walk(entry) if isinstance(node, ast.For) and isinstance(node.target, ast.Name)]
+    iv_loops = [node for node in loops if node.target.id.endswith("_iv")]
+    assert len(iv_loops) == 1
+    iv_local = iv_loops[0].target.id
+    assert iv_local == "_fm_iv_loop_iv"
+    calls = [
+        node for node in ast.walk(iv_loops[0])
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == "_flagmega_function_body__consumer"
+    ]
+    assert len(calls) == 1
+    call_args = [ast.unparse(arg) for arg in calls[0].args]
+    assert iv_local in call_args[0] and "loop_iv" not in call_args[0].replace(iv_local, "")
+    assert "loop_iv" in call_args[1:]
+
+    # Serialized ABI keeps the stable logical induction-variable identifier.
+    package_abi = json.loads((path / "package_abi.json").read_text())
+    loop_events = [
+        event for event in package_abi["runtime_bindings"]["main"]["call_abi"]["events"]
+        if event["kind"] == "function_call" and event["call"] == "loop"
+    ]
+    assert len(loop_events) == 1
+    iv_edge = next(edge for edge in loop_events[0]["arguments"] if edge["actual_runtime_value_kind"] == "immediate")
+    assert iv_edge["actual_runtime_argument"] == "loop_iv"
+
+
+def test_pre_change_loop_artifact_passes_verifier_and_refresh(tmp_path):
+    """Artifacts emitted before this PR (logical `loop_iv` in ABI and source) remain verifiable."""
+    import hashlib
+    import json
+    import shutil
+
+    from flagmega.abi.package.package_descriptor import describe_execution_package
+    from flagmega.abi.programs.validation import verify_runtime_binding
+    from flagmega.artifacts import refresh_artifact_codegen, verify_artifact
+    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.errors import ArtifactError
+
+    module = _loop_with_colliding_argument("increment")
+    compiled_triton = Compiler(CompileOptions(target="nvidia-sm90")).compile(module).module
+    fresh = write_artifact(compiled_triton, tmp_path / "fresh_triton", target="nvidia-sm90", emit_executable=True)
+    verify_artifact(fresh)
+
+    # Confirm serialized package_abi.json keeps the pre-change logical binding `loop_iv`.
+    abi_text = (fresh / "package_abi.json").read_text()
+    abi_data = json.loads(abi_text)
+    loop_event = next(
+        event for event in abi_data["runtime_bindings"]["main"]["call_abi"]["events"]
+        if event["kind"] == "function_call" and event["call"] == "loop"
+    )
+    iv_edge = next(edge for edge in loop_event["arguments"] if edge["actual_runtime_value_kind"] == "immediate")
+    assert iv_edge["actual_runtime_argument"] == "loop_iv"
+    assert "_fm_iv_" not in abi_text
+
+    # Simulate an exact pre-PR (84cd47fd) artifact whose source and entry_events still use `loop_iv`.
+    legacy = tmp_path / "legacy_triton"
+    shutil.copytree(fresh, legacy)
+    manifest_path = legacy / "artifact.json"
+    manifest = json.loads(manifest_path.read_text())
+    legacy_source = (legacy / "generated_kernels.py").read_text().replace("_fm_iv_loop_iv", "loop_iv")
+    assert "for loop_iv in tl.range(0, 3, 1):" in legacy_source
+    assert "tl.full((), loop_iv, tl.int64)" in legacy_source
+    source_bytes = legacy_source.encode("utf-8")
+    source_sha = hashlib.sha256(source_bytes).hexdigest()
+    manifest["codegen"]["source_sha256"] = source_sha
+    for event in manifest["codegen"].get("entry_events", ()):
+        if event.get("kind") == "loop" and event.get("loop_var") == "_fm_iv_loop_iv":
+            event["loop_var"] = "loop_iv"
+            event.pop("call", None)
+    for record in manifest["codegen"].get("program_sources", ()):
+        record["source_sha256"] = source_sha
+    for section in manifest["sections"]:
+        if section["name"] == "codegen.source" or section["name"].startswith("codegen.program."):
+            (legacy / section["path"]).write_bytes(source_bytes)
+            section["sha256"] = source_sha
+            section["nbytes"] = len(source_bytes)
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+
+    # Upgrade path: pre-change artifact passes verification unchanged and refreshes cleanly.
+    verify_artifact(legacy)
+    refresh_artifact_codegen(legacy)
+    verify_artifact(legacy)
+    refreshed_manifest = json.loads((legacy / "artifact.json").read_text())
+    refreshed_source = (legacy / refreshed_manifest["codegen"]["source"]).read_text()
+    assert "for _fm_iv_loop_iv in tl.range(0, 3, 1):" in refreshed_source
+    assert (legacy / "package_abi.json").read_text() == abi_text
+
+    # Negative check: mutating package_abi.json to `_fm_iv_loop_iv` must fail ABI verification.
+    tampered = tmp_path / "tampered_triton"
+    shutil.copytree(fresh, tampered)
+    tampered_abi = abi_text.replace('"actual_runtime_argument": "loop_iv"', '"actual_runtime_argument": "_fm_iv_loop_iv"')
+    assert tampered_abi != abi_text
+    tampered_bytes = tampered_abi.encode("utf-8")
+    (tampered / "package_abi.json").write_bytes(tampered_bytes)
+    tampered_sha = hashlib.sha256(tampered_bytes).hexdigest()
+    tampered_manifest = json.loads((tampered / "artifact.json").read_text())
+    for section in tampered_manifest["sections"]:
+        if section["name"] == "abi.package":
+            section["sha256"] = tampered_sha
+            section["nbytes"] = len(tampered_bytes)
+    (tampered / "artifact.json").write_text(json.dumps(tampered_manifest, indent=2) + "\n")
+    with pytest.raises(ArtifactError, match="Execution package ABI differs from the artifact IR launch contract"):
+        verify_artifact(tampered)
+
+    # C++ package ABI also preserves logical `loop_iv` while rendered C++ source uses `_fm_iv_loop_iv`.
+    compiled_cpp = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(module).module
+    cpp_abi = describe_execution_package(compiled_cpp, pool_function_arguments=False).to_data()
+    cpp_loop_event = next(
+        event for event in cpp_abi["runtime_bindings"]["main"]["call_abi"]["events"]
+        if event["kind"] == "function_call" and event["call"] == "loop"
+    )
+    cpp_iv_edge = next(
+        edge for edge in cpp_loop_event["arguments"] if edge["actual_runtime_value_kind"] == "immediate"
+    )
+    assert cpp_iv_edge["actual_runtime_argument"] == "loop_iv"
+    assert "_fm_iv_" not in json.dumps(cpp_abi)
+    cpp_pkg = render_cpp_source_package(compiled_cpp, tmp_path / "fresh_cpp")
+    verify_runtime_binding(cpp_pkg["runtime_binding"], cpp_abi["runtime_bindings"]["main"])
+    cpp_source = (tmp_path / "fresh_cpp" / "generated_kernels.cpp").read_text()
+    assert "for (long long _fm_iv_loop_iv = 0LL; _fm_iv_loop_iv < 3LL; _fm_iv_loop_iv += 1LL)" in cpp_source
+
+
+def test_scalar_loop_iv_capture_stays_disjoint_in_triton_and_cpp(tmp_path):
+    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+
+    # Scalar capture named `loop_iv` must stay `loop_iv` while the loop local uses `_fm_iv_loop_iv`.
+    scalar_mod = _loop_with_scalar_colliding_argument("loop_iv")
+    _, scalar_triton = _artifact(tmp_path / "scalar_triton", scalar_mod, "nvidia-sm90")
+    scalar_src = (scalar_triton / "generated_kernels.py").read_text()
+    assert not _rebound_parameters(scalar_src)
+    assert "for _fm_iv_loop_iv in tl.range(0, 3, 1):" in scalar_src
+    assert "tl.full((), _fm_iv_loop_iv, tl.int64)" in scalar_src
+    assert re.search(r"_flagmega_function_body__consumer\(tl\.full\(\(\), _fm_iv_loop_iv, tl\.int64\), loop_iv,", scalar_src)
+
+    # C++ scalar capture named `loop_iv` alongside `control.for(..., name="loop")`.
+    from flagmega.ir.ops.core import construction_scope
+
+    cpp_builder = fm.IRBuilder(dialect="high_level", stage="imported")
+    tensor = fm.tensor_type("float32", (4,))
+    index_type = fm.tensor_type("int64", ())
+    scalar_i64 = fm.tensor_type("int64", ())
+    c_iv = cpp_builder.var("iv", index_type, id="iv")
+    c_carried = cpp_builder.var("carried", tensor, id="carried")
+    c_scalar = cpp_builder.var("scalar_cap", scalar_i64, id="scalar_cap")
+    with construction_scope(cpp_builder):
+        c_next = fm.F.math.add(c_carried, c_carried, name="body_add")
+    c_region = cpp_builder.region("body", (c_iv, c_carried, c_scalar), (c_next,), iter_count=1)
+    c_value = cpp_builder.var("value", tensor, id="value")
+    c_cap = cpp_builder.var("loop_iv", scalar_i64, id="loop_iv")
+    with construction_scope(cpp_builder):
+        c_lo = fm.F.builtin.scalar_const(index_type, 0, name="lower")
+        c_hi = fm.F.builtin.scalar_const(index_type, 3, name="upper")
+        c_st = fm.F.builtin.scalar_const(index_type, 1, name="stride")
+        c_res = fm.F.control.for_loop(c_lo, c_hi, c_st, c_value, body=c_region, captures=(c_cap,), name="loop")
+        c_out = fm.F.tensors.get_item(c_res, 0, name="output")
+    cpp_builder.function("main", (c_value, c_cap), (c_out,))
+    scalar_cpp_mod = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(
+        cpp_builder.build(entry="main")
+    ).module
+    render_cpp_source_package(scalar_cpp_mod, tmp_path / "scalar_cpp")
+    scalar_cpp_src = (tmp_path / "scalar_cpp" / "generated_kernels.cpp").read_text()
+    assert re.search(r"FTT_GLOBAL void flagmega_main\([^)]*long long loop_iv\b", scalar_cpp_src)
+    assert "for (long long _fm_iv_loop_iv = 0LL; _fm_iv_loop_iv < 3LL; _fm_iv_loop_iv += 1LL)" in scalar_cpp_src
+    assert re.search(r"_flagmega_function_body\(_fm_iv_loop_iv,\s*[^,]+,\s*loop_iv,", scalar_cpp_src)
+
+
+@pytest.mark.parametrize(("capture_name", "stop", "step"), [
+    ("loop_iv", 3, 1),
+    ("_fm_loop_iv", 3, 1),
+    ("_fm_iv_loop_iv", 0, 1),
+    ("loop_iv", 4, 2),
+])
+def test_cpp_loop_induction_local_does_not_shadow_loop_iv_argument(tmp_path, capture_name, stop, step):
+    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+
+    lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(
+        _loop_with_colliding_argument(capture_name, stop=stop, step=step)
+    ).module
+    render_cpp_source_package(lowered, tmp_path)
+    source = (tmp_path / "generated_kernels.cpp").read_text()
+    expected_arg = capture_name.lstrip("_")
+    assert re.search(rf"FTT_GLOBAL void flagmega_main\([^)]*float \*{re.escape(expected_arg)}\b", source)
+    assert re.search(
+        rf"for \(long long _fm_iv_loop_iv = 0LL; _fm_iv_loop_iv < {stop}LL; _fm_iv_loop_iv \+= {step}LL\)",
+        source,
+    )
+    assert re.search(rf"_flagmega_function_body\(_fm_iv_loop_iv,\s*[^,]+,\s*{re.escape(expected_arg)},", source)
+
+
+def test_two_loops_sharing_one_body_region_bind_distinct_ivs_in_triton_and_cpp(tmp_path):
+    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+
+    module = _two_loops_sharing_one_region()
+    _, triton_path = _artifact(tmp_path / "triton", module, "nvidia-sm90")
+    triton_source = (triton_path / "generated_kernels.py").read_text()
+    assert not _rebound_parameters(triton_source)
+    assert "for _fm_iv_first_loop_iv in tl.range(0, 2, 1):" in triton_source
+    assert "for _fm_iv_second_loop_iv in tl.range(0, 2, 1):" in triton_source
+    assert "tl.full((), _fm_iv_first_loop_iv, tl.int64)" in triton_source
+    assert "tl.full((), _fm_iv_second_loop_iv, tl.int64)" in triton_source
+
+    lowered_cpp = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(module).module
+    render_cpp_source_package(lowered_cpp, tmp_path / "cpp")
+    cpp_source = (tmp_path / "cpp" / "generated_kernels.cpp").read_text()
+    assert "for (long long _fm_iv_first_loop_iv = 0LL; _fm_iv_first_loop_iv < 2LL; _fm_iv_first_loop_iv += 1LL)" in cpp_source
+    assert "for (long long _fm_iv_second_loop_iv = 0LL; _fm_iv_second_loop_iv < 2LL; _fm_iv_second_loop_iv += 1LL)" in cpp_source
+    assert re.search(r"_flagmega_function_body\(_fm_iv_first_loop_iv,\s*[^,]+,\s*loop_iv,", cpp_source)
+    assert re.search(r"_flagmega_function_body\(_fm_iv_second_loop_iv,\s*[^,]+,\s*loop_iv,", cpp_source)
+
+
+def test_loop_with_reserved_body_iv_formal_and_dim_expr_stays_disjoint(tmp_path):
+    from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
+    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.codegen.triton.programs.loop_iv import _source_dimension_symbols, resolve_source_view_abi
+    from flagmega.ir import verify_buffer_plan
+    from flagmega.ir.types.dim_expr import DimVar
+
+    module = _loop_with_colliding_argument("x_iv", formal_iv="tl")
+    compiled_triton, triton_path = _artifact(tmp_path / "triton", module, "nvidia-sm90")
+    triton_source = (triton_path / "generated_kernels.py").read_text()
+    assert not _rebound_parameters(triton_source)
+    assert "x_iv" in _parameters(triton_source)
+    assert "argument_tl" in _parameters(triton_source)
+
+    # Verify source-time dimension symbol resolution maps renamed body formal to `argument_tl`
+    # and keeps other-loop induction variables bound to their `_fm_iv_*` source locals.
+    body_binding = describe_function_runtime_binding(compiled_triton, function_name="body")
+    inside = _source_dimension_symbols(compiled_triton, DimVar("loop_iv"), body_binding, "body_add")
+    assert inside == {"loop_iv": "argument_tl"}
+    outside = _source_dimension_symbols(
+        compiled_triton, DimVar("loop_iv"), None, "output", active_loop_vars={"loop_iv": "_fm_iv_loop_iv"},
+    )
+    assert outside == {"loop_iv": "_fm_iv_loop_iv"}
+
+    two_loops = Compiler(CompileOptions(target="nvidia-sm90")).compile(_two_loops_sharing_one_region()).module
+    other = _source_dimension_symbols(compiled_triton, DimVar("first_loop_iv"), None, "output")
+    assert other == {"first_loop_iv": "first_loop_iv"}
+    shared_outside = _source_dimension_symbols(two_loops, DimVar("first_loop_iv") + DimVar("second_loop_iv"), None, "output")
+    assert shared_outside == {
+        "first_loop_iv": "_fm_iv_first_loop_iv",
+        "second_loop_iv": "_fm_iv_second_loop_iv",
+    }
+    # When call_id is absent (e.g. loop_copy / nested view offset), active_loop_vars disambiguates
+    # shared-region loops instead of always picking the first loop.
+    from flagmega.codegen.triton.programs.loop_iv import resolve_source_immediate
+
+    two_loops_main = describe_function_runtime_binding(two_loops, function_name="main")
+    second_iv_buf = next(
+        edge["actual"]
+        for event in two_loops_main["call_abi"]["events"]
+        if event["kind"] == "function_call" and event["call"] == "second_loop"
+        for edge in event["arguments"]
+        if edge["actual_runtime_value_kind"] == "immediate"
+    )
+    assert resolve_source_immediate(
+        two_loops,
+        two_loops_main,
+        second_iv_buf,
+        "first_loop_iv",
+        active_loop_vars={"second_loop_iv": "_fm_iv_second_loop_iv"},
+    ) == "_fm_iv_second_loop_iv"
+
+    # Verify resolve_source_view_abi rewrites immediate loop IV offset bindings while leaving
+    # a colliding scalar parameter named `loop_iv` untouched, without mutating the input ABI.
+    scalar_compiled = Compiler(CompileOptions(target="nvidia-sm90")).compile(
+        _loop_with_scalar_colliding_argument("loop_iv")
+    ).module
+    scalar_plan = verify_buffer_plan(scalar_compiled)
+    main_binding = describe_function_runtime_binding(scalar_compiled, function_name="main")
+    param_buf = next(arg["buffer"] for arg in main_binding["arguments"] if arg["name"] == "loop_iv")
+    iv_buf = next(
+        edge["actual"]
+        for event in main_binding["call_abi"]["events"]
+        if event["kind"] == "function_call" and event["call"] == "loop"
+        for edge in event["arguments"]
+        if edge["actual_runtime_value_kind"] == "immediate"
+    )
+    assert param_buf in scalar_plan.buffer_map and iv_buf in scalar_plan.buffer_map
+    mixed_expr = (DimVar("p") * 4 + DimVar("i") * 16).to_data()
+    raw_abi = {
+        "view_byte_offset": mixed_expr,
+        "offset_bindings": {"p": param_buf, "i": iv_buf},
+        "view_byte_offset_expression": "((loop_iv).to(tl.int64) * 4 + tl.full((), loop_iv, tl.int64) * 16)",
+    }
+    resolved_abi = resolve_source_view_abi(
+        scalar_compiled, main_binding, raw_abi, call_id="loop", active_loop_vars={"loop_iv": "_fm_iv_loop_iv"},
+    )
+    assert resolved_abi is not raw_abi
+    assert "loop_iv" in raw_abi["view_byte_offset_expression"] and "_fm_iv_" not in raw_abi["view_byte_offset_expression"]
+    assert "(loop_iv).to(tl.int64)" in resolved_abi["view_byte_offset_expression"]
+    assert "tl.full((), _fm_iv_loop_iv, tl.int64)" in resolved_abi["view_byte_offset_expression"]
+
+    lowered_cpp = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(module).module
+    render_cpp_source_package(lowered_cpp, tmp_path / "cpp")
+    cpp_source = (tmp_path / "cpp" / "generated_kernels.cpp").read_text()
+    assert re.search(r"static FTT_DEVICE void _flagmega_function_body\([^)]*long long argument_tl\b", cpp_source)
+    assert re.search(r"FTT_GLOBAL void flagmega_main\([^)]*float \*x_iv\b", cpp_source)
+    assert re.search(r"_flagmega_function_body\(_fm_iv_loop_iv,\s*[^,]+,\s*x_iv,", cpp_source)
+
+
+def test_loop_variable_identifier_is_injective_and_disjoint_from_arguments_and_locals():
+    from flagmega.abi.package.runtime_binding import _argument_stem
+    from flagmega.codegen.triton.programs.loop_iv import loop_variable_identifier
+
+    names = ("loop_iv", "_loop_iv", "a-b_iv", "a.b_iv", "a_b_iv", "a__b_iv", "loop_offsets", "task", "x_iv")
+    template_locals = {
+        "_fm_loop_offsets", "_fm_loop_start", "_fm_loop_mask", "_fm_loop_value",
+        "_fm_task", "_fm_state_ptr", "_fm_previous",
+    }
+    outputs = [loop_variable_identifier(name) for name in names]
+    assert len(set(outputs)) == len(names)
+    for name, local in zip(names, outputs, strict=True):
+        assert local.startswith("_fm_iv_")
+        assert "__" not in local
+        assert local not in template_locals
+        assert not _argument_stem(local).startswith("_")
+        assert local != _argument_stem(name)

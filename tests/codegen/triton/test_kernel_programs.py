@@ -311,7 +311,7 @@ def test_program_keeps_a_whole_structured_loop_and_reusable_body(tmp_path, stop)
     tree = ast.parse((tmp_path / "generated_kernels.py").read_text())
     assert (len([
         n for n in ast.walk(tree)
-        if isinstance(n, ast.For) and isinstance(n.target, ast.Name) and n.target.id == "loop_iv"
+        if isinstance(n, ast.For) and isinstance(n.target, ast.Name) and n.target.id == "_fm_iv_loop_iv"
     ]) == 1)
     restored = fm.load_module(fm.emit_module(compiled, tmp_path / "loop.py"))
     assert restored.semantic_hash == compiled.semantic_hash
