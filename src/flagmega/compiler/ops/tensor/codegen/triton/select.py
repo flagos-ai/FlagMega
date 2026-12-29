@@ -104,7 +104,7 @@ class TensorTransformCandidateProvider:
         enable_verify = getattr(context.target, "enable_verify_row_tasks", False)
         base_ragged = {"concat", "broadcast_to", "repack", "pad", "permute"}
         ragged_tasks = tiled and not rows.is_fixed and family in (
-            base_ragged | {"slice"} if mesh == ExecutionMesh.dynamic() else base_ragged
+            base_ragged | {"slice"} if (mesh == ExecutionMesh.dynamic() or enable_verify) else base_ragged
         )
         use_linear_task_loop = (
             not enable_verify
