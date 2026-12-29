@@ -90,7 +90,14 @@ def projection_parts(monkeypatch):
         builder.function("main", parameters, (result,))
         return replace(builder.build(entry="main"), metadata={"tokens_per_call": tokens})
 
+    import flagmega.compiler.core.codegen.cpp.package as cpp_package
+
+    def fake_build_cpp_package(source_path, output_path, *, target, **_kwargs):
+        output_path.write_bytes(f"hexagon-fixture:{target}:{source_path.name}".encode())
+        return output_path
+
     monkeypatch.setattr(hexagon_build, "import_part", import_projection)
+    monkeypatch.setattr(cpp_package, "build_cpp_package", fake_build_cpp_package)
 
 
 @pytest.mark.full_model
@@ -103,7 +110,7 @@ def test_quantized_parts_render_and_split_their_weights(build_model, qwen4_gguf,
     checkpoint = InPlaceGGUFCheckpoint(qwen4_gguf)
     build_model.render(spec, checkpoint, tmp_path, target=target, context=512, prefill=[32], force=False)
     artifact = json.loads((tmp_path / "decode-s0" / "artifact.json").read_text())
-    assert artifact["target"] == target and artifact["codegen"]["library"] is None
+    assert artifact["target"] == target and artifact["codegen"]["library"] == "libflagmega_generated.so"
     before = (tmp_path / "decode-s0" / "generated_kernels.cpp").stat().st_mtime_ns
     build_model.render(spec, checkpoint, tmp_path, target=target, context=512, prefill=[32], force=False)
     assert (tmp_path / "decode-s0" / "generated_kernels.cpp").stat().st_mtime_ns == before  # reused

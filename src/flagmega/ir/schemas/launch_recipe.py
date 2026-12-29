@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from threading import RLock
 
 from flagmega.errors import IRSchemaError
@@ -47,8 +47,8 @@ class TaskLaunchRecipe:
     program_kind: KernelProgramKind
     max_ctas: int | None = None
     ctas_per_sm: int = 1
-    split_k: int = 1
-    cluster_size: int = 1
+    split_k: int = field(default=1, kw_only=True)
+    cluster_size: int = field(default=1, kw_only=True)
 
     def __post_init__(self):
         object.__setattr__(self, "work_size", _positive_work_extent("work_size", self.work_size))
