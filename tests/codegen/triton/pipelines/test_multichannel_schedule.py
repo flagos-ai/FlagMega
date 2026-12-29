@@ -4,8 +4,7 @@
 from copy import deepcopy
 from dataclasses import replace
 
-from flagmega.compiler.core.codegen.triton.kernel_call_renderers import (
-    _bind_transfer_pipeline_parameters, )
+from flagmega.compiler.core.codegen.triton.families.bindings.common import _bind_transfer_pipeline_parameters
 from flagmega.compiler.core.codegen.triton.programs.pipeline_source import (
     _Context,
     _PipelineSourceBuilder,

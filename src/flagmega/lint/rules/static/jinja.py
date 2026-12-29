@@ -4,13 +4,14 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator, Mapping
 from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from flagmega.lint.core.ast_utils import template_root
+from flagmega.lint.core.ast_utils import template_logical_key
 from flagmega.lint.core.cache import ParseCache
 from flagmega.lint.core.context import LintContext
 from flagmega.lint.core.sources import SOURCE_DIRECTORY, Finding
@@ -77,50 +78,76 @@ def _template_parse(text: str, relative: Path, environment: Environment) -> list
 
 
 def _check_template(
-    path: Path, root: Path, references: list, codegen: Path, assigned: Mapping[str, set[str]],
+    relative: Path,
+    backend: str,
+    logical: str,
+    references: list,
+    existing: set[tuple[str, str]],
+    core_roots: Mapping[str, Path],
+    assigned: Mapping[str, set[str]],
 ) -> Iterator[Finding]:
-    template = path.relative_to(codegen).as_posix()
-    resolved_root = root.resolve()
-    relative = (SOURCE_DIRECTORY / "compiler/core/codegen" / template).as_posix()
+    dynamic_key = f"triton/{logical}" if backend == "triton" else f"cpp/templates/{logical}"
+    core_root = core_roots[backend]
     for line, name, literal in references:
         targets = assigned.get(name, {None}) if name is not None else (literal,)
         for reference in targets:
             if reference is None:
-                if (template, name) not in _DYNAMIC_LOADS:
-                    yield Finding(JINJA_AST, relative, line, "Template dependency cannot be resolved statically")
-            elif not (root / reference).resolve().is_relative_to(resolved_root) or not (root / reference).is_file():
-                yield Finding(JINJA_AST, relative, line, f"Missing template {reference!r}")
+                if (dynamic_key, name) not in _DYNAMIC_LOADS:
+                    yield Finding(
+                        JINJA_AST, relative.as_posix(), line,
+                        "Template dependency cannot be resolved statically",
+                    )
+            else:
+                normalized = os.path.normpath(reference).replace("\\", "/")
+                resolved_core = (core_root / normalized).resolve()
+                in_core = resolved_core.is_relative_to(core_root) and resolved_core.is_file()
+                if normalized.startswith("..") or ((backend, normalized) not in existing and not in_core):
+                    yield Finding(JINJA_AST, relative.as_posix(), line, f"Missing template {reference!r}")
 
 
 def check_jinja(repo_root: Path) -> Iterator[Finding]:
     from jinja2 import Environment, TemplateSyntaxError
 
-    codegen = repo_root / SOURCE_DIRECTORY / "compiler/core/codegen"
+    source_root = repo_root / SOURCE_DIRECTORY
+    core_roots = {
+        "triton": (source_root / "compiler/core/codegen/triton").resolve(),
+        "cpp": (source_root / "compiler/core/codegen/cpp/templates").resolve(),
+    }
+    roots = (source_root / "compiler/core/codegen", source_root / "compiler/ops")
     environment = Environment(extensions=("jinja2.ext.do",))
     digest = sha256(Path(__file__).read_bytes()).hexdigest()
     cache = ParseCache(repo_root, "jinja-ast", f"{version('jinja2')}:{digest}")
     templates = []
-    assigned: dict[Path, dict[str, set[str]]] = {}
-    for path in sorted(codegen.rglob("*.jinja")):
-        relative = path.relative_to(repo_root)
-        try:
-            text = path.read_text(encoding="utf-8")
-            fingerprint, facts = cache.get(relative, text)
-            if facts is None:
-                facts = _template_parse(text, relative, environment)
-                cache.put(relative, fingerprint, facts)
-        except (OSError, UnicodeError, TemplateSyntaxError) as error:
-            yield Finding(JINJA_AST, relative.as_posix(), getattr(error, "lineno", 1) or 1, str(error))
+    existing: set[tuple[str, str]] = set()
+    assigned: dict[str, dict[str, set[str]]] = {}
+    for scan_root in roots:
+        if not scan_root.is_dir():
             continue
-        root = template_root(path, codegen)
-        assignments, references = facts
-        templates.append((path, root, references))
-        names = assigned.setdefault(root, {})
-        for name, value in assignments:
-            names.setdefault(name, set()).add(value)
+        for path in sorted(scan_root.rglob("*.jinja")):
+            source_rel = path.relative_to(source_root)
+            key = template_logical_key(source_rel)
+            if key is None:
+                continue
+            backend, logical = key
+            existing.add((backend, logical))
+            relative = path.relative_to(repo_root)
+            try:
+                text = path.read_text(encoding="utf-8")
+                fingerprint, facts = cache.get(relative, text)
+                if facts is None:
+                    facts = _template_parse(text, relative, environment)
+                    cache.put(relative, fingerprint, facts)
+            except (OSError, UnicodeError, TemplateSyntaxError) as error:
+                yield Finding(JINJA_AST, relative.as_posix(), getattr(error, "lineno", 1) or 1, str(error))
+                continue
+            assignments, references = facts
+            templates.append((relative, backend, logical, references))
+            names = assigned.setdefault(backend, {})
+            for name, value in assignments:
+                names.setdefault(name, set()).add(value)
     cache.save()
-    for path, root, references in templates:
-        yield from _check_template(path, root, references, codegen, assigned[root])
+    for relative, backend, logical, references in templates:
+        yield from _check_template(relative, backend, logical, references, existing, core_roots, assigned[backend])
 
 
 def run_jinja(ctx: LintContext) -> Iterator[Finding]:

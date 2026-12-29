@@ -9,7 +9,7 @@ from argparse import Namespace
 import pytest
 
 from flagmega.abi.states.gdn import GatedDeltaNetState as AbiGdnState
-from flagmega.compiler.core.codegen.triton.families.bindings.recurrent.gated_delta_net import gated_delta_net_call
+from flagmega.compiler.ops.recurrent.codegen.triton.bindings.gated_delta_net import gated_delta_net_call
 from flagmega.errors import IRVerificationError
 from flagmega.ir import F, Module, tensor_type, verify_module
 from flagmega.ir.bufferization import (

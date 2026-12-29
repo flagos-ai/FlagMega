@@ -27,7 +27,7 @@ def test_scope_and_partial_owners_select_distinct_physical_representations(scope
 
 @pytest.mark.parametrize("block_axes,expected", [((), 0), ((1, ), 2), ((2, ), 5), ((1, 2), 37)])
 def test_remote_component_projection_ignores_chip_and_broadcast_block_replicas(block_axes, expected):
-    from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _physical_component_owner
+    from flagmega.compiler.core.codegen.triton.layout.distributed import _physical_component_owner
 
     placement = fm.Placement((4, 8, 16), "cyx", "cbb")
     policy = fm.SBP.split_contiguous(block_axes) if block_axes else fm.SBP.broadcast()
@@ -39,7 +39,7 @@ def test_remote_component_projection_ignores_chip_and_broadcast_block_replicas(b
 
 
 def test_chip_compact_writer_populates_every_partial_device_component():
-    from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _canonical_writer_active
+    from flagmega.compiler.core.codegen.triton.layout.distributed import _canonical_writer_active
 
     placement = fm.Placement((4, 8, 16), "cyx", "cbb")
     kind = fm.DistributedType(fm.tensor_type("float32", (1, 4096)), (fm.SBP.broadcast(), fm.SBP.split_contiguous(

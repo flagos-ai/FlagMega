@@ -1,22 +1,28 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""SM90 selected-kernel workspace ABI policy."""
+"""Registry-driven selected-kernel workspace ABI policy."""
+
+from __future__ import annotations
 
 from dataclasses import replace
 from math import prod
 
-from flagmega.ir import (
-    Candidate,
-    DistributedType,
-    DType,
-    IRModule,
-    Node,
-    TupleType,
-    local_tensor_type,
-    tensor_type,
-)
-from flagmega.ir.ops.nn.sampling.greedy_sample import GreedySample
-from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir import Candidate, IRModule, Node, tensor_type
+
+_WORKSPACE_CALCULATORS: dict[str, object] = {}
+
+
+def register_workspace_calculator(*families: str):
+    """Register an op-owned workspace reservation callback for one or more kernel families."""
+    def _decorator(calculator):
+        for family in families:
+            existing = _WORKSPACE_CALCULATORS.get(family)
+            if existing is not None and existing is not calculator:
+                raise ValueError(f"Workspace calculator for {family!r} is already registered.")
+            _WORKSPACE_CALCULATORS[family] = calculator
+        return calculator
+
+    return _decorator
 
 
 def attach_workspace_requirements(
@@ -28,7 +34,9 @@ def attach_workspace_requirements(
     topology=None,
 ) -> tuple[Candidate, ...]:
     """Make internal scratch explicit before candidate selection is frozen."""
+    from flagmega.compiler.ops import ensure_triton_op_codegen_loaded
 
+    ensure_triton_op_codegen_loaded()
     result = []
     for candidate in candidates:
         requirements = _requirements(node, candidate, module, mesh_hierarchy, topology)
@@ -44,6 +52,9 @@ def attach_workspace_requirements(
 
 def _requirements(node, candidate, module, mesh_hierarchy, topology):
     family = str(candidate.parameters.get("family", ""))
+    calculator = _WORKSPACE_CALCULATORS.get(family)
+    if calculator is None:
+        return ()
     variant = str(candidate.parameters.get("variant", ""))
     mesh_size = prod(mesh_hierarchy)
     values = []
@@ -59,160 +70,17 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
             "lifetime": lifetime,
         })
 
-    _reserve_attention_workspaces(family, variant, module, node, topology, candidate, workspace)
-    _reserve_quantized_workspaces(family, variant, module, node, candidate, workspace)
-
-
-    if family == "greedy_sample" and variant in ("distributed_argmax", "sm120_two_pass"):
-        logits = module.node_map[GreedySample.logits.read(node.inputs)].type
-        local = local_tensor_type(logits) if isinstance(logits, DistributedType) else logits
-        owners = mesh_size
-        if variant == "sm120_two_pass":
-            tile = candidate.parameters["vocab_tile"]
-            owners = (local.shape[1].fixed_value + tile - 1) // tile
-        elif "ascend_greedy_cores" in candidate.parameters:
-            from flagmega.compiler.core.codegen.triton.programs.kernel_programs import greedy_sample_strided_workers
-
-            owners = greedy_sample_strided_workers(
-                local.shape[1].fixed_value, candidate.parameters["vocab_tile"],
-                candidate.parameters["ascend_greedy_cores"],
-            )
-        workspace("partial_max", DType.FLOAT32, (local.shape[0], owners), 128)
-        workspace("partial_index", DType.INT32, (local.shape[0], owners), 128)
-
-    if family == "gather_reduce_add_norm_stats":
-        if not isinstance(node.type, TupleType) or len(node.type.fields) != 2:
-            return ()
-        value = tensor_of(node.type.fields[0])
-        workspace("collective", value.dtype, value.shape)
-        # One RMS partial per (mesh owner, owner-local PARTIAL-input row). The
-        # partials kernel writes `shard_index * local_rows + row`, where local_rows
-        # is the partial INPUT's local row count (token-replicated, so it spans
-        # the token axis). The statistics OUTPUT may be token-sharded to a single
-        # row per owner, so sizing by the output would undersize the workspace --
-        # size by the input. M==1 (decode) keeps the flat (mesh_size,) layout.
-        partial_type = module.node_map[node.inputs[0]].type
-        local_partial = (
-            local_tensor_type(partial_type)
-            if isinstance(partial_type, DistributedType)
-            else partial_type
-        )
-        from math import prod as _prod
-        local_rows = _prod(dim.maximum for dim in local_partial.shape[:-1])
-        partials_shape = (mesh_size,) if local_rows == 1 else (mesh_size, local_rows)
-        workspace("norm_stats_partials", DType.FLOAT32, partials_shape, 128)
-
-    if family == "gather_reduce_add_norm_apply":
-        components = 2 if bool(node.attrs.get("use_mean", False)) else 1
-        collective_owner_count = int(
-            candidate.parameters.get("owner_count", mesh_size)
-        )
-        # One (components, owner) statistics slab per owner-local outer (token)
-        # row. The outer rows are the dimensions BEFORE the normalization axis;
-        # the suffix shape[axis:] is reduced into a single statistic. M==1
-        # (decode) keeps the flat single-row layout; M>1 (prefill) prepends the
-        # row axis so each token reduces its own independent RMS. The renderer
-        # iterates the FINER of the partial-input / value-output local domains
-        # (by scalar capacity) and indexes the workspace by THAT domain's outer
-        # rows; equal total capacity need not mean equal row count, so size from
-        # the selected domain, not the output, or the store overruns the buffer.
-        value_type = node.type.fields[0] if isinstance(node.type, TupleType) else node.type
-        partial_type = module.node_map[node.inputs[0]].type
-        local_value = (
-            local_tensor_type(value_type)
-            if isinstance(value_type, DistributedType)
-            else value_type
-        )
-        local_partial = (
-            local_tensor_type(partial_type)
-            if isinstance(partial_type, DistributedType)
-            else partial_type
-        )
-        partial_capacity = prod((dim.fixed_value for dim in local_partial.shape), start=1)
-        value_capacity = prod((dim.fixed_value for dim in local_value.shape), start=1)
-        domain_local = local_partial if partial_capacity <= value_capacity else local_value
-        axis = int(node.attrs.get("axis", 0))
-        axis = axis + len(domain_local.shape) if axis < 0 else axis
-        local_rows = prod(
-            (dim.fixed_value for dim in domain_local.shape[:axis]), start=1
-        )
-        partials_shape = (
-            (components, collective_owner_count)
-            if local_rows == 1
-            else (local_rows, components, collective_owner_count)
-        )
-        workspace("norm_stats_partials", DType.FLOAT32, partials_shape, 128)
-
+    calculator(
+        family=family,
+        variant=variant,
+        module=module,
+        node=node,
+        mesh_size=mesh_size,
+        topology=topology,
+        candidate=candidate,
+        workspace=workspace,
+    )
     return tuple(values)
 
 
-def _reserve_attention_workspaces(family, variant, module, node, topology, candidate, workspace):
-    if family == "paged_attention_split" and variant == "ordinary_split_kv":
-        from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
-
-        query = tensor_of(module.node_map[node.inputs[0]].type)
-        config = paged_attention_state_config_from_type(module.node_map[node.inputs[1]].type)
-        layout = node.attrs["layout"]
-        heads = query.shape[layout.index("head")].fixed_value
-        # Keep CTA coverage near one chip wave and bound empty short-context
-        # shards. The split points themselves use the actual context length.
-        slots = max(1, min(8, (topology.sm_count + heads - 1) // heads,
-                           config.max_sequence_length // candidate.parameters["token_tile"]))
-        stats = (heads, slots)
-        workspace("partial_max", DType.FLOAT32, stats)
-        workspace("partial_sum", DType.FLOAT32, stats)
-        workspace("partial_acc", DType.FLOAT32, (*stats, config.head_dim))
-
-
-def _reserve_quantized_workspaces(family, variant, module, node, candidate, workspace):
-    if family == "routed_nvfp4_mlp":
-        _reserve_routed_nvfp4_workspaces(variant, module, node, candidate, workspace)
-        return
-    if family != "quantized_matmul":
-        return
-    if variant == "sm120_q6_k_dp4a":
-        lhs = tensor_of(module.node_map[node.inputs[0]].type)
-        m_max = lhs.shape[0].fixed_value if lhs.shape[0].is_fixed else (lhs.shape[0].maximum or 1)
-        k = lhs.shape[-1].fixed_value
-        groups = -(-m_max // 8)
-        workspace("q8_codes", DType.INT32, (groups * 2 * k,), 128)
-        workspace("q8_scales", DType.FLOAT16, (groups * (k // 4),), 128)
-    elif variant == "sm120_q6_k_int8_mma":
-        lhs = tensor_of(module.node_map[node.inputs[0]].type)
-        out = tensor_of(node.type)
-        k = lhs.shape[-1].fixed_value
-        n = out.shape[-1].fixed_value
-        workspace("dense_value", DType.UINT8, (lhs.shape[0], k * 2), 128)
-        workspace("dense_weight", DType.UINT8, (n, k * 2), 128)
-
-
-def _reserve_routed_nvfp4_workspaces(variant, module, node, candidate, workspace):
-    params = candidate.parameters
-    x_t = tensor_of(module.node_map[node.inputs[0]].type)
-    tok_dim = x_t.shape[0]
-    m_max = tok_dim.fixed_value if tok_dim.is_fixed else (tok_dim.maximum or 1)
-    k = int(params["hidden_size"])
-    inter = int(params["intermediate_size"])
-    experts = int(params["experts"])
-    top_k = int(params["top_k"])
-    workspace("moe_a_codes", DType.UINT8, (tok_dim, k // 2), 128)
-    workspace("moe_a_scales", DType.UINT8, (tok_dim, k // 16), 128)
-    workspace("moe_a_globals", DType.FLOAT32, (tok_dim,), 128)
-    workspace("moe_act_bf16", DType.BFLOAT16, (tok_dim, top_k, inter), 128)
-    workspace("moe_act_codes", DType.UINT8, (tok_dim, top_k, inter // 2), 128)
-    workspace("moe_act_scales", DType.UINT8, (tok_dim, top_k, inter // 16), 128)
-    workspace("moe_act_globals", DType.FLOAT32, (tok_dim, top_k), 128)
-    workspace("moe_parts", DType.BFLOAT16, (tok_dim, top_k, k), 128)
-    if variant == "sm120_compact_m8":
-        workspace("moe_offsets", DType.INT32, (129,), 128)
-        workspace("moe_sorted_tok", DType.INT32, (128,), 128)
-        workspace("moe_sorted_route", DType.INT32, (128,), 128)
-        workspace("moe_expert_bases", DType.INT64, (128,), 128)
-        workspace("moe_unique_count", DType.INT32, (1,), 128)
-    else:
-        max_blocks = max(1, -(-(m_max * top_k) // 512))
-        workspace("moe_counts", DType.INT32, (experts, max_blocks), 128)
-        workspace("moe_block_offs", DType.INT32, (experts, max_blocks), 128)
-        workspace("moe_offsets", DType.INT32, (experts + 1,), 128)
-        workspace("moe_sorted_tok", DType.INT32, (tok_dim, top_k), 128)
-        workspace("moe_sorted_route", DType.INT32, (tok_dim, top_k), 128)
+__all__ = ["attach_workspace_requirements", "register_workspace_calculator"]

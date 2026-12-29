@@ -24,7 +24,7 @@ def test_block_format_traits(encoding, k, size, alignment):
 
 
 def test_routed_bank_geometry():
-    from flagmega.compiler.core.codegen.triton.families.routed_expert_bank import routed_expert_bank_family
+    from flagmega.compiler.ops.moe.codegen.triton.routed_expert_bank import routed_expert_bank_family
 
     bank = routed_expert_bank_family(num_layers=12, num_experts=64, top_k=4,
                                     hidden_dim=1024, intermediate_dim=768,

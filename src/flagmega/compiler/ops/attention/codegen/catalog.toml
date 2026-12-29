@@ -1,0 +1,115 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Declarative attention Triton implementation catalog.
+
+declared_families = ["dsa_indexer", "dsa_paged_attention", "gqa_decode_attn", "mla_projection", "qkv_rope_with_cache", "qsa_indexer", "rms_norm_rope", "update_paged_attention_kv_cache_pair"]
+
+[[implementations]]
+family = "rotary_positions"
+variant = "portable"
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "ragged_kv_update"
+variant = "portable"
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "portable"
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "sdpa"
+variant = "portable"
+parameters = { max_head_tile = 256, chunked_d_tile = 128, tile_kv = 32 }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "sparse_index_select"
+variant = "portable"
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "paged_sparse_index_select"
+variant = "portable"
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "norm_rope"
+variant = "portable"
+contract = { fusion_kinds = ["norm_rope"] }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "rope"
+variant = "portable"
+priority = 100
+contract = { standalone_tasks = true }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "rotary_embedding"
+variant = "decode"
+priority = 100
+parameters = { elements_per_program = 128 }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "update_paged_attention_kv_cache"
+variant = "decode"
+priority = 100
+requires = ["cooperative_grid", "grid_sync"]
+parameters = { elements_per_program = 128 }
+facts = { portable_triton = true, internal_grid_barriers = 1 }
+
+[[ordinary_decode_implementations]]
+family = "update_paged_attention_kv_cache"
+variant = "decode_local"
+parameters = { elements_per_program = 128 }
+contract = { single_owner_ordinary = true }
+facts = { internal_grid_barriers = 0 }
+
+[[shared_templates]]
+family = "norm_rope"
+variant = "portable"
+template = "kernels/attention/rotary_positions/portable.py.jinja"
+
+[[shared_templates]]
+family = "sparse_index_select"
+variant = "portable"
+template = "families/templates/sparse_attention.py.jinja"
+
+[[shared_templates]]
+family = "rotary_embedding"
+variant = "bi_v150_prefill"
+platform = "iluvatar"
+architecture = "bi_v150"
+template = "kernels/attention/rotary_embedding/decode.py.jinja"
+
+[[shared_templates]]
+family = "rotary_embedding"
+variant = "sm120_prefill"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/attention/rotary_embedding/decode.py.jinja"
+
+[[shared_templates]]
+family = "update_paged_attention_kv_cache"
+variant = "decode_local"
+template = "kernels/attention/update_paged_attention_kv_cache/decode.py.jinja"
+
+[[template_recipes]]
+path = "kernels/attention/rope/portable.py.jinja"
+template = "kernels/attention/rotary_positions/portable.py.jinja"
+params = {  }
+
+[[template_recipes]]
+kind = "native_call"
+path = "kernels/attention/update_paged_attention_kv_cache/platforms/nvidia/sm120/verify_kv.py.jinja"
+family = "update_paged_attention_kv_cache"
+variant = "verify_kv"
+module = "nvidia.sm120.verify_state"
+symbol = "_verify_kv"
+prefix = "arguments"
+header = "update_paged_attention_kv_cache/verify_kv platform=nvidia architecture=sm120"

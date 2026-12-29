@@ -118,6 +118,11 @@ def _classify_compiler_module(parts: list[str]) -> tuple[str, str] | None:
             return "L2", "evaluator"
         domain = parts[2]
         leaf = parts[3] if len(parts) >= 4 else "__init__"
+        if leaf == "codegen":
+            backend = parts[4] if len(parts) >= 5 else ""
+            if backend in {"triton", "cpp"}:
+                return "L4", f"codegen.{backend}"
+            return "L4", "codegen"
         if domain == "fused":
             return ("L3", "passes") if leaf == "fuse_regions" else ("L2", "rules")
         if leaf == "qkv_head":

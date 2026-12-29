@@ -23,70 +23,7 @@ OP_CATEGORIES: tuple[str, ...] = (
 )
 OP_CATEGORY_SET: frozenset[str] = frozenset(OP_CATEGORIES)
 
-# Template-less / programmatic kernel families without a dedicated template directory.
-_PROGRAMMATIC_KERNEL_FAMILIES: dict[str, str] = {
-    "dsa_indexer": "attention",
-    "dsa_paged_attention": "attention",
-    "gqa_decode_attn": "attention",
-    "mla_projection": "attention",
-    "qkv_rope_with_cache": "attention",
-    "qsa_indexer": "attention",
-    "norm_rope": "attention",
-    "rms_norm_rope": "attention",
-    "rope": "attention",
-    "update_paged_attention_kv_cache_pair": "attention",
-    "dynamic_conv": "recurrent",
-    "conv2d": "matmul",
-    "dense_matmul_glu": "matmul",
-    "interleaved_projection": "matmul",
-    "partitioned_linear": "matmul",
-    "qkv_parallel_linear": "matmul",
-    "split_k_dense_glu": "matmul",
-    "block_fp8": "quantized",
-    "gated_block_fp8": "quantized",
-    "iq4_q8_glu": "quantized",
-    "iq4_q8_interleaved": "quantized",
-    "iq4_q8_projection": "quantized",
-    "iq4_streaming_glu": "quantized",
-    "iq4_streaming_interleaved": "quantized",
-    "iq4_streaming_projection": "quantized",
-    "matmul_glu": "quantized",
-    "quantize_nvfp4": "quantized",
-    "quantize_q8_1": "quantized",
-    "partitioned_block_scaled_linear": "quantized",
-    "swiglu_block_scaled_matmul": "quantized",
-    "fp32_router_logits": "moe",
-    "partitioned_sparse_experts_down": "moe",
-    "quantized_moe_decode": "moe",
-    "routed_bank_down": "moe",
-    "routed_bank_gate_up": "moe",
-    "routed_experts": "moe",
-    "routed_experts_combine": "moe",
-    "routed_experts_gather": "moe",
-    "routed_experts_nvfp4_down": "moe",
-    "routed_experts_nvfp4_gate_up": "moe",
-    "routed_experts_nvfp4_grouped": "moe",
-    "sparse_experts_dispatch": "moe",
-    "sparse_experts_down": "moe",
-    "sparse_experts_gate_up": "moe",
-    "sparse_experts_weighted_sum": "moe",
-    "staged_routing": "moe",
-    "add_rms_norm_q8": "norm",
-    "dual_rms_norm_q8": "norm",
-    "gather_reduce_add_norm_stats": "norm",
-    "gated_residual_add": "norm",
-    "gated_residual_norm": "norm",
-    "layer_norm": "norm",
-    "norm_apply_q8": "norm",
-    "swiglu": "elementwise",
-    "gather_rows": "tensor",
-    "pad": "tensor",
-    "permute": "tensor",
-    "repack": "tensor",
-    "slice": "tensor",
-}
-
-_DECLARED_KERNEL_FAMILIES: dict[str, str] = dict(_PROGRAMMATIC_KERNEL_FAMILIES)
+_DECLARED_KERNEL_FAMILIES: dict[str, str] = {}
 _DECLARED_VERSION: int = 0
 _DECLARED_FAMILY_LOADERS: list[Callable[[], None]] = []
 _RAN_DECLARED_LOADERS: set[int] = set()
@@ -130,6 +67,44 @@ def _ensure_declared_families_loaded() -> None:
         _LOADING_DECLARED_FAMILIES = False
 
 
+def _record_family_category(discovered: dict[str, str], family: str, category: str) -> None:
+    existing = discovered.get(family)
+    if existing is not None and existing != category:
+        raise ValueError(
+            f"Kernel family {family!r} appears under multiple categories: "
+            f"{existing!r} and {category!r}"
+        )
+    discovered[family] = category
+
+
+def _discover_op_catalog_families(ops_root: Path) -> dict[str, str]:
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib
+
+    discovered: dict[str, str] = {}
+    if not ops_root.is_dir():
+        return discovered
+    for category_dir in sorted(ops_root.iterdir()):
+        if not category_dir.is_dir() or category_dir.name not in OP_CATEGORY_SET:
+            continue
+        catalog = category_dir / "codegen" / "catalog.toml"
+        if not catalog.is_file():
+            continue
+        with catalog.open("rb") as source:
+            doc = tomllib.load(source)
+        for key in ("implementations", "ordinary_decode_implementations", "shared_templates", "template_recipes"):
+            for entry in doc.get(key, ()):
+                family = entry.get("family")
+                if isinstance(family, str) and family:
+                    _record_family_category(discovered, family, category_dir.name)
+        for family in doc.get("declared_families", ()):
+            if isinstance(family, str) and family:
+                _record_family_category(discovered, family, category_dir.name)
+    return discovered
+
+
 def _discover_template_families(codegen_root: Path) -> dict[str, str]:
     discovered: dict[str, str] = {}
     template_roots = (
@@ -146,13 +121,25 @@ def _discover_template_families(codegen_root: Path) -> dict[str, str]:
                 if not family_dir.is_dir() or family_dir.name == "__pycache__":
                     continue
                 if any(f.is_file() and f.suffix != ".pyc" for f in family_dir.rglob("*")):
-                    existing = discovered.get(family_dir.name)
-                    if existing is not None and existing != category_dir.name:
-                        raise ValueError(
-                            f"Kernel family {family_dir.name!r} appears under multiple categories: "
-                            f"{existing!r} and {category_dir.name!r}"
-                        )
-                    discovered[family_dir.name] = category_dir.name
+                    _record_family_category(discovered, family_dir.name, category_dir.name)
+    ops_root = codegen_root.parent.parent / "ops"
+    if ops_root.is_dir():
+        for category_dir in sorted(ops_root.iterdir()):
+            if not category_dir.is_dir() or category_dir.name not in OP_CATEGORY_SET:
+                continue
+            for root in (
+                category_dir / "codegen" / "triton" / "templates",
+                category_dir / "codegen" / "cpp" / "templates" / "kernels",
+            ):
+                if not root.is_dir():
+                    continue
+                for family_dir in sorted(root.iterdir()):
+                    if not family_dir.is_dir() or family_dir.name.startswith((".", "_")):
+                        continue
+                    if any(f.is_file() and f.suffix != ".pyc" for f in family_dir.rglob("*")):
+                        _record_family_category(discovered, family_dir.name, category_dir.name)
+        for family, category in _discover_op_catalog_families(ops_root).items():
+            _record_family_category(discovered, family, category)
     return discovered
 
 
@@ -172,7 +159,9 @@ class KernelFamilyRegistry(Mapping[str, str]):
             return self._registered[family]
         if self._include_builtin_declarations:
             _ensure_declared_families_loaded()
-            return _DECLARED_KERNEL_FAMILIES.get(family)
+            if family in _DECLARED_KERNEL_FAMILIES:
+                return _DECLARED_KERNEL_FAMILIES[family]
+            return _discover_op_catalog_families(self._codegen_root.parent.parent / "ops").get(family)
         return None
 
     def _merge_with_conflict_check(self, target: dict[str, str], source: Mapping[str, str], label: str) -> None:

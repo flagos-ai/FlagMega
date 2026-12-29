@@ -280,6 +280,15 @@ SUBSYSTEM_CONTRACTS: tuple[SubsystemBoundaryContract, ...] = (
             "compiler/core/targets/base.py": frozenset({"targets"}),
             "compiler/core/targets/plugin.py": frozenset({"ops"}),
             "compiler/core/targets/geometry.py": frozenset({"targets"}),
+            "compiler/core/codegen/triton/families/selection/__init__.py": frozenset({"ops"}),
+            "compiler/core/codegen/triton/families/selection/loader.py": frozenset({"ops"}),
+            "compiler/core/codegen/triton/families/selection/workspaces.py": frozenset({"ops"}),
+            "compiler/core/codegen/triton/programs/call_render_registry.py": frozenset({"ops"}),
+            "compiler/core/codegen/triton/templates.py": frozenset({"ops"}),
+            "compiler/core/codegen/cpp/templates.py": frozenset({"ops"}),
+            "compiler/core/codegen/cpp/template_index.py": frozenset({"ops"}),
+            "compiler/core/codegen/cpp/template_data/sections.py": frozenset({"ops"}),
+            "compiler/core/codegen/cpp/bindings.py": frozenset({"ops"}),
         },
         forbidden_tokens={
             "compiler/core/passes/distributed/policy.py": (
@@ -293,8 +302,11 @@ SUBSYSTEM_CONTRACTS: tuple[SubsystemBoundaryContract, ...] = (
             "compiler/core/evaluator/providers/__init__.py": (
                 "moe_primitives", "attention_rotary", "gated_delta_core",
             ),
+            "compiler/core/codegen/categories.py": ("_PROGRAMMATIC_KERNEL_FAMILIES",),
+            "compiler/core/codegen/cpp/bindings.py": ("qkv_parallel_linear", "dense_matmul_glu"),
         },
         retired_compat_barrels=(
+            "compiler/core/codegen/triton/kernel_call_renderers.py",
             "compiler/driver.py",
             "compiler/options.py",
             "compiler/stages.py",

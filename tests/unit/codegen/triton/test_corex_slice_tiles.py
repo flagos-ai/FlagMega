@@ -20,7 +20,7 @@ from flagmega.compiler.core.codegen.triton.layout.single_owner import (
     corex_slice_recipe,
 )
 from flagmega.compiler.core.codegen.triton.lowering import _apply_corex_task_launch
-from flagmega.compiler.core.codegen.triton.families.bindings.tensor.tensor_transform import (
+from flagmega.compiler.ops.tensor.codegen.triton.bindings.tensor_transform import (
     tensor_transform_call,
     vector_relayout_call,
 )

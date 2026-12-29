@@ -156,7 +156,7 @@ def _fuse_structured_hc_epilogues(module, projected):
     from collections import defaultdict
     from itertools import pairwise
 
-    from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _buffer, _pointer
+    from flagmega.compiler.core.codegen.triton.families.bindings.common import _buffer, _pointer
     from flagmega.ir import verify_buffer_plan
 
     programs = {p["symbol"]: p for p in projected["programs"]}

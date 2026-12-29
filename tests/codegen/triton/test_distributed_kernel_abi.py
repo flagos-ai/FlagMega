@@ -11,8 +11,7 @@ from flagmega.compiler.core.codegen.triton.layout.physical_access import (
     emit_local_scalar_offset,
     emit_owner_base,
 )
-from flagmega.compiler.core.codegen.triton.kernel_call_renderers import (
-    _same_suffix_local_mapping, )
+from flagmega.compiler.core.codegen.triton.families.bindings.common import _same_suffix_local_mapping
 
 
 def _descriptor(storage_kind=fm.DistributedBufferStorageKind.CANONICAL_GLOBAL):

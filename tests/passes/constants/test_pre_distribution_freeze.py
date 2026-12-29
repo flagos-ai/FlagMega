@@ -253,7 +253,7 @@ def test_pre_distribution_freeze_executes_readonly_asset_on_gpu(tmp_path):
 
 def test_canonical_consumer_preserves_external_input_and_elects_output_writers(tmp_path):
     from flagmega.compiler.core.codegen.triton import render_triton_package
-    from flagmega.compiler.core.codegen.triton.kernel_call_renderers import prepare_kernel_calls
+    from flagmega.compiler.core.codegen.triton.programs.call_render_registry import prepare_kernel_calls
     from tests.codegen.triton.distribution.test_rank_generic_mesh import _writers_per_shard
 
     compiler = Compiler()

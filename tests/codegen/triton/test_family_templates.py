@@ -14,7 +14,10 @@ def test_elementwise_variants_share_a_source_template(variant):
     spec = KernelTemplateSpec("elementwise", variant, "nvidia", "sm120")
     rendered = registry.render_kernel(spec, {"elementwise_block": 128})
     assert not (registry.root / rendered.template).is_file()
-    assert (registry.root / "families/templates/elementwise.py.jinja").is_file()
+    assert (
+        registry.root.parents[2]
+        / "ops/elementwise/codegen/triton/templates/_synthesized/elementwise.py.jinja"
+    ).is_file()
     tree = ast.parse(rendered.source)
     assert [fn.name for fn in tree.body if isinstance(fn, ast.FunctionDef)] == [
         "_flagmega_elementwise_packed_offsets",

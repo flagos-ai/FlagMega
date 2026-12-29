@@ -8,7 +8,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler.core.codegen.triton import render_triton_package
-from flagmega.compiler.core.codegen.triton.kernel_call_renderers import prepare_kernel_calls
+from flagmega.compiler.core.codegen.triton.programs.call_render_registry import prepare_kernel_calls
 from flagmega.compiler import Compiler
 from tests.ir.ops.primitive_helpers import primitive_module
 from tests.ir.ops.tensors.test_concat_local_contract import concat_module

@@ -1,8 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.compiler.core.codegen.triton.kernel_call_renderers import (
-    prepare_kernel_calls, )
+from flagmega.compiler.core.codegen.triton.programs.call_render_registry import prepare_kernel_calls
 
 
 def _scalar_abi():

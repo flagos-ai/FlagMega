@@ -5,7 +5,6 @@
 from functools import cache
 
 from flagmega.compiler.core.codegen.source_package import SourcePackageServices
-from flagmega.compiler.core.codegen.triton.kernel_call_renderers import prepare_kernel_calls
 from flagmega.compiler.core.codegen.triton.layout.platforms.amd.prefetch import (
     add_next_invocation_qkv_prefetch,
     add_split_k_weight_tile_prefetch,
@@ -17,6 +16,7 @@ from flagmega.compiler.core.codegen.triton.layout.platforms.nvidia.readonly_layo
     finish_layout_data,
     plan_readonly_layout,
 )
+from flagmega.compiler.core.codegen.triton.programs.call_render_registry import prepare_kernel_calls
 from flagmega.compiler.core.codegen.triton.programs.function_call import emit_function_call_arguments
 from flagmega.compiler.core.codegen.triton.programs.kernel_programs import describe_kernel_programs
 from flagmega.compiler.core.codegen.triton.programs.pipeline_source import (

@@ -4,16 +4,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from jinja2 import Environment
 
-from jinja2 import Environment, FileSystemLoader
-
-from flagmega.compiler.core.codegen.triton.families.bindings.tensor import broadcast as _broadcast_mod
-from flagmega.compiler.core.codegen.triton.families.bindings.tensor.broadcast import broadcast_to_call
-from flagmega.compiler.core.codegen.triton.families.bindings.tensor.concat import concat_call
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.ops.tensor.codegen.triton.bindings.broadcast import broadcast_to_call
+from flagmega.compiler.ops.tensor.codegen.triton.bindings.concat import concat_call
 from flagmega.ir import Dimension, DType, TensorType
-
-TEMPLATE_ROOT = Path(_broadcast_mod.__file__).resolve().parents[3]
 
 
 def _dynamic_tensor_abi(
@@ -55,7 +51,7 @@ def _dynamic_tensor_abi(
 
 
 def _render_template(template_rel: str, call: dict[str, object]) -> str:
-    env = Environment(loader=FileSystemLoader(str(TEMPLATE_ROOT)))
+    env = Environment(loader=TritonTemplateRegistry().environment.loader)
     tpl = env.get_template(template_rel)
     return tpl.render(
         render_calls=[{

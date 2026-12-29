@@ -166,7 +166,7 @@ Long-context decode is memory-bandwidth and capacity bound by the paged KV cache
 
 ### Implementation Architecture
 - **Storage layout (`int8_g64`)**: Enabled in model importers (such as `qwen4_moe`) via `kv_quant="int8_g64"`, switching the KV cache tensor dtype to `UINT8`. Within each physical page and plane, `update_paged_attention_kv_cache/decode.py.jinja` reshapes each KV head vector into `(head_dim // 64, 64)`, computes `amax = max(|x|, 1e-12)` and `scale = fp16(amax / 127.0)`, stores bitcast INT8 codes at `[tok_in_pg, h, d]`, and writes FP16 scales into the trailing metadata region at `plane + scales_row_offset`.
-- **NVIDIA PTX vs portable Triton fallback**: Template rendering in `src/flagmega/compiler/core/codegen/triton/kernels/attention/update_paged_attention_kv_cache/decode.py.jinja` conditionally imports `pack_int8_template`:
+- **NVIDIA PTX vs portable Triton fallback**: Template rendering in `src/flagmega/compiler/ops/attention/codegen/triton/templates/update_paged_attention_kv_cache/decode.py.jinja` conditionally imports `pack_int8_template`:
   - **NVIDIA fast path (`platforms/nvidia/pack_int8.py.jinja`)**: Emits single-instruction inline PTX `cvt.rni.sat.s8.f32 $0, $1;` via `tl.inline_asm_elementwise` for round-to-nearest-even saturating INT8 conversion.
   - **Portable Triton fallback (AMD, Ascend, Enflame, Iluvatar)**: Clamps `x / scale` to `[-128.0, 127.0]` (mapping NaNs to `0.0`) and applies explicit IEEE round-to-nearest-even (`round_up = (fraction > 0.5) | ((fraction == 0.5) & ((lower.to(tl.int32) & 1) != 0))`) in pure Triton IR, verified across platforms by `tests/features/quantization/test_int8_kv_cache.py`.
 

@@ -187,10 +187,31 @@ def _expand_grid(grid: Mapping[str, object], env: Mapping[str, object]) -> tuple
     return tuple(out)
 
 
+_CATALOG_LIST_KEYS = (
+    "implementations",
+    "ordinary_decode_implementations",
+    "ordinary_decode_grids",
+    "shared_templates",
+    "template_recipes",
+)
+
+
 @cache
 def _load_portable_doc() -> dict:
+    from flagmega.compiler.ops import iter_op_codegen_catalog_paths
+
     with _PORTABLE_TOML.open("rb") as source:
-        return tomllib.load(source)
+        merged = dict(tomllib.load(source))
+    for key in _CATALOG_LIST_KEYS:
+        merged[key] = list(merged.get(key, ()))
+    for catalog_path in iter_op_codegen_catalog_paths():
+        with catalog_path.open("rb") as source:
+            fragment = tomllib.load(source)
+        for key in _CATALOG_LIST_KEYS:
+            items = fragment.get(key)
+            if items:
+                merged[key].extend(items)
+    return merged
 
 
 @cache

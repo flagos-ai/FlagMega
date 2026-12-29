@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from pathlib import Path
 
-from flagmega.lint.core.ast_utils import template_root
+from flagmega.lint.core.ast_utils import template_logical_key
 from flagmega.lint.core.context import LintContext
 from flagmega.lint.core.sources import SOURCE_DIRECTORY, Finding
 from flagmega.lint.core.vocab import ALLOWED_VENDORS, NATIVE_SUFFIXES, PLATFORM_TOKENS, is_op_enumeration
@@ -21,7 +21,7 @@ MAX_FLAT_FILES = "taxonomy/max-flat-files"
 FILE_EXTENSION_AND_PARTIALS = "taxonomy/file-extension-and-partials"
 
 _PLACEMENT_EXEMPTIONS = tuple(Path(path) for path in (
-    "optimize/assets", "compiler/core/codegen/cpp/ftt", "compiler/core/codegen/triton/kernels/matmul/sm90_pdl_gemv",
+    "optimize/assets", "compiler/core/codegen/cpp/ftt", "compiler/ops/matmul/codegen/triton/templates/sm90_pdl_gemv",
 ))
 _NATIVE_ROOTS = tuple(Path(path) for path in (
     "compiler/core/codegen/triton/assets", "compiler/core/codegen/cpp/ftt", "optimize/assets",
@@ -71,36 +71,36 @@ def _check_extensions(paths: tuple[Path, ...]) -> Iterator[Finding]:
             yield _path_finding(FILE_EXTENSION_AND_PARTIALS, path, "Python module has a leading underscore")
 
 
-def _source_template_root(path: Path) -> Path:
-    codegen = Path("compiler/core/codegen")
-    return template_root(path, codegen) if path.is_relative_to(codegen) else Path()
+def _template_key(path: Path) -> tuple[str, str]:
+    key = template_logical_key(path)
+    return key if key is not None else ("", path.as_posix())
 
 
-def _referenced_templates(root: Path, templates: tuple[Path, ...]) -> set[tuple[Path, Path]]:
-    referenced: set[tuple[Path, Path]] = set()
-    bindings: dict[tuple[Path, str], set[str]] = defaultdict(set)
-    indirect: set[tuple[Path, str, Path]] = set()
+def _referenced_templates(root: Path, templates: tuple[Path, ...]) -> set[tuple[str, str]]:
+    referenced: set[tuple[str, str]] = set()
+    bindings: dict[tuple[str, str], set[str]] = defaultdict(set)
+    indirect: set[tuple[str, str, str]] = set()
     for path in templates:
-        tpl_root = _source_template_root(path)
+        backend, logical = _template_key(path)
         text = (root / path).read_text(encoding="utf-8")
         for kind, expression in _TEMPLATE_TAG.findall(text):
             if not kind:
                 continue
             if kind == "set":
                 if binding := _TEMPLATE_BINDING.fullmatch(expression):
-                    bindings[tpl_root, binding[1]].add(binding[3])
+                    bindings[backend, binding[1]].add(binding[3])
                 continue
             for _, name in _TEMPLATE_LITERAL.findall(expression):
-                fragment = Path(os.path.normpath(tpl_root / name))
-                if fragment != path:
-                    referenced.add((tpl_root, fragment))
+                fragment = os.path.normpath(name).replace("\\", "/")
+                if fragment != logical:
+                    referenced.add((backend, fragment))
             if variable := _TEMPLATE_NAME.match(expression):
-                indirect.add((tpl_root, variable[0], path))
-    for tpl_root, variable, path in indirect:
-        for name in bindings.get((tpl_root, variable), ()):
-            fragment = Path(os.path.normpath(tpl_root / name))
-            if fragment != path:
-                referenced.add((tpl_root, fragment))
+                indirect.add((backend, variable[0], logical))
+    for backend, variable, logical in indirect:
+        for name in bindings.get((backend, variable), ()):
+            fragment = os.path.normpath(name).replace("\\", "/")
+            if fragment != logical:
+                referenced.add((backend, fragment))
     return referenced
 
 
@@ -110,21 +110,20 @@ def check_file_extension_and_partials(root: Path, paths: tuple[Path, ...]) -> It
     referenced = _referenced_templates(root, templates)
     variants = set(templates)
     for path in templates:
-        if path.parts[:5] == ("compiler", "core", "codegen", "triton", "kernels") and path.name == "local.py.jinja":
+        backend, logical = _template_key(path)
+        if backend == "triton" and logical.startswith("kernels/") and path.name == "local.py.jinja":
             yield _path_finding(
                 FILE_EXTENSION_AND_PARTIALS, path,
                 "Use portable.py.jinja instead of local.py.jinja for portable Triton kernels",
             )
-        if path.parts[:6] == (
-            "compiler", "core", "codegen", "cpp", "templates", "kernels",
-        ) and path.name == "local.cpp.jinja":
+        if backend == "cpp" and logical.startswith("kernels/") and path.name == "local.cpp.jinja":
             yield _path_finding(
                 FILE_EXTENSION_AND_PARTIALS, path,
                 "Use portable.cpp.jinja instead of local.cpp.jinja for portable C++ kernels",
             )
         if not path.name.startswith("_") or not path.name.endswith((".py.jinja", ".cpp.jinja")):
             continue
-        if (_source_template_root(path), path) not in referenced:
+        if (backend, logical) not in referenced:
             yield _path_finding(FILE_EXTENSION_AND_PARTIALS, path, "Template partial is unreferenced")
         if path.with_name(path.name.lstrip("_")) in variants:
             message = "Template partial conflicts with a renderable variant"

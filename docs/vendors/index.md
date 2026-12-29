@@ -53,7 +53,7 @@ flagmega query recipe add-microkernel --json
 Use this route for a vendor C++ device compiler or a custom C++ runtime. Reuse the same
 target and shared ABI. Provide architecture headers in
 `compiler/core/codegen/cpp/ftt/include/ftt/arch/<vendor>/` and kernel templates in
-`compiler/core/codegen/cpp/templates/kernels/<category>/<family>/`. The shared FTT interface supplies
+`compiler/ops/<category>/codegen/cpp/templates/kernels/<family>/`. The shared FTT interface supplies
 static-shape vector and tensor operations over caller-owned memory.
 
 The backend builds a shared library ahead of time. Integrate library loading and dispatch in

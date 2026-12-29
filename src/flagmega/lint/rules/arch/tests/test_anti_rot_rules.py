@@ -266,11 +266,22 @@ def test_moved_ops_transforms_preserve_purity_and_verb_prefix_coverage(tmp_path)
 def test_kernel_layout_hygiene_catches_family_moved_into_wrong_valid_category(tmp_path):
     write(
         tmp_path,
-        SOURCE + "compiler/core/codegen/triton/kernels/attention/dense_matmul/kernel.py.jinja",
+        SOURCE + "compiler/ops/attention/codegen/triton/templates/dense_matmul/kernel.py.jinja",
         "# misplaced matmul family inside attention category\n",
     )
     hygiene_findings = findings(tmp_path, "arch/module-hygiene")
     assert any(
         "dense_matmul" in item["message"] and "outside its registered category" in item["message"]
         for item in hygiene_findings
+    )
+
+    write(
+        tmp_path,
+        SOURCE + "compiler/core/codegen/triton/kernels/attention/demo/kernel.py.jinja",
+        "# operator template misplaced under core codegen\n",
+    )
+    core_findings = findings(tmp_path, "arch/module-hygiene")
+    assert any(
+        "compiler/ops/<category>/codegen/" in item["message"]
+        for item in core_findings
     )

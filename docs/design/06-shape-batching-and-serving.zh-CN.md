@@ -80,7 +80,7 @@ flowchart LR
 | 调度器 | `src/flagmega/serving/engine/scheduler.py`（`ContinuousBatchScheduler`、`BatchStepPlan`） | Decode 优先与分块 Prefill 调度；独立约束 `max_batched_tokens`、`max_num_seqs`、`max_blocks_per_seq` 与 `max_logits_rows`；准入（`_admit`）按最坏情况预留 KV 页避免死锁，并打包扁平元数据（`query_start_loc`、`seq_lens`、`slot_mapping`、`block_table`、`state_slots`）。 |
 | 执行器 | `src/flagmega/serving/engine/ragged.py`（`RaggedExecutor`） | 校验 ragged `RefType` 入口契约（`input_ids`、`positions`、`logits_indices` 及状态）；预分配固定地址设备缓冲与 CUDA 锁页暂存缓冲（`_staging` + `_staging_event`）以保持图重放地址稳定；清零新准入循环状态槽并向 `MultiBucketCallGraphRuntime` 或单桶 ragged 运行时提交紧凑切片。 |
 | 宿主机引擎 | `src/flagmega/serving/engine/continuous.py`（`ContinuousBatchEngine`） | 驱动同步宿主机主循环（`step`、`generate_batch`、`run_until_complete`），对选定 logit 行采样（贪心快路径或 `sample_logits`），统计 TTFT/ITL/Prefill 指标并触发 token 回调。 |
-| 算子核 | `src/flagmega/compiler/core/codegen/triton/families/bindings/attention/ragged.py`（`ragged_paged_attention_call`、`ragged_kv_update_call`） | 在一维 token 流上完成 ragged KV 写入与分页注意力计算（支持在线 softmax、`int8_g64` 量化 KV 与稀疏 DSA 索引）；CPU C++ 后端提供 `cpu_native` ragged paged attention。 |
+| 算子核 | `src/flagmega/compiler/ops/attention/codegen/triton/bindings/ragged.py`（`ragged_paged_attention_call`、`ragged_kv_update_call`） | 在一维 token 流上完成 ragged KV 写入与分页注意力计算（支持在线 softmax、`int8_g64` 量化 KV 与稀疏 DSA 索引）；CPU C++ 后端提供 `cpu_native` ragged paged attention。 |
 
 ### 泛化性与当前限制
 

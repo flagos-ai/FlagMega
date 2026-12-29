@@ -235,6 +235,6 @@ def test_elementwise_template_avoids_nonexistent_tl_sign():
 
     template = (
         Path(__file__).resolve().parents[2]
-        / "src/flagmega/compiler/core/codegen/triton/families/templates/elementwise.py.jinja"
+        / "src/flagmega/compiler/ops/elementwise/codegen/triton/templates/_synthesized/elementwise.py.jinja"
     ).read_text()
     assert "tl.sign(" not in template

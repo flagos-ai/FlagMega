@@ -1,0 +1,55 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Declarative recurrent Triton implementation catalog.
+
+[[implementations]]
+family = "ragged_gdn_convolution"
+variant = "portable"
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "gated_delta_net"
+variant = "portable"
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "gated_delta_net"
+variant = "chunked_wy"
+requires = ["wmma"]
+contract = { requires_feature = "bf16_mma", kernel_scheme = "chunked_wy" }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "depthwise_state_convolution"
+variant = "portable"
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "dynamic_conv"
+variant = "portable"
+parameters = { tile_channels = 128 }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "gdn_convolution"
+variant = "persistent"
+priority = 100
+requires = ["cooperative_grid"]
+parameters = { tile_channels = 128 }
+
+[[shared_templates]]
+family = "dynamic_conv"
+variant = "portable"
+template = "kernels/recurrent/depthwise_state_convolution/portable.py.jinja"
+
+[[shared_templates]]
+family = "gated_delta_net"
+variant = "chunked_wy"
+template = "kernels/recurrent/gated_delta_net/portable.py.jinja"
+
+[[shared_templates]]
+family = "dynamic_conv"
+variant = "sm120_fast"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/recurrent/gdn_convolution/platforms/nvidia/sm120/conv_l2.py.jinja"

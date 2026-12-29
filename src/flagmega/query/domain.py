@@ -52,11 +52,16 @@ _OP_DOMAINS = (
      ("/rewrite/", "/fused/", "/rules/")),
     ("passes", ("compiler/core/passes/", "compiler/ops/", "compiler/targets/", "compiler/core/dialects/"),
      ("/passes/", "/fusion", "/fuse_")),
-    ("candidates", ("compiler/core/codegen/",), ("/families/selection/", "/selection.py")),
-    ("catalogs", ("compiler/core/codegen/",), ("/catalogs/",)),
-    ("microkernels", ("compiler/core/codegen/",), ("/families/microkernel/",)),
-    ("renderers", ("compiler/core/codegen/",),
-     ("/families/bindings/", "/renderer.py", "/lowering.py", "/operator_profile.py")),
+    ("candidates", ("compiler/core/codegen/", "compiler/ops/"),
+     ("/families/selection/", "/selection.py", "/codegen/triton/select")),
+    ("catalogs", ("compiler/core/codegen/", "compiler/ops/"), ("/catalogs/", "/catalog.toml")),
+    ("microkernels", ("compiler/core/codegen/", "compiler/ops/"),
+     ("/families/microkernel/", "/codegen/triton/templates/")),
+    ("renderers", ("compiler/core/codegen/", "compiler/ops/"),
+     (
+         "/families/bindings/", "/codegen/triton/bindings/", "/codegen/cpp/binding",
+         "/renderer.py", "/lowering.py", "/operator_profile.py",
+     )),
 )
 
 
@@ -130,7 +135,7 @@ def _op_sources(graph: CodebaseGraph, root: Path, pattern: re.Pattern) -> dict:
     for module in graph.modules.values():
         relative = module.path.removeprefix(prefix)
         family_roles = set()
-        if relative.startswith("compiler/core/codegen/triton/families/"):
+        if relative.startswith(("compiler/core/codegen/triton/families/", "compiler/ops/")):
             if any(cls.name.endswith("MicroKernelProvider") for cls in module.classes):
                 family_roles.add("microkernels")
             if any(cls.name.endswith("CandidateProvider") for cls in module.classes):
@@ -143,9 +148,15 @@ def _op_sources(graph: CodebaseGraph, root: Path, pattern: re.Pattern) -> dict:
             path_role = relative.startswith(roots) and any(marker in "/" + relative for marker in markers)
             if (key in family_roles or path_role) and (hit := source_mention(root, module.path, pattern)):
                 evidence[key].append(hit)
-    codegen_dir = root / SOURCE_DIRECTORY / "compiler/core/codegen"
+    template_dirs = (
+        root / SOURCE_DIRECTORY / "compiler/core/codegen",
+        root / SOURCE_DIRECTORY / "compiler/ops",
+    )
     evidence["templates"] = [
-        hit for path in sorted(codegen_dir.rglob("*.jinja"))
+        hit
+        for scan_dir in template_dirs
+        if scan_dir.is_dir()
+        for path in sorted(scan_dir.rglob("*.jinja"))
         if (hit := source_mention(root, path.relative_to(root).as_posix(), pattern))
     ]
     return evidence

@@ -47,6 +47,22 @@ class TaskProgramCut:
     requires_grid_wide_sync: bool
 
 
+_PREFILL_WORK_CALCULATORS: dict[str, object] = {}
+
+
+def register_prefill_work_calculator(*families: str):
+    """Register an op-owned prefill task-work calculator for one or more kernel families."""
+    def _decorator(calculator):
+        for family in families:
+            existing = _PREFILL_WORK_CALCULATORS.get(family)
+            if existing is not None and existing is not calculator:
+                raise ValueError(f"Prefill work calculator for {family!r} is already registered.")
+            _PREFILL_WORK_CALCULATORS[family] = calculator
+        return calculator
+
+    return _decorator
+
+
 @dataclass(frozen=True)
 class TritonImplementation:
     """One target-owned implementation of a semantic TIR kernel family.
@@ -131,23 +147,21 @@ class TritonImplementation:
         """Return independent work for a supported single-sequence prefill ABI."""
         if self.contract.get("prefill_op") != node.op:
             return None
+        from flagmega.compiler.core.codegen.triton.families.selection import ensure_triton_candidate_providers_loaded
         from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
         from flagmega.ir.types.dim_expr import is_bounded_rows
         from flagmega.ir.types.distributed_inference import tensor_of
 
-        gdn = self.family in ("gdn_convolution", )
+        ensure_triton_candidate_providers_loaded()
         first = module.node_map[node.inputs[int(self.family == "gdn_recurrent")]].type
         tokens = tensor_of(first).shape[0]
         minimum = 1 if is_transactional_verify(module.metadata) else 2
         if not is_bounded_rows(tokens, min_rows=minimum, max_rows=65536):
             return None
-        if gdn:
-            from flagmega.compiler.core.codegen.triton.families.recurrent import gdn_prefill_work
-            return gdn_prefill_work(node, module)
-        from flagmega.compiler.core.codegen.triton.families.attention import attention_prefill_work
-        return attention_prefill_work(
-            node, module, require_bf16_unpooled=bool(self.contract.get("require_bf16_unpooled", False)),
-        )
+        calculator = _PREFILL_WORK_CALCULATORS.get(self.family)
+        if calculator is None:
+            return None
+        return calculator(self, node, module)
 
 
     def plan_task_launch(

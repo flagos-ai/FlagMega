@@ -13,7 +13,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.compiler.core.codegen.triton import describe_tir_package, render_tir_package
-from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _dense_matmul_call
+from flagmega.compiler.ops.matmul.codegen.triton.bindings.matmul import _dense_matmul_call
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
 from flagmega.errors import CodegenError
 from flagmega.compiler.core.selection import override_plan

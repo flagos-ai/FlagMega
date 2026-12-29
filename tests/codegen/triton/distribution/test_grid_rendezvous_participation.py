@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _exclusive_participation_active
+from flagmega.compiler.core.codegen.triton.layout.distributed import _exclusive_participation_active
 from tests.devices import require_nvidia_sm90
 
 

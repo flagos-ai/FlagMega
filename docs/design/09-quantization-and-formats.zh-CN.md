@@ -166,7 +166,7 @@ GGUF/GGML 生态沉淀了大量 4-bit 至 8-bit 量化权重（32 元素经典�
 
 ### 实现架构
 - **存储布局（`int8_g64`）**：在模型导入器（如 `qwen4_moe`）中通过 `kv_quant="int8_g64"` 启用，将 KV Cache 张量 dtype 切换为 `UINT8`。在每个物理页与平面内，`update_paged_attention_kv_cache/decode.py.jinja` 将单头 KV 向量重塑为 `(head_dim // 64, 64)`，计算 `amax = max(|x|, 1e-12)` 与 `scale = fp16(amax / 127.0)`，将 bitcast 后的 INT8 码值写入 `[tok_in_pg, h, d]`，并将 FP16 缩放因子写入尾部的 `plane + scales_row_offset` 元数据区。
-- **NVIDIA PTX 加速与便携 Triton 回退**：`src/flagmega/compiler/core/codegen/triton/kernels/attention/update_paged_attention_kv_cache/decode.py.jinja` 条件引入 `pack_int8_template`：
+- **NVIDIA PTX 加速与便携 Triton 回退**：`src/flagmega/compiler/ops/attention/codegen/triton/templates/update_paged_attention_kv_cache/decode.py.jinja` 条件引入 `pack_int8_template`：
   - **NVIDIA 高速路径（`platforms/nvidia/pack_int8.py.jinja`）**：通过 `tl.inline_asm_elementwise` 发射单指令内联 PTX `cvt.rni.sat.s8.f32 $0, $1;`，完成向最近偶数舍入并饱和至 INT8。
   - **便携 Triton 回退（AMD、Ascend、Enflame、Iluvatar）**：将 `x / scale` 钳位至 `[-128.0, 127.0]`（NaN 映射为 `0.0`），以纯 Triton IR 实现标准 IEEE 最近偶数舍入（`round_up = (fraction > 0.5) | ((fraction == 0.5) & ((lower.to(tl.int32) & 1) != 0))`），并由 `tests/features/quantization/test_int8_kv_cache.py` 跨平台回归覆盖。
 

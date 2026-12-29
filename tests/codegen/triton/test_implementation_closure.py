@@ -1,7 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _FAMILY_ENCODERS
+from flagmega.compiler.core.codegen.triton.families.bindings.common import _FAMILY_ENCODERS
 from flagmega.compiler.core.codegen.triton.templates import (
     KernelTemplateSpec,
     TritonTemplateRegistry,

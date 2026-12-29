@@ -36,7 +36,7 @@ FlagMega 可将 GGUF decoder 模型编译为面向 Hexagon NPU（cDSP）的 C++ 
 | `compiler/core/passes/`, `compiler/ops/fused/` | 在缓冲区规划与代码生成之前完成的 IR/TIR 算子融合（由 `arch/no-post-codegen-fusion` 强制约束） |
 | `compiler/core/codegen/cpp/build.py` | 各架构的编译选项；将多个 program 链接为单个库 |
 | `compiler/core/codegen/cpp/platforms/hexagon/chunks.py`, `chunk_projection.py`, `dispatch_source.py`, `launch.py` | 原生分块 rdata 布局表、分块生命周期投影、FastRPC 分发源码与启动能力声明 |
-| `compiler/core/codegen/cpp/templates/kernels/**/platforms/hexagon/` | Kernel 模板 |
+| `compiler/ops/<category>/codegen/cpp/templates/kernels/**/platforms/hexagon/` | Kernel 模板 |
 | `compiler/core/codegen/cpp/ftt/include/ftt/arch/hexagon/` | HVX、HMX 与 DMA kernel |
 | `compiler/models/ggml_decoder.py`, `compiler/models/qwen4/partition.py` | 模型计算图构建 |
 | `compiler/core/importer/gguf_in_place.py` | 原位读取 GGUF 张量，不改变其原始字节 |

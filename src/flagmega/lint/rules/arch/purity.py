@@ -22,8 +22,8 @@ SCHEDULE_CONFIG_PURITY = "arch/schedule-config-purity"
 _PORTABLE_SCHEDULE_FILES = frozenset({
     Path("compiler/core/codegen/triton/cost_model.py"),
     Path("compiler/core/codegen/triton/scheduler.py"),
-    Path("compiler/core/codegen/triton/families/fused_blocks.py"),
-    Path("compiler/core/codegen/triton/families/fixed_tensor_tiles.py"),
+    Path("compiler/ops/fused/codegen/triton/select.py"),
+    Path("compiler/core/codegen/triton/families/selection/fixed_tensor_tiles.py"),
     Path("compiler/core/codegen/triton/families/legacy_cost_estimates.py"),
     Path("contracts/fusion_policy.py"),
     Path("contracts/schedule_solver.py"),
@@ -223,7 +223,9 @@ def check_portable_template_purity(source_root: Path, paths: Iterable[Path]) -> 
         re.I,
     )
     for path in paths:
-        if path.parts[:3] != ("compiler", "core", "codegen") or path.suffix != ".jinja" or "platforms" in path.parts:
+        in_core_codegen = path.parts[:3] == ("compiler", "core", "codegen")
+        in_ops_codegen = len(path.parts) >= 5 and path.parts[:2] == ("compiler", "ops") and path.parts[3] == "codegen"
+        if (not in_core_codegen and not in_ops_codegen) or path.suffix != ".jinja" or "platforms" in path.parts:
             continue
         relative = (SOURCE_DIRECTORY / path).as_posix()
         for line_number, line in enumerate((source_root / path).read_text(encoding="utf-8").splitlines(), 1):
@@ -296,11 +298,22 @@ def _check_target_toml_rules(source_root: Path, path: Path) -> Iterator[Finding]
         yield Finding(SCHEDULE_CONFIG_PURITY, relative, 1, f"Invalid {error}")
 
 
+def _is_ops_triton_source(parts: tuple[str, ...]) -> bool:
+    return (
+        len(parts) >= 6
+        and parts[:2] == ("compiler", "ops")
+        and parts[3:5] == ("codegen", "triton")
+        and "platforms" not in parts
+    )
+
+
 def _is_portable_schedule_source(path: Path) -> bool:
     if path in _PORTABLE_SCHEDULE_FILES:
         return True
     parts = path.parts
-    return parts[:5] == ("compiler", "core", "codegen", "triton", "families") and "platforms" not in parts
+    if parts[:5] == ("compiler", "core", "codegen", "triton", "families") and "platforms" not in parts:
+        return True
+    return _is_ops_triton_source(parts)
 
 
 def _has_large_int_literal(node: ast.AST) -> bool:
@@ -318,12 +331,16 @@ def _is_hardcoded_tile_clamp(value: ast.AST) -> bool:
 def _check_binding_schedule_hardcodes(source: PythonSource, rule: str) -> Iterator[Finding]:
     """Forbid hardcoded shape-threshold tile/schedule choices in Triton family bindings."""
     parts = source.path.parts
-    if parts[:5] != ("compiler", "core", "codegen", "triton", "families") or "platforms" in parts:
+    in_core_families = parts[:5] == ("compiler", "core", "codegen", "triton", "families") and "platforms" not in parts
+    in_ops_triton = _is_ops_triton_source(parts)
+    if not in_core_families and not in_ops_triton:
         return
     if source.path.name == "legacy_cost_estimates.py":
         return
     in_bindings = "bindings" in parts
-    if not in_bindings and len(parts) != 6:
+    if in_core_families and not in_bindings and len(parts) != 6:
+        return
+    if in_ops_triton and not in_bindings and len(parts) != 6:
         return
     for fn in ast.walk(source.tree):
         if not isinstance(fn, FUNCTION_NODES):

@@ -120,23 +120,26 @@ def _argument_types(
     return types
 
 
-# (family, variant) pairs whose cpu-worker kernels decode int8 packed weights.
-_INT8_WEIGHT_KERNELS = {
-    ("dense_matmul", "packed_k_major_gemv"),
-    ("dense_matmul", "packed_k_major_gemv_norm_stats"),
-    ("dense_matmul_glu", "packed_k_major_gemv"),
-    ("qkv_parallel_linear", "packed_fused_gemv"),
-}
+# (family, variant) pairs whose cpu-worker kernels decode int8 packed weights;
+# populated by op slices via register_cpp_int8_weight_kernel().
+_INT8_WEIGHT_KERNELS: set[tuple[str, str]] = set()
+_INT8_WEIGHT_FORMALS: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {}
+_INT8_WEIGHT_VALIDATORS: dict[str, object] = {}
 
 
-_INT8_WEIGHT_FORMALS = {
-    "dense_matmul": (("weight_int8_scale_byte_offset", ("rhs",)),),
-    "dense_matmul_glu": (
-        ("gate_int8_scale_byte_offset", ("gate_weight",)),
-        ("up_int8_scale_byte_offset", ("up_weight",)),
-    ),
-    "qkv_parallel_linear": (("weight_int8_scale_byte_offset", ("weight", "q_weight_qkv_fused")),),
-}
+def register_cpp_int8_weight_kernel(
+    family: str,
+    variants: tuple[str, ...],
+    formals: tuple[tuple[str, tuple[str, ...]], ...],
+    *,
+    validator=None,
+) -> None:
+    """Register a C++ worker kernel family that decodes packed int8 weights."""
+    for variant in variants:
+        _INT8_WEIGHT_KERNELS.add((family, variant))
+    _INT8_WEIGHT_FORMALS[family] = formals
+    if validator is not None:
+        _INT8_WEIGHT_VALIDATORS[family] = validator
 
 
 def _mark_int8_weights(
@@ -152,6 +155,9 @@ def _mark_int8_weights(
     templates do not decode raises here instead of reading BF16 out of int8
     bytes.
     """
+    from flagmega.compiler.ops import ensure_cpp_op_codegen_loaded
+
+    ensure_cpp_op_codegen_loaded()
 
 
     if not uses_int8_weights(module):
@@ -200,16 +206,9 @@ def _mark_int8_weights(
                 stage=module.stage,
             )
         call["weight_quantization"] = INT8_WEIGHT_QUANTIZATION
-        if family == "qkv_parallel_linear":
-            # The fused bank stacks the outputs as whole n-groups; one scale row
-            # belongs to one logical row of the bank, eight rows per n-group.
-            group_stride = int(call["weight_n_group_stride"])
-            if group_stride % 128:
-                raise CodegenError(
-                    "int8 fused QKV weights require 128-scalar n-groups.",
-                    stage=module.stage,
-                )
-            call["weight_scale_group_rows"] = group_stride // 128 * int(call["n_lane"])
+        validator = _INT8_WEIGHT_VALIDATORS.get(family)
+        if validator is not None:
+            validator(call, module)
         for name, formals in _INT8_WEIGHT_FORMALS[family]:
             bindings = [
                 buffer for group in call.get("inputs", ())
@@ -228,10 +227,10 @@ def _mark_int8_weights(
         if buffer.id not in decoded
     )
     if undecoded:
+        supported = ", ".join(sorted({family for family, _ in _INT8_WEIGHT_KERNELS}))
         raise CodegenError(
             f"int8 weight buffer(s) {undecoded} are not consumed by a cpu-worker "
-            "packed kernel; only dense_matmul, dense_matmul_glu and "
-            "qkv_parallel_linear packed GEMV decode int8 weights.",
+            f"packed kernel; only {supported} packed GEMV decode int8 weights.",
             stage=module.stage,
         )
     return INT8_WEIGHT_QUANTIZATION
