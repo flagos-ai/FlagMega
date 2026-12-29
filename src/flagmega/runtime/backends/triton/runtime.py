@@ -496,6 +496,7 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                         grid=grid,
                         contract=contract,
                         allocation_device=self._device,
+                        device_hal=self._device_hal,
                         **options,
                     )
                 else:
@@ -598,7 +599,7 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
             alternative = prepare_jit_kernel(
                 variant, (*arguments, *stage_args), dyn_indices,
                 grid=getattr(variant, "flagmega_stage_grid", stage_grid), contract=contract,
-                allocation_device=self._device, **options,
+                allocation_device=self._device, device_hal=self._device_hal, **options,
             )
             if not getattr(self.ir_module, "is_serve_artifact", False):
                 self._triton_hal_method("verify_triton_program_resources")(spec, alternative, program_context)

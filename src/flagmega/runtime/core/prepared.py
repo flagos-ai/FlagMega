@@ -152,8 +152,11 @@ class PreparedKernel:
             import torch
 
             namespace = device_namespace(torch, self._allocation_device)
-            with namespace.device(self._allocation_device):
+            if namespace is None:
                 self._launch(arguments, stream=stream, grid=grid)
+            else:
+                with namespace.device(self._allocation_device):
+                    self._launch(arguments, stream=stream, grid=grid)
         else:
             self._launch(arguments, stream=stream, grid=grid)
 
@@ -363,6 +366,7 @@ def prepare_jit_kernel(
     grid: Sequence[int],
     contract: ResourceContract,
     allocation_device=None,
+    device_hal=None,
     **launch_options: object,
 ) -> PreparedKernel:
     """Compile one JIT specialization, validate resources, and bind statics."""
@@ -378,7 +382,9 @@ def prepare_jit_kernel(
         if allocation_device is not None:
             import torch
 
-            context = device_namespace(torch, allocation_device).device(allocation_device)
+            namespace = device_namespace(torch, allocation_device)
+            if namespace is not None:
+                context = namespace.device(allocation_device)
     with context:
         from flagmega.runtime.backends.triton.precompiled_cubins import (
             active_cubin_bundle,
@@ -409,7 +415,7 @@ def prepare_jit_kernel(
             recorder = active_cubin_recorder()
             if recorder is not None:
                 recorder.record(kernel, arguments, launch_options, compiled)
-        _validate_resources(compiled, contract, normalized_grid)
+        _validate_resources(compiled, contract, normalized_grid, device_hal=device_hal)
         return PreparedKernel(
             compiled,
             arguments,
@@ -477,23 +483,38 @@ def _required_ub_bytes(compiled) -> int:
     return (int(getattr(compiled.metadata, "required_ub_bits", 0) or 0) + 7) // 8
 
 
-def _validate_resources(compiled, contract: ResourceContract, grid: Sequence[int] = (1,)) -> None:
+def _validate_hal_compiled_resources(compiled, contract, device_hal) -> bool:
+    validator = getattr(device_hal, "validate_compiled_resources", None)
+    if validator is None:
+        return False
+    validator(compiled, contract)
+    return True
+
+
+def _validate_non_gpu_resources(compiled, contract, device_hal) -> None:
+    if _validate_hal_compiled_resources(compiled, contract, device_hal):
+        return
+    metadata = compiled.metadata
+    target_backend = getattr(getattr(metadata, "target", None), "backend", None)
+    if target_backend != "npu":
+        raise RuntimeContractError("An NPU resource contract requires an NPU kernel.")
+    if hasattr(metadata, "tle_flags_launch_contract"):
+        raise RuntimeContractError("Ascend runtime does not support GPU tle_flags_launch_contract metadata.")
+    if contract.requires_grid_wide_sync or getattr(metadata, "launch_cooperative_grid", False):
+        raise RuntimeContractError("Ascend runtime does not support the GPU grid-wide barrier ABI.")
+    # Ascend's metadata.shared is launcher metadata, and its SIMD/Cube
+    # launch ABI does not report GPU warp, register, or spill usage.
+    ub_bytes = _required_ub_bytes(compiled)
+    if ub_bytes > contract.shared_memory_capacity_bytes:
+        raise RuntimeContractError(
+            f"Compiled kernel requires {ub_bytes} unified-buffer bytes; limit is "
+            f"{contract.shared_memory_capacity_bytes}.")
+    _ = compiled.run
+
+
+def _validate_resources(compiled, contract: ResourceContract, grid: Sequence[int] = (1,), *, device_hal=None) -> None:
     if not contract.uses_gpu_occupancy:
-        metadata = compiled.metadata
-        if getattr(getattr(metadata, "target", None), "backend", None) != "npu":
-            raise RuntimeContractError("An Ascend resource contract requires an NPU kernel.")
-        if hasattr(metadata, "tle_flags_launch_contract"):
-            raise RuntimeContractError("Ascend runtime does not support GPU tle_flags_launch_contract metadata.")
-        if contract.requires_grid_wide_sync or getattr(metadata, "launch_cooperative_grid", False):
-            raise RuntimeContractError("Ascend runtime does not support the GPU grid-wide barrier ABI.")
-        # Ascend's metadata.shared is launcher metadata, and its SIMD/Cube
-        # launch ABI does not report GPU warp, register, or spill usage.
-        ub_bytes = _required_ub_bytes(compiled)
-        if ub_bytes > contract.shared_memory_capacity_bytes:
-            raise RuntimeContractError(
-                f"Compiled kernel requires {ub_bytes} unified-buffer bytes; limit is "
-                f"{contract.shared_memory_capacity_bytes}.")
-        _ = compiled.run
+        _validate_non_gpu_resources(compiled, contract, device_hal)
         return
     # Shared usage is available before driver loading. A failed load may cache
     # an error launcher without initializing the driver register counters.

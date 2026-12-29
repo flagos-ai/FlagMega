@@ -162,6 +162,7 @@ _ALLOWED_VENDORS: Mapping[str, frozenset[str]] = {
     "espressif": frozenset({"esp32p4", "common"}),
     "hexagon": frozenset({"v73", "v81", "common"}),
     "spacemit": frozenset({"k3", "common"}),
+    "listenai": frozenset({"nebula", "common"}),
     "riscv64": frozenset({"rvv"}),
     "cpu": frozenset({"aarch64", "common"}),
     "cpu_worker": frozenset({"aarch64", "common"}),
@@ -170,6 +171,7 @@ _DEPRECATED_PLATFORM_TOKENS = frozenset({"corex", "ascend_910"})
 _PLATFORM_TOKENS = frozenset({
     "nvidia", "amd", "ascend", "enflame", "iluvatar", "corex", "espressif", "esp32p4", "spacemit", "k3",
     "sm89", "sm90", "sm120", "gfx1100", "gfx1151", "gfx1201", "c220", "gcu400", "bi_v150",
+    "listenai", "nebula",
 })
 _VENDOR_DIRS = frozenset(_ALLOWED_VENDORS)
 _ARCHITECTURES = frozenset().union(*_ALLOWED_VENDORS.values())

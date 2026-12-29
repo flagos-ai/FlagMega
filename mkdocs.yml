@@ -65,6 +65,8 @@ nav:
   - Hardware Vendors:
       - vendors/index.md
       - Live target and extension matrix: vendors/matrix.md
+      - ListenAI Nebula: vendors/listenai.md
+      - ListenAI typed source roots: vendors/listenai-typed-pool-design.md
   - Architecture & Atlas:
       - design/index.md
       - Reviewing changes: guides/reviewing-changes.md

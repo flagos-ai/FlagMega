@@ -75,6 +75,68 @@ def test_pointer_projection_is_a_byte_addressed_no_copy_view():
     assert project_arguments((dict(kind="immediate", dtype="int64", value=2**45), ), ()) == (2**45, )
 
 
+def test_structured_source_root_keeps_program_offsets_in_bytes_until_source_emission():
+    from flagmega.abi.package.source_roots import annotate_source_binding, source_root_call_expression
+    from flagmega.codegen.triton.programs.structured_programs import _StructuredPrograms
+
+    abi = {
+        "storage": "workspace",
+        "pooled": True,
+        "scalar_dtype": "float32",
+        "scalar_itemsize": 4,
+        "pool_byte_offset": 12,
+        "pool_scope_stride_bytes": 64,
+        "pool_byte_offset_linear": {"symbol": "tokens", "stride_bytes": 8},
+    }
+    view = {
+        "name": "typed_workspace",
+        "storage": "workspace",
+        "pool_name": "workspace",
+        "dtype": "float32",
+        "itemsize": 4,
+    }
+    binding = {
+        "pools": [{"name": "workspace", "storage": "workspace"}],
+        "signature": ["workspace"],
+        "call_abi": {"edge": {"abi": abi}},
+    }
+    annotate_source_binding(binding, (view,))
+    edge = {
+        "actual": "view",
+        "actual_runtime_value_kind": "tensor",
+        "actual_runtime_argument": "workspace",
+        "actual_abi": abi,
+    }
+    environment = {
+        "typed_workspace": {"kind": "argument", "source": 0},
+        "dim_tokens": {"kind": "argument", "source": 1},
+    }
+
+    projected = _StructuredPrograms.edge_value(None, edge, environment, {})
+
+    assert projected == {
+        "kind": "pointer",
+        "source": 0,
+        "dtype": "float32",
+        "byte_offset": 12,
+        "scope_stride_bytes": 64,
+        "linear_source": 1,
+        "linear_stride_bytes": 8,
+    }
+    expression = source_root_call_expression(
+        binding,
+        view,
+        {
+            "memory_pools": [{
+                "memory_space": "workspace",
+                "offset": 12,
+                "offset_linear": {"symbol": "tokens", "stride_bytes": 8},
+            }],
+        },
+    )
+    assert expression == "(typed_workspace + 3 + tl.cast(dim_tokens, tl.int64) * 2)"
+
+
 @pytest.mark.parametrize("value,dtype", [(True, "bool"), (-0., "float64")])
 def test_identity_scalar_projection_preserves_boolean_and_signed_zero(value, dtype):
     from flagmega.runtime.programs.program_arguments import project_arguments
@@ -121,6 +183,41 @@ def test_entry_identity_preserves_the_position_of_device_fences():
         program.pop("entry_alias", None)
     project_function_programs(module, descriptor, programs, launches)
     assert launches[0]["entry_symbol"] != launches[1]["entry_symbol"]
+
+
+@pytest.mark.parametrize(
+    "descriptor,expected_linear_source",
+    [
+        ({"platform": "nvidia", "runtime_binding": {}, "source_root_views": ()}, "dim_tokens"),
+        ({"platform": "listenai", "runtime_binding": {},
+          "source_root_views": ({"name": "typed_workspace"},)}, 1),
+    ],
+)
+def test_linear_offset_source_projection_preserves_generic_and_listenai_contracts(
+    descriptor, expected_linear_source,
+):
+    from flagmega.codegen.triton.programs.function_programs import _bind_function_program_signature
+
+    bindings, parameters, *_ = _bind_function_program_signature(
+        ("typed_workspace",),
+        descriptor,
+        {"typed_workspace": 0, "dim_tokens": 1},
+        {
+            "typed_workspace": {
+                "kind": "pointer",
+                "source": "typed_workspace",
+                "dtype": "float32",
+                "byte_offset": 0,
+                "scope_stride_bytes": 0,
+                "linear_source": "dim_tokens",
+                "linear_stride_bytes": 4,
+            },
+        },
+    )
+
+    assert parameters == ["typed_workspace"]
+    assert bindings[0]["source"] == 0
+    assert bindings[0]["linear_source"] == expected_linear_source
 
 
 @pytest.mark.gpu

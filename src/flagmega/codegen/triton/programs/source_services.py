@@ -30,6 +30,13 @@ def _counter_contract(platform, architecture):
     return count, frozenset(registry.counter_families(platform, architecture)) if count else frozenset()
 
 
+def _collect_source_roots(platform, bindings):
+    """Delegate optional source-root policies to the platform-owned package."""
+    from flagmega.abi.platforms import collect_source_roots
+
+    return collect_source_roots(platform, bindings)
+
+
 @cache
 def builtin_source_services():
     return SourcePackageServices(
@@ -47,4 +54,5 @@ def builtin_source_services():
         plan_readonly_layout=plan_readonly_layout,
         finish_layout_data=finish_layout_data,
         select_iluvatar_readonly_layouts=select_readonly_layouts,
+        collect_source_roots=_collect_source_roots,
     )

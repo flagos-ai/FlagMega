@@ -58,6 +58,22 @@ _VECTORIZABLE_SEMANTIC_OPS = frozenset({
     "tensors.cast"})
 
 
+def codegen_template_target_metadata(target) -> dict[str, object]:
+    """Build the target-owned template namespace written into TIR metadata.
+
+    The calling convention is a platform fact, not a per-model one, so it is not
+    serialized here: readers derive it from the template target's ``platform``
+    and ``architecture`` through ``abi.platforms``. Keeping it out of metadata
+    means a target that does not need a non-default convention keeps byte-identical
+    IR, cache keys and artifact identity, and a new model on an existing platform
+    inherits the convention without restating it.
+    """
+    return {
+        "platform": target.codegen_platform,
+        "architecture": target.codegen_architecture,
+    }
+
+
 def _apply_corex_task_launch(module, node, target, placement_data, parameters, launch_metadata):
     corex_owner = (
         getattr(target, "single_cta_diagnostic", False)
@@ -267,7 +283,14 @@ class TritonTirLoweringPolicy:
         # Logical broadcast does not imply one CTA: an implementation can
         # partition a complete chip tensor internally and publish chip writes.
         # Keep that selected execution requirement separate from SBP ownership.
-        distributed_grid = requires_distributed_grid(module)
+        distributed_grid = requires_distributed_grid(
+            module,
+            singleton_axes_are_replicated=bool(getattr(
+                getattr(getattr(target, "machine", None), "capability", None),
+                "singleton_mesh_axis_is_static",
+                False,
+            )),
+        )
         cooperative_grid = distributed_grid or any(
             "cooperative_grid" in node.attrs.get("facts", node.attrs.get("semantic_facts", {})).get("requires", ())
             for node in nodes if node.op == "tir.kernel"
@@ -293,10 +316,7 @@ class TritonTirLoweringPolicy:
                 implementation_catalog_for(target).snapshot()
             ),
             **getattr(target, "execution_metadata", lambda: {})(),
-            "codegen_template_target": {
-                "platform": target.codegen_platform,
-                "architecture": target.codegen_architecture,
-            },
+            "codegen_template_target": codegen_template_target_metadata(target),
             "launch_contract": {
                 "kind":
                 "single_prepared_entry",

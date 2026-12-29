@@ -37,9 +37,7 @@ class TritonCodegenBackend:
         return target.plan_execution_programs(module, kernels)
 
     def describe_package_abi(self, module):
-        return describe_execution_package(
-            module, pool_function_arguments=module.metadata["codegen_template_target"]["platform"] != "ascend"
-        ).to_data()
+        return describe_execution_package(module).to_data()
 
     def render_artifact(self, request: CodegenRenderRequest):
         codegen = render_triton_package(
@@ -131,6 +129,7 @@ def builtin_tir_backend_services():
     from flagmega.codegen.triton.catalogs.platforms.espressif.esp32p4 import scalar_catalog
     from flagmega.codegen.triton.catalogs.platforms.hexagon.common import hexagon_implementation_model
     from flagmega.codegen.triton.catalogs.platforms.iluvatar.bi_v150 import iluvatar_triton_implementation_model
+    from flagmega.codegen.triton.catalogs.platforms.listenai.nebula import listenai_triton_implementation_model
     from flagmega.codegen.triton.catalogs.platforms.nvidia.common import _ordinary_portable_model
     from flagmega.codegen.triton.catalogs.platforms.nvidia.sm90 import _sm90_implementation_model
     from flagmega.codegen.triton.catalogs.platforms.nvidia.sm120 import sm120_catalog
@@ -157,6 +156,7 @@ def builtin_tir_backend_services():
             "hexagon": hexagon_implementation_model,
             "spacemit-k3": bootstrap_catalog,
             "iluvatar": iluvatar_triton_implementation_model,
+            "listenai": listenai_triton_implementation_model,
         },
         selection=TritonTirSelectionPolicy,
         lowering=TritonTirLoweringPolicy,
