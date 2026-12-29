@@ -132,14 +132,17 @@ def test_program_dag_round_trip_reconstructs_effects_and_source_contract(tmp_pat
     module = compile_programs(packed=True, dependencies=((), ()))
     reloaded = fm.load_module(fm.emit_module(module, tmp_path / "selected.py"))
     assert reloaded.semantic_hash == module.semantic_hash
+    from tests.codegen.triton._program_sources import import_program_sources
+
     package = render_triton_package(reloaded, tmp_path / "source")
-    source = import_source(tmp_path / "source/generated_kernels.py")
+    source = import_program_sources(tmp_path / "source", package)
     kernels = (source.program_first, source.program_second)
     assert len(verified_kernel_programs(package, kernels, reloaded)) == 2
     forged = deepcopy(package)
     forged["kernels"][0]["external_writes"] = []
     # Matching source/manifest literals do not waive the typed effect proof.
-    source.FLAGMEGA_KERNEL_PROGRAMS = forged["kernels"]
+    for kernel, spec in zip(kernels, forged["kernels"], strict=True):
+        kernel.fn.__globals__["FLAGMEGA_KERNEL_PROGRAMS"] = [spec]
     with pytest.raises(ArtifactError, match="dependencies differ"):
         verified_kernel_programs(forged, kernels, reloaded)
 

@@ -1,6 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from dataclasses import replace
 from math import prod
 
@@ -88,7 +89,7 @@ def test_reduce_sum_packed_store_matches_scalar_kernel(tmp_path, dtype, lanes):
                                   axes=(1, ), keep_dims=False, output_lanes=output_lanes)
         compiled = Compiler().compile(module).module
         path = write_artifact(compiled, tmp_path / name, target="nvidia-sm90", emit_executable=True)
-        assert "# flagmega-kernel: pack/" not in (path / "generated_kernels.py").read_text()
+        assert "# flagmega-kernel: pack/" not in read_program_sources(path)
         runtime = load(path, device="cuda:0")
         runtime.prepare(values)
         results.append(runtime.run(values).reshape(3, 72).clone())

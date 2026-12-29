@@ -197,17 +197,12 @@ def _verify_source(tree, codegen, launches, *, local=None, shared=None, allow_re
 
 
 def verify_triton_source(artifact, codegen, records, module, abi, *, allow_retired_source_imports=False):
+    if not records:
+        raise ArtifactError("Triton artifact requires split program_sources.")
     launches = codegen.get("kernels") or None
     shared = None
     if launches and any("entry_function" in spec for spec in launches):
         shared = SharedProgramBindings(module, abi, codegen)
-    _verify_source(
-        _read_source(artifact, codegen["source"]),
-        codegen,
-        launches,
-        shared=shared,
-        allow_retired_source_imports=allow_retired_source_imports,
-    )
     for record in records:
         local = None if launches is None else [
             spec for spec in launches if spec.get("entry_symbol", spec["symbol"]) == record["symbol"]
@@ -218,6 +213,7 @@ def verify_triton_source(artifact, codegen, records, module, abi, *, allow_retir
             codegen,
             local,
             local=local,
+            shared=shared,
             allow_retired_source_imports=allow_retired_source_imports,
         )
 

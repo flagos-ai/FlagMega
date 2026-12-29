@@ -221,9 +221,12 @@ def _compile(checkpoint, entry, tokens, tmp_path, capsys, placement):
     assert codegen["kernels"]
     assert all(kernel["grid"][0] >= 1 for kernel in codegen["kernels"])
     assert {argument["role"] for argument in codegen["runtime_binding"]["arguments"]} == {"parameter", "result"}
-    generated = (output / codegen["source"]).read_text()
+    from tests.codegen.triton._program_sources import program_source_paths, read_program_sources
+
+    generated = read_program_sources(output, codegen)
     assert "import triton.experimental.tle" in generated
-    ast.parse(generated)
+    for path in program_source_paths(output, codegen):
+        ast.parse(path.read_text())
     return ir.load_module(imported), output
 
 
@@ -237,7 +240,9 @@ def test_compile_components(component, entry, tokens, checkpoints, tmp_path, cap
     weights = [n.attrs["key"] for n in module.nodes if n.op == "builtin.weight"]
     assert not any(k.startswith(("lm_head.", "model.norm.", "model.visual.", "encoder.", "conv1."))
                    for k in weights)
-    assert (artifact / "generated_kernels.py").is_file()
+    from tests.codegen.triton._program_sources import program_source_paths, read_program_sources
+
+    assert program_source_paths(artifact)
     if component == "dit":
         assert any(n.op == "math.matmul" and n.attrs["transpose_b"] for n in module.nodes)
         assert set(module.function_map) == {"encode_condition", "denoise_step"}
@@ -248,7 +253,7 @@ def test_compile_components(component, entry, tokens, checkpoints, tmp_path, cap
         assert module.node_map[rgba.inputs[0]].op == "tensors.permute"
     if component != "vae":
         assert "_scale_2" in " ".join(weights)
-        source = (artifact / "generated_kernels.py").read_text()
+        source = read_program_sources(artifact)
         lowered = ir.load_module(artifact / "ir/final.py")
         assert any(node.attrs.get("transform") == "swap_nibbles"
                    for recipe in lowered.constant_recipes for node in recipe.nodes)

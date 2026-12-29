@@ -3,6 +3,7 @@
 """Regression tests for unified TOML allowed_variants dispatch and SM120 OOTB lowering."""
 
 from __future__ import annotations
+from tests.codegen.triton._program_sources import read_program_sources
 
 import json
 import subprocess
@@ -30,7 +31,7 @@ def _compile_artifact(module, target_name: str, out_dir):
 
     compiled = Compiler(CompileOptions(target=target_name, codegen_backend="triton")).compile(module).module
     write_artifact(compiled, out_dir, target=target_name, emit_executable=True, codegen_backend="triton")
-    return compiled, (out_dir / "generated_kernels.py").read_text()
+    return compiled, read_program_sources(out_dir)
 
 
 def test_allowed_variants_selects_variant_and_tile_from_sm120_toml():

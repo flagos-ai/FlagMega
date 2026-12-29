@@ -1,6 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from dataclasses import replace
 
 import pytest
@@ -37,7 +38,7 @@ def graph(op, attrs, *, vector=False, split=False):
 def test_tensor_transform_selects_real_generic_template(tmp_path, op, attrs):
     compiled = Compiler().compile(graph(op, attrs)).module
     render_triton_package(compiled, tmp_path)
-    source = (tmp_path / "generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path)
     family = "pad" if op == "pad" else "slice"
     assert f"# flagmega-kernel: {family}/portable platform=generic" in source
 

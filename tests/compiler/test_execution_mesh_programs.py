@@ -97,12 +97,12 @@ def test_render_and_reload_use_each_programs_actual_mesh(tmp_path):
     from flagmega.runtime.backends.triton.kernel_programs import verified_kernel_programs
     module = compile_graph(dynamic_warps=2)
     package = render_triton_package(module, tmp_path)
-    spec = importlib.util.spec_from_file_location('_mesh_program_test', tmp_path / 'generated_kernels.py')
-    source = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(source)
+    from tests.codegen.triton._program_sources import import_program_sources, read_program_sources
+
+    source = import_program_sources(tmp_path, package)
     kernels = tuple(getattr(source, p['symbol']) for p in package['kernels'])
     assert [p['num_warps'] for p in verified_kernel_programs(package, kernels, module)] == [4, 2, 4]
-    tree = ast.parse((tmp_path / 'generated_kernels.py').read_text())
+    tree = ast.parse(read_program_sources(tmp_path, package))
     shapes = []
     for builder in (n for n in tree.body if isinstance(n, ast.FunctionDef)):
         topology = next(n.value.args[0]

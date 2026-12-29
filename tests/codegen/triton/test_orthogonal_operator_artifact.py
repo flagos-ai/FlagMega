@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compile explicit core operator graphs through the public artifact CLI."""
 
+from tests.codegen.triton._program_sources import read_program_sources
 import ast
 import json
 
@@ -80,4 +81,4 @@ def test_core_operator_artifacts(tmp_path, capsys, kind, expected):
     assert invoke("artifact", "verify", artifact)["ok"]
     compiled = ir.load_module(final)
     assert expected <= {definition.dispatch.semantic_op for definition in compiled.kernel_definitions}
-    ast.parse((artifact / "generated_kernels.py").read_text())
+    ast.parse(read_program_sources(artifact))

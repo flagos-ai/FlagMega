@@ -20,8 +20,8 @@ artifact/
 │   ├── rdata.index.json
 │   ├── host_tables/              # optional host lookup snapshots
 │   └── <source snapshots>
-├── generated_kernels.py          # triton backend
-└── ...                           # program sources, C++ source + library
+├── program_sources/              # 独立拆分的 Triton program 源码（默认后端）
+└── ...                           # C++ 源码与共享库（cpp 后端）
 ```
 
 `compiler_ir` 类型的 artifact 可能仅包含 `artifact.json` 与 `ir/`。可执行的 C++ artifact 包含 C++ 源码和编译生成的共享库，两者均作为 section 记录在 manifest 中。
@@ -61,7 +61,7 @@ artifact/
 | `ir.text/v1` | `ir/final.script`，可读文本伴随文件。 |
 | `abi.package/v1` | `package_abi.json`，共享执行包描述符。 |
 | `abi.programs/v1` | `program_abi.json`，后端 launch 事实与最终 IR 语义哈希。 |
-| `codegen.triton-python/v1` | `generated_kernels.py`。 |
+| `codegen.triton-program/v1` | 独立拆分的 Triton program 源码（`program_sources/<symbol>.py` 或内容寻址的 `programs/<sha256>.py`）。 |
 | `codegen.cpp-source/v1` | C++ 源码。 |
 | `codegen.cpp-library/v1` | 编译后的共享库。 |
 | `rdata.index/v1` | `assets/rdata.index.json`。 |

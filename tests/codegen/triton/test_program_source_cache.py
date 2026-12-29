@@ -246,34 +246,28 @@ def test_program_files_retain_artifact_integrity_checks(tmp_path, cause):
         load(artifact)
 
 
-def test_legacy_single_source_artifact_loads_and_refreshes(tmp_path, monkeypatch):
-    render = triton_backend.render_triton_package
+def test_legacy_single_source_triton_artifact_is_rejected(tmp_path):
+    from flagmega.artifacts.core.manifest import record_section
 
-    def legacy(*args, **kwargs):
-        package = render(*args, **kwargs)
-        return {
-            name: value
-            for name, value in package.items()
-            if name not in {"program_source_layout", "program_sources", "program_entry_aliases"}
-        }
-
-    monkeypatch.setattr(triton_backend, "render_triton_package", legacy)
     artifact = write_artifact(compile_pair(), tmp_path / "artifact",
                               target="nvidia-sm90", emit_executable=True)
-    before, module = load_artifact(artifact)
-    original = load(artifact)
-    assert len(original.kernels) == 2
-    assert all(kernel.fn.__code__.co_filename == str(artifact / before["codegen"]["source"])
-               for kernel in original.kernels)
-    ir_stat = (artifact / before["final_ir"]).stat()
-    monkeypatch.setattr(triton_backend, "render_triton_package", render)
-    artifact_module.refresh_artifact_codegen(artifact)
-    after, refreshed = load_artifact(artifact)
-    runtime = load(artifact)
-    assert refreshed.semantic_hash == module.semantic_hash
-    assert len(after["codegen"]["program_sources"]) == len(runtime.kernels) == 2
-    assert len({kernel.fn.__code__.co_filename for kernel in runtime.kernels}) == 2
-    assert (artifact / before["final_ir"]).stat() == ir_stat
+    manifest_path = artifact / "artifact.json"
+    manifest = json.loads(manifest_path.read_text())
+    legacy_source = artifact / "generated_kernels.py"
+    legacy_source.write_text("# legacy aggregated triton source\n")
+    section = record_section(artifact, legacy_source, name="codegen.source", kind="codegen.triton-python/v1")
+    manifest["sections"] = [
+        item for item in manifest["sections"] if not item["name"].startswith("codegen.program.")
+    ] + [section.to_data()]
+    manifest["codegen"].pop("program_sources", None)
+    manifest["codegen"].pop("program_source_layout", None)
+    manifest["codegen"]["source"] = "generated_kernels.py"
+    manifest["codegen"]["source_sha256"] = section.sha256
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(ArtifactError, match="aggregated codegen.source"):
+        load_artifact(artifact)
+    with pytest.raises(ArtifactError, match="aggregated codegen.source"):
+        load(artifact)
 
 
 def test_refresh_rejects_a_corrupt_unreferenced_program_file(tmp_path):
@@ -304,8 +298,7 @@ def test_split_sources_preserve_shared_entry_identity(tmp_path, packed):
         assert runtime.kernels[stage] is runtime.kernels[stage + 6]
 
 
-@pytest.mark.parametrize("split", [False, True])
-def test_shared_entry_type_annotations_have_a_capture_scope(tmp_path, split):
+def test_shared_entry_type_annotations_have_a_capture_scope(tmp_path):
     import triton.language as tl
     from tests.codegen.triton.pipelines.conftest import _compile_pipeline_module
     from tests.codegen.triton.test_kernel_programs import import_source
@@ -314,7 +307,7 @@ def test_shared_entry_type_annotations_have_a_capture_scope(tmp_path, split):
     module = _compile_pipeline_module(reusable=True, worker_depth=4, program_dag=True,
                                       implementation="tir.dense_matmul.tensor_descriptor_gemv")
     package = render_triton_package(module, tmp_path)
-    source = package["program_sources"][0]["source"] if split else package["source"]
+    source = package["program_sources"][0]["source"]
     kernel = getattr(import_source(tmp_path / source), "program_0")
     assert kernel.fn.__annotations__["_flagmega_call_offsets"] == tl.int64
     assert kernel.get_capture_scope().get("tl") is tl

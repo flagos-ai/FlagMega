@@ -55,8 +55,10 @@ def test_peer_program_has_a_typed_terminal_device_completion_and_residency_contr
     events = descriptor["programs"][1]["entry_events"]
     assert events[-1] == {"kind": "barrier", "scope": "device", "reason": "program_device_completion"}
     assert all(not p["entry_events"][-1].get("reason") for p in (descriptor["programs"][0], descriptor["programs"][2]))
+    from tests.codegen.triton._program_sources import import_program_sources
+
     package = render_triton_package(module, tmp_path)
-    source = import_source(tmp_path / "generated_kernels.py")
+    source = import_program_sources(tmp_path, package)
     kernels = tuple(getattr(source, s["symbol"]) for s in specs)
     assert len(verified_kernel_programs(package, kernels, module)) == 3
     forged = deepcopy(package)
@@ -68,8 +70,10 @@ def test_peer_program_has_a_typed_terminal_device_completion_and_residency_contr
 
 def test_peer_completion_cannot_claim_noncooperative_residency(tmp_path):
     module = compile_peer_programs()
+    from tests.codegen.triton._program_sources import import_program_sources
+
     package = render_triton_package(module, tmp_path)
-    source = import_source(tmp_path / "generated_kernels.py")
+    source = import_program_sources(tmp_path, package)
     kernels = tuple(getattr(source, s["symbol"]) for s in package["kernels"])
     package["kernels"][1]["requires_grid_wide_sync"] = False
     source.FLAGMEGA_KERNEL_PROGRAMS = package["kernels"]

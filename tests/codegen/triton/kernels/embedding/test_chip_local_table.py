@@ -124,11 +124,12 @@ def test_chip_local_table_is_addressed_without_the_chip_coordinate():
     from pathlib import Path
 
     from flagmega.compiler.core.codegen.triton import render_triton_package
+    from tests.codegen.triton._program_sources import read_program_sources
 
     compiled = Compiler().compile(_embedding_module(feature_axes=(0, 1, 2))).module
     with tempfile.TemporaryDirectory() as directory:
         render_triton_package(compiled, Path(directory) / "generated")
-        source = (Path(directory) / "generated" / "generated_kernels.py").read_text()
+        source = read_program_sources(Path(directory) / "generated")
     loads = [line for line in source.splitlines() if "(token_id) *" in line]
     assert len(loads) == 1, f"expected one table load, got {loads}"
     load = loads[0]

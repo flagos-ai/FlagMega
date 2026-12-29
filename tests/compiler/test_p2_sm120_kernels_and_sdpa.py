@@ -3,6 +3,7 @@
 """Regression tests for P2 SM120 TOML-scheduled kernels and nn.scaled_dot_product_attention."""
 
 from __future__ import annotations
+from tests.codegen.triton._program_sources import read_program_sources
 
 import pytest
 import torch
@@ -23,7 +24,7 @@ def _compile_source(module, target_name: str, tmp_path) -> str:
     compiled = Compiler(CompileOptions(target=target_name, codegen_backend="triton")).compile(module).module
     out = tmp_path / f"art_{target_name}"
     write_artifact(compiled, out, target=target_name, emit_executable=True, codegen_backend="triton")
-    return (out / "generated_kernels.py").read_text()
+    return read_program_sources(out)
 
 
 def _sdpa_module(m: int, n: int, hq: int, hkv: int, dim: int, *, causal: bool):

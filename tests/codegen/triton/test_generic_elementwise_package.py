@@ -1,6 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 import pytest
 
 from flagmega import ir as fm
@@ -49,7 +50,7 @@ def test_package_resolves_selected_elementwise_family_variant_template(
 ):
     module = Compiler().compile(_module(op)).module
     package = render_triton_package(module, tmp_path / variant)
-    source = (tmp_path / variant / "generated_kernels.py").read_text("utf-8")
+    source = read_program_sources(tmp_path / variant)
 
     assert package["kind"] == "tir_call_graph/v1"
     call = next(value for value in package["runtime_binding"]["call_abi"]["kernel_calls"]

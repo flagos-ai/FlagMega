@@ -1,6 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from dataclasses import replace
 from itertools import product
 
@@ -52,7 +53,7 @@ def test_ascend_split_n_renders_vector_offsets_and_tails(tmp_path, block):
     program, = module.metadata["kernel_program_partition"]
     assert program["grid"] == (3, 1, 1)
     artifact = write_artifact(module, tmp_path / "artifact", target="ascend-910", emit_executable=True)
-    source = (artifact / "generated_kernels.py").read_text()
+    source = read_program_sources(artifact)
     assert "dense_matmul/split_n_gemv platform=ascend architecture=c220" in source
     assert "_fm_base_n = tl.program_id(0) * 8" in source
     assert "((_fm_n[:, None])) * 263 + ((_fm_k[None, :])) * 1" in source

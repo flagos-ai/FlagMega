@@ -3,6 +3,7 @@
 """Regression tests for mem.bank_* IR ops, TieredWeightBankLayout, and plan_offload pass."""
 
 from __future__ import annotations
+from tests.codegen.triton._program_sources import read_program_sources
 
 import json
 
@@ -203,7 +204,7 @@ def test_end_to_end_offloaded_moe_compile_and_triton_codegen(quantized, tmp_path
 
     out = tmp_path / ("nvfp4" if quantized else "bf16")
     tr.render_triton_package(result.module, out)
-    src = (out / "generated_kernels.py").read_text()
+    src = read_program_sources(out)
     ast.parse(src)
     assert "bank_resolve" in src
     assert "bank_stage_async" in src

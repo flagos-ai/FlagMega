@@ -55,7 +55,7 @@ def _resume(path, tmp_path, *options):
     artifact = tmp_path / "artifact"
     _cli("resume", "--input", path, *TARGET, *options, "--emit-executable", "--output", artifact)
     _cli("artifact", "verify", artifact)
-    assert (artifact / "generated_kernels.py").is_file()
+    assert list((artifact / "program_sources").glob("*.py"))
     return artifact
 
 

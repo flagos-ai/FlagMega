@@ -106,7 +106,9 @@ def test_normal_codegen_outlines_two_entries_with_independent_warp_layouts(tmp_p
     assert [v["symbol"] for v in package["kernels"]] == ["program_first", "program_second"]
     assert [v["num_warps"] for v in package["kernels"]] == [8, 4]
     assert all(not v["requires_grid_wide_sync"] for v in package["kernels"])
-    source = import_source(tmp_path / "generated_kernels.py")
+    from tests.codegen.triton._program_sources import import_program_sources
+
+    source = import_program_sources(tmp_path, package)
     assert source.program_first is not source.program_second
     assert tuple(source.FLAGMEGA_KERNEL_PROGRAMS) == tuple(package["kernels"])
     reloaded = fm.load_module(fm.emit_module(compiled, tmp_path / "roundtrip.py"))
@@ -258,9 +260,11 @@ def test_program_keeps_a_whole_structured_loop_and_reusable_body(tmp_path, stop)
     compiled = compile_loop_program(stop)
     package = render_triton_package(compiled, tmp_path)
     assert len(package["kernels"]) == 1
-    source = import_source(tmp_path / "generated_kernels.py")
+    from tests.codegen.triton._program_sources import import_program_sources, read_program_sources
+
+    source = import_program_sources(tmp_path, package)
     assert source.loop_program
-    tree = ast.parse((tmp_path / "generated_kernels.py").read_text())
+    tree = ast.parse(read_program_sources(tmp_path, package))
     assert (len([
         n for n in ast.walk(tree)
         if isinstance(n, ast.For) and isinstance(n.target, ast.Name) and n.target.id == "loop_iv"

@@ -262,12 +262,13 @@ def _create_runtime(artifact, manifest, module, package, packages, resolve_hal, 
                 manifest,
             )
         if kernel is None:
-            source = resolve_artifact_path(artifact, str(codegen.get("source", "")))
             module_name = f"_flagmega_artifact_{manifest['semantic_hash'][:16]}"
             records = program_source_records(codegen)
             if records:
                 generated = _load_program_sources(artifact, codegen, records, module_name)
+                source = artifact
             else:
+                source = resolve_artifact_path(artifact, str(codegen.get("source", "")))
                 generated = _import_source(source, module_name)
             kernel = _resolve_kernel(generated, codegen, source)
     result = adapter.factory(artifact, manifest, module, kernel, **options)

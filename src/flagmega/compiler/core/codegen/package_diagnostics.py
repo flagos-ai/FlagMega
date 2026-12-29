@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from flagmega.abi.package.package_plan import plain_package_value
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
@@ -100,7 +101,7 @@ def dump_schedules(module: IRModule, dumper: Dumper | None) -> None:
 def dump_codegen(
     module: IRModule,
     descriptor: dict[str, object],
-    source: str,
+    source: str | Path,
     dumper: Dumper | None,
 ) -> None:
     if dumper is None or not dumper.is_enabled(DumpFlags.CODEGEN):
@@ -121,6 +122,19 @@ def dump_codegen(
             sort_keys=True,
         )
         stream.write("\n")
+    if isinstance(source, Path):
+        for record in descriptor.get("program_sources") or ():
+            relative = str(record["source"])
+            with root.open_artifact(
+                relative,
+                category=DumpFlags.CODEGEN,
+                kind="triton.python-source/v1",
+                producer="triton-package-renderer",
+                source_semantic_hash=module.semantic_hash,
+                encoding="utf-8",
+            ) as stream:
+                stream.write((source / relative).read_text(encoding="utf-8"))
+        return
     with root.open_artifact(
         "generated_kernels.py",
         category=DumpFlags.CODEGEN,

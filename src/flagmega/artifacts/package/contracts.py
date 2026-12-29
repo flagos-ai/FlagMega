@@ -90,16 +90,23 @@ def _verify_codegen_artifact(artifact, manifest, module, backend_name, sections)
     codegen = manifest.get("codegen")
     if not isinstance(codegen, Mapping):
         raise ArtifactError("Executable artifact must contain a codegen descriptor.")
-    source = sections["codegen.source"]
-    if str(codegen.get("source")) != source.path or codegen.get("source_sha256") != source.sha256:
-        raise ArtifactError("Artifact codegen descriptor does not match its source section.")
     if not str(codegen.get("kind", "")) or not str(codegen.get("symbol", "")):
         raise ArtifactError("Artifact codegen descriptor requires non-empty kind and symbol.")
     if backend_name == "triton":
+        if "source" in codegen or "source_sha256" in codegen or "codegen.source" in sections:
+            raise ArtifactError(
+                "Triton artifacts use split program_sources and must not carry an aggregated codegen.source file."
+            )
         validate_layout_section(artifact, codegen, sections, manifest["semantic_hash"])
-    elif codegen.get("triton_readonly_layout") is not None or "codegen.readonly_layout" in sections:
-        raise ArtifactError("Readonly layout section requires the Triton codegen backend.")
+    else:
+        source = sections["codegen.source"]
+        if str(codegen.get("source")) != source.path or codegen.get("source_sha256") != source.sha256:
+            raise ArtifactError("Artifact codegen descriptor does not match its source section.")
+        if codegen.get("triton_readonly_layout") is not None or "codegen.readonly_layout" in sections:
+            raise ArtifactError("Readonly layout section requires the Triton codegen backend.")
     records = verify_program_source_sections(codegen, sections, supported=backend_name == "triton")
+    if backend_name == "triton" and not records:
+        raise ArtifactError("Executable Triton artifact must declare split program_sources.")
     if backend_name == "cpp":
         if codegen.get("library") is None:
             if "codegen.library" in sections or codegen.get("library_sha256") is not None:
@@ -202,6 +209,26 @@ def _readonly_required_sections(descriptor):
     return {"rdata.index": "rdata.index/v1", "rdata.image": _image_kind(descriptor.get("digest_kind"))}
 
 
+def _verify_executable_source_sections(codegen_backend, manifest, backend, by_name, required):
+    if codegen_backend == "triton":
+        if "codegen.source" in by_name:
+            raise ArtifactError(
+                "Triton artifacts use split program_sources and must not carry an aggregated codegen.source."
+            )
+        if not any(name.startswith("codegen.program.") for name in by_name):
+            raise ArtifactError("Executable Triton artifact has no codegen.program.* sections.")
+        if backend is not None:
+            require_sections(by_name, backend.required_sections(manifest))
+        return
+    source = by_name.get("codegen.source")
+    if source is None:
+        raise ArtifactError("Executable artifact has no codegen.source section.")
+    required["codegen.source"] = _BUILTIN_SOURCE_KINDS.get(codegen_backend, source.kind)
+    if backend is not None:
+        required["codegen.source"] = backend.source_section_kind
+        require_sections(by_name, backend.required_sections(manifest))
+
+
 def _verify_artifact_section_contract(rdata_descriptor, manifest, backend, by_name):
     required = {"ir.python": "ir.python/v1", "ir.text": "ir.text/v1"}
     if rdata_descriptor is not None:
@@ -217,13 +244,7 @@ def _verify_artifact_section_contract(rdata_descriptor, manifest, backend, by_na
     if not isinstance(status, str) or status not in {"executable", "compiler_ir"}:
         raise ArtifactError(f"Unsupported artifact status {status!r}.")
     if status == "executable":
-        source = by_name.get("codegen.source")
-        if source is None:
-            raise ArtifactError("Executable artifact has no codegen.source section.")
-        required["codegen.source"] = _BUILTIN_SOURCE_KINDS.get(codegen_backend, source.kind)
-        if backend is not None:
-            required["codegen.source"] = backend.source_section_kind
-            require_sections(by_name, backend.required_sections(manifest))
+        _verify_executable_source_sections(codegen_backend, manifest, backend, by_name, required)
     if status == "executable" and codegen_backend in _BUILTIN_SOURCE_KINDS:
         if manifest.get("package_abi") != PACKAGE_ABI_SECTION:
             raise ArtifactError("Executable artifact manifest must declare package_abi.")

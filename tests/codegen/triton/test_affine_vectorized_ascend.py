@@ -1,6 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from itertools import product
 from math import prod
 from types import SimpleNamespace
@@ -68,7 +69,7 @@ def _graph(case):
 def test_ascend_linear_access_and_task_tiles(tmp_path, case):
     module = Compiler(CompileOptions(target="ascend-910")).compile(_graph(case)).module
     package = render_triton_package(module, tmp_path)
-    source = (tmp_path / "generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path)
     assert "_flagmega_task_index.to(tl.int32)" in source
     assert all(kernel["grid"] == [48, 1, 1] and kernel["num_warps"] == 4 for kernel in package["kernels"])
     assert "// 4" not in source
@@ -83,7 +84,7 @@ def test_ascend_linear_access_and_task_tiles(tmp_path, case):
 def test_ascend_transform_keeps_required_bounds(tmp_path, case):
     module = Compiler(CompileOptions(target="ascend-910")).compile(_graph(case)).module
     render_triton_package(module, tmp_path)
-    source = (tmp_path / "generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path)
     assert "tl.where" in source
     assert ">= 0" in source
 

@@ -71,7 +71,10 @@ def _record_device_receipt(tmp_path, runtime, module, case):
 
     record = dict(
         case=case, passed=True, normal_artifact=str(tmp_path / 'artifact'), semantic_hash=module.semantic_hash,
-        generated_source_sha256=runtime.codegen['source_sha256'],
+        generated_source_sha256=(
+            runtime.codegen.get('source_sha256')
+            or runtime.codegen['program_sources'][0]['source_sha256']
+        ),
         program_execution=runtime.codegen['program_execution'], invocations=runtime.codegen['kernels'],
         resources=runtime.resource_report, eager_and_graph=True, output_guards=True,
         ir_counts=dict(whole_module=counts(module.nodes),

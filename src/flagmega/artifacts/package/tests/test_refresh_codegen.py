@@ -64,9 +64,10 @@ def test_refresh_uses_normal_templates_without_repacking_or_rewriting_ir(tmp_pat
     after, reloaded = load_artifact(root)
     assert reloaded.semantic_hash == module.semantic_hash
     assert after["rdata"] == before["rdata"]
-    assert after["codegen"]["source_sha256"] != before["codegen"]["source_sha256"]
-    assert after["codegen"]["source"].startswith("codegen/")
-    assert (root / before["codegen"]["source"]).is_file()
+    assert "source" not in after["codegen"]
+    assert after["codegen"]["program_sources"][0]["source_sha256"] != before["codegen"]["program_sources"][0]["source_sha256"]
+    assert after["codegen"]["program_sources"][0]["source"].startswith("codegen/programs/")
+    assert (root / before["codegen"]["program_sources"][0]["source"]).is_file()
     for path, (stat, payload) in preserved.items():
         current = path.stat()
         assert (current.st_ino, current.st_size, current.st_mtime_ns) == (stat.st_ino, stat.st_size, stat.st_mtime_ns)
@@ -122,14 +123,16 @@ def test_verify_triton_source_rejects_retired_pre_refactor_imports_and_refresh_r
     root = artifact(tmp_path)
     manifest_path = root / "artifact.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    source_path = root / manifest["codegen"]["source"]
+    record = manifest["codegen"]["program_sources"][0]
+    source_path = root / record["source"]
     patched = legacy_import + source_path.read_text(encoding="utf-8")
     patched_bytes = patched.encode("utf-8")
     source_path.write_bytes(patched_bytes)
     digest = hashlib.sha256(patched_bytes).hexdigest()
-    manifest["codegen"]["source_sha256"] = digest
+    record["source_sha256"] = digest
+    section_name = f"codegen.program.{record['symbol']}"
     for section in manifest.get("sections", []):
-        if section.get("name") == "codegen.source":
+        if section.get("name") == section_name:
             section["nbytes"] = len(patched_bytes)
             section["sha256"] = digest
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")

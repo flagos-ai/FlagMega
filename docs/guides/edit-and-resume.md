@@ -93,7 +93,7 @@ body, or retype a value.
 cp "$WORK_DIR/candidates/ir/final.py" "$WORK_DIR/edited.py"
 ```
 
-Edit the Python checkpoint. Do **not** edit `generated_kernels.py`, `artifact.json`, or the
+Edit the Python checkpoint. Do **not** edit generated kernel sources (`program_sources/*.py`, `generated_kernels.cpp`), `artifact.json`, or the
 `.script` companion.
 
 ### 2. Change the builder call

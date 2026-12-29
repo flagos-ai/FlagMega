@@ -122,7 +122,39 @@ def _verified_cpp_source(artifact_dir, manifest, anchor_bucket=None):
 def _publication_source(artifact_dir, manifest, relative_kernels, anchor_bucket=None):
     if manifest.get("codegen_backend") == "cpp":
         return _verified_cpp_source(artifact_dir, manifest, anchor_bucket=anchor_bucket)
-    return _resolve_kernels_source(artifact_dir, anchor_bucket, relative_kernels).read_bytes()
+    return _read_triton_publication_source(artifact_dir, manifest, anchor_bucket, relative_kernels)
+
+
+def _read_triton_publication_source(
+    artifact_dir: Path,
+    manifest: Mapping[str, Any],
+    anchor_bucket: Mapping[str, Any] | None,
+    relative_kernels: Path,
+) -> bytes:
+    for candidate in (artifact_dir / relative_kernels.name, artifact_dir / relative_kernels):
+        if candidate.is_file():
+            return candidate.read_bytes()
+    scope = anchor_bucket if anchor_bucket is not None else manifest
+    codegen = scope.get("codegen") if isinstance(scope, Mapping) else None
+    if isinstance(codegen, Mapping):
+        resolved = _resolve_artifact_file(artifact_dir, codegen.get("source"))
+        if resolved is not None:
+            return resolved.read_bytes()
+        records = codegen.get("program_sources")
+        if isinstance(records, (list, tuple)) and records:
+            chunks: list[bytes] = []
+            for record in records:
+                if not isinstance(record, Mapping):
+                    continue
+                path = _resolve_artifact_file(artifact_dir, record.get("source"))
+                if path is None:
+                    raise TaskError(f"{artifact_dir}: missing program source {record.get('source')!r}")
+                chunks.append(path.read_bytes())
+            if len(chunks) == 1:
+                return chunks[0]
+            if chunks:
+                return b"\n".join(chunks)
+    raise TaskError(f"{artifact_dir}: missing {relative_kernels.name} or program_sources")
 
 
 def _v3_anchor_bucket(manifest: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -142,22 +174,6 @@ def _resolve_artifact_file(artifact_dir: Path, relative: Any) -> Path | None:
         return None
     candidate = (artifact_dir / relative).resolve()
     return candidate if candidate.is_relative_to(artifact_dir) and candidate.is_file() else None
-
-
-def _resolve_kernels_source(
-    artifact_dir: Path, anchor_bucket: Mapping[str, Any] | None, relative_kernels: Path,
-) -> Path:
-    for candidate in (artifact_dir / relative_kernels.name, artifact_dir / relative_kernels):
-        if candidate.is_file():
-            return candidate
-    if anchor_bucket is not None:
-        codegen = anchor_bucket.get("codegen")
-        resolved = _resolve_artifact_file(
-            artifact_dir, codegen.get("source") if isinstance(codegen, Mapping) else None
-        )
-        if resolved is not None:
-            return resolved
-    raise TaskError(f"{artifact_dir}: missing {relative_kernels.name}")
 
 
 def _write_bufferized_scripts(

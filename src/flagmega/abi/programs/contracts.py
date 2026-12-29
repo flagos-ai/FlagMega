@@ -149,7 +149,8 @@ def verify_source_program_literals(codegen, raw, kernels):
         expected = raw
         if scoped:
             filename = getattr(getattr(function, "__code__", None), "co_filename", "")
-            if not matches(filename, codegen["source"]):
+            combined_source = codegen.get("source")
+            if not combined_source or not matches(filename, combined_source):
                 record = record_for(spec["symbol"])
                 if not matches(filename, record["source"]):
                     raise ArtifactError("Kernel program does not resolve its declared source file.")

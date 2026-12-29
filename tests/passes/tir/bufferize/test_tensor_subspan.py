@@ -1,6 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from dataclasses import replace
 
 import pytest
@@ -150,7 +151,7 @@ def test_subspan_argument_keeps_the_caller_base_offset(tmp_path):
     assert plan.buffer_map["view"].byte_offset == 64
     from flagmega.compiler.core.codegen.triton import render_triton_package
     render_triton_package(result, tmp_path)
-    assert "+ 16" in (tmp_path / "generated_kernels.py").read_text()
+    assert "+ 16" in read_program_sources(tmp_path)
 
 
 def test_shard_backing_promotion_rebases_subspan_coordinates():

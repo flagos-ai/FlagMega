@@ -95,9 +95,9 @@ def test_mesh_dag_render_reload_and_typed_launch_verification(tmp_path):
     assert specs[1]['stream_index'] != specs[2]['stream_index']
     assert specs[3]['depends_on'] == [specs[1]['symbol'], specs[2]['symbol']]
     assert [s['grid'] for s in specs] == [[32, 1, 1], [128, 1, 1], [16, 1, 1], [64, 1, 1]]
-    spec = importlib.util.spec_from_file_location('mesh_dag_source', tmp_path / 'generated_kernels.py')
-    source = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(source)
+    from tests.codegen.triton._program_sources import import_program_sources
+
+    source = import_program_sources(tmp_path, package)
     kernels = tuple(getattr(source, s['symbol']) for s in specs)
     assert len(verified_kernel_programs(package, kernels, module)) == 4
     reloaded = fm.load_module(fm.emit_module(module, tmp_path / 'module.py'))

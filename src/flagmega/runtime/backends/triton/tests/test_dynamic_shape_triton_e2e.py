@@ -62,8 +62,11 @@ def dynamic_artifact(tmp_path_factory):
 
 
 def test_dynamic_triton_source(dynamic_artifact):
+    import json
+
     artifact, _, _ = dynamic_artifact
-    source = (artifact / "generated_kernels.py").read_text()
+    codegen = json.loads((artifact / "artifact.json").read_text())["codegen"]
+    source = "\n".join((artifact / r["source"]).read_text() for r in codegen["program_sources"])
     tree = ast.parse(source)
     dimensions = [node for node in ast.walk(tree) if isinstance(node, ast.arg) and node.arg == "dim_tokens"]
     assert dimensions
@@ -204,13 +207,28 @@ def test_verify_dynamic_triton_source_rejects_staticization(dynamic_artifact, ta
 
     artifact, _, _ = dynamic_artifact
     codegen = json.loads((artifact / "artifact.json").read_text())["codegen"]
-    source = (artifact / codegen["source"]).read_text()
     if tamper == "constexpr":
-        source = source.replace("        dim_tokens\n", "        dim_tokens: tl.constexpr\n")
+        record = next(
+            r for r in codegen["program_sources"]
+            if "        dim_tokens\n" in (artifact / r["source"]).read_text()
+        )
+        source = (artifact / record["source"]).read_text().replace("        dim_tokens\n", "        dim_tokens: tl.constexpr\n")
     else:
-        source = re.sub(r"(def _flagmega_grid_\w+\(dim_tokens: int\):\n)    return .*", r"\1    return (32, 1, 1)", source)
+        record = next(
+            r for r in codegen["program_sources"]
+            if "def _flagmega_grid_" in (artifact / r["source"]).read_text()
+        )
+        source = re.sub(
+            r"(def _flagmega_grid_\w+\(dim_tokens: int\):\n)    return .*",
+            r"\1    return (32, 1, 1)",
+            (artifact / record["source"]).read_text(),
+        )
+    local = [
+        spec for spec in codegen["kernels"]
+        if spec.get("entry_symbol", spec["symbol"]) == record["symbol"]
+    ]
     with pytest.raises(ArtifactError, match="runtime dimension|runtime grid"):
-        _verify_source(ast.parse(source), codegen, codegen["kernels"])
+        _verify_source(ast.parse(source), codegen, local, local=local)
 
 
 def test_runtime_shape_unification_with_derived_axes():

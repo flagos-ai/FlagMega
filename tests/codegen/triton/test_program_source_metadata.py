@@ -26,7 +26,8 @@ def test_independent_sources_carry_only_their_own_invocations(tmp_path):
     module = compile_pair()
     package = render_triton_package(module, tmp_path)
     assert len(package["kernels"]) == len(package["program_sources"]) == 2
-    assert _program_metadata(tmp_path / package["source"]) == package["kernels"]
+    assert "source" not in package and "source_sha256" not in package
+    assert not (tmp_path / "generated_kernels.py").exists()
     for record in package["program_sources"]:
         expected = [
             invocation for invocation in package["kernels"]

@@ -47,8 +47,13 @@ def test_gguf_uses_portable_packed_matmul(tmp_path, encoding):
     point = next(point for point in proposed.selection_points if point.owner == "projection")
     assert proposed.selection_map[point.id].candidate_id == "tir.quantized_matmul.portable"
     assert not any(candidate.facts.get("requires") for candidate in point.candidates)
+    from tests.codegen.triton._program_sources import program_source_paths
+
     final = compiler.compile(proposed).module
     package = render_triton_package(final, tmp_path)
-    source = (tmp_path / package["source"]).read_text()
-    compile(source, package["source"], "exec")
-    assert_rdna_source(source)
+    paths = program_source_paths(tmp_path, package)
+    assert paths
+    for path in paths:
+        source = path.read_text()
+        compile(source, str(path), "exec")
+        assert_rdna_source(source)

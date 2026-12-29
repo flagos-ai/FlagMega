@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 import pytest
+from tests.codegen.triton._program_sources import read_program_sources
 
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
@@ -104,7 +105,7 @@ PROJECTION_RESERVED_CASES = [
 @pytest.mark.parametrize("target", ["nvidia-sm90", "nvidia-sm120", "amd-gfx1201", "amd-gfx1100"])
 def test_runtime_arguments_avoid_the_names_generated_code_binds(tmp_path, target):
     _, path = _artifact(tmp_path, _add_all_reserved(), target)
-    source = (path / "generated_kernels.py").read_text()
+    source = read_program_sources(path)
     assert not _rebound_parameters(source)
     assert not set(RESERVED) & _parameters(source)
 
@@ -112,7 +113,7 @@ def test_runtime_arguments_avoid_the_names_generated_code_binds(tmp_path, target
 @pytest.mark.parametrize(("target", "name"), PROJECTION_RESERVED_CASES)
 def test_projection_runtime_arguments_avoid_the_names_generated_code_binds(tmp_path, target, name):
     _, path = _artifact(tmp_path, _projection(name), target)
-    source = (path / "generated_kernels.py").read_text()
+    source = read_program_sources(path)
     assert not _rebound_parameters(source)
     assert not set(RESERVED) & _parameters(source)
 
@@ -121,7 +122,7 @@ def test_an_unreserved_name_keeps_its_spelling(tmp_path):
     # Only reserved spellings move; ordinary names stay readable and stable.
     for name in ("value", "shard", "shard_coord", "block_indices", "tl_value"):
         _, path = _artifact(tmp_path / name, _add(name), "nvidia-sm90")
-        assert name in _parameters((path / "generated_kernels.py").read_text())
+        assert name in _parameters(read_program_sources(path))
 
 
 @pytest.mark.parametrize("name", ["shard_x", "block_index", "ftt_source", "float", "new", "this"])
@@ -196,7 +197,9 @@ def test_projection_with_a_reserved_activation_name_compiles_offline_for_sm120(t
     # The explicit offline CUDA target has no active GPU to autodetect.
     monkeypatch.setattr(flagtree_backend, "FLAGTREE_BACKEND", "nvidia")
     _, path = _artifact(tmp_path, _projection(name), "nvidia-sm120")
-    kernel = import_source(path / "generated_kernels.py").flagmega_main
+    from tests.codegen.triton._program_sources import import_program_sources
+
+    kernel = import_program_sources(path).flagmega_main
     signature = {argument: "*bf16" for argument in kernel.arg_names}
     assert f"argument_{name}" in signature
     binary = triton.compile(ASTSource(kernel, signature), target=GPUTarget("cuda", 120, 32),
@@ -518,7 +521,7 @@ def test_a_runtime_pool_keeps_its_storage_name_when_an_argument_is_spelled_like_
     pools = [pool for function in _pool_names_by_function(lowered).values() for pool in function]
     assert ("workspace", "workspace") in pools
     assert all(name == storage for name, storage in pools), pools
-    source = (path / "generated_kernels.py").read_text()
+    source = read_program_sources(path)
     assert "workspace" in _parameters(source)
     assert {"argument_workspace", "workspace_1"} <= _parameters(source)
 
@@ -576,7 +579,7 @@ def test_generated_triton_follows_the_pool_name_runtime_binding_assigned(tmp_pat
     lowered, path = _artifact(tmp_path, _pool_name_meets_an_external_name(), target)
     pools = [pool for function in _pool_names_by_function(lowered).values() for pool in function]
     assert ("workspace_pool", "workspace") in pools
-    parameters = _parameters((path / "generated_kernels.py").read_text())
+    parameters = _parameters(read_program_sources(path))
     assert {"workspace_pool", "argument_workspace"} <= parameters
 
 

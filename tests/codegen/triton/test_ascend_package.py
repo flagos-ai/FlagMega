@@ -1,6 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 import ast
 import os
 import subprocess
@@ -59,7 +60,7 @@ from flagmega.compiler.core.codegen.triton.kernels._shared.jit.ascend.c220 impor
 def test_ascend_generated_package_excludes_gpu_intrinsics(tmp_path, op):
     module = Compiler(CompileOptions(target="ascend-910")).compile(_module(op)).module
     render_triton_package(module, tmp_path)
-    source = (tmp_path / "generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path)
     ast.parse(source)
     for forbidden in _FORBIDDEN:
         assert forbidden not in source
@@ -76,7 +77,7 @@ def test_ascend_generated_hybrid_gguf_package(tmp_path, capsys):
                  "--target", "ascend-910", "--emit-executable", "--no-rdata-cache",
                  "--output", str(path), "--json"]) == 0, capsys.readouterr()
     assert main(["artifact", "verify", str(path), "--json"]) == 0, capsys.readouterr()
-    source = (path / "generated_kernels.py").read_text()
+    source = read_program_sources(path)
     ast.parse(source)
     for forbidden in _FORBIDDEN:
         assert forbidden not in source

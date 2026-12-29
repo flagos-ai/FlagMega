@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A remote gather must invert both the source chip and compact owner table."""
 
+from tests.codegen.triton._program_sources import read_program_sources
 import ast
 from itertools import product
 from math import prod
@@ -21,7 +22,7 @@ def test_fully_split_computed_value_renders_a_remote_gather(tmp_path):
     # Less complete splits used by older runtime cases choose canonical storage.
     package = render_triton_package(cross_chip_module("split_cyx"), tmp_path)
     assert package["device_window_storage"] == "workspace"
-    tree = ast.parse((tmp_path / "generated_kernels.py").read_text())
+    tree = ast.parse(read_program_sources(tmp_path))
     device_barriers = [
         call for call in ast.walk(tree) if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
         and call.func.attr == "distributed_barrier" and any(kw.arg == "space" and ast.literal_eval(kw.value) == "device"

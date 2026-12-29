@@ -35,9 +35,11 @@ def test_ascend_contiguous_tasks_use_scalar_group_offsets(tmp_path, topology, ch
                  "--placement", "x=1/b", "--emit-executable", "--output", str(artifact)]) == 0
     assert main(["artifact", "verify", str(artifact)]) == 0
 
+    from tests.codegen.triton._program_sources import read_program_sources
+
     package = json.loads((artifact / "artifact.json").read_text())["codegen"]
     assert [kernel["grid"] for kernel in package["kernels"]] == [[tasks, 1, 1]]
-    source = ast.parse((artifact / package["source"]).read_text())
+    source = ast.parse(read_program_sources(artifact, package))
     group_assignments = {
         node.targets[0].id: node.value for node in ast.walk(source)
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)

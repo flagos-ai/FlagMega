@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Scalar element types do not imply serial single-lane tensor execution."""
 
+from tests.codegen.triton._program_sources import read_program_sources
 import pytest
 
 from flagmega import ir as fm
@@ -35,6 +36,6 @@ def test_unpacked_cast_keeps_scalar_ir_but_emits_parallel_tile(tmp_path):
     schedule = call["parameters"]["vector_schedule"]
     assert schedule["contract"]["kind"] == "scalar"
     assert schedule["physical"]["elements_per_program"] == 256
-    source = (tmp_path / "generated" / "generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path / "generated")
     assert "tl.range(0, 4096, 256)" in source
     assert "tl.range(0, 4096, 1)" not in source

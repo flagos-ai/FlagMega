@@ -81,7 +81,12 @@ def test_partial_sum_publishes_each_device_before_collective(tmp_path, dtype, la
             json.dumps(
                 {
                     "passed": True, "rank": dist.get_rank(), "dtype": dtype, "lanes": lanes, "mutations": 3, "guards":
-                    True, "source_sha256": runtime.codegen["source_sha256"], "resources": runtime.resource_report
+                    True,
+                    "source_sha256": (
+                        runtime.codegen.get("source_sha256")
+                        or runtime.codegen["program_sources"][0]["source_sha256"]
+                    ),
+                    "resources": runtime.resource_report
                 }, indent=2) + "\n")
     finally:
         if runtime is not None:

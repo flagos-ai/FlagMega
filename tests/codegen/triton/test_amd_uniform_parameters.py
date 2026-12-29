@@ -3,6 +3,7 @@
 """gfx1100 packages pin noinline device-function pointer parameters to SGPRs;
 other targets render unchanged."""
 
+from tests.codegen.triton._program_sources import read_program_sources
 import textwrap
 from pathlib import Path
 
@@ -95,7 +96,7 @@ def _projection_module():
 def _generated(tmp_path, target):
     lowered = Compiler(CompileOptions(target=target)).compile(_projection_module()).module
     artifact = write_artifact(lowered, tmp_path / target, target=target, emit_executable=True)
-    return (artifact / "generated_kernels.py").read_text()
+    return read_program_sources(artifact)
 
 
 def _body(source, symbol_part):

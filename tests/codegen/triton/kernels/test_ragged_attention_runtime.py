@@ -1,6 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -43,7 +44,7 @@ def ragged_artifact(request, tmp_path_factory):
 def test_ragged_artifact_dynamic_abi(ragged_artifact):
     model, _, artifact = ragged_artifact
     manifest = json.loads((artifact / "artifact.json").read_text())
-    source = (artifact / "generated_kernels.py").read_text()
+    source = read_program_sources(artifact)
     symbols = ("tokens", "num_seqs", "logits_rows") if model is RaggedAttention else ("tokens", "num_seqs")
     for symbol in symbols:
         assert f"dim_{symbol}" in source

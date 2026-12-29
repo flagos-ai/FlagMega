@@ -12,7 +12,7 @@ artifact/
 ├── ir/
 │   ├── final.py             # executable Python IR checkpoint
 │   └── final.script         # readable text IR companion
-├── generated_kernels.py     # Triton source (default backend)
+├── program_sources/         # 独立拆分的 Triton program 源码（默认后端）
 ├── assets/
 │   ├── rdata.bin            # packed read-only weights
 │   └── rdata.index.json     # image layout and digests

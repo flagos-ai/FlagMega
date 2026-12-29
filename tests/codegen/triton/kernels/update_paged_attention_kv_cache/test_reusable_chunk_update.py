@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Runtime-uniform sequence advance remains safe inside a reusable worker."""
 
+from tests.codegen.triton._program_sources import read_program_sources
 from tests.compiler_host import compiler_for_target
 
 import pytest
@@ -77,7 +78,7 @@ def test_reusable_chunk_worker_advances_after_all_owner_reads(tmp_path, dag):
         compiler = compiler_for_target(Target(), compiler.options)
     module = compiler.compile(fm.load_module(tmp_path / "input.py")).module
     artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
-    source = (artifact / "generated_kernels.py").read_text()
+    source = read_program_sources(artifact)
     assert source.count("def _flagmega_function_worker__consumer(") == 1
     assert source.count("    _flagmega_function_worker__consumer(") == (1 if dag else 2)
     runtime = load(artifact, device="cuda:0")

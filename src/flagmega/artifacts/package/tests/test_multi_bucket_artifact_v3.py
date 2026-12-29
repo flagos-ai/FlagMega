@@ -100,7 +100,10 @@ def test_multi_bucket_layout(multi_bucket_artifact):
         assert all((package / path).is_file() for path in (
             "ir/final.py", "ir/final.script", "package_abi.json", "program_abi.json",
         ))
-        assert (artifact / bucket["codegen"]["source"]).parent == artifact / "programs"
+        assert "source" not in bucket["codegen"]
+        assert bucket["codegen"]["program_sources"]
+        for record in bucket["codegen"]["program_sources"]:
+            assert (artifact / record["source"]).parent == artifact / "programs"
     sources = list((artifact / "programs").glob("*.py"))
     assert len(sources) == len({source.read_bytes() for source in sources})
 
@@ -134,8 +137,10 @@ def test_verification_rejects_tampered_bucket(
     manifest = json.loads(manifest_path.read_text())
     bucket = manifest["buckets"][1]
     if tamper in {"source", "abi"}:
-        kind = "codegen.source" if tamper == "source" else "abi.package"
-        section = next(section for section in bucket["sections"] if section["name"] == kind)
+        if tamper == "source":
+            section = next(section for section in bucket["sections"] if section["name"].startswith("codegen.program."))
+        else:
+            section = next(section for section in bucket["sections"] if section["name"] == "abi.package")
         path = artifact / section["path"]
         contents = path.read_bytes()
         path.write_bytes(bytes([contents[0] ^ 1]) + contents[1:])
@@ -223,11 +228,21 @@ def test_verification_rejects_rehashed_dynamic_source(multi_bucket_artifact, tmp
     manifest = json.loads(manifest_path.read_text())
     bucket = manifest["buckets"][1]
     codegen = bucket["codegen"]
-    old = codegen["source"]
-    payload = (artifact / old).read_text()
     if tamper == "no_specialization_guard":
+        record = next(
+            r for r in codegen["program_sources"]
+            if "do_not_specialize=['dim_tokens']" in (artifact / r["source"]).read_text()
+        )
+        old = record["source"]
+        payload = (artifact / old).read_text()
         amended = payload.replace("do_not_specialize=['dim_tokens']", "do_not_specialize=[]")
     else:
+        record = next(
+            r for r in codegen["program_sources"]
+            if "def _flagmega_grid_" in (artifact / r["source"]).read_text()
+        )
+        old = record["source"]
+        payload = (artifact / old).read_text()
         amended = re.sub(r"(def _flagmega_grid_\w+\(dim_tokens: int\):\n)    return .*",
                          r"\1    return (64, 1, 1)", payload)
     assert amended != payload
@@ -235,10 +250,9 @@ def test_verification_rejects_rehashed_dynamic_source(multi_bucket_artifact, tmp
     digest = hashlib.sha256(data).hexdigest()
     new_path = f"programs/{digest}.py"
     (artifact / new_path).write_bytes(data)
-    codegen.update(source=new_path, source_sha256=digest)
-    for record in codegen.get("program_sources", ()):
-        if record["source"] == old:
-            record.update(source=new_path, source_sha256=digest)
+    for item in codegen.get("program_sources", ()):
+        if item["source"] == old:
+            item.update(source=new_path, source_sha256=digest)
     for section in bucket["sections"]:
         if section["path"] == old:
             section.update(path=new_path, sha256=digest, nbytes=len(data))
@@ -275,5 +289,5 @@ def test_refresh_codegen_retains_v3_readonly_and_bucket_ir(multi_bucket_artifact
     for old, new in zip(before["buckets"], after["buckets"], strict=True):
         assert new["semantic_hash"] == old["semantic_hash"]
         assert new["workspace_pools"] == old["workspace_pools"]
-        assert new["codegen"]["source_sha256"] != old["codegen"]["source_sha256"]
-        assert (artifact / old["codegen"]["source"]).is_file()
+        assert new["codegen"]["program_sources"][0]["source_sha256"] != old["codegen"]["program_sources"][0]["source_sha256"]
+        assert (artifact / old["codegen"]["program_sources"][0]["source"]).is_file()

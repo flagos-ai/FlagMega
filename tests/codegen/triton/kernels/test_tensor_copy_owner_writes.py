@@ -1,6 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from dataclasses import replace
 
 import pytest
@@ -28,5 +29,5 @@ def test_canonical_copy_result_has_one_writer_per_broadcast_owner_group(tmp_path
     calls = prepare_kernel_calls(package["runtime_binding"]["call_abi"]["kernel_calls"], function_name="main")
     call = next(call for call in calls if call["family"] == family)
     assert call["writer_active"] != "True"
-    source = (tmp_path / "package/generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path / "package")
     assert f"mask=_fm_mask & ({call['writer_active']})" in source

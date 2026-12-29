@@ -3,6 +3,7 @@
 """Template counter slots are default-off and reach only the calls of the
 families a registry names (and the functions that lead to them)."""
 
+from tests.codegen.triton._program_sources import read_program_sources
 import json
 
 import pytest
@@ -23,7 +24,7 @@ def _artifact(tmp_path, name, build):
     target = "amd-gfx1201"
     final = Compiler(CompileOptions(target=target)).compile(module).module
     path = write_artifact(final, tmp_path / name, target=target, emit_executable=True)
-    return (path / "generated_kernels.py").read_text(), json.loads((path / "artifact.json").read_text())
+    return read_program_sources(path), json.loads((path / "artifact.json").read_text())
 
 
 def _counting(slots, families):

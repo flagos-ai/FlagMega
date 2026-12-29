@@ -107,18 +107,12 @@ def render_triton_package(
                 f"(call {call.get('call')!r}); use the C++ backend."
             )
     prepared = spec.prepare(descriptor, RENDERER_VERSION) if spec.prepare is not None else descriptor
-    source = spec.render(prepared, RENDERER_VERSION)
-    source_path = destination / "generated_kernels.py"
-    source_path.write_text(source, encoding="utf-8")
-    source_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
     program_sources = render_program_source_files(
-        prepared, RENDERER_VERSION, spec.render, destination, source)
+        prepared, RENDERER_VERSION, spec.render, destination)
     package = {
         "renderer": RENDERER_VERSION,
         "renderer_spec": spec.name,
         "kind": spec.kind,
-        "source": source_path.name,
-        "source_sha256": source_hash,
         "symbol": descriptor["symbol"],
         "grid": descriptor["grid"],
         "num_warps": descriptor.get("num_warps", 1),
@@ -144,7 +138,7 @@ def render_triton_package(
             trace[field + "_file"] = name
             trace[field + "_file_sha256"] = hashlib.sha256(text.encode()).hexdigest()
     dump_schedules(module, dumper)
-    dump_codegen(module, package, source, dumper)
+    dump_codegen(module, package, destination, dumper)
     from flagmega.abi.package.launch_attestation import DIGEST_FIELD, launch_identity
 
     package[DIGEST_FIELD] = launch_identity(package, module.semantic_hash)

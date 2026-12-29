@@ -17,8 +17,10 @@ from tests.devices import is_nvidia_sm90
 @pytest.mark.parametrize("packed", [False, True])
 def test_repeated_calls_share_jit_definitions_with_distinct_actuals(tmp_path, packed):
     module = compile_repeated_stages(packed=packed)
+    from tests.codegen.triton._program_sources import import_program_sources
+
     package = render_triton_package(module, tmp_path)
-    source = import_source(tmp_path / "generated_kernels.py")
+    source = import_program_sources(tmp_path, package)
     kernels = [getattr(source, spec["symbol"]) for spec in package["kernels"]]
     assert len({id(kernel) for kernel in kernels}) == 6
     for stage in range(6):
@@ -35,8 +37,10 @@ def test_shared_entry_rejects_forged_manifest_and_source_binding(tmp_path, chang
                                           implementation="tir.dense_matmul.tensor_descriptor_gemv")
     else:
         module = compile_repeated_stages()
+    from tests.codegen.triton._program_sources import import_program_sources
+
     package = render_triton_package(module, tmp_path)
-    source = import_source(tmp_path / "generated_kernels.py")
+    source = import_program_sources(tmp_path, package)
     kernels = [getattr(source, spec["symbol"]) for spec in package["kernels"]]
     assert len(verified_kernel_programs(package, kernels, module)) == len(kernels)
     forged = deepcopy(package)
@@ -89,8 +93,10 @@ def test_shared_descriptor_entry_preserves_each_call_resource(tmp_path):
     from tests.codegen.triton.descriptors.conftest import _two_call_descriptor_module
 
     module = _two_call_descriptor_module(program_dag=True)
+    from tests.codegen.triton._program_sources import import_program_sources
+
     package = render_triton_package(module, tmp_path)
-    source = import_source(tmp_path / "generated_kernels.py")
+    source = import_program_sources(tmp_path, package)
     assert source.program_first is source.program_second
     specs = package["host_tensor_descriptor_specs"]
     assert len(specs) == 2

@@ -24,8 +24,8 @@ def test_explicit_none_keeps_pipeline_rendering_identical(tmp_path):
     plain = render_triton_package(module, tmp_path / 'plain')
     explicit_none = render_triton_package(module, tmp_path / 'none', triton_trace=None)
     assert plain == explicit_none
-    assert (tmp_path / 'plain/generated_kernels.py').read_bytes() == (tmp_path /
-                                                                      'none/generated_kernels.py').read_bytes()
+    from tests.codegen.triton._program_sources import read_program_sources
+    assert read_program_sources(tmp_path / 'plain') == read_program_sources(tmp_path / 'none')
 
 
 @pytest.mark.parametrize('field,value,message', [
@@ -49,7 +49,8 @@ def test_minimal_ring_configures_complete_coarse_scope(tmp_path):
     options = config(module, 'projection')
     options['detailed_calls'] = []
     package = render_triton_package(module, tmp_path, triton_trace=options)
-    source = (tmp_path / 'generated_kernels.py').read_text()
+    from tests.codegen.triton._program_sources import read_program_sources
+    source = read_program_sources(tmp_path)
     assert source.count('tle.gpu.trace_configure(') == 1
     assert 'tle.gpu.trace_configure(capacity=2048, typed_ctas=[0])' in source
     assert 'tle.gpu.trace_event(272,' in source and 'tle.gpu.trace_event(273,' in source

@@ -212,7 +212,7 @@ def test_collects_facts_from_a_single_kernel_artifact(tmp_path, monkeypatch, dec
         render_program_sources = renderer.render_program_source_files
         render_package = triton_backend.render_triton_package
 
-        def program_sources(descriptor, version, render, destination, source):
+        def program_sources(descriptor, version, render, destination):
             symbol = descriptor["symbol"]
             program = {
                 "symbol": symbol, "calls": ["first", "second"], "program_kind": "ordinary",
@@ -222,8 +222,12 @@ def test_collects_facts_from_a_single_kernel_artifact(tmp_path, monkeypatch, dec
                 "schema": "flagmega.structured-program-execution/v1",
                 "functions": [{"function": "main", "steps": [{"kind": "program", "symbol": symbol}]}],
             }
-            source += f"\nFLAGMEGA_KERNEL_PROGRAMS = {[program]!r}\nFLAGMEGA_PROGRAM_EXECUTION = {execution!r}\n"
-            return render_program_sources(descriptor, version, render, destination, source)
+            def patched_render(ctx, ver):
+                return (
+                    render(ctx, ver)
+                    + f"\nFLAGMEGA_KERNEL_PROGRAMS = {[program]!r}\nFLAGMEGA_PROGRAM_EXECUTION = {execution!r}\n"
+                )
+            return render_program_sources(descriptor, version, patched_render, destination)
 
         def package(*args, **kwargs):
             # Keep the call list in the source declaration for this fixture.

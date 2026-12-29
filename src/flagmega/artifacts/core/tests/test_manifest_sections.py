@@ -84,11 +84,29 @@ def test_manifest_abi_is_verified_independently_of_section_hashes(tmp_path):
 
 def test_executable_codegen_descriptor_must_match_source_section(tmp_path):
     root, _ = _write(tmp_path, executable=True)
+    assert not (root / "generated_kernels.py").exists()
     manifest = _manifest(root)
-    manifest["codegen"]["source_sha256"] = "0" * 64
+    assert "source" not in manifest["codegen"]
+    assert "codegen.source" not in {section["name"] for section in manifest["sections"]}
+    manifest["codegen"]["program_sources"][0]["source_sha256"] = "0" * 64
     _replace_manifest(root, manifest)
 
-    with pytest.raises(ArtifactError, match="codegen descriptor"):
+    with pytest.raises(ArtifactError, match="program source descriptor"):
+        load_artifact(root)
+
+
+def test_triton_artifact_rejects_aggregated_codegen_source(tmp_path):
+    root, _ = _write(tmp_path, executable=True)
+    manifest = _manifest(root)
+    aggregated = root / "generated_kernels.py"
+    aggregated.write_text("# legacy aggregated file\n", encoding="utf-8")
+    section = record_section(root, aggregated, name="codegen.source", kind="codegen.triton-python/v1")
+    manifest["sections"].append(section.to_data())
+    manifest["codegen"]["source"] = "generated_kernels.py"
+    manifest["codegen"]["source_sha256"] = section.sha256
+    _replace_manifest(root, manifest)
+
+    with pytest.raises(ArtifactError, match="split program_sources"):
         load_artifact(root)
 
 
@@ -104,8 +122,9 @@ def test_resume_source_only_artifact_verifies_generated_source(tmp_path, capsys)
     assert restored.semantic_hash == module.semantic_hash
     assert manifest["status"] == "compiler_ir"
     assert manifest["codegen"] is None and manifest["rdata"] is None
+    assert not (output / "generated_kernels.py").exists()
 
-    source, = (section for section in manifest["sections"] if section["name"] == "codegen.source")
+    source, = (section for section in manifest["sections"] if section["name"].startswith("codegen.program."))
     path = output / source["path"]
     path.write_bytes(path.read_bytes() + b"# tampered\n")
     assert cli.main(["artifact", "verify", str(output), "--json"]) == 50
@@ -195,9 +214,8 @@ def test_verify_invalid_status_has_artifact_exit_code(tmp_path, capsys, status):
     assert "Unsupported artifact status" in error["message"]
 
 
-@pytest.mark.parametrize("split_sources", [False, True])
 @pytest.mark.parametrize("retired_paths", [False, True])
-def test_triton_artifact_imports_require_canonical_jit_helpers(tmp_path, capsys, split_sources, retired_paths):
+def test_triton_artifact_imports_require_canonical_jit_helpers(tmp_path, capsys, retired_paths):
     from triton.runtime.jit import JITFunction
 
     root, _ = _write(tmp_path, executable=True)
@@ -215,29 +233,18 @@ def test_triton_artifact_imports_require_canonical_jit_helpers(tmp_path, capsys,
         f"from {prefix}{legacy if retired_paths else canonical} import {name}\n"
         for legacy, canonical, name in helpers
     )
-    source = root / codegen["source"]
-    source.write_text(source.read_text() + "\n" + imports)
-    records = codegen.pop("program_sources", [])
-    codegen.pop("program_source_layout", None)
-    codegen.pop("program_entry_aliases", None)
+    records = codegen["program_sources"]
+    assert len(records) == 1
+    [record] = records
+    program = root / record["source"]
+    program.write_text(program.read_text() + "\n" + imports)
+    section = record_section(
+        root, program, name=f"codegen.program.{record['symbol']}", kind="codegen.triton-program/v1",
+    )
     manifest["sections"] = [
-        section for section in manifest["sections"]
-        if not section["name"].startswith("codegen.program.") and section["name"] != "codegen.source"
-    ]
-    section = record_section(root, source, name="codegen.source", kind="codegen.triton-python/v1")
-    manifest["sections"].append(section.to_data())
-    codegen["source_sha256"] = section.sha256
-    if split_sources:
-        assert len(records) == 1
-        [record] = records
-        program = root / record["source"]
-        program.write_text(program.read_text() + "\n" + imports)
-        section = record_section(
-            root, program, name=f"codegen.program.{record['symbol']}", kind="codegen.triton-program/v1",
-        )
-        manifest["sections"].append(section.to_data())
-        record["source_sha256"] = section.sha256
-        codegen.update(program_source_layout="flagmega.triton-program-sources/v2", program_sources=records)
+        item for item in manifest["sections"] if item["name"] != section.name
+    ] + [section.to_data()]
+    record["source_sha256"] = section.sha256
     _replace_manifest(root, manifest)
 
     assert cli.main(["artifact", "verify", str(root), "--json"]) == 0, capsys.readouterr().out

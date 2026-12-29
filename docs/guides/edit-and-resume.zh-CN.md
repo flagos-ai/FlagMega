@@ -82,7 +82,7 @@ flagmega artifact verify "$WORK_DIR/artifact"
 cp "$WORK_DIR/candidates/ir/final.py" "$WORK_DIR/edited.py"
 ```
 
-只编辑 Python IR checkpoint。**切勿**编辑 `generated_kernels.py`、`artifact.json` 或 `.script` 伴随文件。
+只编辑 Python IR checkpoint。**切勿**编辑生成的 kernel 源码（`program_sources/*.py`、`generated_kernels.cpp`）、`artifact.json` 或 `.script` 伴随文件。
 
 ### 2. 修改构建器调用
 

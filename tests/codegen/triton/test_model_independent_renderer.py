@@ -1,6 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from dataclasses import replace
 
 from flagmega import ir as fm
@@ -49,8 +50,7 @@ def test_codegen_dispatch_is_independent_of_model_architecture(tmp_path):
         target="nvidia-sm90",
         emit_executable=True,
     )
-    assert ((first_package / "generated_kernels.py").read_text() == (second_package /
-                                                                     "generated_kernels.py").read_text())
+    assert (read_program_sources(first_package) == read_program_sources(second_package))
 
 
 def test_builtin_renderer_ignores_importer_metadata(tmp_path):
@@ -70,6 +70,6 @@ def test_builtin_renderer_ignores_importer_metadata(tmp_path):
         target="nvidia-sm90",
         emit_executable=True,
     )
-    source = (artifact / "generated_kernels.py").read_text()
+    source = read_program_sources(artifact)
     assert "_flagmega_elementwise_add" in source
     assert isinstance(load_runtime(artifact), GeneratedTirSingleTensorModule)

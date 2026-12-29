@@ -205,6 +205,7 @@ class ArtifactBackend(ArtifactBackendSetup, ArtifactBackendRequests):
                 and (artifact / str(manifest["codegen"]["source"])).is_file()
                 else str(
                     manifest.get("codegen", {}).get("source_sha256")
+                    or manifest.get("codegen", {}).get("launch_contract_sha256")
                     or manifest.get("codegen", {}).get("library_sha256")
                     or manifest.get("artifact_semantic_hash")
                     or ""

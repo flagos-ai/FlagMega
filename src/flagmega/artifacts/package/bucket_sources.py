@@ -28,17 +28,22 @@ def _share_program(destination, source):
 
 
 def _record_codegen_sections(destination, backend, codegen, extra_sections):
-    source = ArtifactSectionSpec("codegen.source", backend.source_section_kind, str(codegen["source"]))
-    for spec in (source, *extra_sections):
+    specs = list(extra_sections)
+    if "source" in codegen:
+        specs.insert(0, ArtifactSectionSpec("codegen.source", backend.source_section_kind, str(codegen["source"])))
+    for spec in specs:
         path = resolve_artifact_path(destination, spec.relative_path)
         if spec.required or path.exists():
             yield record_section(destination, path, name=spec.name, kind=spec.kind)
 
 
 def _publish_bucket_sources(destination, bucket_dir, relative, backend, codegen, extra):
-    source_paths = {codegen["source"], *(record["source"] for record in program_source_records(codegen))}
+    source_paths = {record["source"] for record in program_source_records(codegen)}
+    if "source" in codegen:
+        source_paths.add(codegen["source"])
     paths = {path: _share_program(destination, bucket_dir / path) for path in source_paths}
-    codegen["source"] = paths[codegen["source"]]
+    if "source" in codegen:
+        codegen["source"] = paths[codegen["source"]]
     if "program_sources" in codegen:
         codegen["program_sources"] = [
             {**record, "source": paths[record["source"]]} for record in program_source_records(codegen)

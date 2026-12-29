@@ -63,7 +63,7 @@ class TritonCodegenBackend:
     def required_sections(self, manifest):
         codegen = manifest.get("codegen")
         programs = program_source_sections(codegen) if isinstance(codegen, dict) else ()
-        return {"codegen.source": self.source_section_kind, **{spec.name: spec.kind for spec in programs}}
+        return {spec.name: spec.kind for spec in programs}
 
     def verify_manifest_codegen(self, artifact, manifest, sections_by_name):
         codegen = manifest["codegen"]
@@ -92,10 +92,6 @@ class TritonCodegenBackend:
         with TemporaryDirectory(prefix=".flagmega-codegen-", dir=artifact) as directory:
             staging = Path(directory)
             codegen = render_triton_package(module, staging, dumper=dumper)
-            source = f"codegen/{codegen['source_sha256']}.py"
-            source_path = resolve_artifact_path(artifact, source)
-            source_path.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(resolve_artifact_path(staging, codegen["source"]), source_path)
             program_records = []
             sections = []
             for record in program_source_records(codegen):
@@ -108,8 +104,7 @@ class TritonCodegenBackend:
                     raise ArtifactError("Existing program source differs from the rendered source identity.")
                 program_records.append({**record, "source": relative})
                 sections.append(ArtifactSectionSpec(program_source_section_name(record), PROGRAM_SOURCE_KIND, relative))
-        return {**codegen, "source": source,
-                **({"program_sources": program_records} if program_records else {})}, tuple(sections)
+        return {**codegen, "program_sources": program_records}, tuple(sections)
 
     def dump_schedules(self, module, dumper):
         dump_schedules(module, dumper)

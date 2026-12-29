@@ -3,6 +3,7 @@
 """Unit tests for CoreX single-owner slice tile recipes, lowering, and codegen."""
 
 from __future__ import annotations
+from tests.codegen.triton._program_sources import read_program_sources
 
 import ast
 import copy
@@ -50,9 +51,14 @@ def _dist(dtype, shape, *, placement=COREX_OWNER, policies=None, partial=None, e
 
 
 def _read_launches(artifact):
-    source = (artifact / "generated_kernels.py").read_text()
-    line = next(line for line in source.splitlines() if line.startswith("FLAGMEGA_KERNEL_PROGRAMS = "))
-    return ast.literal_eval(line.split(" = ", 1)[1]), source
+    source = read_program_sources(artifact)
+    launches = tuple(
+        launch
+        for line in source.splitlines()
+        if line.startswith("FLAGMEGA_KERNEL_PROGRAMS = ")
+        for launch in ast.literal_eval(line.split(" = ", 1)[1])
+    )
+    return launches, source
 
 
 def _transform_calls(artifact):
@@ -516,6 +522,6 @@ def test_corex_slice_tiles_disabled_outside_corex_g32(target, metadata, tmp_path
     for call in slice_calls:
         assert "corex_tensor_tiles" not in call["parameters"]
         assert "task_mapping" not in call["parameters"]
-    source = (artifact / "generated_kernels.py").read_text()
+    source = read_program_sources(artifact)
     assert "start = tl.program_id(0) *" not in source
     assert "for start in tl.range(0, " in source

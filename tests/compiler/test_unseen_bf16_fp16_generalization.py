@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Single-token ordinary execution and Tensor Cores for unseen dense shapes."""
 
+from tests.codegen.triton._program_sources import read_program_sources
 from tests.compiler_host import compiler_for_target
 
 import pytest
@@ -98,7 +99,7 @@ def test_sm90_rms_norm_and_rotary_reach_microkernel_selection(tmp_path):
     module = compiler.compile(proposed).module
     ir.verify_module(module)
     render_triton_package(module, tmp_path)
-    compile((tmp_path / "generated_kernels.py").read_text(), "generated_kernels.py", "exec")
+    compile(read_program_sources(tmp_path), "generated_kernels.py", "exec")
 
 
 def test_sm90_fp32_paged_attention_keeps_cooperative_decode(tmp_path):
@@ -106,7 +107,7 @@ def test_sm90_fp32_paged_attention_keeps_cooperative_decode(tmp_path):
     ir.verify_module(module)
     assert not module.metadata.get("single_gpu_ordinary_decode")
     render_triton_package(module, tmp_path)
-    source = (tmp_path / "generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path)
     assert "tle.distributed_barrier(" in source
     assert "ragged_paged_attention" in source
     assert "ordinary_split_kv" not in source
@@ -158,7 +159,7 @@ def test_sm90_short_qkv_reduction_keeps_cooperative_decode(tmp_path):
     ir.verify_module(module)
     assert not module.metadata.get("single_gpu_ordinary_decode")
     render_triton_package(module, tmp_path)
-    compile((tmp_path / "generated_kernels.py").read_text(), "generated_kernels.py", "exec")
+    compile(read_program_sources(tmp_path), "generated_kernels.py", "exec")
 
 
 # Pairwise covering matrices preserve full coverage across all targets, dtypes,
@@ -205,7 +206,7 @@ def test_single_token_dense_decode_is_ordinary(tmp_path, target_type, dtype, wid
     assert all(not kernel["requires_grid_wide_sync"] and kernel["program_kind"] == "ordinary" for kernel in kernels)
     attention, = (kernel for kernel in kernels if "paged_attention" in kernel["calls"])
     assert attention["grid"] == [width // 64, 1, 1]
-    source = (tmp_path / "generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path)
     compile(source, "generated_kernels.py", "exec")
     assert f"tl.{dtype.value}" in source
     if dtype == ir.DType.FLOAT16:
@@ -223,7 +224,7 @@ def test_dense_prefill_uses_tensor_cores_and_shards_output_n(tmp_path, target_ty
     assert dispatches
     assert all(dispatch.microkernel.family == "dense_matmul" for dispatch in dispatches)
     render_triton_package(module, tmp_path)
-    source = (tmp_path / "generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path)
     assert "tl.dot(" in source
     if tokens < 16:
         assert "tl.arange(0, 16)" in source

@@ -115,8 +115,9 @@ def refresh_artifact_codegen(
         codegen, extra_sections = backend.refresh_artifact(artifact, manifest, module, dumper=dumper)
         for section in _record_codegen_sections(artifact, backend, codegen, extra_sections):
             replacement_sections[section.name] = section.to_data()
+        launch_tag = codegen.get("source_sha256") or launch_identity(codegen, module.semantic_hash)
         launch_section = _write_launch_abi(
-            artifact, module, codegen, relative=f"program_abi-{codegen['source_sha256']}.json",
+            artifact, module, codegen, relative=f"program_abi-{launch_tag}.json",
         )
         if launch_section is not None:
             replacement_sections[SECTION_NAME] = launch_section.to_data()
@@ -124,7 +125,8 @@ def refresh_artifact_codegen(
         sections.update(replacement_sections)
         updated = {**manifest, "codegen": codegen, "sections": list(sections.values())}
         by_name = section_map(parse_sections(updated["sections"]))
-        require_sections(by_name, {"codegen.source": backend.source_section_kind})
+        if "source" in codegen:
+            require_sections(by_name, {"codegen.source": backend.source_section_kind})
         require_sections(by_name, backend.required_sections(updated))
         verify_executable(artifact, updated, module, backend.name, by_name, backend)
         if manifest_path.read_bytes() != before:

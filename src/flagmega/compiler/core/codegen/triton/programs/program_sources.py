@@ -11,7 +11,7 @@ from flagmega.abi.programs.contracts import PROGRAM_SOURCE_LAYOUT
 from flagmega.errors import CodegenError
 
 
-def render_program_source_files(descriptor, renderer_version, render, destination, source):
+def render_program_source_files(descriptor, renderer_version, render, destination):
     programs = descriptor.get("programs") or ()
     aliases = {program["symbol"]: program["entry_alias"] for program in programs
                if program.get("entry_alias")}
@@ -27,13 +27,12 @@ def render_program_source_files(descriptor, renderer_version, render, destinatio
         invocations = tuple(invocation for invocation in descriptor.get("kernels", ())
                             if invocation.get("entry_symbol", invocation["symbol"]) == symbol)
         if descriptor.get("programs"):
-            # The main source and manifest retain complete metadata. Each
-            # independent namespace carries only its own invocation records.
+            # Each independent namespace carries only its own invocation records.
             context = {**descriptor, "programs": (program,), "kernels": list(invocations),
                        "source_invocations": invocations}
             text = render(context, renderer_version)
         else:
-            text = source
+            text = render(descriptor, renderer_version)
         # Repeated calls may also name a program alias. Its definition belongs
         # to the alias table, rather than being exported a second time.
         exports = tuple(dict.fromkeys((symbol, *(invocation["symbol"] for invocation in invocations
