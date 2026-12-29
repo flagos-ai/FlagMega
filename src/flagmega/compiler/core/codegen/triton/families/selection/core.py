@@ -261,7 +261,12 @@ def propose_ragged(node, context, family, work, *, tile=1, implementations=None,
     num_blocks = params.pop("num_blocks", None)
     ctas_per_sm = params.pop("ctas_per_sm", None) or 1
     program_kind = params.pop("program_kind", None) or ("persistent" if num_blocks is not None else "ordinary")
-    recipe = TaskLaunchRecipe(work, tile, program_kind, max_ctas=num_blocks, ctas_per_sm=ctas_per_sm)
+    split_k = int(params.get("split_k", 1) or 1)
+    cluster_size = int(params.get("cluster_size", 1) or 1)
+    recipe = TaskLaunchRecipe(
+        work, tile, program_kind,
+        max_ctas=num_blocks, ctas_per_sm=ctas_per_sm, split_k=split_k, cluster_size=cluster_size,
+    )
     params["task_mapping"] = recipe.to_data()
     return _proposal(tuple(
         context.configure_implementation(implementation, semantic_parameters=params)

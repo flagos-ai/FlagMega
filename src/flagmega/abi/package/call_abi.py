@@ -186,8 +186,12 @@ def describe_function_call_abi(
 
 
 def dynamic_grid_expressions(recipe: TaskLaunchRecipe) -> list[object] | None:
+    from flagmega.ir.types.dim_expr import ceil_div
+
     tasks = recipe.task_count
     if isinstance(tasks, Dimension) and not tasks.is_fixed:
+        if recipe.cluster_size > 1:
+            tasks = ceil_div(tasks, recipe.cluster_size) * recipe.cluster_size
         return [tasks.to_data(), 1, 1]
     return None
 

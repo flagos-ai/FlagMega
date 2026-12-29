@@ -12,6 +12,19 @@ from flagmega.ir.schemas.execution_mesh import KernelProgramKind
 from flagmega.ir.types.dim_expr import Dimension, ceil_div, evaluate_dim
 
 TASK_LAUNCH_SCHEMA = 'flagmega.independent-linear-tiles/v1'
+_SUPPORTED_CLUSTER_SIZES = frozenset({1, 2, 4, 8, 16})
+
+
+def _align_up_cluster(count: int, cluster_size: int) -> int:
+    if cluster_size <= 1:
+        return count
+    return ((count + cluster_size - 1) // cluster_size) * cluster_size
+
+
+def _align_limit_cluster(limit: int, cluster_size: int) -> int:
+    if cluster_size <= 1:
+        return limit
+    return max(cluster_size, (limit // cluster_size) * cluster_size)
 
 
 def _positive_work_extent(name: str, value: int | Dimension) -> int | Dimension:
@@ -34,14 +47,20 @@ class TaskLaunchRecipe:
     program_kind: KernelProgramKind
     max_ctas: int | None = None
     ctas_per_sm: int = 1
+    split_k: int = 1
+    cluster_size: int = 1
 
     def __post_init__(self):
         object.__setattr__(self, "work_size", _positive_work_extent("work_size", self.work_size))
-        for name in ('tile_size', 'ctas_per_sm'):
+        for name in ('tile_size', 'ctas_per_sm', 'split_k'):
             if type(getattr(self, name)) is not int or getattr(self, name) <= 0:
                 raise IRSchemaError(f'Task launch {name} must be a positive integer.')
+        if type(self.cluster_size) is not int or self.cluster_size not in _SUPPORTED_CLUSTER_SIZES:
+            raise IRSchemaError('Task launch cluster_size must be a power of two in [1, 16].')
         if self.max_ctas is not None and (type(self.max_ctas) is not int or self.max_ctas <= 0):
             raise IRSchemaError('Task launch max_ctas must be a positive integer.')
+        if self.max_ctas is not None and self.cluster_size > 1 and self.max_ctas % self.cluster_size != 0:
+            raise IRSchemaError('Task launch max_ctas must be a multiple of cluster_size.')
         try:
             object.__setattr__(self, 'program_kind', KernelProgramKind(self.program_kind))
         except (ValueError, TypeError) as exc:
@@ -52,15 +71,20 @@ class TaskLaunchRecipe:
     @property
     def task_count(self) -> int | Dimension:
         if isinstance(self.work_size, Dimension):
-            return ceil_div(self.work_size, self.tile_size)
-        return (self.work_size + self.tile_size - 1) // self.tile_size
+            base = ceil_div(self.work_size, self.tile_size)
+            return base * self.split_k if self.split_k != 1 else base
+        base = (self.work_size + self.tile_size - 1) // self.tile_size
+        return base * self.split_k
 
     @property
     def grid_upper_bound(self) -> tuple[int, int, int]:
         tasks = self.task_count
         count = tasks.maximum if isinstance(tasks, Dimension) else tasks
         assert count is not None
-        return min(count, self.max_ctas or count), 1, 1
+        aligned = _align_up_cluster(count, self.cluster_size)
+        if self.max_ctas is not None:
+            aligned = min(aligned, self.max_ctas)
+        return aligned, 1, 1
 
     def resolve(
         self, *, sm_count: int, max_ctas: int | None = None, runtime_dims: Mapping[str, int] | None = None,
@@ -86,16 +110,26 @@ class TaskLaunchRecipe:
         if self.program_kind is KernelProgramKind.ORDINARY:
             if max_ctas is not None:
                 raise IRSchemaError('Ordinary mapping cannot change its one-CTA-per-task grid.')
+            count = _align_up_cluster(count, self.cluster_size)
         else:
-            count = min(count, sm_count * self.ctas_per_sm, self.max_ctas or count, max_ctas or count)
+            aligned_tasks = _align_up_cluster(count, self.cluster_size)
+            cap = min(sm_count * self.ctas_per_sm, self.max_ctas or aligned_tasks, max_ctas or aligned_tasks)
+            aligned_cap = _align_limit_cluster(cap, self.cluster_size)
+            count = min(aligned_tasks, aligned_cap)
         return count, 1, 1
 
     def to_data(self):
         work_size = self.work_size
-        return {'schema': TASK_LAUNCH_SCHEMA,
-                'work_size': work_size.to_data() if isinstance(work_size, Dimension) else work_size,
-                'tile_size': self.tile_size,
-                'program_kind': self.program_kind.value, 'max_ctas': self.max_ctas, 'ctas_per_sm': self.ctas_per_sm}
+        return {
+            'schema': TASK_LAUNCH_SCHEMA,
+            'work_size': work_size.to_data() if isinstance(work_size, Dimension) else work_size,
+            'tile_size': self.tile_size,
+            'program_kind': self.program_kind.value,
+            'max_ctas': self.max_ctas,
+            'ctas_per_sm': self.ctas_per_sm,
+            **({'split_k': self.split_k} if self.split_k != 1 else {}),
+            **({'cluster_size': self.cluster_size} if self.cluster_size != 1 else {}),
+        }
 
     @classmethod
     def from_data(cls, data):
@@ -109,11 +143,23 @@ class TaskLaunchRecipe:
                 recipe_cls = _LAUNCH_RECIPE_SCHEMAS.get(schema)
             if recipe_cls is not None:
                 return recipe_cls.from_data(data)
-        fields = {'schema', 'work_size', 'tile_size', 'program_kind', 'max_ctas', 'ctas_per_sm'}
-        if not isinstance(data, Mapping) or set(data) != fields or data.get('schema') != TASK_LAUNCH_SCHEMA:
+        required = {'schema', 'work_size', 'tile_size', 'program_kind', 'max_ctas', 'ctas_per_sm'}
+        optional = {'split_k', 'cluster_size'}
+        if (
+            not isinstance(data, Mapping)
+            or not required <= data.keys() <= required | optional
+            or data.get('schema') != TASK_LAUNCH_SCHEMA
+        ):
             raise IRSchemaError('Invalid or unsupported independent-task launch recipe.')
-        return cls(_extent_from_data(data['work_size']), data['tile_size'], data['program_kind'],
-                   data['max_ctas'], data['ctas_per_sm'])
+        return cls(
+            _extent_from_data(data['work_size']),
+            data['tile_size'],
+            data['program_kind'],
+            data['max_ctas'],
+            data['ctas_per_sm'],
+            split_k=data.get('split_k', 1),
+            cluster_size=data.get('cluster_size', 1),
+        )
 
 
 STAGED_TASK_LAUNCH_SCHEMA = "flagmega.staged-task-launch/v1"
@@ -201,7 +247,7 @@ class StagedTaskLaunchRecipe(TaskLaunchRecipe):
     @classmethod
     def from_data(cls, data) -> StagedTaskLaunchRecipe:
         required = {"schema", "work_size", "tile_size", "program_kind"}
-        allowed = required | {"max_ctas", "ctas_per_sm", *_STAGED_FIELDS}
+        allowed = required | {"max_ctas", "ctas_per_sm", "split_k", "cluster_size", *_STAGED_FIELDS}
         if (not isinstance(data, Mapping) or data.get("schema") != STAGED_TASK_LAUNCH_SCHEMA
                 or not required <= data.keys() <= allowed):
             raise IRSchemaError("Invalid or unsupported staged task launch recipe.")

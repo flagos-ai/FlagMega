@@ -89,10 +89,12 @@ def resolve_tile_from_ladder(
 
 
 def apply_rule_launch_options(rule: ScheduleTuningRule, bound: dict[str, object]) -> dict[str, object]:
-    """Bind schedule-rule launch knobs (maxnreg, cluster_size, persistent blocks) onto parameters."""
+    """Bind schedule-rule launch knobs (maxnreg, split_k, cluster_size, persistent blocks) onto parameters."""
     candidate = rule.candidate
     if candidate.maxnreg is not None and "maxnreg" not in bound:
         bound["maxnreg"] = candidate.maxnreg
+    if candidate.split_k != 1 and "split_k" not in bound:
+        bound["split_k"] = candidate.split_k
     if candidate.cluster_size != 1:
         bound["cluster_size"] = candidate.cluster_size
     if candidate.program_kind is not None:

@@ -587,3 +587,72 @@ def test_config_first_priority_overrides_cost_model_and_protects_configured_laun
         ),
     )
     assert choose_best_launch_geometry(mod, node, target, configured_base, launch_candidates) == "default"
+
+
+def test_task_launch_recipe_split_k_and_cluster_size_alignment():
+    from flagmega.abi.package.call_abi import dynamic_grid_expressions
+    from flagmega.compiler.core.codegen.triton.layout.lowering_launch import _apply_launch_geometry
+    from flagmega.errors import IRSchemaError, IRVerificationError
+    from flagmega.ir import Candidate, IRBuilder, LaunchGeometry, SelectionPoint, SelectionRecord
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+    from flagmega.ir.types.dim_expr import DimVar, Dimension, evaluate_dim
+
+    # Default split_k=1 and cluster_size=1 stay omitted in serialized payload.
+    plain = TaskLaunchRecipe(16, 4, "ordinary")
+    assert set(plain.to_data()) == {"schema", "work_size", "tile_size", "program_kind", "max_ctas", "ctas_per_sm"}
+
+    # Ordinary: split_k multiplies tasks and cluster_size rounds grid up to a multiple of cluster_size.
+    ord_recipe = TaskLaunchRecipe(5, 1, "ordinary", split_k=2, cluster_size=4)
+    assert ord_recipe.task_count == 10
+    assert ord_recipe.grid_upper_bound == (12, 1, 1)
+    assert ord_recipe.resolve(sm_count=128) == (12, 1, 1)
+    assert TaskLaunchRecipe.from_data(ord_recipe.to_data()) == ord_recipe
+
+    # Persistent: large work caps at cluster-aligned SM limit; small work rounds up to cluster_size.
+    pers_large = TaskLaunchRecipe(1000, 1, "persistent", ctas_per_sm=1, cluster_size=4)
+    assert pers_large.resolve(sm_count=170) == (168, 1, 1)
+    pers_small = TaskLaunchRecipe(5, 1, "persistent", ctas_per_sm=1, cluster_size=4)
+    assert pers_small.resolve(sm_count=170) == (8, 1, 1)
+    pers_capped = TaskLaunchRecipe(1000, 1, "persistent", max_ctas=64, ctas_per_sm=1, cluster_size=4)
+    assert pers_capped.resolve(sm_count=170) == (64, 1, 1)
+
+    # Symbolic dynamic size: works for both ordinary dynamic_grid_expressions and persistent resolve().
+    tokens = DimVar("tokens", 1, 64)
+    sym_ord = TaskLaunchRecipe(tokens * 3, 1, "ordinary", split_k=2, cluster_size=4)
+    exprs = dynamic_grid_expressions(sym_ord)
+    assert exprs is not None
+    assert evaluate_dim(Dimension.from_data(exprs[0]), {"tokens": 1}) == 8  # ceil_up(1*3*2, 4) == 8
+    assert evaluate_dim(Dimension.from_data(exprs[0]), {"tokens": 2}) == 12  # ceil_up(2*3*2, 4) == 12
+    assert sym_ord.grid_upper_bound == (384, 1, 1)
+
+    sym_pers = TaskLaunchRecipe(tokens * 3, 1, "persistent", ctas_per_sm=1, cluster_size=4)
+    assert sym_pers.resolve(sm_count=170, runtime_dims={"tokens": 1}) == (4, 1, 1)
+    assert sym_pers.resolve(sm_count=170, runtime_dims={"tokens": 64}) == (168, 1, 1)
+
+    # Invalid alignment or cluster_size rejected loudly.
+    with pytest.raises(IRSchemaError, match="multiple of cluster_size"):
+        TaskLaunchRecipe(100, 1, "persistent", max_ctas=6, cluster_size=4)
+    with pytest.raises(IRSchemaError, match="cluster_size"):
+        TaskLaunchRecipe(100, 1, "ordinary", cluster_size=3)
+
+    # Lowering LaunchGeometry(cluster_size=4) propagates cluster_size into task_mapping and validates alignment.
+    builder = IRBuilder(dialect="high_level", stage="select_tir")
+    x = builder.var("x", tensor_type("bfloat16", (1, 16)), id="x")
+    y = builder.call("nn.rms_norm", (x,), tensor_type("bfloat16", (1, 16)), id="y")
+    builder.function("main", (x,), (y,))
+    mod = builder.build(entry="main")
+    geom = LaunchGeometry(cluster_size=4, base_candidate="tir.base")
+    point = SelectionPoint(
+        "launch.y", "launch",
+        (Candidate("default", {}, {}), Candidate("c4", {"geometry": geom.to_data()}, {})),
+        "default", owner="y",
+    )
+    selections = {"launch.y": SelectionRecord("launch.y", "c4", "manual", "unit")}
+    params = {"task_mapping": TaskLaunchRecipe(100, 1, "persistent", max_ctas=64).to_data()}
+    updates = _apply_launch_geometry(mod, mod.node_map["y"], point, selections, "tir.base", params)
+    assert updates["kernel_cluster_size"] == 4
+    assert params["task_mapping"]["cluster_size"] == 4
+
+    bad_params = {"task_mapping": TaskLaunchRecipe(100, 1, "persistent", max_ctas=6).to_data()}
+    with pytest.raises(IRVerificationError, match="incompatible cluster_size"):
+        _apply_launch_geometry(mod, mod.node_map["y"], point, selections, "tir.base", bad_params)
