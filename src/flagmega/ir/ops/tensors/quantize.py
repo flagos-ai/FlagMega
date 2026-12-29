@@ -18,7 +18,11 @@ from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
 from flagmega.ir.types.quantized_type import QuantEncoding, QuantizedTensorType, quant_encoding
 from flagmega.ir.types.type_pattern import is_tensor, is_type
 
-dense_tensor = is_type(lambda value: isinstance(value, TensorType), "dense tensor")
+dense_tensor = is_type(
+    lambda value: isinstance(value, TensorType)
+    or (isinstance(value, DistributedType) and isinstance(value.tensor, TensorType)),
+    "dense tensor",
+)
 quantized_tensor = is_type(lambda value: isinstance(value, QuantizedTensorType), "quantized tensor")
 
 

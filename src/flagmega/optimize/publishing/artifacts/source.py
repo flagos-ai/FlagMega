@@ -153,7 +153,18 @@ def _read_triton_publication_source(
             if len(chunks) == 1:
                 return chunks[0]
             if chunks:
-                return b"\n".join(chunks)
+                footer: list[bytes] = []
+                if isinstance(codegen.get("kernels"), list):
+                    footer.append(f"FLAGMEGA_KERNEL_PROGRAMS = {codegen['kernels']!r}\n".encode())
+                if isinstance(codegen.get("program_execution"), Mapping):
+                    footer.append(
+                        f"FLAGMEGA_PROGRAM_EXECUTION = {dict(codegen['program_execution'])!r}\n".encode()
+                    )
+                if isinstance(codegen.get("function_offset_tables"), list):
+                    footer.append(
+                        f"FLAGMEGA_FUNCTION_OFFSET_TABLES = {codegen['function_offset_tables']!r}\n".encode()
+                    )
+                return b"\n".join([*chunks, *footer])
     raise TaskError(f"{artifact_dir}: missing {relative_kernels.name} or program_sources")
 
 

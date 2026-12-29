@@ -23,7 +23,7 @@ def _flagmega(*args: str) -> None:
 
 @pytest.mark.full_model
 def test_qwen4_h800_tir_decisions_match_published_ir(tmp_path):
-    published_ir = EXAMPLE / "artifacts" / "ir" / "unused_functions_removed" / "final.py"
+    published_ir = EXAMPLE / "artifacts" / "ir" / "plan-layout" / "final.py"
     if not published_ir.is_file():
         pytest.skip("requires the local H800 decision input checkpoint")
     proposal = tmp_path / "proposal"

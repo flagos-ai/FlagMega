@@ -52,10 +52,14 @@ def applicable(node, context, variant):
         return False
     inputs = tuple(context.module.node_map[value].type for value in node.inputs)
     if variant == CONVOLUTION:
+        if len(inputs) != 3:
+            return False
         qkv, state, weight = inputs
         return (node.attrs["conv_kernel_size"] == 4 and _matches(result, QKV) and _matches(qkv, QKV)
                 and any(_matches(weight, spec) for spec in CONV_WEIGHTS) and isinstance(state, RefType)
                 and _matches(dict(state.fields).get("convolution"), HISTORY))
+    if len(inputs) != 1 + len(RECURRENT_INPUTS):
+        return False
     state, *tensors = inputs
     return (_matches(result, Z) and isinstance(state, RefType)
             and _matches(dict(state.fields).get("recurrent"), STATE)

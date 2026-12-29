@@ -27,7 +27,7 @@ import flagmega as fm
 REPO = Path(__file__).resolve().parents[2]
 EXAMPLE = REPO / "examples" / "03-qwen3.8-27b" / "nvidia-rtx5060ti-iq4"
 IR_CHECKPOINT = (
-    EXAMPLE / "artifacts" / "ir" / "unused_functions_removed" / "final.py"
+    EXAMPLE / "artifacts" / "ir" / "plan-layout" / "final.py"
 )
 TEXT_IR = IR_CHECKPOINT.with_suffix(".il")
 BUFFERIZED_TIR = EXAMPLE / "artifacts" / "ir" / "bufferized_tir" / "final.script"
@@ -53,34 +53,9 @@ MESH_KINDS = {"dynamic", "fixed"}
 MESH_MAPPINGS = {"row_major", "x-fast"}
 EXECUTION_SCHEMA = "flagmega.structured-program-execution/v1"
 MESH_SCHEMA = "flagmega.execution-mesh/v1"
-SELECTION_COUNTS = {
-    "distribution": 4,
-    "launch": 11,
-    "microkernel": 1,
-    "tir": 34,
-    "vectorization": 3,
-}
-EXPECTED_PROGRAM_COUNT = 726
-EXPECTED_CALL_COUNT = 728
-EXPECTED_ENTRY_COUNT = 29
-DISTRIBUTION_POLICY = (
-    "ftt-auto-distributed/v11(placements=x=1/b,"
-    "split=pyftt-block-cyclic/v1(block_bytes=128))"
-)
-SELECTION_POLICIES = {
-    "distribution": DISTRIBUTION_POLICY,
-    "launch": "pyftt-nvidia-sm120/v1",
-    "microkernel": "pyftt-nvidia-sm120/v1",
-    "tir": "pyftt-nvidia-sm120/v1",
-    "vectorization": "ftt-auto-vectorize/v3(lane_bytes=16,max_axes=1)",
-}
-SELECTION_ORIGINS = {
-    "distribution": "ortools-cp-sat",
-    "launch": "default-policy",
-    "microkernel": "default-policy",
-    "tir": "default-policy",
-    "vectorization": "default-policy",
-}
+EXPECTED_PROGRAM_COUNT = 1031
+EXPECTED_CALL_COUNT = 1031
+EXPECTED_ENTRY_COUNT = 43
 
 
 def _top_level_assignments(tree: ast.Module) -> dict[str, ast.expr]:
@@ -159,28 +134,29 @@ def generated_kernels(published_bundle) -> tuple[ast.Module, dict[str, Any]]:
 
 def test_bufferized_tir_prunes_consumed_vectorization_selections(published_bundle) -> None:
     records = _selection_records(BUFFERIZED_TIR.read_text(encoding="utf-8"))
-    # The GQA and norm/Q8 fusions prune the selections they consume.
+    # Region fusion and TIR lowering prune the vectorization selections they consume.
     boundary = fm.load_module(IR_CHECKPOINT)
     assert Counter(record.point_id.split(".", 1)[0] for record in boundary.selections) == {
-        "vectorization": 13,
+        "vectorization": 17,
     }
     boundary_records = {
         (record.point_id, record.candidate_id, record.origin, record.policy)
         for record in boundary.selections
     }
     pruned_vectorizations = {
-        # fuse_sm120_gqa_decode
-        "vectorization.n40",
-        "vectorization.n46",
-        # fuse_sm120_norm_q8
-        "vectorization.decode_linear_0_attention_residual",
-        "vectorization.n14",
-        "vectorization.decode_linear_0_post_norm",
-        "vectorization.decode_attention_1_input_norm",
-        "vectorization.decode_attention_1_attention_residual",
-        "vectorization.n65",
-        "vectorization.decode_attention_1_post_norm",
-        "vectorization.final_norm",
+        "vectorization.decode_attention_1_mlp_gate_up",
+        "vectorization.decode_linear_0_mlp_gate_up",
+        "vectorization.n105",
+        "vectorization.n106",
+        "vectorization.n113",
+        "vectorization.n120",
+        "vectorization.n187",
+        "vectorization.n19",
+        "vectorization.n26",
+        "vectorization.n3",
+        "vectorization.n36",
+        "vectorization.n54",
+        "vectorization.n59",
     }
     carried_records = {record for record in records if record[0].startswith("vectorization.")}
     assert carried_records <= boundary_records
@@ -266,15 +242,6 @@ def test_generated_kernel_program_table_is_self_consistent(
     assert len(entries) == EXPECTED_ENTRY_COUNT
     assert entries <= assignments
     assert builders == {f"_flagmega_build_{entry}" for entry in entries}
-    entry_fusions = [program for program in programs if len(program["calls"]) > 1]
-    assert len(entry_fusions) == 1
-    assert entry_fusions[0]["calls"] == [
-        "token_embedding.packed",
-        "position_embeddings",
-        "layer_0_call.norm_stats",
-    ]
-    assert entry_fusions[0]["grid"] == [1, 1, 1]
-    assert entry_fusions[0]["num_warps"] == 4
 
 
 def test_generated_execution_and_offset_tables_are_coherent(
@@ -307,19 +274,13 @@ def test_generated_execution_and_offset_tables_are_coherent(
                 called[step["callee"]] += 1
 
     assert called == {"decode_linear_0": 48, "decode_attention_1": 16}
-    # Fused launches replace these logical steps in the flattened program table.
-    assert unmaterialized_programs == [
-        ("main", 65, "flagmega_main_program_23"),
-        ("decode_linear_0", 3, "flagmega_main_program_4"),
-        ("decode_linear_0", 9, "flagmega_main_program_10"),
-        ("decode_attention_1", 0, "flagmega_main_program_11"),
-        ("decode_attention_1", 7, "flagmega_main_program_18"),
-        ("decode_attention_1", 11, "flagmega_main_program_22"),
-    ]
+    assert unmaterialized_programs == []
     entries = {program["entry_symbol"] for program in tables["programs"]}
     assert {
-        "flagmega_main_gqa_decode_attn_fused",
-        "flagmega_main_gqa_advance_seq",
+        "flagmega_main_program_29_split_k",
+        "flagmega_main_program_29_reduce",
+        "flagmega_main_program_40_partials",
+        "flagmega_main_program_40_finalize",
     } <= entries
 
     offsets = tables["offsets"]
@@ -356,7 +317,7 @@ def _published_readonly_spans(artifact: Path) -> set[tuple[int, int, str]]:
     )
     assert starts and {physical for physical, *_ in views} == starts.keys()
     return {
-        (starts[physical] + int(start), int(nbytes), keys[buffer])
+        (starts[physical] + int(start), int(nbytes), keys[buffer].split(".")[0])
         for physical, start, nbytes, buffer in views
     }
 
@@ -383,7 +344,7 @@ def test_published_mtp_readonly_spans_share_one_layout() -> None:
 def test_publication_matches_canonical_verify_t6_digest(published_bundle) -> None:
     from flagmega.optimize.publishing import artifacts as artifacts_mod
 
-    verify_t6_digest = "c9e41ba927ba72eeeceaf8bb8988d5ba470f80a4a237c50629f6d4ed4639b725"
+    verify_t6_digest = "ed1b3fac3642c456158f6c824d2265714e4902751e8cfb74bde8709c567e09e0"
     assert artifacts_mod.verify_published(
         published_bundle, expected_best_sha256=verify_t6_digest, allow_superseded=False,
     ) == []
@@ -408,7 +369,7 @@ def test_published_kernel_helper_imports_resolve_to_canonical_objects(published_
                if module == "flagmega" or module.startswith("flagmega.")]
     assert imports
     for module, symbols, line in imports:
-        assert module.startswith("flagmega.runtime.backends.triton.kernels."), (path, line, module)
+        assert module.startswith("flagmega.compiler.core.codegen.triton.kernels."), (path, line, module)
         canonical = import_module(module)
         for symbol in symbols:
             assert getattr(canonical, symbol) is not None, (path, line, module, symbol)

@@ -89,6 +89,8 @@ def test_no_legacy_module_relocation_system_or_meta_path_hooks():
 def test_all_source_modules_are_reachable_through_package_attributes():
     modules = []
     for path in sorted(SOURCE.rglob("*.py")):
+        if "tests" in path.relative_to(SOURCE).parts:
+            continue
         name = ".".join(path.relative_to(SOURCE.parent).with_suffix("").parts).removesuffix(".__init__")
         __import__(name)
         modules.append(name)

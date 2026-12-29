@@ -76,6 +76,7 @@ testpaths = [
     "src/flagmega/optimize",
     "src/flagmega/analyze",
     "src/flagmega/artifacts",
+    "src/flagmega/compiler",
 ]
 markers = [
     "gpu: needs a physical GPU to run",

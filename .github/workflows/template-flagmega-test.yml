@@ -473,7 +473,7 @@ jobs:
           if [[ "$CPU_ONLY" == "true" ]]; then
             echo "CPU-only run: skipping the GPU phases"
             cpu_status=0
-            env "$GPU_ENV_VAR=" python -m pytest tests \
+            env "$GPU_ENV_VAR=" python -m pytest \
               -n "$CPU_WORKERS" --dist loadfile -m "$CPU_MARKER_EXPR" \
               --junitxml="$REPORTS_DIR/cpu.xml" --durations=20 || cpu_status=$?
             # pytest exits 5 when a marker expression selects no test at all.

@@ -301,3 +301,26 @@ def test_repack_moves_vector_lanes_between_logical_axes_and_storage():
     assert packed.shape == (2, 3, 2)
     assert torch.equal(packed[0, 1], value[:2, 1])
     assert torch.equal(restored, value)
+
+
+def test_dense_tensor_ops_round_trip_with_broadcast_distributed_operands(tmp_path):
+    placement = ir.Placement(hierarchy=(2,), name="x", hierarchy_levels="b")
+    broadcast_logits = ir.DistributedType(
+        ir.tensor_type("float32", (1, 4)),
+        (ir.SBP.broadcast(), ir.SBP.broadcast()),
+        placement,
+    )
+
+    def build(builder):
+        logits = builder.var("logits", broadcast_logits)
+        routed = F.nn.moe_route(logits, topk=2)
+        return (logits,), (routed,)
+
+    module = _module(build)
+    checkpoint = tmp_path / "distributed_route.py"
+    ir.emit_module(module, checkpoint)
+    reloaded = ir.load_module(checkpoint)
+    assert reloaded.semantic_hash == module.semantic_hash
+    out_node = reloaded.node_map[reloaded.functions[0].outputs[0]]
+    assert isinstance(out_node.type, ir.TupleType)
+    assert all(isinstance(field, ir.DistributedType) for field in out_node.type.fields)
