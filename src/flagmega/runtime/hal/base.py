@@ -120,6 +120,7 @@ class DeviceHal(Protocol):
         launch_pdl: bool | None = None,
     ) -> dict[str, object]: ...
     def supports_triton_step_graph(self, device: Any) -> bool: ...
+    def supports_device_graph(self, device: Any) -> bool: ...
     def minimum_workspace_bytes(self, codegen: Mapping[str, object]) -> int: ...
     def triton_program_context(self, module: Any) -> Any: ...
     def triton_program_grid(self, grid: tuple, partition: Mapping, device: Any) -> tuple: ...
@@ -261,6 +262,11 @@ class BaseDeviceHal:
 
     def supports_triton_step_graph(self, device):
         return False
+
+    def supports_device_graph(self, device):
+        """Return whether this device HAL supports managed device-graph capture (Triton & C++)."""
+        fn = getattr(self, "supports_triton_step_graph", None)
+        return False if fn is None else bool(fn(device))
 
     def minimum_workspace_bytes(self, codegen: Mapping[str, object]) -> int:
         """Return the device-specific minimum for private trace workspace."""

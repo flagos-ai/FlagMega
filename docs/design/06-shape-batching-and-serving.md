@@ -64,7 +64,7 @@ Static-point buckets force callers either to pad ragged batches up to the next c
 ### Generalization & Limitations
 
 - **Portability**: `DimVar`, affine pool planning, `dim_bounds`, `resolve_runtime_dims`, and the C++ ABI v3 `flagmega_dim_t` / `ftt::runtime::validate_launch` / `bind_dim` contract are completely hardware-agnostic and inherited automatically by new backends.
-- **Limitations**: Extents are strictly bounded by compile-time `[min, max]` (validated on every launch); dynamic dims disable C++ step-graph capture (`_can_capture_backend` rejects `_runtime_dim_names`); kernel tile geometry stays static with masked tails. See the [Feature Matrix](../reference/features.md#3-shape-batching--serving).
+- **Limitations**: Extents are strictly bounded by compile-time `[min, max]` (validated on every launch); managed step-graph capture for dynamic dims (shared by both Triton and C++/FTT via `CallGraphCapture` when bound to a fixed graph stream) caches one device graph per distinct `(stream, tensor addresses, runtime_dims)` tuple, while raw unmanaged capture around dynamic dims is rejected; kernel tile geometry stays static with masked tails. **TODO (Planned)**: zero-padding single-graph dynamic execution via persistent kernels (`program_kind = "persistent"`) reading `runtime_dims` from a fixed device-side scalar slot buffer. See the [Feature Matrix](../reference/features.md#3-shape-batching--serving).
 
 <a id="continuous-batching"></a>
 ## 3. Continuous Batching & Ragged Execution

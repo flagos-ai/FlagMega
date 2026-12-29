@@ -64,7 +64,7 @@ flowchart LR
 ### 泛化性与当前限制
 
 - **硬件无关与后端差异**：`DimVar`、仿射内存池规划、`dim_bounds`、`resolve_runtime_dims` 以及 C++ ABI v3 的 `flagmega_dim_t` / `ftt::runtime::validate_launch` / `bind_dim` 全部硬件无关，新增后端零适配继承；各平台仅负责调度执行。
-- **当前限制**：维度严格限定于编译期声明的 `[min, max]`（每次发射均校验）；启用动态维度会禁用 C++ 步进图捕获（`_can_capture_backend` 拒绝 `_runtime_dim_names`）；Kernel tile 几何仍为静态，尾部通过掩码处理。详见[特性支持矩阵](../reference/features.zh-CN.md#3-shape批处理与在线服务)。
+- **当前限制**：维度严格限定于编译期声明的 `[min, max]`（每次发射均校验）；Triton 与 C++/FTT 现已共用 `CallGraphCapture` 托管步进图捕获（在绑定固定图流时支持按 `(stream, 张量地址, runtime_dims)` 缓存动态维设备图，非托管原始图捕获仍拒绝动态维）；Kernel tile 几何仍为静态，尾部通过掩码处理。**TODO（规划项）**：通过 Persistent Kernel（`program_kind = "persistent"`）配合设备端固定地址 `runtime_dims` 标量槽位实现「零 padding 单图覆盖完整动态区间」。详见[特性支持矩阵](../reference/features.zh-CN.md#3-shape批处理与在线服务)。
 
 <a id="continuous-batching"></a>
 ## 3. Continuous Batching 与 Ragged 执行

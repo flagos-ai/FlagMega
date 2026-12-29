@@ -53,3 +53,29 @@ def _device_pointer(value: object) -> int:
             f"{type(value).__name__}."
         )
     return int(pointer())
+
+
+@contextmanager
+def _managed_cpp_capture_context(runtime):
+    previous = getattr(runtime, "_capturing_managed_step_graph", False)
+    runtime._capturing_managed_step_graph = True
+    runtime._cpp_captured_frame = None
+    try:
+        yield
+    finally:
+        runtime._capturing_managed_step_graph = previous
+
+
+def _bind_cpp_captured_graph(runtime, graph, bindings, stream):
+    from flagmega.runtime.programs.execution.call_graph_capture import _CapturedCallGraph
+
+    frame = getattr(runtime, "_cpp_captured_frame", None)
+    runtime._cpp_captured_frame = None
+    return _CapturedCallGraph(graph, bindings, stream, native_graph=frame)
+
+
+def _retire_cpp_captured_graph(entry, *, synchronized: bool = False) -> None:
+    frame = getattr(entry, "native_graph", None)
+    if frame is not None and (frame.pending or frame.captured):
+        wait = (lambda: None) if synchronized else entry.stream.synchronize
+        frame.complete(wait, graph_released=True)

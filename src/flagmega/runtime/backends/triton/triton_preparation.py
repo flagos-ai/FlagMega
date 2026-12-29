@@ -233,7 +233,7 @@ def _prepare_backend(self, external_arguments: tuple[object, ...]) -> None:
         self._step_graph_compatible = (
             stager is None and (not self.runtime_binding.get("runtime_dim_symbols")
                                 or self._fixed_graph_stream is not None)
-            and self._triton_hal_method("supports_triton_step_graph")(self._device)
+            and self._triton_hal_method("supports_device_graph")(self._device)
             and self._program_dag is None and not self._needs_device_dptr
             and (len(prepared) > 1 or self._fixed_graph_stream is not None)
             and all(self._step_graph_kernel_compatible(kernel) for kernel in prepared)
