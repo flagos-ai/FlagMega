@@ -8,7 +8,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.compiler.selection import apply_plan, override_plan
+from flagmega.compiler.core.selection import apply_plan, override_plan
 
 from tests.codegen.triton.test_launch_geometry_selection import (
     _annotate_candidate_parameters, _dynamic_projection_module,

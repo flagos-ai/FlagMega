@@ -5,12 +5,12 @@ from dataclasses import replace
 
 from flagmega import ir as fm
 from flagmega.abi.package.call_abi import describe_function_call_abi
-from flagmega.compiler.codegen.triton.programs.function_call import emit_function_call_arguments
+from flagmega.compiler.core.codegen.triton.programs.function_call import emit_function_call_arguments
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
-from flagmega.compiler.passes.tir import materialize_kernel_definitions
-from flagmega.compiler.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
-from flagmega.compiler.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
-from flagmega.compiler.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.compiler.core.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions
 
 
 def _options() -> BufferizationOptions:

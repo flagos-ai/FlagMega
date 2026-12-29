@@ -16,7 +16,11 @@ from flagmega.lint.core.vocab import matches_module
 LAYER_DAG = "arch/layer-dag"
 _DYNAMIC_LOADERS = {
     "flagmega", "flagmega.hosting",
-    "flagmega.hosting.compiler_host", "flagmega.compiler.dialects", "flagmega.compiler.targets",
+    "flagmega.hosting.compiler_host", "flagmega.compiler.core.dialects", "flagmega.compiler.targets",
+    "flagmega.compiler.ops", "flagmega.compiler.models",
+    "flagmega.compiler.core.codegen.triton.families.selection",
+    "flagmega.compiler.core.codegen.triton.programs.call_render_registry",
+    "flagmega.optimize.workers.drivers",
 }
 
 ALLOWED_DEPENDENCIES = {
@@ -85,10 +89,47 @@ _PHASE_6_REMOVED_EDGES = {
 
 
 def _dialect_root(parts: list[str]) -> tuple[str, bool]:
-    if parts[:1] == ["compiler"]:
+    if parts[:2] == ["compiler", "core"]:
+        parts = parts[2:]
+    elif parts[:1] == ["compiler"]:
         parts = parts[1:]
     depth = {"hardware": 4, "quantized": 3}.get(parts[1] if len(parts) > 1 else "", 2)
     return ".".join(parts[:depth]), parts[depth:depth + 1] == ["ops"]
+
+
+def _classify_compiler_module(parts: list[str]) -> tuple[str, str] | None:
+    if len(parts) == 1 or parts[1] == "__init__":
+        return "L6", "compiler"
+    section = parts[1]
+    if section == "core":
+        if len(parts) == 2 or parts[2] in {"driver", "__init__"}:
+            return "L6", "compiler"
+        if parts[2] == "options":
+            return "L6", "options"
+        if parts[2] == "rewrite":
+            if len(parts) >= 4 and parts[3] == "pattern_match":
+                return "L1", "pattern_match"
+            if len(parts) >= 4 and parts[3] == "egraph":
+                return "L2", "egraph"
+            return "L2", "rules"
+        return None
+    if section == "ops":
+        if len(parts) == 2 or parts[2] == "__init__":
+            return "L2", "evaluator"
+        domain = parts[2]
+        leaf = parts[3] if len(parts) >= 4 else "__init__"
+        if domain == "fused":
+            return ("L3", "passes") if leaf == "fuse_regions" else ("L2", "rules")
+        if leaf == "qkv_head":
+            return "L2", "rules"
+        if leaf.startswith(("fuse_", "distribute")):
+            return "L3", "passes"
+        return "L2", "evaluator"
+    if section == "models":
+        return "L4", "importer"
+    if section == "targets":
+        return "L4", "targets"
+    return None
 
 
 @cache
@@ -99,13 +140,16 @@ def classify_module(module_name: str) -> tuple[str, str]:
     parts = rel.split(".")
     top = parts[0]
     if top == "compiler":
-        if len(parts) == 1 or parts[1] in {"driver", "__init__"}:
-            return "L6", "compiler"
-        if parts[1] == "options":
-            return "L6", "options"
-        parts = parts[1:]
+        classified = _classify_compiler_module(parts)
+        if classified is not None:
+            return classified
+        parts = parts[2:] if len(parts) >= 2 and parts[1] == "core" else parts[1:]
         rel = ".".join(parts)
         top = parts[0]
+        if top in {"driver", "__init__"}:
+            return "L6", "compiler"
+        if top == "options":
+            return "L6", "options"
     if rel in {"errors", "_version", "cli_schema"} or top == "io":
         return "L0", top
     if top in {"ir", "pattern_match", "contracts", "weight_quantization"}:
@@ -146,7 +190,7 @@ def rule_violation(source: str, target: str) -> str | None:
     if (source_domain, target_domain) in _PHASE_2_REMOVED_EDGES:
         return "phase-2-boundary"
     if (source_domain, target_domain) in _PHASE_3_4_REMOVED_EDGES or matches_module(
-        target, "flagmega.compiler.codegen.triton.abi",
+        target, "flagmega.compiler.core.codegen.triton.abi",
     ):
         return "phase-3-4-boundary"
     if (source_domain, target_domain) in _PHASE_5_REMOVED_EDGES:
@@ -206,9 +250,9 @@ def _plugin_edge(source: str, target: str, source_domain: str, target_layer: str
             and _dialect_root(source.split(".")[1:])[0] == _dialect_root(target.split(".")[1:])[0]):
         return None
     # FTT packing is a dialect integration using the function-pass API.
-    if (source == "flagmega.compiler.dialects.ftt.rules.promote_packing"
-            and (target == "flagmega.compiler.passes.functions"
-                 or target.startswith("flagmega.compiler.passes.functions."))):
+    if (source == "flagmega.compiler.core.dialects.ftt.rules.promote_packing"
+            and (target == "flagmega.compiler.core.passes.functions"
+                 or target.startswith("flagmega.compiler.core.passes.functions."))):
         return None
 
     lower_layers, domains = {

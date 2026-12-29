@@ -6,7 +6,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 
 
 @pytest.mark.parametrize("stop", ["rewrite-graph", "distribute"])
@@ -39,11 +39,11 @@ def test_resume_before_vector_contract_lowering_does_not_skip_into_tir(monkeypat
 
     original = Graph(dialect="ftt", stage="distribute", entry="main").build()
 
-    from flagmega.compiler.passes.core import macro_lowering
+    from flagmega.compiler.core.passes.core import macro_lowering
 
     visited = []
     original_lower = macro_lowering.lower_vectorization_contracts
-    from flagmega.compiler.codegen.triton.selection import TritonTirSelectionPolicy
+    from flagmega.compiler.core.codegen.triton.selection import TritonTirSelectionPolicy
 
     original_propose = TritonTirSelectionPolicy.propose
 

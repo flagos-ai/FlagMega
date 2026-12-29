@@ -4,8 +4,8 @@
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.compiler.diagnostics import DumpFlags, DumpManager
-from flagmega.compiler.passes import FunctionalPass, PassManager
+from flagmega.compiler.core.diagnostics import DumpFlags, DumpManager
+from flagmega.compiler.core.passes import FunctionalPass, PassManager
 
 
 def _two_function_module():

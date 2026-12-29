@@ -13,6 +13,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 @op_definition("math.clamp", namespace="math", functional_name="clamp")
 @pointwise_unary(flops=2)
 class Clamp(SameTypePointwiseOp):
+    distribution_strategy = "type_inference"
     const_evaluable = True
     value = input_parameter(is_tensor())
     minimum = attribute_parameter(default=None)

@@ -11,6 +11,8 @@ from typing import Any
 class CudaProfilerProvider:
     """Default PyTorch CUDA profiler and device-property extractor."""
 
+    extension_hint: str = "the accelerator extension"
+
     def build_profiler(self, torch: Any, device: Any, fallback: Callable[[], Any]) -> Any:
         del torch, device, fallback
         from torch.profiler import ProfilerActivity, profile

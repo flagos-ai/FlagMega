@@ -4,7 +4,7 @@
 
 from dataclasses import replace
 
-from flagmega.compiler.passes.distributed.providers.registry import BroadcastCandidateProvider
+from flagmega.compiler.core.passes.distributed.providers.elementwise import BroadcastCandidateProvider
 
 
 class GqaDecodeDistribution(BroadcastCandidateProvider):

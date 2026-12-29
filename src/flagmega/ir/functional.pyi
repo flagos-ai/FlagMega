@@ -196,7 +196,7 @@ class _mem:
     def bank_stage_async(
         cold_bank: Node,
         miss_plan: Node,
-        *,
+        *cache_targets: Node,
         layer_id: Any,
         bank_id: Any = ...,
         stage_bytes: Any,

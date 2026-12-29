@@ -5,7 +5,7 @@ from tests.compiler_host import compiler_for_target
 
 import pytest
 
-from flagmega.compiler.codegen.triton.kernel_call_renderers import _canonical_writer_active
+from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _canonical_writer_active
 from tests.codegen.triton.distribution.test_rank_generic_mesh import _distributed_abi
 from tests.devices import is_nvidia_sm90
 
@@ -51,7 +51,7 @@ def test_canonical_private_copies_are_read_by_each_physical_owner(tmp_path):
     from flagmega import ir as fm
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler
-    from flagmega.compiler.options import CompileOptions
+    from flagmega.compiler.core.options import CompileOptions
     from flagmega.runtime import load
     from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Run
     from flagmega.compiler.targets import NvidiaSm90Target

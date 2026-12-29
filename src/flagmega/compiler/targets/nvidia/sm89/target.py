@@ -9,9 +9,10 @@ is architecture-agnostic across Hopper / Ada / RDNA."""
 
 from __future__ import annotations
 
-from flagmega.compiler.targets.core.options import FttTargetOptions
-from flagmega.compiler.targets.core.plugin import ConfiguredTarget
-from flagmega.compiler.targets.core.topology import (
+from flagmega.compiler.core.targets.base import register_builtin_target
+from flagmega.compiler.core.targets.options import FttTargetOptions
+from flagmega.compiler.core.targets.plugin import ConfiguredTarget
+from flagmega.compiler.core.targets.topology import (
     DeviceTopologyProfile,
     _reconfigure_topology_target,
 )
@@ -20,6 +21,7 @@ from flagmega.compiler.targets.nvidia.machine import NvidiaSm89Machine
 from flagmega.ir import Placement
 
 
+@register_builtin_target
 class NvidiaSm89Target(ConfiguredTarget):
     name = "nvidia-sm89"
     policy_version = "pyftt-nvidia-sm89/v31"

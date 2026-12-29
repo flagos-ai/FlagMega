@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """SM90 memory-space contract for physical bufferization."""
 
-from flagmega.compiler.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions
 from flagmega.compiler.targets.nvidia.capability import Sm90Capability
 from flagmega.ir.bufferization import (
     AllocationPolicy,

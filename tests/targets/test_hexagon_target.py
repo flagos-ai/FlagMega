@@ -9,10 +9,10 @@ import pytest
 
 from flagmega import ir
 from flagmega.cli import main as cli_main
-from flagmega.compiler.codegen.cpp.build import _HEXAGON_BUILD_DEFAULTS
+from flagmega.compiler.core.codegen.cpp.build import _HEXAGON_BUILD_DEFAULTS
 from flagmega.errors import CodegenError, IRSchemaError
 from flagmega.hosting import CompilerHost
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.query import build_codebase_graph, query_target
 from flagmega.compiler.targets import get_target
 from flagmega.compiler.targets.hexagon import HEXAGON_V73, HEXAGON_V81, HexagonCapability, HexagonTarget

@@ -3,9 +3,9 @@
 
 from flagmega import ir as fm
 from flagmega.ir.core.visitor import IRVisitor
-from flagmega.compiler.egraph import EGraphRewriter
-from flagmega.compiler.pattern_match import F, wildcard
-from flagmega.compiler.rules import DataflowRewriter, RewriteRule, RewriteRedirect
+from flagmega.compiler.core.rewrite.egraph import EGraphRewriter
+from flagmega.compiler.core.rewrite.pattern_match import F, wildcard
+from flagmega.compiler.core.rewrite import DataflowRewriter, RewriteRule, RewriteRedirect
 from tests.ir.fusion.test_pre_post_ops import make_graph
 
 
@@ -58,10 +58,17 @@ def test_candidate_cost_accounts_for_real_boundary_storage():
 
 
 def test_evaluator_coverage_enters_fusion_bodies(monkeypatch):
-    from flagmega.compiler.evaluator import inspect_evaluation_support
-    from flagmega.compiler.evaluator.providers import default_evaluate_registry
+    from flagmega.compiler.core.evaluator import inspect_evaluation_support
+    from flagmega.compiler.core.evaluator.providers import (
+        default_evaluate_registry,
+        ensure_builtin_evaluators_loaded,
+    )
+    from flagmega.compiler.core.evaluator.providers.registry import _REGISTERED_EVALUATORS
+
+    ensure_builtin_evaluators_loaded()
     source = make_graph()
     monkeypatch.delitem(default_evaluate_registry._providers, "tensors.cast")
+    monkeypatch.delitem(_REGISTERED_EVALUATORS, "tensors.cast", raising=False)
     support = inspect_evaluation_support(source)
     assert not support.is_complete
     assert {gap.node_id for gap in support.gaps} == {"wide", "narrow"}

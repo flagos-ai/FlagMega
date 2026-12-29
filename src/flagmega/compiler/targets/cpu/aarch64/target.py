@@ -23,9 +23,10 @@ from flagmega.abi.native.host_worker_policy import (
     default_host_worker_count,
     validate_host_execution_policy,
 )
-from flagmega.compiler.targets.core.geometry import FttGeometryMachine
-from flagmega.compiler.targets.core.options import FttTargetOptions
-from flagmega.compiler.targets.core.plugin import ConfiguredTarget
+from flagmega.compiler.core.targets.base import register_builtin_target
+from flagmega.compiler.core.targets.geometry import FttGeometryMachine
+from flagmega.compiler.core.targets.options import FttTargetOptions
+from flagmega.compiler.core.targets.plugin import ConfiguredTarget
 from flagmega.compiler.targets.iluvatar.machine import bi_v150_cost_model
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import CodegenError, IRSchemaError, IRVerificationError
@@ -63,7 +64,7 @@ def cpu_triton_implementation_model():
     templates were written for that machine shape; the launch shim and the
     `arch/cpu` primitive layer realize the same contract on a host.
     """
-    from flagmega.compiler.targets.core.hardware_model import load_hardware_model
+    from flagmega.compiler.core.targets.hardware_model import load_hardware_model
     from flagmega.compiler.targets.iluvatar.bi_v150.target import iluvatar_triton_implementation_model
 
     return default_tir_backend().load_catalog(
@@ -251,6 +252,7 @@ class CpuAarch64Machine(FttGeometryMachine):
         return None
 
 
+@register_builtin_target
 class CpuAarch64Target(ConfiguredTarget):
     """FlagMega PyFTT target selecting portable kernels for a host C++ build.
 

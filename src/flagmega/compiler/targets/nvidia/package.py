@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """NVIDIA package profile for the shared call graph planner."""
 
-from flagmega.compiler.targets.core.package import PACKAGE_PLAN_SCHEMA, plan_call_graph_package
+from flagmega.compiler.core.targets.package import PACKAGE_PLAN_SCHEMA, plan_call_graph_package
 
 
 def _package_profile(capability) -> str:

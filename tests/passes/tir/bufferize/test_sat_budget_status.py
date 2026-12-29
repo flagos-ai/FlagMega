@@ -5,7 +5,7 @@ import pytest
 from ortools.sat.python import cp_model
 
 from flagmega.ir.bufferization import AllocationStrategy, MemorySpace
-from flagmega.compiler.passes.tir.bufferize import BufferLifetime, SATBufferAllocator
+from flagmega.compiler.core.passes.tir.bufferize import BufferLifetime, SATBufferAllocator
 
 
 @pytest.mark.parametrize("first_status", [cp_model.FEASIBLE, cp_model.OPTIMAL])

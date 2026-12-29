@@ -4,8 +4,8 @@
 from dataclasses import replace
 import pytest
 from flagmega.ir.bufferization import MemorySynchronizationPlan, SynchronizationEvent
-from flagmega.compiler.passes.tir.bufferize import BufferPlanner, synchronization
-from flagmega.compiler.passes.tir.bufferize.allocators.reuse_preferences import dominates_memory_schedule
+from flagmega.compiler.core.passes.tir.bufferize import BufferPlanner, synchronization
+from flagmega.compiler.core.passes.tir.bufferize.allocators.reuse_preferences import dominates_memory_schedule
 from .test_barrier_aware_placement import _case
 
 
@@ -96,7 +96,7 @@ def test_ir_verification_rejects_malformed_protocol(field, value):
 
 
 def test_policy_preserves_provider_through_option_copies_and_replaces_stale_target_data():
-    from flagmega.compiler.passes.tir.bufferize.policy import FttBufferizationPolicy
+    from flagmega.compiler.core.passes.tir.bufferize.policy import FttBufferizationPolicy
     from flagmega.ir.bufferization.synchronization_protocol import MemorySynchronizationProtocol
     module, options = _case()
     protocol = MemorySynchronizationProtocol.from_data(declared_protocol())

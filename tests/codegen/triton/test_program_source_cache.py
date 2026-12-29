@@ -14,11 +14,11 @@ from tests.codegen.triton.test_kernel_programs import graph
 from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.artifacts.package import refresh as artifact_module
 from flagmega.compiler import Compiler
-from flagmega.compiler.codegen.triton import backend as triton_backend
-from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton import backend as triton_backend
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 from flagmega.runtime import load
 from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
-from flagmega.compiler.selection import apply_plan, override_plan
+from flagmega.compiler.core.selection import apply_plan, override_plan
 from flagmega.compiler.targets import NvidiaSm90Target
 from flagmega.errors import ArtifactError
 from tests.devices import is_nvidia_sm90
@@ -71,9 +71,9 @@ def test_only_edited_program_recompiles(tmp_path, monkeypatch):
 
 
 def test_program_templates_render_once(tmp_path, monkeypatch):
-    from flagmega.compiler.codegen.triton import render_triton_package
-    from flagmega.compiler.codegen.triton.tir_package import describe_tir_package, render_tir_package
-    from flagmega.compiler.codegen.triton.renderer import RENDERER_VERSION
+    from flagmega.compiler.core.codegen.triton import render_triton_package
+    from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package, render_tir_package
+    from flagmega.compiler.core.codegen.triton.renderer import RENDERER_VERSION
 
     module = compile_pair()
     original_init = TritonTemplateRegistry.__init__
@@ -100,7 +100,7 @@ def test_program_templates_render_once(tmp_path, monkeypatch):
 
 
 def test_program_schedule_transforms_run_only_in_the_kernel_namespace(tmp_path, monkeypatch):
-    from flagmega.compiler.codegen.triton import render_triton_package
+    from flagmega.compiler.core.codegen.triton import render_triton_package
 
     original_render = TritonTemplateRegistry.render
     transformed = []
@@ -126,8 +126,8 @@ def test_program_schedule_transforms_run_only_in_the_kernel_namespace(tmp_path, 
 
 
 def test_descriptor_override_keeps_program_preparation(tmp_path, monkeypatch):
-    from flagmega.compiler.codegen.triton.registry import PackageRendererSpec
-    from flagmega.compiler.codegen.triton.renderer import renderer_registry
+    from flagmega.compiler.core.codegen.triton.registry import PackageRendererSpec
+    from flagmega.compiler.core.codegen.triton.renderer import renderer_registry
 
     module = compile_pair()
     original_init = TritonTemplateRegistry.__init__
@@ -160,8 +160,8 @@ def test_descriptor_override_keeps_program_preparation(tmp_path, monkeypatch):
 
 
 def test_mixed_mesh_namespaces_keep_program_template_flags(tmp_path):
-    from flagmega.compiler.codegen.triton.tir_package import describe_tir_package, render_tir_package
-    from flagmega.compiler.codegen.triton.renderer import RENDERER_VERSION
+    from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package, render_tir_package
+    from flagmega.compiler.core.codegen.triton.renderer import RENDERER_VERSION
 
     descriptor = describe_tir_package(compile_pair())
     first, second = descriptor["programs"]
@@ -309,7 +309,7 @@ def test_shared_entry_type_annotations_have_a_capture_scope(tmp_path, split):
     import triton.language as tl
     from tests.codegen.triton.pipelines.conftest import _compile_pipeline_module
     from tests.codegen.triton.test_kernel_programs import import_source
-    from flagmega.compiler.codegen.triton import render_triton_package
+    from flagmega.compiler.core.codegen.triton import render_triton_package
 
     module = _compile_pipeline_module(reusable=True, worker_depth=4, program_dag=True,
                                       implementation="tir.dense_matmul.tensor_descriptor_gemv")

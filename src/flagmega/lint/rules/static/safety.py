@@ -16,7 +16,7 @@ from flagmega.lint.core.context import LintContext
 from flagmega.lint.core.sources import SOURCE_DIRECTORY, Finding, PythonSource, cached_findings
 
 SAFETY = "static/safety"
-_NATIVE_HEADERS = SOURCE_DIRECTORY / "compiler/codegen/cpp/ftt/include"
+_NATIVE_HEADERS = SOURCE_DIRECTORY / "compiler/core/codegen/cpp/ftt/include"
 _HEADER_GUARD = re.compile(r"^\s*#\s*(?:pragma\s+once\b|ifndef\s+[A-Za-z_]\w*)", re.MULTILINE)
 
 
@@ -56,15 +56,16 @@ class _EnvironmentReads(ast.NodeVisitor):
 
 
 def _check_python(source: PythonSource) -> Iterator[Finding]:
-    if source.path.parts[:2] == ("compiler", "codegen") and re.search(r"\b(?:eval|exec)\b", source.text):
+    if source.path.parts[:3] == ("compiler", "core", "codegen") and re.search(r"\b(?:eval|exec)\b", source.text):
         modules, names = import_aliases(source.tree, "builtins", {"eval", "exec"})
         names.update({"eval": "eval", "exec": "exec"})
         for node in ast.walk(source.tree):
             if isinstance(node, ast.Call) and dotted_member(node.func, modules, names) in {"eval", "exec"}:
                 yield source.finding(SAFETY, node.lineno, "Codegen must not call eval or exec")
-    if ((source.path.parts[0] == "ir" or source.path.parts[:2] in {
-        ("compiler", "passes"), ("compiler", "targets"), ("compiler", "codegen"),
-    }) and re.search(r"\b(?:environb?|getenvb?)\b", source.text)):
+    if ((source.path.parts[0] == "ir"
+         or source.path.parts[:3] in {("compiler", "core", "passes"), ("compiler", "core", "codegen")}
+         or source.path.parts[:2] == ("compiler", "targets"))
+            and re.search(r"\b(?:environb?|getenvb?)\b", source.text)):
         modules, names = import_aliases(source.tree, "os", {"environ", "environb", "getenv", "getenvb"})
         reader = _EnvironmentReads(modules, names)
         reader.visit(source.tree)
@@ -78,7 +79,8 @@ def check_safety(
     scoped = (
         source for source in sources.values()
         if source.path.parts[0] == "ir"
-        or source.path.parts[:2] in {("compiler", "passes"), ("compiler", "targets"), ("compiler", "codegen")}
+        or source.path.parts[:3] in {("compiler", "core", "passes"), ("compiler", "core", "codegen")}
+        or source.path.parts[:2] == ("compiler", "targets")
     )
     yield from cached_findings(repo_root, "static-safety", scoped, _check_python, Path(__file__))
     for header in sorted((repo_root / _NATIVE_HEADERS).rglob("*.h")):

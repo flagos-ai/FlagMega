@@ -8,11 +8,11 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.compiler.codegen.triton.tir_package import describe_tir_package
+from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir.tir.nodes.buffer import Buffer
-from flagmega.compiler.passes.functions.analysis.graph import function_nodes
-from flagmega.compiler.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.core.passes.functions.analysis.graph import function_nodes
+from flagmega.compiler.core.passes.tir.bufferize.planner import BufferizationOptions
 
 
 def partial_mesh_graph(dtype='float32', lanes=()):

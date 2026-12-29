@@ -3,12 +3,14 @@
 """FlagMega target registry."""
 
 from importlib import import_module
+from pathlib import Path
 from threading import RLock
 
-from flagmega.compiler.targets.core.base import (
+from flagmega.compiler.core.targets.base import (
     Target,
     get_target,
     register_target,
+    registered_builtin_target_classes,
     target_names,
 )
 
@@ -19,9 +21,9 @@ _EXPORT_MODULES = {
     "EspressifEsp32p4Capability": "flagmega.compiler.targets.espressif.esp32p4.capability",
     "EspressifEsp32p4Machine": "flagmega.compiler.targets.espressif.esp32p4.machine",
     "EspressifEsp32p4Target": "flagmega.compiler.targets.espressif.esp32p4.target",
-    "ASCEND_910B_20AIC": "flagmega.compiler.targets.core.topology",
-    "ASCEND_910B_24AIC": "flagmega.compiler.targets.core.topology",
-    "ASCEND_910C_24AIC": "flagmega.compiler.targets.core.topology",
+    "ASCEND_910B_20AIC": "flagmega.compiler.core.targets.topology",
+    "ASCEND_910B_24AIC": "flagmega.compiler.core.targets.topology",
+    "ASCEND_910C_24AIC": "flagmega.compiler.core.targets.topology",
     "AmdGfx1100Target": "flagmega.compiler.targets.amd.gfx1100.target",
     "AmdGfx1151Target": "flagmega.compiler.targets.amd.gfx1151.target",
     "AmdGfx1201Target": "flagmega.compiler.targets.amd.gfx1201.target",
@@ -36,15 +38,15 @@ _EXPORT_MODULES = {
     "HexagonTarget": "flagmega.compiler.targets.hexagon",
     "HexagonV73Target": "flagmega.compiler.targets.hexagon.v73.target",
     "HexagonV81Target": "flagmega.compiler.targets.hexagon.v81.target",
-    "DEVICE_TOPOLOGY_SCHEMA": "flagmega.compiler.targets.core.topology",
-    "DeviceTopologyProfile": "flagmega.compiler.targets.core.topology",
+    "DEVICE_TOPOLOGY_SCHEMA": "flagmega.compiler.core.targets.topology",
+    "DeviceTopologyProfile": "flagmega.compiler.core.targets.topology",
     "EnflameGcu400Capability": "flagmega.compiler.targets.enflame.capability",
     "EnflameGcu400Machine": "flagmega.compiler.targets.enflame.machine",
     "EnflameGcu400Target": "flagmega.compiler.targets.enflame.gcu400.target",
-    "FttTargetMachine": "flagmega.compiler.targets.core.machine",
-    "FttTargetOptions": "flagmega.compiler.targets.core.options",
-    "H20_SXM_78SM": "flagmega.compiler.targets.core.topology",
-    "H800_SXM_132SM": "flagmega.compiler.targets.core.topology",
+    "FttTargetMachine": "flagmega.compiler.core.targets.machine",
+    "FttTargetOptions": "flagmega.compiler.core.targets.options",
+    "H20_SXM_78SM": "flagmega.compiler.core.targets.topology",
+    "H800_SXM_132SM": "flagmega.compiler.core.targets.topology",
     "IluvatarBiV150Capability": "flagmega.compiler.targets.iluvatar.capability",
     "IluvatarBiV150Machine": "flagmega.compiler.targets.iluvatar.machine",
     "IluvatarMr100Target": "flagmega.compiler.targets.iluvatar.mr100.target",
@@ -56,41 +58,35 @@ _EXPORT_MODULES = {
     "NvidiaSm89Target": "flagmega.compiler.targets.nvidia.sm89.target",
     "NvidiaSm90Machine": "flagmega.compiler.targets.nvidia.machine",
     "NvidiaSm90Target": "flagmega.compiler.targets.nvidia.sm90.target",
-    "ConfiguredTarget": "flagmega.compiler.targets.core.plugin",
-    "PyFttTargetOptions": "flagmega.compiler.targets.core.options",
-    "RTX_4090_128SM": "flagmega.compiler.targets.core.topology",
-    "RTX_5060TI_36SM": "flagmega.compiler.targets.core.topology",
-    "RTX_5090_170SM": "flagmega.compiler.targets.core.topology",
+    "ConfiguredTarget": "flagmega.compiler.core.targets.plugin",
+    "PyFttTargetOptions": "flagmega.compiler.core.targets.options",
+    "RTX_4090_128SM": "flagmega.compiler.core.targets.topology",
+    "RTX_5060TI_36SM": "flagmega.compiler.core.targets.topology",
+    "RTX_5090_170SM": "flagmega.compiler.core.targets.topology",
     "Sm120Capability": "flagmega.compiler.targets.nvidia.sm120.target",
     "Sm90Capability": "flagmega.compiler.targets.nvidia.sm90.target",
-    "bound_transfer_pipeline_to_shared_memory": "flagmega.compiler.targets.core.topology",
-    "cost_model_from_topology": "flagmega.compiler.targets.core.topology",
-    "default_cooperative_placement": "flagmega.compiler.targets.core.topology",
-    "detect_device_topology": "flagmega.compiler.targets.core.topology",
-    "detect_device_topology_for_target": "flagmega.compiler.targets.core.topology",
-    "resolve_device_topology": "flagmega.compiler.targets.core.topology",
-    "topology_preset_names": "flagmega.compiler.targets.core.topology",
+    "bound_transfer_pipeline_to_shared_memory": "flagmega.compiler.core.targets.topology",
+    "cost_model_from_topology": "flagmega.compiler.core.targets.topology",
+    "default_cooperative_placement": "flagmega.compiler.core.targets.topology",
+    "detect_device_topology": "flagmega.compiler.core.targets.topology",
+    "detect_device_topology_for_target": "flagmega.compiler.core.targets.topology",
+    "resolve_device_topology": "flagmega.compiler.core.targets.topology",
+    "topology_preset_names": "flagmega.compiler.core.targets.topology",
 }
 
-_BUILTIN_TARGETS = (
-    "SpacemitK3Target",
-    "EspressifEsp32p4Target",
-    "NvidiaSm90Target",
-    "NvidiaSm120Target",
-    "IluvatarBiV150Target",
-    "IluvatarMr100Target",
-    "EnflameGcu400Target",
-    "NvidiaSm89Target",
-    "AmdGfx1100Target",
-    "AmdGfx1151Target",
-    "AmdGfx1201Target",
-    "Ascend910Target",
-    "CpuAarch64Target",
-    "HexagonV73Target",
-    "HexagonV81Target",
-)
+_TARGETS_ROOT = Path(__file__).resolve().parent
 _BUILTIN_TARGETS_LOCK = RLock()
 _BUILTIN_TARGETS_REGISTERED = False
+
+
+def _discover_target_modules() -> tuple[str, ...]:
+    modules: list[str] = []
+    for path in sorted(_TARGETS_ROOT.glob("*/*/target.py")):
+        vendor, arch = path.parent.parent.name, path.parent.name
+        if vendor.startswith((".", "_")) or arch.startswith((".", "_")):
+            continue
+        modules.append(f"{__name__}.{vendor}.{arch}.target")
+    return tuple(modules)
 
 
 def _register_builtin_targets() -> None:
@@ -98,9 +94,10 @@ def _register_builtin_targets() -> None:
     with _BUILTIN_TARGETS_LOCK:
         if _BUILTIN_TARGETS_REGISTERED:
             return
-        targets = tuple(__getattr__(name)() for name in _BUILTIN_TARGETS)
-        for target in targets:
-            register_target(target)
+        for module_name in _discover_target_modules():
+            import_module(module_name)
+        for target_cls in registered_builtin_target_classes():
+            register_target(target_cls())
         _BUILTIN_TARGETS_REGISTERED = True
 
 

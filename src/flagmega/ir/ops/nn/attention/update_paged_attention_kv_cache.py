@@ -32,6 +32,7 @@ from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tenso
     display_name="NN.UpdatePagedAttentionKVCache",
 )
 class UpdatePagedAttentionKVCache(OpDefinition):
+    distribution_strategy = "type_inference"
     ordinary_local_family = "update_paged_attention_kv_cache"
     slots = input_parameter(is_tensor() & has_rank(3))
     state = input_parameter(

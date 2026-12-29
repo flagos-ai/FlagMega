@@ -1,11 +1,8 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.compiler.importer import (
-    Qwen3LayerImporter,
-    import_model_layer,
-    source_location_of,
-)
+from flagmega.compiler.core.importer import import_model_layer, source_location_of
+from flagmega.compiler.models.qwen3 import Qwen3LayerImporter
 from flagmega.ir import emit_module, load_module
 
 from tests.integration.qwen3.helpers import checkpoint

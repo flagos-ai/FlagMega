@@ -8,7 +8,7 @@ from copy import deepcopy
 import pytest
 
 from tests.codegen.triton.test_program_source_cache import compile_pair
-from flagmega.compiler.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.artifacts import write_artifact
 from flagmega.errors import ArtifactError
 from flagmega.runtime import load

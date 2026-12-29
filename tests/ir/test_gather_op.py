@@ -13,7 +13,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.errors import IRSchemaError
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.ops.tensors.gather import Gather
 from flagmega.runtime import load
 

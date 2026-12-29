@@ -3,8 +3,8 @@
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.compiler.egraph import EGraphSession
-from flagmega.compiler.rules import RewriteResult, RewriteRule
+from flagmega.compiler.core.rewrite.egraph import EGraphSession
+from flagmega.compiler.core.rewrite import RewriteResult, RewriteRule
 
 
 def test_rule_snapshot_retains_hash_consed_helper_ids():

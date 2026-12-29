@@ -14,7 +14,7 @@ def test_k3_mlp_hc_prepare_eight_matches_four(tmp_path, monkeypatch, k3_native_f
 
     import numpy as np
 
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
     compiler = shutil.which("c++")
     if compiler is None:
@@ -127,7 +127,7 @@ def test_k3_bf16_outer_panels_decode_and_prefill(tmp_path, monkeypatch, k3_nativ
     import shutil
     import subprocess
 
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
     compiler = shutil.which("c++")
     if compiler is None:
@@ -352,7 +352,7 @@ def test_k3_q8_quantizer_and_tail_columns(tmp_path, k3_native_flags):
     import shutil
     import subprocess
 
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
     compiler = shutil.which("c++")
     if compiler is None:

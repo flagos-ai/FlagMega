@@ -203,7 +203,7 @@ def test_collects_facts_from_a_real_executable_artifact(tmp_path):
 @pytest.mark.parametrize("declare_program", [False, True], ids=["entry-events", "source-declaration"])
 def test_collects_facts_from_a_single_kernel_artifact(tmp_path, monkeypatch, declare_program):
     from flagmega.artifacts import write_artifact
-    from flagmega.compiler.codegen.triton import backend as triton_backend, renderer
+    from flagmega.compiler.core.codegen.triton import backend as triton_backend, renderer
     from flagmega.compiler import CompileOptions, Compiler
     from tests.codegen.triton.test_kernel_programs import graph
 

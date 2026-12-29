@@ -3,16 +3,16 @@
 
 import pytest
 
-from flagmega.compiler.codegen.triton.kernel_call_renderers import (
+from flagmega.compiler.core.codegen.triton.kernel_call_renderers import (
     _canonical_writer_active,
     _distributed_unique_writer_active,
     _partial_group_owner_expression,
     _partial_group_owner_expression_for_axes,
 )
-from flagmega.compiler.codegen.triton.layout.physical_access import (
+from flagmega.compiler.core.codegen.triton.layout.physical_access import (
     emit_local_scalar_offset, )
-from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
-from flagmega.compiler.codegen.triton.tir_package import _local_mesh, _mesh_context
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.tir_package import _local_mesh, _mesh_context
 from flagmega.errors import CodegenError
 
 

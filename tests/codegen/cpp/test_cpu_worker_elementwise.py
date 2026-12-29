@@ -8,14 +8,14 @@ import subprocess
 import sys
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.codegen.host_policy import default_cpu_worker_count
-from flagmega.compiler.codegen.cpp import describe_cpp_package
+from flagmega.compiler.core.codegen.host_policy import default_cpu_worker_count
+from flagmega.compiler.core.codegen.cpp import describe_cpp_package
 from flagmega.errors import ArtifactError
-from flagmega.compiler.evaluator import (
+from flagmega.compiler.core.evaluator import (
     DictWeightResolver,
     TorchEvaluator,
 )
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime import load
 from flagmega.compiler.targets.cpu.aarch64.target import CpuAarch64Target
 from tests.codegen.cpp.test_cpu_artifact_runtime import torch as torch

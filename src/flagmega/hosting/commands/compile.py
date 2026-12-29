@@ -15,11 +15,11 @@ from typing import Any
 from flagmega.artifacts import load_artifact, write_artifact, write_multi_bucket_artifact
 from flagmega.artifacts.package.multi_bucket import bucket_path
 from flagmega.compiler import Compiler
-from flagmega.compiler.diagnostics import dump_flags_text
-from flagmega.compiler.importer import Checkpoint, checkpoint_from_path, import_model, import_model_layer
-from flagmega.compiler.importer.core.model import select_entry
-from flagmega.compiler.selection import load_plan
-from flagmega.compiler.stages import get_stage
+from flagmega.compiler.core.diagnostics import dump_flags_text
+from flagmega.compiler.core.importer import Checkpoint, checkpoint_from_path, import_model, import_model_layer
+from flagmega.compiler.core.importer.core.model import select_entry
+from flagmega.compiler.core.selection import load_plan
+from flagmega.compiler.core.stages import get_stage
 from flagmega.compiler.targets import get_target
 from flagmega.errors import CheckpointError, IRSchemaError, StageError
 from flagmega.hosting.commands.checkpoints import _selection_points, _summary
@@ -144,12 +144,12 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
     ir_stop = None if artifact_stop else args.stop_after
     options = _options(args)
     codegen_backend = options.codegen_backend
-    from flagmega.compiler.codegen.cpp.build import validate_cpp_max_registers
+    from flagmega.compiler.core.codegen.cpp.build import validate_cpp_max_registers
     validate_cpp_max_registers(
         args.cpp_max_registers, target=args.target, codegen_backend=codegen_backend,
         emit_executable=args.emit_executable)
     if args.cpp_operator_profile is not None:
-        from flagmega.compiler.codegen.cpp.operator_profile import validate_option
+        from flagmega.compiler.core.codegen.cpp.operator_profile import validate_option
         validate_option(args.cpp_operator_profile, target=args.target,
                         codegen_backend=codegen_backend, emit_executable=args.emit_executable)
     from_model = args.command == "compile" and args.model is not None

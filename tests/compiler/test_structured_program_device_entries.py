@@ -4,7 +4,7 @@
 import pytest
 
 from flagmega.compiler import Compiler
-from flagmega.compiler.codegen.triton.tir_package import describe_tir_package
+from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package
 from tests.passes.auto_distributed.test_loop_yield_reshard import mixed_loop
 from tests.compiler.test_structured_execution_programs import mixed_calls_module
 from tests.devices import is_nvidia_sm90
@@ -36,7 +36,7 @@ def mixed_pipeline_calls_module():
 
 
 def test_host_calls_publish_global_sources_to_independent_programs(tmp_path):
-    from flagmega.compiler.codegen.triton.renderer import render_triton_package
+    from flagmega.compiler.core.codegen.triton.renderer import render_triton_package
 
     module = Compiler().compile(mixed_pipeline_calls_module()).module
     descriptor = render_triton_package(module, tmp_path)
@@ -56,7 +56,7 @@ def _record_device_receipt(tmp_path, runtime, module, case):
     import json
     import os
     from pathlib import Path
-    from flagmega.compiler.passes.functions.analysis.graph import function_nodes
+    from flagmega.compiler.core.passes.functions.analysis.graph import function_nodes
 
     def counts(nodes):
         result = dict(Pack=0, Slice=0, Cast=0, Concat=0, Unpack=0, Pad=0)

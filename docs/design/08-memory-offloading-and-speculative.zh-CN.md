@@ -179,7 +179,7 @@ CLOCK 更新与间接槽位微内核，尚无多卡缓存协同。
 - **核心模块：** `src/flagmega/runtime/host_staged/decode_entry.py`（`HostStagedDecodeEntry`）、
   `src/flagmega/runtime/memory/host_tables/`（`store.py`、`embeddings.py`、`pages.py`）、
   `src/flagmega/runtime/memory/host_tables/pages.py`（`HostTablePages`、
-  `_HostRowFile`、`_populate_lookup_mapping`）与 `src/flagmega/runtime/ple_gguf.py`
+  `_HostRowFile`、`_populate_lookup_mapping`）与 `src/flagmega/runtime/memory/host_tables/{gguf_tables,gguf_decoding,ngram_hash}.py`
   （`PleGgufHostTable`、`TokenEmbedGgufHostTable`、`ngram_rows`）。
 - **页管理与解码流：** 校验 `manifest["host_staging"]` 并绑定 `ArtifactHostLookupTable` /
   `ArtifactHostTokenEmbedding` / `ExternalHostTokenEmbedding`；decode 离散查表设 `MADV_RANDOM`，
@@ -197,10 +197,10 @@ CLOCK 更新与间接槽位微内核，尚无多卡缓存协同。
 按段同步映射/解除又会增加约 0.3 ms 延迟。
 
 **实现架构。**
-- **核心模块：** `src/flagmega/codegen/cpp/platforms/hexagon/chunks.py`（`chunks_of`、
+- **核心模块：** `src/flagmega/compiler/core/codegen/cpp/platforms/hexagon/chunks.py`（`chunks_of`、
   `chunk_table`、`TABLE_MAGIC`、`TABLE_SYMBOL="flagmega_rdata_chunk_table"`、
   `plan_finished_chunks`）、`chunk_projection.py`（`attach_hexagon_rdata_chunks`）与
-  `src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/memory.h`。
+  `src/flagmega/compiler/core/codegen/cpp/ftt/include/ftt/arch/hexagon/memory.h`。
 - **分块表与投影：** `chunks_of` 在层边界（可按 `max_chunk_bytes` 合并）及独立权重（`token_embd`、
   `output_norm`）处切分 `rdata`，改写为附加参数 `ftt_rdata_chunk[k]`，并嵌入带校验和的
   `flagmega_rdata_chunk_table`（1–4096 块），由 `fmr_manifest_check_library` 与 manifest 核验。
@@ -242,7 +242,7 @@ temperature、top-k 与 top-p 采样。
 **实现架构。**
 - **设备侧贪婪路径：** `nn.greedy_sample` 经 `GreedySampleCandidateProvider` 降级为
   `distributed_argmax`（及 `sm120` `two_pass`）设备 kernel，仅回传单个 token ID。
-- **宿主机采样路径：** `src/flagmega/serving/sampling.py` 提供 `SamplingConfig(temperature,
+- **宿主机采样路径：** `src/flagmega/serving/core/sampling.py` 提供 `SamplingConfig(temperature,
   top_k, top_p, seed)` 与 `sample_logits(logits, config, generator=...)`，`temperature == 0`
   走 `argmax`，否则执行温度缩放、top-k 截断、`top_p` 核采样掩码与独立随机种子 `torch.multinomial`，
   覆盖 `ContinuousBatchEngine`、`hexagon_backend` 与 `backend_requests`。
@@ -277,7 +277,7 @@ temperature、top-k 与 top-p 采样。
 
 **实现架构。**
 - **编译器与 Artifact 主路径（模型/硬件无关）：**
-  - **导入器：** `src/flagmega/importer/models/dflash2/`（`DFlash2Config`、`DFlash2Importer`、
+  - **导入器：** `src/flagmega/compiler/models/dflash2/`（`DFlash2Config`、`DFlash2Importer`、
     `blocks.py`、`quantize.py`）将任意 `DFlash2DraftModel` checkpoint（BF16 或 group-32
     `q8_0` 量化）解析为两个标准 High-Level IR 模块（`commit` 与 `draft`），完全使用 FlagMega
     标准算子（`nn.rms_norm`、`math.matmul`、`nn.dynamic_conv`、`nn.rotary_embedding`、
@@ -289,7 +289,7 @@ temperature、top-k 与 top-p 采样。
   - **Serving 与打包：** `src/flagmega/serving/speculative/`（`drafter_protocol.py`、`vocab_map.py`、
     `compiled_drafter.py`、`dflash2_speculative.py`）提供参数化 `VocabShortlist`、设备无关
     `candidate_selector_walk_torch` 与基于 `DeviceHal` 同步的 `CompiledDFlash2DrafterRuntime`；
-    `src/flagmega/artifacts/speculative.py` 支持为任意 Triton 目标打包 `commit/` + `draft/`
+    `src/flagmega/artifacts/speculative/dflash2.py` 支持为任意 Triton 目标打包 `commit/` + `draft/`
     编译产物。
 
 **泛化性与限制。** 在[特性矩阵](../reference/features.zh-CN.md#6-推测解码与采样)中评为

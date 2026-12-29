@@ -34,6 +34,7 @@ from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tenso
     display_name="NN.PagedAttention",
 )
 class PagedAttention(OpDefinition):
+    distribution_strategy = "type_inference"
     ordinary_local_family = "ragged_paged_attention"
     q = input_parameter(is_tensor() & has_rank(3))
     state = input_parameter(

@@ -3,7 +3,7 @@
 
 import pytest
 
-from flagmega.compiler.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
 
 @pytest.mark.parametrize("family",

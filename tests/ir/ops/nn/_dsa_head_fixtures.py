@@ -6,7 +6,7 @@ from dataclasses import replace
 from math import prod
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.compiler.targets import NvidiaSm90Target
 from flagmega.artifacts import write_artifact
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig

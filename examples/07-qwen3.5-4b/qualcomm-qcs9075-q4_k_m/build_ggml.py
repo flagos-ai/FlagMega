@@ -7,7 +7,7 @@ weights and the KV cache):
 
 1. examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m/build.py: every part's decode and prefill artifacts with llama.cpp's
    KV layout (one block of the whole context). A GGUF build records its weights as GGUF byte ranges (rdata index v5).
-2. flagmega.compiler.codegen.cpp.renderer: C++ sources rendered natively for the provider's rdata chunks, with the chunk table
+2. flagmega.compiler.core.codegen.cpp.renderer: C++ sources rendered natively for the provider's rdata chunks, with the chunk table
    compiled in. Weights are named from those declarations, never by matching bytes.
 3. The part libraries built from them: OUT/.ggml/lib/prefill<first size>-s<i>/libflagmega_programs.so (build.py's
    own libraries, without chunks, stay for FlagMega's HexagonPipelineBackend).
@@ -58,9 +58,9 @@ def main():
                        check=True)
         print(f"   {time.time() - t:.0f} s", flush=True)
 
-    from flagmega.compiler.codegen.cpp import hexagon_chunks
-    from flagmega.compiler.codegen.cpp.build import build_hexagon_program_library
-    from flagmega.compiler.codegen.cpp.renderer import render_hexagon_chunked_source
+    from flagmega.compiler.core.codegen.cpp import hexagon_chunks
+    from flagmega.compiler.core.codegen.cpp.build import build_hexagon_program_library
+    from flagmega.compiler.core.codegen.cpp.renderer import render_hexagon_chunked_source
     from flagmega.hosting.hexagon_build import load_program_ir_module
     from flagmega.hosting.hexagon_provider import (
         GgufFile,

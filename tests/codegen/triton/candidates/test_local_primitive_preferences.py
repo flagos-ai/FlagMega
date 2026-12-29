@@ -5,9 +5,10 @@ from dataclasses import replace
 
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.codegen.triton.families.selection import ReductionCandidateProvider, TensorTransformCandidateProvider
-from flagmega.compiler.codegen.triton.families.selection.core import TritonCandidateContext
-from flagmega.compiler.codegen.triton.implementation import TritonImplementation, TritonImplementationModel
+from flagmega.compiler.core.codegen.triton.families.layout import TensorTransformCandidateProvider
+from flagmega.compiler.core.codegen.triton.families.reduce import ReductionCandidateProvider
+from flagmega.compiler.core.codegen.triton.families.selection.core import TritonCandidateContext
+from flagmega.compiler.core.codegen.triton.implementation import TritonImplementation, TritonImplementationModel
 
 from tests.ir.ops.primitive_helpers import primitive_module
 from tests.ir.ops.tensors.test_concat_local_contract import concat_module

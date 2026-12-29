@@ -9,7 +9,7 @@ import pytest
 from flagmega.lint import evaluate_lint_gate
 
 SOURCE = "src/flagmega/"
-FTT_ARCH = "compiler/codegen/cpp/ftt/include/ftt/arch/"
+FTT_ARCH = "compiler/core/codegen/cpp/ftt/include/ftt/arch/"
 LEDGER = '[meta]\nschema = "flagmega.debt-ledger/v1"\n'
 SIZE = "budget/file-and-dir-size"
 SURFACE = "budget/core-surface-cap"
@@ -31,8 +31,8 @@ def findings(root, *rules, **options):
 
 
 @pytest.mark.parametrize(("path", "limit"), [
-    ("ir/large.py", 500), ("compiler/codegen/cpp/large.h", 600), ("compiler/codegen/cpp/large.hpp", 600),
-    ("compiler/codegen/triton/large.py.jinja", 250),
+    ("ir/large.py", 500), ("compiler/core/codegen/cpp/large.h", 600), ("compiler/core/codegen/cpp/large.hpp", 600),
+    ("compiler/core/codegen/triton/large.py.jinja", 250),
 ])
 def test_file_size_includes_final_unterminated_line(tmp_path, path, limit):
     path = SOURCE + path
@@ -72,11 +72,11 @@ def test_legacy_purity_exemption_cannot_hide_additional_leaks(tmp_path):
 
 @pytest.mark.parametrize(("key", "path", "unit", "cap"), [
     ("max_op_definitions", "ir/probe.py", '@op_definition("probe.op")\nclass Op: pass\n', 85),
-    ("max_nn_op_definitions", "compiler/dialects/probe.py", '@op_definition(name="custom.op", namespace="nn")\n'
+    ("max_nn_op_definitions", "compiler/core/dialects/probe.py", '@op_definition(name="custom.op", namespace="nn")\n'
      'class Op: pass\n', 22),
-    ("max_stages", "compiler/stages.py", 'register_stage(Stage("probe"))\n', 14),
+    ("max_stages", "compiler/core/stages.py", 'register_stage(Stage("probe"))\n', 14),
     ("max_target_methods", "contracts/target.py", "    def method{index}(self): ...\n", 10),
-    ("max_jinja_templates", "compiler/codegen/{index}.jinja", "", 110),
+    ("max_jinja_templates", "compiler/core/codegen/{index}.jinja", "", 110),
 ])
 def test_surface_caps_and_exact_ceilings(tmp_path, key, path, unit, cap):
     def populate(count):
@@ -168,7 +168,7 @@ def test_ratchet_compares_against_previous_ledger(tmp_path, monkeypatch):
 
     write(tmp_path, first, "\n" * 502)
     write(tmp_path, second, "\n" * 501)
-    write(tmp_path, SOURCE + "compiler/stages.py", "register_stage(Stage('added'))")
+    write(tmp_path, SOURCE + "compiler/core/stages.py", "register_stage(Stage('added'))")
     write(tmp_path, "ci/debt-ledger.toml", LEDGER + "[budgets]\nmax_stages = 1\n" + ledger
           + f'502\n"{second}" = 501\n')
     assert findings(tmp_path, SIZE, SURFACE) == []

@@ -15,7 +15,7 @@ from flagmega.errors import RuntimeContractError
 from flagmega.ir.types.distributed_storage import DistributedBufferStorageKind
 from flagmega.runtime.states import create_kda_state
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime import load
 from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 from flagmega.runtime.entries.entry_adapters import GeneratedTirCompositeModelModule

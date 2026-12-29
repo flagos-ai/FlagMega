@@ -133,7 +133,7 @@ class Fusion:
     def rewrite(self, rules) -> "Fusion":
         """Use the ordinary dataflow rules inside this function's SSA scope."""
         if _REWRITE_HOOK is None:
-            raise RuntimeError("Load flagmega.compiler.rules to register the fusion rewriter.")
+            raise RuntimeError("Load flagmega.compiler.core.rewrite to register the fusion rewriter.")
         return _REWRITE_HOOK(self, rules)
 
     @classmethod

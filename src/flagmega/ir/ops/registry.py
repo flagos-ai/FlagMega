@@ -59,7 +59,11 @@ def get_evaluation_helper(name: str) -> Callable[..., Any]:
     if name not in _EVALUATION_HELPERS:
         ensure_dialect_ops()
     if name not in _EVALUATION_HELPERS:
-        get_evaluate_dispatcher()
+        dispatcher = get_evaluate_dispatcher()
+        if name not in _EVALUATION_HELPERS and dispatcher is not None:
+            ensure_loaded = getattr(dispatcher, "ensure_loaded", None)
+            if callable(ensure_loaded):
+                ensure_loaded()
     if name not in _EVALUATION_HELPERS:
         raise EvaluationError(f"No reference implementation is registered for {name!r}.")
     return _EVALUATION_HELPERS[name]

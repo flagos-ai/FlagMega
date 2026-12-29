@@ -7,7 +7,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.compiler.passes.distributed import AutoDistributedPass
+from flagmega.compiler.core.passes.distributed import AutoDistributedPass
 from flagmega.compiler.targets import NvidiaSm90Target
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 

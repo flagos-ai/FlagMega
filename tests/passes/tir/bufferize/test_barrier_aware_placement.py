@@ -15,7 +15,7 @@ from flagmega.ir.bufferization import (
     MemorySharingScope,
     MemorySpace,
 )
-from flagmega.compiler.passes.tir.bufferize import (
+from flagmega.compiler.core.passes.tir.bufferize import (
     BufferizationOptions,
     BufferPlanner,
     plan_buffers,
@@ -82,7 +82,7 @@ def test_intrinsic_collective_dependency_must_remain_synchronized():
 
 
 def test_a_required_collective_cut_does_not_add_an_unhelpful_reuse_preference():
-    from flagmega.compiler.passes.tir.bufferize.allocators.reuse_preferences import collect_reuse_preferences
+    from flagmega.compiler.core.passes.tir.bufferize.allocators.reuse_preferences import collect_reuse_preferences
 
     module, options = _case(intrinsic=True)
     baseline = BufferPlanner(module, options).run()
@@ -97,7 +97,7 @@ def test_a_required_collective_cut_does_not_add_an_unhelpful_reuse_preference():
 
 def _emitted_barriers(scopes):
     """Independently count the executor's actual device/chip/CTA operations."""
-    from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
+    from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 
     body = ['{% import "entrypoints/_common.py.jinja" as entry with context %}']
     for scope in scopes:
@@ -131,8 +131,8 @@ def _emitted_barriers(scopes):
 ])
 def test_memory_dominance_uses_emitted_rendezvous(monkeypatch, before_scopes, after_scopes, accepted):
     from flagmega.ir.bufferization import MemorySynchronizationPlan, SynchronizationEvent
-    from flagmega.compiler.passes.tir.bufferize import synchronization
-    from flagmega.compiler.passes.tir.bufferize.allocators.reuse_preferences import dominates_memory_schedule
+    from flagmega.compiler.core.passes.tir.bufferize import synchronization
+    from flagmega.compiler.core.passes.tir.bufferize.allocators.reuse_preferences import dominates_memory_schedule
 
     module, options = _case()
     baseline = BufferPlanner(module, options).run()

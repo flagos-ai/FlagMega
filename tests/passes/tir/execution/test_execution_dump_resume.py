@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.diagnostics import DumpFlags, DumpManager
+from flagmega.compiler.core.diagnostics import DumpFlags, DumpManager
 from flagmega.errors import IRVerificationError
 
 from .helpers import scheduled_nested_module

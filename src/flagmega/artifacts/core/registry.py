@@ -59,6 +59,8 @@ class ServeBackendPlugin:
     always_hash_files: Callable[[Mapping[str, Any]], frozenset[str]]
     required_files: Callable[[Mapping[str, Any]], tuple[str, ...]]
     verify_layout: Callable[[Path, Mapping[str, Any], Mapping[str, Any]], tuple[dict[str, Any], Any, Any]]
+    finalize_codegen: Callable[[dict[str, Any], Mapping[str, Mapping[str, Any]]], None] | None = None
+    write_multi_program_bundle: Callable[..., Any] | None = None
 
 
 class ServeBackendRegistry:
@@ -85,6 +87,9 @@ class ServeAssetPlugin:
     name: str
     required_files: Callable[[Mapping[str, Any]], tuple[str, ...]]
     attach_assets: Callable[..., None] | None = None
+    copy_shared_assets: Callable[..., None] | None = None
+    prepare_sources: Callable[..., Any] | None = None
+    manifest_key: str | None = None
 
 
 class ServeAssetRegistry:

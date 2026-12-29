@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from .test_cross_chip_runtime import cross_chip_module
 from .test_local_narrowing import local_abi
 from .test_partial_reduce_local_abi import _prepare

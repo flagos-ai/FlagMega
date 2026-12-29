@@ -11,11 +11,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.compiler.passes.distributed.cost.operation_cost import DistributedOperationCostModel
-from flagmega.compiler.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
-from flagmega.compiler.passes.vectorize.packing import FttPackingPolicy
-from flagmega.compiler.targets.core.options import FttTargetOptions
-from flagmega.compiler.targets.core.selection import CapabilitySelectionPolicy
+from flagmega.compiler.core.passes.distributed.cost.operation_cost import DistributedOperationCostModel
+from flagmega.compiler.core.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.compiler.core.passes.vectorize.packing import FttPackingPolicy
+from flagmega.compiler.core.targets.options import FttTargetOptions
+from flagmega.compiler.core.targets.selection import CapabilitySelectionPolicy
 from flagmega.compiler.targets.hexagon.capability import HexagonCapability
 from flagmega.compiler.targets.nvidia.launch import sm90_launch_parameters
 from flagmega.compiler.targets.nvidia.memory import sm90_bufferization_options
@@ -39,7 +39,7 @@ _PLANNED_STAGES = frozenset({
 
 def hexagon_implementation_model(capability: HexagonCapability):
     """The portable catalog restricted to what the C++ (FTT) backend renders here."""
-    from flagmega.compiler.targets.core.hardware_model import load_hardware_model
+    from flagmega.compiler.core.targets.hardware_model import load_hardware_model
 
     return default_tir_backend().load_catalog(load_hardware_model(capability.target_name), capability=capability)
 

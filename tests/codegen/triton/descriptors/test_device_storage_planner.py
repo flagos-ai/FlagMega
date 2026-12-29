@@ -3,7 +3,7 @@
 
 import pytest
 
-from flagmega.compiler.codegen.triton.layout.descriptor_bindings import device_descriptor_request
+from flagmega.compiler.core.codegen.triton.layout.descriptor_bindings import device_descriptor_request
 from flagmega.errors import CodegenError
 
 

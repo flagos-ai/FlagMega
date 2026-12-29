@@ -41,8 +41,8 @@ FLAGTREE_BACKEND=amd FLAGTREE_TLE=1 python -m pip install ./FlagTree
 
 | 变量 | 取值 | 作用 |
 | --- | --- | --- |
-| `FLAGMEGA_SCHEDULE_TUNING_FILE` | `.toml` 或 `.json` 文件路径 | 加载 `flagmega.schedule-tuning/v1` 格式的外部调度覆写表；优先级高于 `src/flagmega/targets/<vendor>/<arch>.toml` 内置的 `[[schedule_rules]]` 与 `ScheduleSolver` / `TritonScheduler` 启发式。 |
-| `FLAGMEGA_FUSION_TUNING_FILE` | `.toml` 或 `.json` 文件路径 | 加载 `flagmega.fusion-tuning/v1` 格式的外部融合覆写表；在 `fuse_regions` 中优先级高于 `src/flagmega/targets/<vendor>/<arch>.toml` 内置的 `[fusion]` 与 `[[fusion_rules]]`。 |
+| `FLAGMEGA_SCHEDULE_TUNING_FILE` | `.toml` 或 `.json` 文件路径 | 加载 `flagmega.schedule-tuning/v1` 格式的外部调度覆写表；优先级高于 `src/flagmega/compiler/targets/<vendor>/<arch>.toml` 内置的 `[[schedule_rules]]` 与 `ScheduleSolver` / `TritonScheduler` 启发式。 |
+| `FLAGMEGA_FUSION_TUNING_FILE` | `.toml` 或 `.json` 文件路径 | 加载 `flagmega.fusion-tuning/v1` 格式的外部融合覆写表；在 `fuse_regions` 中优先级高于 `src/flagmega/compiler/targets/<vendor>/<arch>.toml` 内置的 `[fusion]` 与 `[[fusion_rules]]`。 |
 
 <a id="cuda-graph-replay"></a>
 ## CUDA Graph 回放
@@ -102,6 +102,7 @@ CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 | --- | --- | --- |
 | `CODEX_HOME` | `~/.codex` | Codex 查找 skill 的目录；开发者 skill 位于 `$CODEX_HOME/skills` 下。 |
 | `FLAGMEGA_CODEX_SANDBOX` | `danger-full-access` | `flagmega opt dispatch --kind codex` 传给 `codex exec -s` 的沙箱模式。空值表示使用默认值。 |
+| `FLAGMEGA_OPT_WORKER_DRIVERS` | — | 可选的逗号或分号分隔 `module` / `module:factory` 列表，与 `flagmega.optimize.worker_drivers` entry points 一起在 `opt dispatch` 及后台独立 worker 中懒加载自定义 `WorkerDriver` 动作。 |
 
 <a id="serving-and-hub-downloads"></a>
 ## 推理服务与 Hub 下载

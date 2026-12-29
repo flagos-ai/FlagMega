@@ -1,7 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.compiler.codegen.triton.tir_package import describe_tir_package, render_tir_package
+from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package, render_tir_package
 from flagmega.compiler import Compiler
 from tests.passes.tir.bufferize.test_ref_slice import state_slice_graph
 

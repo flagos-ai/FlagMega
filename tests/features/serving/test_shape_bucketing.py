@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from flagmega.errors import RuntimeContractError
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.runtime import MultiBucketCallGraphRuntime, load
 from flagmega.artifacts.package.tests.test_multi_bucket_artifact_v3 import compiled_buckets, multi_bucket_artifact  # noqa: F401
 from flagmega.runtime.backends.triton.tests.test_dynamic_shape_triton_e2e import HIDDEN

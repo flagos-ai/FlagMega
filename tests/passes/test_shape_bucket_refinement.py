@@ -8,7 +8,7 @@ import torch
 
 from flagmega import ir
 from flagmega.errors import IRSchemaError
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.schemas.decode_geometry import entry_token_dimension
 from flagmega.ir.schemas.shape_bucket import (
     DECLARATION_SCHEMA_V2,
@@ -22,7 +22,7 @@ from flagmega.ir.schemas.shape_bucket import (
     shape_bucket_segments,
     shape_bucket_specs,
 )
-from flagmega.compiler.passes import bind_shape_buckets, refine_shape_bucket
+from flagmega.compiler.core.passes import bind_shape_buckets, refine_shape_bucket
 from tests.compiler.test_ordinary_decode_regressions import _cli
 
 

@@ -7,7 +7,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.compiler.passes.tir import find_projection_logits_argmax_matches
+from flagmega.compiler.core.passes.tir import find_projection_logits_argmax_matches
 from flagmega.compiler.targets import NvidiaSm90Target
 
 

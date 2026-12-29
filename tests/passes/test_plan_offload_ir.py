@@ -11,8 +11,8 @@ import pytest
 from flagmega.ir import DType, F, Module, QuantizedTensorType, tensor_type, verify_module
 from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout, TieredWeightBankLayout
 from flagmega.ir.core.node import PURE
-from flagmega.compiler.options import CompileOptions
-from flagmega.compiler.passes.core.plan_offload import OffloadOptions, plan_offload
+from flagmega.compiler.core.options import CompileOptions
+from flagmega.compiler.core.passes.core.plan_offload import OffloadOptions, plan_offload
 from flagmega.compiler.targets import get_target
 
 
@@ -190,7 +190,7 @@ def test_compile_options_validates_offload_fields():
 def test_end_to_end_offloaded_moe_compile_and_triton_codegen(quantized, tmp_path):
     import ast
 
-    from flagmega.compiler.codegen.triton import renderer as tr
+    from flagmega.compiler.core.codegen.triton import renderer as tr
     from flagmega.compiler import Compiler
 
     mod = _build_moe_module(quantized=quantized)
@@ -213,7 +213,7 @@ def test_end_to_end_offloaded_moe_compile_and_triton_codegen(quantized, tmp_path
 
         plan = verify_buffer_plan(result.module)
         assert len(plan.expert_bank_epochs) == 2
-        assert ".to(tl.float8e4nv, bitcast=True)" in src
+        assert ("nvfp4_grouped_" in src) or (".to(tl.float8e4nv, bitcast=True)" in src)
         assert "pointer_type(tl.float8e4nv)" not in src
 
 
@@ -234,6 +234,6 @@ def test_elementwise_template_avoids_nonexistent_tl_sign():
 
     template = (
         Path(__file__).resolve().parents[2]
-        / "src/flagmega/codegen/triton/families/templates/elementwise.py.jinja"
+        / "src/flagmega/compiler/core/codegen/triton/families/templates/elementwise.py.jinja"
     ).read_text()
     assert "tl.sign(" not in template

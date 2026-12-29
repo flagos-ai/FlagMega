@@ -5,10 +5,10 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.compiler.options import CompileOptions
-from flagmega.compiler.passes.core.macro_graph import finish_boundary_layouts
-from flagmega.compiler.passes.core.pipeline import TargetHooks
-from flagmega.compiler.passes.distributed.pass_driver import AutoDistributedPass
+from flagmega.compiler.core.options import CompileOptions
+from flagmega.compiler.core.passes.core.macro_graph import finish_boundary_layouts
+from flagmega.compiler.core.passes.core.pipeline import TargetHooks
+from flagmega.compiler.core.passes.distributed.pass_driver import AutoDistributedPass
 from flagmega.compiler.targets import NvidiaSm90Target
 
 from .helpers import qwen3_packed_module

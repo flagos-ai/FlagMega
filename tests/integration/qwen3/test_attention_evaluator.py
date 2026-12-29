@@ -4,7 +4,7 @@
 import pytest
 
 from flagmega import ir
-from flagmega.compiler.evaluator import DictWeightResolver, PagedAttentionStateConfig, TorchEvaluator, create_paged_attention_state
+from flagmega.compiler.core.evaluator import DictWeightResolver, PagedAttentionStateConfig, TorchEvaluator, create_paged_attention_state
 from flagmega.ir import F
 from flagmega.ir.functional import construction_scope
 

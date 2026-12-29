@@ -9,7 +9,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from flagmega import ir as fm
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.hosting.runtime_host import default_runtime_host
 from flagmega.ir.formats.block_formats import require_block_format_trait
 from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements, decode_native_rows

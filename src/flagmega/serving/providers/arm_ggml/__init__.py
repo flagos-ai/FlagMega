@@ -11,10 +11,10 @@ from pathlib import Path
 
 from flagmega.artifacts.package.reader import read_artifact_manifest
 from flagmega.artifacts.serve import SERVE_ARTIFACT_SCHEMA, ServeIRModuleProxy, verify_serve_artifact
-from flagmega.artifacts.serve.ggml_wire import MANIFEST_HEADER, SHARE_MAP_HEADER
 from flagmega.errors import ArtifactError
 from flagmega.io.artifact_paths import resolve_artifact_path
 from flagmega.io.file_integrity import hash_file
+from flagmega.serving.providers.arm_ggml.ggml_wire import MANIFEST_HEADER, SHARE_MAP_HEADER
 
 ARM_GGML_BACKEND = "arm-ggml"
 ARM_GGML_MANIFEST = "arm-ggml.json"

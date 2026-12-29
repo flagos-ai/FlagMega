@@ -30,7 +30,7 @@ manifest，以及打包好的只读权重。
 | | |
 | --- | --- |
 | **每个阶段都可编辑** | Python IR 是可执行的序列化格式，不是调试 dump。产出某个阶段、编辑、`verify`、`resume`。命令：`stage`、`resume`、`replay`、`diff`、`select`。 |
-| **一套 IR，两种 codegen 后端** | 同一份 buffer plan 与调用 ABI，可生成 Triton Python（默认）或基于 FTT（独立无依赖的 C++17/C++20 头文件库，见[第三方许可](src/flagmega/compiler/codegen/cpp/ftt/THIRD-PARTY-LICENSE)）的 C++。后端选择记录在 artifact 里。 |
+| **一套 IR，两种 codegen 后端** | 同一份 buffer plan 与调用 ABI，可生成 Triton Python（默认）或基于 FTT（独立无依赖的 C++17/C++20 头文件库，见[第三方许可](src/flagmega/compiler/core/codegen/cpp/ftt/THIRD-PARTY-LICENSE)）的 C++。后端选择记录在 artifact 里。 |
 | **数值契约是显式的** | 导入 profile 明确标注来源运行时（`nncase`、vLLM 级别）；舍入边界在融合与下降中保持；放宽的变换会明确标注为放宽。 |
 | **为 agent 而设计** | 所有命令都有稳定的 JSON 外壳（`flagmega.cli/v1`）与分类退出码。`AGENTS.md`、`llms.txt` 和 `flagmega-developer` skill 给 agent 一份短契约；`flagmega opt` 用代码强制执行优化流程。 |
 | **拿数据说话** | 示例附带实测数字、匹配口径的基线和可检查的 artifact。打平的结果就写成打平。 |

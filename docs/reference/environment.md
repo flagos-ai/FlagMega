@@ -41,8 +41,8 @@ not reproducible.
 
 | Variable | Value | Effect |
 | --- | --- | --- |
-| `FLAGMEGA_SCHEDULE_TUNING_FILE` | path to `.toml` or `.json` | Loads a `flagmega.schedule-tuning/v1` override table evaluated ahead of bundled `[[schedule_rules]]` in `src/flagmega/targets/<vendor>/<arch>.toml` and the `ScheduleSolver` / `TritonScheduler` heuristics. |
-| `FLAGMEGA_FUSION_TUNING_FILE` | path to `.toml` or `.json` | Loads a `flagmega.fusion-tuning/v1` override table evaluated ahead of bundled `[fusion]` / `[[fusion_rules]]` in `src/flagmega/targets/<vendor>/<arch>.toml` during `fuse_regions`. |
+| `FLAGMEGA_SCHEDULE_TUNING_FILE` | path to `.toml` or `.json` | Loads a `flagmega.schedule-tuning/v1` override table evaluated ahead of bundled `[[schedule_rules]]` in `src/flagmega/compiler/targets/<vendor>/<arch>.toml` and the `ScheduleSolver` / `TritonScheduler` heuristics. |
+| `FLAGMEGA_FUSION_TUNING_FILE` | path to `.toml` or `.json` | Loads a `flagmega.fusion-tuning/v1` override table evaluated ahead of bundled `[fusion]` / `[[fusion_rules]]` in `src/flagmega/compiler/targets/<vendor>/<arch>.toml` during `fuse_regions`. |
 
 ## CUDA Graph replay
 
@@ -100,6 +100,7 @@ CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 | --- | --- | --- |
 | `CODEX_HOME` | `~/.codex` | Where Codex looks for skills; the developer skill goes under `$CODEX_HOME/skills`. |
 | `FLAGMEGA_CODEX_SANDBOX` | `danger-full-access` | Sandbox mode passed to `codex exec -s` for `flagmega opt dispatch --kind codex`. An empty value uses the default. |
+| `FLAGMEGA_OPT_WORKER_DRIVERS` | — | Optional comma- or semicolon-separated `module` or `module:factory` list loaded lazily (alongside `flagmega.optimize.worker_drivers` entry points) to register custom `WorkerDriver` actions in both `opt dispatch` and detached workers. |
 
 ## Serving and Hub downloads
 

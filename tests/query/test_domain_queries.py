@@ -35,8 +35,8 @@ def test_operator_definitions_and_references(graph):
     assert definition["class"] == "RMSNorm"
     assert [item["name"] for item in definition["parameters"]] == ["value", "weight"]
     assert "epsilon" in [item["name"] for item in definition["attributes"]]
-    assert any(row["path"].endswith("providers/nn/norm.py") for row in result["evaluator_providers"])
-    assert any(row["path"].endswith("passes/graph/tensor/fuse_regions.py") for row in result["passes"])
+    assert any(row["path"].endswith("ops/norm/evaluate.py") for row in result["evaluator_providers"])
+    assert any(row["path"].endswith("ops/fused/fuse_regions.py") for row in result["passes"])
     assert any(row["path"].endswith("families/norm.py") for row in result["candidates"])
     assert any(row["path"].endswith("kernels/norm/rms_norm/portable.py.jinja") for row in result["templates"])
     assert result["tests"]
@@ -75,10 +75,12 @@ def test_query_schedule_filters_builtin_and_external_rules(tmp_path, monkeypatch
     assert len(all_rules["profiles"]) == 15
     assert len(all_rules["rules"]) >= 30
 
-    nvfp4 = query_schedule(ROOT, target="nvidia-sm120", variant="nvfp4_gemv")
+    nvfp4 = query_schedule(ROOT, target="nvidia-sm120", op_kind="matmul", variant="nvfp4_gemv")
     assert len(nvfp4["profiles"]) == 1
     assert len(nvfp4["rules"]) == 5
     assert all(rule["weight_encoding"] == "nvfp4" for rule in nvfp4["rules"])
+    grouped_nvfp4 = query_schedule(ROOT, target="nvidia-sm120", op_kind="grouped_matmul", variant="nvfp4_gemv")
+    assert len(grouped_nvfp4["rules"]) == 2
 
     ext = tmp_path / "ext_tuning.json"
     ext.write_text(
@@ -198,14 +200,14 @@ def test_primary_extension_implementations_and_registrations(graph):
         assert implementations <= {row["name"] for row in entries[name]["implementations"]}, name
     assert {row["name"] for row in entries["TirSelectionPolicy"]["implementations"]} == {"TritonTirSelectionPolicy"}
     assert {row["name"] for row in entries["StageRegistryProtocol"]["implementations"]} == {"StageRegistry"}
-    assert any(row["path"].endswith("providers/nn/norm.py") for row in entries["EvaluateProvider"]["registrations"])
+    assert any(row["path"].endswith("ops/norm/evaluate.py") for row in entries["EvaluateProvider"]["registrations"])
     for host, factory in (("CompilerHost", "default_compiler_host"), ("RuntimeHost", "default_runtime_host")):
         assert {row["name"] for row in entries[host]["registrations"]} == {f"{host}.create_default", factory}
 
 
 def test_placement_and_recipes():
     placement = query_where("microkernel", "nvidia/sm120", "quantized")
-    assert placement["directory"] == "src/flagmega/compiler/codegen/triton/families/microkernel/quantized/platforms/nvidia/sm120"
+    assert placement["directory"] == "src/flagmega/compiler/core/codegen/triton/families/microkernel/quantized/platforms/nvidia/sm120"
     assert placement["layer"] == "L4" and placement["allowed_import_layers"] == ["L0", "L1", "L2", "L4"]
     assert query_where("renderer", category="quantized", dtype="iq4_xs_q8_1")["directory"].endswith(
         "/families/bindings/quantized/iq4_xs_q8_1"

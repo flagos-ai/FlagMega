@@ -18,7 +18,7 @@ def test_k3_loop1_kernel_suite(tmp_path, monkeypatch):
     compiler = shutil.which("clang++") or shutil.which("c++")
     if compiler is None:
         pytest.skip("C++20 compiler unavailable")
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
     repo = Path(__file__).resolve().parents[3]
     benchmark = repo / "examples/04-qwen4-35b-a3b/spacemit-k3-q4_k_m/benchmark/kernels"
@@ -208,7 +208,7 @@ def test_k3_standard_rdata_v4_mmap(tmp_path):
 
     from flagmega import ir
     from flagmega.artifacts.readonly import RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3, pack_rdata, verify_rdata
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
     from flagmega.io.checkpoint_storage import DictStorage, RawTensorMeta
 
     compiler = shutil.which("clang++") or shutil.which("c++")
@@ -224,8 +224,8 @@ def test_k3_standard_rdata_v4_mmap(tmp_path):
     builder.function("main", (x,), (y,))
     mod = builder.build(entry="main")
     from flagmega.compiler import Compiler
-    from flagmega.compiler.codegen.cpp.renderer import CPP_RENDERER_VERSION, describe_cpp_package, render_cpp_package
-    from flagmega.compiler.options import CompileOptions
+    from flagmega.compiler.core.codegen.cpp.renderer import CPP_RENDERER_VERSION, describe_cpp_package, render_cpp_package
+    from flagmega.compiler.core.options import CompileOptions
     compiled = Compiler(CompileOptions(target="spacemit-k3", codegen_backend="cpp")).compile(mod).module
 
     rng = np.random.default_rng(7)
@@ -299,7 +299,7 @@ def test_k3_projection_modes_use_packed_panels(tmp_path):
     import shutil
     import subprocess
 
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
     compiler = shutil.which("c++")
     if compiler is None:

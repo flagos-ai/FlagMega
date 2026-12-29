@@ -27,6 +27,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 @op_definition("nn.l2_normalization", namespace="nn", functional_name="l2_normalization",
                display_name="NN.L2Normalization")
 class L2Normalization(OpDefinition):
+    distribution_strategy = "type_inference"
     const_evaluable = True
     value = input_parameter(is_tensor())
     axes = attribute_parameter(default=(-1,))

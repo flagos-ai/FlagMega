@@ -7,9 +7,9 @@ from tests.compiler_host import compiler_for_target
 from dataclasses import replace
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.codegen.triton.layout.fusion import fusion_rules
-from flagmega.compiler.passes.core.rewriter import DataflowPass
-from flagmega.compiler.rules.neutral.helpers.utility import make_node
+from flagmega.compiler.core.codegen.triton.layout.fusion import fusion_rules
+from flagmega.compiler.core.passes.core.rewriter import DataflowPass
+from flagmega.compiler.core.rewrite.engine.utility import make_node
 from tests.devices import is_nvidia_sm90
 
 

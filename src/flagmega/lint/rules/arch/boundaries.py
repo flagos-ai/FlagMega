@@ -90,12 +90,12 @@ def check_runtime_kernels(
 
 def check_cross_backend(paths: Iterable[Path], sources: Iterable[PythonSource]) -> Iterator[Finding]:
     for path in paths:
-        backend = path.parts[:3]
-        if (backend == ("compiler", "codegen", "triton") and path.name.endswith(_TRITON_FOREIGN)
-                or backend == ("compiler", "codegen", "cpp") and path.name.endswith(".py.jinja")):
+        backend = path.parts[:4]
+        if (backend == ("compiler", "core", "codegen", "triton") and path.name.endswith(_TRITON_FOREIGN)
+                or backend == ("compiler", "core", "codegen", "cpp") and path.name.endswith(".py.jinja")):
             yield Finding(CROSS_BACKEND, (SOURCE_DIRECTORY / path).as_posix(), 1, "Source belongs to another backend")
     for source in sources:
-        if source.path.parts[:3] == ("compiler", "codegen", "cpp"):
+        if source.path.parts[:4] == ("compiler", "core", "codegen", "cpp"):
             for edge in source.imports:
                 if matches_module(edge.name, "triton"):
                     yield source.finding(CROSS_BACKEND, edge.line, f"C++ codegen imports {edge.name}")
@@ -126,7 +126,7 @@ def _format_signature(name: str, value: int) -> bool:
 def check_model_magic(sources: Iterable[PythonSource]) -> Iterator[Finding]:
     for source in sources:
         if (source.path.parts[0] not in {"runtime", "abi"}
-                and source.path.parts[:2] not in {("compiler", "codegen"), ("compiler", "passes")}):
+                and source.path.parts[:3] not in {("compiler", "core", "codegen"), ("compiler", "core", "passes")}):
             continue
         for node in _module_statements(source.tree):
             if not isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
@@ -154,7 +154,7 @@ def check_opaque_artifacts(paths: Iterable[Path]) -> Iterator[Finding]:
         # Strip both extensions from templates such as kernel.py.jinja.
         stem = path.with_suffix("").stem if path.suffix == ".jinja" else path.stem
         in_adapter = path.parts[0] == "runtime" or any(map(_adapter_directory, path.parts[:-1]))
-        in_kernels = path.is_relative_to("compiler/codegen/triton/kernels") and path.suffix == ".jinja"
+        in_kernels = path.is_relative_to("compiler/core/codegen/triton/kernels") and path.suffix == ".jinja"
         if (_RUN_STEM.search(stem) or in_adapter and _ADAPTER_STEM.fullmatch(stem)
                 or in_kernels and _VARIANT_STEM.search(stem)):
             yield Finding(
@@ -197,7 +197,7 @@ def _rewrites_render_calls(node: ast.AST) -> bool:
 
 def check_post_codegen_fusion(sources: Iterable[PythonSource]) -> Iterator[Finding]:
     for source in sources:
-        if source.path.parts[:2] != ("compiler", "codegen"):
+        if source.path.parts[:3] != ("compiler", "core", "codegen"):
             continue
         nodes = tuple(ast.walk(source.tree))
         markers = {
@@ -221,8 +221,11 @@ def check_no_tir_fusion(sources: Iterable[PythonSource]) -> Iterator[Finding]:
     for source in sources:
         if source.path.parts[0] == "lint":
             continue
-        in_tir_passes = source.path.parts[:3] == ("compiler", "passes", "tir")
-        in_codegen_or_targets = source.path.parts[:2] in {("compiler", "codegen"), ("compiler", "targets")}
+        in_tir_passes = source.path.parts[:4] == ("compiler", "core", "passes", "tir")
+        in_codegen_or_targets = (
+            source.path.parts[:3] == ("compiler", "core", "codegen")
+            or source.path.parts[:2] == ("compiler", "targets")
+        )
         stem = source.path.stem
         if (in_tir_passes or in_codegen_or_targets) and (
             stem.startswith("fuse_") or stem.endswith(("_fusion", "_fusions"))

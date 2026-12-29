@@ -20,6 +20,8 @@ from flagmega.ir.types.type_pattern import is_tensor
     display_name="Math.SignedRootSigmoid",
 )
 class SignedRootSigmoid(SameTypePointwiseOp):
+    distribution_strategy = "type_inference"
+    vectorizable_semantic = True
     const_evaluable = True
     value = input_parameter(is_tensor())
     floor_epsilon = attribute_parameter(default=1e-6)

@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 
 
 @pytest.mark.parametrize("transpose_a,transpose_b", [(False, False), (False, True), (True, False), (True, True)])

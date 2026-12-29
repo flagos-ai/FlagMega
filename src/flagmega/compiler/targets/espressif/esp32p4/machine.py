@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Scalar FTT policies for one ESP32-P4 Linux hart."""
 
-from flagmega.compiler.passes.distributed.cost.operation_cost import DistributedOperationCostModel
-from flagmega.compiler.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
-from flagmega.compiler.passes.tir.bufferize.plan_builder import BufferizationOptions
-from flagmega.compiler.targets.core.options import FttTargetOptions
-from flagmega.compiler.targets.core.package import plan_call_graph_package
-from flagmega.compiler.targets.core.selection import CapabilitySelectionPolicy
+from flagmega.compiler.core.passes.distributed.cost.operation_cost import DistributedOperationCostModel
+from flagmega.compiler.core.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.compiler.core.passes.tir.bufferize.plan_builder import BufferizationOptions
+from flagmega.compiler.core.targets.options import FttTargetOptions
+from flagmega.compiler.core.targets.package import plan_call_graph_package
+from flagmega.compiler.core.targets.selection import CapabilitySelectionPolicy
 from flagmega.compiler.targets.espressif.esp32p4.capability import EspressifEsp32p4Capability
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import IRVerificationError
@@ -29,7 +29,7 @@ class EspressifEsp32p4Machine:
     def triton_implementation_model(self, supplied=None):
         if supplied is not None:
             return supplied
-        from flagmega.compiler.targets.core.hardware_model import load_hardware_model
+        from flagmega.compiler.core.targets.hardware_model import load_hardware_model
 
         return default_tir_backend().load_catalog(load_hardware_model(self.name), capability=self.capability)
 

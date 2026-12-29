@@ -13,6 +13,7 @@ _FLOATS = {DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32}
 
 @op_definition("nn.moe_combine", namespace="nn", functional_name="moe_combine")
 class MoeCombine(OpDefinition):
+    distribution_strategy = "broadcast"
     standalone_task_domain = True
     values = input_parameter(dense_tensor)
     weights = input_parameter(dense_tensor)

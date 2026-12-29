@@ -16,7 +16,7 @@ value with wide fan-out and for function parameters and outputs.
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.compiler.rules.rewriter import _redirect
+from flagmega.compiler.core.rewrite.engine.rewriter import _redirect
 
 
 def _module():

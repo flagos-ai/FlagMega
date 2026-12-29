@@ -14,6 +14,7 @@ import os as os
 import time
 from pathlib import Path
 
+from flagmega.runtime.hal import device_namespace
 from flagmega.serving.backends.requests import ArtifactBackendRequests
 from flagmega.serving.backends.setup import ArtifactBackendSetup
 from flagmega.serving.core.device_affinity import _bind_numa_memory as _bind_numa_memory
@@ -170,6 +171,10 @@ class ArtifactBackend(ArtifactBackendSetup, ArtifactBackendRequests):
         else:
             prefill_kind = "chunked_prefill" if self.supports_incremental_prefill else "compiled_token_scan"
         library = getattr(self.model, "_library_handle", None)
+        ns = device_namespace(torch, self.device)
+        get_device_name = getattr(ns, "get_device_name", None) if ns is not None else None
+        memory_allocated = getattr(ns, "memory_allocated", None) if ns is not None else None
+        max_memory_allocated = getattr(ns, "max_memory_allocated", None) if ns is not None else None
         return {
             "backend": "flagmega",
             "prefill": prefill_kind,
@@ -179,7 +184,7 @@ class ArtifactBackend(ArtifactBackendSetup, ArtifactBackendRequests):
             "artifact_worker_count": getattr(library, "worker_count", None),
             "runtime_worker_count": getattr(library, "selected_worker_count", None),
             "device": str(self.device),
-            "gpu": torch.cuda.get_device_name(self.device) if self.device.type == "cuda" else None,
+            "gpu": get_device_name(self.device) if callable(get_device_name) else None,
             "cuda_graph": graph_active,
             "capacity": self.capacity,
             "num_layers": self.num_layers,
@@ -188,10 +193,8 @@ class ArtifactBackend(ArtifactBackendSetup, ArtifactBackendRequests):
             "prepare_ms": self.prepare_ms,
             "first_step_ms": getattr(self, "first_step_ms", None),
             "warmup_ms": getattr(self, "warmup_ms", None),
-            "allocated_bytes": torch.cuda.memory_allocated(self.device) if self.device.type == "cuda" else None,
-            "peak_allocated_bytes": torch.cuda.max_memory_allocated(self.device)
-            if self.device.type == "cuda"
-            else None,
+            "allocated_bytes": memory_allocated(self.device) if callable(memory_allocated) else None,
+            "peak_allocated_bytes": max_memory_allocated(self.device) if callable(max_memory_allocated) else None,
             # The generated source's filename depends on the codegen
             # backend (`generated_kernels.py` for Triton, `.cpp` for the
             # C++/FTT backend), so take it from the manifest's own codegen

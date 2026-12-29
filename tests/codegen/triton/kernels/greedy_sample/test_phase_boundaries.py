@@ -6,9 +6,9 @@ from tests.compiler_host import compiler_for_target
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.codegen.triton import render_triton_package
-from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
-from flagmega.compiler.codegen.triton.tir_package import _mesh_context
+from flagmega.compiler.core.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.tir_package import _mesh_context
 from flagmega.compiler import CompileOptions, Compiler
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh
 from flagmega.compiler.targets import H800_SXM_132SM, RTX_5060TI_36SM, RTX_5090_170SM

@@ -8,8 +8,8 @@ import subprocess
 
 import pytest
 
-from flagmega.compiler.codegen.cpp.build import resolve_toolchain
-from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+from flagmega.compiler.core.codegen.cpp.build import resolve_toolchain
+from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
 
 SOURCE = r'''

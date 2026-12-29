@@ -8,13 +8,13 @@ from flagmega.runtime.core.tensor_abi import _torch
 from flagmega.runtime.hal import device_graph_cls, device_namespace
 
 
-def _replay_dense_segment(graphs, stream, begin, end, launch):
+def _replay_dense_segment(graphs, stream, begin, end, launch, *, device=None):
     key = (begin, end)
     if key not in graphs:
         torch = _torch()
-        device = getattr(stream, "device", None)
-        namespace = device_namespace(torch, device)
-        graph_cls = device_graph_cls(torch, device)
+        resolved_device = device if device is not None else getattr(stream, "device", None)
+        namespace = device_namespace(torch, resolved_device)
+        graph_cls = device_graph_cls(torch, resolved_device)
         if namespace is None or graph_cls is None:
             graphs[key] = None
         else:

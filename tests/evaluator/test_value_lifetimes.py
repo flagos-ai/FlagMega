@@ -7,7 +7,7 @@ import weakref
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.evaluator import TorchEvaluator
+from flagmega.compiler.core.evaluator import TorchEvaluator
 
 
 @pytest.mark.parametrize("trace", [False, True])

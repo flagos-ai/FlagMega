@@ -6,7 +6,7 @@ import pytest
 from flagmega.hosting.commands import compile as commands
 from flagmega import cli
 from flagmega.errors import IRSchemaError
-from flagmega.compiler.importer import VLLM_INDUCTOR_LEVEL3
+from flagmega.compiler.core.importer import VLLM_INDUCTOR_LEVEL3
 
 
 def test_import_cli_dispatches_the_explicit_profile(monkeypatch, tmp_path):

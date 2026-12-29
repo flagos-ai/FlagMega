@@ -17,7 +17,7 @@ placement property (disjointness across values, and a stable owner count).
 
 import pytest
 
-from flagmega.compiler.codegen.triton.kernel_call_renderers import (
+from flagmega.compiler.core.codegen.triton.kernel_call_renderers import (
     _distributed_unique_writer_active, )
 
 HIERARCHY = (8, 16)

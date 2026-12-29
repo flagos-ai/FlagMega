@@ -104,6 +104,7 @@ def _read_artifact(
     expert_bank_pins: Mapping[str, object] | None = None,
     trust_verified: bool = False,
     formats: ArtifactFormatRegistry | None = None,
+    allow_retired_source_imports: bool = False,
 ):
     """Load and verify an artifact's manifest, sections, and IR."""
     artifact = Path(path).resolve()
@@ -118,6 +119,7 @@ def _read_artifact(
         package = _read_multi_bucket(
             artifact, manifest, verify_rdata_payload=verify_rdata_payload,
             backend=backend, trust_verified=trust_verified,
+            allow_retired_source_imports=allow_retired_source_imports,
         )
         anchor = next(bucket for bucket in package.buckets if bucket.spec.id == manifest["anchor_bucket_id"])
         return manifest, anchor.module, package
@@ -154,7 +156,9 @@ def _read_artifact(
     package = None
     if status == "executable":
         package = verify_executable(
-            artifact, manifest, module, codegen_backend, by_name, backend, trust_verified=trust_verified,
+            artifact, manifest, module, codegen_backend, by_name, backend,
+            trust_verified=trust_verified,
+            allow_retired_source_imports=allow_retired_source_imports,
         )
     elif manifest.get("codegen") is not None or {"abi.package", SECTION_NAME} & by_name.keys():
         raise ArtifactError("compiler_ir artifact cannot contain executable codegen or ABI sections.")
@@ -198,16 +202,24 @@ def verify_multi_bucket_artifact(path, *, backend=None):
     return _read_multi_bucket(artifact, manifest, verify_rdata_payload=True, backend=backend)
 
 
-def _read_multi_bucket(artifact, manifest, *, verify_rdata_payload, backend, trust_verified=False):
+def _read_multi_bucket(
+    artifact, manifest, *, verify_rdata_payload, backend,
+    trust_verified=False, allow_retired_source_imports=False,
+):
     try:
         return _verify_multi_bucket(
-            artifact, manifest, verify_rdata_payload, backend, trust_verified=trust_verified,
+            artifact, manifest, verify_rdata_payload, backend,
+            trust_verified=trust_verified,
+            allow_retired_source_imports=allow_retired_source_imports,
         )
     except (OSError, KeyError, TypeError, ValueError, CodegenError, IRSchemaError, IRVerificationError) as error:
         raise ArtifactError(f"Invalid multi-bucket artifact: {error}") from error
 
 
-def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend, *, trust_verified=False):
+def _verify_multi_bucket(
+    artifact, manifest, verify_rdata_payload, backend, *,
+    trust_verified=False, allow_retired_source_imports=False,
+):
     if (
         manifest.get("schema") != ARTIFACT_SCHEMA_V3
         or manifest.get("flagmega_artifact_version") != ARTIFACT_VERSION_V3
@@ -251,6 +263,7 @@ def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend, *, t
         _verify_bucket(
             artifact, manifest, declaration, specs[item["id"]], item, abi, backend,
             trust_verified=trust_verified,
+            allow_retired_source_imports=allow_retired_source_imports,
         )
         for item in descriptors
     )
@@ -321,7 +334,10 @@ def _verify_shared_staging(artifact, manifest, anchor, buckets, by_name, bank_se
         raise ArtifactError("Shared expert bank has no bucket binding.")
 
 
-def _verify_bucket(artifact, parent, declaration, spec, descriptor, abi, backend, *, trust_verified=False):
+def _verify_bucket(
+    artifact, parent, declaration, spec, descriptor, abi, backend, *,
+    trust_verified=False, allow_retired_source_imports=False,
+):
     prefix = bucket_path(spec.id) + "/"
     sections = parse_sections(descriptor["sections"], allow_shared_programs=True)
     for section in sections:
@@ -367,7 +383,9 @@ def _verify_bucket(artifact, parent, declaration, spec, descriptor, abi, backend
         ):
             raise ArtifactError(f"Bucket {spec.id!r} final IR does not refine the shared shape declaration.")
     package = verify_executable(
-        artifact, manifest, module, backend_name, by_name, backend, trust_verified=trust_verified,
+        artifact, manifest, module, backend_name, by_name, backend,
+        trust_verified=trust_verified,
+        allow_retired_source_imports=allow_retired_source_imports,
     )
     if not trust_verified:
         facts = bucket_abi_facts(spec, module, manifest["codegen"])

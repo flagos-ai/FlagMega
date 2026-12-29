@@ -53,23 +53,27 @@ class RuntimeHost:
     def triton_helper_family(self, name):
         """Resolve a compiler-owned helper only on the optional JIT path."""
         if name == "prefill_clock":
-            from flagmega.compiler.codegen.triton.kernels._shared.jit.nvidia.sm120 import prefill_clock
+            from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120 import prefill_clock
 
             return prefill_clock
         if name == "q8_dequant":
-            from flagmega.compiler.codegen.triton.kernels._shared.jit.nvidia.sm120 import q8_dequant
+            from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120 import q8_dequant
 
             return q8_dequant
         if name == "verify_state":
-            from flagmega.compiler.codegen.triton.kernels._shared.jit.nvidia.sm120 import verify_state
+            from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120 import verify_state
 
             return verify_state
         if name == "q8_verify_head":
-            from flagmega.compiler.codegen.triton.kernels._shared.jit.portable import q8_verify_head
+            from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable import q8_verify_head
 
             return q8_verify_head
+        if name == "sm120_verify_head_dp4a3":
+            from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120 import verify_head_dp4a3
+
+            return verify_head_dp4a3
         if name == "dflash2":
-            from flagmega.compiler.codegen.triton.kernels._shared.jit.nvidia.sm120.dflash2 import (
+            from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.dflash2 import (
                 dyn_conv2,
                 gemm_m8,
                 ring_attn,

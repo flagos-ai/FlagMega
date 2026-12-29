@@ -159,7 +159,7 @@ def numerical_contract(root=None) -> dict[str, object]:
     root = Path(root)
     declarations = tuple(
         path
-        for base in (root / "compiler" / "evaluator", root / "evaluator")
+        for base in (root / "compiler" / "core" / "evaluator", root / "compiler" / "evaluator", root / "evaluator")
         if base.is_dir()
         for path in base.rglob("materialization_contract.py")
     )

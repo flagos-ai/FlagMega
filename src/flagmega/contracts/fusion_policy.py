@@ -22,7 +22,7 @@ FUSION_TUNING_FILE_ENV = "FLAGMEGA_FUSION_TUNING_FILE"
 DEFAULT_FUSION_PATTERNS = frozenset({
     "matmul_epilogue", "conv_epilogue", "norm_quant", "norm_epilogue", "elementwise_chain",
 })
-ALL_FUSION_PATTERNS = DEFAULT_FUSION_PATTERNS | frozenset({"norm_rope", "residual_norm"})
+ALL_FUSION_PATTERNS = DEFAULT_FUSION_PATTERNS | frozenset({"norm_rope", "residual_norm", "routed_moe_mlp"})
 FUSION_ACTIONS = frozenset({"allow", "forbid", "prefer"})
 
 

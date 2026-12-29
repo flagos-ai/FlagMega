@@ -393,13 +393,22 @@ def _tiered_bank_epochs(module, plan):
             raise IRVerificationError(f"Tiered bank op {node.id!r} requires an independent launch.")
         modes = {(storage, mode) for _, storage, mode in accesses}
         if op == "mem.bank_resolve":
-            if modes != {("layer_desc", "read"), ("expert_offsets", "read")} or len(values[node.id]) != 2:
+            allowed_resolve = (
+                {("layer_desc", "read"), ("expert_offsets", "read")},
+                {("layer_desc", "read"), ("expert_offsets", "read_write")},
+            )
+            if modes not in allowed_resolve or len(values[node.id]) != 2:
                 raise IRVerificationError(f"Tiered bank resolve {node.id!r} differs from its read contract.")
             resolves[values[node.id][1]] = node.id
         elif op == "mem.bank_stage_async":
             layer = dispatch.semantic_attrs.get("layer_id")
             resolve_call = resolves.get(values[node.inputs[1]][0])
-            if (modes != {("cold_mapped_base", "read"), ("stage_base", "write")}
+            allowed_stage = (
+                {("cold_mapped_base", "read"), ("stage_base", "write")},
+                {("cold_mapped_base", "read"), ("stage_base", "write"), ("resident_base", "write")},
+                {("cold_mapped_base", "read"), ("stage_base", "write"), ("resident_base", "read_write")},
+            )
+            if (modes not in allowed_stage
                     or type(layer) is not int or not 0 <= layer < num_layers
                     or resolve_call is None or order_for[resolve_call] >= order_for[node.id]):
                 raise IRVerificationError(f"Tiered bank stage {node.id!r} differs from its staging contract.")

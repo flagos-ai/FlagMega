@@ -7,17 +7,17 @@ import pytest
 import torch
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.compiler.evaluator import (
+from flagmega.compiler.core.evaluator import (
     DictWeightResolver,
     iter_numpy_materialized_constant_assets,
     materialize_constant_assets,
 )
-from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
-from flagmega.compiler.passes.distributed import AutoDistributedPass
-from flagmega.compiler.passes.core.constants import ConstnessAnalysis, freeze_constant_islands, thaw_constant_islands
-from flagmega.compiler.passes.core.macro_graph import freeze_for_distribution, prepare_distribution
-from flagmega.compiler.passes.core.pipeline import TargetHooks
-from flagmega.compiler.stages import next_stage
+from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.core.passes.distributed import AutoDistributedPass
+from flagmega.compiler.core.passes.core.constants import ConstnessAnalysis, freeze_constant_islands, thaw_constant_islands
+from flagmega.compiler.core.passes.core.macro_graph import freeze_for_distribution, prepare_distribution
+from flagmega.compiler.core.passes.core.pipeline import TargetHooks
+from flagmega.compiler.core.stages import next_stage
 from tests.compiler_host import layout_before_distribution
 from flagmega.compiler.targets import NvidiaSm90Target
 from tests.devices import is_nvidia_sm90
@@ -150,7 +150,7 @@ def test_thaw_shared_outputs_preserves_internal_types_and_sharing():
 
 
 def test_post_distribution_constants_still_receive_cse_and_parameter_lifting():
-    from flagmega.compiler.passes.functions import function_nodes
+    from flagmega.compiler.core.passes.functions import function_nodes
 
     from tests.passes.functions.constant_parameters.helpers import module
 
@@ -177,7 +177,7 @@ def test_pre_distribution_freeze_keeps_dynamic_expressions_in_search():
 
 
 def test_vector_contract_lowering_preserves_offline_physical_expressions():
-    from flagmega.compiler.passes.distributed.policy import lower_vectorization_contracts
+    from flagmega.compiler.core.passes.distributed.policy import lower_vectorization_contracts
 
     class Graph(fm.Module):
 
@@ -214,7 +214,7 @@ def test_vector_contract_lowering_preserves_offline_physical_expressions():
 
 
 def test_qwen35_mixed_decoder_pre_freeze_preserves_all_live_edges():
-    from flagmega.compiler.importer import Qwen35MoeImporter
+    from flagmega.compiler.models.qwen3_5 import Qwen35MoeImporter
 
     from tests.importer.qwen3_5_moe.helpers import checkpoint
 
@@ -252,8 +252,8 @@ def test_pre_distribution_freeze_executes_readonly_asset_on_gpu(tmp_path):
 
 
 def test_canonical_consumer_preserves_external_input_and_elects_output_writers(tmp_path):
-    from flagmega.compiler.codegen.triton import render_triton_package
-    from flagmega.compiler.codegen.triton.kernel_call_renderers import prepare_kernel_calls
+    from flagmega.compiler.core.codegen.triton import render_triton_package
+    from flagmega.compiler.core.codegen.triton.kernel_call_renderers import prepare_kernel_calls
     from tests.codegen.triton.distribution.test_rank_generic_mesh import _writers_per_shard
 
     compiler = Compiler()

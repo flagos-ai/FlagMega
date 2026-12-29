@@ -4,15 +4,15 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.passes.distributed.search.candidates import (
+from flagmega.compiler.core.passes.distributed.search.candidates import (
     DistributedCandidate,
     DistributedCandidateProviderBase,
     DistributedCandidateProviderRegistry,
 )
-from flagmega.compiler.passes.distributed.providers.core import TypeInferenceCandidateProvider
-from flagmega.compiler.passes.distributed.materialize.realization import FttDistributedReshardRealizationPolicy
-from flagmega.compiler.passes.distributed.search.search import build_search_graph, solve_search_graph
-from flagmega.compiler.passes.distributed.materialize.materializer import DistributedMaterializer
+from flagmega.compiler.core.passes.distributed.providers.core import TypeInferenceCandidateProvider
+from flagmega.compiler.core.passes.distributed.materialize.realization import FttDistributedReshardRealizationPolicy
+from flagmega.compiler.core.passes.distributed.search.search import build_search_graph, solve_search_graph
+from flagmega.compiler.core.passes.distributed.materialize.materializer import DistributedMaterializer
 from flagmega.compiler.targets.nvidia.machine import NvidiaSm90Machine
 
 

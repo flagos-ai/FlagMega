@@ -80,7 +80,7 @@ def test_unordered_programs_cannot_share_private_frames():
 
 
 def projection(parents):
-    from flagmega.compiler.passes.tir.bufferize.analysis.program_lifetimes import program_use_ends
+    from flagmega.compiler.core.passes.tir.bufferize.analysis.program_lifetimes import program_use_ends
 
     programs = tuple(
         dict(symbol=f"p{i}", calls=(f"call{i}", ), depends_on=tuple(f"p{p}"
@@ -139,7 +139,7 @@ def test_forty_five_layer_fork_join_scratch_stops_before_the_next_layer():
 @pytest.mark.parametrize("case", ["missing", "duplicate", "foreign", "reordered"])
 def test_incomplete_or_invalid_legalized_entry_partitions_are_rejected_before_allocation(case):
     from flagmega.errors import IRVerificationError
-    from flagmega.compiler.passes.tir.bufferize.analysis.program_lifetimes import program_use_ends
+    from flagmega.compiler.core.passes.tir.bufferize.analysis.program_lifetimes import program_use_ends
 
     programs = [dict(symbol="p0", calls=("a", ), depends_on=()), dict(symbol="p1", calls=("b", ), depends_on=("p0", ))]
     if case == "missing":

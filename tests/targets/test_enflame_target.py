@@ -11,7 +11,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.compiler.targets import get_target, target_names
 
 TARGET_NAME = "enflame-gcu400"
@@ -85,7 +85,7 @@ def test_enflame_bf16_matmul_reaches_propose_tir():
 
 
 def test_enflame_implementation_model_enforces_four_warps_and_no_tma():
-    from flagmega.compiler.codegen.triton.families.selection.loader import portable_triton_implementation_model
+    from flagmega.compiler.core.codegen.triton.families.selection.loader import portable_triton_implementation_model
     from flagmega.compiler.targets.enflame.machine import EnflameGcu400Machine
 
     portable = portable_triton_implementation_model()

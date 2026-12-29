@@ -1,0 +1,124 @@
+# flagmega-kernel: quantized_matmul/portable platform=generic
+{% macro divide(lhs, rhs) -%}
+{% if not (triton_use_div_rn | default(true)) -%}
+({{ lhs }}) / ({{ rhs }})
+{%- else -%}
+tl.div_rn({{ lhs }}, {{ rhs }})
+{%- endif %}
+{%- endmacro %}
+{% for call in render_calls if call.family == "quantized_matmul" and call.variant == "portable" %}
+{{ call.quant_helper }}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_base = tl.program_id(0) + tl.num_programs(0) * (tl.program_id(1) + tl.num_programs(1) * tl.program_id(2))
+    _fm_stride = tl.num_programs(0) * tl.num_programs(1) * tl.num_programs(2)
+    for _fm_task in tl.range(_fm_base, ({{ call.tokens }}) * {{ call.tiles }}, _fm_stride):
+        _fm_token = _fm_task // {{ call.tiles }}
+        _fm_col = (_fm_task % {{ call.tiles }}) * {{ call.tile }} + tl.arange(0, {{ call.tile }})
+        _fm_lane = tl.arange(0, {{ call.tile_k }})
+        _fm_acc = tl.zeros(({{ call.tile }}, {{ call.tile_k }}), tl.float32)
+        for _fm_start in tl.range(0, {{ call.k }}, {{ call.step_k }}):
+            _fm_k = _fm_start + _fm_lane
+            _fm_valid = (_fm_k < {{ call.k }}) & (_fm_lane < {{ call.step_k }})
+            _fm_live = (_fm_col[:, None] < {{ call.width }}) & _fm_valid[None, :]
+            _fm_x = tl.load({{ call.source }}, _fm_valid, other=0).to(tl.float32)
+            _fm_weight = ({{ call.weight_load }}).to(tl.float32)
+{% if call.uses_fp16_operands %}
+            _fm_x = _fm_x.to(tl.float16).to(tl.float32)
+{% elif call.mode == "dynamic_fp8" %}
+            _fm_max = tl.max(tl.abs(_fm_x), 0)
+            _fm_scale = tl.where(_fm_max > 0, {{ divide("_fm_max", "448.0") }}, 1.0)
+            _fm_x = tl.clamp({{ divide("_fm_x", "_fm_scale") }}, -448.0, 448.0).to(tl.float8e4nv).to(tl.float32) * _fm_scale
+{% elif call.mode != "none" %}
+            _fm_max = tl.max(tl.abs(_fm_x), 0)
+            _fm_limit = {{ 32767.0 if call.mode == "int16_block32" else 127.0 }}
+            _fm_scale = {{ divide("_fm_max", "_fm_limit") }}
+{% if call.mode in ("ggml_q8_1", "int8_block32", "int16_block32", "q8_1_rne_hp") %}
+            _fm_units = {{ divide("_fm_x", "tl.where(_fm_scale > 0, _fm_scale, 1.0)") }}
+{% else %}
+            _fm_inv = {{ divide("_fm_limit", "tl.where(_fm_max > 0, _fm_max, 1.0)") }}
+            _fm_units = _fm_x * _fm_inv
+{% if call.mode != "q8_1_rne" %}
+            _fm_scale = tl.where(_fm_max > 0, {{ divide("1.0", "_fm_inv") }}, 0.0)
+{% endif %}
+{% endif %}
+{% if call.mode in ("ggml_q8_1", "q8_1_rne") %}
+            _fm_scale = _fm_scale.to(tl.float16).to(tl.float32)
+{% endif %}
+{% if call.mode in ("int8_block32", "int16_block32", "q8_1_rne", "q8_1_rne_hp") %}
+            _fm_floor = tl.floor(_fm_units)
+            _fm_delta = _fm_units - _fm_floor
+            _fm_code = _fm_floor + ((_fm_delta > 0.5) | ((_fm_delta == 0.5) & (_fm_floor.to(tl.int32) % 2 != 0)))
+{% else %}
+            _fm_abs = tl.abs(_fm_units)
+            _fm_floor = tl.floor(_fm_abs)
+            _fm_code = tl.where(_fm_units < 0, -1.0, 1.0) * (_fm_floor + (_fm_abs - _fm_floor >= 0.5))
+{% endif %}
+            _fm_x = tl.clamp(_fm_code, -_fm_limit, _fm_limit) * _fm_scale
+{% endif %}
+            _fm_acc += _fm_x[None, :] * _fm_weight
+        tl.store({{ call.output }}, tl.sum(_fm_acc, 1), _fm_col < {{ call.width }})
+
+{% endfor %}
+{% for call in render_calls if call.family == "quantized_matmul" and call.variant == "q6_k_mma" %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_base = tl.program_id(0) + tl.num_programs(0) * (tl.program_id(1) + tl.num_programs(1) * tl.program_id(2))
+    _fm_stride = tl.num_programs(0) * tl.num_programs(1) * tl.num_programs(2)
+    _fm_tokens = {{ call.tokens }}
+    _fm_tiles_m = tl.cdiv(_fm_tokens, {{ call.tile_m }})
+    _fm_tiles_n: tl.constexpr = {{ call.tiles_n }}
+    _fm_group_m: tl.constexpr = 8
+    _fm_num_in_group: tl.constexpr = _fm_group_m * _fm_tiles_n
+    _fm_row_bytes: tl.constexpr = {{ ((call.k + 255) // 256) * 210 }}
+    _fm_j = tl.arange(0, 32)
+    _fm_hi_mask = _fm_j >= 16
+    for _fm_task in tl.range(_fm_base, _fm_tiles_m * _fm_tiles_n, _fm_stride):
+        _fm_gid = _fm_task // _fm_num_in_group
+        _fm_first_m = _fm_gid * _fm_group_m
+        _fm_gsm = tl.minimum(_fm_tiles_m - _fm_first_m, _fm_group_m)
+        _fm_pm = _fm_first_m + (_fm_task % _fm_gsm)
+        _fm_pn = (_fm_task % _fm_num_in_group) // _fm_gsm
+        _fm_m = _fm_pm * {{ call.tile_m }} + tl.arange(0, {{ call.tile_m }})
+        _fm_n = _fm_pn * {{ call.tile_n }} + tl.arange(0, {{ call.tile_n }})
+        _fm_m_mask = _fm_m < _fm_tokens
+        _fm_n_mask = _fm_n < {{ call.width }}
+        _fm_acc = tl.zeros(({{ call.tile_m }}, {{ call.tile_n }}), tl.float32)
+        _fm_a_base = {{ call.source_ptr }} + _fm_m[:, None].to(tl.int64) * {{ call.source_row_stride }}
+        _fm_w_row = {{ call.weight_ptr }} + _fm_n.to(tl.int64) * _fm_row_bytes
+        for _fm_blk in tl.range(0, {{ call.k // 256 }}, num_stages=1):
+            _fm_blk_base = _fm_w_row + _fm_blk * 210
+            _fm_d = tl.load(
+                (_fm_blk_base + 208).to(tl.pointer_type(tl.float16)),
+                _fm_n_mask,
+                other=0,
+            ).to(tl.float32)
+            for _fm_half in tl.static_range(2):
+                _fm_ql0 = tl.load(_fm_blk_base[:, None] + _fm_half * 64 + _fm_j[None, :], _fm_n_mask[:, None], other=0).to(tl.int32)
+                _fm_ql1 = tl.load(_fm_blk_base[:, None] + _fm_half * 64 + 32 + _fm_j[None, :], _fm_n_mask[:, None], other=0).to(tl.int32)
+                _fm_qh = tl.load(_fm_blk_base[:, None] + 128 + _fm_half * 32 + _fm_j[None, :], _fm_n_mask[:, None], other=0).to(tl.int32)
+                _fm_sb = (_fm_blk_base + 192 + _fm_half * 8).to(tl.pointer_type(tl.int8))
+                _fm_k0 = _fm_blk * 256 + _fm_half * 128
+                _fm_s0 = tl.where(_fm_hi_mask[None, :], tl.load(_fm_sb + 1, _fm_n_mask, other=0).to(tl.float32)[:, None], tl.load(_fm_sb + 0, _fm_n_mask, other=0).to(tl.float32)[:, None])
+                _fm_a0 = tl.load(_fm_a_base + _fm_k0 + _fm_j[None, :], _fm_m_mask[:, None], other=0.0).to(tl.bfloat16)
+                _fm_w0 = (_fm_d[:, None] * _fm_s0 * (((_fm_ql0 & 15) | ((_fm_qh & 3) << 4)) - 32).to(tl.float32)).to(tl.bfloat16)
+                _fm_acc = tl.dot(_fm_a0, tl.trans(_fm_w0), acc=_fm_acc)
+                _fm_s1 = tl.where(_fm_hi_mask[None, :], tl.load(_fm_sb + 3, _fm_n_mask, other=0).to(tl.float32)[:, None], tl.load(_fm_sb + 2, _fm_n_mask, other=0).to(tl.float32)[:, None])
+                _fm_a1 = tl.load(_fm_a_base + _fm_k0 + 32 + _fm_j[None, :], _fm_m_mask[:, None], other=0.0).to(tl.bfloat16)
+                _fm_w1 = (_fm_d[:, None] * _fm_s1 * (((_fm_ql1 & 15) | (((_fm_qh >> 2) & 3) << 4)) - 32).to(tl.float32)).to(tl.bfloat16)
+                _fm_acc = tl.dot(_fm_a1, tl.trans(_fm_w1), acc=_fm_acc)
+                _fm_s2 = tl.where(_fm_hi_mask[None, :], tl.load(_fm_sb + 5, _fm_n_mask, other=0).to(tl.float32)[:, None], tl.load(_fm_sb + 4, _fm_n_mask, other=0).to(tl.float32)[:, None])
+                _fm_a2 = tl.load(_fm_a_base + _fm_k0 + 64 + _fm_j[None, :], _fm_m_mask[:, None], other=0.0).to(tl.bfloat16)
+                _fm_w2 = (_fm_d[:, None] * _fm_s2 * ((((_fm_ql0 >> 4) & 15) | (((_fm_qh >> 4) & 3) << 4)) - 32).to(tl.float32)).to(tl.bfloat16)
+                _fm_acc = tl.dot(_fm_a2, tl.trans(_fm_w2), acc=_fm_acc)
+                _fm_s3 = tl.where(_fm_hi_mask[None, :], tl.load(_fm_sb + 7, _fm_n_mask, other=0).to(tl.float32)[:, None], tl.load(_fm_sb + 6, _fm_n_mask, other=0).to(tl.float32)[:, None])
+                _fm_a3 = tl.load(_fm_a_base + _fm_k0 + 96 + _fm_j[None, :], _fm_m_mask[:, None], other=0.0).to(tl.bfloat16)
+                _fm_w3 = (_fm_d[:, None] * _fm_s3 * ((((_fm_ql1 >> 4) & 15) | (((_fm_qh >> 6) & 3) << 4)) - 32).to(tl.float32)).to(tl.bfloat16)
+                _fm_acc = tl.dot(_fm_a3, tl.trans(_fm_w3), acc=_fm_acc)
+        tl.store(
+            {{ call.output_ptr }} + _fm_m[:, None].to(tl.int64) * {{ call.output_row_stride }} + _fm_n[None, :],
+            _fm_acc.to({{ call.output_dtype }}),
+            _fm_m_mask[:, None] & _fm_n_mask[None, :],
+        )
+
+{% endfor %}

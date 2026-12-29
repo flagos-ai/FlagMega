@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.compiler.passes.distributed.policy import lower_vectorization_contracts
+from flagmega.compiler.core.passes.distributed.policy import lower_vectorization_contracts
 
 
 def test_retained_result_boundary_keeps_its_physical_slice_dependency():

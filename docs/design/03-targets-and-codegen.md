@@ -67,15 +67,15 @@ flowchart TD
   H --> Q --> E --> D --> C
 ```
 
-The twelve categories are maintained in `flagmega.codegen.categories`. The diagram orders
+The twelve categories are maintained in `flagmega.compiler.core.codegen.categories`. The diagram orders
 them by permitted import level, including the shared helper layer.
 
 ### Three kinds of device code
 
 | Kind | Placement | Reviewer checks |
 | --- | --- | --- |
-| Microkernel | `codegen/triton/microkernels/<category>/`, with platform variants | Selected family, admissible shapes and formats, and declared resources |
-| Template | `codegen/triton/kernels/` or `codegen/cpp/templates/kernels/` | Explicit binding parameters and launch assumptions, canonical family, and valid Jinja AST |
+| Microkernel | `compiler/core/codegen/triton/families/microkernel/<category>/`, with platform variants | Selected family, admissible shapes and formats, and declared resources |
+| Template | `compiler/core/codegen/triton/kernels/` or `compiler/core/codegen/cpp/templates/kernels/` | Explicit binding parameters and launch assumptions, canonical family, and valid Jinja AST |
 | Runtime kernel | Backend runtime kernel package under `runtime/backends/` | The runtime owns the operation and can execute it with compiler imports blocked |
 
 When reviewing a quantized variant, follow the data type from the IR declaration and
@@ -85,7 +85,7 @@ instructions.
 
 ## Kernel families
 
-Triton family modules under `codegen/triton/families/` bind the semantic
+Triton family modules under `compiler/core/codegen/triton/families/` bind the semantic
 operation and its launch and operand contracts to shared source. Common
 templates live in `families/templates/` or `kernels/<category>/<family>/`.
 The implementation ID continues to identify the schedule in a checkpoint.
@@ -106,7 +106,7 @@ Target policies choose legal vectorization, packing, distribution, and bufferiza
 along with implementation candidates. Each target declares its hardware limits
 (`max_blocks_per_unit`, optional `max_warps_per_block`), `[calibration]` launch
 overheads, and declarative `[[schedule_rules]]` in
-`src/flagmega/targets/<vendor>/<arch>.toml`; portable cost and schedule modules
+`src/flagmega/compiler/targets/<vendor>/<arch>.toml`; portable cost and schedule modules
 (`cost_model.py`, `scheduler.py`, `contracts/schedule_*.py`) consume those profiles
 without vendor branches (`arch/schedule-config-purity`). Ordinary single-chip BF16
 and FP16 projections can use independent CTA tasks. On Hopper,

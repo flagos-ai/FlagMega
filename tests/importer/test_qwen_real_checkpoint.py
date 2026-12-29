@@ -12,8 +12,9 @@ import pytest
 
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.compiler.evaluator import CheckpointWeightResolver, TorchEvaluator, create_gdn_state
-from flagmega.compiler.importer import DirectoryCheckpoint, Qwen35Layer0Importer
+from flagmega.compiler.core.evaluator import CheckpointWeightResolver, TorchEvaluator, create_gdn_state
+from flagmega.compiler.core.importer import DirectoryCheckpoint
+from flagmega.compiler.models.qwen3_5 import Qwen35Layer0Importer
 from flagmega.runtime import load as load_runtime
 from tests.devices import is_nvidia_sm90
 

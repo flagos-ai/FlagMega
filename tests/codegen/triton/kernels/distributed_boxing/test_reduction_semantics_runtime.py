@@ -6,8 +6,8 @@ import importlib.util
 
 import pytest
 
-from flagmega.compiler.codegen.triton.kernel_call_renderers import prepare_kernel_calls
-from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.kernel_call_renderers import prepare_kernel_calls
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 from .test_partial_reduce_local_abi import _abi, _raw
 
 

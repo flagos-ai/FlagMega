@@ -366,7 +366,7 @@ flagmega query schedule --target nvidia-sm120 --op-kind matmul --format mermaid
 flagmega query fusion --target amd-gfx1151 --json
 flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
 flagmega query deps targets.nvidia.sm120 --json
-flagmega query symbols src/flagmega/targets/nvidia/sm120/target.py --json
+flagmega query symbols src/flagmega/compiler/targets/nvidia/sm120/target.py --json
 ```
 
 ## flagmega opt

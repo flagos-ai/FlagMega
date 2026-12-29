@@ -41,10 +41,11 @@ On a re-review, check the changes since the previous review as well as the cases
 - **No upward imports or compatibility barrels.** Lower layers must not import upward layers,
   and retired re-export forwarding files must not be reintroduced.
 - **Colocated module tests and progressive lint enrollment.** Subsystems enrolled in
-  `SUBSYSTEM_CONTRACTS` (`src/flagmega/lint/rules/arch/slices.py`) enforce their internal core/slice DAG,
+  `SUBSYSTEM_CONTRACTS` (`src/flagmega/lint/rules/arch/slices.py`, covering `runtime`, `serving`,
+  `lint`, `optimize`, `analyze`, `artifacts`, and `compiler`) enforce their internal core/slice DAG,
   token purity, retired barrels, and colocated `<module>/tests/` layout automatically through
-  `arch/module-slice-boundaries`. When refactoring another subsystem (`serving`, `passes`,
-  `codegen`, `ir`, etc.), enroll it in `SUBSYSTEM_CONTRACTS` and `pyproject.toml` `testpaths`
+  `arch/module-slice-boundaries`. When refactoring any remaining subsystem (`ir`, `abi`, etc.),
+  enroll it in `SUBSYSTEM_CONTRACTS` and `pyproject.toml` `testpaths`
   in the same change so the new boundaries cannot rot.
 
 ## Verify the public path

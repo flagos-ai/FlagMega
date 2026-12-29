@@ -19,9 +19,9 @@ import tempfile
 
 import triton
 
-from flagmega.compiler.codegen.triton.renderers.tensor.static_tensor import fused_tensor_fields
-from flagmega.compiler.codegen.triton.families.static_tensor import plan_task_geometry
-from flagmega.compiler.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.renderers.tensor.static_tensor import fused_tensor_fields
+from flagmega.compiler.core.codegen.triton.families.static_tensor import plan_task_geometry
+from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.ir import TupleType, tensor_type
 
 from offline_probe import compile_case, passes, require_sm120, verify_loaded_kernel

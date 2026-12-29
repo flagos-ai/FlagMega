@@ -17,6 +17,8 @@ from flagmega.artifacts.core.registry import (
     DEFAULT_SERVE_ASSETS,
     DEFAULT_SERVE_BACKENDS,
 )
+from flagmega.artifacts.expert_bank import register_expert_bank_serve_assets
+from flagmega.artifacts.host_staging import register_host_staging_serve_assets
 from flagmega.artifacts.package.reader import (
     ARTIFACT_VERSION,
     load_artifact,
@@ -45,6 +47,8 @@ def _register_builtin_plugins() -> None:
         formats=DEFAULT_ARTIFACT_FORMATS,
         backends=DEFAULT_SERVE_BACKENDS,
     )
+    register_expert_bank_serve_assets(DEFAULT_SERVE_ASSETS)
+    register_host_staging_serve_assets(DEFAULT_SERVE_ASSETS)
     register_serve_assets(DEFAULT_SERVE_ASSETS)
 
 

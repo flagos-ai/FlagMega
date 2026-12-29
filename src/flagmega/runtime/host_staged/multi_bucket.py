@@ -87,8 +87,30 @@ class HostStagedMultiBucketRuntime(
             raise RuntimeContractError("Host staging requires at least one prefill bucket.")
         adapter_id = manifest["anchor_bucket_id"] if self._unified_small_t else self._small_t_bucket_id
         self._decode = self.bucket_runtime(adapter_id)
-        self._lazy_gdn_commit = self._unified_small_t and (
-            self.bucket_runtime(self._verify_bucket_id).ir_module.metadata.get("sm120_lazy_gdn_commit") is True
+        verify_ir = (
+            self.bucket_runtime(self._verify_bucket_id).ir_module
+            if self._verify_bucket_id is not None
+            else None
+        )
+        verify_points = getattr(verify_ir, "selection_points", ()) if verify_ir is not None else ()
+        verify_sel_map = (
+            {s.point_id: s.candidate_id for s in getattr(verify_ir, "selections", ())}
+            if verify_ir is not None
+            else {}
+        )
+        self._lazy_gdn_commit = (
+            self._unified_small_t
+            and verify_ir is not None
+            and verify_ir.metadata.get("sm120_lazy_gdn_commit") is True
+            and (
+                not verify_points
+                or any(
+                    bool(cand.parameters.get("lazy_gdn_commit"))
+                    for pt in verify_points
+                    for cand in pt.candidates
+                    if cand.id == verify_sel_map.get(pt.id)
+                )
+            )
         )
         if self._unified_small_t and hasattr(self._decode, "_paged_config"):
             small_runtime = self.bucket_runtime(self._small_t_bucket_id)
@@ -111,9 +133,16 @@ class HostStagedMultiBucketRuntime(
             return
         if codes.device.type != "cuda" or codes.shape[1] % 64 != 0:
             return
-        from flagmega.runtime.host_staged.verify_head import bind_q8_verify_head
+        from flagmega.runtime.host_staged.verify_head import (
+            bind_q8_verify_head,
+            bind_sm120_dp4a3_verify_head,
+        )
 
-        head, compute_logits = bind_q8_verify_head(codes, scales, max_tokens=self._verify_max)
+        metadata = self._decode.ir_module.metadata
+        if metadata.get("int8_head_bit_planes") == "dp4a_3_3_2" and codes.shape[1] % 1024 == 0:
+            head, compute_logits = bind_sm120_dp4a3_verify_head(codes, scales, max_tokens=self._verify_max)
+        else:
+            head, compute_logits = bind_q8_verify_head(codes, scales, max_tokens=self._verify_max)
         self.bind_verify_head(head, compute_logits=compute_logits)
 
     def create_state(self):

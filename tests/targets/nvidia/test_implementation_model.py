@@ -5,7 +5,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from flagmega import ir as fm
-from flagmega.compiler.codegen.triton.implementation import (
+from flagmega.compiler.core.codegen.triton.implementation import (
     TritonImplementation,
     TritonImplementationModel,
 )

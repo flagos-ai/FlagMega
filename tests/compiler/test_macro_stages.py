@@ -1,7 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.compiler.stages import builtin_stages
+from flagmega.compiler.core.stages import builtin_stages
 
 
 def test_public_pipeline_has_twelve_semantic_boundaries():

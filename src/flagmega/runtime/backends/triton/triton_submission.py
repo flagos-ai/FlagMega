@@ -96,11 +96,13 @@ def _launch_prepared_gather(self, indices, arguments, grids):
         if join and stream_index == 0:
             gather_done.record(gather)
             caller.wait_event(gather_done)
+        from flagmega.runtime.hal import stream_handle
+
         grid = grids[index] if grids is not None else None
         options = {"grid": grid} if grid is not None else {}
         prepared.launch(
             *arguments,
-            stream=streams[stream_index].cuda_stream, **options,
+            stream=stream_handle(streams[stream_index]), **options,
         )
         if index in publishers:
             ready = self._bank_gather_input_ready
@@ -146,7 +148,17 @@ def _launch_cold_staged(self, stager, arguments, stream, grids, *, active_tokens
                 end = index + 1
                 while end < len(self._prepared) and end not in stager.groups:
                     end += 1
-                if end == index + 1 or not _replay_dense_segment(graphs, compute, index, end, launch):
+                device = getattr(self, "_device", None)
+                replayed = (
+                    False
+                    if end == index + 1
+                    else (
+                        _replay_dense_segment(graphs, compute, index, end, launch, device=device)
+                        if device is not None
+                        else _replay_dense_segment(graphs, compute, index, end, launch)
+                    )
+                )
+                if not replayed:
                     for entry in range(index, end):
                         launch(entry)
                 index = end
@@ -172,7 +184,9 @@ def _launch_cold_staged(self, stager, arguments, stream, grids, *, active_tokens
         stager.end_prefill()
 
 def _cold_prefill_graphs(self, compute, arguments, grids, stream, active_tokens, schedule):
-    if (active_tokens is None or compute is None or schedule or stream != compute.cuda_stream
+    from flagmega.runtime.hal import stream_handle
+
+    if (active_tokens is None or compute is None or schedule or stream != stream_handle(compute)
             or os.environ.get("FLAGMEGA_DISABLE_BATCH_LAUNCH") == "1" or not self._step_graph_enabled()):
         return None
 

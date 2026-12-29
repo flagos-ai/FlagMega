@@ -23,8 +23,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from flagmega.compiler.importer import GGUFCheckpoint
-from flagmega.compiler.importer.models.qwen4.gguf import Qwen4GgufImporter
+from flagmega.compiler.core.importer import GGUFCheckpoint
+from flagmega.compiler.models.qwen4.gguf import Qwen4GgufImporter
 from flagmega.ir import emit_module
 
 

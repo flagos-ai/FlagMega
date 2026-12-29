@@ -53,7 +53,7 @@ performance claim. Record what you verified, including any checks that were skip
     never import upward layers, and retired re-export forwarding shells must not be
     reintroduced.
 13. **Colocate unit tests with enrolled modules.** For subsystems enrolled in colocated tests
-    (`SUBSYSTEM_CONTRACTS` in `src/flagmega/lint/rules/arch/slices.py`, including `runtime/`, `serving/`, `lint/`, `optimize/`, `analyze/`, and `artifacts/`), place
+    (`SUBSYSTEM_CONTRACTS` in `src/flagmega/lint/rules/arch/slices.py`, including `runtime/`, `serving/`, `lint/`, `optimize/`, `analyze/`, `artifacts/`, and `compiler/`), place
     unit tests directly under `<module>/tests/` (and per-vendor HAL tests under
     `hal/<vendor>/tests/`) instead of recreating flat top-level `tests/<subsystem>/` trees.
 

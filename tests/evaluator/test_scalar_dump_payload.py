@@ -8,8 +8,8 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.compiler.diagnostics import DumpFlags, DumpManager, DumpScope
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.diagnostics import DumpFlags, DumpManager, DumpScope
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 
 
 @pytest.mark.parametrize("dtype", [dtype.value for dtype in fm.DType])

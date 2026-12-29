@@ -10,8 +10,8 @@ the graph, and the gather/decode of a row, are unchanged.
 
 import pytest
 
-from flagmega.compiler.importer import TensorInfo
-from flagmega.compiler.importer.models.qwen4.gguf import Qwen4GgufImporter
+from flagmega.compiler.core.importer import TensorInfo
+from flagmega.compiler.models.qwen4.gguf import Qwen4GgufImporter
 from flagmega.ir import DType
 
 TABLE_ROWS, HEAD_DIM, Q4_0_ROW_BYTES = 640, 32, 18  # heads x head_dim = hidden, as in the checkpoint
@@ -124,7 +124,7 @@ def test_linear_attn_a_log_replaces_ssm_a_weight_key(phase, tokens):
 def test_gguf_checkpoint_a_log_alias_matches_ssm_a(tmp_path):
     pytest.importorskip("gguf")
     import torch
-    from flagmega.compiler.importer import GGUFCheckpoint
+    from flagmega.compiler.core.importer import GGUFCheckpoint
     from tests.integration.qwen4.gguf_fixture import build_split_checkpoint
 
     shards, _, _ = build_split_checkpoint(tmp_path, finite_weights=True)

@@ -10,10 +10,10 @@ import torch
 from safetensors.numpy import save_file
 from flagmega import ir as fm
 from flagmega.artifacts import pack_rdata, verify_rdata
-from flagmega.compiler.importer import DirectoryCheckpoint
-from flagmega.compiler.passes.core.constants import freeze_constant_islands
-from flagmega.compiler.passes.tir.bufferize.planner import BufferizationOptions
-from flagmega.compiler.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.core.importer import DirectoryCheckpoint
+from flagmega.compiler.core.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.core.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 
 def fixture(tmp_path, rows=4, cols=6):

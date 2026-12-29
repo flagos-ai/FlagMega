@@ -8,10 +8,10 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.compiler.passes.tir import MEMORY_SPACE_METADATA, materialize_kernel_definitions
-from flagmega.compiler.passes.tir.lowering.plan_function_memory import plan_function_memory
-from flagmega.compiler.passes.tir.bufferize import BufferizationOptions
-from flagmega.compiler.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.core.passes.tir import MEMORY_SPACE_METADATA, materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.lowering.plan_function_memory import plan_function_memory
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 
 def _case(*, widening, source_scope=fm.MemorySharingScope.BLOCK):

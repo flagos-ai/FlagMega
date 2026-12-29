@@ -5,8 +5,8 @@
 import pytest
 
 from flagmega.compiler.targets import AmdGfx1100Target, AmdGfx1201Target, NvidiaSm89Target, NvidiaSm120Target
-from flagmega.compiler.codegen.triton.families.selection.loader import portable_triton_implementation_model
-from flagmega.compiler.targets.core.topology import bound_transfer_pipeline_to_shared_memory
+from flagmega.compiler.core.codegen.triton.families.selection.loader import portable_triton_implementation_model
+from flagmega.compiler.core.targets.topology import bound_transfer_pipeline_to_shared_memory
 
 
 @pytest.mark.parametrize("target_type", [NvidiaSm89Target, NvidiaSm120Target, AmdGfx1100Target, AmdGfx1201Target])
@@ -34,7 +34,7 @@ def test_non_shrinkable_transfer_ring_is_infeasible(target_type):
     from types import SimpleNamespace
 
     from flagmega import ir
-    from flagmega.compiler.codegen.triton.cost_model import CostContext, score_implementation, shared_memory_legal_candidates
+    from flagmega.compiler.core.codegen.triton.cost_model import CostContext, score_implementation, shared_memory_legal_candidates
 
     target = target_type()
     base = target.triton_implementation_model.implementation(

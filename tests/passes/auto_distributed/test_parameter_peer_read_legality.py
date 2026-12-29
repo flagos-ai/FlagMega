@@ -18,7 +18,7 @@ storage 'parameter'``.
 
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.passes.distributed import (
+from flagmega.compiler.core.passes.distributed import (
     DistributedReshardRealization,
     DistributedReshardRealizationContext,
     DistributedReshardSourceKind,

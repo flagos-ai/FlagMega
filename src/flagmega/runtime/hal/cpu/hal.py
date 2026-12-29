@@ -99,5 +99,22 @@ class CpuDeviceHal(BaseDeviceHal):
     def validate_execution_contract(self, codegen: Mapping[str, object]) -> None:
         validate_cpu_execution_contract(codegen)
 
+    def validate_worker_count(self, manifest: Mapping[str, object], *, device: object, worker_count: object) -> None:
+        from flagmega.errors import ArtifactError
+
+        codegen = manifest.get("codegen")
+        contract = codegen.get("cpu_execution") if isinstance(codegen, Mapping) else None
+        maximum = contract.get("worker_count") if isinstance(contract, Mapping) else None
+        if (
+            device is None
+            or not isinstance(contract, Mapping)
+            or contract.get("execution_policy") != "cpu-worker/v1"
+        ):
+            raise ArtifactError("Runtime worker_count requires a loaded cpu-worker/v1 Artifact.")
+        if type(worker_count) is not int or type(maximum) is not int or not 1 <= worker_count <= maximum:
+            raise ArtifactError(
+                f"Runtime worker_count must be between 1 and the Artifact maximum {maximum}."
+            )
+
     def minimum_workspace_bytes(self, codegen) -> int:
         return 0

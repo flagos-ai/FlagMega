@@ -666,3 +666,138 @@ def test_ascend_dispatch_uses_the_task_vendor(harness, monkeypatch):
     record = jobs.dispatch(h.work, {"kind": "command", "argv": ["true"], "gpu": "auto"})
     assert jobs.exec_job(h.work, record["id"])["status"] == "succeeded"
     assert calls == ["ascend", "ascend"]
+
+
+def test_custom_worker_driver_pluggable_in_cli_dispatch_and_spawned_worker(
+    tmp_path, harness, monkeypatch,
+) -> None:
+    import argparse
+    import subprocess
+    from flagmega.optimize.cli.arguments import add_parser
+    from flagmega.optimize.workers import drivers as driver_mod
+
+    plugin_dir = tmp_path / "driver_plugin"
+    plugin_dir.mkdir()
+    (plugin_dir / "demo_custom_driver.py").write_text(
+        "from flagmega.optimize.workers.drivers import CommandWorkerDriver, register_worker_driver\n"
+        "class DemoCustomDriver(CommandWorkerDriver):\n"
+        "    name = 'demo_custom'\n"
+        "    def on_complete_record(self, directory, done):\n"
+        "        done['custom_driver_ran'] = True\n"
+        "register_worker_driver(DemoCustomDriver())\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(plugin_dir))
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        f"{plugin_dir}{os.pathsep}{existing_pp}" if existing_pp else str(plugin_dir),
+    )
+    monkeypatch.setenv(driver_mod.DRIVER_MODULES_ENV, "demo_custom_driver")
+
+    h = harness()
+    try:
+        assert "demo_custom" in jobs.registered_worker_actions()
+        parser = argparse.ArgumentParser()
+        add_parser(parser)
+        parsed = parser.parse_args(
+            ["dispatch", "--work-dir", str(h.work), "--kind", "demo_custom", "--", "true"]
+        )
+        assert parsed.kind == "demo_custom"
+
+        monkeypatch.setattr(jobs, "launch", lambda *args: 1)
+        record = jobs.dispatch(
+            h.work,
+            {"kind": "demo_custom", "argv": [sys.executable, "-c", "print('ok')"]},
+        )
+        # Execute the persisted job in a fresh worker subprocess to prove provider bootstrap works.
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "flagmega.optimize.workers",
+                "exec-job",
+                "--work-dir",
+                str(h.work),
+                "--job-id",
+                record["id"],
+            ],
+            env=jobs.worker_environment(),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"worker failed:\n{proc.stdout}\n{proc.stderr}"
+        done = jobs.read_done(h.work, record["id"])
+        assert done is not None and done["status"] == "succeeded", done
+        assert done.get("custom_driver_ran") is True
+    finally:
+        driver_mod._DRIVERS.pop("demo_custom", None)
+        driver_mod._LOADED_DRIVER_SPECS.discard("demo_custom_driver")
+        sys.modules.pop("demo_custom_driver", None)
+
+
+def test_worker_driver_entry_points_factory_spec_prompt_forwarding_and_safe_cli(
+    tmp_path, harness, monkeypatch,
+) -> None:
+    from importlib import metadata
+    from flagmega.hosting.commands.parser import _parser
+    from flagmega.optimize.cli.workers import _cmd_dispatch
+    from flagmega.optimize.workers import drivers as driver_mod
+
+    # 1. Broken env plugin must NOT break top-level CLI parser construction (`--help`, `compile`, etc.).
+    monkeypatch.setenv(driver_mod.DRIVER_MODULES_ENV, "nonexistent_broken_worker_driver_mod")
+    cli_parser = _parser()
+    assert cli_parser.parse_args(["opt", "dispatch", "--kind", "codex"]).kind == "codex"
+
+    # 2. `module:factory` spec (containing `:`) works on Linux without splitting on `:`.
+    plugin_dir = tmp_path / "factory_plugin"
+    plugin_dir.mkdir()
+    (plugin_dir / "factory_driver_mod.py").write_text(
+        "from flagmega.optimize.workers.drivers import CodexWorkerDriver, CommandWorkerDriver\n"
+        "class FactoryPromptDriver(CodexWorkerDriver):\n"
+        "    name = 'factory_prompt'\n"
+        "def make_driver():\n"
+        "    return FactoryPromptDriver()\n"
+        "class EntryPointCmdDriver(CommandWorkerDriver):\n"
+        "    name = 'ep_cmd'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(plugin_dir))
+    monkeypatch.setenv(driver_mod.DRIVER_MODULES_ENV, "factory_driver_mod:make_driver")
+
+    # 3. Entry-point provider returning a valid WorkerDriver subclass registers without TypeError.
+    class _FakeEP:
+        name = "ep_cmd"
+
+        def load(self):
+            import factory_driver_mod
+            return factory_driver_mod.EntryPointCmdDriver
+
+    monkeypatch.setattr(driver_mod, "_ENTRYPOINTS_LOADED", False)
+    monkeypatch.setattr(metadata, "entry_points", lambda *, group=None: [_FakeEP()] if group == driver_mod.DRIVER_ENTRYPOINT_GROUP else [])
+
+    h = harness()
+    try:
+        assert "factory_prompt" in jobs.registered_worker_actions()
+        assert "ep_cmd" in jobs.registered_worker_actions()
+
+        # 4. CLI dispatch forwards `--prompt` for custom drivers with `uses_stdin_prompt=True`.
+        captured: dict[str, object] = {}
+
+        def fake_dispatch(work_dir, spec):
+            captured.update(spec)
+            return {"id": "job-1", "action": spec["kind"], "pid": 123, "log": str(h.work / "log.txt")}
+
+        monkeypatch.setattr(jobs, "dispatch", fake_dispatch)
+        args = cli_parser.parse_args(
+            ["opt", "dispatch", "--work-dir", str(h.work), "--kind", "factory_prompt", "--prompt", "hello driver"]
+        )
+        _cmd_dispatch(args)
+        assert captured.get("kind") == "factory_prompt"
+        assert captured.get("prompt") == "hello driver"
+    finally:
+        driver_mod._DRIVERS.pop("factory_prompt", None)
+        driver_mod._DRIVERS.pop("ep_cmd", None)
+        driver_mod._LOADED_DRIVER_SPECS.discard("factory_driver_mod:make_driver")
+        sys.modules.pop("factory_driver_mod", None)

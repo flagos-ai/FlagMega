@@ -5,7 +5,7 @@
 from types import SimpleNamespace
 
 from flagmega.abi.memory.function_pool_abi import CALL_RECORD, OFFSET_TABLE
-from flagmega.compiler.codegen.triton.programs.function_programs import _actual_bindings
+from flagmega.compiler.core.codegen.triton.programs.function_programs import _actual_bindings
 
 
 def test_projected_function_program_binds_a_scalar_record_displacement():

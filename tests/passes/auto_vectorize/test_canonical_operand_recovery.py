@@ -4,7 +4,7 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.passes.distributed.policy import _peel_vector_operand
+from flagmega.compiler.core.passes.distributed.policy import _peel_vector_operand
 
 
 def boundary(dtype):

@@ -12,7 +12,7 @@ def test_k3_fp16_attention_weights_and_key_packing(tmp_path, monkeypatch, k3_nat
     import shutil
     import subprocess
 
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
     flags, libraries = k3_native_flags
     compiler = shutil.which("c++")
@@ -114,7 +114,7 @@ def test_k3_dense_matmul_transposed_f32_decode_matches_reference(tmp_path):
     import shutil
     import subprocess
 
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
     compiler = shutil.which("clang++") or shutil.which("c++")
     if compiler is None:

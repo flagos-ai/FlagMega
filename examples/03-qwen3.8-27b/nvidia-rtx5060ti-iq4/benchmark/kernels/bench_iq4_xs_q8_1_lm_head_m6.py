@@ -26,7 +26,7 @@ from bench_iq4_xs_q8_1_lm_head import (
 from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1 import lm_head as kernels
 from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.glu_wpr import q8_prepare_w8
 from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.common import dp4a_single_row, q8_prepare
-from flagmega.compiler.codegen.triton.renderers.quantized.iq4_xs_q8_1.lm_head import MULTIROW_CONFIG, MultirowConfig
+from flagmega.compiler.core.codegen.triton.renderers.quantized.iq4_xs_q8_1.lm_head import MULTIROW_CONFIG, MultirowConfig
 
 BOUNDARY = (
     "multi-row T=6 vocab LM-head IQ4_XS projection GPU kernel time per verify step "

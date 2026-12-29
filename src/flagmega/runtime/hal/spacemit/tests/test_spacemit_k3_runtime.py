@@ -13,15 +13,15 @@ from flagmega import ir
 from flagmega.artifacts import write_artifact
 from flagmega.artifacts.serve.backends.cpp import verify as serve_pack
 from flagmega.cli import main as cli_main
-from flagmega.compiler.codegen.cpp import backend as cpp_backend
-from flagmega.compiler.codegen.cpp.platforms.spacemit.k3 import build as k3_build
+from flagmega.compiler.core.codegen.cpp import backend as cpp_backend
+from flagmega.compiler.core.codegen.cpp.platforms.spacemit.k3 import build as k3_build
 from flagmega.compiler import Compiler
 from flagmega.errors import RuntimeContractError
 from flagmega.hosting.runtime_host import RuntimeHost, default_runtime_host
 from flagmega.ir.formats.quantized import decode_native_rows
 from flagmega.ir.ops.core import construction_scope
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime import load as load_runtime
 from flagmega.runtime.backends.cpp.runtime import (
     CppCallGraphRuntime,

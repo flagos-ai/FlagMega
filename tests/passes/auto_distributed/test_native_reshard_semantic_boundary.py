@@ -5,8 +5,8 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.compiler.passes.distributed.policy import lower_vectorization_contracts
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.distributed.policy import lower_vectorization_contracts
 
 
 @pytest.mark.parametrize("adapter", ["distributed.boxing", "distributed.sharded_view"])

@@ -34,6 +34,7 @@ class DynamicConv(OpDefinition):
     ``[T, 2 * K * (H // group_size)]`` laid out as ``(side, tap, group)``;
     ``base_kernel`` has shape ``[2, K, H]``.
     """
+    distribution_strategy = "broadcast"
 
     standalone_task_domain = True
     value = input_parameter(is_tensor())

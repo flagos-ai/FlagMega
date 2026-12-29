@@ -4,14 +4,16 @@
 
 from dataclasses import replace
 
+from flagmega.compiler.core.targets.base import register_builtin_target
+from flagmega.compiler.core.targets.options import FttTargetOptions
+from flagmega.compiler.core.targets.plugin import ConfiguredTarget
+from flagmega.compiler.core.targets.topology import DeviceTopologyProfile, _reconfigure_topology_target
 from flagmega.compiler.targets.ascend import Ascend910Capability, Ascend910Machine
-from flagmega.compiler.targets.core.options import FttTargetOptions
-from flagmega.compiler.targets.core.plugin import ConfiguredTarget
-from flagmega.compiler.targets.core.topology import DeviceTopologyProfile, _reconfigure_topology_target
 from flagmega.ir import ExecutionMesh, Placement
 from flagmega.ir.schemas.execution_mesh import node_execution_mesh
 
 
+@register_builtin_target
 class Ascend910Target(ConfiguredTarget):
     name = "ascend-910"
     policy_version = "pyftt-ascend-910/v1"

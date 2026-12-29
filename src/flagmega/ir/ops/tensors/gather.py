@@ -29,6 +29,7 @@ class Gather(OpDefinition):
     broadcast operands, which is exactly that replicated-routing shape.
     A one-dimensional index along axis 0 selects whole rows from a higher-rank tensor.
     """
+    distribution_strategy = "type_inference"
 
     const_evaluable = True
     value = input_parameter(is_tensor())

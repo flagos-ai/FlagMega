@@ -39,16 +39,15 @@ class GeneratedTirCompositeModelModule(CompositeModelEntry, TritonCallGraphRunti
     pass
 
 
-_REGISTERED_TRITON_ADAPTERS: dict[type, type] = {}
-_DYNAMIC_TRITON_ADAPTERS: dict[type, type] = {}
-_BUILTIN_ADAPTER_NAMES: dict[type, str] = {
-    SingleTensorEntry: "GeneratedTirSingleTensorModule",
-    GatedDeltaNetEntry: "GeneratedTirGatedDeltaNetModule",
-    PagedAttentionLayerEntry: "GeneratedTirPagedAttentionLayerModule",
-    PagedAttentionModelEntry: "GeneratedTirPagedAttentionModelModule",
-    PagedAttentionPrefillEntry: "GeneratedTirPagedAttentionPrefillModule",
-    CompositeModelEntry: "GeneratedTirCompositeModelModule",
+_REGISTERED_TRITON_ADAPTERS: dict[type, object] = {
+    SingleTensorEntry: lambda: GeneratedTirSingleTensorModule,
+    GatedDeltaNetEntry: lambda: GeneratedTirGatedDeltaNetModule,
+    PagedAttentionLayerEntry: lambda: GeneratedTirPagedAttentionLayerModule,
+    PagedAttentionModelEntry: lambda: GeneratedTirPagedAttentionModelModule,
+    PagedAttentionPrefillEntry: lambda: GeneratedTirPagedAttentionPrefillModule,
+    CompositeModelEntry: lambda: GeneratedTirCompositeModelModule,
 }
+_DYNAMIC_TRITON_ADAPTERS: dict[type, type] = {}
 
 
 def register_triton_entry_adapter(entry_cls: type, adapter_cls: type) -> None:
@@ -59,12 +58,9 @@ def tir_runtime_type(ir_module):
     entry = entry_interface(ir_module)
     if entry is None:
         return TritonCallGraphRuntime
-    name = _BUILTIN_ADAPTER_NAMES.get(entry)
-    if name is not None:
-        return globals()[name]
     registered = _REGISTERED_TRITON_ADAPTERS.get(entry)
     if registered is not None:
-        return registered
+        return registered if isinstance(registered, type) else registered()
     cached = _DYNAMIC_TRITON_ADAPTERS.get(entry)
     if cached is None:
         adapter_name = entry.__name__.removesuffix("Entry")

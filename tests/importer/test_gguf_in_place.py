@@ -10,9 +10,9 @@ import pytest
 from flagmega.artifacts import pack_rdata
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, ImporterError
-from flagmega.compiler.importer import InPlaceGGUFCheckpoint
-from flagmega.compiler.importer.models.qwen3_5.common import Qwen35Layer0Importer
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.importer import InPlaceGGUFCheckpoint
+from flagmega.compiler.models.qwen3_5.common import Qwen35Layer0Importer
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.compiler.targets import Sm120Capability
 
 gguf = pytest.importorskip("gguf")

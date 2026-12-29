@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir
-from flagmega.compiler.passes.core.target_independent import decompose_complex_ops
-from flagmega.compiler.passes.graph.tensor.fuse_regions import fuse_regions
+from flagmega.compiler.core.passes.core.target_independent import decompose_complex_ops
+from flagmega.compiler.ops.fused.fuse_regions import fuse_regions
 
 
 class Activation(ir.Module):

@@ -10,7 +10,7 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator, PagedAttentionStateConfig, create_paged_attention_state
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator, PagedAttentionStateConfig, create_paged_attention_state
 from flagmega.ir.ops.nn.attention.rotary_embedding import RotaryEmbedding
 from tests.ir.ops.primitive_helpers import primitive_module
 

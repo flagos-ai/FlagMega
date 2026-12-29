@@ -7,9 +7,9 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.compiler.passes import DataflowPass
-from flagmega.compiler.rules import RewriteRedirect, RewriteResult, RewriteRule
-from flagmega.compiler.rules import DataflowRewriter
+from flagmega.compiler.core.passes import DataflowPass
+from flagmega.compiler.core.rewrite import RewriteRedirect, RewriteResult, RewriteRule
+from flagmega.compiler.core.rewrite import DataflowRewriter
 
 
 def _module():

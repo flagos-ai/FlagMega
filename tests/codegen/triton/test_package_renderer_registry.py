@@ -4,7 +4,7 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.codegen.triton import PackageRendererRegistry, PackageRendererSpec
+from flagmega.compiler.core.codegen.triton import PackageRendererRegistry, PackageRendererSpec
 from flagmega.errors import CodegenError
 
 

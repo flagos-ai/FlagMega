@@ -11,10 +11,10 @@ import sys
 
 import pytest
 
-from flagmega.compiler.passes.distributed.pass_driver import AutoDistributedPass
+from flagmega.compiler.core.passes.distributed.pass_driver import AutoDistributedPass
 from flagmega.contracts.target import ModuleProfile
-from flagmega.compiler.codegen.triton.implementation import TritonImplementation
-from flagmega.compiler.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.implementation import TritonImplementation
+from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.errors import CodegenError
 from flagmega import ir
 from flagmega.ir import LaunchGeometry, tensor_type

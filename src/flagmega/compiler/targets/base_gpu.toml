@@ -42,23 +42,52 @@ rationale = "Portable paged attention uses tile_kv=32 when head_dim<=128"
 op_kind = "matmul"
 variant = "tiled_gemm"
 m_range = [1, 16]
+n_range = [1, 64]
+k_range = [256, 1048576]
+tile_m = 1
+tile_n = 2
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "Generic coalesced GEMV for narrow small-M dense projections (N<=64, K>=256, 2.8 us, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "tiled_gemm"
+m_range = [1, 16]
+n_range = [65, 1024]
+k_range = [256, 1048576]
+tile_m = 1
+tile_n = 4
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "Generic coalesced GEMV for medium-N small-M dense projections (65<=N<=1024, K>=256, 3.4-4.4 us, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "tiled_gemm"
+m_range = [1, 16]
+n_range = [1025, 1048576]
+k_range = [256, 1048576]
 tile_m = 16
-tile_n = 32
+tile_n = 64
 tile_k = 32
 num_warps = 4
 num_stages = 2
-rationale = "Generic multi-CTA tiled dense GEMM for small-M dynamic projections"
+rationale = "Generic batch-invariant tiled MMA for wide small-M dense projections (N>1024, K>=256, 16x64x32, 223 us@M=1 / 241 us@M=8, 0 spill)"
 
 [[schedule_rules]]
 op_kind = "matmul"
 variant = "tiled_gemm"
 m_range = [17, 1048576]
-tile_m = 32
+k_range = [256, 1048576]
+tile_m = 64
 tile_n = 64
 tile_k = 32
 num_warps = 4
 num_stages = 2
-rationale = "Generic multi-CTA tiled dense GEMM for prefill projections"
+rationale = "Generic multi-CTA tiled dense GEMM for prefill projections (K>=256, 64x64x32, 2 stages, 126 regs, 0 spill on FP32/BF16)"
 
 [[schedule_rules]]
 op_kind = "matmul"
@@ -66,23 +95,23 @@ variant = "q6_k_mma"
 weight_encoding = "q6_k"
 m_range = [1, 16]
 tile_m = 16
-tile_n = 64
+tile_n = 32
 tile_k = 256
 num_warps = 4
 num_stages = 1
-rationale = "Generic BF16 Tensor Core MMA for Q6_K small-M projections (256-element super-block)"
+rationale = "Generic batch-invariant BF16 Tensor Core MMA for Q6_K small-M projections (16x32x256, 370 GB/s, 69 regs, 0 spill)"
 
 [[schedule_rules]]
 op_kind = "matmul"
 variant = "q6_k_mma"
 weight_encoding = "q6_k"
 m_range = [17, 1048576]
-tile_m = 32
+tile_m = 64
 tile_n = 64
 tile_k = 256
 num_warps = 4
 num_stages = 1
-rationale = "Generic BF16 Tensor Core MMA for Q6_K prefill projections (256-element super-block)"
+rationale = "Generic BF16 Tensor Core MMA for Q6_K prefill projections (64x64x256, 134 regs, 0 spill)"
 
 [[schedule_rules]]
 op_kind = "recurrent"

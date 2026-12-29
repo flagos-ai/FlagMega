@@ -4,16 +4,18 @@
 
 from dataclasses import replace
 
-from flagmega.compiler.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
-from flagmega.compiler.passes.distributed.materialize.realization import SameChipParameterViewReshardRealizationPolicy
-from flagmega.compiler.targets.ascend.capability import Ascend910Capability
-from flagmega.compiler.targets.core.options import FttTargetOptions
-from flagmega.compiler.targets.core.selection import CapabilitySelectionPolicy
-from flagmega.compiler.targets.core.topology import (
+from flagmega.compiler.core.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.compiler.core.passes.distributed.materialize.realization import (
+    SameChipParameterViewReshardRealizationPolicy,
+)
+from flagmega.compiler.core.targets.options import FttTargetOptions
+from flagmega.compiler.core.targets.selection import CapabilitySelectionPolicy
+from flagmega.compiler.core.targets.topology import (
     ASCEND_910C_24AIC,
     cost_model_from_topology,
     resolve_device_topology,
 )
+from flagmega.compiler.targets.ascend.capability import Ascend910Capability
 from flagmega.compiler.targets.nvidia.memory import sm90_bufferization_options
 from flagmega.compiler.targets.nvidia.package import sm90_codegen_package_plan
 from flagmega.compiler.targets.nvidia.shared_layout import verify_shared_workspaces
@@ -77,7 +79,7 @@ def _ascend_f16_projection_parameters(value_type, result_type, cores):
 
 
 def ascend_triton_implementation_model(capability: Ascend910Capability):
-    from flagmega.compiler.targets.core.hardware_model import load_hardware_model
+    from flagmega.compiler.core.targets.hardware_model import load_hardware_model
 
     return default_tir_backend().load_catalog(load_hardware_model("ascend-910"), capability=capability)
 

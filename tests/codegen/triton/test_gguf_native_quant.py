@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from jinja2 import Environment, FileSystemLoader
 
-from flagmega.compiler.codegen import triton as triton_codegen
+from flagmega.compiler.core.codegen import triton as triton_codegen
 
 torch = pytest.importorskip("torch")
 pytestmark = [pytest.mark.gpu, pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")]

@@ -16,6 +16,8 @@ from flagmega.ir.types.type_pattern import is_tensor
 @op_definition("math.silu", namespace="math", functional_name="silu", display_name="Math.Silu")
 @pointwise_unary(flops=4)
 class Silu(SameTypePointwiseOp):
+    distribution_strategy = "type_inference"
+    vectorizable_semantic = True
     const_evaluable = True
     value = input_parameter(is_tensor())
     math_mode = attribute_parameter(default="fast")

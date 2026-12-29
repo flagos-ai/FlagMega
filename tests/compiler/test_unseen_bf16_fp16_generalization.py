@@ -7,9 +7,9 @@ from tests.compiler_host import compiler_for_target
 import pytest
 
 from flagmega import ir
-from flagmega.compiler.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
-from flagmega.compiler.importer.blocks.attention import apply_rotary
+from flagmega.compiler.core.importer.blocks.attention import apply_rotary
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 from flagmega.compiler.targets import NvidiaSm89Target, NvidiaSm90Target, NvidiaSm120Target
 
@@ -280,8 +280,8 @@ def test_sm90_float16_decode_replays_a_numerically_valid_graph(tmp_path):
     import torch
 
     from flagmega.artifacts import write_artifact
-    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
-    from flagmega.compiler.importer import MemoryCheckpoint
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.core.importer import MemoryCheckpoint
     from flagmega.runtime.states import create_paged_attention_state
     from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
     from flagmega.runtime import GeneratedTirCallGraphModule, load

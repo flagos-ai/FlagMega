@@ -26,7 +26,7 @@ Use it when the task is optimization; use the plain CLI when the task is
 | `assets/examples/plan.json` | A plan the state machine accepts. |
 
 The CLI half lives in the package (`src/flagmega/optimize/`), so it is tested
-with the rest of the compiler; `tests/optimize/test_skill.py` checks that every
+with the rest of the compiler; `src/flagmega/optimize/workflow/tests/test_skill.py` checks that every
 command the skill prints parses and that the example plan is accepted.
 
 ## Roles

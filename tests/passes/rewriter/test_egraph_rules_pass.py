@@ -7,8 +7,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.compiler.passes import EGraphRulesPass
-from flagmega.compiler.rules import RewriteResult, RewriteRule
+from flagmega.compiler.core.passes import EGraphRulesPass
+from flagmega.compiler.core.rewrite import RewriteResult, RewriteRule
 
 
 def _module():

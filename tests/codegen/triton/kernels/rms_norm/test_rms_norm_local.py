@@ -3,7 +3,7 @@
 
 from flagmega import ir as fm
 from flagmega.abi.package.call_abi import describe_local_buffer_abi
-from flagmega.compiler.codegen.triton.kernel_call_renderers import prepare_kernel_calls
+from flagmega.compiler.core.codegen.triton.kernel_call_renderers import prepare_kernel_calls
 
 
 def _descriptor(name, dtype, shape):

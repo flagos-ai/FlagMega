@@ -6,7 +6,7 @@ import ast
 
 import pytest
 
-from flagmega.compiler.codegen.triton.tir_package import describe_tir_package, render_tir_package
+from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package, render_tir_package
 
 from tests.codegen.triton.pipelines.conftest import _AUX_PIPELINE, _PIPELINE, _compile_pipeline_module
 

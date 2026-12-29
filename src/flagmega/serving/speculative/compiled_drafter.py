@@ -14,7 +14,7 @@ import torch
 
 from flagmega.artifacts.speculative import is_compiled_dflash2_artifact as is_compiled_dflash2_artifact
 from flagmega.errors import RuntimeContractError
-from flagmega.runtime.hal import device_hal_for_device
+from flagmega.runtime.hal import device_hal_for_device, device_namespace
 from flagmega.serving.speculative.vocab_map import VocabShortlist, candidate_selector_walk_torch
 
 
@@ -364,8 +364,14 @@ class CompiledDFlash2DrafterRuntime:
         """Wait for target taps event (via HAL stream if async) and commit into ring."""
         if event is not None and self._commit_stream is not None:
             self._commit_stream.wait_event(event)
+            ns = device_namespace(torch, self.device)
+            stream_ctx = ns.stream(self._commit_stream) if ns is not None and hasattr(ns, "stream") else None
             with self._hal.device_context(torch, self.device):
-                self.commit_taps(taps, position)
+                if stream_ctx is not None:
+                    with stream_ctx:
+                        self.commit_taps(taps, position)
+                else:
+                    self.commit_taps(taps, position)
             if self._done is not None:
                 self._done.record(self._commit_stream)
             return
@@ -396,15 +402,15 @@ class CompiledDFlash2DrafterRuntime:
         hidden: torch.Tensor,
         sel_hidden: torch.Tensor | None,
     ) -> tuple[list[int], list[float]]:
-        hidden_f = hidden.to(device=self.device, dtype=torch.float32)
+        hidden_bf16 = hidden.to(device=self.device, dtype=torch.bfloat16)
         if self._shortlist_head is not None and self._shortlist_ids is not None:
-            logits = torch.matmul(hidden_f, self._shortlist_head.float().t())
+            logits = torch.matmul(hidden_bf16, self._shortlist_head.t()).float()
             valid_cols = self._shortlist_ids >= 0
             logits = logits.masked_fill(~valid_cols.unsqueeze(0), float("-inf"))
             col_to_token = self._shortlist_ids
         else:
             assert self._head_dev is not None
-            logits = torch.matmul(hidden_f, self._head_dev.float().t())
+            logits = torch.matmul(hidden_bf16, self._head_dev.t()).float()
             col_to_token = None
 
         if sel_hidden is not None and self._selector_pred is not None and self._selector_succ is not None:

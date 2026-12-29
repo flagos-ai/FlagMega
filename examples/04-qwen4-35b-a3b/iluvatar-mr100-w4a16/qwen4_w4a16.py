@@ -5,11 +5,11 @@ from pathlib import Path
 
 import torch
 
-from flagmega.compiler.evaluator import TorchEvaluator, create_gdn_state, create_paged_attention_state
-from flagmega.compiler.importer.models.qwen4_moe.importer import Qwen4MoeImporter
-from flagmega.compiler.importer.models.qwen4_moe.ple_staging import PleHostTable
+from flagmega.compiler.core.evaluator import TorchEvaluator, create_gdn_state, create_paged_attention_state
+from flagmega.compiler.models.qwen4_moe.importer import Qwen4MoeImporter
+from flagmega.compiler.models.qwen4_moe.ple_staging import PleHostTable
 from flagmega.ir import verify_module
-from flagmega.compiler.passes.core.shape_bucket import refine_shape_bucket
+from flagmega.compiler.core.passes.core.shape_bucket import refine_shape_bucket
 
 
 class NativeWeights:

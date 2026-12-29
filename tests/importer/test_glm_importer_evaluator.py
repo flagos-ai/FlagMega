@@ -11,11 +11,11 @@ import torch
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.errors import ImporterError
-from flagmega.compiler.evaluator import CheckpointWeightResolver, TorchEvaluator
-from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
-from flagmega.compiler.importer import import_model
-from flagmega.compiler.importer.models.glm5_moe import Glm5MoeImporter, Glm5MoeModelImporter
-from flagmega.compiler.importer.models.glm5_moe.config import Glm5MoeConfig
+from flagmega.compiler.core.evaluator import CheckpointWeightResolver, TorchEvaluator
+from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.core.importer import import_model
+from flagmega.compiler.models.glm5_moe import Glm5MoeImporter, Glm5MoeModelImporter
+from flagmega.compiler.models.glm5_moe.config import Glm5MoeConfig
 from flagmega.ir import DType
 from flagmega.runtime.states import create_dsa_indexer_state
 from flagmega.runtime.states import create_paged_attention_state
@@ -97,7 +97,7 @@ def test_importer_imports_kda_layer_with_new_operators():
 
 
 def test_registry_resolves_glm_checkpoint():
-    from flagmega.compiler.importer import import_model_layer
+    from flagmega.compiler.core.importer import import_model_layer
 
     checkpoint = glm_helpers.checkpoint(REDUCED, with_values=False)
     module = import_model_layer(checkpoint, layer=glm_helpers.checkpoint_layer(REDUCED))

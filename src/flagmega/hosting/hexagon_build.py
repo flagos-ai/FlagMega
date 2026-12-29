@@ -161,7 +161,7 @@ class ModelSpec:
 
     name: str
     library: str
-    importer: str  # flagmega.compiler.importer module: ggml_decoder or qwen4_exp
+    importer: str  # flagmega.compiler.core.importer module: ggml_decoder or qwen4_exp
     layers: int
     parts: tuple[tuple[int, ...], ...]  # "first-last" in the file; together they cover every layer once, in order
     host_embedding: bool  # the token embedding stays on the CPU
@@ -169,7 +169,7 @@ class ModelSpec:
     cpu_tensors: tuple[str, ...]  # llama.cpp --override-tensor patterns (=CPU) that match the two fields above
     context: int  # KV cells; llama.cpp must run with the same -c
     prefill_sizes: tuple[int, ...]  # tokens per prefill call, largest first
-    numerics: dict[str, str]  # flagmega.compiler.importer.numerics.dense_decode profile per phase
+    numerics: dict[str, str]  # flagmega.compiler.core.importer.numerics.dense_decode profile per phase
     max_chunk_mib: int  # largest weight chunk; below 1024, so that a chunk needs 1 GiB of address alignment
 
     @classmethod
@@ -212,7 +212,8 @@ class ModelSpec:
 
 
 def import_part(spec: ModelSpec, checkpoint, index: int, *, phase: str, tokens: int, context: int):
-    from flagmega.compiler.importer import GgmlDecoderImporter, Qwen4ExpImporter
+    from flagmega.compiler.models.ggml_decoder import GgmlDecoderImporter
+    from flagmega.compiler.models.qwen4 import Qwen4ExpImporter
 
     importer = {"ggml_decoder": GgmlDecoderImporter, "qwen4_exp": Qwen4ExpImporter}[spec.importer]
     role = spec.role(index)
@@ -255,7 +256,7 @@ def render(spec: ModelSpec, checkpoint, out: Path, *, target: str, context: int,
            force: bool, parts: list[int] | None = None) -> None:
     from flagmega.artifacts import load_artifact, write_artifact
     from flagmega.compiler import Compiler
-    from flagmega.compiler.options import CompileOptions
+    from flagmega.compiler.core.options import CompileOptions
     from flagmega.hosting.compiler_host import default_compiler_host
 
     options = CompileOptions(target=target, bufferize_opt_level="optimized")
@@ -320,8 +321,8 @@ def load_program_ir_module(program_dir: Path):
 def split_weights(spec: ModelSpec, gguf, out: Path, prefill: list[int],
                   parts: list[int] | None = None) -> tuple[list[Path], list[Path]]:
     """``(chunked C++ sources in program order, chunk list of each part)``."""
-    from flagmega.compiler.codegen.cpp.platforms.hexagon.chunks import chunks_of
-    from flagmega.compiler.codegen.cpp.renderer import render_hexagon_chunked_source
+    from flagmega.compiler.core.codegen.cpp.platforms.hexagon.chunks import chunks_of
+    from flagmega.compiler.core.codegen.cpp.renderer import render_hexagon_chunked_source
     from flagmega.export.ggml_provider import coalesce_declared, declared_names, rdata_entries
 
     work = out / ".ggml"
@@ -348,8 +349,8 @@ def split_weights(spec: ModelSpec, gguf, out: Path, prefill: list[int],
 def build(spec: ModelSpec, gguf_path: Path, out: Path, *, target: str, context: int | None = None,
           force: bool = False, keep_weights: bool = False) -> Path:
     """Build ``out/<library>`` and the manifests beside it; returns the library."""
-    from flagmega.compiler.codegen.cpp.build import build_hexagon_program_library
-    from flagmega.compiler.importer import InPlaceGGUFCheckpoint
+    from flagmega.compiler.core.codegen.cpp.build import build_hexagon_program_library
+    from flagmega.compiler.core.importer import InPlaceGGUFCheckpoint
     from flagmega.export.ggml_provider import GgufFile, export_part, record_library
     from flagmega.hosting.compiler_host import default_compiler_host
 

@@ -42,7 +42,7 @@ def _declares_member(node: ast.stmt, name: str) -> bool:
 def _legacy_target_call(module: str, node: ast.Call) -> bool:
     if isinstance(node.func, ast.Attribute) and node.func.attr == "for_module":
         return True
-    return module in {"flagmega.compiler", "flagmega.compiler.driver"} and (
+    return module in {"flagmega.compiler", "flagmega.compiler.core.driver"} and (
         name_of(node.func) in {"copy", "deepcopy"}
         and any(
             name_of(value) == "get_target" or isinstance(value, ast.Call) and name_of(value.func) == "get_target"
@@ -53,22 +53,25 @@ def _legacy_target_call(module: str, node: ast.Call) -> bool:
 
 def check_plugins(sources: Mapping[str, PythonSource]) -> Iterator[Finding]:
     for source in sources.values():
-        parts = (
-            source.path.parts[1:]
-            if source.path.parts[:1] == ("compiler",) and len(source.path.parts) > 1
-            else source.path.parts
-        )
+        if source.path.parts[:2] == ("compiler", "core") and len(source.path.parts) > 2:
+            parts = source.path.parts[2:]
+        elif source.path.parts[:1] == ("compiler",) and len(source.path.parts) > 1:
+            parts = source.path.parts[1:]
+        else:
+            parts = source.path.parts
         root = parts[0]
         for edge in source.imports:
             target = edge.name
             forbidden = (
                 root == "codegen" and len(parts) > 1 and parts[1] not in {"triton", "cpp"}
                 and any(matches_module(target, prefix)
-                        for prefix in ("flagmega.compiler.codegen.triton", "flagmega.compiler.codegen.cpp"))
-                or root == "targets" and matches_module(target, "flagmega.compiler.codegen")
+                        for prefix in ("flagmega.compiler.core.codegen.triton", "flagmega.compiler.core.codegen.cpp"))
+                or root == "targets" and matches_module(target, "flagmega.compiler.core.codegen")
                 or root == "codegen" and matches_module(target, "flagmega.compiler.targets")
                 or root == "artifacts" and any(matches_module(target, prefix) for prefix in (
-                    "flagmega.compiler.codegen.triton", "flagmega.compiler.codegen.cpp", "flagmega.compiler.importer",
+                    "flagmega.compiler.core.codegen.triton",
+                    "flagmega.compiler.core.codegen.cpp",
+                    "flagmega.compiler.core.importer",
                 ))
             )
             if forbidden:

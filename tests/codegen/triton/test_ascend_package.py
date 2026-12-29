@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from flagmega import CompileOptions, Compiler
-from flagmega.compiler.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from tests.codegen.triton.test_generic_elementwise_package import _module
 
 _FORBIDDEN = ("libdevice", "tle.gpu", "inline_asm_elementwise", "tl.div_rn",
@@ -46,7 +46,7 @@ def without_cann(name, *args, **kwargs):
     return original_import(name, *args, **kwargs)
 
 builtins.__import__ = without_cann
-from flagmega.compiler.codegen.triton.kernels._shared.jit.ascend.c220 import (
+from flagmega.compiler.core.codegen.triton.kernels._shared.jit.ascend.c220 import (
     q4_0_routed,
     shared_expert_planar,
     small_block_proj,
@@ -134,7 +134,7 @@ def test_ascend_native_quantized_projection(tmp_path, encoding, precision):
 def test_ascend_native_q6_k_projection(tmp_path):
     import torch
 
-    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
     from tests.codegen.triton.kernels.block_fp8.test_q6_k_dp4a import _projection
 
     graph = _projection()
@@ -205,7 +205,7 @@ def test_ascend_dsa_attention_matches_reference(tmp_path, head_dim, width, round
     import torch
 
     from flagmega import ir
-    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator, create_paged_attention_state
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator, create_paged_attention_state
     from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 
     query_dtype = "bfloat16" if rounding == "online_bf16" else "float32"
@@ -244,7 +244,7 @@ def test_ascend_qsa_ranking_matches_reference(tmp_path):
     import torch
 
     from flagmega import ir
-    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator, create_paged_attention_state
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator, create_paged_attention_state
     from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 
     config = PagedAttentionStateConfig(1, 1, 32, block_size=32, num_blocks=2, cache_dtype=ir.DType.BFLOAT16)

@@ -43,6 +43,7 @@ class RotaryEmbedding(OpDefinition):
     those general broadcasting primitives are present; RoPE itself remains a
     separate operation and the pair is editable in Python IR.
     """
+    distribution_strategy = "broadcast"
     @classmethod
     def normalize_pattern_attr(cls, name, value):
         return DType(value).value if name == "output_dtype" else value

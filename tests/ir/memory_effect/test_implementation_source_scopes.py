@@ -6,13 +6,13 @@ from dataclasses import replace
 
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.codegen.triton.families.microkernel import (
+from flagmega.compiler.core.codegen.triton.families.microkernel import (
     TritonMicroKernelSelectionPolicy,
     default_triton_microkernel_registry,
 )
 from flagmega.errors import IRVerificationError
 from flagmega.ir.core.memory_effect import implementation_memory_effect
-from flagmega.compiler.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
 
 from tests.codegen.triton.microkernels.helpers import StubTarget
 from tests.passes.tir.test_materialize_kernel_functions import _two_add_kernels

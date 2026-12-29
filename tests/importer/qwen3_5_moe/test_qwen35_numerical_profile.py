@@ -8,8 +8,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import ImporterError, StageError
-from flagmega.compiler.importer import apply_numerical_profile, import_model
-from flagmega.compiler.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3
+from flagmega.compiler.core.importer import apply_numerical_profile, import_model
+from flagmega.compiler.core.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3
 from flagmega.ir.ops.nn.recurrent.gated_delta_net import GatedDeltaNet
 from tests.importer.qwen3_5_moe.helpers import checkpoint, ragged_inputs
 
@@ -145,8 +145,8 @@ def test_profile_recognizes_gate_dependencies_in_older_anonymous_python_ir():
 
 def test_wide_residual_and_moe_additions_follow_independent_arithmetic():
     torch = pytest.importorskip("torch")
-    from flagmega.compiler.evaluator import CheckpointWeightResolver, TorchEvaluator
-    from flagmega.compiler.importer import Qwen35MoeImporter
+    from flagmega.compiler.core.evaluator import CheckpointWeightResolver, TorchEvaluator
+    from flagmega.compiler.models.qwen3_5 import Qwen35MoeImporter
     from flagmega.runtime.states import create_gdn_state
     from flagmega.runtime.states import create_paged_attention_state
     source = checkpoint(with_values=True)

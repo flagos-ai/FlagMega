@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -13,17 +12,14 @@ from flagmega.optimize import state as state_mod
 from flagmega.optimize.core import clock
 from flagmega.optimize.core import lease as resources
 from flagmega.optimize.core.errors import TaskError
+from flagmega.optimize.workers.drivers import worker_driver_for
 from flagmega.optimize.workers.records import (
     _JOB_ID,
-    ACTIONS,
     DEFAULT_EFFORT,
     DEFAULT_MODEL,
     DEFAULT_SANDBOX,
     JOB_SCHEMA,
-    _codex_argv,
-    _resume_codex,
     _write_json,
-    codex_binary,
     job_dir,
     new_job_id,
     valid_job_id,
@@ -52,10 +48,9 @@ def prepare(
 ) -> str:
     """Validate, create the job directory, record the job, and return its id."""
 
-    if action not in ACTIONS:
-        raise TaskError(f"unknown job action {action!r}; use one of {', '.join(ACTIONS)}")
+    driver = worker_driver_for(action)
     work = Path(work_dir).resolve()
-    thread, previous = _resume_codex(work, action, resume_job) if resume_job is not None else (None, {})
+    thread, previous = driver.resolve_resume(work, resume_job) if resume_job is not None else (None, {})
     worktree = worktree or previous.get("worktree")
     model = model or previous.get("model") or DEFAULT_MODEL
     effort = effort or previous.get("effort") or DEFAULT_EFFORT
@@ -76,10 +71,7 @@ def prepare(
         if not source.is_file():
             raise TaskError(f"prompt file {source} does not exist")
         text = source.read_text(encoding="utf-8")
-    if action == "codex" and not text.strip():
-        raise TaskError("a codex job needs a prompt (--prompt or --prompt-file)")
-    if action == "command" and not argv:
-        raise TaskError("a command job needs its argv after `--`")
+    driver.validate_inputs(prompt_text=text, argv=argv)
 
     # Reserve the job slot under the state lock before touching the disk, so a
     # refused job leaves nothing behind and concurrent dispatches cannot exceed
@@ -105,13 +97,17 @@ def prepare(
     text_path = directory / "prompt.md"
     text_path.write_text(text, encoding="utf-8")
 
-    if sandbox is None:
-        sandbox = DEFAULT_SANDBOX
-        if action == "codex":
-            sandbox = os.environ.get("FLAGMEGA_CODEX_SANDBOX") or sandbox
-    command: list[str] = [str(part) for part in argv]
-    if action == "codex":
-        command = _codex_argv(codex or codex_binary(), root, directory, model, effort, sandbox, thread)
+    resolved_sandbox = driver.resolve_sandbox(sandbox, DEFAULT_SANDBOX)
+    command = driver.build_argv(
+        binary_override=codex,
+        root=root,
+        directory=directory,
+        model=model,
+        effort=effort,
+        sandbox=resolved_sandbox,
+        thread=thread,
+        argv=argv,
+    )
 
     document = {
         "schema": JOB_SCHEMA,
@@ -123,7 +119,7 @@ def prepare(
         "worktree": str(root),
         "model": model,
         "effort": effort,
-        "sandbox": sandbox,
+        "sandbox": resolved_sandbox,
         "gpus": [resources.as_device(gpu) for gpu in gpus],
         "gpu_count": int(gpu_count),
         "gpu_model": gpu_model,

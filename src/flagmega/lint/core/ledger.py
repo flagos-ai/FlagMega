@@ -22,9 +22,9 @@ VENDOR_SIZE_LIMIT = 5000
 SURFACE_LIMITS = {
     "max_op_definitions": (85, SOURCE_DIRECTORY),
     "max_nn_op_definitions": (22, SOURCE_DIRECTORY),
-    "max_stages": (14, SOURCE_DIRECTORY / "compiler/stages.py"),
+    "max_stages": (14, SOURCE_DIRECTORY / "compiler/core/stages.py"),
     "max_target_methods": (10, SOURCE_DIRECTORY / "contracts/target.py"),
-    "max_jinja_templates": (110, SOURCE_DIRECTORY / "compiler/codegen"),
+    "max_jinja_templates": (110, SOURCE_DIRECTORY / "compiler/core/codegen"),
 }
 _GLOB_CHARS = frozenset("*?[")
 

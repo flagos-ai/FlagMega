@@ -30,6 +30,7 @@ from flagmega.ir.types.type_pattern import is_tensor
     display_name="NN.ScaledDotProductAttention",
 )
 class ScaledDotProductAttention(OpDefinition):
+    distribution_strategy = "broadcast"
     standalone_task_domain = True
     query = input_parameter(is_tensor())
     key = input_parameter(is_tensor())

@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.compiler.codegen.cpp import describe_cpp_package
-from flagmega.compiler.evaluator import (
+from flagmega.compiler.core.codegen.cpp import describe_cpp_package
+from flagmega.compiler.core.evaluator import (
     DictWeightResolver,
     PagedAttentionStateConfig,
     TorchEvaluator,
     create_paged_attention_state,
 )
-from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
 from flagmega.runtime import load
 from tests.codegen.cpp.test_cpu_artifact_runtime import torch as torch
 from tests.codegen.cpp.test_cpu_artifact_runtime import pytestmark as pytestmark

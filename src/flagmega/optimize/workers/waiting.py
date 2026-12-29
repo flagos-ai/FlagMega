@@ -18,6 +18,7 @@ from flagmega.optimize import state as state_mod
 from flagmega.optimize.core import clock
 from flagmega.optimize.core import workspace as hook
 from flagmega.optimize.core.errors import JobError, StateError
+from flagmega.optimize.workers.drivers import worker_driver_for
 from flagmega.optimize.workers.records import (
     _TERMINAL,
     DONE_SCHEMA,
@@ -25,7 +26,6 @@ from flagmega.optimize.workers.records import (
     UNLAUNCHED_GRACE_SECONDS,
     _file_lock,
     _kill_group,
-    _pin_codex_thread,
     _read_int,
     _write_json,
     alive,
@@ -99,7 +99,7 @@ def cancel(
                 "started_at": str(record.get("started_at") or clock.utcnow()),
                 "finished_at": clock.utcnow(),
             }
-            _pin_codex_thread(job_dir(work, job_id), done)
+            worker_driver_for(str(done.get("action") or "command")).on_complete_record(job_dir(work, job_id), done)
             _write_json(done_path(work, job_id), done)
 
     if worker_alive and worker_pid is not None:
@@ -178,7 +178,9 @@ def reconcile(work_dir: str | Path, ids: Sequence[str] | None = None) -> list[st
                         "error": reason,
                         "finished_at": clock.utcnow(),
                     }
-                    _pin_codex_thread(job_dir(work, job_id), done)
+                    worker_driver_for(str(done.get("action") or "command")).on_complete_record(
+                        job_dir(work, job_id), done,
+                    )
                     _write_json(done_path(work, job_id), done)
         if _ingest(work, job_id, done):
             ended.append(job_id)

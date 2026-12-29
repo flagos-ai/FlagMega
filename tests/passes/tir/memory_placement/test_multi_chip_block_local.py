@@ -9,9 +9,9 @@ from math import prod
 import pytest
 from flagmega import ir as fm
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
-from flagmega.compiler.passes.tir import MEMORY_SPACE_METADATA, materialize_kernel_definitions, specialize_prim_functions_for_buffer_layouts
-from flagmega.compiler.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
-from flagmega.compiler.passes.tir.lowering.plan_function_memory import plan_function_memory
+from flagmega.compiler.core.passes.tir import MEMORY_SPACE_METADATA, materialize_kernel_definitions, specialize_prim_functions_for_buffer_layouts
+from flagmega.compiler.core.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.compiler.core.passes.tir.lowering.plan_function_memory import plan_function_memory
 
 from tests.passes.tir.memory_placement.test_plan_function_memory import _kernel_attrs, _options
 
@@ -112,7 +112,7 @@ def test_block_pool_index_is_bounded_with_every_chip_coordinate(mesh):
 def private_view_stage(world, layout, full_replica):
     """A real private producer with a proper contained narrowing consumer."""
     from flagmega.compiler import Compiler
-    from flagmega.compiler.options import CompileOptions
+    from flagmega.compiler.core.options import CompileOptions
 
     mesh = (fm.Placement((world, 8, 16), "cyx", "cbb") if layout == "cbb" else fm.Placement(
         (8, world, 16), "ycx", "bcb"))

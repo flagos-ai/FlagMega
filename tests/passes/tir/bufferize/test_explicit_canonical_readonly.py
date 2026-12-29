@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 from flagmega import ir as fm
 from flagmega.abi.package.distributed_abi import distributed_buffer_abi
-from flagmega.compiler.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions
 
 
 @pytest.mark.parametrize("dtype", ["float8_e4m3fn", "bfloat16", "float32"])

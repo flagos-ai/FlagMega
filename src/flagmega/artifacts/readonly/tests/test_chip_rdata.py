@@ -12,10 +12,10 @@ from flagmega import ir as fm
 from flagmega.artifacts import pack_rdata, verify_rdata
 from flagmega.abi.package.call_abi import describe_local_buffer_abi
 from flagmega.abi.package.distributed_abi import distributed_buffer_abi
-from flagmega.compiler.codegen.triton.layout.physical_access import emit_owner_base
-from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
-from flagmega.compiler.passes.tir.bufferize.planner import BufferizationOptions
-from flagmega.compiler.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_owner_base
+from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.core.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 
 def test_chip_image_preserves_each_chip_and_block_partition(tmp_path):

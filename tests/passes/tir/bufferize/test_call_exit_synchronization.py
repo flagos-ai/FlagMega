@@ -5,7 +5,7 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.passes.tir.bufferize import plan_memory_synchronization
+from flagmega.compiler.core.passes.tir.bufferize import plan_memory_synchronization
 from .synchronization.test_axis_group_inference import _chip_workspace_options
 
 

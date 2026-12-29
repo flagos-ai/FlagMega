@@ -10,8 +10,8 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.bufferization.memory import (
     AllocationPolicy, AllocationStrategy, MemoryAllocationScope, MemorySharingScope, MemorySpace,
 )
-from flagmega.compiler.passes.tir import materialize_kernel_definitions
-from flagmega.compiler.passes.tir.bufferize import BufferizationOptions, BufferPlanner
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions, BufferPlanner
 
 
 def test_registered_auxiliary_workspace_is_planned():

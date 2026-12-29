@@ -5,12 +5,12 @@
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.compiler.codegen.triton.families.microkernel.materialization import materialize_shared_workspace_buffers
+from flagmega.compiler.core.codegen.triton.families.microkernel.materialization import materialize_shared_workspace_buffers
 from flagmega.ir.tir.kernels.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
-from flagmega.compiler.passes.tir import materialize_kernel_definitions
-from flagmega.compiler.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
-from flagmega.compiler.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
-from flagmega.compiler.passes.tir.bufferize import plan_memory_synchronization
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.compiler.core.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
+from flagmega.compiler.core.passes.tir.bufferize import plan_memory_synchronization
 from flagmega.compiler.targets.nvidia import NvidiaSm90Machine
 
 from tests.ir.ops.nn.recurrent_fixture import recurrent_case

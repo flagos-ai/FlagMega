@@ -3,9 +3,9 @@
 
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.passes.core.target_independent import decompose_complex_ops
-from flagmega.compiler.rules import DataflowRewriter
-from flagmega.compiler.rules.neutral.algebraic.fold_matmul_cast import fold_matmul_cast_rule
+from flagmega.compiler.core.passes.core.target_independent import decompose_complex_ops
+from flagmega.compiler.core.rewrite import DataflowRewriter
+from flagmega.compiler.core.rewrite.algebraic.fold_matmul_cast import fold_matmul_cast_rule
 
 
 def graph(shared=False, exported=False, dtype="bfloat16", output_dtype=None):
@@ -53,7 +53,7 @@ def test_other_consumers_keep_the_original_matmul_precision(shared, exported, dt
 @pytest.mark.parametrize('dtype', ['float16', 'bfloat16'])
 def test_explicit_projection_rounding_survives_private_widening(pipeline, dtype):
     import torch
-    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 
     source = graph(dtype=dtype, output_dtype=dtype)
     result = decompose_complex_ops(source) if pipeline else DataflowRewriter(

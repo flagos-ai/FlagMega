@@ -21,10 +21,10 @@ MAX_FLAT_FILES = "taxonomy/max-flat-files"
 FILE_EXTENSION_AND_PARTIALS = "taxonomy/file-extension-and-partials"
 
 _PLACEMENT_EXEMPTIONS = tuple(Path(path) for path in (
-    "optimize/assets", "compiler/codegen/cpp/ftt", "compiler/codegen/triton/kernels/matmul/sm90_pdl_gemv",
+    "optimize/assets", "compiler/core/codegen/cpp/ftt", "compiler/core/codegen/triton/kernels/matmul/sm90_pdl_gemv",
 ))
 _NATIVE_ROOTS = tuple(Path(path) for path in (
-    "compiler/codegen/triton/assets", "compiler/codegen/cpp/ftt", "optimize/assets",
+    "compiler/core/codegen/triton/assets", "compiler/core/codegen/cpp/ftt", "optimize/assets",
     "runtime/hal/hexagon/common", "runtime/native",
 ))
 _PRIVATE_MODULES = frozenset({"__init__.py", "__main__.py", "_version.py"})
@@ -72,7 +72,7 @@ def _check_extensions(paths: tuple[Path, ...]) -> Iterator[Finding]:
 
 
 def _source_template_root(path: Path) -> Path:
-    codegen = Path("compiler/codegen")
+    codegen = Path("compiler/core/codegen")
     return template_root(path, codegen) if path.is_relative_to(codegen) else Path()
 
 
@@ -110,12 +110,14 @@ def check_file_extension_and_partials(root: Path, paths: tuple[Path, ...]) -> It
     referenced = _referenced_templates(root, templates)
     variants = set(templates)
     for path in templates:
-        if path.parts[:4] == ("compiler", "codegen", "triton", "kernels") and path.name == "local.py.jinja":
+        if path.parts[:5] == ("compiler", "core", "codegen", "triton", "kernels") and path.name == "local.py.jinja":
             yield _path_finding(
                 FILE_EXTENSION_AND_PARTIALS, path,
                 "Use portable.py.jinja instead of local.py.jinja for portable Triton kernels",
             )
-        if path.parts[:5] == ("compiler", "codegen", "cpp", "templates", "kernels") and path.name == "local.cpp.jinja":
+        if path.parts[:6] == (
+            "compiler", "core", "codegen", "cpp", "templates", "kernels",
+        ) and path.name == "local.cpp.jinja":
             yield _path_finding(
                 FILE_EXTENSION_AND_PARTIALS, path,
                 "Use portable.cpp.jinja instead of local.cpp.jinja for portable C++ kernels",

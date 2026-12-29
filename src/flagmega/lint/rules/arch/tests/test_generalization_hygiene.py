@@ -19,7 +19,7 @@ def test_hygiene_reports_new_source_even_in_legacy_mode(tmp_path, suffix):
     source = tmp_path / ("src/flagmega/compiler/targets/fresh" + suffix)
     source.parent.mkdir(parents=True)
     source.write_text('project_r047 = "qwen3 decode_linear_gguf_1"\nquotient = value // 36\n')
-    importer = tmp_path / "src/flagmega/compiler/importer/compat.py"
+    importer = tmp_path / "src/flagmega/compiler/models/compat.py"
     importer.parent.mkdir()
     importer.write_text(source.read_text())
 

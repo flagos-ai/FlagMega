@@ -35,8 +35,8 @@ LLM inference spans incompatible regimes: single-token decode (memory-bound, lau
 | Layer | Key Module & Symbols | Responsibility |
 | --- | --- | --- |
 | L1 Schema | `src/flagmega/ir/schemas/shape_bucket.py` (`ShapeBucketSpec`, `compute_segment_list`) | Validates `flagmega.shape-bucket/v1` uniform segments and `v2` explicit inclusive intervals (`ranges`, `fix_var_map`, `execution_mode`, `role`, `cost_point_policy` in `geomean`/`upper`/`midpoint`). |
-| L3 Pass | `src/flagmega/passes/core/shape_bucket.py` (`bind_shape_buckets`, `refine_shape_bucket`) | Narrows `DimVar` to `DimConst` or tighter `DimVar(low, high)`, folds tensor views, restores singleton expert stages at `tokens == 1`, and writes `shape_bucket_binding` (`flagmega.shape-bucket-refinement/v2`). |
-| L4 ABI | `src/flagmega/artifacts/multi_bucket.py` (`bucket_abi_facts`, `workspace_layout`) | Verifies `abi.multi-bucket-package/v1` (`abi.multi_bucket`), `external_shape_contract`, and `verify_shared_staging_requests`; places fixed pools before affine pools so pool base pointers stay invariant across token counts. |
+| L3 Pass | `src/flagmega/compiler/core/passes/core/shape_bucket.py` (`bind_shape_buckets`, `refine_shape_bucket`) | Narrows `DimVar` to `DimConst` or tighter `DimVar(low, high)`, folds tensor views, restores singleton expert stages at `tokens == 1`, and writes `shape_bucket_binding` (`flagmega.shape-bucket-refinement/v2`). |
+| L4 ABI | `src/flagmega/artifacts/package/multi_bucket.py` (`bucket_abi_facts`, `workspace_layout`) | Verifies `abi.multi-bucket-package/v1` (`abi.multi_bucket`), `external_shape_contract`, and `verify_shared_staging_requests`; places fixed pools before affine pools so pool base pointers stay invariant across token counts. |
 | L5 Runtime | `src/flagmega/runtime/programs/multi_bucket_runtime.py` (`MultiBucketCallGraphRuntime`) | Shares one `SharedReadonlyPool` (`rdata`) and aligned scratch arena across child runtimes; routes calls via `resolve_runtime_dims` and `select_bucket` / `bucket_index_for` under `RLock`, with optional prefill workspace borrowing from small-token tail pools. |
 
 ### Generalization & Limitations
@@ -56,9 +56,9 @@ Static-point buckets force callers either to pad ragged batches up to the next c
 | Stage | Key Module & Symbols | Mechanism |
 | --- | --- | --- |
 | Symbolic IR | `src/flagmega/ir/types/dim_expr.py` (`DimVar`, `DimConst`, `DimExpr`) | Represents bounded axes with cached SymPy-backed simplification (`dim_expr`, `evaluate_dim`, `substitute_dim`, `dim_variable_bounds`). |
-| Affine Allocation | `src/flagmega/passes/tir/bufferize/allocators/affine.py` (`allocate_affine_pool`) | Packs fixed and dynamic lifetimes under 2-component dominance `[o_i + k_i*T, (o_i+c_i) + (k_i+a_i)*T)`, proving non-overlap for every `T` in `[low, high]`. |
+| Affine Allocation | `src/flagmega/compiler/core/passes/tir/bufferize/allocators/affine.py` (`allocate_affine_pool`) | Packs fixed and dynamic lifetimes under 2-component dominance `[o_i + k_i*T, (o_i+c_i) + (k_i+a_i)*T)`, proving non-overlap for every `T` in `[low, high]`. |
 | Package ABI | `src/flagmega/abi/package/runtime_binding.py` (`describe_function_runtime_binding`) | Emits `runtime_dim_symbols`, `dim_bounds`, and `external_dim_bindings`, mapping each symbol to physical scalar parameter `dim_<symbol>`. |
-| Backend Launch | `src/flagmega/codegen/cpp/ftt/include/ftt/runtime.h`, `src/flagmega/codegen/cpp/renderer.py`, `src/flagmega/runtime/backends/cpp/library.py` | All C++ targets (GPU / CPU / Hexagon / K3 / MCU) and both static and dynamic shapes share one unified ABI v3 entry `flagmega_launch(void **arguments, const flagmega_dim_t *dims, uint32_t dim_count, const FlagmegaLaunchContext *ctx)` plus `flagmega_dim_count()`, binding 64-bit `ftt::dim_t` formals; Triton appends runtime dim scalars to dynamic launch descriptors. |
+| Backend Launch | `src/flagmega/compiler/core/codegen/cpp/ftt/include/ftt/runtime.h`, `src/flagmega/compiler/core/codegen/cpp/renderer.py`, `src/flagmega/runtime/backends/cpp/library.py` | All C++ targets (GPU / CPU / Hexagon / K3 / MCU) and both static and dynamic shapes share one unified ABI v3 entry `flagmega_launch(void **arguments, const flagmega_dim_t *dims, uint32_t dim_count, const FlagmegaLaunchContext *ctx)` plus `flagmega_dim_count()`, binding 64-bit `ftt::dim_t` formals; Triton appends runtime dim scalars to dynamic launch descriptors. |
 | Runtime Check | `src/flagmega/runtime/core/shape_unification.py` (`resolve_runtime_dims`) | Unifies direct `DimVar` axes across external tensors, enforces `dim_bounds` and `<= 2^31 - 1`, validates strides, and evaluates output shapes via `evaluate_external_shape`. |
 
 ### Generalization & Limitations
@@ -78,9 +78,9 @@ Static batching stalls fast sequences behind slow ones and wastes compute paddin
 | Component | Key Module & Symbols | Role in Step Data Flow |
 | --- | --- | --- |
 | Scheduler | `src/flagmega/serving/engine/scheduler.py` (`ContinuousBatchScheduler`, `BatchStepPlan`) | Decode-first scheduling with chunked prefill; independently enforces `max_batched_tokens`, `max_num_seqs`, `max_blocks_per_seq`, and `max_logits_rows`; reserves worst-case KV pages on `_admit` to prevent deadlock and packs flat metadata (`query_start_loc`, `seq_lens`, `slot_mapping`, `block_table`, `state_slots`). |
-| Executor | `src/flagmega/serving/ragged.py` (`RaggedExecutor`) | Validates ragged `RefType` entry contracts (`input_ids`, `positions`, `logits_indices`, states); pre-allocates fixed-address device buffers and CUDA pinned staging (`_staging` + `_staging_event`) for stable graph addresses; zeroes newly admitted recurrent slots and submits compact slices to `MultiBucketCallGraphRuntime` or a single ragged runtime. |
+| Executor | `src/flagmega/serving/engine/ragged.py` (`RaggedExecutor`) | Validates ragged `RefType` entry contracts (`input_ids`, `positions`, `logits_indices`, states); pre-allocates fixed-address device buffers and CUDA pinned staging (`_staging` + `_staging_event`) for stable graph addresses; zeroes newly admitted recurrent slots and submits compact slices to `MultiBucketCallGraphRuntime` or a single ragged runtime. |
 | Host Engine | `src/flagmega/serving/engine/continuous.py` (`ContinuousBatchEngine`) | Drives the synchronous host loop (`step`, `generate_batch`, `run_until_complete`), samples selected logit rows (greedy fast path or `sample_logits`), tracks TTFT/ITL/prefill metrics, and invokes token callbacks. |
-| Kernels | `src/flagmega/codegen/triton/renderers/attention/ragged.py` (`ragged_paged_attention_call`, `ragged_kv_update_call`) | Lowers ragged KV writes and paged attention over 1D token streams (supporting online softmax, `int8_g64` quantized KV, and sparse DSA indices); CPU C++ provides `cpu_native` ragged paged attention. |
+| Kernels | `src/flagmega/compiler/core/codegen/triton/families/bindings/attention/ragged.py` (`ragged_paged_attention_call`, `ragged_kv_update_call`) | Lowers ragged KV writes and paged attention over 1D token streams (supporting online softmax, `int8_g64` quantized KV, and sparse DSA indices); CPU C++ provides `cpu_native` ragged paged attention. |
 
 ### Generalization & Limitations
 
@@ -101,7 +101,7 @@ Contiguous per-request KV buffers fragment device memory and repeatedly recomput
   1. **Admission (`reuse_prefix`)**: Walks full prompt pages while keeping at least one trailing token uncached so prompt logits are still produced; removes hit pages from `_idle` and increments `_references`.
   2. **Allocation (`allocate_pages`)**: Consumes `_free` first and evicts the oldest `_idle` page only when `_free` is empty.
   3. **Publication (`cache_prefix`) & Release (`free_pages`)**: After forward completion finishes a full page, publishes it with a chained SHA-256 hash; on release, pages dropping to zero refs enter `_idle` (if cached) or return to `_free`.
-- **Physical State ABI (`src/flagmega/runtime/states/paged_attention.py`, `src/flagmega/abi/states/paged_attention.py`, `src/flagmega/ir/schemas/states/paged_attention.py`)**: `PagedAttentionState` and `PagedAttentionStateConfig` cover legacy single-sequence and ragged multi-sequence contracts over the packed physical KV pool (`bfloat16`, `float16`, or `uint8` with `kv_quant="int8_g64"`, plus optional `pooled_ratio`).
+- **Physical State ABI (`src/flagmega/abi/states/paged_attention.py`, `src/flagmega/ir/schemas/states/paged_attention.py`)**: `PagedAttentionState` and `PagedAttentionStateConfig` cover legacy single-sequence and ragged multi-sequence contracts over the packed physical KV pool (`bfloat16`, `float16`, or `uint8` with `kv_quant="int8_g64"`, plus optional `pooled_ratio`).
 
 ### Generalization & Limitations
 
@@ -119,9 +119,9 @@ Hybrid LLMs interleave paged attention with linear/recurrent layers (Gated Delta
 
 | State Object | Source Module | Physical Contract & Runtime Role |
 | --- | --- | --- |
-| `GatedDeltaNetState` | `src/flagmega/runtime/states/gdn.py` (ABI `abi/states/gdn.py`) | Packed `convolution` (`BF16`/`FP16`/`FP32`) and `recurrent` (`FP32`) pools with explicit vector lanes; pairs with `GatedDeltaNetUpdates` for transactional speculative verification commit/rollback. |
-| `KdaState` | `src/flagmega/runtime/states/kda.py` (ABI `abi/states/kda.py`) | Stacked `convolution` and `recurrent` pools keyed by non-contiguous `layer_ids` (interleaved KDA/MLA) with optional distributed `logical_types` and `chip_index`. |
-| `DsaIndexerState` | `src/flagmega/runtime/states/dsa_indexer.py` (ABI `abi/states/dsa_indexer.py`) | Packed `BF16` indexer cache (`2*index_head_dim+1`) supporting both legacy contiguous and paged (`indexer_cache_pool` + `block_table`/`slot_mapping`) layouts. |
+| `GatedDeltaNetState` | `src/flagmega/abi/states/gdn.py` (re-exported via `runtime/states/`) | Packed `convolution` (`BF16`/`FP16`/`FP32`) and `recurrent` (`FP32`) pools with explicit vector lanes; pairs with `GatedDeltaNetUpdates` for transactional speculative verification commit/rollback. |
+| `KdaState` | `src/flagmega/abi/states/kda.py` (re-exported via `runtime/states/`) | Stacked `convolution` and `recurrent` pools keyed by non-contiguous `layer_ids` (interleaved KDA/MLA) with optional distributed `logical_types` and `chip_index`. |
+| `DsaIndexerState` | `src/flagmega/abi/states/dsa_indexer.py` (re-exported via `runtime/states/`) | Packed `BF16` indexer cache (`2*index_head_dim+1`) supporting both legacy contiguous and paged (`indexer_cache_pool` + `block_table`/`slot_mapping`) layouts. |
 | `CompositeModelState` | `src/flagmega/runtime/states/composite.py` | Composes `kda`, `paged`, `next_kda`, and optional `dsa` into one persistent decode state container. |
 | `RecurrentStateSlotManager` | `src/flagmega/serving/engine/block_manager.py` | Allocates one exclusive slot in `[0, max_state_slots)` per active request; `RaggedExecutor` binds `state_slots` + `query_start_loc` and zeroes `convolution[:, slot]` / `recurrent[:, slot]` on first admission (`new_state_slots`). |
 

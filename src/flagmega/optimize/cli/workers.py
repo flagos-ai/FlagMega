@@ -55,12 +55,15 @@ def _cmd_dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         "effort": args.effort,
         "resume_job": args.resume_job,
     }
-    if args.kind == "codex":
+    driver = jobs.worker_driver_for(args.kind)
+    if driver.uses_stdin_prompt:
         if args.argv:
-            raise TaskError("a codex job takes --prompt or --prompt-file, not an argv after `--`")
+            raise TaskError(f"a {args.kind} job takes --prompt or --prompt-file, not an argv after `--`")
         spec["prompt"] = prompt
     else:
         spec["argv"] = list(args.argv or [])
+        if prompt is not None:
+            spec["prompt"] = prompt
 
     if hook.is_active(root, state_mod.load_state(root)):
         jobs.claim_leader(root, force=getattr(args, "takeover", False))

@@ -44,6 +44,7 @@ class VectorizedBinary(SameTypePointwiseOp):
     Optional result unpacking writes those arithmetic lanes to an explicit
     public representation; its shape can mask only the minimum lane tail.
     """
+    vectorizable_semantic = True
     const_evaluable = True
     lhs = input_parameter(is_tensor())
     rhs = input_parameter(is_tensor())

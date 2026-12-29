@@ -258,10 +258,59 @@ SUBSYSTEM_CONTRACTS: tuple[SubsystemBoundaryContract, ...] = (
             "artifacts/verify.py",
             "artifacts/readonly_layout/__init__.py",
             "artifacts/metadata/ggml_wire.py",
+            "artifacts/serve/ggml_wire.py",
             "artifacts/serving/ggml_manifest.py",
             "artifacts/sources/source_contract.py",
         ),
         colocated_tests=True,
+    ),
+    SubsystemBoundaryContract(
+        subsystem="compiler",
+        feature_slices=frozenset({"ops", "models", "targets"}),
+        forbidden_imports={
+            "core": frozenset({"ops", "models", "targets"}),
+            "ops": frozenset({"models", "targets"}),
+            "models": frozenset({"targets", "ops"}),
+        },
+        bootstrap_exemptions={
+            "compiler/core/evaluator/providers/__init__.py": frozenset({"ops"}),
+            "compiler/core/passes/distributed/policy.py": frozenset({"ops"}),
+            "compiler/core/passes/core/macro_lowering.py": frozenset({"ops"}),
+            "compiler/core/importer/core/model.py": frozenset({"models"}),
+            "compiler/core/targets/base.py": frozenset({"targets"}),
+            "compiler/core/targets/plugin.py": frozenset({"ops"}),
+            "compiler/core/targets/geometry.py": frozenset({"targets"}),
+        },
+        forbidden_tokens={
+            "compiler/core/passes/distributed/policy.py": (
+                "nn.rms_norm", "nn.paged_attention", "nn.gated_delta_net", "nn.moe_route",
+            ),
+            "compiler/core/codegen/triton/lowering.py": ("_VECTORIZABLE_SEMANTIC_OPS",),
+            "compiler/core/importer/core/model.py": (
+                "LlamaForCausalLM", "Qwen3ForCausalLM", "Qwen4MoeForCausalLM",
+                "Glm5NextForConditionalGeneration", "DFlash2DraftModel",
+            ),
+            "compiler/core/evaluator/providers/__init__.py": (
+                "moe_primitives", "attention_rotary", "gated_delta_core",
+            ),
+        },
+        retired_compat_barrels=(
+            "compiler/driver.py",
+            "compiler/options.py",
+            "compiler/stages.py",
+            "compiler/selection.py",
+            "compiler/rules/__init__.py",
+            "compiler/passes/__init__.py",
+            "compiler/evaluator/__init__.py",
+            "compiler/importer/__init__.py",
+            "compiler/codegen/__init__.py",
+            "compiler/pattern_match/__init__.py",
+            "compiler/egraph/__init__.py",
+            "compiler/diagnostics/__init__.py",
+            "compiler/fusion/__init__.py",
+            "compiler/targets/core/__init__.py",
+        ),
+        colocated_tests=False,
     ),
 )
 
@@ -337,10 +386,11 @@ def _check_tokens(
     source: PythonSource,
 ) -> Iterator[Finding]:
     rel_posix = source.path.as_posix()
-    if rel_posix in contract.bootstrap_exemptions:
-        return
+    is_bootstrap = rel_posix in contract.bootstrap_exemptions
     tokens: list[str] = []
     for scope, scoped_tokens in contract.forbidden_tokens.items():
+        if is_bootstrap and not scope.endswith(".py"):
+            continue
         if _path_matches_scope(rel_posix, scope):
             tokens.extend(scoped_tokens)
     if not tokens:

@@ -8,8 +8,8 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from flagmega.compiler.targets.core.geometry import FttGeometryMachine
-from flagmega.compiler.targets.core.options import FttTargetOptions
+from flagmega.compiler.core.targets.geometry import FttGeometryMachine
+from flagmega.compiler.core.targets.options import FttTargetOptions
 from flagmega.compiler.targets.iluvatar.capability import IluvatarBiV150Capability
 from flagmega.ir import Placement
 
@@ -50,7 +50,7 @@ def bi_v150_cost_model():
     metadata by tests/passes/auto_distributed/test_pass_materialization.py, so
     the numbers and identity stay verbatim until a versioned migration.
     """
-    from flagmega.compiler.passes.distributed.cost.operation_cost import DistributedOperationCostModel
+    from flagmega.compiler.core.passes.distributed.cost.operation_cost import DistributedOperationCostModel
     return DistributedOperationCostModel(
         block_local_read_bytes_per_cycle=512,
         block_local_write_bytes_per_cycle=512,

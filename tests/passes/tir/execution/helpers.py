@@ -4,9 +4,9 @@
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.compiler.passes.tir import materialize_kernel_definitions
-from flagmega.compiler.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
-from flagmega.compiler.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.compiler.core.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
 
 
 def kernel_attrs(candidate: str):

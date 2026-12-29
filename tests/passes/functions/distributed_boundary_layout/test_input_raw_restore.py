@@ -4,9 +4,9 @@
 import torch
 
 from flagmega import ir as fm
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.compiler.passes.distributed import PyFttDistributedReshardRealizationPolicy
-from flagmega.compiler.passes.functions import (
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.distributed import PyFttDistributedReshardRealizationPolicy
+from flagmega.compiler.core.passes.functions import (
     propagate_post_auto_distributed_function_boundary_layouts, )
 
 

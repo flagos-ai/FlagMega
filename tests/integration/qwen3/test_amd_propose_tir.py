@@ -9,8 +9,8 @@ supported candidate -- the bf16 catalog has no gfx1100 coverage hole."""
 import pytest
 
 from flagmega.compiler import Compiler
-from flagmega.compiler.options import CompileOptions
-from flagmega.compiler.importer import import_qwen3_model
+from flagmega.compiler.core.options import CompileOptions
+from flagmega.compiler.models.qwen3 import import_qwen3_model
 
 from tests.integration.qwen3.helpers import full_checkpoint
 

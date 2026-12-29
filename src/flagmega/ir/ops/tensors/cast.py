@@ -25,6 +25,8 @@ from flagmega.ir.types.type_pattern import is_tensor
 
 @op_definition("tensors.cast", namespace="tensors", functional_name="cast", display_name="Tensors.Cast")
 class Cast(OpDefinition):
+    distribution_strategy = "type_inference"
+    vectorizable_semantic = True
     @classmethod
     def normalize_pattern_attr(cls, name, value):
         if name == "dtype":

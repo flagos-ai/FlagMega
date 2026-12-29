@@ -6,8 +6,8 @@ from importlib import import_module
 
 from flagmega import ir as fm
 from flagmega.abi.package.call_abi import describe_function_call_abi
-from flagmega.compiler.passes.tir import materialize_kernel_definitions
-from flagmega.compiler.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
 
 
 def _kernel_attrs(candidate: str) -> dict[str, object]:

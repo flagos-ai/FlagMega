@@ -116,6 +116,9 @@ from flagmega.optimize.workers.lifecycle import (
     reconcile as reconcile,
 )
 from flagmega.optimize.workers.lifecycle import (
+    registered_worker_actions as registered_worker_actions,
+)
+from flagmega.optimize.workers.lifecycle import (
     session_pid as session_pid,
 )
 from flagmega.optimize.workers.lifecycle import (
@@ -135,6 +138,9 @@ from flagmega.optimize.workers.lifecycle import (
 )
 from flagmega.optimize.workers.lifecycle import (
     waiters_dir as waiters_dir,
+)
+from flagmega.optimize.workers.lifecycle import (
+    worker_driver_for as worker_driver_for,
 )
 from flagmega.optimize.workers.lifecycle import (
     worker_environment as worker_environment,

@@ -8,18 +8,12 @@ import pytest
 from flagmega.artifacts import pack_rdata
 from flagmega.compiler import Compiler
 from flagmega.errors import ImporterError
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator, create_paged_attention_state
-from flagmega.compiler.importer import (
-    GGUFCheckpoint,
-    MemoryCheckpoint,
-    Qwen3ModelImporter,
-    TensorInfo,
-    checkpoint_from_path,
-    import_qwen3_model,
-)
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator, create_paged_attention_state
+from flagmega.compiler.core.importer import GGUFCheckpoint, MemoryCheckpoint, TensorInfo, checkpoint_from_path
+from flagmega.compiler.models.qwen3 import Qwen3ModelImporter, import_qwen3_model
 from flagmega.ir import DType
 from flagmega.ir.formats.quantized import decode_native_rows
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 
 gguf = pytest.importorskip("gguf")
 torch = pytest.importorskip("torch")

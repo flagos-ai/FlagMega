@@ -27,8 +27,8 @@ from math import prod
 from pathlib import Path
 
 from jinja2 import ChoiceLoader, FileSystemLoader
-from flagmega.compiler.codegen.triton import tir_package
-from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton import tir_package
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 
 ROOT = Path(__file__).parent / 'templates'
 

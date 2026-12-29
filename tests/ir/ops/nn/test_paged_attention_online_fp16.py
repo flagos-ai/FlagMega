@@ -7,10 +7,10 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
-from flagmega.compiler.evaluator import (
+from flagmega.compiler.core.evaluator import (
     DictWeightResolver, PagedAttentionStateConfig, TorchEvaluator, create_paged_attention_state,
 )
-from flagmega.compiler.importer.numerics.dense_decode import (
+from flagmega.compiler.core.importer.numerics.dense_decode import (
     HEXAGON_PREFILL, HEXAGON_PREFILL_FP16_SOFTMAX, DenseDecodeNumerics, dense_decode_numerics,
 )
 from flagmega.ir.ops.nn.attention.paged_attention import PagedAttention, normalize_paged_attention_attrs

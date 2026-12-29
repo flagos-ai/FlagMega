@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """ESP32-P4 baseline target and graph policy."""
 
-from flagmega.compiler.targets.core.plugin import ConfiguredTarget
+from flagmega.compiler.core.targets.base import register_builtin_target
+from flagmega.compiler.core.targets.plugin import ConfiguredTarget
 from flagmega.compiler.targets.espressif.esp32p4.machine import EspressifEsp32p4Machine
 from flagmega.errors import CodegenError
 
 
+@register_builtin_target
 class EspressifEsp32p4Target(ConfiguredTarget):
     name = "espressif-esp32p4"
     policy_version = "espressif-esp32p4-ftt/v1"

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from flagmega import ir
-from flagmega.compiler.codegen.triton.programs.kernel_programs import target_kernel_programs
+from flagmega.compiler.core.codegen.triton.programs.kernel_programs import target_kernel_programs
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.lint.rules.arch.generalization import scan_source_hygiene
 from flagmega.runtime.backends.triton.prepared import ResourceContract
@@ -63,7 +63,7 @@ def test_runtime_pdl_options(monkeypatch):
 
 @pytest.mark.parametrize("launch_pdl", (False, True))
 def test_program_0_embedding_store_policy(launch_pdl):
-    from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
+    from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 
     call = dict(family="embedding", variant="decode", symbol="flagmega_main_program_0",
                 signature="indices, weight, result", rows=1, row_active=True, indices="indices",
@@ -82,7 +82,7 @@ def test_program_0_embedding_store_policy(launch_pdl):
 
 @pytest.mark.parametrize("launch_pdl", (False, True))
 def test_program_0_rotary_embedding_inline_and_store_policy(launch_pdl):
-    from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
+    from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 
     call = dict(family="rotary_embedding", variant="decode", uses_decode_template=True, prefill_tile=False,
                 symbol="rotary", signature="position, table, cos, sin",

@@ -66,7 +66,7 @@ prefill 是编译期确定长度的因果扫描，而非 continuous batching。�
 
 ## 有 Python API 吗？
 
-有。CLI 本身是对 `flagmega.ir`、`flagmega.importer`、`flagmega.compiler`、
+有。CLI 本身是对 `flagmega.ir`、`flagmega.compiler.core.importer`、`flagmega.compiler`、
 `flagmega.artifacts` 和 `flagmega.runtime` 的一层薄封装。但在实验报告和 CI 中仍建议优先
 使用 CLI，因为它是可复现的标准接口。
 

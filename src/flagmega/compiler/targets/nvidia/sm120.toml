@@ -45,12 +45,18 @@ supports_async_dma = true
 launch_overhead_us = 1.1
 
 [fusion]
-enabled_patterns = ["matmul_epilogue", "conv_epilogue", "norm_quant", "norm_epilogue", "norm_rope", "elementwise_chain"]
+enabled_patterns = ["matmul_epilogue", "conv_epilogue", "norm_quant", "norm_epilogue", "norm_rope", "elementwise_chain", "routed_moe_mlp"]
 minimum_savings_bytes = 1
 minimum_benefit_us = 0.5
 max_region_ops = 6
 max_live_intermediates = 6
 max_sram_fraction = 0.75
+
+[[fusion_rules]]
+pattern = "routed_moe_mlp"
+action = "prefer"
+ops_range = [6, 6]
+rationale = "Fuse indirect-bank NVFP4 routed gate+up+SwiGLU+down+combine into SM120 W4A4 FP4 Tensor Core region"
 
 [[fusion_rules]]
 pattern = "residual_norm"
@@ -156,6 +162,28 @@ fusion_kinds = ["quantize_nvfp4"]
 kernel_scheme = "nvfp4_dynamic"
 
 [[implementations]]
+family = "routed_nvfp4_mlp"
+variant = "sm120_compact_m8"
+requires_feature = "fp4_mma"
+requires = ["ptx", "wmma"]
+standalone_tasks = true
+weight_encoding = "nvfp4"
+fusion_kinds = ["routed_nvfp4_mlp"]
+kernel_scheme = "nvfp4_moe_compact"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "routed_nvfp4_mlp"
+variant = "sm120_prefill_w4a4"
+requires_feature = "fp4_mma"
+requires = ["ptx", "wmma"]
+standalone_tasks = true
+weight_encoding = "nvfp4"
+fusion_kinds = ["routed_nvfp4_mlp"]
+kernel_scheme = "nvfp4_moe_prefill"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
 family = "quantized_matmul"
 variant = "sm120_nvfp4_gemv"
 requires_feature = "fp4_mma"
@@ -174,6 +202,38 @@ standalone_tasks = true
 weight_encoding = "q8_0"
 kernel_scheme = "q8_mma"
 contract = { k_alignment = 64, scale_block = [1, 32], allowed_dequant_dtypes = ["bfloat16"] }
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm120_q8_dp4a3_head"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "q8_0"
+kernel_scheme = "q8_dp4a3_head"
+contract = { k_alignment = 1024, scale_block = [1, 32], bit_planes = "dp4a_3_3_2" }
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm120_q6_k_dp4a"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "q6_k"
+kernel_scheme = "q6_k_dp4a_m8"
+contract = { k_alignment = 512, allowed_activation_modes = ["none", "ggml_q8_1", "q8_1_rne"] }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm120_q6_k_int8_mma"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+weight_encoding = "q6_k"
+kernel_scheme = "q6_k_int8_mma"
+contract = { k_alignment = 256, allowed_activation_modes = ["none", "ggml_q8_1", "q8_1_rne"] }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
 
 [[implementations]]
 family = "ragged_paged_attention"
@@ -412,6 +472,31 @@ rationale = "SM120 BF16 implicit-GEMM Conv2d ultra-wide schedule (N>=1024, 64x12
 
 [[schedule_rules]]
 op_kind = "matmul"
+variant = "sm120_q8_dp4a3_head"
+weight_encoding = "q8_0"
+tile_m = 1
+tile_n = 8
+tile_k = 1024
+num_warps = 8
+num_stages = 1
+rationale = "SM120 exact FP32 dot over dp4a_3_3_2 bit-plane LM head (8 rows/CTA, 8 warps, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q8_mma"
+weight_encoding = "q8_0"
+m_range = [1, 16]
+n_range = [1, 512]
+k_range = [1024, 1048576]
+tile_m = 1
+tile_n = 1
+tile_k = 1024
+num_warps = 4
+num_stages = 1
+rationale = "SM120 group-32 INT8 (q8_0) small-N long-K GEMV schedule (1x1x1024, 42 regs, 0 spill, 9.5 us on hc_down)"
+
+[[schedule_rules]]
+op_kind = "matmul"
 variant = "sm120_q8_mma"
 weight_encoding = "q8_0"
 m_range = [1, 16]
@@ -437,14 +522,14 @@ rationale = "SM120 group-32 INT8 (q8_0) BF16-MMA batched projection schedule (M>
 [[schedule_rules]]
 op_kind = "attention"
 variant = "sm120_flash"
-m_range = [2, 15]
+m_range = [8, 15]
 k_range = [1, 128]
 tile_m = 16
 tile_n = 64
 tile_k = 128
 num_warps = 4
 num_stages = 2
-rationale = "SM120 BF16 FlashAttention-2 16x64 small-block prefix-KV schedule (2<=M<=15, D<=128)"
+rationale = "SM120 BF16 FlashAttention-2 16x64 small-block prefix-KV schedule (8<=M<=15, D<=128, e.g. DFlash2 draft)"
 
 [[schedule_rules]]
 op_kind = "attention"
@@ -473,18 +558,6 @@ rationale = "SM120 BF16 FlashAttention-2 64x32 double-buffered TLE-pinned QxKV M
 [[schedule_rules]]
 op_kind = "attention"
 variant = "sm120_flash"
-m_range = [2, 15]
-k_range = [129, 256]
-tile_m = 16
-tile_n = 32
-tile_k = 256
-num_warps = 4
-num_stages = 1
-rationale = "SM120 BF16 FlashAttention-2 16x32 small-block schedule for wide head_dim=256 (0 spill, 24KB SMEM)"
-
-[[schedule_rules]]
-op_kind = "attention"
-variant = "sm120_flash"
 m_range = [16, 1048576]
 k_range = [129, 256]
 tile_m = 32
@@ -493,6 +566,47 @@ tile_k = 256
 num_warps = 8
 num_stages = 1
 rationale = "SM120 BF16 FlashAttention-2 32x32 schedule for wide head_dim=256 prefill (8 warps, 0 spill, 32KB SMEM)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_dp4a"
+weight_encoding = "q6_k"
+m_range = [1, 16]
+n_range = [1024, 1048576]
+k_range = [512, 1048576]
+tile_m = 8
+tile_n = 8
+tile_k = 512
+num_warps = 4
+num_stages = 1
+rationale = "SM120 batch-invariant Q6_K DP4A projection over 1..16 tokens (N>=1024, 8 rows/CTA, 54-66 us, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_dp4a"
+weight_encoding = "q6_k"
+m_range = [1, 16]
+n_range = [1, 1023]
+k_range = [512, 1048576]
+tile_m = 8
+tile_n = 4
+tile_k = 512
+num_warps = 4
+num_stages = 1
+rationale = "SM120 batch-invariant Q6_K DP4A projection over 1..16 tokens (N<1024, 4 rows/CTA, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_int8_mma"
+weight_encoding = "q6_k"
+m_range = [17, 1048576]
+k_range = [256, 1048576]
+tile_m = 64
+tile_n = 128
+tile_k = 256
+num_warps = 8
+num_stages = 1
+rationale = "SM120 Q6_K unpack + per-row INT8 Tensor Core GEMM for prefill (64x128x64, 8 warps, 3.3x faster, 0 spill)"
 
 [[schedule_rules]]
 op_kind = "matmul"
@@ -813,6 +927,45 @@ rationale = "SM120 L2-prefetched GDN convolution uses 128-channel tiles, 4 warps
 
 [[schedule_rules]]
 op_kind = "grouped_matmul"
+variant = "sm120_compact_m8"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [1, 16]
+tile_m = 16
+tile_n = 64
+tile_k = 256
+num_warps = 4
+num_stages = 2
+rationale = "SM120 compact batch-invariant W4A4 FP4 routed MoE MLP (M<=16, 16x64x256, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "sm120_prefill_w4a4"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [17, 1048576]
+tile_m = 64
+tile_n = 64
+tile_k = 256
+num_warps = 4
+num_stages = 2
+rationale = "SM120 counting-sort W4A4 FP4 routed MoE MLP for prefill (64x64x256, 9.3x faster, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "nvfp4_gemv"
+weight_encoding = "nvfp4"
+m_range = [1, 16]
+k_range = [512, 1048576]
+tile_m = 1
+tile_n = 8
+tile_k = 512
+num_warps = 4
+num_stages = 1
+rationale = "SM120 wide coalesced NVFP4 grouped GEMV (TILE_K=512, 1 scale load/16 elems, 1.55x faster, 40 regs, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
 variant = "nvfp4_gemv"
 weight_encoding = "nvfp4"
 m_range = [1, 16]
@@ -821,16 +974,32 @@ tile_n = 8
 tile_k = 256
 num_warps = 4
 num_stages = 1
-rationale = "SM120 wide coalesced NVFP4 grouped GEMV for small-M routed MoE (M<=16)"
+rationale = "SM120 wide coalesced NVFP4 grouped GEMV fallback for K<512 routed MoE (M<=16)"
 
 [[schedule_rules]]
 op_kind = "grouped_matmul"
 variant = "nvfp4_mma"
 weight_encoding = "nvfp4"
 m_range = [17, 1048576]
-tile_m = 64
+n_range = [1, 1024]
+tile_m = 32
 tile_n = 64
 tile_k = 64
 num_warps = 4
 num_stages = 2
-rationale = "SM120 expert-batched NVFP4 BF16-MMA for prefill routed MoE (M>=17, loads each active expert once)"
+extra_params = { n_tiles_per_cta = 1 }
+rationale = "SM120 expert-batched NVFP4 BF16-MMA for narrow-N prefill routed MoE (32x64x64, 1 N-tile/CTA eliminates hot-expert stragglers, 3.9x faster)"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "nvfp4_mma"
+weight_encoding = "nvfp4"
+m_range = [17, 1048576]
+n_range = [1025, 1048576]
+tile_m = 32
+tile_n = 64
+tile_k = 64
+num_warps = 4
+num_stages = 2
+extra_params = { n_tiles_per_cta = 2 }
+rationale = "SM120 expert-batched NVFP4 BF16-MMA for wide-N prefill routed MoE (32x64x64, 2 N-tiles/CTA, 1.54x faster on down)"

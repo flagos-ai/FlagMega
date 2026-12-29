@@ -6,9 +6,9 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime import load as load_runtime
 from flagmega.compiler.targets.enflame.capability import EnflameGcu400Capability
 from flagmega.compiler.targets.enflame.gcu400.target import EnflameGcu400Target

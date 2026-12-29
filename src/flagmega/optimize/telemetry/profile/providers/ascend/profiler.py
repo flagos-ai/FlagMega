@@ -82,6 +82,8 @@ class _NpuProfiler:
 class AscendProfilerProvider:
     """Ascend NPU profiler and CANN device-property extractor."""
 
+    extension_hint: str = "torch_npu"
+
     def build_profiler(self, torch: Any, device: Any, fallback: Callable[[], Any]) -> Any:
         del torch, device
         try:

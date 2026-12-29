@@ -4,7 +4,7 @@
 from copy import deepcopy
 from types import SimpleNamespace
 import pytest
-from flagmega.compiler.codegen.triton.programs.trace_config import TracePlan, validate_option
+from flagmega.compiler.core.codegen.triton.programs.trace_config import TracePlan, validate_option
 from flagmega.errors import CodegenError
 
 

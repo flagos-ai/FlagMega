@@ -6,8 +6,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.compiler.targets.core.options import FttTargetOptions
-from flagmega.compiler.targets.core.plugin import ConfiguredTarget
+from flagmega.compiler.core.targets.base import register_builtin_target
+from flagmega.compiler.core.targets.options import FttTargetOptions
+from flagmega.compiler.core.targets.plugin import ConfiguredTarget
 from flagmega.compiler.targets.iluvatar.capability import IluvatarBiV150Capability
 from flagmega.compiler.targets.iluvatar.machine import IluvatarBiV150Machine, IluvatarTargetConfig
 from flagmega.contracts.target import ModuleProfile
@@ -18,7 +19,7 @@ from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type, pag
 
 
 def iluvatar_triton_implementation_model(*, config: IluvatarTargetConfig | None = None):
-    from flagmega.compiler.targets.core.hardware_model import load_hardware_model
+    from flagmega.compiler.core.targets.hardware_model import load_hardware_model
 
     active = IluvatarTargetConfig.from_env_or_defaults() if config is None else config
     return default_tir_backend().load_catalog(
@@ -68,6 +69,7 @@ class _IluvatarTargetConfiguration:
         return self.with_config(config) if config != self.machine.config else self
 
 
+@register_builtin_target
 class IluvatarBiV150Target(_IluvatarTargetConfiguration, ConfiguredTarget):
     """FlagMega PyFTT target selecting COREX-compatible Triton kernels."""
 

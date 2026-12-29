@@ -24,6 +24,7 @@ quantized_tensor = is_type(lambda value: isinstance(value, QuantizedTensorType),
 
 @op_definition("tensors.quantize", namespace="tensors", functional_name="quantize")
 class Quantize(OpDefinition):
+    distribution_strategy = "broadcast"
     value = input_parameter(is_tensor())
     scales = variadic_input_parameter(dense_tensor)
     encoding = attribute_parameter()

@@ -18,7 +18,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 
 N, K = 256, 1024
 RESERVED = ("shard_x", "shard_y", "shard_index", "shard_coord0", "shard_coord1", "block_index", "tl", "tle",
@@ -128,7 +128,7 @@ def test_an_unreserved_name_keeps_its_spelling(tmp_path):
 def test_cpp_runtime_arguments_avoid_the_names_generated_code_binds(tmp_path, name):
     import re
 
-    from flagmega.compiler.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
 
     lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(_add(name)).module
     render_cpp_source_package(lowered, tmp_path)
@@ -153,7 +153,7 @@ def _sample(template_name):
 def test_every_prologue_local_is_reserved():
     from flagmega.abi.package.runtime_binding import _reserved_argument_name
 
-    codegen = Path(__file__).parents[3] / "src" / "flagmega" / "compiler" / "codegen"
+    codegen = Path(__file__).parents[3] / "src" / "flagmega" / "compiler" / "core" / "codegen"
     triton_prologue = _macro(codegen / "triton" / "entrypoints" / "_common.py.jinja", "mesh_coordinates")
     cpp_prologue = _macro(codegen / "cpp" / "templates" / "entrypoints" / "_common.cpp.jinja", "mesh_coordinates")
     names = {_sample(name) for name in re.findall(r"^\s+([A-Za-z_][\w{}\s]*?)\s*=[^=]", triton_prologue, re.M)}
@@ -168,7 +168,7 @@ def test_every_prologue_local_is_reserved():
 def test_every_imported_module_name_is_reserved():
     from flagmega.abi.package.runtime_binding import _reserved_argument_name
 
-    root = Path(__file__).parents[3] / "src" / "flagmega" / "compiler" / "codegen" / "triton"
+    root = Path(__file__).parents[3] / "src" / "flagmega" / "compiler" / "core" / "codegen" / "triton"
     names = set()
     for template in root.rglob("*.jinja"):
         source = re.sub(r"\{\{[^}]*\}\}", "_template_value", template.read_text())
@@ -218,7 +218,7 @@ def _executable_target(torch):
 @pytest.mark.parametrize("name", ["shard_x", "shard_index", "block_index", "tl"])
 def test_a_reserved_input_name_runs_and_matches_the_evaluator(tmp_path, name):
     torch = pytest.importorskip("torch")
-    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.runtime import load
     from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 
@@ -259,7 +259,7 @@ def _two_functions_with_colliding_renames():
 
 
 def test_cpp_argument_types_are_not_shared_by_a_renamed_and_a_real_name(tmp_path):
-    from flagmega.compiler.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
 
     lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(
         _two_functions_with_colliding_renames()).module
@@ -315,7 +315,7 @@ def _both_functions_suffix_to_the_same_name():
      _both_functions_suffix_to_the_same_name],
     ids=["rename", "suffix", "shared_suffix"])
 def test_cpp_argument_names_stay_distinct_across_functions_with_different_dtypes(tmp_path, build):
-    from flagmega.compiler.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
 
     lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(build()).module
     render_cpp_source_package(lowered, tmp_path)
@@ -347,7 +347,7 @@ def _pool_name_meets_an_external_name():
 
 
 def test_cpp_pool_names_stay_distinct_from_external_argument_names(tmp_path):
-    from flagmega.compiler.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
 
     lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(
         _pool_name_meets_an_external_name()).module
@@ -420,7 +420,7 @@ def _random_names_graph(seed):
 
 
 def _assert_one_type_per_cpp_name(tmp_path, module):
-    from flagmega.compiler.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
 
     lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(module).module
     render_cpp_source_package(lowered, tmp_path)
@@ -493,7 +493,7 @@ def _random_native_program_graph(seed):
 # 9003, 9004 and 9006 failed before the package-wide allocation; the rest are ordinary draws.
 @pytest.mark.parametrize("seed", [9003, 9004, 9006, 0, 1, 2])
 def test_cpp_native_program_argument_names_keep_one_type(tmp_path, seed, monkeypatch):
-    from flagmega.compiler.codegen.cpp import programs
+    from flagmega.compiler.core.codegen.cpp import programs
 
     native = []
     describe = programs.describe_cpp_programs
@@ -533,7 +533,7 @@ def test_pool_names_equal_storage_names_for_adversarial_names(seed):
 @pytest.mark.gpu
 def test_a_workspace_pool_beside_arguments_spelled_like_it_runs_and_matches_the_evaluator(tmp_path):
     torch = pytest.importorskip("torch")
-    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.runtime import load
     from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 
@@ -582,7 +582,7 @@ def test_generated_triton_follows_the_pool_name_runtime_binding_assigned(tmp_pat
 
 @pytest.mark.parametrize("target", ["nvidia-sm90", "nvidia-sm120"])
 def test_package_descriptor_names_each_pool_by_its_assigned_argument(target, renamed_pools):
-    from flagmega.compiler.codegen.triton.tir_package import describe_tir_package
+    from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package
 
     lowered = Compiler(CompileOptions(target=target)).compile(_pool_name_meets_an_external_name()).module
     descriptor = describe_tir_package(lowered)

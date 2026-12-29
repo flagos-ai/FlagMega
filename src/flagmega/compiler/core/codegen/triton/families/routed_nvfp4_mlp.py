@@ -1,0 +1,163 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Candidate provider and multi-phase encoder for fused routed NVFP4 MoE MLP regions."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from flagmega.compiler.core.codegen.triton.families.bindings.common import (
+    _pointer,
+    _static_shape,
+    _triton_dtype,
+    register_builtin_family_encoder,
+)
+from flagmega.compiler.core.codegen.triton.families.moe import _bank_component_offset
+from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
+    is_portable_variant,
+    select_scheduled_implementation,
+)
+from flagmega.compiler.core.codegen.triton.layout.operand_bindings import _buffer
+from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent
+from flagmega.contracts.schedule_solver import ScheduleProblem
+from flagmega.ir import DType, Node, logical_type
+
+
+def propose_routed_nvfp4_mlp(node: Node, context, hint: Mapping[str, object]):
+    """Select an SM120 compact or prefill W4A4 FP4 multi-phase MoE implementation."""
+    from flagmega.compiler.core.codegen.triton.families.selection.core import _proposal
+
+    hardware = getattr(context.target, "hardware", None)
+    if hardware is None or context.codegen_backend not in (None, "triton"):
+        return None
+    x_t = logical_type(context.module.node_map[node.inputs[0]].type)
+    tokens_dim = x_t.shape[0]
+    m_max = tokens_dim.fixed_value if tokens_dim.is_fixed else (tokens_dim.maximum or 1)
+    k = int(hint["hidden_size"])
+    inter = int(hint["intermediate_size"])
+    experts = int(hint["experts"])
+    top_k = int(hint["top_k"])
+    bank_id = str(hint["bank_id"])
+    gate_off, slot_bytes = _bank_component_offset(context.module, bank_id, 0)
+    up_off, _ = _bank_component_offset(context.module, bank_id, 1)
+    down_off, _ = _bank_component_offset(context.module, bank_id, 2)
+    if slot_bytes <= 0:
+        return None
+    candidates = context.implementations("routed_nvfp4_mlp", node=node)
+    if not candidates:
+        return None
+    problem = ScheduleProblem(
+        "grouped_matmul", m=m_max, n=inter, k=k, dtype=DType.BFLOAT16,
+        weight_encoding="nvfp4", activation_encoding="nvfp4",
+    )
+    impl, rule = select_scheduled_implementation(
+        hardware, candidates, problem,
+        predicate=lambda c: c.contract.get("weight_encoding") == "nvfp4",
+        allow_portable=False,
+    )
+    if impl is None or rule is None or is_portable_variant(impl.variant):
+        return None
+    params = {
+        "bank_id": bank_id,
+        "experts": experts,
+        "top_k": top_k,
+        "hidden_size": k,
+        "intermediate_size": inter,
+        "gate_offset": gate_off,
+        "up_offset": up_off,
+        "down_offset": down_off,
+        "slot_bytes": slot_bytes,
+        "tile_m": rule.candidate.tile_m,
+        "tile_n": rule.candidate.tile_n,
+        "tile_k": rule.candidate.tile_k,
+        "num_stages": rule.candidate.num_stages,
+        "compute_num_warps": rule.candidate.num_warps,
+        "kernel_scheme": impl.contract.get("kernel_scheme"),
+    }
+    return _proposal((context.configure_implementation(impl, semantic_parameters=params),))
+
+
+@register_builtin_family_encoder("routed_nvfp4_mlp")
+def routed_nvfp4_mlp_call(raw) -> dict[str, object]:
+    params = raw["parameters"]
+    x_buf = raw["inputs"][0]["buffers"][0]
+    ids_buf = raw["inputs"][1]["buffers"][0]
+    scores_buf = raw["inputs"][2]["buffers"][0]
+    stage_buf, slots_buf, resident_buf, cold_buf = raw["inputs"][3]["buffers"][:4]
+    out_buf = raw["outputs"][0]["buffers"][0]
+    m_cap = _static_shape(out_buf["abi"], "local_capacity_shape")[0]
+    tokens = emit_active_extent(out_buf["abi"], 0)
+    out_dtype = _triton_dtype(str(out_buf["abi"]["scalar_dtype"]))
+    experts = int(params["experts"])
+    top_k = int(params["top_k"])
+    k = int(params["hidden_size"])
+    inter = int(params["intermediate_size"])
+    warps = int(params.get("compute_num_warps", 4))
+    common = {
+        "x_ptr": _pointer(x_buf),
+        "x_stride": x_buf["abi"]["scalar_storage_strides"][0],
+        "ids_ptr": _pointer(ids_buf),
+        "scores_ptr": _pointer(scores_buf),
+        "stage_ptr": _pointer(stage_buf),
+        "slots_ptr": _pointer(slots_buf),
+        "resident_ptr": _pointer(resident_buf),
+        "cold_ptr": _pointer(cold_buf),
+        "out_ptr": _pointer(out_buf),
+        "out_stride": out_buf["abi"]["scalar_storage_strides"][0],
+        "tokens": tokens,
+        "out_dtype": out_dtype,
+        "experts": experts,
+        "top_k": top_k,
+        "k": k,
+        "inter": inter,
+        "gate_off": int(params["gate_offset"]),
+        "up_off": int(params["up_offset"]),
+        "down_off": int(params["down_offset"]),
+        "slot_bytes": int(params["slot_bytes"]),
+        "tile_m": int(params["tile_m"]),
+        "tile_n": int(params["tile_n"]),
+        "tile_k": int(params["tile_k"]),
+        "num_stages": int(params["num_stages"]),
+        "moe_offsets_ptr": _pointer(_buffer(raw, "workspaces", "moe_offsets")),
+        "moe_sorted_tok_ptr": _pointer(_buffer(raw, "workspaces", "moe_sorted_tok")),
+        "moe_sorted_route_ptr": _pointer(_buffer(raw, "workspaces", "moe_sorted_route")),
+        "moe_a_codes_ptr": _pointer(_buffer(raw, "workspaces", "moe_a_codes")),
+        "moe_a_scales_ptr": _pointer(_buffer(raw, "workspaces", "moe_a_scales")),
+        "moe_a_globals_ptr": _pointer(_buffer(raw, "workspaces", "moe_a_globals")),
+        "moe_act_bf16_ptr": _pointer(_buffer(raw, "workspaces", "moe_act_bf16")),
+        "moe_act_codes_ptr": _pointer(_buffer(raw, "workspaces", "moe_act_codes")),
+        "moe_act_scales_ptr": _pointer(_buffer(raw, "workspaces", "moe_act_scales")),
+        "moe_act_globals_ptr": _pointer(_buffer(raw, "workspaces", "moe_act_globals")),
+        "moe_parts_ptr": _pointer(_buffer(raw, "workspaces", "moe_parts")),
+    }
+    if params.get("kernel_scheme") == "nvfp4_moe_compact":
+        return {
+            **common,
+            "moe_expert_bases_ptr": _pointer(_buffer(raw, "workspaces", "moe_expert_bases")),
+            "moe_unique_count_ptr": _pointer(_buffer(raw, "workspaces", "moe_unique_count")),
+            "native_phases": (
+                ("plan", (1, 1, 1), 4, None),
+                ("quant_x", (4, 1, 1), 4, None),
+                ("gate_up", (144, 1, 1), warps, None),
+                ("quant_act", (32, 1, 1), 4, None),
+                ("down", (144, 1, 1), warps, None),
+                ("combine", (64, 1, 1), 4, None),
+            ),
+        }
+    max_blocks = max(1, -(-(m_cap * top_k) // 512))
+    return {
+        **common,
+        "max_blocks": max_blocks,
+        "moe_counts_ptr": _pointer(_buffer(raw, "workspaces", "moe_counts")),
+        "moe_block_offs_ptr": _pointer(_buffer(raw, "workspaces", "moe_block_offs")),
+        "native_phases": (
+            ("count", (36, 1, 1), 4, None),
+            ("prefix", (1, 1, 1), 4, None),
+            ("scatter", (36, 1, 1), 4, None),
+            ("quant_x", (144, 1, 1), 4, None),
+            ("gate_up", (216, 1, 1), warps, None),
+            ("quant_act", (144, 1, 1), 4, None),
+            ("down", (216, 1, 1), warps, None),
+            ("combine", (144, 1, 1), 4, None),
+        ),
+    }

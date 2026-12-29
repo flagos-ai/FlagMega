@@ -36,7 +36,7 @@ FlagMega 从设计之初就面向 coding agent 直接驱动：CLI 就是 API，P
    会直接从仓库加载项目 skill 与 hooks；使用 Codex 时请将其复制到 `$CODEX_HOME/skills`
    （通常为 `~/.codex/skills`）或直接指定 `SKILL.md`。
 3. **Python API** —— 运行在 Python 环境中的 agent 可直接调用 `flagmega.ir`、
-   `flagmega.importer`、`flagmega.compiler` 与 `flagmega.artifacts`，但在报告与 CI 中仍建议
+   `flagmega.compiler.core.importer`、`flagmega.compiler` 与 `flagmega.artifacts`，但在报告与 CI 中仍建议
    以 CLI 作为可复现接口。
 
 ## 如何向 Agent 派发任务

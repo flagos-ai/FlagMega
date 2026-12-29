@@ -9,9 +9,9 @@ from dataclasses import replace
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.compiler.passes.distributed import DistributedCandidateProviderRegistry, build_search_graph, solve_search_graph
-from flagmega.compiler.passes.distributed.materialize.materializer import distribution_selection_state
-from flagmega.compiler.selection import override_plan
+from flagmega.compiler.core.passes.distributed import DistributedCandidateProviderRegistry, build_search_graph, solve_search_graph
+from flagmega.compiler.core.passes.distributed.materialize.materializer import distribution_selection_state
+from flagmega.compiler.core.selection import override_plan
 
 
 def _packed_qkv_mma_pipeline_module(

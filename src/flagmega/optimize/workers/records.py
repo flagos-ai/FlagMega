@@ -17,7 +17,6 @@ from typing import Any
 
 from flagmega.optimize.core import clock
 from flagmega.optimize.core import workspace as hook
-from flagmega.optimize.core.errors import TaskError
 from flagmega.optimize.model import task as task_mod
 
 try:
@@ -59,9 +58,6 @@ UNLAUNCHED_GRACE_SECONDS = 60.0
 _JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
-_CODEX_THREAD_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
-
-
 _TERMINAL = ("succeeded", "failed", "cancelled")
 
 
@@ -95,10 +91,6 @@ def child_pid_path(work_dir: str | Path, job_id: str) -> Path:
 
 def new_job_id() -> str:
     return f"j{int(time.time())}-{secrets.token_hex(2)}"
-
-
-def codex_binary() -> str:
-    return os.environ.get("FLAGMEGA_CODEX_BIN") or "codex"
 
 
 def _write_json(path: Path, document: Mapping[str, Any]) -> None:
@@ -140,54 +132,6 @@ def log_records(path: Path) -> Iterator[tuple[str, dict[str, Any] | None]]:
                 except (ValueError, RecursionError):
                     value = None
                 yield line, value if isinstance(value, dict) else None
-
-
-def _thread_from_event(event: Mapping[str, Any]) -> str | None:
-    value = event.get("thread_id")
-    return value if (
-        event.get("type") == "thread.started" and isinstance(value, str) and _CODEX_THREAD_ID.fullmatch(value)
-    ) else None
-
-
-def codex_thread_id(directory: Path, done: Mapping[str, Any]) -> str | None:
-    value = done.get("codex_thread_id")
-    if isinstance(value, str) and _CODEX_THREAD_ID.fullmatch(value):
-        return value
-    return next((thread for _, event in log_records(directory / "log.txt")
-                 if event and (thread := _thread_from_event(event))), None)
-
-
-def _pin_codex_thread(directory: Path, done: dict[str, Any]) -> None:
-    if done.get("action") == "codex" and (thread := codex_thread_id(directory, done)):
-        done["codex_thread_id"] = thread
-
-
-def _resume_codex(work: Path, action: str, job_id: str) -> tuple[str, dict[str, Any]]:
-    if action != "codex":
-        raise TaskError("--resume-job requires a Codex job")
-    if not valid_job_id(job_id):
-        raise TaskError(f"invalid previous job id {job_id!r}")
-    directory = job_dir(work, job_id)
-    command = _read_json(directory / "command.json")
-    if not command or command.get("action") != "codex":
-        raise TaskError(f"previous job {job_id!r} is not a recorded Codex job")
-    thread = codex_thread_id(directory, _read_json(directory / "done.json") or {})
-    if not thread:
-        raise TaskError(f"previous Codex job {job_id!r} has no recorded thread_id")
-    return thread, command
-
-
-def _codex_argv(codex, root, directory, model, effort, sandbox, thread):
-    config = ["-m", model, "-c", f"model_reasoning_effort={effort}"]
-    output = ["--json", "-o", str(directory / "last.md")]
-    if thread:
-        # Resume reads the working directory from the worker, and takes sandbox
-        # settings as config overrides rather than exec's fresh-session flags.
-        config += ["-c", f"sandbox_mode={json.dumps(sandbox)}"]
-        if sandbox == "workspace-write":
-            config += ["-c", f"sandbox_workspace_write.writable_roots={json.dumps([str(directory)])}"]
-        return [codex, "exec", "resume", thread, *config, *output, "-"]
-    return [codex, "exec", "-C", str(root), *config, "-s", sandbox, "--add-dir", str(directory), *output]
 
 
 def _read_int(path: Path) -> int | None:

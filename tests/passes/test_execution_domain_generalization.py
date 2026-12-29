@@ -4,10 +4,10 @@
 import pytest
 
 from flagmega import ir
-from flagmega.compiler.importer.blocks.ffn import scaled_projection
+from flagmega.compiler.core.importer.blocks.ffn import scaled_projection
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, node_execution_mesh
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
-from flagmega.compiler.passes.core.macro_graph import prepare_distribution
+from flagmega.compiler.core.passes.core.macro_graph import prepare_distribution
 from flagmega.compiler.targets import H800_SXM_132SM, RTX_5060TI_36SM, RTX_5090_170SM, NvidiaSm90Target
 
 from tests.compiler_host import compiler_for_target

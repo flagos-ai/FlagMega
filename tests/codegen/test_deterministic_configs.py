@@ -7,20 +7,20 @@ import pytest
 
 from flagmega import ir
 from flagmega.contracts.target import ModuleProfile
-from flagmega.compiler.codegen.cpp import renderer
-from flagmega.compiler.codegen.cpp.package import cpp_runtime_metadata
+from flagmega.compiler.core.codegen.cpp import renderer
+from flagmega.compiler.core.codegen.cpp.package import cpp_runtime_metadata
 from flagmega.abi.native.program_abi import identity
-from flagmega.compiler.codegen.cpp.program_profile import MODE as CPP_PROGRAM_PROFILE
+from flagmega.compiler.core.codegen.cpp.program_profile import MODE as CPP_PROGRAM_PROFILE
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime.backends.cpp.cpp_programs import verified_cpp_programs
 from flagmega.compiler.targets.iluvatar.bi_v150.target import IluvatarBiV150Target
 from tests.compiler.test_structured_execution_programs import mixed_calls_module
 
 
 def test_cpp_config_and_package_read_environment_per_call(monkeypatch):
-    from flagmega.compiler.codegen.cpp import CppCodegenConfig
+    from flagmega.compiler.core.codegen.cpp import CppCodegenConfig
 
     knobs = {
         "BLOCK_THREADS": "128", "TILED_DEPTH": "4", "SME": "0", "SME_SLOTS": "6",

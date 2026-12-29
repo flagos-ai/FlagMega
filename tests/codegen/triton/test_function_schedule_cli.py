@@ -6,8 +6,8 @@ from dataclasses import replace
 
 from flagmega import ir as fm
 from flagmega.cli import main
-from flagmega.compiler.passes.tir import materialize_kernel_definitions
-from flagmega.compiler.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
 
 
 def _bufferized_schedule_module() -> fm.IRModule:

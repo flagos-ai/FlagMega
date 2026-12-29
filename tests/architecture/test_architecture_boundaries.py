@@ -68,12 +68,12 @@ def _imports(file, source=None):
     "flagmega.ir.ops.nn.softmax",
     "flagmega.ir.norm_q8_contract",
     "flagmega.abi.triton_kernels.dp4a",
-    "flagmega.compiler.codegen.triton.abi.call_abi",
+    "flagmega.compiler.core.codegen.triton.abi.call_abi",
     "flagmega.compiler.targets.portable_triton_implementations",
-    "flagmega.compiler.codegen.triton.families.selection.simple",
-    "flagmega.compiler.codegen.triton.iq4_streaming_renderer",
-    "flagmega.compiler.codegen.triton.families.bindings.sparse_experts",
-    "flagmega.compiler.passes.tir.materialize_execution_functions",
+    "flagmega.compiler.core.codegen.triton.families.selection.simple",
+    "flagmega.compiler.core.codegen.triton.iq4_streaming_renderer",
+    "flagmega.compiler.core.codegen.triton.families.bindings.sparse_experts",
+    "flagmega.compiler.core.passes.tir.materialize_execution_functions",
 ])
 def test_retired_module_paths_are_rejected(module_name):
     with pytest.raises(ModuleNotFoundError):
@@ -119,7 +119,7 @@ def test_numerical_contract_matches_head_and_verifies_materialized_artifact(
 ):
     from flagmega.artifacts import write_artifact
     from flagmega.artifacts.readonly import materialized_source
-    from flagmega.compiler.evaluator.core.materialization_contract import (
+    from flagmega.compiler.core.evaluator.core.materialization_contract import (
         MATERIALIZATION_CONTRACT_SCHEMA,
         current_materialization_contract,
     )
@@ -205,16 +205,16 @@ def test_verify_checkpoint_softmax_import(tmp_path, module, expected):
 
 
 @pytest.mark.parametrize(("paths", "forbidden"), [
-    (("compiler/targets",), "flagmega.compiler.importer"),
+    (("compiler/targets",), "flagmega.compiler.core.importer"),
     (("runtime",), "flagmega.optimize"),
-    (("compiler/passes/tir/bufferize",), "flagmega.ir.ops.nn"),
+    (("compiler/core/passes/tir/bufferize",), "flagmega.ir.ops.nn"),
     ((
-        "compiler/passes/core/g3_adapter_inventory.py",
-        "compiler/passes/core/macro_lowering.py",
-        "compiler/passes/tir/lowering/plan_storage_alignments.py",
-        "compiler/passes/distributed/search/independent_task_domain.py",
-    ), "flagmega.compiler.codegen"),
-    (("compiler/passes/graph",), "flagmega.compiler.codegen"),
+        "compiler/core/passes/core/g3_adapter_inventory.py",
+        "compiler/core/passes/core/macro_lowering.py",
+        "compiler/core/passes/tir/lowering/plan_storage_alignments.py",
+        "compiler/core/passes/distributed/search/independent_task_domain.py",
+    ), "flagmega.compiler.core.codegen"),
+    (("compiler/ops/fused",), "flagmega.compiler.core.codegen"),
 ])
 def test_layer_imports(paths, forbidden):
     violations = []
@@ -263,7 +263,7 @@ class ModuleScopeEnvironmentReads(ast.NodeVisitor):
 
 def test_module_scope_does_not_read_the_environment():
     violations = []
-    for root in ("compiler/codegen", "compiler/targets"):
+    for root in ("compiler/core/codegen", "compiler/targets"):
         for file in sorted((SOURCE / root).rglob("*.py")):
             visitor = ModuleScopeEnvironmentReads()
             visitor.visit(ast.parse(file.read_text(), filename=str(file)))

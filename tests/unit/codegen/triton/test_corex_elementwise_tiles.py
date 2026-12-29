@@ -14,12 +14,12 @@ import pytest
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
 from flagmega.abi.package.vectorization import SCALAR_VECTORIZATION
 from flagmega.artifacts import verify_artifact, write_artifact
-from flagmega.compiler.codegen.triton.layout.single_owner import (
+from flagmega.compiler.core.codegen.triton.layout.single_owner import (
     COREX_OWNER,
     corex_elementwise_recipe,
     corex_g32_diagnostic,
 )
-from flagmega.compiler.codegen.triton.families.bindings.elementwise.elementwise import _elementwise_call
+from flagmega.compiler.core.codegen.triton.families.bindings.elementwise.elementwise import _elementwise_call
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError
 from flagmega.ir import (
@@ -35,7 +35,7 @@ from flagmega.ir import (
     tensor_type,
     verify_module,
 )
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 
 
 def _dist(dtype, shape, *, placement=COREX_OWNER, policies=None, partial=None, exclusive=None):

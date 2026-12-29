@@ -10,7 +10,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from flagmega.compiler.importer.models.qwen4_moe.config import Qwen4MoeConfig
+from flagmega.compiler.models.qwen4_moe.config import Qwen4MoeConfig
 from tests.importer.test_qwen4_modelopt import PREFIX, enlarge_mini_experts, fp8_ple, modelopt_checkpoint  # noqa: F401
 from flagmega.runtime.backends.triton.tests.test_dynamic_shape_triton_e2e import cli
 
@@ -237,7 +237,7 @@ def test_qwen4_longctx_int8_pooled_union_e2e(hybrid_checkpoint, tmp_path, monkey
 def test_speculative_shape_buckets_allow_short_prefill_without_changing_small_t(monkeypatch):
     from types import SimpleNamespace
 
-    from flagmega.compiler.importer.models.qwen4_moe.importer import Qwen4MoeImporter
+    from flagmega.compiler.models.qwen4_moe.importer import Qwen4MoeImporter
 
     monkeypatch.setenv("FLAGMEGA_QWEN4_PREFILL_SHORT_MAX", "2048")
     options = SimpleNamespace(dflash_verify=True, prefill_max_tokens=16384)
@@ -253,10 +253,10 @@ def test_speculative_shape_buckets_allow_short_prefill_without_changing_small_t(
 def test_speculative_prefill_preserves_each_layers_routes(
     hybrid_checkpoint, monkeypatch, tmp_path, ple_boundary,
 ):
-    from flagmega.compiler.importer.models.qwen4_moe.importer import Qwen4MoeImporter, _Qwen4MoeGraph
+    from flagmega.compiler.models.qwen4_moe.importer import Qwen4MoeImporter, _Qwen4MoeGraph
     from flagmega.ir import emit_module, load_module, verify_module
     from flagmega.ir.core.graph_walk import function_nodes
-    from flagmega.compiler.passes.core.shape_bucket import refine_shape_bucket
+    from flagmega.compiler.core.passes.core.shape_bucket import refine_shape_bucket
 
     for feature in ("HYBRID_Q6K_Q8", "PACK_DENSE_INT8", "INT8_FP32_STREAMS", "PREACTIVATE_NVFP4"):
         monkeypatch.setenv(f"FLAGMEGA_QWEN4_{feature}", "1")

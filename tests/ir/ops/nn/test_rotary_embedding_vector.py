@@ -5,7 +5,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
-from flagmega.compiler.evaluator import PagedAttentionStateConfig
+from flagmega.compiler.core.evaluator import PagedAttentionStateConfig
 from flagmega.ir.ops.nn.attention.rotary_embedding import RotaryEmbedding
 from tests.ir.ops.primitive_helpers import primitive_module
 

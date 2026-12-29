@@ -3,15 +3,15 @@
 """Rule choices and machine choices have distinct editable provenance."""
 
 from flagmega import ir as fm
-from flagmega.compiler.targets.core.hardware_model import load_hardware_model
-from flagmega.compiler.passes import AutoVectorizePass
-from flagmega.compiler.passes import AutoDistributedPass
-from flagmega.compiler.codegen.triton.implementation import TritonImplementationModel
+from flagmega.compiler.core.targets.hardware_model import load_hardware_model
+from flagmega.compiler.core.passes import AutoVectorizePass
+from flagmega.compiler.core.passes import AutoDistributedPass
+from flagmega.compiler.core.codegen.triton.implementation import TritonImplementationModel
 from flagmega.compiler import Compiler
-from flagmega.compiler.passes.tir.bufferize import BufferizationOptions
-from flagmega.compiler.passes.distributed import DistributedOperationCostModel, DistributedReshardCostModel
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.core.passes.distributed import DistributedOperationCostModel, DistributedReshardCostModel
 from flagmega.compiler.targets import NvidiaSm90Target, FttTargetOptions, ConfiguredTarget
-from flagmega.compiler.targets.core.selection import CapabilitySelectionPolicy
+from flagmega.compiler.core.targets.selection import CapabilitySelectionPolicy
 
 
 class _AllCapabilities:

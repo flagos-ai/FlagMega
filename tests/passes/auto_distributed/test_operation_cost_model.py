@@ -3,7 +3,7 @@
 
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.passes.distributed.cost.operation_cost import DistributedOperationCostModel
+from flagmega.compiler.core.passes.distributed.cost.operation_cost import DistributedOperationCostModel
 
 
 def _h800_model():

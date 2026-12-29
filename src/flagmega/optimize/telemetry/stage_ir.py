@@ -13,8 +13,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from flagmega.compiler.diagnostics.paths import encode_file_component
-from flagmega.compiler.stages import get_stage, stage_names
+from flagmega.compiler.core.diagnostics.paths import encode_file_component
+from flagmega.compiler.core.stages import get_stage, stage_names
 from flagmega.errors import StageError
 from flagmega.io.file_integrity import hash_file
 from flagmega.ir import IRModule, companion_suffix, emit_module

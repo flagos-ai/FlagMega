@@ -32,7 +32,7 @@ survive the compiler-to-runtime boundary.
 ### Triton and TLE
 
 Use this route for devices supported by a FlagTree Triton backend. Place target policies in
-`targets/<vendor>/<arch>/` and a platform catalog in `codegen/triton/catalogs/platforms/<vendor>/`.
+`compiler/targets/<vendor>/<arch>/` and a platform catalog in `compiler/core/codegen/triton/families/platforms/<vendor>/`.
 Register supported implementations in that catalog. Place kernels and renderers under their
 [operator category](../design/03-targets-and-codegen.md#kernel-families), and describe the
 memory, workspace, synchronization, and launch requirements before lowering.
@@ -52,8 +52,8 @@ flagmega query recipe add-microkernel --json
 
 Use this route for a vendor C++ device compiler or a custom C++ runtime. Reuse the same
 target and shared ABI. Provide architecture headers in
-`codegen/cpp/ftt/include/ftt/arch/<vendor>/` and kernel templates in
-`codegen/cpp/templates/kernels/<category>/<family>/`. The shared FTT interface supplies
+`compiler/core/codegen/cpp/ftt/include/ftt/arch/<vendor>/` and kernel templates in
+`compiler/core/codegen/cpp/templates/kernels/<category>/<family>/`. The shared FTT interface supplies
 static-shape vector and tensor operations over caller-owned memory.
 
 The backend builds a shared library ahead of time. Integrate library loading and dispatch in
@@ -91,11 +91,11 @@ collectives. Use the matrix or `flagmega query target --json` to find registered
 
 ## Register and verify an integration
 
-1. Add a quantitative hardware profile at `src/flagmega/targets/<vendor>/<arch>.toml`
+1. Add a quantitative hardware profile at `src/flagmega/compiler/targets/<vendor>/<arch>.toml`
    declaring `[compute]` (`max_blocks_per_unit`, optional `max_warps_per_block`),
    `[[memory]]`, `[calibration]`, `[fusion]`, and any measured `[[schedule_rules]]` /
    `[[fusion_rules]]`. Validate it with
-   `flagmega opt tuning validate --file src/flagmega/targets/<vendor>/<arch>.toml`.
+   `flagmega opt tuning validate --file src/flagmega/compiler/targets/<vendor>/<arch>.toml`.
 2. Implement the machine and capability and register a target with its policy version.
    Use the built-in targets as a reference for resource contracts and stage hooks.
 3. Register the backend catalog and each supported implementation. Use the placement query

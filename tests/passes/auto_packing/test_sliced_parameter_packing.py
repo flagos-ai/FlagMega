@@ -6,9 +6,9 @@ import torch
 from flagmega import ir as fm
 from tests.compiler_host import packing_candidates
 from flagmega.compiler import Compiler
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator, materialize_constant_assets
-from flagmega.compiler.passes.core.constants import freeze_constant_islands
-from flagmega.compiler.passes.functions import function_nodes
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator, materialize_constant_assets
+from flagmega.compiler.core.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.core.passes.functions import function_nodes
 
 
 class PartitionedProjection(fm.Module):

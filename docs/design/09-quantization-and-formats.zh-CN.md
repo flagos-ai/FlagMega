@@ -2,11 +2,11 @@
 
 > English: [`09-quantization-and-formats.md`](09-quantization-and-formats.md)
 
-FlagMega 将权重与 KV Cache 量化建模为类型化 IR 中的一等契约，而非后端私有的隐式重写。单一声明式规范（`specs/quant_formats.toml`）同时生成 Python IR 描述符（`src/flagmega/ir/formats/quant_specs.py`）与 C++/FTT 特征头（`src/flagmega/codegen/cpp/ftt/include/ftt/quant/encoding.h`）；各目标后端则在其硬件 TOML（`src/flagmega/targets/<vendor>/*.toml`）中声明 `quant_encodings`，并通过 `supported_quant_encodings()` 约束合法量化路径。
+FlagMega 将权重与 KV Cache 量化建模为类型化 IR 中的一等契约，而非后端私有的隐式重写。单一声明式规范（`specs/quant_formats.toml`）同时生成 Python IR 描述符（`src/flagmega/ir/formats/quant_specs.py`）与 C++/FTT 特征头（`src/flagmega/compiler/core/codegen/cpp/ftt/include/ftt/quant/encoding.h`）；各目标后端则在其硬件 TOML（`src/flagmega/compiler/targets/<vendor>/*.toml`）中声明 `quant_encodings`，并通过 `supported_quant_encodings()` 约束合法量化路径。
 
 ```mermaid
 flowchart LR
-  CKPT["Safetensors / GGUF / ONNX"] --> IMP["importer/core/ 架构分派"]
+  CKPT["Safetensors / GGUF / ONNX"] --> IMP["compiler/core/importer/core/ 架构分派"]
   IMP --> IR["类型化 IR 与权重编码"]
   IR --> SEL["supported_quant_encodings()"]
   SEL --> TRI["Triton / TLE 微内核与便携回退"]
@@ -36,16 +36,16 @@ flowchart LR
 生产模型权重以分片 Hugging Face Safetensors 目录、单文件/分片 GGUF 或端侧 INT4 ONNX 包形式交付。通过统一的惰性存储层导入权重，可以避免急切反量化带来的内存膨胀，为零拷贝产物保留原生字节区间，并在任何编译 pass 运行前固定数值舍入契约。
 
 ### 实现架构
-- **核心存储与架构分派（`src/flagmega/importer/core/`）**：`checkpoint.py` 中的 `checkpoint_from_path()` 按路径形态与文件格式自动选择读取器：
+- **核心存储与架构分派（`src/flagmega/compiler/core/importer/core/`）**：`checkpoint.py` 中的 `checkpoint_from_path()` 按路径形态与文件格式自动选择读取器：
 
 | 存储类 | 底层实现模块 | 输入格式与存储行为 |
 | --- | --- | --- |
-| `DirectoryCheckpoint` | `io/safetensors_storage.py` | 分片或单文件 Safetensors + `config.json`；通过 `importer/formats/nvfp4.py` 识别 NVFP4 键 |
+| `DirectoryCheckpoint` | `io/safetensors_storage.py` | 分片或单文件 Safetensors + `config.json`；通过 `compiler/core/importer/formats/nvfp4.py` 识别 NVFP4 键 |
 | `GGUFCheckpoint` | `io/gguf_storage.py` | 单文件或分片 `.gguf`，只读 `GGUFReader` `mmap` 映射；将原生字节范围打包进 `rdata` |
-| `InPlaceGGUFCheckpoint` | `importer/gguf_in_place.py` | 零拷贝 `.gguf` 原地引用，暴露绝对路径、行切片虚拟视图、字节范围与 SHA-256 |
-| `OnnxInt4Checkpoint` | `importer/formats/onnx_int4.py` | 含外部 initializer 的端侧 INT4 ONNX 目录 |
+| `InPlaceGGUFCheckpoint` | `compiler/core/importer/gguf_in_place.py` | 零拷贝 `.gguf` 原地引用，暴露绝对路径、行切片虚拟视图、字节范围与 SHA-256 |
+| `OnnxInt4Checkpoint` | `compiler/core/importer/formats/onnx_int4.py` | 含外部 initializer 的端侧 INT4 ONNX 目录 |
 
-- **12 个已注册导入器**：`ModelImporterRegistry`（`registry.py`）与 `register_builtin_importers()`（`model.py`）依据 `config.json` 的 `architectures`/`model_type` 或 GGUF `general.architecture` 分派：`llama3`、`qwen3`、`qwen3.5`、`qwen3.5_moe`、`qwen4`、`qwen4_moe`、`glm5_moe`、`minicpm5_moe`、`dflash`、`qwen3_vl`、`qwen_image_21_dit` 与 `qwen_image_21_vae`。数值配置档（`vllm-493bd8323-inductor-level3`、`vllm-ae10e855a-inductor-level3`）在导入边界由 `apply_numerical_profile()` 绑定。
+- **13 个已注册导入器**：`ModelImporterRegistry`（`registry.py`）与 `compiler/models/__init__.py` 延迟自动发现依据 `config.json` 的 `architectures`/`model_type` 或 GGUF `general.architecture` 分派：`llama3`、`qwen3`、`qwen3.5`、`qwen3.5_moe`、`qwen4`、`qwen4_moe`、`glm5_moe`、`minicpm5_moe`、`dflash`、`dflash2`、`qwen3_vl`、`qwen_image_21_dit` 与 `qwen_image_21_vae`。数值配置档（`vllm-493bd8323-inductor-level3`、`vllm-ae10e855a-inductor-level3`）在导入边界由 `apply_numerical_profile()` 绑定。
 - **GGUF 元数据、分片与 PLE 伴生文件**：`gguf_checkpoint.py` 将 `blk.<layer>.*` 映射为 Hugging Face 键名，翻转 `conv1d` 维度（`[out, kernel]` 转为 `[out, 1, kernel]`），记录显式变换（`A_log` 的 `log_neg` 与归一化权重的 `subtract_one`），并挂载虚拟 `weight_scale_inv` 占位张量。`GgufStorage` 识别 `<stem>-00001-of-0000N.gguf` 分片并校验 `split.no`、`split.count` 与 `split.tensors.count`；对 `qwen4exp` 自动加载仅含 `per_layer_token_embd.weight` 的 PLE 伴生 GGUF，交由 `ple_staging.py` 生成宿主机托管查表元数据。
 
 ### 泛化性与限制
@@ -62,7 +62,7 @@ flowchart LR
 ### 实现架构
 - **编码布局与数值契约**：`QUANT_FORMAT_SPECS["block_fp8"]`（`ftt::quant::block_fp8`）定义 128 元素块（`block_bytes = 132`：4 字节 FP32 缩放因子 + 128 字节 FP8 E4M3 码值）。类型化 IR 在 `math.matmul` 上显式标注 `activation_quantization`（`dynamic_fp8`、`dynamic_fp8_sm90` 或 `none`），参考语义位于 `src/flagmega/ir/formats/block_scaled.py`，详见[数值契约、Lint 门禁与 Agent 查询](05-numerics-and-gates.zh-CN.md)。
 - **目标注册**：已在 `nvidia-sm89`、`nvidia-sm90`、`nvidia-sm120`、`amd-gfx1100`、`amd-gfx1151`、`amd-gfx1201`、`ascend-910`、`iluvatar-bi-v150` 与 `enflame-gcu400` 的 `supported_quant_encodings()` 中注册。
-- **代码生成路径（`fp8_mma` 对比软件反量化）**：硬件 FP8 MMA 由 `fp8_mma` 能力标志控制（`nvidia-sm90`、`nvidia-sm120`、`amd-gfx1201`；`sm89` 具备 FP8 存储与转换但无 Hopper WGMMA）。候选提议阶段，`without_untemplated_fp8_mma()`（`src/flagmega/codegen/triton/catalogs/specification.py`）校验 `PLATFORM_TEMPLATED_FP8_MMA = (("block_fp8", "mma"), ("matmul_glu", "mma"))` 的模板可用性，剔除缺少平台模板的 MMA 候选，使选择无缝回退至 SIMT/软件反量化 Triton 路径（`quantized_matmul/local.py.jinja` 及各平台 SIMT 变体）；C++/FTT 通过 `ftt::quant::detail::decode<block_fp8>` 提供解码实现。
+- **代码生成路径（`fp8_mma` 对比软件反量化）**：硬件 FP8 MMA 由 `fp8_mma` 能力标志控制（`nvidia-sm90`、`nvidia-sm120`、`amd-gfx1201`；`sm89` 具备 FP8 存储与转换但无 Hopper WGMMA）。候选提议阶段，`without_untemplated_fp8_mma()`（`src/flagmega/compiler/core/codegen/triton/families/selection/loader.py`）校验 `PLATFORM_TEMPLATED_FP8_MMA = (("block_fp8", "mma"), ("matmul_glu", "mma"))` 的模板可用性，剔除缺少平台模板的 MMA 候选，使选择无缝回退至 SIMT/软件反量化 Triton 路径（`quantized_matmul/local.py.jinja` 及各平台 SIMT 变体）；C++/FTT 通过 `ftt::quant::detail::decode<block_fp8>` 提供解码实现。
 
 ### 泛化性与限制
 在[特性与后端支持矩阵](../reference/features.zh-CN.md)中评定为 **较高 · 仅少量参数/声明**：新 Triton 目标注册 `"block_fp8"` 即可复用便携软件反量化路径，峰值吞吐需补充平台 `fp8_mma` 模板。端侧与 CPU 目标（`hexagon-*`、`cpu-aarch64`、`spacemit-k3`、`espressif-esp32p4`）以及 `iluvatar-mr100` 尚未注册该编码。
@@ -77,7 +77,7 @@ Blackwell SM120 引入原生 FP4 E2M1 张量核指令与 16 元素 FP8 E4M3FN �
 
 ### 实现架构
 - **编码与打包布局**：`QUANT_FORMAT_SPECS["nvfp4"]`（`ftt::quant::nvfp4`）定义 `block_elements = 16`、`block_bytes = 9`（1 字节 FP8 E4M3FN 块缩放 + 8 字节 UINT8 半字节对，编码 16 个 FP4 E2M1 数值 `{±0, ±0.5, ±1, ±1.5, ±2, ±3, ±4, ±6}`），配合张量级 FP32 全局缩放（动态范围 `6 × 448 = 2688.0`，参考量化/解码见 `src/flagmega/ir/formats/nvfp4.py`）。静态物化通过 `Repack` 变换（`swap_nibbles`、`unswizzle_block_scale`）完成；`verify_native_scale_type()` 强制校验 `block_n = 1, block_k = 16`、UINT8 码值/E4M3FN 缩放及 `activation_quantization = "none"`。
-- **目标注册与代码生成**：仅 `nvidia-sm120` 同时声明 `fp4_mma` 并在 `quant_encodings` 中注册 `"nvfp4"`。在 SM120 Triton 后端，`routed_experts_nvfp4_gate_up`、`routed_experts_nvfp4_down` 与 `nvfp4_gemv_schedule`（`src/flagmega/codegen/triton/programs/kernel_programs.py`）发射原生 Blackwell FP4 微内核并支持 gather 重叠（`sm120_nvfp4_overlap_gather`）。若在非 SM120（如 `nvidia-sm90`）上编译含 `tensors.quantize(..., encoding="nvfp4")` 的通用 IR，会退化至 `tir.quantized_matmul.local` 而不发射任何 `nvfp4_*` 原生微内核。
+- **目标注册与代码生成**：仅 `nvidia-sm120` 同时声明 `fp4_mma` 并在 `quant_encodings` 中注册 `"nvfp4"`。在 SM120 Triton 后端，`routed_experts_nvfp4_gate_up`、`routed_experts_nvfp4_down` 与 `nvfp4_gemv_schedule`（`src/flagmega/compiler/core/codegen/triton/programs/kernel_programs.py`）发射原生 Blackwell FP4 微内核并支持 gather 重叠（`sm120_nvfp4_overlap_gather`）。若在非 SM120（如 `nvidia-sm90`）上编译含 `tensors.quantize(..., encoding="nvfp4")` 的通用 IR，会退化至 `tir.quantized_matmul.local` 而不发射任何 `nvfp4_*` 原生微内核。
 - **专家库集成**：`NVFP4ExpertLayout`（`src/flagmega/ir/bufferization/memory_pool.py`，schema `flagmega.modelopt-expert-bank/v1`，`NVFP4_ENCODING_ID = 1001`）将每个专家的 gate/up/down 码值、E4M3FN 缩放与 4 字节全局缩放按 128 字节对齐打包进统一槽位（`component_bytes = align128(rows * (width / 2 + width / 16) + 4)`）。`supports_expert_bank(target)` 将冷专家锁页主机卸载与设备侧 LRU 缓存（`src/flagmega/runtime/offload/expert_bank.py`）严格限定于 `nvidia-sm120` Triton（C++ 后端返回 `False`）。
 
 ### 泛化性与限制
@@ -105,7 +105,7 @@ GGUF/GGML 生态沉淀了大量 4-bit 至 8-bit 量化权重（32 元素经典�
 | `q6_k` | 256 | 210 | 128 B `ql` + 64 B `qh` + 16 B 有符号 INT8 缩放 + 2 B FP16 `d`（偏置 `-32`） |
 
 - **目标注册**：各 target 在 `supported_quant_encodings()` 中的覆盖如下：`nvidia-sm120`（`q4_0`、`q6_k`、`q8_0`、`q8_1`）、`nvidia-sm89`/`sm90`（仅 `q8_0`）、AMD RDNA（`q4_0`、`q6_k`、`q8_0`、`q8_1`，`gfx1151` 额外支持 `Q4_0X8` DP4A/WMMA）、Iluvatar（`bi-v150`/`mr100`）与 `cpu-aarch64`（`q4_0`、`q4_k`、`q5_k`、`q6_k`、`q8_0`），以及 `ascend-910`、`enflame-gcu400`、`hexagon-*`、`spacemit-k3`、`espressif-esp32p4`（`q4_0`、`q8_0`）。
-- **FTT 与 Triton 路径**：C++/FTT 在 `src/flagmega/codegen/cpp/ftt/include/ftt/quant/`（`encoding.h`、`codec.h`、`ggml_encoding.h`、`q8_packed_codec`）中定义统一块特征与编解码器，并按架构特化 `arch/<vendor>/quant_codec.h`。Triton 在 `src/flagmega/codegen/triton/kernels/_shared/jit/portable/ggml_dequant.py` 与 `quantized_matmul/local.py.jinja` 中共享便携反量化逻辑，并叠加平台调优微内核（如 Ascend planar `q4_0`、AMD `q4_0x8`、NVIDIA/AMD `q6_k` + `ggml_q8_1`）。
+- **FTT 与 Triton 路径**：C++/FTT 在 `src/flagmega/compiler/core/codegen/cpp/ftt/include/ftt/quant/`（`encoding.h`、`codec.h`、`ggml_encoding.h`、`q8_packed_codec`）中定义统一块特征与编解码器，并按架构特化 `arch/<vendor>/quant_codec.h`。Triton 在 `src/flagmega/compiler/core/codegen/triton/kernels/_shared/jit/portable/ggml_dequant.py` 与 `quantized_matmul/local.py.jinja` 中共享便携反量化逻辑，并叠加平台调优微内核（如 Ascend planar `q4_0`、AMD `q4_0x8`、NVIDIA/AMD `q6_k` + `ggml_q8_1`）。
 
 ### 泛化性与限制
 在[特性与后端支持矩阵](../reference/features.zh-CN.md)中评定为 **中 · 需微内核或 HAL 适配**。跨后端覆盖仍不均衡（`q4_k`/`q5_k` 在 NVIDIA、AMD、Ascend、Enflame、Hexagon、K3 均未注册，`sm89`/`sm90` 仅注册 `q8_0`），且暂不支持 AWQ/GPTQ/EXL2 格式导入。
@@ -150,8 +150,8 @@ GGUF/GGML 生态沉淀了大量 4-bit 至 8-bit 量化权重（32 元素经典�
 | `fp16_hmx` | FP16 激活与按子块舍入至 FP16 的权重（`decode_native_rows_fp16_hmx`） | Hexagon HMX FP16 矩阵单元（`hmx_f16_tile`，32×32 VTCM） |
 | `w8a8_hmx` | 无符号 8-bit 激活 + INT8 权重面板（`hmx_i8_tile`，64×32） | Hexagon v79+/v81（`FLAGMEGA_HEXAGON_W8A8_HMX=1` / `-DFTT_HEXAGON_W8A8_HMX=1`） |
 
-- **Hexagon HMX 微内核**：`src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/ukernels_hmx.h` 封装基于 VTCM 的 `hmx_f16_tile`（32×32 FP16 瓦片，经 HexKL 或原生内联汇编在 v73–v81 上发射 `mxmem` / `hmx_deep_mm`）与 `hmx_i8_tile`（`__HEXAGON_ARCH__ >= 79` 且启用 `FTT_HEXAGON_W8A8_HMX` 时的 64×32 定点瓦片）。
-- **SpacemiT K3 IME2 微内核**：`spacemit-k3` 声明 `rvv` 与 `ime2` 能力。`src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/ukernels_ime_q4.h` 在 `Q4PanelV2` 权重面板与 32 元素 `ActivationBlock` 上通过 RISC-V IME2 `vmadotsu`/`vmadotu ..., i4` 指令实现 `q4_ime2_dot_impl`（并由 `ukernels_ime.h` 中的 `q8_ime2_dot`、`bf16_ime2_decode_dot` 补全）。
+- **Hexagon HMX 微内核**：`src/flagmega/compiler/core/codegen/cpp/ftt/include/ftt/arch/hexagon/ukernels_hmx.h` 封装基于 VTCM 的 `hmx_f16_tile`（32×32 FP16 瓦片，经 HexKL 或原生内联汇编在 v73–v81 上发射 `mxmem` / `hmx_deep_mm`）与 `hmx_i8_tile`（`__HEXAGON_ARCH__ >= 79` 且启用 `FTT_HEXAGON_W8A8_HMX` 时的 64×32 定点瓦片）。
+- **SpacemiT K3 IME2 微内核**：`spacemit-k3` 声明 `rvv` 与 `ime2` 能力。`src/flagmega/compiler/core/codegen/cpp/ftt/include/ftt/arch/spacemit/ukernels_ime_q4.h` 在 `Q4PanelV2` 权重面板与 32 元素 `ActivationBlock` 上通过 RISC-V IME2 `vmadotsu`/`vmadotu ..., i4` 指令实现 `q4_ime2_dot_impl`（并由 `ukernels_ime.h` 中的 `q8_ime2_dot`、`bf16_ime2_decode_dot` 补全）。
 
 ### 泛化性与限制
 在[特性与后端支持矩阵](../reference/features.zh-CN.md)中评定为 **低 · 强绑定硬件/格式**。固定 group size 32 与矩阵瓦片排布仅服务 Hexagon HMX 与 SpacemiT K3 IME2；Hexagon v81 prefill 强制要求 `FLAGMEGA_HEXAGON_W8A8_HMX=1`，GPU 后端不提供对应格式。
@@ -166,7 +166,7 @@ GGUF/GGML 生态沉淀了大量 4-bit 至 8-bit 量化权重（32 元素经典�
 
 ### 实现架构
 - **存储布局（`int8_g64`）**：在模型导入器（如 `qwen4_moe`）中通过 `kv_quant="int8_g64"` 启用，将 KV Cache 张量 dtype 切换为 `UINT8`。在每个物理页与平面内，`update_paged_attention_kv_cache/decode.py.jinja` 将单头 KV 向量重塑为 `(head_dim // 64, 64)`，计算 `amax = max(|x|, 1e-12)` 与 `scale = fp16(amax / 127.0)`，将 bitcast 后的 INT8 码值写入 `[tok_in_pg, h, d]`，并将 FP16 缩放因子写入尾部的 `plane + scales_row_offset` 元数据区。
-- **NVIDIA PTX 加速与便携 Triton 回退**：`src/flagmega/codegen/triton/kernels/attention/update_paged_attention_kv_cache/decode.py.jinja` 条件引入 `pack_int8_template`：
+- **NVIDIA PTX 加速与便携 Triton 回退**：`src/flagmega/compiler/core/codegen/triton/kernels/attention/update_paged_attention_kv_cache/decode.py.jinja` 条件引入 `pack_int8_template`：
   - **NVIDIA 高速路径（`platforms/nvidia/pack_int8.py.jinja`）**：通过 `tl.inline_asm_elementwise` 发射单指令内联 PTX `cvt.rni.sat.s8.f32 $0, $1;`，完成向最近偶数舍入并饱和至 INT8。
   - **便携 Triton 回退（AMD、Ascend、Enflame、Iluvatar）**：将 `x / scale` 钳位至 `[-128.0, 127.0]`（NaN 映射为 `0.0`），以纯 Triton IR 实现标准 IEEE 最近偶数舍入（`round_up = (fraction > 0.5) | ((fraction == 0.5) & ((lower.to(tl.int32) & 1) != 0))`），并由 `tests/features/quantization/test_int8_kv_cache.py` 跨平台回归覆盖。
 

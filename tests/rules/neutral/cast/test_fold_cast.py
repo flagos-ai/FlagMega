@@ -4,9 +4,9 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.passes.core.target_independent import decompose_complex_ops
-from flagmega.compiler.rules import DataflowRewriter
-from flagmega.compiler.rules.neutral.algebraic.fold_cast import fold_cast_rule
+from flagmega.compiler.core.passes.core.target_independent import decompose_complex_ops
+from flagmega.compiler.core.rewrite import DataflowRewriter
+from flagmega.compiler.core.rewrite.algebraic.fold_cast import fold_cast_rule
 
 
 def graph(source="float32", intermediate="bfloat16", *, shared=False, output=None):

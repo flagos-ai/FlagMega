@@ -14,7 +14,7 @@ import torch
 import triton
 import triton.language as tl
 
-from flagmega.compiler.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import verify_dense_m8 as m8
+from flagmega.compiler.core.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import verify_dense_m8 as m8
 
 
 class Weights:

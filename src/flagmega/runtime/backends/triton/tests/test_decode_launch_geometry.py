@@ -11,7 +11,7 @@ from flagmega.ir import DType, tensor_type
 
 
 def test_sm120_router_logits_four_row_threshold():
-    from flagmega.compiler.codegen.triton.implementation import _plan_fp32_router_logits
+    from flagmega.compiler.core.codegen.triton.implementation import _plan_fp32_router_logits
 
     def make_req(experts):
         act = tensor_type(DType.FLOAT32, (1, 2048))

@@ -4,8 +4,8 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.passes.distributed.search.candidates import DistributedCandidateContext
-from flagmega.compiler.passes.distributed.providers.core import TypeInferenceCandidateProvider
+from flagmega.compiler.core.passes.distributed.search.candidates import DistributedCandidateContext
+from flagmega.compiler.core.passes.distributed.providers.core import TypeInferenceCandidateProvider
 from flagmega.compiler.targets.nvidia.machine import NvidiaSm90Machine
 
 
@@ -76,7 +76,7 @@ def test_reshape_consumer_demand_inverts_to_an_exact_flat_layout(heads, axis, bl
 
 @pytest.mark.parametrize("layout", [fm.TensorLayout(strides=(1, 4)), fm.TensorLayout(tag="opaque")])
 def test_non_dense_reshape_is_not_lowered_as_an_alias(layout):
-    from flagmega.compiler.codegen.triton.lowering import _is_zero_copy_reshape
+    from flagmega.compiler.core.codegen.triton.lowering import _is_zero_copy_reshape
 
     builder = fm.IRBuilder(dialect="high_level", stage="fuse-regions")
     source = builder.var("source", fm.tensor_type("float32", (4, 4), layout=layout))

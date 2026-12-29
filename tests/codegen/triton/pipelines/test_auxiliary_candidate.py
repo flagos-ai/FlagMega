@@ -3,7 +3,7 @@
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.compiler.selection import override_plan
+from flagmega.compiler.core.selection import override_plan
 
 _AUX_PIPELINE = ("tir.dense_matmul.tensor_descriptor_smem_pipeline_aux_gemv")
 

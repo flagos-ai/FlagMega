@@ -4,7 +4,7 @@
 
 from flagmega import ir as fm
 from flagmega.ir import DType, IRBuilder, make_buffer_plan, tensor_type
-from flagmega.compiler.passes.tir.bufferize import plan_memory_synchronization
+from flagmega.compiler.core.passes.tir.bufferize import plan_memory_synchronization
 
 
 def carried_loop_module(trips=4):

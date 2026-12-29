@@ -10,7 +10,7 @@ import flagmega.compiler.targets
 from flagmega import ir
 from flagmega.contracts import TargetPlugin
 from flagmega.compiler.targets import get_target, target_names
-from flagmega.compiler.targets.core.hardware_model import ComputeUnitSpec, HardwareModel, MemoryTierSpec, load_hardware_model
+from flagmega.compiler.core.targets.hardware_model import ComputeUnitSpec, HardwareModel, MemoryTierSpec, load_hardware_model
 
 _SPEC_ROOT = Path(flagmega.compiler.targets.__file__).parent
 _SPEC_FILES = sorted(_SPEC_ROOT.glob("*/*.toml"))
@@ -77,8 +77,8 @@ def test_hardware_model_rejects_invalid_quantities():
 
 
 def test_sm120_gqa_compiler_and_runtime_launch_defaults_agree():
-    from flagmega.compiler.codegen.triton.layout.platforms.nvidia.sm120 import gqa_decode_config
-    from flagmega.compiler.codegen.triton.kernels._shared.jit.nvidia import sm120
+    from flagmega.compiler.core.codegen.triton.layout.platforms.nvidia.sm120 import gqa_decode_config
+    from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia import sm120
 
     assert sm120.DEFAULT_DECODE_PARAMETERS == gqa_decode_config.DEFAULT_DECODE_PARAMETERS
     assert sm120.MULTIROW_CONFIGS == gqa_decode_config.MULTIROW_CONFIGS

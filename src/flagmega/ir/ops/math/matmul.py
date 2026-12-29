@@ -28,6 +28,7 @@ SPLIT_K4_REDUCTION_ORDER = "split_k4_k32_mma_k16_pairtree"
 
 @op_definition("math.matmul", namespace="math", functional_name="matmul", display_name="Math.MatMul")
 class MatMul(OpDefinition):
+    vectorizable_semantic = True
     const_evaluable = True
     lhs = input_parameter(is_tensor() | quantized_tensor)
     rhs = input_parameter(is_tensor() | quantized_tensor)

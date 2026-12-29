@@ -8,7 +8,7 @@ from dataclasses import replace
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.compiler.selection import override_plan
+from flagmega.compiler.core.selection import override_plan
 
 
 def _two_call_descriptor_module(*, transpose_b: bool = False, program_dag: bool = False) -> fm.IRModule:
@@ -70,8 +70,8 @@ def _two_call_descriptor_module(*, transpose_b: bool = False, program_dag: bool 
         ),
     ).module
     if program_dag:
-        from flagmega.compiler.passes import FunctionalPass, PassManager
-        from flagmega.compiler.passes.functions import function_nodes
+        from flagmega.compiler.core.passes import FunctionalPass, PassManager
+        from flagmega.compiler.core.passes.functions import function_nodes
 
         calls = [
             n.id

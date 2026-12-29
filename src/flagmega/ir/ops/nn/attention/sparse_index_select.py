@@ -22,6 +22,7 @@ _FLOATS = {DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32}
 
 @op_definition("nn.sparse_index_select", namespace="nn", functional_name="sparse_index_select")
 class SparseIndexSelect(OpDefinition):
+    distribution_strategy = "broadcast"
     query = input_parameter(dense_tensor)
     block_keys = input_parameter(dense_tensor | is_ref())
     auxiliaries = variadic_input_parameter(

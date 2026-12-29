@@ -4,7 +4,7 @@
 import torch
 
 from flagmega import ir as fm
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 
 
 def test_repeated_axis_pack_is_backward_compatible():

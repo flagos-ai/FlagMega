@@ -6,10 +6,10 @@ import platform
 import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.compiler.codegen.cpp import toolchain_available
+from flagmega.compiler.core.codegen.cpp import toolchain_available
 from flagmega.compiler import Compiler
-from flagmega.compiler.options import CompileOptions
-from flagmega.compiler.passes.tir.bufferize import FttBufferizationPolicy
+from flagmega.compiler.core.options import CompileOptions
+from flagmega.compiler.core.passes.tir.bufferize import FttBufferizationPolicy
 from flagmega.compiler.targets.cpu.aarch64.target import CpuAarch64Target
 from tests.compiler_host import compiler_for_target
 

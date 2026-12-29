@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from flagmega.compiler.passes.tir import memory_synchronization_from_execution_functions
-from flagmega.compiler.passes.tir.bufferize import plan_memory_synchronization
+from flagmega.compiler.core.passes.tir import memory_synchronization_from_execution_functions
+from flagmega.compiler.core.passes.tir.bufferize import plan_memory_synchronization
 from flagmega.compiler.targets.nvidia.capability import Sm90Capability
 from flagmega.contracts.target import ImplementationCatalog
 from flagmega.errors import IRVerificationError
@@ -74,7 +74,7 @@ def _verify_sm90_bufferized_runtime(module):
 
 def _pipeline_execution_functions(module: IRModule) -> frozenset[str]:
     if module.metadata.get('kernel_program_execution') is not None:
-        from flagmega.compiler.passes.tir.lowering.lower_transfer_pipeline_regions import (
+        from flagmega.compiler.core.passes.tir.lowering.lower_transfer_pipeline_regions import (
             _pipeline_execution_functions as native_domains,
         )
         return native_domains(module)

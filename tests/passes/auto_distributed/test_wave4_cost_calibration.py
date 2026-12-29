@@ -8,8 +8,8 @@ import pytest
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
 from flagmega.ir.ops.distributed.boxing import chip_local_bytes, chip_local_elements
-from flagmega.compiler.passes.distributed.cost.operation_cost import DistributedOperationCostModel
-from flagmega.compiler.passes.distributed.materialize.realization import (
+from flagmega.compiler.core.passes.distributed.cost.operation_cost import DistributedOperationCostModel
+from flagmega.compiler.core.passes.distributed.materialize.realization import (
     DistributedReshardRealization,
     DistributedReshardRealizationContext,
     DistributedReshardSourceKind,
@@ -17,8 +17,8 @@ from flagmega.compiler.passes.distributed.materialize.realization import (
     FttDistributedReshardRealizationPolicy,
     PyFttDistributedReshardRealizationPolicy,
 )
-from flagmega.compiler.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
-from flagmega.compiler.targets.core.topology import DeviceTopologyProfile, H800_SXM_132SM, cost_model_from_topology
+from flagmega.compiler.core.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.compiler.core.targets.topology import DeviceTopologyProfile, H800_SXM_132SM, cost_model_from_topology
 
 
 def _node(type_):

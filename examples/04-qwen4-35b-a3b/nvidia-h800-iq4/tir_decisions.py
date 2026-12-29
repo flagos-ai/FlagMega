@@ -3,7 +3,7 @@
 
 # Editable FlagMega selection override built with real Python constructors.
 from flagmega import ir as fm
-from flagmega.compiler.selection import SelectionPlan
+from flagmega.compiler.core.selection import SelectionPlan
 
 PLAN = SelectionPlan(
     # Verified propose-tir output for the published H800 boundary.

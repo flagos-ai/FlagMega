@@ -10,10 +10,10 @@ import pytest
 import torch
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator, materialize_constant_assets
-from flagmega.compiler.importer.blocks.ffn import scaled_projection
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator, materialize_constant_assets
+from flagmega.compiler.core.importer.blocks.ffn import scaled_projection
 from flagmega.ir.ops.tensors.repack import Repack
-from flagmega.compiler.passes import freeze_constant_islands
+from flagmega.compiler.core.passes import freeze_constant_islands
 
 
 class Requantized(fm.Module):
@@ -178,7 +178,7 @@ def test_rejects_runtime_quantization_before_lowering():
 def test_rejects_distributed_requantization_even_when_resumed_from_raw_ir():
     from dataclasses import replace
 
-    from flagmega.compiler.options import parse_placement
+    from flagmega.compiler.core.options import parse_placement
 
     module = Requantized().build()
     placement = parse_placement("x=2/b")

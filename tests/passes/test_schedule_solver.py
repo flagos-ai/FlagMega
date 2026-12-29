@@ -6,10 +6,10 @@ import json
 
 import pytest
 
-from flagmega.compiler.codegen.triton.scheduler import NumericalFidelity, TritonScheduler, score_catalog_op
+from flagmega.compiler.core.codegen.triton.scheduler import NumericalFidelity, TritonScheduler, score_catalog_op
 from flagmega.contracts.hardware_model import CostCalibration, MemoryTierSpec
 from flagmega.ir.types.data_type import DType
-from flagmega.compiler.passes.schedule import (
+from flagmega.compiler.core.passes.schedule import (
     SCHEDULE_TUNING_SCHEMA,
     TUNING_FILE_ENV,
     ScheduleCandidate,
@@ -19,7 +19,7 @@ from flagmega.compiler.passes.schedule import (
     ScheduleTuningTable,
     default_tuning_table,
 )
-from flagmega.compiler.targets.core.hardware_model import load_hardware_model
+from flagmega.compiler.core.targets.hardware_model import load_hardware_model
 
 
 @pytest.mark.parametrize("target", [

@@ -12,22 +12,23 @@ import pytest
 from flagmega.errors import ArtifactError, CodegenError, ImporterError
 from flagmega.compiler import Compiler
 from flagmega.artifacts import load_artifact, verify_rdata, write_artifact
-from flagmega.compiler.evaluator import (
+from flagmega.compiler.core.evaluator import (
     CheckpointWeightResolver,
     TorchEvaluator,
     block_scaled_linear,
     create_gdn_state,
     rms_norm,
 )
-from flagmega.compiler.importer import DirectoryCheckpoint, MemoryCheckpoint, Qwen35Layer0Importer, TensorInfo
+from flagmega.compiler.core.importer import DirectoryCheckpoint, MemoryCheckpoint, TensorInfo
+from flagmega.compiler.models.qwen3_5 import Qwen35Layer0Importer
 from flagmega.ir import DType, verify_buffer_plan
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime import (
     GeneratedTirGatedDeltaNetModule,
     create_tir_runtime,
     load as load_runtime,
 )
-from flagmega.compiler.codegen.triton import describe_tir_package
+from flagmega.compiler.core.codegen.triton import describe_tir_package
 from flagmega.abi.package.distribution import requires_distributed_grid
 from tests.devices import is_nvidia_sm90
 

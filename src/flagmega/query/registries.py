@@ -18,7 +18,7 @@ from flagmega.query.schedule import hardware_profile_for as _hardware_profile_fo
 from flagmega.query.schedule import query_fusion as query_fusion
 from flagmega.query.schedule import query_schedule as query_schedule
 
-_STAGE_MODULE = "flagmega.compiler.stages"
+_STAGE_MODULE = "flagmega.compiler.core.stages"
 _TARGET_MODULE = "flagmega.compiler.targets"
 
 
@@ -62,30 +62,36 @@ def related_tests(root: Path, pattern: re.Pattern) -> list[dict]:
             if (hit := source_mention(root, path.relative_to(root).as_posix(), pattern))]
 
 
+def _is_registered_target_class(node: ast.ClassDef) -> bool:
+    for decorator in node.decorator_list:
+        expr = decorator.func if isinstance(decorator, ast.Call) else decorator
+        name = expr.id if isinstance(expr, ast.Name) else (expr.attr if isinstance(expr, ast.Attribute) else None)
+        if name == "register_builtin_target":
+            return True
+    return False
+
+
 def _targets(graph: CodebaseGraph, root: Path) -> dict[str, dict]:
-    registry = graph.modules.get(_TARGET_MODULE)
-    if registry is None:
-        return {}
-    tree = read_tree(root, registry.path)
-    exports = literal(declaration(tree.body, "_EXPORT_MODULES"), {})
-    builtins = literal(declaration(tree.body, "_BUILTIN_TARGETS"), ())
     records = {}
-    for class_name in builtins:
-        module = graph.modules.get(exports.get(class_name))
-        if module is None:
+    prefix = f"{_TARGET_MODULE}."
+    for module in graph.modules.values():
+        if not module.module.startswith(prefix) or not module.module.endswith(".target"):
             continue
-        cls = next((node for node in read_tree(root, module.path).body
-                    if isinstance(node, ast.ClassDef) and node.name == class_name), None)
-        if cls is None:
+        rel = Path(module.path).relative_to(SOURCE_DIRECTORY).parts
+        if len(rel) != 5 or rel[:2] != ("compiler", "targets"):
             continue
-        name = literal(declaration(cls.body, "name"))
-        if isinstance(name, str):
-            _, _, vendor, architecture, *_ = Path(module.path).relative_to(SOURCE_DIRECTORY).parts
-            records[name] = {
-                "name": name, "class": class_name, "module": module.module, "path": module.path, "line": cls.lineno,
-                "vendor": vendor, "arch": architecture,
-                "policy_version": literal(declaration(cls.body, "policy_version")),
-            }
+        _, _, vendor, architecture, _ = rel
+        for node in read_tree(root, module.path).body:
+            if not isinstance(node, ast.ClassDef) or not _is_registered_target_class(node):
+                continue
+            name = literal(declaration(node.body, "name"))
+            if isinstance(name, str):
+                records[name] = {
+                    "name": name, "class": node.name, "module": module.module,
+                    "path": module.path, "line": node.lineno,
+                    "vendor": vendor, "arch": architecture,
+                    "policy_version": literal(declaration(node.body, "policy_version")),
+                }
     return dict(sorted(records.items()))
 
 
@@ -116,14 +122,14 @@ def _symbols(modules: list[ModuleInfo], pattern: str, excluded: tuple[str, ...] 
 def _target_assets(graph: CodebaseGraph, root: Path, vendor: str, arch: str) -> dict:
     platform_modules = [module for module in graph.modules.values()
                         if _platform_file(Path(module.path), vendor, arch)]
-    codegen = root / SOURCE_DIRECTORY / "compiler/codegen"
+    codegen = root / SOURCE_DIRECTORY / "compiler/core/codegen"
     platform_files = [path for path in sorted(codegen.rglob("*")) if path.is_file()
                       and (_platform_file(path.relative_to(codegen), vendor, arch)
                            or path.parent == codegen / "cpp/ftt/include/ftt/arch" / vendor)]
     return {
         "catalogs": [f"src/flagmega/compiler/targets/{vendor}/{arch}.toml"]
         if (root / SOURCE_DIRECTORY / "compiler/targets" / vendor / f"{arch}.toml").is_file()
-        else ["src/flagmega/compiler/codegen/triton/portable.toml"],
+        else ["src/flagmega/compiler/core/codegen/triton/portable.toml"],
         "microkernels": [
             m.path for m in platform_modules
             if ".families.microkernel." in m.module or ".families.platforms." in m.module

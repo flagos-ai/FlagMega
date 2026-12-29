@@ -9,7 +9,7 @@ import pytest
 from flagmega import ir
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import CompileOptions, Compiler
-from flagmega.compiler.selection import apply_plan, override_plan
+from flagmega.compiler.core.selection import apply_plan, override_plan
 from tests.ir.ops.primitive_helpers import primitive_module
 
 

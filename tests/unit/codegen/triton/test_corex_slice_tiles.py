@@ -14,12 +14,12 @@ import pytest
 
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
 from flagmega.artifacts import verify_artifact, write_artifact
-from flagmega.compiler.codegen.triton.layout.single_owner import (
+from flagmega.compiler.core.codegen.triton.layout.single_owner import (
     COREX_OWNER,
     corex_slice_recipe,
 )
-from flagmega.compiler.codegen.triton.lowering import _apply_corex_task_launch
-from flagmega.compiler.codegen.triton.families.bindings.tensor.tensor_transform import (
+from flagmega.compiler.core.codegen.triton.lowering import _apply_corex_task_launch
+from flagmega.compiler.core.codegen.triton.families.bindings.tensor.tensor_transform import (
     tensor_transform_call,
     vector_relayout_call,
 )
@@ -40,7 +40,7 @@ from flagmega.ir import (
     verify_module,
 )
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 
 
 def _dist(dtype, shape, *, placement=COREX_OWNER, policies=None, partial=None, exclusive=None):

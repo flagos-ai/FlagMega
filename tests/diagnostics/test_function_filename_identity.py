@@ -7,7 +7,7 @@ from urllib.parse import unquote
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.diagnostics import DumpFlags, DumpManager
+from flagmega.compiler.core.diagnostics import DumpFlags, DumpManager
 
 
 @pytest.mark.parametrize("names", [

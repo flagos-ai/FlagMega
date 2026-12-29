@@ -6,7 +6,7 @@ import time
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.compiler.diagnostics import DiagnosticSession, DumpFlags
+from flagmega.compiler.core.diagnostics import DiagnosticSession, DumpFlags
 
 
 def _two_function_module():

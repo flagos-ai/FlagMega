@@ -12,15 +12,15 @@ from flagmega import ir as fm
 from flagmega.artifacts import load_artifact
 from flagmega.cli import main
 from flagmega.compiler import Compiler
-from flagmega.compiler.diagnostics import DumpFlags, DumpManager, parse_dump_flags
+from flagmega.compiler.core.diagnostics import DumpFlags, DumpManager, parse_dump_flags
 from flagmega.errors import IRVerificationError, ReviewRequired
-from flagmega.compiler.options import CompileOptions
-from flagmega.compiler.passes import (
+from flagmega.compiler.core.options import CompileOptions
+from flagmega.compiler.core.passes import (
     FunctionalPass,
     PassManager,
 )
-from flagmega.compiler.selection import apply_plan, load_plan, override_plan
-from flagmega.compiler.stages import next_stage
+from flagmega.compiler.core.selection import apply_plan, load_plan, override_plan
+from flagmega.compiler.core.stages import next_stage
 
 
 def make_projection_module():

@@ -6,13 +6,15 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.compiler.targets.core.options import FttTargetOptions
-from flagmega.compiler.targets.core.plugin import ConfiguredTarget
+from flagmega.compiler.core.targets.base import register_builtin_target
+from flagmega.compiler.core.targets.options import FttTargetOptions
+from flagmega.compiler.core.targets.plugin import ConfiguredTarget
 from flagmega.compiler.targets.enflame.capability import EnflameGcu400Capability
 from flagmega.compiler.targets.enflame.machine import EnflameGcu400Machine
 from flagmega.ir import Placement
 
 
+@register_builtin_target
 class EnflameGcu400Target(ConfiguredTarget):
     """FlagMega PyFTT target selecting GCU400-compatible Triton kernels."""
 

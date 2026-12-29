@@ -16,7 +16,7 @@ from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
 from flagmega.ir.core import verify as verify_impl
 from flagmega.ir.core import verify_constants
-from flagmega.compiler.passes.core.constants import FreezeConstantIslandsPass
+from flagmega.compiler.core.passes.core.constants import FreezeConstantIslandsPass
 
 
 def _frozen_module() -> fm.IRModule:

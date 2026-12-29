@@ -3,8 +3,8 @@
 
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.codegen.cpp import describe_cpp_package
-from flagmega.compiler.evaluator import (
+from flagmega.compiler.core.codegen.cpp import describe_cpp_package
+from flagmega.compiler.core.evaluator import (
     DictWeightResolver,
     PagedAttentionStateConfig,
     TorchEvaluator,

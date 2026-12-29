@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from flagmega.compiler.evaluator.math_ref.fp_emulation import activation as cuda_activation_math
+from flagmega.compiler.core.evaluator.math_ref.fp_emulation import activation as cuda_activation_math
 from flagmega.ir.ops.math.silu import Silu
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
 from flagmega.runtime.states import create_gdn_state

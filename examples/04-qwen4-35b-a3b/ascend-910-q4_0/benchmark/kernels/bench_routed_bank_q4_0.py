@@ -204,7 +204,7 @@ def load_case(directory, case, *, check):
     runtime.prepare(*sources, output=result)
     error = None
     if check:
-        from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+        from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 
         expected, = TorchEvaluator(DictWeightResolver({})).run(build_graph(part, shape), inputs)
         runtime.run_into(*arguments)
@@ -302,7 +302,7 @@ def sweep(output):
     import torch_npu  # Registers the NPU device.
     import triton
     from flagmega.runtime.backends.triton.kernels.ascend.c220.q4_0_routed import q4_0_down, q4_0_gate_up
-    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.compiler.targets import Ascend910Target
 
     cores = Ascend910Target(topology=TOPOLOGY).machine.capability.vector_core_num

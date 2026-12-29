@@ -11,5 +11,6 @@ from flagmega.ir.types.type_pattern import is_tensor
 @op_definition("math.exp", namespace="math", functional_name="exp", display_name="Math.Exp")
 @pointwise_unary(flops=None, dtypes={DType.BFLOAT16, DType.FLOAT32}, notes=("exp",))
 class Exp(SameTypePointwiseOp):
+    distribution_strategy = "type_inference"
     const_evaluable = True
     value = input_parameter(is_tensor())

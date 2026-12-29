@@ -4,15 +4,15 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3
+from flagmega.compiler.core.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3
 from flagmega.ir.serde.print_weights import WeightPrintAnalysis
 from tests.importer.qwen3_5_moe.helpers import checkpoint
 
 
 @pytest.mark.parametrize("profile", ["default", VLLM_AE10_INDUCTOR_LEVEL3])
 def test_import_uses_native_partial_rope_and_keeps_full_head_norm(profile, tmp_path):
-    from flagmega.compiler.importer import Qwen35MoeImporter
-    from flagmega.compiler.importer.core.model import apply_numerical_profile, importer_registry
+    from flagmega.compiler.models.qwen3_5 import Qwen35MoeImporter
+    from flagmega.compiler.core.importer.core.model import apply_numerical_profile, importer_registry
 
     source = checkpoint()
     _spec = importer_registry.resolve(source.config, full_model=False)

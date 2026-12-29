@@ -35,8 +35,8 @@ flowchart LR
 | 层级 | 核心模块与符号 | 职责 |
 | --- | --- | --- |
 | L1 Schema | `src/flagmega/ir/schemas/shape_bucket.py`（`ShapeBucketSpec`、`compute_segment_list`） | 校验旧版 `flagmega.shape-bucket/v1` 均匀分段与新版 `v2` 显式闭区间（`ranges`、`fix_var_map`、`execution_mode`、`role` 及 `geomean`/`upper`/`midpoint` 代价点策略）。 |
-| L3 Pass | `src/flagmega/passes/core/shape_bucket.py`（`bind_shape_buckets`、`refine_shape_bucket`） | 将 `DimVar` 收缩为 `DimConst` 或更窄 `DimVar(low, high)`，折叠张量视图，在 `tokens == 1` 时恢复单 token 专家阶段，并写入 `shape_bucket_binding`（`flagmega.shape-bucket-refinement/v2`）。 |
-| L4 ABI | `src/flagmega/artifacts/multi_bucket.py`（`bucket_abi_facts`、`workspace_layout`） | 校验 `abi.multi-bucket-package/v1`（`abi.multi_bucket`）、`external_shape_contract` 与 `verify_shared_staging_requests`；将定长池排在仿射池前以保持内存池基址不变。 |
+| L3 Pass | `src/flagmega/compiler/core/passes/core/shape_bucket.py`（`bind_shape_buckets`、`refine_shape_bucket`） | 将 `DimVar` 收缩为 `DimConst` 或更窄 `DimVar(low, high)`，折叠张量视图，在 `tokens == 1` 时恢复单 token 专家阶段，并写入 `shape_bucket_binding`（`flagmega.shape-bucket-refinement/v2`）。 |
+| L4 ABI | `src/flagmega/artifacts/package/multi_bucket.py`（`bucket_abi_facts`、`workspace_layout`） | 校验 `abi.multi-bucket-package/v1`（`abi.multi_bucket`）、`external_shape_contract` 与 `verify_shared_staging_requests`；将定长池排在仿射池前以保持内存池基址不变。 |
 | L5 运行时 | `src/flagmega/runtime/programs/multi_bucket_runtime.py`（`MultiBucketCallGraphRuntime`） | 跨子桶共享单一 `SharedReadonlyPool`（`rdata`）与对齐工作区；通过 `resolve_runtime_dims` 与 `select_bucket` / `bucket_index_for` 在 `RLock` 下路由执行，并支持向小 token 桶尾部借用 Prefill 工作区。 |
 
 ### 泛化性与当前限制
@@ -56,9 +56,9 @@ flowchart LR
 | 阶段 | 核心模块与符号 | 实现机制 |
 | --- | --- | --- |
 | 符号维度 IR | `src/flagmega/ir/types/dim_expr.py`（`DimVar`、`DimConst`、`DimExpr`） | 建模有界符号轴，通过带缓存的 SymPy 化简引擎完成 `dim_expr`、`evaluate_dim`、`substitute_dim` 与 `dim_variable_bounds`。 |
-| 仿射工作区分配 | `src/flagmega/passes/tir/bufferize/allocators/affine.py`（`allocate_affine_pool`） | 采用二维支配放置 `[o_i + k_i*T, (o_i+c_i) + (k_i+a_i)*T)` 联合排布固定与动态生命周期缓冲，证明对 `[low, high]` 内所有 `T` 均互不重叠。 |
+| 仿射工作区分配 | `src/flagmega/compiler/core/passes/tir/bufferize/allocators/affine.py`（`allocate_affine_pool`） | 采用二维支配放置 `[o_i + k_i*T, (o_i+c_i) + (k_i+a_i)*T)` 联合排布固定与动态生命周期缓冲，证明对 `[low, high]` 内所有 `T` 均互不重叠。 |
 | 执行包 ABI | `src/flagmega/abi/package/runtime_binding.py`（`describe_function_runtime_binding`） | 导出 `runtime_dim_symbols`、`dim_bounds` 与 `external_dim_bindings`，将各符号映射为物理标量形参 `dim_<symbol>`。 |
-| 后端发射 | `src/flagmega/codegen/cpp/ftt/include/ftt/runtime.h`、`src/flagmega/codegen/cpp/renderer.py`、`src/flagmega/runtime/backends/cpp/library.py` | C++ 全平台（GPU / CPU / Hexagon / K3 / MCU）与静/动态 shape 共享统一 ABI v3 入口 `flagmega_launch(void **arguments, const flagmega_dim_t *dims, uint32_t dim_count, const FlagmegaLaunchContext *ctx)` 与 `flagmega_dim_count()`，内部形参统一使用 64 位 `ftt::dim_t`；Triton 将动态维标量追加至动态发射描述符。 |
+| 后端发射 | `src/flagmega/compiler/core/codegen/cpp/ftt/include/ftt/runtime.h`、`src/flagmega/compiler/core/codegen/cpp/renderer.py`、`src/flagmega/runtime/backends/cpp/library.py` | C++ 全平台（GPU / CPU / Hexagon / K3 / MCU）与静/动态 shape 共享统一 ABI v3 入口 `flagmega_launch(void **arguments, const flagmega_dim_t *dims, uint32_t dim_count, const FlagmegaLaunchContext *ctx)` 与 `flagmega_dim_count()`，内部形参统一使用 64 位 `ftt::dim_t`；Triton 将动态维标量追加至动态发射描述符。 |
 | 运行时校验 | `src/flagmega/runtime/core/shape_unification.py`（`resolve_runtime_dims`） | 在外部输入张量上统一直接 `DimVar` 轴，校验 `dim_bounds`、`<= 2^31 - 1` 与跨步，并由 `evaluate_external_shape` 推导输出形状。 |
 
 ### 泛化性与当前限制
@@ -78,9 +78,9 @@ flowchart LR
 | 组件 | 核心模块与符号 | 单步数据流职责 |
 | --- | --- | --- |
 | 调度器 | `src/flagmega/serving/engine/scheduler.py`（`ContinuousBatchScheduler`、`BatchStepPlan`） | Decode 优先与分块 Prefill 调度；独立约束 `max_batched_tokens`、`max_num_seqs`、`max_blocks_per_seq` 与 `max_logits_rows`；准入（`_admit`）按最坏情况预留 KV 页避免死锁，并打包扁平元数据（`query_start_loc`、`seq_lens`、`slot_mapping`、`block_table`、`state_slots`）。 |
-| 执行器 | `src/flagmega/serving/ragged.py`（`RaggedExecutor`） | 校验 ragged `RefType` 入口契约（`input_ids`、`positions`、`logits_indices` 及状态）；预分配固定地址设备缓冲与 CUDA 锁页暂存缓冲（`_staging` + `_staging_event`）以保持图重放地址稳定；清零新准入循环状态槽并向 `MultiBucketCallGraphRuntime` 或单桶 ragged 运行时提交紧凑切片。 |
+| 执行器 | `src/flagmega/serving/engine/ragged.py`（`RaggedExecutor`） | 校验 ragged `RefType` 入口契约（`input_ids`、`positions`、`logits_indices` 及状态）；预分配固定地址设备缓冲与 CUDA 锁页暂存缓冲（`_staging` + `_staging_event`）以保持图重放地址稳定；清零新准入循环状态槽并向 `MultiBucketCallGraphRuntime` 或单桶 ragged 运行时提交紧凑切片。 |
 | 宿主机引擎 | `src/flagmega/serving/engine/continuous.py`（`ContinuousBatchEngine`） | 驱动同步宿主机主循环（`step`、`generate_batch`、`run_until_complete`），对选定 logit 行采样（贪心快路径或 `sample_logits`），统计 TTFT/ITL/Prefill 指标并触发 token 回调。 |
-| 算子核 | `src/flagmega/codegen/triton/renderers/attention/ragged.py`（`ragged_paged_attention_call`、`ragged_kv_update_call`） | 在一维 token 流上完成 ragged KV 写入与分页注意力计算（支持在线 softmax、`int8_g64` 量化 KV 与稀疏 DSA 索引）；CPU C++ 后端提供 `cpu_native` ragged paged attention。 |
+| 算子核 | `src/flagmega/compiler/core/codegen/triton/families/bindings/attention/ragged.py`（`ragged_paged_attention_call`、`ragged_kv_update_call`） | 在一维 token 流上完成 ragged KV 写入与分页注意力计算（支持在线 softmax、`int8_g64` 量化 KV 与稀疏 DSA 索引）；CPU C++ 后端提供 `cpu_native` ragged paged attention。 |
 
 ### 泛化性与当前限制
 
@@ -101,7 +101,7 @@ flowchart LR
   1. **准入命中（`reuse_prefix`）**：逐页匹配并固定已满前缀页，至少保留最后一个未缓存 token 以产出提示词 logits；命中页从 `_idle` 移出并递增 `_references`。
   2. **按需分配（`allocate_pages`）**：优先从 `_free` 弹出空闲页，仅当 `_free` 耗尽时按 LRU 从 `_idle` 淘汰最久未用页。
   3. **发布（`cache_prefix`）与释放（`free_pages`）**：前向步填满新整页后以链式 SHA-256 哈希发布；请求释放时引用计数归零的已缓存页转入 `_idle`，未缓存页归还 `_free`。
-- **物理状态 ABI（`src/flagmega/runtime/states/paged_attention.py`、`src/flagmega/abi/states/paged_attention.py`、`src/flagmega/ir/schemas/states/paged_attention.py`）**：`PagedAttentionState` 与 `PagedAttentionStateConfig` 在打包物理 KV 池上同时支持旧版单序列与 ragged 多序列契约（支持 `bfloat16`、`float16`、`kv_quant="int8_g64"` 的 `uint8` 及可选 `pooled_ratio`）。
+- **物理状态 ABI（`src/flagmega/abi/states/paged_attention.py`、`src/flagmega/ir/schemas/states/paged_attention.py`）**：`PagedAttentionState` 与 `PagedAttentionStateConfig` 在打包物理 KV 池上同时支持旧版单序列与 ragged 多序列契约（支持 `bfloat16`、`float16`、`kv_quant="int8_g64"` 的 `uint8` 及可选 `pooled_ratio`）。
 
 ### 泛化性与当前限制
 
@@ -119,9 +119,9 @@ flowchart LR
 
 | 状态对象 | 源码模块 | 物理契约与运行时职责 |
 | --- | --- | --- |
-| `GatedDeltaNetState` | `src/flagmega/runtime/states/gdn.py`（ABI `abi/states/gdn.py`） | 带显式向量 lane 的打包 `convolution`（`BF16`/`FP16`/`FP32`）与 `recurrent`（`FP32`）池；配合 `GatedDeltaNetUpdates` 支持事务化推测验证提交与回滚。 |
-| `KdaState` | `src/flagmega/runtime/states/kda.py`（ABI `abi/states/kda.py`） | 按非连续 `layer_ids` 索引的堆叠 `convolution` 与 `recurrent` 池（适配交错 KDA/MLA），支持分布式 `logical_types` 与 `chip_index`。 |
-| `DsaIndexerState` | `src/flagmega/runtime/states/dsa_indexer.py`（ABI `abi/states/dsa_indexer.py`） | 打包 `BF16` 稀疏索引缓存（宽 `2*index_head_dim+1`），同时支持旧版连续与分页（`indexer_cache_pool` + `block_table`/`slot_mapping`）布局。 |
+| `GatedDeltaNetState` | `src/flagmega/abi/states/gdn.py`（经由 `runtime/states/` 导出） | 带显式向量 lane 的打包 `convolution`（`BF16`/`FP16`/`FP32`）与 `recurrent`（`FP32`）池；配合 `GatedDeltaNetUpdates` 支持事务化推测验证提交与回滚。 |
+| `KdaState` | `src/flagmega/abi/states/kda.py`（经由 `runtime/states/` 导出） | 按非连续 `layer_ids` 索引的堆叠 `convolution` 与 `recurrent` 池（适配交错 KDA/MLA），支持分布式 `logical_types` 与 `chip_index`。 |
+| `DsaIndexerState` | `src/flagmega/abi/states/dsa_indexer.py`（经由 `runtime/states/` 导出） | 打包 `BF16` 稀疏索引缓存（宽 `2*index_head_dim+1`），同时支持旧版连续与分页（`indexer_cache_pool` + `block_table`/`slot_mapping`）布局。 |
 | `CompositeModelState` | `src/flagmega/runtime/states/composite.py` | 将 `kda`、`paged`、`next_kda` 与可选 `dsa` 组合为统一的持久化复合解码状态容器。 |
 | `RecurrentStateSlotManager` | `src/flagmega/serving/engine/block_manager.py` | 为每条活跃请求分配 `[0, max_state_slots)` 内的独占物理槽；`RaggedExecutor` 将 `state_slots` 与 `query_start_loc` 绑定至 GDN/KDA 状态，并在首次准入时清零 `convolution[:, slot]` 与 `recurrent[:, slot]`（`new_state_slots`）。 |
 

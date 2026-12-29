@@ -7,13 +7,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from flagmega.compiler.driver import (
+    from flagmega.compiler.core.driver import (
         CompiledBucket,
         Compiler,
         CompileResult,
         MultiBucketCompileResult,
     )
-    from flagmega.compiler.options import CompileOptions
+    from flagmega.compiler.core.options import CompileOptions
 
 _DRIVER_EXPORTS = frozenset({
     "CompileResult",
@@ -25,13 +25,13 @@ _DRIVER_EXPORTS = frozenset({
 
 def __getattr__(name: str):
     if name in _DRIVER_EXPORTS:
-        from flagmega.compiler import driver
+        from flagmega.compiler.core import driver
 
         value = getattr(driver, name)
         globals()[name] = value
         return value
     if name == "CompileOptions":
-        from flagmega.compiler.options import CompileOptions
+        from flagmega.compiler.core.options import CompileOptions
 
         globals()[name] = CompileOptions
         return CompileOptions

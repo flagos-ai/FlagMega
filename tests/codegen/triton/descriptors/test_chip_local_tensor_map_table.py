@@ -14,11 +14,11 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.abi.package.call_abi import describe_local_buffer_abi
-from flagmega.compiler.codegen.triton.families.layout.tensor_map import (
+from flagmega.compiler.core.codegen.triton.families.layout.tensor_map import (
     packed_distributed_tensor_map_table_request, )
 from flagmega.errors import CodegenError
-from flagmega.compiler.passes.tir.bufferize.planner import BufferizationOptions
-from flagmega.compiler.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.core.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 # A chip axis that splits K, and a block axis that splits N: the shape of the
 # GLM attention projections that drive the 4-card capacity budget.

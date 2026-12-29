@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """PyFTT target facade for the Hexagon v81 (Snapdragon X2 Elite) cDSP."""
 
+from flagmega.compiler.core.targets.base import register_builtin_target
 from flagmega.compiler.targets.hexagon import HEXAGON_V81, HexagonTarget
 
 
+@register_builtin_target
 class HexagonV81Target(HexagonTarget):
     name = "hexagon-v81"
     policy_version = "pyftt-hexagon-v81/v1"

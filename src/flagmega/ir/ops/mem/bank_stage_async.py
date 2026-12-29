@@ -7,7 +7,13 @@ from __future__ import annotations
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.memory_effect import MemoryEffect
 from flagmega.ir.core.model import effect, tensor_type
-from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
+from flagmega.ir.ops.core import (
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    variadic_input_parameter,
+)
 from flagmega.ir.ops.tensors.quantize import dense_tensor
 from flagmega.ir.types import DType
 from flagmega.ir.types.distributed_inference import tensor_of
@@ -18,9 +24,11 @@ _STAGE_MODES = frozenset({"auto", "device_zero_copy", "async_copy_stream"})
 
 @op_definition("mem.bank_stage_async", namespace="mem", functional_name="bank_stage_async")
 class BankStageAsync(OpDefinition):
+    distribution_strategy = "broadcast"
     standalone_task_domain = True
     cold_bank = input_parameter(dense_tensor | is_ref(), memory_effect=MemoryEffect.READ)
     miss_plan = input_parameter(dense_tensor, memory_effect=MemoryEffect.READ)
+    cache_targets = variadic_input_parameter(dense_tensor | is_ref(), memory_effect=MemoryEffect.READ_WRITE)
     layer_id = attribute_parameter()
     bank_id = attribute_parameter(default="experts")
     stage_bytes = attribute_parameter()

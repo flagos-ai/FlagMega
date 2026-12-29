@@ -16,13 +16,13 @@ import pytest
 
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.compiler.options import CompileOptions
-from flagmega.compiler.evaluator import (
+from flagmega.compiler.core.options import CompileOptions
+from flagmega.compiler.core.evaluator import (
     CheckpointWeightResolver,
     TorchEvaluator,
     create_paged_attention_state,
 )
-from flagmega.compiler.importer import import_qwen3_model
+from flagmega.compiler.models.qwen3 import import_qwen3_model
 from flagmega.runtime import load as load_runtime
 
 from tests.integration.qwen3.helpers import full_checkpoint
@@ -49,7 +49,7 @@ def _compiler_for(target_name, *, supplied_model):
     if supplied_model:
         from flagmega.compiler.targets.amd.gfx1100.target import AmdGfx1100Target
         from flagmega.compiler.targets.amd.gfx1201.target import AmdGfx1201Target
-        from flagmega.compiler.codegen.triton.families.selection.loader import (
+        from flagmega.compiler.core.codegen.triton.families.selection.loader import (
             portable_triton_implementation_model, )
 
         target_cls = {"amd-gfx1100": AmdGfx1100Target, "amd-gfx1201": AmdGfx1201Target}[target_name]

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-FTT_ARCH = Path("compiler/codegen/cpp/ftt/include/ftt/arch")
+FTT_ARCH = Path("compiler/core/codegen/cpp/ftt/include/ftt/arch")
 
 ALLOWED_VENDORS: dict[str, frozenset[str]] = {
     "nvidia": frozenset({"sm89", "sm90", "sm120", "common"}),
@@ -46,7 +46,12 @@ def matches_module(name: str, prefix: str) -> bool:
 
 def is_op_enumeration(parts: tuple[str, ...]) -> bool:
     """Return True for operator enumeration directories exempt from flat-file caps."""
-    logical = parts[1:] if parts[:1] == ("compiler",) and len(parts) > 1 else parts
+    if parts[:2] == ("compiler", "core") and len(parts) > 2:
+        logical = parts[2:]
+    elif parts[:1] == ("compiler",) and len(parts) > 1:
+        logical = parts[1:]
+    else:
+        logical = parts
     return (
         logical[:2] == ("ir", "ops")
         or (logical[:1] == ("dialects",) and logical[-1] == "ops")

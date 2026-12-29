@@ -76,7 +76,7 @@ def test_dynamic_triton_runtime(dynamic_artifact, monkeypatch):
     import torch
 
     from flagmega.errors import RuntimeContractError
-    from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.runtime import load
 
     if not torch.cuda.is_available():
@@ -143,7 +143,7 @@ def test_dynamic_cpp_abi_and_source(dynamic_artifact, tmp_path):
     from flagmega.abi.native.program_abi import ArgSlot, ArgTag
     from flagmega.abi.native.program_validation import verify_native_programs
     from flagmega.abi.package.dim_format import emit_cpp_dimension
-    from flagmega.compiler.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
     from flagmega.errors import RuntimeContractError
     from flagmega.runtime.backends.cpp.cpp_programs import bind_slots
 

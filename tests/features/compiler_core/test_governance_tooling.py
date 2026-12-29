@@ -41,12 +41,13 @@ def test_cli_clean(monkeypatch, capsys):
 @pytest.mark.parametrize(
     ("path", "source", "rule", "message"),
     [
-        ("ir/probe.py", "from flagmega.compiler.stages import stage_names\n", "arch/layer-dag", "upward-layer"),
-        ("compiler/stages.py", 'if target == "sm90":\n    pass\n', "arch/core-purity", "sm90"),
+        ("ir/probe.py", "from flagmega.compiler.core.stages import stage_names\n", "arch/layer-dag", "upward-layer"),
+        ("compiler/core/stages.py", 'if target == "sm90":\n    pass\n', "arch/core-purity", "sm90"),
         ("io/probe.py", "x = 1; y = 2\n", "style/ruff", "E702"),
         ("contracts/probe.py", "from typing import Protocol\nclass P(Protocol):\n    def work(self, x): ...\n",
          "static/stubs-and-types", "work"),
-        ("compiler/codegen/triton/probe.jinja", '{% include "missing.jinja" %}', "static/jinja-ast", "missing.jinja"),
+        ("compiler/core/codegen/triton/probe.jinja", '{% include "missing.jinja" %}',
+         "static/jinja-ast", "missing.jinja"),
     ],
 )
 def test_lint_failure(tmp_path, monkeypatch, capsys, path, source, rule, message):
@@ -69,7 +70,7 @@ def test_lint_failure(tmp_path, monkeypatch, capsys, path, source, rule, message
 def test_jinja_accepts_a_symlinked_source_root(tmp_path):
     checkout = tmp_path / "checkout"
     source = tmp_path / "source"
-    templates = source / "flagmega/compiler/codegen/triton"
+    templates = source / "flagmega/compiler/core/codegen/triton"
     templates.mkdir(parents=True)
     checkout.mkdir()
     (checkout / "src").symlink_to(source, target_is_directory=True)
@@ -83,12 +84,14 @@ def test_jinja_accepts_a_symlinked_source_root(tmp_path):
 @pytest.mark.parametrize(
     ("path", "source", "rule", "message"),
     [
-        ("compiler/codegen/probe.py", '__import__("flagmega.compiler.codegen.triton.renderer")',
+        ("compiler/core/codegen/probe.py", '__import__("flagmega.compiler.core.codegen.triton.renderer")',
          "arch/layer-dag", "plugin-isolation"),
-        ("compiler/codegen/probe.py", 'import importlib as il\nil.import_module("flagmega.compiler.codegen.triton.renderer")',
+        ("compiler/core/codegen/probe.py",
+         'import importlib as il\nil.import_module("flagmega.compiler.core.codegen.triton.renderer")',
          "arch/layer-dag", "plugin-isolation"),
-        ("compiler/codegen/probe.py", 'from importlib import import_module as load\nload(".triton.renderer", __package__)',
-         "arch/plugin-isolation", "flagmega.compiler.codegen.triton.renderer"),
+        ("compiler/core/codegen/probe.py",
+         'from importlib import import_module as load\nload(".triton.renderer", __package__)',
+         "arch/plugin-isolation", "flagmega.compiler.core.codegen.triton.renderer"),
         ("runtime/probe.py", 'from importlib import import_module\nimport_module("flagmega.compiler.targets.ftt.ftt")',
          "arch/runtime-isolation", "flagmega.compiler.targets.ftt.ftt"),
         ("ir/probe.py", 'from importlib import import_module\nimport_module(f"flagmega.{name}")',
@@ -145,26 +148,28 @@ def test_layer_dag_reports_core_subpackage_cycle(tmp_path):
 @pytest.mark.parametrize(
     ("rel_path", "content", "rule", "expected_fragment"),
     [
-        ("compiler/codegen/triton/kernels/matmul/dense_matmul/platforms/corex/bi_v150/probe.py.jinja",
+        ("compiler/core/codegen/triton/kernels/matmul/dense_matmul/platforms/corex/bi_v150/probe.py.jinja",
          "", "platform-vocab", "corex"),
         ("compiler/targets/unknown_vendor/x1/target.py", "", "platform-vocab", "unknown_vendor"),
-        ("compiler/codegen/triton/families/bindings/norm/norm_sm120.py", "", "platform-placement", "sm120"),
+        ("compiler/core/codegen/triton/families/bindings/norm/norm_sm120.py", "", "platform-placement", "sm120"),
         ("runtime/core/nvidia_helper.py", "", "platform-placement", "nvidia"),
-        ("compiler/codegen/triton/families/bindings/norm/probe_renderer.py", "", "no-redundant-affix", "redundant"),
-        ("compiler/evaluator/providers/nn/probe_providers.py", "", "no-redundant-affix", "redundant"),
-        ("compiler/codegen/triton/catalogs/norm/probe_implementations.py", "", "no-redundant-affix", "redundant"),
+        ("compiler/core/codegen/triton/families/bindings/norm/probe_renderer.py", "", "no-redundant-affix", "redundant"),
+        ("compiler/core/evaluator/providers/probe_providers.py", "", "no-redundant-affix", "redundant"),
+        ("compiler/core/codegen/triton/catalogs/norm/probe_implementations.py", "", "no-redundant-affix", "redundant"),
         ("compiler/targets/nvidia/sm120/sm120_policy.py", "", "no-redundant-affix", "redundant"),
         ("abi/formats/iq4_q8_extra.py", "", "dtype-vocab", "iq4_q8"),
-        ("compiler/codegen/triton/kernels/quantized/block_fp8/_iq4_xs_probe.py.jinja", "", "dtype-vocab", "block_fp8"),
+        ("compiler/core/codegen/triton/kernels/quantized/block_fp8/_iq4_xs_probe.py.jinja", "", "dtype-vocab",
+         "block_fp8"),
         ("abi/package", None, "max-flat-files", "21"),
         ("abi/package", None, "max-flat-files", "20"),
-        ("compiler/codegen/triton/families/bindings/quantized/bad.cu", "", "file-extension-and-partials", ".cu"),
+        ("compiler/core/codegen/triton/families/bindings/quantized/bad.cu", "", "file-extension-and-partials", ".cu"),
         ("ir/core/_private_helper.py", "", "file-extension-and-partials", "leading underscore"),
-        ("compiler/codegen/triton/kernels/matmul/dense_matmul/README-extra.md", "", "file-extension-and-partials", "README.md"),
-        ("compiler/codegen/triton/kernels/norm/norm_apply/_orphan_partial.py.jinja", "", "file-extension-and-partials",
-         "unreferenced"),
-        ("compiler/passes/graph/matmul/routed_widget.py", "", "transform-verb-prefix", "verb"),
-        ("compiler/rules/neutral/algebraic/widget_rule.py", "", "transform-verb-prefix", "verb"),
+        ("compiler/core/codegen/triton/kernels/matmul/dense_matmul/README-extra.md", "",
+         "file-extension-and-partials", "README.md"),
+        ("compiler/core/codegen/triton/kernels/norm/norm_apply/_orphan_partial.py.jinja", "",
+         "file-extension-and-partials", "unreferenced"),
+        ("compiler/ops/fused/routed_widget.py", "", "transform-verb-prefix", "verb"),
+        ("compiler/core/rewrite/algebraic/widget_rule.py", "", "transform-verb-prefix", "verb"),
     ],
 )
 def test_taxonomy_rules_reject_violations(tmp_path, rel_path, content, rule, expected_fragment):
@@ -196,7 +201,7 @@ def test_taxonomy_rules_reject_violations(tmp_path, rel_path, content, rule, exp
 
 
 def test_taxonomy_partial_references_are_scoped_to_the_template_root(tmp_path):
-    root = tmp_path / "src/flagmega/compiler/codegen"
+    root = tmp_path / "src/flagmega/compiler/core/codegen"
     triton = root / "triton"
     cpp = root / "cpp/templates"
     triton.mkdir(parents=True)
@@ -214,7 +219,7 @@ def test_taxonomy_partial_references_are_scoped_to_the_template_root(tmp_path):
     rule = "taxonomy/file-extension-and-partials"
     report = evaluate_lint_gate(tmp_path, rules=(rule,))
     assert [(item["path"], item["message"]) for item in report["findings"]] == [
-        ("src/flagmega/compiler/codegen/cpp/templates/_fragment.cpp.jinja", "Template partial is unreferenced"),
+        ("src/flagmega/compiler/core/codegen/cpp/templates/_fragment.cpp.jinja", "Template partial is unreferenced"),
     ]
 
 
@@ -320,6 +325,24 @@ def test_taxonomy_partial_references_are_scoped_to_the_template_root(tmp_path):
         ("tests/artifacts/test_flat_regression.py",
          "def test_x():\n    pass\n",
          "not flat tests/artifacts/"),
+        ("src/flagmega/compiler/core/passes/probe.py",
+         "from flagmega.compiler.models.llama3 import Llama3ModelImporter\n",
+         "feature slice"),
+        ("src/flagmega/compiler/ops/norm/probe.py",
+         "from flagmega.compiler.targets.nvidia import sm90\n",
+         "feature slice"),
+        ("src/flagmega/compiler/models/llama3/probe.py",
+         "from flagmega.compiler.ops.norm import evaluate\n",
+         "feature slice"),
+        ("src/flagmega/compiler/core/passes/distributed/policy.py",
+         'OPS = ("nn.rms_norm",)\n',
+         "nn.rms_norm"),
+        ("src/flagmega/compiler/core/importer/core/model.py",
+         'ARCH = "LlamaForCausalLM"\n',
+         "LlamaForCausalLM"),
+        ("src/flagmega/compiler/rules/__init__.py",
+         "VALUE = 1\n",
+         "Retired compatibility forwarding barrel"),
     ],
 )
 def test_module_slice_boundaries_reject_regressions(tmp_path, rel_path, source, expected_fragment):

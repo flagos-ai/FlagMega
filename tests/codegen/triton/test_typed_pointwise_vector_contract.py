@@ -7,7 +7,7 @@ from math import prod
 import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.compiler.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.abi.package.vectorization import vectorization_contract
 from flagmega.compiler import Compiler
 from flagmega.errors import IRSchemaError

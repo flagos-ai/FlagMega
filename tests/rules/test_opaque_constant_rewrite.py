@@ -6,11 +6,11 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler import pattern_match as pm
+from flagmega.compiler.core.rewrite import pattern_match as pm
 from flagmega.errors import IRVerificationError, StageError
-from flagmega.compiler.passes.core.constants import FreezeConstantIslandsPass
-from flagmega.compiler.passes.core.rewriter import DataflowPass
-from flagmega.compiler.rules import RewriteResult, RewriteRule
+from flagmega.compiler.core.passes.core.constants import FreezeConstantIslandsPass
+from flagmega.compiler.core.passes.core.rewriter import DataflowPass
+from flagmega.compiler.core.rewrite import RewriteResult, RewriteRule
 
 
 def frozen_module():

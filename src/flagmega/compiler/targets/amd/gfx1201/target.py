@@ -6,12 +6,14 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from flagmega.compiler.core.targets.base import register_builtin_target
+from flagmega.compiler.core.targets.options import FttTargetOptions
+from flagmega.compiler.core.targets.plugin import ConfiguredTarget
 from flagmega.compiler.targets.amd.machine import AmdGfx1201Machine
-from flagmega.compiler.targets.core.options import FttTargetOptions
-from flagmega.compiler.targets.core.plugin import ConfiguredTarget
 from flagmega.ir import Placement
 
 
+@register_builtin_target
 class AmdGfx1201Target(ConfiguredTarget):
     name = "amd-gfx1201"
     policy_version = "pyftt-amd-gfx1201/v0"

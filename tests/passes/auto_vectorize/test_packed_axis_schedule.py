@@ -7,7 +7,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
-from flagmega.compiler.selection import override_plan
+from flagmega.compiler.core.selection import override_plan
 from tests.devices import is_nvidia_sm90
 
 

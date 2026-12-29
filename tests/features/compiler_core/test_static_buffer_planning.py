@@ -8,7 +8,7 @@ from tests.compiler_host import memory_placed_tir
 from flagmega.compiler import Compiler
 from flagmega.errors import IRVerificationError, StageError
 from flagmega.ir.serde.printer import script_source
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.compiler.targets import get_target
 
 
@@ -37,7 +37,7 @@ def test_compiler_level_does_not_mutate_registered_target():
 
 
 def test_fast_compilation_never_invokes_sat_allocator(monkeypatch):
-    from flagmega.compiler.passes.tir.bufferize import FirstFitBufferAllocator, SATBufferAllocator
+    from flagmega.compiler.core.passes.tir.bufferize import FirstFitBufferAllocator, SATBufferAllocator
 
     def unexpected_sat(*args, **kwargs):
         pytest.fail("Fast bufferization must not invoke the SAT allocator.")

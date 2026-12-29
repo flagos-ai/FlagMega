@@ -2,11 +2,11 @@
 
 > 中文版：[`09-quantization-and-formats.zh-CN.md`](09-quantization-and-formats.zh-CN.md)
 
-FlagMega models weight and KV-cache quantization as first-class typed IR contracts rather than backend-local rewrites. A single declarative specification (`specs/quant_formats.toml`) generates both Python IR descriptors (`src/flagmega/ir/formats/quant_specs.py`) and C++/FTT traits (`src/flagmega/codegen/cpp/ftt/include/ftt/quant/encoding.h`), while each target declares legal encodings via `supported_quant_encodings()` from its hardware TOML (`src/flagmega/targets/<vendor>/*.toml`).
+FlagMega models weight and KV-cache quantization as first-class typed IR contracts rather than backend-local rewrites. A single declarative specification (`specs/quant_formats.toml`) generates both Python IR descriptors (`src/flagmega/ir/formats/quant_specs.py`) and C++/FTT traits (`src/flagmega/compiler/core/codegen/cpp/ftt/include/ftt/quant/encoding.h`), while each target declares legal encodings via `supported_quant_encodings()` from its hardware TOML (`src/flagmega/compiler/targets/<vendor>/*.toml`).
 
 ```mermaid
 flowchart LR
-  CKPT["Safetensors / GGUF / ONNX"] --> IMP["importer/core/ Dispatch"]
+  CKPT["Safetensors / GGUF / ONNX"] --> IMP["compiler/core/importer/core/ Dispatch"]
   IMP --> IR["Typed IR & Weight Encodings"]
   IR --> SEL["supported_quant_encodings()"]
   SEL --> TRI["Triton / TLE Microkernels & Portable Fallback"]
@@ -36,16 +36,16 @@ flowchart LR
 Production checkpoints arrive as sharded Hugging Face Safetensors directories, single or split GGUF files, or edge INT4 ONNX packages. Importing them through a unified lazy storage layer avoids eager dequantization, preserves native packed byte ranges for zero-copy artifacts, and pins numerical rounding contracts before any compiler pass runs.
 
 ### Implementation Architecture
-- **Core storage & dispatch (`src/flagmega/importer/core/`)**: `checkpoint_from_path()` in `checkpoint.py` selects the checkpoint reader automatically based on path shape and format:
+- **Core storage & dispatch (`src/flagmega/compiler/core/importer/core/`)**: `checkpoint_from_path()` in `checkpoint.py` selects the checkpoint reader automatically based on path shape and format:
 
 | Storage Class | Backing Module | Input Format & Storage Behavior |
 | --- | --- | --- |
-| `DirectoryCheckpoint` | `io/safetensors_storage.py` | Sharded or single Safetensors + `config.json`; detects NVFP4 keys via `importer/formats/nvfp4.py` |
+| `DirectoryCheckpoint` | `io/safetensors_storage.py` | Sharded or single Safetensors + `config.json`; detects NVFP4 keys via `compiler/core/importer/formats/nvfp4.py` |
 | `GGUFCheckpoint` | `io/gguf_storage.py` | Single or split `.gguf` via read-only `GGUFReader` memmap; packs native byte ranges into `rdata` |
-| `InPlaceGGUFCheckpoint` | `importer/gguf_in_place.py` | Zero-copy `.gguf` referenced by absolute path, row-sliced virtual views, byte range, and SHA-256 |
-| `OnnxInt4Checkpoint` | `importer/formats/onnx_int4.py` | Edge INT4 ONNX checkpoint directory with external initializers |
+| `InPlaceGGUFCheckpoint` | `compiler/core/importer/gguf_in_place.py` | Zero-copy `.gguf` referenced by absolute path, row-sliced virtual views, byte range, and SHA-256 |
+| `OnnxInt4Checkpoint` | `compiler/core/importer/formats/onnx_int4.py` | Edge INT4 ONNX checkpoint directory with external initializers |
 
-- **12 registered importers**: `ModelImporterRegistry` (`registry.py`) and `register_builtin_importers()` (`model.py`) dispatch by `config.json` `architectures` / `model_type` or GGUF `general.architecture`: `llama3`, `qwen3`, `qwen3.5`, `qwen3.5_moe`, `qwen4`, `qwen4_moe`, `glm5_moe`, `minicpm5_moe`, `dflash`, `qwen3_vl`, `qwen_image_21_dit`, and `qwen_image_21_vae`. Numerical profiles (`vllm-493bd8323-inductor-level3`, `vllm-ae10e855a-inductor-level3`) attach at the import boundary via `apply_numerical_profile()`.
+- **13 registered importers**: `ModelImporterRegistry` (`registry.py`) and lazy auto-discovery in `compiler/models/__init__.py` dispatch by `config.json` `architectures` / `model_type` or GGUF `general.architecture`: `llama3`, `qwen3`, `qwen3.5`, `qwen3.5_moe`, `qwen4`, `qwen4_moe`, `glm5_moe`, `minicpm5_moe`, `dflash`, `dflash2`, `qwen3_vl`, `qwen_image_21_dit`, and `qwen_image_21_vae`. Numerical profiles (`vllm-493bd8323-inductor-level3`, `vllm-ae10e855a-inductor-level3`) attach at the import boundary via `apply_numerical_profile()`.
 - **GGUF metadata, split shards & PLE sidecars**: `gguf_checkpoint.py` maps `blk.<layer>.*` names to Hugging Face keys, reverses `conv1d` axes (`[out, kernel]` to `[out, 1, kernel]`), applies explicit transforms (`log_neg` for `A_log`, `subtract_one` for norm weights), and creates virtual `weight_scale_inv` placeholders. `GgufStorage` resolves `<stem>-00001-of-0000N.gguf` shards, verifies `split.no`, `split.count`, and `split.tensors.count`, and for `qwen4exp` automatically loads companion PLE sidecars (`per_layer_token_embd.weight`) that `ple_staging.py` binds into host-staged lookup metadata.
 
 ### Generalization & Limitations
@@ -62,7 +62,7 @@ Block-scaled FP8 (E4M3 weights paired with block-wise FP32 inverse scales) halve
 ### Implementation Architecture
 - **Encoding layout & numerical contract**: `QUANT_FORMAT_SPECS["block_fp8"]` (`ftt::quant::block_fp8`) defines 128-element blocks (`block_bytes = 132`: 4-byte FP32 scale + 128 FP8 E4M3 codes). In typed IR, `math.matmul` carries explicit `activation_quantization` modes (`dynamic_fp8`, `dynamic_fp8_sm90`, or `none`) described in [Numerical Contracts](05-numerics-and-gates.md), with shared PyTorch reference semantics in `src/flagmega/ir/formats/block_scaled.py`.
 - **Target registration**: Registered in `supported_quant_encodings()` on `nvidia-sm89`, `nvidia-sm90`, `nvidia-sm120`, `amd-gfx1100`, `amd-gfx1151`, `amd-gfx1201`, `ascend-910`, `iluvatar-bi-v150`, and `enflame-gcu400`.
-- **Codegen path (`fp8_mma` vs software dequant)**: Hardware FP8 MMA is gated by the `fp8_mma` capability (`nvidia-sm90`, `nvidia-sm120`, `amd-gfx1201`; `sm89` has FP8 storage/convert without Hopper WGMMA). During candidate proposal, `without_untemplated_fp8_mma()` (`src/flagmega/codegen/triton/catalogs/specification.py`) verifies template availability for `PLATFORM_TEMPLATED_FP8_MMA = (("block_fp8", "mma"), ("matmul_glu", "mma"))` and drops unavailable MMA entries so selection cleanly falls back to SIMT/software-dequant Triton kernels (`quantized_matmul/local.py.jinja` and platform SIMT variants). C++/FTT exposes decoding via `ftt::quant::detail::decode<block_fp8>`.
+- **Codegen path (`fp8_mma` vs software dequant)**: Hardware FP8 MMA is gated by the `fp8_mma` capability (`nvidia-sm90`, `nvidia-sm120`, `amd-gfx1201`; `sm89` has FP8 storage/convert without Hopper WGMMA). During candidate proposal, `without_untemplated_fp8_mma()` (`src/flagmega/compiler/core/codegen/triton/families/selection/loader.py`) verifies template availability for `PLATFORM_TEMPLATED_FP8_MMA = (("block_fp8", "mma"), ("matmul_glu", "mma"))` and drops unavailable MMA entries so selection cleanly falls back to SIMT/software-dequant Triton kernels (`quantized_matmul/local.py.jinja` and platform SIMT variants). C++/FTT exposes decoding via `ftt::quant::detail::decode<block_fp8>`.
 
 ### Generalization & Limitations
 Rated **Good · Config / Params** in the [Feature & Backend Support Matrix](../reference/features.md): adding `"block_fp8"` to a Triton target unlocks the portable software-dequant path immediately, while peak throughput requires a platform `fp8_mma` template. Absent on edge/CPU targets (`hexagon-*`, `cpu-aarch64`, `spacemit-k3`, `espressif-esp32p4`) and `iluvatar-mr100`.
@@ -77,7 +77,7 @@ Blackwell SM120 introduces native FP4 E2M1 tensor-core arithmetic with 16-elemen
 
 ### Implementation Architecture
 - **Encoding & packing layout**: `QUANT_FORMAT_SPECS["nvfp4"]` (`ftt::quant::nvfp4`) specifies `block_elements = 16`, `block_bytes = 9` (1 FP8 E4M3FN scale byte + 8 UINT8 nibble-pair bytes encoding 16 FP4 E2M1 values `{±0, ±0.5, ±1, ±1.5, ±2, ±3, ±4, ±6}`), combined with a per-tensor FP32 global scale (dynamic range `6 × 448 = 2688.0`; reference quantization/decoding in `src/flagmega/ir/formats/nvfp4.py`). Static materialization uses `Repack` transforms (`swap_nibbles`, `unswizzle_block_scale`), and `verify_native_scale_type()` enforces `block_n = 1, block_k = 16`, UINT8 codes, UINT8 E4M3FN scales, and `activation_quantization = "none"`.
-- **Target registration & codegen**: Only `nvidia-sm120` registers `"nvfp4"` in `quant_encodings` alongside `fp4_mma`. On SM120 Triton, `routed_experts_nvfp4_gate_up`, `routed_experts_nvfp4_down`, and `nvfp4_gemv_schedule` (`src/flagmega/codegen/triton/programs/kernel_programs.py`) emit native Blackwell FP4 microkernels with optional gather overlap (`sm120_nvfp4_overlap_gather`). Generic `tensors.quantize(..., encoding="nvfp4")` IR compiled for `nvidia-sm90` degrades to `tir.quantized_matmul.local` without emitting `nvfp4_*` native microkernels.
+- **Target registration & codegen**: Only `nvidia-sm120` registers `"nvfp4"` in `quant_encodings` alongside `fp4_mma`. On SM120 Triton, `routed_experts_nvfp4_gate_up`, `routed_experts_nvfp4_down`, and `nvfp4_gemv_schedule` (`src/flagmega/compiler/core/codegen/triton/programs/kernel_programs.py`) emit native Blackwell FP4 microkernels with optional gather overlap (`sm120_nvfp4_overlap_gather`). Generic `tensors.quantize(..., encoding="nvfp4")` IR compiled for `nvidia-sm90` degrades to `tir.quantized_matmul.local` without emitting `nvfp4_*` native microkernels.
 - **Expert-bank integration**: `NVFP4ExpertLayout` (`src/flagmega/ir/bufferization/memory_pool.py`, schema `flagmega.modelopt-expert-bank/v1`, `NVFP4_ENCODING_ID = 1001`) packs each expert's gate/up/down codes, E4M3FN scales, and 4-byte global scale into 128-byte aligned slots (`component_bytes = align128(rows * (width / 2 + width / 16) + 4)`). `supports_expert_bank(target)` gates cold-expert pinned host offloading and device LRU caching (`src/flagmega/runtime/offload/expert_bank.py`) strictly to `nvidia-sm120` Triton (`False` on C++).
 
 ### Generalization & Limitations
@@ -105,7 +105,7 @@ The GGUF/GGML ecosystem provides widely distributed 4-bit to 8-bit quantized che
 | `q6_k` | 256 | 210 | 128 B `ql` + 64 B `qh` + 16 B signed INT8 scales + 2 B FP16 `d` (`code - 32`) |
 
 - **Target registration**: `supported_quant_encodings()` reflects per-target coverage: `nvidia-sm120` (`q4_0`, `q6_k`, `q8_0`, `q8_1`), `nvidia-sm89`/`sm90` (`q8_0`), AMD RDNA (`q4_0`, `q6_k`, `q8_0`, `q8_1`, plus `Q4_0X8` DP4A/WMMA variants on `gfx1151`), Iluvatar (`bi-v150`/`mr100`) and `cpu-aarch64` (`q4_0`, `q4_k`, `q5_k`, `q6_k`, `q8_0`), and `ascend-910`, `enflame-gcu400`, `hexagon-*`, `spacemit-k3`, `espressif-esp32p4` (`q4_0`, `q8_0`).
-- **FTT & Triton paths**: C++/FTT defines block traits and codecs in `src/flagmega/codegen/cpp/ftt/include/ftt/quant/` (`encoding.h`, `codec.h`, `ggml_encoding.h`, `q8_packed_codec`) specialized per architecture (`arch/<vendor>/quant_codec.h`). Triton shares portable dequant helpers in `src/flagmega/codegen/triton/kernels/_shared/jit/portable/ggml_dequant.py` and `quantized_matmul/local.py.jinja`, alongside platform-tuned GEMV/DP4A microkernels (e.g., Ascend planar `q4_0`, AMD `q4_0x8`, NVIDIA/AMD `q6_k` + `ggml_q8_1`).
+- **FTT & Triton paths**: C++/FTT defines block traits and codecs in `src/flagmega/compiler/core/codegen/cpp/ftt/include/ftt/quant/` (`encoding.h`, `codec.h`, `ggml_encoding.h`, `q8_packed_codec`) specialized per architecture (`arch/<vendor>/quant_codec.h`). Triton shares portable dequant helpers in `src/flagmega/compiler/core/codegen/triton/kernels/_shared/jit/portable/ggml_dequant.py` and `quantized_matmul/local.py.jinja`, alongside platform-tuned GEMV/DP4A microkernels (e.g., Ascend planar `q4_0`, AMD `q4_0x8`, NVIDIA/AMD `q6_k` + `ggml_q8_1`).
 
 ### Generalization & Limitations
 Rated **Medium · Kernel / HAL** in the [Feature & Backend Support Matrix](../reference/features.md). Coverage is uneven across targets (`q4_k`/`q5_k` are unregistered on NVIDIA, AMD, Ascend, Enflame, Hexagon, and K3; `sm89`/`sm90` register only `q8_0`), and AWQ/GPTQ/EXL2 checkpoint formats are not imported.
@@ -150,8 +150,8 @@ Mobile DSPs and RISC-V edge SoCs rely on fixed-point matrix units (Qualcomm Hexa
 | `fp16_hmx` | FP16 activations + sub-block weights rounded to FP16 (`decode_native_rows_fp16_hmx`) | Hexagon HMX FP16 matrix unit (`hmx_f16_tile`, 32×32 VTCM) |
 | `w8a8_hmx` | Unsigned 8-bit activations + INT8 weight panels (`hmx_i8_tile`, 64×32) | Hexagon v79+/v81 (`FLAGMEGA_HEXAGON_W8A8_HMX=1` / `-DFTT_HEXAGON_W8A8_HMX=1`) |
 
-- **Hexagon HMX microkernels**: `src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/ukernels_hmx.h` implements `hmx_f16_tile` (32×32 FP16 VTCM tiles using `mxmem` / `hmx_deep_mm` via HexKL or the native inline-asm shim on v73–v81) and `hmx_i8_tile` (64×32 fixed-point tiles on `__HEXAGON_ARCH__ >= 79` under `FTT_HEXAGON_W8A8_HMX`).
-- **SpacemiT K3 IME2 microkernels**: `spacemit-k3` declares `rvv` and `ime2` capabilities. `src/flagmega/codegen/cpp/ftt/include/ftt/arch/spacemit/ukernels_ime_q4.h` implements `q4_ime2_dot_impl` over `Q4PanelV2` weight panels and 32-element `ActivationBlock`s using RISC-V IME2 `vmadotsu`/`vmadotu ..., i4` instructions (complemented by `q8_ime2_dot` and `bf16_ime2_decode_dot` in `ukernels_ime.h`).
+- **Hexagon HMX microkernels**: `src/flagmega/compiler/core/codegen/cpp/ftt/include/ftt/arch/hexagon/ukernels_hmx.h` implements `hmx_f16_tile` (32×32 FP16 VTCM tiles using `mxmem` / `hmx_deep_mm` via HexKL or the native inline-asm shim on v73–v81) and `hmx_i8_tile` (64×32 fixed-point tiles on `__HEXAGON_ARCH__ >= 79` under `FTT_HEXAGON_W8A8_HMX`).
+- **SpacemiT K3 IME2 microkernels**: `spacemit-k3` declares `rvv` and `ime2` capabilities. `src/flagmega/compiler/core/codegen/cpp/ftt/include/ftt/arch/spacemit/ukernels_ime_q4.h` implements `q4_ime2_dot_impl` over `Q4PanelV2` weight panels and 32-element `ActivationBlock`s using RISC-V IME2 `vmadotsu`/`vmadotu ..., i4` instructions (complemented by `q8_ime2_dot` and `bf16_ime2_decode_dot` in `ukernels_ime.h`).
 
 ### Generalization & Limitations
 Rated **Low · Hardware-Bound** in the [Feature & Backend Support Matrix](../reference/features.md). Fixed group size 32 and matrix-tile layouts target Hexagon HMX and SpacemiT K3 IME2 exclusively; Hexagon v81 prefill mandates `FLAGMEGA_HEXAGON_W8A8_HMX=1`, and no GPU backend registers `int4_gs32` or HMX/IME2 forms.
@@ -166,7 +166,7 @@ Long-context decode is memory-bandwidth and capacity bound by the paged KV cache
 
 ### Implementation Architecture
 - **Storage layout (`int8_g64`)**: Enabled in model importers (such as `qwen4_moe`) via `kv_quant="int8_g64"`, switching the KV cache tensor dtype to `UINT8`. Within each physical page and plane, `update_paged_attention_kv_cache/decode.py.jinja` reshapes each KV head vector into `(head_dim // 64, 64)`, computes `amax = max(|x|, 1e-12)` and `scale = fp16(amax / 127.0)`, stores bitcast INT8 codes at `[tok_in_pg, h, d]`, and writes FP16 scales into the trailing metadata region at `plane + scales_row_offset`.
-- **NVIDIA PTX vs portable Triton fallback**: Template rendering in `src/flagmega/codegen/triton/kernels/attention/update_paged_attention_kv_cache/decode.py.jinja` conditionally imports `pack_int8_template`:
+- **NVIDIA PTX vs portable Triton fallback**: Template rendering in `src/flagmega/compiler/core/codegen/triton/kernels/attention/update_paged_attention_kv_cache/decode.py.jinja` conditionally imports `pack_int8_template`:
   - **NVIDIA fast path (`platforms/nvidia/pack_int8.py.jinja`)**: Emits single-instruction inline PTX `cvt.rni.sat.s8.f32 $0, $1;` via `tl.inline_asm_elementwise` for round-to-nearest-even saturating INT8 conversion.
   - **Portable Triton fallback (AMD, Ascend, Enflame, Iluvatar)**: Clamps `x / scale` to `[-128.0, 127.0]` (mapping NaNs to `0.0`) and applies explicit IEEE round-to-nearest-even (`round_up = (fraction > 0.5) | ((fraction == 0.5) & ((lower.to(tl.int32) & 1) != 0))`) in pure Triton IR, verified across platforms by `tests/features/quantization/test_int8_kv_cache.py`.
 

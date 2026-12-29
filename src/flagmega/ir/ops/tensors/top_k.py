@@ -20,6 +20,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 
 @op_definition("tensors.top_k", namespace="tensors", functional_name="top_k", display_name="Tensors.TopK")
 class TopK(OpDefinition):
+    distribution_strategy = "type_inference"
     const_evaluable = True
     value = input_parameter(is_tensor())
     k = attribute_parameter()

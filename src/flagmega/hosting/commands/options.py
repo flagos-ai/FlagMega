@@ -7,8 +7,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from flagmega.compiler.diagnostics import DumpFlags, parse_dump_flags
-from flagmega.compiler.options import CompileOptions, parse_placement
+from flagmega.compiler.core.diagnostics import DumpFlags, parse_dump_flags
+from flagmega.compiler.core.options import CompileOptions, parse_placement
 from flagmega.compiler.targets import get_target, target_names
 from flagmega.errors import IRSchemaError
 from flagmega.ir import IRModule

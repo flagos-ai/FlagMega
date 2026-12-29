@@ -8,8 +8,8 @@ import pytest
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import AllocationPolicy, AllocationStrategy, MemorySpace
-from flagmega.compiler.passes.tir.bufferize import BufferLifetime, FirstFitBufferAllocator, SATBufferAllocator
-from flagmega.compiler.passes.tir.bufferize.allocation import AllocationResult, verify_allocation
+from flagmega.compiler.core.passes.tir.bufferize import BufferLifetime, FirstFitBufferAllocator, SATBufferAllocator
+from flagmega.compiler.core.passes.tir.bufferize.allocation import AllocationResult, verify_allocation
 
 
 def space(capacity=4096, policy=AllocationPolicy.GRANULARITY_ALIGNED):

@@ -83,7 +83,7 @@ def register_buffer_planner(planner) -> None:
 def make_buffer_plan(module, *, alignment: int = 256, options=None, allocation_session=None) -> BufferPlan:
     """Compatibility entry point for a registered buffer planner."""
     if _BUFFER_PLANNER_HOOK is None:
-        raise RuntimeError("Load flagmega.compiler.passes.tir.bufferize to register the buffer planner.")
+        raise RuntimeError("Load flagmega.compiler.core.passes.tir.bufferize to register the buffer planner.")
     return _BUFFER_PLANNER_HOOK(
         module, alignment=alignment, options=options, allocation_session=allocation_session,
     )

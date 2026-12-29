@@ -13,7 +13,7 @@ import pytest
     ("Q8_0", 32, 34, 2), ("FP8", 128, 128, 16), ("BF16", 1, 2, 2),
 ])
 def test_block_format_traits(encoding, k, size, alignment):
-    from flagmega.compiler.codegen.triton.formats import require_block_format_trait
+    from flagmega.compiler.core.codegen.triton.formats import require_block_format_trait
 
     trait = require_block_format_trait(encoding)
     assert (trait.superblock_k, trait.block_bytes, trait.min_word_alignment_bytes) == (k, size, alignment)
@@ -24,7 +24,7 @@ def test_block_format_traits(encoding, k, size, alignment):
 
 
 def test_routed_bank_geometry():
-    from flagmega.compiler.codegen.triton.families.routed_expert_bank import routed_expert_bank_family
+    from flagmega.compiler.core.codegen.triton.families.routed_expert_bank import routed_expert_bank_family
 
     bank = routed_expert_bank_family(num_layers=12, num_experts=64, top_k=4,
                                     hidden_dim=1024, intermediate_dim=768,
@@ -35,12 +35,12 @@ def test_routed_bank_geometry():
 
 
 def test_channel_driven_template():
-    from flagmega.compiler.codegen.triton.programs.pipeline_geometry import phase_alignment
+    from flagmega.compiler.core.codegen.triton.programs.pipeline_geometry import phase_alignment
 
     assert phase_alignment(2720) == dict(phase_step_bytes=32, phase_count=4, arena_phase_pad_bytes=96)
     assert phase_alignment(2640) == dict(phase_step_bytes=16, phase_count=8, arena_phase_pad_bytes=112)
     root = Path(__file__).resolve().parents[3]
-    source = (root / "src/flagmega/compiler/codegen/triton/entrypoints/call_graph.py.jinja").read_text()
+    source = (root / "src/flagmega/compiler/core/codegen/triton/entrypoints/call_graph.py.jinja").read_text()
     assert "('gate','up')" not in source
     assert '/gate_up"' not in source
     assert "arrive_count=160" not in source

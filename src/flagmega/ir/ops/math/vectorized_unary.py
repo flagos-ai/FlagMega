@@ -36,6 +36,8 @@ from flagmega.ir.types.type_pattern import is_tensor
     display_name="Math.VectorizedUnary",
 )
 class VectorizedUnary(SameTypePointwiseOp):
+    distribution_strategy = "type_inference"
+    vectorizable_semantic = True
     const_evaluable = True
     scalar_definitions = {"silu": Silu, "sigmoid": Sigmoid, "exp": Exp}
     value = input_parameter(is_tensor())

@@ -32,6 +32,7 @@ class ReduceSum(OpDefinition):
     tensor-axis groups to that shape. It cannot split or reorder input lanes.
     Scalar inputs retain the existing optional final-axis packing behavior.
     """
+    distribution_strategy = "type_inference"
     const_evaluable = True
     value = input_parameter(is_tensor())
     axes = attribute_parameter(default=(-1, ))

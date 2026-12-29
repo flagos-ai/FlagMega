@@ -16,18 +16,20 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.compiler.passes.distributed.cost.operation_cost import DistributedOperationCostModel
-from flagmega.compiler.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
-from flagmega.compiler.passes.distributed.materialize.realization import SameChipParameterViewReshardRealizationPolicy
+from flagmega.compiler.core.passes.distributed.cost.operation_cost import DistributedOperationCostModel
+from flagmega.compiler.core.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.compiler.core.passes.distributed.materialize.realization import (
+    SameChipParameterViewReshardRealizationPolicy,
+)
+from flagmega.compiler.core.targets.options import FttTargetOptions
+from flagmega.compiler.core.targets.selection import CapabilitySelectionPolicy
+from flagmega.compiler.core.targets.topology import DeviceTopologyProfile, bound_transfer_pipeline_to_shared_memory
 from flagmega.compiler.targets.amd.capability import (
     AmdCapability,
     gfx1100_capability,
     gfx1151_capability,
     gfx1201_capability,
 )
-from flagmega.compiler.targets.core.options import FttTargetOptions
-from flagmega.compiler.targets.core.selection import CapabilitySelectionPolicy
-from flagmega.compiler.targets.core.topology import DeviceTopologyProfile, bound_transfer_pipeline_to_shared_memory
 from flagmega.compiler.targets.nvidia.launch import (
     sm90_launch_parameters as _placeholder_launch_parameters,
 )
@@ -285,7 +287,7 @@ class AmdGfx1151Machine(_AmdRdnaMachine):
     def triton_implementation_model(self, supplied=None):
         if supplied is not None or self._implementation_model is not None:
             return super().triton_implementation_model(supplied=supplied)
-        from flagmega.compiler.targets.core.hardware_model import load_hardware_model
+        from flagmega.compiler.core.targets.hardware_model import load_hardware_model
 
         return super().triton_implementation_model(
             supplied=default_tir_backend().load_catalog(load_hardware_model(self.name), capability=self.capability)

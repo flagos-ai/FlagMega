@@ -22,7 +22,8 @@ from flagmega.artifacts.readonly import validation as rdata_validation
 from flagmega.artifacts.readonly import writer as rdata_writer
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError
-from flagmega.compiler.importer import Qwen3LayerImporter, TensorByteRange
+from flagmega.compiler.core.importer import TensorByteRange
+from flagmega.compiler.models.qwen3 import Qwen3LayerImporter
 
 from tests.integration.qwen3.helpers import checkpoint
 

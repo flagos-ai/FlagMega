@@ -9,13 +9,13 @@ import subprocess
 import sys
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.codegen.cpp import describe_cpp_package
+from flagmega.compiler.core.codegen.cpp import describe_cpp_package
 from flagmega.errors import ArtifactError
-from flagmega.compiler.evaluator import (
+from flagmega.compiler.core.evaluator import (
     DictWeightResolver,
     TorchEvaluator,
 )
-from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
 from flagmega.runtime import load
 from tests.codegen.cpp.test_cpu_artifact_runtime import torch as torch
 from tests.codegen.cpp.test_cpu_artifact_runtime import pytestmark as pytestmark
@@ -24,7 +24,7 @@ from tests.codegen.cpp.test_cpu_artifact_runtime import _compile, _write, _add_m
 
 
 def test_cpu_diagnostic_pools_use_binding_names_and_sizes():
-    from flagmega.compiler.codegen.cpp.renderer import _cpu_diagnostic_pools
+    from flagmega.compiler.core.codegen.cpp.renderer import _cpu_diagnostic_pools
 
     descriptor = {
         "signature_arguments": (

@@ -11,7 +11,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 
 from .test_local_narrowing import local_abi
 from .test_partial_reduce_local_abi import _prepare
@@ -129,7 +129,7 @@ def test_compact_owner_reshard_compiles_with_chip_read_effect_and_publication(tm
 
     module = compile_graph()
     plan = verify_buffer_plan(module)
-    from flagmega.compiler.passes.tir.bufferize.synchronization import (
+    from flagmega.compiler.core.passes.tir.bufferize.synchronization import (
         _node_accesses,
         _resolved_scope,
         plan_memory_synchronization,

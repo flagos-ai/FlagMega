@@ -5,8 +5,9 @@
 from dataclasses import dataclass, replace
 from typing import ClassVar
 
-from flagmega.compiler.targets.core.plugin import ConfiguredTarget
-from flagmega.compiler.targets.core.topology import (
+from flagmega.compiler.core.targets.base import register_builtin_target
+from flagmega.compiler.core.targets.plugin import ConfiguredTarget
+from flagmega.compiler.core.targets.topology import (
     RTX_5060TI_36SM,
     DeviceTopologyProfile,
     _reconfigure_topology_target,
@@ -64,11 +65,12 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
             return supplied
         if self._implementation_model is not None:
             return self._implementation_model
-        from flagmega.compiler.targets.core.hardware_model import load_hardware_model
+        from flagmega.compiler.core.targets.hardware_model import load_hardware_model
 
         return default_tir_backend().load_catalog(load_hardware_model(self.name), capability=self.capability)
 
 
+@register_builtin_target
 class NvidiaSm120Target(ConfiguredTarget):
     name = "nvidia-sm120"
     policy_version = "pyftt-nvidia-sm120/v1"

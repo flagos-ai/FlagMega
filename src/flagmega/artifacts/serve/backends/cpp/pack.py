@@ -14,7 +14,12 @@ from typing import Any
 
 from flagmega.artifacts.core.files import link_or_copy
 from flagmega.artifacts.core.manifest import hash_file, resolve_artifact_path
-from flagmega.artifacts.core.registry import ServeBackendPlugin, ServeBackendRegistry
+from flagmega.artifacts.core.registry import (
+    DEFAULT_SERVE_ASSETS,
+    ServeAssetRegistry,
+    ServeBackendPlugin,
+    ServeBackendRegistry,
+)
 from flagmega.artifacts.serve.backends.cpp.state import _validate_cpp_bundle_compatibility
 from flagmega.artifacts.serve.backends.cpp.verify import (
     _cpp_always_hash_libraries,
@@ -85,6 +90,8 @@ def _write_cpp_bundle_serve_artifact(
     artifact_semantic_hash: str,
     verify: bool,
     trust_verified: bool = False,
+    backends: ServeBackendRegistry | None = None,
+    assets: ServeAssetRegistry | None = None,
 ) -> ServeExportResult:
     target = str(source_manifest.get("target") or "")
     decode_tokens = _program_token_count(decode_module)
@@ -221,8 +228,10 @@ def _write_cpp_bundle_serve_artifact(
         "serve_ir": decode_entry_payload["serve_ir"],
         "serve_plan": decode_entry_payload["serve_plan"],
     }
-    for shared_key in ("expert_bank", "host_staging"):
-        if shared_key in source_manifest and source_manifest[shared_key] is not None:
+    asset_registry = assets if assets is not None else DEFAULT_SERVE_ASSETS
+    for asset_plugin in asset_registry.all_plugins():
+        shared_key = asset_plugin.manifest_key
+        if shared_key and shared_key in source_manifest:
             out_manifest[shared_key] = source_manifest[shared_key]
 
     manifest_path = dst_root / "artifact.json"
@@ -232,7 +241,9 @@ def _write_cpp_bundle_serve_artifact(
     os.replace(tmp_manifest, manifest_path)
 
     if verify:
-        verify_serve_artifact(dst_root, verify_payloads=True, trust_verified=False)
+        verify_serve_artifact(
+            dst_root, verify_payloads=True, trust_verified=False, backends=backends, assets=asset_registry,
+        )
 
     all_files = [p for p in dst_root.rglob("*") if p.is_file()]
     total_bytes = sum(p.stat().st_size for p in all_files)
@@ -404,12 +415,20 @@ def extend_cpp_serve_bundle(
         raise
 
 
+def _finalize_cpp_codegen(codegen: dict[str, Any], files: Mapping[str, Mapping[str, Any]]) -> None:
+    lib_rel = str(codegen.get("library") or "")
+    if lib_rel in files:
+        codegen["library_sha256"] = str(files[lib_rel]["sha256"])
+
+
 CPP_SERVE_BACKEND_PLUGIN = ServeBackendPlugin(
     backend="cpp",
     copy_binary_assets=_copy_cpp_assets,
     always_hash_files=_cpp_always_hash_libraries,
     required_files=lambda _manifest: (),
     verify_layout=_verify_cpp_serve_layout,
+    finalize_codegen=_finalize_cpp_codegen,
+    write_multi_program_bundle=_write_cpp_bundle_serve_artifact,
 )
 
 

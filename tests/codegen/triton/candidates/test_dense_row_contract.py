@@ -6,11 +6,11 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.codegen.triton.families.matmul import (
+from flagmega.compiler.core.codegen.triton.families.matmul import (
     _projection_norm_match,
     _supports_local_rows,
 )
-from flagmega.compiler.codegen.triton.families.selection.loader import portable_triton_implementation_model
+from flagmega.compiler.core.codegen.triton.families.selection.loader import portable_triton_implementation_model
 
 
 @pytest.mark.parametrize("rows", [0, 1, 3])
@@ -38,7 +38,7 @@ def test_dense_single_row_contract_uses_capacity_not_global_token_count():
 
 @pytest.mark.parametrize("policy", ["emulated-grid/v1", "cpu-worker/v1"])
 def test_cpu_projection_norm_fusion_waits_for_semantic_lowering(policy):
-    from flagmega.compiler.targets.core.hardware_model import load_hardware_model
+    from flagmega.compiler.core.targets.hardware_model import load_hardware_model
 
     node = fm.Node("projection", "builtin.none", (), fm.NoneType())
     context = SimpleNamespace(

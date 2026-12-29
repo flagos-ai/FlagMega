@@ -10,7 +10,7 @@ from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.compiler import Compiler
 from flagmega.errors import RuntimeContractError
 from flagmega import ir as fm
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime import PreparedKernel, ResourceContract, load, prepare_jit_kernel
 from tests.devices import is_nvidia_sm90
 

@@ -6,7 +6,7 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.errors import EvaluationError
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 
 
 def _dynamic_add_module():
@@ -62,9 +62,9 @@ def test_cpp_unified_abi_v3_dynamic_dimensions_execute_end_to_end(tmp_path):
     import shutil
     import subprocess
 
-    from flagmega.compiler.codegen.cpp import FTT_INCLUDE_DIR, render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp import FTT_INCLUDE_DIR, render_cpp_source_package
     from flagmega.compiler import Compiler
-    from flagmega.compiler.options import CompileOptions
+    from flagmega.compiler.core.options import CompileOptions
     from flagmega.runtime.backends.cpp.library import (
         FLAGMEGA_CPP_ABI_VERSION,
         FlagmegaLaunchContext,

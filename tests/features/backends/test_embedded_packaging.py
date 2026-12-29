@@ -13,8 +13,8 @@ from safetensors.torch import save_file
 
 from flagmega import ir
 from flagmega.cli import main
-from flagmega.compiler.codegen.cpp.build import toolchain_available
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.codegen.cpp.build import toolchain_available
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.compiler.targets import get_target
 
 TARGET = "espressif-esp32p4"

@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.passes.tir.bufferize import (
+from flagmega.compiler.core.passes.tir.bufferize import (
     BufferPlanner,
     plan_buffers,
     plan_memory_synchronization,
@@ -69,7 +69,7 @@ def test_new_reuse_pair_in_the_same_pool_reaches_the_next_round(rounds):
 
 
 def test_unchanged_pair_set_stops_without_another_full_planning_round(monkeypatch):
-    from flagmega.compiler.passes.tir.bufferize import planner
+    from flagmega.compiler.core.passes.tir.bufferize import planner
 
     module, options = _case()
     module = fm.verify_module(

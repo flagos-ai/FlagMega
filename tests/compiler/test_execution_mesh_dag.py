@@ -10,8 +10,8 @@ import importlib.util
 import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.compiler.codegen.triton import render_triton_package
-from flagmega.compiler.targets.core.execution_programs import plan_execution_programs
+from flagmega.compiler.core.codegen.triton import render_triton_package
+from flagmega.compiler.core.targets.execution_programs import plan_execution_programs
 from flagmega.errors import ArtifactError
 from flagmega.runtime import load
 from flagmega.runtime.backends.triton.kernel_programs import verified_kernel_programs

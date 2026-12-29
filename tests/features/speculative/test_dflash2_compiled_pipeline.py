@@ -20,10 +20,11 @@ import torch.nn.functional as F
 from flagmega.artifacts import verify_artifact, write_artifact
 from flagmega.artifacts.speculative import add_dflash2_assets, speculative_files
 from flagmega.compiler import CompileOptions, Compiler
-from flagmega.compiler.evaluator import CheckpointWeightResolver, TorchEvaluator
-from flagmega.compiler.importer import DFlash2Config, DFlash2Importer, import_model
-from flagmega.compiler.importer.core.checkpoint import MemoryCheckpoint, TensorInfo
-from flagmega.compiler.importer.models.dflash2 import quantize_dflash2_checkpoint_q8_0
+from flagmega.compiler.core.evaluator import CheckpointWeightResolver, TorchEvaluator
+from flagmega.compiler.core.importer import import_model
+from flagmega.compiler.models.dflash2 import DFlash2Config, DFlash2Importer
+from flagmega.compiler.core.importer.core.checkpoint import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.models.dflash2 import quantize_dflash2_checkpoint_q8_0
 from flagmega.ir import DType
 from flagmega.serving.speculative import (
     CompiledDFlash2DrafterRuntime,

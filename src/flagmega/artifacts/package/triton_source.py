@@ -13,6 +13,27 @@ from flagmega.artifacts.core.manifest import resolve_artifact_path
 from flagmega.errors import ArtifactError
 
 _Q8_VECTOR_TILE = "_flagmega_q8_0_k256_local_tile"
+_RETIRED_SOURCE_IMPORT_PREFIXES = (
+    "flagmega.compiler.codegen",
+    "flagmega.codegen",
+)
+
+
+def _verify_runtime_imports(tree: ast.Module) -> None:
+    """Reject generated Triton sources referencing retired pre-refactor codegen modules."""
+    for node in ast.walk(tree):
+        modules: list[str] = []
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            modules.append(node.module)
+        elif isinstance(node, ast.Import):
+            modules.extend(alias.name for alias in node.names)
+        for mod in modules:
+            if any(mod == prefix or mod.startswith(prefix + ".") for prefix in _RETIRED_SOURCE_IMPORT_PREFIXES):
+                raise ArtifactError(
+                    f"Generated Triton source imports retired module {mod!r}; "
+                    "refresh or re-emit this artifact from its verified IR checkpoint "
+                    "(flagmega.artifacts.refresh_artifact_codegen or `flagmega resume`)."
+                )
 
 
 def _assignments(tree):
@@ -116,7 +137,9 @@ def _read_source(artifact, path):
         raise ArtifactError(f"Cannot parse generated source {path!r}.") from error
 
 
-def _verify_source(tree, codegen, launches, *, local=None, shared=None):
+def _verify_source(tree, codegen, launches, *, local=None, shared=None, allow_retired_source_imports=False):
+    if not allow_retired_source_imports:
+        _verify_runtime_imports(tree)
     assignments = _assignments(tree)
     definitions = _entry_definitions(tree)
     dimensions = runtime_dimension_arguments(codegen["runtime_binding"])
@@ -173,18 +196,30 @@ def _verify_source(tree, codegen, launches, *, local=None, shared=None):
     _verify_q8_literals(codegen, tree, launches)
 
 
-def verify_triton_source(artifact, codegen, records, module, abi):
+def verify_triton_source(artifact, codegen, records, module, abi, *, allow_retired_source_imports=False):
     launches = codegen.get("kernels") or None
     shared = None
     if launches and any("entry_function" in spec for spec in launches):
         shared = SharedProgramBindings(module, abi, codegen)
-    _verify_source(_read_source(artifact, codegen["source"]), codegen, launches, shared=shared)
+    _verify_source(
+        _read_source(artifact, codegen["source"]),
+        codegen,
+        launches,
+        shared=shared,
+        allow_retired_source_imports=allow_retired_source_imports,
+    )
     for record in records:
         local = None if launches is None else [
             spec for spec in launches if spec.get("entry_symbol", spec["symbol"]) == record["symbol"]
         ]
         tree = _read_source(artifact, record["source"])
-        _verify_source(tree, codegen, local, local=local)
+        _verify_source(
+            tree,
+            codegen,
+            local,
+            local=local,
+            allow_retired_source_imports=allow_retired_source_imports,
+        )
 
 
 __all__ = ["verify_triton_source"]

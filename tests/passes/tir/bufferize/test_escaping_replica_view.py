@@ -4,7 +4,7 @@
 
 from flagmega import ir as fm
 from flagmega.ir.bufferization import AllocationStrategy, MemoryAllocationScope, MemorySharingScope, MemorySpace
-from flagmega.compiler.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions
 
 
 def test_escaping_shard_view_recomputes_backing_after_result_promotion():

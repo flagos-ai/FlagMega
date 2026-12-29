@@ -6,9 +6,9 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.codegen.triton.implementation import TritonImplementationModel
+from flagmega.compiler.core.codegen.triton.implementation import TritonImplementationModel
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.compiler.passes.tir.bufferize.analysis.alignment import (
+from flagmega.compiler.core.passes.tir.bufferize.analysis.alignment import (
     storage_alignment_requirements,
     transfer_source_alignment_requirements,
 )

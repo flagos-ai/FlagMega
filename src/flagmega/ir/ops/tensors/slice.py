@@ -20,6 +20,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 
 @op_definition("tensors.slice", namespace="tensors", functional_name="slice", display_name="Tensors.Slice")
 class Slice(OpDefinition):
+    distribution_strategy = "type_inference"
     const_evaluable = True
     numpy_materializable = True
     value = input_parameter(is_tensor())

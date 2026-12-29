@@ -8,8 +8,8 @@ from tests.codegen.cpp.spacemit_support import _Graph, _compile, _silu
 
 
 def test_k3_operator_spans_preserve_execution_ordinals(tmp_path):
-    from flagmega.compiler.codegen.cpp.platforms.spacemit.k3.package import _function
-    from flagmega.compiler.codegen.cpp.renderer import CPP_RENDERER_VERSION, render_cpp_package
+    from flagmega.compiler.core.codegen.cpp.platforms.spacemit.k3.package import _function
+    from flagmega.compiler.core.codegen.cpp.renderer import CPP_RENDERER_VERSION, render_cpp_package
 
     graph = _Graph()
     graph.tokens = 1
@@ -49,8 +49,8 @@ int main() {
 
 
 def test_k3_launch_resolves_bindings_once_and_refreshes_reused_addresses(tmp_path):
-    from flagmega.compiler.codegen.cpp.platforms.spacemit.k3.package import _function
-    from flagmega.compiler.codegen.cpp.renderer import CPP_RENDERER_VERSION, render_cpp_package
+    from flagmega.compiler.core.codegen.cpp.platforms.spacemit.k3.package import _function
+    from flagmega.compiler.core.codegen.cpp.renderer import CPP_RENDERER_VERSION, render_cpp_package
 
     graph = _Graph()
     readonly = graph.tensor(1, 2)
@@ -134,8 +134,8 @@ int main() {
 
 
 def test_flat_slots_distinguish_repeated_nested_frames(tmp_path):
-    from flagmega.compiler.codegen.cpp.platforms.spacemit.k3.package import _function
-    from flagmega.compiler.codegen.cpp.renderer import CPP_RENDERER_VERSION, render_cpp_package
+    from flagmega.compiler.core.codegen.cpp.platforms.spacemit.k3.package import _function
+    from flagmega.compiler.core.codegen.cpp.renderer import CPP_RENDERER_VERSION, render_cpp_package
 
     graph = _Graph()
     data, out = graph.tensor(1, 2), graph.tensor(1, 2)
@@ -201,8 +201,8 @@ int main() {
 
 
 def test_flat_slots_refresh_scalar_dependent_readonly_views(tmp_path):
-    from flagmega.compiler.codegen.cpp.platforms.spacemit.k3.package import _function
-    from flagmega.compiler.codegen.cpp.renderer import CPP_RENDERER_VERSION, render_cpp_package
+    from flagmega.compiler.core.codegen.cpp.platforms.spacemit.k3.package import _function
+    from flagmega.compiler.core.codegen.cpp.renderer import CPP_RENDERER_VERSION, render_cpp_package
 
     graph = _Graph()
     weight, out = graph.tensor(1, 2), graph.tensor(1, 2)

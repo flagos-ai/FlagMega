@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from flagmega.compiler.targets.core.hardware_model import _SPEC_ROOT, _TARGET_ALIASES, load_hardware_model
+from flagmega.compiler.core.targets.hardware_model import _SPEC_ROOT, _TARGET_ALIASES, load_hardware_model
 from flagmega.contracts.fusion_policy import (
     ALL_FUSION_PATTERNS,
     FUSION_ACTIONS,

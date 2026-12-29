@@ -12,7 +12,7 @@ def test_k3_super_worker_projection_interfaces(tmp_path, k3_native_flags):
     import shutil
     import subprocess
 
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
     compiler = shutil.which("c++")
     if compiler is None:
@@ -107,7 +107,7 @@ def test_k3_gdn_decode_convolution_and_fp16_step(tmp_path, monkeypatch, k3_nativ
     import shutil
     import subprocess
 
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
     compiler = shutil.which("c++")
     if compiler is None:
@@ -217,7 +217,7 @@ def test_k3_gdn_conv_recurrent_out_matches_separate_ops(tmp_path, monkeypatch, k
     import shutil
     import subprocess
 
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
     compiler = shutil.which("c++")
     if compiler is None:

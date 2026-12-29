@@ -8,7 +8,7 @@ from math import prod
 
 import pytest
 
-from flagmega.compiler.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.errors import CodegenError
 from flagmega.ir import tensor_type
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe

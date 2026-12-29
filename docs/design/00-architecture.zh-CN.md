@@ -30,13 +30,13 @@ flowchart TD
 
 | 层级 | 包路径 | 职责 |
 | --- | --- | --- |
-| **L0** | `io/` | Checkpoint 存储、字节区间读取、哈希校验与原子写入。 |
-| **L1** | `ir/`, `pattern_match/`, `contracts/` | 类型化 SSA IR、`@op_definition` 注册表、模式匹配器与扩展 protocol。 |
-| **L2** | `abi/`, `evaluator/`, `rules/`, `egraph/`, `diagnostics/` | 执行包 ABI（`abi.package/v1`、`abi.programs/v1`）、`MaterializationContract/v2`、参考求值提供者、重写引擎与诊断体系。 |
-| **L3** | `passes/`, `stages.py`, `selection/` | 与 target 无关的 pass 分组、具名 stage 边界与选择机制。 |
-| **L4** | `dialects/`, `importer/`, `targets/`, `codegen/`, `artifacts/` | 具体 dialect、模型 importer、target 机器/策略插件、Triton/C++ 后端与 artifact 编解码器。 |
-| **L5** | `runtime/` | 独立 artifact 加载、`BaseCallGraphRuntime`、对等的 `TritonCallGraphRuntime` 与 `CppCallGraphRuntime`，以及 `DeviceHal` 插件。 |
-| **L6** | `hosting/`, `compiler.py`, `cli.py`, `lint/`, `query/`, `optimize/`, `analyze/`, `serving/` | 编译器与运行时装配、用户入口及开发者工具。 |
+| **L0** | `io/`、`errors.py`、`cli_schema.py` | Checkpoint 存储、字节区间读取、哈希校验、原子写入与公共 CLI schema。 |
+| **L1** | `ir/`、`contracts/`、`compiler/core/rewrite/pattern_match/` | 类型化 SSA IR、`@op_definition` + `OpTraits` 注册表、模式匹配器与扩展 protocol。 |
+| **L2** | `abi/`、`compiler/core/{evaluator,rewrite,diagnostics}/`、`compiler/ops/<domain>/evaluate.py`、`compiler/ops/fused/` | 执行包 ABI（`abi.package/v1`、`abi.programs/v1`）、`MaterializationContract/v2`、`@register_evaluator` 参考求值、`@register_fusion_matcher` 重写引擎与诊断体系。 |
+| **L3** | `compiler/core/{passes,stages.py,selection}/`、`compiler/ops/<domain>/distribute.py`、`compiler/ops/fused/fuse_regions.py` | 与 target 无关的 pass 分组、具名 stage 边界、`@register_distributed_provider` 分布式算子切片与选择机制。 |
+| **L4** | `compiler/core/{dialects,importer,targets,codegen}/`、`compiler/{models,targets}/`、`artifacts/` | 编译器核心框架搭配自动发现垂直切片（`compiler/ops/`、`compiler/models/`、`compiler/targets/`），以及分层的 `artifacts/{core,readonly,package,serve,expert_bank,host_staging,speculative}/`。 |
+| **L5** | `runtime/{core,hal,memory,states,profiling,programs,entries,backends}/` + 垂直切片 `runtime/{offload,host_staged,pipelines}/` | 独立 artifact 加载、`BaseCallGraphRuntime`、对等的 `TritonCallGraphRuntime` 与 `CppCallGraphRuntime`、`DeviceHal` 插件及隔离的运行期业务切片。 |
+| **L6** | `hosting/`、`compiler/core/driver.py`、`cli.py`、`lint/`、`query/`、`optimize/`、`analyze/`、`serving/` | 编译器与运行时装配、用户入口、服务层（`core/engine/backends/registry/lifecycle/transport` + `speculative`/`providers` 切片）及开发者工具。 |
 
 <a id="four-pillars-from-nncase"></a>
 ## 源自 nncase 的四大支柱
@@ -74,7 +74,7 @@ Host 负责解析具体实现。Session 在整次编译期间（包括从已验�
 | 轴 | 放置决策 | 示例 |
 | --- | --- | --- |
 | 层级（Layer） | 依赖允许指向哪个方向？ | L4 代码生成消费 L2 ABI |
-| 角色（Role） | 该文件承担什么职责？ | `microkernels/`、`renderers/` 或 `catalogs/` |
+| 角色（Role） | 该文件承担什么职责？ | `families/microkernel/`、`families/bindings/` 或 `families/selection/` |
 | 平台（Platform） | 该实现归属哪个厂商与架构？ | `platforms/nvidia/sm120/` |
 | 算子类别（Operator category） | 实现的是哪一类算子家族？ | `quantized/` 或 `attention/` |
 | 数据类型或格式（Data type or format） | 受限于哪种载荷表示形式？ | `iq4_xs_q8_1/` 或 `block_fp8/` |

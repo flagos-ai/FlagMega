@@ -3,7 +3,7 @@
 
 import pytest
 
-from flagmega.compiler.passes.distributed import (
+from flagmega.compiler.core.passes.distributed import (
     DistributedCandidate,
     DistributedCandidateProviderRegistry,
     DistributedMaterializer,

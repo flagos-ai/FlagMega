@@ -38,6 +38,7 @@ def _parse_pair(raw, name: str, *, allow_zero: bool) -> tuple[int, int]:
 
 @op_definition("nn.conv2d", namespace="nn", functional_name="conv2d", display_name="NN.Conv2d")
 class Conv2d(OpDefinition):
+    distribution_strategy = "broadcast"
     standalone_task_domain = True
     value = input_parameter(is_tensor())
     weight = input_parameter(is_tensor())

@@ -14,10 +14,10 @@ from flagmega import ir as fm
 from flagmega.artifacts import pack_rdata, verify_rdata
 from flagmega.artifacts.readonly import component_layouts, relocate_readonly
 from flagmega.errors import ArtifactError
-from flagmega.compiler.importer import DirectoryCheckpoint
-from flagmega.compiler.passes.core.constants import freeze_constant_islands
-from flagmega.compiler.passes.tir.bufferize.planner import BufferizationOptions
-from flagmega.compiler.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.core.importer import DirectoryCheckpoint
+from flagmega.compiler.core.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.core.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize.policy import FttBufferizationPolicy
 from flagmega.runtime.memory.readonly.shared import SharedReadonlyPool, readonly_fingerprints
 from flagmega.runtime.memory.readonly.source_loader import load_source_rdata
 

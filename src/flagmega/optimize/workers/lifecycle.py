@@ -26,6 +26,15 @@ from flagmega.optimize.core.errors import JobError, OptimizeError, ResourceError
 from flagmega.optimize.model import task as task_mod
 from flagmega.optimize.workers.checkouts import prepare_worktrees as prepare_worktrees
 from flagmega.optimize.workers.checkouts import worker_environment as worker_environment
+from flagmega.optimize.workers.drivers import (
+    registered_worker_actions as registered_worker_actions,
+)
+from flagmega.optimize.workers.drivers import (
+    worker_driver_for as worker_driver_for,
+)
+from flagmega.optimize.workers.drivers.codex import _thread_from_event as _thread_from_event
+from flagmega.optimize.workers.drivers.codex import codex_binary as codex_binary
+from flagmega.optimize.workers.drivers.codex import codex_thread_id as codex_thread_id
 from flagmega.optimize.workers.execute import exec_job as exec_job
 from flagmega.optimize.workers.preparation import prepare as prepare
 from flagmega.optimize.workers.records import ACTIONS as ACTIONS
@@ -41,13 +50,10 @@ from flagmega.optimize.workers.records import UNLAUNCHED_GRACE_SECONDS as UNLAUN
 from flagmega.optimize.workers.records import _file_lock, _ingest, read_done
 from flagmega.optimize.workers.records import _read_int as _read_int
 from flagmega.optimize.workers.records import _read_json as _read_json
-from flagmega.optimize.workers.records import _thread_from_event as _thread_from_event
 from flagmega.optimize.workers.records import _write_json as _write_json
 from flagmega.optimize.workers.records import alive as alive
 from flagmega.optimize.workers.records import child_pid_path as child_pid_path
 from flagmega.optimize.workers.records import claim_leader as claim_leader
-from flagmega.optimize.workers.records import codex_binary as codex_binary
-from flagmega.optimize.workers.records import codex_thread_id as codex_thread_id
 from flagmega.optimize.workers.records import done_path as done_path
 from flagmega.optimize.workers.records import job_dir as job_dir
 from flagmega.optimize.workers.records import jobs_root as jobs_root
@@ -150,8 +156,7 @@ def dispatch(work_dir: str | Path, spec: Mapping[str, Any], *, resume_job: str |
     """Prepare and launch a job from a mapping; return its recorded job."""
 
     action = str(spec.get("kind") or spec.get("action") or "codex")
-    if action not in ACTIONS:
-        raise TaskError(f"unknown job kind {action!r}; use one of {', '.join(ACTIONS)}")
+    worker_driver_for(action)
 
     task_hardware = task_device(work_dir)
     model = str(task_hardware.get("model") or "")

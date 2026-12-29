@@ -4,7 +4,7 @@
 
 from flagmega import ir as fm
 from flagmega.abi.package.call_abi import describe_local_buffer_abi
-from flagmega.compiler.codegen.triton.layout.physical_access import emit_buffer_pointer
+from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_buffer_pointer
 from flagmega.ir.bufferization import FunctionBufferPlan
 
 

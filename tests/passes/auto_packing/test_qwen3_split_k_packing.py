@@ -5,7 +5,7 @@ import torch
 
 from ..auto_distributed.helpers import qwen3_packed_module
 from flagmega import ir as fm
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.schemas.paged_attention_layout import unpack_split_k_qkv_weight
 
 

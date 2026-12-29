@@ -16,10 +16,10 @@ from pathlib import Path
 
 from flagmega.artifacts.readonly import relocate_readonly
 from flagmega.ir.schemas.pinned_readonly import is_readonly_view as _aliases_rdata_owner
-from flagmega.compiler.evaluator.backends.numpy_backend import iter_numpy_materialized_constant_assets
-from flagmega.compiler.importer import GGUFCheckpoint
-from flagmega.compiler.importer.models.qwen3_5.dense import Qwen35DenseImporter
-from flagmega.compiler.importer.models.qwen3_5.mtp import Qwen35MTPImporter
+from flagmega.compiler.core.evaluator.backends.numpy_backend import iter_numpy_materialized_constant_assets
+from flagmega.compiler.core.importer import GGUFCheckpoint
+from flagmega.compiler.models.qwen3_5.dense import Qwen35DenseImporter
+from flagmega.compiler.models.qwen3_5.mtp import Qwen35MTPImporter
 from flagmega.ir import emit_module, load_module, verify_buffer_plan
 
 MTP_DIR = Path(__file__).resolve().parent

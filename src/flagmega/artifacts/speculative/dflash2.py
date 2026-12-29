@@ -136,10 +136,41 @@ def add_dflash2_assets(
     speculative_files(manifest)
 
 
+def _prepare_dflash2_sources(
+    checkpoint: Path | None,
+    vocab: Path | None,
+    dst_root: Path,
+    source_manifest: Mapping[str, Any],
+    anchor_module: Any,
+    package: Any,
+    assert_disjoint: Any,
+) -> tuple[Path, Path | None] | None:
+    if checkpoint is None:
+        return None
+    if (
+        source_manifest.get("codegen_backend") != "triton"
+        or package is None
+        or not any(bucket.manifest.get("role") == "speculative_verify" for bucket in package.buckets)
+    ):
+        raise ArtifactError("DFlash2 export requires a compiled Triton speculative verification artifact.")
+    resolved_checkpoint = checkpoint.resolve()
+    resolved_vocab = vocab.resolve() if vocab is not None else (resolved_checkpoint / "draft_vocab.txt").resolve()
+    sources = [resolved_checkpoint]
+    if resolved_vocab.is_file():
+        sources.append(resolved_vocab)
+    else:
+        resolved_vocab = None
+    if target_checkpoint := anchor_module.metadata.get("checkpoint_path"):
+        sources.append(Path(target_checkpoint))
+    assert_disjoint(dst_root, sources)
+    return resolved_checkpoint, resolved_vocab
+
+
 DFLASH2_SERVE_ASSET_PLUGIN = ServeAssetPlugin(
     name="dflash2",
     required_files=speculative_files,
     attach_assets=add_dflash2_assets,
+    prepare_sources=_prepare_dflash2_sources,
 )
 
 

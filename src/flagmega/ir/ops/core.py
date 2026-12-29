@@ -104,6 +104,10 @@ class OpDefinition(OpCallVerification):
     ordinary_local_family: str | None = None
     # Recurrent/stateful ops that disqualify dense single-token ordinary-domain packing.
     blocks_ordinary_dense_decode = False
+    # Declarative distributed SBP candidate strategy: "type_inference", "broadcast", or None.
+    distribution_strategy: str | None = None
+    # Whether the operator supports semantic vectorization in TIR lowering.
+    vectorizable_semantic = False
 
     @classmethod
     def supports_standalone_task_domain(cls, node: Node, module) -> bool:

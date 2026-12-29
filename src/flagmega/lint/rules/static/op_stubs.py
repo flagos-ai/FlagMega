@@ -8,9 +8,9 @@ import inspect
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from flagmega.compiler.pattern_match.call_pattern import CallPattern
-from flagmega.compiler.pattern_match.functional import Condition, PatternInput
-from flagmega.compiler.pattern_match.functional import F as Patterns
+from flagmega.compiler.core.rewrite.pattern_match.call_pattern import CallPattern
+from flagmega.compiler.core.rewrite.pattern_match.functional import Condition, PatternInput
+from flagmega.compiler.core.rewrite.pattern_match.functional import F as Patterns
 from flagmega.ir.core.model import Node
 from flagmega.ir.functional import F as Constructors
 from flagmega.ir.ops.core import definitions
@@ -28,8 +28,8 @@ from flagmega.ir.ops.core import construction_scope as construction_scope
 
 Metadata = Mapping[str, Any] | None
 """
-PATTERN_IMPORTS = """from flagmega.compiler.pattern_match.call_pattern import CallPattern
-from flagmega.compiler.pattern_match.pattern import Pattern
+PATTERN_IMPORTS = """from flagmega.compiler.core.rewrite.pattern_match.call_pattern import CallPattern
+from flagmega.compiler.core.rewrite.pattern_match.pattern import Pattern
 from flagmega.ir.core.model import Effect, IRType, Node
 
 PatternInput = Pattern | Node | None
@@ -104,7 +104,7 @@ def render(facade: type, namespaces: list[str], imports: str) -> bytes:
 def _built_in(definition: type) -> bool:
     # Trusted checkpoints and application plugins may register session-local
     # operators. Repository stubs describe the shipped operator namespaces.
-    return definition.__module__.startswith(("flagmega.ir.ops.", "flagmega.compiler.dialects."))
+    return definition.__module__.startswith(("flagmega.ir.ops.", "flagmega.compiler.core.dialects."))
 
 
 def expected_stubs() -> Iterator[tuple[Path, bytes]]:
@@ -113,7 +113,8 @@ def expected_stubs() -> Iterator[tuple[Path, bytes]]:
         if _built_in(definition) and definition.namespace is not None and definition.functional_name is not None
     })
     for package, facade, imports in (
-        ("ir", Constructors, CONSTRUCTOR_IMPORTS), ("compiler/pattern_match", Patterns, PATTERN_IMPORTS),
+        ("ir", Constructors, CONSTRUCTOR_IMPORTS),
+        ("compiler/core/rewrite/pattern_match", Patterns, PATTERN_IMPORTS),
     ):
         yield SOURCE_DIRECTORY / package / "functional.pyi", render(facade, namespaces, imports)
 

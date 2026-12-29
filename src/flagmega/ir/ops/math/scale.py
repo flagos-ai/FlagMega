@@ -15,6 +15,8 @@ from flagmega.ir.types.type_pattern import is_tensor
 
 @op_definition("math.scale", namespace="math", functional_name="scale", display_name="Math.Scale")
 class Scale(SameTypePointwiseOp):
+    distribution_strategy = "type_inference"
+    vectorizable_semantic = True
     const_evaluable = True
     value = input_parameter(is_tensor())
     scale = attribute_parameter()

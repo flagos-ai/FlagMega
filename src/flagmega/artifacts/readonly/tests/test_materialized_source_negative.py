@@ -13,7 +13,7 @@ import importlib.util
 from pathlib import Path
 
 from flagmega import ir as fm
-from flagmega.compiler.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.core.passes.core.constants import freeze_constant_islands
 from flagmega.artifacts import pack_rdata, verify_rdata, write_artifact
 from flagmega.artifacts.readonly.materialized_source import (
     RecipeGraph,

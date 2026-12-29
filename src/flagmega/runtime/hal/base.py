@@ -159,11 +159,17 @@ class BaseDeviceHal:
         return self.shared_memory_limits.get(target, ResourceContract.shared_memory_capacity_bytes)
 
     def validate_device(self, torch, device, target):
-        if not str(device).startswith("cuda") or not torch.cuda.is_available():
+        namespace = self.device_namespace(torch)
+        expected = self.device_type
+        available = namespace is not None and bool(getattr(namespace, "is_available", lambda: False)())
+        if not str(device).startswith(expected) or not available:
             raise RuntimeContractError(
-                f"Executable target {target!r} requires a CUDA-compatible device, got {device!r}.")
+                f"Executable target {target!r} requires a {expected}-compatible device, got {device!r}.")
         if not self.supports_target(target):
             raise RuntimeContractError(f"Unsupported executable FlagMega target {target!r}.")
+
+    def validate_worker_count(self, manifest: Mapping[str, object], *, device: object, worker_count: object) -> None:
+        raise ArtifactError("Runtime worker_count requires a loaded cpu-worker/v1 Artifact.")
 
     def runtime_device(self, torch, device, target):
         return device
@@ -192,15 +198,9 @@ class BaseDeviceHal:
         return False
 
     def load_direct_binary_kernel(
-        self,
-        *,
-        binary_bytes: bytes,
-        binary_sha256: str,
-        metadata: Mapping[str, Any],
-        params: Sequence[tuple[int, str]],
-        pointer_alignments: Mapping[int, int],
-        device_index: int,
-        driver: Any = None,
+        self, *, binary_bytes: bytes, binary_sha256: str, metadata: Mapping[str, Any],
+        params: Sequence[tuple[int, str]], pointer_alignments: Mapping[int, int],
+        device_index: int, driver: Any = None,
     ) -> Any | None:
         return None
 
@@ -216,11 +216,16 @@ class BaseDeviceHal:
     def query_device_properties(self, device, target):
         import torch
 
-        props = torch.cuda.get_device_properties(device)
+        namespace = self.device_namespace(torch)
+        if namespace is None:
+            raise RuntimeContractError(
+                f"Device properties are unavailable for platform {self.platform!r} ({target!r})."
+            )
+        props = namespace.get_device_properties(device)
         index = getattr(torch.device(device), "index", None)
         cc = (props.major, props.minor) if hasattr(props, "major") else None
         return DeviceProperties(
-            self.platform, torch.cuda.current_device() if index is None else index,
+            self.platform, namespace.current_device() if index is None else index,
             props.multi_processor_count, self.warp_size, cc,
             getattr(props, "shared_memory_per_multiprocessor", 0),
             getattr(props, "max_threads_per_multiprocessor", 2048 if cc == (9, 0) else 1536),
@@ -449,32 +454,23 @@ class BaseDeviceHal:
         if namespace is not None and getattr(namespace, "is_available", lambda: True)():
             namespace.synchronize(device)
 
-    def memcpy_h2d_async(self, dst_device_ptr: int, src_host_ptr: int, nbytes: int, stream: Any) -> None:
+    def _unified_memcpy_or_raise(self, dst: int, src: int, nbytes: int, label: str) -> None:
         if self.is_unified_memory:
-            if nbytes > 0 and dst_device_ptr != src_host_ptr:
+            if nbytes > 0 and dst != src:
                 import ctypes
 
-                ctypes.memmove(dst_device_ptr, src_host_ptr, nbytes)
+                ctypes.memmove(dst, src, nbytes)
             return
-        raise RuntimeContractError(f"Async H2D memcpy is not implemented for platform {self.platform!r}.")
+        raise RuntimeContractError(f"Async {label} memcpy is not implemented for platform {self.platform!r}.")
+
+    def memcpy_h2d_async(self, dst_device_ptr: int, src_host_ptr: int, nbytes: int, stream: Any) -> None:
+        self._unified_memcpy_or_raise(dst_device_ptr, src_host_ptr, nbytes, "H2D")
 
     def memcpy_d2h_async(self, dst_host_ptr: int, src_device_ptr: int, nbytes: int, stream: Any) -> None:
-        if self.is_unified_memory:
-            if nbytes > 0 and dst_host_ptr != src_device_ptr:
-                import ctypes
-
-                ctypes.memmove(dst_host_ptr, src_device_ptr, nbytes)
-            return
-        raise RuntimeContractError(f"Async D2H memcpy is not implemented for platform {self.platform!r}.")
+        self._unified_memcpy_or_raise(dst_host_ptr, src_device_ptr, nbytes, "D2H")
 
     def memcpy_d2d_async(self, dst_device_ptr: int, src_device_ptr: int, nbytes: int, stream: Any) -> None:
-        if self.is_unified_memory:
-            if nbytes > 0 and dst_device_ptr != src_device_ptr:
-                import ctypes
-
-                ctypes.memmove(dst_device_ptr, src_device_ptr, nbytes)
-            return
-        raise RuntimeContractError(f"Async D2D memcpy is not implemented for platform {self.platform!r}.")
+        self._unified_memcpy_or_raise(dst_device_ptr, src_device_ptr, nbytes, "D2D")
 
     def alloc_pinned_mapped(self, nbytes: int) -> tuple[int, int]:
         raise RuntimeContractError(f"Pinned mapped host allocation is not implemented for platform {self.platform!r}.")

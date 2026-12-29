@@ -6,7 +6,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.compiler.codegen.triton import describe_tir_package
+from flagmega.compiler.core.codegen.triton import describe_tir_package
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
 from tests.devices import is_nvidia_sm90

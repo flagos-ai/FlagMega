@@ -11,8 +11,8 @@ def test_k3_q8_tcm_decode_handles_uneven_tiles_and_tails(tmp_path, monkeypatch):
     import subprocess
     from pathlib import Path
 
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
-    from flagmega.compiler.codegen.cpp.platforms.spacemit.k3.build import ISA
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.platforms.spacemit.k3.build import ISA
 
     model = Path("/proc/device-tree/model")
     if platform.machine() != "riscv64" or not model.is_file() or b"K3" not in model.read_bytes().upper():
@@ -174,7 +174,7 @@ def test_k3_hybrid_pool_visits_every_task_and_recovers_after_exception(tmp_path)
     compiler = shutil.which("clang++") or shutil.which("c++")
     if compiler is None:
         pytest.skip("C++20 compiler unavailable")
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
     source = tmp_path / "hybrid_pool.cc"
     source.write_text("""
@@ -209,7 +209,7 @@ def test_k3_reduce_sum_supports_output_aliasing_first_row(tmp_path):
     compiler = shutil.which("clang++") or shutil.which("c++")
     if compiler is None:
         pytest.skip("C++20 compiler unavailable")
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
     source = tmp_path / "reduce_alias.cc"
     source.write_text("""

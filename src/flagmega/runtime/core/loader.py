@@ -208,20 +208,10 @@ def load_with_registry(path, packages, resolve_hal, *, device=None, shared_rdata
         trust_verified=trust_verified,
     )
     if worker_count is not None:
-        codegen = manifest.get("codegen")
-        target = str(manifest.get("target", ""))
-        contract = codegen.get("cpu_execution") if isinstance(codegen, Mapping) else None
-        maximum = contract.get("worker_count") if isinstance(contract, Mapping) else None
-        if (
-            device is None or target != "cpu-aarch64"
-            or not isinstance(contract, Mapping)
-            or contract.get("execution_policy") != "cpu-worker/v1"
-        ):
-            raise ArtifactError("Runtime worker_count requires a loaded cpu-worker/v1 Artifact.")
-        if type(worker_count) is not int or type(maximum) is not int or not 1 <= worker_count <= maximum:
-            raise ArtifactError(
-                f"Runtime worker_count must be between 1 and the Artifact maximum {maximum}."
-            )
+        hal = resolve_hal(str(manifest.get("target", "")))
+        if hal is None:
+            raise ArtifactError("Runtime worker_count requires a target HAL supporting worker overrides.")
+        hal.validate_worker_count(manifest, device=device, worker_count=worker_count)
         if shared_rdata is not None:
             return result.load(device, shared_rdata=shared_rdata, worker_count=worker_count)
         return result.load(device, worker_count=worker_count)
@@ -312,6 +302,15 @@ def _import_source(source, module_name, *, registered_lines=None, use_bytecode_c
             registered_lines.append(filename)
         code = _compile_cached_source(source, raw) if use_bytecode_cache else compile(raw, filename, "exec")
         exec(code, vars(generated))
+    except ModuleNotFoundError as error:
+        missing = str(getattr(error, "name", "") or "")
+        if missing.startswith(("flagmega.compiler.codegen", "flagmega.codegen")):
+            raise ArtifactError(
+                f"Generated kernel source {source} imports retired module {missing!r}; "
+                "refresh or re-emit this artifact from its verified IR checkpoint "
+                "(flagmega.artifacts.refresh_artifact_codegen or `flagmega resume`)."
+            ) from error
+        raise ArtifactError(f"Cannot import generated kernel source {source}: {error}.") from error
     except Exception as error:
         raise ArtifactError(f"Cannot import generated kernel source {source}: {error}.") from error
     return generated

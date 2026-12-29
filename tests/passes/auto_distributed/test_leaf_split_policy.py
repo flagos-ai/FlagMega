@@ -5,7 +5,7 @@
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.compiler.passes.distributed import DistributedCandidateContext
+from flagmega.compiler.core.passes.distributed import DistributedCandidateContext
 from .helpers import matmul_module
 
 

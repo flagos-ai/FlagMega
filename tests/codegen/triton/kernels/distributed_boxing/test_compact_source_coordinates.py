@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.codegen.triton.kernel_call_renderers import _compact_source_coordinates
+from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _compact_source_coordinates
 from flagmega.ir.types.local_shard import local_shard_descriptor
 
 

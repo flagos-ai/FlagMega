@@ -5,9 +5,9 @@
 from dataclasses import replace
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.passes.functions.analysis.graph import function_nodes
-from flagmega.compiler.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
-from flagmega.compiler.passes.tir.bufferize import plan_memory_synchronization
+from flagmega.compiler.core.passes.functions.analysis.graph import function_nodes
+from flagmega.compiler.core.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.compiler.core.passes.tir.bufferize import plan_memory_synchronization
 from .synchronization.test_axis_group_inference import _chip_workspace_options
 from .test_call_exit_synchronization import _kernel
 

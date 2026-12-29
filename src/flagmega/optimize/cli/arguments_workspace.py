@@ -55,7 +55,7 @@ def _register_workspace_arguments(subparsers):
         ),
     )
     dispatch.add_argument("--work-dir")
-    dispatch.add_argument("--kind", choices=jobs.ACTIONS, default="codex")
+    dispatch.add_argument("--kind", default="codex", help="Worker driver action name (default: codex)")
     dispatch.add_argument("--job-id")
     dispatch.add_argument("--label", default="")
     dispatch.add_argument("--prompt", help="Prompt text (`-` reads stdin)")

@@ -166,3 +166,48 @@ def test_example_dflash_flag_configures_compile(monkeypatch, tmp_path, slots, sh
     assert env["FLAGMEGA_QWEN4_DYNAMIC_EXPERT_SLOTS"] == str(slots or 64)
     assert env["FLAGMEGA_QWEN4_PREFILL_MAX_TOKENS"] == "8192"
     assert env["FLAGMEGA_QWEN4_WEIGHT_BUDGET_MIB"] == "14650"
+
+
+def test_compiled_drafter_commit_after_uses_commit_stream_context(monkeypatch):
+    from contextlib import contextmanager
+
+    from flagmega.serving.speculative import compiled_drafter as cd_mod
+
+    events = []
+
+    class FakeStream:
+        def wait_event(self, ev):
+            events.append(("wait_event", ev))
+
+    class FakeEvent:
+        def record(self, stream):
+            events.append(("record", stream))
+
+    @contextmanager
+    def fake_device_ctx(_torch, _dev):
+        events.append(("device_ctx",))
+        yield
+
+    @contextmanager
+    def fake_stream_ctx(s):
+        events.append(("enter_stream", s))
+        yield
+        events.append(("exit_stream", s))
+
+    monkeypatch.setattr(cd_mod, "device_namespace", lambda _t, _d: SimpleNamespace(stream=fake_stream_ctx))
+    drafter = cd_mod.CompiledDFlash2DrafterRuntime.__new__(cd_mod.CompiledDFlash2DrafterRuntime)
+    drafter.device = "cuda:0"
+    drafter._commit_stream = FakeStream()
+    drafter._done = FakeEvent()
+    drafter._hal = SimpleNamespace(device_context=fake_device_ctx)
+    drafter.commit_taps = lambda taps, pos: events.append(("commit_taps", pos))
+
+    drafter.commit_after("ev_ready", torch.zeros((2, 4)), 10)
+    assert events == [
+        ("wait_event", "ev_ready"),
+        ("device_ctx",),
+        ("enter_stream", drafter._commit_stream),
+        ("commit_taps", 10),
+        ("exit_stream", drafter._commit_stream),
+        ("record", drafter._commit_stream),
+    ]

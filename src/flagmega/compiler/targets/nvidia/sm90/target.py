@@ -6,9 +6,10 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.compiler.targets.core.options import FttTargetOptions
-from flagmega.compiler.targets.core.plugin import ConfiguredTarget
-from flagmega.compiler.targets.core.topology import (
+from flagmega.compiler.core.targets.base import register_builtin_target
+from flagmega.compiler.core.targets.options import FttTargetOptions
+from flagmega.compiler.core.targets.plugin import ConfiguredTarget
+from flagmega.compiler.core.targets.topology import (
     DeviceTopologyProfile,
     _rebind_tir_selection_policy,
     _reconfigure_topology_target,
@@ -18,6 +19,7 @@ from flagmega.compiler.targets.nvidia.machine import NvidiaSm90Machine
 from flagmega.ir import Placement
 
 
+@register_builtin_target
 class NvidiaSm90Target(ConfiguredTarget):
     """Legacy target spelling; graph policies are owned by :class:`ConfiguredTarget`."""
 

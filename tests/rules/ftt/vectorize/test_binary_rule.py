@@ -5,8 +5,8 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.compiler.passes.vectorize.rules import VectorizeBinary
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.vectorize.rules import VectorizeBinary
 
 
 @pytest.mark.parametrize("op", ["math.add", "math.mul"])

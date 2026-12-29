@@ -15,7 +15,7 @@ preserved the BI-V150 cost numbers and identity pinned into proposal metadata.
 
 from dataclasses import replace
 
-from flagmega.compiler.targets.core.geometry import FttGeometryMachine
+from flagmega.compiler.core.targets.geometry import FttGeometryMachine
 from flagmega.compiler.targets.cpu.aarch64.target import CpuAarch64Machine, CpuAarch64Target
 from flagmega.compiler.targets.iluvatar.machine import IluvatarBiV150Machine, bi_v150_cost_model
 from flagmega.compiler.targets.nvidia.machine import NvidiaSm90Machine

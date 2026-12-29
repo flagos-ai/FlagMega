@@ -13,14 +13,14 @@ import pytest
 from flagmega import ir
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 
 
 @pytest.mark.parametrize("quantized", [False, True], ids=["elementwise", "quantized"])
 def test_runtime_loads_verified_triton_artifact_without_compiler(tmp_path, quantized):
     if quantized:
         from safetensors.torch import save_file
-        from flagmega.compiler.importer.core.checkpoint import DirectoryCheckpoint
+        from flagmega.compiler.core.importer.core.checkpoint import DirectoryCheckpoint
         import torch
 
         checkpoint = tmp_path / "checkpoint"
@@ -53,7 +53,7 @@ def _compile_elementwise(backend="triton"):
 
 
 def test_runtime_verifies_cpp_library_without_compiler(tmp_path, monkeypatch):
-    from flagmega.compiler.codegen.cpp import package
+    from flagmega.compiler.core.codegen.cpp import package
 
     cxx = shutil.which("c++")
     if cxx is None:

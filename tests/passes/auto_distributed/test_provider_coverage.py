@@ -5,7 +5,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.compiler.passes.distributed import (
+from flagmega.compiler.core.passes.distributed import (
     DistributedCandidateProviderRegistry,
     build_search_graph,
 )

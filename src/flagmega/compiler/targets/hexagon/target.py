@@ -4,8 +4,8 @@
 
 from __future__ import annotations
 
-from flagmega.compiler.targets.core.options import FttTargetOptions
-from flagmega.compiler.targets.core.plugin import ConfiguredTarget
+from flagmega.compiler.core.targets.options import FttTargetOptions
+from flagmega.compiler.core.targets.plugin import ConfiguredTarget
 from flagmega.compiler.targets.hexagon.capability import HexagonCapability
 from flagmega.compiler.targets.hexagon.machine import HexagonMachine, HexagonPackingPolicy
 from flagmega.errors import CodegenError

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """MR100 target using the shared CoreX kernel implementations."""
 
+from flagmega.compiler.core.targets.base import register_builtin_target
 from flagmega.compiler.targets.iluvatar.bi_v150.target import IluvatarBiV150Target
 from flagmega.compiler.targets.iluvatar.capability import IluvatarBiV150Capability
 from flagmega.compiler.targets.iluvatar.machine import IluvatarBiV150Machine
@@ -17,6 +18,7 @@ class IluvatarMr100Machine(IluvatarBiV150Machine):
     policy_version = "iluvatar-mr100-machine/v1"
 
 
+@register_builtin_target
 class IluvatarMr100Target(IluvatarBiV150Target):
     machine_type = IluvatarMr100Machine
     name = "iluvatar-mr100"

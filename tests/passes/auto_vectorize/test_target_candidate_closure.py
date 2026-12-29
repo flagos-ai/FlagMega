@@ -5,7 +5,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.compiler.selection import override_plan
+from flagmega.compiler.core.selection import override_plan
 
 
 def _elementwise_module(op: str) -> fm.IRModule:

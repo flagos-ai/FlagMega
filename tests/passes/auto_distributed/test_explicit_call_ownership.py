@@ -8,7 +8,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
 from flagmega.ir.ops.core import construction_scope
-from flagmega.compiler.passes.distributed import AutoDistributedPass
+from flagmega.compiler.core.passes.distributed import AutoDistributedPass
 from flagmega.compiler.targets import NvidiaSm90Target
 
 

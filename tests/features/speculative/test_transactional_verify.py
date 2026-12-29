@@ -6,9 +6,9 @@ import pytest
 import torch
 
 from flagmega.abi.programs.contracts import pdl_ordered_entries
-from flagmega.compiler.codegen.triton.programs.structured_programs import enable_bounded_pdl
-from flagmega.compiler.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
-from flagmega.compiler.codegen.triton.kernels._shared.jit.nvidia.sm120 import verify_state as verify
+from flagmega.compiler.core.codegen.triton.programs.structured_programs import enable_bounded_pdl
+from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120 import verify_state as verify
 
 from flagmega.runtime.host_staged.verify_state import VerifyTraceArena
 

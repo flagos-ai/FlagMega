@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.passes.tir.bufferize import BufferizationOptions, plan_memory_synchronization
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions, plan_memory_synchronization
 
 
 @pytest.mark.parametrize("intermediate_axes", [(0, 1), (0, )])

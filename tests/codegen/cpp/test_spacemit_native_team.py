@@ -10,8 +10,8 @@ def test_k3_persistent_a100_team_launches_nested_work_and_recovers(tmp_path):
     import shutil
     import subprocess
 
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
-    from flagmega.compiler.codegen.cpp.renderer import CPP_RENDERER_VERSION, render_cpp_package
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.renderer import CPP_RENDERER_VERSION, render_cpp_package
 
     compiler = shutil.which("c++")
     if compiler is None:
@@ -205,7 +205,7 @@ def test_k3_q4_hp_quantizer_dense_matches_strided_scalar_bit_for_bit(tmp_path):
     import shutil
     import subprocess
 
-    from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
     compiler = shutil.which("c++")
     if compiler is None:
@@ -263,7 +263,7 @@ def k3_native_flags(request):
     import platform
     from pathlib import Path
 
-    from flagmega.compiler.codegen.cpp.platforms.spacemit.k3.build import ISA
+    from flagmega.compiler.core.codegen.cpp.platforms.spacemit.k3.build import ISA
 
     if not request.param:
         return [], []

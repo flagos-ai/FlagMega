@@ -27,8 +27,9 @@ def build_one(gguf, layers, out, role, prefill, num_blocks, block_size=256, all_
     """One artifact: import the layer range, compile for hexagon-v73, write the executable artifact."""
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler
-    from flagmega.compiler.importer import GgmlDecoderImporter, InPlaceGGUFCheckpoint
-    from flagmega.compiler.options import CompileOptions
+    from flagmega.compiler.core.importer import InPlaceGGUFCheckpoint
+    from flagmega.compiler.models.ggml_decoder import GgmlDecoderImporter
+    from flagmega.compiler.core.options import CompileOptions
     checkpoint = InPlaceGGUFCheckpoint(gguf)
     options = dict(layers=layers, num_blocks=num_blocks, block_size=block_size, part=role,
                    numerics="hexagon-prefill-fp16-softmax" if prefill else "hexagon-decode")
@@ -118,7 +119,7 @@ def main():
             return 1
 
     # Program libraries: decode then the prefill sizes, in the first prefill directory of each part (linked at once).
-    from flagmega.compiler.codegen.cpp.build import build_hexagon_program_library
+    from flagmega.compiler.core.codegen.cpp.build import build_hexagon_program_library
 
     def library(i):
         sources = [args.out / f"decode-s{i}" / "generated_kernels.cpp"]

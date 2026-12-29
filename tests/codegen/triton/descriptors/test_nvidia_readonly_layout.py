@@ -6,7 +6,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from flagmega.compiler.codegen.readonly_layout_policy import ReadonlyLayoutPolicy
+from flagmega.compiler.core.codegen.readonly_layout_policy import ReadonlyLayoutPolicy
 from flagmega.errors import ArtifactError, CodegenError
 
 

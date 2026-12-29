@@ -7,8 +7,8 @@ from math import prod
 import pytest
 import torch
 from flagmega import ir as fm
-from flagmega.compiler.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.compiler.passes.functions.canonicalize_reduction_rounding import fuse_materialized_reduction_rounding
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.functions.canonicalize_reduction_rounding import fuse_materialized_reduction_rounding
 
 
 def values(module):

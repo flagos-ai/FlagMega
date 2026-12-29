@@ -12,6 +12,8 @@ from flagmega.optimize.telemetry.profile.providers.nvidia.profiler import CudaPr
 
 
 class ProfilerProvider(Protocol):
+    extension_hint: str
+
     def build_profiler(self, torch: Any, device: Any, fallback: Callable[[], Any]) -> Any: ...
     def device_info(self, torch: Any, namespace: Any, properties: Any) -> dict[str, str]: ...
 
@@ -23,15 +25,14 @@ _PROVIDERS: dict[str, ProfilerProvider] = {
 }
 
 
-_EXTENSION_HINTS: dict[str, str] = {
-    "npu": "torch_npu",
-    "gcu": "torch_gcu",
-}
-
-
 def extension_hint_for(device_type: str) -> str:
     """Return the accelerator Python extension name hint for ``device_type``."""
-    return _EXTENSION_HINTS.get(device_type, "the accelerator extension")
+    provider = _PROVIDERS.get(device_type)
+    if provider is not None:
+        return getattr(provider, "extension_hint", "the accelerator extension")
+    if device_type and device_type not in {"cpu", "cuda"}:
+        return f"torch_{device_type}"
+    return "the accelerator extension"
 
 
 def register_profiler_provider(device_type: str, provider: ProfilerProvider) -> None:

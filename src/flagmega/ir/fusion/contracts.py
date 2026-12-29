@@ -13,7 +13,7 @@ from flagmega.ir.ops.core import get_definition
 from flagmega.ir.types.distributed_inference import tensor_of
 
 ELEMENTWISE_OP_NAMES = frozenset({
-    "math.add", "math.clamp", "math.mul", "math.div", "math.exp", "math.sigmoid", "math.silu", "nn.elu",
+    "math.add", "math.clamp", "math.mul", "math.div", "math.exp", "math.scale", "math.sigmoid", "math.silu", "nn.elu",
     "math.vectorized_binary", "math.vectorized_unary", "tensors.cast"})
 
 POINTWISE_OPS = frozenset(
@@ -21,6 +21,7 @@ POINTWISE_OPS = frozenset(
         "math.add",
         "math.mul",
         "math.div",
+        "math.scale",
         "math.sigmoid",
         "math.silu",
         "math.vectorized_binary",
@@ -121,7 +122,9 @@ def require_fusion(node, inputs, *, family=None):
 
 def _verify_register_fusion_bodies(node, expected):
     for body in iter_fusions(node.attrs):
-        if expected in {"broadcast_to", "reduce_sum", "distributed_boxing"} and not _coordinate_preserving_casts(body):
+        if expected in {"broadcast_to", "distributed_boxing"} and not _coordinate_preserving_casts(body):
+            raise CodegenError("Broadcast/reduction/Boxing fusion requires coordinate-preserving numeric casts.")
+        if expected == "reduce_sum" and not _coordinate_preserving_reduce_ops(body):
             raise CodegenError("Broadcast/reduction/Boxing fusion requires coordinate-preserving numeric casts.")
         for value in body.nodes[1:]:
             if value.op not in _EXPRESSIONS or has_ops(value.attrs):
@@ -142,6 +145,14 @@ def _coordinate_geometry(kind):
 def _coordinate_preserving_casts(body):
     return all(
         value.op in {"tensors.cast"}
+        and _coordinate_geometry(value.type) == _coordinate_geometry(body.input_type)
+        for value in body.nodes[1:]
+    )
+
+
+def _coordinate_preserving_reduce_ops(body):
+    return all(
+        value.op in {"tensors.cast", "math.scale"}
         and _coordinate_geometry(value.type) == _coordinate_geometry(body.input_type)
         for value in body.nodes[1:]
     )

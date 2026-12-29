@@ -10,9 +10,9 @@ import subprocess
 from pathlib import Path
 import numpy as np
 import pytest
-import flagmega.compiler.codegen.cpp as cpp_codegen
-from flagmega.compiler.codegen.categories import KERNEL_FAMILY_CATEGORIES
-from flagmega.compiler.codegen.cpp.templates import CppTemplateRegistry
+import flagmega.compiler.core.codegen.cpp as cpp_codegen
+from flagmega.compiler.core.codegen.categories import KERNEL_FAMILY_CATEGORIES
+from flagmega.compiler.core.codegen.cpp.templates import CppTemplateRegistry
 
 FTT_INCLUDE = Path(cpp_codegen.__file__).parent / 'ftt/include'
 LUT = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], np.float32)

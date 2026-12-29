@@ -4,14 +4,14 @@
 
 def test_public_namespaces_import():
     import flagmega
-    import flagmega.compiler.diagnostics
-    import flagmega.compiler.egraph
-    import flagmega.compiler.evaluator
-    import flagmega.compiler.importer
+    import flagmega.compiler.core.diagnostics
+    import flagmega.compiler.core.rewrite.egraph
+    import flagmega.compiler.core.evaluator
+    import flagmega.compiler.core.importer
     import flagmega.ir
-    import flagmega.compiler.passes
-    import flagmega.compiler.pattern_match
-    import flagmega.compiler.rules
+    import flagmega.compiler.core.passes
+    import flagmega.compiler.core.rewrite.pattern_match
+    import flagmega.compiler.core.rewrite
     import flagmega.runtime
     import flagmega.compiler.targets
 

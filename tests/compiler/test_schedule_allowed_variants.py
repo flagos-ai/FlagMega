@@ -19,9 +19,9 @@ from flagmega.contracts.schedule_tuning import (
     ScheduleTuningTable,
     lookup_schedule_rule,
 )
-from flagmega.compiler.evaluator.backends.torch_backend import TorchEvaluator
+from flagmega.compiler.core.evaluator.backends.torch_backend import TorchEvaluator
 from flagmega.ir import DType, F, Module, Placement, tensor_type, verify_module
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.compiler.targets.nvidia.sm120.target import NvidiaSm120Machine, NvidiaSm120Target
 
 
@@ -261,7 +261,7 @@ def test_layer_norm_multi_cta_tiling_on_sm120(tmp_path):
 
 
 def test_toml_extends_and_policy_thresholds(tmp_path):
-    from flagmega.compiler.targets.core.hardware_model import load_hardware_model
+    from flagmega.compiler.core.targets.hardware_model import load_hardware_model
 
     sm120 = load_hardware_model("nvidia-sm120")
     assert sm120.policy_thresholds.multi_cta_min_bytes == 32_768
@@ -387,8 +387,8 @@ def test_extra_params_whitelist_and_dead_rule_detection():
 
 
 def test_sm120_contiguous_m1_threshold_comes_from_toml():
-    from flagmega.compiler.codegen.triton.families.platforms.nvidia.sm120.projection import contiguous_dense_parameters
-    from flagmega.compiler.targets.core.hardware_model import load_hardware_model
+    from flagmega.compiler.core.codegen.triton.families.platforms.nvidia.sm120.projection import contiguous_dense_parameters
+    from flagmega.compiler.core.targets.hardware_model import load_hardware_model
 
     hw = load_hardware_model("nvidia-sm120")
 

@@ -5,9 +5,9 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.compiler.evaluator import CheckpointWeightResolver, TorchEvaluator
-from flagmega.compiler.passes.core.shape_bucket import refine_shape_bucket
-from flagmega.compiler.importer import Qwen35MoeImporter
+from flagmega.compiler.core.evaluator import CheckpointWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.core.shape_bucket import refine_shape_bucket
+from flagmega.compiler.models.qwen3_5 import Qwen35MoeImporter
 from flagmega.runtime.states import create_gdn_state
 from flagmega.runtime.states import create_paged_attention_state
 from flagmega.ir.serde.print_weights import WeightPrintAnalysis
@@ -17,7 +17,7 @@ from tests.devices import is_nvidia_sm90
 
 @pytest.mark.parametrize("tokens", [1, 3])
 def test_import_uses_separate_query_key_value_and_gate_projections(tokens, tmp_path):
-    from flagmega.compiler.importer import import_model_layer
+    from flagmega.compiler.core.importer import import_model_layer
 
     module = refine_shape_bucket(import_model_layer(
         checkpoint(), layer=1, buckets=[("point", tokens, tokens)], max_num_seqs=1,
@@ -51,7 +51,7 @@ def test_query_gate_weight_deinterleave_preserves_values_and_state():
 
 @pytest.mark.parametrize("profile", ["default", "vllm-ae10e855a-inductor-level3"])
 def test_native_projection_matches_four_way_reference_across_state_updates(profile):
-    from flagmega.compiler.importer.core.model import apply_numerical_profile
+    from flagmega.compiler.core.importer.core.model import apply_numerical_profile
 
     source = checkpoint(with_values=True)
     importers = [
@@ -81,7 +81,7 @@ def test_selected_native_qkv_and_gate_execute_exact_binary_fraction_inputs(tmp_p
         pytest.skip("SM90 CUDA required")
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler
-    from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
+    from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
     from flagmega.runtime import load
 
     class Graph(fm.Module):

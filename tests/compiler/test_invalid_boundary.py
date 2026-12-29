@@ -21,7 +21,7 @@ def test_unknown_stop_boundary_is_rejected_before_any_pass_runs(monkeypatch):
     def unexpected_pass(*args, **kwargs):
         pytest.fail("Unknown stop boundary must not enter a compiler pass")
 
-    monkeypatch.setattr("flagmega.compiler.driver.PassManager.run", unexpected_pass)
+    monkeypatch.setattr("flagmega.compiler.core.driver.PassManager.run", unexpected_pass)
     with pytest.raises(StageError, match="Unknown.*stop"):
         Compiler().compile(module, stop_after="TargetIndependet")
 

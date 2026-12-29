@@ -25,9 +25,9 @@ from flagmega.artifacts.readonly.materialized_source import (
 from flagmega.artifacts.readonly.source_index import content_digest
 from flagmega.io.file_integrity import file_identity
 from flagmega.errors import ArtifactError
-from flagmega.compiler.passes.core.constants import freeze_constant_islands
-from flagmega.compiler.passes.tir.bufferize.planner import BufferizationOptions
-from flagmega.compiler.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.core.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.core.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 
 def pin(p):
@@ -272,8 +272,8 @@ def test_unknown_snapshot_proof_does_not_hash(tmp_path):
 
 
 def test_v2_contract_survives_source_formatting(tmp_path):
-    from flagmega.compiler.evaluator.core import materialization_contract
-    from flagmega.compiler.evaluator.core.materialization_contract import current_materialization_contract
+    from flagmega.compiler.core.evaluator.core import materialization_contract
+    from flagmega.compiler.core.evaluator.core.materialization_contract import current_materialization_contract
 
     tree = tmp_path / "historical"
     package = tree / "src" / "flagmega"

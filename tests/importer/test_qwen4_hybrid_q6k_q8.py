@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import pytest
 
-from flagmega.compiler.evaluator.providers.nn.quantized import quantize_int8_blocks
+from flagmega.compiler.ops.quantized.evaluate import quantize_int8_blocks
 
 
 @pytest.mark.parametrize("rounding, expected", [("hc8", 0), ("ggml_q8_0", 1)])
@@ -25,8 +25,8 @@ def test_hc8_rounds_using_stored_scale():
 
 
 def test_hybrid_q6k_q8_projection_formats_and_lowering():
-    from flagmega.compiler.importer.models.qwen4_moe.decoder import linear
-    from flagmega.compiler.importer.models.qwen4_moe.importer import Qwen4MoeImporter
+    from flagmega.compiler.models.qwen4_moe.decoder import linear
+    from flagmega.compiler.models.qwen4_moe.importer import Qwen4MoeImporter
     from flagmega.ir import Module, tensor_type
 
     importer = Qwen4MoeImporter.__new__(Qwen4MoeImporter)

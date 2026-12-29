@@ -27,7 +27,7 @@ L5 层的 `BaseCallGraphRuntime` 则统一提供内存池管理、参数校验�
 ### Triton 与 TLE
 
 如果目标设备已有 FlagTree Triton 后端支持，请选择此路线。将 target 策略放在
-`targets/<vendor>/<arch>/`，将平台目录放在 `codegen/triton/catalogs/platforms/<vendor>/`，
+`compiler/targets/<vendor>/<arch>/`，将平台目录放在 `compiler/core/codegen/triton/families/platforms/<vendor>/`，
 并在该目录中注册支持的实现。按[算子分类](../design/03-targets-and-codegen.zh-CN.md#kernel-家族)组织
 kernel 与渲染器，并在下降（lowering）之前明确描述内存、工作空间、同步与 launch 需求。
 
@@ -44,8 +44,8 @@ flagmega query recipe add-microkernel --json
 ### C++ 与 FTT
 
 如果使用厂商 C++ 设备编译器或自定义 C++ 运行时，请选择此路线。它可以复用相同的 target 与
-共享 ABI。需要在 `codegen/cpp/ftt/include/ftt/arch/<vendor>/` 下提供架构头文件，并在
-`codegen/cpp/templates/kernels/<category>/<family>/` 下提供 kernel 模板。共享 FTT 接口在
+共享 ABI。需要在 `compiler/core/codegen/cpp/ftt/include/ftt/arch/<vendor>/` 下提供架构头文件，并在
+`compiler/core/codegen/cpp/templates/kernels/<category>/<family>/` 下提供 kernel 模板。共享 FTT 接口在
 调用方持有的内存之上提供静态形状的向量与张量运算。
 
 该后端会预先编译出共享库（AOT）。请在 `runtime/backends/cpp/` 中接入共享库加载与分派，并将
@@ -81,10 +81,10 @@ flagmega compile --model "$CHECKPOINT" --full-model --bucket decode \
 
 ## 注册并验证接入
 
-1. 在 `src/flagmega/targets/<vendor>/<arch>.toml` 新增量化硬件档案，声明 `[compute]`
+1. 在 `src/flagmega/compiler/targets/<vendor>/<arch>.toml` 新增量化硬件档案，声明 `[compute]`
    （含 `max_blocks_per_unit` 及可选 `max_warps_per_block`）、`[[memory]]`、`[calibration]`、
    `[fusion]` 及实测 `[[schedule_rules]]` / `[[fusion_rules]]`，并用
-   `flagmega opt tuning validate --file src/flagmega/targets/<vendor>/<arch>.toml` 校验。
+   `flagmega opt tuning validate --file src/flagmega/compiler/targets/<vendor>/<arch>.toml` 校验。
 2. 实现硬件机器与能力模型，并连同其策略版本号一起注册 target。可参考内置 target 的资源契约
    与阶段 hook 实现。
 3. 注册后端目录以及每一项受支持的实现。使用 `flagmega query where` 查询各角色（含 HAL 及

@@ -52,14 +52,14 @@ flagmega = [
     "ir/functional.pyi",
     "compiler/targets/*.toml",
     "compiler/targets/*/*.toml",
-    "compiler/pattern_match/functional.pyi",
-    "compiler/codegen/triton/*.toml",
-    "compiler/codegen/triton/**/*.jinja",
-    "compiler/codegen/triton/assets/**/*.cu",
-    "compiler/codegen/cpp/templates/**/*.jinja",
-    "compiler/codegen/cpp/platforms/**/*.c",
-    "compiler/codegen/cpp/ftt/include/**/*.h",
-    "compiler/codegen/cpp/ftt/THIRD-PARTY-LICENSE",
+    "compiler/core/rewrite/pattern_match/functional.pyi",
+    "compiler/core/codegen/triton/*.toml",
+    "compiler/core/codegen/triton/**/*.jinja",
+    "compiler/core/codegen/triton/assets/**/*.cu",
+    "compiler/core/codegen/cpp/templates/**/*.jinja",
+    "compiler/core/codegen/cpp/platforms/**/*.c",
+    "compiler/core/codegen/cpp/ftt/include/**/*.h",
+    "compiler/core/codegen/cpp/ftt/THIRD-PARTY-LICENSE",
     "optimize/assets/**/*",
     "runtime/hal/hexagon/common/**/*",
     "runtime/native/**/*",
@@ -105,15 +105,14 @@ max-complexity = 18
 # Auto-generated op type stubs and dynamic F.<namespace> facade classes use lowercase namespace classes.
 "*.pyi" = ["F401", "F811", "N801"]
 "src/flagmega/ir/functional.py" = ["N801", "N804"]
-"src/flagmega/compiler/pattern_match/functional.py" = ["N801"]
+"src/flagmega/compiler/core/rewrite/pattern_match/functional.py" = ["N801"]
 # @triton.jit kernels follow the uppercase tl.constexpr / matrix-pointer launch ABI convention.
-"src/flagmega/compiler/codegen/triton/kernels/_shared/jit/**/*.py" = ["N803", "N806"]
-"src/flagmega/compiler/codegen/triton/microkernels/**/*.py" = ["N803", "N806"]
-"src/flagmega/runtime/memory/source_rdata_kernel.py" = ["N803", "N806"]
+"src/flagmega/compiler/core/codegen/triton/kernels/_shared/jit/**/*.py" = ["N803", "N806"]
+"src/flagmega/compiler/core/codegen/triton/microkernels/**/*.py" = ["N803", "N806"]
 # GGML Q8_1 quantization dtype names contain a canonical underscore (e.g. IQ4XSQ8_1MatMul).
-"src/flagmega/compiler/dialects/quantized/*/ops/*.py" = ["N801"]
+"src/flagmega/compiler/core/dialects/quantized/*/ops/*.py" = ["N801"]
 # Python AST reflective visitor methods mirror ast.<NodeClass> names (_Constant, _BinOp, ...).
-"src/flagmega/compiler/codegen/cpp/expressions.py" = ["N802"]
+"src/flagmega/compiler/core/codegen/cpp/expressions.py" = ["N802"]
 # Public CLI/optimize status exceptions preserve documented public API names (e.g. ReviewRequired).
 "src/flagmega/errors.py" = ["N818"]
 "src/flagmega/optimize/core/errors.py" = ["N818"]

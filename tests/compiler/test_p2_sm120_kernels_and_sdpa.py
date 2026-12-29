@@ -9,10 +9,10 @@ import torch
 
 from flagmega import ir
 from flagmega.compiler import Compiler
-from flagmega.compiler.evaluator.backends.torch_backend import TorchEvaluator
+from flagmega.compiler.core.evaluator.backends.torch_backend import TorchEvaluator
 from flagmega.ir import F, Module, tensor_type, verify_module
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.compiler.targets.nvidia.sm120.target import NvidiaSm120Target
 from flagmega.compiler.targets.nvidia.sm90.target import NvidiaSm90Target
 

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Kernel iteration reuses an artifact's unchanged IR and readonly assets."""
 
+import hashlib
 import json
 from dataclasses import replace
 
@@ -12,8 +13,8 @@ from flagmega import ir as fm
 from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.artifacts.package import refresh as artifact_module
 from flagmega.artifacts.readonly import writer as rdata_writer
-from flagmega.compiler.codegen.triton import backend as triton_backend
-from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton import backend as triton_backend
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
 
@@ -106,6 +107,39 @@ def test_refresh_preserves_the_readonly_payload_verification_gate(tmp_path):
     artifact_module.refresh_artifact_codegen(root)
     with pytest.raises(ArtifactError, match="digest|hash"):
         load_artifact(root)
+
+
+@pytest.mark.parametrize(
+    "legacy_import",
+    [
+        "from flagmega.compiler.codegen.triton.kernels._shared.jit import legacy_helper\n",
+        "from flagmega.compiler.codegen import triton as _legacy_triton\n",
+        "from flagmega.codegen import triton as _legacy_triton\n",
+    ],
+    ids=["descendant_import", "exact_compiler_codegen", "exact_legacy_codegen"],
+)
+def test_verify_triton_source_rejects_retired_pre_refactor_imports_and_refresh_repairs(tmp_path, legacy_import):
+    root = artifact(tmp_path)
+    manifest_path = root / "artifact.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    source_path = root / manifest["codegen"]["source"]
+    patched = legacy_import + source_path.read_text(encoding="utf-8")
+    patched_bytes = patched.encode("utf-8")
+    source_path.write_bytes(patched_bytes)
+    digest = hashlib.sha256(patched_bytes).hexdigest()
+    manifest["codegen"]["source_sha256"] = digest
+    for section in manifest.get("sections", []):
+        if section.get("name") == "codegen.source":
+            section["nbytes"] = len(patched_bytes)
+            section["sha256"] = digest
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    with pytest.raises(ArtifactError, match="retired module.*refresh_artifact_codegen"):
+        load_artifact(root)
+
+    # Re-emitting from the verified IR checkpoint restores a loadable artifact.
+    artifact_module.refresh_artifact_codegen(root)
+    load_artifact(root)
 
 
 def test_kernel_schedule_edit_reuses_the_closed_readonly_snapshot(tmp_path):

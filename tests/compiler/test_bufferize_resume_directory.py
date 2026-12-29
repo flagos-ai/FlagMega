@@ -6,8 +6,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.compiler.diagnostics import DumpFlags
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.diagnostics import DumpFlags
+from flagmega.compiler.core.options import CompileOptions
 
 
 def reusable_graph():
@@ -29,8 +29,8 @@ def reusable_graph():
 
 @pytest.mark.parametrize("initial,final", [("fast", "optimized"), ("optimized", "fast")])
 def test_change_level_resumes_complete_before_directory(tmp_path, monkeypatch, initial, final):
-    from flagmega.compiler.passes.distributed import AutoDistributedPass
-    from flagmega.compiler.passes.tir.bufferize import FirstFitBufferAllocator, SATBufferAllocator
+    from flagmega.compiler.core.passes.distributed import AutoDistributedPass
+    from flagmega.compiler.core.passes.tir.bufferize import FirstFitBufferAllocator, SATBufferAllocator
 
     dumps = tmp_path / "dumps"
     original = Compiler(CompileOptions(bufferize_opt_level=initial, work_dir=dumps,

@@ -121,10 +121,15 @@ def _verify_codegen_artifact(artifact, manifest, module, backend_name, sections)
     return records
 
 
-def verify_executable(artifact, manifest, module, backend_name, sections, backend=None, *, trust_verified=False):
+def verify_executable(
+    artifact, manifest, module, backend_name, sections, backend=None, *,
+    trust_verified=False, allow_retired_source_imports=False,
+):
     records = _verify_codegen_artifact(artifact, manifest, module, backend_name, sections)
     package = _verify_executable_abi(
-        artifact, manifest, module, backend_name, sections, records, trust_verified=trust_verified,
+        artifact, manifest, module, backend_name, sections, records,
+        trust_verified=trust_verified,
+        allow_retired_source_imports=allow_retired_source_imports,
     )
     if backend is not None and not trust_verified:
         backend.verify_manifest_codegen(artifact, manifest, sections)
@@ -134,7 +139,10 @@ def verify_executable(artifact, manifest, module, backend_name, sections, backen
     return package
 
 
-def _verify_executable_abi(artifact, manifest, module, backend_name, sections, records, *, trust_verified=False):
+def _verify_executable_abi(
+    artifact, manifest, module, backend_name, sections, records, *,
+    trust_verified=False, allow_retired_source_imports=False,
+):
     section = sections.get(PACKAGE_ABI_SECTION)
     codegen = manifest["codegen"]
     builtin = backend_name in _BUILTIN_SOURCE_KINDS
@@ -179,7 +187,10 @@ def _verify_executable_abi(artifact, manifest, module, backend_name, sections, r
         if backend_name == "triton":
             verify_triton_programs(codegen, module, abi)
             verify_q8_schedule(module, abi, codegen)
-            verify_triton_source(artifact, codegen, records, module, abi)
+            verify_triton_source(
+                artifact, codegen, records, module, abi,
+                allow_retired_source_imports=allow_retired_source_imports,
+            )
         elif backend_name == "cpp" and ("cpp_programs" in codegen or abi.package_plan.get("programs")):
             verify_native_programs(codegen, module, package=package)
         return package

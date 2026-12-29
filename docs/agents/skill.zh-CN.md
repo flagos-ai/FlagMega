@@ -23,7 +23,7 @@ Skill 本身则指导编排 agent 如何驱动该状态机，并附带分派给�
 | `assets/examples/plan.json` | 状态机接受的示例优化计划。 |
 
 CLI 侧实现位于包内（`src/flagmega/optimize/`），与编译器其他部分一起接受测试；
-`tests/optimize/test_skill.py` 会校验 skill 中打印的每一条命令都能通过真实解析器，且示例
+`src/flagmega/optimize/workflow/tests/test_skill.py` 会校验 skill 中打印的每一条命令都能通过真实解析器，且示例
 计划能被状态机接受。
 
 ## 角色分工

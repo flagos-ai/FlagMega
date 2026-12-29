@@ -34,7 +34,7 @@ KV cache, so switching between prefill and decode copies nothing.
 
 Both kinds of program come from the same importer and compiler pipeline. Prefill uses another numerical profile and
 selects the HMX forms of the kernels. FlagMega's compiler decides the graph, the memory plan, kernel selection and
-kernel fusion. The inner loops are handwritten headers in `codegen/cpp/ftt/include/ftt/arch/hexagon/`.
+kernel fusion. The inner loops are handwritten headers in `compiler/core/codegen/cpp/ftt/include/ftt/arch/hexagon/`.
 
 ## Where the code is
 
@@ -42,16 +42,16 @@ Paths are relative to `src/flagmega/` unless they start with `examples/` or `tes
 
 | Path | Contents |
 | --- | --- |
-| `targets/hexagon/{target,machine,capability}.py` | Shared target base class, machine policies, and capability table |
-| `targets/hexagon/v73/target.py`, `targets/hexagon/v81/target.py` | One target facade per chip generation (with `v73.toml`, `v81.toml`) |
-| `passes/` | IR/TIR operator fusion before bufferization and codegen (enforced by `arch/no-post-codegen-fusion`) |
-| `codegen/cpp/build.py` | Compiler flags per architecture; links many programs into one library |
-| `codegen/cpp/platforms/hexagon/chunks.py`, `chunk_projection.py`, `dispatch_source.py`, `launch.py` | Native chunked rdata layout table, chunk-lifetime projection, FastRPC dispatch source, and launch capabilities |
-| `codegen/cpp/templates/kernels/**/platforms/hexagon/` | Kernel templates |
-| `codegen/cpp/ftt/include/ftt/arch/hexagon/` | HVX, HMX and DMA kernels |
-| `importer/ggml_decoder.py`, `importer/models/qwen4/partition.py` | Model graphs |
-| `importer/gguf_in_place.py` | Reads GGUF tensors without changing their bytes |
-| `importer/numerics/dense_decode.py` | Numerical profiles `hexagon-decode`, `hexagon-prefill*` |
+| `compiler/targets/hexagon/{target,machine,capability}.py` | Shared target base class, machine policies, and capability table |
+| `compiler/targets/hexagon/v73/target.py`, `compiler/targets/hexagon/v81/target.py` | One target facade per chip generation (with `v73.toml`, `v81.toml`) |
+| `compiler/core/passes/`, `compiler/ops/fused/` | IR/TIR operator fusion before bufferization and codegen (enforced by `arch/no-post-codegen-fusion`) |
+| `compiler/core/codegen/cpp/build.py` | Compiler flags per architecture; links many programs into one library |
+| `compiler/core/codegen/cpp/platforms/hexagon/chunks.py`, `chunk_projection.py`, `dispatch_source.py`, `launch.py` | Native chunked rdata layout table, chunk-lifetime projection, FastRPC dispatch source, and launch capabilities |
+| `compiler/core/codegen/cpp/templates/kernels/**/platforms/hexagon/` | Kernel templates |
+| `compiler/core/codegen/cpp/ftt/include/ftt/arch/hexagon/` | HVX, HMX and DMA kernels |
+| `compiler/models/ggml_decoder.py`, `compiler/models/qwen4/partition.py` | Model graphs |
+| `compiler/core/importer/gguf_in_place.py` | Reads GGUF tensors without changing their bytes |
+| `compiler/core/importer/numerics/dense_decode.py` | Numerical profiles `hexagon-decode`, `hexagon-prefill*` |
 | `hosting/hexagon_provider.py`, `hosting/hexagon_build.py` | ggml-flagos manifests and shared multi-part model build orchestration |
 | `runtime/hal/hexagon/common/{transport,windows}/` | Linux and Windows ARM64 FastRPC host/DSP transport sources and build scripts |
 | `examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/models/*.json` | Model recipes for X2 Elite Extreme builds |
@@ -59,10 +59,10 @@ Paths are relative to `src/flagmega/` unless they start with `examples/` or `tes
 
 ## Add a chip
 
-1. **Capability.** Add a `HexagonCapability` value to `targets/hexagon/capability.py`: the architecture name, the
+1. **Capability.** Add a `HexagonCapability` value to `compiler/targets/hexagon/capability.py`: the architecture name, the
    VTCM size and the operand formats of its matrix unit.
-2. **Facade.** Copy `targets/hexagon/v81/target.py` (along with `v81/__init__.py` and `v81.toml`), change the names, and register the class in `targets/__init__.py`.
-3. **Build defaults.** Add a row to `_HEXAGON_BUILD_DEFAULTS` in `codegen/cpp/build.py`:
+2. **Facade.** Copy `compiler/targets/hexagon/v81/target.py` (along with `v81/__init__.py` and `v81.toml`), change the names, and decorate the class with `@register_builtin_target` (auto-discovered by `compiler/targets/__init__.py`).
+3. **Build defaults.** Add a row to `_HEXAGON_BUILD_DEFAULTS` in `compiler/core/codegen/cpp/build.py`:
 
     | Field | Meaning |
     | --- | --- |
@@ -119,10 +119,10 @@ How to choose the split:
 - Every prefill size adds one program per part, which costs build time and library size. A prompt remainder that
   matches no size is padded into a chunk or run token by token.
 
-A **new architecture** needs an importer class. `importer/ggml_decoder.py` is the place for a model that differs in
-configuration only. Copy the structure of `importer/models/qwen4/partition.py` for one with its own layer types. Then:
+A **new architecture** needs an importer class. `compiler/models/ggml_decoder.py` is the place for a model that differs in
+configuration only. Copy the structure of `compiler/models/qwen4/partition.py` for one with its own layer types. Then:
 
-1. Map GGUF tensor names and metadata in `importer/gguf_in_place.py`.
+1. Map GGUF tensor names and metadata in `compiler/core/importer/gguf_in_place.py`.
 2. Build the graph from existing operations. A new operation needs an IR definition and a kernel template for the
    generic platform before it gets a Hexagon one.
 3. Add a small synthetic GGUF to the tests and compile it for every Hexagon target, as
@@ -140,9 +140,9 @@ Break one of these and the kernel still compiles, and often still looks right on
   bits, so a kernel that is correct there can fail on v81.
 - **One deep HMX product takes at most 32 tile pairs** (`hmx_deep_tiles`). Split longer ones.
 - **Choose the kernel before codegen.** Target catalogs and lowering select every call's kernel family, variant, and
-  compile-time layout parameters before C++ rendering, and `codegen/cpp/platforms/hexagon/launch.py` derives the
+  compile-time layout parameters before C++ rendering, and `compiler/core/codegen/cpp/platforms/hexagon/launch.py` derives the
   program's verified launch capabilities. A template never branches on layout at run time.
-- **Fuse in IR/TIR passes before codegen.** All operator fusion happens in `passes/` before bufferization and C++
+- **Fuse in IR/TIR passes before codegen.** All operator fusion happens in `compiler/core/passes/` and `compiler/ops/fused/` before bufferization and C++
   emission, enforced by `arch/no-post-codegen-fusion`. Never reorder or fuse kernel calls in generated C++ after buffer
   liveness has been planned.
 

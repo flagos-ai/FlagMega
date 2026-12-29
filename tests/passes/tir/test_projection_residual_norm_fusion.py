@@ -4,11 +4,12 @@
 from functools import lru_cache
 
 from flagmega.compiler import Compiler
-from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo, import_qwen3_model
+from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.models.qwen3 import import_qwen3_model
 from flagmega.ir import DType
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega import ir as fm
-from flagmega.compiler.passes.tir import find_projection_residual_norm_matches
+from flagmega.compiler.core.passes.tir import find_projection_residual_norm_matches
 
 
 def _checkpoint(num_layers: int) -> MemoryCheckpoint:

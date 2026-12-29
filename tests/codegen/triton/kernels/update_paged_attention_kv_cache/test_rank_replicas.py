@@ -15,7 +15,7 @@ def _worker(artifact):
     import torch
     from flagmega import ir as fm
     from flagmega.artifacts import load_artifact
-    from flagmega.compiler.evaluator import PagedAttentionStateConfig, create_paged_attention_state
+    from flagmega.compiler.core.evaluator import PagedAttentionStateConfig, create_paged_attention_state
     from flagmega.runtime import load
 
     device = f"cuda:{os.environ['LOCAL_RANK']}"
@@ -65,7 +65,7 @@ def test_paged_cache_updates_each_rank_replica(tmp_path, hierarchy, levels):
     from flagmega import ir as fm
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler
-    from flagmega.compiler.evaluator import PagedAttentionStateConfig
+    from flagmega.compiler.core.evaluator import PagedAttentionStateConfig
     from tests.codegen.triton.kernels.update_paged_attention_kv_cache.test_packed_slots_runtime import (
         cache_update_module, )
     source = cache_update_module(

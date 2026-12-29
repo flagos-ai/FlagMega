@@ -8,7 +8,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import ImporterError
-from flagmega.compiler.importer import Qwen35MoeImporter, import_model, import_model_layer
+from flagmega.compiler.core.importer import import_model, import_model_layer
+from flagmega.compiler.models.qwen3_5 import Qwen35MoeImporter
 from tests.importer.qwen3_5_moe.helpers import checkpoint, configuration
 
 

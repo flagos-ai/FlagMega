@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.compiler.passes import ConstantCSEPass, ConstnessAnalysis
+from flagmega.compiler.core.passes import ConstantCSEPass, ConstnessAnalysis
 
 
 def _duplicate_weight_module():

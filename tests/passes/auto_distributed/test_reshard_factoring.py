@@ -6,9 +6,9 @@ from dataclasses import replace
 from itertools import product
 
 import pytest
-from flagmega.compiler.passes.distributed import AutoDistributedPass, solve_search_graph
-from flagmega.compiler.passes.distributed.search import solve as solver
-from flagmega.compiler.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.compiler.core.passes.distributed import AutoDistributedPass, solve_search_graph
+from flagmega.compiler.core.passes.distributed.search import solve as solver
+from flagmega.compiler.core.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
 from flagmega.compiler.targets import NvidiaSm90Target
 
 from .helpers import matmul_module

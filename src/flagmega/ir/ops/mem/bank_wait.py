@@ -20,6 +20,7 @@ _PLANAR_EXPERT_LAYOUT = StorageLayout("planar_expert", alignment_bytes=128)
 
 @op_definition("mem.bank_wait", namespace="mem", functional_name="bank_wait")
 class BankWait(OpDefinition):
+    distribution_strategy = "broadcast"
     standalone_task_domain = True
     stage_buffer = input_parameter(dense_tensor, memory_effect=MemoryEffect.READ)
     resolved_slots = input_parameter(dense_tensor, memory_effect=MemoryEffect.READ)

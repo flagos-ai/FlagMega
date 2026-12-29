@@ -10,8 +10,8 @@ the padding rows, so the result is unchanged.
 
 import pytest
 
-from flagmega.compiler.codegen.triton.kernel_call_renderers import _dense_matmul_call
-from flagmega.compiler.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _dense_matmul_call
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 
 
 def _abi(*, logical_shape, local_shape, scalar_strides, storage_kind="compact_local", coordinate_space="local",

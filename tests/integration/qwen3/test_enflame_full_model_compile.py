@@ -6,10 +6,10 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.compiler.codegen.triton import describe_tir_package
+from flagmega.compiler.core.codegen.triton import describe_tir_package
 from flagmega.compiler import Compiler
-from flagmega.compiler.importer import import_qwen3_model
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.models.qwen3 import import_qwen3_model
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime import GeneratedTirPagedAttentionModelModule, load
 
 from tests.integration.qwen3.helpers import full_checkpoint

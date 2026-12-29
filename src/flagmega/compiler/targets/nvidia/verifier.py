@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from flagmega.abi.programs.kernel_dispatch import selected_kernel_nodes
-from flagmega.compiler.targets.core.options import FttTargetOptions
+from flagmega.compiler.core.targets.options import FttTargetOptions
 from flagmega.compiler.targets.nvidia.package import sm90_codegen_package_plan
 from flagmega.compiler.targets.nvidia.verification import (
     _implementation_mismatches,

@@ -167,7 +167,7 @@ public:
 };
 }
 """)
-    source = (EXAMPLE.parents[3] / "src/flagmega/compiler/codegen/cpp/platforms/spacemit/k3/runner.c")
+    source = (EXAMPLE.parents[3] / "src/flagmega/compiler/core/codegen/cpp/platforms/spacemit/k3/runner.c")
     runner = tmp_path / "runner"
     subprocess.run([compiler, "-std=c++20", "-x", "c++", "-I", str(tmp_path), str(source),
                     "-o", str(runner)], check=True)

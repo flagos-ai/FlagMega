@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """SpacemiT K3 baseline target and graph policy."""
 
-from flagmega.compiler.passes.vectorize.packing import FttPackingPolicy
-from flagmega.compiler.targets.core.plugin import ConfiguredTarget
+from flagmega.compiler.core.passes.vectorize.packing import FttPackingPolicy
+from flagmega.compiler.core.targets.base import register_builtin_target
+from flagmega.compiler.core.targets.plugin import ConfiguredTarget
 from flagmega.compiler.targets.spacemit.k3.machine import SpacemitK3Machine
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import CodegenError
@@ -16,6 +17,7 @@ class SpacemitK3PackingPolicy(FttPackingPolicy):
         return ()
 
 
+@register_builtin_target
 class SpacemitK3Target(ConfiguredTarget):
     name = "spacemit-k3"
     policy_version = "spacemit-k3-ftt/v1"

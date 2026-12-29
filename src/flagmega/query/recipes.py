@@ -8,7 +8,7 @@ from copy import deepcopy
 
 _SOURCE = "src/flagmega/"
 _COMPILER = _SOURCE + "compiler/"
-_TRITON = "compiler/codegen/triton/"
+_TRITON = "compiler/core/codegen/triton/"
 
 
 def _recipe(task: str, title: str, summary: str, steps: tuple, tests: str) -> dict:
@@ -25,8 +25,8 @@ _RECIPES = {recipe["id"]: recipe for recipe in (
     _recipe("add-op", "Add an operator", "Define, evaluate, and test an IR operator.", (
         (_SOURCE + "ir/ops/nn/<category>/<name>.py", "op", _SOURCE + "ir/ops/nn/norm/rms_norm.py",
          "Declare the op id, inputs, attributes, and result type with @op_definition."),
-        (_COMPILER + "evaluator/providers/nn/<category>.py", "evaluator", _COMPILER + "evaluator/providers/nn/norm.py",
-         "Register the evaluator for the same op id and preserve its numerical contract."),
+        (_COMPILER + "ops/<category>/evaluate.py", "evaluator", _COMPILER + "ops/norm/evaluate.py",
+         "Decorate handlers with @register_evaluator('nn.<op>'); compiler/ops/ discovers evaluate.py automatically."),
         (_SOURCE + "ir/functional.pyi", "stubs", _SOURCE + "ir/functional.pyi",
          "Regenerate functional and pattern stubs with python scripts/generate_op_stubs.py --write."),
     ), "tests/ir/ops/nn tests/evaluator"),
@@ -59,17 +59,18 @@ _RECIPES = {recipe["id"]: recipe for recipe in (
          "Generate the packed loads and verify the decoding contract."),
     ), "tests/ir/test_quantized_type_and_fused_region.py"),
     _recipe("add-pass", "Add a pipeline pass", "Implement a transform and wire it into a stage boundary.", (
-        (_COMPILER + "passes/graph/<category>/<verb>_<name>.py", "pass",
-         _COMPILER + "passes/graph/tensor/fuse_regions.py", "Implement an independently testable transform."),
-        (_COMPILER + "stages.py", "stage", _COMPILER + "stages.py",
-         "Declare input/output states and add the stage in compiler/passes/core/pipeline.py when enabled by default."),
+        (_COMPILER + "ops/fused/<verb>_<name>.py", "pass",
+         _COMPILER + "ops/fused/fuse_regions.py", "Implement an independently testable transform."),
+        (_COMPILER + "core/stages.py", "stage", _COMPILER + "core/stages.py",
+         "Declare input/output states and register the stage in "
+         "compiler/core/passes/core/pipeline.py when enabled by default."),
     ), "tests/passes/test_target_independent_decomposition.py tests/cli/test_cli_topology_and_stage_options.py"),
     _recipe("add-importer", "Add a model importer", "Register model detection and build typed IR for the checkpoint.", (
-        (_COMPILER + "importer/models/<model>/importer.py", "importer",
-         _COMPILER + "importer/models/llama3/importer.py",
+        (_COMPILER + "models/<model>/importer.py", "importer",
+         _COMPILER + "models/llama3/importer.py",
          "Build IR and bind checkpoint weights at the import boundary."),
-        (_COMPILER + "importer/core/model.py", "registration", _COMPILER + "importer/core/model.py",
-         "Register architecture and model-type aliases and reuse the existing checkpoint format readers."),
+        (_COMPILER + "models/<model>/__init__.py", "registration", _COMPILER + "models/llama3/__init__.py",
+         "Expose register_importers(registry); compiler/models/ discovers model slices automatically."),
     ), "tests/importer/test_registry.py tests/importer/llama3/test_llama3_importer.py"),
 )}
 

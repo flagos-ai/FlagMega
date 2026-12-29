@@ -3,11 +3,11 @@
 
 import pytest
 
-from flagmega.compiler.codegen.triton.templates import (
+from flagmega.compiler.core.codegen.triton.templates import (
     KernelTemplateSpec,
     TritonTemplateRegistry,
 )
-from flagmega.compiler.codegen.triton.families.selection.loader import (
+from flagmega.compiler.core.codegen.triton.families.selection.loader import (
     portable_triton_implementation_model, )
 
 

@@ -25,6 +25,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 @op_definition("tensors.concat", namespace="tensors", functional_name="concat", display_name="Tensors.Concat")
 class Concat(OpDefinition):
     """A normal tensor operation that is also legal in constant recipes."""
+    distribution_strategy = "type_inference"
 
     const_evaluable = True
     numpy_materializable = True

@@ -7,9 +7,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from flagmega.compiler.diagnostics import DiagnosticSession
-from flagmega.compiler.options import CompileOptions
-from flagmega.compiler.stages import Stage
+from flagmega.compiler.core.diagnostics import DiagnosticSession
+from flagmega.compiler.core.options import CompileOptions
+from flagmega.compiler.core.stages import Stage
 from flagmega.contracts.codegen import CodegenBackend
 from flagmega.contracts.target import Target
 

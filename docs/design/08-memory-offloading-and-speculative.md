@@ -204,7 +204,7 @@ from host memory preserves device VRAM for compute weights and KV caches.
 - **Modules:** `src/flagmega/runtime/host_staged/decode_entry.py` (`HostStagedDecodeEntry`),
   `src/flagmega/runtime/memory/host_tables/` (`store.py`, `embeddings.py`, `pages.py`),
   `src/flagmega/runtime/memory/host_tables/pages.py` (`HostTablePages`,
-  `_HostRowFile`, `_populate_lookup_mapping`), and `src/flagmega/runtime/ple_gguf.py`
+  `_HostRowFile`, `_populate_lookup_mapping`), and `src/flagmega/runtime/memory/host_tables/{gguf_tables,gguf_decoding,ngram_hash}.py`
   (`PleGgufHostTable`, `TokenEmbedGgufHostTable`, `ngram_rows`).
 - **Page & decode flow:** Verifies `manifest["host_staging"]`, binds `ArtifactHostLookupTable`
   / `ArtifactHostTokenEmbedding` / `ExternalHostTokenEmbedding`, maps shards with
@@ -224,10 +224,10 @@ integrated into `ContinuousBatchEngine` or SpacemiT K3) with CPU-side row decode
 small for a full model part—while synchronous per-part map/unmap adds ~0.3 ms overhead.
 
 **Implementation Architecture.**
-- **Modules:** `src/flagmega/codegen/cpp/platforms/hexagon/chunks.py` (`chunks_of`,
+- **Modules:** `src/flagmega/compiler/core/codegen/cpp/platforms/hexagon/chunks.py` (`chunks_of`,
   `chunk_table`, `TABLE_MAGIC`, `TABLE_SYMBOL="flagmega_rdata_chunk_table"`,
   `plan_finished_chunks`), `chunk_projection.py` (`attach_hexagon_rdata_chunks`), and
-  `src/flagmega/codegen/cpp/ftt/include/ftt/arch/hexagon/memory.h`.
+  `src/flagmega/compiler/core/codegen/cpp/ftt/include/ftt/arch/hexagon/memory.h`.
 - **Chunk table & projection:** `chunks_of` splits `rdata` at layer boundaries (or
   `max_chunk_bytes`) and standalone weights (`token_embd`, `output_norm`), rewriting refs
   to `ftt_rdata_chunk[k]` launch args. The checksummed `flagmega_rdata_chunk_table`
@@ -278,7 +278,7 @@ while serving also requires seeded temperature, top-k, and top-p sampling.
 **Implementation Architecture.**
 - **Device greedy path:** `nn.greedy_sample` lowers via `GreedySampleCandidateProvider` to
   `distributed_argmax` (and `sm120` `two_pass`) device kernels, transferring only token IDs.
-- **Host sampling path:** `src/flagmega/serving/sampling.py` defines validated
+- **Host sampling path:** `src/flagmega/serving/core/sampling.py` defines validated
   `SamplingConfig(temperature, top_k, top_p, seed)` and `sample_logits(logits, config,
   generator=...)`—taking `argmax` at `temperature == 0`, otherwise applying temperature
   scaling, top-k cutoff, `top_p` nucleus masking, and seeded `torch.multinomial` across
@@ -319,7 +319,7 @@ decode latency.
 
 **Implementation Architecture.**
 - **Compiler & Artifact Pipeline (target- and model-agnostic):**
-  - **Importer:** `src/flagmega/importer/models/dflash2/` (`DFlash2Config`, `DFlash2Importer`,
+  - **Importer:** `src/flagmega/compiler/models/dflash2/` (`DFlash2Config`, `DFlash2Importer`,
     `blocks.py`, `quantize.py`) parses any `DFlash2DraftModel` checkpoint (dense BF16 or
     group-32 `q8_0` quantized) into two verified High-Level IR modules (`commit` and `draft`)
     using standard FlagMega ops (`nn.rms_norm`, `math.matmul`, `nn.dynamic_conv`,
@@ -333,7 +333,7 @@ decode latency.
   - **Serving & Packaging:** `src/flagmega/serving/speculative/` (`drafter_protocol.py`,
     `vocab_map.py`, `compiled_drafter.py`, `dflash2_speculative.py`) provides parameterized
     `VocabShortlist`, portable `candidate_selector_walk_torch`, and `DeviceHal`-synchronized
-    `CompiledDFlash2DrafterRuntime`. `src/flagmega/artifacts/speculative.py` bundles compiled
+    `CompiledDFlash2DrafterRuntime`. `src/flagmega/artifacts/speculative/dflash2.py` bundles compiled
     `commit/` + `draft/` sub-artifacts for any Triton target.
 
 **Generalization & Limitations.** **Good · Config / Params** in the

@@ -8,7 +8,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.compiler.passes.functions import outline_function_stages
+from flagmega.compiler.core.passes.functions import outline_function_stages
 from tests.passes.functions.test_outline_stages import STAGES, reusable_graph
 
 

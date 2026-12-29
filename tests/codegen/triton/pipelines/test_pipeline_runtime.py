@@ -5,7 +5,7 @@ import pytest
 import re
 
 from flagmega.artifacts import write_artifact
-from flagmega.compiler.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
 from flagmega.ir import DType
 from flagmega.runtime import load
 from tests.devices import is_nvidia_sm90

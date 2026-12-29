@@ -9,14 +9,15 @@ import os
 import pytest
 
 from flagmega.artifacts import write_artifact
-from flagmega.compiler.codegen.triton import (
+from flagmega.compiler.core.codegen.triton import (
     describe_tir_package,
     render_tir_package,
 )
 from flagmega.compiler import Compiler
-from flagmega.compiler.importer import Qwen35Layer0Importer, TensorInfo
+from flagmega.compiler.core.importer import TensorInfo
+from flagmega.compiler.models.qwen3_5 import Qwen35Layer0Importer
 from flagmega.ir import DType
-from flagmega.compiler.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime import load as load_runtime
 from tests.devices import is_nvidia_sm90
 

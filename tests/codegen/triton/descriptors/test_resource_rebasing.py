@@ -7,7 +7,7 @@ import pytest
 
 from flagmega.abi.memory.descriptor_resources import DescriptorResources
 from flagmega.abi.programs.pipeline_function_abi import descriptor_requests
-from flagmega.compiler.codegen.triton.tir_package import _instantiate_descriptor_requests
+from flagmega.compiler.core.codegen.triton.tir_package import _instantiate_descriptor_requests
 from flagmega.errors import CodegenError
 
 

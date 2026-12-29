@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 
 import flagmega as fm
-from flagmega.compiler.codegen.registry import default_codegen_backends
-from flagmega.compiler.diagnostics.paths import encode_file_component
+from flagmega.compiler.core.codegen.registry import default_codegen_backends
+from flagmega.compiler.core.diagnostics.paths import encode_file_component
 from flagmega.errors import ArtifactError
 from flagmega.io.artifact_paths import resolve_artifact_path
 from flagmega.optimize.core.errors import TaskError

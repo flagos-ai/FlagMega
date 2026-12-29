@@ -16,8 +16,8 @@ import triton
 
 from flagmega.abi.programs.routed_experts import grouped_workspace_shapes
 from flagmega.artifacts import verify_artifact
-from flagmega.compiler.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import prefill_nvfp4_moe as kernels
-from flagmega.compiler.codegen.triton.renderers.moe.routed_grouped import grouped_phases
+from flagmega.compiler.core.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import prefill_nvfp4_moe as kernels
+from flagmega.compiler.core.codegen.triton.renderers.moe.routed_grouped import grouped_phases
 from flagmega.ir import verify_buffer_plan
 from flagmega.runtime.backends.triton.kernels.portable.routed_experts import (
     gather_mapped_experts,

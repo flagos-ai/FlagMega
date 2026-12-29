@@ -10,9 +10,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.compiler.targets.core.geometry import FttGeometryMachine
-from flagmega.compiler.targets.core.options import FttTargetOptions
-from flagmega.compiler.targets.core.topology import (
+from flagmega.compiler.core.targets.geometry import FttGeometryMachine
+from flagmega.compiler.core.targets.options import FttTargetOptions
+from flagmega.compiler.core.targets.topology import (
     H800_SXM_132SM,
     RTX_4090_128SM,
     DeviceTopologyProfile,
@@ -63,7 +63,7 @@ class NvidiaSm90Machine(FttGeometryMachine):
             return supplied
         if self._implementation_model is not None:
             return self._implementation_model
-        from flagmega.compiler.targets.core.hardware_model import load_hardware_model
+        from flagmega.compiler.core.targets.hardware_model import load_hardware_model
 
         return default_tir_backend().load_catalog(
             load_hardware_model(self.name),
@@ -117,7 +117,7 @@ class NvidiaSm89Machine(NvidiaSm90Machine):
             bounded = tuple(bound_transfer_pipeline_to_shared_memory(impl, self.capability)
                             for impl in model.implementations)
             return replace(model, implementations=bounded)
-        from flagmega.compiler.targets.core.hardware_model import load_hardware_model
+        from flagmega.compiler.core.targets.hardware_model import load_hardware_model
 
         return default_tir_backend().load_catalog(load_hardware_model(self.name), capability=self.capability)
 

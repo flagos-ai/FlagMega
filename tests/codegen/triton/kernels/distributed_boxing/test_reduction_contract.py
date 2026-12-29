@@ -3,7 +3,7 @@
 
 import pytest
 
-from flagmega.compiler.codegen.triton.kernels.distributed.distributed_boxing.reduction import partial_reduction_context
+from flagmega.compiler.core.codegen.triton.kernels.distributed.distributed_boxing.reduction import partial_reduction_context
 from flagmega.errors import CodegenError
 
 

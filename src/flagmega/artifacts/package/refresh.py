@@ -55,7 +55,12 @@ def refresh_artifact_codegen(
         manifest, module = load_artifact(artifact, verify_rdata_payload=False, backend=backend)
         package = None
     else:
-        manifest, module, package = _read_artifact(artifact, verify_rdata_payload=False, backend=backend)
+        manifest, module, package = _read_artifact(
+            artifact,
+            verify_rdata_payload=False,
+            backend=backend,
+            allow_retired_source_imports=True,
+        )
     version = manifest.get("flagmega_artifact_version")
     if manifest.get("status") != "executable" or version not in (ARTIFACT_VERSION, ARTIFACT_VERSION_V3):
         raise ArtifactError("Codegen refresh requires a current executable artifact.")

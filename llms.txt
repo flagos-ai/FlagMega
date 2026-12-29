@@ -21,7 +21,7 @@ Pinned FlagTree revision: see `ci/flagtree-ref.txt`
 
 ## Compiler design
 
-- [Architecture](https://github.com/flagos-ai/FlagMega/blob/main/docs/design/00-architecture.md): L0–L6 layer DAG, zero-legacy boundary contracts, 5-axis directory taxonomy, and 28-rule `flagmega lint` gates.
+- [Architecture](https://github.com/flagos-ai/FlagMega/blob/main/docs/design/00-architecture.md): L0–L6 layer DAG, zero-legacy boundary contracts, 5-axis directory taxonomy, and 32-rule `flagmega lint` gates.
 - [Pipeline](https://github.com/flagos-ai/FlagMega/blob/main/docs/design/02-pipeline-and-selection.md): stages, boundaries, stop/resume, decisions versus edits.
 - [IR](https://github.com/flagos-ai/FlagMega/blob/main/docs/design/01-ir-and-dialects.md): typed Python IR, dialects, fusions, hashes, text dumps.
 - [Targets](https://github.com/flagos-ai/FlagMega/blob/main/docs/design/03-targets-and-codegen.md): target matrix, policies, placement, selection points, codegen backends.

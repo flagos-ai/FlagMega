@@ -11,12 +11,12 @@ from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization.alias import AliasKind
 from flagmega.ir.schemas.pinned_readonly import extract_pinned_readonly_plan
 from flagmega.ir.types.chip_sharding import ChipShardingSignature, chip_sharding_signature
-from flagmega.compiler.options import CompileOptions
-from flagmega.compiler.passes.core.constants import freeze_constant_islands
-from flagmega.compiler.passes.core.shape_bucket import refine_shape_bucket
-from flagmega.compiler.passes.distributed.pass_driver import AutoDistributedPass, extract_constant_chip_sbps
-from flagmega.compiler.passes.tir.bufferize.plan_builder import BufferizationOptions
-from flagmega.compiler.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.core.options import CompileOptions
+from flagmega.compiler.core.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.core.passes.core.shape_bucket import refine_shape_bucket
+from flagmega.compiler.core.passes.distributed.pass_driver import AutoDistributedPass, extract_constant_chip_sbps
+from flagmega.compiler.core.passes.tir.bufferize.plan_builder import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize.policy import FttBufferizationPolicy
 from flagmega.artifacts.package.tests.test_multi_bucket_artifact_v3 import imported_model
 
 

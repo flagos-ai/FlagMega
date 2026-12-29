@@ -28,6 +28,7 @@ from flagmega.ir.types.type_pattern import is_tensor
     display_name="NN.LayerNorm",
 )
 class LayerNorm(OpDefinition):
+    distribution_strategy = "broadcast"
     value = input_parameter(is_tensor(), name="input")
     scale = input_parameter(is_tensor())
     bias = input_parameter(is_tensor())

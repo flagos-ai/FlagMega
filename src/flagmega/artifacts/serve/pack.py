@@ -18,7 +18,6 @@ from flagmega.artifacts.core.registry import (
     ServeAssetRegistry,
     ServeBackendRegistry,
 )
-from flagmega.artifacts.serve.backends.cpp.pack import _write_cpp_bundle_serve_artifact
 from flagmega.artifacts.serve.manifest import SERVE_ARTIFACT_SCHEMA, ServeExportResult, _plain_json
 from flagmega.artifacts.serve.program import _extract_serve_ir_and_plan, _strip_codegen_for_serve
 from flagmega.artifacts.serve.rdata import materialize_dense_rdata
@@ -31,49 +30,37 @@ from flagmega.artifacts.serve.verify import verify_serve_artifact
 from flagmega.errors import ArtifactError
 
 
+def _resolve_asset_registry(assets: ServeAssetRegistry | None) -> ServeAssetRegistry:
+    """Compose optional custom asset plugins over the built-in serve asset plugins."""
+    if assets is None:
+        return DEFAULT_SERVE_ASSETS
+    composed = ServeAssetRegistry()
+    for plugin in DEFAULT_SERVE_ASSETS.all_plugins():
+        composed.register(plugin)
+    for plugin in assets.all_plugins():
+        composed.register(plugin)
+    return composed
+
+
 def _copy_shared_auxiliary_assets(
     src_root: Path,
     dst_root: Path,
     manifest: Mapping[str, Any],
+    asset_registry: ServeAssetRegistry,
 ) -> dict[str, dict[str, Any]]:
     files: dict[str, dict[str, Any]] = {}
-    bank = manifest.get("expert_bank")
-    if isinstance(bank, Mapping):
-        for key in ("packing_manifest", "manifest"):
-            if isinstance(bank.get(key), str):
-                record_copied_asset(src_root, dst_root, files, bank[key], bank.get("manifest_sha256"))
-        for root_desc in (bank.get("roots") or {}).values():
-            if isinstance(root_desc, Mapping) and isinstance(root_desc.get("path"), str):
-                record_copied_asset(src_root, dst_root, files, root_desc["path"], root_desc.get("sha256"))
-
-    host_staging = manifest.get("host_staging")
-    if isinstance(host_staging, Mapping):
-        for source in host_staging.get("sources") or ():
-            if isinstance(source, Mapping) and isinstance(source.get("path"), str):
-                record_copied_asset(src_root, dst_root, files, source["path"], source.get("sha256"))
+    handled_keys: set[str] = set()
+    for asset_plugin in asset_registry.all_plugins():
+        if asset_plugin.copy_shared_assets is not None:
+            asset_plugin.copy_shared_assets(src_root, dst_root, manifest, files, record_copied_asset)
+            if asset_plugin.manifest_key:
+                handled_keys.add(asset_plugin.manifest_key)
+    for required_key in ("expert_bank", "host_staging"):
+        if manifest.get(required_key) is not None and required_key not in handled_keys:
+            raise ArtifactError(
+                f"Serve artifact source declares {required_key!r} but no ServeAssetPlugin is registered for it."
+            )
     return files
-
-
-def _dflash2_export_sources(checkpoint, vocab, dst_root, source_manifest, anchor_module, package):
-    if checkpoint is None:
-        return None
-    if (
-        source_manifest.get("codegen_backend") != "triton"
-        or package is None
-        or not any(bucket.manifest.get("role") == "speculative_verify" for bucket in package.buckets)
-    ):
-        raise ArtifactError("DFlash2 export requires a compiled Triton speculative verification artifact.")
-    checkpoint = checkpoint.resolve()
-    resolved_vocab = vocab.resolve() if vocab is not None else (checkpoint / "draft_vocab.txt").resolve()
-    sources = [checkpoint]
-    if resolved_vocab.is_file():
-        sources.append(resolved_vocab)
-    else:
-        resolved_vocab = None
-    if target_checkpoint := anchor_module.metadata.get("checkpoint_path"):
-        sources.append(Path(target_checkpoint))
-    assert_disjoint_paths(dst_root, sources)
-    return checkpoint, resolved_vocab
 
 
 def write_serve_artifact(
@@ -95,7 +82,7 @@ def write_serve_artifact(
 ) -> ServeExportResult:
     """Write a minimal verified serve-only binary artifact (flagmega.serve-artifact/v1)."""
     backend_registry = backends if backends is not None else DEFAULT_SERVE_BACKENDS
-    asset_registry = assets if assets is not None else DEFAULT_SERVE_ASSETS
+    asset_registry = _resolve_asset_registry(assets)
 
     src_root = Path(source_dir).expanduser().resolve()
     dst_root = Path(output_dir).expanduser().resolve()
@@ -106,24 +93,35 @@ def write_serve_artifact(
     if plugin is None:
         raise ArtifactError(f"Unsupported serve artifact backend {backend!r}.")
 
-    dflash2 = _dflash2_export_sources(
-        dflash2_checkpoint, dflash2_vocab, dst_root, source_manifest, anchor_module, multi_bucket_package,
-    )
-    is_cpp_bundle = backend == "cpp" and bool(extra_cpp_programs)
-    if extra_cpp_programs and backend != "cpp":
-        raise ArtifactError("Multi-program serve bundles are only supported for the C++ backend.")
+    prepared_dflash2 = None
+    if dflash2_checkpoint is not None:
+        dflash2_plugin = asset_registry.get("dflash2")
+        if dflash2_plugin is None or dflash2_plugin.prepare_sources is None or dflash2_plugin.attach_assets is None:
+            raise ArtifactError("DFlash2 serve asset plugin is not registered.")
+        prepared_dflash2 = (
+            dflash2_plugin,
+            dflash2_plugin.prepare_sources(
+                dflash2_checkpoint, dflash2_vocab, dst_root, source_manifest,
+                anchor_module, multi_bucket_package, assert_disjoint_paths,
+            ),
+        )
+
+    is_multi_program_bundle = bool(extra_cpp_programs)
+    if is_multi_program_bundle and plugin.write_multi_program_bundle is None:
+        raise ArtifactError(f"Multi-program serve bundles are not supported for backend {backend!r}.")
 
     dst_root.parent.mkdir(parents=True, exist_ok=True)
     stage_dir = Path(tempfile.mkdtemp(prefix=f".{dst_root.name}.staging-", dir=dst_root.parent))
     try:
-        files = _copy_shared_auxiliary_assets(src_root, stage_dir, source_manifest)
+        files = _copy_shared_auxiliary_assets(src_root, stage_dir, source_manifest, asset_registry)
         plugin.copy_binary_assets(
             src_root, stage_dir, source_manifest, files,
-            multi_bucket_package=multi_bucket_package, skip_primary_library=is_cpp_bundle,
+            multi_bucket_package=multi_bucket_package, skip_primary_library=is_multi_program_bundle,
         )
 
-        if is_cpp_bundle:
-            result = _write_cpp_bundle_serve_artifact(
+        if is_multi_program_bundle:
+            assert plugin.write_multi_program_bundle is not None
+            result = plugin.write_multi_program_bundle(
                 src_root,
                 stage_dir,
                 source_manifest=source_manifest,
@@ -134,6 +132,8 @@ def write_serve_artifact(
                 artifact_semantic_hash=artifact_semantic_hash,
                 verify=verify,
                 trust_verified=trust_verified,
+                backends=backend_registry,
+                assets=asset_registry,
             )
             replace_directory_atomically(stage_dir, dst_root)
             return ServeExportResult(
@@ -170,9 +170,10 @@ def write_serve_artifact(
         }
         if dense_rdata_desc is not None:
             out_manifest["shared_readonly"] = dense_rdata_desc
-        for shared_key in ("expert_bank", "host_staging"):
-            if shared_key in source_manifest and source_manifest[shared_key] is not None:
-                out_manifest[shared_key] = source_manifest[shared_key]
+        for asset_plugin in asset_registry.all_plugins():
+            key = asset_plugin.manifest_key
+            if key and key in source_manifest:
+                out_manifest[key] = source_manifest[key]
         if multi_bucket_package is not None:
             out_manifest["anchor_bucket_id"] = str(source_manifest["anchor_bucket_id"])
             out_manifest["max_workspace_nbytes"] = int(source_manifest["max_workspace_nbytes"])
@@ -188,8 +189,8 @@ def write_serve_artifact(
                     bucket.module, zeroed_views=facts.get("zeroed_views"),
                 )
                 codegen = _strip_codegen_for_serve(bm["codegen"], facts)
-                if backend == "cpp":
-                    codegen["library_sha256"] = files[codegen["library"]]["sha256"]
+                if plugin.finalize_codegen is not None:
+                    plugin.finalize_codegen(codegen, files)
                 out_buckets.append({
                     "id": bid,
                     "index": int(bucket.spec.index),
@@ -220,19 +221,16 @@ def write_serve_artifact(
             out_manifest["semantic_hash"] = str(source_manifest["semantic_hash"])
             out_manifest["launch_contract_sha256"] = str(source_manifest.get("launch_contract_sha256") or "")
             stripped = _strip_codegen_for_serve(source_manifest["codegen"], facts)
-            if backend == "cpp":
-                lib_rel = str(stripped.get("library") or "")
-                if lib_rel in files:
-                    stripped["library_sha256"] = str(files[lib_rel]["sha256"])
+            if plugin.finalize_codegen is not None:
+                plugin.finalize_codegen(stripped, files)
             out_manifest["codegen"] = stripped
             out_manifest["serve_ir"] = serve_ir
             out_manifest["serve_plan"] = serve_plan
 
-        if dflash2 is not None:
-            asset_plugin = asset_registry.get("dflash2")
-            if asset_plugin is None or asset_plugin.attach_assets is None:
-                raise ArtifactError("DFlash2 serve asset plugin is not registered.")
-            asset_plugin.attach_assets(stage_dir, out_manifest, anchor_module.metadata, *dflash2)
+        if prepared_dflash2 is not None:
+            dflash2_plugin, dflash2_args = prepared_dflash2
+            assert dflash2_plugin.attach_assets is not None
+            dflash2_plugin.attach_assets(stage_dir, out_manifest, anchor_module.metadata, *dflash2_args)
 
         manifest_path = stage_dir / "artifact.json"
         compact_text = json.dumps(_plain_json(out_manifest), sort_keys=True, separators=(",", ":"))
@@ -241,7 +239,13 @@ def write_serve_artifact(
         os.replace(tmp_manifest, manifest_path)
 
         if verify:
-            verify_serve_artifact(stage_dir, verify_payloads=True, trust_verified=False)
+            verify_serve_artifact(
+                stage_dir,
+                verify_payloads=True,
+                trust_verified=False,
+                backends=backend_registry,
+                assets=asset_registry,
+            )
 
         all_files = [p for p in stage_dir.rglob("*") if p.is_file()]
         total_bytes = sum(p.stat().st_size for p in all_files)

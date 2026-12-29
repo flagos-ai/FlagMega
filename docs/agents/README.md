@@ -40,7 +40,7 @@ rather than restating rules in chat:
    artifact. Claude Code loads the project skill and hooks directly from the checkout; for
    Codex, copy it to `$CODEX_HOME/skills` (usually `~/.codex/skills`) or point the agent at
    `SKILL.md`.
-3. **Python API** — Agents running inside Python can call `flagmega.ir`, `flagmega.importer`,
+3. **Python API** — Agents running inside Python can call `flagmega.ir`, `flagmega.compiler.core.importer`,
    `flagmega.compiler`, and `flagmega.artifacts` directly, while keeping the CLI as the
    reproducible reporting and CI surface.
 

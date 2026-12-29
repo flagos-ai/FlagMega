@@ -39,21 +39,23 @@ _EXTENSION_REGISTRIES = {
     "flagmega.contracts.codegen.CodegenBackend": ("flagmega.hosting.compiler_host", "register_codegen_backend"),
     "flagmega.runtime.hal.base.DeviceHal": ("flagmega.runtime.hal", "builtin_device_hals"),
 }
-_TARGET_BASES = ("flagmega.compiler.targets.core.plugin.ConfiguredTarget",)
+_TARGET_BASES = ("flagmega.compiler.core.targets.plugin.ConfiguredTarget",)
 _HOST_FACTORIES = {
     "flagmega.hosting.compiler_host.CompilerHost": "default_compiler_host",
     "flagmega.hosting.runtime_host.RuntimeHost": "default_runtime_host",
 }
 _TIR_POLICIES = {"TirSelectionPolicy", "TirLoweringPolicy", "MicrokernelSelectionPolicy"}
 _OP_DOMAINS = (
-    ("evaluator_providers", ("compiler/evaluator/providers/", "compiler/dialects/"),
+    ("evaluator_providers", ("compiler/core/evaluator/providers/", "compiler/ops/", "compiler/core/dialects/"),
      ("/providers/", "/evaluator", "/evaluate")),
-    ("rewrite_rules", ("compiler/rules/", "compiler/dialects/"), ("/rules/",)),
-    ("passes", ("compiler/passes/", "compiler/targets/", "compiler/dialects/"), ("/passes/",)),
-    ("candidates", ("compiler/codegen/",), ("/families/selection/", "/selection.py")),
-    ("catalogs", ("compiler/codegen/",), ("/catalogs/",)),
-    ("microkernels", ("compiler/codegen/",), ("/families/microkernel/",)),
-    ("renderers", ("compiler/codegen/",),
+    ("rewrite_rules", ("compiler/core/rewrite/", "compiler/ops/fused/", "compiler/core/dialects/"),
+     ("/rewrite/", "/fused/", "/rules/")),
+    ("passes", ("compiler/core/passes/", "compiler/ops/", "compiler/targets/", "compiler/core/dialects/"),
+     ("/passes/", "/fusion", "/fuse_")),
+    ("candidates", ("compiler/core/codegen/",), ("/families/selection/", "/selection.py")),
+    ("catalogs", ("compiler/core/codegen/",), ("/catalogs/",)),
+    ("microkernels", ("compiler/core/codegen/",), ("/families/microkernel/",)),
+    ("renderers", ("compiler/core/codegen/",),
      ("/families/bindings/", "/renderer.py", "/lowering.py", "/operator_profile.py")),
 )
 
@@ -128,7 +130,7 @@ def _op_sources(graph: CodebaseGraph, root: Path, pattern: re.Pattern) -> dict:
     for module in graph.modules.values():
         relative = module.path.removeprefix(prefix)
         family_roles = set()
-        if relative.startswith("compiler/codegen/triton/families/"):
+        if relative.startswith("compiler/core/codegen/triton/families/"):
             if any(cls.name.endswith("MicroKernelProvider") for cls in module.classes):
                 family_roles.add("microkernels")
             if any(cls.name.endswith("CandidateProvider") for cls in module.classes):
@@ -141,8 +143,11 @@ def _op_sources(graph: CodebaseGraph, root: Path, pattern: re.Pattern) -> dict:
             path_role = relative.startswith(roots) and any(marker in "/" + relative for marker in markers)
             if (key in family_roles or path_role) and (hit := source_mention(root, module.path, pattern)):
                 evidence[key].append(hit)
-    evidence["templates"] = [hit for path in sorted((root / SOURCE_DIRECTORY / "compiler/codegen").rglob("*.jinja"))
-                             if (hit := source_mention(root, path.relative_to(root).as_posix(), pattern))]
+    codegen_dir = root / SOURCE_DIRECTORY / "compiler/core/codegen"
+    evidence["templates"] = [
+        hit for path in sorted(codegen_dir.rglob("*.jinja"))
+        if (hit := source_mention(root, path.relative_to(root).as_posix(), pattern))
+    ]
     return evidence
 
 
@@ -213,10 +218,29 @@ def _target_registrations(graph: CodebaseGraph, root: Path) -> list[dict]:
 def _provider_registrations(graph: CodebaseGraph, root: Path) -> list[dict]:
     providers = []
     for module in graph.modules.values():
-        if module.module.startswith("flagmega.compiler.evaluator.providers."):
-            handlers = declaration(read_tree(root, module.path).body, "HANDLERS")
+        if (
+            module.module.startswith("flagmega.compiler.core.evaluator.providers.")
+            or (module.module.startswith("flagmega.compiler.ops.") and ".evaluate" in module.module)
+        ):
+            body = read_tree(root, module.path).body
+            handlers = declaration(body, "HANDLERS")
             if handlers is not None:
                 providers.append(_symbol_location(module, module.module.rsplit(".", 1)[-1], handlers.lineno))
+                continue
+            decorated = next(
+                (
+                    node.lineno
+                    for node in body
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and any(
+                        isinstance(dec, ast.Call) and _identifier(dec.func) == "register_evaluator"
+                        for dec in node.decorator_list
+                    )
+                ),
+                None,
+            )
+            if decorated is not None:
+                providers.append(_symbol_location(module, module.module.rsplit(".", 1)[-1], decorated))
     return providers
 
 

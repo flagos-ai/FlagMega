@@ -53,7 +53,12 @@ class VocabShortlist:
         context_slots: int = 1024,
         prompt_tail: int = 256,
     ) -> VocabShortlist:
-        tokens = [int(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+        tokens = [
+            int(tok)
+            for line in Path(path).read_text(encoding="utf-8").splitlines()
+            if (stripped := line.split("#", 1)[0].strip())
+            for tok in stripped.replace(",", " ").split()
+        ]
         return cls(tokens, vocab_size=vocab_size, context_slots=context_slots, prompt_tail=prompt_tail)
 
     def reset(self) -> list[tuple[int, int, int]]:

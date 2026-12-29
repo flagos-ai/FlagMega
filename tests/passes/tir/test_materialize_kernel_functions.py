@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.compiler.passes.functions import callee_first_functions
-from flagmega.compiler.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.functions import callee_first_functions
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
 
 
 def _two_add_kernels(*, second_candidate: str = "tir.add.vector") -> fm.IRModule:

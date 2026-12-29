@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.passes.tir.bufferize import BufferPlanner, plan_buffers, plan_memory_synchronization
+from flagmega.compiler.core.passes.tir.bufferize import BufferPlanner, plan_buffers, plan_memory_synchronization
 
 from tests.passes.tir.bufferize.test_barrier_aware_placement import _case
 

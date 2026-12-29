@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from flagmega.compiler.codegen.cpp.build import FTT_INCLUDE_DIR
+from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
 
 def _compile(tmp_path, source, *, run=True, native_k3=False):
     compiler = shutil.which("c++")
@@ -17,7 +17,7 @@ def _compile(tmp_path, source, *, run=True, native_k3=False):
     command = [compiler, "-std=c++20", "-DFTT_ARCH_SPACEMIT_K3", "-O2",
                "-ffp-contract=off", "-pthread", "-I", str(FTT_INCLUDE_DIR), str(path)]
     if native_k3:
-        from flagmega.compiler.codegen.cpp.platforms.spacemit.k3.build import ISA
+        from flagmega.compiler.core.codegen.cpp.platforms.spacemit.k3.build import ISA
 
         command += [f"-march={ISA}", "-DFTT_SPACEMIT_IME2", "-DFTT_SPACEMIT_SPERT", "-lspert", "-ldl"]
     if run:

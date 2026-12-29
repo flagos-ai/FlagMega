@@ -7,8 +7,8 @@ from __future__ import annotations
 import os
 from dataclasses import replace
 
-from flagmega.compiler.targets.core.hardware_model import load_hardware_model
-from flagmega.compiler.targets.core.options import FttTargetOptions
+from flagmega.compiler.core.targets.hardware_model import load_hardware_model
+from flagmega.compiler.core.targets.options import FttTargetOptions
 from flagmega.compiler.targets.enflame.capability import EnflameGcu400Capability
 from flagmega.compiler.targets.nvidia.machine import NvidiaSm90Machine
 from flagmega.contracts.tir_backend import default_tir_backend
@@ -90,7 +90,7 @@ class EnflameGcu400Machine(NvidiaSm90Machine):
         if supplied is not None or self._implementation_model is not None:
             model = supplied if supplied is not None else self._implementation_model
             return restrict_enflame_model(model, capability=self.capability)
-        from flagmega.compiler.targets.core.hardware_model import load_hardware_model
+        from flagmega.compiler.core.targets.hardware_model import load_hardware_model
 
         return default_tir_backend().load_catalog(load_hardware_model(self.name), capability=self.capability)
 
@@ -130,7 +130,7 @@ class EnflameGcu400Machine(NvidiaSm90Machine):
         return launch
 
     def distributed_operation_cost_model(self):
-        from flagmega.compiler.passes.distributed.cost.operation_cost import (
+        from flagmega.compiler.core.passes.distributed.cost.operation_cost import (
             DistributedOperationCostModel,
         )
 

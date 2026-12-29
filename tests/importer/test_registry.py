@@ -4,7 +4,7 @@
 import pytest
 
 from flagmega.errors import ImporterError
-from flagmega.compiler.importer import ModelImporterRegistry, ModelImporterSpec, importer_registry
+from flagmega.compiler.core.importer import ModelImporterRegistry, ModelImporterSpec, importer_registry
 
 
 def _layer(_source, _layer, _revision):
@@ -105,7 +105,7 @@ def test_qwen4_registry_supports_full_model_decode(model_type):
 
 
 def test_registry_extends_model_dispatch():
-    from flagmega.compiler.importer.core.model import register_builtin_importers
+    from flagmega.compiler.core.importer.core.model import register_builtin_importers
 
     registry = ModelImporterRegistry()
     register_builtin_importers(registry)

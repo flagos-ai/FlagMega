@@ -31,6 +31,7 @@ from flagmega.ir.types.vector_storage import Pack, Unpack, _pack_axes, _unpack_a
 
 @op_definition("tensors.repack", namespace="tensors", functional_name="repack")
 class Repack(OpDefinition):
+    distribution_strategy = "type_inference"
     value = variadic_input_parameter(is_tensor() | is_type(
         lambda value: isinstance(value, QuantizedTensorType), "quantized tensor",
     ))

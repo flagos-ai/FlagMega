@@ -31,6 +31,7 @@ from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tenso
 @op_definition("nn.gdn_state_slice", namespace="nn", functional_name="gated_delta_net_state_slice",
                display_name="NN.GatedDeltaNetStateSlice")
 class GatedDeltaNetStateSlice(OpDefinition):
+    distribution_strategy = "type_inference"
     state = input_parameter(is_ref(), parameter_kind=ParameterKind.ATTRIBUTE, memory_effect=MemoryEffect.NONE)
     layer_id = input_parameter(is_tensor() & has_rank(0) & has_dtype(DType.INT32),
                                parameter_kind=ParameterKind.ATTRIBUTE)

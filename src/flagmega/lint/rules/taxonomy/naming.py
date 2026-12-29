@@ -18,11 +18,11 @@ DTYPE_VOCAB = "taxonomy/dtype-vocab"
 TRANSFORM_VERB_PREFIX = "taxonomy/transform-verb-prefix"
 
 _PLATFORM_CONTAINERS = {
-    ("compiler", "targets"): frozenset({"core", "ftt"}),
+    ("compiler", "targets"): frozenset({"ftt"}),
     ("runtime", "hal"): frozenset({"host"}),
     ("runtime", "backends", "triton", "kernels"): frozenset({"portable"}),
-    ("compiler", "dialects", "hardware"): frozenset(),
-    ("compiler", "codegen", "cpp", "ftt", "include", "ftt", "arch"): frozenset(),
+    ("compiler", "core", "dialects", "hardware"): frozenset(),
+    ("compiler", "core", "codegen", "cpp", "ftt", "include", "ftt", "arch"): frozenset(),
 }
 _ROLE_SUFFIXES = {
     "bindings": ("_renderer", "_renderers", "_implementations"),
@@ -30,11 +30,11 @@ _ROLE_SUFFIXES = {
     "catalogs": ("_implementations", "_model", "_models"),
 }
 _PASS_BASES = frozenset({
-    Path("compiler/passes/core/function_pass.py"), Path("compiler/passes/core/prim_function_pass.py"),
+    Path("compiler/core/passes/core/function_pass.py"), Path("compiler/core/passes/core/prim_function_pass.py"),
 })
 _RUNTIME_KERNELS = Path("runtime/backends/triton/kernels")
 _FROZEN_IQ4_Q8_KERNEL_FAMILIES = frozenset({"iq4_q8_glu", "iq4_q8_interleaved", "iq4_q8_projection"})
-_QUANTIZED_KERNELS = ("compiler", "codegen", "triton", "kernels", "quantized")
+_QUANTIZED_KERNELS = ("compiler", "core", "codegen", "triton", "kernels", "quantized")
 
 
 def _path_finding(rule: str, path: Path, message: str) -> Finding:
@@ -127,12 +127,12 @@ def check_no_redundant_affix(paths: tuple[Path, ...]) -> Iterator[Finding]:
 def check_dtype_vocab(paths: tuple[Path, ...]) -> Iterator[Finding]:
     for path in paths:
         parts = path.parts
-        quantized = len(parts) > 6 and parts[:5] == _QUANTIZED_KERNELS
-        family = parts[5] if quantized else ""
+        quantized = len(parts) > 7 and parts[:6] == _QUANTIZED_KERNELS
+        family = parts[6] if quantized else ""
         directories = parts[:-1]
         frozen = family in _FROZEN_IQ4_Q8_KERNEL_FAMILIES
         if frozen:
-            directories = parts[6:-1]
+            directories = parts[7:-1]
         if any("iq4_q8" in name for name in directories) or (
             "iq4_q8" in path.name and not (frozen and path.suffix == ".jinja")
         ):
@@ -152,13 +152,23 @@ def _is_transform(parts: tuple[str, ...]) -> bool:
     if parts[:1] != ("compiler",):
         return False
     sub = parts[1:]
+    if sub[:1] == ("core",):
+        core_sub = sub[1:]
+        return (
+            (len(core_sub) == 3 and core_sub[:2] == ("passes", "functions"))
+            or (len(core_sub) == 3 and core_sub[:2] == ("rewrite", "algebraic"))
+            or (len(core_sub) == 4 and (
+                core_sub[:3] == ("dialects", "ftt", "rules")
+                or (core_sub[:2] == ("passes", "tir") and core_sub[2] in {"fusion", "lowering"})
+            ))
+        )
     return (
-        (len(sub) == 3 and sub[:2] == ("passes", "functions"))
-        or (len(sub) == 4 and (
-            sub[:3] == ("dialects", "ftt", "rules")
-            or sub[:2] == ("passes", "graph")
-            or (sub[:2] == ("rules", "neutral") and sub[2] in {"algebraic", "fusion"})
-            or (sub[:2] == ("passes", "tir") and sub[2] in {"fusion", "lowering"})
+        (len(sub) == 3 and sub[0] == "ops" and (
+            sub[1] == "fused"
+            or (
+                not sub[2].startswith(("evaluate", "distribute"))
+                and sub[2] not in {"qkv_head.py", "gated_delta_core.py"}
+            )
         ))
         or (len(sub) == 5 and sub[0] == "targets" and sub[1] in ALLOWED_VENDORS
             and sub[2] in ALLOWED_VENDORS[sub[1]] and sub[3] == "passes")

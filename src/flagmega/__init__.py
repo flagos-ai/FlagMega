@@ -14,7 +14,7 @@ def _bootstrap_builtin_package_conventions() -> None:
 
 
 def _load_source_package_services():
-    from flagmega.compiler.codegen.triton.programs.source_services import builtin_source_services
+    from flagmega.compiler.core.codegen.triton.programs.source_services import builtin_source_services
 
     return builtin_source_services()
 
@@ -66,7 +66,9 @@ _register_launch_recipe_bootstrapper(_bootstrap_builtin_launch_recipes)
 
 
 def _reciprocal_fp8_quantize(*args, **kwargs):
-    from flagmega.compiler.evaluator.math_ref.fp_emulation.platforms.nvidia.sm90.quantization import sm90_bf16_quantize
+    from flagmega.compiler.core.evaluator.math_ref.fp_emulation.platforms.nvidia.sm90.quantization import (
+        sm90_bf16_quantize,
+    )
 
     return sm90_bf16_quantize(*args, **kwargs)
 
@@ -90,14 +92,18 @@ _register_evaluation_helper("pack_physical", _pack_physical)
 _register_evaluation_helper("unpack_physical", _unpack_physical)
 
 def _load_reference_evaluator() -> None:
-    from flagmega.compiler.evaluator.providers import default_evaluate_registry
+    from flagmega.compiler.core.evaluator.providers import (
+        default_evaluate_registry,
+        ensure_builtin_evaluators_loaded,
+    )
     from flagmega.ir.ops.core import set_evaluate_dispatcher
 
+    ensure_builtin_evaluators_loaded()
     set_evaluate_dispatcher(default_evaluate_registry)
 
 
 def _load_constant_materializer():
-    from flagmega.compiler.evaluator.materializer import EvaluatorConstantMaterializer
+    from flagmega.compiler.core.evaluator.materializer import EvaluatorConstantMaterializer
 
     return EvaluatorConstantMaterializer()
 
@@ -139,11 +145,11 @@ _register_runtime_host_loader(_load_default_runtime_host)
 
 
 _LAZY_EXPORTS = {
-    "CompileOptions": "flagmega.compiler.options",
+    "CompileOptions": "flagmega.compiler.core.options",
     "CompileResult": "flagmega.compiler",
     "Compiler": "flagmega.compiler",
-    "DumpFlags": "flagmega.compiler.diagnostics",
-    "RunOptions": "flagmega.compiler.options",
+    "DumpFlags": "flagmega.compiler.core.diagnostics",
+    "RunOptions": "flagmega.compiler.core.options",
     "load": "flagmega.runtime",
     "load_artifact": "flagmega.artifacts",
     "write_artifact": "flagmega.artifacts",
@@ -162,7 +168,7 @@ def __getattr__(name):
 
 
 def _plan_buffers(module, **options):
-    from flagmega.compiler.passes.tir.bufferize import plan_buffers
+    from flagmega.compiler.core.passes.tir.bufferize import plan_buffers
 
     return plan_buffers(module, **options)
 
@@ -196,7 +202,7 @@ __all__ = [
 
 
 def _lower_native_program(module, function, request):
-    from flagmega.compiler.passes.tir.lowering.lower_transfer_pipeline_regions import native_program_function
+    from flagmega.compiler.core.passes.tir.lowering.lower_transfer_pipeline_regions import native_program_function
 
     return native_program_function(module, function, request)
 

@@ -8,7 +8,7 @@ from dataclasses import replace
 
 import pytest
 
-from flagmega.compiler.codegen.triton.cost_model import CostContext, Workload, score_implementation
+from flagmega.compiler.core.codegen.triton.cost_model import CostContext, Workload, score_implementation
 from flagmega.compiler.targets import H800_SXM_132SM, H20_SXM_78SM, RTX_5060TI_36SM, NvidiaSm90Target
 from tests.passes.test_execution_domain_generalization import _projection
 

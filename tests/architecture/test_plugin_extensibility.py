@@ -11,16 +11,16 @@ from flagmega import CompileOptions, Compiler, ir
 from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.contracts.codegen import ArtifactSectionSpec, CodegenBackend
 from flagmega.contracts.evaluator import EvaluateProvider
-from flagmega.compiler.dialects import DialectSpec
+from flagmega.compiler.core.dialects import DialectSpec
 from flagmega.errors import ArtifactError
-from flagmega.compiler.evaluator.providers import EvaluateProviderRegistry
+from flagmega.compiler.core.evaluator.providers import EvaluateProviderRegistry
 from flagmega.hosting import CompilerHost, RuntimeHost
 from flagmega.runtime.core.lifecycle import RuntimeModule
 from flagmega.io.file_integrity import hash_file
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
 from flagmega.ir.types.type_pattern import is_tensor
-from flagmega.compiler.targets.core.plugin import BaseTargetPlugin
-from flagmega.compiler.stages import Stage
+from flagmega.compiler.core.targets.plugin import BaseTargetPlugin
+from flagmega.compiler.core.stages import Stage
 
 
 def test_external_dialect_target_and_codegen_can_emit_and_verify_an_artifact(tmp_path):

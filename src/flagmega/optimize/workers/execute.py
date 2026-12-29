@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import json
 import os
 import shutil
 import subprocess
@@ -19,15 +18,16 @@ from typing import Any
 from flagmega.optimize import state as state_mod
 from flagmega.optimize.core import clock
 from flagmega.optimize.core import lease as resources
-from flagmega.optimize.core.errors import JobError, ResourceError
+from flagmega.optimize.core.discovery import apply_lease_visibility_env
+from flagmega.optimize.core.errors import JobError, OptimizeError, ResourceError
 from flagmega.optimize.model import task as task_mod
 from flagmega.optimize.workers.checkouts import worker_environment
+from flagmega.optimize.workers.drivers import bootstrap_worker_drivers, worker_driver_for
 from flagmega.optimize.workers.records import (
     DONE_SCHEMA,
     LEASE_WAIT_SECONDS,
     _file_lock,
     _kill_group,
-    _pin_codex_thread,
     _read_json,
     _write_json,
     child_pid_path,
@@ -173,8 +173,10 @@ def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
             waited = time.monotonic() - started_wait
             devices = [dict(lease.device) for lease in leases]
         environment, cwd, cache_paths = _prepare_job_environment(work, leases, document, job_id, directory)
+        bootstrap_worker_drivers()
+        driver = worker_driver_for(action)
         prompt = Path(str(document.get("prompt") or ""))
-        if action == "codex" and prompt.is_file():
+        if driver.uses_stdin_prompt and prompt.is_file():
             stdin = prompt.open("rb")
         timeout = document.get("timeout")
         if timeout is not None:
@@ -222,7 +224,7 @@ def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
                 _merge_triton_cache(triton_path, seed_path, completed_only=exit_code != 0)
             except OSError as exception:
                 stdout.write(f"cannot harvest the Triton cache: {exception}\n".encode())
-    except ResourceError as exception:
+    except OptimizeError as exception:
         status = "failed"
         error = str(exception)
     except OSError as exception:
@@ -268,7 +270,8 @@ def _commit_job_done_record(lifecycle_lock, work, job_id, done):
         if existing is not None and existing["status"] == "cancelled":
             _ingest(work, job_id, existing)
             return existing
-        _pin_codex_thread(job_dir(work, job_id), done)
+        with contextlib.suppress(OptimizeError):
+            worker_driver_for(str(done.get("action") or "command")).on_complete_record(job_dir(work, job_id), done)
         _write_json(done_path(work, job_id), done)
         if not _ingest(work, job_id, done):
             record = ((state_mod.load_state(work) or {}).get("jobs") or {}).get(job_id) or {}
@@ -295,37 +298,13 @@ def _prepare_job_environment(work, leases, document, job_id, directory):
     seed = environment["FLAGMEGA_OPT_TRITON_SEED_DIR"]
     triton = environment["TRITON_CACHE_DIR"]
     cache_paths = ((cwd / seed).resolve(), (cwd / triton).resolve()) if seed and triton else None
-    if leases and any(lease.device.get("vendor") == "ascend" for lease in leases):
-        if any(lease.device.get("vendor") != "ascend" for lease in leases):
-            raise ResourceError("A job cannot combine Ascend and CUDA device leases.")
-        environment.pop("CUDA_VISIBLE_DEVICES", None)
-        environment["ASCEND_RT_VISIBLE_DEVICES"] = ",".join(str(lease.index) for lease in leases)
-    elif leases:
-        environment["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-        environment["CUDA_VISIBLE_DEVICES"] = _visible_devices(leases)
+    apply_lease_visibility_env(leases, environment)
     return environment, cwd, cache_paths
 
 
 def _read_completed_job_result(result_path, action, status, error):
-    result_ok = None
-    if result_path.is_file():
-        try:
-            result = json.loads(result_path.read_text(encoding="utf-8"))
-            if not isinstance(result, dict):
-                raise ValueError("result.json must be a JSON object")
-            reported = result.get("status")
-            if action == "codex" and reported != "succeeded":
-                raise ValueError(f"a codex result.json must report \"status\": \"succeeded\", not {reported!r}")
-            if reported in ("failed", "cancelled") and status == "succeeded":
-                status = "failed"
-                error = f"the job reported {reported!r} in result.json"
-            result_ok = True
-        except (OSError, json.JSONDecodeError, ValueError) as exception:
-            result_ok = False
-            if status == "succeeded":
-                status = "failed"
-                error = f"invalid result.json: {exception}"
-    elif action == "codex" and status == "succeeded":
-        status = "failed"
-        error = "the codex job did not write result.json"
-    return status, error, result_ok
+    try:
+        driver = worker_driver_for(action)
+    except OptimizeError:
+        return status, error, False
+    return driver.validate_result_file(result_path, status, error)

@@ -29,6 +29,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 )
 class Rope(OpDefinition):
     """Apply precomputed [cos, sin] rotary embeddings to (rows, heads, head_dim)."""
+    distribution_strategy = "broadcast"
 
     standalone_task_domain = True
     value = input_parameter(is_tensor())

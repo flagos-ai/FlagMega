@@ -14,6 +14,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 @op_definition("math.add", namespace="math", functional_name="add", display_name="Math.Add")
 @pointwise_binary(inplace=True)
 class Add(SameTypePointwiseOp):
+    vectorizable_semantic = True
     const_evaluable = True
     lhs = input_parameter(is_tensor())
     rhs = input_parameter(is_tensor())

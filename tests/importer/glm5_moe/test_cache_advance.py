@@ -7,8 +7,8 @@ import torch
 
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.compiler.evaluator import CheckpointWeightResolver, TorchEvaluator
-from flagmega.compiler.importer.models.glm5_moe import Glm5MoeImporter
+from flagmega.compiler.core.evaluator import CheckpointWeightResolver, TorchEvaluator
+from flagmega.compiler.models.glm5_moe import Glm5MoeImporter
 from flagmega.runtime.states import create_paged_attention_state
 from flagmega.runtime import load
 

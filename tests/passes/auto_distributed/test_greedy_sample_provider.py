@@ -4,11 +4,11 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.compiler.passes.distributed.search.candidates import (
+from flagmega.compiler.core.passes.distributed.search.candidates import (
     DistributedCandidateContext,
     DistributedCandidateProviderRegistry,
 )
-from flagmega.compiler.passes.distributed.policy import FttDistributionPolicy
+from flagmega.compiler.core.passes.distributed.policy import FttDistributionPolicy
 
 
 def make_context(placement):

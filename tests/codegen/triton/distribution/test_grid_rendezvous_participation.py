@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler.codegen.triton.kernel_call_renderers import _exclusive_participation_active
+from flagmega.compiler.core.codegen.triton.kernel_call_renderers import _exclusive_participation_active
 from tests.devices import require_nvidia_sm90
 
 
@@ -53,7 +53,7 @@ def _run_cache_pipeline(directory, schedule):
     import torch
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler
-    from flagmega.compiler.evaluator import PagedAttentionStateConfig, create_paged_attention_state
+    from flagmega.compiler.core.evaluator import PagedAttentionStateConfig, create_paged_attention_state
     from flagmega.runtime import load
     from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 
