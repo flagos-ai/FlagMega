@@ -12,6 +12,10 @@ from flagmega.codegen.triton.layout.physical_access import (
     emit_scalar_immediate,
     emit_storage_pointer,
 )
+from flagmega.codegen.triton.programs.loop_iv import (
+    resolve_source_immediate,
+    resolve_source_view_abi,
+)
 from flagmega.codegen.triton.templates import COUNTER_SLOT_ARGUMENT
 from flagmega.errors import CodegenError
 from flagmega.ir import IRModule
@@ -23,6 +27,7 @@ def emit_function_call_arguments(
     call_event: Mapping[str, object],
     *,
     callee_binding: Mapping[str, object] | None = None,
+    active_loop_vars: Mapping[str, str] | None = None,
 ) -> tuple[str, ...]:
     """Emit actuals in the callee's verified flattened signature order."""
 
@@ -49,11 +54,26 @@ def emit_function_call_arguments(
             ) from error
         actual = str(edge["actual_runtime_argument"])
         if edge["actual_runtime_value_kind"] == "immediate":
+            actual = resolve_source_immediate(
+                module,
+                caller_binding,
+                str(edge["actual"]),
+                actual,
+                call_id=str(call_event["call"]),
+                active_loop_vars=active_loop_vars,
+            )
             expression = emit_scalar_immediate(edge["formal_abi"], actual)
         elif edge["actual_runtime_value_kind"] == "scalar":
             expression = actual
         else:
-            expression = emit_storage_pointer(edge["actual_abi"], actual)
+            actual_abi = resolve_source_view_abi(
+                module,
+                caller_binding,
+                edge["actual_abi"],
+                call_id=str(call_event["call"]),
+                active_loop_vars=active_loop_vars,
+            )
+            expression = emit_storage_pointer(actual_abi, actual)
         expressions[str(argument["name"])] = expression
 
     caller_pools = {
