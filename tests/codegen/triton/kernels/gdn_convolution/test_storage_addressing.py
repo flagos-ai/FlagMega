@@ -8,10 +8,10 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-from flagmega.runtime.states.gdn import create_gdn_state
+from flagmega.runtime.states import create_gdn_state
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
 from flagmega.runtime import load
-from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 from tests.devices import require_nvidia_sm90
 
 
@@ -47,7 +47,7 @@ def test_channel_shards_respect_each_operand_storage(tmp_path, local_input, loca
                 result = fm.F.distributed.force_boxing(result, qkv_type)
             self.function("main", (qkv, weight, state), (result, state))
 
-    module = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     compiled = Compiler().compile(module).module
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)

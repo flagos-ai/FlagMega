@@ -1,3 +1,6 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
 from dataclasses import replace
 
 import pytest
@@ -7,8 +10,8 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.bufferization.memory import (
     AllocationPolicy, AllocationStrategy, MemoryAllocationScope, MemorySharingScope, MemorySpace,
 )
-from flagmega.passes.tir import materialize_kernel_prim_functions
-from flagmega.passes.tir.bufferize import BufferizationOptions, BufferPlanner
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions, BufferPlanner
 
 
 def test_registered_auxiliary_workspace_is_planned():
@@ -23,7 +26,7 @@ def test_registered_auxiliary_workspace_is_planned():
     with pytest.raises(IRSchemaError, match="different contract"):
         register_auxiliary_workspace_memory_space(replace(space, granularity=512))
 
-    builder = ir.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = ir.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = ir.tensor_type("bfloat16", (1, 16))
     x = builder.var("x", value_type, id="x")
     value = builder.call("tir.kernel", (x,), value_type, id="kernel", attrs={
@@ -35,7 +38,7 @@ def test_registered_auxiliary_workspace_is_planned():
         "facts": {}, "semantic_attrs": {},
     })
     builder.function("main", (x,), (value,))
-    module = materialize_kernel_prim_functions(builder.build(entry="main"))
+    module = materialize_kernel_definitions(builder.build(entry="main"))
     planner = BufferPlanner(module, BufferizationOptions.generic())
     assert planner.options.memory_space_map[space.name] == space
     plan = planner.run()

@@ -9,14 +9,14 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.hosting.runtime_host import default_runtime_host
 from flagmega.ir.formats.block_formats import require_block_format_trait
 from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements, decode_native_rows
-from flagmega.targets import get_target, target_names
-from flagmega.targets.amd.capability import gfx1151_capability
-from flagmega.targets.amd.gfx1151 import AmdGfx1151Target
-from flagmega.targets.amd.machine import AmdGfx1151Machine
+from flagmega.compiler.targets import get_target, target_names
+from flagmega.compiler.targets.amd.capability import gfx1151_capability
+from flagmega.compiler.targets.amd.gfx1151 import AmdGfx1151Target
+from flagmega.compiler.targets.amd.machine import AmdGfx1151Machine
 
 
 def test_amd_gfx1151_target_registration_and_machine_profile():
@@ -45,21 +45,11 @@ def test_amd_gfx1151_target_registration_and_machine_profile():
         target.with_placement("invalid")  # type: ignore[arg-type]
 
 
-def test_amd_gfx1151_implementation_model_registers_q4_0x8_and_caps_warps():
+def test_amd_gfx1151_catalog_preserves_portable_fallback_and_caps_warps():
     target = get_target("amd-gfx1151")
     model = target.triton_implementation_model
     ids = {impl.id for impl in model.implementations}
-    expected = {
-        "tir.block_fp8.amd_q4_0x8_wmma_128x128",
-        "tir.block_fp8.amd_q4_0x8_dp4a_t64",
-        "tir.routed_bank_gate_up.amd_q4_0x8_wmma",
-        "tir.routed_bank_down.amd_q4_0x8_wmma",
-        "tir.hc_pre_norm.amd_chip_local",
-        "tir.hc_pre_down_gate.amd_chip_local",
-        "tir.hc_pre_collapse.amd_chip_local",
-        "tir.greedy_sample.local_argmax",
-    }
-    assert expected <= ids
+    assert {"tir.quantized_matmul.portable", "tir.greedy_sample.local_argmax"} <= ids
     for impl in model.implementations:
         warps = impl.parameters.get("compute_num_warps")
         if warps is not None:
@@ -89,7 +79,7 @@ def test_q5_0_and_q4_0x8_block_traits_and_decode():
         assert decoded[0, j].item() == pytest.approx(0.5 * lo_code, abs=1e-6)
         assert decoded[0, j + 16].item() == pytest.approx(0.5 * hi_code, abs=1e-6)
 
-    # Q4_0 -> nn.pack_q4_0x8_weight -> decode_native_rows("Q4_0X8") round-trip.
+    # Q4_0 -> tensors.transform_weight_storage -> decode_native_rows("Q4_0X8") round-trip.
     q4_0_blocks = bytearray()
     for g in range(8):
         scale = 0.25 * (g + 1)
@@ -101,7 +91,7 @@ def test_q5_0_and_q4_0x8_block_traits_and_decode():
     class PackGraph(fm.Module):
         def forward(self):
             w = self.weight("w", fm.tensor_type("uint8", (1, 8 * 18)), source="test", key="w")
-            packed = fm.F.nn.pack_q4_0x8_weight(w, name="packed")
+            packed = fm.F.tensors.repack(w, transform="q4_0x8", name="packed")
             self.function("main", (), (packed,))
 
     pack_mod = PackGraph(dialect="high_level", stage="imported", entry="main").build()
@@ -113,101 +103,6 @@ def test_q5_0_and_q4_0x8_block_traits_and_decode():
         atol=0.0,
         rtol=0.0,
     )
-
-
-@pytest.mark.parametrize("down_encoding", ["Q4_K", "Q6_K"])
-def test_routed_bank_q4_k_q6_k_schema_and_evaluation(down_encoding):
-    routes, experts, k, intermediate, rows = 2, 4, 256, 256, 16
-    q4_row_bytes = BLOCK_BYTES["Q4_K"]
-    down_row_bytes = BLOCK_BYTES[down_encoding]
-
-    class MoEGraph(fm.Module):
-        def forward(self):
-            x = self.input("x", fm.tensor_type("float32", (1, k)))
-            ids = self.input("ids", fm.tensor_type("int32", (1, routes)))
-            scores = self.input("scores", fm.tensor_type("float32", (1, routes)))
-            gate = self.input("gate", fm.tensor_type("uint8", (experts, intermediate, q4_row_bytes)))
-            up = self.input("up", fm.tensor_type("uint8", (experts, intermediate, q4_row_bytes)))
-            down = self.input("down", fm.tensor_type("uint8", (experts, rows, down_row_bytes)))
-            mid = fm.F.nn.routed_bank_gate_up(
-                x, ids, gate, up,
-                weight_encoding="Q4_K",
-                activation_quantization="ggml_q8_1",
-                name="gate_up",
-            )
-            out = fm.F.nn.routed_bank_down(
-                mid, ids, down, scores,
-                weight_encoding=down_encoding,
-                activation_quantization="ggml_q8_1",
-                name="down",
-            )
-            self.function("main", (x, ids, scores, gate, up, down), (out,))
-
-    graph = MoEGraph(dialect="high_level", stage="imported", entry="main").build()
-    gen = torch.Generator().manual_seed(0)
-    gate_w = torch.zeros((experts, intermediate, q4_row_bytes), dtype=torch.uint8)
-    up_w = torch.zeros((experts, intermediate, q4_row_bytes), dtype=torch.uint8)
-    down_w = torch.zeros((experts, rows, down_row_bytes), dtype=torch.uint8)
-    # Populate distinct scales and codes per expert so routing, dequant, SwiGLU, and scoring are verified numerically.
-    for e_idx in range(experts):
-        d_bytes = torch.tensor([0.01 * (e_idx + 1)], dtype=torch.float16).view(torch.uint8)
-        gate_w[e_idx, :, 0:2] = d_bytes
-        gate_w[e_idx, :, 4:16] = 0x11 + e_idx
-        gate_w[e_idx, :, 16:] = 0x35 + e_idx
-        up_w[e_idx, :, 0:2] = d_bytes
-        up_w[e_idx, :, 4:16] = 0x11 + e_idx
-        up_w[e_idx, :, 16:] = 0x42 + e_idx
-        if down_encoding == "Q4_K":
-            down_w[e_idx, :, 0:2] = d_bytes
-            down_w[e_idx, :, 4:16] = 0x11 + e_idx
-            down_w[e_idx, :, 16:] = 0x26 + e_idx
-        else:
-            down_w[e_idx, :, -2:] = d_bytes
-            down_w[e_idx, :, 192:208] = 0x02 + e_idx
-            down_w[e_idx, :, :128] = 0x31 + e_idx
-    values = {
-        "x": torch.randn((1, k), generator=gen, dtype=torch.float32) * 0.25 + 0.5,
-        "ids": torch.tensor([[1, 3]], dtype=torch.int32),
-        "scores": torch.tensor([[0.6, 0.4]], dtype=torch.float32),
-        "gate": gate_w,
-        "up": up_w,
-        "down": down_w,
-    }
-    (out,) = TorchEvaluator(DictWeightResolver({})).run(graph, values)
-    from flagmega.ir.formats.block_scaled import ggml_q8_1_dequantize
-    from flagmega.ir.formats.quantized import decode_native_rows
-
-    x_q = ggml_q8_1_dequantize(values["x"])
-    expected = torch.zeros((1, rows), dtype=torch.float32)
-    for r_idx, expert_id in enumerate(values["ids"][0].tolist()):
-        g_mat = decode_native_rows(gate_w[expert_id], "Q4_K")
-        u_mat = decode_native_rows(up_w[expert_id], "Q4_K")
-        d_mat = decode_native_rows(down_w[expert_id], down_encoding)
-        mid_r = torch.nn.functional.silu(x_q @ g_mat.T) * (x_q @ u_mat.T)
-        mid_q = ggml_q8_1_dequantize(mid_r)
-        expected += float(values["scores"][0, r_idx]) * (mid_q @ d_mat.T)
-    assert out.shape == (1, rows)
-    assert torch.isfinite(out).all()
-    torch.testing.assert_close(out, expected, atol=1e-4, rtol=1e-4)
-
-
-def test_amd_wmma_task_mapping_counts_vector_lanes():
-    from flagmega.codegen.triton.candidates.quantized.block_scaled import _wmma_task_mapping
-
-    target = get_target("amd-gfx1151")
-    impl = next(
-        item for item in target.triton_implementation_model.implementations
-        if item.id == "tir.block_fp8.amd_q4_0x8_wmma_128x128"
-    )
-    vec_node = fm.Node(
-        id="packed_proj",
-        op="math.block_scaled_matmul",
-        inputs=(),
-        type=fm.TensorType(fm.VectorType(fm.DType.FLOAT32, (4,)), (fm.dim(4096), fm.dim(128))),
-    )
-    mapping = _wmma_task_mapping(vec_node, impl)["task_mapping"]
-    # 4096 / 128 = 32 M-tiles, (128 * 4) / 128 = 4 N-tiles -> 128 CTA tasks.
-    assert mapping["work_size"] == 128
 
 
 def test_amd_gfx1151_cpu_compile_and_gfx1100_isolation():
@@ -228,9 +123,9 @@ def test_amd_gfx1151_cpu_compile_and_gfx1100_isolation():
     # gfx1100 / gfx1201 must remain isolated from gfx1151-specific machine overrides.
     for other in ("amd-gfx1100", "amd-gfx1201"):
         t = get_target(other)
-        assert getattr(t.machine, "supports_rms_norm_rope", True) is True
+        assert "rms_norm_rope" not in t.hardware.disabled_graph_rewrites
         assert t.machine.bufferization_options().rdata_leading_bytes == 0
         assert not getattr(t.machine, "distributed_split_candidate_provider", None)
     t1151 = get_target("amd-gfx1151")
-    assert t1151.machine.supports_rms_norm_rope is False
+    assert "rms_norm_rope" in t1151.hardware.disabled_graph_rewrites
     assert t1151.machine.bufferization_options().rdata_leading_bytes == 64 << 20

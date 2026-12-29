@@ -5,7 +5,7 @@ import torch
 import pytest
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.errors import IRSchemaError
 from flagmega.ir.ops.tensors.bitcast import Bitcast
 
@@ -13,7 +13,7 @@ from flagmega.ir.ops.tensors.bitcast import Bitcast
 class _BitcastModule(fm.Module):
 
     def __init__(self, source_type, target_dtype):
-        super().__init__(dialect="ftt", stage="packed", entry="main")
+        super().__init__(dialect="ftt", stage="plan-layout", entry="main")
         self.source_type = source_type
         self.target_dtype = target_dtype
 

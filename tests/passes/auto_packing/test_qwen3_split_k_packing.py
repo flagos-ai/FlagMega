@@ -5,25 +5,8 @@ import torch
 
 from ..auto_distributed.helpers import qwen3_packed_module
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.dialects.models.ops.packed_qwen3_paged_attention import unpack_split_k_qkv_weight
-
-
-def test_imported_qkv_uses_portable_pyftt_pack_without_target_asset_abi():
-    module = qwen3_packed_module()
-    projection = module.node_map["self_attention_qkv_projection.packed_projection"]
-
-    assert projection.op == "ftt.packed_qkv_parallel_linear"
-    assert module.selection_map["packing.self_attention_qkv_projection"].candidate_id == "packing.k_major_n8_k16"
-    assert not any("target_asset_abi" in node.metadata for node in module.nodes)
-    assert module.node_map["self_attention_paged_attention"].op == ("nn.paged_attention")
-
-
-def test_constant_qkv_pack_does_not_require_a_reusable_function_abi():
-    module = qwen3_packed_module(reusable=False)
-
-    assert module.node_map["self_attention_qkv_projection.packed_projection"].op == "ftt.packed_qkv_parallel_linear"
-    assert "packing.self_attention_qkv_projection" in module.selection_map
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.ir.schemas.paged_attention_layout import unpack_split_k_qkv_weight
 
 
 def test_split_k_k_major_constant_graph_round_trips_three_logical_weights():

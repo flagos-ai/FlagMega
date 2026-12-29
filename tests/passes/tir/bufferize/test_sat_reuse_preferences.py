@@ -7,7 +7,7 @@ from itertools import product
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import AllocationStrategy, MemorySpace
-from flagmega.passes.tir.bufferize import BufferLifetime, SATBufferAllocator
+from flagmega.compiler.core.passes.tir.bufferize import BufferLifetime, SATBufferAllocator
 
 
 def _space():

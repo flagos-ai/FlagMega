@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from flagmega.optimize.errors import FigureError
-from flagmega.optimize.figures import render_source
+from flagmega.optimize.core.errors import FigureError
+from flagmega.optimize.publishing.figures import render_source
 
 FIGURES = (
     Path(__file__).resolve().parents[2]

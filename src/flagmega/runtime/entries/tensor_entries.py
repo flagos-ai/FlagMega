@@ -10,13 +10,13 @@ from typing import Any
 from flagmega.errors import ArtifactError, RuntimeContractError
 from flagmega.ir import RefType, TensorType, logical_type
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateKind
-from flagmega.runtime.entries.tensor_abi import _allocate_tensor, _single_tensor_output, _torch, _validate_ir_tensor
-from flagmega.runtime.states.entry_configs import (
-    _gdn_state_config_from_entry,
-)
-from flagmega.runtime.states.recurrent import (
+from flagmega.runtime.core.tensor_abi import _allocate_tensor, _single_tensor_output, _torch, _validate_ir_tensor
+from flagmega.runtime.states import (
     GatedDeltaNetState,
     create_gdn_state,
+)
+from flagmega.runtime.states.entry_configs import (
+    _gdn_state_config_from_entry,
 )
 
 

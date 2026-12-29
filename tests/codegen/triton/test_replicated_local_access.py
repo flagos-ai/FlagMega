@@ -4,7 +4,7 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.kernel_call_renderers import _access_in_result_domain
+from flagmega.compiler.core.codegen.triton.families.bindings.common import _access_in_result_domain
 from flagmega.errors import CodegenError
 from tests.codegen.triton.kernels.distributed_boxing.test_partial_reduce_local_abi import _abi
 

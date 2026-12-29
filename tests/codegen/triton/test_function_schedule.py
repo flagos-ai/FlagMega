@@ -5,8 +5,8 @@ from dataclasses import replace
 
 from flagmega import ir as fm
 from flagmega.abi.programs.schedule import describe_function_schedule
-from flagmega.passes.tir import materialize_kernel_prim_functions
-from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
 
 
 def _attrs(
@@ -25,7 +25,7 @@ def _attrs(
 
 
 def _bufferize(builder: fm.IRBuilder) -> fm.IRModule:
-    selected = materialize_kernel_prim_functions(builder.build(entry="main"))
+    selected = materialize_kernel_definitions(builder.build(entry="main"))
     plan = fm.make_buffer_plan(selected)
     bound = bind_prim_function_buffers(selected)
     return fm.verify_module(
@@ -38,7 +38,7 @@ def _bufferize(builder: fm.IRBuilder) -> fm.IRModule:
 
 
 def _mixed_schedule_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))
     source = builder.var("source", value_type, id="source")
     local_a = builder.call(
@@ -113,7 +113,7 @@ def test_schedule_splits_only_on_explicit_synchronization_semantics():
 
 
 def test_ordinary_local_segment_is_safe_to_reuse_as_one_device_function():
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))
     source = builder.var("source", value_type, id="source")
     first = builder.call(
@@ -154,7 +154,7 @@ def test_ordinary_local_segment_is_safe_to_reuse_as_one_device_function():
 
 
 def test_memory_hazard_splits_regions_without_expanding_function_calls():
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))
     source = builder.var("source", value_type, id="source")
     first = builder.call(

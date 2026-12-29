@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 from flagmega import ir as fm
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 
 from tests.codegen.triton.candidates.test_distributed_boxing_provider import _boxing_module
 
@@ -18,11 +18,9 @@ def cooperative_reduce_model(model):
     alternative = replace(
         original, id=original.id + SUFFIX, parameters={**original.parameters, "tile": 128},
         contract={**original.contract, "peer_partial_reduce": True},
-        facts={**original.facts, "result_memory_scope": "chip", "require_cooperative_remote_reduce": True})
-    return replace(
-        model, implementations=(*model.implementations, alternative), preferences={
-            **model.preferences, "distributed_boxing": (alternative.id, *model.preferences["distributed_boxing"])
-        })
+        facts={**original.facts, "result_memory_scope": "chip", "require_cooperative_remote_reduce": True},
+        priority=200)
+    return replace(model, implementations=(*model.implementations, alternative))
 
 
 @pytest.mark.parametrize("case", [
@@ -58,7 +56,7 @@ def test_peer_reduction_choice_requires_chip_partial_and_broadcast_output_tiles(
     base = NvidiaSm90Target()
     target_model = NvidiaSm90Target(
         triton_implementation_model=cooperative_reduce_model(base.triton_implementation_model))
-    proposed = target_model.propose_tir(_boxing_module(source, target))
+    proposed = target_model.tir_selection_policy.propose(_boxing_module(source, target), target_model)
     point = next(point for point in proposed.selection_points if point.id == "tir.output")
     wanted = case in {"peer", "plain", "packed", "packed_small", "tuple_identity"}
     assert any(candidate.id.endswith(SUFFIX) for candidate in point.candidates) == wanted

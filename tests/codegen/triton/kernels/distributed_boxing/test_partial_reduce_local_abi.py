@@ -3,8 +3,7 @@
 
 import pytest
 
-from flagmega.codegen.triton.kernel_call_renderers import (
-    prepare_kernel_calls, )
+from flagmega.compiler.core.codegen.triton.programs.call_render_registry import prepare_kernel_calls
 from flagmega.errors import CodegenError
 from tests.codegen.triton.distribution.test_rank_generic_mesh import _writers_per_shard
 

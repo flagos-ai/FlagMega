@@ -20,7 +20,7 @@ def test_scalar_tensor_byte_count_is_unchanged():
 
 
 def test_broadcast_to_cost_counts_distributed_output_bytes():
-    builder = fm.IRBuilder(dialect="distributed", stage="distributed")
+    builder = fm.IRBuilder(dialect="distributed", stage="distribute")
     source_type = fm.DistributedType(
         fm.tensor_type("float32", (1, 8)),
         (fm.SBP.broadcast(), fm.SBP.split_contiguous((0,))),

@@ -6,13 +6,12 @@ import pytest
 from flagmega import ir as fm
 from flagmega.abi.package.distributed_abi import KernelExecutionKind, distributed_buffer_abi, kernel_execution_kind
 from flagmega.abi.package.call_abi import describe_local_buffer_abi
-from flagmega.codegen.triton.layout.physical_access import (
+from flagmega.compiler.core.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_local_scalar_offset,
     emit_owner_base,
 )
-from flagmega.codegen.triton.kernel_call_renderers import (
-    _same_suffix_local_mapping, )
+from flagmega.compiler.core.codegen.triton.families.bindings.common import _same_suffix_local_mapping
 
 
 def _descriptor(storage_kind=fm.DistributedBufferStorageKind.CANONICAL_GLOBAL):

@@ -11,13 +11,15 @@ from graphlib import TopologicalSorter
 from itertools import pairwise
 from pathlib import Path
 
-from flagmega.lint.layers import matches_module
-from flagmega.lint.sources import SOURCE_DIRECTORY
-from flagmega.lint.taxonomy import _ALLOWED_VENDORS, _NATIVE_SUFFIXES
+from flagmega.lint.core.sources import SOURCE_DIRECTORY
+from flagmega.lint.core.vocab import ALLOWED_VENDORS, NATIVE_SUFFIXES, matches_module
 from flagmega.query.graph import CodebaseGraph, ModuleInfo, module_bindings
+from flagmega.query.schedule import hardware_profile_for as _hardware_profile_for
+from flagmega.query.schedule import query_fusion as query_fusion
+from flagmega.query.schedule import query_schedule as query_schedule
 
-_STAGE_MODULE = "flagmega.stages"
-_TARGET_MODULE = "flagmega.targets"
+_STAGE_MODULE = "flagmega.compiler.core.stages"
+_TARGET_MODULE = "flagmega.compiler.targets"
 
 
 def read_tree(repo_root: Path, path: str) -> ast.Module:
@@ -49,34 +51,47 @@ def source_mention(root: Path, path: str, pattern: re.Pattern) -> dict | None:
 
 
 def related_tests(root: Path, pattern: re.Pattern) -> list[dict]:
-    return [hit for path in sorted((root / "tests").rglob("test_*.py"))
+    test_files = [
+        *sorted((root / "tests").rglob("test_*.py")),
+        *sorted(
+            path for path in (root / SOURCE_DIRECTORY).rglob("test_*.py")
+            if "tests" in path.relative_to(root / SOURCE_DIRECTORY).parts
+        ),
+    ]
+    return [hit for path in test_files
             if (hit := source_mention(root, path.relative_to(root).as_posix(), pattern))]
 
 
+def _is_registered_target_class(node: ast.ClassDef) -> bool:
+    for decorator in node.decorator_list:
+        expr = decorator.func if isinstance(decorator, ast.Call) else decorator
+        name = expr.id if isinstance(expr, ast.Name) else (expr.attr if isinstance(expr, ast.Attribute) else None)
+        if name == "register_builtin_target":
+            return True
+    return False
+
+
 def _targets(graph: CodebaseGraph, root: Path) -> dict[str, dict]:
-    registry = graph.modules.get(_TARGET_MODULE)
-    if registry is None:
-        return {}
-    tree = read_tree(root, registry.path)
-    exports = literal(declaration(tree.body, "_EXPORT_MODULES"), {})
-    builtins = literal(declaration(tree.body, "_BUILTIN_TARGETS"), ())
     records = {}
-    for class_name in builtins:
-        module = graph.modules.get(exports.get(class_name))
-        if module is None:
+    prefix = f"{_TARGET_MODULE}."
+    for module in graph.modules.values():
+        if not module.module.startswith(prefix) or not module.module.endswith(".target"):
             continue
-        cls = next((node for node in read_tree(root, module.path).body
-                    if isinstance(node, ast.ClassDef) and node.name == class_name), None)
-        if cls is None:
+        rel = Path(module.path).relative_to(SOURCE_DIRECTORY).parts
+        if len(rel) != 5 or rel[:2] != ("compiler", "targets"):
             continue
-        name = literal(declaration(cls.body, "name"))
-        if isinstance(name, str):
-            _, vendor, architecture, *_ = Path(module.path).relative_to(SOURCE_DIRECTORY).parts
-            records[name] = {
-                "name": name, "class": class_name, "module": module.module, "path": module.path, "line": cls.lineno,
-                "vendor": vendor, "arch": architecture,
-                "policy_version": literal(declaration(cls.body, "policy_version")),
-            }
+        _, _, vendor, architecture, _ = rel
+        for node in read_tree(root, module.path).body:
+            if not isinstance(node, ast.ClassDef) or not _is_registered_target_class(node):
+                continue
+            name = literal(declaration(node.body, "name"))
+            if isinstance(name, str):
+                records[name] = {
+                    "name": name, "class": node.name, "module": module.module,
+                    "path": module.path, "line": node.lineno,
+                    "vendor": vendor, "arch": architecture,
+                    "policy_version": literal(declaration(node.body, "policy_version")),
+                }
     return dict(sorted(records.items()))
 
 
@@ -87,7 +102,7 @@ def _platform_file(path: Path, vendor: str, arch: str) -> bool:
 
 def _target_modules(graph: CodebaseGraph, vendor: str, arch: str) -> list[ModuleInfo]:
     prefix = f"{_TARGET_MODULE}.{vendor}"
-    others = _ALLOWED_VENDORS.get(vendor, frozenset()) - {arch, "common"}
+    others = ALLOWED_VENDORS.get(vendor, frozenset()) - {arch, "common"}
     return [module for module in graph.modules.values() if matches_module(module.module, prefix)
             and module.module.removeprefix(prefix + ".").partition(".")[0] not in others]
 
@@ -107,32 +122,64 @@ def _symbols(modules: list[ModuleInfo], pattern: str, excluded: tuple[str, ...] 
 def _target_assets(graph: CodebaseGraph, root: Path, vendor: str, arch: str) -> dict:
     platform_modules = [module for module in graph.modules.values()
                         if _platform_file(Path(module.path), vendor, arch)]
-    codegen = root / SOURCE_DIRECTORY / "codegen"
-    platform_files = [path for path in sorted(codegen.rglob("*")) if path.is_file()
-                      and (_platform_file(path.relative_to(codegen), vendor, arch)
-                           or path.parent == codegen / "cpp/ftt/include/ftt/arch" / vendor)]
+    codegen = root / SOURCE_DIRECTORY / "compiler/core/codegen"
+    ops_dir = root / SOURCE_DIRECTORY / "compiler/ops"
+    platform_files = [
+        path for path in sorted(codegen.rglob("*")) if path.is_file()
+        and (_platform_file(path.relative_to(codegen), vendor, arch)
+             or path.parent == codegen / "cpp/ftt/include/ftt/arch" / vendor)
+    ]
+    if ops_dir.is_dir():
+        platform_files.extend(
+            path for path in sorted(ops_dir.rglob("*")) if path.is_file()
+            and _platform_file(path.relative_to(ops_dir), vendor, arch)
+        )
+    target_toml = root / SOURCE_DIRECTORY / "compiler/targets" / vendor / f"{arch}.toml"
+    op_catalogs = [
+        path.relative_to(root).as_posix()
+        for path in platform_files
+        if path.suffix == ".toml"
+    ]
+    catalogs = (
+        [target_toml.relative_to(root).as_posix(), *op_catalogs]
+        if target_toml.is_file()
+        else ["src/flagmega/compiler/core/codegen/triton/portable.toml", *op_catalogs]
+    )
     return {
-        "catalogs": [m.path for m in platform_modules if ".catalogs." in m.module] or
-        [m.path for m in graph.modules.values() if m.module == "flagmega.codegen.triton.catalogs.portable"],
-        "microkernels": [m.path for m in platform_modules if ".microkernels." in m.module],
+        "catalogs": catalogs,
+        "microkernels": [
+            m.path for m in platform_modules
+            if ".families.microkernel." in m.module
+            or ".families.platforms." in m.module
+            or ".codegen.triton." in m.module
+        ],
         "templates": [path.relative_to(root).as_posix() for path in platform_files if path.suffix == ".jinja"],
         "native_assets": [path.relative_to(root).as_posix() for path in platform_files
-                          if path.suffix in _NATIVE_SUFFIXES],
+                          if path.suffix in NATIVE_SUFFIXES],
     }
 
 
 def query_target(graph: CodebaseGraph, repo_root: Path | str, name: str | None = None) -> dict:
-    """Read built-in registration, implementation, and platform assets for a target."""
+    """Read built-in registration, implementation, hardware TOML, and platform assets for a target."""
     root = Path(repo_root)
     targets = _targets(graph, root)
     if name is None:
-        return {"targets": list(targets.values())}
+        summaries = []
+        for entry in targets.values():
+            hw = _hardware_profile_for(root, entry["vendor"], entry["arch"])
+            summaries.append({
+                **entry,
+                "hardware_profile": hw["profile"]["path"] if hw is not None else None,
+                "schedule_rules_count": len(hw["schedule_rules"]) if hw is not None else 0,
+                "fusion_rules_count": len(hw["fusion_rules"]) if hw is not None else 0,
+            })
+        return {"targets": summaries}
     if name not in targets:
         raise ValueError(f"Unknown target {name!r}; available: {', '.join(targets)}.")
     target = targets[name]
     vendor, arch = target["vendor"], target["arch"]
     modules = _target_modules(graph, vendor, arch)
-    other_arches = tuple(sorted(_ALLOWED_VENDORS.get(vendor, frozenset()) - {arch, "common"}))
+    other_arches = tuple(sorted(ALLOWED_VENDORS.get(vendor, frozenset()) - {arch, "common"}))
     hal = [m for m in graph.modules.values() if matches_module(m.module, f"flagmega.runtime.hal.{vendor}")]
     arch_terms = "|".join(map(re.escape, (name, name.replace("-", "_"), arch)))
     tests = related_tests(root, re.compile(
@@ -140,8 +187,13 @@ def query_target(graph: CodebaseGraph, repo_root: Path | str, name: str | None =
         re.IGNORECASE,
     ))
     tests.sort(key=lambda item: not item["path"].startswith("tests/targets/"))
+    hw = _hardware_profile_for(root, vendor, arch)
     return {
-        **target, "target_modules": [m.path for m in modules],
+        **target,
+        "hardware_profile": hw["profile"] if hw is not None else None,
+        "schedule_rules": hw["schedule_rules"] if hw is not None else [],
+        "fusion_rules": hw["fusion_rules"] if hw is not None else [],
+        "target_modules": [m.path for m in modules],
         "machines": _symbols(modules, r"Machine$", other_arches),
         "capabilities": _symbols(modules, r"Capability$", other_arches),
         "policies": _symbols(modules, r"policy|\.register_", other_arches),
@@ -168,34 +220,8 @@ def _stage_calls(tree: ast.Module):
                 yield stage
 
 
-def _pipeline_calls(graph: CodebaseGraph, root: Path) -> list[ast.Call]:
-    pipeline = graph.modules.get("flagmega.passes.core.pipeline")
-    if pipeline is None:
-        return []
-    calls = (node for node in ast.walk(read_tree(root, pipeline.path))
-             if isinstance(node, ast.Call) and len(node.args) >= 2)
-    return sorted(calls, key=lambda node: node.lineno)
-
-
-def _pipeline_order(stages: dict[str, dict], root: Path, graph: CodebaseGraph) -> list[str]:
-    by_registrar = defaultdict(list)
-    for name, stage in stages.items():
-        for registration in stage["target_registrations"]:
-            by_registrar[registration["registrar"]].append(name)
-    preferred = {}
-    for node in _pipeline_calls(graph, root):
-        handler = _call_name(node.func)
-        argument = literal(node.args[1])
-        if handler == "PipelinePass" and argument in stages:
-            preferred[argument] = None
-        elif handler == "TargetPipelineExtension":
-            preferred.update(dict.fromkeys(by_registrar[argument]))
-    return list(preferred)
-
-
-def _stage_order(stages: dict[str, dict], root: Path, graph: CodebaseGraph) -> list[str]:
-    preferred = _pipeline_order(stages, root, graph)
-    order = {name: i for i, name in enumerate((*preferred, *[name for name in stages if name not in preferred]))}
+def _stage_order(stages: dict[str, dict]) -> list[str]:
+    order = {name: i for i, name in enumerate(stages)}
     producers = defaultdict(list)
     for name, stage in stages.items():
         if stage["input_stage"] != stage["output_stage"]:
@@ -271,18 +297,26 @@ def _target_stage_registrations(graph: CodebaseGraph, root: Path) -> dict[str, l
             continue
         for registrar in ast.walk(read_tree(root, module.path)):
             if isinstance(registrar, ast.FunctionDef) and registrar.name.startswith("register_"):
-                for stage, name, line in _registered_passes(registrar):
-                    result[stage].append({"name": name, "path": module.path, "line": line,
-                                          "registrar": registrar.name})
+                phases = {
+                    "register_post_decompose_passes": "rewrite-graph",
+                    "register_post_auto_packing_passes": "distribute",
+                    "register_fusion_policies": "fuse-regions",
+                    "register_schedule_rules": "schedule-kernels",
+                }
+                stage = phases.get(registrar.name)
+                if stage is not None:
+                    for name, line in _registered_passes(registrar):
+                        result[stage].append({"name": name, "path": module.path, "line": line,
+                                              "registrar": registrar.name})
     return result
 
 
 def _registered_passes(registrar: ast.FunctionDef):
     for node in ast.walk(registrar):
         if isinstance(node, ast.Call) and _call_name(node.func) == "add" and len(node.args) == 2:
-            name, stage = map(literal, node.args)
-            if isinstance(name, str) and isinstance(stage, str):
-                yield stage, name, node.lineno
+            name = literal(node.args[0])
+            if isinstance(name, str):
+                yield name, node.lineno
 
 
 def _target_hooks(graph: CodebaseGraph) -> dict[str, list[dict]]:
@@ -305,11 +339,13 @@ def _stage_records(tree: ast.Module, graph: CodebaseGraph, root: Path, path: str
     for call in _stage_calls(tree):
         name, input_stage, output_stage = map(literal, call.args[:3])
         options = {kw.arg: kw.value for kw in call.keywords}
-        transforms = [call.args[3]]
-        if "backend_transform" in options:
-            transforms.append(options["backend_transform"])
-        names, hooks = _stage_symbols(transforms, local)
+        transform = call.args[3]
+        names, hooks = _stage_symbols([transform], local)
         references = {bindings.get(symbol, f"{_STAGE_MODULE}.{symbol}") for symbol in names}
+        if isinstance(transform, ast.Attribute) and isinstance(transform.value, ast.Name):
+            module = bindings.get(transform.value.id)
+            if module is not None:
+                references.add(f"{module}.{transform.attr}")
         passes = [entry for ref in sorted(references) if (entry := _definition(ref, graph, root)) is not None]
         passes.extend(entry for hook in sorted(hooks) for entry in target_hooks.get(hook, ()))
         compatible = options.get("compatible_input_stages")
@@ -327,26 +363,25 @@ def _stage_records(tree: ast.Module, graph: CodebaseGraph, root: Path, path: str
 
 
 def query_stage(graph: CodebaseGraph, repo_root: Path | str, name: str | None = None) -> dict:
-    """Read stage registrations in pipeline order, with aliases and source locations."""
+    """Read macro-stage registrations in pipeline order with source locations."""
     root = Path(repo_root)
     if _STAGE_MODULE not in graph.modules:
         raise ValueError("No stage registry in this checkout.")
     path = graph.modules[_STAGE_MODULE].path
     tree = read_tree(root, path)
-    aliases = literal(declaration(tree.body, "_STAGE_ALIASES"), {})
     records = _stage_records(tree, graph, root, path)
     output_dialects = {"imported": "high_level"}
     ordered = []
-    for index, key in enumerate(_stage_order(records, root, graph), 1):
+    for index, key in enumerate(_stage_order(records), 1):
         item = records[key]
         input_dialect = output_dialects.get(item["input_stage"], "high_level")
         output_dialect = item["output_dialect"] or input_dialect
         output_dialects[item["output_stage"]] = output_dialect
         item.update(order=index, input_dialect=input_dialect, output_dialect=output_dialect,
-                    aliases=sorted(alias for alias, stage in aliases.items() if stage == key))
+                    aliases=[])
         ordered.append(item)
     if name is None:
-        return {"stages": ordered, "aliases": aliases}
-    if (key := aliases.get(name, name)) not in records:
+        return {"stages": ordered, "aliases": {}}
+    if name not in records:
         raise ValueError(f"Unknown stage {name!r}; available: {', '.join(records)}.")
-    return records[key]
+    return records[name]

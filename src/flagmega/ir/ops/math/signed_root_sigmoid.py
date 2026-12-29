@@ -1,10 +1,12 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Sigmoid of the signed square root (the PLE gate): sigmoid(sign(x) * sqrt(max(|x|, 1e-6)))."""
+"""Sigmoid of the signed square root with a configurable magnitude floor."""
+
+from math import isfinite
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import DistributedType
-from flagmega.ir.ops.core import OpCost, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.ops.core import OpCost, attribute_parameter, input_parameter, op_definition, tensor_nbytes
 from flagmega.ir.ops.pointwise import SameTypePointwiseOp
 from flagmega.ir.types import DType
 from flagmega.ir.types.distributed_inference import tensor_of
@@ -18,8 +20,23 @@ from flagmega.ir.types.type_pattern import is_tensor
     display_name="Math.SignedRootSigmoid",
 )
 class SignedRootSigmoid(SameTypePointwiseOp):
+    distribution_strategy = "type_inference"
+    vectorizable_semantic = True
     const_evaluable = True
     value = input_parameter(is_tensor())
+    floor_epsilon = attribute_parameter(default=1e-6)
+
+    @classmethod
+    def normalize_attrs(cls, attributes):
+        attrs = super().normalize_attrs(attributes)
+        epsilon = float(attrs["floor_epsilon"])
+        if not isfinite(epsilon) or epsilon <= 0:
+            raise IRSchemaError("SignedRootSigmoid floor_epsilon must be positive and finite.")
+        if epsilon == 1e-6:
+            attrs.pop("floor_epsilon")
+        else:
+            attrs["floor_epsilon"] = epsilon
+        return attrs
 
     @classmethod
     def infer_type(cls, inputs, attrs):

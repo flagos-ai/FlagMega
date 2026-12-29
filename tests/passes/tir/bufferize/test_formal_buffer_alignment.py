@@ -17,7 +17,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.compiler.core.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
 
 
 def _unary_prim_function(value_type, *, alignment_bytes):
@@ -59,7 +59,7 @@ def _vector_view_of_offset_subspan(*, alignment_bytes, offset=1):
     parent_type = fm.tensor_type("bfloat16", (2, 33))
     slice_type = fm.tensor_type("bfloat16", (1, 32))
     packed_type = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (1, 4))
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     source = builder.var("source", parent_type, id="source")
     span = builder.call(
         "tir.buffer_subspan",

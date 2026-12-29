@@ -9,9 +9,10 @@ from pathlib import Path
 import pytest
 import torch
 
-from flagmega import ir as fm, pattern_match as pm
+from flagmega import ir as fm
+from flagmega.compiler.core.rewrite import pattern_match as pm
 from flagmega.errors import IRSchemaError
-from flagmega.evaluator import (
+from flagmega.compiler.core.evaluator import (
     DictWeightResolver,
     PagedAttentionStateConfig,
     TorchEvaluator,

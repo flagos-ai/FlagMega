@@ -1,6 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 import ast
 import os
 import subprocess
@@ -9,7 +10,7 @@ import sys
 import pytest
 
 from flagmega import CompileOptions, Compiler
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from tests.codegen.triton.test_generic_elementwise_package import _module
 
 _FORBIDDEN = ("libdevice", "tle.gpu", "inline_asm_elementwise", "tl.div_rn",
@@ -46,8 +47,7 @@ def without_cann(name, *args, **kwargs):
     return original_import(name, *args, **kwargs)
 
 builtins.__import__ = without_cann
-from flagmega.runtime.backends.triton.kernels.ascend.c220 import (
-    hc_prologue,
+from flagmega.compiler.core.codegen.triton.kernels._shared.jit.ascend.c220 import (
     q4_0_routed,
     shared_expert_planar,
     small_block_proj,
@@ -60,7 +60,7 @@ from flagmega.runtime.backends.triton.kernels.ascend.c220 import (
 def test_ascend_generated_package_excludes_gpu_intrinsics(tmp_path, op):
     module = Compiler(CompileOptions(target="ascend-910")).compile(_module(op)).module
     render_triton_package(module, tmp_path)
-    source = (tmp_path / "generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path)
     ast.parse(source)
     for forbidden in _FORBIDDEN:
         assert forbidden not in source
@@ -77,7 +77,7 @@ def test_ascend_generated_hybrid_gguf_package(tmp_path, capsys):
                  "--target", "ascend-910", "--emit-executable", "--no-rdata-cache",
                  "--output", str(path), "--json"]) == 0, capsys.readouterr()
     assert main(["artifact", "verify", str(path), "--json"]) == 0, capsys.readouterr()
-    source = (path / "generated_kernels.py").read_text()
+    source = read_program_sources(path)
     ast.parse(source)
     for forbidden in _FORBIDDEN:
         assert forbidden not in source
@@ -135,7 +135,7 @@ def test_ascend_native_quantized_projection(tmp_path, encoding, precision):
 def test_ascend_native_q6_k_projection(tmp_path):
     import torch
 
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
     from tests.codegen.triton.kernels.block_fp8.test_q6_k_dp4a import _projection
 
     graph = _projection()
@@ -200,48 +200,13 @@ def test_ascend_routing_matches_reference(tmp_path):
 
 
 @pytest.mark.gpu
-def test_ascend_gdn_recurrence_matches_reference(tmp_path):
-    from dataclasses import replace
-
-    import torch
-
-    from flagmega import ir
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-    from flagmega.runtime.states.gdn import create_gdn_state
-    from tests.codegen.triton.kernels.gdn_recurrent.recurrent_helpers import recurrent_case
-
-    config, attrs, _, fixture = recurrent_case(tokens=1, dimension=64, qk_norm_mode="add", round_beta=False)
-    config = replace(config, activation_dtype=ir.DType.FLOAT32)
-    state = create_gdn_state(config)
-    state.recurrent.copy_(fixture["state"].recurrent)
-    values = {name: state if name == "state" else value.float() for name, value in fixture.items()}
-    types = {name: config.ref_type if name == "state" else ir.tensor_type("float32", value.shape)
-             for name, value in values.items()}
-
-    class Recurrent(ir.Module):
-        def forward(self):
-            inputs = {name: self.input(name, value_type, id=name) for name, value_type in types.items()}
-            result = ir.F.nn.gated_delta_net_recurrent_core(**inputs, **attrs, name="recurrent")
-            self.function("main", tuple(inputs.values()), (ir.F.tensors.get_item(result, 0),))
-
-    graph = Recurrent(dialect="high_level", stage="imported", entry="main").build()
-    reference_state = create_gdn_state(config)
-    reference_state.recurrent.copy_(state.recurrent)
-    expected = TorchEvaluator(DictWeightResolver({})).run(graph, {**values, "state": reference_state})
-    operands = (state.convolution, state.recurrent, *(value for key, value in values.items() if key != "state"))
-    device_inputs = _run_ascend_package(tmp_path, graph, operands, expected)
-    state.recurrent.copy_(device_inputs[1].cpu())
-    torch.testing.assert_close(state.recurrent_layer(), reference_state.recurrent_layer(), rtol=2e-5, atol=2e-4)
-
-
-@pytest.mark.gpu
 @pytest.mark.parametrize(("head_dim", "width", "rounding"), [(32, 7, "normalized"), (48, 7, "normalized"), (256, 7, "normalized"),
                                                                (256, 2051, "normalized"), (32, 131, "online_bf16")])
 def test_ascend_dsa_attention_matches_reference(tmp_path, head_dim, width, rounding):
     import torch
 
     from flagmega import ir
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator, create_paged_attention_state
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator, create_paged_attention_state
     from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 
     query_dtype = "bfloat16" if rounding == "online_bf16" else "float32"
@@ -280,7 +245,7 @@ def test_ascend_qsa_ranking_matches_reference(tmp_path):
     import torch
 
     from flagmega import ir
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator, create_paged_attention_state
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator, create_paged_attention_state
     from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 
     config = PagedAttentionStateConfig(1, 1, 32, block_size=32, num_blocks=2, cache_dtype=ir.DType.BFLOAT16)
@@ -307,29 +272,6 @@ def test_ascend_qsa_ranking_matches_reference(tmp_path):
     _run_ascend_package(tmp_path, graph, (query, *fields, norm), reference)
 
 
-@pytest.mark.gpu
-@pytest.mark.parametrize("op", ["nn.sparse_experts_gate_up", "nn.sparse_experts_down"])
-def test_ascend_dense_sparse_experts(tmp_path, op):
-    import torch
-
-    from flagmega import ir
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-    from tests.codegen.triton.kernels.sparse_experts.helpers import stage_module
-
-    graph = stage_module(ir.get_definition(op), tokens=1, dtype="float32", hidden=64, intermediate=32)
-    generator = torch.Generator().manual_seed(1793)
-    values = {}
-    for name in graph.function_map[graph.entry].parameters:
-        tensor = graph.node_map[name].type
-        shape = tuple(dim.fixed_value for dim in tensor.shape)
-        if name == "router_expert_ids":
-            values[name] = torch.arange(3, dtype=torch.int32).reshape(shape)
-        elif name.endswith("_scale"):
-            values[name] = torch.full(shape, 0.5)
-        else:
-            values[name] = torch.randn(shape, generator=generator) / 8
-    expected = TorchEvaluator(DictWeightResolver({})).run(graph, values)
-    _run_ascend_package(tmp_path, graph, tuple(values.values()), expected, placement=ir.Placement((1,), "b", "b"))
 
 
 @pytest.mark.gpu

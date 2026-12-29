@@ -9,9 +9,9 @@ from dataclasses import dataclass, fields
 from types import MappingProxyType
 
 from flagmega.abi.memory.function_pool_abi import bank_row_strides, function_pool_origins
-from flagmega.abi.package.conventions import pool_function_arguments_for_module
 from flagmega.abi.package.package_plan import plain_package_value, require_package_plan
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
+from flagmega.abi.platforms import pool_function_arguments_for_module
 from flagmega.abi.programs.schedule import describe_function_schedule
 from flagmega.errors import CodegenError, IRVerificationError
 from flagmega.ir import IRModule, verify_buffer_plan, verify_module

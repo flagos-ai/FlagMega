@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from flagmega import ir as fm
-from flagmega.evaluator import (
+from flagmega.compiler.core.evaluator import (
     GatedDeltaNetStateConfig,
     GatedDeltaNetStateKind,
     create_gdn_state,

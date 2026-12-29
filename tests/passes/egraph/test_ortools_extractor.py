@@ -4,8 +4,8 @@
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.egraph import EGraphRewriter
-from flagmega.rules import RewriteResult, RewriteRule
+from flagmega.compiler.core.rewrite.egraph import EGraphRewriter
+from flagmega.compiler.core.rewrite import RewriteResult, RewriteRule
 
 
 def _shared_candidate_module():

@@ -4,8 +4,9 @@
 import torch
 
 from flagmega import ir as fm
+from tests.compiler_host import vectorized_graph
 from flagmega.compiler import Compiler
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 
 
 def _add_module(shape):
@@ -18,12 +19,13 @@ def _add_module(shape):
     return builder.build(entry="main")
 
 
-def test_exact_binary_materializes_specialized_vector_op_and_lowers_one_kernel():
+def test_exact_binary_materializes_one_lane_typed_compute():
     module = _add_module((1, 16))
-    vectorized = Compiler().compile(module, stop_after="apply-vectorization").module
-    assert [node.op for node in vectorized.nodes[-2:]] == ["math.vectorized_binary", "tensors.unpack"]
-    assert not any(node.op == 'tensors.pack' for node in vectorized.nodes)
-    assert vectorized.node_map['output.vectorized.compute'].attrs['lhs_pack']['lanes'] == (8, )
+    vectorized = vectorized_graph(Compiler(), module)
+    assert [node.op for node in vectorized.nodes[-2:]] == ["math.vectorized_binary", "tensors.repack"]
+    compute = vectorized.node_map["output.vectorized.compute"]
+    assert tuple(vectorized.node_map[arg].inputs for arg in compute.inputs) == (("lhs",), ("rhs",))
+    assert all(vectorized.node_map[arg].attrs["lanes"] == (8,) for arg in compute.inputs)
     assert vectorized.node_map["output.vectorized.compute"].type.dtype == fm.vector_type("bfloat16", (8, ))
 
     lhs = torch.randn(1, 16, dtype=torch.bfloat16)
@@ -51,17 +53,16 @@ def test_exact_binary_materializes_specialized_vector_op_and_lowers_one_kernel()
     }
 
 
-def test_non_divisible_binary_owns_its_exact_load_and_store_tail():
+def test_non_divisible_binary_pads_inputs_and_trims_output():
     module = _add_module((3, 10))
-    vectorized = Compiler().compile(module, stop_after="apply-vectorization").module
+    vectorized = vectorized_graph(Compiler(), module)
     ops = tuple(node.op for node in vectorized.nodes)
-    assert ops.count("tensors.pad") == 0
-    assert ops.count("tensors.pack") == 0
-    assert ops.count('tensors.slice_to_shape') == 0
-    output = vectorized.node_map['output']
-    assert output.op == 'math.vectorized_binary'
-    assert output.attrs['lhs_pack']['padding']['pad_end'] == (0, 6)
-    assert output.attrs['result_unpack'] == {'axes': (1, ), 'lanes': (8, ), 'shape': (3, 10)}
+    assert ops.count("tensors.pad") == 2
+    assert ops.count("tensors.repack") == 3
+    output = vectorized.node_map["output"]
+    assert output.op == "tensors.slice_to_shape"
+    assert output.attrs["shape"] == (3, 10)
+    assert all(node.attrs["pad_end"] == (0, 6) for node in vectorized.nodes if node.op == "tensors.pad")
     assert output.type == module.node_map['output'].type
 
     lhs = torch.randn(3, 10, dtype=torch.bfloat16)

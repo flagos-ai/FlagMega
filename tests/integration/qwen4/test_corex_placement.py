@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check ordinary CoreX source emission from a trusted full-model import."""
 
+from tests.codegen.triton._program_sources import read_program_sources
 import ast
 import json
 import os
@@ -39,9 +40,13 @@ def test_corex_qwen4_single_owner(bucket, tmp_path, monkeypatch):
     )
     run_cli("artifact", "verify", artifact)
 
-    source = (artifact / "generated_kernels.py").read_text()
-    declaration = next(line for line in source.splitlines() if line.startswith("FLAGMEGA_KERNEL_PROGRAMS = "))
-    launches = ast.literal_eval(declaration.partition(" = ")[2])
+    source = read_program_sources(artifact)
+    launches = tuple(
+        launch
+        for line in source.splitlines()
+        if line.startswith("FLAGMEGA_KERNEL_PROGRAMS = ")
+        for launch in ast.literal_eval(line.partition(" = ")[2])
+    )
     assert all(launch["program_kind"] == "ordinary" and not launch["requires_grid_wide_sync"] for launch in launches)
     assert "tle.distributed_barrier" not in source
     assert "FLAGMEGA_GRID_AXIS_GROUP" not in source

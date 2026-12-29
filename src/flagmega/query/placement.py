@@ -7,20 +7,29 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from flagmega.lint.layers import _RUNTIME_ARTIFACT_MODULES, ALLOWED_DEPENDENCIES, _rule_violation, classify_module
-from flagmega.lint.sources import SOURCE_DIRECTORY
-from flagmega.lint.taxonomy import _ALLOWED_VENDORS, _TRANSFORM_VERBS, OP_CATEGORY_SET, QUANTIZATION_FORMATS
+from flagmega.compiler.core.codegen.categories import OP_CATEGORY_SET
+from flagmega.lint.core.sources import SOURCE_DIRECTORY
+from flagmega.lint.core.vocab import ALLOWED_VENDORS, QUANTIZATION_FORMATS, TRANSFORM_VERBS
+from flagmega.lint.rules.arch.layers import (
+    ALLOWED_DEPENDENCIES,
+    RUNTIME_ARTIFACT_MODULES,
+    classify_module,
+    rule_violation,
+)
 
 _GATES = ("flagmega lint --json", "python scripts/generate_op_stubs.py --check")
-_TRITON = "codegen/triton"
+_TRITON = "compiler/core/codegen/triton"
 _PLATFORM = {"dialect-op", "target", "target-pass", "renderer", "microkernel", "candidate", "catalog",
              "template", "cuda-asset", "runtime-kernel", "hal"}
 _CATEGORY = {"op", "evaluator", "pass", "renderer", "microkernel", "candidate", "catalog", "template"}
 _DTYPE = {"dialect-op", "renderer", "microkernel", "candidate", "catalog", "template", "runtime-kernel"}
 _PROBES = (
-    "io", "errors", "ir", "contracts", "pattern_match", "abi", "evaluator", "rules", "egraph", "diagnostics",
-    "passes", "dialects.ftt", "dialects.ftt.ops", "importer", "targets", "codegen", "codegen.triton", "codegen.cpp",
-    "artifacts", "artifacts.manifest", "runtime", "hosting", "query",
+    "io", "errors", "ir", "contracts", "compiler.core.rewrite.pattern_match", "abi",
+    "compiler.core.evaluator", "compiler.core.rewrite", "compiler.core.rewrite.egraph",
+    "compiler.core.diagnostics", "compiler.core.passes", "compiler.core.importer",
+    "compiler.ops", "compiler.models", "compiler.targets",
+    "compiler.core.codegen", "compiler.core.codegen.triton", "compiler.core.codegen.cpp",
+    "artifacts", "artifacts.core", "runtime", "hosting", "query",
 )
 
 
@@ -33,37 +42,38 @@ class _Placement:
 
 _ROLES = {
     "op": _Placement("ir/ops/nn/{category}", "<name>.py", "tests/ir/ops"),
-    "dialect-op": _Placement("dialects/{dialect}/ops", "<name>.py", "tests/ir/ops"),
-    "evaluator": _Placement("evaluator/providers/nn", "{category}.py", "tests/evaluator"),
-    "rule": _Placement("rules/neutral/fusion", "<verb>_<name>.py", "tests/rules/neutral"),
-    "pass": _Placement("passes/graph/{category}", "<verb>_<name>.py", "tests/passes"),
-    "target": _Placement("targets/{platform}", "target.py", "tests/targets"),
-    "target-pass": _Placement("targets/{platform}/passes", "<verb>_<name>.py", "tests/targets"),
-    "renderer": _Placement(f"{_TRITON}/renderers/{{category}}{{variant}}", "<name>.py", "tests/codegen/triton"),
-    "microkernel": _Placement(f"{_TRITON}/microkernels/{{category}}{{variant}}", "<name>.py",
-                              "tests/codegen/triton/microkernels"),
-    "candidate": _Placement(f"{_TRITON}/candidates/{{category}}{{variant}}", "<name>.py",
-                            "tests/codegen/triton/candidates"),
-    "catalog": _Placement(f"{_TRITON}/catalogs/{{category}}{{variant}}", "<name>.py", "tests/codegen/triton"),
-    "template": _Placement(f"{_TRITON}/kernels/{{category}}/{{family}}{{platforms}}", "<variant>.py.jinja",
-                           "tests/codegen/triton/test_template_registry.py"),
+    "dialect-op": _Placement("compiler/core/dialects/{dialect}/ops", "<name>.py", "tests/ir/ops"),
+    "evaluator": _Placement("compiler/ops/{category}", "evaluate.py", "tests/evaluator"),
+    "rule": _Placement("compiler/ops/fused", "<verb>_<name>.py", "tests/rules/neutral"),
+    "pass": _Placement("compiler/core/passes/{category}", "<verb>_<name>.py", "tests/passes"),
+    "target": _Placement("compiler/targets/{platform}", "target.py", "tests/targets"),
+    "target-pass": _Placement("compiler/targets/{platform}/passes", "<verb>_<name>.py", "tests/targets"),
+    "renderer": _Placement("compiler/ops/{category}/codegen/triton/bindings{variant}", "<name>.py",
+                           "tests/codegen/triton"),
+    "microkernel": _Placement("compiler/ops/{category}/codegen/triton/templates/{family}{platforms}",
+                              "<variant>.py.jinja", "tests/codegen/triton"),
+    "candidate": _Placement("compiler/ops/{category}/codegen/triton{variant}", "select.py",
+                            "tests/codegen/triton"),
+    "catalog": _Placement("compiler/ops/{category}/codegen/platforms/{vendor}", "{arch}.toml", "tests/codegen/triton"),
+    "template": _Placement("compiler/ops/{category}/codegen/triton/templates/{family}{platforms}",
+                           "<variant>.py.jinja", "tests/codegen/triton"),
     "cuda-asset": _Placement(f"{_TRITON}/assets/cuda/{{platform}}", "<name>.cu (or .cuh)", "tests/codegen/triton"),
     "runtime-kernel": _Placement("runtime/backends/triton/kernels/{runtime_platform}{format_dir}",
-                                 "<name>.py", "tests/runtime"),
-    "hal": _Placement("runtime/hal/{vendor}", "hal.py", "tests/architecture/test_devices.py"),
-    "importer": _Placement("importer/models/<model>", "importer.py", "tests/importer"),
-    "test": _Placement("tests/<subsystem>", "test_<name>.py", "tests"),
+                                 "<name>.py", "src/flagmega/runtime"),
+    "hal": _Placement("runtime/hal/{vendor}", "hal.py", "src/flagmega/runtime/hal"),
+    "importer": _Placement("compiler/models/<model>", "importer.py", "tests/importer"),
+    "test": _Placement("src/flagmega/<subsystem>/<module>/tests", "test_<name>.py", "src/flagmega"),
 }
-_PLATFORM_CATALOG = _Placement(f"{_TRITON}/catalogs/platforms/{{vendor}}", "{arch}.py", "tests/codegen/triton")
+_PLATFORM_CATALOG = _Placement("compiler/targets/{vendor}", "{arch}.toml", "tests/codegen/triton")
 
 
 def _platform(value: str | None) -> tuple[str, str]:
     if value is None:
         return "<vendor>", "<arch>"
     vendor, _, architecture = value.partition("/")
-    if vendor not in _ALLOWED_VENDORS:
-        raise ValueError(f"Unknown platform vendor {vendor!r}; choose from {', '.join(sorted(_ALLOWED_VENDORS))}.")
-    choices = sorted(_ALLOWED_VENDORS[vendor])
+    if vendor not in ALLOWED_VENDORS:
+        raise ValueError(f"Unknown platform vendor {vendor!r}; choose from {', '.join(sorted(ALLOWED_VENDORS))}.")
+    choices = sorted(ALLOWED_VENDORS[vendor])
     if architecture not in choices:
         platforms = ", ".join(f"{vendor}/{arch}" for arch in choices)
         raise ValueError(f"Invalid platform {value!r}; choose from {platforms}.")
@@ -102,10 +112,10 @@ def _import_guidance(directory: str) -> tuple[str, list[str], list[str]]:
     layer, domain = classify_module(module)
     if layer in ALLOWED_DEPENDENCIES and domain != "abi":
         return layer, sorted(ALLOWED_DEPENDENCIES[layer]), []
-    candidates = (*_PROBES, *(f"artifacts.{name}" for name in _RUNTIME_ARTIFACT_MODULES))
-    allowed = {name for name in candidates if _rule_violation(module, f"flagmega.{name}") is None}
+    candidates = (*_PROBES, *(f"artifacts.{name}" for name in RUNTIME_ARTIFACT_MODULES))
+    allowed = {name for name in candidates if rule_violation(module, f"flagmega.{name}") is None}
     probes = {classify_module(f"flagmega.{name}")[0] for name in allowed}
-    if _rule_violation(module, module) is None:
+    if rule_violation(module, module) is None:
         probes.add(layer)
     return layer, sorted(probes), sorted(allowed) if layer == "L5" else []
 
@@ -136,6 +146,6 @@ def query_where(role: str, platform: str | None = None, category: str | None = N
         "filename": filename, "layer": layer, "allowed_import_layers": imports,
         **({"allowed_import_domains": domains} if domains else {}),
         "platform": platform, "category": category, "dtype": dtype,
-        "transform_verbs": sorted(_TRANSFORM_VERBS) if "<verb>" in filename else [],
+        "transform_verbs": sorted(TRANSFORM_VERBS) if "<verb>" in filename else [],
         "verify_commands": [f"python -m pytest {placement.tests} -q", *_GATES],
     }

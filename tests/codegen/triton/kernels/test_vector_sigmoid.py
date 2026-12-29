@@ -7,7 +7,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
-from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 from tests.devices import require_nvidia_sm90
 
 
@@ -37,7 +37,7 @@ def test_vector_sigmoid_is_bitwise_identical_to_scalar_kernel(tmp_path, dtype, l
                 })
             self.function("main", (value, ), (scalar, vector))
 
-    module = Graph(dialect="ftt", stage="frozen_constants", entry="main", metadata=metadata).build()
+    module = Graph(dialect="ftt", stage="distribute", entry="main", metadata=metadata).build()
     compiled = Compiler().compile(module).module
     runtime = load(write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),
                    device="cuda:0")

@@ -6,26 +6,25 @@ import pytest
 import torch
 
 from flagmega.cli import _options, _parser
-from flagmega.codegen.triton.candidates import default_triton_candidate_registry
-from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
+from flagmega.compiler.core.codegen.triton.families.selection import default_triton_candidate_registry
+from flagmega.compiler.core.codegen.triton.selection import TritonTirSelectionPolicy
 from flagmega.compiler import Compiler
 from flagmega.errors import StageError
 from flagmega.ir import Placement
-from flagmega.options import CompileOptions
-from flagmega.targets.nvidia.sm89.target import NvidiaSm89Target
-from flagmega.targets.nvidia.sm90.target import NvidiaSm90Target
-from flagmega.targets.nvidia.sm120.target import NvidiaSm120Target
-from flagmega.targets.core.topology import (
+from flagmega.compiler.core.options import CompileOptions
+from flagmega.compiler.targets.nvidia.sm89.target import NvidiaSm89Target
+from flagmega.compiler.targets.nvidia.sm90.target import NvidiaSm90Target
+from flagmega.compiler.targets.nvidia.sm120.target import NvidiaSm120Target
+from flagmega.compiler.core.targets.topology import (
     H20_SXM_78SM, H800_SXM_132SM, RTX_4090_128SM, RTX_5060TI_36SM, RTX_5090_170SM,
 )
-from tests.passes.test_form_dsa_attention import attention_graph
 
 
 def _parse(command, *flags):
     return _parser().parse_args([*command.split(), "--input", "in.py", "--output", "out", *flags])
 
 
-@pytest.mark.parametrize("command", ["compile", "resume", "replay", "stage propose-tir"])
+@pytest.mark.parametrize("command", ["compile", "resume", "replay", "stage fuse-regions"])
 @pytest.mark.parametrize("topology", ["auto", "nvidia-h20-sxm"])
 def test_cli_topology_option(command, topology):
     options = _options(_parse(command, "--topology", topology))
@@ -40,26 +39,18 @@ def test_compiler_topology_and_placement(placement):
     assert target.options.placements == (placement or Placement((4, 16), "yx", "bb"),)
 
 
-def test_cli_h20_topology_sizes_gqa_split_kv_workspaces():
-    options = _options(_parse("compile", "--target", "nvidia-sm90", "--topology", "nvidia-h20-sxm"))
-    graph, _ = attention_graph(width=4096)
-    module = Compiler(options).compile(graph).module
-    attention = next(item.dispatch for item in module.kernel_definitions
-                     if item.dispatch.semantic_op == "nn.dsa_paged_attention_gated")
-    workspace = next(item for item in attention.workspaces if item.name == "partial_max")
-    assert workspace.type.shape[1].fixed_value == 39
-
-
-@pytest.mark.parametrize("target_cls", [
-    NvidiaSm90Target, NvidiaSm120Target, NvidiaSm89Target,
+@pytest.mark.parametrize(("target_cls", "h20_default"), [
+    (NvidiaSm90Target, Placement((4, 16), "yx", "bb")),
+    (NvidiaSm120Target, Placement((1,), "x", "b")),
+    (NvidiaSm89Target, Placement((4, 16), "yx", "bb")),
 ])
-def test_topology_and_placement_commute(target_cls):
+def test_topology_and_placement_commute(target_cls, h20_default):
     target = target_cls()
     configured = target.with_topology("nvidia-h20-sxm")
     assert configured.bufferization_policy is target.bufferization_policy
     p = Placement((2, 4), "yx", "bb")
     for changed, placement in (
-        (configured, Placement((4, 16), "yx", "bb")),
+        (configured, h20_default),
         (target.with_placement(p).with_topology("nvidia-h20-sxm"), p),
         (configured.with_placement(p), p),
     ):
@@ -159,13 +150,10 @@ def test_topology_option_validation(value):
 @pytest.mark.parametrize("backend", [None, "triton", "cpp"])
 def test_stage_codegen_backend(backend):
     flags = () if backend is None else ("--codegen-backend", backend)
-    options = _options(_parse("stage propose-tir", "--target", "nvidia-sm90", *flags))
+    options = _options(_parse("stage fuse-regions", "--target", "nvidia-sm90", *flags))
     assert options.codegen_backend == backend
     target = Compiler(options).target
     assert getattr(target, "codegen_backend", None) == backend
-    graph, _ = attention_graph(width=4096)
-    rewritten = target.form_dsa_attention(graph)
-    assert any(node.op == "nn.dsa_paged_attention_gated" for node in rewritten.nodes) == (backend != "cpp")
 
 
 def test_stage_codegen_backend_help_describes_target_defaults(capsys):
@@ -181,5 +169,5 @@ def test_stage_codegen_backend_help_describes_target_defaults(capsys):
 ])
 def test_stage_rejects_executable_only_options(option, value):
     with pytest.raises(SystemExit) as error:
-        _parse("stage propose-tir", option, value)
+        _parse("stage fuse-regions", option, value)
     assert error.value.code == 2

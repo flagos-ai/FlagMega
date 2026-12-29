@@ -4,17 +4,18 @@
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import tensor_type
+from flagmega.ir.formats.quant_specs import QUANT_FORMAT_SPECS
 from flagmega.ir.types import DType, VectorType
 
 # Encoding -> (bytes, logical elements) of one GGML quantization block.
-BLOCK_BYTES = {
-    "IQ4_NL": 18, "IQ4_XS": 136, "Q4_0": 18, "Q4_0X8": 144, "Q4_1": 20, "Q4_K": 144,
-    "Q5_0": 22, "Q5_K": 176, "Q6_K": 210, "Q8_0": 34,
+_NATIVE_BLOCK_SPECS = {
+    name.upper(): QUANT_FORMAT_SPECS[name]
+    for name in ("iq4_nl", "iq4_xs", "q4_0", "q4_1", "q4_k", "q5_0", "q5_k", "q6_k", "q8_0")
 }
-BLOCK_ELEMENTS = {
-    "IQ4_NL": 32, "IQ4_XS": 256, "Q4_0": 32, "Q4_0X8": 256, "Q4_1": 32, "Q4_K": 256,
-    "Q5_0": 32, "Q5_K": 256, "Q6_K": 256, "Q8_0": 32,
-}
+BLOCK_BYTES = {"Q4_0X8": 144}
+BLOCK_BYTES.update({name: spec.block_bytes for name, spec in _NATIVE_BLOCK_SPECS.items()})
+BLOCK_ELEMENTS = {"Q4_0X8": 256}
+BLOCK_ELEMENTS.update({name: spec.block_elements for name, spec in _NATIVE_BLOCK_SPECS.items()})
 
 
 def block_elements(encoding):
@@ -36,8 +37,6 @@ def matrix_width(weight, encoding):
     if not width.is_fixed or width.fixed_value % block:
         raise IRSchemaError(f"Native {encoding} rows must contain whole {elements}-element quantization blocks.")
     return tensor_type(DType.UINT8, (width.fixed_value // block * elements, )).shape[0]
-
-
 
 
 def verify_native_scale_type(value, weight, scale, *, encoding, block_n, block_k, opname):
@@ -169,7 +168,7 @@ def decode_native_rows(weight, encoding, *, logical_k=None, return_group_minima=
 
 
 def decode_native_rows_fp16_hmx(weight, encoding, *, logical_k=None):
-    """The FP16 weights of the fp16_hmx form (Hexagon HMX prefill), as FP32.
+    """The FP16 weights of the fp16_hmx form, as FP32.
 
     Q8_0, IQ4_XS: the FP32 decode rounded to FP16. Q4_K, Q5_K: per 32-column
     sub-block the scale S = fp16(d * sc) and offset B = fp16(dmin * m) first,
@@ -193,7 +192,7 @@ def decode_native_rows_fp16_hmx(weight, encoding, *, logical_k=None):
     blocks = weight.contiguous().reshape(weight.shape[0], -1, block_bytes)
     group = torch.arange(8, device=weight.device)
     def half(x):
-        return x.cpu().numpy().astype(np.float64).astype(np.float16)
+        return x.numpy(force=True).astype(np.float64).astype(np.float16)
     if encoding == "Q6_K":
         d = blocks[..., 208:210].contiguous().view(torch.float16).float()
         scales = blocks[..., 192:208].contiguous().view(torch.int8).float()
@@ -205,7 +204,7 @@ def decode_native_rows_fp16_hmx(weight, encoding, *, logical_k=None):
         high = (high_bytes[..., part, :] >> (2 * (group % 4))[:, None]) & 3
         codes = ((low | (high << 4)) - 32).reshape(*blocks.shape[:2], 16, 16)
         s = half(d * scales)[..., None].astype(np.float64)  # FP32 d * sc is exact
-        decoded = (codes.cpu().numpy().astype(np.float64) * s).astype(np.float16)
+        decoded = (codes.numpy(force=True).astype(np.float64) * s).astype(np.float16)
     else:
         d = blocks[..., :2].contiguous().view(torch.float16).float()
         dmin = blocks[..., 2:4].contiguous().view(torch.float16).float()
@@ -220,7 +219,7 @@ def decode_native_rows_fp16_hmx(weight, encoding, *, logical_k=None):
             codes = codes | (((blocks[..., 16:48].long()[..., None, :] >> group[:, None]) & 1) << 4)
         s = half(d * scale.float())[..., None].astype(np.float64)
         o = half(dmin * minimum.float())[..., None].astype(np.float64)
-        product = (codes.cpu().numpy().astype(np.float64) * s).astype(np.float16).astype(np.float64)
+        product = (codes.numpy(force=True).astype(np.float64) * s).astype(np.float16).astype(np.float64)
         decoded = (product - o).astype(np.float16)
     return torch.from_numpy(decoded.astype(np.float32)).to(weight.device).reshape(weight.shape[0], k)
 
@@ -250,3 +249,11 @@ def aligned_quantized_split(source, axis, alignment):
         if span is None or span % alignment:
             return False
     return True
+
+
+def packed_expert_layout(hidden, intermediate, gate_encoding, down_encoding):
+    """Byte geometry of interleaved gate/up rows followed by down rows."""
+    gate_row = hidden // block_elements(gate_encoding) * BLOCK_BYTES[gate_encoding]
+    down_row = intermediate // block_elements(down_encoding) * BLOCK_BYTES[down_encoding]
+    down_offset = intermediate * 2 * gate_row
+    return gate_row, down_row, down_offset, down_offset + hidden * down_row

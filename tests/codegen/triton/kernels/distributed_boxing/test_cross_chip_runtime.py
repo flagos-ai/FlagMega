@@ -95,7 +95,8 @@ def cross_chip_module(case: str):
             def forward(self):
                 source = self.input("source", tensor)
                 local = fm.F.distributed.force_boxing(source, split, name="load")
-                stats = fm.F.nn.norm_stats(local, axis=1, use_mean=False, name="stats")
+                squares = fm.F.math.mul(local, local)
+                stats = fm.F.math.reduce_sum(squares, axes=(1,), keep_dims=True, name="stats")
                 result = fm.F.distributed.force_boxing(
                     stats,
                     fm.logical_type(stats.type),
@@ -106,7 +107,7 @@ def cross_chip_module(case: str):
     return Compiler().compile(
         Graph(
             dialect="distributed",
-            stage="frozen_constants",
+            stage="distribute",
             entry="main",
             metadata={"auto_distribution": {"placement": placement.to_data()}},
         ).build()).module
@@ -119,7 +120,7 @@ def _expected(torch, case, source):
         return torch.nn.functional.silu(source)
     # The source is split granularity-1 over the reduction axis, so every rank
     # holds one column and the reduced result needs all of them.
-    return source.square().sum(-1, keepdim=True).unsqueeze(0)
+    return source.square().sum(-1, keepdim=True)
 
 
 def _worker(artifact, case):

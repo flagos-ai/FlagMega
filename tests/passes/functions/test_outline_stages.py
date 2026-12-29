@@ -7,8 +7,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.functions.outline_stages import FunctionStage, outline_function_stages
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.functions.outline_stages import FunctionStage, outline_function_stages
 
 STAGES = tuple(
     FunctionStage(name, (node, )) for name, node in (
@@ -69,7 +69,7 @@ def reusable_graph(*, single_result=False, packed=False, effectful=False):
             ]
             self.function("main", (x0, x1, *args), tuple(calls))
 
-    return Graph(dialect="nn", stage="frozen_constants", entry="main").build()
+    return Graph(dialect="nn", stage="distribute", entry="main").build()
 
 
 @pytest.mark.parametrize("single_result,packed", [(False, False), (True, False), (False, True)])

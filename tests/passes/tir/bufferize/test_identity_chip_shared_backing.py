@@ -7,9 +7,9 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.abi.package.call_abi import describe_local_buffer_abi
-from flagmega.codegen.triton.layout.cooperative_access import require_chip_shared
+from flagmega.compiler.core.codegen.triton.layout.cooperative_access import require_chip_shared
 from flagmega.abi.package.distributed_abi import distributed_buffer_abi
-from flagmega.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions
 
 
 @pytest.mark.parametrize('dtype', ['float8_e4m3fn', 'bfloat16', 'float32'])
@@ -19,7 +19,7 @@ def test_chip_mesh_view_has_no_redundant_identity_backing(dtype, identity_chain)
     policies = (fm.SBP.broadcast(), fm.SBP.split_contiguous((0, ), 128))
     source_type = fm.DistributedType(tensor, policies, fm.Placement((4, 8, 16), 'cyx', 'cbb'))
     target_type = replace(source_type, placement=fm.Placement((4, 1, 1), 'cyx', 'cbb'))
-    builder = fm.IRBuilder(dialect='tir', stage='selected_tir')
+    builder = fm.IRBuilder(dialect='tir', stage='lower-tir')
     weight = builder.weight('weight', source_type, source='fixture.safetensors', key='weight', id='weight')
     view = builder.call('distributed.sharded_view', (weight, ), target_type, id='view', attrs={'new_type': target_type})
     if identity_chain:

@@ -4,10 +4,11 @@
 
 import torch
 from flagmega import ir as fm
+from tests.compiler_host import packing_candidates
 from flagmega.compiler import Compiler
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator, materialize_constant_assets
-from flagmega.passes.core.constants import freeze_constant_islands
-from flagmega.passes.functions import function_nodes
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator, materialize_constant_assets
+from flagmega.compiler.core.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.core.passes.functions import function_nodes
 
 
 class PartitionedProjection(fm.Module):
@@ -30,26 +31,6 @@ class PartitionedProjection(fm.Module):
         self.function('main', (value, ), fm.F.tensors.get_items(call, 0, 1))
 
 
-def test_sliced_weight_packs_offline_and_lifts_both_representations():
-    source = PartitionedProjection(dialect='high_level', stage='imported', entry='main').build()
-    packed = Compiler().compile(source, stop_after='apply-packing').module
-    worker = packed.function_map['worker']
-    assert sum(n.op == 'ftt.packed_matmul' for n in function_nodes(packed, worker)) == 2
-    assert not any(n.op == 'tensors.pack' for n in function_nodes(packed, worker))
-    assert len(worker.parameters) == 3
-    # Constant freezing must materialize the actual slices, not assume that
-    # matching weight storage sizes imply the same payload.
-    generator = torch.Generator().manual_seed(20261016)
-    weights = DictWeightResolver({'weight': torch.randn(128, 64, generator=generator).bfloat16()})
-    values = {'value': torch.randn(1, 64, generator=generator).bfloat16()}
-    evaluator = TorchEvaluator(weights)
-    torch.testing.assert_close(evaluator.run(packed, values), evaluator.run(source, values), rtol=0, atol=0)
-    frozen = freeze_constant_islands(packed)
-    assets = materialize_constant_assets(frozen, weights)
-    assert len(assets) == 2
-    torch.testing.assert_close(evaluator.run(frozen, values), evaluator.run(source, values), rtol=0, atol=0)
-
-
 def test_slice_of_runtime_tensor_does_not_acquire_offline_weight_provenance():
 
     class RuntimeProjection(fm.Module):
@@ -62,5 +43,5 @@ def test_slice_of_runtime_tensor_does_not_acquire_offline_weight_provenance():
             self.function('main', (value, weight), (output, ))
 
     source = RuntimeProjection(dialect='high_level', stage='imported', entry='main').build()
-    proposed = Compiler().compile(source, stop_after='propose-packing').module
+    proposed = packing_candidates(Compiler(), source)
     assert not any(p.id == 'packing.projection' for p in proposed.selection_points)

@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from flagmega.optimize.artifacts import verify_published
-from flagmega.optimize.figures import render_source
+from flagmega.optimize.publishing.artifacts import verify_published
+from flagmega.optimize.publishing.figures import render_source
 
 REPO = Path(__file__).resolve().parents[2]
 EXAMPLE = REPO / "examples" / "04-qwen4-35b-a3b" / "nvidia-rtx5060ti-nvfp4"

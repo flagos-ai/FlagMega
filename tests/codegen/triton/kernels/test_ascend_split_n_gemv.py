@@ -1,6 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from dataclasses import replace
 from itertools import product
 
@@ -9,7 +10,7 @@ import pytest
 from flagmega import ir
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import CompileOptions, Compiler
-from flagmega.selection import apply_plan, override_plan
+from flagmega.compiler.core.selection import apply_plan, override_plan
 from tests.ir.ops.primitive_helpers import primitive_module
 
 
@@ -20,12 +21,12 @@ def _projection(n, k):
         transpose_b=True,
         output_data_type="float32",
     )
-    return replace(graph, stage="decomposed")
+    return replace(graph, stage="rewrite-graph")
 
 
 def test_ascend_split_n_candidates_and_default():
     compiler = Compiler(CompileOptions(target="ascend-910"))
-    proposed = compiler.compile(_projection(256, 2048), stop_after="propose-tir").module
+    proposed = compiler.compile(_projection(256, 2048), stop_after="fuse-regions").module
     point, = proposed.selection_points
     tiles = set(product((4, 8, 16), (256, 512)))
     assert {candidate.id for candidate in point.candidates} == {
@@ -45,14 +46,14 @@ def test_ascend_split_n_candidates_and_default():
 def test_ascend_split_n_renders_vector_offsets_and_tails(tmp_path, block):
     n, k, tile = 23, 263, 8
     compiler = Compiler(CompileOptions(target="ascend-910"))
-    proposed = compiler.compile(_projection(n, k), stop_after="propose-tir").module
+    proposed = compiler.compile(_projection(n, k), stop_after="fuse-regions").module
     point, = proposed.selection_points
     candidate = f"tir.dense_matmul.ascend_split_n_gemv_tn{tile}_bk{block}"
     module = compiler.compile(apply_plan(proposed, override_plan(proposed, [(point.id, candidate)]))).module
     program, = module.metadata["kernel_program_partition"]
     assert program["grid"] == (3, 1, 1)
     artifact = write_artifact(module, tmp_path / "artifact", target="ascend-910", emit_executable=True)
-    source = (artifact / "generated_kernels.py").read_text()
+    source = read_program_sources(artifact)
     assert "dense_matmul/split_n_gemv platform=ascend architecture=c220" in source
     assert "_fm_base_n = tl.program_id(0) * 8" in source
     assert "((_fm_n[:, None])) * 263 + ((_fm_k[None, :])) * 1" in source

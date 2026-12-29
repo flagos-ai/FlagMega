@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.tir import materialize_kernel_prim_functions
-from flagmega.passes.tir.bufferize import plan_memory_synchronization
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.bufferize import plan_memory_synchronization
 
 
 def _two_cache_updates(*, second_layer: int) -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     slots_type = fm.tensor_type("bfloat16", (1, 2, 8))
     scalar_i32 = fm.tensor_type("int32", ())
     scalar_bool = fm.tensor_type("bool", ())
@@ -53,7 +53,7 @@ def _two_cache_updates(*, second_layer: int) -> fm.IRModule:
         attrs=attrs,
     )
     builder.function("main", (slots, state), (first, second))
-    return materialize_kernel_prim_functions(builder.build(entry="main"))
+    return materialize_kernel_definitions(builder.build(entry="main"))
 
 
 def test_distinct_static_resource_partitions_do_not_alias():

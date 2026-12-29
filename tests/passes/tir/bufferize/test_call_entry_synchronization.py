@@ -6,14 +6,14 @@ from dataclasses import replace
 
 import pytest
 from flagmega import ir as fm
-from flagmega.passes.tir.bufferize import plan_memory_synchronization
+from flagmega.compiler.core.passes.tir.bufferize import plan_memory_synchronization
 
 from tests.passes.tir.bufferize.synchronization.test_axis_group_inference import _chip_workspace_options
 from tests.passes.tir.bufferize.test_call_exit_synchronization import _kernel
 
 
 def fixture(*, peer_first=False, nested=False, prior_peer=False, write_after_fence=False):
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     mesh = fm.Placement((2, 4), "cx", "cb")
     kind = fm.DistributedType(fm.tensor_type("float32", (1, 64)), (fm.SBP.broadcast(), fm.SBP.split_contiguous((0, 1))),
                               mesh)
@@ -89,7 +89,7 @@ def test_entry_coverage_is_independent_of_function_declaration_order(peer_first)
 
 def separated_effects_fixture(*, local_scope="chip", loop=False, nested=False):
     """An unrelated local fence or possibly empty loop cannot publish B."""
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     mesh = fm.Placement((2, 4), "cx", "cb")
     kind = fm.DistributedType(fm.tensor_type("float32", (1, 64)), (fm.SBP.broadcast(), fm.SBP.split_contiguous((0, 1))),
                               mesh)

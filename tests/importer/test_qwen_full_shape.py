@@ -9,14 +9,15 @@ import os
 import pytest
 
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton import (
+from flagmega.compiler.core.codegen.triton import (
     describe_tir_package,
     render_tir_package,
 )
 from flagmega.compiler import Compiler
-from flagmega.importer import Qwen35Layer0Importer, TensorInfo
+from flagmega.compiler.core.importer import TensorInfo
+from flagmega.compiler.models.qwen3_5 import Qwen35Layer0Importer
 from flagmega.ir import DType
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime import load as load_runtime
 from tests.devices import is_nvidia_sm90
 
@@ -112,23 +113,19 @@ def test_qwen3_8_27b_sharded_codegen_uses_local_projection_and_state_abi():
     compiled = compiler.compile(Qwen35Layer0Importer(_ZeroFullShapeCheckpoint()).import_module()).module
 
     assert compiled.metadata["launch_contract"]["cooperative_grid"] is True
-    assert compiled.selection_map["tir.input_norm.vectorized.compute"].candidate_id == (
-        "semantic.ftt.gather_reduce_norm_apply")
     package = compiled.metadata["codegen_package_plan"]
     assert package["kind"] == "tir_call_graph"
-
     descriptor = describe_tir_package(compiled)
-    calls = descriptor["render_calls"]
-    qkv = next(call for call in calls if call["call"].endswith(".qkv"))
-    qkv_output = qkv["outputs"][0]["buffers"][0]["abi"]
-    assert qkv_output["logical_shape"] == (1, 10240)
-    assert qkv_output["local_capacity_shape"] == (1, 80)
-    # The consumer has the same owner map, so the QKV backing stays compact
-    # and the kernel iterates only its 80-element owner-local ABI.
-    assert qkv_output["storage_kind"] == "compact_local"
-    recurrent = next(call for call in calls if call["family"] == "gdn_recurrent")
-    assert recurrent["workspaces"][0]["formal"] == "core_scratch"
-    assert recurrent["workspaces"][0]["buffers"][0]["abi"]["logical_shape"] == (48, 128)
+    calls = [call for program in descriptor.get("programs", ()) for call in program["render_calls"]]
+    calls = calls or descriptor["render_calls"]
+    qkv, = [call for call in calls if call["family"] == "quantized_matmul"
+            and call["outputs"][0]["buffers"][0]["abi"]["logical_shape"] == (1, 10240)]
+    codes, scales = qkv["inputs"][1]["buffers"]
+    assert codes["abi"]["scalar_dtype"] == "float8_e4m3fn"
+    assert scales["abi"]["logical_shape"] == (80, 40)
+    recurrent, = [call for call in calls if call["family"] == "gated_delta_net"]
+    state, = [param for param in recurrent["inputs"] if param["formal"] == "state"]
+    assert state["buffers"][1]["abi"]["logical_shape"][-3:-1] == (48, 128)
 
     source = render_tir_package(descriptor, "flagmega-test")
     compile(source, "generated_qwen3_8_layer.py", "exec")

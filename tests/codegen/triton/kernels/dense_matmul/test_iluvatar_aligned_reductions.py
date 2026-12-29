@@ -6,7 +6,7 @@ import importlib.util
 
 import pytest
 
-from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
 
 def _packed_offset(n, k):
@@ -150,19 +150,6 @@ def test_batched_qkv_inactive_source_masks_nonfinite_weights(tmp_path, qkv_n_lan
         qkv_n_lane=qkv_n_lane,
         source_active=False,
     )
-
-
-@pytest.mark.parametrize("variant", ("portable", "warps32", "block128", "width256"))
-def test_batched_qkv_selection_preserves_other_template_contracts(variant):
-    call = _call("qkv_parallel_linear", "packed_fused_gemv")
-    warps = 32 if variant == "warps32" else 16
-    if variant == "block128":
-        call["block_k"] = 128
-    if variant == "width256":
-        call["outputs"][0]["local_n_capacity"] = 256
-    source = _render(call, variant != "portable", warps)
-    compile(source, variant, "exec")
-    assert "batched packed outputs" not in source
 
 
 @pytest.mark.parametrize("seed,masked_tail,width", [(7, False, 256), (32, True, 280), (41, False, 512)])

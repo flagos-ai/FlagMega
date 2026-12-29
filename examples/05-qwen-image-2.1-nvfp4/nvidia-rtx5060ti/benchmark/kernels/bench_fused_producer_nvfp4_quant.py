@@ -18,10 +18,10 @@ import sys
 import triton
 import triton.language as tl
 
-from flagmega.codegen.triton.renderers.tensor.static_tensor import fused_tensor_fields
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_amax_partials import nvfp4_amax_partials
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_quantize_activation import _quantize_tile, nvfp4_quantize_activation
-from flagmega.dialects.quantized.nvfp4.ops.ops import AMAX_TILE
+from flagmega.compiler.core.codegen.triton.renderers.tensor.static_tensor import fused_tensor_fields
+from flagmega.compiler.core.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_amax_partials import nvfp4_amax_partials
+from flagmega.compiler.core.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_quantize_activation import _quantize_tile, nvfp4_quantize_activation
+from flagmega.compiler.core.dialects.quantized.nvfp4.ops.ops import AMAX_TILE
 from nvfp4_sweep import AMAX_SIG, QUANT_PTX, QUANT_SIG
 from offline_probe import compile_case, passes
 
@@ -48,7 +48,7 @@ def producer_shapes(family, rows, width):
 
 @lru_cache(maxsize=None)
 def producer_kernel(family, rows, partials, width=None, hoist_bf16=None):
-    from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+    from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
     from projection_artifact import import_generated
 
@@ -185,8 +185,8 @@ def audit_artifact_offline(artifact, stages=(1, 3)):
 
 def build_dit_artifact(root, checkpoint):
     from flagmega import ir
-    from flagmega.importer.core.checkpoint import checkpoint_from_path
-    from flagmega.importer.formats.nvfp4 import nvfp4_layout
+    from flagmega.compiler.core.importer.core.checkpoint import checkpoint_from_path
+    from flagmega.compiler.core.importer.formats.nvfp4 import nvfp4_layout
 
     from dit_nvfp4_step import CHECKPOINT, SPANS, weight_key
     from projection_artifact import ProjectionArtifact, compile_artifact
@@ -611,8 +611,8 @@ def _gemm_parity(artifact, gemm_entries, args, roots, quant, resources):
     import torch
 
     from dit_nvfp4_step import buffer_view, weights_for_call
-    from flagmega.dialects.quantized.nvfp4.ops.ops import decode_operands
-    from flagmega.dialects.quantized.nvfp4.ops.packing import unswizzle_block_scale
+    from flagmega.compiler.core.dialects.quantized.nvfp4.ops.ops import decode_operands
+    from flagmega.compiler.core.dialects.quantized.nvfp4.ops.packing import unswizzle_block_scale
     from nvfp4_sweep import loaded_resources
     from projection_artifact import INSTRUCTIONS
 

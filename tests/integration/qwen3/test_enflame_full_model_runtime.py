@@ -13,16 +13,16 @@ import pytest
 from tests.compiler_host import compiler_for_target
 
 from flagmega.artifacts import write_artifact
-from flagmega.evaluator import (
+from flagmega.compiler.core.evaluator import (
     CheckpointWeightResolver,
     TorchEvaluator,
     create_paged_attention_state,
 )
-from flagmega.importer import import_qwen3_model
-from flagmega.options import CompileOptions
+from flagmega.compiler.models.qwen3 import import_qwen3_model
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime import load as load_runtime
-from flagmega.targets.enflame.capability import EnflameGcu400Capability
-from flagmega.targets.enflame.gcu400.target import EnflameGcu400Target
+from flagmega.compiler.targets.enflame.capability import EnflameGcu400Capability
+from flagmega.compiler.targets.enflame.gcu400.target import EnflameGcu400Target
 
 from .helpers import full_checkpoint
 

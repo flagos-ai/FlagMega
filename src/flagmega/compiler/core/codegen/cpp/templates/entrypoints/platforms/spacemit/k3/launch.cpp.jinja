@@ -1,0 +1,139 @@
+// Generated from verified FlagMega TIR.
+#include <ftt/ftt.h>
+#include <ftt/ftt_v2.h>
+#include <ftt/kernels/strided_ops.h>
+#include <ftt/runtime.h>
+#include <ftt/arch/spacemit/host_api.h>
+
+using namespace ftt::k3;
+
+{% macro formals(function) -%}
+{% for name in function.arguments %}, [[maybe_unused]] {% if name in function.scalar %}{{ function.scalar[name] | cpptype }}{% else %}Byte *{% endif %} {{ name }}{% endfor %}{% for dimension in function.dimensions.values() %}, [[maybe_unused]] ftt::dim_t {{ dimension }}{% endfor %}
+{%- endmacro %}
+{% macro aliases(function) %}
+{% for alias, dimension in function.dimensions.items() %}
+    [[maybe_unused]] const auto {{ alias }} = {{ dimension }};
+{% endfor %}
+{% endmacro %}
+{% macro launch_arguments() -%}
+{% for argument in native_runner.arguments %}{% if argument.runtime_value_kind | default("") == "scalar" %}, *static_cast<{{ argument.dtype | cpptype }} *>(arguments[{{ loop.index0 }}]){% else %}, static_cast<Byte *>(arguments[{{ loop.index0 }}]){% endif %}{% endfor %}{% for dim in native_runtime_dimensions | default(()) %}, {{ dim.name }}{% endfor %}
+{%- endmacro %}
+{% for function in device_functions %}
+{% set local_count = function.binding_slots | default([]) | length %}
+{% set children = function.statements | selectattr("nested") | list %}
+[[maybe_unused]] static constexpr std::size_t binding_count_{{ function.name }} =
+    {{ local_count }}{% for child in children %} + binding_count_{{ child.callee }}{% endfor %};
+[[maybe_unused]] static constexpr bool a100_safe_{{ function.name }} = {{ function.team_safe | default("false") }};
+
+static void bind_{{ function.name }}([[maybe_unused]] LaunchContext &context,
+                                     [[maybe_unused]] BindingCache &cache, [[maybe_unused]] BoundSlot *slots{{ formals(function) }}) {
+{{ aliases(function) }}
+{% for statement in function.binding_slots | default([]) %}
+    {{ statement | replace("SLOT_REF", "slots[" ~ loop.index0 ~ "]") }};
+{% endfor %}
+{% set frame = namespace(offset=local_count | string) %}
+{% for child in children %}
+    if constexpr (binding_count_{{ child.callee }} != 0)
+        bind_{{ child.callee }}(context, cache, slots + ({{ frame.offset }}){% for value in child["values"] %}, {{ value }}{% endfor %}{% for dimension in function.dimensions.values() %}, {{ dimension }}{% endfor %});
+{% set frame.offset = frame.offset ~ " + binding_count_" ~ child.callee %}
+{% endfor %}
+}
+
+[[gnu::noinline]] static void run_{{ function.name }}(LaunchContext &context, [[maybe_unused]] const BoundSlot *slots{{ formals(function) }}) {
+{{ aliases(function) }}
+{% set frame = namespace(offset=local_count | string) %}
+{% for statement in function.statements %}
+{% if statement.nested %}
+    run_{{ statement.callee }}(context, slots + ({{ frame.offset }}){% for value in statement["values"] %}, {{ value }}{% endfor %}{% for dimension in function.dimensions.values() %}, {{ dimension }}{% endfor %});
+{% set frame.offset = frame.offset ~ " + binding_count_" ~ statement.callee %}
+{% elif statement.empty_count | default(0) %}
+    if (records_operators()) {
+        if (context.spans) {
+            for (int i = 0; i < {{ statement.empty_count }}; ++i) {
+                OperatorTimer timer(context);
+            }
+        } else {
+            context.ordinal += {{ statement.empty_count }};
+        }
+    }
+{% else %}
+    {
+        const auto invoke = [&] { {{ native_kernel_namespace | default("ftt::kernels::strided") }}::{{ statement.kernel }}({{ statement["values"] | join(", ") }}); };
+        if (records_operators()) {
+            OperatorTimer timer(context);
+            invoke();
+        } else {
+            invoke();
+        }
+    }
+{% endif %}
+{% endfor %}
+}
+
+{% endfor %}
+{% set dimensions = native_runtime_dimensions | default(()) %}
+{% set has_dim_tokens = "dim_tokens" in (dimensions | map(attribute="name") | list) %}
+extern "C" int flagmega_launch(void **arguments, const flagmega_dim_t *dims,
+                               uint32_t dim_count, const FlagmegaLaunchContext *launch_ctx) {
+    if (ftt::runtime::validate_launch(arguments, {{ native_runner.arguments | length }},
+                                      dims, dim_count, {{ dimensions | length }}u, launch_ctx) != 0)
+        return -1;
+    if (launch_ctx == nullptr || launch_ctx->platform_ctx == nullptr) return -1;
+    auto *context = static_cast<LaunchContext *>(launch_ctx->platform_ctx);
+{% for arg in dimensions %}
+    ftt::dim_t {{ arg.name }} = 0;
+    if (ftt::runtime::bind_dim(dims, {{ loop.index0 }}u, {{ arg.runtime_dim_bounds[0] }}LL, {{ arg.runtime_dim_bounds[1] }}LL, {{ arg.name }}) != 0)
+        return -2;
+{% endfor %}
+    try {
+        context->ordinal = 0;
+        auto *pool = context->resolve ? context->readonly_at(shared_pool_request) : nullptr;
+        ftt::arch::ThreadPoolScope dispatch(reinterpret_cast<ftt::arch::ThreadPool *>(pool));
+        constexpr auto slot_count = binding_count_{{ entry_function }};
+        thread_local std::array<BoundSlot, slot_count ? slot_count : 1> slots;
+        if constexpr (slot_count != 0) {
+            thread_local BindingCache cache;
+            const std::span<const flagmega_dim_t> active_dims(dims, dim_count);
+{% set dynamic_bindings = device_functions | selectattr("dynamic_bindings", "defined") | selectattr("dynamic_bindings") | list %}
+{% if dynamic_bindings %}
+            const std::array<std::uint64_t, {{ native_runner.arguments | length }}> keys{
+{% for argument in native_runner.arguments %}
+{% if argument.runtime_value_kind | default("") == "scalar" %}
+                argument_bits(*static_cast<{{ argument.dtype | cpptype }} *>(arguments[{{ loop.index0 }}])),
+{% else %}
+                reinterpret_cast<std::uintptr_t>(arguments[{{ loop.index0 }}]),
+{% endif %}
+{% endfor %}
+            };
+            if (!cache.validate_or_reset(*context, {{ "arguments[0]" if native_runner.arguments else "nullptr" }}, active_dims, keys)) {
+{% else %}
+            if (!cache.validate_or_reset(*context, nullptr, active_dims)) {
+{% endif %}
+                bind_{{ entry_function }}(*context, cache, slots.data(){{ launch_arguments() }});
+                cache.finish();
+            }
+        }
+        const auto run = [&] {
+            const ftt::arch::spacemit::binding policy(ftt::arch::spacemit::host_policy);
+            run_{{ entry_function }}(*context, slots.data(){{ launch_arguments() }});
+        };
+#if defined(FTT_SPACEMIT_SPERT)
+        if constexpr (a100_safe_{{ entry_function }}) {
+            if ({{ "dim_tokens == 1 && " if has_dim_tokens else "" }}ftt::arch::a100_team_enabled()
+                && ftt::arch::run_in_a100_team(ftt::arch::a100_stream(), run)) return 0;
+        }
+#endif
+        run();
+        return 0;
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "SpacemiT K3 operator %zu: %s\n", context->ordinal, error.what());
+        return 1;
+    } catch (...) {
+        std::fprintf(stderr, "SpacemiT K3 operator %zu: unknown exception\n", context->ordinal);
+        return 1;
+    }
+}
+extern "C" int flagmega_argument_count() { return {{ native_runner.arguments | length }}; }
+extern "C" int flagmega_dim_count() { return {{ dimensions | length }}; }
+extern "C" int flagmega_abi_version() { return FLAGMEGA_CPP_ABI_VERSION; }
+extern "C" void *flagmega_k3_shared_pool() { return &ftt::arch::thread_pool(); }

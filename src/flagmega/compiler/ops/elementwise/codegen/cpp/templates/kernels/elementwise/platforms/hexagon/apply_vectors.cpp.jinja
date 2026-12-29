@@ -1,0 +1,43 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+        static int ftt_dense;  // 0 unchecked, 1 dense, -1 not
+        if (!ftt_dense) {
+            bool ok = true;
+            for (ftt::dim_t local_offsets = 0; ok && local_offsets < {{ call.local_capacity }}LL; ++local_offsets)
+                ok = ({{ call.active | cppexpr }}) && ({{ call.lhs_read_active | default('True') | cppexpr }})
+{% if ftt_binary %}
+                    && ({{ call.rhs_read_active | default('True') | cppexpr }}) && ftt_rhs_at(local_offsets) == ftt_rhs_at(0) + local_offsets
+{% endif %}
+                    && ftt_lhs_at(local_offsets) == ftt_lhs_at(0) + local_offsets
+                    && ftt_out_at(local_offsets) == ftt_out_at(0) + local_offsets;
+            ftt_dense = ok ? 1 : -1;
+        }
+
+        if (ftt_dense > 0) {
+            const ftt::dim_t local_offsets = 0;
+            (void)local_offsets;
+            const auto *const ftt_lhs = ({{ call.lhs | cppexpr }}) + ftt_lhs_at(0);
+{% if ftt_binary %}
+            const auto *const ftt_rhs = ({{ call.rhs | cppexpr }}) + ftt_rhs_at(0);
+{% endif %}
+            auto *const ftt_result = ({{ call.result | cppexpr }}) + ftt_out_at(0);
+{% set ftt_lines = call.fusion_lines | default(()) | list %}
+{% set ftt_hvx_gate = call.variant == "mul" and ftt_lines == ["pre_rhs_0 = (tl.sigmoid((rhs_value).to(tl.float32))).to(tl.float32)", "base_result = ((lhs_value * pre_rhs_0)).to(tl.float32)"] and call.fusion_value == "base_result" %}
+{% set vector_op = "sigmoid_gate" if ftt_hvx_gate else (call.variant if not ftt_lines else none) %}
+{% if vector_op in ("add", "mul", "sigmoid", "silu", "scale", "sigmoid_gate") and call.local_capacity % 32 == 0 %}
+            if (ftt::hexagon::try_elementwise_vectors<ftt::hexagon::elementwise_vector_op::{{ vector_op }}>(
+                ftt_lhs, {{ "ftt_rhs" if ftt_binary else "static_cast<const float *>(nullptr)" }}, ftt_result, {{ call.local_capacity }}LL,
+                {{ call.scale | cppfloat if vector_op == "scale" else "0.0f" }})) return;
+{% endif %}
+            ftt::hexagon::parallel_for({{ call.local_capacity }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
+                for (ftt::dim_t ftt_index = ftt_begin; ftt_index < ftt_end; ++ftt_index) {
+                    const float lhs_value = ftt::to_float(ftt_lhs[ftt_index]);
+{% if ftt_binary %}
+                    const float rhs_value = ftt::to_float(ftt_rhs[ftt_index]);
+{% endif %}
+{{ elementwise_value(call) | indent(12) }}
+                    ftt_result[ftt_index] = ftt::store_as(ftt_result, ftt_value);
+                }
+            });
+            return;
+        }
+    }

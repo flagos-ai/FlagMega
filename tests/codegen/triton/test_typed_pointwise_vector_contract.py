@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Physical vector lanes do not require an earlier AutoVectorize decision."""
 
+from tests.codegen.triton._program_sources import read_program_sources
 from math import prod
 
 import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.abi.package.vectorization import vectorization_contract
 from flagmega.compiler import Compiler
 from flagmega.errors import IRSchemaError
@@ -34,7 +35,7 @@ def test_typed_pointwise_contract_survives_normal_selection_and_codegen(tmp_path
     restored = fm.load_module(fm.emit_module(module, tmp_path / "selected.py"))
     assert restored.semantic_hash == module.semantic_hash
     render_triton_package(restored, tmp_path / "codegen")
-    assert "# flagmega-kernel: pack/" not in (tmp_path / "codegen/generated_kernels.py").read_text()
+    assert "# flagmega-kernel: pack/" not in read_program_sources(tmp_path / "codegen")
 
 
 @pytest.mark.parametrize("op", ["math.div", "math.exp", "math.sigmoid"])

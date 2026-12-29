@@ -5,7 +5,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.targets.nvidia import sm90_launch_parameters
+from flagmega.compiler.targets.nvidia import sm90_launch_parameters
 
 
 def _kernel(semantic_op="math.add", *, requires=(), parameters=None):

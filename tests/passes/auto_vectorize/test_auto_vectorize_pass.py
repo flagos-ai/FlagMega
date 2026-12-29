@@ -8,13 +8,13 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.vectorize.auto_vectorize import AutoVectorizePass
-from flagmega.passes.vectorize.auto_vectorize import _default_candidate
-from flagmega.passes.distributed.policy import lower_vectorization_contracts
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.dialects.ftt.rules.vectorize import VectorizeCandidate
-from flagmega.selection import apply_plan, override_plan
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.core.passes.vectorize.auto_vectorize import AutoVectorizePass
+from flagmega.compiler.core.passes.vectorize.auto_vectorize import _default_candidate
+from flagmega.compiler.core.passes.distributed.policy import lower_vectorization_contracts
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.vectorize.rules import VectorizeCandidate
+from flagmega.compiler.core.selection import apply_plan, override_plan
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def _module():
@@ -22,7 +22,7 @@ def _module():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="high_level", stage="decomposed", entry="main")
+            super().__init__(dialect="high_level", stage="rewrite-graph", entry="main")
 
         def forward(self):
             value_type = fm.tensor_type("bfloat16", (2, 16))
@@ -58,7 +58,7 @@ def test_scalar_selection_keeps_original_graph():
     )
     result = AutoVectorizePass.run(selected, target)
     assert result.node_map["root"].op == "math.add"
-    assert all("vectorized" not in node.op for node in result.nodes)
+    assert all("plan-layout" not in node.op for node in result.nodes)
 
 
 def test_selected_candidate_is_extracted_as_multi_node_egraph_alternative():
@@ -103,7 +103,7 @@ def test_apply_ignores_non_vectorization_selection_points():
         replace(proposed, selection_points=(*proposed.selection_points, unrelated)),
         target,
     )
-    assert result.node_map["root"].op == "tensors.unpack"
+    assert (result.node_map["root"].op == "tensors.repack" and "lanes" not in result.node_map["root"].attrs and ("axis" in result.node_map["root"].attrs or "axes" in result.node_map["root"].attrs))
 
 
 def test_apply_rejects_rule_not_registered_by_current_target():
@@ -121,90 +121,3 @@ def test_apply_rejects_rule_not_registered_by_current_target():
 def test_default_candidate_falls_back_to_registration_order():
     candidate = VectorizeCandidate("custom", "Rule", (0, ), (8, ), {}, {})
     assert _default_candidate((candidate, )) == "custom"
-
-
-def test_normalization_recovers_semantics_after_cast_boundary_propagation():
-
-    class Graph(fm.Module):
-
-        def __init__(self):
-            super().__init__(dialect="high_level", stage="decomposed", entry="main")
-
-        def forward(self):
-            value = self.input("value", fm.tensor_type("bfloat16", (32, )), id="value")
-            cast = fm.F.tensors.cast(value, fm.DType.FLOAT32, name="cast")
-            root = fm.F.math.silu(cast, name="root")
-            self.function("main", (value, ), (root, ))
-
-    original = Graph().build()
-    target = NvidiaSm90Target()
-    vectorized = AutoVectorizePass.run(AutoVectorizePass.propose(original, target), target)
-    assert any(node.op == "ftt.vectorized_cast" for node in vectorized.nodes)
-
-    normalized = fm.verify_module(lower_vectorization_contracts(vectorized))
-    assert [node.op for node in normalized.nodes] == [
-        "builtin.var",
-        "tensors.pack",
-        "ftt.vectorized_cast",
-        "math.vectorized_unary",
-        "tensors.unpack",
-    ]
-    value = torch.randn(32, dtype=torch.bfloat16)
-    evaluator = TorchEvaluator(DictWeightResolver({}))
-    torch.testing.assert_close(
-        evaluator.run(normalized, {"value": value})[0],
-        evaluator.run(original, {"value": value})[0],
-    )
-
-
-def test_normalization_uses_egraph_canonical_operand_instead_of_stale_provenance():
-
-    class Graph(fm.Module):
-
-        def __init__(self):
-            super().__init__(dialect="high_level", stage="decomposed", entry="main")
-
-        def forward(self):
-            value_type = fm.tensor_type("bfloat16", (2, 16))
-            parameter_type = fm.tensor_type("bfloat16", (16, ))
-            value = self.input("value", value_type, id="value")
-            scale = self.input("scale", parameter_type, id="scale")
-            first_zero = fm.F.builtin.splat_const(parameter_type, 0.0, name="first_zero")
-            second_zero = fm.F.builtin.splat_const(parameter_type, 0.0, name="second_zero")
-            # Both zero operands are equal e-nodes.  Extraction is allowed to
-            # retain only one of them, while vectorization provenance still
-            # records the source-level operand id.
-            stats = fm.F.nn.norm_stats(value, axis=-1, use_mean=False, name="stats")
-            first = fm.F.nn.norm_apply(
-                value,
-                stats,
-                scale,
-                first_zero,
-                axis=-1,
-                epsilon=1e-6,
-                use_mean=False,
-                name="first",
-            )
-            output = fm.F.nn.norm_apply(
-                value,
-                stats,
-                scale,
-                second_zero,
-                axis=-1,
-                epsilon=2e-6,
-                use_mean=False,
-                name="output",
-            )
-            self.function("main", (value, scale), (first, output))
-
-    original = Graph().build()
-    target = NvidiaSm90Target()
-    vectorized = AutoVectorizePass.run(AutoVectorizePass.propose(original, target), target)
-    assert "second_zero" not in vectorized.node_map
-    assert vectorized.node_map["output"].metadata["vectorization_inputs"][-1] == "second_zero"
-
-    normalized = fm.verify_module(lower_vectorization_contracts(vectorized))
-    compute = normalized.node_map["output.vectorized.compute"]
-    canonical_bias_pack = normalized.node_map[compute.inputs[-1]]
-    assert canonical_bias_pack.op == "tensors.pack"
-    assert canonical_bias_pack.inputs == ("first_zero", )

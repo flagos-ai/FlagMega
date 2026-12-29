@@ -5,15 +5,15 @@
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.microkernels.materialization import materialize_shared_workspace_buffers
+from flagmega.compiler.core.codegen.triton.families.microkernel.materialization import materialize_shared_workspace_buffers
 from flagmega.ir.tir.kernels.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
-from flagmega.passes.tir import materialize_kernel_prim_functions
-from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
-from flagmega.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
-from flagmega.passes.tir.bufferize import plan_memory_synchronization
-from flagmega.targets.nvidia import NvidiaSm90Machine
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.compiler.core.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
+from flagmega.compiler.core.passes.tir.bufferize import plan_memory_synchronization
+from flagmega.compiler.targets.nvidia import NvidiaSm90Machine
 
-from tests.codegen.triton.kernels.gdn_recurrent.recurrent_helpers import recurrent_case
+from tests.ir.ops.nn.recurrent_fixture import recurrent_case
 
 
 def gdn_state_calls(*, repeated_recurrent=False, distributed=False):
@@ -27,22 +27,22 @@ def gdn_state_calls(*, repeated_recurrent=False, distributed=False):
                                                                      (fm.SBP.broadcast(), ) * value.rank), placement))
             for name, value in types.items()
         }
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     inputs = {name: builder.var(name, value, id=name) for name, value in types.items()}
     weight_type = fm.tensor_type("bfloat16", (config.conv_dim, 1, 4))
     if distributed:
         weight_type = fm.DistributedType(weight_type, (fm.SBP.broadcast(), ) * 3, placement)
     weight = builder.var("conv_weight", weight_type, id="conv_weight")
     calls = []
-    for index, family in enumerate(("gdn_recurrent" if repeated_recurrent else "gdn_convolution", "gdn_recurrent")):
-        recurrent = family == "gdn_recurrent"
+    for index, family in enumerate(("gated_delta_net" if repeated_recurrent else "gdn_convolution", "gated_delta_net")):
+        recurrent = family == "gated_delta_net"
         arguments = tuple(inputs.values()) if recurrent else (inputs["qkv"], inputs["state"], weight)
         result = fm.TupleType((types["z"] if recurrent else types["qkv"], config.ref_type))
         calls.append(
             builder.call(
                 "tir.kernel", arguments, result, id=f"call{index}",
                 effect=fm.effect("read_write", "gated_delta_net_state"), attrs={
-                    "semantic_op": "nn.gdn_recurrent_core" if recurrent else "nn.gdn_convolution",
+                    "semantic_op": "nn.gated_delta_net" if recurrent else "nn.gdn_convolution",
                     "candidate": f"tir.{family}.persistent",
                     "parameters": {"family": family, "variant": "persistent"},
                     "facts": {},
@@ -51,7 +51,7 @@ def gdn_state_calls(*, repeated_recurrent=False, distributed=False):
     first_value = builder.call("builtin.get_item", (calls[0], ), calls[0].type.fields[0], id="first_value",
                                attrs={"index": 0})
     builder.function("main", (*inputs.values(), weight), (first_value, calls[1]))
-    return materialize_kernel_prim_functions(builder.build(entry="main"))
+    return materialize_kernel_definitions(builder.build(entry="main"))
 
 
 def test_independent_gdn_state_fields_have_no_false_hazard():
@@ -81,7 +81,7 @@ def test_field_effects_survive_python_ir_resume():
 def _scheduled(module):
     plan = fm.make_buffer_plan(module, options=NvidiaSm90Machine().bufferization_options())
     bound = bind_prim_function_buffers(module, plan=plan)
-    allocated = replace(bound, stage="allocated_tir", dialect="bufferized_tir",
+    allocated = replace(bound, stage="bufferize", dialect="bufferized_tir",
                         metadata={**bound.metadata, "buffer_plan": plan.to_data()})
     return materialize_execution_functions(allocated), plan
 
@@ -101,12 +101,12 @@ def test_state_prefetch_depends_on_only_the_selected_reference_leaf():
     functions = []
     for function in module.kernel_callable_map.values():
         dispatch = fm.kernel_dispatch_of(function)
-        if dispatch.semantic_op == "nn.gdn_recurrent_core":
+        if dispatch.semantic_op == "nn.gated_delta_net":
             partition = fm.T.inplace_transfer_partition(("recurrent", ), 3, 0, 1, 4)
             workspace = fm.T.shared_workspace_descriptor("state_stage", fm.tensor_type("float32", (2, 4, 8)), 16)
             pipeline = fm.T.transfer_pipeline_contract(
                 (fm.T.transfer_pipeline_channel("state", (0, ), (0, ), 16, inplace_partition=partition), ), capacity=2)
-            selection = fm.T.microkernel_selection("test.state", "gdn_recurrent", "test_state",
+            selection = fm.T.microkernel_selection("test.state", "gated_delta_net", "test_state",
                                                    shared_workspaces=(workspace, ), transfer_pipeline=pipeline)
             dispatch = replace(dispatch, microkernel=selection,
                                shared_workspace_buffers=materialize_shared_workspace_buffers(function, selection))

@@ -1,24 +1,27 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega import ir as fm
-from flagmega.passes.core.target_independent import decompose_complex_ops
+from flagmega import ir
+from flagmega.compiler.core.passes.core.target_independent import decompose_complex_ops
+from flagmega.compiler.ops.fused.fuse_regions import fuse_regions
 
 
-class _Module(fm.Module):
-
-    def __init__(self):
-        super().__init__(dialect="nn", stage="imported", entry="main")
+class Activation(ir.Module):
 
     def forward(self):
-        value = self.input("value", fm.tensor_type("bfloat16", [1, 16]))
-        weight = self.input("weight", fm.tensor_type("bfloat16", [16]))
-        output = fm.F.nn.rms_norm(value, weight, epsilon=1e-6, weight_bias=0.0, name="output")
-        self.function("main", (value, weight), (output, ))
+        value = self.input("value", ir.tensor_type("bfloat16", (1, 16)))
+        doubled = ir.F.math.add(value, value, name="doubled")
+        output = ir.F.math.silu(doubled, name="output")
+        self.function("main", (value,), (output,))
 
 
-def test_decompose_complex_ops_is_real_normalization_dataflow_not_stage_rename():
-    result = decompose_complex_ops(_Module().build())
-    assert result.node_map["output"].op == "nn.norm_apply"
-    assert result.node_map["output.decomposed.stats"].op == "nn.norm_stats"
-    assert result.node_map["output.decomposed.bias"].op == "builtin.splat_const"
+def test_rewrite_graph_expands_fused_regions_with_their_typed_operands():
+    original = Activation(dialect="high_level", stage="imported", entry="main").build()
+    fused = fuse_regions(original)
+    assert fused.node_map["output"].op == "builtin.fused_region"
+    rewritten = ir.verify_module(decompose_complex_ops(fused))
+    output = rewritten.node_map["output"]
+    assert output.op == "math.silu" and output.type == original.node_map["output"].type
+    doubled = rewritten.node_map[output.inputs[0]]
+    assert doubled.op == "math.add"
+    assert doubled.inputs == original.function_map["main"].parameters * 2

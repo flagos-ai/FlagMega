@@ -21,7 +21,7 @@ def test_unknown_stop_boundary_is_rejected_before_any_pass_runs(monkeypatch):
     def unexpected_pass(*args, **kwargs):
         pytest.fail("Unknown stop boundary must not enter a compiler pass")
 
-    monkeypatch.setattr("flagmega.compiler.PassManager.run", unexpected_pass)
+    monkeypatch.setattr("flagmega.compiler.core.driver.PassManager.run", unexpected_pass)
     with pytest.raises(StageError, match="Unknown.*stop"):
         Compiler().compile(module, stop_after="TargetIndependet")
 
@@ -35,7 +35,7 @@ def test_pipeline_group_name_is_an_explicit_resume_boundary():
             self.function("main", (value, ), (fm.F.math.silu(value), ))
 
     module = Graph(dialect="high_level", stage="imported", entry="main").build()
-    result = Compiler().compile(module, stop_after="TargetIndependentPass")
-    assert result.module.stage == "call_invariants_hoisted"
-    resumed = Compiler().compile(result.module, stop_after="TargetIndependentPass")
+    result = Compiler().compile(module, stop_after="rewrite-graph")
+    assert result.module.stage == "rewrite-graph"
+    resumed = Compiler().compile(result.module, stop_after="rewrite-graph")
     assert resumed.module == result.module and resumed.reports == ()

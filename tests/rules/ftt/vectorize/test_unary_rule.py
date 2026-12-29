@@ -5,8 +5,8 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.dialects.ftt.rules.vectorize import VectorizeUnary
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.vectorize.rules import VectorizeUnary
 
 
 @pytest.mark.parametrize("dtype,lane", [("bfloat16", 8), ("float32", 4)])
@@ -26,7 +26,7 @@ def test_unary_rule_rewrite_is_equivalent_for_exact_and_padded_shapes(
 ):
     module = make_op_module("math.silu", (fm.tensor_type("bfloat16", shape), ))
     candidate, result, rewritten = rewrite_candidate(module, VectorizeUnary(), "vectorization.last_axis")
-    assert result.replacement.op == ("tensors.unpack" if shape[-1] % 8 == 0 else "tensors.slice_to_shape")
+    assert result.replacement.op == ("tensors.repack" if shape[-1] % 8 == 0 else "tensors.slice_to_shape")
     assert "math.vectorized_unary" in {node.op for node in result.prefix_nodes}
     assert result.replacement.metadata["vectorization_candidate"] == candidate.id
 

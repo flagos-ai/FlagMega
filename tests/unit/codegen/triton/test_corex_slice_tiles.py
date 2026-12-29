@@ -3,6 +3,7 @@
 """Unit tests for CoreX single-owner slice tile recipes, lowering, and codegen."""
 
 from __future__ import annotations
+from tests.codegen.triton._program_sources import read_program_sources
 
 import ast
 import copy
@@ -14,12 +15,12 @@ import pytest
 
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
 from flagmega.artifacts import verify_artifact, write_artifact
-from flagmega.codegen.triton.layout.single_owner import (
+from flagmega.compiler.core.codegen.triton.layout.single_owner import (
     COREX_OWNER,
     corex_slice_recipe,
 )
-from flagmega.codegen.triton.lowering import _apply_corex_task_launch
-from flagmega.codegen.triton.renderers.tensor.tensor_transform import (
+from flagmega.compiler.core.codegen.triton.lowering import _apply_corex_task_launch
+from flagmega.compiler.ops.tensor.codegen.triton.bindings.tensor_transform import (
     tensor_transform_call,
     vector_relayout_call,
 )
@@ -40,7 +41,7 @@ from flagmega.ir import (
     verify_module,
 )
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 
 
 def _dist(dtype, shape, *, placement=COREX_OWNER, policies=None, partial=None, exclusive=None):
@@ -50,9 +51,14 @@ def _dist(dtype, shape, *, placement=COREX_OWNER, policies=None, partial=None, e
 
 
 def _read_launches(artifact):
-    source = (artifact / "generated_kernels.py").read_text()
-    line = next(line for line in source.splitlines() if line.startswith("FLAGMEGA_KERNEL_PROGRAMS = "))
-    return ast.literal_eval(line.split(" = ", 1)[1]), source
+    source = read_program_sources(artifact)
+    launches = tuple(
+        launch
+        for line in source.splitlines()
+        if line.startswith("FLAGMEGA_KERNEL_PROGRAMS = ")
+        for launch in ast.literal_eval(line.split(" = ", 1)[1])
+    )
+    return launches, source
 
 
 def _transform_calls(artifact):
@@ -64,7 +70,7 @@ def _transform_calls(artifact):
         namespace = bodies[entry]
         entry_source = namespace.split(f"    def {entry}(", 1)[1]
         for marker in re.finditer(
-            r"# tir.call (\S+) -> (slice|pad)/local [^\n]*\n +(_flagmega_\w+)\(",
+            r"# tir.call (\S+) -> (slice|pad)/portable [^\n]*\n +(_flagmega_\w+)\(",
             entry_source,
         ):
             node, family, callee = marker.groups()
@@ -195,7 +201,7 @@ def test_corex_slice_recipe_negative_guards():
     ) is None
 
     # Out-of-scope ops and invalid tile values.
-    for op in ("tensors.slice_to_shape", "tensors.pad", "tensors.pack", "tensors.unpack", "tensors.concat"):
+    for op in ("tensors.slice_to_shape", "tensors.pad", "tensors.repack", "tensors.repack", "tensors.concat"):
         assert corex_slice_recipe(op, good_src, good_dst, 128) is None
     for bad_tile in (0, -128, True, 128.0):
         assert corex_slice_recipe("tensors.slice", good_src, good_dst, bad_tile) is None
@@ -416,7 +422,7 @@ def test_corex_slice_synthetic_compile_and_admission(bucket, tmp_path):
         recipe = parameters.pop("task_mapping")
         parameters.pop("corex_tensor_tiles")
         encoded = tensor_transform_call(raw)
-        assert encoded.pop("corex_tensor_tiles") is True
+        assert encoded.pop("flat_tensor_tiles") is True
         assert encoded.pop("tile_task") is True
         assert encoded.pop("requires_task_launch") is True
         assert encoded.pop("task_launch_recipe") == recipe
@@ -469,7 +475,7 @@ def test_corex_slice_synthetic_compile_and_admission(bucket, tmp_path):
                 "task_mapping": TaskLaunchRecipe(8192, 128, "ordinary").to_data(),
             },
         })
-    for family, op in (("pack", "tensors.pack"), ("unpack", "tensors.unpack")):
+    for family, op in (("pack", "tensors.repack"), ("unpack", "tensors.repack")):
         with pytest.raises(CodegenError, match="CoreX tensor tiles are not supported for Pack/Unpack"):
             vector_relayout_call({
                 "semantic_op": op,
@@ -516,6 +522,6 @@ def test_corex_slice_tiles_disabled_outside_corex_g32(target, metadata, tmp_path
     for call in slice_calls:
         assert "corex_tensor_tiles" not in call["parameters"]
         assert "task_mapping" not in call["parameters"]
-    source = (artifact / "generated_kernels.py").read_text()
+    source = read_program_sources(artifact)
     assert "start = tl.program_id(0) *" not in source
     assert "for start in tl.range(0, " in source

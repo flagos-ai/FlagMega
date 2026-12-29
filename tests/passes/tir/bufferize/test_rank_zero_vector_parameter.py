@@ -4,7 +4,7 @@
 
 import pytest
 from flagmega import ir as fm
-from flagmega.passes.tir.bufferize import plan_buffers
+from flagmega.compiler.core.passes.tir.bufferize import plan_buffers
 
 
 @pytest.mark.parametrize("lanes", ((), (4, ), (2, 2)))
@@ -13,7 +13,7 @@ def test_rank_zero_vector_parameter_is_a_buffer_and_scalar_stays_by_value(lanes)
     value = fm.Node("value", "builtin.var", (), fm.tensor_type(dtype, ()))
     module = fm.IRModule(
         dialect="semantic_tir",
-        stage="packaged_tir",
+        stage="schedule-kernels",
         nodes=(value, ),
         functions=(fm.Function("main", (value.id, ), (value.id, )), ),
         entry="main",

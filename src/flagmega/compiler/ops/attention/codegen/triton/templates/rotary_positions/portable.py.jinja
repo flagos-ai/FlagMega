@@ -1,0 +1,163 @@
+# flagmega-kernel: rotary_positions/portable platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls | default([]) %}
+{% if call.family == "rotary_positions" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    row = tl.program_id(0)
+    column = tl.arange(0, {{ call.tile }})
+    position = tl.load({{ call.positions }} + row)
+{% if call.table %}
+    valid = (position >= 0) & (position < {{ call.positions_in_table }})
+    tl.device_assert(valid, "rotary position outside cache")
+    offset = position.to(tl.int64) * {{ 2 * call.width }} + column
+    cosine = tl.load({{ call.table }} + offset, (column < {{ call.width }}) & valid, other=0)
+    sine = tl.load({{ call.table }} + offset + {{ call.width }}, (column < {{ call.width }}) & valid, other=0)
+{% else %}
+    index = column % {{ call.width // 2 }}
+{% if call.frequencies %}
+    frequency = tl.full(({{ call.tile }},), 0, tl.float32)
+{% for frequency in call.frequencies %}
+    frequency = tl.where(index == {{ loop.index0 }}, {{ frequency }}, frequency)
+{% endfor %}
+{% elif call.accurate %}
+    frequency = 1.0 / tl.exp(tl.log({{ call.theta }}) * (index.to(tl.float32) * {{ 2 / call.width }}))
+{% else %}
+    frequency = tl.exp(tl.log({{ call.theta }}) * (index.to(tl.float32) * {{ -2 / call.width }}))
+{% endif %}
+    angle = position.to(tl.float32) * frequency
+    cosine = tl.cos(angle) * {{ call.scale }}
+    sine = tl.sin(angle) * {{ call.scale }}
+{% endif %}
+    output = row * {{ call.width }} + column
+    tl.store({{ call.cos }} + output, cosine, column < {{ call.width }})
+    tl.store({{ call.sin }} + output, sine, column < {{ call.width }})
+
+
+{% elif call.family == "rope" and call.variant == "portable" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_rows = {{ call.rows }}
+    _fm_h = tl.arange(0, {{ call.tile_h }})
+    _fm_h_mask = _fm_h < {{ call.heads }}
+    _fm_j = tl.arange(0, {{ call.tile_half }})
+    _fm_j_mask = _fm_j < {{ call.half }}
+    _fm_mask = _fm_h_mask[:, None] & _fm_j_mask[None, :]
+    for _fm_row in tl.range(tl.program_id(0), _fm_rows, tl.num_programs(0)):
+        _fm_t_base = {{ call.table }} + _fm_row * {{ call.table_row_stride }}
+        _fm_cos = tl.load(_fm_t_base + _fm_j, mask=_fm_j_mask, other=0.0).to({{ call.work_dtype }})
+        _fm_sin = tl.load(_fm_t_base + {{ call.half }} + _fm_j, mask=_fm_j_mask, other=0.0).to({{ call.work_dtype }})
+{% if call.packed_bf16_interleaved | default(false) %}
+        _fm_v32 = {{ call.value }}.to(tl.pointer_type(tl.uint32)) + _fm_row * {{ call.row_stride // 2 }}
+        _fm_o32 = {{ call.result }}.to(tl.pointer_type(tl.uint32)) + _fm_row * {{ call.out_row_stride // 2 }}
+        _fm_off32 = _fm_h[:, None] * {{ call.head_stride // 2 }} + _fm_j[None, :]
+        _fm_pair = tl.load(_fm_v32 + _fm_off32, mask=_fm_mask, other=0)
+        _fm_a = (_fm_pair & 0xFFFF).to(tl.uint16).to(tl.bfloat16, bitcast=True).to({{ call.work_dtype }})
+        _fm_b = (_fm_pair >> 16).to(tl.uint16).to(tl.bfloat16, bitcast=True).to({{ call.work_dtype }})
+        _fm_r16 = (_fm_a * _fm_cos[None, :] - _fm_b * _fm_sin[None, :]).to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        _fm_i16 = (_fm_b * _fm_cos[None, :] + _fm_a * _fm_sin[None, :]).to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        tl.store(_fm_o32 + _fm_off32, _fm_r16 | (_fm_i16 << 16), mask=_fm_mask)
+{% else %}
+        _fm_v_base = {{ call.value }} + _fm_row * {{ call.row_stride }}
+        _fm_o_base = {{ call.result }} + _fm_row * {{ call.out_row_stride }}
+{% if call.interleaved %}
+        _fm_a_off = _fm_h[:, None] * {{ call.head_stride }} + _fm_j[None, :] * 2
+        _fm_b_off = _fm_a_off + 1
+{% else %}
+        _fm_a_off = _fm_h[:, None] * {{ call.head_stride }} + _fm_j[None, :]
+        _fm_b_off = _fm_a_off + {{ call.half }}
+{% endif %}
+        _fm_a = tl.load(_fm_v_base + _fm_a_off, mask=_fm_mask, other=0.0).to({{ call.work_dtype }})
+        _fm_b = tl.load(_fm_v_base + _fm_b_off, mask=_fm_mask, other=0.0).to({{ call.work_dtype }})
+        _fm_real = (_fm_a * _fm_cos[None, :] - _fm_b * _fm_sin[None, :]).to({{ call.out_dtype }})
+        _fm_imag = (_fm_b * _fm_cos[None, :] + _fm_a * _fm_sin[None, :]).to({{ call.out_dtype }})
+        tl.store(_fm_o_base + _fm_a_off, _fm_real, mask=_fm_mask)
+        tl.store(_fm_o_base + _fm_b_off, _fm_imag, mask=_fm_mask)
+{% if call.tail_dim | default(0) %}
+        _fm_t = tl.arange(0, {{ call.tile_tail }})
+        _fm_t_mask = _fm_h_mask[:, None] & (_fm_t[None, :] < {{ call.tail_dim }})
+        _fm_t_off = _fm_h[:, None] * {{ call.head_stride }} + {{ call.rotary_dim }} + _fm_t[None, :]
+        tl.store(_fm_o_base + _fm_t_off, tl.load(_fm_v_base + _fm_t_off, mask=_fm_t_mask, other=0.0), mask=_fm_t_mask)
+{% endif %}
+{% endif %}
+
+
+{% elif call.family == "norm_rope" and call.variant == "portable" %}
+{% set _nd = call.norm_dtype | default(call.out_dtype) %}
+{% set _rid = call.rope_in_dtype | default(_nd) %}
+{% set _rod = call.rope_out_dtype | default(call.out_dtype) %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_rows = {{ call.rows }}
+    _fm_j = tl.arange(0, {{ call.tile_half }})
+    _fm_j_mask = _fm_j < {{ call.half }}
+{% if call.interleaved %}
+    _fm_wa = (tl.load({{ call.weight }} + _fm_j * 2, mask=_fm_j_mask, other=0.0).to(tl.float32) + {{ call.weight_bias }}).to({{ _nd }})
+    _fm_wb = (tl.load({{ call.weight }} + _fm_j * 2 + 1, mask=_fm_j_mask, other=0.0).to(tl.float32) + {{ call.weight_bias }}).to({{ _nd }})
+{% else %}
+    _fm_wa = (tl.load({{ call.weight }} + _fm_j, mask=_fm_j_mask, other=0.0).to(tl.float32) + {{ call.weight_bias }}).to({{ _nd }})
+    _fm_wb = (tl.load({{ call.weight }} + {{ call.half }} + _fm_j, mask=_fm_j_mask, other=0.0).to(tl.float32) + {{ call.weight_bias }}).to({{ _nd }})
+{% if call.tail_dim | default(0) %}
+    _fm_t = tl.arange(0, {{ call.tile_tail }})
+    _fm_t_mask = _fm_t < {{ call.tail_dim }}
+    _fm_wt = (tl.load({{ call.weight }} + {{ call.rotary_dim }} + _fm_t, mask=_fm_t_mask, other=0.0).to(tl.float32) + {{ call.weight_bias }}).to({{ _nd }})
+{% endif %}
+{% endif %}
+    for _fm_row in tl.range(tl.program_id(0), _fm_rows, tl.num_programs(0)):
+        _fm_t_base = {{ call.table }} + _fm_row.to(tl.int64) * {{ call.table_row_stride }}
+        _fm_cos = tl.load(_fm_t_base + _fm_j, mask=_fm_j_mask, other=0.0).to({{ call.work_dtype }})
+        _fm_sin = tl.load(_fm_t_base + {{ call.half }} + _fm_j, mask=_fm_j_mask, other=0.0).to({{ call.work_dtype }})
+        for _fm_h0 in tl.range(0, {{ call.heads }}, {{ call.tile_h }}):
+            _fm_h = _fm_h0 + tl.arange(0, {{ call.tile_h }})
+            _fm_mask = (_fm_h[:, None] < {{ call.heads }}) & _fm_j_mask[None, :]
+{% if call.packed_bf16_interleaved | default(false) %}
+            _fm_v32 = {{ call.value }}.to(tl.pointer_type(tl.uint32)) + _fm_row.to(tl.int64) * {{ call.row_stride // 2 }}
+            _fm_o32 = {{ call.result }}.to(tl.pointer_type(tl.uint32)) + _fm_row.to(tl.int64) * {{ call.out_row_stride // 2 }}
+            _fm_off32 = _fm_h[:, None] * {{ call.head_stride // 2 }} + _fm_j[None, :]
+            _fm_pair = tl.load(_fm_v32 + _fm_off32, mask=_fm_mask, other=0)
+            _fm_a = (_fm_pair & 0xFFFF).to(tl.uint16).to(tl.bfloat16, bitcast=True).to(tl.float32)
+            _fm_b = (_fm_pair >> 16).to(tl.uint16).to(tl.bfloat16, bitcast=True).to(tl.float32)
+{% else %}
+            _fm_v_base = {{ call.value }} + _fm_row.to(tl.int64) * {{ call.row_stride }}
+            _fm_o_base = {{ call.result }} + _fm_row.to(tl.int64) * {{ call.out_row_stride }}
+{% if call.interleaved %}
+            _fm_a_off = _fm_h[:, None] * {{ call.head_stride }} + _fm_j[None, :] * 2
+            _fm_b_off = _fm_a_off + 1
+{% else %}
+            _fm_a_off = _fm_h[:, None] * {{ call.head_stride }} + _fm_j[None, :]
+            _fm_b_off = _fm_a_off + {{ call.half }}
+{% endif %}
+            _fm_a = tl.load(_fm_v_base + _fm_a_off, mask=_fm_mask, other=0.0).to(tl.float32)
+            _fm_b = tl.load(_fm_v_base + _fm_b_off, mask=_fm_mask, other=0.0).to(tl.float32)
+{% if call.tail_dim | default(0) %}
+            _fm_tail_mask = (_fm_h[:, None] < {{ call.heads }}) & _fm_t_mask[None, :]
+            _fm_t_off = _fm_h[:, None] * {{ call.head_stride }} + {{ call.rotary_dim }} + _fm_t[None, :]
+            _fm_tail = tl.load(_fm_v_base + _fm_t_off, mask=_fm_tail_mask, other=0.0).to(tl.float32)
+{% endif %}
+{% endif %}
+{% if call.tail_dim | default(0) %}
+            _fm_sq = tl.sum(tl.where(_fm_j_mask[None, :], _fm_a * _fm_a + _fm_b * _fm_b, 0.0), axis=1) + tl.sum(tl.where(_fm_t_mask[None, :], _fm_tail * _fm_tail, 0.0), axis=1)
+{% else %}
+            _fm_sq = tl.sum(tl.where(_fm_j_mask[None, :], _fm_a * _fm_a + _fm_b * _fm_b, 0.0), axis=1)
+{% endif %}
+            _fm_inv = tl.rsqrt(_fm_sq / {{ call.head_dim }} + {{ call.epsilon }})[:, None]
+            _fm_na = ((_fm_a * _fm_inv).to({{ _nd }}) * _fm_wa[None, :]).to({{ _rid }}).to({{ call.work_dtype }})
+            _fm_nb = ((_fm_b * _fm_inv).to({{ _nd }}) * _fm_wb[None, :]).to({{ _rid }}).to({{ call.work_dtype }})
+{% if call.packed_bf16_interleaved | default(false) %}
+            _fm_r16 = (_fm_na * _fm_cos[None, :] - _fm_nb * _fm_sin[None, :]).to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+            _fm_i16 = (_fm_nb * _fm_cos[None, :] + _fm_na * _fm_sin[None, :]).to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+            tl.store(_fm_o32 + _fm_off32, _fm_r16 | (_fm_i16 << 16), mask=_fm_mask)
+{% else %}
+            _fm_real = (_fm_na * _fm_cos[None, :] - _fm_nb * _fm_sin[None, :]).to({{ _rod }}).to({{ call.out_dtype }})
+            _fm_imag = (_fm_nb * _fm_cos[None, :] + _fm_na * _fm_sin[None, :]).to({{ _rod }}).to({{ call.out_dtype }})
+            tl.store(_fm_o_base + _fm_a_off, _fm_real, mask=_fm_mask)
+            tl.store(_fm_o_base + _fm_b_off, _fm_imag, mask=_fm_mask)
+{% if call.tail_dim | default(0) %}
+            _fm_ntail = ((_fm_tail * _fm_inv).to({{ _nd }}) * _fm_wt[None, :]).to({{ _rid }}).to({{ call.out_dtype }})
+            tl.store(_fm_o_base + _fm_t_off, _fm_ntail, mask=_fm_tail_mask)
+{% endif %}
+{% endif %}
+
+
+{% endif %}
+{% endfor %}

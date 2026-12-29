@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import pytest
 
-from flagmega.evaluator.providers.nn.quantized import quantize_int8_blocks
+from flagmega.compiler.ops.quantized.evaluate import quantize_int8_blocks
 
 
 @pytest.mark.parametrize("rounding, expected", [("hc8", 0), ("ggml_q8_0", 1)])
@@ -25,8 +25,8 @@ def test_hc8_rounds_using_stored_scale():
 
 
 def test_hybrid_q6k_q8_projection_formats_and_lowering():
-    from flagmega.importer.models.qwen4_moe.decoder import linear
-    from flagmega.importer.models.qwen4_moe.importer import Qwen4MoeImporter
+    from flagmega.compiler.models.qwen4_moe.decoder import linear
+    from flagmega.compiler.models.qwen4_moe.importer import Qwen4MoeImporter
     from flagmega.ir import Module, tensor_type
 
     importer = Qwen4MoeImporter.__new__(Qwen4MoeImporter)
@@ -59,18 +59,21 @@ def test_hybrid_q6k_q8_projection_formats_and_lowering():
 
     module = Projections(dialect="high_level", stage="imported", entry="main").build()
     projection, small_projection = (module.node_map[key] for key in module.function_map["main"].outputs)
-    assert projection.attrs["weight_block_k"] == 32
-    assert small_projection.op == "nn.fp32_router_logits"
-    assert module.node_map[small_projection.inputs[1]].type.dtype.value == "bfloat16"
+    assert module.node_map[projection.inputs[1]].attrs["scale_block"] == (1, 32)
+    assert small_projection.op == "math.matmul"
+    assert small_projection.type.dtype.value == "float32"
+    storage = module.node_map[small_projection.inputs[1]]
+    assert storage.op == "tensors.cast"
+    assert module.node_map[storage.inputs[0]].type.dtype.value == "bfloat16"
 
 
 def test_q8_0_host_cache_and_runtime(tmp_path, monkeypatch):
     import hashlib
 
-    from flagmega.artifacts.host_q8_0 import snapshot_q8_0_table
-    from flagmega.artifacts.host_staging import HOST_STAGING_SCHEMA, _validate_descriptor
+    from flagmega.artifacts.host_staging.q8_0 import snapshot_q8_0_table
+    from flagmega.artifacts.host_staging.validation import HOST_STAGING_SCHEMA, _validate_descriptor
     from flagmega.errors import ArtifactError
-    from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable, ArtifactHostTokenEmbedding
+    from flagmega.runtime.host_staged.decode_entry import ArtifactHostLookupTable, ArtifactHostTokenEmbedding
 
     torch = pytest.importorskip("torch")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)

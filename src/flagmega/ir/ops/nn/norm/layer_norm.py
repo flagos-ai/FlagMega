@@ -6,7 +6,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from flagmega.ir.core.model import IRType, Node
+from flagmega.errors import IRSchemaError
+from flagmega.ir.core.model import DistributedType, IRType, Node
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -14,8 +15,9 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.ops.nn.norm.norm_apply import NormApply
-from flagmega.ir.ops.nn.norm.norm_stats import NormStats
+from flagmega.ir.ops.nn.norm.norm_common import is_float_dtype, normalize_axis
+from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, tensor_of
+from flagmega.ir.types.distributed_type import SBPBroadCast
 from flagmega.ir.types.type_pattern import is_tensor
 
 
@@ -26,6 +28,7 @@ from flagmega.ir.types.type_pattern import is_tensor
     display_name="NN.LayerNorm",
 )
 class LayerNorm(OpDefinition):
+    distribution_strategy = "broadcast"
     value = input_parameter(is_tensor(), name="input")
     scale = input_parameter(is_tensor())
     bias = input_parameter(is_tensor())
@@ -36,19 +39,27 @@ class LayerNorm(OpDefinition):
 
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
-        return NormApply.normalize_attrs(attributes)
+        attrs = super().normalize_attrs(attributes)
+        if type(attrs["axis"]) is not int or float(attrs["epsilon"]) <= 0:
+            raise IRSchemaError("LayerNorm requires an integer axis and positive epsilon.")
+        return attrs
 
     @classmethod
     def infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> IRType:
-        stats_type = NormStats.infer_type((cls.value.read(inputs),), {
-            "axis": attrs["axis"],
-            "use_mean": attrs["use_mean"],
-        })
-        stats = Node("<layer_norm_stats>", "nn.norm_stats", (), stats_type)
-        return NormApply.infer_type(
-            (cls.value.read(inputs), stats, cls.scale.read(inputs), cls.bias.read(inputs)),
-            attrs,
-        )
+        types = tuple(node.type for node in inputs)
+        value, scale, bias = map(tensor_of, types)
+        axis = normalize_axis(attrs["axis"], value.rank)
+        if not all(is_float_dtype(item.dtype) for item in (value, scale, bias)):
+            raise IRSchemaError("LayerNorm requires floating-point operands.")
+        if scale.shape != value.shape[axis:] or bias.shape != scale.shape:
+            raise IRSchemaError("LayerNorm scale and bias must match the normalized suffix.")
+        if placement_of(*types) is not None and (
+            not all(isinstance(item, DistributedType) and item.partial is None for item in types)
+            or not all(isinstance(policy, SBPBroadCast) for policy in types[0].axis_policies[axis:])
+            or not all(all_broadcast(item) for item in types[1:])
+        ):
+            raise IRSchemaError("LayerNorm requires a complete local reduction and broadcast parameters.")
+        return types[0]
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

@@ -35,7 +35,7 @@ THETA = 1e7
 
 def build_graph(blocks=16, *, cache_dtype="bfloat16"):
     from flagmega import ir
-    from flagmega.evaluator import PagedAttentionStateConfig
+    from flagmega.compiler.core.evaluator import PagedAttentionStateConfig
 
     paged = PagedAttentionStateConfig(1, KV_HEADS, DIM, block_size=256, num_blocks=blocks,
                                       cache_dtype=ir.DType(cache_dtype))
@@ -134,7 +134,7 @@ def build_artifact(directory, blocks=16, *, graph=None):
 
 def fixture(position, *, blocks=16, seed=731, cache_dtype="bfloat16"):
     import torch
-    from flagmega.evaluator import create_paged_attention_state
+    from flagmega.compiler.core.evaluator import create_paged_attention_state
 
     graph, paged, index = build_graph(blocks, cache_dtype=cache_dtype)
     generator = torch.Generator().manual_seed(seed)

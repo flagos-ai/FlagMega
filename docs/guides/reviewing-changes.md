@@ -1,5 +1,7 @@
 # Reviewing changes
 
+> 中文版：[`reviewing-changes.zh-CN.md`](reviewing-changes.zh-CN.md)
+
 Use this guide before reviewing, opening, or updating a pull request. In about ten minutes,
 identify the contracts the change touches and the evidence needed to review it. Start with
 the [architecture and taxonomy](../design/00-architecture.md) and the PR's exact base and head.
@@ -24,6 +26,27 @@ On a re-review, check the changes since the previous review as well as the cases
   the existing serving export and artifact verification flow to package the provider's required
   files. Preserve declared model identity and checkpoint provenance, and keep the CLI JSON
   envelope and artifact schema accurate.
+
+## Check modular boundaries and prevent shotgun surgery
+
+- **Layered core vs. vertical feature slices.** Keep stable, reusable mechanisms in layered
+  core packages and isolate cohesive, fast-evolving feature logic in dedicated vertical-slice
+  packages (for example `runtime/offload/`, `runtime/host_staged/`, `runtime/pipelines/`). When
+  a change is about to add a second `if <feature/model/vendor>:` branch inside a generic core
+  file, stop and introduce an extension hook, template method, or registry entry instead.
+- **Mechanism vs. policy.** Push model- or workload-specific decisions (such as compilation
+  options or stream/graph capture policies) to the compiler or owning feature slice as typed
+  metadata/options; HALs and generic engines must execute general mechanisms rather than
+  inspecting op names or model families.
+- **No upward imports or compatibility barrels.** Lower layers must not import upward layers,
+  and retired re-export forwarding files must not be reintroduced.
+- **Colocated module tests and progressive lint enrollment.** Subsystems enrolled in
+  `SUBSYSTEM_CONTRACTS` (`src/flagmega/lint/rules/arch/slices.py`, covering `runtime`, `serving`,
+  `lint`, `optimize`, `analyze`, `artifacts`, and `compiler`) enforce their internal core/slice DAG,
+  token purity, retired barrels, and colocated `<module>/tests/` layout automatically through
+  `arch/module-slice-boundaries`. When refactoring any remaining subsystem (`ir`, `abi`, etc.),
+  enroll it in `SUBSYSTEM_CONTRACTS` and `pyproject.toml` `testpaths`
+  in the same change so the new boundaries cannot rot.
 
 ## Verify the public path
 

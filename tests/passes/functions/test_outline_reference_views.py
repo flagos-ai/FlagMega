@@ -7,8 +7,8 @@ import pytest
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-from flagmega.passes.functions import FunctionStage, outline_function_stages
-from flagmega.passes.functions import function_nodes
+from flagmega.compiler.core.passes.functions import FunctionStage, outline_function_stages
+from flagmega.compiler.core.passes.functions import function_nodes
 from tests.devices import is_nvidia_sm90
 
 
@@ -45,7 +45,7 @@ def reference_view_graph(*, single_effect=False):
 
 def outlined_reference_view_module(*, single_effect=False):
     source = reference_view_graph(single_effect=single_effect)
-    source = Compiler().compile(source, stop_after="auto-distributed").module
+    source = Compiler().compile(source, stop_after="distribute", expose_candidates=False).module
     function = source.function_map["worker"]
     foreign = {n.id for f in source.functions if f.name != "worker" for n in function_nodes(source, f)}
     owned = [n.id for n in function_nodes(source, function) if n.id not in set(function.parameters) | foreign]
@@ -82,9 +82,9 @@ def test_device_state_views_preserve_ordered_updates(tmp_path, single_effect):
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.artifacts import write_artifact
-    from flagmega.runtime.states.gdn import create_gdn_state
+    from flagmega.runtime.states import create_gdn_state
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
     module = outlined_reference_view_module(single_effect=single_effect)
     artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact, device="cuda:0")

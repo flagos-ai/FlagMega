@@ -32,6 +32,8 @@ from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tenso
     display_name="NN.UpdatePagedAttentionKVCache",
 )
 class UpdatePagedAttentionKVCache(OpDefinition):
+    distribution_strategy = "type_inference"
+    ordinary_local_family = "update_paged_attention_kv_cache"
     slots = input_parameter(is_tensor() & has_rank(3))
     state = input_parameter(
         is_ref(), parameter_kind=ParameterKind.ATTRIBUTE,
@@ -49,6 +51,10 @@ class UpdatePagedAttentionKVCache(OpDefinition):
     layout = attribute_parameter()
 
     @classmethod
+    def supports_standalone_task_domain(cls, node, module) -> bool:
+        return is_ragged_paged_type(module.node_map[node.inputs[1]].type)
+
+    @classmethod
     def construct_functional(cls, slots: Node, state: Node, layer_id: Node, advance_sequence: Node | None = None,
                              *, cache_kind, layout, name: str | None = None, metadata=None) -> Node:
         advance = paged_update_advance(state, advance_sequence)
@@ -62,8 +68,8 @@ class UpdatePagedAttentionKVCache(OpDefinition):
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
         attrs = super().normalize_attrs(attributes)
         cache_kind = str(attrs["cache_kind"]).lower()
-        if cache_kind not in {"key", "value"}:
-            raise IRSchemaError("UpdatePagedAttentionKVCache cache_kind must be key or value.")
+        if cache_kind not in {"key", "value", "index"}:
+            raise IRSchemaError("UpdatePagedAttentionKVCache cache_kind must be key, value or index.")
         return {
             "cache_kind": cache_kind,
             "layout": normalize_attention_layout(attrs["layout"]),
@@ -79,6 +85,16 @@ class UpdatePagedAttentionKVCache(OpDefinition):
             raise IRSchemaError(
                 "UpdatePagedAttentionKVCache requires materialized slots.")
         state = cls.state.type_of(inputs)
+        is_index = getattr(state, "name", None) == "dsa_indexer_state"
+        if is_index != (attrs["cache_kind"] == "index"):
+            raise IRSchemaError("Index slots require a sparse index cache state.")
+        if is_index:
+            from flagmega.ir.schemas.states.dsa_indexer import dsa_indexer_slot_width
+
+            slots = tensor_of(slots_type)
+            shape = tuple(slots.shape[attrs["layout"].index(axis)] for axis in ("seq", "head", "dim"))
+            if shape[1].value != 1 or shape[2].value != dsa_indexer_slot_width(state):
+                raise IRSchemaError("Sparse index cache slots must store keys, gate logits and validity.")
         if is_ragged_paged_type(state):
             verify_ragged_slots(slots_type, state, attrs["layout"], fields=1)
         return state
@@ -94,7 +110,8 @@ class UpdatePagedAttentionKVCache(OpDefinition):
 
     @classmethod
     def infer_effect(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> Effect:
-        return effect("read_write", "paged_attention_kv_cache")
+        domain = "dsa_indexer_state" if attrs["cache_kind"] == "index" else "paged_attention_kv_cache"
+        return effect("read_write", domain)
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

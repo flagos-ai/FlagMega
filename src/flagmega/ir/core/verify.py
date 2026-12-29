@@ -7,28 +7,12 @@ from __future__ import annotations
 from weakref import WeakValueDictionary, ref
 
 from flagmega.errors import IRVerificationError
-from flagmega.ir.core.model import (
-    AnyType,
-    CallableType,
-    DistributedType,
-    InvalidType,
-    IRModule,
-    NoneType,
-    RefType,
-    TensorType,
-    TupleType,
-    logical_type,
-)
-from flagmega.ir.ops.core import get_definition
+from flagmega.ir.core.model import IRModule, TupleType
+from flagmega.ir.core.verify_constants import _verify_constant_recipes
+from flagmega.ir.core.verify_types import _verify_type as _verify_type
+from flagmega.ir.ops.core import get_definition as get_definition
 from flagmega.ir.schemas.constant_recipe import ConstantPhase
-from flagmega.ir.tir import (
-    PrimFunction,
-    kernel_dispatch_of,
-    verify_execution_functions,
-    verify_prim_function,
-)
-from flagmega.ir.types import MaskVectorType, PointerType, VectorType
-from flagmega.ir.types.distributed_type import is_distributable
+from flagmega.ir.tir import PrimFunction, kernel_dispatch_of, verify_execution_functions, verify_prim_function
 
 # IRModule recursively freezes its graph and metadata in ``__post_init__``.
 # Verification is therefore stable for one object identity.  Compiler layers
@@ -39,12 +23,14 @@ from flagmega.ir.types.distributed_type import is_distributable
 # CPython ids harmless.
 _VERIFIED_MODULES: WeakValueDictionary[int, IRModule] = WeakValueDictionary()
 
+
 # Frozen constant recipes obey the same contract, but their identity outlives
 # the module they are attached to: rewrites republish the identical recipe
 # objects on each new module. Context-independent verifiers need no ambient
 # stage/dialect/entry in their key; custom verifiers retain that context.
 # Include method identities so an override cannot inherit an old proof.
 _VERIFIED_RECIPES: WeakValueDictionary[tuple, object] = WeakValueDictionary()
+
 
 # Only explicitly context-independent verifiers can retain a local proof
 # across module snapshots. Inputs are checked by object identity, so replacing
@@ -54,6 +40,7 @@ _VERIFIED_NODES: dict[int, tuple] = {}
 
 
 _RETIRED_METADATA_KEYS: set[str] = set()
+
 
 def _sequence_definitions(operators):
     definitions = {}
@@ -127,6 +114,17 @@ def verify_module(
     _verify_calls(module, node_map)
 
     _verify_selections(module, node_map)
+
+    if "transfer_plan" in module.metadata:
+        from flagmega.ir.schemas.program_execution import ProgramExecution, verify_execution_dag
+
+        raw_plan = module.metadata["transfer_plan"]
+        if not isinstance(raw_plan, dict) and not hasattr(raw_plan, "get"):
+            raise IRVerificationError("transfer_plan metadata must be a mapping.", stage=module.stage)
+        raw_exec = raw_plan.get("execution")
+        if raw_exec is None:
+            raise IRVerificationError("transfer_plan requires an execution plan.", stage=module.stage)
+        verify_execution_dag(ProgramExecution.from_data(raw_exec), valid_buffers=set(node_map))
 
     _VERIFIED_MODULES[id(module)] = module
     return module
@@ -387,159 +385,3 @@ def _verify_retired_metadata(module):
             f"Obsolete module metadata {retired!r} is unsupported.",
             stage=module.stage,
         )
-
-
-def _verify_recipe_graph(recipe, dialect: str, stage: str, entry: str) -> None:
-    """Check one recipe's closed graph, once per recipe object identity.
-
-    A frozen recipe is a closed, immutable graph. Verifiers declaring that
-    validity depends only on nodes/local inputs retain their proof when the
-    parent changes stage. Other verifiers remain keyed by the ambient context.
-    """
-
-    verifiers = tuple(getattr(method, "__func__", method) for method in (
-        get_definition(op).verify for op in dict.fromkeys(node.op for node in recipe.nodes)))
-    context_independent = all(getattr(method, "_flagmega_context_independent", False) for method in verifiers)
-    context = () if context_independent else (dialect, stage, entry)
-    key = (id(recipe), verifiers, context)
-    if _VERIFIED_RECIPES.get(key) is recipe:
-        return
-    local: dict[str, object] = {}
-    # A recipe is a closed graph and its op verification only needs the
-    # recipe-local node table plus dialect/stage. ``replace(module, ...)``
-    # recursively re-froze the complete multi-megabyte module metadata for
-    # every recipe, turning verification into O(recipes * module metadata).
-    recipe_view = IRModule(dialect=dialect, stage=stage, nodes=recipe.nodes, functions=(), entry=entry)
-    for node in recipe.nodes:
-        if node.id in local:
-            raise IRVerificationError(
-                f"Constant recipe {recipe.id!r} has duplicate node {node.id!r}.",
-                stage=stage,
-                node_id=node.id,
-            )
-        missing = set(node.inputs) - set(local)
-        if missing:
-            raise IRVerificationError(
-                f"Constant recipe {recipe.id!r} node {node.id!r} has non-topological inputs {sorted(missing)}.",
-                stage=stage,
-                node_id=node.id,
-            )
-        definition = get_definition(node.op)
-        definition.verify(node, recipe_view)
-        is_source = definition.constant_source and not node.inputs and node.effect.is_pure
-        is_expression = (
-            definition.const_evaluable
-            and definition.deterministic
-            and node.effect.is_pure
-            and bool(node.inputs)
-            and all(value in local for value in node.inputs)
-        )
-        if not is_source and not is_expression:
-            raise IRVerificationError(
-                f"Constant recipe {recipe.id!r} contains non-constant op {node.op!r}.",
-                stage=stage,
-                node_id=node.id,
-            )
-        local[node.id] = node
-    if len(set(recipe.outputs)) != len(recipe.outputs):
-        raise IRVerificationError(f"Constant recipe {recipe.id!r} has duplicate outputs.", stage=stage)
-    for output in recipe.outputs:
-        if output not in local:
-            raise IRVerificationError(
-                f"Constant recipe {recipe.id!r} output {output!r} does not exist.", stage=stage)
-    _VERIFIED_RECIPES[key] = recipe
-
-
-def _verify_constant_recipes(module: IRModule, assets) -> None:
-    recipe_map = {recipe.id: recipe for recipe in module.constant_recipes}
-    if len(recipe_map) != len(module.constant_recipes):
-        raise IRVerificationError("Constant recipe ids must be unique.", stage=module.stage)
-    asset_map = {
-        (
-            str(node.attrs["recipe"]) if node.op == "builtin.const_asset" else str(node.metadata["constant_recipe"]),
-            str(node.attrs["output"]) if node.op == "builtin.const_asset" else str(node.metadata["constant_output"]),
-        ): node
-        for node in assets
-    }
-    if len(asset_map) != len(assets):
-        raise IRVerificationError("Constant asset recipe/output bindings must be unique.", stage=module.stage)
-
-    for recipe in module.constant_recipes:
-        _verify_recipe_graph(recipe, module.dialect, module.stage, module.entry)
-        for output in recipe.outputs:
-            asset = asset_map.get((recipe.id, output))
-            if asset is None:
-                raise IRVerificationError(
-                    f"Constant recipe {recipe.id!r} output {output!r} has no main-graph asset.", stage=module.stage)
-            recipe_output_type = recipe.node_map[output].type
-            if (
-                asset.type != recipe_output_type
-                and logical_type(asset.type) != logical_type(recipe_output_type)
-            ):
-                raise IRVerificationError(
-                    f"Constant asset {asset.id!r} type does not match recipe output {output!r}.",
-                    stage=module.stage,
-                    node_id=asset.id,
-                )
-    for (recipe_id, output), asset in asset_map.items():
-        recipe = recipe_map.get(recipe_id)
-        if recipe is None or output not in recipe.outputs:
-            raise IRVerificationError(
-                f"Constant asset {asset.id!r} references unknown recipe output {recipe_id!r}/{output!r}.",
-                stage=module.stage,
-                node_id=asset.id,
-            )
-
-
-def _verify_type(value, stage: str, node_id: str) -> None:
-    if isinstance(value, InvalidType):
-        raise IRVerificationError(
-            f"IR contains invalid type: {value.reason}", stage=stage, node_id=node_id
-        )
-    if isinstance(value, (AnyType, NoneType)):
-        return
-    if isinstance(value, TensorType):
-        _verify_tensor_type(value, stage, node_id)
-
-        return
-    if isinstance(value, TupleType):
-        for field in value.fields:
-            _verify_type(field, stage, node_id)
-        return
-    if isinstance(value, CallableType):
-        _verify_type(value.return_type, stage, node_id)
-        for parameter in value.parameters:
-            _verify_type(parameter, stage, node_id)
-        return
-    if isinstance(value, RefType):
-        for _, field in value.fields:
-            _verify_type(field, stage, node_id)
-        return
-    if isinstance(value, DistributedType):
-        _verify_type(value.tensor, stage, node_id)
-        if not is_distributable(value.tensor, value.axis_policies, value.placement):
-            raise IRVerificationError(
-                "Distributed policies are not legal for the tensor and placement.", stage=stage, node_id=node_id)
-        if value.partial is not None and any(axis >= value.placement.rank for axis in value.partial.axes):
-            raise IRVerificationError(
-                "Distributed partial references an invalid placement axis.", stage=stage, node_id=node_id)
-        return
-
-
-def _verify_tensor_type(value, stage, node_id):
-    for dimension in value.shape:
-        if dimension.minimum is not None and dimension.minimum < 0:
-            raise IRVerificationError(
-                f"Tensor dimension {dimension} may be negative.", stage=stage, node_id=node_id)
-    if isinstance(value.dtype, VectorType) and any(lane <= 0 for lane in value.dtype.lanes):
-        raise IRVerificationError("Vector type lanes must be positive.", stage=stage, node_id=node_id)
-    if isinstance(value.dtype, PointerType) and value.rank != 0:
-        raise IRVerificationError("Pointer tensors must be scalar ABI handles.", stage=stage, node_id=node_id)
-    if isinstance(value.dtype, MaskVectorType) and value.dtype.itemsize <= 0:
-        raise IRVerificationError("Mask vector type has no physical storage.", stage=stage, node_id=node_id)
-    if value.layout.order and sorted(value.layout.order) != list(range(value.rank)):
-        raise IRVerificationError("Tensor layout order must be a rank permutation.", stage=stage, node_id=node_id)
-    if value.layout.strides and len(value.layout.strides) != value.rank:
-        raise IRVerificationError("Tensor layout strides must match rank.", stage=stage, node_id=node_id)
-    if any(lane <= 0 for lane in value.layout.vector_lanes):
-        raise IRVerificationError("Tensor vector lanes must be positive.", stage=stage, node_id=node_id)

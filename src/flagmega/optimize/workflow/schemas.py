@@ -9,9 +9,11 @@ import re
 from pathlib import Path
 from typing import Any
 
-from flagmega.optimize import kernel_trace, profile, task
 from flagmega.optimize import state as state_mod
-from flagmega.optimize.errors import TaskError
+from flagmega.optimize.core.errors import TaskError
+from flagmega.optimize.model import task
+from flagmega.optimize.telemetry import profile
+from flagmega.optimize.telemetry import trace as kernel_trace
 
 SCHEMA_KINDS = ("plan", "result", "profile", "task", "kernel-trace")
 VALIDATION_KINDS = ("plan", "result")

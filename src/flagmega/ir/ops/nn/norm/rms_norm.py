@@ -18,7 +18,7 @@ from flagmega.ir.ops.core import (
 )
 from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.types.distributed_type import SBPBroadCast
-from flagmega.ir.types.type_pattern import has_rank, is_tensor
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition(
@@ -28,8 +28,11 @@ from flagmega.ir.types.type_pattern import has_rank, is_tensor
     display_name="NN.RMSNorm",
 )
 class RMSNorm(OpDefinition):
+    distribution_strategy = "type_inference"
+    vectorizable_semantic = True
+    ordinary_local_family = "rms_norm"
     value = input_parameter(is_tensor())
-    weight = input_parameter(is_tensor() & has_rank(1))
+    weight = input_parameter(is_tensor())
     epsilon = attribute_parameter()
     weight_bias = attribute_parameter(default=1.0)
     compute_profile = attribute_parameter(default="default")
@@ -58,8 +61,18 @@ class RMSNorm(OpDefinition):
         if attrs.get("compute_profile", "default") != "default":
             verify_complete_f32(value_type, "RMSNorm")
             verify_complete_f32(weight_type, "RMSNorm")
-        if value.shape[-1] != weight.shape[0]:
-            raise IRSchemaError("RMSNorm weight must match the value's last dimension.")
+        if (
+            weight.rank < 1
+            or weight.rank > value.rank
+            or value.shape[-1] != weight.shape[-1]
+            or any(
+                w != v and (not w.is_fixed or w.fixed_value != 1)
+                for w, v in zip(weight.shape[:-1], value.shape[value.rank - weight.rank:-1], strict=True)
+            )
+        ):
+            raise IRSchemaError(
+                "RMSNorm weight must match or broadcast over a suffix of value ending in the last dimension."
+            )
         placement = placement_of(value_type, weight_type)
         if placement is None:
             return value

@@ -14,12 +14,12 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from flagmega.artifacts.rdata import _aliases_rdata_owner
-from flagmega.artifacts.readonly_layout import relocate_readonly
-from flagmega.evaluator.backends.numpy_backend import iter_numpy_materialized_constant_assets
-from flagmega.importer import GGUFCheckpoint
-from flagmega.importer.models.qwen3_5.dense import Qwen35DenseImporter
-from flagmega.importer.models.qwen3_5.mtp import Qwen35MTPImporter
+from flagmega.artifacts.readonly import relocate_readonly
+from flagmega.ir.schemas.pinned_readonly import is_readonly_view as _aliases_rdata_owner
+from flagmega.compiler.core.evaluator.backends.numpy_backend import iter_numpy_materialized_constant_assets
+from flagmega.compiler.core.importer import GGUFCheckpoint
+from flagmega.compiler.models.qwen3_5.dense import Qwen35DenseImporter
+from flagmega.compiler.models.qwen3_5.mtp import Qwen35MTPImporter
 from flagmega.ir import emit_module, load_module, verify_buffer_plan
 
 MTP_DIR = Path(__file__).resolve().parent
@@ -92,7 +92,7 @@ def compile_phase(module, ir_dir, name, placement):
     flagmega("compile", "--input", source, "--target", TARGET, "--codegen-backend", "triton",
              *placement_args, "--stop-after", "bufferize", "--output", boundary)
     allocated = boundary / "ir/final.py"
-    flagmega("verify", allocated, "--expect-stage", "allocated_tir", "--expect-dialect", "bufferized_tir")
+    flagmega("verify", allocated, "--expect-stage", "bufferize", "--expect-dialect", "bufferized_tir")
     # This revision has scheduling and synchronization stages after Bufferize.
     finished = ir_dir / f"{name}.bufferized.py"
     flagmega("resume", "--input", allocated, "--target", TARGET, "--codegen-backend", "triton",

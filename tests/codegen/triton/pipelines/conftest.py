@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.selection import override_plan
+from flagmega.compiler.core.selection import override_plan
 
 _PIPELINE = "tir.dense_matmul.tensor_descriptor_smem_pipeline_gemv"
 _AUX_PIPELINE = ("tir.dense_matmul.tensor_descriptor_smem_pipeline_aux_gemv")
@@ -30,7 +30,7 @@ def _compile_pipeline_module(
     # Author the supported logical DenseMatMul schedule at its typed resume
     # boundary. AutoPacking now changes RHS storage to an N-major vector
     # layout, which is a different descriptor contract from this fixture.
-    builder = fm.IRBuilder(dialect="high_level", stage="vector_contracts_lowered")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     value_type = fm.tensor_type("bfloat16", (1, 128))
     weight_type = fm.tensor_type("bfloat16", (128, 128))
 
@@ -144,7 +144,7 @@ def _compile_pipeline_module(
         tir_points = ("tir.projection", )
 
     compiler = Compiler()
-    proposed_tir = compiler.compile(builder.build(entry="main"), stop_after="propose-tir").module
+    proposed_tir = compiler.compile(builder.build(entry="main"), stop_after="fuse-regions").module
     selected_tir = Compiler().run_stage(
         proposed_tir,
         "lower-tir",
@@ -154,10 +154,11 @@ def _compile_pipeline_module(
         ),
     ).module
     if program_dag or whole_program:
-        from flagmega.passes import FunctionalPass, PassManager
-        from flagmega.passes.functions import function_nodes
+        from flagmega.abi.package.package_plan import selected_kernel_nodes
+        from flagmega.compiler.core.passes import FunctionalPass, PassManager
+        from flagmega.compiler.core.passes.functions import function_nodes
 
-        selected_tir = Compiler().compile(selected_tir, stop_after="select-microkernels").module
+        selected_tir = Compiler().compile(selected_tir, stop_after="schedule-kernels", expose_candidates=False).module
         calls = [
             n.id
             for n in function_nodes(selected_tir, selected_tir.function_map[selected_tir.entry])
@@ -170,10 +171,13 @@ def _compile_pipeline_module(
             for index, call in enumerate(calls))
         if whole_program:
             programs = (dict(symbol="whole", calls=tuple(calls), num_warps=4), )
-        selected_tir = PassManager().add(
-            FunctionalPass("TestPoolRecordPrograms",
-                           lambda m: replace(m, metadata={**m.metadata, "kernel_program_partition": programs}))).run(
-                               selected_tir).module
+        def record_programs(module):
+            module = replace(module, metadata={**module.metadata, "kernel_program_partition": programs})
+            package = compiler.target.plan_codegen_package(module, selected_kernel_nodes(module))
+            return replace(module, metadata={**module.metadata, "codegen_package_plan": package})
+
+        selected_tir = PassManager().add(FunctionalPass("TestPoolRecordPrograms", record_programs)).run(
+            selected_tir).module
     return Compiler().compile(selected_tir).module
 
 

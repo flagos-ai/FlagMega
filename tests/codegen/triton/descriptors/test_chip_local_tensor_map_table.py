@@ -14,11 +14,11 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.abi.package.call_abi import describe_local_buffer_abi
-from flagmega.codegen.triton.descriptors.tensor_descriptor_planner import (
+from flagmega.compiler.core.codegen.triton.layout.tensor_map import (
     packed_distributed_tensor_map_table_request, )
 from flagmega.errors import CodegenError
-from flagmega.passes.tir.bufferize.planner import BufferizationOptions
-from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.core.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 # A chip axis that splits K, and a block axis that splits N: the shape of the
 # GLM attention projections that drive the 4-card capacity budget.
@@ -39,7 +39,7 @@ def _chip_local_weight_abi():
         ),
         _PLACEMENT,
     )
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     weight = builder.weight("weight", distributed, source="memory", key="weight", id="weight")
     builder.function("main", (), (weight, ))
     module = builder.build(entry="main")

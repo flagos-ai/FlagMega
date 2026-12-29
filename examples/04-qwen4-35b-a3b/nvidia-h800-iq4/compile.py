@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PUBLISHED_IR = HERE / "artifacts" / "ir" / "unused_functions_removed" / "final.py"
+PUBLISHED_IR = HERE / "artifacts" / "ir" / "plan-layout" / "final.py"
 DEFAULT_DECISIONS = HERE / "tir_decisions.py"
 
 
@@ -31,7 +31,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--ir", type=Path, default=PUBLISHED_IR,
-        help="Trusted unused_functions_removed Python IR for the TIR decision plan",
+        help="Trusted plan-layout Python IR for the TIR decision plan",
     )
     parser.add_argument("--placement", help="Override the target's placement mesh")
     args = parser.parse_args()
@@ -69,7 +69,7 @@ def main() -> int:
             "--target", "nvidia-sm90",
             "--codegen-backend", "triton",
             *placement,
-            "--stop-after", "propose-tir",
+            "--stop-after", "fuse-regions",
             "--dump-stages", "none",
             "--output", str(proposal),
         ])
@@ -78,7 +78,7 @@ def main() -> int:
         proposal_ir = proposal / "ir" / "final.py"
         rc = _run([
             *flagmega, "verify", str(proposal_ir),
-            "--expect-stage", "selected_tir_variants",
+            "--expect-stage", "fuse-regions",
             "--expect-dialect", "high_level",
         ])
         if rc:
@@ -96,7 +96,7 @@ def main() -> int:
             return rc
         rc = _run([
             *flagmega, "verify", str(selected_ir),
-            "--expect-stage", "selected_tir",
+            "--expect-stage", "lower-tir",
             "--expect-dialect", "semantic_tir",
         ])
         if rc:

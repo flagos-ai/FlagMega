@@ -1,0 +1,35 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+#include <ftt/kernels/matmul_partition.h>
+#include <ftt/kernels/staged_matmul.h>
+{% for call in render_calls if call.family == "dense_matmul" and call.variant == dense_matmul_variant %}
+{# Batch-one GEMV. The Triton form holds a [tile_n, block_k] FP32 accumulator
+   and defers the K reduction to loop exit, because on this machine the
+   per-iteration reduce->add->reload chain costs ~26% (ITERATION.md Trial 60). #}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{% if dense_worker | default(false) %}
+{{ entry.mesh_coordinates(worker=true) }}
+{{ entry.worker_identity() }}
+{# Each worker owns complete output elements. The scalar contraction
+   has no team-wide lane reduction and uses the renderer's physical offsets. #}
+{% set streams = 1 %}
+{% set lane = 0 %}
+{% else %}
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+{% set streams = call.k_streams | default(1) %}
+{% set lane = call.weight_k_lane | default(0) %}
+{% endif %}
+{% set chunk = 8 %}
+{# Tile only where the scalar walk was underfilling the block. Above that it
+   already saturates residency and the wider load just adds address
+   arithmetic. The bound is measured per site, tiled vs untiled end to end: #}
+{% set tiled = lane >= chunk and lane % chunk == 0
+       and call.weight_block_n and call.weight_block_k == lane
+       and (call.local_n_capacity * lane) % chunk == 0
+       and ((call.local_k_capacity // lane) % streams == 0)
+       and call.local_n_capacity * lane <= block_threads * chunk %}
+    auto *const ftt_source = {{ call.source | cppexpr }};
+    auto *const ftt_weight = {{ call.weight | cppexpr }};
+    auto *const ftt_result = {{ call.result | cppexpr }};
+{% with cpp_section = "dense_matmul_accumulate_rows" %}{% include "kernels/matmul/dense_matmul/_accumulate_rows.cpp.jinja" %}{% endwith %}
+{% endfor %}

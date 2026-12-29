@@ -1,6 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -43,7 +44,7 @@ def ragged_artifact(request, tmp_path_factory):
 def test_ragged_artifact_dynamic_abi(ragged_artifact):
     model, _, artifact = ragged_artifact
     manifest = json.loads((artifact / "artifact.json").read_text())
-    source = (artifact / "generated_kernels.py").read_text()
+    source = read_program_sources(artifact)
     symbols = ("tokens", "num_seqs", "logits_rows") if model is RaggedAttention else ("tokens", "num_seqs")
     for symbol in symbols:
         assert f"dim_{symbol}" in source
@@ -56,7 +57,7 @@ def test_ragged_artifact_dynamic_abi(ragged_artifact):
 def test_ragged_runtime_shapes(ragged_artifact):
     import torch
 
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.runtime import load
 
     if not torch.cuda.is_available() or torch.cuda.get_device_capability(0) != (12, 0):
@@ -131,11 +132,11 @@ def test_singleton_constant_gather_folds(tmp_path):
     source = SingletonGather(dialect="high_level", stage="imported", entry="main").build()
     checkpoint = ir.emit_module(source, tmp_path / "imported.py")
     cli("verify", checkpoint, "--expect-stage", "imported", "--expect-dialect", "high_level")
-    decomposed = tmp_path / "decomposed"
+    decomposed = tmp_path / "rewrite-graph"
     cli("compile", "--input", checkpoint, "--target", "nvidia-sm120",
-        "--stop-after", "decompose-gdn", "--output", decomposed)
+        "--stop-after", "rewrite-graph", "--output", decomposed)
     final = decomposed / "ir" / "final.py"
-    cli("verify", final, "--expect-stage", "decomposed", "--expect-dialect", "high_level")
+    cli("verify", final, "--expect-stage", "rewrite-graph", "--expect-dialect", "high_level")
     module = ir.load_module(final)
     assert not any(node.op == "tensors.gather" for node in module.nodes)
     function = module.function_map[module.entry]

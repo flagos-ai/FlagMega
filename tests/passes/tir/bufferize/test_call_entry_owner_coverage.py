@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 from flagmega import ir as fm
-from flagmega.passes.tir.bufferize import plan_memory_synchronization
+from flagmega.compiler.core.passes.tir.bufferize import plan_memory_synchronization
 
 from tests.passes.tir.bufferize.synchronization.test_axis_group_inference import (
     _chip_workspace_options, )
@@ -27,7 +27,7 @@ def planned(builder):
 @pytest.mark.parametrize("nested", (False, True))
 @pytest.mark.parametrize("partial_axes", ((1, ), (0, )))
 def test_partial_owner_barrier_covers_only_its_actual_scope(nested, partial_axes):
-    b = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    b = fm.IRBuilder(dialect="tir", stage="lower-tir")
     mesh = fm.Placement((2, 2, 2), "cyx", "cbb")
     kind = fm.DistributedType(
         fm.tensor_type("float32", (1, 64)),
@@ -76,7 +76,7 @@ def test_partial_owner_barrier_covers_only_its_actual_scope(nested, partial_axes
 @pytest.mark.parametrize("peer_first", (False, True))
 @pytest.mark.parametrize("row", (0, 1, 2))
 def test_nonzero_reference_slice_preserves_incoming_coverage_and_bound_bytes(nested, peer_first, row):
-    b = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    b = fm.IRBuilder(dialect="tir", stage="lower-tir")
     state = fm.RefType("state", (("cache", fm.tensor_type("float32", (3, 64))), ))
     view = fm.RefType("state", (("cache", fm.tensor_type("float32", (1, 64))), ))
     result = fm.tensor_type("float32", (1, 64))

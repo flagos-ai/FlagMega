@@ -8,10 +8,10 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir import MEMORY_SPACE_METADATA, materialize_kernel_prim_functions
-from flagmega.passes.tir.lowering.plan_function_memory import plan_function_memory
-from flagmega.passes.tir.bufferize import BufferizationOptions
-from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.core.passes.tir import MEMORY_SPACE_METADATA, materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.lowering.plan_function_memory import plan_function_memory
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 
 def _case(*, widening, source_scope=fm.MemorySharingScope.BLOCK):
@@ -33,7 +33,7 @@ def _case(*, widening, source_scope=fm.MemorySharingScope.BLOCK):
         placement,
     )
     broadcast = fm.DistributedType(split.tensor, (fm.SBP.broadcast(), fm.SBP.broadcast()), placement)
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     source = builder.var("source", split, id="source")
     rhs = builder.var("rhs", split, id="rhs")
 
@@ -65,7 +65,7 @@ def _case(*, widening, source_scope=fm.MemorySharingScope.BLOCK):
         )
     result = kernel("result", (consumer_input, ), consumer_input.type)
     builder.function("main", (source, rhs), (result, ))
-    module = materialize_kernel_prim_functions(builder.build(entry="main"))
+    module = materialize_kernel_definitions(builder.build(entry="main"))
     if source_scope is fm.MemorySharingScope.BLOCK:
         module = plan_function_memory(module, options)
     else:

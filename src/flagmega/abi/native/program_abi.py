@@ -76,9 +76,9 @@ def slot(tag, value):
 
 
 def runtime_dimension_formal(name, bounds):
-    """Transport dimensions in signed host slots and narrow at the device boundary."""
+    """Transport dimensions as architecture-agnostic 64-bit ``ftt::dim_t`` values."""
     low, high = bounds
-    return dict(name=name, tag=int(ArgTag.I64), c_type="int32_t", pointer=False,
+    return dict(name=name, tag=int(ArgTag.I64), c_type="ftt::dim_t", pointer=False,
                 runtime_dim_bounds=[max(0, low or 0), min(high if high is not None else 2**31 - 1, 2**31 - 1)])
 
 

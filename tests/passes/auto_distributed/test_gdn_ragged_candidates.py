@@ -5,12 +5,9 @@ from collections import Counter
 from itertools import product
 import pytest
 from flagmega import ir as fm
-from flagmega.passes.distributed import DistributedCandidateContext
-from flagmega.passes.distributed.providers.registry import (
-    GdnConvolutionCandidateProvider,
-    GdnRecurrentCandidateProvider,
-)
-from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
+from flagmega.compiler.core.passes.distributed import DistributedCandidateContext
+from flagmega.compiler.ops.recurrent.distribute import GdnConvolutionCandidateProvider, GdnRecurrentCandidateProvider
+from flagmega.compiler.core.targets.split_candidates import PyFttDistributedSplitCandidateProvider
 from .test_candidate_provider import _provider_module
 
 
@@ -31,7 +28,7 @@ def context(family, mesh, physical):
                   fm.tensor_type('bfloat16', (48, 5120)), fm.tensor_type('float32', (48, )),
                   fm.tensor_type('float32', (48, )), fm.tensor_type('bfloat16', (128, )))
         output = fm.TupleType((inputs[2], state))
-        op = 'nn.gdn_recurrent_core'
+        op = 'nn.gated_delta_net'
         attrs = {'num_value_heads': 48, 'value_head_dim': 128}
         provider = GdnRecurrentCandidateProvider()
         reason = 'gdn-recurrent-head-sbp'

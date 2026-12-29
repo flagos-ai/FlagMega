@@ -6,8 +6,8 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.distributed.policy import lower_vectorization_contracts
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.distributed.policy import lower_vectorization_contracts
 
 
 @pytest.mark.parametrize("adapter", ["distributed.sharded_view", "distributed.boxing"])
@@ -26,7 +26,7 @@ def test_reshard_after_scalarized_reshape_follows_its_scalar_source(adapter):
     )
     view_type = fm.DistributedType(reshaped_vector, (fm.SBP.broadcast(), ) * 3, placement)
 
-    b = fm.IRBuilder(dialect="ftt", stage="add_norm_stats_lowered")
+    b = fm.IRBuilder(dialect="ftt", stage="distribute")
     source = b.var("source", native_type, id="source")
     native = b.call(
         "math.vectorized_unary",

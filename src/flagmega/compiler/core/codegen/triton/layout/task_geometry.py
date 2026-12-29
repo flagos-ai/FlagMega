@@ -1,0 +1,260 @@
+# Copyright 2025- FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Layout/task geometry."""
+
+from __future__ import annotations
+
+from math import prod
+
+from flagmega.compiler.core.codegen.triton.families.platforms.ascend.c220.geometry import (
+    ASCEND_BYTE_EMBEDDING_TILE as ASCEND_BYTE_EMBEDDING_TILE,
+)
+from flagmega.compiler.core.codegen.triton.families.platforms.ascend.c220.geometry import (
+    ASCEND_GDN_CORE_ROWS_PER_LINE as ASCEND_GDN_CORE_ROWS_PER_LINE,
+)
+from flagmega.compiler.core.codegen.triton.families.platforms.ascend.c220.geometry import (
+    ascend_gdn_v_split_geometry as ascend_gdn_v_split_geometry,
+)
+from flagmega.compiler.core.codegen.triton.families.platforms.ascend.c220.geometry import (
+    ascend_inline_f16_projection_geometry as ascend_inline_f16_projection_geometry,
+)
+from flagmega.compiler.core.codegen.triton.families.platforms.ascend.c220.geometry import (
+    ascend_small_block_tile_n as ascend_small_block_tile_n,
+)
+from flagmega.compiler.core.codegen.triton.families.platforms.ascend.c220.geometry import (
+    ascend_split_k_vocab_geometry as ascend_split_k_vocab_geometry,
+)
+from flagmega.compiler.core.codegen.triton.families.platforms.ascend.c220.geometry import (
+    ascend_wide_proj_geometry as ascend_wide_proj_geometry,
+)
+from flagmega.ir import DType, VectorType, logical_type
+
+
+def _plan_sm120_projection(self, request):
+    semantic_attrs = request.semantic_attrs
+    input_types = request.input_types
+    params = request.params
+
+    from flagmega.compiler.core.codegen.triton.families.platforms.nvidia.sm120.projection import task_geometry
+
+    tasks, _ = task_geometry({**params, **semantic_attrs}, input_types)
+    if tasks <= 1:
+        return None
+    geometry, kind = (tasks, params["num_warps"]), "tensor"
+    return geometry, kind
+
+
+def _plan_fixed_tensor(self, request):
+    result_type = request.result_type
+    params = request.params
+
+    from flagmega.compiler.core.codegen.triton.families.selection.fixed_tensor_tiles import (
+        fixed_concat_tile_count,
+        fixed_tensor_tile_count,
+    )
+    from flagmega.ir.types.distributed_inference import tensor_of
+
+    if "fixed_row_tile" in params:
+        tensor = tensor_of(result_type)
+        if self.family == "l2_normalization":
+            from flagmega.ir.ops.nn.norm.l2_normalization import L2Normalization
+            from flagmega.ir.types.axis import normalize_axis
+
+            axes = L2Normalization.normalize_attrs(request.semantic_attrs)["axes"]
+            norm_axes = {normalize_axis(a, tensor.rank) for a in axes}
+            dims = tuple(tensor.shape[i] for i in range(tensor.rank) if i not in norm_axes)
+        else:
+            dims = tensor.shape[:-1] if self.family in {"rms_norm", "layer_norm"} else tensor.shape
+        if any(not dim.is_fixed for dim in dims):
+            return None
+        outer_rows = prod(dim.fixed_value for dim in dims)
+        tasks = -(-outer_rows // params["fixed_row_tile"])
+    elif self.family == "concat":
+        tasks = fixed_concat_tile_count(
+            request.input_types, params["fixed_tensor_tile"], params.get("vector_schedule")
+        )
+    else:
+        tasks = fixed_tensor_tile_count(result_type, params["fixed_tensor_tile"], params.get("vector_schedule"))
+    if tasks <= 1:
+        return None
+    geometry, kind = (tasks, 4), "tensor"
+    return geometry, kind
+
+
+def _plan_amd_block_fp8_wmma(self, request):
+    from flagmega.ir import DistributedType, TensorType, local_tensor_type
+
+    result_type = request.result_type
+    params = request.params
+    result = local_tensor_type(result_type) if isinstance(result_type, DistributedType) else result_type
+    if not isinstance(result, TensorType) or result.rank != 2 or any(not dim.is_fixed for dim in result.shape):
+        return None
+    rows, width = (dim.fixed_value for dim in result.shape)
+    if isinstance(result.dtype, VectorType):
+        width *= prod(result.dtype.lanes)
+    tiles = -(-rows // params["tile_m"]) * -(-width // params["tile_n"])
+    return (tiles, params["compute_num_warps"]), "wmma_tiles"
+
+
+def _plan_dsa_prefill_rows(self, request):
+    from flagmega.ir import DistributedType, local_tensor_type
+
+    params = request.params
+    query = request.input_types[0]
+    query = local_tensor_type(query) if isinstance(query, DistributedType) else query
+    state = request.input_types[2]
+    cache = (
+        next(value for _, value in state.fields)
+        if hasattr(state, "fields") and not hasattr(state, "shape")
+        else state
+    )
+    cache = local_tensor_type(cache) if isinstance(cache, DistributedType) else cache
+    tasks = query.shape[0].fixed_value * cache.shape[-2].fixed_value
+    return (-(-tasks // params["rows_per_cta"]), params["compute_num_warps"]), "tensor"
+
+
+def _plan_amd_split_wmma(self, request):
+    from flagmega.ir import DistributedType, local_tensor_type
+
+    params = request.params
+    result_type = request.result_type
+    result = local_tensor_type(result_type) if isinstance(result_type, DistributedType) else result_type
+    rows, width = (dim.fixed_value for dim in result.shape)
+    return (-(-rows // params["tile_m"]) * (width // params["tile_n"]), params["compute_num_warps"]), "wmma_tiles"
+
+
+def _plan_gdn_prefill_tiles(self, request):
+    from flagmega.ir import DistributedType, local_tensor_type
+
+    params = request.params
+    value = request.input_types[0]
+    value = local_tensor_type(value) if isinstance(value, DistributedType) else value
+    rows, channels = (dim.fixed_value for dim in value.shape)
+    tasks = -(-rows // params["tile_tokens"]) * (channels // params["tile_channels"])
+    return (tasks // params["warps_per_cta"], params["warps_per_cta"]), "tensor"
+
+
+def _plan_dense_warp_gemv(self, request):
+    from flagmega.ir import DistributedType, TensorType, local_tensor_type
+
+    result_type = request.result_type
+    params = request.params
+    kind = "gemv"
+
+    value = local_tensor_type(result_type) if isinstance(result_type, DistributedType) else result_type
+    if not isinstance(value, TensorType) or not value.shape[-1].is_fixed:
+        return None
+    geometry = value.shape[-1].fixed_value // params["tile_n"], params["compute_num_warps"]
+    if self.contract.get("architecture") == "c220":
+        kind = "ascend_rows"
+    return geometry, kind
+
+
+def _plan_greedy_sample(self, request):
+    from flagmega.ir import DistributedType, TensorType, local_tensor_type
+
+    input_types = request.input_types
+    capability = request.capability
+    topology = request.topology
+    workspaces = request.workspaces
+    params = request.params
+
+    from flagmega.compiler.core.codegen.triton.programs.kernel_programs import greedy_sample_phase_geometry
+
+    (logits,) = input_types
+    logits = local_tensor_type(logits) if isinstance(logits, DistributedType) else logits
+    if not isinstance(logits, TensorType) or logits.rank != 2 or not all(dim.is_fixed for dim in logits.shape):
+        return None
+    batch, vocab_size = (dim.fixed_value for dim in logits.shape)
+    scratch = {workspace.name: workspace.type.shape for workspace in workspaces}
+    shape = scratch.get("partial_max", ())
+    if (
+        len(shape) != 2
+        or scratch.get("partial_index") != shape
+        or not all(dim.is_fixed for dim in shape)
+        or shape[0].fixed_value != batch
+    ):
+        return None
+    if "ascend_greedy_cores" in params:
+        from flagmega.compiler.core.codegen.triton.programs.kernel_programs import greedy_sample_strided_workers
+
+        cores = getattr(capability, "vector_core_num", None) or getattr(topology, "sm_count", None)
+        if cores != params["ascend_greedy_cores"]:
+            return None
+        workers = greedy_sample_strided_workers(vocab_size, params["vocab_tile"], cores)
+        if workers <= 1 or workers != shape[1].fixed_value:
+            return None
+        geometry, kind = (workers, 4), "ascend_greedy_sample"
+    else:
+        if getattr(capability, "arch", None) == "c220":
+            return None
+        phased = greedy_sample_phase_geometry(
+            vocab_size,
+            params["vocab_tile"],
+            shape[1].fixed_value,
+            getattr(topology, "sm_count", None),
+        )
+        if phased is None:
+            return None
+        owner_ctas, _, partials_warps, _ = phased
+        geometry, kind = (owner_ctas, partials_warps), "greedy_sample"
+    return geometry, kind
+
+
+def _plan_fp32_router_logits(self, request):
+    from flagmega.ir import DistributedType, TensorType, local_tensor_type
+
+    result_type = request.result_type
+    params = request.params
+
+    result = local_tensor_type(result_type) if isinstance(result_type, DistributedType) else result_type
+    if not isinstance(result, TensorType) or result.rank != 2 or not result.shape[1].is_fixed:
+        return None
+    experts = result.shape[1].fixed_value
+    weights = logical_type(request.input_types[1])
+    rows_per_cta = (
+        4 if weights.dtype == DType.BFLOAT16 and experts >= 128 and experts % 4 == 0
+        and weights.shape[-1].fixed_value % 256 == 0 and params["tile_k"] == 256 else 1
+    )
+    geometry = experts // rows_per_cta, params["num_warps"]
+    kind = "router_logits"
+    return geometry, kind
+
+
+def _plan_weight_only_gemv(self, request):
+    from flagmega.ir import DistributedType, TensorType, local_tensor_type
+
+    params = request.params
+    result_type = request.result_type
+    input_types = request.input_types
+    semantic_attrs = request.semantic_attrs
+
+    from flagmega.compiler.core.codegen.triton.programs.kernel_programs import (
+        int8_gemv_task_geometry,
+        nvfp4_gemv_task_geometry,
+    )
+
+    result = local_tensor_type(result_type) if isinstance(result_type, DistributedType) else result_type
+    if (not isinstance(result, TensorType) or result.rank != 2
+            or any(not dim.is_fixed for dim in result.shape)):
+        return None
+    rows, width = (dim.fixed_value for dim in result.shape)
+    width *= prod(semantic_attrs.get("output_lanes", ()))
+    value = input_types[0]
+    value = local_tensor_type(value) if isinstance(value, DistributedType) else value
+    if not isinstance(value, TensorType) or value.rank != 2 or not value.shape[-1].is_fixed:
+        return None
+    owners = (result_type.placement.physical_level_size("b")
+              if isinstance(result_type, DistributedType) else 1)
+    if params.get("nvfp4_gemv"):
+        geometry = nvfp4_gemv_task_geometry(rows, width, value.shape[-1].fixed_value)
+        kind = "nvfp4_gemv"
+    else:
+        geometry = int8_gemv_task_geometry(
+            rows, width, value.shape[-1].fixed_value, owners,
+            shape_tuning=params.get("int8_shape_tuning", False),
+            reuse_rows=params.get("int8_reuse_rows", False),
+            block_k=semantic_attrs.get("weight_block_k", 128),
+        )
+        kind = "int8_gemv" if width < 32768 else "gemv"
+    return geometry, kind

@@ -11,13 +11,13 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.options import CompileOptions
-from flagmega.targets import get_target, target_names
+from flagmega.compiler.core.options import CompileOptions
+from flagmega.compiler.targets import get_target, target_names
 
 TARGET_NAME = "enflame-gcu400"
 
 # propose-tir emits the selected_tir_variants stage.
-_PROPOSE_TIR_STAGE = "selected_tir_variants"
+_PROPOSE_TIR_STAGE = "fuse-regions"
 
 
 def _bf16_matmul_module() -> fm.IRModule:
@@ -49,7 +49,7 @@ def test_enflame_target_constructs():
 
 
 def test_enflame_capability_roundtrip_and_limits():
-    from flagmega.targets.enflame.capability import EnflameGcu400Capability
+    from flagmega.compiler.targets.enflame.capability import EnflameGcu400Capability
 
     capability = EnflameGcu400Capability()
     assert capability.clusters == 4
@@ -71,7 +71,7 @@ def test_enflame_capability_roundtrip_and_limits():
 
 def test_enflame_bf16_matmul_reaches_propose_tir():
     module = Compiler(CompileOptions(target=TARGET_NAME)).compile(
-        _bf16_matmul_module(), stop_after="propose-tir"
+        _bf16_matmul_module(), stop_after="fuse-regions"
     ).module
 
     assert module.stage == _PROPOSE_TIR_STAGE
@@ -85,8 +85,8 @@ def test_enflame_bf16_matmul_reaches_propose_tir():
 
 
 def test_enflame_implementation_model_enforces_four_warps_and_no_tma():
-    from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
-    from flagmega.targets.enflame.machine import EnflameGcu400Machine
+    from flagmega.compiler.core.codegen.triton.families.selection.loader import portable_triton_implementation_model
+    from flagmega.compiler.targets.enflame.machine import EnflameGcu400Machine
 
     portable = portable_triton_implementation_model()
     assert any(
@@ -105,7 +105,7 @@ def test_enflame_implementation_model_enforces_four_warps_and_no_tma():
 
 def test_enflame_capability_rejects_invalid_thread_limits():
     from flagmega.errors import IRSchemaError
-    from flagmega.targets.enflame.capability import EnflameGcu400Capability
+    from flagmega.compiler.targets.enflame.capability import EnflameGcu400Capability
 
     with pytest.raises(IRSchemaError):
         EnflameGcu400Capability(max_threads_per_block=64, max_threads_per_sm=48)
@@ -114,7 +114,7 @@ def test_enflame_capability_rejects_invalid_thread_limits():
 def test_enflame_launch_plan_caps_warp_specialize_at_four():
     from types import SimpleNamespace
 
-    from flagmega.targets.enflame.machine import EnflameGcu400Machine
+    from flagmega.compiler.targets.enflame.machine import EnflameGcu400Machine
 
     node = SimpleNamespace(
         id="warp_specialized",
@@ -128,7 +128,7 @@ def test_enflame_launch_plan_caps_warp_specialize_at_four():
 
 
 def test_enflame_default_placement_is_cluster_by_sip():
-    from flagmega.targets.enflame.machine import EnflameGcu400Machine
+    from flagmega.compiler.targets.enflame.machine import EnflameGcu400Machine
 
     placements = EnflameGcu400Machine().default_ftt_options().placements
     assert len(placements) == 1
@@ -143,8 +143,8 @@ def test_enflame_default_placement_is_cluster_by_sip():
 
 
 def test_enflame_residual_card_placement_follows_capability():
-    from flagmega.targets.enflame.capability import EnflameGcu400Capability
-    from flagmega.targets.enflame.machine import EnflameGcu400Machine
+    from flagmega.compiler.targets.enflame.capability import EnflameGcu400Capability
+    from flagmega.compiler.targets.enflame.machine import EnflameGcu400Machine
 
     machine = EnflameGcu400Machine(
         EnflameGcu400Capability(clusters=2, sips_per_cluster=6))

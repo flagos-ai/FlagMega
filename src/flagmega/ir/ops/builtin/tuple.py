@@ -25,6 +25,7 @@ from flagmega.ir.types.type_pattern import is_ir_type
 class TupleValue(OpDefinition):
     const_evaluable = True
     numpy_materializable = True
+    cross_device_domain = True
     fields = variadic_input_parameter(is_ir_type())
 
     @classmethod

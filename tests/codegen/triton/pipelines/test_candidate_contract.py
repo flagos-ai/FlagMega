@@ -3,7 +3,7 @@
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.selection import override_plan
+from flagmega.compiler.core.selection import override_plan
 
 _PIPELINE = "tir.dense_matmul.tensor_descriptor_smem_pipeline_gemv"
 
@@ -11,7 +11,7 @@ _PIPELINE = "tir.dense_matmul.tensor_descriptor_smem_pipeline_gemv"
 def _proposed(*, transpose_b: bool):
     # The logical descriptor candidate consumes the typed post-vectorization
     # schedule; an offline N-major weight pack has a different storage ABI.
-    builder = fm.IRBuilder(dialect="high_level", stage="vector_contracts_lowered")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     value_type = fm.tensor_type("bfloat16", (1, 128))
     weight_type = fm.tensor_type("bfloat16", (128, 128))
     value = builder.var("value", value_type, id="value")
@@ -28,7 +28,7 @@ def _proposed(*, transpose_b: bool):
         },
     )
     builder.function("main", (value, weight), (projection, ))
-    return Compiler().compile(builder.build(entry="main"), stop_after="propose-tir").module
+    return Compiler().compile(builder.build(entry="main"), stop_after="fuse-regions").module
 
 
 def test_pipeline_candidate_is_typed_non_default_and_layout_guarded():

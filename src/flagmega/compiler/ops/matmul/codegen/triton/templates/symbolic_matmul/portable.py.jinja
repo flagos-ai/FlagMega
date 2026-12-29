@@ -1,0 +1,23 @@
+# flagmega-kernel: symbolic_matmul/portable platform=generic
+{% for call in render_calls if call.family == "symbolic_matmul" %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    task_base = tl.program_id(0) + tl.num_programs(0) * (tl.program_id(1) + tl.num_programs(1) * tl.program_id(2))
+    task_stride = tl.num_programs(0) * tl.num_programs(1) * tl.num_programs(2)
+    for task in tl.range(task_base, tl.cdiv({{ call.capacity }}, {{ call.tile }}), task_stride):
+        flat = task * {{ call.tile }} + tl.arange(0, {{ call.tile }})
+        live = (flat < {{ call.capacity }}) & ({{ call.active }})
+        acc = tl.zeros(({{ call.tile }}, 32), tl.float32)
+        for start in tl.range(0, {{ call.reduction }}, 32):
+            k = start + tl.arange(0, 32)
+            mask = live[:, None] & (k[None, :] < {{ call.reduction }})
+            a = tl.load({{ call.source }} + ({{ call.source_offset }}), mask, other=0).to(tl.float32)
+            b = tl.load({{ call.weight }} + ({{ call.weight_offset }}), mask, other=0).to(tl.float32)
+            product = a * b
+{% if call.round_product %}
+            product = product.to({{ call.dtype }}).to(tl.float32)
+{% endif %}
+            acc += product
+        tl.store({{ call.output }} + ({{ call.output_offset }}), tl.sum(acc, 1), live)
+
+{% endfor %}

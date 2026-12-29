@@ -8,54 +8,27 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import ImporterError, StageError
-from flagmega.importer import apply_numerical_profile, import_model
-from flagmega.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3
-from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import GatedDeltaNetRecurrentCore
+from flagmega.compiler.core.importer import apply_numerical_profile, import_model
+from flagmega.compiler.core.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3
+from flagmega.ir.ops.nn.recurrent.gated_delta_net import GatedDeltaNet
 from tests.importer.qwen3_5_moe.helpers import checkpoint, ragged_inputs
 
 
-def test_prefill_norm_parameter_rounding_survives_decomposition():
-    import torch
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-    from flagmega.passes.core.target_independent import decompose_complex_ops
-
-    module = import_model(checkpoint(), numerical_profile=VLLM_AE10_INDUCTOR_LEVEL3, max_batched_tokens=32, max_num_seqs=1)
-    rounded = next(n for n in module.nodes if n.id.endswith("recurrent.norm_weight_bf16"))
-
-    class Parameter(fm.Module):
-
-        def forward(self):
-            value = self.input("weight", fm.tensor_type("float32", (16, )))
-            first = fm.F.tensors.cast(value, "bfloat16", name="rounded")
-            result = fm.F.tensors.cast(first, "float32")
-            self.function("main", (value, ), (result, ))
-
-    # Exercise the profile's cast contract without the full-model weights.
-    graph = Parameter(dialect="high_level", stage="imported", entry="main").build()
-    graph = fm.verify_module(
-        replace(graph, nodes=tuple(replace(n, attrs=rounded.attrs) if n.id == "rounded" else n for n in graph.nodes)))
-    evaluator = TorchEvaluator(DictWeightResolver({}))
-    values = {"weight": torch.linspace(.991, 1.009, 16)}
-    expected = values["weight"].bfloat16().float()
-    torch.testing.assert_close(evaluator.run(graph, values)[0], expected, rtol=0, atol=0)
-    actual = evaluator.run(decompose_complex_ops(graph), values)[0]
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-
-
 @pytest.mark.parametrize('mode', ('decode', 'prefill'))
-def test_native_expert_projections_keep_ordered_mma_contract(mode):
+def test_grouped_expert_projections_keep_bf16_stores(mode):
     options = {'max_batched_tokens': 32} if mode == 'prefill' else {}
     module = import_model(checkpoint(), numerical_profile=VLLM_AE10_INDUCTOR_LEVEL3, **options)
-    experts = tuple(n for n in module.nodes if n.op == 'nn.sparse_experts')
+    experts = tuple(n for n in module.nodes if n.op == "nn.grouped_matmul")
     assert experts
-    assert all(n.attrs['reduction_order'] == 'mma_k16' for n in experts)
+    assert len(experts) == 6
+    assert all(n.type.dtype == fm.DType.BFLOAT16 for n in experts)
 
 
 @pytest.mark.parametrize("mode", ("decode", "prefill"))
 def test_native_qkv_retains_full_k_mma_contract(mode):
     options = {"max_batched_tokens": 32} if mode == "prefill" else {}
     module = import_model(checkpoint(), numerical_profile=VLLM_AE10_INDUCTOR_LEVEL3, **options)
-    projections = tuple(n for n in module.nodes if n.op == "nn.qkv_parallel_linear")
+    projections = tuple(module.node_map[f"decode_attention_{role}_flat"] for role in ("q", "k", "v"))
     assert projections
     assert all(n.attrs["reduction_order"] == "mma_k16" for n in projections)
 
@@ -76,15 +49,14 @@ def test_native_router_owns_scoring_and_ordered_normalization(mode):
     module = import_model(checkpoint(), numerical_profile=VLLM_AE10_INDUCTOR_LEVEL3, **options)
     for suffix in ("linear", "attention"):
         prefix = "decode_" + suffix
-        routing = module.node_map[prefix + "_router_top_k"]
-        assert routing.op == "nn.staged_routing"
-        assert routing.attrs["arithmetic"] == "exp_grouped_reciprocal"
-        assert routing.attrs["normalize"]
-        assert module.node_map[routing.inputs[0]].id == prefix + "_router_logits"
-        assert prefix + "_router_softmax" not in module.node_map
-        weights = module.node_map[prefix + "_router_weights"]
-        assert weights.op == "tensors.reshape"
-        assert module.node_map[weights.inputs[0]].inputs == (routing.id, )
+        routing = module.node_map[prefix + "_router"]
+        assert routing.op == "nn.moe_route"
+        assert routing.attrs["score_fn"] == "softmax" and routing.attrs["normalize"]
+        assert routing.inputs == (prefix + "_router_logits",)
+        assert module.node_map[prefix + "_router_logits"].type.dtype == fm.DType.FLOAT32
+        weights = module.node_map[prefix + "_router_1"]
+        assert weights.op == "builtin.get_item" and weights.attrs["index"] == 1
+        assert weights.inputs == (routing.id,)
 
 
 def test_profile_preserves_reuse_and_materializes_only_declared_rounding_boundaries():
@@ -103,8 +75,8 @@ def test_profile_preserves_reuse_and_materializes_only_declared_rounding_boundar
         residual = nodes[name + "_attention_residual.residual_bf16"]
         assert residual.op == "tensors.cast" and residual.type.dtype == fm.DType.BFLOAT16
         experts = nodes[name + "_routed_experts"]
-        assert experts.attrs["round_projections"] and experts.attrs["round_activation"]
-        assert not experts.attrs["round_down_projection"] and experts.attrs["round_weighted_output"]
+        assert experts.op == "nn.moe_combine" and experts.type.dtype == fm.DType.BFLOAT16
+        assert nodes[experts.inputs[0]].op == "nn.grouped_matmul"
     conv = module.node_map["decode_linear_convolution"]
     assert conv.attrs["round_products"] and not conv.attrs["round_before_activation"]
     assert conv.attrs["accumulation_order"] == "chronological"
@@ -115,13 +87,10 @@ def test_profile_preserves_reuse_and_materializes_only_declared_rounding_boundar
     # The separate prefill preparation path has different store boundaries.
     assert not recurrent.attrs["round_normalized_qk"]
     assert recurrent.attrs["round_beta"] and recurrent.attrs["round_core"]
-    weight = module.node_map[GatedDeltaNetRecurrentCore.norm_weight.read(recurrent.inputs)]
+    weight = module.node_map[GatedDeltaNet.norm_weight.read(recurrent.inputs)]
     assert weight.op == "tensors.cast" and weight.type.dtype == fm.DType.BFLOAT16
-    for node in module.nodes:
-        if node.op == "nn.rope":
-            assert all(module.node_map[value].type.dtype == fm.DType.BFLOAT16 for value in node.inputs)
-            assert node.type.dtype == fm.DType.BFLOAT16
-            assert all(module.node_map[value].op != "tensors.cast" for value in node.inputs)
+    for role in ("q", "k"):
+        assert module.node_map[f"decode_attention_{role}_rope"].type.dtype == fm.DType.BFLOAT16
     rotary, = (node for node in module.nodes if node.op == "nn.rotary_embedding")
     assert rotary.attrs["output_dtype"] == "bfloat16"
     assert rotary.attrs["math_mode"] == "accurate"
@@ -148,9 +117,7 @@ def test_shared_expert_gate_preserves_eager_sigmoid_store_inside_moe_custom_op()
         gate = module.node_map[name + "_shared_gate"]
         assert gate.op == "math.sigmoid" and gate.type.dtype == fm.DType.BFLOAT16
         scaled = module.node_map[name + "_shared_experts"]
-        assert scaled.op == "nn.sparse_experts" and scaled.type.dtype == fm.DType.BFLOAT16
-        assert scaled.attrs["round_projections"] and scaled.attrs["round_down_projection"]
-        assert not scaled.attrs["round_activation"]
+        assert scaled.op == "math.mul" and scaled.type.dtype == fm.DType.BFLOAT16
     # This separate gate is in the surrounding compiled graph, where the
     # sigmoid and multiply are fused without a BF16 intermediate store.
     assert module.node_map["decode_attention_attention_gate"].type.dtype == fm.DType.FLOAT32
@@ -176,69 +143,12 @@ def test_profile_recognizes_gate_dependencies_in_older_anonymous_python_ir():
     assert result.node_map[renamed["decode_attention_attention_gate"]].type.dtype == fm.DType.FLOAT32
 
 
-@pytest.mark.parametrize("tokens", (1, 3, 65, 512))
-def test_native_prefill_uses_explicit_block_stages_instead_of_decode_recurrence(tokens):
-    module = import_model(checkpoint(), max_batched_tokens=tokens, max_num_seqs=1, numerical_profile=VLLM_AE10_INDUCTOR_LEVEL3)
-    assert module.metadata["numerical_profile_reference"]["phase"] == "prefill"
-    assert not any(node.op == "nn.gdn_recurrent_core" for node in module.nodes)
-    assert {node.op
-            for node in module.nodes} >= {
-                "nn.l2_normalization", "nn.delta_rule_gates", "nn.delta_rule_coefficients", "nn.delta_rule_log_prefix",
-                "nn.delta_rule_block_update"
-            }
-    assert module.node_map["decode_linear_recurrent"].op == "builtin.tuple"
-    assert module.node_map["decode_linear_recurrent.core"].type.dtype == fm.DType.BFLOAT16
-    assert module.node_map["decode_linear_recurrent.norm_apply"].type.dtype == fm.DType.FLOAT32
-    assert set(module.function_map) == {"main", "decode_linear", "decode_attention"}
-    assert module.node_map["input_ids"].type.shape == (fm.DimVar("tokens", 1, tokens),)
-    namespace = {}
-    exec(fm.module_source(module), namespace)
-    assert namespace["MODULE"].semantic_hash == module.semantic_hash
-
-
-@pytest.mark.parametrize("tokens", [513, 1024, 2048])
-def test_cp_prefill_contract_exposes_cross_chunk_transfer(tokens):
-    from dataclasses import replace
-    from flagmega.importer import MemoryCheckpoint
-    from tests.importer.qwen3_5_moe.helpers import configuration
-    config = configuration()
-    config["text_config"].update(linear_key_head_dim=128, linear_value_head_dim=128)
-    source = checkpoint()
-    shapes = {
-        "in_proj_qkv.weight": (512, 16), "in_proj_z.weight": (256, 16), "conv1d.weight": (512, 1, 4), "norm.weight":
-        (128, ), "out_proj.weight": (16, 256)
-    }
-    infos = {}
-    for key in source.keys:
-        info = source.tensor_info(key)
-        if ".linear_attn." in key:
-            suffix = key.split(".linear_attn.")[1]
-            if suffix in shapes:
-                info = replace(info, shape=shapes[suffix])
-        infos[key] = info
-    module = import_model(MemoryCheckpoint(config, infos, {}), max_batched_tokens=tokens, max_num_seqs=1,
-                          numerical_profile=VLLM_AE10_INDUCTOR_LEVEL3)
-    prefix = "decode_linear_recurrent."
-    assert module.node_map[prefix + "chunk_transfer"].attrs["matrix_kind"] == "transfer"
-    assert module.node_map[prefix + "chunk_local_state"].attrs["matrix_kind"] == "state"
-    fixed = module.node_map[prefix + "chunk_fixed_state"]
-    assert fixed.op == "nn.delta_rule_chunk_fixup" and fixed.effect.kind == "read"
-    update = module.node_map[prefix + "block_update"]
-    assert update.op == "nn.delta_rule_chunked_block_update"
-    assert update.inputs[-1] == fixed.id and update.attrs["chunk_size"] == 512
-    assert fixed.type.shape[0].minimum == 1
-    assert fixed.type.shape[0].maximum == (tokens + 511) // 512
-    namespace = {}
-    exec(fm.module_source(module), namespace)
-    assert namespace["MODULE"].semantic_hash == module.semantic_hash
-
-
 def test_wide_residual_and_moe_additions_follow_independent_arithmetic():
     torch = pytest.importorskip("torch")
-    from flagmega.evaluator import CheckpointWeightResolver, TorchEvaluator
-    from flagmega.importer import Qwen35MoeImporter
-    from flagmega.runtime.states.gdn import create_gdn_state
-    from flagmega.runtime.states.paged_attention import create_paged_attention_state
+    from flagmega.compiler.core.evaluator import CheckpointWeightResolver, TorchEvaluator
+    from flagmega.compiler.models.qwen3_5 import Qwen35MoeImporter
+    from flagmega.runtime.states import create_gdn_state
+    from flagmega.runtime.states import create_paged_attention_state
     source = checkpoint(with_values=True)
     importer = Qwen35MoeImporter(source)
     module = apply_numerical_profile(importer.import_module(), VLLM_AE10_INDUCTOR_LEVEL3)

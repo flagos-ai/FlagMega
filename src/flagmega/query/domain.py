@@ -11,13 +11,11 @@ from dataclasses import asdict
 from functools import cache
 from pathlib import Path
 
-from flagmega.lint.sources import SOURCE_DIRECTORY
+from flagmega.lint.core.sources import SOURCE_DIRECTORY
 from flagmega.query.graph import ClassInfo, CodebaseGraph, ModuleInfo, module_bindings
 from flagmega.query.placement import query_where as query_where
 from flagmega.query.recipes import query_recipe as query_recipe
 from flagmega.query.registries import (
-    _pipeline_calls,
-    _target_stage_registrations,
     _targets,
     declaration,
     literal,
@@ -25,6 +23,8 @@ from flagmega.query.registries import (
     related_tests,
     source_mention,
 )
+from flagmega.query.registries import query_fusion as query_fusion
+from flagmega.query.registries import query_schedule as query_schedule
 from flagmega.query.registries import query_stage as query_stage
 from flagmega.query.registries import query_target as query_target
 
@@ -33,27 +33,35 @@ _EXTENSION_BASES = {
     "flagmega.hosting.runtime_host.RuntimeHost",
     "flagmega.runtime.hal.base.DeviceHal",
     "flagmega.contracts.codegen.CodegenBackend",
-    "flagmega.passes.core.pipeline.TargetPipelineExtension",
     "flagmega.runtime.programs.call_graph_runtime.BaseCallGraphRuntime",
 }
 _EXTENSION_REGISTRIES = {
     "flagmega.contracts.codegen.CodegenBackend": ("flagmega.hosting.compiler_host", "register_codegen_backend"),
     "flagmega.runtime.hal.base.DeviceHal": ("flagmega.runtime.hal", "builtin_device_hals"),
 }
-_TARGET_BASES = ("flagmega.targets.ftt.ftt.FttTarget", "flagmega.targets.ftt.pyftt.PyFttTarget")
+_TARGET_BASES = ("flagmega.compiler.core.targets.plugin.ConfiguredTarget",)
 _HOST_FACTORIES = {
     "flagmega.hosting.compiler_host.CompilerHost": "default_compiler_host",
     "flagmega.hosting.runtime_host.RuntimeHost": "default_runtime_host",
 }
 _TIR_POLICIES = {"TirSelectionPolicy", "TirLoweringPolicy", "MicrokernelSelectionPolicy"}
 _OP_DOMAINS = (
-    ("evaluator_providers", ("evaluator/providers/", "dialects/"), ("/providers/", "/evaluator", "/evaluate")),
-    ("rewrite_rules", ("rules/", "dialects/"), ("/rules/",)),
-    ("passes", ("passes/", "targets/", "dialects/"), ("/passes/",)),
-    ("candidates", ("codegen/",), ("/candidates/", "/selection.py")),
-    ("catalogs", ("codegen/",), ("/catalogs/",)),
-    ("microkernels", ("codegen/",), ("/microkernels/",)),
-    ("renderers", ("codegen/",), ("/renderers/", "/renderer.py", "/lowering.py", "/operator_profile.py")),
+    ("evaluator_providers", ("compiler/core/evaluator/providers/", "compiler/ops/", "compiler/core/dialects/"),
+     ("/providers/", "/evaluator", "/evaluate")),
+    ("rewrite_rules", ("compiler/core/rewrite/", "compiler/ops/fused/", "compiler/core/dialects/"),
+     ("/rewrite/", "/fused/", "/rules/")),
+    ("passes", ("compiler/core/passes/", "compiler/ops/", "compiler/targets/", "compiler/core/dialects/"),
+     ("/passes/", "/fusion", "/fuse_")),
+    ("candidates", ("compiler/core/codegen/", "compiler/ops/"),
+     ("/families/selection/", "/selection.py", "/codegen/triton/select")),
+    ("catalogs", ("compiler/core/codegen/", "compiler/ops/"), ("/catalogs/", "/catalog.toml")),
+    ("microkernels", ("compiler/core/codegen/", "compiler/ops/"),
+     ("/families/microkernel/", "/codegen/triton/templates/")),
+    ("renderers", ("compiler/core/codegen/", "compiler/ops/"),
+     (
+         "/families/bindings/", "/codegen/triton/bindings/", "/codegen/cpp/binding",
+         "/renderer.py", "/lowering.py", "/operator_profile.py",
+     )),
 )
 
 
@@ -126,12 +134,31 @@ def _op_sources(graph: CodebaseGraph, root: Path, pattern: re.Pattern) -> dict:
     prefix = SOURCE_DIRECTORY.as_posix() + "/"
     for module in graph.modules.values():
         relative = module.path.removeprefix(prefix)
+        family_roles = set()
+        if relative.startswith(("compiler/core/codegen/triton/families/", "compiler/ops/")):
+            if any(cls.name.endswith("MicroKernelProvider") for cls in module.classes):
+                family_roles.add("microkernels")
+            if any(cls.name.endswith("CandidateProvider") for cls in module.classes):
+                family_roles.add("candidates")
+            if any(fn.name.endswith("implementations") for fn in module.functions):
+                family_roles.add("catalogs")
+            if any(fn.name.endswith("_call") for fn in module.functions):
+                family_roles.add("renderers")
         for key, roots, markers in _OP_DOMAINS:
-            if (relative.startswith(roots) and any(marker in "/" + relative for marker in markers)
-                    and (hit := source_mention(root, module.path, pattern))):
+            path_role = relative.startswith(roots) and any(marker in "/" + relative for marker in markers)
+            if (key in family_roles or path_role) and (hit := source_mention(root, module.path, pattern)):
                 evidence[key].append(hit)
-    evidence["templates"] = [hit for path in sorted((root / SOURCE_DIRECTORY / "codegen").rglob("*.jinja"))
-                             if (hit := source_mention(root, path.relative_to(root).as_posix(), pattern))]
+    template_dirs = (
+        root / SOURCE_DIRECTORY / "compiler/core/codegen",
+        root / SOURCE_DIRECTORY / "compiler/ops",
+    )
+    evidence["templates"] = [
+        hit
+        for scan_dir in template_dirs
+        if scan_dir.is_dir()
+        for path in sorted(scan_dir.rglob("*.jinja"))
+        if (hit := source_mention(root, path.relative_to(root).as_posix(), pattern))
+    ]
     return evidence
 
 
@@ -189,7 +216,7 @@ def _symbol_location(module: ModuleInfo, name: str, line: int) -> dict:
 
 
 def _target_registrations(graph: CodebaseGraph, root: Path) -> list[dict]:
-    registry = graph.modules.get("flagmega.targets")
+    registry = graph.modules.get("flagmega.compiler.targets")
     if registry is None:
         return []
     registrar = next((item for item in registry.functions if item.name == "_register_builtin_targets"), None)
@@ -199,26 +226,32 @@ def _target_registrations(graph: CodebaseGraph, root: Path) -> list[dict]:
     } for target in _targets(graph, root).values()]
 
 
-def _pipeline_registrations(graph: CodebaseGraph, root: Path, module: ModuleInfo) -> list[dict]:
-    declarations = []
-    for call in _pipeline_calls(graph, root):
-        if _identifier(call.func) == "TargetPipelineExtension":
-            name, registrar = map(literal, call.args[:2])
-            if isinstance(name, str) and isinstance(registrar, str):
-                declarations.append({**_symbol_location(module, name, call.lineno), "registrar": registrar})
-    hooks = {row["registrar"] for row in declarations}
-    registrations = _target_stage_registrations(graph, root)
-    return [*declarations, *({**row, "stage": stage} for stage, rows in registrations.items()
-                             for row in rows if row["registrar"] in hooks)]
-
-
 def _provider_registrations(graph: CodebaseGraph, root: Path) -> list[dict]:
     providers = []
     for module in graph.modules.values():
-        if module.module.startswith("flagmega.evaluator.providers."):
-            handlers = declaration(read_tree(root, module.path).body, "HANDLERS")
+        if (
+            module.module.startswith("flagmega.compiler.core.evaluator.providers.")
+            or (module.module.startswith("flagmega.compiler.ops.") and ".evaluate" in module.module)
+        ):
+            body = read_tree(root, module.path).body
+            handlers = declaration(body, "HANDLERS")
             if handlers is not None:
                 providers.append(_symbol_location(module, module.module.rsplit(".", 1)[-1], handlers.lineno))
+                continue
+            decorated = next(
+                (
+                    node.lineno
+                    for node in body
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and any(
+                        isinstance(dec, ast.Call) and _identifier(dec.func) == "register_evaluator"
+                        for dec in node.decorator_list
+                    )
+                ),
+                None,
+            )
+            if decorated is not None:
+                providers.append(_symbol_location(module, module.module.rsplit(".", 1)[-1], decorated))
     return providers
 
 
@@ -279,7 +312,7 @@ def _implementation_scope(contract: str, module: ModuleInfo, cls: ClassInfo) -> 
     if contract == "StageRegistryProtocol":
         return module.domain in {"stages", "passes", "hosting"}
     if contract == "TirSelectionPolicy" and (
-        ".microkernels." in module.module or cls.name.endswith("PackingPolicy")
+        ".families.microkernel." in module.module or cls.name.endswith("PackingPolicy")
     ):
         return False
     if contract in _TIR_POLICIES:
@@ -318,10 +351,8 @@ def _extension_registrations(graph: CodebaseGraph, root: Path, qualified: str, c
     module, cls = classes[qualified]
     if qualified in _HOST_FACTORIES:
         return _host_registrations(module, cls, _HOST_FACTORIES[qualified])
-    if qualified == "flagmega.contracts.target.Target":
+    if qualified == "flagmega.contracts.target.TargetPlugin":
         return _target_registrations(graph, root)
-    if qualified == "flagmega.passes.core.pipeline.TargetPipelineExtension":
-        return _pipeline_registrations(graph, root, module)
     if qualified == "flagmega.contracts.evaluator.EvaluateProvider":
         return _provider_registrations(graph, root)
     return _registered_extensions(graph, root, qualified, classes)
@@ -329,7 +360,7 @@ def _extension_registrations(graph: CodebaseGraph, root: Path, qualified: str, c
 
 def _extension_implementations(graph: CodebaseGraph, qualified: str, classes: dict, members,
                                registrations: list[dict]) -> list[dict]:
-    if qualified == "flagmega.contracts.target.Target":
+    if qualified == "flagmega.contracts.target.TargetPlugin":
         bases = [_symbol_location(module, cls.name, cls.line) for name in _TARGET_BASES if name in classes
                  for module, cls in (classes[name],)]
         return [*bases, *({k: row[k] for k in ("name", "module", "path", "line")} for row in registrations)]
@@ -354,6 +385,8 @@ def _extension_entry(graph: CodebaseGraph, root: Path, name: str, classes: dict,
 
 def query_ext(graph: CodebaseGraph, repo_root: Path | str, protocol: str | None = None) -> dict:
     """Find extension contracts, subclasses, structural implementations, and registration sites."""
+    if protocol in {"Target", "contracts.target.Target", "flagmega.contracts.target.Target"}:
+        protocol = "TargetPlugin"
     root = Path(repo_root)
     classes = {f"{module.module}.{cls.name}": (module, cls)
                for module in graph.modules.values() for cls in module.classes}

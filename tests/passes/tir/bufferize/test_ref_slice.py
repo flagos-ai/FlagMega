@@ -6,7 +6,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 
 
 def state_slice_graph(index=None, *, reusable=False, layers=3):
@@ -35,7 +35,7 @@ def state_slice_graph(index=None, *, reusable=False, layers=3):
                                        effect=fm.effect("read_write", "gated_delta_net_state"), name="second")
             self.function("main", entry, (second, entry[1]))
 
-    return Graph(dialect="high_level", stage="frozen_constants", entry="main").build()
+    return Graph(dialect="high_level", stage="distribute", entry="main").build()
 
 
 @pytest.mark.parametrize("index", [None, 0, 1, 2])

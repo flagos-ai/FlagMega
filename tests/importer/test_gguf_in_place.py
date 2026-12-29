@@ -10,10 +10,10 @@ import pytest
 from flagmega.artifacts import pack_rdata
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, ImporterError
-from flagmega.importer import InPlaceGGUFCheckpoint
-from flagmega.importer.models.qwen3_5.common import Qwen35Layer0Importer
-from flagmega.options import CompileOptions
-from flagmega.targets import Sm120Capability
+from flagmega.compiler.core.importer import InPlaceGGUFCheckpoint
+from flagmega.compiler.models.qwen3_5.common import Qwen35Layer0Importer
+from flagmega.compiler.core.options import CompileOptions
+from flagmega.compiler.targets import Sm120Capability
 
 gguf = pytest.importorskip("gguf")
 torch = pytest.importorskip("torch")
@@ -68,7 +68,7 @@ def test_compile_references_quantized_ranges_without_materializing(checkpoint, t
     assert index["sources"] == [{"external": str(checkpoint.path.resolve()), "nbytes": checkpoint.path.stat().st_size,
                                  "sha256": checkpoint.source_file_digest(checkpoint.path)}]
     assert not (assets / "sources").exists()
-    from flagmega.runtime.memory.source_rdata import load_source_rdata
+    from flagmega.runtime.memory.readonly.source_loader import load_source_rdata
     pool = load_source_rdata(assets, index, module, chip=0, device="cpu").numpy().tobytes()
     programs = {program["buffer"]: program for program in index["programs"]}
     copied = 0
@@ -88,7 +88,7 @@ def test_compile_references_quantized_ranges_without_materializing(checkpoint, t
     assert copied == 9
     assert Sm120Capability.from_data(Sm120Capability().to_data()) == Sm120Capability()
     # The reference is checked at load: a changed or moved GGUF is refused, never read.
-    from flagmega.artifacts.rdata import verify_rdata
+    from flagmega.artifacts.readonly import verify_rdata
     verify_rdata(assets, module=module)
     ckpt_path = checkpoint.path
     data = bytearray(ckpt_path.read_bytes())

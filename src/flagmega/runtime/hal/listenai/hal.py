@@ -16,6 +16,7 @@ _FLAGTREE_NPU_BACKENDS = frozenset({"listenai", "npu"})
 
 class ListenAIDeviceHal(BaseDeviceHal):
     platform = "listenai"
+    device_type = "cpu"
     shared_memory_limits = {"listenai-nebula": 2 * 1024 * 1024}
     warp_size = 1
     source_root_dtypes = {"bfloat16": 2, "float32": 4, "int32": 4}

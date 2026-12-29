@@ -1,6 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from flagmega.compiler.core.importer.blocks.recurrent import gated_delta_net, projected_gdn
 from flagmega import ir
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
 
@@ -38,7 +39,7 @@ class RaggedGdn(ir.Module):
         result = ir.F.nn.gated_delta_net_convolution(qkv, layer_state, weight, conv_kernel_size=config.conv_kernel_size)
         convolved = ir.F.tensors.get_item(result, index=0)
         conv_state = ir.F.tensors.get_item(result, index=1)
-        result = ir.F.nn.gated_delta_net_recurrent_core(
+        result = gated_delta_net(
             conv_state, convolved, z, projection, beta, gate, a_log, bias, norm,
             num_key_heads=1, num_value_heads=2, key_head_dim=8, value_head_dim=8, epsilon=1e-5,
         )
@@ -93,7 +94,7 @@ def gdn_independent(module, arguments, evaluator):
 def test_mixed_gdn_evaluator(tmp_path):
     import torch
 
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.ir.schemas.states.gdn import gdn_state_config_from_type
 
     assert gdn_state_config_from_type(GDN_CONFIG.ref_type) == GDN_CONFIG
@@ -156,7 +157,7 @@ def test_gdn_batch_rejects_duplicate_slots():
 def test_fused_gdn_mixed_sequences():
     import torch
 
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 
     shapes = {
         "hidden": ("bfloat16", (ir.DimVar("tokens", 1, 64), 16)),
@@ -173,12 +174,16 @@ def test_fused_gdn_mixed_sequences():
             values = {name: self.input(name, ir.tensor_type(dtype, shape)) for name, (dtype, shape) in shapes.items()}
             hidden = values.pop("hidden")
             state = self.input("state", GDN_CONFIG.ref_type)
-            result = ir.F.nn.gated_delta_net(
-                hidden, state, **values, num_key_heads=1, num_value_heads=2,
-                key_head_dim=8, value_head_dim=8, conv_kernel_size=3, epsilon=1e-5,
-                weight_block_n=16, weight_block_k=16,
+            layer = ir.F.builtin.scalar_const(ir.tensor_type("int32", ()), 0)
+            view = ir.F.nn.gated_delta_net_state_slice(state, layer)
+            output, _ = projected_gdn(
+                hidden, view, **{("out_" + name[7:] if name.startswith("output_") else name): value
+                                 for name, value in values.items()},
+                attrs={"num_key_heads": 1, "num_value_heads": 2, "key_head_dim": 8, "value_head_dim": 8,
+                       "conv_kernel_size": 3, "epsilon": 1e-5, "weight_block_n": 16, "weight_block_k": 16},
+                name="gdn",
             )
-            self.function("main", (hidden, state, *values.values()), (ir.F.tensors.get_item(result, index=0),))
+            self.function("main", (hidden, state, *values.values()), (output,))
 
     module = FusedGdn(dialect="high_level", stage="imported", entry="main").build()
     evaluator = TorchEvaluator(DictWeightResolver({}))

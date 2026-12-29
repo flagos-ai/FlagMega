@@ -51,7 +51,10 @@ class PleState:
         return PleState(self.history[index:index + length], replace(self.config, num_layers=length))
 
 
-def create_ple_state(config: PleStateConfig, *, device: str = "cpu"):
+def create_ple_state(config: PleStateConfig, *, device: str = "host"):
+    from flagmega.abi.package.provider import tensor_device
+
+    device = tensor_device(device)
     torch = _torch()
     return PleState(
         torch.zeros((config.num_layers, config.history, config.channels), dtype=torch.float32, device=device),

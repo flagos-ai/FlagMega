@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.distributed import DistributedReshardPlanner, can_box
+from flagmega.compiler.core.passes.distributed import DistributedReshardPlanner, can_box
 
 
 def _types():

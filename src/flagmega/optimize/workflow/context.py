@@ -12,11 +12,13 @@ from typing import Any
 
 from flagmega.analyze import collect_cubin_facts
 from flagmega.errors import ArtifactError
-from flagmega.lint.sources import find_repo_root
-from flagmega.optimize import artifacts, brief, gates
-from flagmega.optimize import profile as profile_mod
+from flagmega.lint.core.sources import find_repo_root
+from flagmega.optimize import gates
 from flagmega.optimize import state as state_mod
-from flagmega.optimize.errors import StateError, TaskError
+from flagmega.optimize.core.errors import StateError, TaskError
+from flagmega.optimize.publishing import artifacts
+from flagmega.optimize.telemetry import profile as profile_mod
+from flagmega.optimize.workflow import brief
 from flagmega.optimize.workflow.schemas import render_schema, schema_document
 from flagmega.optimize.workflow.summary import clip
 from flagmega.query import build_codebase_graph, query_kernel

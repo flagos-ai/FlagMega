@@ -1,5 +1,7 @@
 # Artifact format
 
+> 中文版：[`artifact-format.zh-CN.md`](artifact-format.zh-CN.md)
+
 An artifact is a directory with a manifest (`artifact.json`), the final IR, generated source,
 and packed read-only data. Single-package artifacts use `flagmega.artifact/v2`.
 See [multi-bucket executables](#multi-bucket-executables) for `flagmega.artifact/v3`.
@@ -20,8 +22,8 @@ artifact/
 │   ├── rdata.index.json
 │   ├── host_tables/              # optional host lookup snapshots
 │   └── <source snapshots>
-├── generated_kernels.py          # triton backend
-└── ...                           # program sources, C++ source + library
+├── program_sources/              # independent Triton program sources (default backend)
+└── ...                           # C++ source + library (cpp backend)
 ```
 
 A `compiler_ir` artifact may contain only `artifact.json` and `ir/`. An executable C++
@@ -60,7 +62,7 @@ artifact contains the C++ source and a compiled shared library, both recorded as
 | `ir.text/v1` | `ir/final.script`, the readable companion. |
 | `abi.package/v1` | `package_abi.json`, the shared execution package descriptor. |
 | `abi.programs/v1` | `program_abi.json`, the backend launch facts and final IR semantic hash. |
-| `codegen.triton-python/v1` | `generated_kernels.py`. |
+| `codegen.triton-program/v1` | Independent split Triton program source (`program_sources/<symbol>.py` or content-addressed `programs/<sha256>.py`). |
 | `codegen.cpp-source/v1` | C++ source. |
 | `codegen.cpp-library/v1` | The compiled shared library. |
 | `rdata.index/v1` | `assets/rdata.index.json`. |

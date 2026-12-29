@@ -15,7 +15,7 @@ from flagmega.ir.bufferization import (
     FunctionBufferPlan,
     FunctionMemoryPool,
 )
-from flagmega.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions
 
 
 def test_function_and_call_memory_pools_round_trip_without_workspace_projection():
@@ -55,7 +55,7 @@ def test_legacy_v5_custom_workspace_is_rejected():
     generic = BufferizationOptions.generic()
     spaces = tuple(
         replace(space, name="data") if space.name == "workspace" else space for space in generic.memory_spaces)
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", fm.tensor_type("float32", (16, )), id="source")
     output = builder.call("test.unary", (source, ), source.type, id="output")
     builder.function("main", (source, ), (output, ))

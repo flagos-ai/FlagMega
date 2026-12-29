@@ -6,12 +6,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from flagmega.abi.states.dsa_indexer import DsaIndexerState
+from flagmega.abi.states.kda import KdaState
+from flagmega.abi.states.paged_attention import PagedAttentionState
 from flagmega.errors import ArtifactError, IRSchemaError
 from flagmega.ir import DistributedType
 from flagmega.ir.schemas.states.dsa_indexer import DsaIndexerStateConfig, dsa_indexer_state_config_from_type
-from flagmega.runtime.states.dsa_indexer import DsaIndexerState
-from flagmega.runtime.states.kda import KdaState
-from flagmega.runtime.states.paged_attention import PagedAttentionState
 
 
 @dataclass

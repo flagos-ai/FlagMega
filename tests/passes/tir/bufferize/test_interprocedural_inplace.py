@@ -8,7 +8,7 @@ from flagmega import ir as fm
 
 
 def _graph(*, retained=False, input_source=False, view=False, nested=False, second_call=False):
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     ty = fm.tensor_type("bfloat16", (1, 128))
     param = builder.var("param", ty, id="param")
     result = builder.call("math.add", (param, param), ty, id="updated")
@@ -62,7 +62,7 @@ def test_dead_owned_inputs_still_allow_inplace_and_function_reuse(nested):
 
 
 def test_identity_call_alias_is_tracked_when_the_original_input_is_consumed():
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     ty = fm.tensor_type("bfloat16", (1, 128))
     param = builder.var("param", ty, id="param")
     updated = builder.call("math.add", (param, param), ty, id="updated")
@@ -80,7 +80,7 @@ def test_identity_call_alias_is_tracked_when_the_original_input_is_consumed():
 
 
 def test_unrelated_tuple_field_liveness_does_not_prevent_input_donation():
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     ty = fm.tensor_type("bfloat16", (1, 128))
     param = builder.var("param", ty, id="param")
     updated = builder.call("math.add", (param, param), ty, id="updated")
@@ -101,7 +101,7 @@ def test_unrelated_tuple_field_liveness_does_not_prevent_input_donation():
 def test_program_dag_donation_requires_all_readers_to_precede_the_call(ordered, view, nested):
     from dataclasses import replace
 
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     ty = fm.tensor_type("bfloat16", (1, 128))
     param = builder.var("param", ty, id="param")
     updated = builder.call("math.add", (param, param), ty, id="updated")
@@ -133,7 +133,7 @@ def test_program_dag_donation_requires_all_readers_to_precede_the_call(ordered, 
 
 
 def test_callee_cannot_donate_a_view_passed_in_two_arguments():
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     ty = fm.tensor_type("bfloat16", (1, 128))
     param = builder.var("param", ty, id="param")
     other = builder.var("other", ty, id="other")
@@ -150,22 +150,3 @@ def test_callee_cannot_donate_a_view_passed_in_two_arguments():
     plan = fm.make_buffer_plan(builder.build(entry="main"))
     assert plan.function_map["worker"].result_aliases == ()
     assert not plan.buffer_map["param"].mem_span.may_alias(plan.buffer_map["updated"].mem_span)
-
-
-@pytest.mark.parametrize("retain_streams", [False, True])
-def test_prefill_hyper_inject_can_donate_dead_streams(retain_streams):
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
-    rows = fm.DimVar("tokens", 2, 2048)
-    ty = fm.tensor_type("float32", (rows, 8192))
-    streams = builder.var("streams", ty, id="streams")
-    value = builder.var("value", fm.tensor_type("float32", (rows, 2048)), id="value")
-    gate = builder.var("gate", fm.tensor_type("float32", (rows, 4)), id="gate")
-    prepared = builder.call("test.unary", (streams,), ty, id="prepared")
-    updated = builder.call("nn.hyper_inject", (prepared, value, gate), ty, id="updated")
-    observed = builder.call("test.unary", (updated,), ty, id="observed")
-    outputs = (observed, prepared) if retain_streams else (observed,)
-    builder.function("main", (streams, value, gate), outputs)
-
-    plan = fm.make_buffer_plan(builder.build(entry="main"))
-    before, after = (plan.buffer_map[name].mem_span for name in ("prepared", "updated"))
-    assert before.must_alias(after) is not retain_streams

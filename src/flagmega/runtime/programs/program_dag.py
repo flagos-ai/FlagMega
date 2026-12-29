@@ -7,14 +7,14 @@ from math import prod
 
 from flagmega.errors import RuntimeContractError
 from flagmega.ir.schemas.program_order import program_ancestors
-from flagmega.runtime.core.device_backend import (
+from flagmega.runtime.hal import (
+    builtin_device_hal,
     device_namespace,
     make_event,
     make_stream,
     stream_handle,
     torch_stream,
 )
-from flagmega.runtime.hal import builtin_device_hal
 from flagmega.runtime.programs.program_resources import maximum_antichain_weight
 
 

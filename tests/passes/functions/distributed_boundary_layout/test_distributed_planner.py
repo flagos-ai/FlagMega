@@ -7,8 +7,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.distributed import PyFttDistributedReshardRealizationPolicy
-from flagmega.passes.functions import (
+from flagmega.compiler.core.passes.distributed import PyFttDistributedReshardRealizationPolicy
+from flagmega.compiler.core.passes.functions import (
     propagate_post_auto_distributed_function_boundary_layouts, )
 
 
@@ -29,7 +29,7 @@ def _module():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             parameter = self.input("parameter", broadcast, id="parameter")

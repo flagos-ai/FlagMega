@@ -8,9 +8,9 @@ import inspect
 import pytest
 
 from flagmega import ir as fm
-from flagmega import pattern_match as pm
+from flagmega.compiler.core.rewrite import pattern_match as pm
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.rules import RewriteRule
+from flagmega.compiler.core.rewrite import RewriteRule
 
 
 def make_graph():
@@ -41,7 +41,7 @@ def test_type_pattern_is_composable_and_reports_reason():
 
 def test_parameter_info_owns_name_type_pattern_kind_and_effect():
     add = fm.get_definition("math.add")
-    recurrent = fm.get_definition("nn.gdn_recurrent_core")
+    recurrent = fm.get_definition("nn.gated_delta_net")
 
     assert add.lhs.name == "lhs"
     assert add.lhs.index == 0
@@ -50,7 +50,7 @@ def test_parameter_info_owns_name_type_pattern_kind_and_effect():
     assert add.lhs.pattern is add.lhs.type_pattern
     assert add.lhs.kind == fm.ParameterKind.INPUT
     assert recurrent.state.name == "state"
-    assert recurrent.state.type_pattern.reason == "is_ref"
+    assert recurrent.state.type_pattern.match_leaf(fm.RefType("test", ()))
     assert recurrent.state.memory_effect == fm.MemoryEffect.for_fields(recurrent=fm.MemoryEffect.READ_WRITE)
 
     definitions = fm.definitions()

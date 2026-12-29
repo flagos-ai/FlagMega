@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import replace
 import importlib
 import json
 from pathlib import Path
@@ -10,7 +9,6 @@ import sys
 import pytest
 
 from flagmega import ir
-from flagmega.ir.tir.kernels.kernel_definition import replace_kernel_callables
 
 
 @pytest.fixture(scope="module")
@@ -21,90 +19,6 @@ def bench():
     with pytest.MonkeyPatch.context() as patch:
         patch.syspath_prepend(str(kernels))
         return importlib.import_module("bench_s2_g003_unit1_persistent_mesh")
-
-
-def _select_fp16_codes(bench, directory, source):
-    cli = (sys.executable, "-m", "flagmega")
-    bench.command(directory / "lower.json", *cli, "compile", "--input", source, "--output", directory / "lowered",
-                  "--target", bench.TARGET, "--topology", bench.TOPOLOGY, "--placement", "x=1/b",
-                  "--stop-after", "lower-tir", "--json")
-    lowered = directory / "lowered/ir/final.py"
-    bench.command(directory / "verify-lowered.json", *cli, "verify", lowered,
-                  "--expect-stage", "selected_tir", "--expect-dialect", "semantic_tir", "--json")
-    module = ir.load_module(lowered)
-    ops = {"nn.swiglu_block_scaled_matmul", "nn.gated_residual_inject"}
-    functions = (
-        replace(function, attrs={**function.attrs, "planar_q4_0_layout": "tiled_transposed_f16_codes"})
-        if ir.kernel_dispatch_of(function).semantic_op in ops else function
-        for function in module.kernel_callable_map.values()
-    )
-    return ir.emit_module(replace_kernel_callables(module, functions), directory / "fp16.py")
-
-
-@pytest.mark.full_model
-@pytest.mark.parametrize(("n", "d", "layout"), (
-    (128, 256, "tiled_transposed"),
-    (128, 256, "tiled_transposed_f16_codes"),
-    (20, 36, "matrix"),
-))
-def test_shared_expert_planar_layout_and_npugraph(tmp_path, bench, n, d, layout):
-    torch = pytest.importorskip("torch")
-    k = 96
-    dependent = layout == "matrix"
-    source, checkpoint = bench.make_workload(tmp_path, n=n, d=d, k=k, dependent=dependent)
-    cli = (sys.executable, "-m", "flagmega")
-    build = tmp_path / "build"
-    if layout == "tiled_transposed_f16_codes":
-        source = _select_fp16_codes(bench, tmp_path, source)
-        bench.command(tmp_path / "verify-fp16.json", *cli, "verify", source,
-                      "--expect-stage", "selected_tir", "--expect-dialect", "semantic_tir", "--json")
-        artifact = bench.compile_artifact(build, cli, source, checkpoint, stage="selected_tir")
-    else:
-        artifact = bench.compile_artifact(build, cli, source, checkpoint)
-    module = ir.load_module(artifact / "ir/final.py")
-    weights = [node for node in module.nodes if node.metadata.get("planar_q4_0_layout")]
-    assert len(weights) == 3
-    expected_layouts = ["matrix", "matrix", layout] if layout == "tiled_transposed" else [layout] * 3
-    assert sorted(node.metadata["planar_q4_0_layout"] for node in weights) == sorted(expected_layouts)
-    expected_tiles = {"matrix": [0, 0, 0], "tiled_transposed": [0, 0, 32],
-                      "tiled_transposed_f16_codes": [16, 16, 32]}[layout]
-    assert sorted(node.metadata.get("planar_q4_0_tile_n", 0) for node in weights) == expected_tiles
-    assert all(node.metadata.get("constant_recipe") for node in weights)
-
-    manifest = json.loads((artifact / "artifact.json").read_text())["codegen"]
-    kernels = manifest["kernels"]
-    if dependent:
-        producer = next(entry for entry in kernels if "gate_norm" in entry["calls"])
-        consumer = next(entry for entry in kernels if "dependent_norm" in entry["calls"])
-        assert kernels.index(producer) < kernels.index(consumer)
-        assert "dependent_norm" not in producer["calls"]
-    else:
-        grouped, = [entry for entry in kernels if entry["calls"] == ["gate_norm", "up_norm"]]
-        assert not grouped["requires_grid_wide_sync"]
-        assert grouped["grid"] == [1, 1, 1]
-        source = (artifact / "program_sources" / f'{grouped["entry_symbol"]}.py').read_text()
-        assert "sync_block_all" not in source and "debug_barrier" not in source
-
-    pytest.importorskip("torch_npu")
-    if not torch.npu.is_available():
-        pytest.skip("Compiler and artifact verification passed. Replay requires an Ascend NPU.")
-    torch.npu.set_device(0)
-    numerics = bench.check({"candidate": artifact}, checkpoint, bench.fixture(n, d, k, replays=3),
-                           dependent=dependent)
-    assert numerics["max_abs_err"]["candidate"] <= 5e-4
-
-
-@pytest.mark.full_model
-def test_ascend_mixed_attention_is_standalone(tmp_path, bench):
-    pytest.importorskip("torch")
-    qsa = importlib.import_module("bench_s2_unit1_qsa")
-    artifact = qsa.build_artifact(tmp_path)
-    manifest = json.loads((artifact / "artifact.json").read_text())["codegen"]
-    partial, = [entry for entry in manifest["kernels"] if entry["entry_symbol"].endswith("_gqa_split_kv_0_partial")]
-    assert len(partial["calls"]) == 1
-    source = (artifact / "program_sources" / f'{partial["entry_symbol"]}.py').read_text()
-    assert "tl.dot(" in source
-    assert "sync_block_all" not in source
 
 
 @pytest.mark.full_model

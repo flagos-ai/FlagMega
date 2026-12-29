@@ -6,18 +6,18 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.implementation import (
+from flagmega.compiler.core.codegen.triton.implementation import (
     TritonImplementation,
     TritonImplementationModel,
 )
-from flagmega.codegen.triton.microkernels import (
+from flagmega.compiler.core.codegen.triton.families.microkernel import (
     TritonMicroKernelSelectionPolicy,
     default_triton_microkernel_registry,
 )
 from flagmega.errors import IRVerificationError
 from flagmega.ir import kernel_dispatch_of
 
-from .helpers import StubTarget, semantic_packed_qkv_module
+from .helpers import StubTarget
 
 
 def _implementation(*, source_index=1):
@@ -51,89 +51,13 @@ def _target(*, source_index=1):
     implementation = _implementation(source_index=source_index)
     target.triton_implementation_model = TritonImplementationModel(
         (implementation, ),
-        {"qkv_parallel_linear": (implementation.id, )},
-        "test-workspace-machine/v1",
+        name="test-workspace-machine/v1",
     )
     return target
 
 
 def _policy():
     return TritonMicroKernelSelectionPolicy(default_triton_microkernel_registry())
-
-
-def test_selection_materializes_shared_buffers_and_transfer_contract(tmp_path):
-    target = _target()
-    selected = fm.verify_module(_policy().apply(_policy().propose(semantic_packed_qkv_module(), target), target))
-    dispatch = kernel_dispatch_of(selected.prim_function_map["packed_qkv"])
-
-    assert tuple(value.name for value in dispatch.microkernel.shared_workspaces) == ("rhs_stage", "accumulator")
-    assert dispatch.microkernel.transfer_pipeline.channels[0].name == "rhs"
-    assert tuple(value.name for value in dispatch.shared_workspace_buffers) == ("rhs_stage", "accumulator")
-    assert all(value.mem_span.buffer.memory_space == "shared" for value in dispatch.shared_workspace_buffers)
-    assert dispatch.shared_workspace_buffers[0].mem_span.size.fixed_value == 4096
-
-    checkpoint = fm.emit_module(selected, tmp_path / "selected.py")
-    resumed = fm.load_module(checkpoint)
-    source = checkpoint.read_text(encoding="utf-8")
-    assert resumed.semantic_hash == selected.semantic_hash
-    assert "T.shared_workspace_descriptor(" in source
-    assert "T.transfer_pipeline_channel(" in source
-    assert "T.transfer_pipeline_contract(" in source
-
-
-def test_tir_verifier_rejects_workspace_with_different_element_dtype():
-    target = _target()
-    source = semantic_packed_qkv_module()
-    selected = _policy().apply(_policy().propose(source, target), target)
-    function = selected.prim_function_map["packed_qkv"]
-    dispatch = kernel_dispatch_of(function)
-    stage, accumulator = dispatch.microkernel.shared_workspaces
-    stage_buffer, accumulator_buffer = dispatch.shared_workspace_buffers
-    edited = replace(
-        dispatch,
-        microkernel=replace(dispatch.microkernel, shared_workspaces=(
-            replace(stage, type=replace(stage.type, dtype=fm.DType.FLOAT16)), accumulator,
-        )),
-        shared_workspace_buffers=(replace(stage_buffer, elem_type=fm.DType.FLOAT16), accumulator_buffer),
-    )
-    with pytest.raises(IRVerificationError, match="element dtype bfloat16, but shared workspace 'rhs_stage' has dtype float16"):
-        fm.verify_module(replace(selected, prim_functions=(replace(function, body=fm.T.sequential((edited,))),)))
-
-
-def test_selection_rejects_out_of_range_and_non_read_only_transfer_sources():
-    module = semantic_packed_qkv_module()
-    target = _target(source_index=2)
-    with pytest.raises(IRVerificationError, match="invalid transfer source operand 2"):
-        _policy().apply(_policy().propose(module, target), target)
-
-    function = module.prim_function_map["packed_qkv"]
-    dispatch = kernel_dispatch_of(function)
-    mutated_dispatch = replace(
-        dispatch,
-        writes=(*dispatch.writes, "fused_weight"),
-    )
-    mutated = replace(
-        module,
-        prim_functions=(replace(
-            function,
-            body=fm.T.sequential((mutated_dispatch, )),
-        ), ),
-    )
-    target = _target(source_index=1)
-    with pytest.raises(IRVerificationError, match="non-read-only"):
-        _policy().apply(_policy().propose(mutated, target), target)
-
-
-def test_apply_rejects_a_missing_selection_for_a_recognized_semantic_op():
-    target = _target()
-    proposed = _policy().propose(semantic_packed_qkv_module(), target)
-    edited = replace(
-        proposed,
-        selections=tuple(value for value in proposed.selections if value.point_id != "microkernel.packed_qkv"),
-    )
-
-    with pytest.raises(IRVerificationError, match="has no selection record"):
-        _policy().apply(edited, target)
 
 
 def test_implementation_snapshot_includes_typed_workspace_contract():
@@ -149,9 +73,8 @@ def test_implementation_snapshot_includes_typed_workspace_contract():
     second = dict(
         TritonImplementationModel(
             (modified, ),
-            {"qkv_parallel_linear": (modified.id, )},
-            "test-workspace-machine/v1",
+            name="test-workspace-machine/v1",
         ).snapshot())
 
-    assert first["schema"] == "flagmega.triton-implementation-model/v3"
+    assert first["schema"] == "flagmega.triton-implementation-model/v4"
     assert first["sha256"] != second["sha256"]

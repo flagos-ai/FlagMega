@@ -8,14 +8,14 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.evaluator import DictWeightResolver, materialize_constant_assets
-from flagmega.passes.core.constants import freeze_constant_islands
-from flagmega.passes.tir.bufferize.planner import BufferizationOptions
-from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.core.evaluator import DictWeightResolver, materialize_constant_assets
+from flagmega.compiler.core.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.core.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 
 def _sliced_weights(*, indices=(0, 1), prefix="", starts=(0, 2)):
-    builder = fm.IRBuilder(dialect="high_level", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="high_level", stage="lower-tir")
     outputs = []
     for index in indices:
         weight = builder.weight(
@@ -82,7 +82,7 @@ def test_representation_identity_ignores_layer_keys_node_names_and_recipe_output
 
 
 def test_output_group_can_group_ungrouped_sources_by_operand_position():
-    builder = fm.IRBuilder(dialect="high_level", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="high_level", stage="lower-tir")
     outputs = []
     for index in range(2):
         sources = tuple(

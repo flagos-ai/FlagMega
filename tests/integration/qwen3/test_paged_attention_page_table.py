@@ -5,7 +5,7 @@
 import pytest
 
 from flagmega.errors import EvaluationError
-from flagmega.evaluator import PagedAttentionStateConfig, create_paged_attention_state
+from flagmega.compiler.core.evaluator import PagedAttentionStateConfig, create_paged_attention_state
 
 torch = pytest.importorskip("torch")
 

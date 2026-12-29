@@ -1,15 +1,16 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from dataclasses import replace
 
 import pytest
 
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.runtime import load
 from tests.ir.ops.primitive_helpers import primitive_module
 from tests.devices import require_nvidia_sm90
@@ -30,16 +31,16 @@ def graph(op, attrs, *, vector=False, split=False):
                                         fm.Placement((2, 2), "xy", "bb"))
     metadata = {"auto_distribution": {"placement": value_type.placement.to_data()}} if split else {}
     return replace(primitive_module(fm.get_definition(f"tensors.{op}"), (value_type, ), **attrs),
-                   stage="frozen_constants", metadata=metadata)
+                   stage="distribute", metadata=metadata)
 
 
 @pytest.mark.parametrize("op,attrs", CASES)
 def test_tensor_transform_selects_real_generic_template(tmp_path, op, attrs):
     compiled = Compiler().compile(graph(op, attrs)).module
     render_triton_package(compiled, tmp_path)
-    source = (tmp_path / "generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path)
     family = "pad" if op == "pad" else "slice"
-    assert f"# flagmega-kernel: {family}/local platform=generic" in source
+    assert f"# flagmega-kernel: {family}/portable platform=generic" in source
 
 
 @pytest.mark.parametrize("op,attrs", CASES)

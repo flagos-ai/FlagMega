@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from flagmega.errors import EvaluationError
-from flagmega.evaluator import PagedAttentionStateConfig, create_paged_attention_state
+from flagmega.compiler.core.evaluator import PagedAttentionStateConfig, create_paged_attention_state
 
 
 def make_state():

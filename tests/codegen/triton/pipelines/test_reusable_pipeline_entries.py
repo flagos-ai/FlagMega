@@ -6,8 +6,8 @@ import ast
 from types import SimpleNamespace as NS
 
 from jinja2 import ChoiceLoader, DictLoader
-from flagmega.codegen.triton.programs import function_programs
-from flagmega.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.programs import function_programs
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 
 
 def pipeline(stem, offset=0):

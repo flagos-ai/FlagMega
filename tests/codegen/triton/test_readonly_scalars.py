@@ -9,7 +9,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.abi.memory.readonly_scalars import ReadonlyScalarAnalysis
-from flagmega.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.core.passes.core.constants import freeze_constant_islands
 
 
 def case(transform=lambda value: value, *, value=1.0, dtype="float32", weight=False):
@@ -24,7 +24,7 @@ def case(transform=lambda value: value, *, value=1.0, dtype="float32", weight=Fa
             result = transform(literal)
             self.function("main", (), (result, ))
 
-    module = Graph(dialect="nn", stage="frozen_constants", entry="main").build()
+    module = Graph(dialect="nn", stage="distribute", entry="main").build()
     frozen = freeze_constant_islands(module)
     plan = fm.make_buffer_plan(frozen)
     output = frozen.function_map["main"].outputs[0]
@@ -53,7 +53,7 @@ def test_value_preserving_recipe_views_keep_uniformity(transform):
     lambda x: fm.F.tensors.cast(x, "bfloat16"),
     lambda x: fm.F.tensors.cast(fm.F.tensors.cast(x, "bfloat16"), "float32"),
     lambda x: fm.F.math.add(x, x),
-    lambda x: fm.F.tensors.pack(x, (2, ), axes=(1, )),
+    lambda x: fm.F.tensors.repack(x, lanes=(2, ), axes=(1, )),
     lambda x: fm.F.tensors.pad(x, (0, 1), pad_value=0.0),
 ])
 def test_arithmetic_cast_and_packed_storage_are_not_assumed_transparent(transform):

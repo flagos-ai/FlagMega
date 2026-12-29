@@ -8,14 +8,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from flagmega.artifacts.rdata import _write_rdata_range
+from flagmega.artifacts.readonly.relocate import _write_rdata_range
 from flagmega.errors import ArtifactError, ImporterError
-from flagmega.importer import GGUFCheckpoint, TensorByteRange, checkpoint_from_path
-from flagmega.importer.models.qwen3_5.common import Qwen35Layer0Importer
+from flagmega.compiler.core.importer import GGUFCheckpoint, TensorByteRange, checkpoint_from_path
+from flagmega.compiler.models.qwen3_5.common import Qwen35Layer0Importer
 from flagmega.compiler import Compiler
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.artifacts import pack_rdata
-from flagmega.targets import Sm120Capability
+from flagmega.compiler.targets import Sm120Capability
 
 gguf = pytest.importorskip("gguf")
 torch = pytest.importorskip("torch")
@@ -127,7 +127,7 @@ def test_plain_checkpoint_byte_range_still_requires_exact_allocation(tmp_path):
 @pytest.mark.full_model
 def test_dense_gguf_imports_all_layers_with_exact_packed_storage(checkpoint, tmp_path):
     from math import prod
-    from flagmega.importer.core.model import import_model
+    from flagmega.compiler.core.importer.core.model import import_model
     from flagmega.ir import DType
 
     path = tmp_path / 'hybrid-iq4.gguf'
@@ -175,7 +175,7 @@ def test_dense_gguf_imports_all_layers_with_exact_packed_storage(checkpoint, tmp
     logits = next(n for n in imported.nodes if n.id == 'logits')
     assert logits.type.dtype == DType.FLOAT32
 
-    from flagmega.importer.models.qwen3_5.dense import Qwen35DenseImporter
+    from flagmega.compiler.models.qwen3_5.dense import Qwen35DenseImporter
 
     traced = Qwen35DenseImporter(source, _fixed_tokens=6, _expose_hidden=True, _expose_gdn_trace=True).import_module()
     outputs = next(f.outputs for f in traced.functions if f.name == "main")
@@ -187,7 +187,7 @@ def test_dense_gguf_imports_all_layers_with_exact_packed_storage(checkpoint, tmp
 
 
 def test_dense_gguf_imports_mixed_q4_0_q8_0_weights(checkpoint, tmp_path):
-    from flagmega.importer.core.model import import_model
+    from flagmega.compiler.core.importer.core.model import import_model
 
     path = tmp_path / "mixed-Q4_0.gguf"
     writer = gguf.GGUFWriter(path, arch="qwen35")
@@ -214,11 +214,13 @@ def test_dense_gguf_imports_mixed_q4_0_q8_0_weights(checkpoint, tmp_path):
 
     graph = import_model(GGUFCheckpoint(path))
     assert graph.node_map["token_embedding"].attrs["weight_encoding"] == "Q4_0"
-    assert graph.node_map["decode_linear_0_in_proj_qkv"].attrs["weight_encoding"] == "Q8_0"
+    projection = graph.node_map["decode_linear_0_in_proj_qkv"]
+    assert projection.op == "math.matmul"
+    assert graph.node_map[projection.inputs[1]].attrs["native_encoding"] == "Q8_0"
 
 
 def test_mtp_kv_sync_imports_only_the_shifted_attention_path(tmp_path):
-    from flagmega.importer.models.qwen3_5.mtp import Qwen35MTPImporter
+    from flagmega.compiler.models.qwen3_5.mtp import Qwen35MTPImporter
 
     path = tmp_path / "nextn.gguf"
     writer = gguf.GGUFWriter(path, arch="qwen35")

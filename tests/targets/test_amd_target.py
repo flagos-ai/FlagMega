@@ -1,7 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """FlagMega-on-Radeon Target T1: the amd-gfx1100/gfx1201 machines register and
-reach --stop-after propose-tir on a bf16 model using the (NV-reused) planner
+reach --stop-after fuse-regions on a bf16 model using the (NV-reused) planner
 services. All NVIDIA-identity / Sm90Capability verifier logic is gated to the
 selected_tir stage and later, so it does not fire before propose-tir; the only
 pre-TIR gate is the AMD capability filter over the implementation catalog, which
@@ -11,13 +11,13 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.options import CompileOptions
-from flagmega.targets import get_target, target_names
+from flagmega.compiler.core.options import CompileOptions
+from flagmega.compiler.targets import get_target, target_names
 
 AMD_TARGETS = ("amd-gfx1100", "amd-gfx1201")
 
 # propose-tir emits the selected_tir_variants stage.
-_PROPOSE_TIR_STAGE = "selected_tir_variants"
+_PROPOSE_TIR_STAGE = "fuse-regions"
 
 
 def _bf16_matmul_module() -> fm.IRModule:
@@ -51,7 +51,7 @@ def test_amd_target_constructs(target_name):
 @pytest.mark.parametrize("target_name", AMD_TARGETS)
 def test_amd_bf16_matmul_reaches_propose_tir(target_name):
     module = Compiler(CompileOptions(target=target_name)).compile(_bf16_matmul_module(),
-                                                                  stop_after="propose-tir").module
+                                                                  stop_after="fuse-regions").module
 
     assert module.stage == _PROPOSE_TIR_STAGE
 
@@ -69,8 +69,8 @@ def test_cooperative_warp_cap_applies_to_a_supplied_implementation_model():
     the cooperative warp cap must still apply, otherwise compute_num_warps=16
     kernels blow the RDNA register budget (~127K regs vs 65536) and deadlock the
     grid barrier."""
-    from flagmega.targets.amd.machine import AmdGfx1100Machine
-    from flagmega.codegen.triton.catalogs.core import (
+    from flagmega.compiler.targets.amd.machine import AmdGfx1100Machine
+    from flagmega.compiler.core.codegen.triton.families.selection.loader import (
         portable_triton_implementation_model, )
 
     cap = AmdGfx1100Machine._COOPERATIVE_MAX_WARPS
@@ -96,13 +96,13 @@ def test_amd_target_excludes_nvidia_only_threaded_fma(target_name):
 def test_amd_target_resolves_a_capped_model_from_a_supplied_one(target_cls_name):
     """The recipe path supplies an implementation model THROUGH the target, not
     the machine. Verify the resolved model is still capped end-to-end -- this
-    exercises the PyFttTarget -> machine resolution, so it fails if either the
+    exercises the ConfiguredTarget -> machine resolution, so it fails if either the
     target routing or the machine cap regresses (the machine-only test above
-    would not catch a PyFttTarget that uses the supplied model directly)."""
-    from flagmega.targets.amd.machine import AmdGfx1100Machine
-    from flagmega.targets.amd.gfx1100.target import AmdGfx1100Target
-    from flagmega.targets.amd.gfx1201.target import AmdGfx1201Target
-    from flagmega.codegen.triton.catalogs.core import (
+    would not catch a ConfiguredTarget that uses the supplied model directly)."""
+    from flagmega.compiler.targets.amd.machine import AmdGfx1100Machine
+    from flagmega.compiler.targets.amd.gfx1100.target import AmdGfx1100Target
+    from flagmega.compiler.targets.amd.gfx1201.target import AmdGfx1201Target
+    from flagmega.compiler.core.codegen.triton.families.selection.loader import (
         portable_triton_implementation_model, )
 
     cap = AmdGfx1100Machine._COOPERATIVE_MAX_WARPS
@@ -123,7 +123,7 @@ def _model_with_injected_impl():
     can tell whether a directly-supplied model is preserved and/or capped."""
     from dataclasses import replace
 
-    from flagmega.codegen.triton.catalogs.core import (
+    from flagmega.compiler.core.codegen.triton.families.selection.loader import (
         portable_triton_implementation_model, )
 
     model = portable_triton_implementation_model()
@@ -145,15 +145,15 @@ def _resolved_impl(target, candidate_id):
 
 
 def test_pyftt_target_preserves_a_directly_supplied_model():
-    """A model handed straight to the PyFttTarget constructor (not through the
+    """A model handed straight to the ConfiguredTarget constructor (not through the
     machine) must be used, not silently replaced by the machine default. On a
     machine with no extra invariants (NVIDIA) it passes through untouched --
     both the injected tile_n and the compute_num_warps survive verbatim."""
-    from flagmega.targets.nvidia.machine import NvidiaSm90Machine
-    from flagmega.targets.ftt.pyftt import PyFttTarget
+    from flagmega.compiler.targets.nvidia.machine import NvidiaSm90Machine
+    from flagmega.compiler.core.targets.plugin import ConfiguredTarget
 
     model, cid = _model_with_injected_impl()
-    target = PyFttTarget(NvidiaSm90Machine(), triton_implementation_model=model)
+    target = ConfiguredTarget(NvidiaSm90Machine(), triton_implementation_model=model)
 
     params = _resolved_impl(target, cid)
     assert params.get("tile_n") == 32  # explicit injection preserved
@@ -164,12 +164,12 @@ def test_pyftt_target_caps_but_preserves_a_directly_supplied_model():
     """On AMD the cooperative warp cap must apply to a directly-supplied model
     (correctness invariant), while every other explicitly injected knob -- here
     tile_n=32 -- is preserved rather than discarded."""
-    from flagmega.targets.amd.machine import AmdGfx1100Machine
-    from flagmega.targets.ftt.pyftt import PyFttTarget
+    from flagmega.compiler.targets.amd.machine import AmdGfx1100Machine
+    from flagmega.compiler.core.targets.plugin import ConfiguredTarget
 
     cap = AmdGfx1100Machine._COOPERATIVE_MAX_WARPS
     model, cid = _model_with_injected_impl()
-    target = PyFttTarget(AmdGfx1100Machine(), triton_implementation_model=model)
+    target = ConfiguredTarget(AmdGfx1100Machine(), triton_implementation_model=model)
 
     params = _resolved_impl(target, cid)
     assert params.get("tile_n") == 32  # explicit injection preserved

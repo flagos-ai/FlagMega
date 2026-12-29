@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 from flagmega import ir as fm
 from flagmega.abi.package.distributed_abi import distributed_buffer_abi
-from flagmega.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions
 
 
 @pytest.mark.parametrize("dtype", ["float8_e4m3fn", "bfloat16", "float32"])
@@ -18,7 +18,7 @@ def test_explicit_canonical_readonly_layout_survives_descriptor_and_view_plannin
     metadata = {"canonical_global": "true"}
     if grouped:
         metadata["rdata_group"] = {"name": "weights", "index": 0, "count": 1}
-    b = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    b = fm.IRBuilder(dialect="tir", stage="lower-tir")
     w = b.weight("weight", kind, source="fixture.safetensors", key="weight", id="weight", metadata=metadata)
     current = w
     for index in range(views):

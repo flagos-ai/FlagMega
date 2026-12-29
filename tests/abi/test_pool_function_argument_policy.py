@@ -18,8 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from flagmega.abi.package.conventions import pool_function_arguments_for_module
-from flagmega.abi.platforms import pool_function_arguments_for_platform
+from flagmega.abi.platforms import pool_function_arguments_for_module, pool_function_arguments_for_platform
 
 
 def _module(*, template_target=None):
@@ -93,8 +92,8 @@ def test_template_metadata_never_serializes_the_convention(target_name):
     same kernel compiled for the same platform would hash differently after a
     convention fix, and every new model on that platform would restate it.
     """
-    from flagmega.codegen.triton.lowering import codegen_template_target_metadata
-    from flagmega.targets import get_target
+    from flagmega.compiler.core.codegen.triton.lowering import codegen_template_target_metadata
+    from flagmega.compiler.targets import get_target
 
     target = get_target(target_name)
     metadata = codegen_template_target_metadata(target)
@@ -109,7 +108,7 @@ def test_template_metadata_never_serializes_the_convention(target_name):
 
 def test_a_model_declaring_the_convention_no_longer_affects_metadata():
     """A per-model override must not leak into shared, hashed IR metadata."""
-    from flagmega.codegen.triton.lowering import codegen_template_target_metadata
+    from flagmega.compiler.core.codegen.triton.lowering import codegen_template_target_metadata
 
     declared = SimpleNamespace(
         codegen_platform="future_vendor",
@@ -127,7 +126,7 @@ def test_no_target_or_shared_base_restates_the_platform_convention():
     per-model restatement for every target at once while the own-dict check
     still reported nothing.
     """
-    from flagmega.targets import get_target, target_names
+    from flagmega.compiler.targets import get_target, target_names
 
     offenders = [
         name for name in target_names()
@@ -142,7 +141,7 @@ def test_every_shipped_platform_resolves_without_a_metadata_key():
     Asserted as a set over the registry rather than a count, so adding a target
     does not fail the test for no behavioural reason.
     """
-    from flagmega.targets import get_target, target_names
+    from flagmega.compiler.targets import get_target, target_names
 
     resolved = {
         get_target(name).codegen_platform: pool_function_arguments_for_module(
@@ -159,15 +158,12 @@ def test_every_shipped_platform_resolves_without_a_metadata_key():
 
 def test_non_default_platforms_declare_the_constant():
     """A platform with a non-pooled convention must say so in its own package."""
-    pools = {"ascend", "listenai", "nvidia"}
-    for platform in pools:
+    for platform in ("ascend", "listenai"):
         module = f"flagmega.abi.platforms.{platform}"
         assert find_spec(module) is not None, platform
         declared = getattr(__import__(module, fromlist=["x"]), "POOL_FUNCTION_ARGUMENTS", None)
-        if platform == "nvidia":
-            assert declared is None, "nvidia is pooled and must not declare the constant"
-        else:
-            assert declared is False, f"{platform} must export POOL_FUNCTION_ARGUMENTS = False"
+        assert declared is False, f"{platform} must export POOL_FUNCTION_ARGUMENTS = False"
+    assert pool_function_arguments_for_platform("nvidia") is True
 
 
 def test_generic_abi_imports_keep_vendor_platforms_lazy():
@@ -179,8 +175,8 @@ importlib.import_module(sys.argv[1])
 assert not any(name.startswith("flagmega.abi.platforms.") for name in sys.modules)
 """
     for module in (
-        "flagmega.runtime.programs.kernel_programs",
-        "flagmega.artifacts.reader",
+        "flagmega.runtime.backends.triton.kernel_programs",
+        "flagmega.artifacts.package.reader",
         "flagmega.abi.package.package_descriptor",
     ):
         result = subprocess.run(

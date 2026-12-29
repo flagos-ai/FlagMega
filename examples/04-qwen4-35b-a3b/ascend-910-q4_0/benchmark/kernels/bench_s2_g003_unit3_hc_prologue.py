@@ -32,7 +32,7 @@ SCRIPT = Path(__file__).resolve()
 
 def build_graph(*, residual=False, injection=True, cofusion=None, callee=False):
     from flagmega import ir
-    from flagmega.importer.models.qwen4_moe.decoder import hyper_mix_primitives
+    from flagmega.compiler.models.qwen4_moe.decoder import hyper_mix_primitives
 
     class HcPrologue(ir.Module):
         def forward(self):
@@ -73,7 +73,7 @@ def build_graph(*, residual=False, injection=True, cofusion=None, callee=False):
                                      result_type=output_type, name="invoke_layer")
             self.function("main", actuals, (call,))
 
-    module = HcPrologue(dialect="high_level", stage="decomposed", entry="main").build()
+    module = HcPrologue(dialect="high_level", stage="refine-buckets", entry="main").build()
     metadata = {"execution_mesh": ir.ExecutionMesh.dynamic().to_data(), "kernel_program_kind": "ordinary"}
     node = module.node_map[module.function_map["layer" if callee else "main"].outputs[0]]
     options = {} if cofusion is None else {"hc_prologue_cofusion": cofusion}
@@ -143,40 +143,35 @@ def cli(log, *args):
     return json.loads(next(line for line in reversed(log.read_text().splitlines()) if line.startswith("{")))
 
 
-def verify_ir(log, source, stage, dialect):
-    cli(log, "verify", source, "--expect-stage", stage, "--expect-dialect", dialect)
-
-
 def compile_prologue(directory, *, all_stages=False, **graph_options):
     from flagmega import ir
 
     directory.mkdir(parents=True, exist_ok=True)
     checkpoint = directory / "weights.gguf"
-    weights, _ = fixture(injection=graph_options.get("injection", True))
-    write_checkpoint(checkpoint, weights)
+    write_checkpoint(checkpoint, fixture(injection=graph_options.get("injection", True))[0])
     source = ir.emit_module(build_graph(**graph_options), directory / "source.py")
-    verify_ir(directory / "verify-source.json", source, "decomposed", "high_level")
+    cli(directory / "verify-source.json", "verify", source,
+        "--expect-stage", "refine-buckets", "--expect-dialect", "high_level")
     artifact = directory / "artifact"
     compiled = cli(directory / "compile.json", "resume", "--input", source, "--target", TARGET,
                    "--checkpoint", checkpoint, "--emit-executable", "--output", artifact,
-                   "--dump-stages", "all" if all_stages else "hc_pre_formed")
+                   "--dump-stages", "all" if all_stages else "rewrite-graph")
     evidence = Path(compiled["stage_evidence"])
     stages = json.loads(evidence.read_text())["stages"]
-    formed_stage, = (stage for stage in stages if stage["stage"] == "hc_pre_formed")
-    formed = directory / "formed.py"
-    copyfile(evidence.parent / formed_stage["checkpoint"], formed)
+    graph_checkpoint = next(item["checkpoint"] for item in stages if item["stage"] == "rewrite-graph")
+    copyfile(evidence.parent / graph_checkpoint, directory / "formed.py")
+    checks = [(directory / f"verify-stage-{i:02d}-{item['stage']}.json", "verify",
+               evidence.parent / item["checkpoint"], "--expect-stage", item["stage"], "--expect-dialect", item["dialect"])
+              for i, item in enumerate(stages)]
+    checks.extend((
+        (directory / "verify-final.json", "verify", artifact / "ir/final.py",
+         "--expect-stage", "bufferized_tir", "--expect-dialect", "bufferized_tir"),
+        (directory / "verify-artifact.json", "artifact", "verify", artifact),
+    ))
     with ThreadPoolExecutor(max_workers=8 if all_stages else 3) as pool:
-        checks = [pool.submit(verify_ir, directory / f"verify-stage-{index:02d}-{stage['stage']}.json",
-                              evidence.parent / stage["checkpoint"], stage["stage"], stage["dialect"])
-                  for index, stage in enumerate(stages)]
-        checks.append(pool.submit(verify_ir, directory / "verify-final.json", artifact / "ir/final.py",
-                                  "bufferized_tir", "bufferized_tir"))
-        checks.append(pool.submit(cli, directory / "verify-artifact.json", "artifact", "verify", artifact))
-        for check in checks:
-            check.result()
+        list(pool.map(lambda args: cli(*args), checks))
     analysis = cli(directory / "analyze.json", "analyze", "--artifact", artifact, "--pack", "kernel-v1")
-    findings = analysis["analysis"]["findings"]
-    assert not findings, findings
+    assert not analysis["analysis"]["findings"], analysis["analysis"]["findings"]
     return artifact
 
 
@@ -193,8 +188,7 @@ def capture(artifact, streams, residual=None, *, injection=True):
 
 
 def capture_bindings(artifact, inputs, widths):
-    import torch
-    import torch_npu  # noqa: F401
+    import torch, torch_npu  # noqa: F401
 
     from flagmega.runtime import GeneratedTirSingleTensorModule, load
 
@@ -265,8 +259,7 @@ def parity(artifacts, streams, expected, residual=None, *, injection=True):
 
 
 def profile_worker(artifacts):
-    import torch
-    import torch_npu  # noqa: F401
+    import torch, torch_npu  # noqa: F401
 
     torch.set_num_threads(1)
     inputs = (fixture()[1],)
@@ -366,8 +359,7 @@ def main():
     if not args.g004:
         parser.error("--g004 is required for paired profiling")
 
-    import torch
-    import torch_npu
+    import torch, torch_npu
 
     torch.set_num_threads(1)
     torch.npu.set_device(DEVICE)

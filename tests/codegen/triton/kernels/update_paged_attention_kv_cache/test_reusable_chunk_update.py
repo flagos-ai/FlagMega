@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Runtime-uniform sequence advance remains safe inside a reusable worker."""
 
+from tests.codegen.triton._program_sources import read_program_sources
 from tests.compiler_host import compiler_for_target
 
 import pytest
@@ -10,9 +11,9 @@ from dataclasses import replace
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.evaluator import PagedAttentionStateConfig, create_paged_attention_state
+from flagmega.compiler.core.evaluator import PagedAttentionStateConfig, create_paged_attention_state
 from flagmega.runtime import load
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 from tests.devices import is_nvidia_sm90
 
 
@@ -56,7 +57,7 @@ def test_reusable_chunk_worker_advances_after_all_owner_reads(tmp_path, dag):
                                        effect=fm.effect("read_write", config.ref_type.name), name="second")
             self.function("main", (values, cache, first_layer, second_layer, increment), (fm.F.builtin.tuple(second), ))
 
-    module = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     fm.emit_module(module, tmp_path / "input.py")
 
@@ -77,7 +78,7 @@ def test_reusable_chunk_worker_advances_after_all_owner_reads(tmp_path, dag):
         compiler = compiler_for_target(Target(), compiler.options)
     module = compiler.compile(fm.load_module(tmp_path / "input.py")).module
     artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
-    source = (artifact / "generated_kernels.py").read_text()
+    source = read_program_sources(artifact)
     assert source.count("def _flagmega_function_worker__consumer(") == 1
     assert source.count("    _flagmega_function_worker__consumer(") == (1 if dag else 2)
     runtime = load(artifact, device="cuda:0")

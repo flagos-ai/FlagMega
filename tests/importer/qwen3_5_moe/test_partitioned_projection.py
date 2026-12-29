@@ -5,11 +5,11 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.importer.numerics.partitioned_projection import (
+from flagmega.compiler.core.importer.numerics.partitioned_projection import (
     ordered_projection_parts,
     qwen35_native_projection_parts,
 )
-from flagmega.rules.neutral.helpers.utility import make_node
+from flagmega.compiler.core.rewrite.engine.utility import make_node
 from tests.devices import is_nvidia_sm90
 
 
@@ -57,7 +57,7 @@ def test_partitioned_gdn_projection_matches_native_cuda(tmp_path):
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler
     from flagmega.runtime import load
-    from flagmega.importer import MemoryCheckpoint, TensorInfo
+    from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
     torch.manual_seed(1)
     x = torch.randn((32, 4096), device="cuda", dtype=torch.bfloat16) * .125
     weight = torch.randn((2048, 4096), device="cuda", dtype=torch.bfloat16) * .03125
@@ -89,7 +89,7 @@ def test_partitioned_projection_after_vectorized_normalization_cuda(tmp_path):
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler
     from flagmega.runtime import load
-    from flagmega.importer import MemoryCheckpoint, TensorInfo
+    from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
 
     class Graph(fm.Module):
 

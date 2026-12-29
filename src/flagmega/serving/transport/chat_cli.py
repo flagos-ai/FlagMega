@@ -1,0 +1,264 @@
+# Copyright 2025- FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Standalone interactive text generation from a FlagMega executable artifact.
+
+Supports chat templates, raw prompts and per-turn timings for compiled
+single-token and multi-bucket text decoders.
+"""
+
+import argparse
+import json
+import sys
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+from flagmega.serving.core.chat import ChatSession, TextStream, load_tokenizer
+from flagmega.serving.core.sampling import SamplingConfig
+from flagmega.serving.engine.text_engine import TextGenerationEngine
+
+
+def create_parser():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--artifact", type=Path, required=True,
+        help="Artifact directory; Hexagon pipelined parts as a comma-separated list in order",
+    )
+    parser.add_argument(
+        "--prefill-artifact",
+        help="Fixed-size prefill artifact; Hexagon parts use a comma-separated list in order",
+    )
+    parser.add_argument(
+        "--checkpoint", type=Path, required=True, help="Local tokenizer/config checkpoint; weights come from artifact"
+    )
+    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("-c", "--ctx-size", type=int)
+    parser.add_argument("-n", "--n-predict", type=int, default=128)
+    prompts = parser.add_mutually_exclusive_group()
+    prompts.add_argument("-p", "--prompt")
+    prompts.add_argument("-f", "--prompt-file", type=Path)
+    prompts.add_argument("--prompt-token-file", type=Path, help="JSON list of raw token IDs, without a chat template")
+    parser.add_argument("--raw", action="store_true", help="Completion without a chat template; requires a prompt")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("-i", "--interactive", action="store_true", help="Continue chatting after an initial prompt")
+    mode.add_argument("--single-turn", action="store_true", help="Stop after the first interactive response")
+    parser.add_argument("-sys", "--system-prompt")
+    parser.add_argument(
+        "--chat-template-kwargs", default="{}", help="JSON object forwarded to the checkpoint's chat template"
+    )
+    parser.add_argument("--temp", type=float, default=0.0, help="Zero selects greedy decoding")
+    parser.add_argument("--top-k", type=int, default=0)
+    parser.add_argument("--top-p", type=float, default=1.0)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--ignore-eos", action="store_true", help="Raw completion only, useful for fixed-length measurements"
+    )
+    parser.add_argument("--cuda-graph", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument(
+        "--fast-load", action="store_true",
+        help="Skip redundant integrity re-hashing and source re-rendering for an already-verified local artifact",
+    )
+    parser.add_argument("--warmups", type=int, default=3)
+    parser.add_argument("--workers", type=int,
+                        help="cpu-worker/v1 team size; defaults to the Artifact's compiled team")
+    parser.add_argument("--threads", type=int,
+                        help="PyTorch intra-op threads for host-side work (default 1); "
+                             "on a CPU Artifact without --workers, values above 1 select the worker team")
+    parser.add_argument("--show-timings", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument(
+        "--metrics-file", type=Path, help="New JSONL file containing load information and per-turn metrics/tokens"
+    )
+    return parser
+
+
+def _load_chat_backend(args, parser, sampling, *, workers):
+    from flagmega.serving.core.providers import find_provider_for_chat
+
+    parts = [Path(part) for part in str(args.artifact).split(",")]
+    provider = find_provider_for_chat(parts, args)
+    if provider is not None and provider.open_chat_backend is not None:
+        return provider.open_chat_backend(parts, args, sampling, workers=workers)
+    if len(parts) != 1:
+        parser.error("Several artifacts form a pipeline only for a target with a registered pipeline provider")
+    from flagmega.serving.backends.artifact import ArtifactBackend
+
+    load_options = {
+        "device": args.device,
+        "sampling": sampling,
+        "cuda_graph": args.cuda_graph,
+        "warmups": args.warmups,
+    }
+    if args.fast_load:
+        load_options["trust_verified"] = True
+    if workers is not None:
+        load_options["worker_count"] = workers
+    if args.prefill_artifact is not None:
+        load_options["prefill_artifact"] = Path(args.prefill_artifact)
+    return ArtifactBackend.load(args.artifact, **load_options)
+
+
+def thread_options(threads, workers, cpu):
+    """Split the CLI thread options into (torch intra-op threads, worker count)."""
+
+    if workers is None and cpu and threads > 1:
+        # `--threads N` alone keeps its documented CPU meaning of a worker team.
+        return 1, threads
+    return threads, workers
+
+
+def _parse_chat_request(parser, args):
+    if args.n_predict < 1 or args.warmups < 0 or (args.threads is not None and args.threads < 1):
+        parser.error("n-predict/threads must be positive and warmups nonnegative")
+    if args.workers is not None and args.workers < 1:
+        parser.error("workers must be positive")
+    kwargs = json.loads(args.chat_template_kwargs)
+    if not isinstance(kwargs, dict):
+        parser.error("chat-template-kwargs must be a JSON object")
+    prompt = args.prompt_file.read_text() if args.prompt_file is not None else args.prompt
+    raw = args.raw or args.prompt_token_file is not None
+    if raw and (prompt is None and args.prompt_token_file is None):
+        parser.error("Raw completion requires a prompt")
+    if raw and (args.interactive or args.system_prompt is not None):
+        parser.error("Raw completion cannot use interactive mode or a system prompt")
+    if args.ignore_eos and not raw:
+        parser.error("ignore-eos is for raw completion, not interactive chat")
+    if args.metrics_file is not None and args.metrics_file.exists():
+        parser.error("Choose a new metrics file; existing measurements are not overwritten")
+    return kwargs, prompt, raw
+
+
+def main(argv=None):
+    parser = create_parser()
+    args = parser.parse_args(argv)
+    sampling = SamplingConfig(args.temp, args.top_k, args.top_p, args.seed)
+    kwargs, prompt, raw = _parse_chat_request(parser, args)
+
+    import torch
+
+    cpu = torch.device(args.device).type == "cpu"
+    threads, workers = thread_options(
+        1 if args.threads is None else args.threads, args.workers, cpu)
+    if args.workers is not None and not cpu:
+        parser.error("--workers configures a cpu-worker/v1 Artifact")
+    # Host-side torch work is small and serial; a wider intra-op pool only
+    # spins on cores the OpenMP team needs between launches.
+    torch.set_num_threads(threads)
+    backend = _load_chat_backend(args, parser, sampling, workers=workers)
+    output = None
+    try:
+        tokenizer, eos = load_tokenizer(args.checkpoint, backend)
+        engine = TextGenerationEngine(backend, eos_token_ids=eos, context_size=args.ctx_size)
+        chat = ChatSession(engine, tokenizer, system_prompt=args.system_prompt, template_kwargs=kwargs)
+        if not raw and not tokenizer.chat_template:
+            parser.error("Checkpoint has no chat template; provide a template in its tokenizer config or use --raw")
+        info = {
+            **backend.info(),
+            "sampling": asdict(sampling),
+            "context_size": engine.capacity,
+            "checkpoint": str(args.checkpoint.resolve()),
+            "trust_verified": bool(args.fast_load),
+            "timing_boundary": "synchronous token generation, sampling, host delivery and text callback; no human "
+            "input wait",
+            "schema": "flagmega.chat/v1",
+        }
+        if args.metrics_file:
+            args.metrics_file.parent.mkdir(parents=True, exist_ok=True)
+            output = args.metrics_file.open("x")
+            output.write(json.dumps({"event": "load", **info}) + "\n")
+            output.flush()
+        prefill = info.get("prefill", "compiled_token_scan").replace("_", " ")
+        if getattr(backend, "prefill", None) is not None:
+            prefill = f"compiled {backend.prefill_chunk}-token chunks, token-scan tail"
+        load_mode = " | fast-load" if args.fast_load else ""
+        device_label = info["gpu"] or info["device"]
+        timing = f"load {backend.load_ms:.2f} ms; prepare/JIT/graph {backend.prepare_ms:.2f} ms"
+        first_step_ms = getattr(backend, "first_step_ms", None)
+        warmup_ms = getattr(backend, "warmup_ms", None)
+        if first_step_ms is not None:
+            timing += f"; first step {first_step_ms:.2f} ms"
+        if warmup_ms is not None:
+            timing += f"; warmup {warmup_ms:.2f} ms"
+        print(f"FlagMega | {device_label} | context {engine.capacity} | prefill: {prefill}{load_mode}\n"
+              f"{timing}",
+              file=sys.stderr, flush=True)
+        last = None
+        turn = 0
+
+        def write(text):
+            print(text, end="", flush=True)
+
+        def record(result, text):
+            nonlocal last, turn
+            last = result.metrics
+            turn += 1
+            print()
+            if args.show_timings:
+                print(last.format(), file=sys.stderr, flush=True)
+            if output is not None:
+                output.write(json.dumps({"event": "generation", "turn": turn, "text": text,
+                                         **result.to_dict()}, ensure_ascii=False) + "\n")
+                output.flush()
+
+        if raw:
+            started = time.perf_counter()
+            tokens = (json.loads(args.prompt_token_file.read_text()) if args.prompt_token_file is not None
+                      else tokenizer.encode(prompt, add_special_tokens=False))
+            tokenization_ms = (time.perf_counter() - started) * 1000
+            stream = TextStream(tokenizer, write)
+            result = engine.generate(tokens, max_new_tokens=args.n_predict, ignore_eos=args.ignore_eos,
+                                     on_token=stream.put, started_at=started, tokenization_ms=tokenization_ms)
+            stream.finish()
+            record(result, stream.text)
+            return 0
+        if prompt is not None:
+            result, text = chat.chat(prompt, max_new_tokens=args.n_predict, write=write)
+            record(result, text)
+            if not args.interactive:
+                return 0
+        print("Commands: /reset, /stats, /help, /exit. End a line with \\ for multiline input.",
+              file=sys.stderr)
+        _run_interactive_session(chat, last, args, write, record)
+        return 0
+    finally:
+        if output is not None:
+            output.close()
+        backend.close()
+
+
+def _run_interactive_session(chat, last, args, write, record):
+    while True:
+        try:
+            text = input("\n> ")
+            while text.endswith("\\"):
+                text = text[:-1] + "\n" + input("... ")
+            if text in {"/exit", "/quit"}:
+                break
+            if text in {"/reset", "/clear"}:
+                chat.reset()
+                print("Conversation and KV cache reset.", file=sys.stderr)
+                continue
+            if text == "/stats":
+                print(last.format() if last else "No completed turns.", file=sys.stderr)
+                continue
+            if text == "/help":
+                print(
+                    "/reset clears history; /stats shows the last turn; /exit quits. Ctrl-C cancels a turn.",
+                    file=sys.stderr,
+                )
+                continue
+            if not text.strip():
+                continue
+            result, answer = chat.chat(text, max_new_tokens=args.n_predict, write=write)
+            record(result, answer)
+            if args.single_turn:
+                break
+        except EOFError:
+            break
+        except KeyboardInterrupt:
+            print("\nInterrupted; unfinished turn was not committed.", file=sys.stderr)
+        except ValueError as error:
+            print(f"Request rejected: {error}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

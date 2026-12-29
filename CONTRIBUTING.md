@@ -122,9 +122,10 @@ OpCategory × DataType/Format`) documented in
 Use the [Design Review Hub](docs/design/index.md) to find the contract for the subsystem
 you are changing. Backend integrations start with the [vendor guide](docs/vendors/index.md).
 
-Before opening a PR, run the 16-rule architecture, taxonomy, static, and style gate
-(including zero-baseline Ruff with `C901 <= 18` and `E501 <= 120`, no `# noqa: C901`/`E501`
-escapes):
+Before opening a PR, run the 28-rule lint gate across all six packs (`arch`, `taxonomy`,
+`static`, `style`, `budget`, `ratchet` — see [`docs/reference/cli.md#lint`](docs/reference/cli.md#lint)
+for the full rule list), including zero-baseline Ruff with `C901 <= 18` and `E501 <= 120`
+(no `# noqa: C901`/`E501` escapes):
 
 ```sh
 flagmega lint --json
@@ -134,8 +135,9 @@ python scripts/check_docs_links.py
 ```
 
 When you add or change an `@op_definition`, run `python scripts/generate_op_stubs.py --write`
-to refresh the constructor and pattern signatures. Built-in dialect definitions live under
-`src/flagmega/dialects/`, and reference evaluation handlers live under
+to refresh the constructor and pattern signatures. Built-in operator definitions live under
+`src/flagmega/ir/ops/` (`src/flagmega/dialects/` is reserved for optional external/custom
+operator dialect plugins), and reference evaluation handlers live under
 `src/flagmega/evaluator/providers/`.
 
 ## Documentation rules
@@ -184,7 +186,7 @@ pull request. Use the PR template to record the checks and evidence that apply t
 ### Review checklist
 
 - [ ] The change has a test or a documented reason it cannot.
-- [ ] `flagmega lint --json` reports 0 findings across all 16 rules (`arch`, `taxonomy`, `static`, `style`).
+- [ ] `flagmega lint --json` reports 0 findings across all 28 rules in 6 packs (`arch`, `taxonomy`, `static`, `style`, `budget`, `ratchet`; see [`docs/reference/cli.md#lint`](docs/reference/cli.md#lint)).
 - [ ] CPU tests pass; GPU claims name the hardware and revision.
 - [ ] No verification was weakened, skipped, or made optional to pass.
 - [ ] Public behavior changes are documented and, if breaking, called out.

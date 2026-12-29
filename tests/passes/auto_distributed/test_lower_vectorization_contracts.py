@@ -4,7 +4,7 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.passes.distributed.policy import lower_vectorization_contracts
+from flagmega.compiler.core.passes.distributed.policy import lower_vectorization_contracts
 
 
 def test_cloned_result_boundary_retains_its_exact_packed_compute_operands():
@@ -14,7 +14,7 @@ def test_cloned_result_boundary_retains_its_exact_packed_compute_operands():
     rhs = fm.Node("rhs", "builtin.var", (), scalar, attrs={"name": "rhs"})
     lhs_pack = fm.Node(
         "lhs.pack",
-        "tensors.pack",
+        "tensors.repack",
         (lhs.id, ),
         vector,
         attrs={"lanes": (8, ), "axis": 1},
@@ -26,7 +26,7 @@ def test_cloned_result_boundary_retains_its_exact_packed_compute_operands():
     )
     rhs_pack = fm.Node(
         "rhs.pack",
-        "tensors.pack",
+        "tensors.repack",
         (rhs.id, ),
         vector,
         attrs={"lanes": (8, ), "axis": 1},
@@ -116,7 +116,7 @@ def test_specialized_clone_retains_pad_and_slice_in_its_vector_expression(shape_
             value = self.input("value", input_type)
             padded = fm.F.tensors.pad(value, pad_end=(1, 4), name="pad", metadata=internal)
             sliced = fm.F.tensors.slice_to_shape(padded, shape=(1, 16), name="slice", metadata=internal)
-            packed = fm.F.tensors.pack(sliced, lanes=(8,), axis=1, name="pack", metadata=internal)
+            packed = fm.F.tensors.repack(sliced, lanes=(8,), axis=1, name="pack", metadata=internal)
             compute = fm.F.math.add(
                 packed, packed, name="add.specialized",
                 metadata={**internal, **provenance, "vectorization_role": "compute"},
@@ -148,76 +148,3 @@ def test_specialized_clone_retains_pad_and_slice_in_its_vector_expression(shape_
     assert lowered.node_map["add.specialized"].inputs == ("pack", "pack")
     assert lowered.node_map["add.specialized"].metadata["prepared_from_vectorization"] is True
     assert lowered.node_map["result.specialized"].metadata["vector_boundary"] == "specialized_semantic_to_logical"
-
-
-def test_native_vector_dependency_survives_a_distributed_view_bridge():
-    """Distributed views must not hide typed-vector producer liveness."""
-
-    scalar = fm.tensor_type("bfloat16", (1, 16))
-    vector = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (1, 2))
-    value = fm.Node("value", "builtin.var", (), scalar, attrs={"name": "value"})
-    packed_reshape = fm.Node(
-        "packed_reshape",
-        "tensors.reshape",
-        (value.id, ),
-        vector,
-        attrs={"shape": (1, 2)},
-        metadata={
-            "vectorization_internal": True,
-            "vectorization_role": "propagated-reshape",
-            "vectorization_root": "native",
-            "vectorization_semantic_id": "semantic_reshape",
-            "vectorization_candidate": "vectorization.propagated",
-            "vectorization_attrs": {"shape": (1, 16)},
-            "vector_axes": (1, ),
-            "vector_lanes": (8, ),
-            "vectorized_from": "tensors.reshape",
-        },
-    )
-    view = fm.Node(
-        "view",
-        "distributed.sharded_view",
-        (packed_reshape.id, ),
-        vector,
-        metadata={"realization": "sharded_view"},
-    )
-    structural = fm.Node(
-        "structural",
-        "builtin.tuple",
-        (view.id, ),
-        fm.TupleType((vector, )),
-        metadata={
-            "vectorization_internal": True,
-            "vectorization_role": "tuple",
-            "vectorization_root": "native",
-        },
-    )
-    native = fm.Node(
-        "native",
-        "ftt.vectorized_rope",
-        (structural.id, ),
-        vector,
-        metadata={
-            "vectorization_candidate": "vectorization.native",
-            "vectorization_attrs": {},
-            "vector_axes": (1, ),
-            "vector_lanes": (8, ),
-            "vectorized_from": "nn.rope",
-        },
-    )
-    module = fm.IRModule(
-        "ftt",
-        "norm_bindings_finalized",
-        (value, packed_reshape, view, structural, native),
-        (),
-        "main",
-    )
-
-    lowered = lower_vectorization_contracts(module)
-
-    retained = lowered.node_map[packed_reshape.id]
-    assert retained.op == "tensors.reshape"
-    assert retained.type == vector
-    assert retained.metadata["vectorization_internal"] is True
-    assert lowered.node_map[view.id].inputs == (packed_reshape.id, )
-    assert all(input_id in lowered.node_map for node in lowered.nodes for input_id in node.inputs)

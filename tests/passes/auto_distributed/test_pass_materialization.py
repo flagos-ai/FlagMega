@@ -7,15 +7,15 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.distributed import AutoDistributedPass
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.core.passes.distributed import AutoDistributedPass
+from flagmega.compiler.targets import NvidiaSm90Target
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 
-from .helpers import packed_matmul_module
+from .helpers import matmul_module
 
 
 def test_pass_uses_ortools_and_materializes_canonical_program_output_view(tmp_path):
-    module = packed_matmul_module()
+    module = matmul_module()
     result = AutoDistributedPass.run(module, NvidiaSm90Target())
 
     selected = result.selection_map["distribution.output"]
@@ -43,7 +43,7 @@ def test_pass_uses_ortools_and_materializes_canonical_program_output_view(tmp_pa
 
 
 def test_proposal_is_editable_before_any_distributed_node_is_materialized():
-    module = packed_matmul_module()
+    module = matmul_module()
     proposed = AutoDistributedPass.propose(module, NvidiaSm90Target())
 
     assert proposed.nodes == module.nodes
@@ -58,8 +58,8 @@ def test_proposal_is_editable_before_any_distributed_node_is_materialized():
 @pytest.mark.parametrize("legacy_proposal", [False, True])
 def test_apply_preserves_agent_selection_provenance_after_materialization(legacy_proposal, tmp_path):
     target = NvidiaSm90Target()
-    proposed = AutoDistributedPass.propose(packed_matmul_module(), target)
-    proposed = replace(proposed, stage="distribution_candidates")
+    proposed = AutoDistributedPass.propose(matmul_module(), target)
+    proposed = replace(proposed, stage="distribute")
     point = next(point for point in proposed.selection_points if point.id == "distribution.output")
     if legacy_proposal:
         proposal_metadata = dict(proposed.metadata["auto_distribution_proposal"])
@@ -117,7 +117,7 @@ def test_apply_preserves_agent_selection_provenance_after_materialization(legacy
 @pytest.mark.parametrize("field", ["id", "return_type", "placement", "target_op"])
 def test_apply_rejects_mismatched_paused_proposal_candidate_layout(field):
     target = NvidiaSm90Target()
-    proposed = AutoDistributedPass.propose(packed_matmul_module(), target)
+    proposed = AutoDistributedPass.propose(matmul_module(), target)
     point = next(point for point in proposed.selection_points if point.id == "distribution.output")
     candidate = next(candidate for candidate in point.candidates if candidate.id != point.default_candidate)
     if field == "id":
@@ -128,7 +128,7 @@ def test_apply_rejects_mismatched_paused_proposal_candidate_layout(field):
         stale_candidate if item.id == candidate.id else item for item in point.candidates
     ))
     paused = fm.verify_module(replace(
-        proposed, stage="distribution_candidates",
+        proposed, stage="distribute",
         selection_points=tuple(stale_point if item.id == point.id else item for item in proposed.selection_points),
     ))
 
@@ -139,9 +139,9 @@ def test_apply_rejects_mismatched_paused_proposal_candidate_layout(field):
 @pytest.mark.parametrize("field", ["policy", "operation_cost_model"])
 def test_apply_checks_paused_proposal_catalog_identity(field):
     target = NvidiaSm90Target()
-    proposed = AutoDistributedPass.propose(packed_matmul_module(), target)
+    proposed = AutoDistributedPass.propose(matmul_module(), target)
     proposal_metadata = proposed.metadata["auto_distribution_proposal"]
-    paused = replace(proposed, stage="distribution_candidates", metadata={
+    paused = replace(proposed, stage="distribute", metadata={
         **proposed.metadata, "auto_distribution_proposal": {**proposal_metadata, field: "outdated/v1"},
     })
 
@@ -165,11 +165,11 @@ def test_pass_rejects_multiple_unselected_topology_alternatives():
             )
 
     with pytest.raises(ValueError, match="exactly one selected Placement"):
-        AutoDistributedPass.run(packed_matmul_module(), MultiplePlacementTarget())
+        AutoDistributedPass.run(matmul_module(), MultiplePlacementTarget())
 
 
 def test_distribution_selection_cannot_diverge_from_materialized_ir():
-    result = AutoDistributedPass.run(packed_matmul_module(), NvidiaSm90Target())
+    result = AutoDistributedPass.run(matmul_module(), NvidiaSm90Target())
     point = next(point for point in result.selection_points if point.id == "distribution.output")
     selected = result.selection_map[point.id]
     alternative = next(candidate.id for candidate in point.candidates if candidate.id != selected.candidate_id)
@@ -182,7 +182,7 @@ def test_distribution_selection_cannot_diverge_from_materialized_ir():
 
 
 def test_reusable_function_output_and_call_share_one_distributed_abi():
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value_type = fm.tensor_type("float32", (16, ))
     layer_arg = builder.var("layer_arg", value_type, id="layer_arg")
     layer_result = builder.call("math.silu", (layer_arg, ), value_type, id="layer_result")
@@ -210,7 +210,7 @@ def test_reusable_function_output_and_call_share_one_distributed_abi():
 
 
 def test_reusable_function_attribute_scalars_stay_in_the_immediate_abi():
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     slots_type = fm.tensor_type("bfloat16", (1, 1, 8))
     state_type = PagedAttentionStateConfig(1, 1, 8, block_size=4, num_blocks=2, lanes=1).ref_type
     layer_type = fm.tensor_type("int32", ())

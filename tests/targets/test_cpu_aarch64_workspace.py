@@ -8,7 +8,7 @@ and scalar scales at runtime into workspace (so decode and prefill share one rda
 image); at prefill-512 that live workspace exceeds the inherited 64MB SM90 cap. The
 CPU pool must therefore offer more headroom than the GPU contract it mirrors.
 """
-from flagmega.targets.cpu.aarch64.target import CpuAarch64Machine
+from flagmega.compiler.targets.cpu.aarch64.target import CpuAarch64Machine
 
 _SM90_BLOCK_LOCAL_CAP = 64 * 1024 * 1024
 

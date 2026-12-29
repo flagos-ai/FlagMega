@@ -10,11 +10,25 @@ from pathlib import Path
 
 from flagmega.errors import ArtifactError, RuntimeContractError
 
+FLAGMEGA_CPP_ABI_VERSION = 3
+
+
+class FlagmegaLaunchContext(ctypes.Structure):
+    """C ABI v3 launch context matching ``struct FlagmegaLaunchContext``."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("stream", ctypes.c_void_p),
+        ("scratch", ctypes.c_void_p),
+        ("platform_ctx", ctypes.c_void_p),
+    ]
+
 
 class _CppPackageLibrary:
     """One loaded generated library and its validated C entry points."""
 
-    def __init__(self, path: Path, *, expected_arguments: int, abi_version: int = 1,
+    def __init__(self, path: Path, *, expected_arguments: int, abi_version: int = FLAGMEGA_CPP_ABI_VERSION,
                  resource_admission: bool = False, operator_profile: Mapping | None = None,
                  runtime_dim_count: int = 0, execution_contract: Mapping | None = None,
                  worker_count: int | None = None) -> None:
@@ -25,15 +39,16 @@ class _CppPackageLibrary:
             raise ArtifactError(
                 f"Cannot load generated C++ package {path}: {error}."
             ) from error
-        launch = "flagmega_launch_dynamic" if runtime_dim_count else "flagmega_launch"
-        launch_args = (ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p)
-        if abi_version == 2:
-            launch_args += (ctypes.c_void_p,)
-        if runtime_dim_count:
-            launch_args += (ctypes.POINTER(ctypes.c_int64),)
+        launch_args = (
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_int64),
+            ctypes.c_uint32,
+            ctypes.POINTER(FlagmegaLaunchContext),
+        )
         for name, restype, argtypes in (
-            (launch, ctypes.c_int, launch_args),
+            ("flagmega_launch", ctypes.c_int, launch_args),
             ("flagmega_argument_count", ctypes.c_int, ()),
+            ("flagmega_dim_count", ctypes.c_int, ()),
             ("flagmega_abi_version", ctypes.c_int, ()),
         ):
             try:
@@ -48,7 +63,7 @@ class _CppPackageLibrary:
         from flagmega.abi.native.program_abi import CPP_RENDERER_VERSION
 
         abi = int(self._library.flagmega_abi_version())
-        if abi_version not in {1, 2} or abi != abi_version:
+        if abi_version != FLAGMEGA_CPP_ABI_VERSION or abi != abi_version:
             raise ArtifactError(
                 f"Generated C++ package {path} declares launch ABI version "
                 f"{abi}; this runtime ({CPP_RENDERER_VERSION}) speaks version "
@@ -61,9 +76,17 @@ class _CppPackageLibrary:
                 f"the artifact's runtime binding has {expected_arguments}. The "
                 "library and the manifest are out of sync."
             )
-        self._launch = getattr(self._library, launch)
+        dim_count = int(self._library.flagmega_dim_count())
+        if dim_count != runtime_dim_count:
+            raise ArtifactError(
+                f"Generated C++ package {path} takes {dim_count} runtime dimension(s) "
+                f"but the artifact's runtime binding has {runtime_dim_count}. The "
+                "library and the manifest are out of sync."
+            )
+        self._launch = self._library.flagmega_launch
         self._runtime_dim_count = runtime_dim_count
         self.argument_count = count
+        self.dim_count = dim_count
         self.abi_version = abi
         self._bind_execution_contract(execution_contract, worker_count)
         self.weight_quantization = None
@@ -273,21 +296,31 @@ class _CppPackageLibrary:
             )
         )
 
-    def launch(self, pointers: tuple[int, ...], stream: int, *, scratch: int = 0, runtime_dims=()) -> None:
-        if len(pointers) != self.argument_count:
-            raise RuntimeContractError(
-                f"Generated C++ package expects {self.argument_count} device "
-                f"pointer(s), got {len(pointers)}."
-            )
-        array = (ctypes.c_void_p * self.argument_count)(*pointers)
+    def launch_raw(self, arg_array, *, stream: int = 0, scratch: int = 0, runtime_dims=(),
+                   platform_ctx: int = 0) -> None:
         if len(runtime_dims) != self._runtime_dim_count:
             raise RuntimeContractError("Native runtime dimension count differs from the launch ABI.")
-        extra = (ctypes.c_void_p(scratch),) if self.abi_version == 2 else ()
-        if runtime_dims:
-            extra += ((ctypes.c_int64 * self._runtime_dim_count)(*runtime_dims),)
-        status = int(self._launch(array, ctypes.c_void_p(stream), *extra))
+        dims = (ctypes.c_int64 * self._runtime_dim_count)(*runtime_dims) if self._runtime_dim_count else None
+        ctx_ptr = None
+        if stream or scratch or platform_ctx:
+            ctx = FlagmegaLaunchContext(
+                ctypes.sizeof(FlagmegaLaunchContext), 0,
+                ctypes.c_void_p(stream), ctypes.c_void_p(scratch), ctypes.c_void_p(platform_ctx),
+            )
+            ctx_ptr = ctypes.byref(ctx)
+        status = int(self._launch(arg_array, dims, self._runtime_dim_count, ctx_ptr))
         if status != 0:
             raise RuntimeContractError(
                 f"Launching the generated C++ package failed with backend "
                 f"error {status}."
             )
+
+    def launch(self, pointers: tuple[int, ...], stream: int, *, scratch: int = 0, runtime_dims=(),
+               platform_ctx: int = 0) -> None:
+        if len(pointers) != self.argument_count:
+            raise RuntimeContractError(
+                f"Generated C++ package expects {self.argument_count} device "
+                f"pointer(s), got {len(pointers)}."
+            )
+        array = (ctypes.c_void_p * self.argument_count)(*pointers) if self.argument_count else None
+        self.launch_raw(array, stream=stream, scratch=scratch, runtime_dims=runtime_dims, platform_ctx=platform_ctx)

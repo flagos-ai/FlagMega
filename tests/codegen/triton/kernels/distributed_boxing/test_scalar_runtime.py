@@ -8,7 +8,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
-from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 from tests.devices import requires_nvidia_sm90
 
 
@@ -29,7 +29,7 @@ def test_rank_zero_tensor_load_uses_scalar_pointer_and_mask(tmp_path, dtype, val
             result = fm.F.distributed.force_boxing(vector, fm.tensor_type(dtype, (8, )))
             self.function("main", (source, ), (result, ))
 
-    module = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     compiled = Compiler().compile(module).module
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)

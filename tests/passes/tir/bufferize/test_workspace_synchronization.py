@@ -8,10 +8,10 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.ir.bufferization import MemorySharingScope
-from flagmega.passes.tir import materialize_kernel_prim_functions
-from flagmega.passes.tir.bufferize import plan_memory_synchronization
-from flagmega.passes.tir.bufferize.analysis.call_accesses import CallAccessResolver
-from flagmega.passes.tir.bufferize.synchronization import _node_accesses
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.bufferize import plan_memory_synchronization
+from flagmega.compiler.core.passes.tir.bufferize.analysis.call_accesses import CallAccessResolver
+from flagmega.compiler.core.passes.tir.bufferize.synchronization import _node_accesses
 from .test_kernel_workspace_abi import _selected_workspace_kernels
 from .test_memory_synchronization import _workspace_options
 
@@ -35,7 +35,7 @@ def test_reused_workspace_waits_for_all_previous_readers(scope, expected, level)
 
 
 def workspace_then_output(*, retained=False):
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     tensor = fm.tensor_type("float32", (32, ))
     source = builder.var("source", tensor, id="source")
     attrs = {
@@ -57,7 +57,7 @@ def workspace_then_output(*, retained=False):
     reused = builder.call("tir.kernel", (source, ), tensor, id="reused", attrs=attrs)
     result = builder.call("tir.kernel", (reused, ), tensor, id="result", attrs=attrs)
     builder.function("main", (source, ), (first, result))
-    return materialize_kernel_prim_functions(builder.build(entry="main"))
+    return materialize_kernel_definitions(builder.build(entry="main"))
 
 
 @pytest.mark.parametrize("retained", [False, True])

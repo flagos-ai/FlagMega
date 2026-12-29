@@ -7,7 +7,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
-from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 from tests.devices import require_nvidia_sm90
 
 
@@ -36,7 +36,7 @@ def test_compiled_fusion_has_one_kernel_and_correct_values(tmp_path, kind, distr
             result = fm.F.tensors.cast(result, "bfloat16", name="result")
             self.function("main", (x, ), (result, ))
 
-    module = Graph(dialect="high_level", stage="frozen_constants", entry="main", metadata=metadata).build()
+    module = Graph(dialect="high_level", stage="distribute", entry="main", metadata=metadata).build()
     compiled = Compiler().compile(module).module
     calls = [node for node in compiled.nodes if node.op == "tir.call"]
     assert len(calls) == 1

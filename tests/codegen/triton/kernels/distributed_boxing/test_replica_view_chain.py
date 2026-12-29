@@ -18,7 +18,7 @@ def test_private_concat_reshape_repartition_publishes_exact_bytes(tmp_path, lane
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
 
     mesh = fm.Placement((8, 16), "yx", "bb")
     dtype = fm.vector_type("bfloat16", lanes) if lanes else "bfloat16"
@@ -41,7 +41,7 @@ def test_private_concat_reshape_repartition_publishes_exact_bytes(tmp_path, lane
             output = fm.F.distributed.force_boxing(final, final.type.tensor)
             self.function("main", (value, ), (output, ))
 
-    graph = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    graph = Graph(dialect="distributed", stage="distribute", entry="main",
                   metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
     module = Compiler().compile(graph).module
     source = fm.verify_buffer_plan(module).buffer_map["pair"]

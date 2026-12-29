@@ -1,6 +1,6 @@
-# Copyright 2025- FlagOS Contributors
+# Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""nncase-compatible rotary position embedding application."""
+"""Fused rotary position application over (rows, heads, head_dim) tensors."""
 
 from __future__ import annotations
 
@@ -10,133 +10,68 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import DistributedType, IRType, Node
 from flagmega.ir.ops.core import (
     OpCost,
-    OpCostFactors,
     OpDefinition,
     attribute_parameter,
     input_parameter,
     op_definition,
-    tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.attention.rotary_distribution import has_remote_rotary_pairs
-from flagmega.ir.ops.nn.norm.norm_stats import _local_cost_tensor
-from flagmega.ir.types.dim_expr import DimConst
+from flagmega.ir.ops.nn.norm.norm_common import is_float_dtype
 from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, tensor_of
-from flagmega.ir.types.type_pattern import has_rank, is_tensor
+from flagmega.ir.types.type_pattern import is_tensor
 
 
-@op_definition("nn.rope", namespace="nn", functional_name="rope", display_name="NN.RoPE")
-class RoPE(OpDefinition):
-    input = input_parameter(is_tensor() & has_rank(3))
-    cos = input_parameter(is_tensor() & (has_rank(2) | has_rank(3)))
-    sin = input_parameter(is_tensor() & (has_rank(2) | has_rank(3)))
-    # Scalar coordinates, independent of a later typed-vector representation.
-    # None keeps the historical full-head RoPE contract.
-    rotary_dim = attribute_parameter(default=None)
+@op_definition(
+    "nn.rope",
+    namespace="nn",
+    functional_name="rope",
+    display_name="NN.Rope",
+)
+class Rope(OpDefinition):
+    """Apply precomputed [cos, sin] rotary embeddings to (rows, heads, head_dim)."""
+    distribution_strategy = "broadcast"
+
+    standalone_task_domain = True
+    value = input_parameter(is_tensor())
+    table = input_parameter(is_tensor())
+    interleaved = attribute_parameter(default=False)
+    round_products = attribute_parameter(default=False)
 
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
         attrs = super().normalize_attrs(attributes)
-        cls.validate_rotary_dim(attrs.get("rotary_dim"))
-        return {key: value for key, value in attrs.items() if value is not None}
-
-    @staticmethod
-    def validate_rotary_dim(rotary_dim):
-        if rotary_dim is not None and (
-            isinstance(rotary_dim, bool) or not isinstance(rotary_dim, int)
-            or rotary_dim <= 0 or rotary_dim % 2
-        ):
-            raise IRSchemaError("RoPE rotary_dim must be a positive even integer or None.")
-
-    @classmethod
-    def rotary_extent(cls, head_dim, attrs):
-        rotary_dim = attrs.get("rotary_dim")
-        cls.validate_rotary_dim(rotary_dim)
-        if rotary_dim is None:
-            if head_dim.is_fixed and head_dim.fixed_value % 2:
-                raise IRSchemaError("RoPE head dimension must be even.")
-            return head_dim
-        if head_dim.minimum is None or head_dim.minimum < rotary_dim:
-            raise IRSchemaError("RoPE rotary_dim must not exceed the minimum input head dimension.")
-        return DimConst(rotary_dim)
+        if not isinstance(attrs["interleaved"], bool) or not isinstance(attrs["round_products"], bool):
+            raise IRSchemaError("nn.rope interleaved and round_products must be bool.")
+        return attrs
 
     @classmethod
     def infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> IRType:
-        attrs = cls.normalize_attrs(attrs)
-        value_type = cls.input.type_of(inputs)
-        cosine_type = cls.cos.type_of(inputs)
-        sine_type = cls.sin.type_of(inputs)
-        value = tensor_of(value_type)
-        cosine = tensor_of(cosine_type)
-        sine = tensor_of(sine_type)
-        if cosine.shape != sine.shape:
-            raise IRSchemaError("RoPE cos and sin must have identical shapes.")
-        if cosine.shape[-1] != cls.rotary_extent(value.shape[-1], attrs):
-            raise IRSchemaError("RoPE cos/sin must match the rotary dimension.")
-        table_axes = cosine.shape[:-1] if cosine.rank == 3 else (cosine.shape[0], DimConst(1))
-        for source, target in zip(table_axes, value.shape[:-1], strict=True):
-            if source != target and source.value != 1:
-                raise IRSchemaError("RoPE cos/sin are not broadcastable to the input.")
-        placement = placement_of(value_type, cosine_type, sine_type)
-        if placement is None:
-            return value_type
-        if not all(
-            isinstance(item, DistributedType)
-            for item in (value_type, cosine_type, sine_type)
+        del attrs
+        types = tuple(node.type for node in inputs)
+        value, table = map(tensor_of, types)
+        if value.rank != 3 or table.rank != 3:
+            raise IRSchemaError("nn.rope requires rank-3 value (rows, heads, dim) and table (rows, 2, dim // 2).")
+        if not is_float_dtype(value.dtype) or not is_float_dtype(table.dtype):
+            raise IRSchemaError("nn.rope requires floating-point value and table tensors.")
+        rows, heads, width = value.shape
+        t_rows, pair, half = table.shape
+        if not width.is_fixed or width.fixed_value % 2 != 0 or not heads.is_fixed:
+            raise IRSchemaError("nn.rope requires fixed heads and fixed even head_dim.")
+        if t_rows != rows or pair.fixed_value != 2 or not (0 < half.fixed_value <= width.fixed_value // 2):
+            raise IRSchemaError(
+                "nn.rope table shape must be (rows, 2, rotary_dim // 2) with 0 < rotary_dim <= head_dim."
+            )
+        if placement_of(*types) is not None and (
+            not all(isinstance(item, DistributedType) and item.partial is None for item in types)
+            or not all(all_broadcast(item) for item in types)
         ):
-            raise IRSchemaError("Distributed RoPE requires every tensor operand to name a placement.")
-        assert isinstance(value_type, DistributedType)
-        assert isinstance(cosine_type, DistributedType)
-        assert isinstance(sine_type, DistributedType)
-        if any(item.partial is not None for item in (value_type, cosine_type, sine_type)):
-            raise IRSchemaError("RoPE requires materialized distributed operands.")
-        if not all_broadcast(cosine_type) or not all_broadcast(sine_type):
-            raise IRSchemaError("RoPE rotary tables must be broadcast.")
-        if has_remote_rotary_pairs(value_type, attrs.get("rotary_dim")):
-            raise IRSchemaError("RoPE requires owner-local rotary pairs; reshard before RoPE.")
-        return value_type
-
-    @staticmethod
-    def apply_rotary(value, cosine, sine, rotary_dim, torch):
-        extent = value.shape[-1] if rotary_dim is None else rotary_dim
-        # Like nncase, storage dtypes do not introduce intermediate rounding.
-        # In particular, an FP32 rotary table must not first pass through BF16.
-        if cosine.ndim == value.ndim - 1:
-            cosine, sine = cosine.unsqueeze(-2), sine.unsqueeze(-2)
-        prefix = value[..., :extent].float()
-        half = extent // 2
-        rotated = torch.cat((-prefix[..., half:], prefix[..., :half]), dim=-1)
-        result = (prefix * cosine.float() + rotated * sine.float()).to(value.dtype)
-        if extent == value.shape[-1]:
-            return result
-        return torch.cat((result, value[..., extent:]), dim=-1)
+            raise IRSchemaError("nn.rope requires replicated broadcast operands when distributed.")
+        return types[0]
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:
-        output = tensor_of(node.type)
-        elements = tensor_elements(output)
-        size = tensor_nbytes(output)
-        head = output.shape[-1].value
-        rotary = cls.rotary_extent(output.shape[-1], node.attrs).value
-        rotated_elements = None if elements is None or head is None or not head else elements // head * rotary
-        return OpCost(
-            flops=None if rotated_elements is None else rotated_elements * 3,
-            bytes_read=None if size is None else size * 3,
-            bytes_written=size,
-        )
-
-    @classmethod
-    def cost_factors(cls, inputs, attrs, return_type):
-        output = _local_cost_tensor(return_type)
-        count = tensor_elements(output)
-        size = tensor_nbytes(output)
-        if count is None or size is None:
-            return None
-        table_bytes = sum(count * tensor_of(value.type).dtype.itemsize
-                          // getattr(tensor_of(value.type).dtype, "lane_count", 1) for value in inputs[1:])
-        return OpCostFactors(elementwise_operations=count * 3,
-                             block_local_memory_load_bytes=size * 2 + table_bytes,
-                             block_local_memory_store_bytes=size)
+        size = tensor_nbytes(tensor_of(node.type))
+        return OpCost(bytes_read=size, bytes_written=size, notes=("rope",))
 
 
-__all__ = ["RoPE"]
+__all__ = ["Rope"]

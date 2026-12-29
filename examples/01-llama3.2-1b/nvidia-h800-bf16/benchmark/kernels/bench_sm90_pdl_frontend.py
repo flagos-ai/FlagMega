@@ -20,7 +20,7 @@ from safetensors import safe_open
 
 from flagmega import ir
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
-from flagmega.runtime.states.paged_attention import create_paged_attention_state
+from flagmega.runtime.states import create_paged_attention_state
 from flagmega.runtime import load
 
 EXAMPLE = Path(__file__).resolve().parents[2]
@@ -51,7 +51,7 @@ def build_frontend(path):
     imported = ir.load_module(EXAMPLE / ".local/optimize/artifacts/imported.py")
     rotary_attrs = imported.node_map["main_rotary_embedding"].attrs
     builder = ir.IRBuilder(stage="imported", dialect="high_level",
-                           metadata={"mode": "decode-1", "tokens_per_call": 1})
+                           metadata={"tokens_per_call": 1})
 
     def call(op, name, *inputs, **attrs):
         prepared = ir.get_definition(op).prepare(inputs, attrs)
@@ -151,7 +151,7 @@ def prepare_artifact(directory, imported, supplied):
         local = EXAMPLE / ".local"
         path = directory / "frontend-artifact"
         cli(directory, "frontend-compile", "compile", "--input", imported, "--checkpoint", CHECKPOINT,
-            "--mode", "decode-1", "--target", TARGET, "--codegen-backend", "triton", "--emit-executable",
+            "--target", TARGET, "--codegen-backend", "triton", "--emit-executable",
             "--checkpoint-integrity-report", local / "cache/integrity/checkpoint-integrity.json",
             "--rdata-cache-dir", local / "cache/rdata-cache", "--output", path)
         programs = verify_artifact(directory, path)
@@ -565,7 +565,7 @@ def main():
         "--expect-dialect", "high_level")
     path, full_model, frontend_launches = prepare_artifact(directory, imported, args.artifact)
     if full_model is not None:
-        from flagmega.serving.backend import ArtifactBackend
+        from flagmega.serving.backends.artifact import ArtifactBackend
 
         with torch.inference_mode():
             backend = ArtifactBackend.load(full_model, cuda_graph=False, warmups=0)

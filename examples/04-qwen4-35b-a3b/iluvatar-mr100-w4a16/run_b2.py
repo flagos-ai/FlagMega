@@ -14,8 +14,8 @@ import torch
 
 from flagmega.io.file_integrity import write_text_atomic
 from flagmega.runtime.backends.triton.mr100 import MR100BatchedDecodeRunner, native_prefill
-from flagmega.serving.backend import ArtifactBackend
-from flagmega.serving.chat import load_tokenizer
+from flagmega.serving.backends.artifact import ArtifactBackend
+from flagmega.serving.core.chat import load_tokenizer
 
 from flagmega.runtime.backends.triton.mr100_adapters.bindings import ARTIFACT_SHA256 as _MR100_ARTIFACT_SHA256
 

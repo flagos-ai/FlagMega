@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.rules import DataflowRewriter
-from flagmega.rules.neutral.algebraic.fold_bitcast_bitcast import fold_bitcast_bitcast_rule
+from flagmega.compiler.core.rewrite import DataflowRewriter
+from flagmega.compiler.core.rewrite.algebraic.fold_bitcast_bitcast import fold_bitcast_bitcast_rule
 
 
 class _NestedBitcast(fm.Module):

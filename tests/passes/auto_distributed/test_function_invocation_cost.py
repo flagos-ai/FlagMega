@@ -7,16 +7,16 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.distributed import DistributedCandidateProviderRegistry, build_search_graph, solve_search_graph
-from flagmega.passes.functions import (
+from flagmega.compiler.core.passes.distributed import DistributedCandidateProviderRegistry, build_search_graph, solve_search_graph
+from flagmega.compiler.core.passes.functions import (
     static_function_invocation_counts,
     static_node_invocation_counts,
 )
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def _two_call_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value_type = fm.tensor_type("float32", (16, ))
     layer_value = builder.var("layer_value", value_type, id="layer_value")
     layer_result = builder.call("math.silu", (layer_value, ), value_type, id="layer_result")
@@ -52,7 +52,7 @@ def test_search_weights_reusable_function_body_by_static_call_count():
 
 
 def test_nested_reusable_call_counts_multiply_and_rejoin():
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value_type = fm.tensor_type("float32", (16, ))
     leaf_value = builder.var("leaf_value", value_type, id="leaf_value")
     leaf_result = builder.call("math.silu", (leaf_value, ), value_type, id="leaf_result")

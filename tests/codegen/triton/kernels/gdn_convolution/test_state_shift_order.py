@@ -1,8 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.codegen.triton.kernel_call_renderers import (
-    _distributed_unique_writer_active, )
+from flagmega.compiler.core.codegen.triton.layout.distributed import _distributed_unique_writer_active
 
 
 def _abi(*axis_policies):

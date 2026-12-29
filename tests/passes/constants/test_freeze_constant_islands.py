@@ -8,11 +8,11 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.diagnostics import DumpFlags, DumpManager
-from flagmega.evaluator import DictWeightResolver, materialize_constant_assets
+from flagmega.compiler.core.diagnostics import DumpFlags, DumpManager
+from flagmega.compiler.core.evaluator import DictWeightResolver, materialize_constant_assets
 from flagmega.errors import StageError
-from flagmega.passes import DataflowPass, EGraphRulesPass, freeze_constant_islands
-from flagmega.rules import RewriteRule
+from flagmega.compiler.core.passes import DataflowPass, EGraphRulesPass, freeze_constant_islands
+from flagmega.compiler.core.rewrite import RewriteRule
 
 
 def _shared_island_module():
@@ -152,7 +152,7 @@ def test_dataflow_and_egraph_see_normal_ops_before_freeze_and_reject_after_it():
 
 
 def test_frozen_python_ir_is_editable_and_recomputes_recipe_fingerprint(tmp_path):
-    frozen = replace(freeze_constant_islands(_shared_island_module()), stage="frozen_constants")
+    frozen = replace(freeze_constant_islands(_shared_island_module()), stage="distribute")
     path = fm.emit_module(frozen, tmp_path / "frozen.py")
     source = path.read_text(encoding="utf-8")
 
@@ -179,7 +179,7 @@ def test_frozen_python_ir_is_editable_and_recomputes_recipe_fingerprint(tmp_path
 
 
 def test_thaw_retains_metadata_edits_that_python_equality_considers_equal():
-    from flagmega.passes.core.constants import thaw_constant_islands
+    from flagmega.compiler.core.passes.core.constants import thaw_constant_islands
 
     original = _shared_island_module()
     original = replace(

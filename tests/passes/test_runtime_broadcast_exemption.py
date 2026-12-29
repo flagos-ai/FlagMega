@@ -10,12 +10,12 @@ into workspace, leaving decode and prefill rdata identical.
 """
 import torch
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.core.constants import ConstnessAnalysis, freeze_constant_islands
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.core.constants import ConstnessAnalysis, freeze_constant_islands
 
 
 def _module(mark: bool) -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     gamma_type = fm.tensor_type("float32", (2, 4))        # (hc, e)
     value_type = fm.tensor_type("float32", (3, 2, 4))     # (tokens, hc, e)
     gamma = builder.weight("gamma", gamma_type, source="test.safetensors", key="gamma", id="gamma")
@@ -61,7 +61,7 @@ def test_marked_broadcast_is_numerically_identical():
 def test_runtime_splat_freezes_unit_constant_not_token_payload():
     # The hc_mix/ple_module scalar scales: a unit splat frozen once + a runtime broadcast, so the rdata
     # constant is token-count independent (a token-shaped splat would be frozen at prefill 512x decode).
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value_type = fm.tensor_type("bfloat16", (3, 2, 4))
     value = builder.var("value", value_type, id="value")
     unit = builder.call("builtin.splat_const", (), fm.tensor_type("bfloat16", (1, 1, 1)),

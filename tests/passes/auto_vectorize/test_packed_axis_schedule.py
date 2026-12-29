@@ -7,7 +7,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
-from flagmega.selection import override_plan
+from flagmega.compiler.core.selection import override_plan
 from tests.devices import is_nvidia_sm90
 
 
@@ -23,9 +23,9 @@ def _module() -> fm.IRModule:
 
 def _compile_axis_zero():
     compiler = Compiler()
-    proposed = compiler.compile(_module(), stop_after="propose-vectorization").module
+    proposed = compiler.compile(_module(), stop_after="plan-layout").module
     plan = override_plan(proposed, (("vectorization.output", "vectorization.axes_0"), ))
-    applied = compiler.run_stage(proposed, "apply-vectorization", plan=plan).module
+    applied = compiler.run_stage(proposed, "plan-layout", plan=plan).module
     return compiler.compile(applied).module
 
 

@@ -7,13 +7,10 @@ from flagmega.ir.formats.iq4_xs_q8_1 import ABI as ABI
 from flagmega.ir.formats.iq4_xs_q8_1 import INTERFACE as INTERFACE
 from flagmega.ir.formats.iq4_xs_q8_1 import NUM as NUM
 from flagmega.ir.formats.iq4_xs_q8_1 import NUMERICAL_PROFILE as NUMERICAL_PROFILE
-from flagmega.ir.formats.iq4_xs_q8_1 import OPS as OPS
 from flagmega.ir.formats.iq4_xs_q8_1 import PLAN as PLAN
 from flagmega.ir.formats.iq4_xs_q8_1 import SCHEMA as SCHEMA
 
 FAMILIES = ("q8_1_prepare", "iq4_q8_projection", "iq4_q8_glu", "iq4_q8_interleaved")
-MLP_DOWN_VARIANT = "sm120_mlp_down_v1"
-MLP_DOWN_MULTIROW_VARIANT = "sm120_mlp_down_m6_v1"
 
 def parameter_alignments(family, attrs):
     """Graph's TIR materializer applies these kernel-owned ABI requirements."""
@@ -31,8 +28,6 @@ def parameter_alignments(family, attrs):
 
 
 WIDE_ALIGNED_VARIANTS = frozenset({
-    "q8_r006_consumer_barrier_v3", "r006_glu_persistent_v1", "r006_glu_transport_t1",
-    "r006_glu_transport_t2", "r006_glu_transport_t3", "r047_glu_occupancy_v1",
     "iq4_q8_glu_wpr_v1", "iq4_q8_glu_wpr_m_v1",
 })
 
@@ -49,7 +44,7 @@ def selected_parameter_alignments(family, attrs, parameters):
         alignments["weight"] = 16
     elif variant in WIDE_ALIGNED_VARIANTS:
         alignments.update({name: 16 for name in ("weight", "gate_weight", "up_weight") if name in alignments})
-    elif variant in {MLP_DOWN_VARIANT, MLP_DOWN_MULTIROW_VARIANT}:
+    elif variant in _ALIGNED_PROJECTION_VARIANTS:
         alignments["weight"] = 8
     return alignments
 
@@ -60,13 +55,27 @@ ORDINARY_VARIANTS = frozenset({
     "lm_head_warp_row_m_v1",
     "lm_head_warp_row_v1",
     "q8_prepare_w8_v1",
-    "sm120_mlp_down_m6_v1",
-    "sm120_mlp_down_v1",
-    "sm120_q8_prepare_m6_v1",
-    "sm120_q8_prepare_v1",
     "warp_row_m_v1",
     "warp_row_v1",
 })
+
+
+
+_ALIGNED_PROJECTION_VARIANTS: frozenset[str] = frozenset()
+_PREPARATION_VARIANTS: frozenset[str] = frozenset()
+
+
+def register_projection_variants(projections, preparations):
+    """Declare packed projections with eight-byte weight loads and their preparations."""
+    global _ALIGNED_PROJECTION_VARIANTS, _PREPARATION_VARIANTS, ORDINARY_VARIANTS
+    _ALIGNED_PROJECTION_VARIANTS = frozenset(projections)
+    _PREPARATION_VARIANTS = frozenset(preparations)
+    ORDINARY_VARIANTS = ORDINARY_VARIANTS | _ALIGNED_PROJECTION_VARIANTS | _PREPARATION_VARIANTS
+
+
+def projection_pipeline_variants():
+    """Variants participating in the aligned projection and preparation pipeline."""
+    return _ALIGNED_PROJECTION_VARIANTS | _PREPARATION_VARIANTS
 
 
 def supports_projection_shape(n, k, mode, *, rows=1, head_dim=256):
@@ -76,8 +85,3 @@ def supports_projection_shape(n, k, mode, *, rows=1, head_dim=256):
         and (mode == 0 or mode == 2 and type(head_dim) is int and head_dim > 0
              and head_dim % 8 == 0 and n % (2 * head_dim) == 0)
     )
-
-
-FUSED_NORM_OPS = frozenset({
-    "nn.dual_rms_norm_q8_prepare", "nn.add_rms_norm_q8_prepare", "nn.norm_apply_q8_prepare",
-})

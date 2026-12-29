@@ -1,6 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from dataclasses import replace
 from math import prod
 
@@ -31,7 +32,7 @@ def test_reduce_sum_local_kernel_axes_empty_domains_and_fp32_accumulation(tmp_pa
     require_nvidia_sm90()
     module = replace(
         primitive_module(fm.get_definition("math.reduce_sum"), (fm.tensor_type(dtype, shape), ), axes=axes,
-                         keep_dims=keep_dims), stage="frozen_constants")
+                         keep_dims=keep_dims), stage="distribute")
     compiled = Compiler().compile(module).module
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact, device="cuda:0")
@@ -62,7 +63,7 @@ def test_reduce_sum_preserves_rows_and_materializes_partial_only_through_boxing(
             result = fm.F.distributed.boxing(partial, partial.type.tensor)
             self.function("main", (value, ), (result, ))
 
-    module = Graph(dialect="high_level", stage="frozen_constants", entry="main",
+    module = Graph(dialect="high_level", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     assert module.node_map["partial"].type.partial == (fm.SBP.partial((1, )) if reduce_split else None)
     compiled = Compiler().compile(module).module
@@ -88,7 +89,7 @@ def test_reduce_sum_packed_store_matches_scalar_kernel(tmp_path, dtype, lanes):
                                   axes=(1, ), keep_dims=False, output_lanes=output_lanes)
         compiled = Compiler().compile(module).module
         path = write_artifact(compiled, tmp_path / name, target="nvidia-sm90", emit_executable=True)
-        assert "# flagmega-kernel: pack/" not in (path / "generated_kernels.py").read_text()
+        assert "# flagmega-kernel: pack/" not in read_program_sources(path)
         runtime = load(path, device="cuda:0")
         runtime.prepare(values)
         results.append(runtime.run(values).reshape(3, 72).clone())
@@ -136,7 +137,7 @@ def test_reduce_sum_packed_output_preserves_owner_coordinates_and_partial(tmp_pa
             result = fm.F.distributed.boxing(partial, partial.type.tensor)
             self.function("main", (value, ), (result, ))
 
-    module = Graph(dialect="high_level", stage="frozen_constants", entry="main",
+    module = Graph(dialect="high_level", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     compiled = Compiler().compile(module).module
     path = write_artifact(compiled, tmp_path / "owners", target="nvidia-sm90", emit_executable=True)

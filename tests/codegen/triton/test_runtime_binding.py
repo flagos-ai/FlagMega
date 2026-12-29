@@ -5,11 +5,11 @@ from dataclasses import replace
 
 from flagmega import ir as fm
 from flagmega.abi.package.call_abi import describe_function_call_abi
-from flagmega.codegen.triton.programs.function_call import (
+from flagmega.compiler.core.codegen.triton.programs.function_call import (
     emit_function_call_arguments, )
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
-from flagmega.passes.tir import materialize_kernel_prim_functions
-from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
 
 
 def _attrs(candidate: str) -> dict[str, object]:
@@ -23,7 +23,7 @@ def _attrs(candidate: str) -> dict[str, object]:
 
 
 def _module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("float32", (16, ))
     lhs = builder.var("lhs", value_type, id="lhs")
     rhs = builder.weight(
@@ -48,7 +48,7 @@ def _module() -> fm.IRModule:
         attrs=_attrs("tir.add.output"),
     )
     builder.function("main", (lhs, ), (output, ))
-    selected = materialize_kernel_prim_functions(builder.build(entry="main"))
+    selected = materialize_kernel_definitions(builder.build(entry="main"))
     plan = fm.make_buffer_plan(selected)
     bound = bind_prim_function_buffers(selected)
     nodes = tuple(
@@ -76,7 +76,7 @@ def _module() -> fm.IRModule:
 
 
 def _nested_rdata_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("float32", (16, ))
     weight = builder.weight(
         "rhs",
@@ -125,7 +125,7 @@ def _nested_rdata_module() -> fm.IRModule:
         attrs={"callee": "worker"},
     )
     builder.function("main", (source, ), (output, ))
-    selected = materialize_kernel_prim_functions(builder.build(entry="main"))
+    selected = materialize_kernel_definitions(builder.build(entry="main"))
     plan = fm.make_buffer_plan(selected)
     bound = bind_prim_function_buffers(selected)
     nodes = tuple(
@@ -227,7 +227,7 @@ def test_nested_call_arguments_follow_callee_signature_and_storage_bases():
 
 
 def test_nested_calls_reuse_the_verified_package_binding(monkeypatch):
-    from flagmega.codegen.triton.programs import function_call
+    from flagmega.compiler.core.codegen.triton.programs import function_call
 
     module = _nested_rdata_module()
     caller = describe_function_runtime_binding(module)

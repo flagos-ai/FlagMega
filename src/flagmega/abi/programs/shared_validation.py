@@ -49,7 +49,7 @@ class SharedProgramBindings:
             self.module, self.root, formals, callee, physical, self.plans.get(function),
         )
         if function in self.typed_function_views:
-            from flagmega.abi.package.source_roots import source_root_call_binding
+            from flagmega.abi.memory.source_roots import source_root_call_binding
 
             expected.update({
                 str(view["name"]): source_root_call_binding(self.root, view, physical)

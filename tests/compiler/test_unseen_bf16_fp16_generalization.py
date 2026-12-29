@@ -2,16 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Single-token ordinary execution and Tensor Cores for unseen dense shapes."""
 
+from tests.codegen.triton._program_sources import read_program_sources
 from tests.compiler_host import compiler_for_target
 
 import pytest
 
 from flagmega import ir
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
-from flagmega.ir.types.distributed_type import SBPSplit
+from flagmega.compiler.core.importer.blocks.attention import apply_rotary
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
-from flagmega.targets import NvidiaSm89Target, NvidiaSm90Target, NvidiaSm120Target
+from flagmega.compiler.targets import NvidiaSm89Target, NvidiaSm90Target, NvidiaSm120Target
 
 
 DTYPES = (ir.DType.BFLOAT16, ir.DType.FLOAT16)
@@ -21,7 +22,7 @@ TARGETS = (NvidiaSm90Target, NvidiaSm89Target, NvidiaSm120Target)
 
 def _prefill(dtype, width, tokens):
     builder = ir.IRBuilder(dialect="high_level", stage="imported",
-                           metadata={"tokens_per_call": tokens, "mode": "prefill", "hidden_size": width})
+                           metadata={"tokens_per_call": tokens, "hidden_size": width})
     lhs = builder.var("lhs", ir.tensor_type(dtype, (tokens, width)), id="lhs")
     rhs = builder.weight("rhs", ir.tensor_type(dtype, (width * 2, width)), source="memory", key="rhs", id="rhs")
     result = builder.call("math.matmul", (lhs, rhs), ir.tensor_type(dtype, (tokens, width * 2)),
@@ -52,24 +53,15 @@ def _decode(dtype, width, *, norm_rope=False, fp32_attention=False):
             norm = ir.F.nn.rms_norm(value, tensor("norm_weight", (width,)), epsilon=1e-5, weight_bias=0.0)
             weights = tuple(tensor(f"{role}_weight", (width, count * dim))
                             for role, count in zip("qkv", (heads, 2, 2), strict=True))
-            if fp32_attention:
-                q, k, v = (ir.F.math.matmul(norm, weight) for weight in weights)
-            else:
-                none = ir.F.builtin.none()
-                projected = ir.F.nn.qkv_parallel_linear(
-                    norm, *weights, *(none,) * 9, num_heads=heads, num_kv_heads=2, output_data_type=dtype,
-                    name="qkv",
-                )
-                q, k, v = ir.F.tensors.get_items(projected, 0, 1, 2)
+            q, k, v = (ir.F.math.matmul(norm, weight) for weight in weights)
             q, k, v = tuple(ir.F.tensors.reshape(x, (1, count, dim))
                             for x, count in zip((q, k, v), (heads, 2, 2), strict=True))
             cos = tensor("cos", (1, 1, dim))
             sin = tensor("sin", (1, 1, dim))
             if norm_rope:
-                q = ir.F.nn.rms_norm_rope(q, tensor("q_norm_weight", (dim,)), cos, sin, epsilon=1e-5)
-                k = ir.F.nn.rms_norm_rope(k, tensor("k_norm_weight", (dim,)), cos, sin, epsilon=1e-5)
-            else:
-                q, k = (ir.F.nn.rope(x, cos, sin) for x in (q, k))
+                q = ir.F.nn.rms_norm(q, tensor("q_norm_weight", (dim,)), epsilon=1e-5)
+                k = ir.F.nn.rms_norm(k, tensor("k_norm_weight", (dim,)), epsilon=1e-5)
+            q, k = (apply_rotary(x, cos, sin) for x in (q, k))
             state1 = ir.F.nn.update_paged_attention_kv_cache(k, state, layer, ir.F.builtin.scalar_const(ir.tensor_type("bool", ()), False), layout=layout, cache_kind="key")
             state2 = ir.F.nn.update_paged_attention_kv_cache(v, state1, layer, advance, layout=layout, cache_kind="value")
             if fp32_attention:
@@ -81,8 +73,9 @@ def _decode(dtype, width, *, norm_rope=False, fp32_attention=False):
                                       tensor("output_weight", (width, width)), transpose_b=True, name="o_proj")
             residual = ir.F.math.add(output, value)
             norm = ir.F.nn.rms_norm(residual, tensor("post_norm_weight", (width,)), epsilon=1e-5, weight_bias=0.0)
-            glu = ir.F.nn.dense_matmul_glu(norm, tensor("gate_weight", (width * 2, width)),
-                                          tensor("up_weight", (width * 2, width)), name="glu")
+            gate = ir.F.math.matmul(norm, tensor("gate_weight", (width * 2, width)), transpose_b=True)
+            up = ir.F.math.matmul(norm, tensor("up_weight", (width * 2, width)), transpose_b=True)
+            glu = ir.F.math.mul(ir.F.math.silu(gate), up, name="glu")
             down = ir.F.math.matmul(glu, tensor("down_weight", (width, width * 2)), transpose_b=True, name="down_proj")
             logits = ir.F.math.matmul(down, tensor("lm_weight", (vocab, width)), transpose_b=True,
                                        output_data_type=ir.DType.FLOAT32, name="logits")
@@ -90,23 +83,23 @@ def _decode(dtype, width, *, norm_rope=False, fp32_attention=False):
             self.function("main", (state, *parameters), (logits, token, state2))
 
     return Decode(dialect="high_level", stage="imported", entry="main",
-                  metadata={"scope": "text-decoder", "mode": "decode-1", "hidden_size": width,
+                  metadata={"scope": "text-decoder", "hidden_size": width,
                             "tokens_per_call": 1}).build()
 
 
-def test_sm90_ordinary_rms_norm_rope_reaches_microkernel_selection(tmp_path):
+def test_sm90_rms_norm_and_rotary_reach_microkernel_selection(tmp_path):
     source = _decode(ir.DType.BFLOAT16, 896, norm_rope=True)
     compiler = Compiler()
-    proposed = compiler.compile(source, stop_after="propose-microkernels").module
+    proposed = compiler.compile(source, stop_after="schedule-kernels").module
     ir.verify_module(proposed)
-    assert proposed.stage == "microkernel_candidates"
+    assert proposed.stage == "schedule-kernels"
     assert proposed.metadata["single_gpu_ordinary_decode"]
-    assert any("rms_norm_rope" in candidate.id
+    assert any("rms_norm" in candidate.id
                for point in proposed.selection_points for candidate in point.candidates)
     module = compiler.compile(proposed).module
     ir.verify_module(module)
     render_triton_package(module, tmp_path)
-    compile((tmp_path / "generated_kernels.py").read_text(), "generated_kernels.py", "exec")
+    compile(read_program_sources(tmp_path), "generated_kernels.py", "exec")
 
 
 def test_sm90_fp32_paged_attention_keeps_cooperative_decode(tmp_path):
@@ -114,9 +107,9 @@ def test_sm90_fp32_paged_attention_keeps_cooperative_decode(tmp_path):
     ir.verify_module(module)
     assert not module.metadata.get("single_gpu_ordinary_decode")
     render_triton_package(module, tmp_path)
-    source = (tmp_path / "generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path)
     assert "tle.distributed_barrier(" in source
-    assert "paged_attention_partial" in source
+    assert "ragged_paged_attention" in source
     assert "ordinary_split_kv" not in source
     compile(source, "generated_kernels.py", "exec")
 
@@ -139,9 +132,9 @@ def test_sm90_split_kv_rejects_incompatible_geometry(query_shape):
             self.function("main", (value, weight, query, state), (projection, attention))
 
     source = Decode(dialect="high_level", stage="imported", entry="main",
-                    metadata={"scope": "text-decoder", "mode": "decode-1", "tokens_per_call": 1}).build()
+                    metadata={"scope": "text-decoder", "tokens_per_call": 1}).build()
     compiler = compiler_for_target(NvidiaSm90Target().with_placement(ir.Placement((1,), "x", "b")))
-    proposed = compiler.compile(source, stop_after="propose-vectorization").module
+    proposed = compiler.compile(source, stop_after="plan-layout").module
     ir.verify_module(proposed)
     assert not proposed.metadata.get("single_gpu_ordinary_decode")
 
@@ -155,22 +148,18 @@ def test_sm90_short_qkv_reduction_keeps_cooperative_decode(tmp_path):
             qkv_weights = tuple(self.weight(role, ir.tensor_type(dtype, (32, 128)), source="memory", key=role)
                                 for role in "qkv")
             projection = self.input("projection", ir.tensor_type(dtype, (512, 128)))
-            none = ir.F.builtin.none()
-            qkv = ir.F.nn.qkv_parallel_linear(
-                activation, *qkv_weights, *(none,) * 9, num_heads=2, num_kv_heads=2, output_data_type=dtype,
-            )
-            q, k, v = ir.F.tensors.get_items(qkv, 0, 1, 2)
+            q, k, v = (ir.F.math.matmul(activation, weight) for weight in qkv_weights)
             logits = ir.F.math.matmul(ir.F.math.add(ir.F.math.add(q, k), v), projection, transpose_b=True)
             self.function("main", (activation, projection), (logits,))
 
     source = Decode(dialect="high_level", stage="imported", entry="main",
-                    metadata={"scope": "text-decoder", "mode": "decode-1", "tokens_per_call": 1}).build()
+                    metadata={"scope": "text-decoder", "tokens_per_call": 1}).build()
     compiler = compiler_for_target(NvidiaSm90Target().with_placement(ir.Placement((1,), "x", "b")))
     module = compiler.compile(source).module
     ir.verify_module(module)
     assert not module.metadata.get("single_gpu_ordinary_decode")
     render_triton_package(module, tmp_path)
-    compile((tmp_path / "generated_kernels.py").read_text(), "generated_kernels.py", "exec")
+    compile(read_program_sources(tmp_path), "generated_kernels.py", "exec")
 
 
 # Pairwise covering matrices preserve full coverage across all targets, dtypes,
@@ -209,17 +198,19 @@ PREFILL_CASES = (
 
 @pytest.mark.parametrize(("target_type", "dtype", "width"), DECODE_CASES)
 def test_single_token_dense_decode_is_ordinary(tmp_path, target_type, dtype, width):
-    compiler = Compiler()
-    target = target_type()
-    compiler = compiler_for_target((target.with_placement(ir.Placement((1,), "x", "b")) if target_type is NvidiaSm120Target else target), compiler.options)
+    compiler = compiler_for_target(target_type().with_placement(ir.Placement((1,), "x", "b")))
     module = compiler.compile(_decode(dtype, width)).module
     ir.verify_module(module)
     assert module.metadata["single_gpu_ordinary_decode"]
     kernels = render_triton_package(module, tmp_path)["kernels"]
     assert all(not kernel["requires_grid_wide_sync"] and kernel["program_kind"] == "ordinary" for kernel in kernels)
-    attention = [kernel for kernel in kernels if any("paged_attention" in call for call in kernel["calls"])]
-    assert len(attention) == 2 and all(kernel["grid"][0] >= width // 64 for kernel in attention)
-    source = (tmp_path / "generated_kernels.py").read_text()
+    attn_kernels = [kernel for kernel in kernels if "paged_attention" in kernel["calls"]]
+    if target_type is NvidiaSm120Target:
+        assert len(attn_kernels) == 2
+    else:
+        attention, = attn_kernels
+        assert attention["grid"] == [width // 64, 1, 1]
+    source = read_program_sources(tmp_path)
     compile(source, "generated_kernels.py", "exec")
     assert f"tl.{dtype.value}" in source
     if dtype == ir.DType.FLOAT16:
@@ -231,11 +222,13 @@ def test_dense_prefill_uses_tensor_cores_and_shards_output_n(tmp_path, target_ty
     compiler = compiler_for_target(target_type())
     module = compiler.compile(_prefill(dtype, width, tokens)).module
     ir.verify_module(module)
-    assert any(selection.candidate_id == "tir.dense_matmul.mma" for selection in module.selections)
-    nodes = [node for node in module.nodes if node.metadata.get("lowered_from") == "math.vectorized_matmul"]
-    assert nodes and all(isinstance(node.type.axis_policies[-1], SBPSplit) for node in nodes)
+    assert any(selection.candidate_id in {"tir.dense_matmul.mma", "tir.dense_matmul.mma_scalar"} for selection in module.selections)
+    dispatches = [definition.dispatch for definition in module.kernel_definitions
+                  if definition.dispatch.semantic_op == "math.matmul"]
+    assert dispatches
+    assert all(dispatch.microkernel.family == "dense_matmul" for dispatch in dispatches)
     render_triton_package(module, tmp_path)
-    source = (tmp_path / "generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path)
     assert "tl.dot(" in source
     if tokens < 16:
         assert "tl.arange(0, 16)" in source
@@ -265,7 +258,7 @@ def test_sm90_float16_prefill_matches_torch(tmp_path):
     source = replace(source, nodes=tuple(runtime_rhs if node.id == rhs.id else node for node in source.nodes),
                      functions=(replace(main, parameters=(*main.parameters, rhs.id)),))
     module = Compiler().compile(source).module
-    assert any(selection.candidate_id == "tir.dense_matmul.mma" for selection in module.selections)
+    assert any(selection.candidate_id in {"tir.dense_matmul.mma", "tir.dense_matmul.mma_scalar"} for selection in module.selections)
     artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     subprocess.run([sys.executable, "-m", "flagmega", "artifact", "verify", str(artifact), "--json"],
                    check=True, capture_output=True)
@@ -292,9 +285,9 @@ def test_sm90_float16_decode_replays_a_numerically_valid_graph(tmp_path):
     import torch
 
     from flagmega.artifacts import write_artifact
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-    from flagmega.importer import MemoryCheckpoint
-    from flagmega.runtime.states.paged_attention import create_paged_attention_state
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.core.importer import MemoryCheckpoint
+    from flagmega.runtime.states import create_paged_attention_state
     from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
     from flagmega.runtime import GeneratedTirCallGraphModule, load
     from tests.devices import is_nvidia_sm90

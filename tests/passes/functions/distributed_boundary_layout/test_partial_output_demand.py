@@ -4,8 +4,8 @@
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.passes.distributed import PyFttDistributedReshardRealizationPolicy
-from flagmega.passes.functions import (
+from flagmega.compiler.core.passes.distributed import PyFttDistributedReshardRealizationPolicy
+from flagmega.compiler.core.passes.functions import (
     propagate_post_auto_distributed_function_boundary_layouts, )
 
 
@@ -22,7 +22,7 @@ def _module(*, mixed_consumer: bool):
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             layer_input = self.input("layer_input", partial, id="layer_input")

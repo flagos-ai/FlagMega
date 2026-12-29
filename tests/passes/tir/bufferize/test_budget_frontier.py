@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 from flagmega import ir as fm
-from flagmega.passes.tir.bufferize import BufferPlanner, plan_buffers, plan_memory_synchronization
+from flagmega.compiler.core.passes.tir.bufferize import BufferPlanner, plan_buffers, plan_memory_synchronization
 
 from tests.passes.tir.bufferize.test_barrier_aware_placement import _case
 
@@ -13,7 +13,7 @@ from tests.passes.tir.bufferize.test_barrier_aware_placement import _case
 def _nested_case():
     _, options = _case()
     mesh = fm.Placement((2, 4), "yx", "bb")
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
 
     def typ(size=16, partial=False):
         value = fm.tensor_type("float32", (size, ))

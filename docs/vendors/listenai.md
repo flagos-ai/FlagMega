@@ -1,5 +1,7 @@
 # ListenAI Nebula
 
+> 中文: [`listenai.zh-CN.md`](listenai.zh-CN.md)
+
 FlagMega's `listenai-nebula` target integrates the ListenAI backend supplied by the FlagTree
 Nebula repository. The adapter keeps vendor code in the FlagMega ListenAI directories and
 consumes FlagTree's Triton compiler and runtime interfaces.
@@ -8,13 +10,13 @@ consumes FlagTree's Triton compiler and runtime interfaces.
 
 | Concern | FlagMega path |
 | --- | --- |
-| Target, capability, and machine policy | `src/flagmega/targets/listenai/nebula/` |
-| TIR implementation catalog | `src/flagmega/codegen/triton/catalogs/platforms/listenai/nebula.py` |
+| Target, capability, and machine policy | `src/flagmega/compiler/targets/listenai/nebula/` |
+| Declarative hardware profile & TIR catalog | `src/flagmega/compiler/targets/listenai/nebula.toml`, `src/flagmega/compiler/ops/sampling/codegen/platforms/listenai/nebula.toml` |
 | Runtime device contract | `src/flagmega/runtime/hal/listenai/` |
 | Typed source-root adapter and pool views | `src/flagmega/abi/platforms/listenai/` |
-| FP32 NormApply and GEMV templates | `src/flagmega/codegen/triton/kernels/{norm/norm_apply,matmul/dense_matmul}/platforms/listenai/nebula/` |
+| ListenAI Triton templates | `src/flagmega/compiler/ops/{attention,embedding,matmul,sampling}/codegen/triton/templates/*/platforms/listenai/nebula/` |
 | Target tests | `tests/targets/test_listenai_target.py` |
-| Runtime tests | `tests/runtime/test_listenai_hal.py` |
+| Runtime tests | `src/flagmega/runtime/hal/listenai/tests/test_listenai_hal.py` |
 | Operator smoke harness and its vendor checks | `tests/listenai/simulator_smoke.py`, `tests/listenai/test_simulator_smoke.py` |
 
 FlagTree sources remain in the FlagTree checkout. The FlagMega target uses the `listenai`

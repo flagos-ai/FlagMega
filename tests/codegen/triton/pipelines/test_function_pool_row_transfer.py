@@ -5,7 +5,7 @@ from copy import deepcopy
 import pytest
 from flagmega.abi.memory.function_pool_abi import function_pool_origins
 from flagmega.abi.memory.function_pool_abi import plan_function_pool_abis
-from flagmega.codegen.triton.layout.row_transfer import validate_async_row_copy
+from flagmega.compiler.core.codegen.triton.layout.row_transfer import validate_async_row_copy
 from flagmega.errors import CodegenError
 from tests.codegen.triton.pipelines.test_function_pool_alignment import bindings
 

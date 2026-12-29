@@ -172,6 +172,8 @@ def _nvfp4_epochs(module, plan):
     """Prove the shared slot's gather, projection and reuse ordering in the entry."""
     from flagmega.ir.schemas.program_execution import ProgramExecution, ProgramInvocation
 
+    if "tiered_banks" in module.metadata:
+        return _tiered_bank_epochs(module, plan)
     execution = module.metadata.get("kernel_program_execution")
     if execution is None:
         raise IRVerificationError("ModelOpt expert bank requires structured execution.")
@@ -220,22 +222,16 @@ def _nvfp4_stages(module, plan, program_for, isolated):
     }
     stages, producers = {}, {}
     grouped = False
-    grouped_parts = {}
     for node in function_nodes(module, module.function_map[module.entry]):
         if node.op not in {"tir.call", "tir.kernel", "builtin.call", "control.for"}:
             continue
         dispatch = kernel_dispatch_for_call(module, node)
         tag = None if dispatch is None else dispatch.semantic_op.removeprefix("nn.routed_experts_")
-        fused_combine = tag == "nn.gated_residual_inject" and len(node.inputs) == 7
-        if fused_combine:
-            tag = "combine"
         accesses = {(a.buffer, a.storage, a.mode) for a in resolver.accesses(module.entry, node, values)
                     if a.storage in roots}
         if tag == "nvfp4_grouped":
             _verify_grouped_expert_access(node, dispatch.semantic_attrs, values, accesses, plan, program_for)
             grouped = True
-            if dispatch.semantic_attrs.get("return_parts"):
-                grouped_parts[values[node.id][0]] = (node.id, values[node.inputs[5]][0])
             continue
         if accesses and node.id in plan.call_map and node.op != "control.for":
             _verify_grouped_expert_call(module, plan, resolver, node, isolated)
@@ -247,18 +243,7 @@ def _nvfp4_stages(module, plan, program_for, isolated):
             continue
         if node.id not in program_for:
             raise IRVerificationError("ModelOpt routed stages require independent launches.")
-        if fused_combine:
-            operands = tuple(values[node.inputs[index]][0] for index in (4, 6))
-            parts, scores = operands
-            if parts in grouped_parts:
-                producer, expected_scores = grouped_parts[parts]
-                if (accesses or scores != expected_scores or program_for[producer] >= program_for[node.id]
-                        or plan.buffer_map[parts].physical_access_span.may_alias(
-                            plan.buffer_map[scores].physical_access_span)):
-                    raise IRVerificationError("Grouped NVFP4 combine requires the original, disjoint parts and scores.")
-                continue
-        else:
-            operands = tuple(values[value][0] for value in node.inputs)
+        operands = tuple(values[value][0] for value in node.inputs)
         output, = values[node.id]
         named_inputs = contracts[tag]
         expected = {(value, name, "read")
@@ -356,3 +341,10 @@ def _nvfp4_epoch_chains(stages, producer, buffers):
         epochs.append((layer, gather, gate_up, down, combine))
         used.update((gather, gate_up, down, combine))
     return epochs, used
+
+
+def _tiered_bank_epochs(module, plan):
+    from flagmega.ir.bufferization.verification.tiered_contracts import tiered_bank_epochs
+
+    resolver = CallAccessResolver(module, plan, _node_accesses)
+    return tiered_bank_epochs(module, plan, resolver)

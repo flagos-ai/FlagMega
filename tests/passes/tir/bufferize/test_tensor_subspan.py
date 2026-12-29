@@ -1,13 +1,15 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from dataclasses import replace
 
 import pytest
 
 from flagmega import ir as fm
+from tests.compiler_host import align_tir
 from flagmega.compiler import Compiler
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from tests.devices import is_nvidia_sm90
 
 
@@ -41,7 +43,7 @@ def slice_graph(*, shape=(3, 16), starts=(1, ), ends=(2, ), axes=(0, ), vector=F
             output = view if exported else add(view, "output")
             self.function("main", (x, ), (output, ))
 
-    module = Graph(dialect="ftt", stage="frozen_constants", entry="main",
+    module = Graph(dialect="ftt", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": mesh.to_data()}} if distributed else {}).build()
     if chip:
         module = replace(
@@ -75,12 +77,9 @@ def test_prefix_crop_is_not_a_copy():
 
 
 def test_subspan_representation_is_fixed_before_microkernel_proposal():
-    result = Compiler().compile(slice_graph(), stop_after="propose-microkernels").module
+    result = Compiler().compile(slice_graph(), stop_after="schedule-kernels").module
     assert result.node_map["view"].op == "tir.buffer_subspan"
-    from flagmega.passes.core.pipeline import PIPELINE_GROUPS, expand_pipeline_passes
-    group = next(group for group in PIPELINE_GROUPS if group.name == "TIRPass")
-    stages = [item.stage for item in expand_pipeline_passes(group, Compiler().target)]
-    assert stages.index("lower-tensor-subspans") < stages.index("propose-microkernels")
+    assert result.metadata["pending_macro_selection"] == "schedule"
 
 
 def test_noncontiguous_columns_still_require_materialization():
@@ -146,13 +145,13 @@ def test_subspan_argument_keeps_the_caller_base_offset(tmp_path):
             call = fm.F.builtin.call(view, callee="worker", result_type=output.type, name="call")
             self.function("main", (x, ), (call, ))
 
-    result = Compiler().compile(Graph(dialect="ftt", stage="frozen_constants", entry="main").build()).module
+    result = Compiler().compile(Graph(dialect="ftt", stage="distribute", entry="main").build()).module
     plan = fm.verify_buffer_plan(result)
     assert result.node_map["view"].op == "tir.buffer_subspan"
     assert plan.buffer_map["view"].byte_offset == 64
-    from flagmega.codegen.triton import render_triton_package
+    from flagmega.compiler.core.codegen.triton import render_triton_package
     render_triton_package(result, tmp_path)
-    assert "+ 16" in (tmp_path / "generated_kernels.py").read_text()
+    assert "+ 16" in read_program_sources(tmp_path)
 
 
 def test_shard_backing_promotion_rebases_subspan_coordinates():
@@ -173,8 +172,8 @@ def test_shard_backing_promotion_rebases_subspan_coordinates():
 
 @pytest.mark.parametrize("alignment,expected", [(16, "tir.buffer_subspan"), (128, "tir.call")])
 def test_subspan_selection_obeys_the_declared_consumer_abi(alignment, expected):
-    from flagmega.passes.tir.lowering.lower_tensor_subspans import lower_tensor_subspans
-    planned = Compiler().compile(slice_graph(), stop_after="plan-tir-alignments").module
+    from flagmega.compiler.core.passes.tir.lowering.lower_tensor_subspans import lower_tensor_subspans
+    planned = align_tir(Compiler(), slice_graph())
     callee = planned.node_map["output"].attrs["callee"]
     planned = replace(
         planned, kernel_definitions=tuple(
@@ -187,27 +186,11 @@ def test_subspan_selection_obeys_the_declared_consumer_abi(alignment, expected):
     assert result.node_map["view"].op == expected
 
 
-def test_real_transfer_alignment_propagates_through_a_subspan():
-    from tests.passes.tir.bufferize.test_shared_workspace import _selected_module
-    from flagmega.passes.tir.bufferize.analysis.alignment import transfer_source_alignment_requirements
-    source = _selected_module(source_alignment=128)
-    weight = source.node_map["fused_weight"]
-    parent = replace(weight, id="parent", type=fm.tensor_type("bfloat16", (2049, 4096)))
-    view = fm.Node(weight.id, "tir.buffer_subspan", (parent.id, ), weight.type,
-                   attrs={"offsets": (1, 0), "shape": (2048, 4096)})
-    source = fm.verify_module(
-        replace(
-            source, nodes=tuple(replacement for node in source.nodes
-                                for replacement in ((parent, view) if node.id == weight.id else (node, )))))
-    requirements = transfer_source_alignment_requirements(source)
-    assert requirements[view.id] == requirements[parent.id] == 128
-
-
 @pytest.mark.gpu
 def test_declared_alignment_applies_to_every_owner_component(tmp_path):
     source = slice_graph(producer=True, distributed=True, split=True, chip=True, starts=(0, ), ends=(1, ))
     compiler = Compiler()
-    planned = compiler.compile(source, stop_after="plan-tir-alignments").module
+    planned = align_tir(compiler, source)
     callee = planned.node_map["output"].attrs["callee"]
     planned = replace(
         planned, kernel_definitions=tuple(

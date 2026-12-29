@@ -1,0 +1,58 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "nvidia-sm89"
+vendor = "nvidia"
+arch = "sm89"
+execution_model = "simt"
+default_backend = "triton"
+supported_backends = ["triton", "cpp"]
+reference_device = "RTX 4090"
+sources = ["src/flagmega/targets/core/topology.py", "https://forgather.readthedocs.io/en/latest/trainers/training-performance-metrics/"]
+features = ["dp4a", "bf16_mma", "fp8_mma", "cuda_graph"]
+quant_encodings = ["q8_0", "block_fp8"]
+interconnect_gbps = 31.5
+
+[compute]
+name = "sm"
+count = 128
+vector_width_bits = 32
+warp_or_lane_width = 32
+max_threads_per_block = 1024
+max_blocks_per_unit = 24
+
+[compute.mma_shapes]
+bf16 = [[16, 8, 16]]
+
+[compute.peak_tflops]
+fp32 = 82.57536
+bf16 = 165.2
+
+[[memory]]
+name = "gddr"
+capacity_bytes = 25769803776
+bandwidth_gbps = 1008
+alignment_bytes = 128
+
+[[memory]]
+name = "smem"
+capacity_bytes = 101376
+alignment_bytes = 16
+supports_async_dma = false
+
+[calibration]
+launch_overhead_us = 1.1
+
+[fusion]
+enabled_patterns = ["matmul_epilogue", "norm_quant", "elementwise_chain"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.5
+max_region_ops = 6
+max_live_intermediates = 6
+max_sram_fraction = 0.75
+
+# --- Declarative catalog & implementations ---
+[catalog]
+name = "nvidia-sm89/v1"
+inherit_portable = true
+include_ordinary_decode = true
+use_cost_model = true
+bound_transfer_pipeline = true

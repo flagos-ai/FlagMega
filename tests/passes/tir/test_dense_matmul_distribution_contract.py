@@ -6,7 +6,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.abi.package.distribution import dense_matmul_distribution_contract
 from flagmega.errors import CodegenError
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 
 _PLACEMENT = fm.Placement((8, 16), "yx", "bb")
 _BROADCAST = fm.SBP.broadcast()
@@ -54,7 +54,7 @@ def _distributed_matmul(
     )
     return fm.IRModule(
         dialect="distributed",
-        stage="distributed",
+        stage="distribute",
         nodes=(lhs, rhs, result),
         functions=(),
         entry="main",
@@ -167,7 +167,7 @@ def test_dense_matmul_contract_rejects_unimplemented_partial_forms(updates, mess
 def test_tir_provider_only_exposes_executable_split_k_implementation_for_partial():
     module, _ = _distributed_matmul()
 
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert point.default_candidate == "tir.dense_matmul.split_k_gemv"
@@ -176,71 +176,6 @@ def test_tir_provider_only_exposes_executable_split_k_implementation_for_partial
     assert schedule["kind"] == "reduction_split"
     assert schedule["partial_axes"] == (0, 1)
     assert schedule["owner_count"] == 128
-
-
-def test_packed_dense_provider_exposes_disjoint_output_and_reduction_split():
-    """A target implementation, not a graph rule, makes hybrid K/N executable."""
-
-    lhs_tensor = fm.tensor_type("bfloat16", (128, 6144))
-    packed_weight = fm.tensor_type("bfloat16", (384, 256, 2, 64))
-    output_tensor = fm.tensor_type("bfloat16", (128, 2048))
-    lhs_type = fm.DistributedType(
-        lhs_tensor,
-        (_BROADCAST, fm.SBP.split_contiguous((0, ), 768)),
-        _PLACEMENT,
-    )
-    weight_type = fm.DistributedType(
-        packed_weight,
-        (
-            fm.SBP.split_contiguous((0, ), 48),
-            fm.SBP.split_contiguous((1, ), 16),
-            _BROADCAST,
-            _BROADCAST,
-        ),
-        _PLACEMENT,
-    )
-    output_type = fm.DistributedType(
-        output_tensor,
-        (_BROADCAST, fm.SBP.split_contiguous((1, ), 128)),
-        _PLACEMENT,
-        fm.SBP.partial((0, )),
-    )
-    lhs = fm.Node("lhs", "builtin.var", (), lhs_type)
-    weight = fm.Node("weight", "builtin.var", (), weight_type)
-    result = fm.Node(
-        "result",
-        "math.packed_dense_matmul",
-        (lhs.id, weight.id),
-        output_type,
-        attrs={"packed_layout": "k_major_n8_k16", "logical_n": None},
-        metadata={
-            "selected_vectorization": "vectorization.matmul.n",
-            "selected_vector_axes": (1, ),
-            "selected_vector_lanes": (8, ),
-        },
-    )
-    module = fm.IRModule(
-        dialect="distributed",
-        stage="distributed",
-        nodes=(lhs, weight, result),
-        functions=(),
-        entry="main",
-    )
-
-    proposed = NvidiaSm90Target().propose_tir(module)
-    point = next(value for value in proposed.selection_points if value.id == "tir.result")
-
-    candidate = next(value for value in point.candidates if value.id == point.default_candidate)
-    schedule = candidate.parameters["distribution_schedule"]
-    assert candidate.parameters["packed_layout"] == "k_major_n8_k16"
-    assert schedule == {
-        "kind": "output_reduction_split",
-        "partial_axes": (0, ),
-        "output_axes": (1, ),
-        "owner_count": 8,
-        "lhs_k_axis": 1,
-        "rhs_k_axis": 0,
-    }
 
 
 def test_non_distributed_matmul_excludes_split_k_implementation():
@@ -262,13 +197,13 @@ def test_non_distributed_matmul_excludes_split_k_implementation():
     )
     module = fm.IRModule(
         dialect="distributed",
-        stage="distributed",
+        stage="distribute",
         nodes=(lhs, rhs, result),
         functions=(),
         entry="main",
     )
 
-    proposed = NvidiaSm90Target().propose_tir(module)
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(module, NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.result")
 
     assert "tir.dense_matmul.split_k_gemv" not in {value.id for value in point.candidates}

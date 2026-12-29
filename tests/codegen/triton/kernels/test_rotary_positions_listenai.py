@@ -4,7 +4,7 @@
 
 import math
 
-from flagmega.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 
 
 def test_rotary_positions_uses_host_constant_for_log_theta():
@@ -18,7 +18,7 @@ def test_rotary_positions_uses_host_constant_for_log_theta():
     }
     registry = TritonTemplateRegistry()
     source = registry.render(
-        "kernels/attention/rotary_positions/platforms/listenai/nebula/local.py.jinja",
+        "kernels/attention/rotary_positions/platforms/listenai/nebula/portable.py.jinja",
         {"render_calls": ({"family": "rotary_positions", **call},)},
     )
 

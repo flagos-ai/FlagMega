@@ -3,8 +3,8 @@
 
 from flagmega import ir as fm
 from dataclasses import replace
-from flagmega.targets import NvidiaSm90Target
-from flagmega.passes.distributed import (
+from flagmega.compiler.targets import NvidiaSm90Target
+from flagmega.compiler.core.passes.distributed import (
     DistributedReshardCostModel,
     DistributedReshardRealization,
     DistributedReshardRealizationContext,

@@ -4,7 +4,7 @@
 
 from flagmega import ir as fm
 from flagmega.ir import DType, IRBuilder, make_buffer_plan, tensor_type
-from flagmega.passes.tir.bufferize import plan_memory_synchronization
+from flagmega.compiler.core.passes.tir.bufferize import plan_memory_synchronization
 
 
 def carried_loop_module(trips=4):
@@ -14,7 +14,7 @@ def carried_loop_module(trips=4):
     trip N's write is ordered against trip N+1's read only if the analysis
     treats the body as cyclic.
     """
-    builder = IRBuilder(dialect="tir", stage="selected_tir")
+    builder = IRBuilder(dialect="tir", stage="lower-tir")
     value_type = tensor_type(DType.FLOAT32, [1, 128])
     index_type = tensor_type(DType.INT64, [])
 

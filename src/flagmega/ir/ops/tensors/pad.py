@@ -23,6 +23,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 
 @op_definition("tensors.pad", namespace="tensors", functional_name="pad", display_name="Tensors.Pad")
 class Pad(OpDefinition):
+    distribution_strategy = "type_inference"
     const_evaluable = True
     numpy_materializable = True
     value = input_parameter(is_tensor())

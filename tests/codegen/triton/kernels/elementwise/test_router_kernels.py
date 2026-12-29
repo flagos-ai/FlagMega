@@ -1,11 +1,12 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 import pytest
 
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
 from tests.ir.ops.primitive_helpers import primitive_module
@@ -22,7 +23,7 @@ def compiled(op, dtype):
 def test_router_elementwise_uses_generic_selected_template(tmp_path, op):
     module = compiled(op, "float32")
     package = render_triton_package(module, tmp_path)
-    source = (tmp_path / "generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path)
     assert {"kernel": "elementwise", "variant": op} in package["kernel_template_specs"]
     assert f"# flagmega-kernel: elementwise/{op} platform=generic" in source
     assert "Qwen" not in source

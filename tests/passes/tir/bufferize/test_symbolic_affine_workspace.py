@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from flagmega.abi.memory.function_pool_abi import function_pool_aliases, plan_function_pool_abis
-from flagmega.codegen.triton.layout.physical_access import emit_storage_pointer
+from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_storage_pointer
 from flagmega.errors import ArtifactError, CodegenError, IRVerificationError
 from flagmega.ir import (
     DType,
@@ -31,14 +31,14 @@ from flagmega.ir.bufferization import (
     MemSpan,
     PhysicalBuffer,
 )
-from flagmega.passes.tir.bufferize.allocation import BufferLifetime
-from flagmega.passes.tir.bufferize.allocation_session import AllocationSession
-from flagmega.passes.tir.bufferize.allocators.affine import (
+from flagmega.compiler.core.passes.tir.bufferize.allocation import BufferLifetime
+from flagmega.compiler.core.passes.tir.bufferize.allocation_session import AllocationSession
+from flagmega.compiler.core.passes.tir.bufferize.allocators.affine import (
     AffineSizeSpec,
     allocate_affine_pool,
     descriptor_affine_size,
 )
-from flagmega.passes.tir.bufferize.plan_builder import BufferizationOptions, plan_buffers
+from flagmega.compiler.core.passes.tir.bufferize.plan_builder import BufferizationOptions, plan_buffers
 from flagmega.runtime.programs.call_graph_runtime import BaseCallGraphRuntime
 from flagmega.runtime.programs.function_offsets import (
     materialize_function_offset_affine,
@@ -364,7 +364,9 @@ def test_dynamic_prefill_borrow_plan_scales_workspace_cold_and_staging():
     class _FakeDecode:
         _expert_bank = _FakeBank()
 
-    rt = MultiBucketCallGraphRuntime.__new__(MultiBucketCallGraphRuntime)
+    from flagmega.runtime.host_staged.multi_bucket import HostStagedMultiBucketRuntime
+
+    rt = HostStagedMultiBucketRuntime.__new__(HostStagedMultiBucketRuntime)
     rt.manifest = {
         "host_staging": {
             "tables": [{"host_shape": [100, 1024], "host_dtype": "uint8"}],
@@ -413,7 +415,7 @@ def test_tail_reclaim_plan_interleaves_coldest_experts_at_both_ends(tmp_path):
     import struct
 
     from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout
-    from flagmega.runtime.memory.expert_cache import repack_resident_for_kv_borrowing
+    from flagmega.runtime.offload.expert_cache import repack_resident_for_kv_borrowing
 
     layout = NVFP4ExpertLayout(
         num_layers=1, num_experts=16, top_k=2, hidden_dim=64, intermediate_dim=64, resident_count=12,

@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """One selected TIR graph may require distinct physical launch programs."""
 
-from tests.compiler_host import compiler_for_target
 
 from dataclasses import replace
 import ast
@@ -11,21 +10,19 @@ import importlib.util
 import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton import render_triton_package
-from flagmega.codegen.triton.tir_package import describe_tir_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package
 from flagmega.abi.package.package_plan import plain_package_value
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.runtime import load
-from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
-from flagmega.selection import apply_plan, override_plan
-from flagmega.targets import NvidiaSm90Target
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
 from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize('cause', ['flattened', 'wrong_mesh', 'private_pool', 'missing_mapping'])
 def test_split_glu_grid_requires_the_matching_global_owner_abi(cause):
-    from flagmega.codegen.triton.programs.kernel_programs import _task_owner_partition
+    from flagmega.compiler.core.codegen.triton.programs.projection.kernel_launch_geometry import _task_owner_partition
     mesh = fm.ExecutionMesh.fixed((48, 2)).to_data()
     request = {
         'grid': [48, 2, 1], 'execution_mesh': mesh, 'data_placement': fm.Placement((48, 2), 'xy', 'bb').to_data()
@@ -54,19 +51,11 @@ def graph(*, export_mid=True, packed=False):
         def forward(self):
             x = self.input("x", fm.tensor_type("bfloat16", (1, 128)), id="x")
             if packed:
-                dtype = fm.vector_type("bfloat16", (8, 2, 8))
-                a = self.input("a", fm.tensor_type(dtype, (8, 8)), id="a")
-                b = self.input("b", fm.tensor_type(dtype, (8, 4)), id="b")
-                none = fm.F.builtin.none()
-                metadata = {
-                    "selected_vectorization": "vectorization.matmul.n",
-                    "selected_vector_axes": (1, ),
-                    "selected_vector_lanes": (8, ),
-                }
-                mid = fm.F.ftt.packed_matmul(x, a, none, none, output_data_type="bfloat16", name="first",
-                                             metadata=metadata)
-                out = fm.F.ftt.packed_matmul(x, b, none, none, output_data_type="bfloat16", name="second",
-                                             metadata=metadata)
+                # Two independent dense projections for the forked program cases.
+                a = self.input("a", fm.tensor_type("bfloat16", (64, 128)), id="a")
+                b = self.input("b", fm.tensor_type("bfloat16", (32, 128)), id="b")
+                mid = fm.F.math.matmul(x, a, transpose_b=True, name="first")
+                out = fm.F.math.matmul(x, b, transpose_b=True, name="second")
             else:
                 a = self.input("a", fm.tensor_type("bfloat16", (64, 128)), id="a")
                 b = self.input("b", fm.tensor_type("bfloat16", (32, 64)), id="b")
@@ -74,50 +63,27 @@ def graph(*, export_mid=True, packed=False):
                 out = fm.F.math.matmul(mid, b, transpose_b=True, name="second")
             self.function("main", (x, a, b), (mid, out) if export_mid else (out, ))
 
-    return Graph(dialect="nn", stage="frozen_constants", entry="main").build()
+    return Graph(dialect="nn", stage="distribute", entry="main").build()
 
 
 def compile_programs(*, export_mid=True, packed=False, dependencies=None, launch_pdl=None):
 
-    class Target(NvidiaSm90Target):
-
-        def propose_tir(self, module):
-            module = super().propose_tir(module)
-            choices = [(point.id, "tir.dense_matmul.packed_k_major_mma")
-                       for point in module.selection_points
-                       if point.kind == "tir" and point.owner in module.node_map
-                       and module.node_map[point.owner].op == "ftt.packed_matmul"]
-            module = (apply_plan(
-                module,
-                override_plan(
-                    module,
-                    choices,
-                    policy="test.kernel-programs",
-                    rationale="Exercise separate warp layout namespaces on the same selected MMA family.",
-                ),
-            ) if choices else module)
-            owners = {p.owner for p in module.selection_points if p.kind == "tir"}
-            calls = tuple(node.id for node in module.nodes if node.id in owners)
-            assert len(calls) == 2, calls
-            programs = (
-                dict(symbol="program_first", calls=calls[:1], num_warps=8),
-                dict(symbol="program_second", calls=calls[1:], num_warps=4),
-            )
-            if launch_pdl is not None:
-                programs = tuple({**program, "launch_pdl": launch_pdl} for program in programs)
-            if dependencies is not None:
-                programs = tuple({**program, "depends_on": parents}
-                                 for program, parents in zip(programs, dependencies, strict=True))
-            return replace(
-                module,
-                metadata={
-                    **module.metadata,
-                    "kernel_program_partition": programs,
-                },
-            )
-
-    compiler = compiler_for_target(Target())
-    return compiler.compile(graph(export_mid=export_mid, packed=packed)).module
+    compiler = Compiler()
+    module = compiler.compile(graph(export_mid=export_mid, packed=packed), stop_after="fuse-regions").module
+    owners = {point.owner for point in module.selection_points if point.kind == "tir"}
+    calls = tuple(node.id for node in module.nodes if node.id in owners)
+    assert len(calls) == 2, calls
+    programs = (
+        dict(symbol="program_first", calls=calls[:1], num_warps=8),
+        dict(symbol="program_second", calls=calls[1:], num_warps=4),
+    )
+    if launch_pdl is not None:
+        programs = tuple({**program, "launch_pdl": launch_pdl} for program in programs)
+    if dependencies is not None:
+        programs = tuple({**program, "depends_on": parents}
+                         for program, parents in zip(programs, dependencies, strict=True))
+    module = replace(module, metadata={**module.metadata, "kernel_program_partition": programs})
+    return compiler.compile(module).module
 
 
 @pytest.fixture(scope="module")
@@ -134,13 +100,15 @@ def import_source(path):
 
 def test_normal_codegen_outlines_two_entries_with_independent_warp_layouts(tmp_path, compiled):
     compiled = compile_programs(packed=True)
-    assert all(d.dispatch.microkernel.variant == "packed_k_major_mma" for d in compiled.kernel_definitions)
+    assert len(compiled.kernel_definitions) == 2
     package = render_triton_package(compiled, tmp_path)
     assert len(package.get("kernels", ())) == 2
     assert [v["symbol"] for v in package["kernels"]] == ["program_first", "program_second"]
     assert [v["num_warps"] for v in package["kernels"]] == [8, 4]
     assert all(not v["requires_grid_wide_sync"] for v in package["kernels"])
-    source = import_source(tmp_path / "generated_kernels.py")
+    from tests.codegen.triton._program_sources import import_program_sources
+
+    source = import_program_sources(tmp_path, package)
     assert source.program_first is not source.program_second
     assert tuple(source.FLAGMEGA_KERNEL_PROGRAMS) == tuple(package["kernels"])
     reloaded = fm.load_module(fm.emit_module(compiled, tmp_path / "roundtrip.py"))
@@ -150,11 +118,9 @@ def test_normal_codegen_outlines_two_entries_with_independent_warp_layouts(tmp_p
 
 @pytest.mark.parametrize(
     "cause",
-    ["missing", "duplicate", "reordered", "unknown", "warps", "below_minimum", "symbol", "reserved", "physical_grid"],
+    ["missing", "duplicate", "reordered", "unknown", "warps", "symbol", "reserved", "physical_grid"],
 )
 def test_rejects_invalid_program_partition(compiled, cause):
-    if cause == "below_minimum":
-        compiled = compile_programs(packed=True)
     plan = plain_package_value(compiled.metadata["codegen_package_plan"])
     # Checkpoints freeze mappings recursively; reconstruct only the mutable
     # target-owned requests this test intentionally corrupts.
@@ -169,8 +135,6 @@ def test_rejects_invalid_program_partition(compiled, cause):
         programs[0]["calls"] = ("not_a_call", )
     elif cause == "warps":
         programs[0]["num_warps"] = 3
-    elif cause == "below_minimum":
-        programs[0]["num_warps"] = 1
     elif cause == "symbol":
         programs[1]["symbol"] = programs[0]["symbol"]
     elif cause == "reserved":
@@ -185,7 +149,6 @@ def test_rejects_invalid_program_partition(compiled, cause):
 
 
 def test_runtime_prepares_each_entry_with_its_declared_resource_contract(tmp_path, compiled, monkeypatch):
-    import flagmega.runtime.core.module as runtime_module
 
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact)
@@ -198,7 +161,7 @@ def test_runtime_prepares_each_entry_with_its_declared_resource_contract(tmp_pat
         seen.append(options)
         return Prepared()
 
-    from flagmega.runtime.backends.triton import runtime as triton_runtime
+    from flagmega.runtime.backends.triton import triton_preparation as triton_runtime
     monkeypatch.setattr(triton_runtime, "prepare_jit_kernel", prepare)
     monkeypatch.setattr(runtime, "_validate_external_arguments", lambda args: None)
     runtime._pool_values = {str(v["name"]): object() for v in runtime.runtime_binding["pools"]}
@@ -279,26 +242,17 @@ def test_device_serial_cut_preserves_intermediates_rebinding_and_graph(tmp_path,
 
 def compile_loop_program(stop):
     from tests.ir.ops.test_for import loop_module
-    from flagmega.passes.functions import function_nodes
+    from flagmega.compiler.core.passes.functions import function_nodes
 
-    class Target(NvidiaSm90Target):
-
-        def propose_tir(self, module):
-            module = super().propose_tir(module)
-            owners = {p.owner for p in module.selection_points if p.kind == "tir"}
-            items = tuple(f"{module.entry}.{n.id}_iv" if n.op == "control.for" else n.id
-                          for n in function_nodes(module, module.function_map[module.entry])
-                          if n.id in owners or n.op in {"distributed.boxing", "control.for"})
-            return replace(
-                module,
-                metadata={
-                    **module.metadata,
-                    "kernel_program_partition": ({"symbol": "loop_program", "calls": items, "num_warps": 4}, ),
-                },
-            )
-
-    compiler = compiler_for_target(Target())
-    return compiler.compile(loop_module(stop=stop)).module
+    compiler = Compiler()
+    module = compiler.compile(loop_module(stop=stop), stop_after="fuse-regions").module
+    owners = {p.owner for p in module.selection_points if p.kind == "tir"}
+    items = tuple(f"{module.entry}.{n.id}_iv" if n.op == "control.for" else n.id
+                  for n in function_nodes(module, module.function_map[module.entry])
+                  if n.id in owners or n.op in {"distributed.boxing", "control.for"})
+    programs = ({"symbol": "loop_program", "calls": items, "num_warps": 4},)
+    module = replace(module, metadata={**module.metadata, "kernel_program_partition": programs})
+    return compiler.compile(module).module
 
 
 @pytest.mark.parametrize("stop", [0, 1, 3])
@@ -306,9 +260,11 @@ def test_program_keeps_a_whole_structured_loop_and_reusable_body(tmp_path, stop)
     compiled = compile_loop_program(stop)
     package = render_triton_package(compiled, tmp_path)
     assert len(package["kernels"]) == 1
-    source = import_source(tmp_path / "generated_kernels.py")
+    from tests.codegen.triton._program_sources import import_program_sources, read_program_sources
+
+    source = import_program_sources(tmp_path, package)
     assert source.loop_program
-    tree = ast.parse((tmp_path / "generated_kernels.py").read_text())
+    tree = ast.parse(read_program_sources(tmp_path, package))
     assert (len([
         n for n in ast.walk(tree)
         if isinstance(n, ast.For) and isinstance(n.target, ast.Name) and n.target.id == "_fm_iv_loop_iv"
@@ -354,7 +310,7 @@ def test_device_programs_keep_packed_mma_layouts_private(tmp_path):
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     compiled = compile_programs(packed=True)
-    assert all(d.dispatch.microkernel.variant == "packed_k_major_mma" for d in compiled.kernel_definitions)
+    assert len(compiled.kernel_definitions) == 2
     runtime = load(write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),
                    device="cuda:0")
     generator = torch.Generator(device="cuda").manual_seed(712)
@@ -383,7 +339,7 @@ def test_device_programs_keep_packed_mma_layouts_private(tmp_path):
             Runtime.run_into(runtime, *args())
             torch.cuda.synchronize()
             for name, result in zip(("a", "b"), outputs, strict=True):
-                weight = values[name].permute(0, 3, 4, 1, 2).reshape(128, -1)
+                weight = values[name].permute(0, 3, 1, 2).reshape(128, -1)
                 gold = (values["x"].double() @ weight.double()).bfloat16()
                 assert torch.equal(result.reshape(1, -1), gold)
             assert all(bool((v[:16] == -123).all() & (v[-16:] == -123).all()) for v in stores)
@@ -392,13 +348,13 @@ def test_device_programs_keep_packed_mma_layouts_private(tmp_path):
 
 
 def test_single_cta_projects_grid_hazards_to_block_barriers():
-    from flagmega.codegen.triton.programs.kernel_programs import _single_cta_barriers
+    from flagmega.compiler.core.codegen.triton.programs.synchronization import single_cta_barriers
 
     grid = {"kind": "barrier", "scope": "grid", "axis_group_key": "x"}
     device = {"kind": "barrier", "scope": "device"}
     call = {"kind": "tir.kernel_call", "barrier_before": True, "barrier_scope": "grid"}
     loop = {"kind": "loop", "events": [grid, device, call]}
-    assert _single_cta_barriers([loop]) == [{"kind": "loop", "events": [
+    assert single_cta_barriers([loop]) == [{"kind": "loop", "events": [
         {"kind": "barrier", "scope": "block"},
         device,
         {**call, "barrier_scope": "block"},

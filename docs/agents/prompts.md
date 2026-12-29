@@ -1,5 +1,7 @@
 # Prompt library
 
+> 中文版：[`prompts.zh-CN.md`](prompts.zh-CN.md)
+
 These prompts are written to be handed to a coding agent with shell access. They assume the
 agent is in a FlagMega checkout, has read [`AGENTS.md`](https://github.com/flagos-ai/FlagMega/blob/main/AGENTS.md), and can run the
 `flagmega` CLI.

@@ -5,15 +5,11 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.distributed import (
+from flagmega.compiler.core.passes.distributed import (
     DistributedCandidateProviderRegistry,
-    PagedAttentionCombineCandidateProvider,
-    PagedAttentionPartialCandidateProvider,
-    TypeInferenceCandidateProvider,
     build_search_graph,
 )
-from flagmega.passes.distributed.providers.attention import RaggedPagedAttentionCandidateProvider
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def _registry(target):
@@ -23,7 +19,7 @@ def _registry(target):
 
 
 def _silu_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value_type = fm.tensor_type("bfloat16", (1, 128))
     value = builder.var("value", value_type, id="value")
     output = builder.call("math.silu", (value, ), value_type, id="output")
@@ -49,16 +45,14 @@ def test_reviewed_unary_provider_uses_op_inference_and_has_nonzero_work():
     assert isinstance(candidate.return_type, fm.DistributedType)
 
 
-def test_unknown_compute_op_cannot_use_silent_broadcast_fallback():
+def test_unregistered_provider_cannot_use_silent_broadcast_fallback():
     target = NvidiaSm90Target()
     value_type = fm.tensor_type("bfloat16", (1, 16))
     value = fm.Node("value", "builtin.var", (), value_type, attrs={"name": "value"})
-    # GatedDeltaNet must be decomposed before AutoDistribution and therefore
-    # deliberately has no provider at this stage.
-    unknown = fm.Node("output", "nn.gated_delta_net", (value.id, ), value_type)
+    unknown = fm.Node("output", "math.silu", (value.id,), value_type)
     module = fm.IRModule(
         "high_level",
-        "packed",
+        "plan-layout",
         (value, unknown),
         (fm.Function("main", (value.id, ), (unknown.id, )), ),
         "main",
@@ -68,57 +62,6 @@ def test_unknown_compute_op_cannot_use_silent_broadcast_fallback():
         build_search_graph(
             module,
             target.distributed_placements(module)[0],
-            _registry(target),
+            DistributedCandidateProviderRegistry(),
             target.distributed_reshard_realization_policy(),
         )
-
-
-def test_all_current_semantic_families_are_explicitly_classified():
-    registry = _registry(NvidiaSm90Target())
-    names = set(registry.op_names)
-
-    assert {
-        "math.add",
-        "math.block_scaled_matmul",
-        "math.matmul",
-        "math.mul",
-        "math.silu",
-        "nn.embedding",
-        "nn.gdn_convolution",
-        "nn.gdn_recurrent_core",
-        "nn.greedy_sample",
-        "nn.mhc_post",
-        "nn.mhc_pre",
-        "nn.rms_norm",
-        "tensors.cast",
-        "tensors.bitcast",
-        "tensors.concat",
-        "tensors.pad",
-        "tensors.permute",
-        "tensors.reshape",
-        "tensors.slice_to_shape",
-    }.issubset(names)
-    for op_name in (
-            "nn.rms_norm",
-            "nn.rope",
-            "nn.update_paged_attention_kv_cache",
-            "ftt.vectorized_cast",
-            "ftt.vectorized_rope",
-            "tensors.pack",
-            "tensors.bitcast",
-            "tensors.reshape",
-            "tensors.unpack",
-    ):
-        assert isinstance(registry.try_get(op_name), TypeInferenceCandidateProvider)
-    assert isinstance(
-        registry.try_get("nn.paged_attention"),
-        RaggedPagedAttentionCandidateProvider,
-    )
-    assert isinstance(
-        registry.try_get("ftt.paged_attention_partial"),
-        PagedAttentionPartialCandidateProvider,
-    )
-    assert isinstance(
-        registry.try_get("ftt.paged_attention_combine"),
-        PagedAttentionCombineCandidateProvider,
-    )

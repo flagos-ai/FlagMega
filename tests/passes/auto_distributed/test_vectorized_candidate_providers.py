@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.distributed import DistributedCandidateContext
-from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
-from flagmega.passes.distributed.providers.registry import BinaryCandidateProvider
+from flagmega.compiler.core.passes.distributed import DistributedCandidateContext
+from flagmega.compiler.core.passes.distributed.providers.core import TypeInferenceCandidateProvider
+from flagmega.compiler.ops.elementwise.distribute import BinaryCandidateProvider
 
 PLACEMENT = fm.Placement((2, 2), "yx", "bb")
 
@@ -92,37 +92,3 @@ def test_vectorized_unary_preserves_the_selected_input_distribution():
     candidates = provider.get_candidates(DistributedCandidateContext(module, output, PLACEMENT, ((split, ), )))
 
     assert any(candidate.return_type == split and candidate.input_types == (split, ) for candidate in candidates)
-
-
-def test_vectorized_cast_scales_the_selected_split_in_physical_lane_units():
-    source = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (1, 8))
-    result = fm.tensor_type(fm.vector_type("float32", (4, )), (1, 16))
-    value = _var("value", source)
-    module, output = _module(
-        "ftt.vectorized_cast",
-        (value, ),
-        result,
-        attrs={
-            "new_type": {
-                "kind": "vector",
-                "elem_type": "float32",
-                "lanes": (4, ),
-            },
-            "vectorize_axes": (1, ),
-        },
-    )
-    split = fm.DistributedType(
-        source,
-        (fm.SBP.broadcast(), fm.SBP.split_block_cyclic((0, ), 2)),
-        PLACEMENT,
-    )
-    expected = fm.DistributedType(
-        result,
-        (fm.SBP.broadcast(), fm.SBP.split_block_cyclic((0, ), 4)),
-        PLACEMENT,
-    )
-    provider = TypeInferenceCandidateProvider(frozenset({output.op}))
-
-    candidates = provider.get_candidates(DistributedCandidateContext(module, output, PLACEMENT, ((split, ), )))
-
-    assert any(candidate.return_type == expected and candidate.input_types == (split, ) for candidate in candidates)

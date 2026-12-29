@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
 
 def test_listenai_dense_gemv_uses_scalar_loop_state():

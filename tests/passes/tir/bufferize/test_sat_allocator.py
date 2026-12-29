@@ -5,7 +5,7 @@ import pytest
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import AllocationStrategy, MemorySpace
-from flagmega.passes.tir.bufferize import BufferLifetime, SATBufferAllocator
+from flagmega.compiler.core.passes.tir.bufferize import BufferLifetime, SATBufferAllocator
 
 
 def _workspace(maximum_bytes=4096):

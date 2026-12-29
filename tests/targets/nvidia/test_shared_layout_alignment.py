@@ -7,8 +7,10 @@ from dataclasses import replace
 
 from flagmega.ir import tensor_type
 from flagmega.ir.tir import TIRSharedWorkspaceDescriptor
-from flagmega.codegen.triton.catalogs.core import _implementation, portable_triton_implementation_model
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.core.codegen.triton.families.selection.loader import portable_triton_implementation_model
+from flagmega.compiler.core.codegen.triton.implementation import TritonImplementation
+from flagmega.contracts.shared_workspace import align_shared_workspaces
+from flagmega.compiler.targets import NvidiaSm90Target
 from flagmega.errors import IRVerificationError
 
 
@@ -24,7 +26,9 @@ def test_all_matrix_shared_catalog_workspaces_use_reference_alignment():
 def test_target_workspace_policy_preserves_stronger_and_nonmatrix_contracts(alignment, matrix, expected):
     workspace = TIRSharedWorkspaceDescriptor("tile", tensor_type("bfloat16", (32, 64)), alignment,
                                              matrix_compatible=matrix)
-    implementation = _implementation("unit.tile", "unit", "tile", shared_workspaces=(workspace, ))
+    implementation = TritonImplementation(
+        "unit.tile", "unit", "tile", shared_workspaces=align_shared_workspaces((workspace, )),
+    )
     assert implementation.shared_workspaces[0].alignment_bytes == expected
 
 

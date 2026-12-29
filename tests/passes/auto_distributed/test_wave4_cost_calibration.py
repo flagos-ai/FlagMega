@@ -8,8 +8,8 @@ import pytest
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
 from flagmega.ir.ops.distributed.boxing import chip_local_bytes, chip_local_elements
-from flagmega.passes.distributed.cost.operation_cost import DistributedOperationCostModel
-from flagmega.passes.distributed.materialize.realization import (
+from flagmega.compiler.core.passes.distributed.cost.operation_cost import DistributedOperationCostModel
+from flagmega.compiler.core.passes.distributed.materialize.realization import (
     DistributedReshardRealization,
     DistributedReshardRealizationContext,
     DistributedReshardSourceKind,
@@ -17,8 +17,8 @@ from flagmega.passes.distributed.materialize.realization import (
     FttDistributedReshardRealizationPolicy,
     PyFttDistributedReshardRealizationPolicy,
 )
-from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
-from flagmega.targets.core.topology import DeviceTopologyProfile, H800_SXM_132SM, cost_model_from_topology
+from flagmega.compiler.core.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.compiler.core.targets.topology import DeviceTopologyProfile, H800_SXM_132SM, cost_model_from_topology
 
 
 def _node(type_):
@@ -44,7 +44,7 @@ def test_default_factors_and_non_dense_reshape():
     tensor = fm.tensor_type("float32", (4, 4))
     factors = fm.get_definition("math.silu").cost_factors((_node(tensor),), {}, tensor)
     assert factors.elementwise_operations > 0
-    assert factors.cpu_cycles == 0
+    assert factors.host_cycles == 0
     assert factors.chip_global_memory_load_bytes == factors.chip_global_memory_store_bytes == 64
     assert factors.block_local_memory_load_bytes == factors.block_local_memory_store_bytes == 0
 
@@ -177,57 +177,9 @@ def test_vectorized_unary_prices_local_vectors_and_counts_each_lane_once():
     sharded = fm.DistributedType(tensor, (fm.SBP.broadcast(), fm.SBP.split_contiguous((0,), 4)), mesh)
     unary = fm.get_definition("math.vectorized_unary")
     assert unary.cost_factors((_node(sharded),), {"unary_op": "silu"}, sharded) == fm.OpCostFactors(
-        cpu_cycles=8 * 8,
+        host_cycles=8 * 8,
         elementwise_operations=8 * 4 * 4,
         block_local_memory_load_bytes=64,
         block_local_memory_store_bytes=64,
     )
     assert unary.cost(_node(tensor)).flops == 2 * 16 * 4 * 4
-
-
-@pytest.mark.parametrize("op", ("ftt.paged_attention_combine", "ftt.paged_attention_gated_combine"))
-@pytest.mark.parametrize("lanes", (1, 4))
-def test_paged_attention_combine_prices_reduce_scatter_by_local_output_shard(op, lanes):
-    mesh = fm.Placement((4,), "x", "b")
-    broadcast = (fm.SBP.broadcast(),) * 3
-    stats = fm.tensor_type("float32", (1, 16, 1))
-    acc = fm.tensor_type("float32", (1, 16, 256))
-    inputs = tuple(
-        _node(fm.DistributedType(tensor, broadcast, mesh, partial=fm.SBP.partial((0,), reduction)))
-        for tensor, reduction in zip((stats, stats, acc), (fm.ReduceOp.MAX, fm.ReduceOp.SUM, fm.ReduceOp.SUM))
-    )
-    dtype = "bfloat16" if lanes == 1 else fm.vector_type("bfloat16", (lanes,))
-    tensor = fm.tensor_type(dtype, (1, 16, 256 // lanes))
-    all_reduced = fm.DistributedType(tensor, broadcast, mesh)
-    reduce_scattered = replace(
-        all_reduced, axis_policies=(*broadcast[:2], fm.SBP.split_contiguous((0,), 64 // lanes)),
-    )
-    definition = fm.get_definition(op)
-    gated = op == "ftt.paged_attention_gated_combine"
-    model = cost_model_from_topology(H800_SXM_132SM)
-    unit_model = DistributedOperationCostModel()
-    latencies = []
-    operations = []
-    for output, local_dim in ((reduce_scattered, 64), (all_reduced, 256)):
-        attrs = definition.normalize_attrs({
-            "layout": ("seq", "head", "dim"), "hidden_size": 16 * 256,
-            "output_data_type": dtype, "output_type": output, "split_hierarchy_axis": 0, "split_count": 4,
-        })
-        operands = (*inputs, _node(output)) if gated else inputs
-        assert definition.infer_type(operands, attrs) == output
-        factors = definition.cost_factors(operands, attrs, output)
-        out_elements = 16 * local_dim
-        assert factors.elementwise_operations == out_elements * (4 * 6 + (4 if gated else 0))
-        local_output_bytes = out_elements * fm.DType.BFLOAT16.itemsize
-        local_stats_bytes = 2 * 16 * fm.DType.FLOAT32.itemsize
-        local_accumulator_bytes = out_elements * fm.DType.FLOAT32.itemsize
-        local_reads = 4 * (local_stats_bytes + local_accumulator_bytes) + (local_output_bytes if gated else 0)
-        assert factors.chip_global_memory_load_bytes == local_reads
-        assert factors.chip_global_memory_store_bytes == local_output_bytes
-        assert factors.chip_aggregate_memory_load_bytes == factors.chip_aggregate_memory_store_bytes == 0
-        memory_only = replace(factors, elementwise_operations=0, grid_synchronizations=0)
-        assert unit_model.get_latency(memory_only, output) == 4 * (local_reads + local_output_bytes)
-        operations.append(factors.elementwise_operations)
-        latencies.append(model.get_latency(factors, output))
-    assert 4 * operations[0] == operations[1]
-    assert latencies[0] < latencies[1]

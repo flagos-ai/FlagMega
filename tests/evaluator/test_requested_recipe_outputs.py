@@ -9,17 +9,17 @@ import torch
 from safetensors.numpy import save_file
 from flagmega import ir as fm
 from flagmega.artifacts import pack_rdata, verify_rdata
-from flagmega.evaluator.backends.numpy_backend import iter_numpy_materialized_constant_assets
-from flagmega.evaluator.backends.torch_backend import CheckpointWeightResolver, iter_materialized_constant_assets
-from flagmega.importer import DirectoryCheckpoint, MemoryCheckpoint, TensorInfo
-from flagmega.passes.tir.bufferize.planner import BufferizationOptions
-from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.core.evaluator.backends.numpy_backend import iter_numpy_materialized_constant_assets
+from flagmega.compiler.core.evaluator.backends.torch_backend import CheckpointWeightResolver, iter_materialized_constant_assets
+from flagmega.compiler.core.importer import DirectoryCheckpoint, MemoryCheckpoint, TensorInfo
+from flagmega.compiler.core.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 
 def mixed_recipe_module():
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     large = builder.weight("large", fm.tensor_type("float32", (4, 8)), source="checkpoint", key="large", id="large")
-    packed = builder.call("tensors.pack", (large, ), fm.tensor_type(fm.vector_type("float32", 2), (4, 4)),
+    packed = builder.call("tensors.repack", (large, ), fm.tensor_type(fm.vector_type("float32", 2), (4, 4)),
                           attrs={"lanes": (2, ), "axes": (1, )}, id="packed")
     small = builder.weight("small", fm.tensor_type("float32", (4, )), source="checkpoint", key="small", id="small")
     numeric = builder.call("math.silu", (small, ), small.type, id="numeric")
@@ -67,7 +67,7 @@ def test_streaming_requested_numeric_output_never_loads_unrequested_weight(backe
 
 
 def test_unrequested_numeric_branch_does_not_force_numpy_to_torch(monkeypatch):
-    import flagmega.evaluator.backends.torch_backend as semantic
+    import flagmega.compiler.core.evaluator.backends.torch_backend as semantic
     module = mixed_recipe_module()
     values = {"small": torch.tensor([-2., -1., 0., 1.]), "large": torch.arange(32.).reshape(4, 8)}
     checkpoint = MemoryCheckpoint(

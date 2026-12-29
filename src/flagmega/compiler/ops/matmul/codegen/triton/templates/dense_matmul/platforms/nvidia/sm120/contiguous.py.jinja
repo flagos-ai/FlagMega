@@ -1,0 +1,178 @@
+# flagmega-kernel: dense_matmul/sm120_contiguous platform=nvidia arch=sm120
+{% if render_calls is defined %}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% include "kernels/_shared/jit/nvidia/sm120/contiguous.py" %}
+{% for call in render_calls if call.family == "dense_matmul" and call.variant == "sm120_contiguous" %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+{% set indent = "    " if call.projection_writer == "True" else "        " %}
+{% if call.projection_writer != "True" %}
+    if {{ call.projection_writer }}:
+{% endif %}
+{% if tasks_per_owner | default(1) > 1 %}
+{{ indent }}contiguous_matmul_sm120({{ call.projection_args }}, _flagmega_task_index)
+{% else %}
+{{ indent }}for task in tl.range(0, {{ call.tasks }}):
+{{ indent }}    contiguous_matmul_sm120({{ call.projection_args }}, task)
+{% endif %}
+{% endfor %}
+{% if render_calls | selectattr("family", "equalto", "dense_matmul") | selectattr("variant", "equalto", "sm120_router_warp_fma") | list %}
+from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.router_warp_fma import (
+    router_warp_fma as _sm120_router_warp_fma,
+)
+{% endif %}
+{% for call in render_calls if call.family == "dense_matmul" and call.variant == "sm120_router_warp_fma" %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _sm120_router_warp_fma(
+        {{ call.lhs }}, {{ call.rhs }}, {{ call.result }}, {{ call.tokens }},
+        {{ call.x_stride }}, {{ call.out_stride }},
+        {{ call.n }}, {{ call.k }}, {{ call.rows }}, {{ call.bk }}, 4, {{ call.token_tile }}, {{ call.out_dtype }},
+        {{ handles_pdl | default(false) }},
+    )
+{% endfor %}
+{% if render_calls | selectattr("family", "equalto", "dense_matmul") | selectattr("variant", "equalto", "sm120_mma") | list %}
+from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.matmul.dense_mma import (
+    dense_mma_prefill as _sm120_dense_mma_prefill,
+)
+{% endif %}
+{% for call in render_calls if call.family == "dense_matmul" and call.variant == "sm120_mma" %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _sm120_dense_mma_prefill(
+        {{ call.lhs }}, {{ call.rhs }}, {{ call.result }}, {{ call.tokens }},
+        {{ call.x_stride }}, {{ call.w_stride }}, {{ call.out_stride }},
+        {{ call.n }}, {{ call.k }}, {{ call.tile_m }}, {{ call.tile_n }}, {{ call.tile_k }},
+        {{ call.num_stages }}, {{ call.out_dtype }},
+    )
+{% endfor %}
+{% if render_calls | selectattr("family", "equalto", "hc_up_collapse") | list %}
+from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.hc8_mix import (
+    hc8_up_collapse_m8 as _sm120_hc8_up_collapse_m8,
+    hc8_up_collapse_prefill as _sm120_hc8_up_collapse_prefill,
+)
+{% endif %}
+{% for call in render_calls if call.family == "hc_up_collapse" and call.variant == "sm120_hc8_up_tc_m8" %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _sm120_hc8_up_collapse_m8(
+        {{ call.head_ptr }}, {{ call.norm_ptr }}, {{ call.weight_ptr }}, {{ call.scale_ptr }}, {{ call.out_ptr }},
+        {{ call.tokens }}, {{ call.head_stride }}, {{ call.norm_stride }}, {{ call.out_stride }},
+        {{ call.hidden }}, {{ call.rank }}, {{ call.stream_scale }}, {{ call.tile_n }}, {{ call.groups }}, {{ call.out_dtype }},
+        {{ call.head_scale }}, {{ call.head_silu }},
+        {{ call.inj_ptr }}, {{ call.inj_stride }}, {{ call.has_injection }}, {{ call.inj_in_scale }}, {{ call.inj_out_scale }}, {{ call.inj_dtype }},
+        {{ call.tap_ptr }}, {{ call.tap_stride }}, {{ call.has_tap }}, {{ handles_pdl | default(false) }},
+    )
+{% endfor %}
+{% for call in render_calls if call.family == "hc_up_collapse" and call.variant == "sm120_hc8_up_prefill" %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _sm120_hc8_up_collapse_prefill(
+        {{ call.head_ptr }}, {{ call.norm_ptr }}, {{ call.weight_ptr }}, {{ call.scale_ptr }}, {{ call.out_ptr }},
+        {{ call.tokens }}, {{ call.head_stride }}, {{ call.norm_stride }}, {{ call.out_stride }},
+        {{ call.hidden }}, {{ call.rank }}, {{ call.stream_scale }}, {{ call.tile_m }}, {{ call.tile_n }}, {{ call.out_dtype }},
+        {{ call.head_scale }}, {{ call.head_silu }}, {{ call.tile_k }}, {{ call.num_stages }},
+        {{ call.inj_ptr }}, {{ call.inj_stride }}, {{ call.has_injection }}, {{ call.inj_in_scale }}, {{ call.inj_out_scale }}, {{ call.inj_dtype }},
+        {{ call.tap_ptr }}, {{ call.tap_stride }}, {{ call.has_tap }},
+    )
+{% endfor %}
+{% if render_calls | selectattr("family", "equalto", "hc_norm_down") | list %}
+from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.hc8.norm_down import (
+    dispatch_hc8_norm_down_m8 as _sm120_dispatch_hc8_norm_down_m8,
+    dispatch_hc8_norm_down_prefill as _sm120_dispatch_hc8_norm_down_prefill,
+)
+{% endif %}
+{% for call in render_calls if call.family == "hc_norm_down" and call.variant == "sm120_hc8_norm_dp4a_m8" %}
+{% set pmap_m8 = {"inject_norm_q8": 0, "dp4a": 1, "up_collapse": 2} %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _sm120_dispatch_hc8_norm_down_m8(
+        {{ call.streams_ptr }}, {{ call.branch_ptr }}, {{ call.gate_ptr }}, {{ call.affine_ptr }},
+        {{ call.weight_ptr }}, {{ call.scale_ptr }}, {{ call.updated_ptr }}, {{ call.norm_ptr }}, {{ call.down_ptr }},
+        {{ call.q8_codes_ptr }}, {{ call.q8_scales_ptr }}, {{ call.tokens }},
+        {{ call.streams_stride }}, {{ call.branch_stride }}, {{ call.gate_stride }}, {{ call.norm_stride }}, {{ call.down_stride }},
+        {{ call.width }}, {{ call.k }}, {{ call.warps }}, {{ call.groups }}, {{ call.out_dtype }},
+        {{ call.has_residual }}, {{ call.gate_col_offset }}, {{ call.gate_in_scale }}, {{ call.gate_out_scale }},
+        {{ call.epsilon }}, {{ call.weight_bias }}, {{ pmap_m8[call.native_phase] }}, {{ handles_pdl | default(false) }},
+        {{ call.has_up_collapse }}, {{ call.inv_rms_ptr }}, {{ call.up_weight_ptr }}, {{ call.up_scale_ptr }},
+        {{ call.mixed_ptr }}, {{ call.mixed_stride }}, {{ call.mixed_dtype }},
+        {{ call.stream_scale }}, {{ call.head_scale }}, {{ call.head_silu }},
+        {{ call.inj_ptr }}, {{ call.inj_stride }}, {{ call.has_injection }}, {{ call.inj_in_scale }}, {{ call.inj_out_scale }}, {{ call.inj_dtype }},
+        {{ call.tap_ptr }}, {{ call.tap_stride }}, {{ call.has_tap }},
+    )
+{% endfor %}
+{% for call in render_calls if call.family == "hc_norm_down" and call.variant == "sm120_hc8_norm_int8_mma" %}
+{% set pmap = {"inject_norm_pack": 0, "pack_w": 1, "mma": 2, "preq_head": 3, "up_collapse": 4} %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _sm120_dispatch_hc8_norm_down_prefill(
+        {{ call.streams_ptr }}, {{ call.branch_ptr }}, {{ call.gate_ptr }}, {{ call.affine_ptr }},
+        {{ call.weight_ptr }}, {{ call.scale_ptr }}, {{ call.updated_ptr }}, {{ call.norm_ptr }}, {{ call.down_ptr }},
+        {{ call.hc_x_i8_ptr }}, {{ call.hc_x_sc_ptr }}, {{ call.hc_w_i8_ptr }}, {{ call.hc_w_sc_ptr }}, {{ call.tokens }},
+        {{ call.streams_stride }}, {{ call.branch_stride }}, {{ call.gate_stride }}, {{ call.norm_stride }}, {{ call.down_stride }},
+        {{ call.width }}, {{ call.k }}, {{ call.tile_m }}, {{ call.tile_n }}, {{ call.tile_k }}, {{ call.num_stages }}, {{ call.out_dtype }},
+        {{ call.has_residual }}, {{ call.gate_col_offset }}, {{ call.gate_in_scale }}, {{ call.gate_out_scale }},
+        {{ call.epsilon }}, {{ call.weight_bias }}, {{ pmap[call.native_phase] }},
+        {{ call.has_up_collapse }}, {{ call.inv_rms_ptr }}, {{ call.hc_hi_ptr }}, {{ call.hc_hs_ptr }}, {{ call.up_weight_ptr }}, {{ call.up_scale_ptr }},
+        {{ call.mixed_ptr }}, {{ call.mixed_stride }}, {{ call.mixed_dtype }},
+        {{ call.stream_scale }}, {{ call.head_scale }}, {{ call.head_silu }},
+        {{ call.inj_ptr }}, {{ call.inj_stride }}, {{ call.has_injection }}, {{ call.inj_in_scale }}, {{ call.inj_out_scale }}, {{ call.inj_dtype }},
+        {{ call.tap_ptr }}, {{ call.tap_stride }}, {{ call.has_tap }},
+    )
+{% endfor %}
+{% for call in render_calls if call.family == "conv2d" and call.variant == "sm120_implicit_gemm" %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_M: tl.constexpr = {{ call.out_h * call.out_w }}
+    _fm_MT: tl.constexpr = {{ (call.out_h * call.out_w + call.bm - 1) // call.bm }}
+    _fm_NT: tl.constexpr = {{ (call.c_out + call.bn - 1) // call.bn }}
+    _fm_K: tl.constexpr = {{ call.kh * call.kw * call.c_in }}
+    _fm_K_TILES: tl.constexpr = {{ (call.kh * call.kw * call.c_in + call.bk - 1) // call.bk }}
+    _fm_task = tl.program_id(0).to(tl.int32)
+    _fm_group = _fm_task // ({{ call.group_m }} * _fm_NT)
+    _fm_first_m = _fm_group * {{ call.group_m }}
+    _fm_group_m = tl.minimum(_fm_MT - _fm_first_m, {{ call.group_m }}) if _fm_MT % {{ call.group_m }} else {{ call.group_m }}
+    _fm_within = _fm_task % ({{ call.group_m }} * _fm_NT)
+    _fm_mi = _fm_first_m + _fm_within % _fm_group_m
+    _fm_ni = _fm_within // _fm_group_m
+    _fm_m = _fm_mi * {{ call.bm }} + tl.arange(0, {{ call.bm }})
+    _fm_n = _fm_ni * {{ call.bn }} + tl.arange(0, {{ call.bn }})
+    _fm_k = tl.arange(0, {{ call.bk }})
+    _fm_y = _fm_m // {{ call.out_w }}
+    _fm_x = _fm_m % {{ call.out_w }}
+    _fm_acc = tl.full(({{ call.bm }}, {{ call.bn }}), 0.0, tl.float32)
+    for _fm_block in tl.range(_fm_K_TILES, num_stages={{ call.num_stages }}, loop_unroll_factor=1):
+        _fm_r = _fm_block * {{ call.bk }} + _fm_k
+{% if call.kh == 1 and call.kw == 1 and call.pad_h == 0 and call.pad_w == 0 and call.stride_h == 1 and call.stride_w == 1 %}
+        _fm_a = tl.load({{ call.value }} + _fm_m[:, None] * {{ call.c_in }} + _fm_r[None, :], (_fm_m[:, None] < _fm_M) & (_fm_r[None, :] < {{ call.c_in }}), 0.0).to(tl.bfloat16)
+{% elif call.c_in % call.bk == 0 %}
+        _fm_tap = _fm_block // {{ call.c_in // call.bk }}
+        _fm_c = (_fm_block % {{ call.c_in // call.bk }}) * {{ call.bk }} + _fm_k
+        _fm_sy = _fm_y * {{ call.stride_h }} + _fm_tap // {{ call.kw }} - {{ call.pad_h }}
+        _fm_sx = _fm_x * {{ call.stride_w }} + _fm_tap % {{ call.kw }} - {{ call.pad_w }}
+        _fm_valid = (_fm_m < _fm_M) & (_fm_sy >= 0) & (_fm_sy < {{ call.in_h }}) & (_fm_sx >= 0) & (_fm_sx < {{ call.in_w }})
+        _fm_a = tl.load({{ call.value }} + ((_fm_sy * {{ call.in_w }} + _fm_sx) * {{ call.c_in }})[:, None] + _fm_c[None, :], _fm_valid[:, None], 0.0).to(tl.bfloat16)
+{% else %}
+        _fm_tap = _fm_r // {{ call.c_in }}
+        _fm_sy = _fm_y[:, None] * {{ call.stride_h }} + _fm_tap[None, :] // {{ call.kw }} - {{ call.pad_h }}
+        _fm_sx = _fm_x[:, None] * {{ call.stride_w }} + _fm_tap[None, :] % {{ call.kw }} - {{ call.pad_w }}
+        _fm_valid = (_fm_m[:, None] < _fm_M) & (_fm_sy >= 0) & (_fm_sy < {{ call.in_h }}) & (_fm_sx >= 0) & (_fm_sx < {{ call.in_w }}) & (_fm_r[None, :] < _fm_K)
+        _fm_a = tl.load({{ call.value }} + (_fm_sy * {{ call.in_w }} + _fm_sx) * {{ call.c_in }} + (_fm_r % {{ call.c_in }})[None, :], _fm_valid, 0.0).to(tl.bfloat16)
+{% endif %}
+        _fm_b = tl.load({{ call.weight }} + _fm_r[:, None] * {{ call.c_out }} + _fm_n[None, :], (_fm_n[None, :] < {{ call.c_out }}) & (_fm_r[:, None] < _fm_K), 0.0).to(tl.bfloat16)
+        _fm_acc = tl.dot(_fm_a, _fm_b, _fm_acc)
+    _fm_layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [{{ call.wm }}, {{ call.wn }}], [16, 8])
+    _fm_mo = _fm_mi * {{ call.bm }} + tle.gpu.set_layout(tl.arange(0, {{ call.bm }}), tle.gpu.SlicedEncoding(1, _fm_layout))
+    _fm_no = _fm_ni * {{ call.bn }} + tle.gpu.set_layout(tl.arange(0, {{ call.bn }}), tle.gpu.SlicedEncoding(0, _fm_layout))
+    _fm_bias = tl.load({{ call.bias }} + _fm_no, _fm_no < {{ call.c_out }}, 0.0).to(tl.float32)
+    _fm_val = _fm_acc + _fm_bias[None, :]
+    _fm_off = _fm_mo[:, None] * {{ call.c_out }} + _fm_no[None, :]
+    _fm_omask = (_fm_mo[:, None] < _fm_M) & (_fm_no[None, :] < {{ call.c_out }})
+{% if call.has_residual %}
+    _fm_skip = tl.load({{ call.residual }} + _fm_off, _fm_omask, 0.0).to(tl.float32)
+    _fm_val = _fm_val.to(tl.bfloat16).to(tl.float32) + _fm_skip
+{% endif %}
+    tl.store({{ call.result }} + _fm_off, _fm_val.to({{ call.out_dtype }}), _fm_omask)
+{% endfor %}
+{% endif %}

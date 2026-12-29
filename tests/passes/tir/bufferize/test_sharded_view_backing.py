@@ -20,7 +20,7 @@ def test_internal_full_mesh_producer_is_promoted_for_canonical_sharded_view():
         (fm.SBP.broadcast(), fm.SBP.broadcast()),
         placement,
     )
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     lhs = builder.var("lhs", split_type, id="lhs")
     rhs = builder.var("rhs", split_type, id="rhs")
     produced = builder.call("math.add", (lhs, rhs), split_type, id="produced")

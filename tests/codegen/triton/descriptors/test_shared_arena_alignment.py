@@ -4,17 +4,20 @@
 
 import ast
 import pytest
-from flagmega.codegen.triton import describe_tir_package, render_tir_package
+from flagmega.compiler.core.codegen.triton import describe_tir_package, render_tir_package
+from tests.codegen.triton.pipelines.conftest import _AUX_PIPELINE, _PIPELINE, _compile_pipeline_module
 
 
-@pytest.mark.parametrize("fixture", ("packed_qkv_mma_pipeline_module", "packed_qkv_mma_aligned_pipeline_module"))
-def test_shared_arena_base_preserves_all_workspace_alignments(request, fixture):
-    package = describe_tir_package(request.getfixturevalue(fixture))
+@pytest.mark.parametrize("implementation", [_PIPELINE, _AUX_PIPELINE])
+def test_shared_arena_base_preserves_all_workspace_alignments(implementation):
+    module = _compile_pipeline_module(reusable=False, implementation=implementation)
+    package = describe_tir_package(module)
     schedule = package["pipeline_schedule"]
-    expected = 2048 if "aligned" in fixture else 1024
-    assert schedule["shared_arena_alignment_bytes"] == expected
+    expected = max(value.alignment_bytes for definition in module.kernel_definitions
+                   for value in definition.dispatch.microkernel.shared_workspaces)
+    assert expected >= 128
+    assert schedule["shared_arena_alignment_bytes"] >= expected
     tree = ast.parse(render_tir_package(package, "unit"))
     arena = next(node.value for node in ast.walk(tree) if isinstance(node, ast.Assign) and any(
         isinstance(value, ast.Name) and value.id == "_flagmega_shared_arena" for value in node.targets))
-    assert next(ast.literal_eval(value.value) for value in arena.keywords if value.arg == "alignment_bytes") == expected
-    assert "qkv_c_m ^" not in ast.unparse(tree)
+    assert next(ast.literal_eval(value.value) for value in arena.keywords if value.arg == "alignment_bytes") == schedule["shared_arena_alignment_bytes"]

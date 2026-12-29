@@ -9,10 +9,10 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton import describe_tir_package, render_tir_package
+from flagmega.compiler.core.codegen.triton import describe_tir_package, render_tir_package
 from flagmega.compiler import Compiler
-from flagmega.targets import NvidiaSm90Target
-from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
+from flagmega.compiler.targets import NvidiaSm90Target
+from flagmega.compiler.core.codegen.triton.families.selection.loader import portable_triton_implementation_model
 
 
 @pytest.mark.parametrize("variant,tile", (("add", 256), ("mul", 1), ("silu", 1), ("cast", 256)))
@@ -35,7 +35,7 @@ def test_rank_zero_arithmetic_reads_by_value_parameters(tile, variant):
         replace(value, parameters={"elements_per_program": tile}) if value.id ==
         f"tir.elementwise.{variant}.scalar" else value for value in model.implementations)
     compiler = compiler_for_target(NvidiaSm90Target(triton_implementation_model=replace(model, implementations=implementations)))
-    final = compiler.compile(Graph(dialect="nn", stage="frozen_constants", entry="main").build()).module
+    final = compiler.compile(Graph(dialect="nn", stage="distribute", entry="main").build()).module
     package = describe_tir_package(final)
     call, = (value for value in package["render_calls"] if value["family"] == "elementwise")
     assert call["lhs"] == "value"

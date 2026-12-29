@@ -3,7 +3,7 @@
 from math import prod
 import torch
 from flagmega import ir as fm
-from flagmega.ir.ops.tensors.pack import pack_physical
+from flagmega.ir.types.tensor_geometry import pack_physical
 
 
 class SharedModule(fm.Module):
@@ -24,7 +24,7 @@ class SharedModule(fm.Module):
     ):
         super().__init__(
             dialect="high_level",
-            stage="distributed" if placement else "imported",
+            stage="distribute" if placement else "imported",
             entry="main",
             metadata={"auto_distribution": {"placement": placement.to_data()}} if placement else {},
         )

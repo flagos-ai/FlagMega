@@ -102,7 +102,7 @@ def test_live_vendor_matrix_uses_query_results(portal):
     for target in query_target(graph, ROOT)["targets"]:
         assert target["name"] in matrix
         assert f'{target["path"]}#L{target["line"]}' in matrix
-    for name in ("Target", "CodegenBackend", "DeviceHal", "TargetPipelineExtension", "CompilerHost",
+    for name in ("TargetPlugin", "CodegenBackend", "DeviceHal", "TargetExtensionRegistry", "CompilerHost",
                  "RuntimeHost", "BaseCallGraphRuntime"):
         extension = query_ext(graph, ROOT, name)
         assert f'{extension["path"]}#L{extension["line"]}' in matrix

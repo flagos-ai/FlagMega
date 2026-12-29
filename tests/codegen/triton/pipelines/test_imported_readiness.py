@@ -5,14 +5,14 @@ from dataclasses import replace
 import pytest
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.selection import override_plan
-from flagmega.codegen.triton import describe_tir_package, render_tir_package
-from flagmega.passes.tir.lowering.route_pipeline_readiness import route_pipeline_source_readiness
+from flagmega.compiler.core.selection import override_plan
+from flagmega.compiler.core.codegen.triton import describe_tir_package, render_tir_package
+from flagmega.compiler.core.passes.tir.lowering.route_pipeline_readiness import route_pipeline_source_readiness
 from flagmega.errors import IRVerificationError, IRSchemaError
 
 
 def compile_readiness_module(*, readonly_weight=True, nested=False):
-    b = fm.IRBuilder(dialect='high_level', stage='vector_contracts_lowered')
+    b = fm.IRBuilder(dialect='high_level', stage='distribute')
     mesh = fm.Placement((8, 16), 'yx', 'bb')
     bc = fm.SBP.broadcast()
     row = fm.DistributedType(fm.tensor_type('bfloat16', (1, 128)), (bc, bc), mesh)
@@ -56,7 +56,7 @@ def compile_readiness_module(*, readonly_weight=True, nested=False):
             {'cooperative_grid': True, 'grid_mesh': mesh.to_data(), 'num_warps': 4}
         })
     c = Compiler()
-    m = c.compile(module, stop_after='propose-tir').module
+    m = c.compile(module, stop_after='fuse-regions').module
     m = c.run_stage(
         m, 'lower-tir', plan=override_plan(
             m,

@@ -6,7 +6,7 @@ import json
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.diagnostics import DumpFlags, DumpManager
+from flagmega.compiler.core.diagnostics import DumpFlags, DumpManager
 
 
 def _module():

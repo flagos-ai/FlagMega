@@ -6,12 +6,12 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator, PagedAttentionStateConfig, create_paged_attention_state
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator, PagedAttentionStateConfig, create_paged_attention_state
 from flagmega.ir.fusion.model import Fusion
 from flagmega.ir.ops.core import get_definition
-from flagmega.codegen.triton.layout.fusion import fusion_rules
-from flagmega.passes.core.rewriter import DataflowPass
-from flagmega.passes.core.shape_references import rebind_shape_only_view_users as rebind
+from flagmega.compiler.core.codegen.triton.layout.fusion import fusion_rules
+from flagmega.compiler.core.passes.core.rewriter import DataflowPass
+from flagmega.compiler.core.passes.core.shape_references import rebind_shape_only_view_users as rebind
 
 
 def fixture(*, shared_value=False, exported=False):
@@ -19,7 +19,7 @@ def fixture(*, shared_value=False, exported=False):
     b, s = fm.SBP.broadcast(), fm.SBP.split_contiguous((0, 1), granularity=2)
     weight_type = fm.DistributedType(fm.tensor_type(fm.vector_type('bfloat16', (4, )), (16, 8)), (b, s), mesh)
     config = PagedAttentionStateConfig(1, 2, 8, block_size=4, num_blocks=2)
-    builder = fm.IRBuilder(dialect='high_level', stage='frozen_constants')
+    builder = fm.IRBuilder(dialect='high_level', stage='distribute')
     ids = builder.var('ids', fm.DistributedType(fm.tensor_type('int32', (1, )), (b, ), mesh), id='ids')
     weight = builder.var('weight', weight_type, id='weight')
     state = builder.var('state', config.ref_type, id='state')
@@ -34,12 +34,12 @@ def fixture(*, shared_value=False, exported=False):
     rotary = op('nn.rotary_embedding', (narrow, state), {'head_dim': 8, 'theta': 10000., 'output_dtype': 'bfloat16'},
                 'rotary')
     cosine = op('builtin.get_item', (rotary, ), {'index': 0}, 'cosine')
-    wide = op('ftt.vectorized_cast', (embedding, ),
-              {'new_type': fm.vector_type('float32', (4, )), 'vectorize_axes': (1, )}, 'wide')
+    wide = op('tensors.cast', (embedding, ),
+              {'dtype': fm.vector_type('float32', (4, ))}, 'wide')
     broadcast = op('distributed.sharded_view', (wide, ), {'new_type': replace(wide.type, axis_policies=(b, b))},
                    'broadcast')
-    stats = op('nn.norm_stats', (wide, ), {'axis': 1, 'use_mean': False}, 'stats')
-    outputs = [broadcast, stats, cosine]
+    reduced = op('math.reduce_sum', (wide,), {'axes': (1,), 'keep_dims': True}, 'reduced')
+    outputs = [broadcast, reduced, cosine]
     if shared_value:
         outputs.append(op('math.add', (narrow, narrow), {}, 'read_value'))
     if exported: outputs.append(narrow)
@@ -57,7 +57,7 @@ def fuse(module):
 
 def test_rebind_exposes_existing_producer_fusion_and_keeps_rotary_values(tmp_path):
     before, config = fixture()
-    assert any(n.op == 'ftt.vectorized_cast' for n in fuse(before).nodes)
+    assert any(n.op == 'tensors.cast' for n in fuse(before).nodes)
     after = apply(before)
     assert after.node_map['wide'] == before.node_map['wide']
     assert 'narrow' not in after.node_map
@@ -67,7 +67,7 @@ def test_rebind_exposes_existing_producer_fusion_and_keeps_rotary_values(tmp_pat
     order = {n.id: i for i, n in enumerate(after.nodes)}
     assert order['embedding'] < order['wide'] < order['broadcast'] < order['rotary']
     result = fuse(after)
-    assert not any(n.op in ('ftt.vectorized_cast', 'tensors.cast') for n in result.nodes)
+    assert not any(n.op in ('tensors.cast',) for n in result.nodes)
     assert any(n.op == 'nn.embedding' and n.attrs.get('post_ops') for n in result.nodes)
     weights = torch.linspace(-3, 3, 512).bfloat16().reshape(16, 8, 4)
     state = create_paged_attention_state(config)

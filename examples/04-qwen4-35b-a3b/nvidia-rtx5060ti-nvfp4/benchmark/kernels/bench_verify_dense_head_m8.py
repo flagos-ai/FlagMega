@@ -16,8 +16,8 @@ from statistics import median
 import torch
 import triton
 
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import verify_dense_m8 as m8
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.int8_head import exact_rows_dp4a_planes
+from flagmega.compiler.core.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import verify_dense_m8 as m8
+from flagmega.compiler.core.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.int8_head import exact_rows_dp4a_planes
 
 TARGET = "nvidia-sm120"
 RUNS = 5

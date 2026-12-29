@@ -8,9 +8,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega import pattern_match as pm
-
-
+from flagmega.compiler.core.rewrite import pattern_match as pm
 def _module_with_dead_node() -> fm.IRModule:
     builder = fm.IRBuilder(dialect="high_level", stage="imported")
     tensor = fm.tensor_type("float32", [1, 8])

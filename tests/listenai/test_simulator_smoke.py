@@ -135,15 +135,11 @@ def _compile(work_dir: Path, target: str = "listenai-nebula") -> dict:
     return json.loads((work_dir / "artifact" / "artifact.json").read_text())
 
 
-def test_layer_norm_checkpoint_compiles_with_a_typed_workspace_root(tmp_path):
-    """The checked-in checkpoint must carry a typed root, not just claim one."""
+def test_layer_norm_checkpoint_compiles_with_platform_convention(tmp_path):
+    """The checked-in layer_norm checkpoint compiles cleanly with ListenAI's platform convention."""
     harness = _HARNESS_MODULE
     harness.prepare(tmp_path, "layer_norm")
     manifest = _compile(tmp_path)
-    views = manifest["codegen"].get("source_root_views")
-    assert views, "layer_norm artifact must carry a typed source root"
-    assert [view["storage"] for view in views] == ["workspace"]
-    assert views[0]["dtype"] == "float32"
     # The convention is platform-derived and does not enter per-model metadata.
     metadata_target = manifest["metadata"]["codegen_template_target"]
     assert set(metadata_target) == {"platform", "architecture"}
@@ -151,6 +147,26 @@ def test_layer_norm_checkpoint_compiles_with_a_typed_workspace_root(tmp_path):
     assert pool_function_arguments_for_platform(
         metadata_target["platform"], metadata_target["architecture"],
     ) is False
+
+
+def test_multi_op_checkpoint_compiles_with_a_typed_workspace_root(tmp_path):
+    """A two-op workload allocates a typed workspace root on listenai-nebula."""
+    from flagmega import ir as fm
+
+    builder = fm.IRBuilder(dialect="high_level", stage="imported")
+    value_type = fm.tensor_type("float32", (2, 16))
+    lhs = builder.var("lhs", value_type, id="lhs")
+    rhs = builder.var("rhs", value_type, id="rhs")
+    mid = builder.call("math.add", (lhs, rhs), value_type, id="mid")
+    out = builder.call("math.mul", (mid, rhs), value_type, id="out")
+    builder.function("main", (lhs, rhs), (out,))
+    fm.emit_module(builder.build(entry="main"), tmp_path / "smoke.py")
+
+    manifest = _compile(tmp_path)
+    views = manifest["codegen"].get("source_root_views")
+    assert views, "multi-op artifact must carry a typed source root"
+    assert [view["storage"] for view in views] == ["workspace"]
+    assert views[0]["dtype"] == "float32"
 
 
 def test_add_checkpoint_compiles_without_typed_roots(tmp_path):

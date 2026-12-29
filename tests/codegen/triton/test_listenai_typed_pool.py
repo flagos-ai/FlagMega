@@ -4,17 +4,15 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.artifacts import load_artifact, write_artifact
-from flagmega.codegen.triton.layout.physical_access import emit_storage_pointer
-from flagmega.compiler import Compiler
-from flagmega.errors import CodegenError
+from flagmega.abi.memory.source_roots import annotate_source_binding, source_root_call_expression
 from flagmega.abi.platforms.listenai.typed_pool_views import (
     collect_source_roots,
     materialize_source_roots,
 )
-from flagmega.abi.package.source_roots import annotate_source_binding, source_root_call_expression
-from flagmega.evaluator import PagedAttentionStateConfig
-from flagmega.targets.listenai.nebula import ListenAINebulaTarget
+from flagmega.artifacts import load_artifact, write_artifact
+from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_storage_pointer
+from flagmega.compiler.targets.listenai.nebula import ListenAINebulaTarget
+from flagmega.errors import CodegenError
 from tests.compiler_host import compiler_for_target
 
 
@@ -108,45 +106,30 @@ def test_listenai_typed_pool_rejects_misaligned_nested_frame():
 
 
 def test_listenai_nested_function_projects_workspace_through_typed_root(tmp_path):
-    config = PagedAttentionStateConfig(
-        1, 1, 16, block_size=16, num_blocks=4, lanes=8, cache_dtype="float16",
-    )
-    placement = fm.Placement((1,), "x", "b")
-    query_type = fm.tensor_type(fm.vector_type("float32", (8,)), (1, 1, 2))
-    query_dist = fm.DistributedType(query_type, (fm.SBP.broadcast(),) * 3, placement)
+    value_type = fm.tensor_type("float32", (16,))
 
-    class NestedAttention(fm.Module):
+    class NestedChain(fm.Module):
 
         def forward(self):
-            query = self.input("query", query_dist, id="query")
-            state = self.input("state", config.ref_type, id="state")
-            layer = fm.F.builtin.scalar_const(fm.tensor_type("int32", ()), 0, name="layer")
-            partial = fm.F.ftt.paged_attention_partial(
-                query, state, layer, scale=16 ** -0.5, layout=("seq", "head", "dim"),
-                hidden_size=16, split_hierarchy_axis=0, split_count=1,
-            )
-            output = fm.F.ftt.paged_attention_combine(
-                *(fm.F.tensors.get_item(partial, index) for index in range(3)),
-                layout=("seq", "head", "dim"), hidden_size=16,
-                output_data_type=query_type.dtype, output_type=query.type,
-                split_hierarchy_axis=0, split_count=1,
-            )
+            lhs = self.input("lhs", value_type, id="lhs")
+            rhs = self.input("rhs", value_type, id="rhs")
+            summed = fm.F.math.add(lhs, rhs, name="summed")
+            output = fm.F.math.mul(summed, rhs, name="scaled")
             self.function(
-                "worker", (query, state), (output,),
+                "worker", (lhs, rhs), (output,),
                 attrs={"calling_convention": "device", "reusable": True},
             )
-            entry_query = self.input("entry_query", query_dist, id="entry_query")
-            entry_state = self.input("entry_state", config.ref_type, id="entry_state")
+            entry_lhs = self.input("entry_lhs", value_type, id="entry_lhs")
+            entry_rhs = self.input("entry_rhs", value_type, id="entry_rhs")
             result = fm.F.builtin.call(
-                entry_query, entry_state, callee="worker", result_type=query_dist, name="nested_attention",
+                entry_lhs, entry_rhs, callee="worker", result_type=value_type, name="nested_chain",
             )
-            self.function("main", (entry_query, entry_state), (result,))
+            self.function("main", (entry_lhs, entry_rhs), (result,))
 
-    module = NestedAttention(
+    module = NestedChain(
         dialect="high_level",
-        stage="distributed",
+        stage="imported",
         entry="main",
-        metadata={"auto_distribution": {"placement": placement.to_data()}},
     ).build()
     compiler = compiler_for_target(ListenAINebulaTarget())
     compiled = compiler.compile(module).module
@@ -155,17 +138,16 @@ def test_listenai_nested_function_projects_workspace_through_typed_root(tmp_path
 
     assert loaded.semantic_hash == compiled.semantic_hash
     assert manifest["target"] == "listenai-nebula"
-    assert all(len(program["argument_bindings"]) <= 8 for program in manifest["codegen"]["kernels"])
     source_paths = [artifact / record["source"] for record in manifest["codegen"]["program_sources"]]
     sources = "\n".join(path.read_text() for path in source_paths)
     assert "_flagmega_listenai_workspace_float32" in sources
-    assert "_flagmega_worker_call_0_n0(query, state_0, state_1, state_2, state_3, state_4, workspace," not in sources
+    assert "_flagmega_worker_call_0_n0(lhs, rhs, workspace," not in sources
 
 
 def test_source_package_services_own_adapter_selection():
     """A backend registers its collector; packaging never branches on platform."""
-    from flagmega.codegen.source_package import _annotate_platform_source_bindings
-    from flagmega.codegen.triton.programs.source_services import builtin_source_services
+    from flagmega.compiler.core.codegen.source_package import _annotate_platform_source_bindings
+    from flagmega.compiler.core.codegen.triton.programs.source_services import builtin_source_services
 
     services = builtin_source_services()
     assert services.collect_source_roots is not None

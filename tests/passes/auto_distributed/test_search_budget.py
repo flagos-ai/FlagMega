@@ -16,11 +16,11 @@ import pytest
 from ortools.sat.python import cp_model
 
 from flagmega.errors import IRVerificationError
-from flagmega.passes.distributed import AutoDistributedPass, solve_search_graph
-from flagmega.passes.distributed.search import search as search_module
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.core.passes.distributed import AutoDistributedPass, solve_search_graph
+from flagmega.compiler.core.passes.distributed.search import solve as search_module
+from flagmega.compiler.targets import NvidiaSm90Target
 
-from .helpers import packed_matmul_module
+from .helpers import matmul_module
 
 
 def _starve_optimizer(monkeypatch):
@@ -41,7 +41,7 @@ def _starve_optimizer(monkeypatch):
 
 
 def test_exhausted_objective_budget_still_yields_a_distribution(monkeypatch):
-    graph = AutoDistributedPass._build_graph(packed_matmul_module(), NvidiaSm90Target())
+    graph = AutoDistributedPass._build_graph(matmul_module(), NvidiaSm90Target())
     reference = solve_search_graph(graph)
 
     _starve_optimizer(monkeypatch)
@@ -58,7 +58,7 @@ def test_exhausted_objective_budget_still_yields_a_distribution(monkeypatch):
 def test_infeasible_model_is_still_reported(monkeypatch):
     """Only genuine infeasibility remains an extraction failure."""
 
-    graph = AutoDistributedPass._build_graph(packed_matmul_module(), NvidiaSm90Target())
+    graph = AutoDistributedPass._build_graph(matmul_module(), NvidiaSm90Target())
     original = solve_search_graph.__globals__["_solve_distribution_model"]
 
     def contradictory(cp_model_module, model, search_graph):
@@ -75,7 +75,7 @@ def test_infeasible_model_is_still_reported(monkeypatch):
 def test_budget_is_deterministic_not_wall_clock(monkeypatch):
     """Machine load must not decide whether a module compiles."""
 
-    graph = AutoDistributedPass._build_graph(packed_matmul_module(), NvidiaSm90Target())
+    graph = AutoDistributedPass._build_graph(matmul_module(), NvidiaSm90Target())
     seen = []
     original = cp_model.CpSolver.Solve
 

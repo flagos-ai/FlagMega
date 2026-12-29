@@ -8,13 +8,13 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.passes.core.constants import freeze_constant_islands
-from flagmega.passes.tir.bufferize.planner import BufferizationOptions
-from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.compiler.core.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.core.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize.policy import FttBufferizationPolicy
 
 
 def _module(shape=(4, 6, 16), owners=2, *, typed=False, split_axes=None, placement=None, cyclic=False, external=False):
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     dtype = fm.VectorType(fm.DType.BFLOAT16, (8, 2, 8)) if typed else "bfloat16"
     tensor = fm.tensor_type(dtype, shape)
     weight = (builder.var("w", tensor, id="w")
@@ -70,7 +70,7 @@ def _glu_selection_case(*, typed=False, owners=16, external_up=False):
         tensor,
         tuple(fm.SBP.split_contiguous((0, )) if axis == 1 else fm.SBP.broadcast() for axis in range(len(shape))),
         placement)
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     gate = builder.weight("gate", tensor, source="checkpoint", key="gate", id="gate")
     up = (builder.var("up", tensor, id="up")
           if external_up else builder.weight("up", tensor, source="checkpoint", key="up", id="up"))
@@ -102,7 +102,7 @@ def _glu_selection_case(*, typed=False, owners=16, external_up=False):
 @pytest.mark.parametrize("typed", (False, True))
 @pytest.mark.parametrize("owners", (2, 16))
 def test_glu_owner_contiguous_k_walk_proves_both_weight_ranges(typed, owners):
-    from flagmega.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
+    from flagmega.compiler.core.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
     module, call = _glu_selection_case(typed=typed, owners=owners)
     contract = select_readonly_layouts(module, [call])
     assert len(contract["buffers"]) == 2
@@ -120,7 +120,7 @@ def test_glu_owner_contiguous_k_walk_proves_both_weight_ranges(typed, owners):
 @pytest.mark.parametrize("change", ("storage", "coordinates", "owners", "k_split"))
 def test_glu_pair_keeps_canonical_addresses_if_either_weight_is_unproved(role, change):
     import copy
-    from flagmega.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
+    from flagmega.compiler.core.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
     module, call = _glu_selection_case()
     abi = next(a for a in call["inputs"] if a["formal"] == role)["buffers"][0]["abi"]
     if change == "storage":
@@ -138,7 +138,7 @@ def test_glu_pair_keeps_canonical_addresses_if_either_weight_is_unproved(role, c
 
 def test_open_glu_weight_does_not_change_its_closed_partner():
     import copy
-    from flagmega.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
+    from flagmega.compiler.core.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
     module, call = _glu_selection_case(external_up=True)
     before = copy.deepcopy(call)
     assert select_readonly_layouts(module, [call])["buffers"] == []
@@ -148,7 +148,7 @@ def test_open_glu_weight_does_not_change_its_closed_partner():
 @pytest.mark.parametrize("role", ("gate_weight", "up_weight"))
 def test_glu_canonical_reader_is_rejected_before_either_address_changes(role):
     import copy
-    from flagmega.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
+    from flagmega.compiler.core.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
     from flagmega.errors import CodegenError
     module, call = _glu_selection_case()
     argument = next(a for a in call["inputs"] if a["formal"] == role)
@@ -162,7 +162,7 @@ def test_glu_canonical_reader_is_rejected_before_either_address_changes(role):
 @pytest.mark.parametrize("typed", (False, True))
 @pytest.mark.parametrize("owners", (2, 16))
 def test_owner_contiguous_k_walk_uses_exact_packed_range(typed, owners):
-    from flagmega.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
+    from flagmega.compiler.core.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
     module, call = _selection_case(typed=typed, owners=owners)
     contract = select_readonly_layouts(module, [call])
     assert len(contract["buffers"]) == 1
@@ -177,7 +177,7 @@ def test_owner_contiguous_k_walk_uses_exact_packed_range(typed, owners):
 
 @pytest.mark.parametrize("change", ("storage", "coordinates", "dtype", "owners", "stride", "k_split", "sme"))
 def test_unproven_geometry_never_changes_the_weight_pool(change):
-    from flagmega.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
+    from flagmega.compiler.core.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
     module, call = _selection_case()
     abi = call["inputs"][0]["buffers"][0]["abi"]
     if change == "storage":
@@ -201,7 +201,7 @@ def test_unproven_geometry_never_changes_the_weight_pool(change):
 
 
 def test_all_canonical_consumers_are_proved_before_rewriting_addresses():
-    from flagmega.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
+    from flagmega.compiler.core.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
     from flagmega.errors import CodegenError
     module, call = _selection_case()
     reader = {"family": "elementwise", "inputs": [{"formal": "source", "buffers": call["inputs"][0]["buffers"]}]}
@@ -213,7 +213,7 @@ def test_all_canonical_consumers_are_proved_before_rewriting_addresses():
 
 @pytest.mark.parametrize("geometry", ("cyclic", "subset", "permuted", "external"))
 def test_noncanonical_owner_maps_and_open_weight_roots_are_not_selected(geometry):
-    from flagmega.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
+    from flagmega.compiler.core.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
     mesh = fm.Placement((4, 4), "yx", "bb")
     options = {"placement": mesh}
     if geometry == "cyclic":
@@ -234,7 +234,7 @@ def test_byte_permutation_validates_all_records_before_mutating(device):
     torch = pytest.importorskip("torch")
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires CUDA")
-    from flagmega.codegen.readonly_layout import READONLY_DEVICE_LAYOUT_SCHEMA, apply_readonly_layout
+    from flagmega.compiler.core.codegen.readonly_layout import READONLY_DEVICE_LAYOUT_SCHEMA, apply_readonly_layout
     from flagmega.errors import ArtifactError
     module = _module()
     record = _record(module)
@@ -258,9 +258,9 @@ def test_runtime_applies_layout_once_after_loading_canonical_source(tmp_path):
     torch = pytest.importorskip("torch")
     from safetensors.torch import save_file
     from flagmega.artifacts import pack_rdata, verify_rdata
-    from flagmega.importer import DirectoryCheckpoint
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
-    from flagmega.runtime.memory.source_rdata import load_source_rdata
+    from flagmega.compiler.core.importer import DirectoryCheckpoint
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
+    from flagmega.runtime.memory.readonly.source_loader import load_source_rdata
 
     root = tmp_path / "checkpoint"
     root.mkdir()

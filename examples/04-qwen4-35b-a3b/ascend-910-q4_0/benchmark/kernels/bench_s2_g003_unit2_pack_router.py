@@ -87,7 +87,7 @@ def source(path, stage):
 
             router = f.math.matmul(x, weight("router", "float32", (EXPERTS, WIDTH)), transpose_b=True)
             routing_metadata = None
-            if stage == "call_invariants_hoisted":
+            if stage == "rewrite-graph":
                 routing_metadata = {
                     "execution_mesh": ir.ExecutionMesh.fixed((1,), axes=("b",)).to_data(),
                     "kernel_program_kind": "ordinary",
@@ -125,7 +125,7 @@ def source(path, stage):
 def build(evidence, label, *, verify_boundaries=True):
     # The baseline starts after Ascend's pre-vectorization rewrites. All later
     # stages, checkpoint bytes, and runtime inputs are shared with the candidate.
-    stage = "call_invariants_hoisted" if label == "baseline" else "dense_routing_formed"
+    stage = "rewrite-graph" if label == "baseline" else "refine-buckets"
     checkpoint = evidence / f"{label}.py"
     source(checkpoint, stage)
     cli(evidence, f"{label}-source", "verify", checkpoint, "--expect-stage", stage,

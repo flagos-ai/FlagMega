@@ -1,0 +1,231 @@
+{# Shared macros for the C++ backend's kernel and entry templates.
+
+   The Triton templates express every kernel as a loop over vector tiles:
+
+       for start in tl.range(0, CAPACITY, TILE):
+           offsets = start + tl.arange(0, TILE)
+           mask = (offsets < CAPACITY) & (ACTIVE)
+
+   A C++ kernel has no tile vectors, so the same index space is walked one
+   scalar index per thread, strided by the CTA's thread count:
+
+       for (offsets = tid; offsets < CAPACITY; offsets += nthreads)
+           if (ACTIVE) ...
+
+   This covers both halves of the Triton mask: `offsets < CAPACITY` becomes the
+   loop bound, and the data-dependent part becomes a branch.  The induction
+   variable keeps the Triton spelling (`offsets` / `local_offsets`) because the
+   renderer's address expressions are shared between the two backends and name
+   it directly -- see `codegen/cpp/expressions.py`. #}
+
+{% macro mesh_coordinates(worker=false) -%}
+    const ftt::dim_t block_index = {% if worker %}0{% else %}ftt::arch::block_id(){% endif %};
+    (void)block_index;
+{% set effective_mesh_rank = mesh_rank | default(mesh_hierarchy | length) %}
+{% set effective_mesh_levels = mesh_levels | default("b" * effective_mesh_rank) %}
+{% if distributed_entry %}
+{% for axis in range(effective_mesh_rank) %}
+{% if effective_mesh_levels[axis] == "b" %}
+    const ftt::dim_t shard_coord{{ axis }} = ftt::arch::mesh_shard_id<{{ axis }}>({{ mesh_hierarchy | join(", ") }});
+{% else %}
+    const ftt::dim_t shard_coord{{ axis }} = 0;
+{% endif %}
+{% endfor %}
+{% else %}
+{% for axis in range(effective_mesh_rank) %}
+    const ftt::dim_t shard_coord{{ axis }} = 0;
+{% endfor %}
+{% endif %}
+{% if effective_mesh_rank == 2 %}
+    const ftt::dim_t shard_y = shard_coord0;
+    const ftt::dim_t shard_x = shard_coord1;
+{% endif %}
+{% set linear = namespace(expression="") %}
+{% for axis in range(effective_mesh_rank) %}
+{% if loop.first %}
+{% set linear.expression = "shard_coord" ~ axis %}
+{% else %}
+{% set linear.expression = "(" ~ linear.expression ~ " * " ~ mesh_hierarchy[axis] ~ " + shard_coord" ~ axis ~ ")" %}
+{% endif %}
+{% endfor %}
+    const ftt::dim_t shard_index = {{ linear.expression }};
+    (void)shard_index;
+{% for axis in range(effective_mesh_rank) %}
+    (void)shard_coord{{ axis }};
+{% endfor %}
+{%- endmacro %}
+
+{# One kernel body's thread identity.  Every generated device function is
+   called from the entry with the full CTA resident, so the thread span is the
+   launch's block size, known at codegen time. #}
+{% macro thread_identity() -%}
+    const ftt::dim_t ftt_thread = ftt::arch::thread_id();
+    const ftt::dim_t ftt_threads = {{ block_threads }};
+{%- endmacro %}
+
+{% macro worker_identity() -%}
+#if defined(_OPENMP)
+    const ftt::dim_t ftt_thread = omp_get_thread_num();
+    const ftt::dim_t ftt_threads = omp_get_num_threads();
+#else
+    const ftt::dim_t ftt_thread = 0;
+    const ftt::dim_t ftt_threads = 1;
+#endif
+{%- endmacro %}
+
+{# Independent iterations can use a host worker pool or a strided loop.
+   Close the loop with parallel_loop_end(). #}
+{% macro parallel_loop(induction, capacity, prologue="") -%}
+{% if (cpp_use_host_parallel_for | default(false)) and not (cpp_task_loop | default(false)) %}
+    {{ cpp_parallel_for_fn }}({{ capacity }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
+{% if prologue %}
+    {{ prologue }}
+{% endif %}
+    for (ftt::dim_t {{ induction }} = ftt_begin; {{ induction }} < ftt_end; ++{{ induction }})
+{%- else %}
+{% if prologue %}
+    {{ prologue }}
+{% endif %}
+{{ strided_loop(induction, capacity) }}
+{%- endif %}
+{%- endmacro %}
+{% macro parallel_loop_end() -%}
+{% if (cpp_use_host_parallel_for | default(false)) and not (cpp_task_loop | default(false)) %}
+    });
+{% endif %}
+{%- endmacro %}
+{% macro strided_loop(induction, capacity) -%}
+{% if cpp_task_loop | default(false) %}
+    for (ftt::dim_t {{ induction }} = ftt::arch::block_id() * {{ native_task_recipe.tile_size }}LL + ftt_thread;
+         {{ induction }} < {{ capacity | cppexpr if capacity is string else capacity ~ "LL" }} && {{ induction }} < (ftt::arch::block_id() + 1) * {{ native_task_recipe.tile_size }}LL;
+         {{ induction }} += ftt_threads)
+{% else %}
+    for (ftt::dim_t {{ induction }} = ftt_thread; {{ induction }} < {{ capacity | cppexpr if capacity is string else capacity ~ "LL" }};
+         {{ induction }} += ftt_threads)
+{% endif %}
+{%- endmacro %}
+
+{# A `strided_loop` for worker iterations of equal nominal cost on unequal
+   cores: dynamic scheduling lets fast threads take over the tail of slow
+   ones.  The loop must be reached by every worker; `continue` is allowed. #}
+{# `nowait` throughout: every kernel call is followed by an explicit barrier
+   in the call graph, so the loop's own barrier would only be a second one. #}
+{% macro dynamic_loop(induction, capacity, chunk=1) %}
+#if defined(_OPENMP)
+#pragma omp for schedule(dynamic, {{ chunk }}) nowait
+    for (ftt::dim_t {{ induction }} = 0; {{ induction }} < {{ capacity }}LL; ++{{ induction }}) {
+#else
+    for (ftt::dim_t {{ induction }} = ftt_thread; {{ induction }} < {{ capacity }}LL;
+         {{ induction }} += ftt_threads) {
+#endif
+{%- endmacro %}
+
+{# The worker team's rendezvous between events (see `cpu_detail::team_barrier`). #}
+{% macro team_barrier() -%}
+#if defined(_OPENMP)
+    ftt::arch::cpu_detail::team_barrier();
+#endif
+{%- endmacro %}
+
+{# A `strided_loop` over worker iterations of equal nominal cost on cores that
+   stream at the same rate.  Fixed equal partitions cost one barrier and no
+   queue: the dynamic queue of `dynamic_loop` serialises every worker's first
+   visit on one lock, which stalls the memory bus at the start of each event.
+   The loop must be reached by every worker; `continue` is allowed. #}
+{% macro static_loop(induction, capacity) %}
+#if defined(_OPENMP)
+#pragma omp for schedule(static) nowait
+    for (ftt::dim_t {{ induction }} = 0; {{ induction }} < {{ capacity }}; ++{{ induction }}) {
+#else
+    for (ftt::dim_t {{ induction }} = ftt_thread; {{ induction }} < {{ capacity }};
+         {{ induction }} += ftt_threads) {
+#endif
+{%- endmacro %}
+
+{# A `static_loop` whose tail is drained by whichever workers finish first
+   (`ftt::balanced::cursor`, <ftt/balanced_loop.h>): cores binned at
+   different clocks otherwise all wait for the slowest one. #}
+{% macro balanced_loop(induction, capacity, site_percent=-1) %}
+#if defined(_OPENMP)
+    static std::atomic<unsigned long long> {{ induction }}_tail_word{0};
+    static thread_local unsigned {{ induction }}_tail_epoch = 0;
+    ftt::balanced::cursor {{ induction }}_cursor(
+        {{ capacity }}LL, ftt_thread, ftt_threads, {{ induction }}_tail_word, {{ induction }}_tail_epoch,
+        {{ site_percent }});
+    for (ftt::dim_t {{ induction }} = {{ induction }}_cursor.first(); {{ induction }} < {{ capacity }}LL;
+         {{ induction }} = {{ induction }}_cursor.next({{ induction }})) {
+#else
+    for (ftt::dim_t {{ induction }} = ftt_thread; {{ induction }} < {{ capacity }}LL;
+         {{ induction }} += ftt_threads) {
+#endif
+{%- endmacro %}
+
+{# Device-function signature.  A pointer parameter carries the element type the
+   buffer plan assigned it (see `_argument_types` in `codegen/cpp/renderer.py`);
+   byte pools stay `unsigned char *` because the renderer's own pointer
+   expressions retype them at each use, exactly as they apply
+   `.to(tl.pointer_type(...))` on the Triton side. #}
+{% macro parameter(name) -%}
+{{ argument_types[name].type }}{{ " *" if argument_types[name].pointer else " " }}{{ name }}
+{%- endmacro %}
+
+{% macro device_signature(call) -%}
+{% set grid_abi = (cpp_grid_barrier_arg | default(false)) and (barrier_abi | default(distributed_entry)) %}
+{% if call.arguments %}
+{%- for name in call.arguments %}{{ parameter(name) }}{{ ", " if not loop.last }}{% endfor %}
+{%- else %}{% if not grid_abi and not (program_trace | default(false)) %}void{% endif %}{% endif %}
+{% if grid_abi %}{{ ", " if call.arguments }}unsigned int *ftt_grid_barrier{% endif %}
+{% if program_trace | default(false) %}{{ ", " if call.arguments or grid_abi }}FlagmegaProgramTrace ftt_program_trace{% endif %}
+{%- endmacro %}
+
+{# Grid-wide rendezvous.
+
+   `axis_group_key` names a subset of the block mesh when the barrier only
+   needs the CTAs sharing the other axes' coordinates -- a partial-sum
+   reduction over one mesh axis, for instance. Those groups each get their own
+   counter slot, indexed by the CTA's position outside the group, so two groups
+   cannot release each other. A barrier with no key spans the whole grid. #}
+{% import "entrypoints/_kernel_support.cpp.jinja" as support with context %}
+{% macro stage_barrier(axis_group_key=none) -%}
+{{ support.stage_barrier(axis_group_key) }}
+{%- endmacro %}
+{% macro phase_schedule(call, phases) -%}
+{{ support.phase_schedule(call, phases) }}
+{%- endmacro %}
+{% macro barrier_group_slots() -%}
+{{ support.barrier_group_slots() }}
+{%- endmacro %}
+
+{% macro packed_rows(prefix, n_induction, k_induction, global_n, global_n_expr,
+                    global_k, global_k_expr, capacity, k_capacity, lane,
+                    result_active, source_active,
+                    redundant, source_offset, dots, remap=false,
+                    canonical_group_stride=0, group_stride=0) -%}
+{{ support.packed_rows(prefix, n_induction, k_induction, global_n, global_n_expr, global_k, global_k_expr, capacity, k_capacity, lane, result_active, source_active, redundant, source_offset, dots, remap, canonical_group_stride, group_stride, caller=caller) }}
+{%- endmacro %}
+
+{% macro packed_gemv_multi(prefix, n_induction, k_induction, m_induction, m_capacity,
+                    global_n, global_n_expr, global_k, global_k_expr,
+                    capacity, k_capacity, lane, result_active, source_active,
+                    redundant, source_offset, dots) -%}
+{{ support.packed_rows(prefix, n_induction, k_induction, global_n, global_n_expr, global_k, global_k_expr,
+    capacity, k_capacity, lane, result_active, source_active, redundant, source_offset, dots,
+    m_induction=m_induction, m_capacity=m_capacity, caller=caller) }}
+{%- endmacro %}
+
+{% macro native_encoding(encoding) -%}
+ftt::quantized::encoding::{{ {"IQ4_XS": "iq4_xs", "Q4_K": "q4_k", "Q4_0": "q4_0", "Q4_1": "q4_1", "Q5_0": "q5_0", "Q5_K": "q5_k", "Q6_K": "q6_k", "Q8_0": "q8_0"}[encoding] }}
+{%- endmacro %}
+{# Round the activation once for every row of the call (int16_block32), or
+   alias the source; the rows then use native_dot without a quantization. #}
+{% macro native_activation(quantization, name, source, k, skip=none) -%}
+{% if quantization == "int16_block32" -%}
+const ftt::quantized::int16_block32_activation<{{ k }}> {{ name }}_rounded({% if skip %}({{ skip }}) ? nullptr : {% endif %}{{ source }});
+    const float *const {{ name }} = {{ name }}_rounded.values;
+{%- else -%}
+const auto *const {{ name }} = {{ source }};
+{%- endif %}
+{%- endmacro %}
+{% macro native_dot(encoding, operation, source, row, k) -%}
+ftt::quantized::{{ operation }}<{{ native_encoding(encoding) }}>({{ source }}, {{ row }}, {{ k }})
+{%- endmacro %}

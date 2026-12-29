@@ -3,11 +3,11 @@
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.passes.functions import remove_unused_functions
+from flagmega.compiler.core.passes.functions import remove_unused_functions
 
 
 def _module_with_dead_function() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="stats_combined")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value_type = fm.tensor_type("float32", (16, ))
 
     dead_input = builder.var("dead_input", value_type, id="dead_input")
@@ -51,7 +51,7 @@ def test_remove_unused_functions_is_idempotent():
 
 
 def test_pipeline_removes_dead_program_before_auto_distribution_search():
-    result = Compiler().compile(_module_with_dead_function(), stop_after="auto-distributed").module
+    result = Compiler().compile(_module_with_dead_function(), stop_after="distribute", expose_candidates=False).module
 
     assert "dead" not in result.function_map
     assert "dead_result" not in result.node_map

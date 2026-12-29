@@ -18,7 +18,7 @@ import pytest
 
 import flagmega as fm
 from flagmega.ir.serde.printer import text_source
-from flagmega.optimize.artifacts import verify_published
+from flagmega.optimize.publishing.artifacts import verify_published
 
 REPO = Path(__file__).resolve().parents[2]
 EXAMPLE = REPO / "examples" / "01-llama3.2-1b" / "nvidia-h800-bf16"
@@ -108,7 +108,7 @@ def test_published_manifest_and_bufferized_tir_selections() -> None:
 
 def test_local_publication_and_text_ir_checkpoints(published_bundle: Path) -> None:
     assert verify_published(published_bundle, expected_best_sha256=PUBLISHED_BEST_SHA256) == []
-    for stage in ("distribution_candidates", "distributed"):
+    for stage in ("distribute", "distributed"):
         checkpoint = published_bundle / "ir" / stage / "final.py"
         companion = checkpoint.with_suffix(".il")
         module = fm.load_module(checkpoint, expected_stage=stage, expected_dialect="high_level")

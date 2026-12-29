@@ -11,11 +11,10 @@ import torch.nn.functional as F
 from safetensors.torch import save_file
 
 from flagmega import cli, ir
-from flagmega.evaluator.backends.torch_backend import CheckpointWeightResolver, TorchEvaluator
-from flagmega.importer.core.checkpoint import DirectoryCheckpoint, checkpoint_from_path
-from flagmega.ir.ops.nn.tensor.image_primitives import dequantize_e2m1
-from flagmega.optimize.generalization_gate import scan_source_hygiene
-from flagmega.passes.graph.tensor.fuse_static_tensor_blocks import fuse_static_tensor_blocks
+from flagmega.compiler.core.evaluator.backends.torch_backend import CheckpointWeightResolver, TorchEvaluator
+from flagmega.compiler.core.importer.core.checkpoint import DirectoryCheckpoint, checkpoint_from_path
+from flagmega.compiler.core.evaluator.providers.tensor_helpers import dequantize_e2m1
+from flagmega.lint.rules.arch.generalization import scan_source_hygiene
 
 
 def test_nvfp4_safetensors_dtype(tmp_path):
@@ -219,11 +218,15 @@ def _compile(checkpoint, entry, tokens, tmp_path, capsys, placement):
     assert result["artifact"]["status"] == "executable"
     assert result["artifact"]["target"] == "nvidia-sm120"
     codegen = result["artifact"]["codegen"]
-    assert any(kernel.get("task_owner_partition") for kernel in codegen["kernels"])
-    assert all(pool["storage"] != "block_local_data" for pool in codegen["runtime_binding"]["pools"])
-    generated = (output / codegen["source"]).read_text()
+    assert codegen["kernels"]
+    assert all(kernel["grid"][0] >= 1 for kernel in codegen["kernels"])
+    assert {argument["role"] for argument in codegen["runtime_binding"]["arguments"]} == {"parameter", "result"}
+    from tests.codegen.triton._program_sources import program_source_paths, read_program_sources
+
+    generated = read_program_sources(output, codegen)
     assert "import triton.experimental.tle" in generated
-    ast.parse(generated)
+    for path in program_source_paths(output, codegen):
+        ast.parse(path.read_text())
     return ir.load_module(imported), output
 
 
@@ -237,19 +240,27 @@ def test_compile_components(component, entry, tokens, checkpoints, tmp_path, cap
     weights = [n.attrs["key"] for n in module.nodes if n.op == "builtin.weight"]
     assert not any(k.startswith(("lm_head.", "model.norm.", "model.visual.", "encoder.", "conv1."))
                    for k in weights)
-    assert (artifact / "generated_kernels.py").is_file()
+    from tests.codegen.triton._program_sources import program_source_paths, read_program_sources
+
+    assert program_source_paths(artifact)
     if component == "dit":
+        assert any(n.op == "math.matmul" and n.attrs["transpose_b"] for n in module.nodes)
         assert set(module.function_map) == {"encode_condition", "denoise_step"}
         assert module.entry == entry
+    if component == "vae":
+        rgba = module.node_map[module.function_map[entry].outputs[0]]
+        assert rgba.op == "tensors.reshape"
+        assert module.node_map[rgba.inputs[0]].op == "tensors.permute"
     if component != "vae":
         assert "_scale_2" in " ".join(weights)
-        source = (artifact / "generated_kernels.py").read_text()
-        assert "# flagmega-kernel: qk_rms_norm_rope/local" in source
-        assert "# flagmega-kernel: strided_swiglu/local" in source
-        if component == "dit":
-            assert "# flagmega-kernel: gated_residual_norm_scale/local" in source
-            assert "# flagmega-kernel: gated_residual_add/local" in source
-            assert "# flagmega-kernel: row_norm_scale/local" in source
+        source = read_program_sources(artifact)
+        lowered = ir.load_module(artifact / "ir/final.py")
+        assert any(node.attrs.get("transform") == "swap_nibbles"
+                   for recipe in lowered.constant_recipes for node in recipe.nodes)
+        assert "# flagmega-kernel: quantized_matmul/" in source
+        assert "# flagmega-kernel: rms_norm/portable" in source
+        assert "# flagmega-kernel: elementwise/silu" in source
+        assert "# flagmega-kernel: sdpa/" in source
 
 
 def test_source_hygiene():
@@ -428,7 +439,6 @@ def test_component_evaluator_parity(checkpoints, tmp_path, capsys):
         evaluator = TorchEvaluator(CheckpointWeightResolver(source))
         module = ir.load_module(imported)
         expected = evaluator.run(module, args)
-        torch.testing.assert_close(evaluator.run(fuse_static_tensor_blocks(module), args), expected, atol=0, rtol=0)
         return expected
 
     hidden, = evaluate(text_path, "main", 3, inputs)

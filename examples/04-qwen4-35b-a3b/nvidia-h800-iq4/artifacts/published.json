@@ -1,13 +1,13 @@
 {
   "entries": {
     ".": {
-      "artifact_path": "/root/repos/FlagMega/examples/04-qwen4-35b-a3b/nvidia-h800-iq4/.local/optimize/artifacts/iq4-decode-g005-taxonomy-t3",
-      "artifact_sha256": "f5f9afa467952f1f93d15e47618aee9f5d1465130a71ed0273a8c6e675a037c7",
+      "artifact_path": "/mnt/home-nas/work/repo/FlagMega/examples/04-qwen4-35b-a3b/nvidia-h800-iq4/.local/optimize/artifacts/iq4-decode-flagmega-2.0",
+      "artifact_sha256": "07a01c67ff2e88402c8fb14a372ffca1b08697aae050347cf661d4d05f4a669d",
       "files": {
-        "generated/generated_kernels.py": "94c2a5b95f1b5e6eb293279e1971a36b0108911eef79af148f592c37bf3fad19",
-        "ir/bufferized_tir/final.script": "300357ddf7dcbd8728702b9042db2a232b62a6537c78c66b0cba87e037f2e985",
-        "ir/unused_functions_removed/final.il": "5a5cf04c4e04a05fea49fa9046d25d0eaf43a5a7eeef7575cbdf577e03775a3a",
-        "ir/unused_functions_removed/final.py": "2877939c093eba1f971b2edc3e00630ca6bcb4709ef270a09b0fa536b5ba38d2"
+        "generated/generated_kernels.py": "ab579b1753b753e20805c867284e89107c2bd125fc56500bde9e613e16e5a8bd",
+        "ir/bufferized_tir/final.script": "81f00cd7ed8aa9a7f3542b2d96b57da49045b07a23c16e85b2aea79e43613003",
+        "ir/plan-layout/final.il": "be70807cdb222036d4e10c4a569af8e3a1d26ac76ac92cd6e0e5ce3cb33cedd8",
+        "ir/plan-layout/final.py": "532da7fafa861e02b166b7f1c1f3ce2ad4d5d18472782e4e47f288f4d8f2d42f"
       },
       "target": "nvidia-sm90"
     }

@@ -5,8 +5,8 @@ from dataclasses import replace
 from functools import cached_property
 
 from flagmega import ir as fm
-from flagmega import pattern_match as pm
-from flagmega.rules import DataflowRewriter, RewriteRule
+from flagmega.compiler.core.rewrite import pattern_match as pm
+from flagmega.compiler.core.rewrite import DataflowRewriter, RewriteRule
 
 
 def test_iteration_limit_counts_fixed_point_sweeps_not_matching_nodes():

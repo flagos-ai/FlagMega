@@ -6,9 +6,9 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-from flagmega.runtime.states.gdn import create_gdn_state
+from flagmega.runtime.states import create_gdn_state
 from flagmega.runtime import load
-from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 
 
 def execute_convolution(tmp_path, torch, inputs, weight, history, *, tokens_per_call=1, **attrs):
@@ -33,7 +33,7 @@ def execute_convolution(tmp_path, torch, inputs, weight, history, *, tokens_per_
                                                        **attrs)
             self.function("main", (qkv, coefficients, state), (fm.F.tensors.get_item(conv, 0), state))
 
-    module = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     # Attributes and the state reference survive a real Python edit/resume.
     namespace = {}

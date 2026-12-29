@@ -72,6 +72,24 @@ class Kernel(OpDefinition):
         required = {"semantic_op", "candidate", "parameters", "facts", "semantic_attrs"}
         if set(node.attrs) != required:
             raise IRVerificationError(f"tir.kernel requires attributes {sorted(required)}.", node_id=node.id)
+        from flagmega.ir.core.model import type_device_domains
+        from flagmega.ir.ops.core import get_definition
+
+        semantic_op = str(node.attrs["semantic_op"])
+        try:
+            semantic_def = get_definition(semantic_op)
+            allows_cross = bool(getattr(semantic_def, "cross_device_domain", False))
+        except KeyError:
+            allows_cross = False
+        if not allows_cross:
+            domains = set(type_device_domains(node.type))
+            for inp in node.inputs:
+                domains.update(type_device_domains(module.node_map[inp].type))
+            if len(domains) > 1:
+                raise IRVerificationError(
+                    f"tir.kernel for {semantic_op!r} cannot mix device_domains {tuple(sorted(domains))}.",
+                    node_id=node.id,
+                )
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

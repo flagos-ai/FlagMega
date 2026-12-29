@@ -7,7 +7,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
-from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 from tests.devices import require_nvidia_sm90
 
 
@@ -36,7 +36,7 @@ def test_manual_binary_literal_body_stays_in_registers(tmp_path, distributed):
             result = fm.F.with_ops(fm.F.math.sigmoid, value, pre_ops={"value": square_plus_bias})
             self.function("main", (value, ), (result, ))
 
-    module = Graph(dialect="high_level", stage="frozen_constants", entry="main", metadata=metadata).build()
+    module = Graph(dialect="high_level", stage="distribute", entry="main", metadata=metadata).build()
     compiled = Compiler().compile(module).module
     assert len([node for node in compiled.nodes if node.op == "tir.call"]) == 1
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)

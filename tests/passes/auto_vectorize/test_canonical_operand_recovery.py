@@ -4,7 +4,7 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.passes.distributed.policy import _peel_vector_operand
+from flagmega.compiler.core.passes.distributed.policy import _peel_vector_operand
 
 
 def boundary(dtype):
@@ -19,7 +19,7 @@ def boundary(dtype):
                 })
             self.function("main", (value, ), (result, ))
 
-    return Graph(dialect="ftt", stage="vectorized", entry="main").build()
+    return Graph(dialect="ftt", stage="plan-layout", entry="main").build()
 
 
 def test_recover_operand_through_canonical_lane_view():

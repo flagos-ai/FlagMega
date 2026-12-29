@@ -11,13 +11,13 @@ from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization.alias import AliasKind
 from flagmega.ir.schemas.pinned_readonly import extract_pinned_readonly_plan
 from flagmega.ir.types.chip_sharding import ChipShardingSignature, chip_sharding_signature
-from flagmega.options import CompileOptions
-from flagmega.passes.core.constants import freeze_constant_islands
-from flagmega.passes.core.shape_bucket import refine_shape_bucket
-from flagmega.passes.distributed.pass_driver import AutoDistributedPass, extract_constant_chip_sbps
-from flagmega.passes.tir.bufferize.plan_builder import BufferizationOptions
-from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
-from tests.artifacts.test_multi_bucket_artifact_v3 import imported_model
+from flagmega.compiler.core.options import CompileOptions
+from flagmega.compiler.core.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.core.passes.core.shape_bucket import refine_shape_bucket
+from flagmega.compiler.core.passes.distributed.pass_driver import AutoDistributedPass, extract_constant_chip_sbps
+from flagmega.compiler.core.passes.tir.bufferize.plan_builder import BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.artifacts.package.tests.test_multi_bucket_artifact_v3 import imported_model
 
 
 def test_single_chip_bucket_views_share_pinned_readonly_bytes():
@@ -30,14 +30,14 @@ def test_single_chip_bucket_views_share_pinned_readonly_bytes():
     first, second = [ir.verify_buffer_plan(bucket.module) for bucket in compiled.buckets]
 
     def weight_view(plan):
-        view, = [b for b in plan.buffers if b.alias_of == "lookup.packed_weight"]
+        view, = [b for b in plan.buffers if b.alias_of and ".reshard.lookup." in b.id]
         assert view.alias.kind is AliasKind.VIEW
         assert view.distributed_storage_kind is ir.DistributedBufferStorageKind.CANONICAL_GLOBAL
-        assert view.mem_span.must_alias(plan.buffer_map["lookup.packed_weight"].mem_span)
+        assert view.mem_span.must_alias(plan.buffer_map[view.alias_of].mem_span)
         return view
 
     left, right = weight_view(first), weight_view(second)
-    assert left.distributed_type.axis_policies != right.distributed_type.axis_policies
+    assert left.weight_key == right.weight_key
     assert chip_sharding_signature(left.distributed_type) == chip_sharding_signature(right.distributed_type)
     assert left.offset == right.offset
     assert all(not signature.mesh for signature in compiled.locked_constant_chip_sbps.values())
@@ -57,7 +57,7 @@ def test_chip_split_lock_and_pinned_plan(chips):
                     {"id": "range", "ranges": {"tokens": [2, 64]}}],
     }
     compiler = Compiler(CompileOptions(target="nvidia-sm120", placement=mesh))
-    builder = ir.IRBuilder(dialect="high_level", stage="packed", metadata={"shape_bucket": declaration})
+    builder = ir.IRBuilder(dialect="high_level", stage="plan-layout", metadata={"shape_bucket": declaration})
     weight = builder.weight("weight", weight_type, source="checkpoint", key="w", id="weight")
     ids = builder.var("ids", ir.tensor_type("int32", (ir.DimVar("tokens", 1, 64),)), id="ids")
     builder.function("main", (ids,), (ids, weight))
@@ -83,7 +83,7 @@ def test_chip_split_lock_and_pinned_plan(chips):
         view_type = ir.DistributedType(tensor, policies, mesh)
         assert chip_sharding_signature(view_type) == locks["weight"]
         node = ir.Node("view", "distributed.sharded_view", ("weight",), view_type, {"new_type": view_type})
-        return replace(module, stage="selected_tir", dialect="tir", nodes=(*module.nodes, node),
+        return replace(module, stage="lower-tir", dialect="tir", nodes=(*module.nodes, node),
                        functions=(replace(module.functions[0], outputs=("ids", "view")),),
                        metadata={**module.metadata, "launch_contract": {"grid_mesh": mesh.to_data()}})
 

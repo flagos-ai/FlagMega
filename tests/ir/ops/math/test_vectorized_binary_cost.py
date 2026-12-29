@@ -27,7 +27,7 @@ def test_each_scalar_counted_once(lanes, distributed):
     n = 2048 if distributed else 16
     assert (cost.flops, cost.bytes_read, cost.bytes_written) == (n, n * 8, n * 4)
     local = definition.cost_factors(inputs, node.attrs, node.type)
-    assert (local.cpu_cycles, local.block_local_memory_load_bytes, local.block_local_memory_store_bytes) == (16, 128,
+    assert (local.host_cycles, local.block_local_memory_load_bytes, local.block_local_memory_store_bytes) == (16, 128,
                                                                                                              64)
 
 

@@ -6,7 +6,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.ir.bufferization import BufferPlan
 from tests.devices import is_nvidia_sm90
 
@@ -61,7 +61,7 @@ def test_readonly_result_executes_with_real_constant_bytes(tmp_path, level, nest
     if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
     compiled = Compiler(CompileOptions(bufferize_opt_level=level)).compile(graph(nested=nested)).module
 
     class Checkpoint:

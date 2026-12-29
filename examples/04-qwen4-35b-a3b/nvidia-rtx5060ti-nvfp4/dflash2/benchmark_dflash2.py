@@ -43,7 +43,7 @@ def generate(runtime, prompt, state, logits, outputs, gen_len, *, check_logits=N
 
 
 def expert_cache_counters(runtime):
-    from flagmega.runtime.memory.expert_cache import CACHE_HEADER, HITS, MAX_SLOTS, MISSES
+    from flagmega.runtime.offload.expert_cache import CACHE_HEADER, HITS, MAX_SLOTS, MISSES
 
     decode = runtime.bucket_runtime(runtime._small_t_bucket_id)
     bank = decode._expert_bank
@@ -82,7 +82,7 @@ def main():
     import triton
 
     from flagmega.runtime import load
-    from flagmega.runtime.programs.dflash2_speculative import DFlash2SpeculativeSession
+    from flagmega.serving.speculative.dflash2_speculative import DFlash2SpeculativeSession
 
     artifact = args.artifact.resolve()
     manifest_bytes = (artifact / "artifact.json").read_bytes()

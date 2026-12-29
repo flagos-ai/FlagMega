@@ -3,12 +3,15 @@
 """Rule choices and machine choices have distinct editable provenance."""
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.implementation import TritonImplementationModel
+from flagmega.compiler.core.targets.hardware_model import load_hardware_model
+from flagmega.compiler.core.passes import AutoVectorizePass
+from flagmega.compiler.core.passes import AutoDistributedPass
+from flagmega.compiler.core.codegen.triton.implementation import TritonImplementationModel
 from flagmega.compiler import Compiler
-from flagmega.passes.tir.bufferize import BufferizationOptions
-from flagmega.passes.distributed import DistributedOperationCostModel, DistributedReshardCostModel
-from flagmega.targets import NvidiaSm90Target, FttTargetOptions, PyFttTarget
-from flagmega.targets.core.selection import CapabilitySelectionPolicy
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions
+from flagmega.compiler.core.passes.distributed import DistributedOperationCostModel, DistributedReshardCostModel
+from flagmega.compiler.targets import NvidiaSm90Target, FttTargetOptions, ConfiguredTarget
+from flagmega.compiler.core.targets.selection import CapabilitySelectionPolicy
 
 
 class _AllCapabilities:
@@ -80,31 +83,9 @@ def _binary_module(stage: str) -> fm.IRModule:
     return Graph().build()
 
 
-def _dense_module(stage: str) -> fm.IRModule:
-
-    class Graph(fm.Module):
-
-        def __init__(self):
-            super().__init__(dialect="high_level", stage=stage, entry="main")
-
-        def forward(self):
-            value = self.input("value", fm.tensor_type("bfloat16", (1, 128)), id="value")
-            weight = self.weight(
-                "weight",
-                fm.tensor_type("bfloat16", (128, 128)),
-                source="memory",
-                key="weight",
-                id="weight",
-            )
-            output = fm.F.math.matmul(value, weight, transpose_b=True, name="output")
-            self.function("main", (value, ), (output, ))
-
-    return Graph().build()
-
-
 def test_vectorization_selection_records_ftt_rule_set_not_machine_generation():
     target = NvidiaSm90Target()
-    proposed = target.propose_vectorization(_binary_module("decomposed"))
+    proposed = AutoVectorizePass.propose(_binary_module("rewrite-graph"), target)
     record = proposed.selection_map["vectorization.output"]
 
     assert record.policy == target.vectorization_policy.identity
@@ -115,7 +96,7 @@ def test_vectorization_selection_records_ftt_rule_set_not_machine_generation():
 
 def test_distribution_materialization_records_pyftt_split_policy_provenance():
     target = NvidiaSm90Target()
-    distributed = target.auto_distribute(_binary_module("stats_threaded"))
+    distributed = AutoDistributedPass.run(_binary_module("stats_threaded"), target)
     records = tuple(record for record in distributed.selections if record.point_id.startswith("distribution."))
 
     assert records
@@ -123,17 +104,6 @@ def test_distribution_materialization_records_pyftt_split_policy_provenance():
     assert all("pyftt" in record.policy for record in records)
     assert all("nvidia" not in record.policy.lower() for record in records)
     assert all("sm90" not in record.policy.lower() for record in records)
-
-
-def test_packing_selection_records_pyftt_rule_set_not_machine_generation():
-    target = NvidiaSm90Target()
-    proposed = target.propose_packing(_dense_module("vectorized"))
-    record = proposed.selection_map["packing.output"]
-
-    assert record.policy == target.packing_policy.identity
-    assert record.policy.startswith("pyftt-auto-packing/")
-    assert "nvidia" not in record.policy.lower()
-    assert "sm90" not in record.policy.lower()
 
 
 def test_backend_and_machine_identities_are_separate_objects():
@@ -155,10 +125,10 @@ def test_selected_tir_serializes_backend_and_machine_as_separate_fields():
 
 
 def test_pyftt_rules_run_with_a_non_nvidia_machine_and_its_options():
-    target = PyFttTarget(_PortableTestMachine())
+    target = ConfiguredTarget(_PortableTestMachine(), hardware=load_hardware_model("nvidia-sm90"))
 
-    vectorized = target.propose_vectorization(_binary_module("decomposed"))
-    distributed = target.auto_distribute(_binary_module("stats_threaded"))
+    vectorized = AutoVectorizePass.propose(_binary_module("rewrite-graph"), target)
+    distributed = AutoDistributedPass.run(_binary_module("stats_threaded"), target)
 
     assert target.name == "pyftt:portable-test-machine"
     assert target.options.vector_lane_bytes == 8
@@ -169,16 +139,3 @@ def test_pyftt_rules_run_with_a_non_nvidia_machine_and_its_options():
     assert all("nvidia" not in record.policy.lower() and "sm90" not in record.policy.lower()
                for record in vectorized.selections + distributed.selections
                if record.point_id.startswith(("vectorization.", "distribution.")))
-
-
-def test_portable_pyftt_packing_default_is_not_reinterpreted_as_sm90_policy():
-    target = PyFttTarget(_PortableTestMachine())
-    proposed = target.propose_packing(_dense_module("vectorized"))
-    point = next(point for point in proposed.selection_points if point.id == "packing.output")
-    record = proposed.selection_map[point.id]
-
-    assert point.default_candidate == "packing.k_major_n4_k16"
-    assert record.candidate_id == point.default_candidate
-    assert record.policy.startswith("pyftt-auto-packing/")
-    assert "nvidia" not in record.policy.lower()
-    assert "sm90" not in record.policy.lower()

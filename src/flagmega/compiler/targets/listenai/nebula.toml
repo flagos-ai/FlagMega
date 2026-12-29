@@ -1,0 +1,48 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Board reference profile for ListenAI Nebula single-core NPU.
+target_name = "listenai-nebula"
+vendor = "listenai"
+arch = "nebula"
+execution_model = "npu_tile"
+default_backend = "triton"
+supported_backends = ["triton"]
+reference_device = "ListenAI Nebula single-core NPU"
+sources = ["src/flagmega/compiler/targets/listenai/nebula/capability.py"]
+features = []
+quant_encodings = []
+
+[compute]
+name = "core"
+count = 1
+warp_or_lane_width = 1
+max_threads_per_block = 1024
+max_blocks_per_unit = 1
+max_warps_per_block = 1
+
+[[memory]]
+name = "sram"
+capacity_bytes = 2097152
+alignment_bytes = 16
+supports_async_dma = false
+
+[calibration]
+launch_overhead_us = 2.0
+
+[fusion]
+enabled_patterns = []
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.5
+max_region_ops = 4
+max_live_intermediates = 2
+max_sram_fraction = 0.75
+
+[catalog]
+name = "listenai-nebula/v1"
+inherit_portable = true
+filter_by_capability = true
+
+[catalog.override_parameters]
+"tir.dense_matmul.scalar_gemv" = { scalar_access_mode = "scalar" }
+"tir.dense_matmul.gemv" = { scalar_access_mode = "scalar" }
+"tir.embedding.decode" = { output_dtype_source = "result_abi" }

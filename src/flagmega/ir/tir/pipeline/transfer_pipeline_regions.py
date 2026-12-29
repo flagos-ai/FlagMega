@@ -19,11 +19,27 @@ def program_host_functions(module):
         if len(function.steps) != 1 or not isinstance(function.steps[0], ProgramInvocation))
 
 
+def _function_statement_positions(module, function_name):
+    positions, last_device_barrier = {}, -1
+    for position, statement in enumerate(module.execution_function_map[function_name].body.fields):
+        if isinstance(statement, Barrier) and synchronization_scope_name(statement.scope) == "device":
+            last_device_barrier = position
+        call = getattr(statement, "call_id", None)
+        if call is not None:
+            positions[call] = position, last_device_barrier
+        if isinstance(statement, For):
+            positions[f'{function_name}.{statement.loop_var.name}'] = position, last_device_barrier
+    return positions
+
+
 def verify_program_publication(module, host_functions):
     """Check frame effects and the scope of publication between native launches."""
+    from flagmega.ir.bufferization import MemorySharingScope
     from flagmega.ir.bufferization.access_analysis import _conflicts, _node_accesses, _requires_device
     from flagmega.ir.bufferization.call_accesses import CallAccessResolver
+    from flagmega.ir.core.memory_effect import MemoryAccessMode
     from flagmega.ir.schemas.program_execution import ProgramInvocation, verify_program_execution
+
     plan = verify_buffer_plan(module)
     execution = verify_program_execution(module)
     requests = {p['symbol']: p for p in module.metadata['kernel_program_partition']}
@@ -34,18 +50,11 @@ def verify_program_publication(module, host_functions):
         if function.function not in host_functions:
             continue
         bindings = dict(plan.function_map[function.function].values)
-        history = []
-        order = module.execution_function_map[function.function].body.fields
-        positions, last_device_barrier = {}, -1
-        for position, statement in enumerate(order):
-            if isinstance(statement, Barrier) and synchronization_scope_name(statement.scope) == "device":
-                last_device_barrier = position
-            call = getattr(statement, "call_id", None)
-            if call is not None:
-                positions[call] = position, last_device_barrier
-            if isinstance(statement, For):
-                positions[f'{function.function}.{statement.loop_var.name}'] = position, last_device_barrier
-        peer_history = []
+        positions = _function_statement_positions(module, function.function)
+        peers_by_phys: dict[str, list[tuple[int, int, object]]] = {}
+        device_peers_by_phys: dict[str, list[tuple[int, int, object]]] = {}
+        writes_by_phys: dict[str, list[tuple[int, object]]] = {}
+        non_chip_writes_by_phys: dict[str, list[tuple[int, object]]] = {}
         for ordinal, step in enumerate(function.steps):
             identities = requests[step.symbol]['calls'] if isinstance(step, ProgramInvocation) else (step.call,)
             accesses = []
@@ -60,54 +69,72 @@ def verify_program_publication(module, host_functions):
                 entry_accesses = resolver.accesses(function.function, node, bindings)
                 position, device_barrier = positions[identity]
                 for access in entry_accesses:
-                    for before, previous_position, previous in peer_history:
-                        if (before != ordinal and previous_position > device_barrier
-                                and (_requires_device(previous) or _requires_device(access))
-                                and _conflicts(previous, access)):
+                    needs_dev = _requires_device(access)
+                    candidates = (
+                        peers_by_phys.get(access.physical_id, ())
+                        if needs_dev
+                        else device_peers_by_phys.get(access.physical_id, ())
+                    )
+                    for before, previous_position, previous in candidates:
+                        if before != ordinal and previous_position > device_barrier and _conflicts(previous, access):
                             raise IRVerificationError(
                                 f'Chip-local launch completion cannot publish a peer-device dependency: '
                                 f'@{function.function} {previous.node}/{previous.buffer} -> '
                                 f'{access.node}/{access.buffer}.')
-                peer_history.extend((ordinal, position, access) for access in entry_accesses)
+                for access in entry_accesses:
+                    item = (ordinal, position, access)
+                    peers_by_phys.setdefault(access.physical_id, []).append(item)
+                    if _requires_device(access):
+                        device_peers_by_phys.setdefault(access.physical_id, []).append(item)
                 accesses.extend(entry_accesses)
-            _verify_publication_accesses(accesses, history, function.function, ordinal, plan)
-            history.extend((ordinal, access) for access in accesses)
+            _verify_publication_accesses_indexed(
+                accesses, writes_by_phys, non_chip_writes_by_phys, function.function, ordinal, plan
+            )
+            for access in accesses:
+                if access.effect.physical_mode & MemoryAccessMode.WRITE:
+                    entry = (ordinal, access)
+                    writes_by_phys.setdefault(access.physical_id, []).append(entry)
+                    if access.sharing_scope is not MemorySharingScope.CHIP:
+                        non_chip_writes_by_phys.setdefault(access.physical_id, []).append(entry)
 
 
-def _verify_publication_accesses(accesses, history, function, ordinal, plan):
+def _verify_publication_accesses_indexed(accesses, writes_by_phys, non_chip_writes_by_phys, function, ordinal, plan):
     """A retired physical frame is dead only after complete ordered writes."""
     from flagmega.ir.bufferization import MemorySharingScope
     from flagmega.ir.core.memory_effect import MemoryAccessMode
-    initialized = []
+
+    initialized_by_phys: dict[str, list[object]] = {}
     for access in accesses:
-        for before, writer in history if access.effect.physical_mode & MemoryAccessMode.READ else ():
-            if (
-                before == ordinal
-                or writer.physical_id != access.physical_id
-                or not writer.effect.physical_mode & MemoryAccessMode.WRITE
-                or max(writer.offset, access.offset)
-                >= min(writer.offset + writer.nbytes, access.offset + access.nbytes)
-            ):
-                continue
-            begin, end = (
-                max(writer.offset, access.offset),
-                min(writer.offset + writer.nbytes, access.offset + access.nbytes),
+        if access.effect.physical_mode & MemoryAccessMode.READ:
+            writers = (
+                non_chip_writes_by_phys.get(access.physical_id, ())
+                if access.sharing_scope is MemorySharingScope.CHIP
+                else writes_by_phys.get(access.physical_id, ())
             )
-            cursor = begin
-            for lo, hi in sorted((value.offset, value.offset + value.nbytes) for value in initialized
-                    if value.physical_id == access.physical_id):
-                if lo > cursor:
-                    break
-                cursor = max(cursor, hi)
-            if cursor >= end:
-                # Earlier writes in this native invocation completely
-                # initialize the reused byte span. A retired frame's
-                # old value is no longer live at this read.
-                continue
-            if (
-                access.sharing_scope is not MemorySharingScope.CHIP
-                or writer.sharing_scope is not MemorySharingScope.CHIP
-            ):
+            for before, writer in writers:
+                if (
+                    before == ordinal
+                    or max(writer.offset, access.offset)
+                    >= min(writer.offset + writer.nbytes, access.offset + access.nbytes)
+                ):
+                    continue
+                begin, end = (
+                    max(writer.offset, access.offset),
+                    min(writer.offset + writer.nbytes, access.offset + access.nbytes),
+                )
+                cursor = begin
+                for lo, hi in sorted(
+                    (value.offset, value.offset + value.nbytes)
+                    for value in initialized_by_phys.get(access.physical_id, ())
+                ):
+                    if lo > cursor:
+                        break
+                    cursor = max(cursor, hi)
+                if cursor >= end:
+                    # Earlier writes in this native invocation completely
+                    # initialize the reused byte span. A retired frame's
+                    # old value is no longer live at this read.
+                    continue
                 raise IRVerificationError(
                     f"A Shared/BLOCK/private value crosses a native program publication boundary: "
                     f"@{function} step{before} {writer.node}/{writer.buffer} "
@@ -116,7 +143,22 @@ def _verify_publication_accesses(accesses, history, function, ordinal, plan):
                     f"[{access.offset},{access.offset + access.nbytes}), role={plan.buffer_map[access.buffer].role}."
                 )
         if access.effect.physical_mode & MemoryAccessMode.WRITE:
-            initialized.append(access)
+            initialized_by_phys.setdefault(access.physical_id, []).append(access)
+
+
+def _verify_publication_accesses(accesses, history, function, ordinal, plan):
+    """Compatibility wrapper over indexed publication-access verification."""
+    from flagmega.ir.bufferization import MemorySharingScope
+    from flagmega.ir.core.memory_effect import MemoryAccessMode
+
+    writes_by_phys: dict[str, list[tuple[int, object]]] = {}
+    non_chip_writes_by_phys: dict[str, list[tuple[int, object]]] = {}
+    for before, writer in history:
+        if writer.effect.physical_mode & MemoryAccessMode.WRITE:
+            writes_by_phys.setdefault(writer.physical_id, []).append((before, writer))
+            if writer.sharing_scope is not MemorySharingScope.CHIP:
+                non_chip_writes_by_phys.setdefault(writer.physical_id, []).append((before, writer))
+    _verify_publication_accesses_indexed(accesses, writes_by_phys, non_chip_writes_by_phys, function, ordinal, plan)
 
 
 def _call_has_direct_transfer_pipeline(call, module) -> bool:

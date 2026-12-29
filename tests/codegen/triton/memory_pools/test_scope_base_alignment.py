@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from flagmega.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 from tests.devices import nvidia_capability
 
 _COPY_KERNEL = '''

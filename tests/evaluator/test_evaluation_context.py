@@ -6,7 +6,7 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.errors import EvaluationError
-from flagmega.evaluator import DictWeightResolver, EvaluationContext
+from flagmega.compiler.core.evaluator import DictWeightResolver, EvaluationContext
 from flagmega.ir.ops.math.add import Add
 
 

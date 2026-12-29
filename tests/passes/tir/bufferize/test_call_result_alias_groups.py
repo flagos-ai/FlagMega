@@ -10,7 +10,7 @@ from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
 
 
-def result_alias_graph(*, view_first=False, nested=True, dialect="tir", stage="selected_tir"):
+def result_alias_graph(*, view_first=False, nested=True, dialect="tir", stage="lower-tir"):
     placement = fm.Placement((2, 2), "yx", "bb")
     tensor = fm.tensor_type("float32", (2, 8))
     broadcast = fm.DistributedType(tensor, (fm.SBP.broadcast(), ) * 2, placement)
@@ -114,7 +114,7 @@ def test_result_aliases_preserve_each_view_type_and_external_ownership(kind, vie
             self.function("main", (value, ), (call, ))
             self.function("worker", (parameter, ), results, attrs={"reusable": True, "noinline": True})
 
-    module = Graph(dialect="tir", stage="selected_tir", entry="main").build()
+    module = Graph(dialect="tir", stage="lower-tir", entry="main").build()
     plan = fm.make_buffer_plan(module)
     actuals = dict(plan.call_map["call"].results)
     produced = plan.buffer_map[actuals["produced"]]

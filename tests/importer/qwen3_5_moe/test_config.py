@@ -4,7 +4,7 @@
 import pytest
 
 from flagmega.errors import ImporterError
-from flagmega.importer.models.qwen3_5.config import Qwen35MoeConfig
+from flagmega.compiler.models.qwen3_5.config import Qwen35MoeConfig
 from tests.importer.qwen3_5_moe.helpers import configuration
 
 

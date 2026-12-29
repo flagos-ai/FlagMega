@@ -1,0 +1,144 @@
+{% set preserve_k_reduction = num_warps is defined and num_warps == 16 %}
+{% set all_render_calls = render_calls | default([]) %}
+{% set render_calls = all_render_calls | selectattr('corex_flat_sme_gemv', 'defined') | list %}
+{% if render_calls %}
+from triton.experimental.tle.language.gpu.iluvatar import sme
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.corex_flat_sme_gemv is defined %}
+{% set rows = 512 if call.local_n_capacity >= 512 else 256 %}
+{% if rows == 512 %}
+{{ entry.kernel_decorator(call, prefer_inline=true) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    ce: tl.constexpr=tle.gpu.BlockEncoding([1,1],[1,64],[16,1],[1,0])
+    ae: tl.constexpr=tle.gpu.BlockEncoding([1,8],[32,2],[16,1],[1,0])
+    cp=tle.gpu.set_layout(tl.arange(0,16)[:,None],ce)
+    arena=tle.gpu.alloc([32768],dtype=tl.bfloat16,
+        layout=tle.gpu.swizzled_shared_layout(1,1,1,[0],1,[1],[1],[0]),nv_mma_shared_layout=False)
+    base=tle.gpu.local_ptr(arena,(0,))
+    n=tl.arange(0,512)[:,None]
+    k=tl.arange(0,32)[None,:]
+    indices=tle.gpu.set_layout(tl.broadcast_to((k//16)*8192+n*16+k%16,[512,32]),ae)
+    for ns in range(0,{{ call.local_n_capacity }},512):
+        active_rows=tl.minimum({{ call.local_n_capacity }}-ns,512)
+        weight={{ call.corex_flat_sme_gemv.weight }}+ns*16
+        source={{ call.corex_flat_sme_gemv.source }}
+        acc0=tle.gpu.set_layout(tl.zeros([512,32],tl.float32),ae)
+        acc1=tle.gpu.set_layout(tl.zeros([512,32],tl.float32),ae)
+        for initial in tl.static_range(2):
+            for kp in tl.static_range(2):
+                sme.copy(weight+(initial*2+kp)*{{ call.corex_flat_sme_gemv.weight_k_group_stride }}+cp*512,
+                    base+initial*16384+kp*8192+cp*512,active=cp*32+32<=active_rows)
+        for step in range({{ call.local_k_capacity//64 }}):
+            for half in tl.static_range(2):
+                generation=step*2+half
+                slot=half*16384
+                if generation<{{ call.local_k_capacity//32-2 }}:
+                    sme.wait(2)
+                else:
+                    sme.wait(0)
+                matrix=tl.load(tle.gpu.set_layout(base+slot+indices,ae),mask=n//32*32+32<=active_rows,other=0).to(tl.float32)
+                direct=tl.load(tle.gpu.set_layout(weight+(step*4+half*2+k//16)*{{ call.corex_flat_sme_gemv.weight_k_group_stride }}+n*16+k%16,ae),mask=(n<active_rows)&(n//32*32+32>active_rows),other=0).to(tl.float32)
+                matrix=tl.where(n//32*32+32<=active_rows,matrix,direct)
+                value=tl.load(tle.gpu.set_layout(source+step*64+half*32+tl.arange(0,32),tle.gpu.SlicedEncoding(0,ae))).to(tl.float32)
+                if half==0:
+                    acc0=tle.gpu.set_layout(acc0+matrix*value[None,:],ae)
+                else:
+                    acc1=tle.gpu.set_layout(acc1+matrix*value[None,:],ae)
+                sme.wait(2,drain_reads=True)
+                if generation<{{ call.local_k_capacity//32-2 }}:
+                    for kp in tl.static_range(2):
+                        sme.copy(weight+((generation+2)*2+kp)*{{ call.corex_flat_sme_gemv.weight_k_group_stride }}+cp*512,
+                            base+slot+kp*8192+cp*512,active=cp*32+32<=active_rows)
+        sme.wait(0,drain_reads=True)
+{% if call.corex_flat_sme_gemv.strided_k16_fold | default(false) %}
+        # Scalar packed K0/K16/K32/K48 streams retain their sequential fold.
+        v0,v1=tl.split(tl.trans(acc0.reshape(512,2,16),(0,2,1)))
+        v2,v3=tl.split(tl.trans(acc1.reshape(512,2,16),(0,2,1)))
+        partials=((v0+v1)+v2)+v3
+        partials=tl.sum(partials.reshape(512,2,8),1)
+{% else %}
+        # Preserve each K64 stream; merge distant halves before reducing within them.
+        p0=tl.sum(acc0.reshape(512,8,4),2)
+        p1=tl.sum(acc1.reshape(512,8,4),2)
+        partials=p0+p1
+{% endif %}
+{% else %}
+{{ entry.kernel_decorator(call, prefer_inline=true) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    # Two adjacent warps own the two K16 groups for each N32 tile.
+    ce: tl.constexpr = tle.gpu.BlockEncoding([1,1],[1,64],[16,1],[1,0])
+    ae: tl.constexpr = tle.gpu.BlockEncoding([1,8],[32,2],[8,2],[1,0])
+    cp = tle.gpu.set_layout(tl.arange(0,16)[:,None],ce)
+    group = cp%2
+    tile = cp//2
+    arena = tle.gpu.alloc([32768],dtype=tl.bfloat16,
+        layout=tle.gpu.swizzled_shared_layout(1,1,1,[0],1,[1],[1],[0]),nv_mma_shared_layout=False)
+    base = tle.gpu.local_ptr(arena,(0,))
+    n = tl.arange(0,256)[:,None]
+    k = tl.arange(0,64)[None,:]
+    indices = tle.gpu.set_layout(tl.broadcast_to((k//16)*4096+n*16+k%16,[256,64]),ae)
+    # Four K16 payloads occupy each K64 generation; keep two generations live.
+    for ns in range(0,{{ call.local_n_capacity }},256):
+        active_rows = tl.minimum({{ call.local_n_capacity }}-ns,256)
+        weight = {{ call.corex_flat_sme_gemv.weight }} + ns*16
+        acc = tle.gpu.set_layout(tl.zeros([256,64],tl.float32),ae)
+        for initial in tl.static_range(2):
+            off = (initial*4+group)*{{ call.corex_flat_sme_gemv.weight_k_group_stride }}+tile*512
+            for kpart in tl.static_range(2):
+                sme.copy(weight+off+kpart*2*{{ call.corex_flat_sme_gemv.weight_k_group_stride }},base+initial*16384+(group+kpart*2)*4096+tile*512,active=tile*32+32<=active_rows)
+        for step in range({{ call.local_k_capacity//64 }}):
+            slot=(step%2)*16384
+            if step<{{ call.local_k_capacity//64-2 }}:
+                sme.wait(2)
+            else:
+                sme.wait(0)
+            matrix=tl.load(tle.gpu.set_layout(base+slot+indices,ae),mask=n//32*32+32<=active_rows,other=0).to(tl.float32)
+            # Tail rows which lack a complete N32 transfer use their actual packed loads.
+            direct=tl.load(tle.gpu.set_layout(weight+(step*4+k//16)*{{ call.corex_flat_sme_gemv.weight_k_group_stride }}+n*16+k%16,ae),mask=(n<active_rows)&(n//32*32+32>active_rows),other=0).to(tl.float32)
+            matrix=tl.where(n//32*32+32<=active_rows,matrix,direct)
+            source=tl.load(tle.gpu.set_layout({{ call.corex_flat_sme_gemv.source }}+step*64+tl.arange(0,64),tle.gpu.SlicedEncoding(0,ae))).to(tl.float32)
+            acc=tle.gpu.set_layout(acc+matrix*source[None,:],ae)
+            sme.wait(2,drain_reads=True)
+            if step<{{ call.local_k_capacity//64-2 }}:
+                off=((step+2)*4+group)*{{ call.corex_flat_sme_gemv.weight_k_group_stride }}+tile*512
+                for kpart in tl.static_range(2):
+                    sme.copy(weight+off+kpart*2*{{ call.corex_flat_sme_gemv.weight_k_group_stride }},base+slot+(group+kpart*2)*4096+tile*512,active=tile*32+32<=active_rows)
+        sme.wait(0,drain_reads=True)
+{% if call.corex_flat_sme_gemv.strided_k16_fold | default(false) %}
+        # Scalar packed ABIs originally fold K0/K16/K32/K48 registers first.
+        folds=tl.trans(acc.reshape(256,4,16),(0,2,1)).reshape(256,16,2,2)
+        even,odd=tl.split(folds)
+        v0,v2=tl.split(even)
+        v1,v3=tl.split(odd)
+        partials=((v0+v1)+v2)+v3
+{% else %}
+        # Keep the original sequential four-register fold and XOR 8/4/2/1
+        # while the consuming warps retain their accumulator ownership.
+        partials=tl.sum(acc.reshape(256,16,4),2)
+{% endif %}
+        partials=tl.sum(partials.reshape(256,2,8),1)
+{% endif %}
+        partials=tl.sum(partials.reshape({{ rows }},2,4),1)
+        partials=tl.sum(partials.reshape({{ rows }},2,2),1)
+        partials=tl.sum(partials.reshape({{ rows }},2,1),1)
+        dense_result=partials.reshape({{ rows }})
+{% for line in call.fusion_post_lines | default(()) %}
+        {{ line }}
+{% endfor %}
+        tl.store(tle.gpu.set_layout({{ call.corex_flat_sme_gemv.result }}+ns+tl.arange(0,{{ rows }}),tle.gpu.SlicedEncoding(1,ae)),{% if call.fusion_post_lines | default(()) %}{{ call.fusion_post_value }}{% else %}dense_result.to({{ call.output_type }}){% endif %},mask=tl.arange(0,{{ rows }})<active_rows)
+
+{% endfor %}
+{% endif %}
+{% set ns = namespace(calls=[]) %}
+{% for call in all_render_calls | rejectattr('corex_flat_sme_gemv', 'defined') %}
+{% if preserve_k_reduction and call.family == "dense_matmul" and gemv_family_variant == "split_k_n_packed_k_major_gemv" and call.variant == gemv_family_variant and call.local_m_capacity == 1 and call.local_n_capacity >= 256 and call.tile_n == 128 and call.block_k == 64 %}
+{% set call = dict(call, tile_n=256) %}
+{% endif %}
+{% set ns.calls = ns.calls + [call] %}
+{% endfor %}
+{% set render_calls = ns.calls %}
+{% with gemv_variant = gemv_family_variant, gemv_label = "platform=generic", paired_weights = false %}
+{% include "families/templates/gemv.py.jinja" %}
+{% endwith %}

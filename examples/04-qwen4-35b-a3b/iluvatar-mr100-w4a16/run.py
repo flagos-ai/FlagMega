@@ -13,9 +13,9 @@ from pathlib import Path
 
 import torch
 
-from flagmega.serving.backend import ArtifactBackend
-from flagmega.serving.chat import load_tokenizer
-from flagmega.serving.engine import TextGenerationEngine
+from flagmega.serving.backends.artifact import ArtifactBackend
+from flagmega.serving.core.chat import load_tokenizer
+from flagmega.serving.engine.text_engine import TextGenerationEngine
 
 from flagmega.runtime.backends.triton.mr100_adapters.bindings import ARTIFACT_SHA256 as _MR100_ARTIFACT_SHA256
 _MR100_PREFILL_TOKENS = 2048

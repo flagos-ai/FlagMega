@@ -21,7 +21,7 @@ def _walk(statement):
 @pytest.mark.parametrize('trips', [0, 1, 3])
 def test_mixed_loop_has_a_scoped_program_plan_before_allocation(trips, kind, tmp_path):
     source = mixed_loop(trips, kind)
-    module = Compiler().compile(source, stop_after='finalize-tir-package').module
+    module = Compiler().compile(source, stop_after='schedule-kernels', expose_candidates=False).module
     execution = module.metadata['kernel_program_execution']
     assert execution['schema'] == 'flagmega.structured-program-execution/v1'
     functions = {f['function']: f['steps'] for f in execution['functions']}
@@ -30,7 +30,9 @@ def test_mixed_loop_has_a_scoped_program_plan_before_allocation(trips, kind, tmp
     }, )
     programs = module.metadata['kernel_program_partition']
     assert all(p['function'] == 'body' for p in programs)
-    assert len([p for p in programs if p['execution_mesh']['kind'] == 'dynamic']) == 1
+    dynamic = [p for p in programs if p['execution_mesh']['kind'] == 'dynamic']
+    assert [p['calls'] for p in dynamic if 'launch_recipe' in p] == [('dynamic.vectorized.compute',)]
+    assert all(len(p['calls']) == 1 for p in dynamic)
     assert [s['symbol'] for s in functions['body']] == [p['symbol'] for p in programs]
     assert module.node_map['loop'].attrs == source.node_map['loop'].attrs
     loaded = fm.load_module(fm.emit_module(module, tmp_path / 'scoped.py'))
@@ -39,7 +41,7 @@ def test_mixed_loop_has_a_scoped_program_plan_before_allocation(trips, kind, tmp
 
 
 def test_two_loops_share_program_definitions_and_keep_their_own_invocations():
-    module = Compiler().compile(mixed_loop(1, second_stop=2), stop_after='finalize-tir-package').module
+    module = Compiler().compile(mixed_loop(1, second_stop=2), stop_after='schedule-kernels', expose_candidates=False).module
     functions = {f['function']: f['steps'] for f in module.metadata['kernel_program_execution']['functions']}
     assert [s['call'] for s in functions['main']] == ['loop', 'other_loop']
     assert [s['stop'] for s in functions['main']] == [1, 2]
@@ -51,7 +53,7 @@ def test_two_loops_share_program_definitions_and_keep_their_own_invocations():
 @pytest.mark.parametrize('case', ['loop', 'calls'])
 def test_module_mesh_is_an_inherited_starting_point_for_mixed_loop_edits(case):
     source = replace(mixed_loop(1) if case == 'loop' else mixed_calls_module(), metadata={'execution_mesh': (8, 16)})
-    module = Compiler().compile(source, stop_after='finalize-tir-package').module
+    module = Compiler().compile(source, stop_after='schedule-kernels', expose_candidates=False).module
     assert module.metadata['kernel_program_execution']['functions'][0]['steps'][0]['kind'] == ('loop' if case == 'loop'
                                                                                                else 'call')
 
@@ -124,44 +126,6 @@ def test_plain_mixed_calls_share_definitions_and_preserve_call_bindings():
     assert all(plan.call_map[value].callee == 'layer' for value in calls)
 
 
-def test_structured_subfunction_partitions_single_owner_row_tasks(tmp_path):
-    from flagmega.codegen.triton import render_triton_package
-    from flagmega.ir.ops.core import construction_scope
-
-    tensors = (
-        fm.tensor_type('float32', (1, 512)),
-        fm.tensor_type('uint8', (2048, 420)),
-        fm.tensor_type('float32', (2048, 2)),
-    )
-    b = fm.IRBuilder(dialect='high_level', stage='imported', metadata={'tokens_per_call': 1})
-    formals = tuple(b.var(name, kind, id=name) for name, kind in zip(('x', 'w', 's'), tensors, strict=True))
-    with construction_scope(b):
-        activation = fm.F.math.silu(formals[0], name='activate', metadata={'execution_mesh': (8, 16)})
-        result = fm.F.math.block_scaled_matmul(
-            activation, *formals[1:], weight_encoding='Q6_K', weight_block_n=1, weight_block_k=256,
-            activation_quantization='ggml_q8_1', name='project', metadata={'execution_mesh': (1,)},
-        )
-    b.function('layer', formals, (result,), attrs={'reusable': True})
-    operands = tuple(b.var(f'arg_{i}', kind, id=f'arg_{i}') for i, kind in enumerate(tensors))
-    output = b.call('builtin.call', operands, result.type, id='invoke', attrs={'callee': 'layer'})
-    b.function('main', operands, (output,))
-
-    module = Compiler().compile(b.build(entry='main')).module
-    plan = fm.ProgramExecution.from_data(module.metadata['kernel_program_execution'])
-    programs = module.metadata['kernel_program_partition']
-    gemv_program, = (p for p in programs if p['calls'] == ('project',))
-    assert gemv_program['tasks_per_owner'] == 256
-    assert gemv_program['program_kind'] == 'ordinary'
-    assert all('depends_on' not in p for p in programs)
-    layer, = (f for f in plan.functions if f.function == 'layer')
-    assert tuple(s.symbol for s in layer.steps) == tuple(p['symbol'] for p in programs if p['function'] == 'layer')
-    reloaded = fm.load_module(fm.emit_module(module, tmp_path / 'scoped.py'))
-    packaged = render_triton_package(reloaded, tmp_path / 'source')
-    kernel, = (k for k in packaged['kernels'] if k.get('entry_symbol') == gemv_program['symbol'])
-    assert kernel['grid'] == [256, 1, 1]
-    assert kernel['requires_grid_wide_sync'] is False
-
-
 def test_structured_program_types_are_public_and_reject_unknown_fields():
     from flagmega.errors import IRSchemaError
     plan = fm.ProgramExecution(
@@ -185,11 +149,15 @@ def test_dynamic_module_default_remains_dynamic_and_never_fuses():
         second = fm.F.math.add(first, y, name='second')
     b.function('main', (x, y), (second, ))
     source = replace(b.build(entry='main'), metadata={'execution_mesh': '*'})
-    module = Compiler().compile(source, stop_after='finalize-tir-package').module
+    module = Compiler().compile(source, stop_after='schedule-kernels', expose_candidates=False).module
     programs = module.metadata['kernel_program_partition']
-    assert len(programs) == 2
-    assert all(p['execution_mesh']['kind'] == 'dynamic' and len(p['calls']) == 1 and 'launch_recipe' in p
-               for p in programs)
+    compute = {call for p in programs for call in p['calls']}
+    assert {'first.vectorized.compute', 'second.vectorized.compute'} <= compute
+    assert all(p['execution_mesh']['kind'] == 'dynamic' and len(p['calls']) == 1
+               for p in programs if 'launch_recipe' in p)
+    assert {p['calls'][0] for p in programs if 'launch_recipe' in p} == {
+        'first.vectorized.compute', 'second.vectorized.compute',
+    }
 
 
 def test_scoped_dynamic_program_keeps_its_own_warp_and_register_request():
@@ -198,8 +166,10 @@ def test_scoped_dynamic_program_keeps_its_own_warp_and_register_request():
         source, nodes=tuple(
             replace(n, metadata={**n.metadata, 'kernel_num_warps': 2, 'kernel_maxnreg': 64}) if n.id == 'dynamic' else n
             for n in source.nodes))
-    module = Compiler().compile(source, stop_after='finalize-tir-package').module
-    dynamic, = (p for p in module.metadata['kernel_program_partition'] if p['execution_mesh']['kind'] == 'dynamic')
+    module = Compiler().compile(source, stop_after='schedule-kernels', expose_candidates=False).module
+    dynamic, = (p for p in module.metadata['kernel_program_partition']
+                if 'dynamic.vectorized.compute' in p['calls'])
+    assert dynamic['execution_mesh']['kind'] == 'dynamic'
     assert dynamic['num_warps'] == 2 and dynamic['maxnreg'] == 64
     assert dynamic['function'] == 'body' and len(dynamic['calls']) == 1
 
@@ -207,7 +177,7 @@ def test_scoped_dynamic_program_keeps_its_own_warp_and_register_request():
 @pytest.mark.parametrize('corrupt', ['bounds', 'order', 'scope', 'omission'])
 def test_scoped_execution_plan_rejects_an_edit_that_disagrees_with_typed_ir(corrupt):
     from flagmega.errors import IRVerificationError
-    module = Compiler().compile(mixed_loop(1, second_stop=2), stop_after='finalize-tir-package').module
+    module = Compiler().compile(mixed_loop(1, second_stop=2), stop_after='schedule-kernels', expose_candidates=False).module
     from flagmega.abi.package.package_plan import plain_package_value
     execution = plain_package_value(module.metadata['kernel_program_execution'])
     programs = plain_package_value(module.metadata['kernel_program_partition'])

@@ -19,7 +19,7 @@ def test_explicit_plain_tensor_result_is_not_broadcast_lifted(definition, tuple_
     distributed = fm.DistributedType(plain, (fm.SBP.broadcast(), ), fm.Placement((2, 4), "yx", "bb"))
     result = fm.TupleType((plain, plain)) if tuple_result else plain
     source_type = fm.TupleType((distributed, distributed)) if tuple_result else distributed
-    source = fm.IRBuilder(dialect="distributed", stage="distributed").var("source", source_type)
+    source = fm.IRBuilder(dialect="distributed", stage="distribute").var("source", source_type)
     key = "new_type" if definition in (Boxing, ForceBoxing) else "result_type"
     assert definition.infer_call_type((source, ), {key: result}) == result
 
@@ -29,5 +29,5 @@ def test_ordinary_elementwise_broadcast_lifting_is_preserved():
 
     plain = fm.tensor_type("float32", (17, ))
     distributed = fm.DistributedType(plain, (fm.SBP.broadcast(), ), fm.Placement((2, 4), "yx", "bb"))
-    source = fm.IRBuilder(dialect="distributed", stage="distributed").var("source", distributed)
+    source = fm.IRBuilder(dialect="distributed", stage="distribute").var("source", distributed)
     assert Silu.infer_call_type((source, ), {}) == distributed

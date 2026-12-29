@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.core.constants import freeze_constant_islands
+from flagmega.compiler.core.passes.core.constants import freeze_constant_islands
 
 
 class CountedNodes(tuple):
@@ -14,7 +14,7 @@ class CountedNodes(tuple):
 
 
 def test_many_independent_islands_do_not_rescan_the_whole_graph():
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     value_type = fm.tensor_type("float32", (4, ))
     weights = tuple(
         builder.weight(f"weight{i}", value_type, source="test.safetensors", key=f"w{i}", id=f"weight{i}")

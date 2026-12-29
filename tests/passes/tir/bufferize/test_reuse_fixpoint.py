@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 from flagmega import ir as fm
-from flagmega.passes.tir.bufferize import (
+from flagmega.compiler.core.passes.tir.bufferize import (
     BufferPlanner,
     plan_buffers,
     plan_memory_synchronization,
@@ -23,7 +23,7 @@ def _exposed_reuse_pair():
         value = fm.tensor_type("float32", (size, ))
         return fm.DistributedType(value, (fm.SBP.broadcast(), ), mesh, fm.SBP.partial((0, 1))) if partial else value
 
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
 
     def kernel(name, inputs, size, partial=False):
         # Opaque selected kernels declare their result and ordinary read/write
@@ -69,7 +69,7 @@ def test_new_reuse_pair_in_the_same_pool_reaches_the_next_round(rounds):
 
 
 def test_unchanged_pair_set_stops_without_another_full_planning_round(monkeypatch):
-    from flagmega.passes.tir.bufferize import planner
+    from flagmega.compiler.core.passes.tir.bufferize import planner
 
     module, options = _case()
     module = fm.verify_module(

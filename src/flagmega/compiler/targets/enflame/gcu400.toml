@@ -1,0 +1,47 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "enflame-gcu400"
+vendor = "enflame"
+arch = "gcu400"
+execution_model = "npu_tile"
+default_backend = "triton"
+supported_backends = ["triton"]
+reference_device = "Four-cluster GCU400"
+sources = ["src/flagmega/targets/enflame/capability.py", "https://static.sse.com.cn/stock/disclosure/announcement/c/202606/002175_20260618_55YX.pdf#page=168"]
+features = ["async_dma", "fp8"]
+quant_encodings = ["q4_0", "q8_0", "block_fp8"]
+
+[compute]
+name = "sip"
+count = 24
+warp_or_lane_width = 1
+max_threads_per_block = 8
+max_blocks_per_unit = 1
+max_warps_per_block = 4
+# No per-dtype throughput figure is available from the cited sources.
+
+[[memory]]
+name = "sram"
+capacity_bytes = 917504
+alignment_bytes = 16
+supports_async_dma = true
+
+[calibration]
+launch_overhead_us = 2.0
+
+[fusion]
+enabled_patterns = ["matmul_epilogue", "norm_quant", "elementwise_chain"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.5
+max_region_ops = 5
+max_live_intermediates = 4
+max_sram_fraction = 0.75
+
+[catalog]
+name = "enflame-gcu400/v1"
+inherit_portable = true
+filter_by_capability = true
+filter_by_triton_template = true
+exclude_facts = ["host_tensor_descriptor"]
+cap_warps_to_hardware = true
+max_warps_fallback = 4
+noncooperative_env = "FLAGMEGA_ENFLAME_NONCOOPERATIVE"

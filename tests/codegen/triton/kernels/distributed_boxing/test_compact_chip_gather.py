@@ -11,7 +11,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 
 from .test_local_narrowing import local_abi
 from .test_partial_reduce_local_abi import _prepare
@@ -87,7 +87,7 @@ def graph():
 
     return Graph(
         dialect="distributed",
-        stage="frozen_constants",
+        stage="distribute",
         entry="main",
         metadata={"auto_distribution": {"placement": mesh.to_data()}},
     ).build(), mesh
@@ -129,7 +129,7 @@ def test_compact_owner_reshard_compiles_with_chip_read_effect_and_publication(tm
 
     module = compile_graph()
     plan = verify_buffer_plan(module)
-    from flagmega.passes.tir.bufferize.synchronization import (
+    from flagmega.compiler.core.passes.tir.bufferize.synchronization import (
         _node_accesses,
         _resolved_scope,
         plan_memory_synchronization,
@@ -147,7 +147,7 @@ def test_device_compact_owner_reshard_preserves_all_lanes(tmp_path):
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Run
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Run
 
     rt = load(
         write_artifact(compile_graph(), tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),

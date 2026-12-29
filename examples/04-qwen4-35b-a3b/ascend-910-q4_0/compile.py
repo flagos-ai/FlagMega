@@ -31,7 +31,7 @@ def main():
     args = parser.parse_args()
 
     target = ("--target", "ascend-910", "--topology", args.topology, "--codegen-backend", "triton")
-    model = ("--model", args.checkpoint, "--full-model", "--mode", "decode-1")
+    model = ("--model", args.checkpoint, "--full-model")
     cache = []
     if args.rdata_cache_dir is not None:
         cache.extend(("--rdata-cache-dir", args.rdata_cache_dir))
@@ -44,14 +44,14 @@ def main():
         else:
             with tempfile.TemporaryDirectory(prefix="flagmega-ascend-") as temporary:
                 proposal = Path(temporary) / "proposal"
-                run("compile", *model, *target, "--stop-after", "propose-tir", "--dump-stages", "none",
+                run("compile", *model, *target, "--stop-after", "fuse-regions", "--dump-stages", "none",
                     "--output", proposal)
                 proposal_ir = proposal / "ir" / "final.py"
-                run("verify", proposal_ir, "--expect-stage", "selected_tir_variants", "--expect-dialect", "high_level")
+                run("verify", proposal_ir, "--expect-stage", "fuse-regions", "--expect-dialect", "high_level")
                 selected = Path(temporary) / "selected.py"
                 run("stage", "lower-tir", "--input", proposal_ir, *target,
                     "--decisions", Path(args.decisions).expanduser(), "--output", selected)
-                run("verify", selected, "--expect-stage", "selected_tir", "--expect-dialect", "semantic_tir")
+                run("verify", selected, "--expect-stage", "lower-tir", "--expect-dialect", "semantic_tir")
                 run("resume", "--input", selected, "--checkpoint", args.checkpoint, *emit)
         run("artifact", "verify", args.output)
     except subprocess.CalledProcessError as error:

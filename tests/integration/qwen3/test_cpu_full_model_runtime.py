@@ -8,17 +8,17 @@ import pytest
 
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.evaluator import (
+from flagmega.compiler.core.evaluator import (
     CheckpointWeightResolver,
     TorchEvaluator,
     create_paged_attention_state,
 )
 from flagmega.errors import RuntimeContractError
-from flagmega.importer import import_qwen3_model
-from flagmega.options import CompileOptions
+from flagmega.compiler.models.qwen3 import import_qwen3_model
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime import load as load_runtime
 from flagmega.serving import TextGenerationEngine
-from flagmega.serving.backend import ArtifactBackend
+from flagmega.serving.backends.artifact import ArtifactBackend
 
 from .helpers import full_checkpoint_wmma
 
@@ -34,7 +34,7 @@ pytestmark = pytest.mark.skipif(
 def cpu_model(tmp_path_factory):
     checkpoint = full_checkpoint_wmma(num_hidden_layers=2)
     imported = import_qwen3_model(
-        checkpoint, execution_phase="decode-1",
+        checkpoint, num_tokens=1,
         block_size=2, num_blocks=3,
     )
     compiled = Compiler(
@@ -55,7 +55,7 @@ def cpu_model(tmp_path_factory):
 def cpu_worker_model(request, tmp_path_factory):
     checkpoint = full_checkpoint_wmma(num_hidden_layers=2)
     imported = import_qwen3_model(
-        checkpoint, execution_phase="decode-1",
+        checkpoint, num_tokens=1,
         block_size=2, num_blocks=3,
     )
     workers = request.param

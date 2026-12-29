@@ -38,7 +38,7 @@ def test_local_primitive_temporaries_do_not_shadow_editable_ir_arguments(tmp_pat
                 result = fm.F.tensors.broadcast_to(value, shape=(2, 3, 7))
             self.function("main", (value, ), (result, ))
 
-    compiled = Compiler().compile(Graph(dialect="high_level", stage="frozen_constants", entry="main").build()).module
+    compiled = Compiler().compile(Graph(dialect="high_level", stage="distribute", entry="main").build()).module
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact, device="cuda:0")
     value = torch.arange(21, device="cuda", dtype=torch.float32).reshape(3, 7)

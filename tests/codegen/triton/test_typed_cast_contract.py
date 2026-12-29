@@ -7,7 +7,7 @@ import torch
 from flagmega import ir as fm
 from flagmega.abi.package.vectorization import vectorization_contract
 from flagmega.errors import IRSchemaError
-from flagmega.rules.neutral.helpers.utility import make_node
+from flagmega.compiler.core.rewrite.engine.utility import make_node
 from tests.devices import is_nvidia_sm90
 
 

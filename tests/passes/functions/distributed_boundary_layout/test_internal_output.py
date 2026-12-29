@@ -4,9 +4,9 @@
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.distributed import PyFttDistributedReshardRealizationPolicy
-from flagmega.passes.functions import (
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.distributed import PyFttDistributedReshardRealizationPolicy
+from flagmega.compiler.core.passes.functions import (
     function_nodes,
     propagate_post_auto_distributed_function_boundary_layouts,
 )
@@ -29,7 +29,7 @@ def test_internal_output_reshard_moves_to_each_caller_compatibility_view():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             parameter = self.input("parameter", source, id="parameter")

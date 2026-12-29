@@ -5,7 +5,7 @@ import ast
 
 import pytest
 
-from flagmega.codegen.triton.tir_package import describe_tir_package, render_tir_package
+from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package, render_tir_package
 
 
 @pytest.mark.parametrize("auxiliary", [False, True])

@@ -200,8 +200,8 @@ def run(args, report):
     import triton
     from safetensors.torch import load_file, save_file
 
-    from flagmega.serving.backend import ArtifactBackend
-    from flagmega.serving.chat import load_tokenizer
+    from flagmega.serving.backends.artifact import ArtifactBackend
+    from flagmega.serving.core.chat import load_tokenizer
 
     if not (getattr(torch, "corex", False) and torch.cuda.is_available() and torch.cuda.device_count() == 1):
         raise RuntimeError("Expose exactly one CoreX MR100 through CUDA_VISIBLE_DEVICES")

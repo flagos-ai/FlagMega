@@ -13,7 +13,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments[:1] == ["lint"]:
         from argparse import ArgumentParser
 
-        from flagmega.lint import command
+        from flagmega.lint.cli import command
 
         parser = ArgumentParser(prog="flagmega lint", description=command.HELP)
         command.add_options(parser)
@@ -29,7 +29,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments[:1] == ["serve"]:
         from argparse import ArgumentParser
 
-        from flagmega.serving.server import add_serve_subparser, run_serve_command
+        from flagmega.serving.transport.server import add_serve_subparser, run_serve_command
 
         parser = ArgumentParser(prog="flagmega")
         add_serve_subparser(parser.add_subparsers(required=True))

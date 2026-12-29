@@ -8,7 +8,7 @@ from flagmega.ir.bufferization import AliasKind
 def test_reshape_view_preserves_memspan_with_new_dense_shape():
     source_type = fm.tensor_type("bfloat16", (1, 16))
     result_type = fm.tensor_type("bfloat16", (1, 2, 8))
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     source = builder.var("source", source_type, id="source")
     result = builder.call(
         "tir.buffer_view",

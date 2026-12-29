@@ -11,7 +11,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 from tests.devices import is_nvidia_sm90
 
 
@@ -37,21 +37,23 @@ def repeated_private_frame_graph():
             ]
             self.function("main", (x0, x1, a, b), tuple(calls))
 
-    return Graph(dialect="nn", stage="frozen_constants", entry="main").build()
+    return Graph(dialect="nn", stage="distribute", entry="main").build()
 
 
 def compile_private_frames(*, ordered=True):
 
     class Target(NvidiaSm90Target):
 
-        def propose_tir(self, module):
-            proposed = super().propose_tir(module)
-            return replace(
-                proposed, metadata={
-                    **proposed.metadata, "kernel_program_partition":
-                    (dict(symbol="first", calls=("call0", ), num_warps=4, depends_on=()),
-                     dict(symbol="second", calls=("call1", ), num_warps=4, depends_on=("first", ) if ordered else ()))
-                })
+        def register_fusion_policies(self, registry):
+            super().register_fusion_policies(registry)
+            registry.add("prepare_pre_tir_proposal", partition)
+
+    def partition(module):
+        programs = (
+            dict(symbol="first", calls=("call0",), num_warps=4, depends_on=()),
+            dict(symbol="second", calls=("call1",), num_warps=4, depends_on=("first",) if ordered else ()),
+        )
+        return replace(module, metadata={**module.metadata, "kernel_program_partition": programs})
 
     compiler = compiler_for_target(Target())
     return compiler.compile(repeated_private_frame_graph()).module
@@ -78,7 +80,7 @@ def test_unordered_programs_cannot_share_private_frames():
 
 
 def projection(parents):
-    from flagmega.passes.tir.bufferize.analysis.program_lifetimes import program_use_ends
+    from flagmega.compiler.core.passes.tir.bufferize.analysis.program_lifetimes import program_use_ends
 
     programs = tuple(
         dict(symbol=f"p{i}", calls=(f"call{i}", ), depends_on=tuple(f"p{p}"
@@ -137,7 +139,7 @@ def test_forty_five_layer_fork_join_scratch_stops_before_the_next_layer():
 @pytest.mark.parametrize("case", ["missing", "duplicate", "foreign", "reordered"])
 def test_incomplete_or_invalid_legalized_entry_partitions_are_rejected_before_allocation(case):
     from flagmega.errors import IRVerificationError
-    from flagmega.passes.tir.bufferize.analysis.program_lifetimes import program_use_ends
+    from flagmega.compiler.core.passes.tir.bufferize.analysis.program_lifetimes import program_use_ends
 
     programs = [dict(symbol="p0", calls=("a", ), depends_on=()), dict(symbol="p1", calls=("b", ), depends_on=("p0", ))]
     if case == "missing":
@@ -162,7 +164,7 @@ def test_device_private_frame_reuse_preserves_distinct_outputs_and_graph(tmp_pat
         pytest.skip("requires SM90")
     from flagmega.artifacts import write_artifact
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
 
     module = compile_private_frames(ordered=ordered)
     runtime = load(write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),

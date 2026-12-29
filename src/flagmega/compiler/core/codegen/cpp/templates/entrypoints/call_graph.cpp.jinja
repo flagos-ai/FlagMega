@@ -1,0 +1,227 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("call_graph") == "call_graph" %}
+{# Emit the scheduled device calls and their host ABI. #}
+{% set profile = cpp_profile | default(false) %}
+{% set trace = not profile and (program_trace | default(false)) %}
+{% set grid_abi = (cpp_grid_barrier_arg | default(false)) and (distributed_entry if profile else (barrier_abi | default(distributed_entry))) %}
+{% if profile %}
+static FTT_DEVICE_INLINE void _flagmega_profile_start(volatile unsigned long long *trace, unsigned long long event) {
+    if (ftt::arch::thread_id()==0) trace[(event*{{ operator_profile.grid_total }}ULL+ftt::arch::block_id())*4] = ftt::arch::global_timer64();
+}
+static FTT_DEVICE_INLINE void _flagmega_profile_end(volatile unsigned long long *trace, unsigned long long event, unsigned long long epoch) {
+    if (ftt::arch::thread_id()==0) {
+        const unsigned long long slot=(event*{{ operator_profile.grid_total }}ULL+ftt::arch::block_id())*4;
+        trace[slot+1] = ftt::arch::global_timer64();
+        trace[slot+3] = event;
+        trace[slot+2] = epoch;
+    }
+}
+{% elif cpp_extra_launch_decls | default(none) %}
+{{ cpp_extra_launch_decls }}
+{% endif %}
+
+{% macro event_call(callee, arguments, active, profile_offset=none, indent="    ") -%}
+{% if active != "True" %}
+{{ indent }}if ({{ active | cppexpr }}) {
+{% endif %}
+{{ indent }}{{ "    " if active != "True" }}{{ callee }}({{ arguments }}{% if grid_abi %}{{ ", " if arguments }}ftt_grid_barrier{% endif %}{% if trace %}{{ ", " if arguments or grid_abi }}ftt_program_trace{% elif profile_offset is not none %}{{ ", " if arguments or grid_abi }}ftt_profile_trace, ftt_profile_epoch, ({{ profile_offset }}){% endif %});
+{% if active != "True" %}
+{{ indent }}}
+{% endif %}
+{%- endmacro %}
+
+{% macro entry_events_body(events, profile_base="0ULL") -%}
+{% if not events %}
+    // No executable events in this entry.
+{% endif %}
+{% for event in events %}
+{% if profile and event.kind != "function_call" %}
+    _flagmega_profile_start(ftt_profile_trace, ({{ profile_base }} + {{ event.profile_offset }}ULL));
+{% if event.kind != "barrier" %}
+    ftt::arch::cta_sync();
+{% endif %}
+{% elif trace %}
+    flagmega_program_event(ftt_program_trace, {{ event.cpp_trace_before }});
+{% endif %}
+{% if event.kind == "barrier" %}
+{% if not profile and event.scope == "grid" and cpp_prefetch_code | default(false) %}
+    ftt::arch::prefetch_code(reinterpret_cast<const void *>(&ftt_code_begin), {{ warps }});
+{% endif %}
+{% if not profile and event.scope == "grid" and event.cpp_prefetch is defined %}
+    ftt::arch::grid_barrier_prefetch(ftt_grid_barrier, {{ grid_total_blocks }}, {{ event.cpp_prefetch.base | cppexpr }}, {{ event.cpp_prefetch.segments }}, {{ event.cpp_prefetch.stride }}LL, {{ event.cpp_prefetch.bytes }});
+{% elif event.scope == "grid" %}
+{{ entry.stage_barrier(event.barrier_axis_group_key | default(none)) }}
+{% else %}
+    ftt::arch::cta_sync();
+{% endif %}
+{% elif event.kind == "loop" %}
+{% if event.prologue_events | default(()) %}
+{{ entry_events_body(event.prologue_events | default(())) }}
+{% endif %}
+    // control.for @{{ event.body_function }} over [{{ event.start }}, {{ event.stop }}) step {{ event.step }}
+    for (long long {{ event.loop_var }} = {{ event.start }}LL; {{ event.loop_var }} < {{ event.stop }}LL; {{ event.loop_var }} += {{ event.step }}LL) {
+{{ entry_events_body(event.events) | indent(4, true) }}
+    }
+{% if event.epilogue_events | default(()) %}
+{{ entry_events_body(event.epilogue_events | default(())) }}
+{% endif %}
+{% elif event.kind == "loop_copy" %}
+    for (ftt::dim_t _fm_loop_offsets = ftt::arch::thread_id(); _fm_loop_offsets < {{ event.capacity }}LL; _fm_loop_offsets += {{ block_threads }}) {
+        if (({{ event.active | cppexpr }}) && ({{ event.writer_active | cppexpr }})) {
+            ({{ event.result | cppexpr }})[{{ event.result_offset | cppexpr }}] =
+                {% if event.source %}({{ event.source | cppexpr }})[{{ event.source_offset | cppexpr }}]{% else %}{{ event.value | cppexpr }}{% endif %};
+        }
+    }
+{% elif event.kind == "function_call" %}
+{% set capture_attention = not profile and cpu_attention_diagnostic and event.call == cpu_attention_diagnostic.event %}
+{% if capture_attention %}
+    _ftt_attention_diagnostic_active = true;
+{% endif %}
+    // tir.call {{ event.call }} -> @{{ event.callee }}
+{% set offset = (profile_base ~ " + " ~ event.profile_base ~ "ULL") if profile else none %}
+{{ event_call(event.symbol | replace("__consumer", ""), event.arguments | cppargs, event.participation_active | default("True"), offset) }}
+{% if capture_attention %}
+    _ftt_attention_diagnostic_active = false;
+{% endif %}
+{% else %}
+{% if event.barrier_before %}
+{% if event.barrier_scope | default("grid") == "grid" %}
+{{ entry.stage_barrier(event.barrier_axis_group_key | default(none)) }}
+{% else %}
+    ftt::arch::cta_sync();
+{% endif %}
+{% endif %}
+    // tir.call {{ event.call }} -> {{ event.family }}/{{ event.variant }} ({{ event.execution_kind }})
+{{ event_call(event.symbol, event.arguments, event.participation_active | default("True")) }}
+{% endif %}
+{% if profile and event.kind != "function_call" %}
+{% if event.kind != "barrier" %}
+    ftt::arch::cta_sync();
+{% endif %}
+    _flagmega_profile_end(ftt_profile_trace, ({{ profile_base }} + {{ event.profile_offset }}ULL), ftt_profile_epoch);
+{% elif not profile %}
+{% for chunk_idx in event.finished_rdata_chunks | default(()) %}
+    if ({{ rdata_chunk_done_symbol }}) {{ rdata_chunk_done_symbol }}(ftt_rdata_chunk[{{ chunk_idx }}]);
+{% endfor %}
+{% if trace %}
+    flagmega_program_event(ftt_program_trace, {{ event.cpp_trace_after }});
+{% endif %}
+{% endif %}
+{% endfor %}
+{%- endmacro %}
+
+{% macro parameters(arguments, with_grid, device_function=false) -%}
+{% for argument in arguments %}
+    {{ entry.parameter(argument) }}{{ "," if not loop.last or with_grid or trace or profile }}
+{% endfor %}
+{% if with_grid %}
+    unsigned int *ftt_grid_barrier{{ "," if trace or profile }}
+{% endif %}
+{% if trace %}
+    FlagmegaProgramTrace ftt_program_trace
+{% elif profile %}
+    volatile unsigned long long *ftt_profile_trace, unsigned long long ftt_profile_epoch{{ ", unsigned long long ftt_profile_base" if device_function }}
+{% endif %}
+{%- endmacro %}
+
+{% if not profile and (cpp_program_entry | default(false)) %}
+{% for definition in device_functions | default(()) %}
+static FTT_DEVICE void {{ definition.symbol }}(
+{{ parameters(definition.signature_arguments, barrier_abi | default(distributed_entry)) }}
+);
+{% endfor %}
+{% endif %}
+{% for definition in device_functions | default(()) %}
+static FTT_DEVICE void {{ definition.symbol }}(
+{{ parameters(definition.signature_arguments, grid_abi, device_function=true) }}
+) {
+{% if distributed_entry and not (cpp_grid_barrier_arg | default(false)) %}
+    unsigned int *const ftt_grid_barrier = _ftt_grid_barrier_counters;
+{% endif %}
+{{ entry.mesh_coordinates() }}
+{{ entry.barrier_group_slots() }}
+{{ entry_events_body(definition.schedule.consumer_events, "ftt_profile_base" if profile else "0ULL") }}
+}
+
+{% endfor %}
+FTT_GLOBAL void {{ symbol }}(
+{{ parameters(signature_arguments, grid_abi) }}
+) {
+{% for argument in signature_arguments %}
+    (void){{ argument }};
+{% endfor %}
+{% if distributed_entry and not (cpp_grid_barrier_arg | default(false)) %}
+    unsigned int *const ftt_grid_barrier = _ftt_grid_barrier_counters;
+{% endif %}
+{{ entry.mesh_coordinates() }}
+{{ entry.barrier_group_slots() }}
+{% if not profile %}
+{% for argument in scoped_entry_arguments | default(()) %}
+    {{ argument.name }} = reinterpret_cast<{{ argument_types[argument.name].type }} *>(
+        reinterpret_cast<unsigned char *>({{ argument.name }}) + shard_index * {{ argument.stride }}LL);
+{% endfor %}
+{% endif %}
+{% if trace %}
+    flagmega_program_event(ftt_program_trace, 0);
+{% endif %}
+{{ (entry_events_body(entry_events) | fold_layer_calls) if (cpp_fold_layer_calls | default(false)) and not profile else entry_events_body(entry_events) }}
+{% if trace %}
+    flagmega_program_event(ftt_program_trace, 1);
+{% endif %}
+}
+
+{% if profile or not (cpp_program_entry | default(false)) %}
+{% with cpp_section = "host_launch" %}{% include "entrypoints/call_graph.cpp.jinja" %}{% endwith %}
+{% endif %}
+{% elif cpp_section == "host_launch" %}
+{% set dimensions = () if profile else (native_runtime_dimensions | default(())) %}
+{% set dimension_names = dimensions | map(attribute="name") | list %}
+{% set pointer_count = (signature_arguments | length) - (dimensions | length) %}
+{% set extra_rdata_argument_count = extra_rdata_argument_count | default(0) %}
+{% set total_argument_count = pointer_count + extra_rdata_argument_count %}
+{% macro bind_launch_args() -%}
+    if (ftt::runtime::validate_launch(arguments, {{ total_argument_count }}, dims, dim_count, {{ dimensions | length }}u, ctx) != 0)
+        return -1;
+{% for arg in dimensions %}
+    ftt::dim_t {{ arg.name }} = 0;
+    if (ftt::runtime::bind_dim(dims, {{ loop.index0 }}u, {{ arg.runtime_dim_bounds[0] }}LL, {{ arg.runtime_dim_bounds[1] }}LL, {{ arg.name }}) != 0)
+        return -2;
+{% endfor %}
+{%- endmacro %}
+{% macro call_entry_arguments() -%}
+{% set ptr = namespace(index=0) %}
+{% for argument in signature_arguments %}
+{% if argument in dimension_names %}
+        {{ argument }}{{ "," if not loop.last }}
+{% else %}
+        reinterpret_cast<{{ argument_types[argument].type }} *>(arguments[{{ ptr.index }}]){{ "," if not loop.last }}
+{% set ptr.index = ptr.index + 1 %}
+{% endif %}
+{% endfor %}
+{%- endmacro %}
+// Host launch shim (ABI v3).  `arguments` is the artifact's buffer/pool list
+// in runtime-binding order; `dims` carries sorted runtime dimension extents.
+{% include host_launch_template %}
+
+extern "C" int flagmega_argument_count() { return {{ total_argument_count }}; }
+
+extern "C" int flagmega_dim_count() { return {{ dimensions | length }}; }
+
+extern "C" int flagmega_abi_version() { return FLAGMEGA_CPP_ABI_VERSION; }
+{% if not profile and (rdata_chunk_table_words | default(())) %}
+
+// The rdata chunks this library's code addresses:
+// checked against the manifest at load.
+extern "C" __attribute__((weak, used, visibility("default"))) const unsigned long long flagmega_rdata_chunk_table[{{ rdata_chunk_table_words | length }}] = {{ "{" }}{% for word in rdata_chunk_table_words %}{{ word }}ULL{{ ", " if not loop.last }}{% endfor %}{{ "};" }}
+{% endif %}
+
+{% if not profile %}
+{% with cpp_section = "cpu_diagnostics" %}{% include "entrypoints/cpu_worker_call_graph.cpp.jinja" %}{% endwith %}
+{% endif %}
+
+{% if not profile and (cpp_emit_execution_policy | default(false)) %}
+extern "C" const char *flagmega_execution_policy() { return "{{ execution_policy }}"; }
+
+extern "C" int flagmega_worker_count() { return {{ worker_count }}; }
+{% endif %}
+{% endif %}

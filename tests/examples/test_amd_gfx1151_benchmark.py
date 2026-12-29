@@ -48,7 +48,7 @@ def test_amd_benchmark_requires_common_artifact_checkpoint_provenance():
 
 def test_amd_benchmark_records_loaded_artifact_and_selected_device(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
-    from flagmega.serving.backend import ArtifactBackend
+    from flagmega.serving.backends.artifact import ArtifactBackend
 
     benchmark = runpy.run_path(str(EXAMPLE / "benchmark/benchmark.py"))
     manifest = {

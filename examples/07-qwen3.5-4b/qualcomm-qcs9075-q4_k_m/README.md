@@ -160,7 +160,7 @@ TUTORIAL=$FLAGMEGA/examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m
 ## 2. Build the FastRPC transport (once)
 
 ```sh
-$FLAGMEGA/src/flagmega/runtime/device/hexagon_host/transport/build.sh ~/fm-transport
+$FLAGMEGA/src/flagmega/runtime/hal/hexagon/common/transport/build.sh ~/fm-transport
 # ~/fm-transport/libhexagon_buffer_runner_skel.so   DSP side
 # ~/fm-transport/libflagmega_hexagon_host.so        AP side
 ```

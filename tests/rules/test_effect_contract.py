@@ -7,7 +7,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.rules import (
+from flagmega.compiler.core.rewrite import (
     DataflowRewriter,
     RewriteEffectPolicy,
     RewriteRedirect,

@@ -5,7 +5,7 @@
 from ortools.sat.python import cp_model
 
 from flagmega.ir.bufferization import AllocationStrategy, MemorySpace
-from flagmega.passes.tir.bufferize import BufferLifetime, SATBufferAllocator
+from flagmega.compiler.core.passes.tir.bufferize import BufferLifetime, SATBufferAllocator
 
 
 def test_sat_without_preferences_solves_only_memory_high_water(monkeypatch):

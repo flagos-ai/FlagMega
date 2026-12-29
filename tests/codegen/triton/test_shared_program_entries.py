@@ -6,9 +6,9 @@ import pytest
 from copy import deepcopy
 import math
 
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.errors import ArtifactError
-from flagmega.runtime.programs.kernel_programs import verified_kernel_programs
+from flagmega.runtime.backends.triton.kernel_programs import verified_kernel_programs
 from tests.codegen.triton.test_function_programs import compile_repeated_stages
 from tests.codegen.triton.test_kernel_programs import import_source
 from tests.devices import is_nvidia_sm90
@@ -17,8 +17,10 @@ from tests.devices import is_nvidia_sm90
 @pytest.mark.parametrize("packed", [False, True])
 def test_repeated_calls_share_jit_definitions_with_distinct_actuals(tmp_path, packed):
     module = compile_repeated_stages(packed=packed)
+    from tests.codegen.triton._program_sources import import_program_sources
+
     package = render_triton_package(module, tmp_path)
-    source = import_source(tmp_path / "generated_kernels.py")
+    source = import_program_sources(tmp_path, package)
     kernels = [getattr(source, spec["symbol"]) for spec in package["kernels"]]
     assert len({id(kernel) for kernel in kernels}) == 6
     for stage in range(6):
@@ -35,8 +37,10 @@ def test_shared_entry_rejects_forged_manifest_and_source_binding(tmp_path, chang
                                           implementation="tir.dense_matmul.tensor_descriptor_gemv")
     else:
         module = compile_repeated_stages()
+    from tests.codegen.triton._program_sources import import_program_sources
+
     package = render_triton_package(module, tmp_path)
-    source = import_source(tmp_path / "generated_kernels.py")
+    source = import_program_sources(tmp_path, package)
     kernels = [getattr(source, spec["symbol"]) for spec in package["kernels"]]
     assert len(verified_kernel_programs(package, kernels, module)) == len(kernels)
     forged = deepcopy(package)
@@ -64,7 +68,7 @@ def test_shared_entry_rejects_forged_manifest_and_source_binding(tmp_path, chang
 
 def test_pointer_projection_is_a_byte_addressed_no_copy_view():
     torch = pytest.importorskip("torch")
-    from flagmega.runtime.programs.program_arguments import project_arguments
+    from flagmega.runtime.backends.triton.program_arguments import project_arguments
 
     root = torch.arange(32, dtype=torch.int32)
     binding = dict(kind="pointer", source=0, dtype="int32", byte_offset=12, scope_stride_bytes=64)
@@ -76,8 +80,8 @@ def test_pointer_projection_is_a_byte_addressed_no_copy_view():
 
 
 def test_structured_source_root_keeps_program_offsets_in_bytes_until_source_emission():
-    from flagmega.abi.package.source_roots import annotate_source_binding, source_root_call_expression
-    from flagmega.codegen.triton.programs.structured_programs import _StructuredPrograms
+    from flagmega.abi.memory.source_roots import annotate_source_binding, source_root_call_expression
+    from flagmega.compiler.core.codegen.triton.programs.structured_programs import _StructuredPrograms
 
     abi = {
         "storage": "workspace",
@@ -139,7 +143,7 @@ def test_structured_source_root_keeps_program_offsets_in_bytes_until_source_emis
 
 @pytest.mark.parametrize("value,dtype", [(True, "bool"), (-0., "float64")])
 def test_identity_scalar_projection_preserves_boolean_and_signed_zero(value, dtype):
-    from flagmega.runtime.programs.program_arguments import project_arguments
+    from flagmega.runtime.backends.triton.program_arguments import project_arguments
 
     (actual, ) = project_arguments((dict(kind="scalar_argument", source=0, dtype=dtype, add=0), ), (value, ))
     assert type(actual) is type(value)
@@ -151,8 +155,10 @@ def test_shared_descriptor_entry_preserves_each_call_resource(tmp_path):
     from tests.codegen.triton.descriptors.conftest import _two_call_descriptor_module
 
     module = _two_call_descriptor_module(program_dag=True)
+    from tests.codegen.triton._program_sources import import_program_sources
+
     package = render_triton_package(module, tmp_path)
-    source = import_source(tmp_path / "generated_kernels.py")
+    source = import_program_sources(tmp_path, package)
     assert source.program_first is source.program_second
     specs = package["host_tensor_descriptor_specs"]
     assert len(specs) == 2
@@ -168,8 +174,8 @@ def test_shared_descriptor_entry_preserves_each_call_resource(tmp_path):
 
 
 def test_entry_identity_preserves_the_position_of_device_fences():
-    from flagmega.codegen.triton.programs.function_programs import project_function_programs
-    from flagmega.codegen.triton.tir_package import describe_tir_package
+    from flagmega.compiler.core.codegen.triton.programs.function_programs import project_function_programs
+    from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package
 
     module = compile_repeated_stages(packed=True)
     descriptor = describe_tir_package(module)
@@ -196,7 +202,7 @@ def test_entry_identity_preserves_the_position_of_device_fences():
 def test_linear_offset_source_projection_preserves_generic_and_listenai_contracts(
     descriptor, expected_linear_source,
 ):
-    from flagmega.codegen.triton.programs.function_programs import _bind_function_program_signature
+    from flagmega.compiler.core.codegen.triton.programs.function_programs import _bind_function_program_signature
 
     bindings, parameters, *_ = _bind_function_program_signature(
         ("typed_workspace",),

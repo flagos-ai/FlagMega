@@ -7,11 +7,11 @@ import pytest
 from ortools.sat.python import cp_model
 
 from flagmega.errors import IRVerificationError
-from flagmega.passes.distributed import AutoDistributedPass, solve_search_graph
-from flagmega.passes.distributed.search.search_domains import propagate_domains
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.core.passes.distributed import AutoDistributedPass, solve_search_graph
+from flagmega.compiler.core.passes.distributed.search.search_domains import propagate_domains
+from flagmega.compiler.targets import NvidiaSm90Target
 
-from .helpers import packed_matmul_module
+from .helpers import matmul_module
 
 
 def _sites(graph):
@@ -20,7 +20,7 @@ def _sites(graph):
 
 
 def test_fixed_choices_prune_model_without_changing_search_surface(monkeypatch):
-    graph = AutoDistributedPass._build_graph(packed_matmul_module(), NvidiaSm90Target())
+    graph = AutoDistributedPass._build_graph(matmul_module(), NvidiaSm90Target())
     surface = tuple(tuple(c.id for c in b.candidates) for b in graph.buckets)
     sizes = []
     original = cp_model.CpSolver.solve
@@ -44,8 +44,8 @@ def test_fixed_choices_prune_model_without_changing_search_surface(monkeypatch):
 
 
 def test_propagation_matches_unpruned_cp_sat_for_every_editable_candidate(monkeypatch):
-    from flagmega.passes.distributed.search import search_domains
-    graph = AutoDistributedPass._build_graph(packed_matmul_module(), NvidiaSm90Target())
+    from flagmega.compiler.core.passes.distributed.search import search_domains
+    graph = AutoDistributedPass._build_graph(matmul_module(), NvidiaSm90Target())
 
     def unpruned(graph, fixed, sites):
         return {
@@ -66,7 +66,7 @@ def test_propagation_matches_unpruned_cp_sat_for_every_editable_candidate(monkey
 
 
 def test_impossible_output_or_fixed_choice_fails_before_sat():
-    graph = AutoDistributedPass._build_graph(packed_matmul_module(), NvidiaSm90Target())
+    graph = AutoDistributedPass._build_graph(matmul_module(), NvidiaSm90Target())
     with pytest.raises(IRVerificationError, match="unknown nodes"):
         propagate_domains(graph, {"missing": "x"}, _sites(graph))
     with pytest.raises(IRVerificationError, match="not legal"):

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.fixture(scope="module")
 def artifact(tmp_path_factory):
     directory = tmp_path_factory.mktemp("query-artifact")
-    return write_artifact(compile_pair("tir.dense_matmul.packed_k_major_mma"), directory,
+    return write_artifact(compile_pair(), directory,
                           target="nvidia-sm90", emit_executable=True)
 
 

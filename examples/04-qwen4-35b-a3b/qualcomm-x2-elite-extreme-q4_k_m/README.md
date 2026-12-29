@@ -465,7 +465,7 @@ process: do not run llama.cpp at the same time.
 | [`run.ps1`](run.ps1) | Runs the model with llama.cpp (step 4) |
 | [`requirements-hexagon.txt`](requirements-hexagon.txt) | Python packages of the compiler |
 | [`env.ps1`](env.ps1) | Paths, compiler environment and run-time variables |
-| [`build_host.ps1`](build_host.ps1) | Invokes `src/flagmega/runtime/device/hexagon_host/windows/build.ps1` to build the shared Windows FastRPC transport and native runtime |
+| [`build_host.ps1`](build_host.ps1) | Invokes `src/flagmega/runtime/hal/hexagon/common/windows/build.ps1` to build the shared Windows FastRPC transport and native runtime |
 | [`build.py`](build.py) | Compiles (via `flagmega.hosting.hexagon_build`), links and signs the model library |
 | [`sign.py`](sign.py) | Catalog signing |
 | [`models/`](models) | Model recipes (`qwen4-35b-a3b-q4_k_m.json` plus MiniCPM5 / MiniCPM-V-4.7 recipes) |

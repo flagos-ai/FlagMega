@@ -15,7 +15,7 @@ import tempfile
 import torch
 import triton
 
-from flagmega.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 
 TEMPLATE = "kernels/residual/hc_pre_norm/local.py.jinja"
 

@@ -1,12 +1,12 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.codegen.triton.kernel_call_renderers import _FAMILY_ENCODERS
-from flagmega.codegen.triton.templates import (
+from flagmega.compiler.core.codegen.triton.families.bindings.common import _FAMILY_ENCODERS
+from flagmega.compiler.core.codegen.triton.templates import (
     KernelTemplateSpec,
     TritonTemplateRegistry,
 )
-from flagmega.codegen.triton.catalogs.core import (
+from flagmega.compiler.core.codegen.triton.families.selection.loader import (
     portable_triton_implementation_model, )
 
 
@@ -23,12 +23,12 @@ def test_every_catalog_implementation_has_a_renderer_and_resolvable_template():
 
 
 def test_nvidia_models_keep_portable_gdn_registrations_and_drop_standalone_phases():
-    from flagmega.targets.nvidia.machine import NvidiaSm89Machine, NvidiaSm90Machine
-    from flagmega.targets.nvidia.sm120.target import NvidiaSm120Machine
+    from flagmega.compiler.targets.nvidia.machine import NvidiaSm89Machine, NvidiaSm90Machine
+    from flagmega.compiler.targets.nvidia.sm120.target import NvidiaSm120Machine
 
     portable = portable_triton_implementation_model()
-    gdn = {item.id for item in portable.implementations if item.family in {"gdn_convolution", "gdn_recurrent"}}
-    assert {"tir.gdn_convolution.persistent", "tir.gdn_recurrent.persistent"} <= gdn
+    gdn = {item.id for item in portable.implementations if item.family in {"gdn_convolution", "gated_delta_net"}}
+    assert {"tir.gdn_convolution.persistent", "tir.gated_delta_net.portable"} <= gdn
     models = (
         portable,
         NvidiaSm89Machine().triton_implementation_model(),

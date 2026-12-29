@@ -1,0 +1,154 @@
+# Copyright 2025- FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+
+from dataclasses import replace
+# Shared pytest fixtures for descriptor code generation tests.
+
+
+from flagmega import ir as fm
+from flagmega.compiler import Compiler
+from flagmega.compiler.core.selection import override_plan
+
+
+def _two_call_descriptor_module(*, transpose_b: bool = False, program_dag: bool = False) -> fm.IRModule:
+    # This fixture exercises the logical DenseMatMul descriptor contract.
+    # Start at its typed resume boundary; AutoPacking selects another layout.
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
+    value_type = fm.tensor_type("bfloat16", (1, 128))
+    weight_type = fm.tensor_type("bfloat16", (128, 128))
+
+    worker_value = builder.var("worker_value", value_type, id="worker_value")
+    worker_weight = builder.var("worker_weight", weight_type, id="worker_weight")
+    projection = builder.call(
+        "math.matmul",
+        (worker_value, worker_weight),
+        value_type,
+        id="projection",
+        attrs={"transpose_a": False, "transpose_b": transpose_b},
+        metadata={
+            "selected_vectorization": "vectorization.matmul.n", "selected_vector_axes": (1, ), "selected_vector_lanes":
+            (8, )
+        },
+    )
+    builder.function(
+        "worker",
+        (worker_value, worker_weight),
+        (projection, ),
+        attrs={"calling_convention": "device", "noinline": True, "reusable": True},
+    )
+
+    value = builder.var("value", value_type, id="value")
+    first_weight = builder.var("first_weight", weight_type, id="first_weight")
+    second_weight = builder.var("second_weight", weight_type, id="second_weight")
+    first = builder.call(
+        "builtin.call",
+        (value, first_weight),
+        value_type,
+        id="first",
+        attrs={"callee": "worker"},
+    )
+    second = builder.call(
+        "builtin.call",
+        (first, second_weight),
+        value_type,
+        id="second",
+        attrs={"callee": "worker"},
+    )
+    builder.function("main", (value, first_weight, second_weight), (second, ))
+
+    compiler = Compiler()
+    proposed_tir = compiler.compile(builder.build(entry="main"), stop_after="fuse-regions").module
+    projection_point = next(point for point in proposed_tir.selection_points
+                            if point.kind == "tir" and point.owner == projection.id)
+    selected_tir = compiler.run_stage(
+        proposed_tir,
+        "lower-tir",
+        plan=override_plan(
+            proposed_tir,
+            ((projection_point.id, "tir.dense_matmul.tensor_descriptor_gemv"), ),
+        ),
+    ).module
+    if program_dag:
+        from flagmega.compiler.core.passes import FunctionalPass, PassManager
+        from flagmega.compiler.core.passes.functions import function_nodes
+
+        calls = [
+            n.id
+            for n in function_nodes(selected_tir, selected_tir.function_map[selected_tir.entry])
+            if n.op in {"tir.call", "builtin.call", "tir.kernel"}
+        ]
+        symbols = {
+            name: "program_" + name if name in {"first", "second"} else f"program_adapter_{index}"
+            for index, name in enumerate(calls)
+        }
+        programs = tuple(
+            dict(symbol=symbols[name], calls=(name, ), num_warps=4, depends_on=(symbols[calls[index -
+                                                                                              1]], ) if index else ())
+            for index, name in enumerate(calls))
+        selected_tir = PassManager().add(
+            FunctionalPass("TestDescriptorPrograms",
+                           lambda m: replace(m, metadata={**m.metadata, "kernel_program_partition": programs}))).run(
+                               selected_tir).module
+    return compiler.compile(selected_tir).module
+
+
+def _packed_glu_descriptor_pipeline_module(
+    implementation: str = ("tir.dense_matmul_glu."
+                           "packed_tensor_descriptor_smem_pipeline_full_lhs_gemv"),
+    *,
+    reduction_extent: int = 2048,
+    output_extent: int = 2048,
+    compiler: Compiler | None = None,
+    round_activation: bool = True,
+) -> fm.IRModule:
+
+    class DenseGlu(fm.Module):
+
+        def __init__(self):
+            super().__init__(dialect="high_level", stage="imported", entry="main")
+
+        def forward(self):
+            value = self.input(
+                "value",
+                fm.tensor_type("bfloat16", (1, reduction_extent)),
+                id="value",
+            )
+            gate = self.weight(
+                "gate",
+                fm.tensor_type("bfloat16", (output_extent, reduction_extent)),
+                source="memory",
+                key="gate",
+                id="gate",
+            )
+            up = self.weight(
+                "up",
+                fm.tensor_type("bfloat16", (output_extent, reduction_extent)),
+                source="memory",
+                key="up",
+                id="up",
+            )
+            output = fm.F.nn.dense_matmul_glu(
+                value,
+                gate,
+                up,
+                activation="silu",
+                round_activation=round_activation,
+                name="glu",
+            )
+            self.function("main", (value, ), (output, ))
+
+    compiler = compiler or Compiler()
+    proposed = compiler.compile(DenseGlu().build(), stop_after="fuse-regions").module
+    eligible = tuple(value for value in proposed.selection_points
+                     if implementation in {candidate.id
+                                           for candidate in value.candidates})
+    assert eligible, tuple(
+        (value.id, tuple(candidate.id for candidate in value.candidates)) for value in proposed.selection_points)
+    point = eligible[0]
+    selected = compiler.run_stage(
+        proposed,
+        "lower-tir",
+        plan=override_plan(proposed, ((point.id, implementation), )),
+    ).module
+    return compiler.compile(selected).module

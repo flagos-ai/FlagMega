@@ -9,21 +9,20 @@ from dataclasses import dataclass, replace
 from functools import cache
 from importlib import import_module
 
-from flagmega.codegen.registry import CodegenBackendRegistry
+from flagmega.compiler.core.codegen.registry import CodegenBackendRegistry
+from flagmega.compiler.core.diagnostics import DiagnosticSession
+from flagmega.compiler.core.dialects import BUILTIN_DIALECTS, DialectSpec
+from flagmega.compiler.core.importer.core.registry import ModelImporterRegistry, ModelImporterSpec
+from flagmega.compiler.core.options import CompileOptions
+from flagmega.compiler.core.stages import Stage, StageRegistry, builtin_stages
+from flagmega.compiler.core.targets import topology as device_topology
+from flagmega.compiler.core.targets.plugin import ConfiguredTarget
+from flagmega.compiler.targets import get_target, target_names
 from flagmega.contracts.codegen import CodegenBackend
 from flagmega.contracts.target import ImplementationCatalog, ModuleProfile, Target, TargetBuildContext
-from flagmega.diagnostics import DiagnosticSession
-from flagmega.dialects import BUILTIN_DIALECTS, DialectSpec
 from flagmega.errors import StageError
 from flagmega.hosting.session import CompileSession
-from flagmega.importer.core.registry import ModelImporterRegistry, ModelImporterSpec
 from flagmega.ir import IRModule
-from flagmega.options import CompileOptions
-from flagmega.passes.core.pipeline import PIPELINE_GROUPS, PipelineGroup
-from flagmega.stages import Stage, StageRegistry, builtin_stages
-from flagmega.targets import get_target, target_names
-from flagmega.targets.core import topology as device_topology
-from flagmega.targets.ftt.pyftt import PyFttTarget
 
 
 @dataclass(frozen=True)
@@ -33,8 +32,7 @@ class TargetRegistration:
 
 
 class CompilerHost:
-    def __init__(self, *, pipeline_groups: tuple[PipelineGroup, ...] = PIPELINE_GROUPS) -> None:
-        self.pipeline_groups = pipeline_groups
+    def __init__(self) -> None:
         self.dialects: dict[str, DialectSpec] = {}
         self.importers = ModelImporterRegistry()
         self.stages = StageRegistry()
@@ -45,9 +43,9 @@ class CompilerHost:
 
     @classmethod
     def create_default(cls) -> CompilerHost:
-        from flagmega.codegen.cpp.backend import CppCodegenBackend
-        from flagmega.codegen.triton.backend import TritonCodegenBackend
-        from flagmega.importer.core.model import register_builtin_importers
+        from flagmega.compiler.core.codegen.cpp.backend import CppCodegenBackend
+        from flagmega.compiler.core.codegen.triton.backend import TritonCodegenBackend
+        from flagmega.compiler.core.importer.core.model import register_builtin_importers
 
         host = cls()
         for dialect in BUILTIN_DIALECTS:
@@ -167,7 +165,7 @@ def _build_registered_target(context: TargetBuildContext) -> Target:
         parameters["topology"] = topology
     if hasattr(base, "for_profile"):
         parameters["module_profile"] = context.module_profile
-    elif not isinstance(base, PyFttTarget):
+    elif not isinstance(base, ConfiguredTarget):
         return base
     if context.catalog_provider is not None:
         catalog = context.catalog_provider(context.target_name, context.codegen_backend or "triton")
@@ -177,10 +175,17 @@ def _build_registered_target(context: TargetBuildContext) -> Target:
 
 
 
+@cache
 def builtin_tir_backend_services():
-    from flagmega.codegen.triton.backend import builtin_tir_backend_services as services
+    from flagmega.compiler.core.codegen.cpp.templates import CppKernelTemplateSpec, CppTemplateRegistry
+    from flagmega.compiler.core.codegen.triton.backend import builtin_tir_backend_services as services
 
-    return services()
+    templates = CppTemplateRegistry()
+
+    def cpp_template_available(family, variant, platform, architecture):
+        return templates.available(CppKernelTemplateSpec(family, variant, platform, architecture))
+
+    return services(cpp_template_available=cpp_template_available)
 
 
 def builtin_capability_snapshot(architecture):

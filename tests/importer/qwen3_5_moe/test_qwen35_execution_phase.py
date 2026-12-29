@@ -6,8 +6,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import ImporterError
-from flagmega.importer import import_model
-from flagmega.passes.core.shape_bucket import refine_shape_bucket
+from flagmega.compiler.core.importer import import_model
+from flagmega.compiler.core.passes.core.shape_bucket import refine_shape_bucket
 from tests.importer.qwen3_5_moe.helpers import checkpoint
 
 

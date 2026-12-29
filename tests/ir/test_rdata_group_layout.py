@@ -8,7 +8,7 @@ from flagmega.ir import DType, IRBuilder, make_buffer_plan, tensor_type
 
 
 def _grouped_module(indices=(0, 1, 2), *, count=3):
-    builder = IRBuilder(dialect="high_level", stage="selected_tir")
+    builder = IRBuilder(dialect="high_level", stage="lower-tir")
     values = []
     for index in indices:
         values.append(

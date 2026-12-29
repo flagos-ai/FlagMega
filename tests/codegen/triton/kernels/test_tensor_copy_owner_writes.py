@@ -1,13 +1,14 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from dataclasses import replace
 
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton import render_triton_package
-from flagmega.codegen.triton.kernel_call_renderers import prepare_kernel_calls
+from flagmega.compiler.core.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton.programs.call_render_registry import prepare_kernel_calls
 from flagmega.compiler import Compiler
 from tests.ir.ops.primitive_helpers import primitive_module
 from tests.ir.ops.tensors.test_concat_local_contract import concat_module
@@ -22,11 +23,11 @@ def test_canonical_copy_result_has_one_writer_per_broadcast_owner_group(tmp_path
         value_type = fm.DistributedType(fm.tensor_type("float32", (8, 1)), (fm.SBP.split_block_cyclic(
             (0, ), 2), fm.SBP.broadcast()), placement)
         module = primitive_module(fm.get_definition("tensors.broadcast_to"), (value_type, ), shape=(8, 7))
-    module = replace(module, stage="frozen_constants",
+    module = replace(module, stage="distribute",
                      metadata={"auto_distribution": {"placement": placement.to_data()}})
     package = render_triton_package(Compiler().compile(module).module, tmp_path / "package")
     calls = prepare_kernel_calls(package["runtime_binding"]["call_abi"]["kernel_calls"], function_name="main")
     call = next(call for call in calls if call["family"] == family)
     assert call["writer_active"] != "True"
-    source = (tmp_path / "package/generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path / "package")
     assert f"mask=_fm_mask & ({call['writer_active']})" in source

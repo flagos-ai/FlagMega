@@ -35,7 +35,7 @@ def loop_module(stop=3, step=1):
 @pytest.mark.parametrize("stop,step,trips", [(0, 1, 0), (-1, 1, 0), (1, 1, 1), (5, 2, 3)])
 def test_for_evaluates_recurrence(stop, step, trips):
     torch = pytest.importorskip("torch")
-    from flagmega.evaluator import TorchEvaluator
+    from flagmega.compiler.core.evaluator import TorchEvaluator
 
     module = verify_module(loop_module(stop, step))
     value = torch.arange(4, dtype=torch.float32)

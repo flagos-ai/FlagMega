@@ -1,0 +1,86 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+#include <ftt/kernels/conv1d.h>
+{% for header in convolution_vector_headers | default(()) %}
+#include <{{ header }}>
+{% endfor %}
+{% set worker = worker | default(false) %}
+{% for call in render_calls if call.family == convolution_family and call.variant == "persistent" %}
+{% set gdn = call.family == "gdn_convolution" %}
+{% set slots = call.token_states | default(()) if gdn and not worker and not (convolution_vector_template | default(none)) else () %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates(worker=worker) }}
+{% if worker %}
+{{ entry.worker_identity() }}
+{% else %}
+{{ entry.thread_identity() }}
+{% endif %}
+    auto *const ftt_conv_source = {{ (call.qkv if gdn else call.normalized) | cppexpr }};
+    auto *const ftt_conv_state = {{ call.state | cppexpr }};
+    auto *const ftt_conv_weight = {{ call.weight | cppexpr }};
+    auto *const ftt_conv_result = {{ call.result | cppexpr }};
+{% for slot in slots %}
+    auto *const token_state_{{ loop.index0 }} = {{ slot | cppexpr }};
+{% endfor %}
+
+{% if convolution_vector_template | default(none) %}
+{% with cpp_section = "vector_convolution" %}{% include convolution_vector_template %}{% endwith %}
+{% endif %}
+{% if worker %}
+    const ftt::dim_t channels_per_worker = (({{ call.local_capacity }}LL + ftt_threads - 1) / ftt_threads + 7) / 8 * 8;
+    const ftt::dim_t first_channel = ftt_thread * channels_per_worker;
+    const ftt::dim_t last_channel = ftt::min(first_channel + channels_per_worker, {{ call.local_capacity }}LL);
+    for (ftt::dim_t token_index = 0; token_index < {{ call.tokens }}LL; ++token_index)
+    for (ftt::dim_t local_channels = first_channel; local_channels < last_channel; ++local_channels) {
+{% elif gdn %}
+{{ entry.parallel_loop("local_channels", call.local_capacity) }} {
+{% else %}
+{{ entry.strided_loop("local_channels", call.local_capacity) }} {
+{% endif %}
+        if (!(local_channels < ({{ call.active_channels | cppexpr }})) || !({{ call.writer_active | cppexpr }})) continue;
+{% if gdn %}
+        const ftt::dim_t channel = {{ call.global_channel | cppexpr }};
+        [[maybe_unused]] const ftt::dim_t state_base = (channel / 8) * {{ call.history * 8 }}LL + channel % 8;
+        constexpr ftt::dim_t history_stride = 8;
+{% else %}
+        [[maybe_unused]] const ftt::dim_t state_base = {{ call.state_base | cppexpr }};
+        constexpr ftt::dim_t history_stride = {{ call.state_history_stride }}LL;
+{% endif %}
+        const ftt::dim_t weight_base = {{ call.weight_offset | cppexpr }};
+{% if not worker %}
+        for (ftt::dim_t token_index = 0; token_index < {{ call.tokens }}LL; ++token_index) {
+{% endif %}
+            const float current = ftt::to_float(ftt_conv_source[{{ call.source_offset | cppexpr }}]);
+            auto round_product = [](float v) {
+{% if gdn and call.round_products %}
+                return ftt::to_float(ftt::to_bfloat16(v));
+{% else %}
+                return v;
+{% endif %}
+            };
+            float accumulator = ftt::kernels::causal_conv1d_step<{{ call.history }}, {{ call.history + 1 if gdn else call.kernel }},
+                {{ 1 if gdn else call.dilation }}, {{ "true" if gdn and call.current_first else "false" }},
+                {{ "true" if gdn and call.round_products else "false" }}>(
+                current, ftt_conv_state{{ " + state_base" if call.history else "" }}, history_stride, ftt_conv_weight + weight_base, {{ call.weight_kernel_stride }},
+                [](auto value) { return ftt::to_float(value); },
+                [&](float value) { return ftt::store_as(ftt_conv_state, value); },
+                round_product);
+{% for slot in slots %}
+            if (token_index == {{ loop.index0 }})
+                for (ftt::dim_t k = 0; k < {{ call.history }}LL; ++k) {
+                    const auto offset = state_base + k * history_stride;
+                    token_state_{{ loop.index0 }}[offset] = ftt_conv_state[offset];
+                }
+{% endfor %}
+{% if gdn and call.round_before_activation %}
+            accumulator = ftt::to_float(ftt::to_bfloat16(accumulator));
+{% endif %}
+            ftt_conv_result[{{ call.result_offset | cppexpr }}] = ftt::store_as(ftt_conv_result, ftt::silu(accumulator));
+{% if not worker %}
+        }
+{% endif %}
+    }
+{% if gdn and not worker %}
+{{ entry.parallel_loop_end() }}
+{% endif %}
+}
+{% endfor %}

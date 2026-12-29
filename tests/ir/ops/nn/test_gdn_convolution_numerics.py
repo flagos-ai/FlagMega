@@ -8,11 +8,11 @@ import json
 from pathlib import Path
 
 from flagmega import ir as fm
-from flagmega import pattern_match as pm
+from flagmega.compiler.core.rewrite import pattern_match as pm
 from flagmega.errors import IRSchemaError
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-from flagmega.runtime.states.gdn import create_gdn_state
+from flagmega.runtime.states import create_gdn_state
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import GatedDeltaNetConvolution
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
 from tests.ir.ops.primitive_helpers import primitive_module

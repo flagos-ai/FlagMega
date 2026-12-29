@@ -5,10 +5,10 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.artifacts.rdata import _checkpoint_storage_key
+from flagmega.artifacts.readonly.index_helpers import _checkpoint_storage_key
 from flagmega.errors import CodegenError, NumpyMaterializationUnsupported
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.core.constants import FreezeConstantIslandsPass
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.core.constants import FreezeConstantIslandsPass
 from flagmega.compiler import Compiler
 
 
@@ -26,7 +26,7 @@ def graph(weight=False):
             y = fm.F.with_ops(fm.F.tensors.reshape, x, shape=(4, 8), pre_ops={"value": square}, name="y")
             self.function("main", () if weight else (x, ), (y, ))
 
-    return Graph(dialect="high_level", stage="imported" if weight else "frozen_constants", entry="main").build()
+    return Graph(dialect="high_level", stage="imported" if weight else "distribute", entry="main").build()
 
 
 def test_fused_storage_view_is_not_a_checkpoint_byte_identity():

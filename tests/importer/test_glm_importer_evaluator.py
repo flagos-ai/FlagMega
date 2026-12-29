@@ -11,14 +11,14 @@ import torch
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.errors import ImporterError
-from flagmega.evaluator import CheckpointWeightResolver, TorchEvaluator
-from flagmega.importer import MemoryCheckpoint, TensorInfo
-from flagmega.importer import import_model
-from flagmega.importer.models.glm5_moe import Glm5MoeImporter, Glm5MoeModelImporter
-from flagmega.importer.models.glm5_moe.config import Glm5MoeConfig
+from flagmega.compiler.core.evaluator import CheckpointWeightResolver, TorchEvaluator
+from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.core.importer import import_model
+from flagmega.compiler.models.glm5_moe import Glm5MoeImporter, Glm5MoeModelImporter
+from flagmega.compiler.models.glm5_moe.config import Glm5MoeConfig
 from flagmega.ir import DType
-from flagmega.runtime.states.dsa_indexer import create_dsa_indexer_state
-from flagmega.runtime.states.paged_attention import create_paged_attention_state
+from flagmega.runtime.states import create_dsa_indexer_state
+from flagmega.runtime.states import create_paged_attention_state
 from flagmega.runtime import load
 
 from tests.importer.glm5_moe import helpers as glm_helpers
@@ -48,10 +48,9 @@ def test_import_validates_and_records_layer_contract():
     assert module.metadata["layer_types"] == ("deepseek_sparse_attention", )
     assert module.metadata["num_experts_per_tok"] == 2
     names = {node.op for node in module.nodes}
-    assert "nn.sparse_experts" in names
-    assert "nn.staged_routing" in names
+    assert "nn.grouped_matmul" in names
+    assert "nn.moe_route" in names
     assert "nn.paged_attention" in names
-    # One staged-routing stage replaces the sigmoid/add/top_k/gather/sum/div/mul chain.
 
 
 def test_glm_mla_advances_paged_cache_once_per_decode_token():
@@ -86,11 +85,10 @@ def test_importer_imports_kda_layer_with_new_operators():
     module = Glm5MoeImporter(checkpoint, layer=4).import_module()
     assert module.metadata["layer_types"] == ("linear_attention", )
     names = {node.op for node in module.nodes}
-    assert "nn.kda_convolution" in names
+    assert "nn.gdn_convolution" in names
     # The gate-fused variant: the forget gate and the beta sigmoid live inside
     # the recurrence, so the plain kda_recurrent_core is no longer emitted here.
-    assert "nn.kda_gated_recurrent_core" in names
-    assert "nn.kda_recurrent_core" not in names
+    assert any(node.op == "nn.gated_delta_net" and node.attrs["variant"] == "kda" for node in module.nodes)
     kda_types = Glm5MoeImporter(checkpoint, layer=4).config.weight_types("linear_attention")
     assert tuple(dim.fixed_value for dim in kda_types["self_attn.q_conv1d.weight"].shape[-2:]) == (1, 4)
     assert "self_attn.k_conv1d.weight" in kda_types
@@ -99,7 +97,7 @@ def test_importer_imports_kda_layer_with_new_operators():
 
 
 def test_registry_resolves_glm_checkpoint():
-    from flagmega.importer import import_model_layer
+    from flagmega.compiler.core.importer import import_model_layer
 
     checkpoint = glm_helpers.checkpoint(REDUCED, with_values=False)
     module = import_model_layer(checkpoint, layer=glm_helpers.checkpoint_layer(REDUCED))
@@ -150,8 +148,8 @@ def test_full_importer_compiles_native_fp8_block_scaled_separate_experts():
     scale = dict(REDUCED, quantized=True, fp8_block_size=(4, 4))
     checkpoint = glm_helpers.checkpoint(scale, with_values=False, full_model=True, expert_layout="separate")
     module = Glm5MoeModelImporter(checkpoint).import_module()
-    assert any(node.op == "math.block_scaled_matmul" for node in module.nodes)
-    assert any(node.op == "nn.sparse_experts" for node in module.nodes)
+    assert any(node.op == "tensors.quantize" and "scale_block" in node.attrs for node in module.nodes)
+    assert any(node.op == "nn.grouped_matmul" for node in module.nodes)
     compiled = Compiler().compile(module).module
     assert compiled.stage == "bufferized_tir"
 
@@ -207,8 +205,8 @@ def test_full_importer_evaluates_stateful_dsa_indexer_and_sparse_attention():
     assert outputs[0].shape == (1, text["vocab_size"])
     assert dsa_state.sequence_length == 1
     assert paged_state.sequence_length == 1
-    assert any(node.op == "nn.dsa_indexer" for node in module.nodes)
-    assert any(node.op == "nn.dsa_paged_attention" for node in module.nodes)
+    assert any(node.op == "nn.sparse_index_select" for node in module.nodes)
+    assert any(node.op == "nn.paged_attention" and len(node.inputs) == 4 for node in module.nodes)
 
 
 def test_glm_importer_rejects_mla_cache_dimension_mismatch():

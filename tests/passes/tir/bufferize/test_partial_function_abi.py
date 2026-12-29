@@ -17,18 +17,18 @@ def test_partial_statistics_preserve_owner_components_across_function_abi(hierar
         (fm.SBP.broadcast(), fm.SBP.split_contiguous(axes)),
         placement,
     )
-    stats_tensor = fm.tensor_type("float32", (1, 1, 1))
-    partial = fm.DistributedType(stats_tensor, (fm.SBP.broadcast(), ) * 3, placement, fm.SBP.partial(axes))
-    complete = fm.DistributedType(stats_tensor, (fm.SBP.broadcast(), ) * 3, placement)
+    stats_tensor = fm.tensor_type("float32", (1, 1))
+    partial = fm.DistributedType(stats_tensor, (fm.SBP.broadcast(), ) * 2, placement, fm.SBP.partial(axes))
+    complete = fm.DistributedType(stats_tensor, (fm.SBP.broadcast(), ) * 2, placement)
 
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="tir", stage="selected_tir", entry="main")
+            super().__init__(dialect="tir", stage="lower-tir", entry="main")
 
         def forward(self):
             parameter = self.input("parameter", split, id="parameter")
-            stats = fm.F.nn.norm_stats(parameter, axis=-1, use_mean=False, name="stats")
+            stats = fm.F.math.reduce_sum(parameter, axes=(-1,), keep_dims=True, name="stats")
             self.function("producer", (parameter, ), (stats, ), attrs={"reusable": True, "noinline": True})
             forwarded = self.input("forwarded", partial, id="forwarded")
             self.function("forward", (forwarded, ), (forwarded, ), attrs={"reusable": True, "noinline": True})

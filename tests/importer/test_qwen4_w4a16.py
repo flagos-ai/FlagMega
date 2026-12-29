@@ -5,9 +5,9 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("gguf")
-from flagmega.importer.models.qwen4_moe.importer import Qwen4MoeImporter
+from flagmega.compiler.models.qwen4_moe.importer import Qwen4MoeImporter
 from flagmega.ir import verify_module
-from flagmega.passes.core.shape_bucket import refine_shape_bucket
+from flagmega.compiler.core.passes.core.shape_bucket import refine_shape_bucket
 from tests.integration.qwen4.gguf_fixture import build_split_checkpoint
 
 
@@ -36,13 +36,14 @@ def test_native_buckets(native):
         assert graph.node_map["input_ids"].type.shape[0].is_fixed == (name == "decode")
         assert graph.node_map["ple_rows_0"].type.shape[0] == graph.node_map["input_ids"].type.shape[0]
         assert graph.node_map["logits"].type.shape[0].fixed_value == 1
-        assert any(n.op == "nn.sparse_experts_gate_up" and n.attrs["weight_encoding"] == "Q4_0" for n in graph.nodes)
+        assert any(n.op == "nn.grouped_matmul" and
+                   graph.node_map[n.inputs[1]].attrs.get("native_encoding") == "Q4_0" for n in graph.nodes)
 
 
 @pytest.mark.parametrize("chunk", [2, 4, 6, 9])
 def test_prefill_then_decode(native, chunk):
     torch = pytest.importorskip("torch")
-    from flagmega.serving.engine import TextGenerationEngine
+    from flagmega.serving.engine.text_engine import TextGenerationEngine
     from qwen4_w4a16 import Qwen4W4Backend
 
     b = Qwen4W4Backend(native.checkpoint.path, device="cpu", chunk=chunk, capacity=64)
@@ -110,8 +111,8 @@ def test_reject_incompatible_banks(tmp_path):
 def test_artifact_ngram_rows(native, tmp_path):
     torch = pytest.importorskip("torch")
     from flagmega.artifacts.host_staging import pack_host_staging
-    from flagmega.importer.models.qwen4_moe.ple_staging import PleHostTable
-    from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable
+    from flagmega.compiler.models.qwen4_moe.ple_staging import PleHostTable
+    from flagmega.runtime.host_staged.decode_entry import ArtifactHostLookupTable
 
     descriptor, _ = pack_host_staging(native.import_module(), native.checkpoint, tmp_path)
     sources = [tmp_path / s["path"] for s in descriptor["sources"]]
@@ -136,7 +137,7 @@ def test_cross_page_and_single_token_tail(native, length, limits):
     torch = pytest.importorskip("torch")
     from qwen4_w4a16 import Qwen4W4Backend
 
-    from flagmega.serving.engine import TextGenerationEngine
+    from flagmega.serving.engine.text_engine import TextGenerationEngine
 
     tokens = [(i * 31 + 1) % 256 for i in range(length)]
     runs = []

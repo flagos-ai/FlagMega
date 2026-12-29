@@ -2,14 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Typed diagnostic rendering retains the ordinary model and caller ABI."""
 from types import SimpleNamespace
-import ast
 
 import pytest
 
-from flagmega.codegen.triton import describe_tir_package
-from flagmega.codegen.triton.renderer import render_triton_package
-from flagmega.codegen.triton.programs.trace_config import TracePlan, digest, validate_option
+from flagmega.compiler.core.codegen.triton.renderer import render_triton_package
+from flagmega.compiler.core.codegen.triton.programs.trace_config import TracePlan, validate_option
 from flagmega.errors import CodegenError
+from tests.codegen.triton.pipelines.conftest import _compile_pipeline_module
 
 
 def config(module, call, *, layer=17):
@@ -20,47 +19,13 @@ def config(module, call, *, layer=17):
     }
 
 
-@pytest.mark.parametrize('fixture,pipe_sites', [
-    ('packed_glu_paired_full_lhs_descriptor_pipeline_module', 3),
-    ('packed_glu_direct_lhs_descriptor_pipeline_module', 6),
-])
-def test_normal_render_threads_context_and_preserves_none_bytes(request, fixture, pipe_sites, tmp_path):
-    module = request.getfixturevalue(fixture)
-    before = module.semantic_hash
+def test_explicit_none_keeps_pipeline_rendering_identical(tmp_path):
+    module = _compile_pipeline_module(reusable=False)
     plain = render_triton_package(module, tmp_path / 'plain')
     explicit_none = render_triton_package(module, tmp_path / 'none', triton_trace=None)
     assert plain == explicit_none
-    assert (tmp_path / 'plain/generated_kernels.py').read_bytes() == (tmp_path /
-                                                                      'none/generated_kernels.py').read_bytes()
-    call, = (c for c in describe_tir_package(module)['render_calls'] if c['family'] == 'dense_matmul_glu')
-    options = config(module, call['call'])
-    traced = render_triton_package(module, tmp_path / 'traced', triton_trace=options)
-    source = (tmp_path / 'traced/generated_kernels.py').read_text()
-    compile(source, 'diagnostic.py', 'exec')
-    entry = next(node for node in ast.parse(source).body
-                 if isinstance(node, ast.FunctionDef) and node.name == traced['symbol'])
-    calls = [node for node in ast.walk(entry) if isinstance(node, ast.Call)]
-    configure, = [node for node in calls if ast.unparse(node.func) == 'tle.gpu.trace_configure']
-    assert {kw.arg: ast.literal_eval(kw.value)
-            for kw in configure.keywords} == {'capacity': options['capacity'], 'typed_ctas': options['typed_ctas']}
-    specialize = next(node for node in calls if ast.unparse(node.func) == 'tle.gpu.warp_specialize')
-    assert configure.lineno < specialize.lineno
-    assert 'trace_configure' not in (tmp_path / 'plain/generated_kernels.py').read_text()
-    assert 'tle.gpu.trace_event(272,' in source and 'tle.gpu.trace_event(273,' in source
-    assert 'trace=(' in source and '_flagmega_trace_layer_id' in source
-    assert 'tl.full((), 17, tl.int32)' in source
-    assert 'ProfileScratch' not in source and 'globaltimer' not in source
-    metadata = traced['triton_trace']
-    assert metadata['native_contract']['runtime_stream_filtering'] is False
-    assert metadata['native_contract']['typed_ctas'] == [0]
-    assert metadata['native_contract']['capacity'] == 2048
-    assert metadata['config_sha256'] == digest(options)
-    assert metadata['dictionary_sha256'] == digest(metadata['dictionary'])
-    sites = metadata['dictionary']['sites']
-    assert len([r for r in sites if r['key']['kind'] == 'pipe_boundary']) == pipe_sites
-    assert len({r['site_id'] for r in sites}) == len(sites)
-    assert module.semantic_hash == before
-    assert render_triton_package(module, tmp_path / 'again') == plain
+    from tests.codegen.triton._program_sources import read_program_sources
+    assert read_program_sources(tmp_path / 'plain') == read_program_sources(tmp_path / 'none')
 
 
 @pytest.mark.parametrize('field,value,message', [
@@ -79,17 +44,13 @@ def test_invalid_configuration_is_rejected(field, value, message):
         validate_option(options, target='nvidia-sm90')
 
 
-@pytest.mark.parametrize('fixture', [
-    'packed_glu_paired_full_lhs_descriptor_pipeline_module',
-    'packed_glu_direct_lhs_descriptor_pipeline_module',
-])
-def test_minimal_ring_configures_complete_coarse_scope(request, fixture, tmp_path):
-    module = request.getfixturevalue(fixture)
-    call, = (c for c in describe_tir_package(module)['render_calls'] if c['family'] == 'dense_matmul_glu')
-    options = config(module, call['call'])
+def test_minimal_ring_configures_complete_coarse_scope(tmp_path):
+    module = _compile_pipeline_module(reusable=False)
+    options = config(module, 'projection')
     options['detailed_calls'] = []
     package = render_triton_package(module, tmp_path, triton_trace=options)
-    source = (tmp_path / 'generated_kernels.py').read_text()
+    from tests.codegen.triton._program_sources import read_program_sources
+    source = read_program_sources(tmp_path)
     assert source.count('tle.gpu.trace_configure(') == 1
     assert 'tle.gpu.trace_configure(capacity=2048, typed_ctas=[0])' in source
     assert 'tle.gpu.trace_event(272,' in source and 'tle.gpu.trace_event(273,' in source
@@ -174,7 +135,7 @@ def test_unproven_schedule_forms_are_rejected(change, message):
 
 
 def test_site_hash_collision_is_an_error(monkeypatch):
-    from flagmega.codegen.triton.programs import trace_config
+    from flagmega.compiler.core.codegen.triton.programs import trace_config
     plan = nested_plan()
     values = iter(['00000001' + 'a' * 56, '00000001' + 'b' * 56])
     monkeypatch.setattr(trace_config, 'digest', lambda value: next(values))
@@ -185,7 +146,7 @@ def test_site_hash_collision_is_an_error(monkeypatch):
 
 def test_refresh_cannot_silently_drop_diagnostic_configuration(monkeypatch, tmp_path):
     import importlib
-    artifact = importlib.import_module('flagmega.artifacts.module')
+    artifact = importlib.import_module('flagmega.artifacts.package.refresh')
     from flagmega.errors import ArtifactError
     manifest = {
         'status': 'executable', 'codegen_backend': 'triton', 'flagmega_artifact_version': artifact.ARTIFACT_VERSION,

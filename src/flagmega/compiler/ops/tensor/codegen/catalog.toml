@@ -1,0 +1,91 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Declarative tensor Triton implementation catalog.
+
+[[implementations]]
+family = "gather_rows"
+variant = "portable"
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "pad"
+variant = "portable"
+parameters = { elements_per_program = 128 }
+contract = { indexing = "local" }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "permute"
+variant = "portable"
+parameters = { elements_per_program = 128 }
+contract = { indexing = "local" }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "slice"
+variant = "portable"
+parameters = { elements_per_program = 128 }
+contract = { indexing = "local" }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "repack"
+variant = "portable"
+parameters = { elements_per_program = 128 }
+contract = { indexing = "local" }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "broadcast_to"
+variant = "portable"
+parameters = { elements_per_program = 128 }
+contract = { indexing = "local" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.concat.portable128"
+family = "concat"
+variant = "portable"
+parameters = { elements_per_program = 128 }
+contract = { indexing = "local" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.concat.portable2048"
+family = "concat"
+variant = "portable"
+parameters = { elements_per_program = 2048 }
+contract = { indexing = "local" }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "gather"
+variant = "portable"
+parameters = { elements_per_program = 128 }
+contract = { indexing = "local" }
+facts = { portable_triton = true }
+
+[[shared_templates]]
+family = "gather_rows"
+variant = "portable"
+template = "kernels/tensor/gather/portable.py.jinja"
+
+[[shared_templates]]
+family = "pad"
+variant = "portable"
+template = "kernels/tensor/tensor_transform/portable.py.jinja"
+
+[[shared_templates]]
+family = "permute"
+variant = "portable"
+template = "kernels/tensor/tensor_transform/portable.py.jinja"
+
+[[shared_templates]]
+family = "repack"
+variant = "portable"
+template = "kernels/tensor/tensor_transform/portable.py.jinja"
+
+[[shared_templates]]
+family = "slice"
+variant = "portable"
+template = "kernels/tensor/tensor_transform/portable.py.jinja"

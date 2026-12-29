@@ -1,0 +1,47 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Declarative fused Triton implementation catalog.
+
+[[implementations]]
+family = "swiglu"
+variant = "portable"
+contract = { fusion_kinds = ["swiglu"] }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "norm_rope"
+variant = "portable"
+contract = { fusion_kinds = ["norm_rope"] }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "gated_residual_add"
+variant = "portable"
+contract = { fusion_kinds = ["gated_residual_add"] }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "gated_residual_norm"
+variant = "portable"
+contract = { fusion_kinds = ["gated_residual_norm"] }
+facts = { required_codegen_backend = "triton" }
+
+[[shared_templates]]
+family = "swiglu"
+variant = "portable"
+template = "kernels/elementwise/reduce_sum/portable.py.jinja"
+
+[[shared_templates]]
+family = "norm_rope"
+variant = "portable"
+template = "kernels/attention/rotary_positions/portable.py.jinja"
+
+[[shared_templates]]
+family = "gated_residual_add"
+variant = "portable"
+template = "kernels/norm/rms_norm/portable.py.jinja"
+
+[[shared_templates]]
+family = "gated_residual_norm"
+variant = "portable"
+template = "kernels/norm/rms_norm/portable.py.jinja"

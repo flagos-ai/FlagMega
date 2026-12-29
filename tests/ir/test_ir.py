@@ -10,8 +10,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.diagnostics import DumpFlags, DumpManager
-from flagmega.egraph import EGraph
+from flagmega.compiler.core.diagnostics import DumpFlags, DumpManager
+from flagmega.compiler.core.rewrite.egraph import EGraph
 from flagmega.errors import IRVerificationError
 
 
@@ -83,9 +83,9 @@ def test_op_decorator_generates_functional_visit_and_cost_contracts():
 
     assert fm.visit_node(output, Visitor()) == "visited:output"
 
-    recurrent = fm.get_definition("nn.gdn_recurrent_core")
+    recurrent = fm.get_definition("nn.gated_delta_net")
     assert recurrent.state.memory_effect == fm.MemoryEffect.for_fields(recurrent=fm.MemoryEffect.READ_WRITE)
-    assert tuple(inspect.signature(fm.F.nn.gated_delta_net_recurrent_core).parameters) == (
+    assert tuple(inspect.signature(fm.F.nn.gated_delta_net).parameters) == (
         *(parameter.name for parameter in recurrent.parameters),
         "name",
         "metadata",

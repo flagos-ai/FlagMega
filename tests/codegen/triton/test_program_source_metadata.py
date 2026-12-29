@@ -8,11 +8,11 @@ from copy import deepcopy
 import pytest
 
 from tests.codegen.triton.test_program_source_cache import compile_pair
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.artifacts import write_artifact
 from flagmega.errors import ArtifactError
 from flagmega.runtime import load
-from flagmega.runtime.programs.kernel_programs import verified_kernel_programs
+from flagmega.runtime.backends.triton.kernel_programs import verified_kernel_programs
 
 
 def _program_metadata(path):
@@ -23,10 +23,11 @@ def _program_metadata(path):
 
 
 def test_independent_sources_carry_only_their_own_invocations(tmp_path):
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair()
     package = render_triton_package(module, tmp_path)
     assert len(package["kernels"]) == len(package["program_sources"]) == 2
-    assert _program_metadata(tmp_path / package["source"]) == package["kernels"]
+    assert "source" not in package and "source_sha256" not in package
+    assert not (tmp_path / "generated_kernels.py").exists()
     for record in package["program_sources"]:
         expected = [
             invocation for invocation in package["kernels"]
@@ -37,7 +38,7 @@ def test_independent_sources_carry_only_their_own_invocations(tmp_path):
 
 @pytest.mark.parametrize("corruption", ["missing", "duplicate", "unrelated", "warps"])
 def test_scoped_source_metadata_remains_exactly_verified(tmp_path, corruption):
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair()
     artifact = write_artifact(module, tmp_path, target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact)
     assert len(verified_kernel_programs(runtime.codegen, runtime.kernels, module)) == 2
@@ -62,7 +63,7 @@ def test_v1_program_source_layout_is_rejected(tmp_path):
     from flagmega.artifacts import load_artifact
     from flagmega.cli import main
 
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair()
     root = write_artifact(module, tmp_path / "scoped", target="nvidia-sm90", emit_executable=True)
     runtime = load(root)
     assert len(verified_kernel_programs(runtime.codegen, runtime.kernels, module)) == 2

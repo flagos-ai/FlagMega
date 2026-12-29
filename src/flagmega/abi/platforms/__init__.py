@@ -39,6 +39,16 @@ def pool_function_arguments_for_platform(platform: object, architecture: object 
     return bool(getattr(package, "POOL_FUNCTION_ARGUMENTS", True))
 
 
+def pool_function_arguments_for_module(module) -> bool:
+    """Resolve the function-pool ABI without importing compiler target plugins."""
+    template_target = module.metadata.get("codegen_template_target")
+    if not isinstance(template_target, Mapping):
+        return True
+    return pool_function_arguments_for_platform(
+        template_target.get("platform"), template_target.get("architecture"),
+    )
+
+
 def collect_source_roots(
     platform: str, bindings: Mapping[str, Mapping[str, object]],
 ) -> tuple[dict[str, object], ...]:
@@ -48,4 +58,8 @@ def collect_source_roots(
     return () if collector is None else tuple(collector(bindings))
 
 
-__all__ = ["collect_source_roots", "pool_function_arguments_for_platform"]
+__all__ = [
+    "collect_source_roots",
+    "pool_function_arguments_for_module",
+    "pool_function_arguments_for_platform",
+]

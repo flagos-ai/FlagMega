@@ -4,11 +4,10 @@
 import pytest
 import torch
 
-from flagmega.evaluator.math_ref.fp_emulation import activation as cuda_activation_math
+from flagmega.compiler.core.evaluator.math_ref.fp_emulation import activation as cuda_activation_math
 from flagmega.ir.ops.math.silu import Silu
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-from flagmega.runtime.states.gdn import create_gdn_state
-from flagmega.ir.ops.nn.recurrent.delta_rule_gates import DeltaRuleGates
+from flagmega.runtime.states import create_gdn_state
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
 from tests.ir.ops.primitive_helpers import evaluate
 
@@ -32,14 +31,6 @@ def test_accurate_silu_uses_torch_on_rocm():
     value = torch.tensor([-2.0, 0.0, 2.0])
     actual = evaluate(Silu, (value, ), math_mode="accurate")
     torch.testing.assert_close(actual, torch.nn.functional.silu(value), rtol=0, atol=0)
-
-
-@pytest.mark.usefixtures("rocm_dispatch")
-def test_delta_rule_sigmoid_uses_torch_on_rocm():
-    b = torch.tensor([[-2.0, 0.0, 2.0]])
-    bias = torch.zeros(3)
-    _, beta = evaluate(DeltaRuleGates, (b, b, bias, bias))
-    torch.testing.assert_close(beta, b.sigmoid(), rtol=0, atol=0)
 
 
 @pytest.mark.usefixtures("rocm_dispatch")

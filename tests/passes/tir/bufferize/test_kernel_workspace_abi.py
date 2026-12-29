@@ -7,13 +7,13 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir import materialize_kernel_prim_functions
-from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.compiler.core.passes.tir import materialize_kernel_definitions
+from flagmega.compiler.core.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
 from flagmega.ir.serde.printer import script_source
 
 
 def _selected_workspace_kernels(lifetime="invocation") -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 16))
     lhs = builder.var("lhs", value_type, id="lhs")
     attributes = {
@@ -38,7 +38,7 @@ def _selected_workspace_kernels(lifetime="invocation") -> fm.IRModule:
     first = builder.call("tir.kernel", (lhs, ), value_type, id="first", attrs=attributes)
     second = builder.call("tir.kernel", (lhs, ), value_type, id="second", attrs=attributes)
     builder.function("main", (lhs, ), (first, second))
-    return materialize_kernel_prim_functions(builder.build(entry="main"))
+    return materialize_kernel_definitions(builder.build(entry="main"))
 
 
 def _bufferized_module(lifetime="invocation"):
@@ -54,7 +54,7 @@ def _bufferized_module(lifetime="invocation"):
 
 
 def _attention_workspace_plan():
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     hidden_type = fm.tensor_type("bfloat16", (1, 2048))
     source = builder.var("source", hidden_type, id="source")
     workspaces = tuple({
@@ -85,12 +85,12 @@ def _attention_workspace_plan():
         },
     )
     builder.function("main", (source, ), (attention, ))
-    selected = materialize_kernel_prim_functions(builder.build(entry="main"))
+    selected = materialize_kernel_definitions(builder.build(entry="main"))
     return fm.make_buffer_plan(selected)
 
 
 def _retained_workspace_plan():
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="lower-tir")
     value_type = fm.tensor_type("bfloat16", (1, 128))
     source = builder.var("source", value_type, id="source")
     first = builder.call(
@@ -120,7 +120,7 @@ def _retained_workspace_plan():
     )
     second = builder.call("math.silu", (first, ), value_type, id="second")
     builder.function("main", (source, ), (second, ))
-    return fm.make_buffer_plan(materialize_kernel_prim_functions(builder.build(entry="main")))
+    return fm.make_buffer_plan(materialize_kernel_definitions(builder.build(entry="main")))
 
 
 def test_kernel_workspaces_are_caller_owned_sat_allocations():

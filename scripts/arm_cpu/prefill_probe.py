@@ -29,9 +29,9 @@ GGUF = Path(os.environ.get("FLAGMEGA_GGUF", Path.home() / "models/qwen35-35b-a3b
 
 
 def import_phase(layer, phase, tokens):
-    from flagmega.importer import GGUFCheckpoint
-    from flagmega.importer.core.model import apply_numerical_profile
-    from flagmega.importer.models.qwen3_5.gguf import Qwen35MoeGgufImporter
+    from flagmega.compiler.core.importer import GGUFCheckpoint
+    from flagmega.compiler.core.importer.core.model import apply_numerical_profile
+    from flagmega.compiler.models.qwen3_5.gguf import Qwen35MoeGgufImporter
     extra = {"all_logits": True} if phase == "prefill" and os.environ.get("PROBE_ALL_LOGITS") == "1" else {}
     # KV capacity: FLAGMEGA_NUM_BLOCKS pages of FLAGMEGA_BLOCK_SIZE tokens (default 16 x 256 = 4096 tokens).
     # FLAGMEGA_NUM_BLOCKS=1 FLAGMEGA_BLOCK_SIZE=<context> is llama.cpp's KV layout (the ggml-flagos provider's).
@@ -50,8 +50,8 @@ def op_summary(module):
 def compile_phase(module, out):
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler
-    from flagmega.importer import GGUFCheckpoint
-    from flagmega.options import CompileOptions
+    from flagmega.compiler.core.importer import GGUFCheckpoint
+    from flagmega.compiler.core.options import CompileOptions
     options = dict(target="cpu-aarch64", codegen_backend="cpp", execution_policy="cpu-worker/v1",
                    worker_count=int(os.environ.get("FLAGMEGA_WORKERS", "8")))
     started = time.time()
@@ -65,7 +65,7 @@ def compile_phase(module, out):
 
 def inventory(out, layer, tokens):
     """Compile prefill-N with every kernel-call encoder wrapped: failures are recorded, rendering goes on."""
-    from flagmega.codegen.triton.programs import call_render_registry as kcr
+    from flagmega.compiler.core.codegen.triton.programs import call_render_registry as kcr
     failures = []
 
     def wrap(family, encoder):

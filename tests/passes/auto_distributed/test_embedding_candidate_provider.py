@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.distributed import DistributedCandidateContext
-from flagmega.passes.distributed.providers.registry import EmbeddingCandidateProvider
+from flagmega.compiler.core.passes.distributed import DistributedCandidateContext
+from flagmega.compiler.ops.embedding.distribute import EmbeddingCandidateProvider
 
 
 def _context(feature_extent: int = 2048) -> DistributedCandidateContext:

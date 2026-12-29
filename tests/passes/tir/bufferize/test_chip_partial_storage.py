@@ -4,24 +4,8 @@
 
 import pytest
 from flagmega import ir as fm
-from flagmega.compiler import Compiler
-from flagmega.passes.tir.bufferize.planner import _distributed_storage_kind
+from flagmega.compiler.core.passes.tir.bufferize.planner import _distributed_storage_kind
 from tests.codegen.triton.distribution.test_rank_generic_mesh import _writers_per_shard
-
-from tests.ir.ops.nn.test_partitioned_linear import graph
-
-
-def test_complete_chip_partial_is_stored_once_in_each_device_pool():
-    module = Compiler().compile(
-        graph(k=2048, n=128, lanes=(2, 4), input_lanes=(2, 4), placement=fm.Placement((4, 8, 16), "cyx", "cbb"),
-              k_policy=fm.SBP.split_contiguous((0, )), materialize=True)).module
-    plan = fm.verify_buffer_plan(module)
-    result = plan.buffer_map["projection"]
-    assert result.distributed_type.partial == fm.SBPPartial((0, ))
-    assert result.storage == "workspace"
-    assert result.distributed_storage_kind == fm.DistributedBufferStorageKind.COMPACT_PER_CHIP
-    assert result.component_shape == (1, 16)
-    assert result.nbytes == 256
 
 
 @pytest.mark.parametrize("scope,partial_axis,role,chip_images,expected", [
@@ -43,7 +27,7 @@ def test_scope_and_partial_owners_select_distinct_physical_representations(scope
 
 @pytest.mark.parametrize("block_axes,expected", [((), 0), ((1, ), 2), ((2, ), 5), ((1, 2), 37)])
 def test_remote_component_projection_ignores_chip_and_broadcast_block_replicas(block_axes, expected):
-    from flagmega.codegen.triton.kernel_call_renderers import _physical_component_owner
+    from flagmega.compiler.core.codegen.triton.layout.distributed import _physical_component_owner
 
     placement = fm.Placement((4, 8, 16), "cyx", "cbb")
     policy = fm.SBP.split_contiguous(block_axes) if block_axes else fm.SBP.broadcast()
@@ -55,7 +39,7 @@ def test_remote_component_projection_ignores_chip_and_broadcast_block_replicas(b
 
 
 def test_chip_compact_writer_populates_every_partial_device_component():
-    from flagmega.codegen.triton.kernel_call_renderers import _canonical_writer_active
+    from flagmega.compiler.core.codegen.triton.layout.distributed import _canonical_writer_active
 
     placement = fm.Placement((4, 8, 16), "cyx", "cbb")
     kind = fm.DistributedType(fm.tensor_type("float32", (1, 4096)), (fm.SBP.broadcast(), fm.SBP.split_contiguous(

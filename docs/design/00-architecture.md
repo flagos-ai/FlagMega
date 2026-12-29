@@ -1,5 +1,7 @@
 # System Layering & 5-Axis Taxonomy
 
+> 中文版：[`00-architecture.zh-CN.md`](00-architecture.zh-CN.md)
+
 **Outcome and time.** In 12 minutes you will be able to place a change in the layer DAG,
 identify its host, and check whether the proposed source path follows the taxonomy.
 
@@ -33,13 +35,13 @@ reader modules. L4 plugins also have narrower permissions than a layer-level dia
 
 | Layer | Packages | Responsibility |
 | --- | --- | --- |
-| **L0** | `io/` | Checkpoint storage, byte ranges, hashing, and atomic writes. |
-| **L1** | `ir/`, `pattern_match/`, `contracts/` | Typed SSA IR, `@op_definition` registry, pattern matchers, and extension protocols. |
-| **L2** | `abi/`, `evaluator/`, `rules/`, `egraph/`, `diagnostics/` | Execution package ABI (`abi.package/v1`, `abi.programs/v1`), `MaterializationContract/v2`, reference evaluation providers, rewrite engines, and diagnostics. |
-| **L3** | `passes/`, `stages.py`, `selection/` | Target-independent pass groups, named stage boundaries, and selection mechanics. |
-| **L4** | `dialects/`, `importer/`, `targets/`, `codegen/`, `artifacts/` | Concrete dialects, model importers, target machine/policy plugins, Triton/C++ backends, and artifact codecs. |
-| **L5** | `runtime/` | Standalone artifact loading, `BaseCallGraphRuntime`, peer `TritonCallGraphRuntime` and `CppCallGraphRuntime`, and `DeviceHal` plugins. |
-| **L6** | `hosting/`, `compiler.py`, `cli.py`, `lint/`, `query/`, `optimize/`, `analyze/`, `serving/` | Compiler and runtime composition, user entry points, and developer tools. |
+| **L0** | `io/`, `errors.py`, `cli_schema.py` | Checkpoint storage, byte ranges, hashing, atomic writes, and shared CLI schemas. |
+| **L1** | `ir/`, `contracts/`, `compiler/core/rewrite/pattern_match/` | Typed SSA IR, `@op_definition` + `OpTraits` registry, pattern matchers, and extension protocols. |
+| **L2** | `abi/`, `compiler/core/{evaluator,rewrite,diagnostics}/`, `compiler/ops/<domain>/evaluate.py`, `compiler/ops/fused/` | Execution package ABI (`abi.package/v1`, `abi.programs/v1`), `MaterializationContract/v2`, `@register_evaluator` providers, `@register_fusion_matcher` rewrite engines, and diagnostics. |
+| **L3** | `compiler/core/{passes,stages.py,selection}/`, `compiler/ops/<domain>/distribute.py`, `compiler/ops/fused/fuse_regions.py` | Target-independent pass groups, named stage boundaries, `@register_distributed_provider` slices, and selection mechanics. |
+| **L4** | `compiler/core/{dialects,importer,targets,codegen}/`, `compiler/{models,targets}/`, `artifacts/` | Core compiler frameworks paired with auto-discovered vertical slices (`compiler/ops/`, `compiler/models/`, `compiler/targets/`) and layered `artifacts/{core,readonly,package,serve,expert_bank,host_staging,speculative}/`. |
+| **L5** | `runtime/{core,hal,memory,states,profiling,programs,entries,backends}/` + vertical slices `runtime/{offload,host_staged,pipelines}/` | Standalone artifact loading, `BaseCallGraphRuntime`, peer `TritonCallGraphRuntime` and `CppCallGraphRuntime`, `DeviceHal` plugins, and isolated runtime feature slices. |
+| **L6** | `hosting/`, `compiler/core/driver.py`, `cli.py`, `lint/`, `query/`, `optimize/`, `analyze/`, `serving/` | Compiler and runtime composition, user entry points, serving (`core/engine/backends/registry/lifecycle/transport` + `speculative`/`providers` slices), and developer tools. |
 
 ## Four pillars from nncase
 
@@ -77,7 +79,7 @@ other's concrete implementations. L6 owns composition and may depend on either l
 | Axis | Placement decision | Example |
 | --- | --- | --- |
 | Layer | Which direction can the dependency point? | L4 codegen consumes the L2 ABI |
-| Role | What job does this file do? | `microkernels/`, `renderers/`, or `catalogs/` |
+| Role | What job does this file do? | `families/microkernel/`, `families/bindings/`, or `families/selection/` |
 | Platform | Which vendor and architecture own the implementation? | `platforms/nvidia/sm120/` |
 | Operator category | Which family of operations does it implement? | `quantized/` or `attention/` |
 | Data type or format | Which payload representation constrains it? | `iq4_xs_q8_1/` or `block_fp8/` |

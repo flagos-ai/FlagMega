@@ -5,11 +5,11 @@ from dataclasses import replace
 import pytest
 import torch
 
-from flagmega.importer.numerics.qwen3 import apply_qwen3_vllm_profile
+from flagmega.compiler.models.qwen3.numerics import apply_qwen3_vllm_profile
 from flagmega import ir as fm
 from flagmega.ir.ops.control.for_loop import static_trip_count
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.importer import (MemoryCheckpoint, TensorInfo, import_model, apply_numerical_profile,
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.importer import (MemoryCheckpoint, TensorInfo, import_model, apply_numerical_profile,
                                         VLLM_INDUCTOR_LEVEL3)
 from flagmega.errors import IRSchemaError, ImporterError
 
@@ -94,13 +94,21 @@ def test_input_norm_consumes_unrounded_residual_sum(model):
     assert not torch.equal(actual, rounded)
 
 
+def _mlp_operands(model, values):
+    product = model.node_map["decode_layer_mlp_gate_up"]
+    activation, up = (model.node_map[name] for name in product.inputs)
+    gate = model.node_map[activation.inputs[0]]
+    assert gate.inputs[0] == up.inputs[0]
+    return dict(zip((gate.inputs[0], gate.inputs[1], up.inputs[1]), values, strict=True))
+
+
 def test_silu_has_only_projection_and_final_bf16_boundaries(model):
     result = apply_qwen3_vllm_profile(model)
     node = model.node_map["decode_layer_mlp_gate_up"]
     generator = torch.Generator().manual_seed(71)
     values = (torch.randn(1, 16, generator=generator).bfloat16(), torch.randn(32, 16, generator=generator).bfloat16(),
               torch.randn(32, 16, generator=generator).bfloat16())
-    actual = evaluate(result, node.id, dict(zip(node.inputs, values, strict=True)))
+    actual = evaluate(result, node.id, _mlp_operands(model, values))
     gate = torch.nn.functional.linear(values[0], values[1]).float()
     up = torch.nn.functional.linear(values[0], values[2]).float()
     expected = (torch.nn.functional.silu(gate) * up).bfloat16()
@@ -111,9 +119,9 @@ def test_profile_is_idempotent_but_rejects_later_ir(model):
     specialized = apply_qwen3_vllm_profile(model)
     assert apply_numerical_profile(specialized, VLLM_INDUCTOR_LEVEL3) == specialized
     with pytest.raises(IRSchemaError, match="requires imported"):
-        apply_qwen3_vllm_profile(replace(model, stage="distributed"))
+        apply_qwen3_vllm_profile(replace(model, stage="distribute"))
     with pytest.raises(ImporterError, match="require imported"):
-        apply_numerical_profile(replace(model, stage="distributed"), VLLM_INDUCTOR_LEVEL3)
+        apply_numerical_profile(replace(model, stage="distribute"), VLLM_INDUCTOR_LEVEL3)
     with pytest.raises(ImporterError, match="Cannot change"):
         apply_numerical_profile(specialized, "default")
 
@@ -134,7 +142,8 @@ def test_qnorm_rope_share_wide_intermediate_but_tables_are_bf16(model):
     cos = torch.randn(1, 1, 8, generator=generator)
     sin = torch.randn(1, 1, 8, generator=generator)
     actual = evaluate(result, rope.id,
-                      {norm.inputs[0]: value, norm.inputs[1]: weight, rope.inputs[1]: cos, rope.inputs[2]: sin})
+                      {norm.inputs[0]: value, norm.inputs[1]: weight, "decode_layer_rotary_cos": cos,
+                       "decode_layer_rotary_sin": sin})
     unit = value.float() * (value.float().square().mean(-1, keepdim=True) + 1e-6).rsqrt()
     normalized = unit * weight.float()
     rotated = torch.cat((-normalized[..., 4:], normalized[..., :4]), dim=-1)
@@ -158,7 +167,7 @@ def test_residual_rounds_at_attention_boundary_not_at_layer_return(model):
 
 
 def test_profile_residual_rounding_survives_normal_decomposition(model):
-    from flagmega.passes.core.target_independent import decompose_complex_ops
+    from flagmega.compiler.core.passes.core.target_independent import decompose_complex_ops
 
     selected = apply_qwen3_vllm_profile(model)
     lowered = decompose_complex_ops(selected)
@@ -184,7 +193,7 @@ def test_profile_residual_rounding_survives_normal_decomposition(model):
     ("decode_layer_mlp_down", "decode_layer_output.projection_wide"),
 ))
 def test_profile_projection_rounding_survives_normal_decomposition(model, projection, wide):
-    from flagmega.passes.core.target_independent import decompose_complex_ops
+    from flagmega.compiler.core.passes.core.target_independent import decompose_complex_ops
 
     selected = apply_qwen3_vllm_profile(model)
     matmul = selected.node_map[projection]
@@ -207,17 +216,19 @@ def test_profile_projection_rounding_survives_normal_decomposition(model, projec
 
 
 def test_import_profile_and_normal_pass_preserve_wide_activation(model, tmp_path):
-    from flagmega.passes.core.target_independent import decompose_complex_ops
+    from flagmega.compiler.core.passes.core.target_independent import decompose_complex_ops
 
     specialized = apply_numerical_profile(model, VLLM_INDUCTOR_LEVEL3)
     fused = decompose_complex_ops(specialized)
     root = fused.node_map["decode_layer_mlp_gate_up"]
-    assert root.op == "nn.dense_matmul_glu" and root.attrs["round_activation"] is False
-    node = model.node_map[root.id]
+    assert root.op == "tensors.cast" and root.type.dtype == fm.DType.BFLOAT16
+    product = fused.node_map[root.inputs[0]]
+    assert product.op == "math.mul" and product.type.dtype == fm.DType.FLOAT32
+    assert fused.node_map[product.inputs[0]].op == "math.silu"
     generator = torch.Generator().manual_seed(71)
     values = (torch.randn(1, 16, generator=generator).bfloat16(), torch.randn(32, 16, generator=generator).bfloat16(),
               torch.randn(32, 16, generator=generator).bfloat16())
-    inputs = dict(zip(node.inputs, values, strict=True))
+    inputs = _mlp_operands(model, values)
     actual = evaluate(fused, root.id, inputs)
     torch.testing.assert_close(actual, evaluate(specialized, root.id, inputs), rtol=0, atol=0)
     assert not torch.equal(actual, evaluate(model, root.id, inputs))
@@ -240,15 +251,14 @@ def test_profile_ir_loads_and_runs_normal_passes_without_tutorial_imports(model,
     path = fm.emit_module(selected, tmp_path / "imported.py")
     subprocess.run([
         sys.executable, "-c",
-        ("import sys; from flagmega.ir import load_module; "
-         "from flagmega.passes.core.target_independent import decompose_complex_ops; "
-         "from flagmega.passes.graph.attention.form_qkv_rope_with_cache import form_qkv_rope_with_cache; "
+        ("import sys; from flagmega.ir import load_module, verify_module; "
+         "from flagmega.compiler.core.passes.core.target_independent import decompose_complex_ops; "
          f"m=load_module({str(path)!r}); assert m.semantic_hash == {selected.semantic_hash!r}; "
-         "m=form_qkv_rope_with_cache(decompose_complex_ops(m)); "
-         "assert sum(n.op == 'nn.qkv_parallel_linear' for n in m.nodes) == 1; "
-         "assert sum(n.op == 'nn.rope' for n in m.nodes) == 2; "
+         "m=verify_module(decompose_complex_ops(m)); "
+         "assert all(m.node_map[f'decode_layer_{p}_flat'].op == 'math.matmul' for p in ('query', 'key', 'value')); "
+         "assert all(m.node_map[f'decode_layer_{p}_rope'].op == 'tensors.cast' for p in ('query', 'key')); "
          "assert sum(n.op == 'nn.update_paged_attention_kv_cache' for n in m.nodes) == 2; "
-         "assert sum(n.op == 'nn.dense_matmul_glu' for n in m.nodes) == 1; "
+         "assert m.node_map['decode_layer_mlp_gate_up'].op == 'tensors.cast'; "
          "assert not any(n.startswith('local_optimizations') for n in sys.modules)")
     ], check=True)
 

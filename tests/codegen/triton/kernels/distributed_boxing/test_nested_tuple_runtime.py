@@ -6,7 +6,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton import describe_tir_package
+from flagmega.compiler.core.codegen.triton import describe_tir_package
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
 from tests.devices import is_nvidia_sm90
@@ -30,7 +30,7 @@ def nested_boxing_module(request):
             result = fm.F.distributed.force_boxing(local, result_type, name="store")
             self.function("main", (a, b, c), (result, ))
 
-    module = Transfer(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Transfer(dialect="distributed", stage="distribute", entry="main",
                       metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     return Compiler().compile(module).module
 

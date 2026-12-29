@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """A shared sliced weight must keep distinct physical values on the device."""
 
+from tests.codegen.triton._program_sources import read_program_sources
 import pytest
 import torch
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.importer import DirectoryCheckpoint
+from flagmega.compiler.core.importer import DirectoryCheckpoint
 from flagmega.runtime import load
-from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 from tests.devices import is_nvidia_sm90
 
 
@@ -48,7 +49,7 @@ def test_offline_sliced_parameter_values_reach_each_projection(tmp_path,k,n,part
     module = Graph(dialect='high_level', stage='imported', entry='main').build()
     artifact = write_artifact(Compiler().compile(module).module, tmp_path / 'artifact', target='nvidia-sm90',
                               checkpoint=DirectoryCheckpoint(checkpoint), emit_executable=True)
-    source = (artifact / 'generated_kernels.py').read_text()
+    source = read_program_sources(artifact)
     assert '# flagmega-kernel: pack/' not in source
     runtime = load(artifact, device='cuda:0')
     try:

@@ -5,10 +5,10 @@
 import pytest
 import torch
 
-from flagmega.evaluator import TorchEvaluator, CheckpointWeightResolver, create_paged_attention_state
-from flagmega.importer import Qwen3ModelImporter
+from flagmega.compiler.core.evaluator import TorchEvaluator, CheckpointWeightResolver, create_paged_attention_state
+from flagmega.compiler.models.qwen3 import Qwen3ModelImporter
 from flagmega.ir.ops.nn.attention.rotary_embedding import RotaryEmbedding
-from flagmega.passes.functions.analysis.graph import function_nodes
+from flagmega.compiler.core.passes.functions.analysis.graph import function_nodes
 from tests.integration.qwen3.helpers import full_checkpoint
 
 
@@ -22,10 +22,16 @@ def test_import_computes_position_embeddings_in_main_and_passes_to_reusable_deco
     calls = [node for node in main if node.op == "builtin.call"]
     assert len(calls) == layers
     assert len({node.inputs[-2:] for node in calls}) == 1
-    assert module.node_map["decode_layer_query_rope"].inputs[-2:] == (
-        "decode_layer_rotary_cos",
-        "decode_layer_rotary_sin",
-    )
+    for projection in ("query", "key"):
+        pending = [f"decode_layer_{projection}_rope"]
+        ancestors = set()
+        while pending:
+            node = pending.pop()
+            if node not in ancestors:
+                ancestors.add(node)
+                pending.extend(module.node_map[node].inputs)
+        assert {"decode_layer_rotary_cos", "decode_layer_rotary_sin"} <= ancestors
+
 
 
 def test_rotary_is_evaluated_once_per_token_step_at_the_supplied_position(monkeypatch):

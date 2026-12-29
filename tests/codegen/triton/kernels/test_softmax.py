@@ -35,7 +35,7 @@ def test_softmax_local_kernel_arbitrary_axis_and_owners(tmp_path, shape, axis, s
                                         placement)
         metadata = {"auto_distribution": {"placement": placement.to_data()}}
     module = replace(primitive_module(fm.get_definition("nn.softmax"), (value_type, ), axis=axis),
-                     stage="frozen_constants", metadata=metadata)
+                     stage="distribute", metadata=metadata)
     compiled = Compiler().compile(module).module
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact, device="cuda:0")

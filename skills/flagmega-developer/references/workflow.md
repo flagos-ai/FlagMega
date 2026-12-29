@@ -182,21 +182,28 @@ See [kernel traces](kernel-trace-method.md).
 | Layer | Placement |
 | --- | --- |
 | L0 | Storage and file integrity in `io/`. |
-| L1 | Typed IR and generic patterns in `ir/` and `pattern_match/`. Extension protocols in `contracts/`. |
-| L2 | Execution ABI in `abi/`. Reference implementations in `evaluator/providers/` and rewrite engines in `rules/` and `egraph/`. |
-| L3 | Shared passes in `passes/` and stage contracts in `stages.py`. |
-| L4 | Custom operators in `dialects/` (`dialects/hardware/<vendor>/<arch>/`). Target policies and passes in `targets/<vendor>/<arch>/` and `targets/<vendor>/passes/` registered via `TargetPipelineExtension`. Backend emission in `codegen/<backend>/` (platform templates under `platforms/<vendor>/<arch>/`, quantized renderers under `renderers/quantized/<format>/`, native CUDA assets under `codegen/triton/assets/cuda/<vendor>/<arch>/`). |
+| L1 | Typed IR and generic patterns in `ir/` and `compiler/core/rewrite/pattern_match/`. Extension protocols in `contracts/`. |
+| L2 | Execution ABI in `abi/`. Reference implementations in `compiler/core/evaluator/providers/` and `compiler/ops/<domain>/evaluate.py`; rewrite engines in `compiler/core/rewrite/` and `compiler/ops/fused/`. |
+| L3 | Shared passes in `compiler/core/passes/`, operator distribution slices in `compiler/ops/<domain>/distribute.py`, and stage contracts in `compiler/core/stages.py`. |
+| L4 | Custom operators in `compiler/core/dialects/` (`compiler/core/dialects/hardware/<vendor>/<arch>/`). Model slices in `compiler/models/`. Target policies and passes in `compiler/targets/<vendor>/<arch>/` and `compiler/targets/<vendor>/passes/` registered via `@register_builtin_target` and `TargetPipelineExtension`. Backend emission in `compiler/core/codegen/<backend>/` (platform templates under `platforms/<vendor>/<arch>/`, family bindings under `compiler/core/codegen/triton/families/bindings/<category>/`). |
 | L5 | Runtime adapters in `runtime/backends/` (Triton runtime kernels under `runtime/backends/triton/kernels/{portable,<vendor>/<arch>}/`). Device launch knobs in `runtime/hal/<vendor>/`. |
-| L6 | Host composition in `hosting/`. Application entry points and gates in `compiler.py`, `cli.py`, `optimize/`, and `lint/`. |
+| L6 | Host composition in `hosting/`. Application entry points and gates in `compiler/core/driver.py`, `cli.py`, `optimize/`, `serving/`, and `lint/`. |
 
-Keep hardware and backend dispatch out of core operators and generic stages.
+Keep hardware and backend dispatch out of core operators, generic stages, and
+portable cost/schedule/fusion modules (`arch/schedule-config-purity`). Declare
+hardware limits (`max_blocks_per_unit`, `max_warps_per_block`), `[calibration]`,
+`[fusion]`, and measured overrides (`[[schedule_rules]]`, `[[fusion_rules]]`) in
+`targets/<vendor>/<arch>.toml` via `flagmega opt tuning export` /
+`flagmega opt tuning export-fusion` and check them with
+`flagmega opt tuning validate` instead of adding static Python tile tables or
+vendor branches in `cost_model.py` or `fuse_regions.py`.
 Follow the 5-axis taxonomy (`Layer × Role × Platform × OpCategory × DataType/Format`):
 no deprecated `corex`/`ascend_910` paths, no redundant role/platform affixes, verb-first
 pass/rule filenames, and at most 20 direct `.py` files per non-op-enum directory.
-Write one Python statement per line. Run `flagmega lint --json` (all 16 rules across
-`arch`, `taxonomy`, `static`, and `style`) from the updated checkout before a full-model
-build, and regenerate stubs with `python scripts/generate_op_stubs.py --write` after
-changing operator definitions.
+Write one Python statement per line. Run `flagmega lint --json` (all 28 rules across
+`arch`, `taxonomy`, `static`, `style`, `budget`, and `ratchet`) from the updated
+checkout before a full-model build, and regenerate stubs with
+`python scripts/generate_op_stubs.py --write` after changing operator definitions.
 
 ## Stopping and `DONE` closure
 
@@ -242,4 +249,6 @@ flagmega opt gate --stage <s> [--record] | decide | block | unblock | waive
 flagmega opt verify-measurement --id <id> --status verified|disputed [--note ...]
 flagmega opt dispatch ... | wait [--any] [--timeout s] | devices
 flagmega opt job record|finish|cancel ... | figures collect|render|publish | artifact publish | finish | report
+flagmega opt tuning validate --file <path> [--target <target>] | tuning export --target <target> --tile-m 1 --tile-n 16 --tile-k 64 --rationale "<why>" [--output <path>]
+flagmega opt tuning export-fusion --target <target> --pattern norm_quant --action prefer --rationale "<why>" [--output <path>]
 ```

@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dependency, physical lifetime and device acceptance for program fork/join."""
 
-from tests.compiler_host import compiler_for_target
 
 import json
 from copy import deepcopy
@@ -12,17 +11,16 @@ from types import SimpleNamespace
 import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError, IRVerificationError, RuntimeContractError
 from flagmega.ir import verify_buffer_plan
 from flagmega.ir.schemas.program_order import program_ancestors, program_stream_indices
 from flagmega.runtime import load
-from flagmega.runtime.programs.kernel_programs import verified_kernel_programs
-from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
-from flagmega.runtime.core.prepared import ResourceContract
+from flagmega.runtime.backends.triton.kernel_programs import verified_kernel_programs
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
+from flagmega.runtime.backends.triton.prepared import ResourceContract
 from flagmega.runtime.programs.program_dag import verify_joint_resources
-from flagmega.targets import NvidiaSm90Target
 
 from tests.codegen.triton.test_kernel_programs import compile_programs, import_source
 from tests.devices import is_nvidia_sm90
@@ -47,39 +45,36 @@ def compile_fork_join(*, common_prefix=False):
             joined = fm.F.math.add(left1, right1, name="joined")
             self.function("main", (x, bias, a, b, c, d) if common_prefix else (x, a, b, c, d), (left1, right1, joined))
 
-    class Target(NvidiaSm90Target):
-
-        def propose_tir(self, module):
-            module = super().propose_tir(module)
-            owners = {p.owner for p in module.selection_points if p.kind == "tir"}
-            calls = tuple(node.id for node in module.nodes if node.id in owners)
-            expected = ("left0", "left1", "right0", "right1", "joined")
-            assert calls == (("prefix", *expected) if common_prefix else expected), calls
-            parent = ("prefix", ) if common_prefix else ()
-            dependencies = {
-                "prefix": (),
-                "left0": parent,
-                "left1": ("left0", ),
-                "right0": parent,
-                "right1": ("right0", ),
-                "joined": ("left1", "right1"),
-            }
-            return replace(
-                module,
-                metadata={
-                    **module.metadata,
-                    "kernel_program_partition":
-                    tuple({
-                        "symbol": f"program_{name}",
-                        "calls": (name, ),
-                        "num_warps": 4,
-                        "depends_on": tuple(f"program_{p}" for p in dependencies[name]),
-                    } for name in calls),
-                },
-            )
-
-    compiler = compiler_for_target(Target())
-    return compiler.compile(Graph(dialect="nn", stage="frozen_constants", entry="main").build()).module
+    compiler = Compiler()
+    source = Graph(dialect="high_level", stage="distribute", entry="main").build()
+    module = compiler.compile(source, stop_after="fuse-regions").module
+    owners = {p.owner for p in module.selection_points if p.kind == "tir"}
+    calls = tuple(node.id for node in module.nodes if node.id in owners)
+    expected = ("left0", "left1", "right0", "right1", "joined")
+    assert calls == (("prefix", *expected) if common_prefix else expected), calls
+    parent = ("prefix", ) if common_prefix else ()
+    dependencies = {
+        "prefix": (),
+        "left0": parent,
+        "left1": ("left0", ),
+        "right0": parent,
+        "right1": ("right0", ),
+        "joined": ("left1", "right1"),
+    }
+    module = replace(
+        module,
+        metadata={
+            **module.metadata,
+            "kernel_program_partition":
+            tuple({
+                "symbol": f"program_{name}",
+                "calls": (name, ),
+                "num_warps": 4,
+                "depends_on": tuple(f"program_{p}" for p in dependencies[name]),
+            } for name in calls),
+        },
+    )
+    return compiler.compile(module).module
 
 
 def test_fork_join_replans_storage_of_serially_dead_branch_temporaries(tmp_path):
@@ -137,14 +132,17 @@ def test_program_dag_round_trip_reconstructs_effects_and_source_contract(tmp_pat
     module = compile_programs(packed=True, dependencies=((), ()))
     reloaded = fm.load_module(fm.emit_module(module, tmp_path / "selected.py"))
     assert reloaded.semantic_hash == module.semantic_hash
+    from tests.codegen.triton._program_sources import import_program_sources
+
     package = render_triton_package(reloaded, tmp_path / "source")
-    source = import_source(tmp_path / "source/generated_kernels.py")
+    source = import_program_sources(tmp_path / "source", package)
     kernels = (source.program_first, source.program_second)
     assert len(verified_kernel_programs(package, kernels, reloaded)) == 2
     forged = deepcopy(package)
     forged["kernels"][0]["external_writes"] = []
     # Matching source/manifest literals do not waive the typed effect proof.
-    source.FLAGMEGA_KERNEL_PROGRAMS = forged["kernels"]
+    for kernel, spec in zip(kernels, forged["kernels"], strict=True):
+        kernel.fn.__globals__["FLAGMEGA_KERNEL_PROGRAMS"] = [spec]
     with pytest.raises(ArtifactError, match="dependencies differ"):
         verified_kernel_programs(forged, kernels, reloaded)
 
@@ -159,7 +157,7 @@ def test_dag_entry_allocation_ends_after_its_last_ordered_reader(tmp_path):
     module = compile_programs(export_mid=False, dependencies=((), ("program_first", )))
     plan = verify_buffer_plan(module)
     first = plan.buffer_map[dict(plan.function_map[module.entry].values)["first"][0]]
-    from flagmega.passes.functions.analysis.graph import function_nodes
+    from flagmega.compiler.core.passes.functions.analysis.graph import function_nodes
 
     indexes = {n.id: i for i, n in enumerate(function_nodes(module, module.function_map[module.entry]))}
     assert first.mem_span.buffer.live_start == indexes["first"]

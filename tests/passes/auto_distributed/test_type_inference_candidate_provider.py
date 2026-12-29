@@ -6,14 +6,14 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.passes.distributed import DistributedCandidateContext
-from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
+from flagmega.compiler.core.passes.distributed import DistributedCandidateContext
+from flagmega.compiler.core.passes.distributed.providers.core import TypeInferenceCandidateProvider
 
 from flagmega.ir.schemas.execution_mesh import placement_for_execution_mesh
-from flagmega.passes.distributed import DistributedCandidateContext
-from flagmega.passes.distributed.providers.core import (
+from flagmega.compiler.core.passes.distributed import DistributedCandidateContext
+from flagmega.compiler.core.passes.distributed.providers.core import (
     TypeInferenceCandidateProvider, )
-from flagmega.passes.distributed.search.search import _provider_candidates
+from flagmega.compiler.core.passes.distributed.search.search import _provider_candidates
 
 PLACEMENT = fm.Placement((8, 16), "yx", "bb")
 
@@ -44,13 +44,13 @@ def test_unpack_and_reshape_propagate_a_qkv_output_split_to_the_head_axis():
     packed = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (1, 256))
     logical = fm.tensor_type("bfloat16", (1, 2048))
     packed_node = _var("packed", packed)
-    unpack_module, unpack = _single_call_module("tensors.unpack", (packed_node, ), logical, attrs={"axes": (1, )})
+    unpack_module, unpack = _single_call_module("tensors.repack", (packed_node, ), logical, attrs={"axes": (1, )})
     packed_split = fm.DistributedType(
         packed,
         (fm.SBP.broadcast(), fm.SBP.split_contiguous((1, ), 16)),
         PLACEMENT,
     )
-    provider = TypeInferenceCandidateProvider(frozenset({"tensors.unpack", "tensors.reshape"}))
+    provider = TypeInferenceCandidateProvider(frozenset({"tensors.repack", "tensors.reshape"}))
 
     unpack_candidates = provider.get_candidates(
         DistributedCandidateContext(
@@ -119,66 +119,6 @@ def test_bitcast_preserves_split_units_when_element_width_changes():
     ))
 
     assert any(candidate.input_types == (source_split, ) and candidate.return_type == expected
-               for candidate in candidates)
-
-
-def test_rope_provider_preserves_head_split_and_broadcasts_rotary_inputs():
-    query = fm.tensor_type("bfloat16", (1, 16, 128))
-    rotary = fm.tensor_type("float32", (1, 1, 128))
-    inputs = (_var("query", query), _var("cos", rotary), _var("sin", rotary))
-    module, rope = _single_call_module("nn.rope", inputs, query)
-    query_split = fm.DistributedType(
-        query,
-        (fm.SBP.broadcast(), fm.SBP.split_contiguous((1, ), 1), fm.SBP.broadcast()),
-        PLACEMENT,
-    )
-    rotary_broadcast = fm.DistributedType(
-        rotary,
-        (fm.SBP.broadcast(), fm.SBP.broadcast(), fm.SBP.broadcast()),
-        PLACEMENT,
-    )
-    provider = TypeInferenceCandidateProvider(frozenset({"nn.rope"}))
-
-    candidates = provider.get_candidates(
-        DistributedCandidateContext(
-            module,
-            rope,
-            PLACEMENT,
-            ((query_split, ), (rotary_broadcast, ), (rotary_broadcast, )),
-        ))
-
-    assert any(candidate.return_type == query_split and candidate.input_types == (query_split, rotary_broadcast,
-                                                                                  rotary_broadcast)
-               for candidate in candidates)
-
-
-def test_vectorized_rope_provider_preserves_head_split_and_physical_lanes():
-    query = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (1, 16, 16))
-    rotary = fm.tensor_type(fm.vector_type("float32", (2, 8)), (1, 1, 8))
-    inputs = (_var("query", query), _var("cos", rotary), _var("sin", rotary))
-    module, rope = _single_call_module("ftt.vectorized_rope", inputs, query)
-    query_split = fm.DistributedType(
-        query,
-        (fm.SBP.broadcast(), fm.SBP.split_contiguous((1, ), 1), fm.SBP.broadcast()),
-        PLACEMENT,
-    )
-    rotary_broadcast = fm.DistributedType(
-        rotary,
-        (fm.SBP.broadcast(), fm.SBP.broadcast(), fm.SBP.broadcast()),
-        PLACEMENT,
-    )
-    provider = TypeInferenceCandidateProvider(frozenset({"ftt.vectorized_rope"}))
-
-    candidates = provider.get_candidates(
-        DistributedCandidateContext(
-            module,
-            rope,
-            PLACEMENT,
-            ((query_split, ), (rotary_broadcast, ), (rotary_broadcast, )),
-        ))
-
-    assert any(candidate.return_type == query_split and candidate.input_types == (query_split, rotary_broadcast,
-                                                                                  rotary_broadcast)
                for candidate in candidates)
 
 

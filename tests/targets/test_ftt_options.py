@@ -8,7 +8,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.targets import (
+from flagmega.compiler.targets import (
     FttTargetOptions,
     NvidiaSm90Target,
     PyFttTargetOptions,
@@ -42,28 +42,6 @@ def _add_module() -> fm.IRModule:
     return Graph().build()
 
 
-def _dense_module() -> fm.IRModule:
-
-    class Graph(fm.Module):
-
-        def __init__(self):
-            super().__init__(dialect="high_level", stage="imported", entry="main")
-
-        def forward(self):
-            lhs = self.input("lhs", fm.tensor_type("bfloat16", (1, 128)), id="lhs")
-            weight = self.weight(
-                "weight",
-                fm.tensor_type("bfloat16", (128, 128)),
-                source="memory",
-                key="weight",
-                id="weight",
-            )
-            output = fm.F.math.matmul(lhs, weight, transpose_b=True, name="output")
-            self.function("main", (lhs, ), (output, ))
-
-    return Graph().build()
-
-
 def test_ftt_options_round_trip_and_configure_backend_rules():
     options = _options()
     loaded = FttTargetOptions.from_data(options.to_data())
@@ -91,24 +69,6 @@ def test_pyftt_split_policy_is_editable_and_round_trips_with_target_options():
     assert "block_bytes=256" in target.distribution_policy.identity
 
 
-def test_nondefault_target_options_change_generic_dense_packing_geometry():
-    target = NvidiaSm90Target(options=_options())
-
-    proposed = target.propose_packing(_dense_module())
-    point = next(value for value in proposed.selection_points if value.id == "packing.output")
-    packed = next(value for value in point.candidates if value.id == "packing.k_major_n16_k64")
-
-    assert packed.parameters["n_lane"] == 16
-    assert packed.parameters["k_lane"] == 64
-    assert packed.parameters["payload_groups"] == 4
-    assert packed.parameters["payload_width"] == 256
-    assert {value.id
-            for value in point.candidates} == {
-                "packing.logical",
-                "packing.k_major_n16_k64",
-            }
-
-
 def test_ftt_options_reject_invalid_rule_parameters():
     with pytest.raises(IRSchemaError, match="vector_lane_bytes"):
         replace(_options(), vector_lane_bytes=0)
@@ -124,4 +84,4 @@ def test_selected_tir_records_options_and_rejects_different_active_options():
 
     assert snapshot == NvidiaSm90Target().options
     with pytest.raises(IRVerificationError, match="target-options snapshot differs"):
-        NvidiaSm90Target(options=_options()).verify(selected)
+        NvidiaSm90Target(options=_options()).verify_ir(selected)

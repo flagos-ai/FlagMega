@@ -112,7 +112,7 @@ def source_calls(index, symbol):
 
 
 def program_map(artifact, codegen):
-    from flagmega.artifacts.program_sources import program_source_records
+    from flagmega.abi.programs.contracts import program_source_records
     from flagmega.io.artifact_paths import resolve_artifact_path
 
     specs = codegen.get("kernels") or [codegen]
@@ -173,7 +173,7 @@ class LaunchTimer:
     """Keep one reusable event pair per possible launch in a single forward."""
 
     def __init__(self, torch, device, bindings, capacity):
-        from flagmega.runtime.core.device_backend import torch_stream
+        from flagmega.runtime.hal import torch_stream
         from flagmega.runtime.core.prepared import PreparedKernel
         from triton.runtime.driver import driver
 
@@ -450,8 +450,8 @@ def benchmark(args, report, progress):
     import torch
     import triton
 
-    from flagmega.serving.backend import ArtifactBackend
-    from flagmega.serving.chat import load_tokenizer
+    from flagmega.serving.backends.artifact import ArtifactBackend
+    from flagmega.serving.core.chat import load_tokenizer
 
     if not (getattr(torch, "corex", False) and torch.cuda.is_available() and torch.cuda.device_count() == 1):
         raise RuntimeError("Expose exactly one CoreX MR100 through CUDA_VISIBLE_DEVICES")

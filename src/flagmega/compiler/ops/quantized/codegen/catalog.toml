@@ -1,0 +1,66 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Declarative quantized Triton implementation catalog.
+
+declared_families = ["block_fp8", "gated_block_fp8", "iq4_q8_glu", "iq4_q8_interleaved", "iq4_q8_projection", "iq4_streaming_glu", "iq4_streaming_interleaved", "iq4_streaming_projection", "matmul_glu", "partitioned_block_scaled_linear", "swiglu_block_scaled_matmul"]
+
+[[shared_templates]]
+family = "quantize_q8_1"
+variant = "sm120_dynamic"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/dp4a.py.jinja"
+
+[[shared_templates]]
+family = "quantize_q8_1"
+variant = "sm120_rms_norm_q8"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/dp4a.py.jinja"
+
+[[shared_templates]]
+family = "quantize_q8_1"
+variant = "sm120_add_rms_norm_q8"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/dp4a.py.jinja"
+
+[[shared_templates]]
+family = "quantize_nvfp4"
+variant = "sm120_dynamic"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_mma.py.jinja"
+
+[[shared_templates]]
+family = "block_scaled_fp4_matmul"
+variant = "portable"
+template = "kernels/_shared/static_projection.py.jinja"
+
+[[shared_templates]]
+family = "q6_k_swiglu"
+variant = "sm120_q6_k_dp4a"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "q6_k_swiglu"
+variant = "sm120_q6_k_int8_mma"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "q6_k_split"
+variant = "sm120_q6_k_dp4a"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "q6_k_split"
+variant = "sm120_q6_k_int8_mma"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"

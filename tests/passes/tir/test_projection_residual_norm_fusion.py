@@ -4,11 +4,12 @@
 from functools import lru_cache
 
 from flagmega.compiler import Compiler
-from flagmega.importer import MemoryCheckpoint, TensorInfo, import_qwen3_model
+from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.models.qwen3 import import_qwen3_model
 from flagmega.ir import DType
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega import ir as fm
-from flagmega.passes.tir import find_projection_residual_norm_matches
+from flagmega.compiler.core.passes.tir import find_projection_residual_norm_matches
 
 
 def _checkpoint(num_layers: int) -> MemoryCheckpoint:
@@ -59,87 +60,13 @@ def _checkpoint(num_layers: int) -> MemoryCheckpoint:
 def _tir_candidates():
     return Compiler(CompileOptions(shape_bucket_segment=0)).compile(
         import_qwen3_model(_checkpoint(2)),
-        stop_after="propose-tir",
+        stop_after="fuse-regions",
     ).module
-
-
-def test_packed_dense_projection_is_a_direct_residual_norm_producer():
-
-    class Graph(fm.Module):
-
-        def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
-
-        def forward(self):
-            lhs = self.input("lhs", fm.tensor_type("bfloat16", (1, 512)), id="lhs")
-            weight = self.input(
-                "weight",
-                fm.tensor_type("bfloat16", (32, 64, 8, 16)),
-                id="weight",
-            )
-            residual = self.input("residual", fm.tensor_type("bfloat16", (1, 512)), id="residual")
-            norm_weight = self.input("norm_weight", fm.tensor_type("bfloat16", (512, )), id="norm_weight")
-            projection = fm.F.math.packed_dense_matmul(lhs, weight, name="projection")
-            value = fm.F.math.add(projection, residual, name="value")
-            norm = fm.F.nn.rms_norm(value, norm_weight, epsilon=1e-6, name="norm")
-            self.function("main", (lhs, weight, residual, norm_weight), (value, norm))
-
-    match = find_projection_residual_norm_matches(Graph().build())["projection"]
-
-    assert match.projection_value == "projection"
-    assert match.residual_add == "value"
-    assert match.residual_input == "residual"
-    assert match.norm_consumer == "norm"
-
-
-def test_decomposed_attention_keeps_projection_epilogue_and_statistics_explicit():
-    module = _tir_candidates()
-    points = {point.id: point for point in module.selection_points}
-
-    paged_attention_id = "tir.decode_layer_paged_attention"
-    assert module.selection_map[paged_attention_id].candidate_id == ("semantic.ftt.paged_attention_combine")
-    paged_attention = points[paged_attention_id]
-    assert tuple(value.id for value in paged_attention.candidates) == ("semantic.ftt.paged_attention_combine", )
-    assert not paged_attention.candidates[0].parameters
-    assert not paged_attention.candidates[0].facts
-
-    # MatMul + residual + local statistics may fuse after distribution, but
-    # neither attention nor the statistics collective is hidden in that op.
-    projections = [
-        point for point in points.values()
-        if point.id.startswith("tir.") and module.node_map[point.owner].op == "ftt.matmul_norm_stats"
-    ]
-    expected = {
-        "decode_layer_attention_output.vectorized.compute": "decode_layer_post_attention_norm.vectorized.compute",
-        "decode_layer_mlp_down.vectorized.compute": "decode_layer_input_norm.vectorized.compute"
-    }
-    assert {module.node_map[point.owner].metadata["matmul_producer"] for point in projections} == set(expected)
-    for point in projections:
-        owner = module.node_map[point.owner]
-        selected = next(candidate for candidate in point.candidates
-                        if candidate.id == module.selection_map[point.id].candidate_id)
-        assert owner.metadata["norm_consumer"] == expected[owner.metadata["matmul_producer"]]
-        assert selected.parameters["family"] == "dense_matmul"
-        assert selected.parameters["epilogue"] == "residual_norm_stats"
-        assert selected.parameters["explicit_results"] == ("value", "norm_stats")
-        assert selected.parameters["statistics_kind"] == "owner_partial"
-        assert selected.facts["explicit_norm_stats_result"] is True
-        assert selected.facts["internal_grid_barriers"] == 0
-        value, stats = owner.type.fields
-        assert value.partial is None
-        assert stats.partial.reduce_op is fm.ReduceOp.SUM
-        output_axes = {
-            axis
-            for policy in value.axis_policies if isinstance(policy, fm.SBPSplit) for axis in policy.hierarchy_axes
-        }
-        assert set(stats.partial.axes) == output_axes
-    assert any(node.op == "ftt.gather_reduce_norm_apply" for node in module.nodes)
-    assert "tir.next_token" in points
 
 
 def test_final_lm_head_has_no_residual_norm_fusion_candidate():
     module = _tir_candidates()
-    point, = (point for point in module.selection_points if point.id.startswith("tir.logits.") and any(
+    point, = (point for point in module.selection_points if point.owner == "lm_head" and any(
         candidate.parameters.get("family") == "dense_matmul" for candidate in point.candidates))
 
     assert all(candidate.parameters.get("epilogue") != "residual_norm_stats" for candidate in point.candidates)

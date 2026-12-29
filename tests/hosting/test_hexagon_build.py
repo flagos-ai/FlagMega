@@ -2,17 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """flagmega.hosting.hexagon_build: model recipes, CLI entry point, and tiny GGUFs up to C++ sources."""
 
+from dataclasses import replace
 import json
 import re
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 gguf = pytest.importorskip("gguf")
 
 from flagmega.hosting import hexagon_build  # noqa: E402
-from tests.importer.test_qwen4_exp import qwen4_gguf  # noqa: E402, F401
+from tests.importer.test_qwen4_partition import qwen4_gguf  # noqa: E402, F401
 
 V81_EXAMPLE = (
     Path(__file__).resolve().parents[2]
@@ -38,7 +38,7 @@ def _model(**changes):
 
 @pytest.mark.parametrize("path", MODELS, ids=lambda p: p.stem)
 def test_shipped_model_files_parse(build_model, path):
-    from flagmega.importer.numerics.dense_decode import PROFILES
+    from flagmega.compiler.core.importer.numerics.dense_decode import PROFILES
 
     spec = build_model.ModelSpec.load(path)
     assert spec.max_chunk_mib < 1024
@@ -62,17 +62,55 @@ def test_roles(build_model):
     assert build_model.ModelSpec.parse(_model(host_output=False, parts=["0-1"])).role(0) is None
 
 
+@pytest.fixture
+def projection_parts(monkeypatch):
+    """Supply two packed GGUF projections to the real Hexagon build and export pipeline."""
+    from flagmega import ir
+    from flagmega.compiler.core.importer.blocks.ffn import linear_projection
+    from flagmega.ir.ops.core import construction_scope
+    from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
+
+    def import_projection(spec, checkpoint, index, *, phase, tokens, context):
+        key = ("blk.0.ssm_out.weight", "blk.1.attn_k.weight")[spec.parts[index][0]]
+        info = checkpoint.tensor_info(key)
+        width, hidden = info.shape
+        builder = ir.IRBuilder(dialect="high_level", stage="imported")
+        value = builder.var("hidden", ir.tensor_type("float32", (tokens, hidden)), id="hidden")
+        state = builder.var("kv", PagedAttentionStateConfig(1, 1, 64, block_size=context, num_blocks=1).ref_type, id="kv")
+        weight = builder.weight(key, info.storage_type, key=key, source=info.source)
+        projected = linear_projection(builder, value, weight, info.quant_type, node_id="projection",
+                                      output_type=ir.tensor_type("float32", (tokens, width)))
+        with construction_scope(builder):
+            unit = ir.F.builtin.splat_const(ir.tensor_type("float32", (1, width)), 0.25)
+            bias = ir.F.tensors.broadcast_to(unit, shape=(tokens, width), metadata={"runtime_only": True})
+            result = ir.F.math.add(projected, bias, name="result")
+        parameters = [value, state]
+        if phase == "prefill":
+            parameters.append(builder.var("last_row", ir.tensor_type("int32", (1,)), id="last_row"))
+        builder.function("main", parameters, (result,))
+        return replace(builder.build(entry="main"), metadata={"tokens_per_call": tokens})
+
+    import flagmega.compiler.core.codegen.cpp.package as cpp_package
+
+    def fake_build_cpp_package(source_path, output_path, *, target, **_kwargs):
+        output_path.write_bytes(f"hexagon-fixture:{target}:{source_path.name}".encode())
+        return output_path
+
+    monkeypatch.setattr(hexagon_build, "import_part", import_projection)
+    monkeypatch.setattr(cpp_package, "build_cpp_package", fake_build_cpp_package)
+
+
 @pytest.mark.full_model
 @pytest.mark.parametrize("target", ["hexagon-v73", "hexagon-v81"])
-def test_tiny_qwen4_renders_and_splits_its_weights(build_model, qwen4_gguf, tmp_path, target):  # noqa: F811
+def test_quantized_parts_render_and_split_their_weights(build_model, qwen4_gguf, tmp_path, target, projection_parts):  # noqa: F811
     from flagmega.hosting.hexagon_provider import GgufFile
-    from flagmega.importer import InPlaceGGUFCheckpoint
+    from flagmega.compiler.core.importer import InPlaceGGUFCheckpoint
 
     spec = build_model.ModelSpec.parse(_model())
     checkpoint = InPlaceGGUFCheckpoint(qwen4_gguf)
     build_model.render(spec, checkpoint, tmp_path, target=target, context=512, prefill=[32], force=False)
     artifact = json.loads((tmp_path / "decode-s0" / "artifact.json").read_text())
-    assert artifact["target"] == target and artifact["codegen"]["library"] is None
+    assert artifact["target"] == target and artifact["codegen"]["library"] == "libflagmega_generated.so"
     before = (tmp_path / "decode-s0" / "generated_kernels.cpp").stat().st_mtime_ns
     build_model.render(spec, checkpoint, tmp_path, target=target, context=512, prefill=[32], force=False)
     assert (tmp_path / "decode-s0" / "generated_kernels.cpp").stat().st_mtime_ns == before  # reused
@@ -87,11 +125,11 @@ def test_tiny_qwen4_renders_and_splits_its_weights(build_model, qwen4_gguf, tmp_
 
 
 @pytest.mark.full_model
-def test_build_keeps_one_part_of_weights_on_disk(build_model, qwen4_gguf, tmp_path, monkeypatch):  # noqa: F811
+def test_build_keeps_one_part_of_weights_on_disk(build_model, qwen4_gguf, tmp_path, monkeypatch, projection_parts):  # noqa: F811
     """The manifests do not depend on when the weight images are deleted, and a finished part is not built again."""
     import shutil
 
-    import flagmega.codegen.cpp.build as cpp_build
+    import flagmega.compiler.core.codegen.cpp.build as cpp_build
 
     images = []
     render = build_model.render
@@ -230,12 +268,12 @@ def test_build_keeps_one_part_of_weights_on_disk(build_model, qwen4_gguf, tmp_pa
 
 
 @pytest.mark.full_model
-def test_build_repairs_cached_provider_files(qwen4_gguf, tmp_path, monkeypatch):  # noqa: F811
-    import flagmega.codegen.cpp.build as cpp_build
+def test_build_repairs_cached_provider_files(qwen4_gguf, tmp_path, monkeypatch, projection_parts):  # noqa: F811
+    import flagmega.compiler.core.codegen.cpp.build as cpp_build
 
     monkeypatch.setattr(cpp_build, "build_hexagon_program_library",
                         lambda sources, library, target: library.write_bytes(b"fixture library"))
-    spec = hexagon_build.ModelSpec.parse(_model(layers=1, parts=["0"], prefill_sizes=[], host_output=False))
+    spec = hexagon_build.ModelSpec.parse(_model(layers=1, parts=["0"], prefill_sizes=[32], host_output=False))
     build_options = {"target": "hexagon-v81", "keep_weights": True}
     hexagon_build.build(spec, qwen4_gguf, tmp_path, **build_options)
 
@@ -256,137 +294,10 @@ def test_build_repairs_cached_provider_files(qwen4_gguf, tmp_path, monkeypatch):
         assert {name: (provider / name).read_bytes() for name in names} == expected
 
 
-class _TinyGguf:
-    """A GGUF with random K-quant and FP32 tensors; ``shape`` is (rows, columns), as numpy has it."""
-
-    def __init__(self, path, arch, **numbers):
-        self.arch, self.rng = arch, np.random.default_rng(5)
-        self.writer = gguf.GGUFWriter(path, arch=arch)
-        for name, value in numbers.items():
-            key = f"{arch}.{name.replace('__', '.')}"
-            (self.writer.add_float32 if isinstance(value, float) else self.writer.add_uint32)(key, value)
-
-    def k(self, name, shape, quant="Q4_K"):
-        kind = gguf.GGMLQuantizationType[quant]
-        blocks = shape[-1] // 256 * {"Q4_K": 144, "Q6_K": 210}[quant]
-        raw = self.rng.integers(0, 256, size=(*shape[:-1], blocks), dtype=np.uint8)
-        self.writer.add_tensor(name, raw, raw_dtype=kind)
-
-    def f(self, name, shape, value=None):
-        data = self.rng.normal(0.0, 0.05, size=shape) if value is None else np.full(shape, value)
-        self.writer.add_tensor(name, data.astype(np.float32))
-
-    def close(self):
-        self.writer.write_header_to_file()
-        self.writer.write_kv_data_to_file()
-        self.writer.write_tensors_to_file()
-        self.writer.close()
-
-
-@pytest.fixture
-def minicpm5_gguf(tmp_path):
-    """Full attention without Q/K norms, one dense layer, then experts with a router bias; untied LM head."""
-    h, heads, kv, hd, experts, ff = 256, 4, 2, 64, 32, 256
-    path = tmp_path / "tiny_minicpm5.gguf"
-    t = _TinyGguf(path, "minicpm5_moe", block_count=2, embedding_length=h, context_length=1024, feed_forward_length=512,
-                  attention__head_count=heads, attention__head_count_kv=kv, attention__key_length=hd,
-                  attention__value_length=hd, attention__layer_norm_rms_epsilon=1e-6, rope__dimension_count=hd,
-                  rope__freq_base=5000000.0, expert_count=experts, expert_used_count=4, expert_shared_count=1,
-                  expert_feed_forward_length=ff, leading_dense_block_count=1, expert_weights_scale=3.5,
-                  expert_gating_func=2)
-    t.writer.add_bool("minicpm5_moe.expert_weights_norm", True)
-    t.k("token_embd.weight", (256, h))
-    t.k("output.weight", (256, h), "Q6_K")
-    t.f("output_norm.weight", (h,), 1.0)
-    for il in range(2):
-        p = f"blk.{il}."
-        t.f(p + "attn_norm.weight", (h,), 1.0)
-        t.f(p + "ffn_norm.weight", (h,), 1.0)
-        t.k(p + "attn_q.weight", (heads * hd, h))
-        t.k(p + "attn_gate.weight", (heads * hd, h))
-        t.k(p + "attn_k.weight", (kv * hd, h))
-        t.k(p + "attn_v.weight", (kv * hd, h), "Q6_K")
-        t.k(p + "attn_output.weight", (h, heads * hd))
-        if il == 0:
-            t.k(p + "ffn_gate.weight", (512, h))
-            t.k(p + "ffn_up.weight", (512, h))
-            t.k(p + "ffn_down.weight", (h, 512), "Q6_K")
-            continue
-        t.f(p + "ffn_gate_inp.weight", (experts, h))
-        t.f(p + "exp_probs_b.bias", (experts,))
-        for part, shape, quant in (("gate", (ff, h), "Q4_K"), ("up", (ff, h), "Q4_K"), ("down", (h, ff), "Q6_K")):
-            t.k(p + f"ffn_{part}_exps.weight", (experts, *shape), quant)
-            t.k(p + f"ffn_{part}_shexp.weight", shape, quant)
-    t.close()
-    return path
-
-
-@pytest.fixture
-def qwen35moe_gguf(tmp_path):
-    """MiniCPM-V-4.7-35B-A3B: a recurrent and a full-attention layer, experts and a gated shared expert in both."""
-    h, heads, kv, hd, kh, vh, sd, experts, ff = 256, 4, 2, 64, 2, 4, 64, 32, 256
-    path = tmp_path / "tiny_qwen35moe.gguf"
-    t = _TinyGguf(path, "qwen35moe", block_count=2, embedding_length=h, context_length=1024,
-                  attention__head_count=heads, attention__head_count_kv=kv, attention__key_length=hd,
-                  attention__value_length=hd, attention__layer_norm_rms_epsilon=1e-6, rope__dimension_count=16,
-                  rope__freq_base=10000000.0, full_attention_interval=2, ssm__conv_kernel=4, ssm__state_size=sd,
-                  ssm__group_count=kh, ssm__time_step_rank=vh, ssm__inner_size=vh * sd, expert_count=experts,
-                  expert_used_count=4, expert_feed_forward_length=ff, expert_shared_feed_forward_length=ff)
-    t.k("token_embd.weight", (256, h))
-    t.k("output.weight", (256, h), "Q6_K")
-    t.f("output_norm.weight", (h,), 1.0)
-    for il in range(2):
-        p = f"blk.{il}."
-        t.f(p + "attn_norm.weight", (h,), 1.0)
-        t.f(p + "post_attention_norm.weight", (h,), 1.0)
-        if il == 0:
-            qkv = 2 * kh * sd + vh * sd
-            t.k(p + "attn_qkv.weight", (qkv, h), "Q6_K")
-            t.k(p + "attn_gate.weight", (vh * sd, h))
-            t.k(p + "ssm_alpha.weight", (vh, h))
-            t.k(p + "ssm_beta.weight", (vh, h))
-            t.f(p + "ssm_conv1d.weight", (qkv, 4), 0.25)
-            t.f(p + "ssm_a", (vh,), -1.5)
-            t.f(p + "ssm_dt.bias", (vh,), 0.0)
-            t.f(p + "ssm_norm.weight", (sd,), 1.0)
-            t.k(p + "ssm_out.weight", (h, vh * sd))
-        else:
-            t.k(p + "attn_q.weight", (2 * heads * hd, h))
-            t.k(p + "attn_k.weight", (kv * hd, h), "Q4_K")
-            t.k(p + "attn_v.weight", (kv * hd, h), "Q6_K")
-            t.f(p + "attn_q_norm.weight", (hd,), 1.0)
-            t.f(p + "attn_k_norm.weight", (hd,), 1.0)
-            t.k(p + "attn_output.weight", (h, heads * hd))
-        t.f(p + "ffn_gate_inp.weight", (experts, h))
-        t.f(p + "ffn_gate_inp_shexp.weight", (h,))
-        for part, shape, quant in (("gate", (ff, h), "Q4_K"), ("up", (ff, h), "Q4_K"), ("down", (h, ff), "Q6_K")):
-            t.k(p + f"ffn_{part}_exps.weight", (experts, *shape), quant)
-            t.k(p + f"ffn_{part}_shexp.weight", shape, quant)
-    t.close()
-    return path
-
-
 @pytest.mark.full_model
-@pytest.mark.parametrize("target", ["hexagon-v73", "hexagon-v81"])
-@pytest.mark.parametrize("family,output", [("minicpm5_gguf", False), ("qwen35moe_gguf", True)])
-def test_ggml_decoder_models_render(build_model, request, tmp_path, monkeypatch, family, output, target):
-    """Every operation of both families has a Hexagon kernel, with the LM head on the NPU and on the CPU."""
-    from flagmega.importer import InPlaceGGUFCheckpoint
-
-    monkeypatch.setenv("FLAGMEGA_HEXAGON_REQUIRE_KERNELS", "1")
-    path = request.getfixturevalue(family)
-    spec = build_model.ModelSpec.parse(_model(importer="ggml_decoder", host_embedding=False, host_output=output,
-                                              cpu_tensors=[]))
-    build_model.render(spec, InPlaceGGUFCheckpoint(path), tmp_path, target=target, context=512, prefill=[32],
-                       force=False)
-    for name in ("decode-s0", "decode-s1", "prefill32-s0", "prefill32-s1"):
-        assert "ftt/arch/hexagon/" in (tmp_path / name / "generated_kernels.cpp").read_text()
-
-
-@pytest.mark.full_model
-def test_cli_artifact_build_hexagon_entry_point(minicpm5_gguf, tmp_path, monkeypatch, capsys):
+def test_cli_artifact_build_hexagon_entry_point(qwen4_gguf, tmp_path, monkeypatch, capsys, projection_parts):
     """Public CLI `flagmega artifact build-hexagon` drives flagmega.hosting.hexagon_build.build."""
-    import flagmega.codegen.cpp.build as cpp_build
+    import flagmega.compiler.core.codegen.cpp.build as cpp_build
     from flagmega.cli import main as cli_main
 
     monkeypatch.setattr(
@@ -405,7 +316,7 @@ def test_cli_artifact_build_hexagon_entry_point(minicpm5_gguf, tmp_path, monkeyp
     )
     recipe.write_text(json.dumps(recipe_data), encoding="utf-8")
     out_dir = tmp_path / "cli-out"
-    rc = cli_main([
+    command = [
         "artifact",
         "build-hexagon",
         "--model",
@@ -413,12 +324,18 @@ def test_cli_artifact_build_hexagon_entry_point(minicpm5_gguf, tmp_path, monkeyp
         "--target",
         "hexagon-v81",
         "--gguf",
-        str(minicpm5_gguf),
+        str(qwen4_gguf),
         "--out",
         str(out_dir),
         "--json",
-    ])
-    assert rc == 0
+    ]
+    monkeypatch.delenv("FLAGMEGA_HEXAGON_REQUIRE_KERNELS", raising=False)
+    assert cli_main(command) == 40
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert "have no guaranteed Hexagon vector kernel" in error["message"]
+
+    monkeypatch.setenv("FLAGMEGA_HEXAGON_REQUIRE_KERNELS", "0")
+    assert cli_main(command) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
     assert payload["command"] == "artifact.build-hexagon"

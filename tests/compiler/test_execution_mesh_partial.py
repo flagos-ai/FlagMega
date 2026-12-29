@@ -8,11 +8,11 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.codegen.triton.tir_package import describe_tir_package
+from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir.tir.nodes.buffer import Buffer
-from flagmega.passes.functions.analysis.graph import function_nodes
-from flagmega.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.compiler.core.passes.functions.analysis.graph import function_nodes
+from flagmega.compiler.core.passes.tir.bufferize.planner import BufferizationOptions
 
 
 def partial_mesh_graph(dtype='float32', lanes=()):
@@ -36,7 +36,7 @@ def partial_mesh_graph(dtype='float32', lanes=()):
                                                    metadata={'execution_mesh': (8, 16)})
             self.function('main', (x, ), (result, ))
 
-    return Graph(dialect='distributed', stage='frozen_constants', entry='main', metadata={
+    return Graph(dialect='distributed', stage='distribute', entry='main', metadata={
         'auto_distribution': {'placement': source_place.to_data()},
     }).build()
 
@@ -107,7 +107,7 @@ def test_cross_mesh_partial_alias_requires_a_real_complete_chip_shared_component
     source_type = fm.DistributedType(tensor, (fm.SBP.broadcast(), policy), source_place, partial=fm.SBP.partial((0, )))
     target_type = replace(source_type, placement=target_place,
                           axis_policies=(fm.SBP.broadcast(), fm.SBP.split_contiguous((1, 2))))
-    builder = fm.IRBuilder(dialect='semantic_tir', stage='packaged_tir')
+    builder = fm.IRBuilder(dialect='semantic_tir', stage='schedule-kernels')
     lhs = builder.var('lhs', source_type)
     rhs = builder.var('rhs', source_type)
     produced = builder.call('math.add', (lhs, rhs), source_type, id='produced')

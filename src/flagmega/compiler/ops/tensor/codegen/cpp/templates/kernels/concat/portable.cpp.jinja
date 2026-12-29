@@ -1,0 +1,62 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("concat_local") == "concat_local" %}
+// flagmega-kernel: concat/portable platform=generic
+{% if render_calls is defined %}
+{% for call in render_calls if call.family == "concat" and call.variant == "portable" %}
+// Each input is copied element by element to its place along the concatenation axis.
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+    auto *const ftt_result = {{ call.result | cppexpr }};
+{% for input in call.entries %}
+    {
+        auto *const ftt_source = {{ input.source | cppexpr }};
+{{ entry.strided_loop("_fm_offsets", input.capacity) }} {
+            if (!({{ input.active | cppexpr }}) || !({{ call.writer_active | cppexpr }})) continue;
+            ftt_result[{{ input.output_offset | cppexpr }}] =
+                ftt::copy_as(ftt_result, ftt_source[{{ input.input_offset | cppexpr }}]);
+        }
+    }
+{% endfor %}
+}
+
+{% endfor %}
+{% endif %}
+{% elif cpp_section == "tensor_transform" %}
+#include <ftt/kernels/tensor_ops_kernels.h>
+{% for call in render_calls if call.family == transform_family %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{% set worker = transform_worker | default(false) %}
+{% set capacity = call.capacity if worker else (call.active_elements | default(call.capacity)) %}
+{% if worker %}
+{{ entry.mesh_coordinates(worker=true) }}
+{{ entry.worker_identity() }}
+{% else %}
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+{% endif %}
+    const ftt::exec_context<> ftt_context{ftt::dim_t{0}, ftt::dim_t{1}, ftt_thread, ftt_threads, nullptr};
+    const ftt::dim_t ftt_count = {{ capacity | cppexpr if capacity is string else capacity ~ "LL" }};
+{% if cpp_task_loop | default(false) %}
+    const ftt::dim_t ftt_start = ftt::arch::block_id() * {{ native_task_recipe.tile_size }}LL;
+    const ftt::dim_t ftt_end = ftt::min(ftt_count, ftt_start + ftt::dim_t({{ native_task_recipe.tile_size }}));
+{% else %}
+    constexpr ftt::dim_t ftt_start = 0;
+    const ftt::dim_t ftt_end = ftt_count;
+{% endif %}
+    ftt::kernels::transform_indexed(ftt_context, ftt_start, ftt_end,
+        [&]([[maybe_unused]] ftt::dim_t offsets) { return {{ call.active | cppexpr }}; },
+        [&]([[maybe_unused]] ftt::dim_t offsets) {
+            const auto *const ftt_source = {{ call.source | cppexpr }};
+            if (!({{ call.input_active | cppexpr }})) return {% if transform_family == "repack" %}ftt::store_as(ftt_source, {{ call.pad_value | cppfloat }}){% else %}{{ call.pad_value | cppfloat }}{% endif %};
+            return {% if transform_family != "repack" %}ftt::to_float({% endif %}ftt_source[{{ call.source_offset | cppexpr }}]{% if transform_family != "repack" %}){% endif %};
+        },
+        [&]([[maybe_unused]] ftt::dim_t offsets, {{ "auto" if transform_family == "repack" else "float" }} ftt_value) {
+            auto *const ftt_result = {{ call.result | cppexpr }};
+            ftt_result[{{ call.result_offset | cppexpr }}] = {% if transform_family == "repack" %}ftt_value{% else %}ftt::store_as(ftt_result, ftt_value){% endif %};
+        },
+        ftt::post_ops::identity{});
+}
+
+{% endfor %}
+{% endif %}

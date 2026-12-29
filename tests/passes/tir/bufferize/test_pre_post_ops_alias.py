@@ -22,7 +22,7 @@ def test_fused_add_alias_requires_compatible_external_storage(target):
             result = fm.F.with_ops(fm.F.math.add, x, y, post_ops=(convert, ))
             self.function("main", (x, y), (result, ))
 
-    source = Graph(dialect="high_level", stage="frozen_constants", entry="main").build()
+    source = Graph(dialect="high_level", stage="distribute", entry="main").build()
     result = Compiler().compile(source).module
     dispatch, = (value.dispatch for value in result.kernel_definitions)
     assert bool(dispatch.inplace_alias_candidates) is (target == "float32")

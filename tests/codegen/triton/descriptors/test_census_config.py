@@ -4,7 +4,7 @@
 from copy import deepcopy
 from types import SimpleNamespace
 import pytest
-from flagmega.codegen.triton.programs.trace_config import TracePlan, validate_option
+from flagmega.compiler.core.codegen.triton.programs.trace_config import TracePlan, validate_option
 from flagmega.errors import CodegenError
 
 
@@ -165,22 +165,6 @@ def test_unproved_occurrence_or_service_contract_is_rejected(monkeypatch, mutati
     elif mutation == 'count': plan.config['expected_occurrences'] = 11
     with pytest.raises(CodegenError, match=message):
         plan.finish(data)
-
-
-def test_empty_actual_pipeline_census_is_rejected(packed_glu_paired_full_lhs_descriptor_pipeline_module, tmp_path):
-    from flagmega.codegen.triton import describe_tir_package, render_triton_package
-    module = packed_glu_paired_full_lhs_descriptor_pipeline_module
-    base = describe_tir_package(module)
-    assert not any(e['kind'] == 'barrier' and e.get('scope') == 'grid'
-                   for role in ('consumer', 'producer')
-                   for e in base['pipeline_schedule'][role + '_events'])
-    options = {
-        'schema': 'flagmega.triton-census/v1', 'base_semantic_hash': module.semantic_hash, 'layer_bindings':
-        {'main': {'constant':
-                  -1}}, 'service_calls': [], 'expected_occurrences': 1, 'ctas': __import__('math').prod(base['grid'])
-    }
-    with pytest.raises(CodegenError, match='occurrence count'):
-        render_triton_package(module, tmp_path / 'census', triton_trace=options)
 
 
 def test_generic_scratch_metadata_uses_native_64_byte_alignment(monkeypatch):

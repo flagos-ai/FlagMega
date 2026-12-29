@@ -13,7 +13,7 @@ from pathlib import Path
 import torch
 import triton
 
-from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.runtime.backends.triton.kernels.nvidia.sm120 import verify_state as verify
 
 

@@ -2,25 +2,65 @@
 # SPDX-License-Identifier: Apache-2.0
 """Ascend device validation and NPU compilation options."""
 
+import importlib
+import sys
 from dataclasses import replace
+from itertools import pairwise
+from math import gcd
 
 from flagmega.errors import ArtifactError, RuntimeContractError
-from flagmega.runtime.core.device_backend import device_namespace
 from flagmega.runtime.hal.base import BaseDeviceHal, DeviceProperties
+
+_NPU_EVENT_RESOLUTIONS: dict[tuple[str, str, str], int] = {}
+_NPU_EVENT_FALLBACK_NS = 1  # Integer nanosecond reporting granularity when the quantum is unknown.
 
 
 class AscendDeviceHal(BaseDeviceHal):
     platform = "ascend"
+    device_type = "npu"
+    stream_attr = "npu_stream"
+    graph_class_name = "NPUGraph"
+    event_clock_label = "NPU"
     shared_memory_limits = {"ascend-910": 192 * 1024}
 
     def supports_target(self, target):
         return target.startswith("ascend-")
 
+    def prepare_device_io(self, torch):
+        if not hasattr(torch, "npu"):
+            importlib.import_module("torch_npu")
+
+    def event_clock_resolution_ns(self, namespace, device, device_name, *, record, elapsed_ns) -> int:
+        extension = sys.modules.get("torch_npu")
+        if getattr(extension, "npu", None) is not namespace:
+            return _NPU_EVENT_FALLBACK_NS
+        utils = getattr(namespace, "utils", namespace)
+        try:
+            cann = getattr(utils, "get_cann_version", lambda: None)()
+        except (OSError, RuntimeError):
+            cann = None
+        key = (device_name, str(cann or ""), str(getattr(extension, "__version__", "")))
+        if key in _NPU_EVENT_RESOLUTIONS:
+            return _NPU_EVENT_RESOLUTIONS[key]
+
+        try:
+            # A private stream isolates the probe from work queued by the caller.
+            stream = namespace.Stream(device=device)
+            events = [record(stream) for _ in range(257)]
+            stream.synchronize()
+            intervals = (elapsed_ns(start, end) for start, end in pairwise(events))
+            quantum = gcd(*(interval for interval in intervals if interval > 0))
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError, OverflowError):
+            return _NPU_EVENT_FALLBACK_NS
+        if quantum == 0:
+            return _NPU_EVENT_FALLBACK_NS
+        return _NPU_EVENT_RESOLUTIONS.setdefault(key, quantum)
+
     def validate_device(self, torch, device, target):
         if str(device).partition(":")[0] != "npu":
             raise RuntimeContractError(f"Executable target {target!r} requires an NPU, got {device!r}.")
         try:
-            namespace = device_namespace(torch, device)
+            namespace = self.device_namespace(torch)
         except ImportError as error:
             raise RuntimeContractError("An Ascend artifact requires torch_npu.") from error
         if not namespace.is_available():
@@ -34,7 +74,7 @@ class AscendDeviceHal(BaseDeviceHal):
     def query_device_properties(self, device, target):
         import torch
 
-        namespace = device_namespace(torch, device)
+        namespace = self.device_namespace(torch)
         props = namespace.get_device_properties(torch.device(device))
         index = torch.device(device).index
         return DeviceProperties(self.platform, namespace.current_device() if index is None else index,
@@ -55,13 +95,13 @@ class AscendDeviceHal(BaseDeviceHal):
         if partition.get("persistent_ascend"):
             import torch
 
-            properties = device_namespace(torch, device).get_device_properties(device)
+            properties = self.device_namespace(torch).get_device_properties(device)
             return min(int(properties.vector_core_num), partition["tasks_per_owner"]), 1, 1
         return grid
 
     def triton_program_options(self, module, target, device, spec, grid, contract, context):
-        from flagmega.abi.platforms.ascend.geometry import ascend_npu_options
-        from flagmega.abi.programs.contracts import ascend_launch_options
+        from flagmega.abi.programs.contracts import vector_core_launch_options as ascend_launch_options
+        from flagmega.abi.programs.core_launch_options import validate_core_launch_options
 
         contract, options = super().triton_program_options(module, target, device, spec, grid, contract, context)
         partition = spec.get("task_owner_partition", {})
@@ -78,7 +118,7 @@ class AscendDeviceHal(BaseDeviceHal):
         if declared is not None:
             verify_ascend_compile_options(declared, options)
         if "ascend_npu_options" in partition:
-            options.update(ascend_npu_options(partition["ascend_npu_options"]))
+            options.update(validate_core_launch_options(partition["ascend_npu_options"]))
         options.update(selected)
         return contract, options
 
@@ -87,7 +127,7 @@ class AscendDeviceHal(BaseDeviceHal):
 def verify_ascend_compile_options(declared, options):
     from collections.abc import Mapping
 
-    from flagmega.abi.programs.contracts import ascend_launch_options
+    from flagmega.abi.programs.contracts import vector_core_launch_options as ascend_launch_options
 
     if not isinstance(declared, Mapping) or set(declared) != {"num_stages"}:
         raise ArtifactError("Invalid checked Ascend program compile options.")

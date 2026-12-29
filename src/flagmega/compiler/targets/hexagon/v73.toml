@@ -1,0 +1,60 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "hexagon-v73"
+vendor = "hexagon"
+arch = "v73"
+execution_model = "vliw_dsp"
+default_backend = "cpp"
+supported_backends = ["cpp"]
+reference_device = "Snapdragon X Elite Hexagon"
+sources = ["https://www.qualcomm.com/content/dam/qcomm-martech/dm-assets/documents/Product-Brief-Snapdragon-X-Elite.pdf", "https://docs.ailia.ai/en/soc/"]
+features = ["hvx", "hmx_w8a8"]
+quant_encodings = ["int4_gs32", "q4_0", "q8_0"]
+disabled_graph_rewrites = ["parallel_ple"]
+
+[compute]
+name = "hvx"
+count = 1
+vector_width_bits = 1024
+warp_or_lane_width = 1
+max_threads_per_block = 1
+max_blocks_per_unit = 1
+max_warps_per_block = 4
+
+[compute.peak_tflops]
+int8 = 45
+
+[[memory]]
+name = "ddr"
+capacity_bytes = 68719476736
+bandwidth_gbps = 135
+alignment_bytes = 128
+
+[[memory]]
+name = "vtcm"
+capacity_bytes = 8388608
+alignment_bytes = 128
+supports_async_dma = false
+
+[calibration]
+launch_overhead_us = 1.0
+
+[fusion]
+enabled_patterns = ["matmul_epilogue", "norm_quant", "elementwise_chain"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.5
+max_region_ops = 4
+max_live_intermediates = 4
+max_sram_fraction = 0.70
+
+[catalog]
+name = "hexagon-v73-cpp/v1"
+inherit_portable = true
+filter_by_capability = true
+filter_by_cpp_template = true
+exclude_facts = ["host_tensor_descriptor"]
+exclude_shared_workspaces = true
+exclude_transfer_pipeline = true
+cap_warps_to_hardware = true
+max_warps_fallback = 4
+override_requires_empty = ["tir.block_fp8.simt", "tir.matmul_glu.simt"]
+override_facts = { paged_attention_partial = { online_fp16_probabilities = true } }

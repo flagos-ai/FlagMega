@@ -9,9 +9,8 @@ from math import prod
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import TensorType, tensor_type
 from flagmega.ir.ops.core import get_evaluation_helper
-from flagmega.ir.ops.tensors.pack import pack_physical
-from flagmega.ir.ops.tensors.unpack import unpack_physical
 from flagmega.ir.types import DataType, DType, VectorType
+from flagmega.ir.types.vector_storage import pack_physical, unpack_physical
 
 _FLOAT_DTYPES = frozenset({DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32, DType.FLOAT8_E4M3FN})
 
@@ -116,18 +115,7 @@ def norm_apply_value(
     ).to(dtype=value.dtype)
 
 
-def gate_activation_value(gate, activation: str):
-    """Apply a KDA-style output gate in FP32, matching ``FusedRMSNormGated``."""
-    wide = gate.float()
-    if activation == "sigmoid":
-        return wide.sigmoid()
-    if activation in ("swish", "silu"):
-        return wide * wide.sigmoid()
-    raise IRSchemaError(f"Unsupported gate activation {activation!r}.")
-
-
 __all__ = [
-    "gate_activation_value",
     "is_float_dtype",
     "norm_apply_value",
     "norm_apply_wide",

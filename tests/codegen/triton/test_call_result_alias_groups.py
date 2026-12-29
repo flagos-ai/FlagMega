@@ -11,7 +11,7 @@ import pytest
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 from tests.passes.tir.bufferize.test_call_result_alias_groups import result_alias_graph
 from tests.devices import is_nvidia_sm90
 
@@ -36,7 +36,7 @@ def compile_alias_results(*, program_dag, view_first):
     compiler = compiler_for_target(Target())
     return compiler.compile(result_alias_graph(
         dialect="ftt",
-        stage="frozen_constants",
+        stage="distribute",
         view_first=view_first,
     )).module
 

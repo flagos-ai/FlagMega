@@ -6,7 +6,7 @@ import pytest
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import KernelProgramKind, LaunchGeometry, TaskLaunchRecipe
-from flagmega.targets.nvidia.sm120.target import Sm120Capability
+from flagmega.compiler.targets.nvidia.sm120.target import Sm120Capability
 
 
 def test_schedule_geometry_and_staged_mapping_round_trip():

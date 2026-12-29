@@ -5,9 +5,9 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.layout.fusion import fusion_rules
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.core.rewriter import DataflowPass
+from flagmega.compiler.core.codegen.triton.layout.fusion import fusion_rules
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.core.rewriter import DataflowPass
 from flagmega.ir.fusion.op_fusion import has_ops
 
 
@@ -22,14 +22,14 @@ def graph(*, shared=False, vector=False, split=False):
                 value_type = fm.DistributedType(value_type, (fm.SBP.split_contiguous((0, )), fm.SBP.broadcast()),
                                                 fm.Placement((2, 2), "xy", "bb"))
             x = self.input("x", value_type, id="x")
-            wide = (fm.F.ftt.vectorized_cast(x, fm.vector_type("float32", (4, )), vectorize_axes=(1, ), name="wide")
+            wide = (fm.F.tensors.cast(x, fm.vector_type("float32", (8, )), name="wide")
                     if vector else fm.F.tensors.cast(x, "float32", name="wide"))
             sigmoid = (fm.F.math.vectorized_unary(wide, unary_op="sigmoid", name="sigmoid")
                        if vector else fm.F.math.sigmoid(wide, name="sigmoid"))
             y = fm.F.math.mul(sigmoid, wide, name="y")
             self.function("main", (x, ), (y, sigmoid) if shared else (y, ))
 
-    return Graph(dialect="high_level", stage="frozen_constants", entry="main").build()
+    return Graph(dialect="high_level", stage="distribute", entry="main").build()
 
 
 @pytest.mark.parametrize("vector", [False, True])
@@ -55,7 +55,7 @@ def test_shared_producer_is_not_duplicated():
 
 
 def test_unsupported_base_and_partial_values_stay_explicit():
-    from flagmega.codegen.triton.layout.fusion import can_fuse
+    from flagmega.compiler.core.codegen.triton.layout.fusion import can_fuse
     from dataclasses import replace
     source = graph()
 
@@ -68,7 +68,7 @@ def test_unsupported_base_and_partial_values_stay_explicit():
 
 
 def test_fusion_body_can_be_rewritten_with_normal_rules():
-    from flagmega.rules.neutral.algebraic.fold_cast import fold_cast_rule
+    from flagmega.compiler.core.rewrite.algebraic.fold_cast import fold_cast_rule
 
     @fm.fusion(fm.tensor_type("float32", (2, 32)))
     def round_trip(x):

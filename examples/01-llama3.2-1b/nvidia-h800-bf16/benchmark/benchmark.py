@@ -105,7 +105,7 @@ def main():
     verify_artifact(args.artifact)
 
     import torch
-    from flagmega.serving.backend import ArtifactBackend
+    from flagmega.serving.backends.artifact import ArtifactBackend
 
     scenarios = [(len(prompt), GEN_LEN), *args.extra_scenarios]
     payload = {

@@ -1,8 +1,8 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.codegen.triton.templates import TritonTemplateRegistry
-from flagmega.codegen.triton.tir_package import _mesh_context
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.tir_package import _mesh_context
 
 
 def test_entry_inlines_address_helper_for_a_replicated_block_pool():

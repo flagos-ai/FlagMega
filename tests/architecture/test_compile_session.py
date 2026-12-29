@@ -8,14 +8,15 @@ import pytest
 
 from flagmega import CompileOptions, Compiler, ir
 from flagmega.hosting import CompilerHost
-from flagmega.stages import Stage
+from flagmega.compiler.core.stages import Stage
+from flagmega.compiler.core.targets.plugin import BaseTargetPlugin
 
 
 def test_host_compiles_with_a_target_without_a_triton_catalog():
     host = CompilerHost()
     contexts = []
 
-    class Target:
+    class Target(BaseTargetPlugin):
         name = "session-test"
         supports_symbolic_checkpoints = True
         execution_domain_policy = None
@@ -23,12 +24,12 @@ def test_host_compiles_with_a_target_without_a_triton_catalog():
         def implementation_catalog(self, backend_name=None):
             return None
 
-        def verify(self, module):
+        def verify_ir(self, module):
             pass
 
     def factory(context):
         contexts.append(context)
-        return Target()
+        return Target("nvidia-sm90")
 
     class Graph(ir.Module):
         def forward(self):
@@ -36,16 +37,16 @@ def test_host_compiles_with_a_target_without_a_triton_catalog():
             self.function("main", (value,), (value,))
 
     host.register_target("session-test", factory)
-    host.register_stage(Stage("copy-entry", "imported", "canonical", lambda module, target: module))
+    host.register_stage(Stage("copy-entry", "imported", "canonicalize", lambda module, target: module))
     module = Graph(dialect="high_level", stage="imported", entry="main").build()
     compiler = Compiler(CompileOptions(target="session-test"), host=host)
     baseline = compiler.target
-    assert compiler.run_stage(module, "copy-entry").module.stage == "canonical"
+    assert compiler.run_stage(module, "copy-entry").module.stage == "canonicalize"
     assert compiler.target is baseline
     assert contexts[0].module_profile is None
     assert contexts[1].module_profile.module is module
     assert contexts[1].module_profile.ops == frozenset({"builtin.var"})
     with pytest.raises(AttributeError):
-        compiler.target = Target()
+        compiler.target = Target("nvidia-sm90")
     with pytest.raises(FrozenInstanceError):
         contexts[1].module_profile.token_dimension = ir.DimConst(2)

@@ -5,26 +5,10 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.targets import NvidiaSm90Target, Sm90Capability
+from flagmega.compiler.targets import NvidiaSm90Target, Sm90Capability
 
 
-def _block_fp8_module() -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="distributed")
-    activation = fm.tensor_type("bfloat16", (1, 128))
-    weight = fm.tensor_type("float8_e4m3fn", (128, 128))
-    scale = fm.tensor_type("float32", (1, 1))
-    lhs = builder.var("lhs", activation, id="lhs")
-    rhs = builder.weight("rhs", weight, source="weights", key="rhs", id="rhs")
-    rhs_scale = builder.weight("rhs_scale", scale, source="weights", key="rhs_scale", id="rhs_scale")
-    result = builder.call(
-        "math.block_scaled_matmul",
-        (lhs, rhs, rhs_scale),
-        activation,
-        id="result",
-        attrs={"weight_block_n": 128, "weight_block_k": 128},
-    )
-    builder.function("main", (lhs, ), (result, ))
-    return builder.build(entry="main")
+from tests.targets.nvidia.test_implementation_model import _dense_module
 
 
 def test_capability_schema_round_trips_and_derives_features():
@@ -60,18 +44,20 @@ def test_capability_rejects_non_sm90_and_invalid_machine_limits():
 
 
 def test_tir_proposal_filters_unsupported_candidates_and_repairs_default():
-    target = NvidiaSm90Target(Sm90Capability(
-        supports_fp8_mma=False,
-        supports_async_copy=False,
-    ))
+    from dataclasses import replace
 
-    proposed = target.propose_tir(_block_fp8_module())
-    point = next(value for value in proposed.selection_points if value.id == "tir.result")
-
-    assert tuple(value.id for value in point.candidates) == ("tir.block_fp8.simt", )
-    assert point.default_candidate == "tir.block_fp8.simt"
-    assert proposed.selection_map[point.id].candidate_id == "tir.block_fp8.simt"
-    target.verify(proposed)
+    model = NvidiaSm90Target().triton_implementation_model
+    fallback = replace(model.implementation("tir.dense_matmul.scalar_gemv"), priority=10)
+    accelerated = replace(fallback, id="test.fp8_gemv", requires=("fp8_mma",), priority=100)
+    model = replace(model, implementations=(accelerated, fallback))
+    target = NvidiaSm90Target(Sm90Capability(supports_fp8_mma=False),
+                             triton_implementation_model=model)
+    proposed = target.tir_selection_policy.propose(_dense_module(), target)
+    point = next(value for value in proposed.selection_points if value.id == "tir.output")
+    assert tuple(value.id for value in point.candidates) == (fallback.id,)
+    assert point.default_candidate == fallback.id
+    assert proposed.selection_map[point.id].candidate_id == fallback.id
+    target.verify_ir(proposed)
 
 
 def test_verifier_rejects_agent_inserted_unsupported_candidate():
@@ -90,7 +76,7 @@ def test_verifier_rejects_agent_inserted_unsupported_candidate():
     )
     module = fm.IRModule(
         "high_level",
-        "selected_tir_variants",
+        "fuse-regions",
         (),
         (),
         "main",
@@ -98,4 +84,4 @@ def test_verifier_rejects_agent_inserted_unsupported_candidate():
     )
 
     with pytest.raises(IRVerificationError, match="unavailable features.*tma"):
-        target.verify(module)
+        target.verify_ir(module)

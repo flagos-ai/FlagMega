@@ -6,7 +6,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton import describe_tir_package
+from flagmega.compiler.core.codegen.triton import describe_tir_package
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
 from tests.devices import is_nvidia_sm90
@@ -32,7 +32,7 @@ def mixed_boxing_module():
             output_c = fm.F.tensors.get_item(nested, 1)
             self.function("main", (a, b, c), (output_a, output_b, output_c))
 
-    module = Transfer(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Transfer(dialect="distributed", stage="distribute", entry="main",
                       metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     return Compiler().compile(module).module
 

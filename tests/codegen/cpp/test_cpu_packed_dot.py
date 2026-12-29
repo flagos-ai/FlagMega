@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR, cpu_aarch64_toolchain, toolchain_available
+from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR, cpu_aarch64_toolchain, toolchain_available
 
 TARGET = "cpu-aarch64"
 pytestmark = pytest.mark.skipif(

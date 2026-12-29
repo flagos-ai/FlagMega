@@ -3,13 +3,13 @@
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.selection import override_plan
+from flagmega.compiler.core.selection import override_plan
 
 _AUX_PIPELINE = ("tir.dense_matmul.tensor_descriptor_smem_pipeline_aux_gemv")
 
 
 def _proposed(output_extent=128):
-    builder = fm.IRBuilder(dialect="high_level", stage="vector_contracts_lowered")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     value_type = fm.tensor_type("bfloat16", (1, 128))
     output_type = fm.tensor_type("bfloat16", (1, output_extent))
     weight_type = fm.tensor_type("bfloat16", (output_extent, 128))
@@ -27,7 +27,7 @@ def _proposed(output_extent=128):
         },
     )
     builder.function("main", (value, weight), (projection, ))
-    return Compiler().compile(builder.build(entry="main"), stop_after="propose-tir").module
+    return Compiler().compile(builder.build(entry="main"), stop_after="fuse-regions").module
 
 
 def test_auxiliary_candidate_is_non_default_and_not_model_extent_specific():

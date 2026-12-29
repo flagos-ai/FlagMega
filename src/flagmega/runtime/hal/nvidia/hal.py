@@ -5,18 +5,18 @@
 from collections.abc import Mapping
 from dataclasses import replace
 
-from flagmega.abi.memory.residency_contracts import SM120_MAX_SHARED_MEMORY_BYTES
 from flagmega.errors import ArtifactError, RuntimeContractError
 from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
-from flagmega.runtime.hal.base import BaseDeviceHal
+from flagmega.runtime.hal.base import BaseDeviceHal, DiagnosticTargetSpec
 from flagmega.runtime.hal.nvidia import residency as nvidia_residency
 
 
 class NvidiaDeviceHal(BaseDeviceHal):
     platform = "nvidia"
+    supports_async_offload = True
     compute_capabilities = {"nvidia-sm89": (8, 9), "nvidia-sm90": (9, 0), "nvidia-sm120": (12, 0)}
     shared_memory_limits = {
-        "nvidia-sm89": 101376, "nvidia-sm90": 227328, "nvidia-sm120": SM120_MAX_SHARED_MEMORY_BYTES,
+        "nvidia-sm89": 101376, "nvidia-sm90": 227328, "nvidia-sm120": nvidia_residency.SM120_MAX_SHARED_MEMORY_BYTES,
     }
 
     def validate_device(self, torch, device, target):
@@ -40,15 +40,68 @@ class NvidiaDeviceHal(BaseDeviceHal):
 
         return configure_joint_shared_carveout(prepared, required_bytes, physical_capacity)
 
-    def build_resource_contract(self, codegen, target, *, capability_snapshot=None,
-                                requires_grid_wide_sync=False, device=None, diagnostic_resources=None):
-        if diagnostic_resources is not None and target != "nvidia-sm90":
-            raise ArtifactError("Diagnostic resources require the NVIDIA SM90 Triton runtime.")
-        contract = super().build_resource_contract(
-            codegen, target, capability_snapshot=capability_snapshot,
-            requires_grid_wide_sync=requires_grid_wide_sync, device=device,
+    def diagnostic_resource_target_spec(self, target: str) -> DiagnosticTargetSpec | None:
+        if target == "nvidia-sm90":
+            return DiagnosticTargetSpec(
+                codegen_backend="triton",
+                native_target={"backend": "cuda", "arch": 90, "warp_size": 32},
+            )
+        return None
+
+    def supports_cold_expert_staging(self, target: str) -> bool:
+        return target == "nvidia-sm120"
+
+    def supports_direct_binary_param_types(self, params) -> bool:
+        from flagmega.runtime.hal.nvidia.direct_cubin import supports_direct_param_types
+
+        return supports_direct_param_types(params)
+
+    def direct_binary_integer_fits(self, ty: str, value: object) -> bool:
+        from flagmega.runtime.hal.nvidia.direct_cubin import direct_integer_parameter_fits
+
+        return direct_integer_parameter_fits(ty, value)
+
+    def load_direct_binary_kernel(
+        self,
+        *,
+        binary_bytes: bytes,
+        binary_sha256: str,
+        metadata: Mapping,
+        params,
+        pointer_alignments: Mapping[int, int],
+        device_index: int,
+        driver=None,
+    ):
+        from flagmega.runtime.hal.nvidia.direct_cubin import DirectCudaCompiledKernel
+
+        return DirectCudaCompiledKernel(
+            cubin_bytes=binary_bytes,
+            cubin_sha256=binary_sha256,
+            metadata=metadata,
+            params=params,
+            pointer_alignments=pointer_alignments,
+            device_index=device_index,
+            driver=driver,
         )
-        return replace(contract, diagnostic_resources=diagnostic_resources)
+
+    def encode_tensor_map_descriptor(
+        self, *, base_ptr: int, swizzle: int, item_size: int, host_dtype: int,
+        block_shape, shape, strides, padding: int, driver_utils=None,
+    ) -> bytes:
+        from flagmega.runtime.hal.nvidia.tensor_map import (
+            encode_tma_descriptor,
+            encode_tma_descriptor_for_driver,
+        )
+
+        if driver_utils is not None:
+            return encode_tma_descriptor_for_driver(
+                driver_utils, base_ptr, swizzle, item_size, host_dtype,
+                block_shape, shape, strides, padding,
+            )
+        return encode_tma_descriptor(
+            base_ptr, swizzle, item_size, host_dtype,
+            block_shape, shape, strides, padding,
+        )
 
     def compilation_options(self, contract, target, *, floating_point_contract=None,
                             num_stages=None, launch_pdl=None):
@@ -89,8 +142,9 @@ class NvidiaDeviceHal(BaseDeviceHal):
         from flagmega.abi.formats.iq4_xs_q8_1 import warp_row
         warp_row_calls = {call["call"]: call for call in planned_calls
                           if call.get("variant") in warp_row.VARIANTS}
-        from flagmega.abi.memory.residency_contracts import MLP_DOWN_ALL_VARIANTS
-        down_calls = {call["call"] for call in planned_calls if call.get("variant") in MLP_DOWN_ALL_VARIANTS}
+        from flagmega.abi.formats.iq4_xs_q8_1.contract import projection_pipeline_variants
+        down_variants = projection_pipeline_variants()
+        down_calls = {call["call"] for call in planned_calls if call.get("variant") in down_variants}
         return v2_calls, wpr_calls, warp_row_calls, down_calls
 
     def _program_residency(self, module, target, spec, grid, contract, context):
@@ -201,13 +255,10 @@ class NvidiaDeviceHal(BaseDeviceHal):
         )
         if default_occupancy:
             options.pop("ptx_options", None)
-        if dispatch is not None and dispatch.microkernel is not None:
-            from flagmega.abi.programs.routed_experts import NATIVE_FAMILIES
-
-            if dispatch.microkernel.family in NATIVE_FAMILIES:
-                options["enable_fp_fusion"] = dispatch.resolved_parameters["enable_fp_fusion"]
-        if self._is_whole_head_gdn(module, target, spec):
-            options["enable_fp_fusion"] = False
+        if (dispatch is not None and dispatch.microkernel is not None
+                and dispatch.microkernel.family == "dense_matmul"
+                and "enable_fp_fusion" in dispatch.resolved_parameters):
+            options["enable_fp_fusion"] = dispatch.resolved_parameters["enable_fp_fusion"]
         if 'maxnreg' in spec:
             contract = replace(contract, registers_per_thread_limit=min(
                 contract.registers_per_thread_limit, spec['maxnreg']))
@@ -235,22 +286,9 @@ class NvidiaDeviceHal(BaseDeviceHal):
         nvidia_residency.apply_program_compile_options(module, spec, target, options)
         return contract, options
 
-    def _is_whole_head_gdn(self, module, target, spec):
-        for call in spec.get("calls", ()):
-            node = module.node_map.get(call)
-            if getattr(node, "metadata", {}).get("lowered_from") != "nn.gdn_recurrent_core":
-                continue
-            if spec.get("task_owner_partition"):
-                return True
-            if target == "nvidia-sm90":
-                dispatch = kernel_dispatch_for_call(module, node)
-                if dispatch is not None and dispatch.microkernel.facts.get("phased_whole_head") is True:
-                    return True
-        return False
-
     @staticmethod
     def _direct_cubin_active() -> bool:
-        from flagmega.runtime.backends.triton.precompiled_cubins import active_cubin_bundle
+        from flagmega.runtime.backends.triton.precompiled import active_cubin_bundle
 
         bundle = active_cubin_bundle()
         return bundle is not None and bundle.direct_launch
@@ -264,3 +302,61 @@ class NvidiaDeviceHal(BaseDeviceHal):
                     or getattr(compiled.metadata, "ptxas_spill_store_bytes", 0)
                     or getattr(compiled.metadata, "ptxas_spill_load_bytes", 0)):
                 raise ArtifactError("Warp-per-row Q8 requires zero shared memory and register spills.")
+
+    def supports_vmm(self, device_index: int = 0) -> bool:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        return nv_mem.vmm_supported(device_index)
+
+    def memcpy_h2d_async(self, dst_device_ptr: int, src_host_ptr: int, nbytes: int, stream) -> None:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        nv_mem.memcpy_h2d_async(dst_device_ptr, src_host_ptr, nbytes, stream)
+
+    def memcpy_d2h_async(self, dst_host_ptr: int, src_device_ptr: int, nbytes: int, stream) -> None:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        nv_mem.memcpy_d2h_async(dst_host_ptr, src_device_ptr, nbytes, stream)
+
+    def memcpy_d2d_async(self, dst_device_ptr: int, src_device_ptr: int, nbytes: int, stream) -> None:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        nv_mem.memcpy_d2d_async(dst_device_ptr, src_device_ptr, nbytes, stream)
+
+    def alloc_pinned_mapped(self, nbytes: int) -> tuple[int, int]:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        return nv_mem.alloc_pinned_mapped(nbytes)
+
+    def free_pinned_mapped(self, host_ptr: int) -> None:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        nv_mem.free_pinned_mapped(host_ptr)
+
+    def register_host_readonly(self, host_ptr: int, nbytes: int) -> int:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        return nv_mem.register_host_readonly(host_ptr, nbytes)
+
+    def unregister_host(self, host_ptr: int) -> None:
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        nv_mem.unregister_host(host_ptr)
+
+    def vmm_backend(self, device_index: int = 0):
+        from flagmega.runtime.hal.nvidia import memory as nv_mem
+
+        return nv_mem.NvidiaVmmBackend(device_index)
+
+    def instantiate_graph(self, graph):
+        from flagmega.runtime.hal.nvidia.async_submit import cuda_async_submit
+
+        return cuda_async_submit().instantiate(graph)
+
+    def create_graph_builder(self, device=None, *, driver=None):
+        from flagmega.runtime.hal.nvidia.graph_builder import CudaExecutionGraphBuilder, CudaGraphDriver
+
+        resolved = CudaGraphDriver() if driver is None else driver
+        if not resolved.supports_explicit_graph:
+            return None
+        return CudaExecutionGraphBuilder(driver=resolved, device=device)

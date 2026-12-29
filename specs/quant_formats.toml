@@ -1,0 +1,125 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Sizes are physical inline block sizes. bits_per_elem counts code bits only.
+# has_zero_point includes an affine minimum. Fixed code biases are implicit.
+
+[q4_0]
+block_elements = 32
+block_bytes = 18
+bits_per_elem = 4
+scale_dtype = "f16"
+scheme = "linear"
+symmetric = true
+has_zero_point = false
+
+[q4_1]
+block_elements = 32
+block_bytes = 20
+bits_per_elem = 4
+scale_dtype = "f16"
+scheme = "linear_affine"
+symmetric = false
+has_zero_point = true
+
+[q5_0]
+block_elements = 32
+block_bytes = 22
+bits_per_elem = 5
+scale_dtype = "f16"
+scheme = "linear"
+symmetric = true
+has_zero_point = false
+
+[iq4_nl]
+block_elements = 32
+block_bytes = 18
+bits_per_elem = 4
+scale_dtype = "f16"
+scheme = "group_lookup"
+symmetric = false
+has_zero_point = false
+
+[q4_k]
+block_elements = 256
+block_bytes = 144
+bits_per_elem = 4
+scale_dtype = "f16"
+scheme = "group_affine"
+symmetric = false
+has_zero_point = true
+
+[q5_k]
+block_elements = 256
+block_bytes = 176
+bits_per_elem = 5
+scale_dtype = "f16"
+scheme = "group_affine"
+symmetric = false
+has_zero_point = true
+
+[q6_k]
+block_elements = 256
+block_bytes = 210
+bits_per_elem = 6
+scale_dtype = "f16"
+scheme = "group_linear"
+symmetric = true
+has_zero_point = false
+
+[iq4_xs]
+block_elements = 256
+block_bytes = 136
+bits_per_elem = 4
+scale_dtype = "f16"
+scheme = "group_lookup"
+symmetric = false
+has_zero_point = false
+
+[q8_0]
+block_elements = 32
+block_bytes = 34
+bits_per_elem = 8
+scale_dtype = "f16"
+scheme = "linear"
+symmetric = true
+has_zero_point = false
+
+# GGML FP16 scale and scaled sum, followed by 32 signed bytes.
+[q8_1]
+block_elements = 32
+block_bytes = 36
+bits_per_elem = 8
+scale_dtype = "f16"
+scheme = "linear_with_sum"
+symmetric = true
+has_zero_point = false
+
+# Portable inline-scale variant. Any tensor-wide scale is applied separately.
+[nvfp4]
+block_elements = 16
+block_bytes = 9
+bits_per_elem = 4
+scale_dtype = "fp8_e4m3"
+scheme = "block_float"
+symmetric = true
+has_zero_point = false
+
+# Portable inline FP32 scale followed by 128 E4M3FN codes.
+[block_fp8]
+block_elements = 128
+block_bytes = 132
+bits_per_elem = 8
+scale_dtype = "f32"
+scheme = "block_float"
+symmetric = true
+has_zero_point = false
+
+# FP16 scale followed by 16 bytes of adjacent signed two's-complement nibbles.
+[int4_gs32]
+block_elements = 32
+block_bytes = 18
+bits_per_elem = 4
+scale_dtype = "f16"
+scheme = "group_linear"
+symmetric = true
+has_zero_point = false

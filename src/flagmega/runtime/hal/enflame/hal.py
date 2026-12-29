@@ -4,17 +4,61 @@
 
 from __future__ import annotations
 
+import importlib
 import os
+import re
+from contextlib import suppress
 from dataclasses import replace
 from math import prod
 
 from flagmega.errors import ArtifactError, RuntimeContractError
-from flagmega.runtime.core.device_backend import require_gcu_native_64bit_storage
 from flagmega.runtime.hal.base import BaseDeviceHal, DeviceProperties
 
 _SHARED_BYTES_PER_SIP = 896 * 1024
 _REGISTERS_PER_SIP = 792 * 512 // 4  # 792 OACC x 512 B / 4 B = 101376
 _GCU_INT64_ENV = "TORCH_GCU_ENABLE_INT64_AND_UINT64"
+
+
+def gcu_native_64bit_storage_disabled() -> bool:
+    """Return whether torch_gcu's int64/uint64 storage narrowing is active.
+
+    Mirrors torch_gcu's GetEnvBoolNoPrint parsing for the switch. An unset
+    variable means the FlagMega default (native storage) applies.
+    """
+    raw = os.environ.get(_GCU_INT64_ENV)
+    if raw is None or raw == "true":
+        return False
+    if raw == "false":
+        return True
+    match = re.match(r"[ \t\n\v\f\r]*[+-]?\d+", raw)
+    return match is None or int(match.group()) == 0
+
+
+def require_gcu_native_64bit_storage() -> None:
+    """Reject torch_gcu's narrowing mode, which truncates CPU->GCU int64 copies."""
+    if gcu_native_64bit_storage_disabled():
+        raise RuntimeContractError(
+            "Enflame GCU runtime requires native 64-bit int64/uint64 storage, but "
+            f"{_GCU_INT64_ENV} is disabled: torch_gcu narrows CPU->GCU int64/uint64 "
+            "copies to four bytes. Unset the variable or set it to 1."
+        )
+
+
+def initialize_gcu_runtime(torch):
+    """Import torch_gcu and apply the GCU process defaults.
+
+    torch_gcu registers the ``gcu`` device namespace and its torch.load
+    serialization hooks, and must observe the int64 default before import.
+    Returns ``torch.gcu`` when the extension registered it.
+    """
+    os.environ.setdefault(_GCU_INT64_ENV, "1")
+    require_gcu_native_64bit_storage()
+    importlib.import_module("torch_gcu")
+    # Device registration alone is enough for map_location="gcu:N";
+    # minimal torch_gcu stubs may omit the transfer shim.
+    with suppress(ImportError):
+        importlib.import_module("torch_gcu.transfer_to_gcu")
+    return getattr(torch, "gcu", None)
 
 
 def _enflame_sip_count(torch, index: int) -> int:
@@ -33,28 +77,34 @@ def _device_index(torch, device) -> int:
 
 class EnflameDeviceHal(BaseDeviceHal):
     platform = "enflame"
+    device_type = "gcu"
+    stream_attr = "gcu_stream"
+    graph_class_name = "GCUGraph"
+    event_clock_label = "GCU"
     shared_memory_limits = {"enflame-gcu400": _SHARED_BYTES_PER_SIP}
     warp_size = 1
 
     def supports_target(self, target):
         return target.startswith("enflame-")
 
+    def prepare_device_io(self, torch):
+        if hasattr(torch, "gcu"):
+            os.environ.setdefault(_GCU_INT64_ENV, "1")
+            require_gcu_native_64bit_storage()
+        else:
+            initialize_gcu_runtime(torch)
+
     def prepare_process_environment(self, target):
         # GCU400 hardware and the TLE dialect support native 8-byte int64/uint64,
         # but torch_gcu narrows int64/uint64 device storage to four bytes unless
         # TORCH_GCU_ENABLE_INT64_AND_UINT64 is enabled; CPU->GCU int64 copies
-        # truncate in that mode. FlagMega therefore requires native storage for
-        # the GCU runtime: default the switch on and reject an explicitly
-        # disabled setting before any device work.
+        # truncate in that mode.
         os.environ.setdefault(_GCU_INT64_ENV, "1")
         require_gcu_native_64bit_storage()
-        # torch_gcu registers the "gcu" device namespace and its torch.cuda
-        # transfer shims; import it before any gcu device object is built.
-        try:
-            import torch_gcu  # noqa: F401
-            from torch_gcu import transfer_to_gcu  # noqa: F401
-        except ImportError:
-            pass
+        with suppress(ImportError):
+            importlib.import_module("torch_gcu")
+        with suppress(ImportError):
+            importlib.import_module("torch_gcu.transfer_to_gcu")
 
     def validate_device(self, torch, device, target):
         self.prepare_process_environment(target)

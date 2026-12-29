@@ -1,13 +1,13 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Interleaved projection stays whole until the paired cache consumer loads it."""
+"""Cache updates preserve the key and value fields of an interleaved projection."""
 
 import pytest
 import torch
 
-from flagmega.evaluator import CheckpointWeightResolver, TorchEvaluator
-from flagmega.importer.models.glm5_moe import Glm5MoeModelImporter
-from flagmega.runtime.states.paged_attention import create_paged_attention_state
+from flagmega.compiler.core.evaluator import CheckpointWeightResolver, TorchEvaluator
+from flagmega.compiler.models.glm5_moe import Glm5MoeModelImporter
+from flagmega.runtime.states import create_paged_attention_state
 
 from tests.importer.glm5_moe.helpers import REDUCED, checkpoint, configuration
 
@@ -28,12 +28,13 @@ def _deinterleave_nodes(module):
     ]
 
 
-def test_interleaved_projection_updates_both_cache_fields_without_materialized_slices():
+def test_interleaved_projection_updates_both_cache_fields():
     source = checkpoint(_interleaved_scale(), with_values=False, full_model=True, expert_layout="separate")
     module = Glm5MoeModelImporter(source, block_size=8, num_blocks=3).import_module()
     assert not [node for node in _deinterleave_nodes(module) if node.op == "tensors.slice"]
-    pairs = [node for node in module.nodes if node.op == "nn.update_paged_attention_kv_cache_pair"]
-    assert len(pairs) == 1
+    key, value = [node for node in module.nodes if node.op == "nn.update_paged_attention_kv_cache"]
+    assert (key.attrs["cache_kind"], value.attrs["cache_kind"]) == ("key", "value")
+    assert value.inputs[1] == key.id
 
 
 @pytest.mark.parametrize("heads", [2, 8, 64])
@@ -45,7 +46,7 @@ def test_regrouping_cost_is_independent_of_the_head_count(heads):
     assert [node.op for node in nodes] == ["tensors.reshape"]
 
 
-def test_paired_consumer_receives_the_complete_head_major_view():
+def test_cache_updates_split_the_head_major_view():
     heads = 8
     scale = _interleaved_scale(num_attention_heads=heads)
     source = checkpoint(scale, with_values=False, full_model=True, expert_layout="separate")
@@ -54,10 +55,15 @@ def test_paired_consumer_receives_the_complete_head_major_view():
     view, = _deinterleave_nodes(module)
     assert tuple(dim.fixed_value
                  for dim in view.type.shape) == (1, heads, text["qk_nope_head_dim"] + text["v_head_dim"])
-    update, = [node for node in module.nodes if node.op == "nn.update_paged_attention_kv_cache_pair"]
-    packed = module.node_map[update.inputs[0]]
-    assert packed.op == "tensors.pack" and packed.inputs == (view.id, )
-    assert not [node for node in module.nodes if node.op == "nn.update_paged_attention_kv_cache"]
+    updates = [node for node in module.nodes if node.op == "nn.update_paged_attention_kv_cache"]
+    for update in updates:
+        current = module.node_map[update.inputs[0]]
+        while current.op in {"tensors.repack", "tensors.cast"}:
+            current = module.node_map[current.inputs[0]]
+        assert current.op == "tensors.slice"
+        assert current.inputs == (view.id,)
+        field_width = text["qk_nope_head_dim"] if update.attrs["cache_kind"] == "key" else text["v_head_dim"]
+        assert current.type.shape[-1].fixed_value == field_width
 
 
 def test_regrouping_preserves_the_cached_key_and_value_numerics():

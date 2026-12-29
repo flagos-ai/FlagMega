@@ -7,13 +7,14 @@ from dataclasses import replace
 import pytest
 from flagmega import ir as fm
 from flagmega.ir.tir import iter_tir_children
+from flagmega.ir.tir.pipeline.pipeline_readiness import _publication_barrier_indices
 
 from . import helpers
 from . import test_interprocedural_pipeline_regions as interproc
 
 
 def pass_module():
-    return importlib.import_module('flagmega.passes.tir.lowering.lower_transfer_pipeline_regions')
+    return importlib.import_module('flagmega.compiler.core.passes.tir.lowering.lower_transfer_pipeline_regions')
 
 
 def mixed_module(*, publication_range_unrelated=False, nested=False):
@@ -102,7 +103,7 @@ def test_full_grid_scope_replaces_redundant_earlier_axis_witness():
     placement = fm.Placement(hierarchy=(2, 4), name='yx', hierarchy_levels='bb')
     a = fm.Barrier(fm.BarrierScope.CHIP, ('writer', ), 'reader', axis_group_axes=(0, ))
     b = fm.Barrier(fm.BarrierScope.CHIP, ('writer', ), 'reader')
-    assert pass_module()._publication_barrier_indices((a, b), 0, 2, ('grid', (0, 1), placement)) == (1, )
+    assert _publication_barrier_indices((a, b), 0, 2, ('grid', (0, 1), placement)) == (1, )
 
 
 def test_pipeline_callee_does_not_reintroduce_unrelated_caller_barriers():

@@ -6,9 +6,9 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.ops.math.vectorized_binary import VectorizedBinary
-from flagmega.ir.ops.tensors.pack import pack_physical
+from flagmega.ir.types.tensor_geometry import pack_physical
 from tests.ir.ops.primitive_helpers import primitive_module
 
 
@@ -82,21 +82,23 @@ def test_operand_pack_distribution_scales_units_and_rejects_cut_lanes():
     assert not tuple(VectorizedBinary.distributed_input_type_tuples(((partial, ), (partial, )), attrs))
 
 
-def test_nested_pack_access_is_composed_without_standalone_adapters():
+def test_nested_repack_preserves_vectorized_binary_values():
     from flagmega.compiler import Compiler
 
     class Graph(fm.Module):
 
         def forward(self):
             x = self.input('x', fm.tensor_type('float32', (4, 12)))
-            inner = fm.F.tensors.pack(x, lanes=(3, ), axes=(1, ), name='inner')
-            outer = fm.F.tensors.pack(inner, lanes=(2, ), axes=(0, ), name='outer')
+            inner = fm.F.tensors.repack(x, lanes=(3, ), axes=(1, ), name='inner')
+            outer = fm.F.tensors.repack(inner, lanes=(2, ), axes=(0, ), name='outer')
             y = fm.F.math.vectorized_binary(outer, outer, binary_op='add', name='y')
             self.function('main', (x, ), (y, ))
 
     source = Graph(dialect='high_level', stage='imported', entry='main').build()
-    module = Compiler().compile(source, stop_after='propose-distribution').module
-    assert not any(n.op == 'tensors.pack' for n in module.nodes)
+    module = Compiler().compile(source, stop_after='fuse-regions').module
+    output, = module.function_map["main"].outputs
+    assert fm.logical_type(module.node_map[output].type) == source.node_map["y"].type
+    assert any(n.op == "math.vectorized_binary" for n in module.nodes)
     x = torch.arange(48).float().reshape(4, 12)
     evaluator = TorchEvaluator(DictWeightResolver({}))
     torch.testing.assert_close(evaluator.run(module, {'x': x})[0], evaluator.run(source, {'x': x})[0], rtol=0, atol=0)

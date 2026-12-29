@@ -2,38 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.distributed.policy import lower_vectorization_contracts
-
-
-def test_scalar_slice_bitcast_remains_a_boundary_before_packed_matmul():
-    mesh = fm.Placement((8, 16), "yx", "bb")
-    b = fm.SBP.broadcast()
-    value_type = fm.DistributedType(fm.tensor_type(fm.vector_type("bfloat16", (4, )), (1, 32)), (b, b), mesh)
-    rhs_type = fm.DistributedType(fm.tensor_type(fm.vector_type("bfloat16", (8, 2, 8)), (4, 8)), (b, b), mesh)
-
-    class Graph(fm.Module):
-
-        def forward(self):
-            value = self.input("value", value_type, id="value")
-            rhs = self.input("rhs", rhs_type, id="rhs")
-            metadata = {
-                "vectorized_from": "tensors.slice", "vectorization_root": "value", "vectorization_semantic_id": "slice",
-                "vectorization_candidate": "vectorization.last_axis", "vector_axes": (1, ), "vector_lanes": (4, ),
-                "vectorization_inputs": ("value", ), "vectorization_attrs":
-                {"starts": (0, ), "ends": (64, ), "axes": (1, ), "steps": (1, )}
-            }
-            sliced = fm.F.tensors.slice(value, starts=(0, ), ends=(16, ), axes=(1, ), name="slice.physical",
-                                        metadata={**metadata, "vectorization_internal": True})
-            scalar = fm.F.tensors.bitcast(sliced, "bfloat16", name="slice", metadata=metadata)
-            none = fm.F.builtin.none(name="none")
-            output = fm.F.ftt.packed_matmul(scalar, rhs, none, none, name="projection")
-            self.function("main", (value, rhs), (output, ))
-
-    original = Graph(dialect="ftt", stage="distributed", entry="main").build()
-    result = fm.verify_module(lower_vectorization_contracts(original))
-    assert result.node_map["slice"].op == "tensors.bitcast"
-    assert result.node_map["slice.physical"] == original.node_map["slice.physical"]
-    assert result.node_map["projection"].inputs[0] == "slice"
+from flagmega.compiler.core.passes.distributed.policy import lower_vectorization_contracts
 
 
 def test_retained_result_boundary_keeps_its_physical_slice_dependency():
@@ -63,7 +32,7 @@ def test_retained_result_boundary_keeps_its_physical_slice_dependency():
                 })
             self.function("main", (value, ), (output, ))
 
-    original = Graph(dialect="ftt", stage="distributed", entry="main").build()
+    original = Graph(dialect="ftt", stage="distribute", entry="main").build()
     result = fm.verify_module(lower_vectorization_contracts(original))
     assert result.node_map["slice"] == original.node_map["slice"]
     assert result.node_map["concat"].inputs == ("compute", "slice")
@@ -96,14 +65,14 @@ def test_native_consumer_retains_authoritative_vector_reshape_bitcast_chain():
             reshaped = fm.F.tensors.reshape(product, (1, 512), name="flatten.physical",
                                             metadata={**metadata, "vectorization_internal": True})
             flat = fm.F.tensors.bitcast(reshaped, "bfloat16", name="flatten", metadata=metadata)
-            stats = fm.F.nn.norm_stats(flat, axis=1, use_mean=False, name="stats")
+            stats = fm.F.math.reduce_sum(flat, axes=(1,), keep_dims=True, name="stats")
             self.function("main", (x, ), (stats, ))
 
-    original = Graph(dialect="ftt", stage="distributed", entry="main").build()
+    original = Graph(dialect="ftt", stage="distribute", entry="main").build()
     result = fm.verify_module(lower_vectorization_contracts(original))
     assert result.node_map["flatten"].op == "tensors.bitcast"
     assert result.node_map["flatten.physical"] == original.node_map["flatten.physical"]
-    assert not any(node.op == "tensors.unpack" for node in result.nodes)
+    assert not any((node.op == "tensors.repack" and "lanes" not in node.attrs and ("axis" in node.attrs or "axes" in node.attrs)) for node in result.nodes)
 
 
 def test_unannotated_native_consumer_keeps_concat_reshape_across_boxing():
@@ -150,14 +119,14 @@ def test_unannotated_native_consumer_keeps_concat_reshape_across_boxing():
                     "vectorization_attrs": {"shape": (1, 1, 64)},
                 })
             boxed = fm.F.distributed.force_boxing(reshaped, reshaped.type, name="boxed")
-            output = fm.F.nn.norm_stats(boxed, axis=2, use_mean=False, name="stats")
+            output = fm.F.math.reduce_sum(boxed, axes=(2,), keep_dims=True, name="stats")
             self.function("main", (x, ), (output, ))
 
-    original = Graph(dialect="ftt", stage="distributed", entry="main").build()
+    original = Graph(dialect="ftt", stage="distribute", entry="main").build()
     result = fm.verify_module(lower_vectorization_contracts(original))
     assert result.node_map["pair.physical"].type == original.node_map["pair.physical"].type
     assert result.node_map["heads.physical"].type == original.node_map["heads.physical"].type
-    assert not any(node.op == "tensors.pack" for node in result.nodes)
+    assert not any((node.op == "tensors.repack" and "lanes" in node.attrs) for node in result.nodes)
 
 
 def test_native_consumer_retains_vector_reshape_through_propagated_broadcast():
@@ -180,10 +149,10 @@ def test_native_consumer_retains_vector_reshape_through_propagated_broadcast():
                 view, shape=(1, 2, 16), output_lanes=(8,), name="broadcast",
                 metadata={"vectorization_propagated": "VectorizeBroadcastPropagation"},
             )
-            stats = fm.F.nn.norm_stats(broadcast, axis=-1, use_mean=False, name="stats")
+            stats = fm.F.math.reduce_sum(broadcast, axes=(-1,), keep_dims=True, name="stats")
             self.function("main", (value,), (stats,))
 
-    source = Graph(dialect="ftt", stage="distributed", entry="main").build()
+    source = Graph(dialect="ftt", stage="distribute", entry="main").build()
     lowered = fm.verify_module(lower_vectorization_contracts(source))
     assert lowered.node_map["reshape.physical"] == source.node_map["reshape.physical"]
     assert lowered.node_map["broadcast"].inputs == ("reshape.physical",)

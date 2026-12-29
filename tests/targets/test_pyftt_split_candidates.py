@@ -5,8 +5,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.ir.types.distributed_type import BlockCyclicSplit, ContiguousSplit
-from flagmega.passes.distributed.search.split_candidates import DistributedSplitCandidateContext
-from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
+from flagmega.compiler.core.passes.distributed.search.split_candidates import DistributedSplitCandidateContext
+from flagmega.compiler.core.targets.split_candidates import PyFttDistributedSplitCandidateProvider
 
 
 def test_pyftt_split_stages_follow_physical_levels():

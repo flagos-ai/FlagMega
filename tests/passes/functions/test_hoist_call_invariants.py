@@ -8,12 +8,12 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.functions import function_nodes
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.functions import function_nodes
 
 
 def module(*, same=True, calls=2, export_source=False):
-    b = fm.IRBuilder(dialect="high_level", stage="decomposed")
+    b = fm.IRBuilder(dialect="high_level", stage="rewrite-graph")
     f32 = fm.tensor_type("float32", (8, ))
     bf16 = fm.tensor_type("bfloat16", (8, ))
     a = b.var("a", f32, id="a")
@@ -37,7 +37,7 @@ def module(*, same=True, calls=2, export_source=False):
 def transform(value):
     # Access through the public namespace so fail-before is a missing pass,
     # without preventing collection of the neighboring regression cases.
-    from flagmega import passes
+    from flagmega.compiler.core import passes
     return passes.functions.hoist_call_invariant_expressions(value)
 
 
@@ -77,7 +77,7 @@ def test_effectful_expression_is_not_moved():
 
 
 def test_invariance_never_treats_pointer_or_reference_payload_as_immutable_data():
-    from flagmega.passes.functions.hoist_call_invariants import _immutable
+    from flagmega.compiler.core.passes.functions.hoist_call_invariants import _immutable
     reference = fm.RefType("state")
     pointer = fm.tensor_type(fm.PointerType(fm.DType.FLOAT32), (8, ))
     assert not _immutable(reference)

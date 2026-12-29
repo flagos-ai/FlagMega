@@ -7,8 +7,8 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega import pattern_match as pm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.rewrite import pattern_match as pm
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.errors import EvaluationError, IRSchemaError, IRVerificationError
 from flagmega.ir.ops.tir.ref_slice import RefSlice
 from tests.ir.ops.primitive_helpers import primitive_module

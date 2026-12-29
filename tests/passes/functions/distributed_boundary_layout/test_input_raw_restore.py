@@ -4,9 +4,9 @@
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.distributed import PyFttDistributedReshardRealizationPolicy
-from flagmega.passes.functions import (
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.passes.distributed import PyFttDistributedReshardRealizationPolicy
+from flagmega.compiler.core.passes.functions import (
     propagate_post_auto_distributed_function_boundary_layouts, )
 
 
@@ -37,7 +37,7 @@ def _mixed_raw_use_module():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             parameter = self.input("layer_value", broadcast, id="layer_value")
@@ -103,7 +103,7 @@ def test_constant_alias_candidate_promotes_parameter_and_restores_raw_uses():
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             parameter = self.input("layer_weight", broadcast, id="layer_weight")
@@ -163,7 +163,7 @@ def test_multiple_boxing_targets_choose_most_frequent_and_restore_tuple_at_calle
     class Graph(fm.Module):
 
         def __init__(self):
-            super().__init__(dialect="ftt", stage="distributed", entry="main")
+            super().__init__(dialect="ftt", stage="distribute", entry="main")
 
         def forward(self):
             parameter = self.input("layer_value", broadcast, id="layer_value")

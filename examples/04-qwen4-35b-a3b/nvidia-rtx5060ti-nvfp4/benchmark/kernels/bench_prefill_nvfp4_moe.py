@@ -16,15 +16,15 @@ import triton
 
 from flagmega.abi.programs.routed_experts import grouped_workspace_shapes
 from flagmega.artifacts import verify_artifact
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import prefill_nvfp4_moe as kernels
-from flagmega.codegen.triton.renderers.moe.routed_grouped import grouped_phases
+from flagmega.compiler.core.codegen.triton.microkernels.quantized.platforms.nvidia.sm120 import prefill_nvfp4_moe as kernels
+from flagmega.compiler.core.codegen.triton.renderers.moe.routed_grouped import grouped_phases
 from flagmega.ir import verify_buffer_plan
 from flagmega.runtime.backends.triton.kernels.portable.routed_experts import (
     gather_mapped_experts,
     routed_combine,
     routed_project_nvfp4,
 )
-from flagmega.runtime.memory.source_rdata import load_expert_bank
+from flagmega.runtime.offload.expert_bank import load_expert_bank
 
 PARITY_TOKENS = (2, 17, 32, 128, 1024, 2048)
 TIMING_TOKENS = (32, 128, 1024, 2048)

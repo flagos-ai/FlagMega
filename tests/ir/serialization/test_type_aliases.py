@@ -21,7 +21,7 @@ def _module_with_repeated_distributed_type():
         ),
         fm.Placement((8, 16), "yx", "bb"),
     )
-    builder = fm.IRBuilder(dialect="high_level", stage="distributed")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     lhs = builder.var("lhs", value_type, id="lhs")
     rhs = builder.var("rhs", value_type, id="rhs")
     builder.function("main", (lhs, rhs), (lhs, rhs))
@@ -128,8 +128,8 @@ def test_shared_expression_cache_reuses_only_the_same_selection_object(monkeypat
         raise AssertionError("shared selection point was expanded again")
 
     monkeypatch.setattr(python_ir, "_candidate_expr", fail_if_reexpanded)
-    stage_edit = replace(original, stage="packed")
-    assert "STAGE = 'packed'" in fm.module_source(stage_edit)
+    stage_edit = replace(original, stage="plan-layout")
+    assert "STAGE = 'plan-layout'" in fm.module_source(stage_edit)
 
     edited_point = replace(
         point,

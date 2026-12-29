@@ -1,0 +1,209 @@
+# Copyright 2025- FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+from math import prod
+from typing import TYPE_CHECKING
+
+from flagmega.compiler.core.codegen.triton.families.bindings.common import (
+    _active_prefix_size,
+    _buffer,
+    _pointer,
+    _static_shape,
+    _triton_dtype,
+    register_builtin_family_encoder,
+)
+from flagmega.compiler.core.codegen.triton.families.selection.core import register_triton_candidate_provider
+from flagmega.compiler.core.codegen.triton.layout.distributed import (
+    _owner_local_operand_offset,
+    _tensor_output_writer_active,
+)
+from flagmega.compiler.core.codegen.triton.layout.physical_access import (
+    emit_active_extent,
+    emit_global_scalar_offset,
+    emit_local_scalar_offset,
+    emit_logical_coordinate,
+)
+from flagmega.errors import CodegenError
+from flagmega.ir import Node
+from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
+
+if TYPE_CHECKING:
+    from flagmega.compiler.core.codegen.triton.families.selection.core import (
+        TritonCandidateContext,
+        TritonCandidateProposal,
+    )
+
+
+@register_builtin_family_encoder('embedding', category='embedding')
+def _embedding_call(raw) -> dict[str, object]:
+    from flagmega.compiler.core.codegen.triton.implementation import ASCEND_BYTE_EMBEDDING_TILE
+    from flagmega.compiler.core.codegen.triton.layout.fusion import producer_post_program
+    indices = _buffer(raw, "inputs", "indices")
+    weight = _buffer(raw, "inputs", "weight")
+    result = _buffer(raw, "outputs", "result")
+    result_abi = result["abi"]
+    local_shape = _static_shape(result_abi, "local_capacity_shape")
+    if len(local_shape) != 2:
+        raise CodegenError("TIR embedding requires token and feature axes.")
+    lanes = int(result_abi.get("scalar_lane_count", 1))
+    encoding = raw.get("semantic_attrs", {}).get("weight_encoding")
+    if encoding is not None:
+        declared = tuple(raw.get("semantic_attrs", {}).get("output_lanes", ()))
+        if (
+            encoding not in BLOCK_BYTES
+            or weight["abi"].get("scalar_dtype") != "uint8"
+            or tuple(weight["abi"].get("scalar_lane_shape", ()))
+            or (
+                result_abi.get("scalar_dtype") != raw.get("semantic_attrs", {}).get("output_data_type", "bfloat16")
+                and not raw.get("semantic_attrs", {}).get("post_ops")
+            )
+            or tuple(result_abi.get("scalar_lane_shape", ())) != declared
+            or lanes != prod(declared)
+        ):
+            raise CodegenError("Native embedding requires scalar UINT8 rows and the declared output lanes and dtype.")
+    if encoding is None and (
+        tuple(weight["abi"].get("scalar_lane_shape", ())) != tuple(result_abi.get("scalar_lane_shape", ()))
+    ):
+        raise CodegenError("Embedding weight and output must have identical vector element lanes.")
+    local_feature = "local_offsets" if lanes == 1 else f"(local_offsets // {lanes})"
+    lane_coordinate = None if lanes == 1 else f"(local_offsets % {lanes})"
+    coordinates = ("embedding_row", local_feature)
+    global_token = emit_logical_coordinate(result_abi, 0, coordinates)
+    global_feature = emit_logical_coordinate(result_abi, 1, coordinates)
+    if encoding is not None and lanes > 1:
+        global_feature = f"(({global_feature}) * {lanes} + ({lane_coordinate}))"
+    weight_abi = weight["abi"]
+    weight_space = str(weight_abi["coordinate_space"])
+    if encoding is not None:
+        if weight_space != "canonical_global":
+            raise CodegenError("Native embedding decoding requires canonical complete byte rows.")
+        weight_offset = "0"
+    elif weight_space == "canonical_global":
+        # The table spans the whole vocabulary, so the row address is global.
+        weight_offset = emit_global_scalar_offset(
+            weight_abi, ("token_id", global_feature), lane_coordinate=lane_coordinate,
+        )
+    elif weight_space in {"local", "parent_shard_local"}:
+        # A chip-compact table still holds every vocabulary row: the
+        # distributed provider keeps that axis broadcast because a token id is a
+        # runtime value no single owner can answer for.  Only the feature axis
+        # is split, and it is projected exactly onto the output's feature
+        # policy, so this owner reads the features it also writes and the local
+        # feature coordinate addresses them directly.
+        weight_offset = emit_local_scalar_offset(
+            weight_abi, ("token_id", local_feature), lane_coordinate=lane_coordinate,
+        )
+    else:
+        raise CodegenError(
+            "Embedding lookup requires a canonical or chip-local vocabulary "
+            f"table, got coordinate space {weight_space!r}."
+        )
+    padding_idx = raw.get("semantic_attrs", {}).get("padding_idx")
+    if padding_idx is not None and int(padding_idx) < 0:
+        padding_idx = int(padding_idx) + _static_shape(weight_abi, "logical_shape")[0]
+    hidden = _static_shape(weight_abi, "logical_shape")[1]
+    block_bytes = 0
+    if encoding is not None:
+        block_bytes = BLOCK_BYTES[encoding]
+        if hidden % block_bytes:
+            raise CodegenError("Native GGUF embedding has an incomplete packed row.")
+        if encoding in {"Q4_0", "Q8_0"} and tuple(weight_abi["scalar_storage_strides"])[-1] != 1:
+            raise CodegenError(f"{encoding} embedding requires contiguous bytes within each row.")
+        hidden = hidden // block_bytes * block_elements(encoding)
+    post = producer_post_program(raw, "value")
+    local_capacity = local_shape[-1] * lanes
+    tile = int(raw["parameters"]["elements_per_program"])
+    byte_feature_tile = (
+        ASCEND_BYTE_EMBEDDING_TILE
+        if encoding is None and local_shape[0] == 1 and lanes == 1
+        and result_abi.get("scalar_dtype") == "uint8" and not raw.get("semantic_attrs", {}).get("post_ops")
+        else 0
+    )
+    if encoding in {"Q4_0", "Q8_0"}:
+        tile = max(32, tile)
+    if encoding == "Q8_0" and local_shape[0] == 1 and not post.get("fusion_post_lines"):
+        # Decode the selected row in one pass for the usual decode widths.
+        tile = max(tile, min(2048, 1 << (local_capacity - 1).bit_length()))
+    native_output_type = raw.get("semantic_attrs", {}).get("output_data_type")
+    if native_output_type is None:
+        native_output_type = (
+            result_abi.get("scalar_dtype", "bfloat16")
+            if raw["parameters"].get("output_dtype_source") == "result_abi"
+            else "bfloat16"
+        )
+    indices_offset_expr = _owner_local_operand_offset(indices["abi"], (global_token,))
+    row_active_expr = f"(embedding_row < ({emit_active_extent(result_abi, 0)}))"
+    native_row_offset_expr = (
+        emit_global_scalar_offset(weight_abi, ("token_id", "0")) if encoding is not None else None
+    )
+    prefetch_distance = 0
+    prefetch_indices_offset = prefetch_row_active = prefetch_row_offset = None
+    if (encoding is not None and local_shape[0] > 1 and native_row_offset_expr is not None
+            and "embedding_row" in indices_offset_expr and "embedding_row" in row_active_expr
+            and "token_id" in native_row_offset_expr):
+        # Software-prefetch a future gather row so the random PLE table lookup
+        # pipelines TLB/fault latency instead of stalling on each row in turn.
+        prefetch_distance = 8
+        prefetch_indices_offset = indices_offset_expr.replace("embedding_row", "(embedding_row + 8)")
+        prefetch_row_active = row_active_expr.replace("embedding_row", "pf_row")
+        prefetch_row_offset = native_row_offset_expr.replace("token_id", "pf_token_id")
+    return {
+        **post,
+        "indices": _pointer(indices),
+        "indices_offset": indices_offset_expr,
+        "rows": local_shape[0],
+        "local_m": local_shape[0],
+        **({"active_rows": _active_prefix_size(result_abi, 1)} if result_abi.get("active_shape_data") else {}),
+        "row_active": row_active_expr,
+        "weight": _pointer(weight),
+        "result": _pointer(result),
+        "local_capacity": local_capacity,
+        "active": f"({emit_active_extent(result_abi, 1)}) * {lanes}",
+        "weight_offset": weight_offset,
+        "native_weight_row_offset": native_row_offset_expr,
+        "prefetch_distance": prefetch_distance,
+        "prefetch_indices_offset": prefetch_indices_offset,
+        "prefetch_row_active": prefetch_row_active,
+        "prefetch_row_offset": prefetch_row_offset,
+        "global_feature": global_feature,
+        "contiguous_native_features": global_feature.strip("()") == "local_offsets",
+        "weight_hidden": hidden,
+        "result_offset": emit_local_scalar_offset(
+            result_abi, coordinates, lane_coordinate=lane_coordinate,
+        ),
+        "writer_active": _tensor_output_writer_active(result_abi),
+        "tile": tile,
+        "byte_feature_tile": byte_feature_tile,
+        "vocab_size":
+        _static_shape(weight_abi, "logical_shape")[0],
+        "padding_idx":
+        -1 if padding_idx is None else int(padding_idx),
+        "weight_encoding":
+        encoding,
+        "weight_scalar_dtype": _triton_dtype(str(weight_abi["scalar_dtype"])),
+        "native_value_type": _triton_dtype(native_output_type),
+        "weight_block_bytes":
+        block_bytes,
+        "weight_block_elements":
+        256 if encoding is None else block_elements(encoding),
+    }
+
+
+@register_triton_candidate_provider
+class EmbeddingCandidateProvider:
+    op_names = frozenset({"nn.embedding"})
+
+    def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
+        from flagmega.compiler.core.codegen.triton.families.selection.core import _default_proposal
+
+        implementations = context.implementations("embedding")
+        candidates = tuple(
+            context.configure_implementation(implementation)
+            for implementation in implementations
+        )
+        return _default_proposal(context, node, "embedding", candidates)
+
+
+from flagmega.compiler.ops.embedding.codegen.triton.platforms import template_context as _  # noqa: E402, F401

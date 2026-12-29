@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.passes import (
+from flagmega.compiler.core.passes import (
     FunctionalPass,
     PassManager,
     current_pass_context,

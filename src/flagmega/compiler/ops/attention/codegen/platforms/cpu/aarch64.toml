@@ -1,0 +1,9 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# cpu/aarch64 implementations and schedule rules for attention operators.
+
+[[implementations]]
+id = "tir.ragged_paged_attention.cpu_native"
+family = "ragged_paged_attention"
+variant = "cpu_native"
+facts = { required_codegen_backend = "cpp" }

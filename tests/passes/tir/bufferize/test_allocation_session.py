@@ -6,8 +6,8 @@ from dataclasses import replace
 import pytest
 
 from flagmega.ir.bufferization import AllocationStrategy, MemorySpace
-from flagmega.passes.tir.bufferize import BufferLifetime, BufferizationOptions
-from flagmega.passes.tir.bufferize.allocation_session import AllocationSession
+from flagmega.compiler.core.passes.tir.bufferize import BufferLifetime, BufferizationOptions
+from flagmega.compiler.core.passes.tir.bufferize.allocation_session import AllocationSession
 
 
 @pytest.mark.parametrize("level", ["fast", "optimized"])

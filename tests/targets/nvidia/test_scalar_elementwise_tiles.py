@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Scalar element types do not imply serial single-lane tensor execution."""
 
+from tests.codegen.triton._program_sources import read_program_sources
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
-from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
+from flagmega.compiler.core.codegen.triton.families.selection.loader import portable_triton_implementation_model
 
 
 @pytest.mark.parametrize("variant", ("add", "mul", "silu", "cast"))
@@ -27,7 +28,7 @@ def test_unpacked_cast_keeps_scalar_ir_but_emits_parallel_tile(tmp_path):
             result = fm.F.tensors.cast(value, fm.DType.FLOAT32, name="cast")
             self.function("main", (value, ), (result, ))
 
-    module = Graph(dialect="nn", stage="frozen_constants", entry="main").build()
+    module = Graph(dialect="nn", stage="distribute", entry="main").build()
     lowered = Compiler().compile(module).module
     package = render_triton_package(lowered, tmp_path / "generated")
     call = next(value for value in package["runtime_binding"]["call_abi"]["kernel_calls"]
@@ -35,6 +36,6 @@ def test_unpacked_cast_keeps_scalar_ir_but_emits_parallel_tile(tmp_path):
     schedule = call["parameters"]["vector_schedule"]
     assert schedule["contract"]["kind"] == "scalar"
     assert schedule["physical"]["elements_per_program"] == 256
-    source = (tmp_path / "generated" / "generated_kernels.py").read_text()
+    source = read_program_sources(tmp_path / "generated")
     assert "tl.range(0, 4096, 256)" in source
     assert "tl.range(0, 4096, 1)" not in source

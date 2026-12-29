@@ -52,12 +52,13 @@ or kernel attempts must use targeted tests only.
 Follow the [L0–L6 placement rules](references/workflow.md#source-placement-and-verification).
 Refresh changed op stubs with `python scripts/generate_op_stubs.py --write`
 and run `flagmega lint --json` before full builds and handoff.
-Use `flagmega opt job summary` and `flagmega opt dispatch --resume-job ID --prompt-file continuation.md` for jobs.
-Build role handoffs with `flagmega opt context-pack`, check files with `flagmega opt schema` and
-`flagmega opt validate`, and run build checks with `flagmega opt eval`.
-Start with `flagmega query kernel`, `flagmega query artifact`, `flagmega analyze cubin`, and
-`flagmega analyze diff` before raw searches or disassembly.
-[Role handoffs and command examples](references/roles.md#compact-job-handoffs)
+Promote winning tile/fusion rules into `targets/<vendor>/<arch>.toml` via
+`flagmega opt tuning export` / `flagmega opt tuning export-fusion`, and verify
+with `flagmega opt tuning validate`. Use `flagmega opt job summary`, `flagmega
+opt context-pack`, `flagmega opt schema`, `flagmega opt validate`, and `flagmega
+opt eval` for handoffs; start with `flagmega query kernel`, `flagmega query
+schedule`, `flagmega query fusion`, `flagmega analyze cubin`, and `flagmega
+analyze diff`. [Role handoffs](references/roles.md#compact-job-handoffs)
 
 ## Before the first number
 
@@ -132,12 +133,11 @@ then `flagmega opt report --file README.md` (which refreshes and cleans `DIR/fig
 every embedded `figures/*.svg` link) and `flagmega opt gate --stage done`.
 
 ## When something is wrong
-`flagmega opt brief` names the next action; `flagmega opt status --json` has
-the detail. Exit codes: 10 invalid task or artifact, 30 decision required from
-you, 50 artifact verification failed, 60 job or resource failure, 1 state. A
-refused command means the state does not allow that step yet — not that the
-command is broken. Read [`references/workflow.md`](references/workflow.md)
-before improvising.
+
+`flagmega opt brief` names the next action; `flagmega opt status --json` has detail.
+Exit codes: 10 invalid task/artifact, 30 decision required, 50 artifact verify
+failed, 60 job/resource failure, 1 state refusal. Read
+[`references/workflow.md`](references/workflow.md) before improvising.
 
 ## Index
 

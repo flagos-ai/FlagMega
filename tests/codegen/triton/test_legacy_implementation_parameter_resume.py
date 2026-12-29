@@ -15,14 +15,12 @@ from dataclasses import replace
 import pytest
 
 from flagmega import cli, ir
-from flagmega.codegen.triton.tir_package import describe_tir_package
-from flagmega.targets.listenai.nebula import ListenAINebulaTarget
+from flagmega.compiler.targets.listenai.nebula import ListenAINebulaTarget
 from tests.compiler_host import compiler_for_target
 
 _NEW_LISTENAI_PARAMETERS = (
     "scalar_access_mode",
     "output_dtype_source",
-    "simplify_scalar_offsets",
 )
 
 
@@ -39,15 +37,6 @@ def _module(kind):
                 table = self.input("table", ir.tensor_type("float32", (8, 16)))
                 result = ir.F.nn.embedding(indices, table, name="embedding")
                 self.function("main", (indices, table), (result,))
-            elif kind == "norm":
-                source = self.input("source", ir.tensor_type("float32", (1, 16)))
-                scale = self.input("scale", ir.tensor_type("float32", (16,)))
-                bias = self.input("bias", ir.tensor_type("float32", (16,)))
-                stats = ir.F.nn.norm_stats(source, axis=-1, use_mean=False, name="stats")
-                result = ir.F.nn.norm_apply(
-                    source, stats, scale, bias, axis=-1, epsilon=1e-5, use_mean=False, name="norm",
-                )
-                self.function("main", (source, scale, bias), (result,))
             else:
                 raise AssertionError(f"unknown test graph {kind!r}")
 
@@ -73,7 +62,6 @@ def _legacy_checkpoint(kind, path):
     expected = {
         "gemv": {"scalar_access_mode"},
         "embedding": {"output_dtype_source"},
-        "norm": {"simplify_scalar_offsets"},
     }[kind]
     assert removed == expected
     legacy = replace(module, kernel_definitions=tuple(definitions))
@@ -122,9 +110,17 @@ def resume_legacy_checkpoint(tmp_path):
     return resume
 
 
+def _triton_sources(artifact):
+    manifest = json.loads((artifact / "artifact.json").read_text(encoding="utf-8"))
+    return "\n".join(
+        (artifact / record["source"]).read_text(encoding="utf-8")
+        for record in manifest["codegen"]["program_sources"]
+    )
+
+
 def test_legacy_gemv_checkpoint_resumes_and_verifies(resume_legacy_checkpoint):
     artifact = resume_legacy_checkpoint("gemv")
-    source = (artifact / "generated_kernels.py").read_text(encoding="utf-8")
+    source = _triton_sources(artifact)
 
     assert "dense_global_n_scalar =" in source
     assert "dense_global_k_scalar =" in source
@@ -132,19 +128,7 @@ def test_legacy_gemv_checkpoint_resumes_and_verifies(resume_legacy_checkpoint):
 
 def test_legacy_embedding_checkpoint_preserves_result_dtype(resume_legacy_checkpoint):
     artifact = resume_legacy_checkpoint("embedding")
-    source = (artifact / "generated_kernels.py").read_text(encoding="utf-8")
+    source = _triton_sources(artifact)
 
     assert ".to(tl.float32)" in source
     assert ".to(tl.bfloat16)" not in source
-
-
-def test_legacy_norm_checkpoint_restores_scalar_offset_simplification(resume_legacy_checkpoint):
-    artifact = resume_legacy_checkpoint("norm")
-    module = ir.load_module(artifact / "ir" / "final.py")
-    package = describe_tir_package(module)
-    call = next(value for value in package["render_calls"] if value["family"] == "norm_apply")
-    source = (artifact / "generated_kernels.py").read_text(encoding="utf-8")
-
-    assert call["scale_offset"] == "norm_apply_local_offsets"
-    assert call["bias_offset"] == "norm_apply_local_offsets"
-    assert "n1 + (norm_apply_local_offsets)" in source

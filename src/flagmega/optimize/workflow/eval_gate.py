@@ -17,8 +17,9 @@ from typing import Any
 from flagmega.analyze import collect_cubin_facts, run_cubin_analysis
 from flagmega.errors import FlagMegaError
 from flagmega.lint import evaluate_lint_gate, find_repo_root
-from flagmega.optimize import generalization_gate, jobs
-from flagmega.optimize.errors import TaskError
+from flagmega.optimize import workers as jobs
+from flagmega.optimize.core.errors import TaskError
+from flagmega.optimize.gates import generalization as generalization_gate
 from flagmega.optimize.workflow.summary import clip
 
 EVAL_GATES = ("verify", "lint", "generalization", "cubin", "numerics", "bench")

@@ -3,6 +3,7 @@
 """Unit tests for CoreX single-owner elementwise tile recipes and codegen."""
 
 from __future__ import annotations
+from tests.codegen.triton._program_sources import read_program_sources
 
 import ast
 import re
@@ -14,12 +15,12 @@ import pytest
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
 from flagmega.abi.package.vectorization import SCALAR_VECTORIZATION
 from flagmega.artifacts import verify_artifact, write_artifact
-from flagmega.codegen.triton.layout.single_owner import (
+from flagmega.compiler.core.codegen.triton.layout.single_owner import (
     COREX_OWNER,
     corex_elementwise_recipe,
     corex_g32_diagnostic,
 )
-from flagmega.codegen.triton.renderers.elementwise.elementwise import _elementwise_call
+from flagmega.compiler.ops.elementwise.codegen.triton.bindings.elementwise import _elementwise_call
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError
 from flagmega.ir import (
@@ -35,7 +36,7 @@ from flagmega.ir import (
     tensor_type,
     verify_module,
 )
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 
 
 def _dist(dtype, shape, *, placement=COREX_OWNER, policies=None, partial=None, exclusive=None):
@@ -45,9 +46,14 @@ def _dist(dtype, shape, *, placement=COREX_OWNER, policies=None, partial=None, e
 
 
 def _read_launches(artifact):
-    source = (artifact / "generated_kernels.py").read_text()
-    line = next(line for line in source.splitlines() if line.startswith("FLAGMEGA_KERNEL_PROGRAMS = "))
-    return ast.literal_eval(line.split(" = ", 1)[1]), source
+    source = read_program_sources(artifact)
+    launches = tuple(
+        launch
+        for line in source.splitlines()
+        if line.startswith("FLAGMEGA_KERNEL_PROGRAMS = ")
+        for launch in ast.literal_eval(line.split(" = ", 1)[1])
+    )
+    return launches, source
 
 
 def _elementwise_calls(artifact):
@@ -318,7 +324,7 @@ def test_corex_elementwise_synthetic_compile_and_admission(bucket, tmp_path):
         recipe = parameters.pop("task_mapping")
         parameters.pop("corex_elementwise_tiles")
         encoded = _elementwise_call(raw)
-        assert encoded.pop("corex_elementwise_tiles") is True
+        assert encoded.pop("flat_elementwise_tiles") is True
         assert encoded.pop("requires_task_launch") is True
         assert encoded.pop("task_launch_recipe") == recipe
         assert _elementwise_call({**raw, "parameters": parameters}) == encoded

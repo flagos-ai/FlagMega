@@ -5,10 +5,10 @@
 import pytest
 from dataclasses import replace
 from flagmega import ir as fm
-from flagmega.codegen.triton import describe_tir_package
+from flagmega.compiler.core.codegen.triton import describe_tir_package
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
 from flagmega.compiler import Compiler
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.errors import IRVerificationError
 
 
@@ -49,7 +49,7 @@ def empty_chain(*, nested, distributed=False):
                 outputs.append(output)
             self.function("main", inputs, outputs)
 
-    return Graph(dialect="nn", stage="frozen_constants", entry="main", metadata=metadata).build()
+    return Graph(dialect="nn", stage="distribute", entry="main", metadata=metadata).build()
 
 
 @pytest.mark.parametrize("level", ["fast", "optimized"])

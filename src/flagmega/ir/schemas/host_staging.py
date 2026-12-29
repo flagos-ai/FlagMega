@@ -64,7 +64,7 @@ def read_ngram_table(
     else:
         names = ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets")
         multipliers, sizes, offsets = (
-            tuple(storage.load_tensor(prefix + name, device="cpu").tolist()) for name in names
+            tuple(storage.load_tensor(prefix + name).tolist()) for name in names
         )
         row_bytes = row_width * 2
         shards = []

@@ -17,8 +17,8 @@ import torch
 from torch.nn import functional as F
 
 from flagmega import ir, runtime
-from flagmega.evaluator import PagedAttentionStateConfig, create_paged_attention_state
-from flagmega.importer.models.llama3.importer import _parse_config, llama3_inverse_frequencies
+from flagmega.compiler.core.evaluator import PagedAttentionStateConfig, create_paged_attention_state
+from flagmega.compiler.models.llama3.importer import _parse_config, llama3_inverse_frequencies
 
 BENCHMARK = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BENCHMARK))
@@ -127,7 +127,7 @@ def build(directory):
     artifact = directory / "standalone-artifact"
     ir.emit_module(DecodeFront(
         dialect="high_level", stage="imported", entry="main",
-        metadata={"mode": "decode-1", "tokens_per_call": 1},
+        metadata={"tokens_per_call": 1},
     ).build(), source)
     cli(directory, "standalone-verify-ir", "verify", source,
         "--expect-stage", "imported", "--expect-dialect", "high_level")
@@ -137,7 +137,7 @@ def build(directory):
     reuse = ("--rdata-cache-dir", cache / "rdata-cache", "--checkpoint-integrity-report", integrity
              ) if integrity.is_file() else ()
     cli(directory, "standalone-compile", "compile", "--input", source, "--checkpoint", CHECKPOINT,
-        "--mode", "decode-1", "--target", "nvidia-sm90", "--placement", PLACEMENT,
+        "--target", "nvidia-sm90", "--placement", PLACEMENT,
         "--codegen-backend", "triton", "--emit-executable", "--output", artifact, *reuse)
     cli(directory, "standalone-verify-artifact", "artifact", "verify", artifact)
     return artifact

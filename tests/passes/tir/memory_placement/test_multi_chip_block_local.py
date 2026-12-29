@@ -9,9 +9,9 @@ from math import prod
 import pytest
 from flagmega import ir as fm
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
-from flagmega.passes.tir import MEMORY_SPACE_METADATA, materialize_kernel_prim_functions, specialize_prim_functions_for_buffer_layouts
-from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
-from flagmega.passes.tir.lowering.plan_function_memory import plan_function_memory
+from flagmega.compiler.core.passes.tir import MEMORY_SPACE_METADATA, materialize_kernel_definitions, specialize_prim_functions_for_buffer_layouts
+from flagmega.compiler.core.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.compiler.core.passes.tir.lowering.plan_function_memory import plan_function_memory
 
 from tests.passes.tir.memory_placement.test_plan_function_memory import _kernel_attrs, _options
 
@@ -32,14 +32,14 @@ def _chain(mesh, *, narrow=False, full_replica=False):
         rows,
         fm.SBP.split_contiguous(blocks, 4) if narrow else fm.SBP.broadcast(),
     ), mesh)
-    builder = fm.IRBuilder(dialect="semantic_tir", stage="packaged_tir")
+    builder = fm.IRBuilder(dialect="semantic_tir", stage="schedule-kernels")
     value = builder.var("value", source_type, id="value")
     produced = builder.call("tir.kernel", (value, ), source_type, id="producer", attrs=_kernel_attrs())
     viewed = (builder.call("distributed.sharded_view", (produced, ), target_type, id="view",
                            attrs={"new_type": target_type}) if narrow else produced)
     output = builder.call("tir.kernel", (viewed, ), target_type, id="consumer", attrs=_kernel_attrs())
     builder.function("main", (value, ), (output, ))
-    module = materialize_kernel_prim_functions(builder.build(entry="main"))
+    module = materialize_kernel_definitions(builder.build(entry="main"))
     return fm.verify_module(
         replace(
             module, metadata={
@@ -112,7 +112,7 @@ def test_block_pool_index_is_bounded_with_every_chip_coordinate(mesh):
 def private_view_stage(world, layout, full_replica):
     """A real private producer with a proper contained narrowing consumer."""
     from flagmega.compiler import Compiler
-    from flagmega.options import CompileOptions
+    from flagmega.compiler.core.options import CompileOptions
 
     mesh = (fm.Placement((world, 8, 16), "cyx", "cbb") if layout == "cbb" else fm.Placement(
         (8, world, 16), "ycx", "bcb"))
@@ -128,9 +128,8 @@ def private_view_stage(world, layout, full_replica):
                 fm.SBP.broadcast(),
             ), mesh)
             viewed = fm.F.distributed.sharded_view(source, parent)
-            stats = fm.F.nn.norm_stats(viewed, axis=1, use_mean=False, name="private_stats")
+            stats = fm.F.math.reduce_sum(viewed, axes=(1,), keep_dims=True, name="private_stats")
             narrowed = fm.DistributedType(stats.type.tensor, (
-                fm.SBP.broadcast(),
                 fm.SBP.split_contiguous((chip, *blocks)),
                 fm.SBP.broadcast(),
             ), mesh)
@@ -139,7 +138,7 @@ def private_view_stage(world, layout, full_replica):
             result = fm.F.distributed.force_boxing(doubled, stats.type.tensor)
             self.function("main", (source, ), (result, ))
 
-    source = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    source = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
     module = Compiler(CompileOptions(placement=mesh)).compile(source).module
     plan = fm.verify_buffer_plan(module)

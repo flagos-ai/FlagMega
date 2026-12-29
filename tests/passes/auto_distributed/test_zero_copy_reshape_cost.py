@@ -4,9 +4,9 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.passes.distributed.search.candidates import DistributedCandidateContext
-from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
-from flagmega.targets.nvidia.machine import NvidiaSm90Machine
+from flagmega.compiler.core.passes.distributed.search.candidates import DistributedCandidateContext
+from flagmega.compiler.core.passes.distributed.providers.core import TypeInferenceCandidateProvider
+from flagmega.compiler.targets.nvidia.machine import NvidiaSm90Machine
 
 
 @pytest.mark.parametrize("lanes", [1, 8])
@@ -19,7 +19,7 @@ def test_dense_reshape_candidate_has_no_runtime_work(lanes, split):
         (fm.SBP.broadcast(), fm.SBP.split_contiguous((1, ), 64) if split else fm.SBP.broadcast()),
         placement,
     )
-    builder = fm.IRBuilder(dialect="high_level", stage="unused_functions_removed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     source = builder.var("source", source_type)
     definition = fm.get_definition("tensors.reshape")
     attrs = {"shape": (1, 8, 32)}
@@ -62,7 +62,7 @@ def test_reshape_consumer_demand_inverts_to_an_exact_flat_layout(heads, axis, bl
         fm.SBP.broadcast(),
         fm.SBP.split_block_cyclic((axis, ), block * 32),
     ), mesh)
-    builder = fm.IRBuilder(dialect="high_level", stage="packed")
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout")
     source = builder.var("source", tensor)
     node = builder.call("tensors.reshape", (source, ), target.tensor, attrs={"shape": (1, heads, 32)})
     builder.function("main", (source, ), (node, ))
@@ -76,9 +76,9 @@ def test_reshape_consumer_demand_inverts_to_an_exact_flat_layout(heads, axis, bl
 
 @pytest.mark.parametrize("layout", [fm.TensorLayout(strides=(1, 4)), fm.TensorLayout(tag="opaque")])
 def test_non_dense_reshape_is_not_lowered_as_an_alias(layout):
-    from flagmega.codegen.triton.lowering import _is_zero_copy_reshape
+    from flagmega.compiler.core.codegen.triton.lowering import _is_zero_copy_reshape
 
-    builder = fm.IRBuilder(dialect="high_level", stage="selected_tir_variants")
+    builder = fm.IRBuilder(dialect="high_level", stage="fuse-regions")
     source = builder.var("source", fm.tensor_type("float32", (4, 4), layout=layout))
     result_type = fm.get_definition("tensors.reshape").infer_type((source, ), {"shape": (2, 8)})
     result = builder.call("tensors.reshape", (source, ), result_type, attrs={"shape": (2, 8)})

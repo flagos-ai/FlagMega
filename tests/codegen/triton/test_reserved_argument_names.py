@@ -14,11 +14,12 @@ import re
 from pathlib import Path
 
 import pytest
+from tests.codegen.triton._program_sources import read_program_sources
 
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 
 N, K = 256, 1024
 RESERVED = ("shard_x", "shard_y", "shard_index", "shard_coord0", "shard_coord1", "block_index", "tl", "tle",
@@ -51,17 +52,15 @@ def _add(name):
     return Graph(dialect="high_level", stage="imported", entry="main").build()
 
 
-def _fp8_projection(name):
+def _projection(name):
 
     class Graph(fm.Module):
 
         def forward(self):
             value = self.input(name, fm.tensor_type("bfloat16", (1, K)), id=name)
-            weight = self.input("weight", fm.tensor_type("float8_e4m3fn", (N, K)), id="weight")
-            scale = self.input("weight_scale", fm.tensor_type("float32", (N // 128, K // 128)), id="weight_scale")
-            output = fm.F.math.block_scaled_matmul(value, weight, scale, weight_block_n=128, weight_block_k=128,
-                                                   name="projection")
-            self.function("main", (value, weight, scale), (output, ))
+            weight = self.input("weight", fm.tensor_type("bfloat16", (N, K)), id="weight")
+            output = fm.F.math.matmul(value, weight, transpose_b=True, name="projection")
+            self.function("main", (value, weight), (output, ))
 
     return Graph(dialect="high_level", stage="imported", entry="main").build()
 
@@ -96,7 +95,7 @@ def _parameters(source):
             for argument in function.args.args}
 
 
-FP8_RESERVED_CASES = [
+PROJECTION_RESERVED_CASES = [
     (target, name)
     for idx, name in enumerate(NAMES)
     for target in (("nvidia-sm90", "nvidia-sm120", "amd-gfx1201")[idx % 3],)
@@ -106,15 +105,15 @@ FP8_RESERVED_CASES = [
 @pytest.mark.parametrize("target", ["nvidia-sm90", "nvidia-sm120", "amd-gfx1201", "amd-gfx1100"])
 def test_runtime_arguments_avoid_the_names_generated_code_binds(tmp_path, target):
     _, path = _artifact(tmp_path, _add_all_reserved(), target)
-    source = (path / "generated_kernels.py").read_text()
+    source = read_program_sources(path)
     assert not _rebound_parameters(source)
     assert not set(RESERVED) & _parameters(source)
 
 
-@pytest.mark.parametrize(("target", "name"), FP8_RESERVED_CASES)
-def test_fp8_runtime_arguments_avoid_the_names_generated_code_binds(tmp_path, target, name):
-    _, path = _artifact(tmp_path, _fp8_projection(name), target)
-    source = (path / "generated_kernels.py").read_text()
+@pytest.mark.parametrize(("target", "name"), PROJECTION_RESERVED_CASES)
+def test_projection_runtime_arguments_avoid_the_names_generated_code_binds(tmp_path, target, name):
+    _, path = _artifact(tmp_path, _projection(name), target)
+    source = read_program_sources(path)
     assert not _rebound_parameters(source)
     assert not set(RESERVED) & _parameters(source)
 
@@ -123,14 +122,14 @@ def test_an_unreserved_name_keeps_its_spelling(tmp_path):
     # Only reserved spellings move; ordinary names stay readable and stable.
     for name in ("value", "shard", "shard_coord", "block_indices", "tl_value"):
         _, path = _artifact(tmp_path / name, _add(name), "nvidia-sm90")
-        assert name in _parameters((path / "generated_kernels.py").read_text())
+        assert name in _parameters(read_program_sources(path))
 
 
 @pytest.mark.parametrize("name", ["shard_x", "block_index", "ftt_source", "float", "new", "this"])
 def test_cpp_runtime_arguments_avoid_the_names_generated_code_binds(tmp_path, name):
     import re
 
-    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
 
     lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(_add(name)).module
     render_cpp_source_package(lowered, tmp_path)
@@ -155,7 +154,7 @@ def _sample(template_name):
 def test_every_prologue_local_is_reserved():
     from flagmega.abi.package.runtime_binding import _reserved_argument_name
 
-    codegen = Path(__file__).parents[3] / "src" / "flagmega" / "codegen"
+    codegen = Path(__file__).parents[3] / "src" / "flagmega" / "compiler" / "core" / "codegen"
     triton_prologue = _macro(codegen / "triton" / "entrypoints" / "_common.py.jinja", "mesh_coordinates")
     cpp_prologue = _macro(codegen / "cpp" / "templates" / "entrypoints" / "_common.cpp.jinja", "mesh_coordinates")
     names = {_sample(name) for name in re.findall(r"^\s+([A-Za-z_][\w{}\s]*?)\s*=[^=]", triton_prologue, re.M)}
@@ -170,7 +169,7 @@ def test_every_prologue_local_is_reserved():
 def test_every_imported_module_name_is_reserved():
     from flagmega.abi.package.runtime_binding import _reserved_argument_name
 
-    root = Path(__file__).parents[3] / "src" / "flagmega" / "codegen" / "triton"
+    root = Path(__file__).parents[3] / "src" / "flagmega" / "compiler" / "core" / "codegen" / "triton"
     names = set()
     for template in root.rglob("*.jinja"):
         source = re.sub(r"\{\{[^}]*\}\}", "_template_value", template.read_text())
@@ -187,7 +186,7 @@ def test_every_imported_module_name_is_reserved():
 @pytest.mark.gpu
 @pytest.mark.nvidia
 @pytest.mark.parametrize("name", ["shard_x", "shard_index", "block_index", "tl"])
-def test_fp8_projection_with_a_reserved_activation_name_compiles_offline_for_sm120(tmp_path, monkeypatch, name):
+def test_projection_with_a_reserved_activation_name_compiles_offline_for_sm120(tmp_path, monkeypatch, name):
     triton = pytest.importorskip("triton")
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
@@ -197,11 +196,11 @@ def test_fp8_projection_with_a_reserved_activation_name_compiles_offline_for_sm1
 
     # The explicit offline CUDA target has no active GPU to autodetect.
     monkeypatch.setattr(flagtree_backend, "FLAGTREE_BACKEND", "nvidia")
-    _, path = _artifact(tmp_path, _fp8_projection(name), "nvidia-sm120")
-    kernel = import_source(path / "generated_kernels.py").flagmega_main
-    types = {f"argument_{name}": "*bf16", "weight_scale": "*fp32"}
-    signature = {argument: types.get(argument, "*fp8e4nv" if argument.startswith("weight") else "*bf16")
-                 for argument in kernel.arg_names}
+    _, path = _artifact(tmp_path, _projection(name), "nvidia-sm120")
+    from tests.codegen.triton._program_sources import import_program_sources
+
+    kernel = import_program_sources(path).flagmega_main
+    signature = {argument: "*bf16" for argument in kernel.arg_names}
     assert f"argument_{name}" in signature
     binary = triton.compile(ASTSource(kernel, signature), target=GPUTarget("cuda", 120, 32),
                             options={"num_warps": 4})
@@ -222,9 +221,9 @@ def _executable_target(torch):
 @pytest.mark.parametrize("name", ["shard_x", "shard_index", "block_index", "tl"])
 def test_a_reserved_input_name_runs_and_matches_the_evaluator(tmp_path, name):
     torch = pytest.importorskip("torch")
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 
     target = _executable_target(torch)
     if target is None:
@@ -263,7 +262,7 @@ def _two_functions_with_colliding_renames():
 
 
 def test_cpp_argument_types_are_not_shared_by_a_renamed_and_a_real_name(tmp_path):
-    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
 
     lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(
         _two_functions_with_colliding_renames()).module
@@ -319,7 +318,7 @@ def _both_functions_suffix_to_the_same_name():
      _both_functions_suffix_to_the_same_name],
     ids=["rename", "suffix", "shared_suffix"])
 def test_cpp_argument_names_stay_distinct_across_functions_with_different_dtypes(tmp_path, build):
-    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
 
     lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(build()).module
     render_cpp_source_package(lowered, tmp_path)
@@ -351,7 +350,7 @@ def _pool_name_meets_an_external_name():
 
 
 def test_cpp_pool_names_stay_distinct_from_external_argument_names(tmp_path):
-    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
 
     lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(
         _pool_name_meets_an_external_name()).module
@@ -424,7 +423,7 @@ def _random_names_graph(seed):
 
 
 def _assert_one_type_per_cpp_name(tmp_path, module):
-    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
 
     lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(module).module
     render_cpp_source_package(lowered, tmp_path)
@@ -497,7 +496,7 @@ def _random_native_program_graph(seed):
 # 9003, 9004 and 9006 failed before the package-wide allocation; the rest are ordinary draws.
 @pytest.mark.parametrize("seed", [9003, 9004, 9006, 0, 1, 2])
 def test_cpp_native_program_argument_names_keep_one_type(tmp_path, seed, monkeypatch):
-    from flagmega.codegen.cpp import programs
+    from flagmega.compiler.core.codegen.cpp import programs
 
     native = []
     describe = programs.describe_cpp_programs
@@ -522,7 +521,7 @@ def test_a_runtime_pool_keeps_its_storage_name_when_an_argument_is_spelled_like_
     pools = [pool for function in _pool_names_by_function(lowered).values() for pool in function]
     assert ("workspace", "workspace") in pools
     assert all(name == storage for name, storage in pools), pools
-    source = (path / "generated_kernels.py").read_text()
+    source = read_program_sources(path)
     assert "workspace" in _parameters(source)
     assert {"argument_workspace", "workspace_1"} <= _parameters(source)
 
@@ -537,9 +536,9 @@ def test_pool_names_equal_storage_names_for_adversarial_names(seed):
 @pytest.mark.gpu
 def test_a_workspace_pool_beside_arguments_spelled_like_it_runs_and_matches_the_evaluator(tmp_path):
     torch = pytest.importorskip("torch")
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
 
     target = _executable_target(torch)
     if target is None:
@@ -580,38 +579,23 @@ def test_generated_triton_follows_the_pool_name_runtime_binding_assigned(tmp_pat
     lowered, path = _artifact(tmp_path, _pool_name_meets_an_external_name(), target)
     pools = [pool for function in _pool_names_by_function(lowered).values() for pool in function]
     assert ("workspace_pool", "workspace") in pools
-    parameters = _parameters((path / "generated_kernels.py").read_text())
+    parameters = _parameters(read_program_sources(path))
     assert {"workspace_pool", "argument_workspace"} <= parameters
 
 
 @pytest.mark.parametrize("target", ["nvidia-sm90", "nvidia-sm120"])
 def test_package_descriptor_names_each_pool_by_its_assigned_argument(target, renamed_pools):
-    from flagmega.codegen.triton.tir_package import describe_tir_package
+    from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package
 
     lowered = Compiler(CompileOptions(target=target)).compile(_pool_name_meets_an_external_name()).module
     descriptor = describe_tir_package(lowered)
-    assert descriptor["pool_arguments"] == {"workspace": "workspace_pool"}
+    expected = {storage: name for pools in _pool_names_by_function(lowered).values() for name, storage in pools}
+    assert expected["workspace"] == "workspace_pool"
+    assert descriptor["pool_arguments"] == expected
     calls = [call for program in descriptor.get("programs", ()) for call in program["render_calls"]]
     calls += list(descriptor.get("render_calls", ()))
     assert calls and all(call["pool_arguments"].get("workspace", "workspace_pool") == "workspace_pool" for call in calls)
     assert any(call["pool_arguments"] for call in calls)
-
-
-@pytest.mark.parametrize("argument", ["workspace", "workspace_pool", "scratch_7"])
-def test_paged_attention_mesh_identifies_the_workspace_pool_by_storage_not_by_spelling(argument):
-    from flagmega.codegen.triton.renderers.attention.paged_attention_mesh import _workspace_view
-
-    binding = {"runtime_argument": argument,
-               "abi": {"memory_sharing_scope": "chip", "storage": "workspace", "pool_byte_offset": 64,
-                       "scalar_dtype": "float32", "scalar_itemsize": 4, "scalar_lane_count": 1,
-                       "alignment_bytes": 16}}
-    assert _workspace_view(binding, "float32", 1, 8) == (64, 64 + 8 * 4)
-    other_storage = {**binding, "abi": {**binding["abi"], "storage": "rdata"}}
-    with pytest.raises(Exception, match="CHIP workspace view"):
-        _workspace_view(other_storage, "float32", 1, 8)
-    unnamed = {**binding, "runtime_argument": None}
-    with pytest.raises(Exception):
-        _workspace_view(unnamed, "float32", 1, 8)
 
 
 @pytest.mark.gpu
@@ -708,12 +692,22 @@ def _loop_with_scalar_colliding_argument(capture_name="loop_iv"):
     return builder.build(entry="main")
 
 
+def _triton_sources(path):
+    import json
+
+    manifest = json.loads((path / "artifact.json").read_text(encoding="utf-8"))
+    return "\n".join(
+        (path / record["source"]).read_text(encoding="utf-8")
+        for record in manifest["codegen"]["program_sources"]
+    )
+
+
 @pytest.mark.parametrize("target", ["nvidia-sm90", "nvidia-sm120", "amd-gfx1201"])
 def test_triton_loop_induction_local_does_not_shadow_loop_iv_argument(tmp_path, target):
     import json
 
     _, path = _artifact(tmp_path, _loop_with_colliding_argument("loop_iv"), target)
-    source = (path / "generated_kernels.py").read_text()
+    source = _triton_sources(path)
     assert not _rebound_parameters(source)
     tree = ast.parse(source)
     entry = next(
@@ -757,7 +751,7 @@ def test_pre_change_loop_artifact_passes_verifier_and_refresh(tmp_path):
     from flagmega.abi.package.package_descriptor import describe_execution_package
     from flagmega.abi.programs.validation import verify_runtime_binding
     from flagmega.artifacts import refresh_artifact_codegen, verify_artifact
-    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
     from flagmega.errors import ArtifactError
 
     module = _loop_with_colliding_argument("increment")
@@ -781,31 +775,33 @@ def test_pre_change_loop_artifact_passes_verifier_and_refresh(tmp_path):
     shutil.copytree(fresh, legacy)
     manifest_path = legacy / "artifact.json"
     manifest = json.loads(manifest_path.read_text())
-    legacy_source = (legacy / "generated_kernels.py").read_text().replace("_fm_iv_loop_iv", "loop_iv")
-    assert "for loop_iv in tl.range(0, 3, 1):" in legacy_source
-    assert "tl.full((), loop_iv, tl.int64)" in legacy_source
-    source_bytes = legacy_source.encode("utf-8")
-    source_sha = hashlib.sha256(source_bytes).hexdigest()
-    manifest["codegen"]["source_sha256"] = source_sha
+    section_by_path = {section["path"]: section for section in manifest["sections"]}
+    replaced_any = False
+    for record in manifest["codegen"].get("program_sources", ()):
+        rel = record["source"]
+        legacy_source = (legacy / rel).read_text().replace("_fm_iv_loop_iv", "loop_iv")
+        if "for loop_iv in tl.range(0, 3, 1):" in legacy_source:
+            assert "tl.full((), loop_iv, tl.int64)" in legacy_source
+            replaced_any = True
+        source_bytes = legacy_source.encode("utf-8")
+        source_sha = hashlib.sha256(source_bytes).hexdigest()
+        (legacy / rel).write_bytes(source_bytes)
+        record["source_sha256"] = source_sha
+        if rel in section_by_path:
+            section_by_path[rel]["sha256"] = source_sha
+            section_by_path[rel]["nbytes"] = len(source_bytes)
+    assert replaced_any
     for event in manifest["codegen"].get("entry_events", ()):
         if event.get("kind") == "loop" and event.get("loop_var") == "_fm_iv_loop_iv":
             event["loop_var"] = "loop_iv"
             event.pop("call", None)
-    for record in manifest["codegen"].get("program_sources", ()):
-        record["source_sha256"] = source_sha
-    for section in manifest["sections"]:
-        if section["name"] == "codegen.source" or section["name"].startswith("codegen.program."):
-            (legacy / section["path"]).write_bytes(source_bytes)
-            section["sha256"] = source_sha
-            section["nbytes"] = len(source_bytes)
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
 
     # Upgrade path: pre-change artifact passes verification unchanged and refreshes cleanly.
     verify_artifact(legacy)
     refresh_artifact_codegen(legacy)
     verify_artifact(legacy)
-    refreshed_manifest = json.loads((legacy / "artifact.json").read_text())
-    refreshed_source = (legacy / refreshed_manifest["codegen"]["source"]).read_text()
+    refreshed_source = _triton_sources(legacy)
     assert "for _fm_iv_loop_iv in tl.range(0, 3, 1):" in refreshed_source
     assert (legacy / "package_abi.json").read_text() == abi_text
 
@@ -845,12 +841,12 @@ def test_pre_change_loop_artifact_passes_verifier_and_refresh(tmp_path):
 
 
 def test_scalar_loop_iv_capture_stays_disjoint_in_triton_and_cpp(tmp_path):
-    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
 
     # Scalar capture named `loop_iv` must stay `loop_iv` while the loop local uses `_fm_iv_loop_iv`.
     scalar_mod = _loop_with_scalar_colliding_argument("loop_iv")
     _, scalar_triton = _artifact(tmp_path / "scalar_triton", scalar_mod, "nvidia-sm90")
-    scalar_src = (scalar_triton / "generated_kernels.py").read_text()
+    scalar_src = _triton_sources(scalar_triton)
     assert not _rebound_parameters(scalar_src)
     assert "for _fm_iv_loop_iv in tl.range(0, 3, 1):" in scalar_src
     assert "tl.full((), _fm_iv_loop_iv, tl.int64)" in scalar_src
@@ -895,7 +891,7 @@ def test_scalar_loop_iv_capture_stays_disjoint_in_triton_and_cpp(tmp_path):
     ("loop_iv", 4, 2),
 ])
 def test_cpp_loop_induction_local_does_not_shadow_loop_iv_argument(tmp_path, capture_name, stop, step):
-    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
 
     lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(
         _loop_with_colliding_argument(capture_name, stop=stop, step=step)
@@ -912,11 +908,11 @@ def test_cpp_loop_induction_local_does_not_shadow_loop_iv_argument(tmp_path, cap
 
 
 def test_two_loops_sharing_one_body_region_bind_distinct_ivs_in_triton_and_cpp(tmp_path):
-    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
 
     module = _two_loops_sharing_one_region()
     _, triton_path = _artifact(tmp_path / "triton", module, "nvidia-sm90")
-    triton_source = (triton_path / "generated_kernels.py").read_text()
+    triton_source = _triton_sources(triton_path)
     assert not _rebound_parameters(triton_source)
     assert "for _fm_iv_first_loop_iv in tl.range(0, 2, 1):" in triton_source
     assert "for _fm_iv_second_loop_iv in tl.range(0, 2, 1):" in triton_source
@@ -934,14 +930,14 @@ def test_two_loops_sharing_one_body_region_bind_distinct_ivs_in_triton_and_cpp(t
 
 def test_loop_with_reserved_body_iv_formal_and_dim_expr_stays_disjoint(tmp_path):
     from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
-    from flagmega.codegen.cpp.renderer import render_cpp_source_package
-    from flagmega.codegen.triton.programs.loop_iv import _source_dimension_symbols, resolve_source_view_abi
+    from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.compiler.core.codegen.triton.programs.loop_iv import _source_dimension_symbols, resolve_source_view_abi
     from flagmega.ir import verify_buffer_plan
     from flagmega.ir.types.dim_expr import DimVar
 
     module = _loop_with_colliding_argument("x_iv", formal_iv="tl")
     compiled_triton, triton_path = _artifact(tmp_path / "triton", module, "nvidia-sm90")
-    triton_source = (triton_path / "generated_kernels.py").read_text()
+    triton_source = _triton_sources(triton_path)
     assert not _rebound_parameters(triton_source)
     assert "x_iv" in _parameters(triton_source)
     assert "argument_tl" in _parameters(triton_source)
@@ -966,7 +962,7 @@ def test_loop_with_reserved_body_iv_formal_and_dim_expr_stays_disjoint(tmp_path)
     }
     # When call_id is absent (e.g. loop_copy / nested view offset), active_loop_vars disambiguates
     # shared-region loops instead of always picking the first loop.
-    from flagmega.codegen.triton.programs.loop_iv import resolve_source_immediate
+    from flagmega.compiler.core.codegen.triton.programs.loop_iv import resolve_source_immediate
 
     two_loops_main = describe_function_runtime_binding(two_loops, function_name="main")
     second_iv_buf = next(
@@ -1023,8 +1019,8 @@ def test_loop_with_reserved_body_iv_formal_and_dim_expr_stays_disjoint(tmp_path)
 
 
 def test_loop_variable_identifier_is_injective_and_disjoint_from_arguments_and_locals():
-    from flagmega.abi.package.runtime_binding import _argument_stem
-    from flagmega.codegen.triton.programs.loop_iv import loop_variable_identifier
+    from flagmega.abi.package.runtime_storage_bindings import _argument_stem
+    from flagmega.compiler.core.codegen.triton.programs.loop_iv import loop_variable_identifier
 
     names = ("loop_iv", "_loop_iv", "a-b_iv", "a.b_iv", "a_b_iv", "a__b_iv", "loop_offsets", "task", "x_iv")
     template_locals = {

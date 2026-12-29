@@ -6,10 +6,10 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton import describe_tir_package
+from flagmega.compiler.core.codegen.triton import describe_tir_package
 from flagmega.compiler import Compiler
-from flagmega.importer import import_qwen3_model
-from flagmega.options import CompileOptions
+from flagmega.compiler.models.qwen3 import import_qwen3_model
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime import GeneratedTirPagedAttentionModelModule, load
 
 from tests.integration.qwen3.helpers import full_checkpoint
@@ -21,9 +21,9 @@ def test_qwen3_bf16_reaches_propose_tir_on_enflame():
     module = import_qwen3_model(full_checkpoint(num_hidden_layers=2))
 
     result = Compiler(CompileOptions(target=ENFLAME_TARGET)).compile(
-        module, stop_after="propose-tir").module
+        module, stop_after="fuse-regions").module
 
-    assert result.stage == "selected_tir_variants"
+    assert result.stage == "fuse-regions"
 
     points = list(result.selection_points)
     assert points

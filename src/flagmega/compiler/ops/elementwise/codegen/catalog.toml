@@ -1,0 +1,250 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Declarative elementwise Triton implementation catalog.
+
+[[implementations]]
+family = "softmax"
+variant = "portable"
+parameters = { elements_per_program = 256 }
+contract = { indexing = "local" }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "reduce_sum"
+variant = "portable"
+parameters = { elements_per_program = 256 }
+contract = { indexing = "local" }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "top_k"
+variant = "portable"
+parameters = { elements_per_program = 256 }
+contract = { indexing = "local" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.clamp.scalar"
+family = "elementwise"
+variant = "clamp"
+parameters = { elements_per_program = 128 }
+contract = { semantic_op = "math.clamp", vectorization_kind = "scalar" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.div.scalar"
+family = "elementwise"
+variant = "div"
+parameters = { elements_per_program = 128 }
+contract = { semantic_op = "math.div", vectorization_kind = "scalar" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.exp.scalar"
+family = "elementwise"
+variant = "exp"
+parameters = { elements_per_program = 128 }
+contract = { semantic_op = "math.exp", vectorization_kind = "scalar" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.exp.axes"
+family = "elementwise"
+variant = "exp"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.exp", vectorization_kind = "axes" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.sigmoid.scalar"
+family = "elementwise"
+variant = "sigmoid"
+parameters = { elements_per_program = 128 }
+contract = { semantic_op = "math.sigmoid", vectorization_kind = "scalar" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.sigmoid.axes"
+family = "elementwise"
+variant = "sigmoid"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.sigmoid", vectorization_kind = "axes" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.signed_root_sigmoid.scalar"
+family = "elementwise"
+variant = "signed_root_sigmoid"
+parameters = { elements_per_program = 128 }
+contract = { semantic_op = "math.signed_root_sigmoid", vectorization_kind = "scalar" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.scale.scalar"
+family = "elementwise"
+variant = "scale"
+parameters = { elements_per_program = 128 }
+contract = { semantic_op = "math.scale", vectorization_kind = "scalar" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.add.scalar"
+family = "elementwise"
+variant = "add"
+parameters = { elements_per_program = 256 }
+contract = { semantic_op = "math.add", vectorization_kind = "scalar" }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "elementwise"
+variant = "add"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.add", vectorization_kind = "axes" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.mul.scalar"
+family = "elementwise"
+variant = "mul"
+parameters = { elements_per_program = 256 }
+contract = { semantic_op = "math.mul", vectorization_kind = "scalar" }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "elementwise"
+variant = "mul"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.mul", vectorization_kind = "axes" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.silu.scalar"
+family = "elementwise"
+variant = "silu"
+parameters = { elements_per_program = 256 }
+contract = { semantic_op = "math.silu", vectorization_kind = "scalar" }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "elementwise"
+variant = "silu"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.silu", vectorization_kind = "axes" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.cast.scalar"
+family = "elementwise"
+variant = "cast"
+parameters = { elements_per_program = 256 }
+contract = { semantic_op = "tensors.cast", vectorization_kind = "scalar" }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "elementwise"
+variant = "cast"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "tensors.cast", vectorization_kind = "axes" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.cast.typed"
+family = "elementwise"
+variant = "cast"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "tensors.cast", vectorization_kind = "typed_elements" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.clamp.typed"
+family = "elementwise"
+variant = "clamp"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.clamp", vectorization_kind = "typed_elements" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.exp.typed"
+family = "elementwise"
+variant = "exp"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.exp", vectorization_kind = "typed_elements" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.sigmoid.typed"
+family = "elementwise"
+variant = "sigmoid"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.sigmoid", vectorization_kind = "typed_elements" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.signed_root_sigmoid.typed"
+family = "elementwise"
+variant = "signed_root_sigmoid"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.signed_root_sigmoid", vectorization_kind = "typed_elements" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.scale.typed"
+family = "elementwise"
+variant = "scale"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.scale", vectorization_kind = "typed_elements" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.add.typed"
+family = "elementwise"
+variant = "add"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.add", vectorization_kind = "typed_elements" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.mul.typed"
+family = "elementwise"
+variant = "mul"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.mul", vectorization_kind = "typed_elements" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.silu.typed"
+family = "elementwise"
+variant = "silu"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.silu", vectorization_kind = "typed_elements" }
+facts = { portable_triton = true }
+
+[[shared_templates]]
+family = "hc_up_collapse"
+variant = "sm120_hc8_up_tc_m8"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/dense_matmul/platforms/nvidia/sm120/contiguous.py.jinja"
+
+[[shared_templates]]
+family = "hc_up_collapse"
+variant = "sm120_hc8_up_prefill"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/dense_matmul/platforms/nvidia/sm120/contiguous.py.jinja"
+
+[[shared_templates]]
+family = "hc_norm_down"
+variant = "sm120_hc8_norm_dp4a_m8"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/dense_matmul/platforms/nvidia/sm120/contiguous.py.jinja"
+
+[[shared_templates]]
+family = "hc_norm_down"
+variant = "sm120_hc8_norm_int8_mma"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/dense_matmul/platforms/nvidia/sm120/contiguous.py.jinja"
+
+

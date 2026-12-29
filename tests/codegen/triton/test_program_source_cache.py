@@ -12,48 +12,36 @@ from jinja2 import ChoiceLoader, DictLoader
 import pytest
 from tests.codegen.triton.test_kernel_programs import graph
 from flagmega.artifacts import load_artifact, write_artifact
-from flagmega.artifacts import module as artifact_module
+from flagmega.artifacts.package import refresh as artifact_module
 from flagmega.compiler import Compiler
-from flagmega.codegen.triton import backend as triton_backend
-from flagmega.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton import backend as triton_backend
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 from flagmega.runtime import load
-from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
-from flagmega.selection import apply_plan, override_plan
-from flagmega.targets import NvidiaSm90Target
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
+from flagmega.compiler.core.selection import apply_plan, override_plan
+from flagmega.compiler.targets import NvidiaSm90Target
 from flagmega.errors import ArtifactError
 from tests.devices import is_nvidia_sm90
 
 
-def compile_pair(first_variant):
-
-    class Target(NvidiaSm90Target):
-
-        def propose_tir(self, module):
-            module = super().propose_tir(module)
-            points = [
-                point for point in module.selection_points if point.kind == "tir" and point.owner in module.node_map
-                and module.node_map[point.owner].op == "ftt.packed_matmul"
-            ]
-            assert len(points) == 2
-            choices = [(points[0].id, first_variant), (points[1].id, "tir.dense_matmul.packed_k_major_mma")]
-            module = apply_plan(
-                module,
-                override_plan(module, choices, policy="test.program-source-cache",
-                              rationale="Change the first operator while preserving the second program."))
-            return replace(
-                module, metadata={
-                    **module.metadata, "kernel_program_partition": (
-                        dict(symbol="program_first", calls=(points[0].owner, ), num_warps=8),
-                        dict(symbol="program_second", calls=(points[1].owner, ), num_warps=4),
-                    )
-                })
-
-    compiler = compiler_for_target(Target())
-    return compiler.compile(graph(packed=True)).module
+def compile_pair():
+    compiler = Compiler()
+    module = compiler.compile(graph(), stop_after="fuse-regions").module
+    points = [
+        point for point in module.selection_points if point.kind == "tir" and point.owner in module.node_map
+        and module.node_map[point.owner].op == "math.matmul"
+    ]
+    assert len(points) == 2
+    programs = (
+        dict(symbol="program_first", calls=(points[0].owner,), num_warps=8),
+        dict(symbol="program_second", calls=(points[1].owner,), num_warps=4),
+    )
+    module = replace(module, metadata={**module.metadata, "kernel_program_partition": programs})
+    return compiler.compile(module).module
 
 
 def write_edited_pair(tmp_path, monkeypatch):
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair()
     before = write_artifact(module, tmp_path / "before", target="nvidia-sm90", emit_executable=True)
     original_init = TritonTemplateRegistry.__init__
 
@@ -83,11 +71,11 @@ def test_only_edited_program_recompiles(tmp_path, monkeypatch):
 
 
 def test_program_templates_render_once(tmp_path, monkeypatch):
-    from flagmega.codegen.triton import render_triton_package
-    from flagmega.codegen.triton.tir_package import describe_tir_package, render_tir_package
-    from flagmega.codegen.triton.renderer import RENDERER_VERSION
+    from flagmega.compiler.core.codegen.triton import render_triton_package
+    from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package, render_tir_package
+    from flagmega.compiler.core.codegen.triton.renderer import RENDERER_VERSION
 
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair()
     original_init = TritonTemplateRegistry.__init__
     visits = []
 
@@ -112,7 +100,7 @@ def test_program_templates_render_once(tmp_path, monkeypatch):
 
 
 def test_program_schedule_transforms_run_only_in_the_kernel_namespace(tmp_path, monkeypatch):
-    from flagmega.codegen.triton import render_triton_package
+    from flagmega.compiler.core.codegen.triton import render_triton_package
 
     original_render = TritonTemplateRegistry.render
     transformed = []
@@ -130,7 +118,7 @@ def test_program_schedule_transforms_run_only_in_the_kernel_namespace(tmp_path, 
         return original_render(self, name, context)
 
     monkeypatch.setattr(TritonTemplateRegistry, "render", render)
-    package = render_triton_package(compile_pair("tir.dense_matmul.packed_k_major_mma"), tmp_path)
+    package = render_triton_package(compile_pair(), tmp_path)
     assert len(transformed) == len(set(transformed)) == 2
     for record in package["program_sources"]:
         source = (tmp_path / record["source"]).read_text()
@@ -138,10 +126,10 @@ def test_program_schedule_transforms_run_only_in_the_kernel_namespace(tmp_path, 
 
 
 def test_descriptor_override_keeps_program_preparation(tmp_path, monkeypatch):
-    from flagmega.codegen.triton.registry import PackageRendererSpec
-    from flagmega.codegen.triton.renderer import renderer_registry
+    from flagmega.compiler.core.codegen.triton.registry import PackageRendererSpec
+    from flagmega.compiler.core.codegen.triton.renderer import renderer_registry
 
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair()
     original_init = TritonTemplateRegistry.__init__
     visits = []
 
@@ -172,10 +160,10 @@ def test_descriptor_override_keeps_program_preparation(tmp_path, monkeypatch):
 
 
 def test_mixed_mesh_namespaces_keep_program_template_flags(tmp_path):
-    from flagmega.codegen.triton.tir_package import describe_tir_package, render_tir_package
-    from flagmega.codegen.triton.renderer import RENDERER_VERSION
+    from flagmega.compiler.core.codegen.triton.tir_package import describe_tir_package, render_tir_package
+    from flagmega.compiler.core.codegen.triton.renderer import RENDERER_VERSION
 
-    descriptor = describe_tir_package(compile_pair("tir.dense_matmul.packed_k_major_mma"))
+    descriptor = describe_tir_package(compile_pair())
     first, second = descriptor["programs"]
     descriptor["programs"] = ({**first, "mesh_context": {}}, {**second, "shared_silu": True})
     source = ast.parse(render_tir_package(descriptor, RENDERER_VERSION))
@@ -229,7 +217,7 @@ def test_device_reuses_unchanged_program_compilation(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "cause", ["bytes", "section", "digest", "exports", "path", "alias_duplicate", "alias_cycle", "alias_missing"])
 def test_program_files_retain_artifact_integrity_checks(tmp_path, cause):
-    artifact = write_artifact(compile_pair("tir.dense_matmul.packed_k_major_mma"), tmp_path / "artifact",
+    artifact = write_artifact(compile_pair(), tmp_path / "artifact",
                               target="nvidia-sm90", emit_executable=True)
     path = artifact / "artifact.json"
     manifest = json.loads(path.read_text())
@@ -258,38 +246,32 @@ def test_program_files_retain_artifact_integrity_checks(tmp_path, cause):
         load(artifact)
 
 
-def test_legacy_single_source_artifact_loads_and_refreshes(tmp_path, monkeypatch):
-    render = triton_backend.render_triton_package
+def test_legacy_single_source_triton_artifact_is_rejected(tmp_path):
+    from flagmega.artifacts.core.manifest import record_section
 
-    def legacy(*args, **kwargs):
-        package = render(*args, **kwargs)
-        return {
-            name: value
-            for name, value in package.items()
-            if name not in {"program_source_layout", "program_sources", "program_entry_aliases"}
-        }
-
-    monkeypatch.setattr(triton_backend, "render_triton_package", legacy)
-    artifact = write_artifact(compile_pair("tir.dense_matmul.packed_k_major_mma"), tmp_path / "artifact",
+    artifact = write_artifact(compile_pair(), tmp_path / "artifact",
                               target="nvidia-sm90", emit_executable=True)
-    before, module = load_artifact(artifact)
-    original = load(artifact)
-    assert len(original.kernels) == 2
-    assert all(kernel.fn.__code__.co_filename == str(artifact / before["codegen"]["source"])
-               for kernel in original.kernels)
-    ir_stat = (artifact / before["final_ir"]).stat()
-    monkeypatch.setattr(triton_backend, "render_triton_package", render)
-    artifact_module.refresh_artifact_codegen(artifact)
-    after, refreshed = load_artifact(artifact)
-    runtime = load(artifact)
-    assert refreshed.semantic_hash == module.semantic_hash
-    assert len(after["codegen"]["program_sources"]) == len(runtime.kernels) == 2
-    assert len({kernel.fn.__code__.co_filename for kernel in runtime.kernels}) == 2
-    assert (artifact / before["final_ir"]).stat() == ir_stat
+    manifest_path = artifact / "artifact.json"
+    manifest = json.loads(manifest_path.read_text())
+    legacy_source = artifact / "generated_kernels.py"
+    legacy_source.write_text("# legacy aggregated triton source\n")
+    section = record_section(artifact, legacy_source, name="codegen.source", kind="codegen.triton-python/v1")
+    manifest["sections"] = [
+        item for item in manifest["sections"] if not item["name"].startswith("codegen.program.")
+    ] + [section.to_data()]
+    manifest["codegen"].pop("program_sources", None)
+    manifest["codegen"].pop("program_source_layout", None)
+    manifest["codegen"]["source"] = "generated_kernels.py"
+    manifest["codegen"]["source_sha256"] = section.sha256
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(ArtifactError, match="aggregated codegen.source"):
+        load_artifact(artifact)
+    with pytest.raises(ArtifactError, match="aggregated codegen.source"):
+        load(artifact)
 
 
 def test_refresh_rejects_a_corrupt_unreferenced_program_file(tmp_path):
-    artifact = write_artifact(compile_pair("tir.dense_matmul.packed_k_major_mma"), tmp_path / "artifact",
+    artifact = write_artifact(compile_pair(), tmp_path / "artifact",
                               target="nvidia-sm90", emit_executable=True)
     manifest_path = artifact / "artifact.json"
     before = manifest_path.read_bytes()
@@ -316,17 +298,16 @@ def test_split_sources_preserve_shared_entry_identity(tmp_path, packed):
         assert runtime.kernels[stage] is runtime.kernels[stage + 6]
 
 
-@pytest.mark.parametrize("split", [False, True])
-def test_shared_entry_type_annotations_have_a_capture_scope(tmp_path, split):
+def test_shared_entry_type_annotations_have_a_capture_scope(tmp_path):
     import triton.language as tl
     from tests.codegen.triton.pipelines.conftest import _compile_pipeline_module
     from tests.codegen.triton.test_kernel_programs import import_source
-    from flagmega.codegen.triton import render_triton_package
+    from flagmega.compiler.core.codegen.triton import render_triton_package
 
     module = _compile_pipeline_module(reusable=True, worker_depth=4, program_dag=True,
                                       implementation="tir.dense_matmul.tensor_descriptor_gemv")
     package = render_triton_package(module, tmp_path)
-    source = package["program_sources"][0]["source"] if split else package["source"]
+    source = package["program_sources"][0]["source"]
     kernel = getattr(import_source(tmp_path / source), "program_0")
     assert kernel.fn.__annotations__["_flagmega_call_offsets"] == tl.int64
     assert kernel.get_capture_scope().get("tl") is tl

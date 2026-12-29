@@ -7,8 +7,8 @@ import weakref
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega import pattern_match as pm
-from flagmega.pattern_match import matcher
+from flagmega.compiler.core.rewrite import pattern_match as pm
+from flagmega.compiler.core.rewrite.pattern_match import matcher
 
 
 def _module():

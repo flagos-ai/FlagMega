@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""SM120 warp-per-row launch geometry and compile options."""
+"""warp-per-row launch geometry and compile options."""
 
 from flagmega.errors import CodegenError
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
@@ -21,7 +21,7 @@ def variant_for(family, rows):
 
 def launch_parameters(family, variant=None, *, rows=1):
     if family not in VARIANTS:
-        raise CodegenError(f"No SM120 warp-per-row implementation for {family}.")
+        raise CodegenError(f"No warp-per-row implementation for {family}.")
     variant = variant or variant_for(family, rows)
     warps, pipeline, rpw, evict, registers, ptx = GLU_CONFIG
     if variant == MULTIROW_VARIANT:

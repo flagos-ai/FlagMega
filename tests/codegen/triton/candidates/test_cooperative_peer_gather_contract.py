@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 from flagmega import ir as fm
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 
 from tests.codegen.triton.candidates.test_distributed_boxing_provider import _boxing_module
 
@@ -16,15 +16,12 @@ def cooperative_gather_model(model):
         replace(
             implementation, id=implementation.id +
             ".cooperative_peer_gather", contract={**implementation.contract, "peer_gather": True},
-            facts={**implementation.facts, "result_memory_scope": "chip", "require_cooperative_remote_gather": True})
+            facts={**implementation.facts, "result_memory_scope": "chip", "require_cooperative_remote_gather": True},
+            priority=200)
         for implementation in model.implementations
         if implementation.family == "distributed_boxing"
         and implementation.contract["transition"] in {"gather_reduce_scatter", "tensor_store"})
-    return replace(
-        model, implementations=(*model.implementations, *additions), preferences={
-            **model.preferences, "distributed_boxing":
-            (*(implementation.id for implementation in additions), *model.preferences["distributed_boxing"])
-        })
+    return replace(model, implementations=(*model.implementations, *additions))
 
 
 @pytest.mark.parametrize("case", ("peer", "local", "reduction", "split_target", "tiny", "plain", "packed"))
@@ -42,7 +39,7 @@ def test_peer_gather_implementation_obeys_its_semantic_contract(case):
         (1, )))) if case == "split_target" else tensor if case == "plain" else broadcast)
     target = NvidiaSm90Target()
     target = NvidiaSm90Target(triton_implementation_model=cooperative_gather_model(target.triton_implementation_model))
-    proposed = target.propose_tir(_boxing_module(source, target_type))
+    proposed = target.tir_selection_policy.propose(_boxing_module(source, target_type), target)
     point = next(point for point in proposed.selection_points if point.id == "tir.output")
     wanted = case in {"peer", "plain", "packed"}
     assert any(candidate.id.endswith(".cooperative_peer_gather") for candidate in point.candidates) == wanted

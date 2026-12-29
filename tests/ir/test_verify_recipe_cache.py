@@ -15,7 +15,8 @@ import pytest
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
 from flagmega.ir.core import verify as verify_impl
-from flagmega.passes.core.constants import FreezeConstantIslandsPass
+from flagmega.ir.core import verify_constants
+from flagmega.compiler.core.passes.core.constants import FreezeConstantIslandsPass
 
 
 def _frozen_module() -> fm.IRModule:
@@ -48,7 +49,7 @@ def _count_recipe_node_verifications(monkeypatch):
     """Count op verifications performed against recipe-local views."""
 
     counter = {"calls": 0}
-    original = verify_impl.get_definition
+    original = verify_constants.get_definition
 
     class Counting:
 
@@ -63,7 +64,7 @@ def _count_recipe_node_verifications(monkeypatch):
                 counter["calls"] += 1
             return self._definition.verify(node, module)
 
-    monkeypatch.setattr(verify_impl, "get_definition", lambda op: Counting(original(op)))
+    monkeypatch.setattr(verify_constants, "get_definition", lambda op: Counting(original(op)))
     return counter
 
 

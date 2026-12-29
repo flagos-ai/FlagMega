@@ -87,3 +87,21 @@ def test_link_check_resolves_live_atlas_pages_and_anchors(tmp_path, target, erro
     if error:
         assert f"docs/design/index.md: {error} {target}" in result.stdout
     assert not (tmp_path / "docs" / "atlas").exists()
+
+
+def test_docs_have_bilingual_zh_cn_pairs_and_mkdocs_nav_entries():
+    docs = REPO / "docs"
+    all_md = sorted(path.relative_to(docs).as_posix() for path in docs.rglob("*.md"))
+    en = [path for path in all_md if not path.endswith(".zh-CN.md")]
+    zh = [path for path in all_md if path.endswith(".zh-CN.md")]
+
+    assert [path[:-3] + ".zh-CN.md" for path in en] == zh
+    for en_rel, zh_rel in zip(en, zh, strict=True):
+        en_name = Path(en_rel).name
+        zh_name = Path(zh_rel).name
+        assert f"({zh_name})" in (docs / en_rel).read_text(encoding="utf-8"), en_rel
+        assert f"({en_name})" in (docs / zh_rel).read_text(encoding="utf-8"), zh_rel
+
+    mkdocs_text = (REPO / "mkdocs.yml").read_text(encoding="utf-8")
+    missing_from_nav = [path for path in all_md if path not in mkdocs_text]
+    assert missing_from_nav == []

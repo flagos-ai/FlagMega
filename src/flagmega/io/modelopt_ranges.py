@@ -10,12 +10,12 @@ from flagmega.errors import ImporterError
 def tensor_range(checkpoint, key, dtype, shape):
     info = checkpoint.raw_tensor_meta(key)
     if info.dtype_name != dtype or info.shape != shape:
-        raise ImporterError(f"Qwen4 ModelOpt tensor {key!r} requires {dtype}{shape}; "
+        raise ImporterError(f"ModelOpt tensor {key!r} requires {dtype}{shape}; "
                             f"got {info.dtype_name}{info.shape}.")
     span = checkpoint.tensor_byte_range(key)
     itemsize = {"float32": 4, "bfloat16": 2, "uint8": 1, "float8_e4m3fn": 1}[dtype]
     if span is None or span.nbytes != prod(shape) * itemsize:
-        raise ImporterError(f"Unavailable Qwen4 ModelOpt byte range for {key!r}.")
+        raise ImporterError(f"Unavailable ModelOpt byte range for {key!r}.")
     return span
 
 
@@ -23,7 +23,7 @@ def scalar_range(checkpoint, key, *, rows=None):
     shape = checkpoint.tensor_info(key).shape
     shared = shape in ((), (1,), (1, 1))
     if not shared and (rows is None or shape not in ((rows,), (rows, 1))):
-        raise ImporterError(f"Qwen4 ModelOpt scale {key!r} requires a scalar or the declared row scale shape.")
+        raise ImporterError(f"ModelOpt scale {key!r} requires a scalar or the declared row scale shape.")
     return tensor_range(checkpoint, key, "float32", shape), not shared
 
 

@@ -1,0 +1,19 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# nvidia/sm120 implementations and schedule rules for sampling operators.
+
+[[implementations]]
+family = "greedy_sample"
+variant = "sm120_two_pass"
+priority = 200
+contract = { tie_break = "lowest_index", single_owner = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "sampling"
+variant = "sm120_two_pass"
+tile_m = 1
+tile_n = 1024
+tile_k = 1
+num_warps = 4
+rationale = "SM120 two-pass greedy argmax uses 1024-token vocab tiles and 4 warps"

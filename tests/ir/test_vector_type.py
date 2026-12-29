@@ -4,7 +4,7 @@
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 
 
 def test_repeated_axis_pack_is_backward_compatible():
@@ -16,8 +16,8 @@ def test_repeated_axis_pack_is_backward_compatible():
 
         def forward(self):
             source = self.input("source", fm.tensor_type("bfloat16", [8, 3]), id="source")
-            packed = fm.F.tensors.pack(source, (2, 2), axis=0, name="packed")
-            output = fm.F.tensors.unpack(packed, axis=0, name="output")
+            packed = fm.F.tensors.repack(source, lanes=(2, 2), axis=0, name="packed")
+            output = fm.F.tensors.repack(packed, axis=0, name="output")
             self.function("main", [source], [output])
 
     module = Graph().build()
@@ -40,9 +40,9 @@ def test_multi_axis_pack_and_partial_unpack_follow_reference_lane_order():
 
         def forward(self):
             source = self.input("source", fm.tensor_type("bfloat16", [4, 6]), id="source")
-            packed = fm.F.tensors.pack(source, (2, 3), axes=(0, 1), name="packed")
-            partial = fm.F.tensors.unpack(packed, axes=(0, ), name="partial")
-            output = fm.F.tensors.unpack(partial, axes=(1, ), name="output")
+            packed = fm.F.tensors.repack(source, lanes=(2, 3), axes=(0, 1), name="packed")
+            partial = fm.F.tensors.repack(packed, axes=(0, ), name="partial")
+            output = fm.F.tensors.repack(partial, axes=(1, ), name="output")
             self.function("main", [source], [output])
 
     module = Graph().build()

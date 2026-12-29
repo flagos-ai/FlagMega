@@ -4,7 +4,7 @@
 
 
 def test_sm120_gdn_rebuild_preserves_the_selected_channel_grid():
-    from flagmega.codegen.triton.programs.kernel_programs import _tile_decode_elementwise
+    from flagmega.compiler.core.codegen.triton.programs.kernel_programs import _tile_decode_elementwise
 
     program = {
         "render_calls": [{"family": "gdn_convolution", "variant": "persistent", "local_capacity": 8192, "tokens": 1}],

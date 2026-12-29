@@ -10,8 +10,10 @@ from flagmega.query import (
     build_codebase_graph,
     query_deps,
     query_ext,
+    query_fusion,
     query_op,
     query_recipe,
+    query_schedule,
     query_stage,
     query_symbols,
     query_target,
@@ -33,13 +35,13 @@ def test_operator_definitions_and_references(graph):
     assert definition["class"] == "RMSNorm"
     assert [item["name"] for item in definition["parameters"]] == ["value", "weight"]
     assert "epsilon" in [item["name"] for item in definition["attributes"]]
-    assert any(row["path"].endswith("providers/nn/norm.py") for row in result["evaluator_providers"])
-    assert any(row["path"].endswith("decompose_rms_norm.py") for row in result["rewrite_rules"])
-    assert any(row["path"].endswith("candidates/norm/rms_norm.py") for row in result["candidates"])
-    assert any(row["path"].endswith("kernels/norm/rms_norm/local.py.jinja") for row in result["templates"])
+    assert any(row["path"].endswith("ops/norm/evaluate.py") for row in result["evaluator_providers"])
+    assert any(row["path"].endswith("ops/fused/fuse_regions.py") for row in result["passes"])
+    assert any(row["path"].endswith("ops/norm/codegen/triton/select.py") for row in result["candidates"])
+    assert any(row["path"].endswith("ops/norm/codegen/triton/templates/rms_norm/portable.py.jinja") for row in result["templates"])
     assert result["tests"]
-    packed = query_op(graph, ROOT, "ftt.packed_matmul")
-    assert packed["definitions"][0]["path"].startswith("src/flagmega/dialects/ftt/ops/")
+    matmul = query_op(graph, ROOT, "math.matmul")
+    assert matmul["definitions"][0]["path"].startswith("src/flagmega/ir/ops/math/")
     assert any(op["id"] == "nn.rms_norm" for op in query_op(graph, ROOT, "rms_norm")["definitions"])
 
 
@@ -62,38 +64,89 @@ def test_target_platform_resolution(graph, name, architecture):
     if architecture in {"sm90", "sm120"}:
         assert test_groups[0] is False
     if architecture == "sm120":
-        for key in ("policies", "target_passes", "microkernels", "templates", "native_assets"):
+        for key in ("policies", "microkernels", "templates", "native_assets"):
             assert result[key], key
+        assert result["hardware_profile"]["compute"]["max_blocks_per_unit"] == 24
+        assert len(result["schedule_rules"]) >= 20
+
+
+def test_query_schedule_filters_builtin_and_external_rules(tmp_path, monkeypatch):
+    all_rules = query_schedule(ROOT)
+    assert len(all_rules["profiles"]) == 16
+    assert len(all_rules["rules"]) >= 30
+
+    nvfp4 = query_schedule(ROOT, target="nvidia-sm120", op_kind="matmul", variant="nvfp4_gemv")
+    assert len(nvfp4["profiles"]) == 1
+    assert len(nvfp4["rules"]) == 5
+    assert all(rule["weight_encoding"] == "nvfp4" for rule in nvfp4["rules"])
+    grouped_nvfp4 = query_schedule(ROOT, target="nvidia-sm120", op_kind="grouped_matmul", variant="nvfp4_gemv")
+    assert len(grouped_nvfp4["rules"]) == 2
+
+    ext = tmp_path / "ext_tuning.json"
+    ext.write_text(
+        '{"schema": "flagmega.schedule-tuning/v1", "rules": ['
+        '{"target": "nvidia-sm90", "op_kind": "matmul", "variant": "probe_ext", '
+        '"tile_m": 1, "tile_n": 64, "tile_k": 32, "num_warps": 4, "rationale": "ext"}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FLAGMEGA_SCHEDULE_TUNING_FILE", str(ext))
+    filtered = query_schedule(ROOT, target="nvidia-sm90", variant="probe")
+    assert filtered["external_tuning_file"] == str(ext)
+    assert len(filtered["rules"]) == 1 and filtered["rules"][0]["variant"] == "probe_ext"
+
+    with pytest.raises(ValueError, match="Unknown target"):
+        query_schedule(ROOT, target="unknown-chip")
+
+
+def test_query_fusion_filters_builtin_and_external_rules(tmp_path, monkeypatch):
+    all_fusion = query_fusion(ROOT)
+    assert len(all_fusion["profiles"]) == 16
+    assert all(profile["fusion"] for profile in all_fusion["profiles"])
+
+    gfx = query_fusion(ROOT, target="amd-gfx1151", action="forbid")
+    assert len(gfx["rules"]) == 1 and gfx["rules"][0]["pattern"] == "norm_rope"
+
+    ext = tmp_path / "ext_fusion.json"
+    ext.write_text(
+        '{"schema": "flagmega.fusion-tuning/v1", "rules": ['
+        '{"target": "nvidia-sm90", "pattern": "residual_norm", "action": "forbid", "rationale": "ext"}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FLAGMEGA_FUSION_TUNING_FILE", str(ext))
+    filtered = query_fusion(ROOT, target="nvidia-sm90", pattern="residual_norm")
+    assert filtered["external_tuning_file"] == str(ext)
+    assert len(filtered["rules"]) == 1 and filtered["rules"][0]["action"] == "forbid"
 
 
 def test_stage_pipeline_and_dialects(graph):
     result = query_stage(graph, ROOT)
     stages = result["stages"]
-    assert len(stages) >= 46
-    assert stages[0]["name"] == "bind-shape-buckets"
+    assert len(stages) == 12
+    assert stages[0]["name"] == "canonicalize"
     assert [stage["order"] for stage in stages] == list(range(1, len(stages) + 1))
-    proposal = query_stage(graph, ROOT, "select-tir-variants")
-    assert proposal["name"] == "propose-tir" and proposal["selection_point"]
+    proposal = query_stage(graph, ROOT, "fuse-regions")
+    assert proposal["name"] == "fuse-regions" and proposal["selection_point"]
     assert proposal["passes"]
     lowered = query_stage(graph, ROOT, "lower-tir")
     assert (lowered["input_dialect"], lowered["output_dialect"]) == ("high_level", "semantic_tir")
     buffered = query_stage(graph, ROOT, "bufferize")
     assert (buffered["input_dialect"], buffered["output_dialect"]) == ("semantic_tir", "bufferized_tir")
     assert proposal["order"] < lowered["order"] < buffered["order"]
-    extension = query_stage(graph, ROOT, "form-dsa-attention")
-    assert extension["target_registrations"] and extension["order"] < proposal["order"]
-    assert any(item["name"].endswith(".bufferize") for item in buffered["passes"])
+    extension = query_stage(graph, ROOT, "rewrite-graph")
+    assert extension["order"] < proposal["order"]
+    assert any(item["name"] == "rewrite_graph" for item in extension["passes"])
+    assert any(item["name"] == "bufferize" for item in buffered["passes"])
 
 
 def test_stage_passes_exclude_annotations(graph):
     lowered = query_stage(graph, ROOT, "lower-tir")
-    assert any(item["name"].endswith(".lower_to_tir") for item in lowered["passes"])
+    assert any(item["name"] == "lower_tir" for item in lowered["passes"])
     schema_classes = {(module.path, cls.line) for module in graph.modules.values()
                       if module.domain in {"contracts", "ir", "errors"} for cls in module.classes}
     for stage in [lowered, *query_stage(graph, ROOT)["stages"]]:
         assert not [item for item in stage["passes"] if (item["path"], item["line"]) in schema_classes], stage["name"]
-    frozen = query_stage(graph, ROOT, "pre-distribution-freeze")
-    assert any(item["name"] == "verify_module" for item in frozen["passes"])
+    distribution = query_stage(graph, ROOT, "distribute")
+    assert any(item["name"] == "distribute" for item in distribution["passes"])
 
 
 def test_stage_helper_expansion_walks_executable_bodies():
@@ -112,7 +165,7 @@ async def helper(value: Argument = default) -> Result:
 def test_extension_base_classes_and_registrations(graph):
     entries = query_ext(graph, ROOT)["extensions"]
     assert {"CompilerHost", "RuntimeHost", "DeviceHal", "CodegenBackend",
-            "TargetPipelineExtension", "BaseCallGraphRuntime"}.issubset({entry["name"] for entry in entries})
+            "TargetExtensionRegistry", "BaseCallGraphRuntime"}.issubset({entry["name"] for entry in entries})
     backend = query_ext(graph, ROOT, "CodegenBackend")
     assert backend["is_protocol"]
     assert {row["name"] for row in backend["registrations"]} == {"CppCodegenBackend", "TritonCodegenBackend"}
@@ -127,11 +180,11 @@ def test_extension_base_classes_and_registrations(graph):
 
 def test_primary_extension_implementations_and_registrations(graph):
     entries = {item["name"]: item for item in query_ext(graph, ROOT)["extensions"]}
-    targets = entries["Target"]
+    targets = entries["TargetPlugin"]
     assert {row["name"] for row in targets["registrations"]} == {
         row["class"] for row in query_target(graph, ROOT)["targets"]
     }
-    assert {row["name"] for row in targets["implementations"]} >= {"FttTarget", "PyFttTarget"}
+    assert {row["name"] for row in targets["implementations"]} >= {"ConfiguredTarget"}
     expected = {
         "TargetMachine": {"NvidiaSm120Machine", "AmdGfx1201Machine"},
         "TargetCapability": {"Sm120Capability", "AmdCapability"},
@@ -147,25 +200,24 @@ def test_primary_extension_implementations_and_registrations(graph):
         assert implementations <= {row["name"] for row in entries[name]["implementations"]}, name
     assert {row["name"] for row in entries["TirSelectionPolicy"]["implementations"]} == {"TritonTirSelectionPolicy"}
     assert {row["name"] for row in entries["StageRegistryProtocol"]["implementations"]} == {"StageRegistry"}
-    assert any(row["path"].endswith("providers/nn/norm.py") for row in entries["EvaluateProvider"]["registrations"])
-    pipeline = entries["TargetPipelineExtension"]["registrations"]
-    assert any(row["name"] == "PreTIRProposalPasses" for row in pipeline)
-    stage = query_stage(graph, ROOT, "form-dsa-attention")
-    assert any({**row, "stage": stage["name"]} in pipeline for row in stage["target_registrations"])
+    assert any(row["path"].endswith("ops/norm/evaluate.py") for row in entries["EvaluateProvider"]["registrations"])
     for host, factory in (("CompilerHost", "default_compiler_host"), ("RuntimeHost", "default_runtime_host")):
         assert {row["name"] for row in entries[host]["registrations"]} == {f"{host}.create_default", factory}
 
 
 def test_placement_and_recipes():
     placement = query_where("microkernel", "nvidia/sm120", "quantized")
-    assert placement["directory"] == "src/flagmega/codegen/triton/microkernels/quantized/platforms/nvidia/sm120"
+    assert placement["directory"] == "src/flagmega/compiler/ops/quantized/codegen/triton/templates/<family>/platforms/nvidia/sm120"
     assert placement["layer"] == "L4" and placement["allowed_import_layers"] == ["L0", "L1", "L2", "L4"]
     assert query_where("renderer", category="quantized", dtype="iq4_xs_q8_1")["directory"].endswith(
-        "/renderers/quantized/iq4_xs_q8_1"
+        "compiler/ops/quantized/codegen/triton/bindings/iq4_xs_q8_1"
     )
     assert query_where("runtime-kernel")["directory"].endswith("/kernels/portable")
     catalog = query_where("catalog", "nvidia/sm120")
-    assert catalog["directory"].endswith("/catalogs/platforms/nvidia") and catalog["filename"] == "sm120.py"
+    assert catalog["directory"].endswith("/targets/nvidia") and catalog["filename"] == "sm120.toml"
+    op_catalog = query_where("catalog", "nvidia/sm120", category="quantized")
+    assert op_catalog["directory"].endswith("/ops/quantized/codegen/platforms/nvidia")
+    assert op_catalog["filename"] == "sm120.toml"
     assert query_where("target-pass", "ascend/c220")["filename"] == "<verb>_<name>.py"
     assert query_where("test")["layer"] is None
     expected = {"add-op", "add-microkernel", "add-target", "add-quant-format", "add-pass", "add-importer"}
@@ -212,12 +264,11 @@ def test_call_graph_base_lookup_resolves_current_source(graph):
 
 
 def test_where_quantized_and_runtime_placement():
-    for role in ("renderer", "microkernel"):
-        placement = query_where(role, "nvidia/sm120", dtype="nvfp4")
-        assert placement["filename"] == "nvfp4_<name>.py"
-    assert query_where("microkernel", dtype="nvfp4")["filename"] == "nvfp4_<name>.py"
+    assert query_where("renderer", "nvidia/sm120", dtype="nvfp4")["filename"] == "nvfp4_<name>.py"
+    assert query_where("microkernel", "nvidia/sm120", dtype="nvfp4")["filename"] == "nvfp4_<variant>.py.jinja"
+    assert query_where("microkernel", dtype="nvfp4")["filename"] == "nvfp4_<variant>.py.jinja"
     assert query_where("cuda-asset")["directory"].endswith("/cuda/nvidia/<arch>")
     for role in ("hal", "runtime-kernel"):
         domains = query_where(role)["allowed_import_domains"]
-        assert "artifacts.manifest" in domains
+        assert "artifacts.core" in domains
         assert {"artifacts", "codegen", "targets"}.isdisjoint(domains)

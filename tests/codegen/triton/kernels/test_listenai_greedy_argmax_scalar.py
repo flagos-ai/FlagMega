@@ -2,11 +2,8 @@
 
 import pytest
 
-from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
-from flagmega.codegen.triton.catalogs.platforms.listenai.nebula import (
-    listenai_triton_implementation_model,
-)
-from flagmega.targets.listenai.nebula.capability import ListenAINebulaCapability
+from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.targets.listenai.nebula import ListenAINebulaTarget
 
 
 def _render_listenai_argmax():
@@ -66,9 +63,9 @@ def test_listenai_argmax_template_has_scalar_only_reduction():
 
 
 def test_listenai_argmax_catalog_declares_single_owner_contract():
-    implementation = listenai_triton_implementation_model(
-        ListenAINebulaCapability()).implementation(
-            "tir.greedy_sample.listenai_argmax")
+    implementation = ListenAINebulaTarget().triton_implementation_model.implementation(
+        "tir.greedy_sample.listenai_argmax"
+    )
     assert implementation is not None
     assert implementation.contract["single_owner"] is True
     assert implementation.parameters["single_owner"] is True

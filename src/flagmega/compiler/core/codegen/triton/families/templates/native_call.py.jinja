@@ -1,0 +1,17 @@
+{% if native_header %}
+# flagmega-kernel: {{ native_header }}
+{% endif %}
+from {{ native_module }} import {{ native_name }}{{ " as " ~ native_alias if native_alias != native_name else "" }}
+
+{% for call in render_calls if call.family == native_family and call.variant == native_variant %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+{% set arguments = call[native_prefix] | list if native_prefix else [] %}
+{% for field in native_operands %}
+{% do arguments.append([call] | map(attribute=field) | first) %}
+{% endfor %}
+    {{ native_alias }}({{ arguments | join(", ") }})
+{% if native_spacing %}
+
+{% endif %}
+{% endfor %}

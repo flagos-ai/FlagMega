@@ -4,11 +4,11 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.targets import NvidiaSm90Target
+from flagmega.compiler.targets import NvidiaSm90Target
 
 
 def _boxing_module(source_type, target_type):
-    builder = fm.IRBuilder(dialect="high_level", stage="frozen_constants")
+    builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     source = builder.var("source", source_type, id="source")
     output = builder.call(
         "distributed.boxing",
@@ -46,7 +46,7 @@ def test_gather_reduce_scatter_candidate_covers_general_distributed_reshard(kind
             partial=fm.SBP.partial((0, 1)),
         )
 
-    proposed = NvidiaSm90Target().propose_tir(_boxing_module(source, broadcast))
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_boxing_module(source, broadcast), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.output")
     candidate = point.candidates[0]
 
@@ -69,7 +69,7 @@ def test_tensor_boundary_boxing_matches_reference_transfer_forms(source_distribu
     distributed = fm.DistributedType(tensor, (fm.SBP.broadcast(), fm.SBP.broadcast()), placement)
     source, target = ((distributed, tensor) if source_distributed else (tensor, distributed))
 
-    proposed = NvidiaSm90Target().propose_tir(_boxing_module(source, target))
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_boxing_module(source, target), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.output")
 
     assert tuple(value.id for value in point.candidates) == (candidate_id, )
@@ -100,7 +100,7 @@ def test_tuple_partial_all_reduce_is_one_recursive_boxing_candidate():
             placement,
         ) for tensor in tensors))
 
-    proposed = NvidiaSm90Target().propose_tir(_boxing_module(source, target))
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_boxing_module(source, target), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.output")
     candidate = point.candidates[0]
 
@@ -124,7 +124,7 @@ def test_partial_to_plain_tensor_still_requires_collective_reduction(partial_axe
         placement,
         partial=fm.SBP.partial(partial_axes),
     )
-    proposed = NvidiaSm90Target().propose_tir(_boxing_module(source, tensor))
+    proposed = NvidiaSm90Target().tir_selection_policy.propose(_boxing_module(source, tensor), NvidiaSm90Target())
     point = next(value for value in proposed.selection_points if value.id == "tir.output")
     assert point.candidates[0].id == "tir.distributed_boxing.gather_reduce_scatter"
     assert point.candidates[0].parameters["leaf_transitions"] == ("gather_reduce_scatter", )

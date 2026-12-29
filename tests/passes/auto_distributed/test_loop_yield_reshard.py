@@ -46,7 +46,7 @@ def mixed_loop(stop=3, kind='ordinary', second_stop=None):
 @pytest.mark.parametrize('stop', [0, 1, 3])
 def test_mixed_loop_yield_restores_the_exact_iter_argument_type(stop, kind, tmp_path):
     source = mixed_loop(stop, kind)
-    module = Compiler().compile(source, stop_after='auto-distributed').module
+    module = Compiler().compile(source, stop_after='distribute', expose_candidates=False).module
     region, = (f for f in module.functions if is_region(f))
     yielded, = region.outputs
     argument = region.parameters[1]
@@ -61,7 +61,7 @@ def test_mixed_loop_yield_restores_the_exact_iter_argument_type(stop, kind, tmp_
 
 def test_reused_body_has_one_yield_adapter_and_preserves_both_loops():
     source = mixed_loop(stop=1, second_stop=2)
-    module = Compiler().compile(source, stop_after='auto-distributed').module
+    module = Compiler().compile(source, stop_after='distribute', expose_candidates=False).module
     region, = (f for f in module.functions if is_region(f))
     yielded, = region.outputs
     assert module.node_map[yielded].type == module.node_map[region.parameters[1]].type
@@ -72,8 +72,8 @@ def test_reused_body_has_one_yield_adapter_and_preserves_both_loops():
 
 def test_loop_yield_path_remains_subject_to_target_boundary_policy():
     from flagmega.errors import IRVerificationError
-    from flagmega.targets import NvidiaSm90Target
-    from flagmega.passes.distributed.materialize.realization import (
+    from flagmega.compiler.targets import NvidiaSm90Target
+    from flagmega.compiler.core.passes.distributed.materialize.realization import (
         DistributedReshardRealization,
         DistributedReshardUsageKind,
     )
@@ -98,4 +98,4 @@ def test_loop_yield_path_remains_subject_to_target_boundary_policy():
 
     compiler = compiler_for_target(Target())
     with pytest.raises(IRVerificationError, match='INFEASIBLE'):
-        compiler.compile(mixed_loop(), stop_after='auto-distributed')
+        compiler.compile(mixed_loop(), stop_after='distribute', expose_candidates=False)

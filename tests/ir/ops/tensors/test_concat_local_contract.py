@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.errors import IRSchemaError
 from flagmega.ir.ops.tensors.concat import Concat
 
@@ -26,7 +26,7 @@ def concat_module(shapes, *, axis=-1, vector=False, split=False):
             result = fm.F.tensors.concat(*inputs, axis=axis, name="output")
             self.function("main", inputs, (result, ))
 
-    return Graph(dialect="high_level", stage="frozen_constants", entry="main").build()
+    return Graph(dialect="high_level", stage="distribute", entry="main").build()
 
 
 def test_concat_negative_axis_counts_logical_axes_not_vector_lane_axes():

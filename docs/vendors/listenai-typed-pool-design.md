@@ -1,5 +1,7 @@
 # ListenAI typed pool design
 
+> 中文: [`listenai-typed-pool-design.zh-CN.md`](listenai-typed-pool-design.zh-CN.md)
+
 ## Status
 
 The typed pool path is implemented in FlagMega. It keeps runtime pools in the existing byte
@@ -8,7 +10,7 @@ Static and dynamic offsets are expressed in element units after alignment checks
 
 ListenAI owns root collection and tensor-view materialization in
 `src/flagmega/abi/platforms/listenai/typed_pool_views.py`. The package-level source-root
-contract in `src/flagmega/abi/package/source_roots.py` carries signature annotation and nested
+contract in `src/flagmega/abi/memory/source_roots.py` carries signature annotation and nested
 call offset conversion. Runtime materialization is selected through the ListenAI HAL.
 
 The shared consumers read the single `source_root_views` descriptor, and the two integration

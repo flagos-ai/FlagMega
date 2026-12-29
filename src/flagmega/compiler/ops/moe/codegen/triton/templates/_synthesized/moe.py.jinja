@@ -1,0 +1,246 @@
+{% for call in render_calls | selectattr("quant_helper", "defined") | unique(attribute="quant_helper") %}
+{{ call.quant_helper }}
+{% endfor %}
+{% for call in render_calls if call.family in ("moe_route", "bank_resolve", "bank_stage_async", "grouped_matmul", "moe_combine") %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+{% if call.family == "moe_route" %}
+    _fm_token = tl.program_id(0)
+    _fm_group = tl.arange(0, {{ call.group_tile }})
+    _fm_lane = tl.arange(0, {{ call.expert_tile }})
+    _fm_expert = _fm_group[:, None] * {{ call.per_group }} + _fm_lane[None, :]
+    _fm_valid = (_fm_group[:, None] < {{ call.group_count }}) & (_fm_lane[None, :] < {{ call.per_group }})
+    _fm_scores = tl.load({{ call.logits }}, _fm_valid, other=0).to(tl.float32)
+{% if call.score_fn == "softmax" %}
+    _fm_peak = tl.max(tl.max(tl.where(_fm_valid, _fm_scores, -float("inf")), 1), 0)
+    _fm_exp = tl.where(_fm_valid, tl.exp(_fm_scores - _fm_peak), 0.0)
+    _fm_scores = _fm_exp / tl.sum(tl.sum(_fm_exp, 1), 0)
+{% elif call.score_fn == "sigmoid" %}
+    _fm_scores = tl.sigmoid(_fm_scores)
+{% endif %}
+    _fm_ranking = _fm_scores
+{% if call.bias %}
+    _fm_ranking += tl.load({{ call.bias }}, _fm_valid, other=0).to(tl.float32)
+{% endif %}
+{% if call.topk_group < call.group_count %}
+    _fm_masked = tl.where(_fm_valid, _fm_ranking, -float("inf"))
+    _fm_group_score = tl.max(_fm_masked, 1)
+{% if call.group_score == "top2_sum" and call.per_group > 1 %}
+    _fm_first = tl.min(tl.where(_fm_valid & (_fm_masked == _fm_group_score[:, None]), _fm_lane[None, :], {{ call.expert_tile }}), 1)
+    _fm_group_score += tl.max(tl.where(_fm_lane[None, :] == _fm_first[:, None], -float("inf"), _fm_masked), 1)
+{% endif %}
+    _fm_remaining = _fm_group < {{ call.group_count }}
+    _fm_chosen = tl.full(({{ call.group_tile }},), False, tl.int1)
+    for _ in tl.static_range({{ call.topk_group }}):
+        _fm_best = tl.max(tl.where(_fm_remaining, _fm_group_score, -float("inf")), 0)
+        _fm_selected = tl.min(tl.where(_fm_remaining & (_fm_group_score == _fm_best), _fm_group, {{ call.group_tile }}), 0)
+        _fm_chosen |= _fm_group == _fm_selected
+        _fm_remaining &= _fm_group != _fm_selected
+    _fm_valid &= _fm_chosen[:, None]
+{% endif %}
+    _fm_total = 0.0
+    for _fm_route in tl.static_range({{ call.topk }}):
+        _fm_best = tl.max(tl.max(tl.where(_fm_valid, _fm_ranking, -float("inf")), 1), 0)
+        _fm_selected = tl.min(tl.min(tl.where(_fm_valid & (_fm_ranking == _fm_best), _fm_expert, {{ call.group_count * call.per_group }}), 1), 0)
+        _fm_pick = _fm_valid & (_fm_expert == _fm_selected)
+        _fm_weight = tl.sum(tl.sum(tl.where(_fm_pick, _fm_scores, 0.0), 1), 0)
+        _fm_valid &= ~_fm_pick
+        _fm_total += _fm_weight
+        tl.store({{ call.indices }}, _fm_selected)
+        tl.store({{ call.weights }}, _fm_weight{{ " * " ~ call.weight_scale if not call.normalize else "" }})
+{% if call.normalize %}
+    _fm_route = tl.arange(0, {{ call.route_tile }})
+    _fm_valid_route = _fm_route < {{ call.topk }}
+    _fm_weight = tl.load({{ call.weights }}, _fm_valid_route, other=0)
+    tl.store({{ call.weights }}, _fm_weight / tl.where(_fm_total != 0.0, _fm_total, 1.0) * {{ call.weight_scale }}, _fm_valid_route)
+{% endif %}
+{% elif call.family == "bank_resolve" %}
+{% if call.use_clock_cache | default(false) %}
+    _clock_bank_resolve(
+        {{ call.offsets_base }}, {{ call.indices_ptr }}, {{ call.layer_desc_base }}, {{ call.resolved_ptr }}, {{ call.miss_ptr }}, {{ call.tokens }},
+        {{ call.layer_id }}, {{ call.num_layers }}, {{ call.num_experts }}, {{ call.routes }},
+        {{ call.idx_tok_stride }}, {{ call.idx_route_stride }}, {{ call.res_tok_stride }}, {{ call.res_route_stride }}, {{ call.miss_tok_stride }}, {{ call.miss_route_stride }},
+    )
+{% else %}
+    _fm_task = tl.program_id(0)
+    _fm_token = _fm_task // {{ call.routes }}
+    _fm_route = _fm_task % {{ call.routes }}
+    _fm_expert = tl.load({{ call.expert_index }}).to(tl.int64)
+    _fm_res_begin = tl.load({{ call.layer_desc_base }} + ({{ call.layer_id }}) * 18 + 2)
+    _fm_cold_begin = tl.load({{ call.layer_desc_base }} + ({{ call.layer_id }}) * 18 + 4)
+    _fm_entry = (({{ call.layer_id }}) * {{ call.num_experts }} + _fm_expert) * 2
+    _fm_res_off = tl.load({{ call.offsets_base }} + _fm_entry)
+    _fm_cold_off = tl.load({{ call.offsets_base }} + _fm_entry + 1)
+    _fm_is_cold = _fm_res_off < 0
+    _fm_abs_res = _fm_res_begin + _fm_res_off
+    _fm_abs_cold = _fm_cold_begin + _fm_cold_off
+    _fm_slot = tl.where(_fm_is_cold, ~_fm_abs_cold, _fm_abs_res)
+    _fm_miss = tl.where(_fm_is_cold, _fm_abs_cold, -1)
+    tl.store({{ call.resolved_out }}, _fm_slot)
+    tl.store({{ call.miss_out }}, _fm_miss)
+{% endif %}
+{% elif call.family == "bank_stage_async" %}
+{% if call.skip_stage | default(false) %}
+    pass
+{% elif call.has_resident_target | default(false) and call.stage_all_tokens | default(false) %}
+    _stage_bank_flat({{ call.cold_base }}, {{ call.resident_base }}, {{ call.stage_base }}, {{ call.miss_ptr }}, {{ call.slots_ptr }}, {{ call.tokens }}, {{ call.routes }}, {{ call.slot_bytes }}, {{ call.stage_vec_bytes }}, {{ call.miss_tok_stride }}, {{ call.miss_route_stride }}, {{ call.slot_tok_stride }}, {{ call.slot_route_stride }})
+{% else %}
+    _fm_task = tl.program_id(0)
+    _fm_route = _fm_task // {{ call.stage_chunks }}
+    _fm_chunk = _fm_task % {{ call.stage_chunks }}
+{% if call.has_resident_target | default(false) %}
+    for _fm_token in tl.static_range(1):
+        _fm_miss = tl.load({{ call.miss_entry_tok }}).to(tl.int64)
+        if _fm_miss >= 0:
+            _fm_slot = tl.load({{ call.slot_entry_tok }}).to(tl.int64)
+            if (_fm_slot >= 0) | (_fm_token == 0):
+                _fm_dst_base = tl.where(_fm_slot >= 0, {{ call.resident_base }} + (_fm_slot & ((1 << 62) - 1)), {{ call.stage_base }} + _fm_route * {{ call.slot_bytes }})
+                _stage_bank_slot({{ call.cold_base }}, _fm_dst_base, _fm_miss, _fm_chunk, {{ call.slot_bytes }}, {{ call.stage_chunks }}, {{ call.stage_vec_bytes }})
+{% else %}
+    _fm_miss = tl.load({{ call.miss_entry }}).to(tl.int64)
+    if _fm_miss >= 0:
+        _stage_bank_slot({{ call.cold_base }}, {{ call.stage_base }} + _fm_route * {{ call.slot_bytes }}, _fm_miss, _fm_chunk, {{ call.slot_bytes }}, {{ call.stage_chunks }}, {{ call.stage_vec_bytes }})
+{% endif %}
+{% endif %}
+{% elif call.family == "grouped_matmul" and call.variant == "nvfp4_mma" %}
+    _fm_base_tid = tl.program_id(0) + tl.num_programs(0) * (tl.program_id(1) + tl.num_programs(1) * tl.program_id(2))
+    _fm_stride = tl.num_programs(0) * tl.num_programs(1) * tl.num_programs(2)
+    _fm_tokens = {{ call.tokens }}
+    _fm_total_pairs = _fm_tokens * {{ call.routes }}
+    _fm_n_groups: tl.constexpr = {{ call.n_groups | default(call.tiles) }}
+    _fm_n_per_cta: tl.constexpr = {{ call.n_tiles_per_cta | default(1) }}
+    _fm_scan_idx = tl.arange(0, 512)
+    _fm_bm_idx = tl.arange(0, {{ call.tile_m }})
+    _fm_t0_r = tl.arange(0, {{ call.route_tile }})
+    _fm_t0_valid = _fm_t0_r < {{ call.routes }}
+    _fm_t0_e = tl.load({{ call.indices_ptr }} + _fm_t0_r, _fm_t0_valid, other=-1)
+    for _fm_task in tl.range(_fm_base_tid, {{ call.experts }} * _fm_n_groups, _fm_stride):
+        _fm_expert = _fm_task // _fm_n_groups
+        _fm_pn = _fm_task % _fm_n_groups
+        _fm_col_base = _fm_pn * (_fm_n_per_cta * {{ call.tile_n }})
+        _fm_t0_hit = _fm_t0_valid & (_fm_t0_e == _fm_expert)
+        _fm_t0_any = tl.sum(_fm_t0_hit.to(tl.int32)) > 0
+        _fm_t0_route = tl.min(tl.where(_fm_t0_hit, _fm_t0_r, {{ call.route_tile }}), axis=0)
+        _fm_pair_buf = tl.zeros(({{ call.tile_m }},), tl.int32)
+        _fm_n_found = 0
+        _fm_first_pair = -1
+        for _fm_scan_start in tl.range(0, _fm_total_pairs, 512):
+            _fm_s_pos = _fm_scan_start + _fm_scan_idx
+            _fm_s_valid = _fm_s_pos < _fm_total_pairs
+            _fm_s_e = tl.load({{ call.indices_ptr }} + _fm_s_pos, _fm_s_valid, other=-1)
+            _fm_s_m = _fm_s_valid & (_fm_s_e == _fm_expert)
+            _fm_s_cnt = tl.sum(_fm_s_m.to(tl.int32))
+            while _fm_s_cnt > 0:
+                _fm_first = tl.min(tl.where(_fm_s_m, _fm_scan_idx, 512), axis=0)
+                _fm_pair_id = _fm_scan_start + _fm_first
+                _fm_s_m = _fm_s_m & (_fm_scan_idx != _fm_first)
+                _fm_s_cnt -= 1
+                if _fm_first_pair < 0:
+                    _fm_first_pair = _fm_pair_id
+                _fm_pair_buf = tl.where(_fm_bm_idx == _fm_n_found, _fm_pair_id, _fm_pair_buf)
+                _fm_n_found += 1
+                if _fm_n_found == {{ call.tile_m }}:
+                    _nvfp4_grouped_mma_tile(
+                        {{ call.source_ptr }}, {{ call.output_ptr }}, {{ call.slots_ptr }},
+                        {{ call.resident_base }}, {{ call.stage_base }}, {{ call.cold_base }},
+                        _fm_pair_buf, _fm_n_found, _fm_first_pair, _fm_t0_any, _fm_t0_route,
+                        _fm_col_base, {{ call.component_offset }}, {{ call.slot_bytes }},
+                        {{ call.width }}, {{ call.k }}, {{ call.routes }},
+                        {{ call.tile_m }}, {{ call.tile_n }}, {{ call.tile_k }}, _fm_n_per_cta, {{ call.num_stages }},
+                        {{ call.source_is_3d }}, {{ call.source_tok_stride }}, {{ call.source_route_stride }},
+                        {{ call.output_tok_stride }}, {{ call.output_route_stride }}, {{ call.output_dtype }},
+                    )
+                    _fm_n_found = 0
+        if _fm_n_found > 0:
+            _nvfp4_grouped_mma_tile(
+                {{ call.source_ptr }}, {{ call.output_ptr }}, {{ call.slots_ptr }},
+                {{ call.resident_base }}, {{ call.stage_base }}, {{ call.cold_base }},
+                _fm_pair_buf, _fm_n_found, _fm_first_pair, _fm_t0_any, _fm_t0_route,
+                _fm_col_base, {{ call.component_offset }}, {{ call.slot_bytes }},
+                {{ call.width }}, {{ call.k }}, {{ call.routes }},
+                {{ call.tile_m }}, {{ call.tile_n }}, {{ call.tile_k }}, _fm_n_per_cta, {{ call.num_stages }},
+                {{ call.source_is_3d }}, {{ call.source_tok_stride }}, {{ call.source_route_stride }},
+                {{ call.output_tok_stride }}, {{ call.output_route_stride }}, {{ call.output_dtype }},
+            )
+{% elif call.family == "grouped_matmul" and call.variant == "nvfp4_gemv" %}
+    _fm_base_tid = tl.program_id(0) + tl.num_programs(0) * (tl.program_id(1) + tl.num_programs(1) * tl.program_id(2))
+    _fm_stride = tl.num_programs(0) * tl.num_programs(1) * tl.num_programs(2)
+    for _fm_task in tl.range(_fm_base_tid, ({{ call.tokens }}) * {{ call.routes * call.tiles }}, _fm_stride):
+        _fm_token = _fm_task // {{ call.tiles * call.routes }}
+        _fm_route = (_fm_task // {{ call.tiles }}) % {{ call.routes }}
+        _fm_col = (_fm_task % {{ call.tiles }}) * {{ call.tile }} + tl.arange(0, {{ call.tile }})
+        _fm_expert = tl.load({{ call.expert_index }}).to(tl.int64)
+        tl.device_assert((_fm_expert >= 0) & (_fm_expert < {{ call.experts }}), "Grouped matmul expert index is outside the weight bank")
+        _fm_slot_off = tl.load({{ call.resolved_slot }})
+        _fm_cold_ptr = tl.where(_fm_token == 0, {{ call.stage_base }} + _fm_route * {{ call.slot_bytes }}, {{ call.cold_base }} + (~_fm_slot_off))
+        _fm_base = tl.where(_fm_slot_off < 0, _fm_cold_ptr, {{ call.resident_base }} + _fm_slot_off) + {{ call.component_offset }}
+        _nvfp4_grouped_gemv_tile(
+            {{ call.source_ptr }}, {{ call.output_ptr }}, _fm_base, _fm_token, _fm_route, _fm_col, _fm_col < {{ call.width }},
+            {{ call.width }}, {{ call.k }}, {{ call.tile }}, {{ call.tile_k }},
+            {{ call.source_is_3d }}, {{ call.source_tok_stride }}, {{ call.source_route_stride }},
+            {{ call.output_tok_stride }}, {{ call.output_route_stride }}, {{ call.output_dtype }},
+        )
+{% elif call.family == "grouped_matmul" %}
+    _fm_task = tl.program_id(0)
+    _fm_token = _fm_task // {{ call.tiles * call.routes }}
+    _fm_route = (_fm_task // {{ call.tiles }}) % {{ call.routes }}
+    _fm_col = (_fm_task % {{ call.tiles }}) * {{ call.tile }} + tl.arange(0, {{ call.tile }})
+    _fm_expert = tl.load({{ call.expert_index }}).to(tl.int64)
+    _fm_valid_expert = (_fm_expert >= 0) & (_fm_expert < {{ call.experts }})
+    tl.device_assert(_fm_valid_expert, "Grouped matmul expert index is outside the weight bank")
+{% if call.indirect_bank %}
+    _fm_slot_off = tl.load({{ call.resolved_slot }})
+    _fm_is_cold = _fm_slot_off < 0
+    _fm_cold_ptr = tl.where(_fm_token == 0, {{ call.stage_base }} + _fm_route * {{ call.slot_bytes }}, {{ call.cold_base }} + (~_fm_slot_off))
+    _fm_base = tl.where(_fm_is_cold, _fm_cold_ptr, {{ call.resident_base }} + _fm_slot_off) + {{ call.component_offset }}
+    _fm_acc = tl.zeros(({{ call.tile }},), tl.float32)
+{% if call.encoding == "nvfp4" %}
+    _fm_code_bytes = {{ call.width * (call.k // 2) }}
+    _fm_scale_bytes = {{ call.width * (call.k // 16) }}
+    _fm_gscale = tl.load((_fm_base + _fm_code_bytes + _fm_scale_bytes).to(tl.pointer_type(tl.float32)))
+    for _fm_start in tl.range(0, {{ call.k }}, {{ call.k_tile }}):
+        _fm_k = _fm_start + tl.arange(0, {{ call.k_tile }})
+        _fm_live = _fm_valid_expert & (_fm_col[:, None] < {{ call.width }}) & (_fm_k[None, :] < {{ call.k }})
+        _fm_x = tl.load({{ call.source }}, _fm_k < {{ call.k }}, other=0).to(tl.float32)
+        _fm_packed = tl.load(_fm_base + _fm_col[:, None] * {{ call.k // 2 }} + (_fm_k[None, :] // 2), _fm_live, other=0).to(tl.uint32)
+        _fm_nib = (_fm_packed >> ((_fm_k[None, :] & 1) * 4)) & 0xF
+        _fm_sign = tl.where((_fm_nib & 8) != 0, -1.0, 1.0)
+        _fm_mag = _fm_nib & 7
+        _fm_val = tl.where(_fm_mag == 0, 0.0, tl.where(_fm_mag == 1, 0.5, tl.where(_fm_mag == 2, 1.0, tl.where(_fm_mag == 3, 1.5, tl.where(_fm_mag == 4, 2.0, tl.where(_fm_mag == 5, 3.0, tl.where(_fm_mag == 6, 4.0, 6.0)))))))
+        _fm_scale = tl.load(_fm_base + _fm_code_bytes + _fm_col[:, None] * {{ call.k // 16 }} + (_fm_k[None, :] // 16), _fm_live, other=0).to(tl.float8e4nv, bitcast=True).to(tl.float32)
+        _fm_w = _fm_sign * _fm_val * _fm_scale * _fm_gscale
+        _fm_acc += tl.sum(_fm_x[None, :] * _fm_w, 1)
+{% else %}
+    _fm_w_ptr = _fm_base.to(tl.pointer_type({{ call.triton_dtype }}))
+    for _fm_start in tl.range(0, {{ call.k }}, {{ call.k_tile }}):
+        _fm_k = _fm_start + tl.arange(0, {{ call.k_tile }})
+        _fm_live = _fm_valid_expert & (_fm_col[:, None] < {{ call.width }}) & (_fm_k[None, :] < {{ call.k }})
+        _fm_x = tl.load({{ call.source }}, _fm_k < {{ call.k }}, other=0).to(tl.float32)
+        _fm_w = tl.load(_fm_w_ptr + _fm_col[:, None] * {{ call.k }} + _fm_k[None, :], _fm_live, other=0).to(tl.float32)
+        _fm_acc += tl.sum(_fm_x[None, :] * _fm_w, 1)
+{% endif %}
+    tl.store({{ call.output }}, _fm_acc, _fm_col < {{ call.width }})
+{% else %}
+    _fm_acc = tl.zeros(({{ call.tile }},), tl.float32)
+    for _fm_start in tl.range(0, {{ call.k }}, {{ call.k_tile }}):
+        _fm_k = _fm_start + tl.arange(0, {{ call.k_tile }})
+        _fm_live = _fm_valid_expert & (_fm_col[:, None] < {{ call.width }}) & (_fm_k[None, :] < {{ call.k }})
+        _fm_x = tl.load({{ call.source }}, _fm_k < {{ call.k }}, other=0).to(tl.float32)
+        _fm_w = {{ call.weight_load }}.to(tl.float32)
+        _fm_acc += tl.sum(_fm_x[None, :] * _fm_w, 1)
+    tl.store({{ call.output }}, _fm_acc, _fm_col < {{ call.width }})
+{% endif %}
+{% else %}
+    _fm_task = tl.program_id(0)
+    _fm_token = _fm_task // {{ call.tiles }}
+    _fm_col = (_fm_task % {{ call.tiles }}) * {{ call.tile }} + tl.arange(0, {{ call.tile }})
+    _fm_live = _fm_col < {{ call.width }}
+    _fm_acc = tl.zeros(({{ call.tile }},), tl.float32)
+    for _fm_route in tl.static_range({{ call.routes }}):
+        _fm_value = tl.load({{ call.value_ptr }}, _fm_live, other=0).to(tl.float32)
+        _fm_weight = tl.load({{ call.weights }}).to(tl.float32)
+        _fm_acc += _fm_value * _fm_weight
+    tl.store({{ call.output }}, _fm_acc, _fm_live)
+{% endif %}
+
+{% endfor %}

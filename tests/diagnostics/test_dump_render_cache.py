@@ -1,9 +1,9 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-import flagmega.diagnostics.dump as dump_module
+import flagmega.compiler.core.diagnostics.dump as dump_module
 from flagmega import ir as fm
-from flagmega.diagnostics import DumpFlags, DumpManager
+from flagmega.compiler.core.diagnostics import DumpFlags, DumpManager
 
 
 def _two_function_module():

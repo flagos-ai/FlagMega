@@ -17,8 +17,7 @@ precondition, and rejected it.
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.kernel_call_renderers import (
-    _cross_chip_partial_source, )
+from flagmega.compiler.ops.distributed.codegen.triton.bindings.boxing import _cross_chip_partial_source
 from flagmega.errors import CodegenError
 
 from .test_partial_reduce_local_abi import _abi, _prepare

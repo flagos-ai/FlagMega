@@ -2,7 +2,7 @@
 
 from flagmega import ir as fm
 from flagmega.ir.bufferization import MemorySharingScope
-from flagmega.targets import get_target
+from flagmega.compiler.targets import get_target
 
 
 def test_listenai_nebula_target_is_registered():
@@ -35,43 +35,12 @@ def test_listenai_catalog_has_greedy_sampling_candidate():
     )
 
 
-def test_listenai_catalog_has_single_core_paged_attention_combine():
-    target = get_target("listenai-nebula")
-
-    assert any(
-        item.id == "tir.paged_attention_combine.listenai_single_core"
-        and item.family == "paged_attention_combine"
-        and item.variant == "decode"
-        and not item.requires
-        and item.facts.get("single_core") is True
-        for item in target.triton_implementation_model.implementations
-    )
-
-
-def test_listenai_catalog_has_single_core_partial_norm_reduction():
-    target = get_target("listenai-nebula")
-
-    assert any(
-        item.id == "tir.gather_reduce_add_norm_stats.listenai_single_core_sum_rms"
-        and item.family == "gather_reduce_add_norm_stats"
-        and item.variant == "sum_rms"
-        and "cooperative_grid" not in item.requires
-        and "grid_sync" not in item.requires
-        for item in target.triton_implementation_model.implementations
-    )
-
-
-def test_listenai_catalog_owns_renderer_parameters_and_scalar_fallback_contract():
+def test_listenai_catalog_owns_renderer_parameters():
     model = get_target("listenai-nebula").triton_implementation_model
 
-    assert model.implementation("tir.norm_apply.local").parameters["simplify_scalar_offsets"] is True
     assert model.implementation("tir.dense_matmul.scalar_gemv").parameters["scalar_access_mode"] == "scalar"
     assert model.implementation("tir.dense_matmul.gemv").parameters["scalar_access_mode"] == "scalar"
     assert model.implementation("tir.embedding.decode").parameters["output_dtype_source"] == "result_abi"
-    assert (
-        model.implementation("tir.add_norm_stats.persistent_rms").contract["supports_scalar_fused_fallback"]
-        is True
-    )
 
 
 def test_listenai_workspace_is_visible_across_sequential_native_programs():

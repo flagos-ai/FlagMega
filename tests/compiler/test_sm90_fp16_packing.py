@@ -10,7 +10,7 @@ from tests.compiler.test_ordinary_decode_regressions import _cli
 
 def _projections(tmp_path, *, rows, runtime_weights, ordinary, qkv=False):
     dtype = ir.DType.FLOAT16
-    metadata = {"scope": "text-decoder", "mode": "decode-1", "tokens_per_call": 1} if ordinary and rows == 1 else {}
+    metadata = {"scope": "text-decoder", "tokens_per_call": 1} if ordinary and rows == 1 else {}
     domain = {"execution_mesh": ir.ExecutionMesh.fixed((1,)).to_data(),
               "kernel_program_kind": "ordinary"} if ordinary and rows > 1 else {}
     builder = ir.IRBuilder(dialect="high_level", stage="imported", metadata=metadata)
@@ -27,15 +27,12 @@ def _projections(tmp_path, *, rows, runtime_weights, ordinary, qkv=False):
 
     if qkv:
         widths = (1024, 256, 256)
-        rhs = tuple(weight(role, (1024, width)) for role, width in zip("qkv", widths, strict=True))
-        none = builder.call("builtin.none", (), ir.NoneType(), id="none")
-        result_types = tuple(ir.tensor_type(dtype, (rows, width)) for width in widths)
-        result = builder.call("nn.qkv_parallel_linear", (lhs, *rhs, *(none,) * 9), ir.TupleType(result_types),
-                              attrs={"num_heads": 16, "num_kv_heads": 4, "output_data_type": dtype.value},
-                              id="qkv", metadata=domain)
-        outputs = tuple(builder.call("builtin.get_item", (result,), value_type,
-                                     attrs={"index": index}, id=f"qkv_{index}")
-                        for index, value_type in enumerate(result_types))
+        rhs = tuple(weight(f"{role}_weight", (1024, width)) for role, width in zip("qkv", widths, strict=True))
+        outputs = tuple(
+            builder.call("math.matmul", (lhs, value), ir.tensor_type(dtype, (rows, width)),
+                         attrs={"transpose_a": False, "transpose_b": False}, id=role, metadata=domain)
+            for role, value, width in zip("qkv", rhs, widths, strict=True)
+        )
         builder.function("main", parameters, outputs)
         return ir.emit_module(builder.build(entry="main"), tmp_path / "imported.py")
 
@@ -43,9 +40,10 @@ def _projections(tmp_path, *, rows, runtime_weights, ordinary, qkv=False):
     result_type = ir.tensor_type(dtype, (rows, 4096))
     projection = builder.call("math.matmul", (lhs, gate), result_type,
                               attrs={"transpose_a": False, "transpose_b": True}, id="projection", metadata=domain)
-    glu_def = ir.get_definition("nn.dense_matmul_glu")
-    glu = builder.call("nn.dense_matmul_glu", (lhs, gate, up), result_type, id="glu",
-                       attrs=glu_def.ir_attrs(glu_def.normalize_attrs({})), metadata=domain)
+    up_projection = builder.call("math.matmul", (lhs, up), result_type, id="up_projection",
+                                 attrs={"transpose_a": False, "transpose_b": True}, metadata=domain)
+    activation = builder.call("math.silu", (projection,), result_type, id="gate_activation", metadata=domain)
+    glu = builder.call("math.mul", (activation, up_projection), result_type, id="glu", metadata=domain)
     builder.function("main", parameters, (projection, glu))
     return ir.emit_module(builder.build(entry="main"), tmp_path / "imported.py")
 
@@ -53,7 +51,7 @@ def _projections(tmp_path, *, rows, runtime_weights, ordinary, qkv=False):
 @pytest.mark.parametrize("runtime_weights", (False, True), ids=("checkpoint", "runtime"))
 @pytest.mark.parametrize(("rows", "ordinary"), ((1, False), (4, False), (1, True), (4, True)))
 @pytest.mark.parametrize("qkv", (False, True), ids=("dense-glu", "qkv"))
-def test_sm90_fp16_packing_has_legal_lowering(tmp_path, rows, ordinary, runtime_weights, qkv):
+def test_sm90_fp16_projections_have_legal_lowering(tmp_path, rows, ordinary, runtime_weights, qkv):
     source = _projections(tmp_path, rows=rows, runtime_weights=runtime_weights, ordinary=ordinary, qkv=qkv)
     target = ("--target", "nvidia-sm90", "--placement", "x=1/b" if ordinary else "x=4/b")
     output = tmp_path / "compiled"
@@ -61,15 +59,13 @@ def test_sm90_fp16_packing_has_legal_lowering(tmp_path, rows, ordinary, runtime_
     _cli("artifact", "verify", output)
     result = ir.load_module(output / "ir" / "final.py")
     assert bool(result.metadata.get("single_gpu_ordinary_decode")) == (ordinary and rows == 1)
-    if qkv:
-        choice = result.selection_map.get("packing.qkv")
-        assert (choice is not None) == (not runtime_weights and (not ordinary or rows > 1))
-        if choice is not None:
-            assert choice.candidate_id == "packing.k_major_n8_k16"
-    elif ordinary and rows == 1 or runtime_weights:
-        assert all(candidate.id == "packing.logical"
-                   for point in result.selection_points if point.kind == "packing"
-                   for candidate in point.candidates)
+    expected = {"q", "k", "v"} if qkv else {"projection", "up_projection"}
+    projections = {
+        point.owner.split(".")[0] for point in result.selection_points
+        if point.kind == "tir" and any(candidate.parameters.get("family") == "dense_matmul"
+                                       for candidate in point.candidates)
+    }
+    assert projections == expected
     for point in result.selection_points:
         if point.kind in {"tir", "tir_microkernel"}:
             assert all(not candidate.facts.get("transfer_pipeline") for candidate in point.candidates)
@@ -103,9 +99,6 @@ def test_sm90_fp16_glu_and_matmul_match_torch(tmp_path, packed):
     _cli("compile", "--input", source, *target, *checkpoint_args, "--emit-executable", "--output", artifact)
     _cli("artifact", "verify", artifact)
     result = ir.load_module(artifact / "ir" / "final.py")
-    selections = {choice.point_id: choice.candidate_id for choice in result.selections}
-    assert selections.get("packing.glu") == ("packing.k_major_n8_k16" if packed else None)
-    assert selections.get("packing.projection") == ("packing.k_major_n8_k16" if packed else None)
     lhs = (torch.randint(-4, 5, (1, 1024), generator=generator).half() / 16).to("cuda:0")
     gate, up = gate.to("cuda:0"), up.to("cuda:0")
     expected_matmul = lhs @ gate.T

@@ -1,0 +1,64 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+using OperatorEvent = void (*)(void *, unsigned, int);
+
+template <bool Profile>
+static void {{ symbol }}(
+{% for argument in signature_arguments %}
+    {{ entry.parameter(argument) }},
+{% endfor %}
+    OperatorEvent event, void *context) {
+{{ entry.mesh_coordinates() }}
+{% for call in entry_events if call.kind == "tir.kernel_call" %}
+    if constexpr (Profile) event(context, {{ loop.index0 }}, 0);
+    if ({{ call.participation_active | default("True") | cppexpr }})
+        {{ call.symbol }}({{ call.arguments }});
+    if constexpr (Profile) event(context, {{ loop.index0 }}, 1);
+{% endfor %}
+}
+
+{% set dimensions = native_runtime_dimensions | default(()) %}
+{% set dimension_names = dimensions | map(attribute="name") | list %}
+{% set pointer_count = (signature_arguments | length) - (dimensions | length) %}
+{% macro launch_arguments() %}
+{% set ptr = namespace(index=0) %}
+{% for argument in signature_arguments %}
+{% if argument in dimension_names %}
+        {{ argument }},
+{% else %}
+        reinterpret_cast<{{ argument_types[argument].type }} *>(arguments[{{ ptr.index }}]),
+{% set ptr.index = ptr.index + 1 %}
+{% endif %}
+{% endfor %}
+{% endmacro %}
+extern "C" int flagmega_launch(void **arguments, const flagmega_dim_t *dims,
+                               uint32_t dim_count, const FlagmegaLaunchContext *ctx) {
+    if (ftt::runtime::validate_launch(arguments, {{ pointer_count }}, dims, dim_count, {{ dimensions | length }}u, ctx) != 0)
+        return -1;
+{% for arg in dimensions %}
+    ftt::dim_t {{ arg.name }} = 0;
+    if (ftt::runtime::bind_dim(dims, {{ loop.index0 }}u, {{ arg.runtime_dim_bounds[0] }}LL, {{ arg.runtime_dim_bounds[1] }}LL, {{ arg.name }}) != 0)
+        return -2;
+{% endfor %}
+    {{ symbol }}<false>({{ launch_arguments() }} nullptr, nullptr);
+    return 0;
+}
+
+extern "C" int flagmega_launch_profiled(void **arguments, OperatorEvent event, void *context) {
+    if (!arguments || !event) return -1;
+    {{ symbol }}<true>({{ launch_arguments() }} event, context);
+    return 0;
+}
+
+extern "C" int flagmega_argument_count() { return {{ pointer_count }}; }
+extern "C" int flagmega_dim_count() { return {{ dimensions | length }}; }
+extern "C" int flagmega_abi_version() { return FLAGMEGA_CPP_ABI_VERSION; }
+extern "C" unsigned flagmega_operator_count() { return {{ native_runner.operators | length }}; }
+
+extern "C" void flagmega_argument_layout(unsigned index, unsigned *bytes, unsigned *alignment, char *role) {
+    static constexpr unsigned sizes[] = { {{ native_runner.arguments | map(attribute="nbytes") | join(", ") }} };
+    static constexpr unsigned alignments[] = { {{ native_runner.arguments | map(attribute="alignment") | join(", ") }} };
+    static constexpr char roles[] = "{{ native_runner.arguments | map(attribute="role") | join }}";
+    *bytes = sizes[index];
+    *alignment = alignments[index];
+    *role = roles[index];
+}

@@ -27,15 +27,16 @@ def build_one(gguf, layers, out, role, prefill, num_blocks, block_size=256, all_
     """One artifact: import the layer range, compile for hexagon-v73, write the executable artifact."""
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler
-    from flagmega.importer import GgmlDecoderImporter, InPlaceGGUFCheckpoint
-    from flagmega.options import CompileOptions
+    from flagmega.compiler.core.importer import InPlaceGGUFCheckpoint
+    from flagmega.compiler.models.ggml_decoder import GgmlDecoderImporter
+    from flagmega.compiler.core.options import CompileOptions
     checkpoint = InPlaceGGUFCheckpoint(gguf)
     options = dict(layers=layers, num_blocks=num_blocks, block_size=block_size, part=role,
                    numerics="hexagon-prefill-fp16-softmax" if prefill else "hexagon-decode")
     if prefill:
         # A prefill chunk ends in its last row's logits, so a prompt never needs a decode step (all_logits: in the
         # logits of every row instead, for perplexity runs).
-        options.update(execution_phase="prefill", num_tokens=prefill, last_logits=role == "suffix" and not all_logits)
+        options.update(num_tokens=prefill, last_logits=role == "suffix" and not all_logits)
     module = GgmlDecoderImporter(checkpoint, **options).import_module()
     compiled = Compiler(CompileOptions(target="hexagon-v73", bufferize_opt_level="fast")).compile(module).module
     write_artifact(compiled, out, target="hexagon-v73", checkpoint=checkpoint, emit_executable=True,
@@ -118,7 +119,7 @@ def main():
             return 1
 
     # Program libraries: decode then the prefill sizes, in the first prefill directory of each part (linked at once).
-    from flagmega.codegen.cpp.build import build_hexagon_program_library
+    from flagmega.compiler.core.codegen.cpp.build import build_hexagon_program_library
 
     def library(i):
         sources = [args.out / f"decode-s{i}" / "generated_kernels.cpp"]

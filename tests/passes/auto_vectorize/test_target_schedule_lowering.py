@@ -1,10 +1,11 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.codegen.triton._program_sources import read_program_sources
 from flagmega import ir as fm
-from flagmega.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
-from flagmega.selection import override_plan
+from flagmega.compiler.core.selection import override_plan
 
 
 def _module():
@@ -18,12 +19,12 @@ def _module():
 
 
 def _compile_scalar_selection():
-    proposed = Compiler().compile(_module(), stop_after="propose-vectorization").module
+    proposed = Compiler().compile(_module(), stop_after="plan-layout").module
     plan = override_plan(
         proposed,
         (("vectorization.output", "vectorization.scalar"), ),
     )
-    scalar = Compiler().run_stage(proposed, "apply-vectorization", plan=plan).module
+    scalar = Compiler().run_stage(proposed, "plan-layout", plan=plan).module
     return Compiler().compile(scalar).module
 
 
@@ -50,8 +51,8 @@ def test_agent_vectorization_choice_lowers_to_distinct_target_candidate_and_sour
     scalar_dir = tmp_path / "scalar"
     vector_package = render_triton_package(vectorized, vector_dir)
     scalar_package = render_triton_package(scalar, scalar_dir)
-    vector_source = (vector_dir / "generated_kernels.py").read_text("utf-8")
-    scalar_source = (scalar_dir / "generated_kernels.py").read_text("utf-8")
+    vector_source = read_program_sources(vector_dir)
+    scalar_source = read_program_sources(scalar_dir)
 
     assert vector_package["kind"] == "tir_call_graph/v1"
     assert scalar_package["kind"] == "tir_call_graph/v1"

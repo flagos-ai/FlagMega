@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.errors import IRSchemaError
 from flagmega.ir.ops.nn.elementwise.softmax import Softmax
 

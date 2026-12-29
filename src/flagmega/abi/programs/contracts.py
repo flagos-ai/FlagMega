@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from pathlib import PurePath
 
 from flagmega.abi.package.package_plan import plain_package_value
+from flagmega.abi.package.provider import launch_policy
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.ir.schemas.shape_bucket import BINDING_KEY, SPECULATIVE_VERIFY_ROLE
 from flagmega.ir.schemas.states.speculative_verify import MAX_SMALL_T
@@ -24,14 +25,14 @@ KERNEL_PROGRAM_MESH_SCHEMA = "flagmega.kernel-programs/v5-mesh"
 
 KERNEL_PROGRAM_MESH_DAG_SCHEMA = "flagmega.kernel-programs/v7-mesh-dag"
 
-ASCEND_PROGRAM_OPTIONS = (
+VECTOR_CORE_PROGRAM_OPTIONS = (
     "num_stages", "set_workspace_multibuffer", "enable_hivm_auto_cv_balance", "unit_flag",
     "enable_ubuf_saving", "multibuffer",
 )
 
-def ascend_launch_options(spec, *, error_type=CodegenError):
-    """Validate the Ascend fields shared by packaging and runtime preparation."""
-    options = {key: spec[key] for key in ASCEND_PROGRAM_OPTIONS if key in spec}
+def vector_core_launch_options(spec, *, error_type=CodegenError):
+    """Validate the Vector-core fields shared by packaging and runtime preparation."""
+    options = {key: spec[key] for key in VECTOR_CORE_PROGRAM_OPTIONS if key in spec}
     for key, value in options.items():
         if key == "num_stages":
             valid = type(value) is int and 1 <= value <= 8
@@ -42,7 +43,7 @@ def ascend_launch_options(spec, *, error_type=CodegenError):
         else:
             valid = type(value) is bool
         if not valid:
-            raise error_type(f"Invalid Ascend launch option {key}={value!r}.")
+            raise error_type(f"Invalid vector-core launch option {key}={value!r}.")
     return options
 
 
@@ -148,7 +149,8 @@ def verify_source_program_literals(codegen, raw, kernels):
         expected = raw
         if scoped:
             filename = getattr(getattr(function, "__code__", None), "co_filename", "")
-            if not matches(filename, codegen["source"]):
+            combined_source = codegen.get("source")
+            if not combined_source or not matches(filename, combined_source):
                 record = record_for(spec["symbol"])
                 if not matches(filename, record["source"]):
                     raise ArtifactError("Kernel program does not resolve its declared source file.")
@@ -158,19 +160,19 @@ def verify_source_program_literals(codegen, raw, kernels):
             raise ArtifactError("Kernel program launch resources differ from the verified source.")
 
 
-def ascend_program_options(platform, calls):
-    if platform != "ascend":
+def vector_core_program_options(platform, calls):
+    fields = launch_policy(platform).vector_core
+    if fields is None:
         return {}
     options = {}
     for call in calls:
         parameters = call["parameters"]
-        selected = ascend_launch_options({
-            key: parameters[f"ascend_{key}"] for key in ASCEND_PROGRAM_OPTIONS
-            if f"ascend_{key}" in parameters
+        selected = vector_core_launch_options({
+            key: parameters[field] for key, field in fields.selection_fields.items() if field in parameters
         })
         for key, value in selected.items():
             if key in options and options[key] != value:
-                raise CodegenError(f"Ascend program has conflicting {key} selections.")
+                raise CodegenError(f"Vector-core program has conflicting {key} selections.")
             options[key] = value
     return options
 

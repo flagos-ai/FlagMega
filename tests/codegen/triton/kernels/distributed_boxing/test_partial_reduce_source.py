@@ -1,8 +1,8 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.codegen.triton.templates import TritonTemplateRegistry
-from flagmega.codegen.triton.kernels.distributed.distributed_boxing.reduction import partial_reduction_context
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.ops.distributed.codegen.triton.bindings.reduction import partial_reduction_context
 
 
 def test_call_graph_emits_each_boxing_leaf_and_partial_owner_reduction():

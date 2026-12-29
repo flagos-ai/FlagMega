@@ -22,7 +22,7 @@ def execute_l2(tmp_path, value, *, policies=None, local_input=False, local_resul
             output = fm.F.distributed.force_boxing(normalized, tensor) if local_result else normalized
             self.function("main", (source, ), (output, ))
 
-    module = Graph(dialect="distributed", stage="frozen_constants", entry="main",
+    module = Graph(dialect="distributed", stage="distribute", entry="main",
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     namespace = {}
     exec(fm.module_source(module), namespace)

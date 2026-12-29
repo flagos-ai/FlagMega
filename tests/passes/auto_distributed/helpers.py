@@ -5,30 +5,20 @@ from dataclasses import replace
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.importer import MemoryCheckpoint, Qwen3LayerImporter, TensorInfo
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.models.qwen3 import Qwen3LayerImporter
+from flagmega.compiler.core.options import CompileOptions
 
 
-def packed_matmul_module(*, size: int = 1024) -> fm.IRModule:
-    builder = fm.IRBuilder(dialect="high_level", stage="packed", metadata={"unit": "auto-distributed"})
-    value_type = fm.tensor_type("bfloat16", [1, size])
-    weight_type = fm.tensor_type(fm.vector_type("float8_e4m3fn", (2, 16)), [size, size // 32])
-    scale_type = fm.tensor_type("float32", [size // 128, size // 128])
+def matmul_module(*, size: int = 1024) -> fm.IRModule:
+    builder = fm.IRBuilder(dialect="high_level", stage="plan-layout", metadata={"unit": "distribute"})
+    value_type = fm.tensor_type("bfloat16", (1, size))
+    weight_type = fm.tensor_type("bfloat16", (size, size))
     value = builder.var("value", value_type, id="value")
     weight = builder.weight("weight", weight_type, source="unit.safetensors", key="weight", id="weight")
-    scale = builder.weight("scale", scale_type, source="unit.safetensors", key="scale", id="scale")
     output = builder.call(
-        "math.packed_block_scaled_matmul",
-        (value, weight, scale),
-        value_type,
-        id="output",
-        attrs={
-            "weight_block_n": 128,
-            "weight_block_k": 128,
-            "k_pack": 2,
-            "k_vector": 16,
-            "packed_layout": "n_major_k_packed",
-        },
+        "math.matmul", (value, weight), value_type, id="output",
+        attrs={"transpose_a": False, "transpose_b": True},
     )
     builder.function("main", (value, ), (output, ))
     return fm.verify_module(builder.build(entry="main"))
@@ -96,13 +86,5 @@ def qwen3_packed_module(*, reusable: bool = True) -> fm.IRModule:
                 ) for function in module.functions),
         )
     compiler = Compiler(CompileOptions(shape_bucket_segment=0))
-    for stage in (
-            "bind-shape-buckets",
-            "decompose-gdn",
-            "propose-vectorization",
-            "apply-vectorization",
-            "propose-packing",
-            "apply-packing",
-    ):
-        module = compiler.run_stage(module, stage).module
+    module = compiler.compile(module, stop_after="plan-layout", expose_candidates=False).module
     return module

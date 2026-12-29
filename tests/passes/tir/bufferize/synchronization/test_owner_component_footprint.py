@@ -15,8 +15,8 @@ from flagmega.ir.bufferization import (
     MemorySharingScope,
     MemorySpace,
 )
-from flagmega.passes.tir.bufferize import BufferizationOptions, plan_memory_synchronization
-from flagmega.passes.tir.bufferize.synchronization import _node_accesses
+from flagmega.compiler.core.passes.tir.bufferize import BufferizationOptions, plan_memory_synchronization
+from flagmega.compiler.core.passes.tir.bufferize.synchronization import _node_accesses
 
 
 def _options(scope):
@@ -39,7 +39,7 @@ def _module(partial, mesh=(2, 4)):
         placement,
         fm.SBP.partial((0, 1)) if partial else None,
     )
-    builder = fm.IRBuilder(dialect="tir", stage="selected_tir")
+    builder = fm.IRBuilder(dialect="tir", stage="lower-tir")
     source = builder.var("source", distributed, id="source")
     other = builder.var("other", fm.tensor_type("float32", (16, )), id="other")
     produced = builder.call("tir.kernel", (source, ), distributed, id="produced")

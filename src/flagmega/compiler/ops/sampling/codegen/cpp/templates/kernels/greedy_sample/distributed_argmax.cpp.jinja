@@ -1,0 +1,234 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("greedy_sample_distributed_argmax") == "greedy_sample_distributed_argmax" %}
+{# Greedy token selection: each owner's argmax over its vocabulary shard, then
+   a merge across owners. Two phases split by a grid barrier, because the
+   merge reads every owner's partial. #}
+{% if argmax_ukernel_header | default(none) %}
+#include <{{ argmax_ukernel_header }}>
+{% endif %}
+{% macro finalize(call) -%}
+    for (ftt::dim_t result_batch = 0;
+         result_batch < {{ call.result_capacity }}LL; ++result_batch) {
+        float greedy_best = -__builtin_inff();
+        ftt::dim_t greedy_result = {{ call.vocab_size }}LL;
+        for (ftt::dim_t partial_batch = 0;
+             partial_batch < {{ call.batch_capacity }}LL; ++partial_batch) {
+            for (ftt::dim_t greedy_owners = 0;
+                 greedy_owners < {{ mesh_size }}LL; ++greedy_owners) {
+                if (!(({{ call.partial_batch_logical | cppexpr }})
+                      == ({{ call.result_logical_batch | cppexpr }}))) {
+                    continue;
+                }
+                const ftt::dim_t partial_offset =
+                    partial_batch * {{ mesh_size }}LL + greedy_owners;
+                ftt::argmax_combine(
+                    greedy_best, greedy_result,
+                    ftt::to_float(ftt_partial_max[partial_offset]),
+                    static_cast<ftt::dim_t>(ftt_partial_index[partial_offset]));
+            }
+        }
+        if ({{ call.result_active | cppexpr }}) {
+            ftt_result[{{ call.result_offset | cppexpr }}] =
+                ftt::store_index(ftt_result, greedy_result);
+        }
+    }
+{%- endmacro %}
+{% if render_calls is defined %}
+{% if sampling_worker | default(false) %}
+{% for call in render_calls if call.family == "greedy_sample" and call.variant == "distributed_argmax" %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates(worker=true) }}
+{{ entry.worker_identity() }}
+    auto *const ftt_logits = {{ call.logits | cppexpr }};
+    auto *const ftt_partial_max = {{ call.partial_max | cppexpr }};
+    auto *const ftt_partial_index = {{ call.partial_index | cppexpr }};
+    auto *const ftt_result = {{ call.result | cppexpr }};
+    for (ftt::dim_t batch_local = 0;
+         batch_local < {{ call.batch_capacity }}LL; ++batch_local) {
+        float greedy_best = -__builtin_inff();
+        ftt::dim_t greedy_index = {{ call.vocab_size }}LL;
+{{ entry.static_loop("vocab_offsets", call.local_capacity) }}
+            if (!({{ call.active | cppexpr }})) {
+                continue;
+            }
+            const float vocab_value =
+                ftt::to_float(ftt_logits[{{ call.logits_offset | cppexpr }}]);
+            ftt::argmax_combine(greedy_best, greedy_index, vocab_value,
+                                {{ call.logical_index | cppexpr }});
+        }
+        const ftt::dim_t partial_offset =
+            batch_local * {{ mesh_size }}LL + shard_index;
+        if (ftt_thread == 0) {
+            ftt_partial_max[partial_offset] =
+                ftt::store_as(ftt_partial_max, -__builtin_inff());
+            ftt_partial_index[partial_offset] =
+                ftt::store_index(ftt_partial_index, {{ call.vocab_size }}LL);
+        }
+{{ entry.team_barrier() }}
+#pragma omp critical
+        {
+            float owner_best = ftt::to_float(ftt_partial_max[partial_offset]);
+            ftt::dim_t owner_index =
+                static_cast<ftt::dim_t>(ftt_partial_index[partial_offset]);
+            ftt::argmax_combine(owner_best, owner_index, greedy_best, greedy_index);
+            ftt_partial_max[partial_offset] =
+                ftt::store_as(ftt_partial_max, owner_best);
+            ftt_partial_index[partial_offset] =
+                ftt::store_index(ftt_partial_index, owner_index);
+        }
+{{ entry.team_barrier() }}
+    }
+    if (ftt_thread != 0 || !({{ call.result_writer | cppexpr }})) {
+        return;
+    }
+{{ finalize(call) }}
+}
+{% endfor %}
+{% else %}
+{% for call in render_calls if call.family == "greedy_sample" and call.variant == "distributed_argmax" %}
+static FTT_DEVICE void {{ call.symbol }}__partials({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+{% if shared_arena_reuse | default(false) %}
+    auto *const ftt_argmax_value = reinterpret_cast<float *>(_ftt_sme_arena);
+    auto *const ftt_argmax_index = reinterpret_cast<ftt::dim_t *>(_ftt_sme_arena + {{ block_threads * 2 }});
+{% elif cpp_emulate_workgroups | default(false) %}
+    auto *const ftt_argmax_value = ftt::arch::cpu_shared<float, {{ block_threads }}>();
+    auto *const ftt_argmax_index =
+        ftt::arch::cpu_shared<ftt::dim_t, {{ block_threads }}>();
+{% elif (cpp_workgroup_arena_declaration | default(none)) %}
+    auto *const ftt_argmax_value = reinterpret_cast<float *>(_ftt_lds_arena);
+    auto *const ftt_argmax_index = reinterpret_cast<ftt::dim_t *>(_ftt_lds_arena + {{ warps * 8 }});
+{% else %}
+    __shared__ float ftt_argmax_value[{{ block_threads }}];
+    __shared__ ftt::dim_t ftt_argmax_index[{{ block_threads }}];
+{% endif %}
+    auto *const ftt_logits = {{ call.logits | cppexpr }};
+    auto *const ftt_partial_max = {{ call.partial_max | cppexpr }};
+    auto *const ftt_partial_index = {{ call.partial_index | cppexpr }};
+    for (ftt::dim_t batch_local = 0;
+         batch_local < {{ call.batch_capacity }}LL; ++batch_local) {
+        float greedy_best = -__builtin_inff();
+        ftt::dim_t greedy_index = {{ call.vocab_size }}LL;
+{% if argmax_ukernel_header | default(none) %}
+        // Try the dense row kernel before the predicated scan.
+        static ftt::kernels::dense_argmax_layout ftt_layout;
+        const bool ftt_dense_argmax = ftt::arch::try_argmax_dense<{{ call.local_capacity }}>(
+            [&](ftt::dim_t vocab_offsets) -> bool { return {{ call.active | cppexpr }}; },
+            [&](ftt::dim_t vocab_offsets) { return &ftt_logits[{{ call.logits_offset | cppexpr }}]; },
+            [&](ftt::dim_t vocab_offsets) { return {{ call.logical_index | cppexpr }}; },
+            greedy_best, greedy_index, ftt_layout);
+        if (!ftt_dense_argmax)
+{% endif %}
+{{ entry.strided_loop("vocab_offsets", call.local_capacity) }} {
+            if (!({{ call.active | cppexpr }})) {
+                continue;
+            }
+            const float vocab_value =
+                ftt::to_float(ftt_logits[{{ call.logits_offset | cppexpr }}]);
+            ftt::argmax_combine(greedy_best, greedy_index, vocab_value,
+                                {{ call.logical_index | cppexpr }});
+        }
+{% if cpp_use_warp_argmax | default(false) %}
+        ftt::arch::warp_argmax(greedy_best, greedy_index);
+        ftt::arch::cta_sync();
+        if (ftt::arch::lane_id() == 0) {
+            ftt_argmax_value[ftt::arch::warp_id()] = greedy_best;
+            ftt_argmax_index[ftt::arch::warp_id()] = greedy_index;
+        }
+        ftt::arch::cta_sync();
+        if (ftt_thread == 0) {
+            for (int ftt_w = 1; ftt_w < {{ warps }}; ++ftt_w) {
+                ftt::argmax_combine(greedy_best, greedy_index,
+                                    ftt_argmax_value[ftt_w],
+                                    ftt_argmax_index[ftt_w]);
+            }
+            const ftt::dim_t partial_offset =
+                batch_local * {{ mesh_size }}LL + shard_index;
+            ftt_partial_max[partial_offset] =
+                ftt::store_as(ftt_partial_max, greedy_best);
+            ftt_partial_index[partial_offset] =
+                ftt::store_index(ftt_partial_index, greedy_index);
+        }
+{% else %}
+        ftt_argmax_value[ftt_thread] = greedy_best;
+        ftt_argmax_index[ftt_thread] = greedy_index;
+        ftt::arch::cta_sync();
+        if (ftt_thread == 0) {
+            for (ftt::dim_t lane = 1; lane < ftt_threads; ++lane) {
+                ftt::argmax_combine(greedy_best, greedy_index,
+                                    ftt_argmax_value[lane],
+                                    ftt_argmax_index[lane]);
+            }
+            const ftt::dim_t partial_offset =
+                batch_local * {{ mesh_size }}LL + shard_index;
+            ftt_partial_max[partial_offset] =
+                ftt::store_as(ftt_partial_max, greedy_best);
+            ftt_partial_index[partial_offset] =
+                ftt::store_index(ftt_partial_index, greedy_index);
+        }
+        ftt::arch::cta_sync();
+{% endif %}
+    }
+}
+
+static FTT_DEVICE void {{ call.symbol }}__finalize({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+{# One thread does the merge: it is `mesh_size` elements wide and writes a
+   single token id, so splitting it across the CTA would only add a barrier. #}
+    if (ftt_thread != 0 || !({{ call.result_writer | cppexpr }})) {
+        return;
+    }
+    auto *const ftt_partial_max = {{ call.partial_max | cppexpr }};
+    auto *const ftt_partial_index = {{ call.partial_index | cppexpr }};
+    auto *const ftt_result = {{ call.result | cppexpr }};
+{{ finalize(call) }}
+}
+
+{{ entry.phase_schedule(call, ("partials", "finalize")) }}
+
+{% endfor %}
+{% endif %}
+{% endif %}
+{% elif cpp_section == "embedding" %}
+#include <ftt/quantized_ops.h>
+{% for call in render_calls if call.family == "embedding" and call.variant == "decode" %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+    auto *const ftt_indices = {{ call.indices | cppexpr }};
+    auto *const ftt_weight = {{ call.weight | cppexpr }};
+    auto *const ftt_result = {{ call.result | cppexpr }};
+    for (ftt::dim_t embedding_row = 0; embedding_row < {{ call.active_rows | cppexpr if call.active_rows is defined else call.rows ~ "LL" }}; ++embedding_row) {
+        if (!({{ call.row_active | cppexpr }})) continue;
+        const ftt::dim_t token_id = static_cast<ftt::dim_t>(ftt_indices[{{ call.indices_offset | cppexpr }}]);
+        ftt::detail::require(token_id >= 0 && token_id < {{ call.vocab_size }}LL);
+{{ entry.parallel_loop("local_offsets", call.local_capacity) }} {
+            if (!(local_offsets < ({{ call.active | cppexpr }}))) continue;
+            float value = 0.0f;
+            if (token_id != {{ call.padding_idx }}LL) {
+{% if call.weight_encoding == "Q5_0" %}
+                value = ftt::quantized::decode_q5_0(reinterpret_cast<const unsigned char *>(ftt_weight)
+                    + ({{ call.native_weight_row_offset | cppexpr }}), {{ call.global_feature | cppexpr }});
+{% elif call.weight_encoding in ("IQ4_XS", "Q4_K", "Q4_0", "Q4_1", "Q5_K", "Q6_K", "Q8_0") %}
+                const auto *row = reinterpret_cast<const unsigned char *>(ftt_weight)
+{% if call.native_weight_row_offset is defined and call.native_weight_row_offset is not none %}
+                    + ({{ call.native_weight_row_offset | cppexpr }});
+{% else %}
+                    + token_id * {{ (call.weight_hidden // call.get("weight_block_elements", 32 if call.weight_encoding == "Q8_0" else 256)) * call.weight_block_bytes }}LL;
+{% endif %}
+                value = ftt::quantized::decode<{{ entry.native_encoding(call.weight_encoding) }}>(
+                    row, {{ call.global_feature | cppexpr }});
+{% else %}
+                value = ftt::to_float(ftt_weight[{{ call.weight_offset | cppexpr }}]);
+{% endif %}
+            }
+            if ({{ call.writer_active | cppexpr }})
+                ftt_result[{{ call.result_offset | cppexpr }}] = ftt::store_as(ftt_result, value);
+        }
+{{ entry.parallel_loop_end() }}
+    }
+}
+{% endfor %}
+{% endif %}

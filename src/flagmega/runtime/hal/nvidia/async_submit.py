@@ -7,25 +7,26 @@ from functools import lru_cache
 from weakref import finalize
 
 from flagmega.errors import RuntimeContractError
+from flagmega.runtime.hal.nvidia.graph_builder import CudaGraphDriver
 
 
 class CudaAsyncSubmit:
-    def __init__(self):
-        self._library = ctypes.CDLL("libcuda.so.1")
+    def __init__(self, *, library=None):
+        self._library = ctypes.CDLL("libcuda.so.1") if library is None else library
+        self._graph_driver = CudaGraphDriver(library=self._library)
         pointer = ctypes.c_void_p
         signatures = {
             "cuMemcpyHtoDAsync_v2": (ctypes.c_uint64, pointer, ctypes.c_size_t, pointer),
             "cuStreamWaitEvent": (pointer, pointer, ctypes.c_uint),
             "cuEventRecord": (pointer, pointer),
-            "cuGraphInstantiateWithFlags": (ctypes.POINTER(pointer), pointer, ctypes.c_uint64),
-            "cuGraphLaunch": (pointer, pointer),
-            "cuGraphExecDestroy": (pointer,),
         }
         for name, argtypes in signatures.items():
             function = getattr(self._library, name)
             function.argtypes = argtypes
             function.restype = ctypes.c_int
             setattr(self, name, function)
+        for name in ("cuGraphInstantiateWithFlags", "cuGraphLaunch", "cuGraphExecDestroy"):
+            setattr(self, name, getattr(self._graph_driver, name))
 
     @staticmethod
     def check(result):

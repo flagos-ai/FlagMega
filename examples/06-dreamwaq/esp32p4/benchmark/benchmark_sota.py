@@ -11,7 +11,7 @@ from pathlib import Path
 
 from safetensors.torch import load
 
-from flagmega.codegen.cpp.platforms.espressif.esp32p4.build import FPU_ISA, build_runner, toolchain_paths
+from flagmega.compiler.core.codegen.cpp.platforms.espressif.esp32p4.build import FPU_ISA, build_runner, toolchain_paths
 
 from benchmark import timing, timing_options
 from board import artifact_pin, write_json

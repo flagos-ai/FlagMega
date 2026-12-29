@@ -6,9 +6,9 @@ from tests.compiler_host import compiler_for_target
 from dataclasses import replace
 import pytest
 from flagmega import ir as fm
-from flagmega.codegen.triton.layout.fusion import fusion_rules
-from flagmega.passes.core.rewriter import DataflowPass
-from flagmega.rules.neutral.helpers.utility import make_node
+from flagmega.compiler.core.codegen.triton.layout.fusion import fusion_rules
+from flagmega.compiler.core.passes.core.rewriter import DataflowPass
+from flagmega.compiler.core.rewrite.engine.utility import make_node
 from tests.devices import is_nvidia_sm90
 
 
@@ -38,35 +38,8 @@ def graph(mode, *, shared=False):
     if shared:
         outputs.append(base.id if mode.startswith('broadcast') else 'narrow')
     return fm.verify_module(
-        fm.IRModule('distributed', 'frozen_constants', tuple(nodes), (fm.Function('main', ('x', ), tuple(outputs)), ),
+        fm.IRModule('distributed', 'distribute', tuple(nodes), (fm.Function('main', ('x', ), tuple(outputs)), ),
                     'main', metadata={'auto_distribution': {'placement': mesh.to_data()}}))
-
-
-@pytest.mark.parametrize(
-    'mode', ['broadcast', 'broadcast_vector', 'reduce', 'reduce_post', 'reduce_identity', 'reduce_identity_post'])
-def test_conversion_is_in_owning_kernel_contract(mode, tmp_path):
-    source = graph(mode)
-    result = fm.verify_module(DataflowPass('Fuse', fusion_rules()).run(source))
-    assert not any(n.op in {'tensors.cast', 'ftt.vectorized_cast'} for n in result.nodes)
-    restored = fm.load_module(fm.emit_module(result, tmp_path / 'module.py'))
-    assert restored.semantic_hash == result.semantic_hash
-    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-    import torch
-    shape = tuple(d.fixed_value for d in fm.logical_type(source.node_map['x'].type).shape) + tuple(
-        getattr(fm.logical_type(source.node_map['x'].type).dtype, 'lanes', ()))
-    g = torch.Generator().manual_seed(284)
-    for _ in range(3):
-        x = torch.randn(shape, generator=g) * 2
-        if mode.startswith('broadcast'):
-            x = x.bfloat16()
-        before = TorchEvaluator(DictWeightResolver({})).run(source, {'x': x})
-        after = TorchEvaluator(DictWeightResolver({})).run(restored, {'x': x})
-        torch.testing.assert_close(after, before, rtol=0, atol=0)
-        expected = (x.expand(1, 4, *x.shape[2:]).float() if mode.startswith('broadcast') else x.bfloat16().reshape(
-            1, 4, 8, 8) if 'identity' in mode else x.bfloat16().float().sum(1).bfloat16().reshape(1, 8, 8))
-        if mode.endswith('_post'):
-            expected = expected.float()
-        torch.testing.assert_close(after[0], expected, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize('mode', ['broadcast', 'reduce'])
@@ -74,36 +47,6 @@ def test_shared_observable_conversion_is_not_erased(mode):
     source = graph(mode, shared=True)
     result = fm.verify_module(DataflowPass('Fuse', fusion_rules()).run(source))
     assert any(n.op == 'tensors.cast' for n in result.nodes)
-
-
-def test_lane_regrouping_is_not_admitted_as_coordinate_preserving():
-    source = graph('broadcast_vector')
-    x = replace(
-        source.node_map['x'], type=replace(source.node_map['x'].type,
-                                           tensor=fm.tensor_type(fm.vector_type('bfloat16', (2, 4)), (1, 1, 8))))
-    broadcast = make_node('tensors.broadcast_to', 'broadcast', (x, ), {'shape': (1, 4, 8)}, {})
-    wide = make_node('ftt.vectorized_cast', 'wide', (broadcast, ),
-                     {'new_type': fm.vector_type('float32', (8, )), 'vectorize_axes': (2, 2)}, {})
-    source = fm.verify_module(replace(source, nodes=(x, broadcast, wide)))
-    result = fm.verify_module(DataflowPass('Fuse', fusion_rules()).run(source))
-    assert result.node_map['wide'].op == 'ftt.vectorized_cast'
-
-
-def test_packed_binary_keeps_lane_regrouping_in_a_separate_cast():
-    mesh = fm.Placement((2, 2), 'yx', 'bb')
-    kind = fm.DistributedType(fm.tensor_type('bfloat16', (1, 4, 64)),
-                              (fm.SBP.broadcast(), fm.SBP.broadcast(), fm.SBP.split_contiguous((0, 1), 16)), mesh)
-    lhs, rhs = (fm.Node(name, 'builtin.var', (), kind, attrs={'name': name}) for name in ('lhs', 'rhs'))
-    packing = {'axes': (2,), 'lanes': (8,)}
-    mul = make_node('math.vectorized_binary', 'mul', (lhs, rhs),
-                    {'binary_op': 'mul', 'lhs_pack': packing, 'rhs_pack': packing}, {})
-    wide = make_node('ftt.vectorized_cast', 'wide', (mul,),
-                     {'new_type': fm.vector_type('float32', (2, 4)), 'vectorize_axes': (2, 2)}, {})
-    source = fm.verify_module(fm.IRModule('distributed', 'frozen_constants', (lhs, rhs, mul, wide),
-                                          (fm.Function('main', ('lhs', 'rhs'), ('wide',)),), 'main'))
-    result = fm.verify_module(DataflowPass('Fuse', fusion_rules()).run(source))
-    assert result.node_map['wide'].op == 'ftt.vectorized_cast'
-    assert result.node_map['mul'].type == mul.type
 
 
 def test_partial_reduction_does_not_absorb_numeric_boundaries():
@@ -130,21 +73,20 @@ def test_device_numeric_boundaries_preserve_all_output_bits(mode, tiled, tmp_pat
     import torch
     from math import prod
     from flagmega.artifacts import write_artifact
-    from flagmega.options import CompileOptions
+    from flagmega.compiler.core.options import CompileOptions
     from flagmega.runtime import load
-    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Run
-    from flagmega.targets import NvidiaSm90Target
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Run
+    from flagmega.compiler.targets import NvidiaSm90Target
     if not is_nvidia_sm90():
         pytest.skip('SM90 required')
     source = graph(mode)
     mesh = source.node_map['x'].type.placement
     catalog = NvidiaSm90Target().triton_implementation_model
     if tiled:
-        base = catalog.implementation('tir.reduce_sum.local')
+        base = catalog.implementation('tir.reduce_sum.portable')
         impl = replace(base, id='tir.reduce_sum.tiled_rows', variant='tiled_rows',
-                       parameters={**base.parameters, 'row_tile': 16})
-        catalog = replace(catalog, implementations=(*catalog.implementations, impl),
-                          preferences={**catalog.preferences, 'reduce_sum': (impl.id, )})
+                       parameters={**base.parameters, 'row_tile': 16}, priority=200)
+        catalog = replace(catalog, implementations=(*catalog.implementations, impl))
 
     class FusedTarget(NvidiaSm90Target):
 

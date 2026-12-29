@@ -7,6 +7,7 @@ from __future__ import annotations
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import DistributedType, IRType, TensorType, TupleType
 from flagmega.ir.types.distributed_type import SBP, Placement, SBPBroadCast, SBPSplit
+from flagmega.ir.types.quantized_type import QuantizedTensorType
 
 
 def tensor_of(value: IRType) -> TensorType:
@@ -58,7 +59,12 @@ def split_type(
 
 
 def placement_of(*values: IRType) -> Placement | None:
-    placements = {value.placement for value in values if isinstance(value, DistributedType)}
+    placements = {
+        value.placement
+        for value in values
+        if (isinstance(value, DistributedType)
+            or isinstance(value, QuantizedTensorType) and value.placement is not None)
+    }
     if len(placements) > 1:
         raise IRSchemaError("Distributed operands must use one placement.")
     return next(iter(placements), None)
@@ -95,6 +101,10 @@ def broadcast_placement_of(*values: IRType) -> Placement | None:
             saw_distributed = True
             if not all_broadcast(value):
                 return False
+            placements.add(value.placement)
+            return True
+        if isinstance(value, QuantizedTensorType) and value.placement is not None:
+            saw_distributed = True
             placements.add(value.placement)
             return True
         if isinstance(value, TupleType):

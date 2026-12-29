@@ -13,18 +13,33 @@ import pytest
 from flagmega import ir
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.options import CompileOptions
 
 
 @pytest.mark.parametrize("quantized", [False, True], ids=["elementwise", "quantized"])
 def test_runtime_loads_verified_triton_artifact_without_compiler(tmp_path, quantized):
     if quantized:
-        from tests.codegen.triton.kernels.block_fp8.test_hc_epilogue_fusion import _compile
+        from safetensors.torch import save_file
+        from flagmega.compiler.core.importer.core.checkpoint import DirectoryCheckpoint
+        import torch
 
-        module = _compile("IQ4_XS", False)
+        checkpoint = tmp_path / "checkpoint"
+        checkpoint.mkdir()
+        (checkpoint / "config.json").write_text("{}")
+        source = checkpoint / "model.safetensors"
+        save_file({"table": torch.zeros((8, 136), dtype=torch.uint8)}, source)
+        with ir.functional.construction_scope(builder := ir.IRBuilder(stage="imported", dialect="high_level")):
+            ids = builder.var("ids", ir.tensor_type("int32", (1,)), id="ids")
+            weight = builder.weight("table", ir.tensor_type("uint8", (8, 136)), source=str(source), key="table")
+            result = ir.F.nn.embedding(ids, weight, weight_encoding="IQ4_XS", output_data_type="bfloat16")
+        builder.function("main", (ids,), (result,))
+        module = Compiler().compile(builder.build(entry="main")).module
+        checkpoint = DirectoryCheckpoint(checkpoint)
     else:
+        checkpoint = None
         module = _compile_elementwise()
-    artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
+    artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90",
+                              checkpoint=checkpoint, emit_executable=True)
     _load_in_isolated_process(artifact, quantized)
 
 
@@ -38,7 +53,7 @@ def _compile_elementwise(backend="triton"):
 
 
 def test_runtime_verifies_cpp_library_without_compiler(tmp_path, monkeypatch):
-    from flagmega.codegen.cpp import package
+    from flagmega.compiler.core.codegen.cpp import package
 
     cxx = shutil.which("c++")
     if cxx is None:
@@ -47,15 +62,18 @@ def test_runtime_verifies_cpp_library_without_compiler(tmp_path, monkeypatch):
     def build_test_library(source, destination, **kwargs):
         text = source.read_text()
         [count] = re.findall(r'int flagmega_argument_count\(\)\s*{\s*return (\d+);', text)
-        version = 2  # NVIDIA launch ABI, including the scratch argument.
+        [dim_count] = re.findall(r'int flagmega_dim_count\(\)\s*{\s*return (\d+);', text)
+        version = 3  # Unified C++ launch ABI v3.
         declarations = [
+            '#include <stdint.h>',
             f'extern "C" int flagmega_argument_count() {{ return {count}; }}',
+            f'extern "C" int flagmega_dim_count() {{ return {dim_count}; }}',
             f'extern "C" int flagmega_abi_version() {{ return {version}; }}',
         ]
         probe = tmp_path / "probe.cpp"
         probe.write_text("\n".join([
             *declarations,
-            'extern "C" int flagmega_launch(void **, void *, void *) { return 0; }',
+            'extern "C" int flagmega_launch(void **, const int64_t *, uint32_t, const void *) { return 0; }',
             'extern "C" int flagmega_resource_info(int *) { return 0; }',
         ]))
         subprocess.run([cxx, "-shared", "-fPIC", str(probe), "-o", str(destination)], check=True)
@@ -71,7 +89,9 @@ def _load_in_isolated_process(artifact, quantized, *, backend="triton"):
 
     script = """
 import importlib.abc
+import json
 import sys
+from pathlib import Path
 
 blocked = tuple(f"flagmega.{name}" for name in (
     "codegen", "passes", "rules", "egraph", "targets", "importer",
@@ -121,7 +141,8 @@ if sys.argv[3] == "cpp":
     assert library.argument_count == len(runtime.runtime_binding["signature"])
 elif sys.argv[2] == "True":
     assert runtime._kernel_launch_specs()
-    assert any(name.startswith("flagmega.runtime.backends.triton.kernels.") for name in sys.modules)
+    index = json.loads((Path(sys.argv[1]) / manifest["rdata"]["index"]).read_text())
+    assert any(buffer["dtype"] == "uint8" for buffer in index["entries"])
 else:
     assert len(runtime.prepare_arguments) == 1
 try:

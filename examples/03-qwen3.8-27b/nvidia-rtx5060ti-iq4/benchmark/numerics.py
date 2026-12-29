@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Check finite logits and the first greedy token against a llama.cpp reference."""
 
 import argparse
@@ -32,8 +34,29 @@ def verify_artifact(artifact: Path) -> dict:
     return payload
 
 
-def new_arguments(torch, device: str, first_token: int):
-    """Allocate the ten caller-owned buffers in the artifact's prepare ABI."""
+def is_ragged_abi(runtime) -> bool:
+    return len(getattr(runtime, "prepare_arguments", ())) == 14
+
+
+def new_arguments(torch, device: str, first_token: int, *, ragged: bool = False):
+    """Allocate the caller-owned buffers in the artifact's prepare ABI."""
+    if ragged:
+        return [
+            torch.tensor([first_token], dtype=torch.int32, device=device),
+            torch.zeros((1,), dtype=torch.int32, device=device),
+            torch.zeros((1,), dtype=torch.int32, device=device),
+            torch.zeros((48, 1, 1280, 3, 8), dtype=torch.bfloat16, device=device),
+            torch.zeros((48, 1, 48, 128, 32, 4), dtype=torch.float32, device=device),
+            torch.zeros((1,), dtype=torch.int32, device=device),
+            torch.tensor([0, 1], dtype=torch.int32, device=device),
+            torch.zeros((16, 16, 2, 256, 4, 32, 8), dtype=torch.bfloat16, device=device),
+            torch.tensor([0, 1], dtype=torch.int32, device=device),
+            torch.zeros((1,), dtype=torch.int32, device=device),
+            torch.zeros((1,), dtype=torch.int64, device=device),
+            torch.arange(16, dtype=torch.int32, device=device).reshape(1, 16),
+            torch.empty((1, 248320), dtype=torch.float32, device=device),
+            torch.empty((1,), dtype=torch.int32, device=device),
+        ]
     return [
         torch.tensor([first_token], dtype=torch.int32, device=device),
         torch.zeros((48, 1280, 3, 8), dtype=torch.bfloat16, device=device),
@@ -50,8 +73,17 @@ def new_arguments(torch, device: str, first_token: int):
 
 def reset_state(args):
     """Clear recurrent and paged state while preserving graph-bound addresses."""
-    for slot in (1, 2, 3, 5, 6):
+    slots = (1, 3, 4, 7, 9, 10) if len(args) == 14 else (1, 2, 3, 5, 6)
+    for slot in slots:
         args[slot].zero_()
+
+
+def advance_ragged(args, torch):
+    """Advance position, slot mapping, and sequence length for unified ragged decode."""
+    if len(args) == 14:
+        args[1].copy_(args[9])
+        args[10].copy_(args[9].to(torch.int64))
+        args[9].add_(1)
 
 
 def capture_decode_graph(runtime, torch, device, args):
@@ -60,17 +92,19 @@ def capture_decode_graph(runtime, torch, device, args):
     runtime.prepare(*args)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.device(device), torch.cuda.graph(graph):
+        advance_ragged(args, torch)
         runtime.run_into(*args)
     return graph
 
 
 def check_prompt(launch, torch, prompt, args, expected):
     finite = True
+    logits_idx, token_idx = (12, 13) if len(args) == 14 else (8, 9)
     for token in prompt:
         args[0].fill_(token)
         launch()
-        finite &= bool(torch.isfinite(args[8]).all().item())
-    actual = int(args[9].item())
+        finite &= bool(torch.isfinite(args[logits_idx]).all().item())
+    actual = int(args[token_idx].item())
     return {
         "logits_finite": finite,
         "first_token": {"expected": expected, "actual": actual, "match": actual == expected},
@@ -108,9 +142,12 @@ def main() -> int:
 
         runtime = load(args.artifact, device=args.device)
         try:
-            buffers = new_arguments(torch, args.device, prompt[0])
+            buffers = new_arguments(torch, args.device, prompt[0], ragged=is_ragged_abi(runtime))
             runtime.prepare(*buffers)
-            eager = check_prompt(lambda: runtime.run_into(*buffers), torch, prompt, buffers, expected)
+            eager = check_prompt(
+                lambda: (advance_ragged(buffers, torch), runtime.run_into(*buffers)),
+                torch, prompt, buffers, expected,
+            )
             checks = {"eager": eager}
             if check_graph:
                 graph = capture_decode_graph(runtime, torch, device, buffers)

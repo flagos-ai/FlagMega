@@ -1,0 +1,48 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# amd/gfx1151 implementations and schedule rules for quantized operators.
+
+[[implementations]]
+id = "tir.block_fp8.amd_q4_0x8_dp4a_t64"
+family = "block_fp8"
+variant = "simt"
+priority = 198
+parameters = { tile_n = 16, amd_q4_k_dp4a = true, dp4a_tile_n = 64, compute_num_warps = 4 }
+contract = { weight_encoding = "Q4_0X8", min_n = 8192 }
+facts = { internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+id = "tir.block_fp8.amd_q4_0x8_dp4a_t8"
+family = "block_fp8"
+variant = "simt"
+priority = 197
+parameters = { tile_n = 16, amd_q4_k_dp4a = true, dp4a_tile_n = 8, compute_num_warps = 4 }
+contract = { weight_encoding = "Q4_0X8", max_n = 4096 }
+facts = { internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+id = "tir.block_fp8.amd_q4_0x8_dp4a_t4"
+family = "block_fp8"
+variant = "simt"
+priority = 196
+parameters = { tile_n = 16, amd_q4_k_dp4a = true, dp4a_tile_n = 4, compute_num_warps = 4 }
+contract = { weight_encoding = "Q4_0X8", max_n = 4096 }
+facts = { internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+id = "tir.block_fp8.amd_q4_0x8_wmma_128x128"
+family = "block_fp8"
+variant = "q4_wmma"
+priority = 200
+parameters = { tile_n = 128, tile_m = 128, amd_q4_0x8_wmma = true, compute_num_warps = 8 }
+contract = { weight_encoding = "Q4_0X8" }
+facts = { internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+id = "tir.block_fp8.amd_q4_0x8_wmma_32x272"
+family = "block_fp8"
+variant = "q4_wmma"
+priority = 199
+parameters = { tile_n = 272, tile_m = 32, amd_q4_0x8_wmma = true, compute_num_warps = 8 }
+contract = { weight_encoding = "Q4_0X8" }
+facts = { internal_grid_barriers = 0, isolated_launch = true }

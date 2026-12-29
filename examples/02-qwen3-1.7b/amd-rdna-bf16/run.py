@@ -30,13 +30,9 @@ import torch
 
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.importer import (
-    DirectoryCheckpoint,
-    apply_numerical_profile,
-    import_qwen3_model,
-    VLLM_INDUCTOR_LEVEL3,
-)
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.importer import DirectoryCheckpoint, apply_numerical_profile, VLLM_INDUCTOR_LEVEL3
+from flagmega.compiler.models.qwen3 import import_qwen3_model
+from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime import load as load_runtime
 
 _KV_BLOCK_SIZE = 256
