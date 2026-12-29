@@ -39,7 +39,17 @@ def load_tokenizer(checkpoint, backend, *, require_config=True):
     tokenizer_root = checkpoint
     if not (checkpoint / "tokenizer.json").is_file() and (checkpoint / "tokenizer-compat" / "tokenizer.json").is_file():
         tokenizer_root = checkpoint / "tokenizer-compat"
-    tokenizer = AutoTokenizer.from_pretrained(tokenizer_root, local_files_only=True, trust_remote_code=False)
+    tokenizer_cls = AutoTokenizer
+    if getattr(backend, "allow_fast_tokenizer_fallback", False):
+        tokenizer_config_path = tokenizer_root / "tokenizer_config.json"
+        if tokenizer_config_path.is_file():
+            tokenizer_config = json.loads(tokenizer_config_path.read_text())
+            if isinstance(tokenizer_config, Mapping) and tokenizer_config.get("tokenizer_class") == "TokenizersBackend":
+                import transformers
+                if not hasattr(transformers, "TokenizersBackend"):
+                    from transformers import PreTrainedTokenizerFast
+                    tokenizer_cls = PreTrainedTokenizerFast
+    tokenizer = tokenizer_cls.from_pretrained(tokenizer_root, local_files_only=True, trust_remote_code=False)
     generation = checkpoint / "generation_config.json"
     generation = json.loads(generation.read_text()) if generation.exists() else {}
     eos = generation.get("eos_token_id", config.get("eos_token_id", tokenizer.eos_token_id))

@@ -832,6 +832,7 @@ def _handle_artifact_verify(args: argparse.Namespace) -> dict[str, Any]:
     from flagmega.artifacts.reader import read_artifact_manifest
     from flagmega.hosting.compiler_host import default_compiler_host
     from flagmega.serving.arm_ggml import has_arm_ggml, verify_configured_arm_ggml
+    from flagmega.serving.cix.image import has_cix_image, verify_cix_image
     from flagmega.serving.hexagon_ggml import is_hexagon_ggml_manifest, verify_hexagon_ggml_artifact
 
     path = Path(args.path).expanduser().resolve()
@@ -840,6 +841,16 @@ def _handle_artifact_verify(args: argparse.Namespace) -> dict[str, Any]:
         return _ok(
             "artifact.verify", input_semantic_hash=bundle.module.semantic_hash,
             artifact=bundle.artifact, provider_manifest=bundle.provider, module=_summary(bundle.module),
+        )
+    if has_cix_image(path):
+        cix_sha256 = verify_cix_image(path)
+        manifest = read_artifact_manifest(path)
+        return _ok(
+            "artifact.verify",
+            input_semantic_hash=manifest.get("artifact_semantic_hash"),
+            artifact=manifest,
+            cix_sha256=cix_sha256,
+            module=None,
         )
     descriptor = read_artifact_manifest(path)
     if is_hexagon_ggml_manifest(descriptor):

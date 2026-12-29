@@ -277,6 +277,7 @@ class ModelStore:
             has_arm_ggml,
             verify_configured_arm_ggml,
         )
+        from flagmega.serving.cix.image import TRUSTED_PIN, has_cix_image
 
         artifact_dir = Path(path).expanduser().resolve()
         if not artifact_dir.exists():
@@ -300,7 +301,16 @@ class ModelStore:
                 strict_full_verify=self.strict_full_verify,
             )
             details = _extract_manifest_details(manifest)
-            hardware_id = (profile.hardware if profile is not None else "") or details["target"]
+            if has_cix_image(artifact_dir):
+                details.update(
+                    backend="cpp",
+                    target=details["target"] or "cpu-aarch64",
+                    quantization=details["quantization"] or "q4_0",
+                    digest=f"sha256:{TRUSTED_PIN}",
+                )
+                hardware_id = "armv9-cix-p1"
+            else:
+                hardware_id = (profile.hardware if profile is not None else "") or details["target"]
         tok_dir = _find_local_tokenizer(artifact_dir, checkpoint)
         model_name = name or artifact_dir.name
         record = InstalledModel(
@@ -389,8 +399,19 @@ class ModelStore:
                 bundled_tok = downloaded.tokenizer_dir
         tok_dir = _find_local_tokenizer(artifact_dir, checkpoint or bundled_tok)
         details = _extract_manifest_details(downloaded.manifest)
+        if downloaded.cix_digest:
+            details.update(
+                backend="cpp",
+                target=details["target"] or "cpu-aarch64",
+                quantization=details["quantization"] or "q4_0",
+                digest=f"sha256:{downloaded.cix_digest}",
+            )
         quant = downloaded.variant.quantization or details["quantization"]
-        hw = (downloaded.variant.hardware[0] if downloaded.variant.hardware else "") or profile.hardware
+        hw = (
+            "armv9-cix-p1"
+            if downloaded.cix_digest
+            else (downloaded.variant.hardware[0] if downloaded.variant.hardware else "") or profile.hardware
+        )
         record = InstalledModel(
             name=model_name,
             artifact_dir=artifact_dir,
