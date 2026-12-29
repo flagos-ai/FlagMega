@@ -358,6 +358,40 @@ class _mem:
         call_name: str | None = ...,
         condition: Condition = ...,
     ) -> CallPattern: ...
+    @staticmethod
+    def is_copy(
+        value: PatternInput = ...,
+        dst_device_domain: Any = ...,
+        *,
+        dst_memory_space: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
+    def is_gather(
+        table: PatternInput = ...,
+        indices: PatternInput = ...,
+        dst_device_domain: Any = ...,
+        *,
+        axis: Any = ...,
+        prefetch_depth: Any = ...,
+        dst_memory_space: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
+    def is_scatter(
+        table: PatternInput = ...,
+        indices: PatternInput = ...,
+        values: PatternInput = ...,
+        *,
+        axis: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
 
 
 class _nn:

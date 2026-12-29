@@ -12,6 +12,7 @@ from flagmega.compiler.core.passes.core.constants import (
 )
 from flagmega.compiler.core.passes.core.g3_adapter_inventory import check_g3_adapters
 from flagmega.compiler.core.passes.core.plan_offload import plan_offload
+from flagmega.compiler.core.passes.core.plan_transfers import plan_transfers
 from flagmega.compiler.core.passes.core.shape_bucket import bind_shape_buckets
 from flagmega.compiler.core.passes.core.target_independent import decompose_complex_ops
 from flagmega.compiler.core.passes.distributed.pass_driver import AutoDistributedPass
@@ -68,6 +69,8 @@ def plan_layout(module, target, hooks, *, pause=False, offload_options=None):
     packing = hooks.require("packing_policy")
     if pending is None:
         module = plan_offload(module, target, offload_options)
+        if any(node.op in {"mem.copy", "mem.gather", "mem.scatter"} for node in module.nodes):
+            module = plan_transfers(module)
         module = propose_vectorization(module, target, hooks)
         if pause and any(point.kind == "vectorization" for point in module.selection_points):
             return mark_pending(module, "vectorization")

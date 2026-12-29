@@ -352,3 +352,11 @@ class NvidiaDeviceHal(BaseDeviceHal):
         from flagmega.runtime.hal.nvidia.async_submit import cuda_async_submit
 
         return cuda_async_submit().instantiate(graph)
+
+    def create_graph_builder(self, device=None, *, driver=None):
+        from flagmega.runtime.hal.nvidia.graph_builder import CudaExecutionGraphBuilder, CudaGraphDriver
+
+        resolved = CudaGraphDriver() if driver is None else driver
+        if not resolved.supports_explicit_graph:
+            return None
+        return CudaExecutionGraphBuilder(driver=resolved, device=device)

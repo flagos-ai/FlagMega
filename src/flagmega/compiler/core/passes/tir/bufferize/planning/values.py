@@ -12,7 +12,7 @@ from flagmega.compiler.core.passes.tir.bufferize.analysis.liveness import _maxim
 from flagmega.compiler.core.passes.tir.bufferize.analysis.liveness import _tensor_type as _tensor_type
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import MemorySpace
-from flagmega.ir.core.model import DistributedType
+from flagmega.ir.core.model import DistributedType, type_device_domain
 from flagmega.ir.types.distributed_storage import DistributedBufferStorageKind
 
 
@@ -86,6 +86,19 @@ class ValuePlanning:
                         f"Alias {buffer_id!r} requests memory space "
                         f"{memory_space.name!r}, but its source is in "
                         f"{source.storage!r}.",
+                        stage=self.module.stage,
+                        node_id=source_node,
+                    )
+                target_domain = type_device_domain(tensor_type)
+                src_space = self.options.memory_space_map.get(source.storage)
+                if (
+                    target_domain is not None
+                    and src_space is not None
+                    and src_space.device_domain not in {"default", target_domain}
+                ):
+                    raise IRVerificationError(
+                        f"Alias {buffer_id!r} on device_domain {target_domain!r} cannot alias "
+                        f"storage {source.storage!r} on device_domain {src_space.device_domain!r}.",
                         stage=self.module.stage,
                         node_id=source_node,
                     )
@@ -202,7 +215,7 @@ class ValuePlanning:
                     )
                 )
                 continue
-            selected_space = memory_space or self.workspace_space
+            selected_space = self._resolve_value_memory_space(tensor_type, memory_space, source_node)
             storage = (
                 "output"
                 if is_output and function.name == self.module.entry
@@ -233,6 +246,32 @@ class ValuePlanning:
                 )
             )
         return tuple(result)
+
+    def _resolve_value_memory_space(
+        self, value_type, explicit_space: MemorySpace | None, source_node: str,
+    ) -> MemorySpace:
+        domain = type_device_domain(value_type)
+        if explicit_space is not None:
+            if domain is not None and explicit_space.device_domain not in {"default", domain}:
+                raise IRVerificationError(
+                    f"Value on device_domain {domain!r} cannot be placed in memory space "
+                    f"{explicit_space.name!r} owned by {explicit_space.device_domain!r}.",
+                    stage=self.module.stage,
+                    node_id=source_node,
+                )
+            return explicit_space
+        if domain is not None:
+            has_domain_pools = any(s.device_domain != "default" for s in self.function_pool_spaces.values())
+            for space in self.function_pool_spaces.values():
+                if space.device_domain == domain:
+                    return space
+            if has_domain_pools:
+                raise IRVerificationError(
+                    f"No function-pool MemorySpace is configured for device_domain {domain!r}.",
+                    stage=self.module.stage,
+                    node_id=source_node,
+                )
+        return self.workspace_space
 
     def _semantic_op(self, node):
         if node.op == "tir.kernel":

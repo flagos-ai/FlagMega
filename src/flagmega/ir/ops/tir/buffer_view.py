@@ -59,8 +59,15 @@ class BufferView(OpDefinition):
 
     @classmethod
     def infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> IRType:
+        from flagmega.ir.core.model import type_device_domains
+
         source = cls.value.type_of(inputs)
         target = cls.new_type.read(inputs, attrs)
+        if type_device_domains(source) != type_device_domains(target):
+            raise IRSchemaError(
+                f"T.BufferView cannot relabel device_domain from {sorted(type_device_domains(source))} "
+                f"to {sorted(type_device_domains(target))}; use an explicit mem.copy op."
+            )
         alias_kind = str(cls.alias_kind.read(inputs, attrs))
         if alias_kind == "sharded_view":
             valid = logical_type(source) == logical_type(target)
@@ -85,7 +92,14 @@ class BufferView(OpDefinition):
             raise IRVerificationError(
                 "tir.buffer_view requires a reviewed alias_kind.", node_id=node.id
             )
+        from flagmega.ir.core.model import type_device_domains
+
         source = module.node_map[node.inputs[0]].type
+        if type_device_domains(source) != type_device_domains(node.type):
+            raise IRVerificationError(
+                "tir.buffer_view cannot change device_domain; use an explicit mem.copy op.",
+                node_id=node.id,
+            )
         if node.attrs["alias_kind"] == "sharded_view":
             valid = logical_type(source) == logical_type(node.type)
         else:

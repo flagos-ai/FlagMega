@@ -429,7 +429,6 @@ class BaseDeviceHal:
         if self.is_unified_memory or self.device_type == "cpu":
             return None
         import torch
-
         namespace = self.device_namespace(torch)
         if namespace is None:
             raise RuntimeContractError(f"Device {device!r} does not provide streams.")
@@ -439,7 +438,6 @@ class BaseDeviceHal:
         if self.is_unified_memory or self.device_type == "cpu":
             return None
         import torch
-
         namespace = self.device_namespace(torch)
         return None if namespace is None else namespace.current_stream(device)
 
@@ -447,7 +445,6 @@ class BaseDeviceHal:
         if self.is_unified_memory or self.device_type == "cpu":
             return None
         import torch
-
         namespace = self.device_namespace(torch)
         return None if namespace is None else namespace.Event(enable_timing=enable_timing)
 
@@ -455,7 +452,6 @@ class BaseDeviceHal:
         if self.is_unified_memory or self.device_type == "cpu":
             return
         import torch
-
         namespace = self.device_namespace(torch)
         if namespace is not None and getattr(namespace, "is_available", lambda: True)():
             namespace.synchronize(device)
@@ -464,7 +460,6 @@ class BaseDeviceHal:
         if self.is_unified_memory:
             if nbytes > 0 and dst != src:
                 import ctypes
-
                 ctypes.memmove(dst, src, nbytes)
             return
         raise RuntimeContractError(f"Async {label} memcpy is not implemented for platform {self.platform!r}.")
@@ -498,3 +493,7 @@ class BaseDeviceHal:
 
     def vmm_backend(self, device_index: int = 0) -> Any:
         raise RuntimeContractError(f"Virtual memory management (VMM) is not supported for platform {self.platform!r}.")
+
+    def create_graph_builder(self, device: Any = None) -> Any | None:
+        del device
+        return None

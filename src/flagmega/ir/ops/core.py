@@ -108,6 +108,9 @@ class OpDefinition(OpCallVerification):
     distribution_strategy: str | None = None
     # Whether the operator supports semantic vectorization in TIR lowering.
     vectorizable_semantic = False
+    # Declarative heterogeneous execution contracts (read by verifier & schedulers).
+    cross_device_domain = False
+    execution_queue_kind = "compute"
 
     @classmethod
     def supports_standalone_task_domain(cls, node: Node, module) -> bool:
@@ -190,6 +193,7 @@ class OpDefinition(OpCallVerification):
         split/partial inference remains owned by the concrete op definition.
         """
 
+        cls.check_device_domains(inputs)
         direct_error: Exception | None = None
         try:
             result = cls.infer_type(inputs, attrs)
@@ -218,11 +222,11 @@ class OpDefinition(OpCallVerification):
             from flagmega.ir.fusion.op_fusion import semantic_inputs
             cls.verify_parameter_types(semantic_inputs(cls, logical_inputs, attrs))
             logical_result = cls.infer_type(logical_inputs, attrs)
-            return broadcast_ir_type(logical_result, placement)
+            return cls.propagate_device_domain(inputs, broadcast_ir_type(logical_result, placement))
         if direct_error is not None:
             raise direct_error
         assert result is not None
-        return result
+        return cls.propagate_device_domain(inputs, result)
 
     @classmethod
     def split_arguments(

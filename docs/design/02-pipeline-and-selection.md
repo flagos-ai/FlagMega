@@ -144,9 +144,42 @@ saturation over pure IR islands and extracts globally with OR-Tools CP-SAT:
   **makespan** (critical path) with total work as tie-breaker.
 - **First-class `StreamSchedule` IR contract** (`src/flagmega/ir/schemas/program_order.py`):
   orthogonal to tensor `Placement`, exact interval-graph coloring (`assign_streams_by_intervals`)
-  maps solved intervals onto minimal streams per `QueueKind` (`compute` / `copy` / `collective`),
-  and `plan_execution_programs` automatically synthesizes explicit `depends_on` concurrent
-  program DAGs consumed directly by `bufferize` and runtime `ProgramDAG`.
+  maps solved positive-duration intervals onto minimal streams per `(device_domain, QueueKind)`
+  (`compute` / `copy` / `collective`), and `plan_execution_programs` automatically synthesizes
+  explicit `depends_on` concurrent program DAGs consumed directly by `bufferize` (with sound
+  happens-before lifetime closure) and runtime `ProgramDAG`.
+
+### Heterogeneous `device_domain`, unified transfer/offload, and explicit device graphs
+
+FlagMega separates **heterogeneous MPMD domains** from **homogeneous SPMD meshes** along
+three orthogonal axes:
+
+- **Heterogeneous domain (`device_domain`)**: first-class on `TensorType`, `QuantizedTensorType`,
+  `MemorySpace`, and `NodeStreamBinding` (printed as `@<device_domain>` in `.script` and
+  preserved in `.py` checkpoints). Ordinary ops and zero-copy views (`tir.buffer_view`,
+  single-domain `tir.kernel`) fail verification if they mix distinct `device_domain`s without
+  an explicit transfer op.
+- **Homogeneous mesh (`Placement(c/d/b)` + `SBP`)**: unchanged for symmetric multi-chip/multi-node
+  SPMD sharding and collectives (`distributed.boxing` on `QueueKind.COLLECTIVE`), composing cleanly
+  inside a `device_domain` so `COMPUTE`, cross-domain `COPY`, and intra-domain `COLLECTIVE`
+  overlap three ways in one CP-SAT makespan model (`HeterogeneousTopology` in
+  `src/flagmega/ir/schemas/heterogeneous_topology.py`, strict estimators in
+  `src/flagmega/compiler/core/rewrite/egraph/schedule_estimators.py`).
+- **Unified transfer & offload ops (`mem.copy`, `mem.gather`, `mem.scatter`)**: registered in the
+  core `mem` dialect (`src/flagmega/ir/ops/mem/`) with declarative `cross_device_domain = True`
+  and `execution_queue_kind = "copy"`. `mem.gather` unifies MoE expert offload, large embedding
+  offload, and host KV-cache page-in. `plan_transfers` (`src/flagmega/compiler/core/passes/core/plan_transfers.py`)
+  lowers transfers into verified `ProgramExecution` steps (`TransferInvocation`,
+  `HostActionInvocation`, `GraphCaptureRegion`), splitting dynamic indirect gathers into a
+  two-phase submission boundary (pre-routing graph → between-launch host index resolution →
+  downstream graph with in-place memcpy updates).
+- **Explicit device-graph execution (`cuGraphAddNode`)**: hardware-agnostic
+  `ExecutionGraphBuilder` (`src/flagmega/runtime/hal/graph_builder.py`) and
+  `HeterogeneousOrchestrator` (`src/flagmega/runtime/programs/orchestrator.py`) execute
+  `GraphCaptureRegion`s via NVIDIA's CUDA 12.3+ `cuGraphAddNode` + `cuGraphExecNodeSetParams`
+  (`src/flagmega/runtime/hal/nvidia/graph_builder.py`), synchronizing launched streams before
+  releasing callbacks/handles on close or GC, and falling back cleanly to multi-stream HAL
+  execution on capture-only or non-graph drivers.
 
 ### Analytical schedule solver and declarative tuning rules
 

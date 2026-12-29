@@ -295,7 +295,11 @@ def _build_stream_call_context(module, by_id, stream_entries):
     for cid in by_id:
         binding = _stream_binding_for_call(cid, stream_entries)
         bindings[cid] = binding
-        lanes[cid] = None if binding is None else (binding.queue_kind.value, binding.stream_index)
+        lanes[cid] = (
+            None
+            if binding is None
+            else (binding.device_domain, binding.queue_kind.value, binding.stream_index)
+        )
         direct: set[str] = set()
         if cid in module.node_map:
             stack = list(module.node_map[cid].inputs)
@@ -318,7 +322,7 @@ def _build_stream_call_context(module, by_id, stream_entries):
         if any(lanes.get(other) is not None and lanes.get(other) != lanes.get(cid) for other in cons)
     )
     entry_lanes = {
-        nid: (entry.queue_kind.value, entry.stream_index)
+        nid: (entry.device_domain, entry.queue_kind.value, entry.stream_index)
         for nid, entry in stream_entries.items()
     }
     cross_lane_inputs = frozenset(
@@ -408,7 +412,7 @@ def _attach_stream_program_dependencies(module, programs, stream_ctx) -> None:
         for call_id in program["calls"]:
             owner[call_id] = symbol
 
-    lane_history: dict[tuple[str, int], list[tuple[float, str]]] = {}
+    lane_history: dict[tuple[str, str, int], list[tuple[float, str]]] = {}
     eps = 1e-6
     for program in programs:
         symbol = program["symbol"]
@@ -430,7 +434,7 @@ def _attach_stream_program_dependencies(module, programs, stream_ctx) -> None:
         if scheduled_bindings:
             min_start = min(b.start_us for b in scheduled_bindings)
             max_end = max(b.end_us for b in scheduled_bindings)
-            lanes = {(b.queue_kind.value, b.stream_index) for b in scheduled_bindings}
+            lanes = {(b.device_domain, b.queue_kind.value, b.stream_index) for b in scheduled_bindings}
             for lane in lanes:
                 for prev_end, prev_sym in reversed(lane_history.get(lane, ())):
                     if prev_end <= min_start + eps:

@@ -30,6 +30,7 @@ class Call(OpDefinition):
     pattern_effect_parameter = True
 
     supports_broadcast_lifting = False
+    cross_device_domain = True
     arguments = variadic_input_parameter(is_ir_type())
     result_type = attribute_parameter()
     callee = attribute_parameter()

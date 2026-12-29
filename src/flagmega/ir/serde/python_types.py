@@ -59,16 +59,18 @@ def _type_expr(value: IRType, *, expand_alias: bool = False) -> str:
             positional=(repr(value.to_data()),),
         )
     if isinstance(value, TensorType):
-        keywords = ()
+        keywords: list[tuple[str, str]] = []
         if value.layout != TensorLayout():
-            keywords = (("layout", _layout_expr(value.layout)),)
+            keywords.append(("layout", _layout_expr(value.layout)))
+        if value.device_domain is not None:
+            keywords.append(("device_domain", repr(value.device_domain)))
         return _call_expr(
             "fm.tensor_type",
             positional=(
                 _data_type_expr(value.dtype),
                 _sequence_expr([_dimension_expr(item) for item in value.shape], "[", "]"),
             ),
-            keywords=keywords,
+            keywords=tuple(keywords),
         )
     if isinstance(value, TupleType):
         keywords = () if not value.is_variadic else (("is_variadic", "True"),)

@@ -116,6 +116,11 @@ class _StructuredPrograms(
                 for carry in loop.carry_bindings:
                     self.copy(name, carry, 'current', 'result', environment, (*path, step.call, 'result'))
                 self.control(carry_controls, environment, (*path, step.call, 'published'))
+            else:
+                raise CodegenError(
+                    f"Structured Triton codegen does not support heterogeneous step {type(step).__name__!r}; "
+                    "execute via HeterogeneousOrchestrator."
+                )
         self.control(self.trailing_controls[name], environment, path)
 
 

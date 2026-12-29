@@ -54,7 +54,9 @@ _DTYPE_DISPLAY_NAMES = {
 def _type_text(value: IRType) -> str:
     if isinstance(value, QuantizedTensorType):
         dimensions = ",".join(str(item) for item in value.shape)
-        return f"{_data_type_text(value.logical_dtype)}[{dimensions}]<{value.encoding.name}, {value.layout.kind}>"
+        domain = "" if value.device_domain is None else f"@{value.device_domain}"
+        dtype_text = _data_type_text(value.logical_dtype)
+        return f"{dtype_text}[{dimensions}]<{value.encoding.name}, {value.layout.kind}>{domain}"
     if isinstance(value, AnyType):
         return "any"
     if isinstance(value, InvalidType):
@@ -80,7 +82,9 @@ def _type_text(value: IRType) -> str:
 def _script_type_text(value: IRType) -> str:
     if isinstance(value, QuantizedTensorType):
         dimensions = ",".join(str(item) for item in value.shape)
-        return f"{_data_type_text(value.logical_dtype)}[{dimensions}]<{value.encoding.name}, {value.layout.kind}>"
+        domain = "" if value.device_domain is None else f"@{value.device_domain}"
+        dtype_text = _data_type_text(value.logical_dtype)
+        return f"{dtype_text}[{dimensions}]<{value.encoding.name}, {value.layout.kind}>{domain}"
     if isinstance(value, DistributedType):
         return _distributed_result_type_text(value, wrapper="Dist(")
     if isinstance(value, TupleType):
@@ -97,7 +101,8 @@ def _script_type_text(value: IRType) -> str:
 
 def _tensor_type_text(value: TensorType) -> str:
     dimensions = ",".join(str(item) for item in value.shape)
-    return f"{_data_type_text(value.dtype)}[{dimensions}]{_layout_suffix(value.layout)}"
+    domain = "" if value.device_domain is None else f"@{value.device_domain}"
+    return f"{_data_type_text(value.dtype)}[{dimensions}]{_layout_suffix(value.layout)}{domain}"
 
 
 def _data_type_text(value) -> str:

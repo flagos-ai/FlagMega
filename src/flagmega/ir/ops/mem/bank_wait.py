@@ -22,6 +22,8 @@ _PLANAR_EXPERT_LAYOUT = StorageLayout("planar_expert", alignment_bytes=128)
 class BankWait(OpDefinition):
     distribution_strategy = "broadcast"
     standalone_task_domain = True
+    cross_device_domain = True
+    execution_queue_kind = "copy"
     stage_buffer = input_parameter(dense_tensor, memory_effect=MemoryEffect.READ)
     resolved_slots = input_parameter(dense_tensor, memory_effect=MemoryEffect.READ)
     resident_bank = input_parameter(dense_tensor | is_ref(), memory_effect=MemoryEffect.READ)

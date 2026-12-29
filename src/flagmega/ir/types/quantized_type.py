@@ -89,6 +89,7 @@ class QuantizedTensorType(IRType):
     encoding: QuantEncoding
     layout: StorageLayout = _ROW_MAJOR
     placement: Placement | None = None
+    device_domain: str | None = None
 
     def __post_init__(self):
         dtype = data_type(self.logical_dtype)
@@ -101,6 +102,14 @@ class QuantizedTensorType(IRType):
             raise IRSchemaError("Quantized tensors require a QuantEncoding and StorageLayout.")
         if self.placement is not None and not isinstance(self.placement, Placement):
             raise IRSchemaError("Quantized tensor placement must be a Placement or None.")
+        if self.device_domain is not None and (
+            not isinstance(self.device_domain, str)
+            or not self.device_domain
+            or self.device_domain.strip() != self.device_domain
+        ):
+            raise IRSchemaError(
+                f"QuantizedTensorType device_domain must be a non-empty stripped string, got {self.device_domain!r}."
+            )
         object.__setattr__(self, "logical_dtype", dtype)
         object.__setattr__(self, "shape", shape)
 
@@ -118,17 +127,21 @@ class QuantizedTensorType(IRType):
         }
         if self.placement is not None:
             data["placement"] = self.placement.to_data()
+        if self.device_domain is not None:
+            data["device_domain"] = self.device_domain
         return data
 
     @classmethod
     def from_data(cls, data: Mapping[str, object]) -> QuantizedTensorType:
         raw_placement = data.get("placement")
+        raw_domain = data.get("device_domain")
         return cls(
             data_type_from_data(data["logical_dtype"]),
             tuple(Dimension.from_data(value) for value in data["shape"]),
             QuantEncoding.from_data(data["encoding"]),
             StorageLayout.from_data(data.get("layout", {"kind": "row_major"})),
             placement_from_data(raw_placement) if raw_placement is not None else None,
+            device_domain=None if raw_domain is None else str(raw_domain),
         )
 
 
@@ -150,6 +163,11 @@ def quantized_tensor_type(
     shape: Sequence[int | str | Dimension],
     encoding: QuantEncoding | str,
     layout: StorageLayout = _ROW_MAJOR,
+    *,
+    device_domain: str | None = None,
 ) -> QuantizedTensorType:
     encoding = quant_encoding(encoding) if isinstance(encoding, str) else encoding
-    return QuantizedTensorType(data_type(logical_dtype), tuple(dim(value) for value in shape), encoding, layout)
+    return QuantizedTensorType(
+        data_type(logical_dtype), tuple(dim(value) for value in shape), encoding, layout,
+        device_domain=device_domain,
+    )

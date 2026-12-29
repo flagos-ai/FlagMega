@@ -36,10 +36,19 @@ class NodeStreamBinding:
     duration_us: float
     compute_units: int = 0
     depends_on: tuple[str, ...] = ()
+    device_domain: str = "default"
 
     def __post_init__(self) -> None:
         if not isinstance(self.node_id, str) or not self.node_id:
             raise IRSchemaError("NodeStreamBinding requires a non-empty node_id.")
+        if (
+            not isinstance(self.device_domain, str)
+            or not self.device_domain
+            or self.device_domain.strip() != self.device_domain
+        ):
+            raise IRSchemaError(
+                f"NodeStreamBinding device_domain must be a non-empty stripped string, got {self.device_domain!r}."
+            )
         try:
             kind = QueueKind(self.queue_kind)
         except (TypeError, ValueError) as exc:
@@ -65,7 +74,7 @@ class NodeStreamBinding:
         return self.start_us + self.duration_us
 
     def to_data(self) -> dict[str, object]:
-        return {
+        data: dict[str, object] = {
             "node_id": self.node_id,
             "queue_kind": self.queue_kind.value,
             "stream_index": self.stream_index,
@@ -74,6 +83,9 @@ class NodeStreamBinding:
             "compute_units": self.compute_units,
             "depends_on": list(self.depends_on),
         }
+        if self.device_domain != "default":
+            data["device_domain"] = self.device_domain
+        return data
 
     @classmethod
     def from_data(cls, data: Mapping[str, object]) -> NodeStreamBinding:
@@ -87,6 +99,7 @@ class NodeStreamBinding:
             duration_us=float(data["duration_us"]),
             compute_units=int(data.get("compute_units", 0)),
             depends_on=tuple(str(dep) for dep in data.get("depends_on", ())),
+            device_domain=str(data.get("device_domain", "default")),
         )
 
 
@@ -122,7 +135,15 @@ class StreamSchedule:
 
     @property
     def stream_count(self) -> int:
-        return len({(entry.queue_kind, entry.stream_index) for entry in self.entries})
+        return len({(entry.device_domain, entry.queue_kind, entry.stream_index) for entry in self.entries})
+
+    @property
+    def device_domains(self) -> tuple[str, ...]:
+        seen: list[str] = []
+        for entry in self.entries:
+            if entry.device_domain not in seen:
+                seen.append(entry.device_domain)
+        return tuple(seen)
 
     def binding_for(self, node_id: str) -> NodeStreamBinding | None:
         for entry in self.entries:
@@ -155,34 +176,55 @@ class StreamSchedule:
 
 
 def assign_streams_by_intervals(
-    intervals: Sequence[tuple[str, QueueKind, int, int]],
+    intervals: Sequence[tuple[str, QueueKind, int, int] | tuple[str, str, QueueKind, int, int]],
 ) -> dict[str, int]:
     """Assign provably minimal non-overlapping stream indices via interval-graph coloring.
 
-    Intervals are ``(node_id, queue_kind, start_tick, end_tick)`` and are colored
-    independently per ``QueueKind`` so compute, copy, and collective lanes stay distinct,
-    yielding a globally unique ``stream_index`` per lane.
+    Intervals are ``(node_id, queue_kind, start_tick, end_tick)`` or
+    ``(node_id, device_domain, queue_kind, start_tick, end_tick)`` and are
+    colored independently per ``(device_domain, queue_kind)`` so lanes across
+    different device domains and hardware queues stay distinct.
     """
-    by_queue: dict[QueueKind, list[tuple[int, int, str]]] = {}
-    for node_id, queue_kind, start_tick, end_tick in intervals:
-        by_queue.setdefault(QueueKind(queue_kind), []).append((start_tick, end_tick, node_id))
+    by_lane: dict[tuple[str, QueueKind], list[tuple[int, int, str]]] = {}
+    domain_order: list[str] = []
+    for item in intervals:
+        if len(item) == 5:
+            node_id, device_domain, queue_kind, start_tick, end_tick = item
+        else:
+            node_id, queue_kind, start_tick, end_tick = item
+            device_domain = "default"
+        if device_domain not in domain_order:
+            domain_order.append(device_domain)
+        by_lane.setdefault((device_domain, QueueKind(queue_kind)), []).append((start_tick, end_tick, node_id))
 
     result: dict[str, int] = {}
     next_stream = 0
-    for queue_kind in (QueueKind.COMPUTE, QueueKind.COPY, QueueKind.COLLECTIVE):
-        items = by_queue.get(queue_kind)
-        if not items:
-            continue
-        items.sort(key=lambda item: (item[0], item[1], item[2]))
-        active: list[tuple[int, int]] = []  # (end_tick, stream_index)
-        for start_tick, end_tick, node_id in items:
-            if active and active[0][0] <= start_tick:
-                _, stream_index = heappop(active)
-            else:
-                stream_index = next_stream
-                next_stream += 1
-            result[node_id] = stream_index
-            heappush(active, (end_tick, stream_index))
+    for device_domain in domain_order:
+        for queue_kind in (QueueKind.COMPUTE, QueueKind.COPY, QueueKind.COLLECTIVE):
+            items = by_lane.get((device_domain, queue_kind))
+            if not items:
+                continue
+            positive = sorted(
+                (item for item in items if item[1] > item[0]), key=lambda item: (item[0], item[1], item[2]),
+            )
+            zero_dur = sorted((item for item in items if item[1] <= item[0]), key=lambda item: (item[0], item[2]))
+            lane_streams: list[int] = []
+            active: list[tuple[int, int]] = []  # (end_tick, stream_index)
+            for start_tick, end_tick, node_id in positive:
+                if active and active[0][0] <= start_tick:
+                    _, stream_index = heappop(active)
+                else:
+                    stream_index = next_stream
+                    next_stream += 1
+                    lane_streams.append(stream_index)
+                result[node_id] = stream_index
+                heappush(active, (end_tick, stream_index))
+            if zero_dur:
+                if not lane_streams:
+                    lane_streams.append(next_stream)
+                    next_stream += 1
+                for _start_tick, _end_tick, node_id in zero_dur:
+                    result[node_id] = lane_streams[0]
     return result
 
 
@@ -211,7 +253,7 @@ def verify_stream_schedule(module, schedule: StreamSchedule | Mapping[str, objec
         visiting.remove(nid)
         visited.add(nid)
 
-    by_lane: dict[tuple[QueueKind, int], list[NodeStreamBinding]] = {}
+    by_lane: dict[tuple[str, QueueKind, int], list[NodeStreamBinding]] = {}
     for entry in parsed.entries:
         if node_map and entry.node_id not in node_map:
             raise IRVerificationError(f"StreamSchedule references unknown node {entry.node_id!r}.")
@@ -223,7 +265,7 @@ def verify_stream_schedule(module, schedule: StreamSchedule | Mapping[str, objec
                     f"StreamSchedule node {entry.node_id!r} starts at {entry.start_us}us before "
                     f"dependency {parent!r} finishes at {parent_entry.end_us}us."
                 )
-        by_lane.setdefault((entry.queue_kind, entry.stream_index), []).append(entry)
+        by_lane.setdefault((entry.device_domain, entry.queue_kind, entry.stream_index), []).append(entry)
 
     for lane, entries in by_lane.items():
         ordered = sorted(entries, key=lambda item: (item.start_us, item.end_us, item.node_id))

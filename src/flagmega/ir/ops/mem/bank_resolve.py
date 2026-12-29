@@ -19,6 +19,7 @@ from flagmega.ir.types.type_pattern import is_ref
 class BankResolve(OpDefinition):
     distribution_strategy = "broadcast"
     standalone_task_domain = True
+    cross_device_domain = True
     bank_offsets = input_parameter(dense_tensor | is_ref(), memory_effect=MemoryEffect.READ_WRITE)
     indices = input_parameter(dense_tensor, memory_effect=MemoryEffect.READ)
     layer_desc = input_parameter(dense_tensor | is_ref(), memory_effect=MemoryEffect.READ)

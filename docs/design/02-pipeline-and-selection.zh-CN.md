@@ -88,7 +88,17 @@ flagmega artifact verify "$WORK_DIR/artifact"
 
 - **加性代价模式（默认）**：在无环表达 DAG 上最小化 $\sum c_n x_n$。
 - **资源受限 Makespan 调度模式**（`schedule_cost` + `ScheduleHardwareBudget`，见 `src/flagmega/compiler/core/rewrite/egraph/schedule_cost.py`）：为候选 e-node 构建 CP-SAT `OptionalIntervalVar`、带跨队列同步开销的数据依赖偏序以及多引擎累计资源约束（`AddCumulative` / `AddNoOverlap`，统一建模 SM 计算单元、显存带宽、异步 Copy/DMA 与 Collective 通信队列），以端到端**关键路径（Makespan）**为主目标、总功为次目标联合权衡代数重写、融合与多流并发。
-- **一等 `StreamSchedule` IR 契约**（`src/flagmega/ir/schemas/program_order.py`）：与张量空间 `Placement` 正交，通过区间图着色（`assign_streams_by_intervals`）按 `QueueKind`（`compute` / `copy` / `collective`）自动分配理论最少 `stream_index`，并由 `plan_execution_programs` 自动生成带显式 `depends_on` 的并发多程序 DAG，无缝衔接 `bufferize` 与运行时 `ProgramDAG`。
+- **一等 `StreamSchedule` IR 契约**（`src/flagmega/ir/schemas/program_order.py`）：与张量空间 `Placement` 正交，通过区间图着色（`assign_streams_by_intervals`）按 `(device_domain, QueueKind)`（`compute` / `copy` / `collective`）为正耗时区间自动分配理论最少 `stream_index`，并由 `plan_execution_programs` 自动生成带显式 `depends_on` 的并发多程序 DAG，结合严格的 happens-before 生命周期闭包无缝衔接 `bufferize` 与运行时 `ProgramDAG`。
+
+<a id="heterogeneous-device-domain-and-explicit-graphs"></a>
+### 异构 `device_domain`、统一搬运/Offload 与显式设备图执行
+
+FlagMega 按三轴正交原则区分**异构 MPMD 设备域**与**同构 SPMD 网格**，在中前端保持单 Module 联合优化，到后端按 Target 与图边界拆分子程序执行：
+
+- **异构设备域（`device_domain`）**：作为一等类型字段挂在 `TensorType`、`QuantizedTensorType`、`MemorySpace` 与 `NodeStreamBinding` 上（在 `.script` 中显示为 `@<device_domain>`，在 `.py` checkpoint 中无损往返）。普通计算算子与零拷贝视图（`tir.buffer_view`、单域 `tir.kernel`）在校验期强制禁止隐式跨 `device_domain` 混用，跨端访问必须经显式 `mem.*` 搬运算子。
+- **同构多卡/多节点网格（`Placement(c/d/b)` + `SBP`）**：与 `device_domain` 零重叠——`SBP` 继续负责单个设备域内部的对称分片与集合通信（`distributed.boxing` 声明式归属 `QueueKind.COLLECTIVE`），与跨端搬运（`QueueKind.COPY`）和本地计算（`QueueKind.COMPUTE`）在 `HeterogeneousTopology`（`src/flagmega/ir/schemas/heterogeneous_topology.py`）和 `schedule_estimators.py` / `schedule_cost.py` 下实现**三路重叠 CP-SAT Makespan 联合求解**。
+- **统一跨端搬运与 MoE Offload 原语（`mem.copy` / `mem.gather` / `mem.scatter`）**：纳入核心 `mem` dialect（`src/flagmega/ir/ops/mem/`），声明 `cross_device_domain = True` 与 `execution_queue_kind = "copy"`。其中 `mem.gather` 将 MoE 专家权重 offload、大词表 Embedding offload 与 Host KV-Cache 换入统一为同一种模型无关原语；`plan_transfers`（`src/flagmega/compiler/core/passes/core/plan_transfers.py`）将其降级为经校验的 `ProgramExecution`（`TransferInvocation` / `HostActionInvocation` / `GraphCaptureRegion`），并对动态间接 gather 自动在路由边界切分为“前置图 → 启动间隙 Host 索引解析与原地 memcpy 参数更新 → 下游并发图”两阶段边界。
+- **显式设备图构建（`cuGraphAddNode`）**：通过硬件无关协议 `ExecutionGraphBuilder`（`src/flagmega/runtime/hal/graph_builder.py`）与统一编排器 `HeterogeneousOrchestrator`（`src/flagmega/runtime/programs/orchestrator.py`），在 NVIDIA HAL 上调用 CUDA 12.3+ `cuGraphAddNode` + `cuGraphExecNodeSetParams`（`src/flagmega/runtime/hal/nvidia/graph_builder.py`）直接按 DAG 构图并支持动态搬运原地更新地址；销毁与 GC 前强制同步已发射流以保护回调生命周期，在不支持显式构图的驱动上平滑回退至多流 HAL 执行。
 
 <a id="analytical-schedule-solver-and-declarative-tuning-rules"></a>
 ### 解析调度求解器与声明式调优规则

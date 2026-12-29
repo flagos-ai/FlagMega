@@ -52,7 +52,10 @@ from flagmega.ir.core.model import (
     function_module,
     logical_type,
     tensor_type,
+    type_device_domain,
+    type_device_domains,
     type_from_data,
+    with_device_domain,
 )
 from flagmega.ir.core.region import InlineRegion, Region, Yield
 from flagmega.ir.core.verify import verify_module
@@ -84,6 +87,14 @@ from flagmega.ir.schemas.execution_mesh import (
     node_execution_mesh,
     with_execution_mesh,
 )
+from flagmega.ir.schemas.heterogeneous_topology import (
+    HETEROGENEOUS_TOPOLOGY_KEY,
+    HETEROGENEOUS_TOPOLOGY_SCHEMA,
+    DeviceEndpoint,
+    HeterogeneousTopology,
+    InterconnectLink,
+    module_heterogeneous_topology,
+)
 from flagmega.ir.schemas.launch_geometry import (
     LAUNCH_GEOMETRY_SCHEMA,
     SCHEDULE_GEOMETRY_SCHEMA,
@@ -95,9 +106,12 @@ from flagmega.ir.schemas.parameter_bank import BankField, BankFieldProgram, Para
 from flagmega.ir.schemas.program_execution import (
     CallInvocation,
     FunctionProgramExecution,
+    GraphCaptureRegion,
+    HostActionInvocation,
     LoopInvocation,
     ProgramExecution,
     ProgramInvocation,
+    TransferInvocation,
 )
 from flagmega.ir.serde.printer import companion_suffix, il_source, script_source, text_source
 from flagmega.ir.serde.python_ir import FunctionDumpInfo, emit_module, load_module, module_source
@@ -297,7 +311,8 @@ __all__ = [
     "node_execution_mesh", "with_execution_mesh", "LAUNCH_GEOMETRY_SCHEMA", "LaunchGeometry",
     "SCHEDULE_GEOMETRY_SCHEMA", "ScheduleGeometry", "STAGED_TASK_LAUNCH_SCHEMA", "StagedTaskLaunchRecipe",
     "TaskLaunchRecipe",
-    "ProgramInvocation", "CallInvocation", "LoopInvocation", "FunctionProgramExecution", "ProgramExecution",
+    "ProgramInvocation", "CallInvocation", "LoopInvocation", "TransferInvocation",
+    "HostActionInvocation", "GraphCaptureRegion", "FunctionProgramExecution", "ProgramExecution",
     "InlineRegion", "Region", "Yield", "BankField", "BankFieldProgram", "ParameterBankSchema", "Fusion",
     "fusion", "KernelDefinition", "KernelInvoke", "AnyType", "AllocationPolicy", "AllocationStrategy",
     "Candidate", "CallableType", "CostKind", "BlockCyclicSplit", "Barrier", "BarrierScope",
@@ -362,4 +377,13 @@ __all__ += [
     "logical_from_data",
     "logical_not",
     "logical_or",
+    "type_device_domain",
+    "type_device_domains",
+    "with_device_domain",
+    "HETEROGENEOUS_TOPOLOGY_KEY",
+    "HETEROGENEOUS_TOPOLOGY_SCHEMA",
+    "DeviceEndpoint",
+    "HeterogeneousTopology",
+    "InterconnectLink",
+    "module_heterogeneous_topology",
 ]

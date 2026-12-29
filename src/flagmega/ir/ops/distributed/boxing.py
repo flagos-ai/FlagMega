@@ -38,6 +38,7 @@ class Boxing(OpDefinition):
     # The destination is explicit, including a plain tensor destination for
     # TensorStore. Broadcast lifting would silently undo that type transition.
     supports_broadcast_lifting = False
+    execution_queue_kind = "collective"
     # Reference evaluation represents distributed values by their full logical
     # tensor.  Therefore a boxing edge inside an all-constant island is an
     # identity and is safe to execute while materializing the constant asset.

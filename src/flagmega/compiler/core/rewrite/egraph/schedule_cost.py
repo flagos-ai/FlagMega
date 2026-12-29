@@ -4,12 +4,17 @@
 
 from __future__ import annotations
 
-import math
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
+from flagmega.compiler.core.rewrite.egraph.schedule_types import (
+    NodeScheduleCost,
+    NodeScheduleCostFn,
+    ScheduleHardwareBudget,
+)
 from flagmega.errors import IRVerificationError
-from flagmega.ir import IRModule, Node, logical_type, verify_module
+from flagmega.ir import IRModule, verify_module
+from flagmega.ir.schemas.heterogeneous_topology import HETEROGENEOUS_TOPOLOGY_KEY
 from flagmega.ir.schemas.program_order import (
     STREAM_SCHEDULE_KEY,
     NodeStreamBinding,
@@ -19,113 +24,9 @@ from flagmega.ir.schemas.program_order import (
     verify_stream_schedule,
 )
 
-_MAX_SCALED_HORIZON = 1_000_000
-
-
-@dataclass(frozen=True)
-class ScheduleHardwareBudget:
-    """Hardware-agnostic execution queue capacities consumed by e-graph scheduling."""
-
-    compute_units: int = 1
-    bandwidth_capacity: int = 100
-    copy_engines: int = 1
-    collective_engines: int = 1
-    cross_stream_sync_us: float = 0.0
-
-    def __post_init__(self) -> None:
-        for name in ("compute_units", "bandwidth_capacity", "copy_engines", "collective_engines"):
-            value = getattr(self, name)
-            if type(value) is not int or value < 1:
-                raise ValueError(f"ScheduleHardwareBudget.{name} must be a positive int, got {value!r}.")
-        if not math.isfinite(self.cross_stream_sync_us) or self.cross_stream_sync_us < 0:
-            raise ValueError(
-                f"ScheduleHardwareBudget.cross_stream_sync_us must be finite and >= 0, "
-                f"got {self.cross_stream_sync_us!r}."
-            )
-
-    @classmethod
-    def from_hardware_model(cls, hardware) -> ScheduleHardwareBudget:
-        """Derive queue capacities from a declarative ``HardwareModel`` without vendor branches."""
-        compute = getattr(hardware, "compute", None)
-        units = getattr(compute, "count", None)
-        if units is None:
-            units = getattr(compute, "units", None)
-        compute_units = units if type(units) is int and units > 0 else 1
-        calibration = getattr(hardware, "calibration", None)
-        sync_us = float(getattr(calibration, "launch_overhead_us", 0.0) or 0.0)
-        return cls(compute_units=compute_units, cross_stream_sync_us=max(0.0, sync_us))
-
-
-@dataclass(frozen=True)
-class NodeScheduleCost:
-    """Temporal duration, queue lane, and resource footprint for one candidate e-node."""
-
-    duration_us: float
-    queue_kind: QueueKind = QueueKind.COMPUTE
-    compute_units: int = 0
-    bandwidth_pct: int = 0
-
-    def __post_init__(self) -> None:
-        if not math.isfinite(self.duration_us) or self.duration_us < 0:
-            raise ValueError(f"NodeScheduleCost.duration_us must be finite and >= 0, got {self.duration_us!r}.")
-        kind = QueueKind(self.queue_kind)
-        if type(self.compute_units) is not int or self.compute_units < 0:
-            raise ValueError(f"NodeScheduleCost.compute_units must be >= 0, got {self.compute_units!r}.")
-        if type(self.bandwidth_pct) is not int or self.bandwidth_pct < 0:
-            raise ValueError(f"NodeScheduleCost.bandwidth_pct must be >= 0, got {self.bandwidth_pct!r}.")
-        object.__setattr__(self, "duration_us", float(self.duration_us))
-        object.__setattr__(self, "queue_kind", kind)
-
-
-NodeScheduleCostFn = Callable[[Node, IRModule], NodeScheduleCost]
-
-
-def _tensor_nbytes(value_type) -> int:
-    tensor = logical_type(value_type)
-    shape = getattr(tensor, "shape", None)
-    dtype = getattr(tensor, "dtype", None)
-    if shape is None or dtype is None:
-        return 0
-    elements = 1
-    for dim in shape:
-        bound = dim.fixed_value if dim.is_fixed else (dim.maximum or dim.minimum or 1)
-        elements *= max(1, int(bound))
-    return elements * max(1, int(getattr(dtype, "itemsize", 4)))
-
-
-def default_hardware_schedule_cost(hardware) -> NodeScheduleCostFn:
-    """Build a generic analytical ``NodeScheduleCostFn`` from ``HardwareModel`` rates."""
-    budget = ScheduleHardwareBudget.from_hardware_model(hardware)
-    memories = getattr(hardware, "memory_tiers", None) or getattr(hardware, "memories", ()) or ()
-    bws = [
-        float(bw)
-        for m in memories
-        if (bw := getattr(m, "bandwidth_gbps", None) or getattr(m, "bandwidth_gb_s", None)) is not None and bw > 0
-    ]
-    dram_gb_s = max(bws, default=500.0)
-    host_gb_s = min(bws, default=32.0)
-    launch_us = budget.cross_stream_sync_us
-
-    def _estimate(node: Node, module: IRModule) -> NodeScheduleCost:
-        if node.op in {"ir.var", "ir.weight", "ir.const"}:
-            return NodeScheduleCost(0.0, QueueKind.COMPUTE, compute_units=0, bandwidth_pct=0)
-        in_bytes = sum(
-            _tensor_nbytes(module.node_map[inp].type)
-            for inp in node.inputs
-            if inp in module.node_map
-        )
-        out_bytes = _tensor_nbytes(node.type)
-        total_bytes = max(1, in_bytes + out_bytes)
-        if node.op.startswith("mem.bank_stage") or node.op.startswith("mem.copy"):
-            dur_us = launch_us + total_bytes / (host_gb_s * 1e3)
-            return NodeScheduleCost(dur_us, QueueKind.COPY, compute_units=0, bandwidth_pct=0)
-        if node.op.startswith("distributed."):
-            dur_us = launch_us + total_bytes / (dram_gb_s * 1e3)
-            return NodeScheduleCost(dur_us, QueueKind.COLLECTIVE, compute_units=0, bandwidth_pct=0)
-        dur_us = launch_us + total_bytes / (dram_gb_s * 1e3)
-        return NodeScheduleCost(dur_us, QueueKind.COMPUTE, compute_units=budget.compute_units, bandwidth_pct=50)
-
-    return _estimate
+_MAX_SCALED_HORIZON = 100_000
+_MAX_OBJECTIVE = 10**15
+_ZERO_COST_OPS = frozenset({"ir.var", "ir.weight", "ir.const", "builtin.var", "builtin.weight", "builtin.const"})
 
 
 @dataclass(frozen=True)
@@ -141,14 +42,14 @@ class ScheduledCPSATModel:
     budget: ScheduleHardwareBudget
 
 
-def _choose_tick_scale(raw_durations: Mapping[object, float], sync_us: float) -> float:
-    total = sum(raw_durations.values()) + sync_us * len(raw_durations)
+def _choose_tick_scale(raw_durations: Mapping[object, float], max_sync_us: float) -> float:
+    total = sum(raw_durations.values()) + max_sync_us * len(raw_durations)
     if total <= 0:
-        return 1_000.0
-    for candidate in (1_000.0, 100.0, 10.0, 1.0):
+        return 100.0
+    for candidate in (100.0, 10.0, 1.0):
         if total * candidate <= _MAX_SCALED_HORIZON:
             return candidate
-    return max(1e-3, _MAX_SCALED_HORIZON / total)
+    return _MAX_SCALED_HORIZON / total
 
 
 def _to_ticks(duration_us: float, scale: float) -> int:
@@ -157,34 +58,70 @@ def _to_ticks(duration_us: float, scale: float) -> int:
     return max(1, int(round(duration_us * scale)))
 
 
-def _add_cumulative_resource_constraints(
+def _add_pool_cumulative(model, ivs, capacity: int) -> None:
+    if not ivs:
+        return
+    if capacity == 1:
+        model.AddNoOverlap(ivs)
+    else:
+        model.AddCumulative(ivs, [1] * len(ivs), capacity)
+
+
+def _add_domain_resource_constraints(
     model,
     budget: ScheduleHardwareBudget,
-    compute_ivs,
-    compute_demands,
-    bw_ivs,
-    bw_demands,
-    copy_ivs,
-    comm_ivs,
+    compute_by_domain,
+    bw_by_domain,
+    copy_by_domain,
+    link_copy_ivs,
+    comm_by_domain,
 ) -> None:
-    if compute_ivs:
-        model.AddCumulative(compute_ivs, compute_demands, budget.compute_units)
-    if bw_ivs:
-        model.AddCumulative(bw_ivs, bw_demands, budget.bandwidth_capacity)
-    if copy_ivs:
-        if budget.copy_engines == 1:
-            model.AddNoOverlap(copy_ivs)
-        else:
-            model.AddCumulative(copy_ivs, [1] * len(copy_ivs), budget.copy_engines)
-    if comm_ivs:
-        if budget.collective_engines == 1:
-            model.AddNoOverlap(comm_ivs)
-        else:
-            model.AddCumulative(comm_ivs, [1] * len(comm_ivs), budget.collective_engines)
+    for domain, (ivs, demands) in compute_by_domain.items():
+        if ivs:
+            model.AddCumulative(ivs, demands, budget.domain_compute_units(domain))
+    for domain, (ivs, demands) in bw_by_domain.items():
+        if ivs:
+            model.AddCumulative(ivs, demands, budget.domain_bandwidth_capacity(domain))
+    for domain, ivs in copy_by_domain.items():
+        _add_pool_cumulative(model, ivs, budget.domain_copy_engines(domain))
+    for (src_dom, dst_dom), ivs in link_copy_ivs.items():
+        link = None if budget.topology is None else budget.topology.link_between(src_dom, dst_dom)
+        if budget.topology is not None and link is None:
+            raise IRVerificationError(
+                f"Scheduled transfer ({src_dom!r} -> {dst_dom!r}) has no InterconnectLink in HeterogeneousTopology."
+            )
+        engines = budget.domain_copy_engines(dst_dom) if link is None else link.engines
+        _add_pool_cumulative(model, ivs, engines)
+    for domain, ivs in comm_by_domain.items():
+        _add_pool_cumulative(model, ivs, budget.domain_collective_engines(domain))
+
+
+def _positive_ancestors_through_zero_cost(
+    graph, class_map, start_node, durs,
+) -> list[tuple[object, tuple[object, ...]]]:
+    """Find nearest positive-duration ancestor e-nodes reachable through zero-cost intermediates."""
+    results: list[tuple[object, tuple[object, ...]]] = []
+    stack: list[tuple[object, tuple[object, ...]]] = [(start_node, (start_node,))]
+    visited: set[tuple[object, object]] = set()
+    while stack:
+        curr, path = stack.pop()
+        for child_cid in curr.children:
+            child_view = class_map[graph.find(child_cid)]
+            for child_node in child_view.nodes:
+                key = (curr, child_node)
+                if key in visited:
+                    continue
+                visited.add(key)
+                if durs[child_node] > 0:
+                    results.append((child_node, (*path, child_node)))
+                else:
+                    stack.append((child_node, (*path, child_node)))
+    return results
 
 
 def _add_precedence_constraints(
-    model, graph, classes, variables, schedule_costs, durs, starts, ends, sync_ticks: int,
+    model, graph, classes, variables, schedule_costs, durs, starts, ends,
+    budget: ScheduleHardwareBudget, tick_scale: float,
 ) -> None:
     class_map = {view.id: view for view in classes}
     for view in classes:
@@ -194,14 +131,63 @@ def _add_precedence_constraints(
                 child_view = class_map[graph.find(child)]
                 for child_node in child_view.nodes:
                     child_sc = schedule_costs[child_node]
+                    cross_lane = (
+                        node_sc.queue_kind != child_sc.queue_kind
+                        or node_sc.device_domain != child_sc.device_domain
+                    )
                     sync = (
-                        sync_ticks
-                        if durs[node] > 0 and durs[child_node] > 0 and node_sc.queue_kind != child_sc.queue_kind
+                        _to_ticks(budget.sync_overhead_us(child_sc.device_domain, node_sc.device_domain), tick_scale)
+                        if durs[node] > 0 and durs[child_node] > 0 and cross_lane
                         else 0
                     )
                     model.Add(starts[node] >= ends[child_node] + sync).OnlyEnforceIf(
                         [variables[node], variables[child_node]]
                     )
+            if durs[node] <= 0:
+                continue
+            for child in node.children:
+                child_view = class_map[graph.find(child)]
+                for child_node in child_view.nodes:
+                    if durs[child_node] > 0 or not child_node.children:
+                        continue
+                    for anc_node, path in _positive_ancestors_through_zero_cost(graph, class_map, child_node, durs):
+                        anc_sc = schedule_costs[anc_node]
+                        if (
+                            node_sc.queue_kind != anc_sc.queue_kind
+                            or node_sc.device_domain != anc_sc.device_domain
+                        ):
+                            sync = _to_ticks(
+                                budget.sync_overhead_us(anc_sc.device_domain, node_sc.device_domain), tick_scale,
+                            )
+                            if sync > 0:
+                                guards = [variables[node], *(variables[p] for p in path)]
+                                model.Add(starts[node] >= ends[anc_node] + sync).OnlyEnforceIf(guards)
+
+
+def _max_sync_overhead(budget: ScheduleHardwareBudget) -> float:
+    max_sync = budget.cross_stream_sync_us
+    if budget.topology is not None:
+        max_sync = max(
+            [max_sync]
+            + [ep.cross_stream_sync_us for ep in budget.topology.devices]
+            + [link.latency_us for link in budget.topology.links]
+        )
+    return max_sync
+
+
+def _validate_topology_domains(nodes, schedule_costs, budget: ScheduleHardwareBudget) -> None:
+    if budget.topology is None:
+        return
+    known = budget.topology.device_map
+    for node in nodes:
+        if node.op == "egraph.opaque":
+            continue
+        sc = schedule_costs[node]
+        if sc.device_domain not in known:
+            raise IRVerificationError(
+                f"E-node {node.op!r} references unknown device_domain {sc.device_domain!r} "
+                "not declared in HeterogeneousTopology."
+            )
 
 
 def add_schedule_constraints(
@@ -214,18 +200,22 @@ def add_schedule_constraints(
     schedule_costs: Mapping[object, NodeScheduleCost],
     budget: ScheduleHardwareBudget,
 ) -> ScheduledCPSATModel:
-    """Attach RCPSP interval, precedence, cumulative resource, and makespan objective."""
+    """Attach RCPSP interval, precedence, per-domain/per-link cumulative, and makespan objective."""
+    del cp_model
+    _validate_topology_domains(nodes, schedule_costs, budget)
     raw_durs = {node: schedule_costs[node].duration_us for node in nodes}
-    tick_scale = _choose_tick_scale(raw_durs, budget.cross_stream_sync_us)
-    sync_ticks = _to_ticks(budget.cross_stream_sync_us, tick_scale)
+    max_sync_us = _max_sync_overhead(budget)
+    tick_scale = _choose_tick_scale(raw_durs, max_sync_us)
+    max_sync_ticks = _to_ticks(max_sync_us, tick_scale)
     durs = {node: _to_ticks(raw_durs[node], tick_scale) for node in nodes}
-    horizon = sum(durs.values()) + sync_ticks * len(nodes) + 1
+    horizon = sum(durs.values()) + max_sync_ticks * len(nodes) + 1
 
-    starts = {}
-    ends = {}
-    compute_ivs, compute_demands = [], []
-    bw_ivs, bw_demands = [], []
-    copy_ivs, comm_ivs = [], []
+    starts, ends = {}, {}
+    compute_by_domain: dict[str, tuple[list[object], list[int]]] = {}
+    bw_by_domain: dict[str, tuple[list[object], list[int]]] = {}
+    copy_by_domain: dict[str, list[object]] = {}
+    link_copy_ivs: dict[tuple[str, str], list[object]] = {}
+    comm_by_domain: dict[str, list[object]] = {}
 
     for index, node in enumerate(nodes):
         dur = durs[node]
@@ -240,21 +230,36 @@ def add_schedule_constraints(
         if dur <= 0:
             continue
         sc = schedule_costs[node]
+        dom = sc.device_domain
         if sc.queue_kind is QueueKind.COMPUTE:
-            demand = sc.compute_units if sc.compute_units > 0 else budget.compute_units
-            compute_ivs.append(iv)
-            compute_demands.append(min(budget.compute_units, demand))
+            cap = budget.domain_compute_units(dom)
+            demand = sc.compute_units if sc.compute_units > 0 else cap
+            ivs, demands = compute_by_domain.setdefault(dom, ([], []))
+            ivs.append(iv)
+            demands.append(min(cap, demand))
         elif sc.queue_kind is QueueKind.COPY:
-            copy_ivs.append(iv)
+            if (
+                sc.src_device_domain is not None
+                and sc.dst_device_domain is not None
+                and sc.src_device_domain != sc.dst_device_domain
+            ):
+                link_copy_ivs.setdefault((sc.src_device_domain, sc.dst_device_domain), []).append(iv)
+                copy_by_domain.setdefault(sc.dst_device_domain, []).append(iv)
+            else:
+                copy_by_domain.setdefault(dom, []).append(iv)
         elif sc.queue_kind is QueueKind.COLLECTIVE:
-            comm_ivs.append(iv)
+            comm_by_domain.setdefault(dom, []).append(iv)
         if sc.bandwidth_pct > 0:
-            bw_ivs.append(iv)
-            bw_demands.append(min(budget.bandwidth_capacity, sc.bandwidth_pct))
+            bw_cap = budget.domain_bandwidth_capacity(dom)
+            ivs, demands = bw_by_domain.setdefault(dom, ([], []))
+            ivs.append(iv)
+            demands.append(min(bw_cap, sc.bandwidth_pct))
 
-    _add_precedence_constraints(model, graph, classes, variables, schedule_costs, durs, starts, ends, sync_ticks)
-    _add_cumulative_resource_constraints(
-        model, budget, compute_ivs, compute_demands, bw_ivs, bw_demands, copy_ivs, comm_ivs,
+    _add_precedence_constraints(
+        model, graph, classes, variables, schedule_costs, durs, starts, ends, budget, tick_scale,
+    )
+    _add_domain_resource_constraints(
+        model, budget, compute_by_domain, bw_by_domain, copy_by_domain, link_copy_ivs, comm_by_domain,
     )
 
     makespan = model.NewIntVar(0, horizon, "makespan")
@@ -266,13 +271,27 @@ def add_schedule_constraints(
     work_bound = sum(durs.values()) + 1
     tie_bound = sum(sum(node.ordinal + 1 for node in view.nodes if not node.original) for view in classes)
     tie_base = tie_bound + 1
-    use_tie = horizon * work_bound * tie_base < 10**15
+    start_bound = horizon * max(1, len(nodes)) + 1
     work_expr = sum(durs[node] * variables[node] for node in nodes)
-    if use_tie:
+    start_expr = sum(starts[node] for node in nodes)
+    use_work = horizon * work_bound < _MAX_OBJECTIVE
+    use_tie = use_work and horizon * work_bound * tie_base < _MAX_OBJECTIVE
+    use_asap = use_tie and horizon * work_bound * tie_base * start_bound < _MAX_OBJECTIVE
+    if use_asap:
+        tie_expr = sum((0 if node.original else node.ordinal + 1) * variables[node] for node in nodes)
+        model.Minimize(
+            makespan * (work_bound * tie_base * start_bound)
+            + work_expr * (tie_base * start_bound)
+            + tie_expr * start_bound
+            + start_expr
+        )
+    elif use_tie:
         tie_expr = sum((0 if node.original else node.ordinal + 1) * variables[node] for node in nodes)
         model.Minimize(makespan * (work_bound * tie_base) + work_expr * tie_base + tie_expr)
-    else:
+    elif use_work:
         model.Minimize(makespan * work_bound + work_expr)
+    else:
+        model.Minimize(makespan)
 
     return ScheduledCPSATModel(
         starts=starts,
@@ -308,19 +327,18 @@ def attach_materialized_stream_schedule(
             continue
         dur_ticks = scheduled_model.durations_ticks[enode]
         node = post_module.node_map[node_id]
-        if dur_ticks <= 0 and node.op in {"ir.var", "ir.weight", "ir.const"}:
+        if dur_ticks <= 0 and node.op in _ZERO_COST_OPS:
             continue
         s_tick = int(solver.Value(scheduled_model.starts[enode]))
         e_tick = int(solver.Value(scheduled_model.ends[enode]))
         selected_by_node_id[node_id] = (enode, s_tick, e_tick, scheduled_model.schedule_costs[enode])
 
     intervals = tuple(
-        (node_id, sc.queue_kind, s_tick, e_tick)
+        (node_id, sc.device_domain, sc.queue_kind, s_tick, e_tick)
         for node_id, (_enode, s_tick, e_tick, sc) in selected_by_node_id.items()
     )
     stream_map = assign_streams_by_intervals(intervals)
 
-    # Resolve direct dependencies within the scheduled node set (walking through unscheduled inputs).
     def _scheduled_deps(nid: str) -> tuple[str, ...]:
         found: list[str] = []
         seen: set[str] = set()
@@ -341,8 +359,9 @@ def attach_materialized_stream_schedule(
         if node.id not in selected_by_node_id:
             continue
         _enode, s_tick, e_tick, sc = selected_by_node_id[node.id]
+        domain_cap = scheduled_model.budget.domain_compute_units(sc.device_domain)
         units = (
-            (sc.compute_units if sc.compute_units > 0 else scheduled_model.budget.compute_units)
+            (sc.compute_units if sc.compute_units > 0 else domain_cap)
             if sc.queue_kind is QueueKind.COMPUTE and e_tick > s_tick
             else 0
         )
@@ -355,6 +374,7 @@ def attach_materialized_stream_schedule(
                 duration_us=(e_tick - s_tick) / scale,
                 compute_units=units,
                 depends_on=_scheduled_deps(node.id),
+                device_domain=sc.device_domain,
             )
         )
 
@@ -374,17 +394,21 @@ def attach_materialized_stream_schedule(
                 **dict(node.metadata),
                 "execution_queue": entry_map[node.id].queue_kind.value,
                 "execution_stream": entry_map[node.id].stream_index,
+                **(
+                    {"execution_device_domain": entry_map[node.id].device_domain}
+                    if entry_map[node.id].device_domain != "default"
+                    else {}
+                ),
             },
         )
         if node.id in entry_map
         else node
         for node in post_module.nodes
     )
-    updated_module = replace(
-        post_module,
-        nodes=updated_nodes,
-        metadata={**dict(post_module.metadata), STREAM_SCHEDULE_KEY: schedule.to_data()},
-    )
+    metadata = {**dict(post_module.metadata), STREAM_SCHEDULE_KEY: schedule.to_data()}
+    if scheduled_model.budget.topology is not None and HETEROGENEOUS_TOPOLOGY_KEY not in metadata:
+        metadata[HETEROGENEOUS_TOPOLOGY_KEY] = scheduled_model.budget.topology.to_data()
+    updated_module = replace(post_module, nodes=updated_nodes, metadata=metadata)
     verified_module = verify_module(updated_module)
     verified_schedule = verify_stream_schedule(verified_module, schedule)
     return verified_module, verified_schedule
@@ -410,6 +434,5 @@ __all__ = [
     "ScheduledCPSATModel",
     "add_schedule_constraints",
     "attach_materialized_stream_schedule",
-    "default_hardware_schedule_cost",
     "evaluate_node_schedule_cost",
 ]

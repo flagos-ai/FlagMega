@@ -105,7 +105,16 @@ from flagmega.ir.core.value_types import (
     tensor_type as tensor_type,
 )
 from flagmega.ir.core.value_types import (
+    type_device_domain as type_device_domain,
+)
+from flagmega.ir.core.value_types import (
+    type_device_domains as type_device_domains,
+)
+from flagmega.ir.core.value_types import (
     type_from_data as type_from_data,
+)
+from flagmega.ir.core.value_types import (
+    with_device_domain as with_device_domain,
 )
 from flagmega.ir.schemas.constant_recipe import ConstantRecipe
 from flagmega.ir.types import (

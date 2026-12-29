@@ -3,8 +3,70 @@
 """Conservative SSA intervals for memory touched by concurrent programs."""
 
 from flagmega.errors import IRVerificationError
-from flagmega.ir.schemas.program_order import program_ancestors
+from flagmega.ir.schemas.program_order import module_stream_schedule, program_ancestors
 from flagmega.ir.schemas.states.speculative_verify import compact_shared_expert_regions
+
+
+def _stream_schedule_use_ends(module, nodes) -> dict[str, int]:
+    """Extend lifetimes via enforced happens-before closure on StreamSchedule.
+
+    Any node ``v`` not guaranteed to execute strictly after ``u`` (via explicit
+    ``depends_on`` or sequential same-lane ordering) may overlap ``u`` or any
+    value live across ``u``. Extending ``use_ends[u]`` through the maximum
+    topological index of all unordered nodes ``v`` gives inclusive interval
+    allocation a sound non-aliasing proof identical to ``program_ancestors``.
+    """
+    schedule = module_stream_schedule(module)
+    if schedule is None or schedule.stream_count <= 1:
+        return {}
+    indexes = {node.id: index for index, node in enumerate(nodes)}
+    scheduled = [entry for entry in schedule.entries if entry.node_id in indexes]
+    if len(scheduled) <= 1:
+        return {}
+    sched_ids = {entry.node_id for entry in scheduled}
+    parents: dict[str, set[str]] = {entry.node_id: set() for entry in scheduled}
+    by_lane: dict[tuple[str, str, int], list[object]] = {}
+    for entry in scheduled:
+        for dep in entry.depends_on:
+            if dep in sched_ids:
+                parents[entry.node_id].add(dep)
+        by_lane.setdefault((entry.device_domain, entry.queue_kind.value, entry.stream_index), []).append(entry)
+
+    eps = 1e-6
+    for lane_entries in by_lane.values():
+        ordered = sorted(lane_entries, key=lambda e: (e.start_us, e.end_us, indexes[e.node_id]))
+        for prev, curr in zip(ordered, ordered[1:], strict=False):
+            if prev.end_us <= curr.start_us + eps:
+                parents[curr.node_id].add(prev.node_id)
+
+    ancestors: dict[str, frozenset[str]] = {}
+    visiting: set[str] = set()
+
+    def _anc(nid: str) -> frozenset[str]:
+        if nid in ancestors:
+            return ancestors[nid]
+        if nid in visiting:
+            raise IRVerificationError(f"StreamSchedule happens-before cycle through {nid!r}.", stage=module.stage)
+        visiting.add(nid)
+        acc = set(parents[nid])
+        for p in parents[nid]:
+            acc.update(_anc(p))
+        visiting.remove(nid)
+        ancestors[nid] = frozenset(acc)
+        return ancestors[nid]
+
+    for nid in sched_ids:
+        _anc(nid)
+
+    ends: dict[str, int] = {}
+    for nid in sched_ids:
+        max_unordered = max(
+            (indexes[other] for other in sched_ids if other != nid and nid not in ancestors[other]),
+            default=-1,
+        )
+        if max_unordered > indexes[nid]:
+            ends[nid] = max_unordered
+    return ends
 
 
 def program_use_ends(module, function, nodes):
@@ -23,7 +85,7 @@ def program_use_ends(module, function, nodes):
     programs = module.metadata.get("kernel_program_partition")
     ancestors = program_ancestors(programs)
     if function.name != module.entry or ancestors is None:
-        ends = {}
+        ends = _stream_schedule_use_ends(module, nodes) if function.name == module.entry else {}
         regions = compact_shared_expert_regions(module, nodes)
         if regions:
             indexes = {node.id: index for index, node in enumerate(nodes)}
@@ -31,7 +93,7 @@ def program_use_ends(module, function, nodes):
                 # Scratch and inputs in either branch can remain live until
                 # both branches reach the residual consumer.
                 for call in (router, routing, *shared, routed):
-                    ends[call] = indexes[routed]
+                    ends[call] = max(ends.get(call, -1), indexes[routed])
         return ends
     indexes = {node.id: index for index, node in enumerate(nodes)}
     by_call, ends, flat = {}, {}, []
