@@ -6,9 +6,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import torch
+if TYPE_CHECKING:
+    import torch
 
 from flagmega.compiler.core.importer.core.checkpoint import (
     Checkpoint,
@@ -36,6 +37,8 @@ _LAYER_LINEAR_SUFFIXES = (
 
 def quantize_group32_int8(weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Quantize a 2D weight ``[N, K]`` (``K % 32 == 0``) into ``(int8 codes, fp16 scales)``."""
+    import torch
+
     if weight.ndim != 2 or weight.shape[1] % 32 != 0:
         raise ValueError(f"Group-32 INT8 requires 2D weight with K % 32 == 0, got {tuple(weight.shape)}.")
     rows, width = weight.shape
