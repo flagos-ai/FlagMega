@@ -84,11 +84,13 @@ flagmega artifact verify "$WORK_DIR/artifact"
 <a id="analytical-schedule-solver-and-declarative-tuning-rules"></a>
 ### 解析调度求解器与声明式调优规则
 
-Tile 与启动调度（`ScheduleSolver` / `TritonScheduler`）按三层确定性优先级求解，并对跨层重复形状做 O(1) 缓存复用：
+Kernel 变体与启动几何选择在通过硬合法性过滤（硬件能力、`dtype`/对齐/编码契约与共享内存上限）后，严格遵循**配置优先的五级确定性优先级**：
 
-1. **外部覆写表**（`FLAGMEGA_SCHEDULE_TUNING_FILE`，`flagmega.schedule-tuning/v1` TOML/JSON），便于实验级覆写而无需改编译器源码。
-2. **内置目标规则**（`src/flagmega/compiler/targets/<vendor>/<arch>.toml` 中的 `[[schedule_rules]]`、`[calibration]` 与 `[policy_thresholds]`，支持 `extends = "../base_gpu.toml"` 继承以及可选 `nbytes_range`/`elements_range` 匹配），统一驱动 **kernel `variant` + tile/warp/stage/maxnreg 联合分发**：算子 family provider 仅按硬件 capability、量化编码与对齐约束筛出合法变体集合 `allowed_variants` 并交给 `lookup_schedule_rule`，由 TOML 规则同时决定命中的实现变体（如 `nvidia_dp4a`、`sm120_nvfp4_mma`、`sm120_nvfp4_gemv`、`sm120_flash`、`local` 等）与启动几何参数。可用 `flagmega query schedule --m ... --n ... --k ... --allowed-variants ...` 直接查询某形状的解析结果，或使用 `--format table|tree|mermaid` 直接渲染紧凑规则表、ASCII 决策树与 Mermaid 流程图（GitHub Pages 构建期间也会自动从各目标 TOML 生成 `vendors/schedules/` 下的 Markdown 规则表与 Mermaid 决策树页面）。
-3. **硬件无关 Python 启发式剪枝**（`contracts/schedule_heuristics.py`），仅在启发式候选均不满足资源约束时才回退至穷举搜索。
+1. **显式节点级决策**（`--decisions` 或手工编辑 IR checkpoint 中的 `tir.<node>` / `launch.<node>`）。
+2. **外部覆写表**（`FLAGMEGA_SCHEDULE_TUNING_FILE`，`flagmega.schedule-tuning/v1` TOML/JSON），同时覆盖单阶段调度算子与多候选算子族，实验级调优无需改编译器源码。
+3. **内置目标声明式规则**（`src/flagmega/compiler/ops/<category>/codegen/platforms/<vendor>/<arch>.toml` 中的 `[[schedule_rules]]`，结合 `src/flagmega/compiler/targets/<vendor>/<arch>.toml` 的硬件上限/`[calibration]`/`[policy_thresholds]` 及 `extends = "../base_gpu.toml"` 继承与 `nbytes_range`/`elements_range` 匹配），统一驱动 **kernel `variant` + `tile`/`num_warps`/`num_stages`/`maxnreg`/`cluster_size`/`program_kind`/`num_blocks`/`ctas_per_sm` 联合分发**。由声明式规则配置的候选在 `launch.<node>` 阶段保持 `default`，不会被 cost model 静默改写。可用 `flagmega query schedule --m ... --n ... --k ... --allowed-variants ...` 直接查询解析结果，或用 `--format table|tree|mermaid` 渲染规则表、决策树与流程图。
+4. **目标显式 `priority` 策略与解析 Roofline 代价模型**（`cost_model.py`、`ScheduleSolver` / `contracts/schedule_heuristics.py`），仅在未命中声明式配置时生效。
+5. **Portable / Local 回退实现**，确保所有目标均具备可执行基线。
 
 每条声明式规则都会依据目标 `HardwareModel` 做资源合法性校验（量化分组对齐、`max_threads_per_block`、`max_warps_per_block`、`max_blocks_per_unit`、寄存器与片上内存），同时校验死规则遮蔽（dead rule shadowing）与 `extra_params` 字段白名单，并受 `flagmega lint`（`arch/schedule-config-purity`）与 `flagmega opt tuning validate` 门禁保护。
 

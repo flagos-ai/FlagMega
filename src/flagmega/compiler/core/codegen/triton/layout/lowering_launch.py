@@ -68,6 +68,8 @@ def _apply_launch_geometry(module, node, point, selections, candidate_id, parame
         updates["kernel_num_warps"] = geometry.num_warps
     if geometry.maxnreg is not None:
         updates["kernel_maxnreg"] = geometry.maxnreg
+    if geometry.cluster_size is not None:
+        updates["kernel_cluster_size"] = geometry.cluster_size
     for key, value in updates.items():
         if key in node.metadata and node.metadata[key] != value:
             raise IRVerificationError(

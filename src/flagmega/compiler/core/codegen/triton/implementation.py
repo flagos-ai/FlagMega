@@ -372,14 +372,27 @@ class TritonImplementationModel:
         available = tuple(candidate_ids)
         if not available:
             raise CodegenError(f"Triton family {family!r} has no applicable candidate.")
+        if len(available) == 1:
+            return available[0]
+        if cost_context is not None and not self.use_cost_model:
+            from flagmega.compiler.core.codegen.triton.families.legacy_workload import _workload
+            from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
+                select_configured_candidates,
+            )
+
+            configured, _ = select_configured_candidates(
+                self, family, available, cost_context, _workload(cost_context, family),
+            )
+            if configured:
+                available = configured
+                if len(available) == 1:
+                    return available[0]
         if self.use_cost_model and cost_context is not None:
             from flagmega.compiler.core.codegen.triton.cost_model import choose_best_implementation
 
             best = choose_best_implementation(self, family, available, cost_context)
             if best is not None:
                 return best
-        if len(available) == 1:
-            return available[0]
         ranked = [
             (
                 self._by_id[cid].priority if cid in self._by_id else 0,

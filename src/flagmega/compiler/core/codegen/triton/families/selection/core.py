@@ -89,6 +89,7 @@ class TritonCandidateContext:
         facts: Mapping[str, object] | None = None,
     ) -> Candidate:
         semantic = dict(semantic_parameters or {})
+        schedule_configured = bool(semantic.pop("_schedule_configured", False))
         from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
 
         if is_transactional_verify(self.module.metadata):
@@ -113,6 +114,8 @@ class TritonCandidateContext:
                 f"implementation parameters: {conflicts}."
             )
         semantic_facts = dict(facts or {})
+        if schedule_configured:
+            semantic_facts["schedule_configured"] = True
         implementation_facts = dict(implementation.facts)
         fact_conflicts = {
             name: (value, semantic_facts[name])
@@ -254,8 +257,12 @@ def propose_ragged(node, context, family, work, *, tile=1, implementations=None,
         raise CodegenError(f"{node.op} requires a Triton implementation for ragged execution.", node_id=node.id)
     from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
-    recipe = TaskLaunchRecipe(work, tile, "ordinary")
-    params = {**(semantic_parameters or {}), "task_mapping": recipe.to_data()}
+    params = dict(semantic_parameters or {})
+    num_blocks = params.pop("num_blocks", None)
+    ctas_per_sm = params.pop("ctas_per_sm", None) or 1
+    program_kind = params.pop("program_kind", None) or ("persistent" if num_blocks is not None else "ordinary")
+    recipe = TaskLaunchRecipe(work, tile, program_kind, max_ctas=num_blocks, ctas_per_sm=ctas_per_sm)
+    params["task_mapping"] = recipe.to_data()
     return _proposal(tuple(
         context.configure_implementation(implementation, semantic_parameters=params)
         for implementation in implementations

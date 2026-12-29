@@ -132,12 +132,15 @@ in Python IR, where the compiler can validate them and recompute dependent decis
 
 ### Analytical schedule solver and declarative tuning rules
 
-Tile and launch scheduling (`ScheduleSolver` / `TritonScheduler`) resolves each problem
-in three deterministic tiers with O(1) per-problem memoization across repeated layers:
+Kernel variant and launch selection obeys a strict **config-first precedence stack**
+after hard legality filtering (hardware feature support, dtype/alignment/encoding contracts,
+and shared-memory limits):
 
-1. **External override table** (`FLAGMEGA_SCHEDULE_TUNING_FILE`, `flagmega.schedule-tuning/v1` TOML/JSON) for experiment-scoped tuning without rebuilding compiler code.
-2. **Bundled target rules** (`[[schedule_rules]]`, `[calibration]`, and `[policy_thresholds]` in `src/flagmega/compiler/targets/<vendor>/<arch>.toml`, supporting `extends = "../base_gpu.toml"` inheritance and optional `nbytes_range`/`elements_range` matching), driving unified **variant + tile/warp/stage/maxnreg dispatch**: family providers only filter legally runnable variants by hardware capability, weight encoding, and alignment, then pass `allowed_variants` to `lookup_schedule_rule` so TOML selects both the winning kernel variant (`nvidia_dp4a`, `sm120_nvfp4_mma`, `sm120_nvfp4_gemv`, `sm120_flash`, `local`, etc.) and its launch parameters. Inspect live resolution with `flagmega query schedule --m ... --n ... --k ... --allowed-variants ...`, or visualize the rules directly as compact tables, ASCII decision trees, or Mermaid flowcharts via `--format table|tree|mermaid` (the GitHub Pages site also auto-renders Markdown tables and Mermaid decision trees for every target TOML under `vendors/schedules/` during `mkdocs build`).
-3. **Hardware-agnostic Python heuristic pruning** (`contracts/schedule_heuristics.py`), falling back to exhaustive search only if no heuristic candidate is resource-feasible.
+1. **Explicit node decisions** (`--decisions` / edited IR checkpoints on `tir.<node>` and `launch.<node>`).
+2. **External override table** (`FLAGMEGA_SCHEDULE_TUNING_FILE`, `flagmega.schedule-tuning/v1` TOML/JSON) for experiment-scoped tuning across both single-stage scheduled ops and multi-candidate families without rebuilding compiler code.
+3. **Bundled target rules** (`[[schedule_rules]]` in `src/flagmega/compiler/ops/<category>/codegen/platforms/<vendor>/<arch>.toml` plus hardware limits/`[calibration]`/`[policy_thresholds]` in `src/flagmega/compiler/targets/<vendor>/<arch>.toml`, supporting `extends = "../base_gpu.toml"` inheritance and optional `nbytes_range`/`elements_range` matching), driving unified **variant + tile/warp/stage/maxnreg/`cluster_size`/`program_kind`/`num_blocks`/`ctas_per_sm` dispatch**. Candidates configured by a declarative rule keep their configured launch geometry (`default`) and are never silently overwritten by the cost model. Inspect live resolution with `flagmega query schedule --m ... --n ... --k ... --allowed-variants ...`, or visualize the rules directly as compact tables, ASCII decision trees, or Mermaid flowcharts via `--format table|tree|mermaid`.
+4. **Target priority hooks & analytical roofline cost model** (`cost_model.py`, `ScheduleSolver` / `contracts/schedule_heuristics.py`), consulted only when no declarative rule matched.
+5. **Portable / local fallback**, guaranteeing a runnable baseline on every target.
 
 Every declarative rule is resource-checked against the target `HardwareModel` (quantization
 group alignment, `max_threads_per_block`, `max_warps_per_block`, `max_blocks_per_unit`,

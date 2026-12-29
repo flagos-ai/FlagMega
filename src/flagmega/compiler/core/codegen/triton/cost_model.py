@@ -13,6 +13,10 @@ from flagmega.compiler.core.codegen.triton.families.legacy_cost_estimates import
 from flagmega.compiler.core.codegen.triton.families.legacy_workload import CostContext as CostContext
 from flagmega.compiler.core.codegen.triton.families.legacy_workload import Workload as Workload
 from flagmega.compiler.core.codegen.triton.families.legacy_workload import _workload
+from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
+    select_configured_candidates,
+    select_configured_launch,
+)
 from flagmega.compiler.core.codegen.triton.implementation import implementation_catalog_for
 from flagmega.compiler.core.codegen.triton.scheduler import (
     legacy_fidelity_tier,
@@ -20,8 +24,6 @@ from flagmega.compiler.core.codegen.triton.scheduler import (
     score_catalog_op,
 )
 from flagmega.contracts.requirements import candidate_requirements
-from flagmega.contracts.schedule_solver import ScheduleProblem
-from flagmega.contracts.schedule_tuning import lookup_schedule_rule
 from flagmega.ir import (
     LaunchGeometry,
     logical_type,
@@ -289,11 +291,21 @@ def choose_best_implementation(model, family, available, context):
     }
     workload = _workload(context, family)
     hooks = family_cost_hooks(family)
+    configured, config_source = select_configured_candidates(model, family, available, context, workload)
+    active_available = configured if configured else available
+    if len(configured) == 1:
+        only_id = configured[0]
+        only_cand = next((c for c in context.candidates if c.id == only_id), None)
+        only_impl = model.implementation(only_id)
+        if only_cand is not None and only_impl is not None and isfinite(
+            score_implementation(context, only_impl, candidate=only_cand, workload=workload)
+        ):
+            return only_id
     scored = []
     preferences = []
     has_prepared_q6 = any(candidate.parameters.get("prequantize_q8_1") for candidate in context.candidates)
     for candidate in context.candidates:
-        if candidate.id not in available:
+        if candidate.id not in active_available:
             continue
         impl = model.implementation(candidate.id)
         if impl is None or candidate.facts.get("explicit_only"):
@@ -314,17 +326,6 @@ def choose_best_implementation(model, family, available, context):
             # encodings that provide it. Preserve the inline explicit path.
             if has_prepared_q6 and not candidate.parameters.get("prequantize_q8_1"):
                 cost += 2 * _topology(context.target).ordinary_launch_cycles
-            if candidate.parameters.get("prequantize_q8_1") and workload.rows == 1:
-                paired = isinstance(context, CostContext) and context.node.attrs.get("paired_swiglu", False)
-                rule = lookup_schedule_rule(
-                    getattr(context.target, "hardware", None),
-                    ScheduleProblem("matmul", m=1, n=max(1, workload.width), k=max(1, workload.reduction),
-                                    weight_encoding="q6_k"),
-                    variant="q6_k_dp4a_paired" if paired else "q6_k_dp4a",
-                )
-                want_tile = rule.candidate.tile_n if rule is not None else (4 if paired else 8)
-                if candidate.parameters.get("tile_n") == want_tile:
-                    cost *= 0.92
             if hooks is not None and hooks.score_adjust is not None:
                 cost = hooks.score_adjust(
                     cost=cost,
@@ -339,7 +340,8 @@ def choose_best_implementation(model, family, available, context):
     if not scored:
         return None
     tier, fastest, _, _ = min(scored)
-    if hooks is not None and hooks.prefer_priority_candidate is not None and preferences:
+    # Tier 2/3 declarative config wins before target priority hooks and roofline.
+    if config_source is None and hooks is not None and hooks.prefer_priority_candidate is not None and preferences:
         preferred = hooks.prefer_priority_candidate(
             model=model,
             preferences=preferences,
@@ -353,37 +355,48 @@ def choose_best_implementation(model, family, available, context):
 
 
 def choose_best_launch_geometry(module, node, target, base_candidate, candidates):
-    """Change the implementation launch only for a material modeled gain."""
-    impl = implementation_catalog_for(target).implementation(base_candidate.id)
+    """Apply Tier 2/3 config-first launch choice; fall back to roofline only when unconfigured."""
+    model = implementation_catalog_for(target)
+    impl = model.implementation(base_candidate.id)
     if impl is None:
         return "default"
     context = CostContext(module, target, node, (base_candidate,))
     workload = _workload(context, impl.family)
+
+    # Tier 2: External FLAGMEGA_SCHEDULE_TUNING_FILE always takes precedence.
+    ext_launch, _ = select_configured_launch(
+        module, node, target, base_candidate, candidates, workload, external_only=True,
+    )
+    if ext_launch is not None:
+        return ext_launch
+
+    # A candidate already configured by a declarative [[schedule_rules]] entry keeps its
+    # configured num_warps/maxnreg/cluster_size/num_blocks unless overridden externally.
+    if base_candidate.facts.get("schedule_configured"):
+        return "default"
+
+    # Tier 3: Built-in [[schedule_rules]] override roofline when matched.
+    builtin_launch, _ = select_configured_launch(
+        module, node, target, base_candidate, candidates, workload, external_only=False,
+    )
+    if builtin_launch is not None:
+        return builtin_launch
+
+    # Tier 4: Roofline launch geometry search (only when target enables cost model).
+    if not getattr(model, "use_cost_model", False) or not base_candidate.facts.get("launch_geometry"):
+        return "default"
     default = score_implementation(context, impl, workload=workload)
     alternatives = []
     for candidate in candidates[1:]:
         geometry = LaunchGeometry.from_data(candidate.parameters["geometry"])
         if (geometry.base_candidate in (None, base_candidate.id)
                 and all(value is None or node.metadata.get(key, value) == value for key, value in (
-                    ("kernel_num_warps", geometry.num_warps), ("kernel_maxnreg", geometry.maxnreg),
+                    ("kernel_num_warps", geometry.num_warps),
+                    ("kernel_maxnreg", geometry.maxnreg),
+                    ("kernel_cluster_size", geometry.cluster_size),
                 ))):
             cost = score_implementation(context, impl, geometry=geometry, workload=workload)
             if isfinite(cost):
-                if (module.metadata.get("dense_projection_encoding") == "Q6_K"
-                        and base_candidate.parameters.get("prequantize_q8_1")):
-                    rule = lookup_schedule_rule(
-                        getattr(target, "hardware", None),
-                        ScheduleProblem("matmul", m=max(1, workload.rows), n=max(1, workload.width),
-                                        k=max(1, workload.reduction), weight_encoding="q6_k"),
-                        variant="q6_k_dp4a",
-                    )
-                    preferred_launch = (
-                        (rule.candidate.num_warps, rule.candidate.maxnreg)
-                        if rule is not None and rule.candidate.maxnreg is not None
-                        else (4, 64)
-                    )
-                    if (geometry.num_warps, geometry.maxnreg) == preferred_launch:
-                        return candidate.id
                 alternatives.append((cost, candidate.id))
     if alternatives:
         cost, winner = min(alternatives)
