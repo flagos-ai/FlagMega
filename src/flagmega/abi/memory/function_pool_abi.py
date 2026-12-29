@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from math import gcd
 
+from flagmega.abi.memory.source_roots import source_root_edge_pointer_binding
 from flagmega.abi.package.dim_format import emit_triton_scalar_type
 from flagmega.errors import CodegenError
 from flagmega.ir import verify_buffer_plan
@@ -435,6 +436,11 @@ def typed_call_bindings(module, root, signature, callee, physical, pool_plan):
     """Use typed edges, pool frames and resource bindings, never emitted text."""
     edges = {e["formal"]: e for e in (*physical["arguments"], *physical["results"])}
     pools = {p["storage"]: p for p in root["pools"]}
+    source_roots = {
+        (str(view["storage"]), str(view["dtype"])): str(view["name"])
+        for view in root.get("source_root_views", ())
+    }
+    typed_storages = {storage for storage, _ in source_roots}
     actuals = {}
     for argument in callee["arguments"]:
         if argument["name"] not in signature:
@@ -452,13 +458,7 @@ def typed_call_bindings(module, root, signature, callee, physical, pool_plan):
                 raise CodegenError("Shared GPU entries require a root-addressable view offset.")
             value = expert_bank_pointer_binding(pools.get(abi["storage"], {}), abi)
             if value is None:
-                linear = abi.get("pool_byte_offset_linear")
-                value = pointer_binding(
-                    edge["actual_runtime_argument"], abi["scalar_dtype"],
-                    int(abi.get("pool_byte_offset", 0)), int(abi.get("pool_scope_stride_bytes", 0)),
-                    linear_source=(None if linear is None else f"dim_{linear['symbol']}"),
-                    linear_stride=(0 if linear is None else int(linear["stride_bytes"])),
-                )
+                value = source_root_edge_pointer_binding(edge, abi, source_roots, typed_storages, pointer_binding)
         actuals[argument["name"]] = value
     frames = {f["memory_space"]: f for f in physical["memory_pools"]}
     for pool in callee["pools"]:
