@@ -9,8 +9,12 @@ from flagmega.compiler.core.codegen.triton.templates import register_triton_temp
 
 def _nvidia_attention_template_context(_context):
     return {
-        "bounded_trig_template": "kernels/attention/rotary_embedding/platforms/nvidia/bounded_trig.py.jinja",
-        "pack_int8_template": "kernels/attention/update_paged_attention_kv_cache/platforms/nvidia/pack_int8.py.jinja",
+        "attention_bounded_sincos_module": (
+            "flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.bounded_trig"
+        ),
+        "attention_pack_int8_module": (
+            "flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.pack_int8"
+        ),
     }
 
 

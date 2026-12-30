@@ -59,12 +59,12 @@ def fixed_concat_tile_count(input_types, tile, schedule=None):
     return total
 
 
-def fixed_row_tile(outer_rows, context=None):
+def fixed_row_tile(outer_rows, context=None, *, min_rows: int | None = None):
     thresholds = _policy_thresholds(context)
-    min_rows = int(getattr(thresholds, "row_tile_min_rows", 8))
+    effective_min = int(getattr(thresholds, "row_tile_min_rows", 8)) if min_rows is None else min_rows
     single_max = int(getattr(thresholds, "row_tile_single_max_rows", 4096))
     target_tasks = int(getattr(thresholds, "row_tile_target_tasks", 1024))
-    if outer_rows < min_rows:
+    if outer_rows < effective_min:
         return None
     if outer_rows <= single_max:
         return 1

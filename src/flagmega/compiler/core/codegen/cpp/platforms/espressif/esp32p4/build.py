@@ -24,8 +24,15 @@ def toolchain_paths():
     )
 
 
+def _normalize_include_dirs(include_dir) -> tuple[Path, ...]:
+    if isinstance(include_dir, (str, os.PathLike)):
+        return (Path(include_dir),)
+    return tuple(Path(path) for path in include_dir)
+
+
 def build_runner(source, output, include_dir, provenance, *, isa=None, objects=()):
     cxx, cc = toolchain_paths()
+    include_flags = tuple(f"-I{directory}" for directory in _normalize_include_dirs(include_dir))
     isa = os.environ.get("ESP32P4_ISA", FPU_ISA) if isa is None else isa
     if isa not in (BASELINE_ISA, FPU_ISA, PIE_ISA):
         raise CodegenError(f"Unsupported ESP32P4_ISA {isa!r}.")
@@ -58,7 +65,7 @@ def build_runner(source, output, include_dir, provenance, *, isa=None, objects=(
         executable = Path(build) / output.name
         run((cxx, "-std=c++20", "-O3", f"-march={isa}", "-mabi=ilp32", "-ffp-contract=off",
              "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics", "-fPIC",
-             "-DFTT_ARCH_ESPRESSIF_ESP32P4", f"-I{include_dir}", "-c", source, "-o", kernels))
+             "-DFTT_ARCH_ESPRESSIF_ESP32P4", *include_flags, "-c", source, "-o", kernels))
         run((cc, "-O3", f"-march={BASELINE_ISA}", "-mabi=ilp32", "-fPIC", *flags, "-c", runner, "-o", main))
         run((cc, "-Wl,-elf2flt=-r", "-Wl,-elf2flt=-s65536", main, kernels, *objects, "-o", executable, "-lm"))
         with executable.open("rb") as handle:

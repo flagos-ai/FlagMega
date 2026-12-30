@@ -1,7 +1,5 @@
 # Target、代码生成后端与微内核
 
-> English: [`03-targets-and-codegen.md`](03-targets-and-codegen.md)
-
 **阅读目标与耗时。** 在 12 分钟内，你将能够把一次 kernel 选择从 target 能力一路追踪过实现 catalog 与渲染器，直至最终执行包。
 
 **前置条件。** 请先阅读[管线与选择](02-pipeline-and-selection.zh-CN.md)以及[厂商集成指南](../vendors/index.zh-CN.md)。运行 `flagmega query` 命令需使用本地源码检出。
@@ -108,7 +106,7 @@ C++ 渲染器将共享描述符投影为标量线程跨步循环，并在需要�
 flagmega lint --rule arch/plugin-isolation --rule arch/layer-dag --json
 flagmega lint --rule taxonomy/platform-placement --rule static/jinja-ast --json
 flagmega query target nvidia-sm120 --json
-flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
+flagmega query where --role microkernel --platform nvidia/sm120 --category matmul --json
 flagmega query ext CodegenBackend --json
 ```
 

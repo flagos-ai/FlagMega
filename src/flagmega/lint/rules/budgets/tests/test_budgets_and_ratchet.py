@@ -9,7 +9,7 @@ import pytest
 from flagmega.lint import evaluate_lint_gate
 
 SOURCE = "src/flagmega/"
-FTT_ARCH = "compiler/core/codegen/cpp/ftt/include/ftt/arch/"
+FTT_ARCH = "src/ftt/include/ftt/arch/"
 LEDGER = '[meta]\nschema = "flagmega.debt-ledger/v1"\n'
 SIZE = "budget/file-and-dir-size"
 SURFACE = "budget/core-surface-cap"
@@ -47,7 +47,8 @@ def test_file_size_includes_final_unterminated_line(tmp_path, path, limit):
 
 
 def test_vendor_size_is_recursive(tmp_path):
-    vendor = SOURCE + FTT_ARCH + "hexagon"
+    (tmp_path / SOURCE).mkdir(parents=True, exist_ok=True)
+    vendor = FTT_ARCH + "hexagon"
     for i in range(10):
         write(tmp_path, f"{vendor}/detail/header_{i}.h", "\n" * 500)
     assert findings(tmp_path, SIZE) == []
@@ -115,15 +116,16 @@ def test_size_ratchet_detects_growth_and_stale_exemption(tmp_path):
 
 
 def test_rule_exemption_must_match_live_debt(tmp_path):
+    (tmp_path / SOURCE).mkdir(parents=True, exist_ok=True)
     rule = "arch/ftt-arch-boundary"
-    path = SOURCE + FTT_ARCH + "hexagon/moe_hvx.h"
+    path = FTT_ARCH + "hexagon/moe_hvx.h"
     ledger = LEDGER + f'\n[exemptions."{rule}"]\nfiles = ["{path}"]\n'
     file = write(tmp_path, path, "")
     write(tmp_path, "ci/debt-ledger.toml", ledger)
     assert findings(tmp_path, rule, RATCHET) == []
     file.unlink()
     assert "stale debt-ledger entry" in findings(tmp_path, RATCHET)[0]["message"]
-    file = write(tmp_path, SOURCE + FTT_ARCH + "hexagon/primitive_ops.h", "")
+    file = write(tmp_path, FTT_ARCH + "hexagon/primitive_ops.h", "")
     write(tmp_path, "ci/debt-ledger.toml", LEDGER + f'\n[exemptions."{rule}"]\nfiles = ["{file.relative_to(tmp_path)}"]\n')
     assert "stale debt-ledger entry" in findings(tmp_path, RATCHET)[0]["message"]
 
@@ -178,7 +180,7 @@ def test_ratchet_compares_against_previous_ledger(tmp_path, monkeypatch):
 
 def test_changed_only_reports_directory_and_global_budget_findings(tmp_path):
     git(tmp_path, "init")
-    vendor = SOURCE + FTT_ARCH + "hexagon"
+    vendor = FTT_ARCH + "hexagon"
     for i in range(10):
         write(tmp_path, f"{vendor}/header_{i}.h", "\n" * 500)
     write(tmp_path, f"{vendor}/arch_types.h", "\n")

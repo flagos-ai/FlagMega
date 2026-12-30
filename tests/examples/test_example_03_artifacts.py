@@ -355,6 +355,18 @@ def test_published_artifact_paths_are_outside_tmp() -> None:
     assert all(not entry["artifact_path"].startswith("/tmp/") for entry in manifest["entries"].values())
 
 
+# Pre-op-colocation module paths recorded in the pinned ci/example-publications-flagmega-2.0
+# snapshot mapped to their current canonical op-owned Triton kernel modules.
+_OP_COLOCATED_HELPER_MODULES = {
+    "flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.common.iq4_xs_q8": (
+        "flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.common.iq4_xs.q8"
+    ),
+    "flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.attention.gqa_decode_int8": (
+        "flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.gqa_decode_int8"
+    ),
+}
+
+
 @pytest.mark.parametrize("subdir", [".", "mtp/verify_t6", "mtp/draft_mtp1", "mtp/draft_kv_t6"])
 def test_published_kernel_helper_imports_resolve_to_canonical_objects(published_bundle, subdir) -> None:
     path = published_bundle / subdir / "generated" / "generated_kernels.py"
@@ -369,10 +381,14 @@ def test_published_kernel_helper_imports_resolve_to_canonical_objects(published_
                if module == "flagmega" or module.startswith("flagmega.")]
     assert imports
     for module, symbols, line in imports:
-        assert module.startswith("flagmega.compiler.core.codegen.triton.kernels."), (path, line, module)
-        canonical = import_module(module)
+        resolved = _OP_COLOCATED_HELPER_MODULES.get(module, module)
+        assert resolved.startswith((
+            "flagmega.compiler.core.codegen.triton.kernels.",
+            "flagmega.compiler.ops.",
+        )), (path, line, module, resolved)
+        canonical = import_module(resolved)
         for symbol in symbols:
-            assert getattr(canonical, symbol) is not None, (path, line, module, symbol)
+            assert getattr(canonical, symbol) is not None, (path, line, resolved, symbol)
 
 
 def test_example_03_directory_layout_keeps_root_clean() -> None:

@@ -256,7 +256,8 @@ class NvidiaDeviceHal(BaseDeviceHal):
         if default_occupancy:
             options.pop("ptx_options", None)
         if (dispatch is not None and dispatch.microkernel is not None
-                and dispatch.microkernel.family == "dense_matmul"
+                and (dispatch.microkernel.family == "dense_matmul"
+                     or dispatch.facts.get("use_dispatch_fp_fusion") is True)
                 and "enable_fp_fusion" in dispatch.resolved_parameters):
             options["enable_fp_fusion"] = dispatch.resolved_parameters["enable_fp_fusion"]
         if 'maxnreg' in spec:

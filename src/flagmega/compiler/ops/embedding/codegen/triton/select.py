@@ -114,7 +114,7 @@ def _embedding_call(raw) -> dict[str, object]:
         hidden = hidden // block_bytes * block_elements(encoding)
     post = producer_post_program(raw, "value")
     local_capacity = local_shape[-1] * lanes
-    tile = int(raw["parameters"]["elements_per_program"])
+    tile = int(raw["parameters"].get("row_tile", raw["parameters"]["elements_per_program"]))
     byte_feature_tile = (
         ASCEND_BYTE_EMBEDDING_TILE
         if encoding is None and local_shape[0] == 1 and lanes == 1
@@ -175,6 +175,7 @@ def _embedding_call(raw) -> dict[str, object]:
         ),
         "writer_active": _tensor_output_writer_active(result_abi),
         "tile": tile,
+        "row_tasks": bool(raw["parameters"].get("row_tasks", False)),
         "byte_feature_tile": byte_feature_tile,
         "vocab_size":
         _static_shape(weight_abi, "logical_shape")[0],
@@ -197,10 +198,26 @@ class EmbeddingCandidateProvider:
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
         from flagmega.compiler.core.codegen.triton.families.selection.core import _default_proposal
+        from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+        from flagmega.ir.types.distributed_inference import tensor_of
 
         implementations = context.implementations("embedding")
+        hardware = getattr(context.target, "hardware", None)
+        extra_params: dict[str, object] = {}
+        if (
+            hardware is not None
+            and hardware.supports("fp4_mma")
+            and node.attrs.get("weight_encoding") is None
+        ):
+            out_shape = tensor_of(node.type).shape
+            if len(out_shape) == 2 and out_shape[0].is_fixed and out_shape[0].fixed_value > 1:
+                extra_params["task_mapping"] = TaskLaunchRecipe(
+                    out_shape[0].fixed_value, 1, "ordinary",
+                ).to_data()
+                extra_params["row_tile"] = 256
+                extra_params["row_tasks"] = True
         candidates = tuple(
-            context.configure_implementation(implementation)
+            context.configure_implementation(implementation, semantic_parameters=extra_params or None)
             for implementation in implementations
         )
         return _default_proposal(context, node, "embedding", candidates)

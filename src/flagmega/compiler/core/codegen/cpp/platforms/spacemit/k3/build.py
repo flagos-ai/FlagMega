@@ -71,6 +71,28 @@ def build_runner(output, include_dir, provenance):
     return _build(source, output, include_dir, provenance, argv, "runner.c")
 
 
+def _normalize_include_dirs(include_dir) -> tuple[Path, ...]:
+    if isinstance(include_dir, (str, os.PathLike)):
+        return (Path(include_dir),)
+    return tuple(Path(path) for path in include_dir)
+
+
+def _add_include_trees(archive: tarfile.TarFile, include_dirs: tuple[Path, ...]) -> None:
+    seen: set[str] = set()
+    for root in include_dirs:
+        root_path = Path(root)
+        if not root_path.is_dir():
+            continue
+        for path in sorted(root_path.rglob("*")):
+            if not path.is_file():
+                continue
+            arcname = f"include/{path.relative_to(root_path).as_posix()}"
+            if arcname in seen:
+                continue
+            seen.add(arcname)
+            archive.add(path, arcname=arcname, recursive=False)
+
+
 def _build(source, output, include_dir, provenance, argv, source_name):
     local = platform.machine() == "riscv64"
     host = "" if local else os.environ.get(BUILD_HOST_ENV, "").strip()
@@ -86,7 +108,7 @@ def _build(source, output, include_dir, provenance, argv, source_name):
     bundle = io.BytesIO()
     with tarfile.open(fileobj=bundle, mode="w:gz") as archive:
         archive.add(source, arcname=source_name, recursive=False)
-        archive.add(include_dir, arcname="include")
+        _add_include_trees(archive, _normalize_include_dirs(include_dir))
     provenance.update(
         host=platform.node() if local else host,
         source_bundle_sha256=hashlib.sha256(bundle.getbuffer()).hexdigest(),

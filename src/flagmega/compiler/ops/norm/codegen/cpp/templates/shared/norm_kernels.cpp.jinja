@@ -1,7 +1,7 @@
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% if cpp_section == "norm_stats_worker_local" %}
 // flagmega-kernel: norm_stats/portable{{ cpp_kernel_header_suffix | default("") }}
-#include <ftt/kernels/norm_partition.h>
+#include <ftt/ops/norm/norm_partition.h>
 {% for call in render_calls if call.family == "norm_stats" and call.variant == "portable" %}
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {{ entry.mesh_coordinates(worker=true) }}
@@ -102,7 +102,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 }
 {% endfor %}
 {% elif cpp_section == "norm_stats" %}
-#include <ftt/kernels/norm_partition.h>
+#include <ftt/ops/norm/norm_partition.h>
 {% if norm_ukernel_header | default(none) %}
 #include <{{ norm_ukernel_header }}>
 {% endif %}

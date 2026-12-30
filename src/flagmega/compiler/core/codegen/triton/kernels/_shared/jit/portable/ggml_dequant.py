@@ -7,16 +7,6 @@ import triton
 import triton.language as tl
 
 
-def __getattr__(name):
-    if name in {"q8_1_quantize", "q8_1_dequantize", "q8_1_dequantize_1d_128", "store_q8_1_group"}:
-        from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable import (
-            ggml_dequant_gpu as ggml_quantization_gpu,
-        )
-
-        return getattr(ggml_quantization_gpu, name)
-    raise AttributeError(name)
-
-
 @triton.jit
 def iq4_value(code):
     low = tl.where(code < 2, tl.where(code < 1, -127.0, -104.0), tl.where(code < 3, -83.0, -65.0))

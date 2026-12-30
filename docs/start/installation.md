@@ -1,7 +1,5 @@
 # Installation
 
-> 中文版：[`installation.zh-CN.md`](installation.zh-CN.md)
-
 **You will get:** a working `flagmega` command, the right FlagTree backend, and the extras
 needed for your checkpoint format. **Time:** 10–20 minutes, plus FlagTree build time.
 

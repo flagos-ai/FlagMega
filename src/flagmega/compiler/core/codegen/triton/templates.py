@@ -18,6 +18,7 @@ from jinja2 import (
     FunctionLoader,
     StrictUndefined,
     TemplateError,
+    pass_context,
 )
 
 from flagmega.compiler.core.codegen.categories import KERNEL_FAMILY_CATEGORIES
@@ -54,8 +55,22 @@ def _declarative_template_recipes():
         path = entry["path"]
         if entry.get("kind") == "native_call":
             recipes[path] = native_call_recipe(
-                entry["family"], entry["variant"], entry["module"], entry["symbol"],
-                prefix=entry.get("prefix", "arguments"), header=entry["header"],
+                entry["family"],
+                entry["variant"],
+                entry["module"],
+                entry.get("symbol", ""),
+                tuple(entry.get("operands", ())),
+                prefix=entry.get("prefix", ""),
+                alias=entry.get("alias", ""),
+                header=entry.get("header", ""),
+                phases=entry.get("phases"),
+                phase_prefix=entry.get("phase_prefix", "phase_arguments"),
+                use_kernel_decorator=bool(entry.get("use_kernel_decorator", False)),
+                needs_mesh=bool(entry.get("needs_mesh", False)),
+                guard=entry.get("guard", ""),
+                optional_operands=entry.get("optional_operands"),
+                kwargs=entry.get("kwargs"),
+                kwargs_field=entry.get("kwargs_field", ""),
             )
         else:
             recipes[path] = TemplateRecipe(entry["template"], dict(entry.get("params", {})))
@@ -67,6 +82,11 @@ _DIGIT_STEM_WORDS = {"2": "two"}
 def _require_codegen(condition: bool, message: str) -> None:
     if not condition:
         raise CodegenError(message)
+
+
+@pass_context
+def _ctx_value(context, name: str, default: object = False) -> object:
+    return context.get(name, default)
 
 
 def _arch_template_stems(variant: str, platform: str | None, architecture: str | None) -> tuple[str, ...]:
@@ -139,8 +159,6 @@ def _target_template_context(context: Mapping[str, object]) -> dict[str, object]
             triton_scalar_broadcast_splat=True,
             triton_explicit_i32_byte_loads=True,
             triton_avoid_u16_pointer_load=True,
-            warp_gemv_tiled=True,
-            warp_gemv_header_suffix=header,
             greedy_tiled_single_owner=True,
             greedy_header_suffix=header,
         )
@@ -260,7 +278,9 @@ class TritonTemplateRegistry:
 
         self.environment.globals.update(require_codegen=_require_codegen, phase_alignment=phase_alignment,
                                         prefetch_slots=PREFETCH_PROGRESS_SLOTS,
-                                        next_power_of_two=_next_power_of_two)
+                                        next_power_of_two=_next_power_of_two,
+                                        ctx_value=_ctx_value)
+        self.environment.filters["py_literal"] = repr
 
     def counter_slots(self, platform: str, architecture: str) -> int:
         """int64 device counters each call of ``counter_families`` may use.

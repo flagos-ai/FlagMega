@@ -1,7 +1,5 @@
 # 系统分层与五轴分类法
 
-> English: [`00-architecture.md`](00-architecture.md)
-
 **阅读目标与耗时。** 在 12 分钟内，你将能够把一项改动准确归位到分层 DAG 中，识别其所属 Host，并检查拟议源码路径是否符合分类法规范。
 
 **前置条件。** 请先阅读[设计评审中心](index.zh-CN.md)与[管线总览](02-pipeline-and-selection.zh-CN.md)。在本地 [FlagMega 检出环境](../start/installation.zh-CN.md)中运行源码查询命令。
@@ -100,7 +98,7 @@ flagmega lint --rule arch/layer-dag --rule arch/plugin-isolation --json
 flagmega lint --pack taxonomy --json
 flagmega query ext --json
 flagmega query deps hosting --json
-flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
+flagmega query where --role microkernel --platform nvidia/sm120 --category matmul --json
 ```
 
 使用 `arch/layer-dag` 检查 import 方向，使用 `taxonomy/max-flat-files` 检查目录宽度。放置查询会直接返回指定角色的规范路径、文件命名约定及相关检查项。

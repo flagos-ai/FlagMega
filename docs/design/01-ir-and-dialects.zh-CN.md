@@ -1,7 +1,5 @@
 # 核心 IR、融合与 Dialect
 
-> English: [`01-ir-and-dialects.md`](01-ir-and-dialects.md)
-
 **阅读目标与耗时。** 在 12 分钟内，你将能够从 op 声明一路追踪到类型化 checkpoint，并在归属边界上评审 fusion 或 dialect 改动。
 
 **前置条件。** 请先阅读[系统分层](00-architecture.zh-CN.md)，并参考[快速入门](../start/quickstart.zh-CN.md)获取一个小型可信 checkpoint，以便运行下文验证命令。

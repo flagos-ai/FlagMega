@@ -42,67 +42,74 @@ if TYPE_CHECKING:
     )
 
 
+def _rms_norm_row_partition(node: Node, context: TritonCandidateContext) -> tuple[int | None, dict | None]:
+    from flagmega.compiler.core.codegen.triton.families.selection.fixed_tensor_tiles import (
+        fixed_row_tile,
+        uses_fixed_tensor_tiles,
+    )
+    from flagmega.ir.types.distributed_inference import tensor_of
+
+    row_tile = None
+    row_task_mapping = None
+    out_tensor = tensor_of(node.type)
+    if out_tensor.rank >= 2 and all(dim.is_fixed for dim in out_tensor.shape[:-1]):
+        outer_rows = prod(dim.fixed_value for dim in out_tensor.shape[:-1])
+        large_tensor = uses_fixed_tensor_tiles(node, context)
+        if large_tensor or (
+            outer_rows >= 8 and _single_owner_multi_cta(node, context)
+        ):
+            row_tile = fixed_row_tile(outer_rows, context, min_rows=2 if large_tensor else None)
+    elif (
+        out_tensor.rank >= 2
+        and not out_tensor.shape[0].is_fixed
+        and all(dim.is_fixed for dim in out_tensor.shape[1:-1])
+        and node.metadata.get("kernel_program_kind") in (None, "ordinary")
+    ):
+        from flagmega.ir import DistributedType
+        from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
+        from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+
+        mesh = effective_execution_mesh(context.module, node)
+        hardware = getattr(context.target, "hardware", None)
+        single_block_type = (
+            not isinstance(node.type, DistributedType)
+            or node.type.placement.physical_level_size("b") == 1
+        )
+        thresholds = getattr(hardware, "policy_thresholds", None)
+        min_bytes = getattr(thresholds, "multi_cta_min_bytes", 32768) or 32768
+        max_rows = out_tensor.shape[0].maximum
+        elem_bytes = getattr(out_tensor.dtype, "itemsize", None) or getattr(
+            getattr(out_tensor.dtype, "elem_type", None), "itemsize", 4
+        )
+        max_nbytes = (
+            max_rows * prod(dim.fixed_value for dim in out_tensor.shape[1:]) * elem_bytes
+            if max_rows is not None and all(dim.is_fixed for dim in out_tensor.shape[1:])
+            else None
+        )
+        if (
+            context.codegen_backend in (None, "triton")
+            and hardware is not None
+            and hardware.execution_model != "simd"
+            and single_block_type
+            and mesh in (None, ExecutionMesh.fixed((1,)), ExecutionMesh.dynamic())
+            and max_nbytes is not None
+            and max_nbytes >= min_bytes
+        ):
+            outer_factor = prod((dim.fixed_value for dim in out_tensor.shape[1:-1]), start=1)
+            outer_work = out_tensor.shape[0] if outer_factor == 1 else out_tensor.shape[0] * outer_factor
+            row_task_mapping = TaskLaunchRecipe(outer_work, 1, "ordinary").to_data()
+    return row_tile, row_task_mapping
+
+
 @register_triton_candidate_provider
 class RmsNormCandidateProvider:
     op_names = frozenset({"nn.rms_norm"})
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
         from flagmega.compiler.core.codegen.triton.families.selection.core import _default_proposal
-        from flagmega.compiler.core.codegen.triton.families.selection.fixed_tensor_tiles import (
-            fixed_row_tile,
-            uses_fixed_tensor_tiles,
-        )
-        from flagmega.ir.types.distributed_inference import tensor_of
 
         contract = vectorization_contract(node)
-        row_tile = None
-        row_task_mapping = None
-        out_tensor = tensor_of(node.type)
-        if out_tensor.rank >= 2 and all(dim.is_fixed for dim in out_tensor.shape[:-1]):
-            outer_rows = prod(dim.fixed_value for dim in out_tensor.shape[:-1])
-            if uses_fixed_tensor_tiles(node, context) or (
-                outer_rows >= 8 and _single_owner_multi_cta(node, context)
-            ):
-                row_tile = fixed_row_tile(outer_rows, context)
-        elif (
-            out_tensor.rank >= 2
-            and not out_tensor.shape[0].is_fixed
-            and all(dim.is_fixed for dim in out_tensor.shape[1:-1])
-            and node.metadata.get("kernel_program_kind") in (None, "ordinary")
-        ):
-            from flagmega.ir import DistributedType
-            from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
-            from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
-
-            mesh = effective_execution_mesh(context.module, node)
-            hardware = getattr(context.target, "hardware", None)
-            single_block_type = (
-                not isinstance(node.type, DistributedType)
-                or node.type.placement.physical_level_size("b") == 1
-            )
-            thresholds = getattr(hardware, "policy_thresholds", None)
-            min_bytes = getattr(thresholds, "multi_cta_min_bytes", 32768) or 32768
-            max_rows = out_tensor.shape[0].maximum
-            elem_bytes = getattr(out_tensor.dtype, "itemsize", None) or getattr(
-                getattr(out_tensor.dtype, "elem_type", None), "itemsize", 4
-            )
-            max_nbytes = (
-                max_rows * prod(dim.fixed_value for dim in out_tensor.shape[1:]) * elem_bytes
-                if max_rows is not None and all(dim.is_fixed for dim in out_tensor.shape[1:])
-                else None
-            )
-            if (
-                context.codegen_backend in (None, "triton")
-                and hardware is not None
-                and hardware.execution_model != "simd"
-                and single_block_type
-                and mesh in (None, ExecutionMesh.fixed((1,)), ExecutionMesh.dynamic())
-                and max_nbytes is not None
-                and max_nbytes >= min_bytes
-            ):
-                outer_factor = prod((dim.fixed_value for dim in out_tensor.shape[1:-1]), start=1)
-                outer_work = out_tensor.shape[0] if outer_factor == 1 else out_tensor.shape[0] * outer_factor
-                row_task_mapping = TaskLaunchRecipe(outer_work, 1, "ordinary").to_data()
+        row_tile, row_task_mapping = _rms_norm_row_partition(node, context)
         candidates = tuple(
             context.configure_implementation(
                 implementation,
@@ -378,10 +385,11 @@ class LayerNormCandidateProvider:
         out_tensor = tensor_of(node.type)
         if out_tensor.rank >= 2 and all(dim.is_fixed for dim in out_tensor.shape[:-1]):
             outer_rows = prod(dim.fixed_value for dim in out_tensor.shape[:-1])
-            if uses_fixed_tensor_tiles(node, context) or (
+            large_tensor = uses_fixed_tensor_tiles(node, context)
+            if large_tensor or (
                 outer_rows >= 8 and _single_owner_multi_cta(node, context)
             ):
-                row_tile = fixed_row_tile(outer_rows, context)
+                row_tile = fixed_row_tile(outer_rows, context, min_rows=2 if large_tensor else None)
         candidates = tuple(
             context.configure_implementation(
                 implementation,

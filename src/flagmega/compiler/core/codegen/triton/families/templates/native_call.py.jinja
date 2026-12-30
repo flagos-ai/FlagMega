@@ -1,17 +1,105 @@
 {% if native_header %}
 # flagmega-kernel: {{ native_header }}
 {% endif %}
-from {{ native_module }} import {{ native_name }}{{ " as " ~ native_alias if native_alias != native_name else "" }}
-
-{% for call in render_calls if call.family == native_family and call.variant == native_variant %}
-@triton.jit
-def {{ call.symbol }}({{ call.signature }}):
-{% set arguments = call[native_prefix] | list if native_prefix else [] %}
-{% for field in native_operands %}
-{% do arguments.append([call] | map(attribute=field) | first) %}
+{% if native_use_kernel_decorator | default(false) or native_needs_mesh | default(false) %}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% endif %}
+{% if native_phases %}
+{% for _phase, fn, alias in native_phases %}
+from {{ native_module }} import {{ fn }}{{ " as " ~ alias if alias != fn else "" }}
 {% endfor %}
-    {{ native_alias }}({{ arguments | join(", ") }})
+
+{% if render_calls is defined %}
+{% for call in render_calls if call.family == native_family and (call.variant | default("")) == native_variant and call.native_phase is defined %}
+{% do require_codegen(call.native_phase in native_phase_names, "Unknown native phase " ~ (call.native_phase | py_literal) ~ " for " ~ native_family ~ "/" ~ native_variant ~ ".") %}
+{% do require_codegen(native_phase_prefix in call and call.native_phase in call[native_phase_prefix], "Missing phase arguments " ~ native_phase_prefix ~ "[" ~ (call.native_phase | py_literal) ~ "] for " ~ native_family ~ "/" ~ native_variant ~ ".") %}
+{% if native_use_kernel_decorator | default(false) %}
+{{ entry.kernel_decorator(call) }}
+{% else %}
+@triton.jit
+{% endif %}
+def {{ call.symbol }}({{ call.signature }}):
+{% if native_needs_mesh | default(false) %}
+{{ entry.mesh_coordinates() }}
+{% endif %}
+{% for phase, _fn, alias in native_phases if call.native_phase == phase %}
+{% set arguments = call[native_phase_prefix][phase] | list %}
+{% set guard = call.phase_guards[phase] if call.phase_guards is defined and phase in call.phase_guards else None %}
+{% if guard %}
+    if {{ guard }}:
+        {{ alias }}({{ arguments | join(", ") }})
+{% else %}
+    {{ alias }}({{ arguments | join(", ") }})
+{% endif %}
+{% endfor %}
 {% if native_spacing %}
 
 {% endif %}
 {% endfor %}
+{% endif %}
+{% else %}
+from {{ native_module }} import {{ native_name }}{{ " as " ~ native_alias if native_alias != native_name else "" }}
+
+{% if render_calls is defined %}
+{% for call in render_calls if call.family == native_family and (call.variant | default("")) == native_variant %}
+{% if native_prefix %}
+{% do require_codegen(native_prefix in call, "Missing native_call prefix field " ~ (native_prefix | py_literal) ~ " for " ~ native_family ~ "/" ~ native_variant ~ ".") %}
+{% endif %}
+{% if native_use_kernel_decorator | default(false) %}
+{{ entry.kernel_decorator(call) }}
+{% else %}
+@triton.jit
+{% endif %}
+def {{ call.symbol }}({{ call.signature }}):
+{% if native_needs_mesh | default(false) %}
+{{ entry.mesh_coordinates() }}
+{% endif %}
+{% set arguments = call[native_prefix] | list if native_prefix else [] %}
+{% for field in native_operands %}
+{% do arguments.append(call[field]) %}
+{% endfor %}
+{% for field, fallback in native_optional_operands | default(()) %}
+{% do require_codegen(field in call, "Missing optional operand field " ~ (field | py_literal) ~ " for " ~ native_family ~ "/" ~ native_variant ~ ".") %}
+{% do arguments.append(call[field] if call[field] is not none else call[fallback]) %}
+{% endfor %}
+{% set kw_parts = [] %}
+{% set seen_kw = [] %}
+{% for key, field in native_kwargs | default(()) %}
+{% do require_codegen(key not in seen_kw, "Duplicate native_call kwarg " ~ (key | py_literal) ~ ".") %}
+{% do seen_kw.append(key) %}
+{% if field.startswith("$") %}
+{% do kw_parts.append(key ~ "=" ~ (call[field[1:]] | py_literal)) %}
+{% elif field.startswith("@") %}
+{% set ctx_parts = field[1:].split(":", 1) %}
+{% set ctx_val = ctx_value(ctx_parts[0], ctx_parts[1] if ctx_parts | length > 1 else false) %}
+{% do kw_parts.append(key ~ "=" ~ ctx_val) %}
+{% elif field.startswith("=") %}
+{% do kw_parts.append(key ~ "=" ~ field[1:]) %}
+{% elif "?" in field %}
+{% set opt_parts = field.split("?", 1) %}
+{% set opt_val = call[opt_parts[0]] if (opt_parts[0] in call and call[opt_parts[0]] is not none) else opt_parts[1] %}
+{% do kw_parts.append(key ~ "=" ~ opt_val) %}
+{% else %}
+{% do kw_parts.append(key ~ "=" ~ call[field]) %}
+{% endif %}
+{% endfor %}
+{% if native_kwargs_field | default("") and native_kwargs_field in call %}
+{% for key, value in call[native_kwargs_field].items() %}
+{% do require_codegen(key not in seen_kw, "Duplicate native_call kwarg " ~ (key | py_literal) ~ ".") %}
+{% do seen_kw.append(key) %}
+{% do kw_parts.append(key ~ "=" ~ value) %}
+{% endfor %}
+{% endif %}
+{% set all_args = arguments + kw_parts %}
+{% if native_guard | default("") and native_guard in call %}
+    if {{ call[native_guard] }}:
+        {{ native_alias }}({{ all_args | join(", ") }})
+{% else %}
+    {{ native_alias }}({{ all_args | join(", ") }})
+{% endif %}
+{% if native_spacing %}
+
+{% endif %}
+{% endfor %}
+{% endif %}
+{% endif %}

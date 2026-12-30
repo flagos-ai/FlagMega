@@ -1,7 +1,7 @@
 # flagmega-kernel: gdn_convolution/sm120_conv_l2
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% if render_calls | selectattr("variant", "eq", "sm120_conv_l2") | list %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.gdn_projection import _conv
+from flagmega.compiler.ops.recurrent.codegen.triton.kernels.platforms.nvidia.sm120.gdn_projection import _conv
 {% endif %}
 
 {% for call in render_calls if call.variant == "sm120_conv_l2" %}

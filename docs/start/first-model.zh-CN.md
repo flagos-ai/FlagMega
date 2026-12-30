@@ -1,7 +1,5 @@
 # 跑通第一个模型
 
-> English: [`first-model.md`](first-model.md)
-
 **目标：** 将真实模型 checkpoint 编译为经过校验的 GPU 可执行 artifact，运行一步 decode，并
 读取 logits 与 paged KV 状态。
 

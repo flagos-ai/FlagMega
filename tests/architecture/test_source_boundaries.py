@@ -43,10 +43,11 @@ def test_no_ntt_paths_exist():
         SOURCE / "compiler" / "targets" / "ntt_options.py",
         SOURCE / "compiler" / "targets" / "pyntt.py",
         SOURCE / "compiler" / "targets" / "pyntt_split.py",
-        SOURCE / "compiler" / "core" / "codegen" / "cpp" / "ftt" / "NTT-LICENSE",
+        SOURCE / "compiler" / "core" / "codegen" / "cpp" / "ftt",
+        REPO / "src" / "ftt" / "NTT-LICENSE",
     ]
     assert not [str(path.relative_to(REPO)) for path in forbidden_paths if _has_live_files(path)]
-    assert (SOURCE / "compiler" / "core" / "codegen" / "cpp" / "ftt" / "THIRD-PARTY-LICENSE").is_file()
+    assert (REPO / "src" / "ftt" / "THIRD-PARTY-LICENSE").is_file()
     relative_paths = (path.relative_to(REPO) for path in _repository_paths())
     assert not [
         str(path) for path in relative_paths
@@ -102,6 +103,8 @@ def test_repository_paths_ignore_bytecode_only_directories(tmp_path, monkeypatch
 def test_no_eval_or_exec_in_codegen():
     violations = []
     for path in sorted((SOURCE / "compiler/core/codegen").rglob("*.py")):
+        if "tests" in path.relative_to(SOURCE).parts:
+            continue
         tree = ast.parse(path.read_text(), filename=str(path))
         modules = {"builtins"}
         operators = {"eval", "exec"}
@@ -127,7 +130,7 @@ def test_op_categorized_directory_taxonomy():
     def contents(path):
         entries = [entry for entry in (SOURCE / path).iterdir() if _has_live_files(entry)]
         return (
-            {entry.name for entry in entries if entry.is_dir()},
+            {entry.name for entry in entries if entry.is_dir() and entry.name != "tests"},
             {entry.name for entry in entries if entry.is_file()},
         )
 
@@ -352,7 +355,7 @@ def test_no_nvidia_ptx_in_portable_triton_amd_renders():
     from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
     from flagmega.compiler.targets import get_target
     from flagmega.compiler.core.codegen.triton.families.selection.loader import portable_triton_implementation_model
-    from tests.targets.test_amd_gguf_compilation import assert_rdna_source
+    from flagmega.compiler.core.targets.tests.test_amd_gguf_compilation import assert_rdna_source
 
     target = get_target("amd-gfx1100")
     registry = TritonTemplateRegistry()

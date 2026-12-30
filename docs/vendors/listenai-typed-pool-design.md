@@ -1,7 +1,5 @@
 # ListenAI typed pool design
 
-> 中文: [`listenai-typed-pool-design.zh-CN.md`](listenai-typed-pool-design.zh-CN.md)
-
 ## Status
 
 The typed pool path is implemented in FlagMega. It keeps runtime pools in the existing byte

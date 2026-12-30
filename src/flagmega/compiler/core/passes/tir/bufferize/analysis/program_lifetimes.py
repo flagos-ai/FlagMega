@@ -69,6 +69,53 @@ def _stream_schedule_use_ends(module, nodes) -> dict[str, int]:
     return ends
 
 
+def _async_staging_use_ends(module, nodes) -> dict[str, int]:
+    """Extend async staging ops through the completion/join site consuming their handle.
+
+    An asynchronous staging kernel (such as ``mem.bank_stage_async``) may run
+    on a secondary stream concurrently with subsequent stream-0 operations
+    until the consumer that joins its completion handle executes. Keeping its
+    inputs and workspaces live until that consumer prevents the buffer planner
+    from reusing its input storage (e.g. ``miss_offsets``) while the async
+    staging kernel is still reading it.
+    """
+    from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
+
+    indexes = {node.id: index for index, node in enumerate(nodes)}
+    users: dict[str, list[str]] = {}
+    for node in nodes:
+        for inp in node.inputs:
+            if inp in indexes:
+                users.setdefault(inp, []).append(node.id)
+    ends: dict[str, int] = {}
+    for index, node in enumerate(nodes):
+        if node.op not in {"tir.call", "tir.kernel"}:
+            continue
+        dispatch = kernel_dispatch_for_call(module, node)
+        if dispatch is None or dispatch.semantic_op != "mem.bank_stage_async":
+            continue
+        # Walk direct consumers (and any forwarding/wait wrappers) to find the join point.
+        seen: set[str] = {node.id}
+        stack = list(users.get(node.id, ()))
+        max_end = index
+        while stack:
+            uid = stack.pop()
+            if uid in seen:
+                continue
+            seen.add(uid)
+            max_end = max(max_end, indexes[uid])
+            unode = nodes[indexes[uid]]
+            if unode.op in {"builtin.get_item", "builtin.tuple", "mem.bank_wait"}:
+                stack.extend(users.get(uid, ()))
+            elif unode.op in {"tir.call", "tir.kernel"}:
+                udisp = kernel_dispatch_for_call(module, unode)
+                if udisp is not None and udisp.semantic_op == "mem.bank_wait":
+                    stack.extend(users.get(uid, ()))
+        if max_end > index:
+            ends[node.id] = max_end
+    return ends
+
+
 def program_use_ends(module, function, nodes):
     """Extend each call through every program not ordered after its completion.
 
@@ -86,6 +133,8 @@ def program_use_ends(module, function, nodes):
     ancestors = program_ancestors(programs)
     if function.name != module.entry or ancestors is None:
         ends = _stream_schedule_use_ends(module, nodes) if function.name == module.entry else {}
+        for nid, end in _async_staging_use_ends(module, nodes).items():
+            ends[nid] = max(ends.get(nid, -1), end)
         regions = compact_shared_expert_regions(module, nodes)
         if regions:
             indexes = {node.id: index for index, node in enumerate(nodes)}

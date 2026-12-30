@@ -110,7 +110,14 @@ class ElementwiseCandidateProvider:
             and mesh in (None, ExecutionMesh.fixed((1,)))
             and bool(shape)
             and all(d.is_fixed for d in shape[1:])
-            and not shape[0].is_fixed
+            and (
+                not shape[0].is_fixed
+                or (
+                    isinstance(node.type, DistributedType)
+                    and not getattr(context.target, "ordinary_decode", False)
+                    and elementwise_work_size(tensor_of(node.type), contract) > 256
+                )
+            )
         )
         generic_work = elementwise_work_size(tensor_of(node.type), contract) if generic_gpu_tiles else None
         input_types = tuple(context.module.node_map[value].type for value in node.inputs) if corex_eligible else ()

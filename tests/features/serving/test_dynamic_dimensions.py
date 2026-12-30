@@ -62,7 +62,7 @@ def test_cpp_unified_abi_v3_dynamic_dimensions_execute_end_to_end(tmp_path):
     import shutil
     import subprocess
 
-    from flagmega.compiler.core.codegen.cpp import FTT_INCLUDE_DIR, render_cpp_source_package
+    from flagmega.compiler.core.codegen.cpp import cpp_include_flags, render_cpp_source_package
     from flagmega.compiler import Compiler
     from flagmega.compiler.core.options import CompileOptions
     from flagmega.runtime.backends.cpp.library import (
@@ -92,7 +92,7 @@ def test_cpp_unified_abi_v3_dynamic_dimensions_execute_end_to_end(tmp_path):
     subprocess.run(
         [
             cxx, "-std=c++20", "-O2", "-fopenmp", "-DFTT_ARCH_CPU", "-shared", "-fPIC",
-            "-I", str(FTT_INCLUDE_DIR), str(source), "-o", str(shared_lib),
+            *cpp_include_flags(), str(source), "-o", str(shared_lib),
         ],
         check=True,
     )

@@ -390,6 +390,8 @@ def _triton_dtype(dtype: str) -> str:
     try:
         return {
             "bfloat16": "tl.bfloat16",
+            "float8_e4m3fn": "tl.float8e4nv",
+            "float8_e5m2": "tl.float8e5",
             "float16": "tl.float16",
             "float32": "tl.float32",
             "int8": "tl.int8",

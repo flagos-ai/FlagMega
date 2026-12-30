@@ -2,9 +2,9 @@
 //
 // This is the C++ counterpart of `codegen/triton/module.py.jinja`. It is built
 // into one shared library and launched from the FlagMega Python runtime
-// through the plain-C ABI declared in <ftt/runtime.h>.
+// through the plain-C ABI declared in <flagmega/runtime.h>.
 #include <ftt/ftt.h>
-#include <ftt/runtime.h>
+#include <flagmega/runtime.h>
 #include <cstdint>
 {% if cpu_attention_diagnostic %}
 static ftt::bfloat16_t _ftt_attention_diagnostic[{{ cpu_attention_diagnostic.capacity }}];

@@ -1,7 +1,5 @@
 # QQ 群
 
-> English: [`qq.md`](qq.md)
-
 **QQ 群号：1085142103**
 
 QQ 群是讨论 FlagTree / FlagMega、分享 trace 以及反馈特定硬件后端问题的最快渠道。群内以中文

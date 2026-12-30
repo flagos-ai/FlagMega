@@ -13,6 +13,7 @@ from flagmega.ir.ops.nn.attention.sparse_index_select import SparseIndexSelect
 from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache import (
     UpdatePagedAttentionKVCache,
 )
+from flagmega.ir.ops.nn.conv.conv2d import Conv2d as Conv2d
 from flagmega.ir.ops.nn.elementwise.elu import Elu
 from flagmega.ir.ops.nn.elementwise.softmax import Softmax
 from flagmega.ir.ops.nn.embedding.token_embedding import Embedding
@@ -28,7 +29,6 @@ from flagmega.ir.ops.nn.recurrent.gated_delta_net import GatedDeltaNet
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import GatedDeltaNetConvolution
 from flagmega.ir.ops.nn.recurrent.gdn_state_slice import GatedDeltaNetStateSlice
 from flagmega.ir.ops.nn.sampling.greedy_sample import GreedySample
-from flagmega.ir.ops.nn.tensor.conv2d import Conv2d as Conv2d
 from flagmega.ir.schemas.states.dsa_indexer import DsaIndexerStateConfig
 
 from .attention import (

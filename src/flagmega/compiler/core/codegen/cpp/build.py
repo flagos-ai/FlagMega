@@ -61,7 +61,7 @@ def build_cpp_package(
 ) -> Path:
     """Compile one generated source into a shared library and return its path."""
 
-    from flagmega.compiler.core.codegen.cpp.build_support.toolchain import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build_support.toolchain import cpp_include_dirs
 
     validate_cpp_max_registers(max_registers_per_thread, target=target)
     source_path = Path(source).resolve()
@@ -73,12 +73,12 @@ def build_cpp_package(
         from flagmega.compiler.core.codegen.cpp.platforms.espressif.esp32p4.build import build_runner
 
         provenance = {} if build_provenance is None else build_provenance
-        return build_runner(source_path, output_path, FTT_INCLUDE_DIR, provenance)
+        return build_runner(source_path, output_path, cpp_include_dirs(), provenance)
     if target == K3_TARGET:
         from flagmega.compiler.core.codegen.cpp.platforms.spacemit.k3.build import build_library
 
         provenance = {} if build_provenance is None else build_provenance
-        return build_library(source_path, output_path, FTT_INCLUDE_DIR, provenance)
+        return build_library(source_path, output_path, cpp_include_dirs(), provenance)
     toolchain = resolve_toolchain(target)
     command = toolchain.command(
         source_path, output_path, max_registers_per_thread=max_registers_per_thread)
@@ -164,19 +164,20 @@ def _link_hexagon_programs(toolchain, sources, output, work, extra_flags, extra_
                            extra_objects=()) -> Path:
     from concurrent.futures import ThreadPoolExecutor
 
-    from flagmega.compiler.core.codegen.cpp.build_support.toolchain import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build_support.toolchain import cpp_include_flags
     from flagmega.compiler.core.codegen.cpp.platforms.hexagon.dispatch_source import (
         _HEXAGON_MAP_CALLS,
         _HEXAGON_MAP_WINDOW,
         _HEXAGON_PROGRAM_SYMBOLS,
     )
+    include_flags = cpp_include_flags()
     objects, declarations, cases, commands = [], [], [], []
     for index, source in enumerate(sources):
         obj = work / f"program{index}.o"
         renames = tuple(f"-D{symbol}={symbol}__program{index}" for symbol in _HEXAGON_PROGRAM_SYMBOLS)
         command = (str(toolchain.compiler), *toolchain.target_flags, *extra_flags, "-std=c++20", "-O3",
                    *toolchain.host_flags, *renames, *(f"-D{name}" for name in defines), f"-D{toolchain.arch_define}",
-                   f"-I{FTT_INCLUDE_DIR}", "-c",
+                   *include_flags, "-c",
                    str(source), "-o", str(obj))
         commands.append(command)
         objects.append(str(obj))
@@ -198,7 +199,7 @@ def _link_hexagon_programs(toolchain, sources, output, work, extra_flags, extra_
     dispatch.write_text(dispatch_src)
     dispatch_object = work / "dispatch.o"
     commands.append((str(toolchain.compiler), *toolchain.target_flags, *extra_flags, "-std=c++20", "-O2",
-                     *toolchain.host_flags, f"-I{FTT_INCLUDE_DIR}", "-c", str(dispatch), "-o", str(dispatch_object)))
+                     *toolchain.host_flags, *include_flags, "-c", str(dispatch), "-o", str(dispatch_object)))
     max_jobs = int(os.environ.get("FLAGMEGA_HEXAGON_BUILD_JOBS", str(min(os.cpu_count() or 4, 10))))
     with ThreadPoolExecutor(max_workers=max(1, min(len(commands), max_jobs))) as pool:
         for future in [pool.submit(_run_build, cmd, toolchain) for cmd in commands]:
@@ -254,13 +255,25 @@ from flagmega.compiler.core.codegen.cpp.build_support.toolchain import (
     ESP32P4_TARGET as ESP32P4_TARGET,
 )
 from flagmega.compiler.core.codegen.cpp.build_support.toolchain import (
+    FLAGMEGA_ABI_INCLUDE_DIR as FLAGMEGA_ABI_INCLUDE_DIR,
+)
+from flagmega.compiler.core.codegen.cpp.build_support.toolchain import (
     FTT_INCLUDE_DIR as FTT_INCLUDE_DIR,
+)
+from flagmega.compiler.core.codegen.cpp.build_support.toolchain import (
+    FTT_ROOT as FTT_ROOT,
 )
 from flagmega.compiler.core.codegen.cpp.build_support.toolchain import (
     HexagonBuildDefaults as HexagonBuildDefaults,
 )
 from flagmega.compiler.core.codegen.cpp.build_support.toolchain import (
     amd_toolchain as amd_toolchain,
+)
+from flagmega.compiler.core.codegen.cpp.build_support.toolchain import (
+    cpp_include_dirs as cpp_include_dirs,
+)
+from flagmega.compiler.core.codegen.cpp.build_support.toolchain import (
+    cpp_include_flags as cpp_include_flags,
 )
 from flagmega.compiler.core.codegen.cpp.build_support.toolchain import (
     hexagon_toolchain as hexagon_toolchain,
@@ -304,10 +317,14 @@ __all__ = [
     "CPU_SVE_DOTS",
     "CPU_SVE_LANE_DOT",
     "CPU_SVE_RNO_DOT",
+    "FLAGMEGA_ABI_INCLUDE_DIR",
     "FTT_INCLUDE_DIR",
+    "FTT_ROOT",
     "build_cpp_package",
     "cpu_compiler_family",
     "cpu_execution_contract",
+    "cpp_include_dirs",
+    "cpp_include_flags",
     "resolve_toolchain",
     "toolchain_available",
     "validate_cpp_max_registers",

@@ -102,66 +102,6 @@ def {{ call.symbol }}({{ call.signature }}):
         _stage_bank_slot({{ call.cold_base }}, {{ call.stage_base }} + _fm_route * {{ call.slot_bytes }}, _fm_miss, _fm_chunk, {{ call.slot_bytes }}, {{ call.stage_chunks }}, {{ call.stage_vec_bytes }})
 {% endif %}
 {% endif %}
-{% elif call.family == "grouped_matmul" and call.variant == "nvfp4_mma" %}
-    _fm_base_tid = tl.program_id(0) + tl.num_programs(0) * (tl.program_id(1) + tl.num_programs(1) * tl.program_id(2))
-    _fm_stride = tl.num_programs(0) * tl.num_programs(1) * tl.num_programs(2)
-    _fm_tokens = {{ call.tokens }}
-    _fm_total_pairs = _fm_tokens * {{ call.routes }}
-    _fm_n_groups: tl.constexpr = {{ call.n_groups | default(call.tiles) }}
-    _fm_n_per_cta: tl.constexpr = {{ call.n_tiles_per_cta | default(1) }}
-    _fm_scan_idx = tl.arange(0, 512)
-    _fm_bm_idx = tl.arange(0, {{ call.tile_m }})
-    _fm_t0_r = tl.arange(0, {{ call.route_tile }})
-    _fm_t0_valid = _fm_t0_r < {{ call.routes }}
-    _fm_t0_e = tl.load({{ call.indices_ptr }} + _fm_t0_r, _fm_t0_valid, other=-1)
-    for _fm_task in tl.range(_fm_base_tid, {{ call.experts }} * _fm_n_groups, _fm_stride):
-        _fm_expert = _fm_task // _fm_n_groups
-        _fm_pn = _fm_task % _fm_n_groups
-        _fm_col_base = _fm_pn * (_fm_n_per_cta * {{ call.tile_n }})
-        _fm_t0_hit = _fm_t0_valid & (_fm_t0_e == _fm_expert)
-        _fm_t0_any = tl.sum(_fm_t0_hit.to(tl.int32)) > 0
-        _fm_t0_route = tl.min(tl.where(_fm_t0_hit, _fm_t0_r, {{ call.route_tile }}), axis=0)
-        _fm_pair_buf = tl.zeros(({{ call.tile_m }},), tl.int32)
-        _fm_n_found = 0
-        _fm_first_pair = -1
-        for _fm_scan_start in tl.range(0, _fm_total_pairs, 512):
-            _fm_s_pos = _fm_scan_start + _fm_scan_idx
-            _fm_s_valid = _fm_s_pos < _fm_total_pairs
-            _fm_s_e = tl.load({{ call.indices_ptr }} + _fm_s_pos, _fm_s_valid, other=-1)
-            _fm_s_m = _fm_s_valid & (_fm_s_e == _fm_expert)
-            _fm_s_cnt = tl.sum(_fm_s_m.to(tl.int32))
-            while _fm_s_cnt > 0:
-                _fm_first = tl.min(tl.where(_fm_s_m, _fm_scan_idx, 512), axis=0)
-                _fm_pair_id = _fm_scan_start + _fm_first
-                _fm_s_m = _fm_s_m & (_fm_scan_idx != _fm_first)
-                _fm_s_cnt -= 1
-                if _fm_first_pair < 0:
-                    _fm_first_pair = _fm_pair_id
-                _fm_pair_buf = tl.where(_fm_bm_idx == _fm_n_found, _fm_pair_id, _fm_pair_buf)
-                _fm_n_found += 1
-                if _fm_n_found == {{ call.tile_m }}:
-                    _nvfp4_grouped_mma_tile(
-                        {{ call.source_ptr }}, {{ call.output_ptr }}, {{ call.slots_ptr }},
-                        {{ call.resident_base }}, {{ call.stage_base }}, {{ call.cold_base }},
-                        _fm_pair_buf, _fm_n_found, _fm_first_pair, _fm_t0_any, _fm_t0_route,
-                        _fm_col_base, {{ call.component_offset }}, {{ call.slot_bytes }},
-                        {{ call.width }}, {{ call.k }}, {{ call.routes }},
-                        {{ call.tile_m }}, {{ call.tile_n }}, {{ call.tile_k }}, _fm_n_per_cta, {{ call.num_stages }},
-                        {{ call.source_is_3d }}, {{ call.source_tok_stride }}, {{ call.source_route_stride }},
-                        {{ call.output_tok_stride }}, {{ call.output_route_stride }}, {{ call.output_dtype }},
-                    )
-                    _fm_n_found = 0
-        if _fm_n_found > 0:
-            _nvfp4_grouped_mma_tile(
-                {{ call.source_ptr }}, {{ call.output_ptr }}, {{ call.slots_ptr }},
-                {{ call.resident_base }}, {{ call.stage_base }}, {{ call.cold_base }},
-                _fm_pair_buf, _fm_n_found, _fm_first_pair, _fm_t0_any, _fm_t0_route,
-                _fm_col_base, {{ call.component_offset }}, {{ call.slot_bytes }},
-                {{ call.width }}, {{ call.k }}, {{ call.routes }},
-                {{ call.tile_m }}, {{ call.tile_n }}, {{ call.tile_k }}, _fm_n_per_cta, {{ call.num_stages }},
-                {{ call.source_is_3d }}, {{ call.source_tok_stride }}, {{ call.source_route_stride }},
-                {{ call.output_tok_stride }}, {{ call.output_route_stride }}, {{ call.output_dtype }},
-            )
 {% elif call.family == "grouped_matmul" and call.variant == "nvfp4_gemv" %}
     _fm_base_tid = tl.program_id(0) + tl.num_programs(0) * (tl.program_id(1) + tl.num_programs(1) * tl.program_id(2))
     _fm_stride = tl.num_programs(0) * tl.num_programs(1) * tl.num_programs(2)

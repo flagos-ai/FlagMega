@@ -140,7 +140,7 @@ class ProgramDAG:
                         "Concurrent kernel programs cannot bind undeclared writable external aliases."
                     )
 
-    def launch(self, external_arguments, descriptors, *, stream=None, grids=None):
+    def launch(self, external_arguments, descriptors, *, stream=None, grids=None, kernel_indices=None):
         import torch
 
         namespace = device_namespace(torch, self.device)
@@ -148,26 +148,32 @@ class ProgramDAG:
             raise RuntimeContractError(f"ProgramDAG launch requires an accelerator device, got {self.device!r}.")
         caller = torch_stream(namespace, self.device, stream)
         caller_handle = stream_handle(caller)
-        if self.caller_stream is not None and self.caller_stream != caller_handle:
-            raise RuntimeContractError(
-                "A concurrent program instance is bound to its first caller stream; prepare another instance."
-            )
-        self.caller_stream = caller_handle
+        if kernel_indices is not None and not self.serial:
+            raise RuntimeContractError("Program ranges require a serial ProgramDAG.")
+        if kernel_indices is None:
+            if self.caller_stream is not None and self.caller_stream != caller_handle:
+                raise RuntimeContractError(
+                    "A concurrent program instance is bound to its first caller stream; prepare another instance."
+                )
+            self.caller_stream = caller_handle
         self._verify_external_aliases(external_arguments)
-        options = tuple({"grid": grid} if grid is not None else {}
-                        for grid in (grids if grids is not None else (None,) * len(self.prepared)))
+        arguments = (*external_arguments, *descriptors)
         if self.serial:
             # Ordered kernels on the caller stream already observe all DAG dependencies.
-            for prepared, launch_options in zip(self.prepared, options, strict=True):
-                prepared.launch(*external_arguments, *descriptors, stream=caller_handle, **launch_options)
+            indices = range(len(self.prepared)) if kernel_indices is None else kernel_indices
+            for index in indices:
+                launch_options = {"grid": grids[index]} if grids is not None and grids[index] is not None else {}
+                self.prepared[index].launch(*arguments, stream=caller_handle, **launch_options)
             return
+        options = tuple({"grid": grid} if grid is not None else {}
+                        for grid in (grids if grids is not None else (None,) * len(self.prepared)))
         for branch in self.streams:
             branch.wait_stream(caller)
         for spec, prepared, launch_options in zip(self.specs, self.prepared, options, strict=True):
             branch = self.streams[spec["stream_index"]]
             for parent in spec["depends_on"]:
                 branch.wait_event(self.events[parent])
-            prepared.launch(*external_arguments, *descriptors, stream=stream_handle(branch), **launch_options)
+            prepared.launch(*arguments, stream=stream_handle(branch), **launch_options)
             self.events[spec["symbol"]].record(branch)
         for sink in self.sinks:
             caller.wait_event(self.events[sink])

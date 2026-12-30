@@ -1,7 +1,5 @@
 # Artifact 格式
 
-> English: [`artifact-format.md`](artifact-format.md)
-
 Artifact 是一个目录，包含 manifest（`artifact.json`）、最终 IR、生成的源码以及打包好的只读数据。单包 artifact 使用 `flagmega.artifact/v2`。关于 `flagmega.artifact/v3`，参见[多桶可执行产物](#multi-bucket-executables)。manifest 记录了后端与模型运行所需的全部文件。
 
 <a id="directory"></a>

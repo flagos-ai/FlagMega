@@ -1,6 +1,6 @@
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 // flagmega-kernel: dense_matmul/split_wmma platform=amd
-#include <ftt/kernels/dense_split_wmma.h>
+#include <ftt/ops/matmul/dense_split_wmma.h>
 {% for call in render_calls if call.family == "dense_matmul" and call.variant == "split_wmma" %}
 // {{ call.call }}: CTA t computes rows (t / {{ call.column_tiles }}) * 64 .. +64 and columns (t % {{ call.column_tiles }}) * 32 .. +32.
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {

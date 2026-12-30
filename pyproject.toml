@@ -49,19 +49,19 @@ namespaces = false
 
 [tool.setuptools.package-data]
 flagmega = [
+    "abi/native/include/**/*.h",
     "ir/functional.pyi",
     "compiler/targets/*.toml",
     "compiler/targets/*/*.toml",
     "compiler/ops/*/codegen/**/*.toml",
     "compiler/ops/*/codegen/**/*.jinja",
+    "compiler/ops/*/codegen/cpp/include/**/*.h",
     "compiler/core/rewrite/pattern_match/functional.pyi",
     "compiler/core/codegen/triton/*.toml",
     "compiler/core/codegen/triton/**/*.jinja",
     "compiler/core/codegen/triton/assets/**/*.cu",
     "compiler/core/codegen/cpp/templates/**/*.jinja",
     "compiler/core/codegen/cpp/platforms/**/*.c",
-    "compiler/core/codegen/cpp/ftt/include/**/*.h",
-    "compiler/core/codegen/cpp/ftt/THIRD-PARTY-LICENSE",
     "optimize/assets/**/*",
     "runtime/hal/hexagon/common/**/*",
     "runtime/native/**/*",
@@ -70,6 +70,10 @@ flagmega = [
 [tool.pytest.ini_options]
 testpaths = [
     "tests",
+    "src/flagmega/abi",
+    "src/flagmega/hosting",
+    "src/flagmega/ir",
+    "src/flagmega/query",
     "src/flagmega/runtime",
     "src/flagmega/serving",
     "src/flagmega/lint",
@@ -112,6 +116,7 @@ max-complexity = 18
 # @triton.jit kernels follow the uppercase tl.constexpr / matrix-pointer launch ABI convention.
 "src/flagmega/compiler/core/codegen/triton/kernels/_shared/jit/**/*.py" = ["N803", "N806"]
 "src/flagmega/compiler/core/codegen/triton/microkernels/**/*.py" = ["N803", "N806"]
+"src/flagmega/compiler/ops/*/codegen/triton/kernels/**/*.py" = ["N803", "N806"]
 # GGML Q8_1 quantization dtype names contain a canonical underscore (e.g. IQ4XSQ8_1MatMul).
 "src/flagmega/compiler/core/dialects/quantized/*/ops/*.py" = ["N801"]
 # Python AST reflective visitor methods mirror ast.<NodeClass> names (_Constant, _BinOp, ...).

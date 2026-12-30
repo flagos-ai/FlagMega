@@ -42,7 +42,7 @@ def test_render_merged_tensor_transform_variants(tmp_path):
 
     import pytest
 
-    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import cpp_include_flags
 
     compiler = shutil.which("g++")
     if compiler is None:
@@ -82,7 +82,7 @@ int main() {
     exe = tmp_path / "tensor_transform"
     cpp.write_text("\n".join(source))
     subprocess.run([compiler, "-std=c++20", "-DFTT_ARCH_CPU", "-fno-exceptions", "-fno-rtti",
-                    "-Wall", "-Wextra", "-Werror", "-I", str(FTT_INCLUDE_DIR), str(cpp), "-o", str(exe)], check=True)
+                    "-Wall", "-Wextra", "-Werror", *cpp_include_flags(), str(cpp), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
 

@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from flagmega.contracts.schedule_solver import ScheduleProblem
 from flagmega.contracts.schedule_tuning import (
@@ -12,7 +12,39 @@ from flagmega.contracts.schedule_tuning import (
     lookup_schedule_rule,
     lookup_schedule_rule_with_source,
 )
-from flagmega.ir.types.dim_expr import ceil_div
+
+_OP_KIND_REGISTRY: dict[str, str] = {}
+_FUSION_ROLE_ATTRS: dict[str, str] = {}
+_PARAM_ALIASES: dict[str, list[str]] = {
+    "tile_n": ["tile_n"],
+    "tile_k": ["block_k", "tile_k"],
+    "num_warps": ["compute_num_warps", "num_warps"],
+}
+
+
+def register_schedule_op_kind(op_names: Iterable[str], op_kind: str) -> None:
+    """Register concrete IR op names that map to a declarative schedule ``op_kind``."""
+    for name in op_names:
+        _OP_KIND_REGISTRY[name] = op_kind
+
+
+def register_schedule_fusion_role(attr_key: str, fusion_role: str) -> None:
+    """Register a boolean node attribute that implies a schedule ``fusion_role``."""
+    _FUSION_ROLE_ATTRS[attr_key] = fusion_role
+
+
+def register_schedule_param_aliases(
+    *,
+    tile_n: Iterable[str] = (),
+    tile_k: Iterable[str] = (),
+    num_warps: Iterable[str] = (),
+) -> None:
+    """Register legacy candidate parameter key aliases for schedule-rule scoring."""
+    for canonical, aliases in (("tile_n", tile_n), ("tile_k", tile_k), ("num_warps", num_warps)):
+        bucket = _PARAM_ALIASES[canonical]
+        for key in aliases:
+            if key not in bucket:
+                bucket.append(key)
 
 
 def is_portable_variant(variant: str | None) -> bool:
@@ -107,146 +139,20 @@ def apply_rule_launch_options(rule: ScheduleTuningRule, bound: dict[str, object]
     return bound
 
 
-def bind_dp4a_schedule(
-    impl,
-    rule: ScheduleTuningRule,
-    tokens,
-    width: int,
-    k: int,
-    base_params: Mapping[str, object],
-    *,
-    require_full_warps: bool = False,
-):
-    req_tile = rule.candidate.tile_n
-    num_warps = rule.candidate.num_warps
-    ladder = impl.contract.get("tile_n_ladder", (8, 4, 2, 1))
-    tile_n = resolve_tile_from_ladder(
-        width,
-        req_tile,
-        ladder,
-        min_tile=num_warps if require_full_warps else 1,
-        require_multiple_of=num_warps if require_full_warps else 1,
-    )
-    if tile_n is None:
-        return None
-    if not require_full_warps and tile_n < num_warps and k % (512 * (num_warps // tile_n)) != 0:
-        return None
-    scheme = impl.contract.get("kernel_scheme")
-    bound: dict[str, object] = {
-        **base_params,
-        **({"kernel_scheme": scheme} if scheme is not None else {}),
-        "dp4a_tile_n": tile_n,
-        "dp4a_num_warps": num_warps,
-        "compute_num_warps": num_warps,
-    }
-    if rule.candidate.maxnreg is not None:
-        bound["maxnreg"] = rule.candidate.maxnreg
-    if (sched := rule.extra_param("dp4a_schedule")) is not None:
-        bound["dp4a_schedule"] = sched
-    if (simt_order := rule.extra_param("simt_k128_order")) is not None:
-        bound["simt_k128_order"] = bool(simt_order)
-    if (exact_div := rule.extra_param("exact_div")) is not None:
-        bound["exact_div"] = bool(exact_div)
-    apply_rule_launch_options(rule, bound)
-    return impl, tokens * (width // tile_n), bound
+def _ensure_schedule_hooks_loaded() -> None:
+    from . import ensure_triton_candidate_providers_loaded
 
-
-def bind_mma_schedule(
-    impl,
-    rule: ScheduleTuningRule,
-    tokens,
-    width: int,
-    k: int,
-    base_params: Mapping[str, object],
-    *,
-    extra_params: Mapping[str, object] | None = None,
-):
-    bm, bn, bk = rule.candidate.tile_m, rule.candidate.tile_n, rule.candidate.tile_k
-    if k % bk != 0:
-        return None
-    scheme = impl.contract.get("kernel_scheme")
-    bound: dict[str, object] = {
-        **base_params,
-        **({"kernel_scheme": scheme} if scheme is not None else {}),
-        "mma_tile_m": bm,
-        "mma_tile_n": bn,
-        "mma_tile_k": bk,
-        "compute_num_warps": rule.candidate.num_warps,
-        "mma_num_stages": rule.candidate.num_stages,
-        **(extra_params or {}),
-    }
-    apply_rule_launch_options(rule, bound)
-    return impl, ceil_div(tokens, bm) * -(-width // bn), bound
-
-
-def bind_gemv_schedule(
-    impl,
-    rule: ScheduleTuningRule,
-    tokens,
-    width: int,
-    k: int,
-    base_params: Mapping[str, object],
-):
-    tile_n = rule.candidate.tile_n
-    max_tk = int(impl.contract.get("max_tile_k", 256))
-    tile_k = min(max_tk, rule.candidate.tile_k)
-    if k % tile_k != 0:
-        tile_k = 64 if k % 64 == 0 else 16
-    scheme = impl.contract.get("kernel_scheme")
-    bound: dict[str, object] = {
-        **base_params,
-        **({"kernel_scheme": scheme} if scheme is not None else {}),
-        "gemv_tile_n": tile_n,
-        "gemv_tile_k": tile_k,
-        "compute_num_warps": rule.candidate.num_warps,
-    }
-    apply_rule_launch_options(rule, bound)
-    return impl, tokens * -(-width // tile_n), bound
-
-
-def bind_flash_attention_schedule(impl, rule: ScheduleTuningRule, tokens_dim, heads: int, head_dim: int):
-    bm, bn = rule.candidate.tile_m, rule.candidate.tile_n
-    max_single = int(impl.contract.get("max_single_pass_head_dim", 256))
-    split_tile = int(impl.contract.get("split_head_dim_tile", 128))
-    split_d = head_dim > max_single
-    tiles_d = -(-head_dim // split_tile) if split_d else 1
-    work = ceil_div(tokens_dim, bm) * (heads * tiles_d)
-    params: dict[str, object] = {
-        "flash_tile_m": bm,
-        "flash_tile_n": bn,
-        "compute_num_warps": rule.candidate.num_warps,
-        "flash_num_stages": 1 if split_d else rule.candidate.num_stages,
-    }
-    apply_rule_launch_options(rule, params)
-    return impl, work, params
-
-
-def bind_conv2d_schedule(impl, rule: ScheduleTuningRule, m: int, cout: int, cin: int):
-    bm, bn = rule.candidate.tile_m, rule.candidate.tile_n
-    bk = 32 if (rule.candidate.tile_k >= 32 and cin % 32 == 0) else 16
-    work = -(-m // bm) * -(-cout // bn)
-    params: dict[str, object] = {
-        "conv_bm": bm,
-        "conv_bn": bn,
-        "conv_bk": bk,
-        "conv_num_stages": rule.candidate.num_stages,
-        "compute_num_warps": rule.candidate.num_warps,
-    }
-    apply_rule_launch_options(rule, params)
-    return impl, work, params
+    ensure_triton_candidate_providers_loaded()
 
 
 def _problem_from_cost_context(context, family: str, workload) -> ScheduleProblem | None:
     node = getattr(context, "node", None)
     if node is None:
         return None
+    _ensure_schedule_hooks_loaded()
     from flagmega.ir import DType, QuantizedTensorType, logical_type
 
-    op_kind = (
-        "matmul"
-        if node.op in ("math.matmul", "math.packed_dense_matmul", "nn.matmul_glu", "nn.quantized_matmul")
-        else family
-    )
+    op_kind = _OP_KIND_REGISTRY.get(node.op, family)
     inputs = tuple(context.module.node_map[name].type for name in node.inputs)
     dtype = DType.FLOAT32
     activation_encoding = None
@@ -261,11 +167,12 @@ def _problem_from_cost_context(context, family: str, workload) -> ScheduleProble
     weight_encoding = node.attrs.get("weight_encoding")
     if weight_encoding is None and len(inputs) > 1 and isinstance(inputs[1], QuantizedTensorType):
         weight_encoding = inputs[1].encoding.name
-    if weight_encoding is None and context.module.metadata.get("dense_projection_encoding") == "Q6_K":
-        weight_encoding = "q6_k"
-    if weight_encoding is None and any(c.parameters.get("prequantize_q8_1") for c in context.candidates):
-        weight_encoding = "q6_k"
-    fusion_role = "gate_up_glu" if node.attrs.get("paired_swiglu") else None
+    fusion_role = node.attrs.get("fusion_role")
+    if fusion_role is None:
+        for attr_key, role in _FUSION_ROLE_ATTRS.items():
+            if node.attrs.get(attr_key):
+                fusion_role = role
+                break
     return ScheduleProblem(
         op_kind,
         m=max(1, workload.rows),
@@ -278,13 +185,25 @@ def _problem_from_cost_context(context, family: str, workload) -> ScheduleProble
     )
 
 
+def _lookup_param(params, canonical: str):
+    sig = params.get("_schedule_signature")
+    if isinstance(sig, Mapping) and canonical in sig:
+        return sig[canonical]
+    for key in _PARAM_ALIASES[canonical]:
+        if key in params:
+            return params[key]
+    return None
+
+
 def _rule_parameter_match_score(candidate, rule: ScheduleTuningRule) -> tuple[int, int, int, int]:
+    _ensure_schedule_hooks_loaded()
     params = candidate.parameters
     c = rule.candidate
-    tile_n = params.get("tile_n", params.get("dp4a_tile_n", params.get("mma_tile_n", params.get("gemv_tile_n"))))
-    tile_k = params.get("block_k", params.get("tile_k", params.get("mma_tile_k", params.get("gemv_tile_k"))))
-    warps = params.get("compute_num_warps", params.get("num_warps", params.get("dp4a_warps")))
-    maxnreg = params.get("maxnreg")
+    tile_n = _lookup_param(params, "tile_n")
+    tile_k = _lookup_param(params, "tile_k")
+    warps = _lookup_param(params, "num_warps")
+    sig = params.get("_schedule_signature")
+    maxnreg = sig.get("maxnreg") if isinstance(sig, Mapping) and "maxnreg" in sig else params.get("maxnreg")
     return (
         int(tile_n == c.tile_n),
         int(tile_k == c.tile_k),
@@ -339,24 +258,7 @@ def select_configured_candidates(
             )
             return winners, ext_source
 
-    # Tier 3: Built-in [[schedule_rules]] for explicit matching variants (including hoisted Q6_K).
-    prepared_q6 = [(cand, impl) for cand, impl in feasible if cand.parameters.get("prequantize_q8_1")]
-    if prepared_q6 and workload.rows == 1:
-        paired = bool(context.node.attrs.get("paired_swiglu", False))
-        q6_rule = lookup_schedule_rule(
-            hardware,
-            ScheduleProblem(
-                "matmul", m=1, n=max(1, workload.width), k=max(1, workload.reduction), weight_encoding="q6_k",
-            ),
-            variant="q6_k_dp4a_paired" if paired else "q6_k_dp4a",
-        )
-        if q6_rule is not None:
-            matched = tuple(
-                cand.id for cand, _ in prepared_q6
-                if cand.parameters.get("tile_n") == q6_rule.candidate.tile_n
-            )
-            if matched:
-                return matched, "builtin"
+    # Tier 3: Built-in [[schedule_rules]] for explicit matching variants.
     rule, source = lookup_schedule_rule_with_source(
         hardware, problem, allowed_variants=legal_variants,
     )
@@ -400,11 +302,8 @@ def select_configured_launch(
     if problem is None:
         return None, None
 
-    variant = base_impl.variant
-    if module.metadata.get("dense_projection_encoding") == "Q6_K" and base_candidate.parameters.get("prequantize_q8_1"):
-        variant = "q6_k_dp4a"
     rule, source = lookup_schedule_rule_with_source(
-        hardware, problem, variant=variant, external_only=external_only,
+        hardware, problem, variant=base_impl.variant, external_only=external_only,
     )
     if rule is None and external_only:
         rule, source = lookup_schedule_rule_with_source(
@@ -452,13 +351,11 @@ def select_configured_launch(
 
 __all__ = [
     "apply_rule_launch_options",
-    "bind_conv2d_schedule",
-    "bind_dp4a_schedule",
-    "bind_flash_attention_schedule",
-    "bind_gemv_schedule",
-    "bind_mma_schedule",
     "implementation_matches_hardware",
     "is_portable_variant",
+    "register_schedule_fusion_role",
+    "register_schedule_op_kind",
+    "register_schedule_param_aliases",
     "resolve_tile_from_ladder",
     "select_configured_candidates",
     "select_configured_launch",

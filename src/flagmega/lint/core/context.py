@@ -14,6 +14,7 @@ from flagmega.lint.core.ledger import (
     size_exemptions,
 )
 from flagmega.lint.core.sources import (
+    FTT_DIRECTORY,
     SOURCE_DIRECTORY,
     Finding,
     PythonSource,
@@ -36,6 +37,7 @@ class LintContext:
     _sources: dict[str, PythonSource] | None = field(default=None, init=False, repr=False)
     _source_failures: list[Finding] = field(default_factory=list, init=False, repr=False)
     _paths: tuple[Path, ...] | None = field(default=None, init=False, repr=False)
+    _ftt_paths: tuple[Path, ...] | None = field(default=None, init=False, repr=False)
     _ledger: DebtLedger | None = field(default=None, init=False, repr=False)
     _size_measures: dict[str, tuple[int, int]] | None = field(default=None, init=False, repr=False)
     _size_exemptions: dict[str, set[str]] | None = field(default=None, init=False, repr=False)
@@ -43,6 +45,10 @@ class LintContext:
     @property
     def source_root(self) -> Path:
         return self.repo_root / SOURCE_DIRECTORY
+
+    @property
+    def ftt_root(self) -> Path:
+        return self.repo_root / FTT_DIRECTORY
 
     @property
     def sources(self) -> dict[str, PythonSource]:
@@ -78,6 +84,12 @@ class LintContext:
         return self._paths
 
     @property
+    def ftt_paths(self) -> tuple[Path, ...]:
+        if self._ftt_paths is None:
+            self._ftt_paths = collect_source_paths(self.ftt_root) if self.ftt_root.is_dir() else ()
+        return self._ftt_paths
+
+    @property
     def ledger(self) -> DebtLedger:
         if self._ledger is None:
             self._ledger = load_debt_ledger(self.repo_root, self.ledger_rule_ids)
@@ -86,7 +98,7 @@ class LintContext:
     @property
     def size_measures(self) -> dict[str, tuple[int, int]]:
         if self._size_measures is None:
-            self._size_measures = measure_sizes(self.repo_root, self.paths)
+            self._size_measures = measure_sizes(self.repo_root, self.paths, self.ftt_paths)
         return self._size_measures
 
     @property

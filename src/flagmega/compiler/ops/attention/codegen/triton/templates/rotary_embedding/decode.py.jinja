@@ -3,9 +3,9 @@
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% for call in render_calls %}
 {% if call.family == "rotary_embedding" and call.uses_decode_template %}
-{% set use_bounded_trig_helper = bounded_trig_template | default(none) and call.bounded_accurate and not call.cache_table %}
+{% set use_bounded_trig_helper = attention_bounded_sincos_module | default(none) and call.bounded_accurate and not call.cache_table %}
 {% if use_bounded_trig_helper %}
-{% include bounded_trig_template %}
+from {{ attention_bounded_sincos_module }} import bounded_sincos as _flagmega_bounded_sincos
 {% endif %}
 {{ entry.kernel_decorator(call, prefer_inline=(launch_pdl | default(false))) }}
 def {{ call.symbol }}({{ call.signature }}):
@@ -51,7 +51,7 @@ def {{ call.symbol }}({{ call.signature }}):
     rotary_token_position = rotary_position + ({{ call.token_coordinate }}).to(tl.float32)
     rotary_angle = rotary_token_position * rotary_inverse_frequency
 {% if use_bounded_trig_helper %}
-    rotary_cosine, rotary_sine = {{ call.symbol }}__bounded_sincos(tl.where(rotary_mask, rotary_angle, 0.))
+    rotary_cosine, rotary_sine = _flagmega_bounded_sincos(tl.where(rotary_mask, rotary_angle, 0.))
 {% endif %}
     tl.store(
         {{ call.cosine }} + ({{ call.cosine_offset }}),

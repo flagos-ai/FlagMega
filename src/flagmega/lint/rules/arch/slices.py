@@ -138,17 +138,19 @@ def check_module_slice_boundaries(
                     f"Retired compatibility forwarding barrel {barrel} must not be reintroduced",
                 )
         if contract.colocated_tests:
-            flat_tests = repo_root / "tests" / contract.subsystem
-            if flat_tests.is_dir() and any(
-                child.is_file() and child.suffix == ".py" for child in flat_tests.rglob("*.py")
-            ):
-                yield Finding(
-                    MODULE_SLICE_BOUNDARIES,
-                    f"tests/{contract.subsystem}",
-                    1,
-                    f"Place {contract.subsystem} unit tests under src/flagmega/{contract.subsystem}/<module>/tests/, "
-                    f"not flat tests/{contract.subsystem}/",
-                )
+            flat_dirs = (contract.subsystem, *contract.retired_flat_test_dirs)
+            for flat_name in flat_dirs:
+                flat_tests = repo_root / "tests" / flat_name
+                if flat_tests.is_dir() and any(
+                    child.is_file() and child.suffix == ".py" for child in flat_tests.rglob("*.py")
+                ):
+                    yield Finding(
+                        MODULE_SLICE_BOUNDARIES,
+                        f"tests/{flat_name}",
+                        1,
+                        f"Place {contract.subsystem} unit tests under "
+                        f"src/flagmega/{contract.subsystem}/<module>/tests/, not flat tests/{flat_name}/",
+                    )
         for path in paths:
             rel_posix = path.as_posix()
             for scope, patterns in contract.forbidden_file_patterns.items():

@@ -1,7 +1,5 @@
 # ABI、自验证 v2 Artifact 与运行时隔离
 
-> English: [`04-abi-artifacts-and-runtime.md`](04-abi-artifacts-and-runtime.md)
-
 **阅读目标与耗时。** 在 13 分钟内，你将能够把执行 ABI 从 bufferized TIR 一路追踪过 artifact 验证，直至后端选择与设备准入。
 
 **前置条件。** 请先阅读[Target 与代码生成](03-targets-and-codegen.zh-CN.md)以及 [artifact 指南](../guides/artifacts.zh-CN.md)。下文验证命令假设你已具备本地构建的可信 artifact 路径。

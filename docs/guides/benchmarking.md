@@ -1,7 +1,5 @@
 # Benchmarking
 
-> 中文版：[`benchmarking.zh-CN.md`](benchmarking.zh-CN.md)
-
 A performance number is a claim about a measurement, not about a compiler. This page is the
 method FlagMega expects a result to carry. It is short because the rules are simple; it is
 strict because most bad benchmark tables are produced by skipping one of them.

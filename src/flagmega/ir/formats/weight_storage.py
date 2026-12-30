@@ -176,11 +176,41 @@ def swap_nibbles(value):
     return (value << 4) | (value >> 4)
 
 
-def unswizzle_block_scale(value, rows, groups):
+def unswizzle_block_scale(value, rows, groups, block_rows=128):
+    if block_rows not in (32, 64, 128):
+        raise IRSchemaError(f"Unsupported block_rows={block_rows!r}; expected 32, 64, or 128.")
+    stripes = block_rows // 32
     padded_rows, padded_groups = value.shape
-    return (value.reshape(padded_rows // 128, padded_groups // 4, 32, 4, 4)
-            .swapaxes(2, 3).reshape(padded_rows // 128, padded_groups // 4, 128, 4)
-            .swapaxes(1, 2).reshape(padded_rows, padded_groups))[:rows, :groups]
+    return (
+        value.reshape(padded_rows // block_rows, padded_groups // 4, 32, stripes, 4)
+        .swapaxes(2, 3)
+        .reshape(padded_rows // block_rows, padded_groups // 4, block_rows, 4)
+        .swapaxes(1, 2)
+        .reshape(padded_rows, padded_groups)
+    )[:rows, :groups]
+
+
+def swizzle_block_scale(value, rows, groups, block_rows=128):
+    if block_rows not in (32, 64, 128):
+        raise IRSchemaError(f"Unsupported block_rows={block_rows!r}; expected 32, 64, or 128.")
+    stripes = block_rows // 32
+    padded_rows = (rows + block_rows - 1) // block_rows * block_rows
+    padded_groups = (groups + 3) // 4 * 4
+    if value.shape != (padded_rows, padded_groups):
+        if hasattr(value, "new_zeros"):
+            padded = value.new_zeros((padded_rows, padded_groups))
+        else:
+            import numpy as np
+
+            padded = np.zeros((padded_rows, padded_groups), dtype=value.dtype)
+        padded[:rows, :groups] = value[:rows, :groups]
+    else:
+        padded = value
+    return (
+        padded.reshape(padded_rows // block_rows, stripes, 32, padded_groups // 4, 4)
+        .swapaxes(1, 3)
+        .reshape(padded_rows, padded_groups)
+    )
 
 
 def _swap_nibbles_type(value, attrs):
@@ -191,14 +221,32 @@ def _swap_nibbles_type(value, attrs):
 
 def _unswizzle_block_scale_type(value, attrs):
     rows, groups = attrs["rows"], attrs["groups"]
+    block_rows = attrs.get("block_rows", 128)
     if any(type(extent) is not int or extent <= 0 for extent in (rows, groups)):
         raise IRSchemaError("Expected positive logical block-scale extents.")
-    padded = ((rows + 127) // 128 * 128, (groups + 3) // 4 * 4)
+    if type(block_rows) is not int or block_rows not in (32, 64, 128):
+        raise IRSchemaError("Expected block_rows in (32, 64, 128).")
+    padded = ((rows + block_rows - 1) // block_rows * block_rows, (groups + 3) // 4 * 4)
     if (not isinstance(value, TensorType) or value.dtype not in (DType.UINT8, DType.FLOAT8_E4M3FN)
             or value.rank != 2 or any(not dim.is_fixed for dim in value.shape)
             or tuple(dim.fixed_value for dim in value.shape) != padded):
         raise IRSchemaError(f"Expected uint8 or E4M3 block scales with padded shape {padded}.")
     return tensor_type(DType.UINT8, (rows, groups))
+
+
+def _swizzle_block_scale_type(value, attrs):
+    rows, groups = attrs["rows"], attrs["groups"]
+    block_rows = attrs.get("block_rows", 128)
+    if any(type(extent) is not int or extent <= 0 for extent in (rows, groups)):
+        raise IRSchemaError("Expected positive logical block-scale extents.")
+    if type(block_rows) is not int or block_rows not in (32, 64, 128):
+        raise IRSchemaError("Expected block_rows in (32, 64, 128).")
+    if (not isinstance(value, TensorType) or value.dtype not in (DType.UINT8, DType.FLOAT8_E4M3FN)
+            or value.rank != 2 or any(not dim.is_fixed for dim in value.shape)
+            or tuple(dim.fixed_value for dim in value.shape) != (rows, groups)):
+        raise IRSchemaError(f"Expected uint8 or E4M3 block scales with shape {(rows, groups)}.")
+    padded = ((rows + block_rows - 1) // block_rows * block_rows, (groups + 3) // 4 * 4)
+    return tensor_type(DType.UINT8, padded)
 
 
 def _q6_k_type(weight, attrs):
@@ -229,17 +277,21 @@ _TYPES = {
     "swap_nibbles": (1, _swap_nibbles_type),
     "dequantize_nvfp4": (3, _dequantize_nvfp4_type),
     "unswizzle_block_scale": (1, _unswizzle_block_scale_type),
+    "swizzle_block_scale": (1, _swizzle_block_scale_type),
     "u8_as_f16": (1, _u8_as_f16_type),
 }
 _OPTIONS = {
     "int8": ({"block_k"}, {"scale_dtype": "float32", "bit_planes": False, "rounding": "default"}, _int8_options),
     "nvfp4": (set(), {"scale_policy": "amax"}, _nvfp4_options),
     "fp8_pow2": ({"block_n", "block_k"}, {"minimum_amax": 1e-4, "scale_division": "rn"}, _fp8_options),
-    "unswizzle_block_scale": ({"rows", "groups"}, {}, dict),
+    "unswizzle_block_scale": ({"rows", "groups"}, {"block_rows": 128}, dict),
+    "swizzle_block_scale": ({"rows", "groups"}, {"block_rows": 128}, dict),
     "dequantize_nvfp4": ({"dtype"}, {"swizzled": False}, dict),
 }
 _DIRECT_WEIGHTS = frozenset({"int8", "nvfp4", "q6_k", "q4_0x8"})
-_BROADCAST_TRANSFORMS = frozenset({"int8_projection", "swap_nibbles", "unswizzle_block_scale", "dequantize_nvfp4"})
+_BROADCAST_TRANSFORMS = frozenset({
+    "int8_projection", "swap_nibbles", "unswizzle_block_scale", "swizzle_block_scale", "dequantize_nvfp4",
+})
 
 
 def normalize_weight_storage(attributes):
@@ -309,4 +361,6 @@ def materialize_weight_storage(node, arguments, context):
         return swap_nibbles(arguments[0])
     if name == "unswizzle_block_scale":
         return context.as_contiguous(unswizzle_block_scale(arguments[0], **node.attrs["options"]))
+    if name == "swizzle_block_scale":
+        return context.as_contiguous(swizzle_block_scale(arguments[0], **node.attrs["options"]))
     raise NumpyMaterializationUnsupported(f"Weight storage transform {name!r} requires the numerical evaluator.")

@@ -38,6 +38,7 @@ class ScaledDotProductAttention(OpDefinition):
     prefix_kv = variadic_input_parameter(is_tensor())
     scale = attribute_parameter(default=None)
     causal = attribute_parameter(default=False)
+    precision = attribute_parameter(default="default")
 
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
@@ -57,6 +58,11 @@ class ScaledDotProductAttention(OpDefinition):
             ):
                 raise IRSchemaError("nn.scaled_dot_product_attention scale must be a positive finite float.")
             attrs["scale"] = float(scale)
+        precision = attrs.get("precision", "default")
+        if precision == "default":
+            attrs.pop("precision", None)
+        elif precision != "fp8":
+            raise IRSchemaError("nn.scaled_dot_product_attention precision must be 'default' or 'fp8'.")
         return attrs
 
     @classmethod

@@ -15,7 +15,7 @@ from flagmega.ir.ops.core import (
 )
 from flagmega.ir.types.data_type import DType, data_type
 from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
-from flagmega.ir.types.quantized_type import QuantEncoding, QuantizedTensorType, quant_encoding
+from flagmega.ir.types.quantized_type import QuantEncoding, QuantizedTensorType, StorageLayout, quant_encoding
 from flagmega.ir.types.type_pattern import is_tensor, is_type
 
 dense_tensor = is_type(
@@ -38,6 +38,8 @@ class Quantize(OpDefinition):
     scale_block = attribute_parameter(default=None)
     dequant_dtype = attribute_parameter(default=None)
     global_scale = attribute_parameter(default=1.0)
+    swizzled_scales = attribute_parameter(default=False)
+    scale_block_rows = attribute_parameter(default=128)
     const_evaluable = True
     supports_broadcast_lifting = False
 
@@ -53,8 +55,11 @@ class Quantize(OpDefinition):
             raise IRSchemaError("Quantize requires a named or typed quantization encoding.")
         normalized = {"encoding": encoding.to_data()}
         if attrs["logical_width"] is None:
-            if any(attrs[key] is not None for key in ("logical_dtype", "native_encoding", "scale_block",
-                                                      "dequant_dtype")) or attrs["global_scale"] != 1:
+            if (
+                any(attrs[key] is not None for key in ("logical_dtype", "native_encoding", "scale_block",
+                                                       "dequant_dtype"))
+                or attrs["global_scale"] != 1 or attrs["swizzled_scales"]
+            ):
                 raise IRSchemaError("Pre-encoded quantization options require a logical width.")
             return normalized
         if type(attrs["logical_width"]) is not int or attrs["logical_width"] <= 0:
@@ -80,6 +85,17 @@ class Quantize(OpDefinition):
             if attrs["dequant_dtype"] is not None:
                 normalized["dequant_dtype"] = data_type(attrs["dequant_dtype"]).value
             normalized["global_scale"] = float(attrs["global_scale"])
+            if attrs["swizzled_scales"]:
+                if encoding.name != "nvfp4" or tuple(block) != (1, 16):
+                    raise IRSchemaError("Swizzled scales are only valid for block-16 NVFP4 weights.")
+                block_rows = attrs["scale_block_rows"]
+                if type(block_rows) is not int or block_rows not in (32, 64, 128):
+                    raise IRSchemaError("Swizzled NVFP4 scale_block_rows must be 32, 64, or 128.")
+                normalized["swizzled_scales"] = True
+                if block_rows != 128:
+                    normalized["scale_block_rows"] = block_rows
+            elif attrs["scale_block_rows"] != 128:
+                raise IRSchemaError("scale_block_rows requires swizzled_scales=True.")
         return normalized
 
     @classmethod
@@ -110,7 +126,15 @@ class Quantize(OpDefinition):
             block_n, block_k = attrs["scale_block"]
             row_count = source.shape[-2].value
             scales = tensor_of(inputs[1].type)
-            expected = tensor_type(scales.dtype, (*source.shape[:-2], -(-row_count // block_n), -(-width // block_k)))
+            swizzled = bool(attrs.get("swizzled_scales", False))
+            block_rows = int(attrs.get("scale_block_rows", 128))
+            scale_rows = (
+                ((row_count + block_rows - 1) // block_rows) * block_rows
+                if swizzled
+                else -(-row_count // block_n)
+            )
+            scale_cols = (((-(-width // block_k)) + 3) // 4) * 4 if swizzled else -(-width // block_k)
+            expected = tensor_type(scales.dtype, (*source.shape[:-2], scale_rows, scale_cols))
             code_width = width // 2 if encoding.name == "nvfp4" else width
             if source.shape[-1].value != code_width or scales.shape != expected.shape:
                 raise IRSchemaError("External quantization scales must match the weight block grid.")
@@ -120,7 +144,15 @@ class Quantize(OpDefinition):
                 ).shape
             ):
                 raise IRSchemaError("A global NVFP4 scale must match each encoded matrix.")
-        return QuantizedTensorType(attrs["logical_dtype"], (*source.shape[:-1], width), encoding)
+        if attrs.get("swizzled_scales"):
+            block_rows = int(attrs.get("scale_block_rows", 128))
+            layout = StorageLayout(
+                "swizzled_mma",
+                tile_shape=() if block_rows == 128 else (block_rows, 4),
+            )
+        else:
+            layout = StorageLayout("row_major")
+        return QuantizedTensorType(attrs["logical_dtype"], (*source.shape[:-1], width), encoding, layout=layout)
 
 
 @op_definition("tensors.dequantize", namespace="tensors", functional_name="dequantize")

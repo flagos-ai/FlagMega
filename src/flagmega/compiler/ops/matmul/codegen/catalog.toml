@@ -2,18 +2,28 @@
 # SPDX-License-Identifier: Apache-2.0
 # Declarative matmul Triton implementation catalog.
 
-declared_families = ["dense_matmul_glu", "interleaved_projection", "partitioned_linear", "qkv_parallel_linear", "split_k_dense_glu"]
+declared_families = [
+    "block_fp8",
+    "dense_matmul_glu",
+    "gated_block_fp8",
+    "interleaved_projection",
+    "iq4_q8_glu",
+    "iq4_q8_interleaved",
+    "iq4_q8_projection",
+    "iq4_streaming_glu",
+    "iq4_streaming_interleaved",
+    "iq4_streaming_projection",
+    "matmul_glu",
+    "partitioned_block_scaled_linear",
+    "partitioned_linear",
+    "qkv_parallel_linear",
+    "split_k_dense_glu",
+    "swiglu_block_scaled_matmul",
+]
 
 [[implementations]]
 family = "symbolic_matmul"
 variant = "portable"
-facts = { required_codegen_backend = "triton" }
-
-[[implementations]]
-family = "conv2d"
-variant = "portable"
-parameters = { conv_bm = 32, conv_bn = 64, conv_bk = 32, conv_bk_fallback = 16 }
-contract = { fusion_kinds = ["conv_epilogue"] }
 facts = { required_codegen_backend = "triton" }
 
 [[implementations]]
@@ -323,18 +333,6 @@ warps = [1, 2, 4, 8]
 evicts = [false, true]
 
 [[shared_templates]]
-family = "conv2d"
-variant = "portable"
-template = "kernels/elementwise/reduce_sum/portable.py.jinja"
-
-[[shared_templates]]
-family = "conv2d"
-variant = "sm120_implicit_gemm"
-platform = "nvidia"
-architecture = "sm120"
-template = "kernels/matmul/dense_matmul/platforms/nvidia/sm120/contiguous.py.jinja"
-
-[[shared_templates]]
 family = "quantized_matmul"
 variant = "nvidia_dp4a_q8"
 platform = "nvidia"
@@ -353,15 +351,53 @@ platform = "nvidia"
 architecture = "sm120"
 template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_mma.py.jinja"
 
-[[shared_templates]]
+[[template_recipes]]
+path = "kernels/matmul/dense_matmul/warp_gemv.py.jinja"
+kind = "native_call"
+header = "dense_matmul/warp_gemv"
+module = "flagmega.compiler.ops.matmul.codegen.triton.kernels.portable.warp_gemv_layout"
+symbol = "warp_gemv_layout_kernel"
+alias = "_warp_gemv_layout_kernel"
+family = "dense_matmul"
+variant = "warp_gemv"
+operands = ["source", "weight", "result"]
+kwargs = { K = "k", TILE_N = "tile_n", BLOCK_K = "block_k", PRODUCT_DTYPE = "product_dtype" }
+
+[[template_recipes]]
+path = "kernels/matmul/dense_matmul/platforms/ascend/c220/warp_gemv.py.jinja"
+kind = "native_call"
+header = "dense_matmul/warp_gemv platform=ascend architecture=c220"
+module = "flagmega.compiler.ops.matmul.codegen.triton.kernels.portable.warp_gemv"
+symbol = "warp_gemv_tiled_kernel"
+alias = "_warp_gemv_tiled_kernel"
+family = "dense_matmul"
+variant = "warp_gemv"
+operands = ["source", "weight", "result"]
+kwargs = { K = "k", LOCAL_N_CAPACITY = "local_n_capacity", TILE_N = "tile_n", BLOCK_K = "block_k", PRODUCT_DTYPE = "product_dtype" }
+
+[[template_recipes]]
+path = "kernels/matmul/quantized_matmul/q6_k_mma.py.jinja"
+kind = "native_call"
+header = "quantized_matmul/q6_k_mma platform=generic"
+module = "flagmega.compiler.ops.matmul.codegen.triton.kernels.portable.q6_k_mma"
+symbol = "q6_k_mma_kernel"
+alias = "_q6_k_mma_kernel"
 family = "quantized_matmul"
 variant = "q6_k_mma"
-template = "kernels/matmul/quantized_matmul/portable.py.jinja"
+operands = ["source_ptr", "weight_ptr", "output_ptr", "tokens"]
+kwargs = { WIDTH = "width", K = "k", TILE_M = "tile_m", TILE_N = "tile_n", TILES_N = "tiles_n", SOURCE_ROW_STRIDE = "source_row_stride", OUTPUT_ROW_STRIDE = "output_row_stride", OUTPUT_DTYPE = "output_dtype" }
 
-[[shared_templates]]
+[[template_recipes]]
+path = "kernels/matmul/dense_matmul/tiled_gemm.py.jinja"
+kind = "native_call"
+header = "dense_matmul/tiled_gemm platform=generic"
+module = "flagmega.compiler.ops.matmul.codegen.triton.kernels.portable.tiled_gemm"
+symbol = "tiled_gemm_kernel"
+alias = "_tiled_gemm_kernel"
 family = "dense_matmul"
 variant = "tiled_gemm"
-template = "kernels/matmul/dense_matmul/mma.py.jinja"
+operands = ["source_ptr", "weight_ptr", "output_ptr", "tokens"]
+kwargs = { WIDTH = "width", K = "k", TILE_M = "tile_m", TILE_N = "tile_n", TILE_K = "tile_k", TILES_N = "tiles_n", NUM_STAGES = "num_stages", TRANSPOSE_B = "transpose_b", USE_IEEE_FP32 = "use_ieee_fp32", COMPUTE_DTYPE = "compute_dtype", OUTPUT_DTYPE = "output_dtype", SOURCE_ROW_STRIDE = "source_row_stride", SOURCE_COL_STRIDE = "source_col_stride", WEIGHT_ROW_STRIDE = "weight_row_stride", WEIGHT_COL_STRIDE = "weight_col_stride", OUTPUT_ROW_STRIDE = "output_row_stride", OUTPUT_COL_STRIDE = "output_col_stride" }
 
 [[shared_templates]]
 family = "quantized_matmul"
@@ -418,6 +454,102 @@ variant = "sm120_q8_int8_mma"
 platform = "nvidia"
 architecture = "sm120"
 template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "block_scaled_fp4_matmul"
+variant = "portable"
+template = "kernels/matmul/block_scaled_fp4_matmul/portable.py.jinja"
+
+[[shared_templates]]
+family = "q6_k_swiglu"
+variant = "sm120_q6_k_dp4a"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "q6_k_swiglu"
+variant = "sm120_q6_k_int8_mma"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "q6_k_split"
+variant = "sm120_q6_k_dp4a"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "q6_k_split"
+variant = "sm120_q6_k_int8_mma"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "skinny_dense_deferred_nvfp4"
+variant = "sm120_skinny_nvfp4"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_skinny.py.jinja"
+
+[[shared_templates]]
+family = "skinny_qkv_deferred_rope"
+variant = "sm120_skinny_nvfp4"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_skinny.py.jinja"
+
+[[shared_templates]]
+family = "skinny_geglu_deferred_nvfp4"
+variant = "sm120_skinny_nvfp4"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_skinny.py.jinja"
+
+[[shared_templates]]
+family = "skinny_linear_gated_residual_deferred"
+variant = "sm120_skinny_nvfp4"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_skinny.py.jinja"
+
+[[shared_templates]]
+family = "skinny_adarms_dense_euler"
+variant = "sm120_skinny_nvfp4"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_skinny.py.jinja"
+
+[[shared_templates]]
+family = "nvfp4_qkv"
+variant = "sm120_nvfp4_5d"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_5d.py.jinja"
+
+[[shared_templates]]
+family = "nvfp4_geglu"
+variant = "sm120_nvfp4_5d"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_5d.py.jinja"
+
+[[shared_templates]]
+family = "nvfp4_linear_epilogue"
+variant = "sm120_nvfp4_5d"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_5d.py.jinja"
+
+[[shared_templates]]
+family = "nvfp4_splitk_residual_norm"
+variant = "sm120_nvfp4_5d"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_5d.py.jinja"
 
 [[template_recipes]]
 path = "kernels/matmul/dense_matmul/platforms/amd/split_k_n_packed_k_major_gemv.py.jinja"

@@ -18,6 +18,8 @@ from flagmega.abi.programs.contracts import (
     KERNEL_PROGRAM_STRUCTURED_SCHEMA,
     VECTOR_CORE_PROGRAM_OPTIONS,
     is_bounded_pdl_bucket,
+    is_static_pdl_eligible,
+    is_static_pdl_schedule,
     pdl_ordered_entries,
     vector_core_launch_options,
     vector_core_program_options,
@@ -194,8 +196,15 @@ def _verify_flat_programs(codegen, module, abi, raw, requests, schema, allow_lau
         external_writes, device_completion = verify_program_dependencies(
             module, requests, codegen["runtime_binding"], with_device_completion=True)
     selected = _selected_parameters(module)
+    static_pdl = (
+        layout_flag(module.metadata, "bounded_programmatic_launch")
+        and not is_bounded_pdl_bucket(module.metadata)
+    )
+    pdl_entries = _verify_static_pdl(module, abi, raw, codegen["runtime_binding"]) if static_pdl else set()
     result = []
     for spec, request in zip(raw, requests, strict=True):
+        if (spec.get("entry_symbol") or spec["symbol"]) in pdl_entries:
+            request = {**request, "launch_pdl": True}
         grid_fields = _verify_dynamic_grid(spec, request)
         options = _program_options(spec, request, selected, abi.target_platform, allow_launch_options)
         if mesh_programs:
@@ -390,19 +399,46 @@ def _verify_shared_expert_launches(module, raw, runtime_binding):
             raise ArtifactError("Shared-expert launch differs from its typed fork and join schedule.")
 
 
-def _verify_bounded_pdl(module, abi, raw):
+def _pdl_enabled_entries(raw):
+    enabled = set()
+    disabled = set()
+    for spec in raw:
+        entry = spec.get("entry_symbol") or spec["symbol"]
+        option = spec.get("launch_pdl", False)
+        if type(option) is not bool:
+            raise ArtifactError("Invalid programmatic launch option.")
+        (enabled if option else disabled).add(entry)
+    if enabled & disabled:
+        raise ArtifactError("Every invocation of a PDL entry must use the same launch option.")
+    return enabled
+
+
+def _verify_static_pdl(module, abi, raw, runtime_binding):
+    minimum_major = launch_policy(abi.target_platform).programmatic_launch_minimum_major
+    if (minimum_major is None
+            or not is_static_pdl_eligible(
+                module.metadata, abi.capability_snapshot, runtime_binding, minimum_major=minimum_major,
+            )
+            or not is_static_pdl_schedule(raw)):
+        raise ArtifactError("Static programmatic launch requires an ordinary single-stream schedule.")
+    return _pdl_enabled_entries(raw)
+
+
+def _verify_bounded_pdl(module, abi, raw, runtime_binding=None):
     if not layout_flag(module.metadata, "bounded_programmatic_launch"):
         return set()
+    if not is_bounded_pdl_bucket(module.metadata):
+        if runtime_binding is None:
+            raise ArtifactError("Static programmatic launch requires a runtime binding.")
+        return _verify_static_pdl(module, abi, raw, runtime_binding)
     minimum_major = launch_policy(abi.target_platform).programmatic_launch_minimum_major
-    if (minimum_major is None or not is_bounded_pdl_bucket(module.metadata)
+    if (minimum_major is None
             or abi.capability_snapshot.get("supports_pdl") is not True
             or abi.capability_snapshot.get("compute_capability", (0,))[0] < minimum_major):
         raise ArtifactError("Bounded programmatic launch requires a compatible verify bucket.")
-    entries = {spec["entry_symbol"] for spec in raw if spec.get("launch_pdl") is True}
+    entries = _pdl_enabled_entries(raw)
     if not entries <= pdl_ordered_entries(raw):
         raise ArtifactError("Programmatic launch crosses a stream or synchronization boundary.")
-    if any(spec["entry_symbol"] in entries and spec.get("launch_pdl") is not True for spec in raw):
-        raise ArtifactError("Every invocation of a PDL entry must use the same launch option.")
     return entries
 
 

@@ -1,7 +1,5 @@
 # Compiler stages
 
-> 中文版：[`stages.zh-CN.md`](stages.zh-CN.md)
-
 Compile starts at the `imported` checkpoint. Each IR stage produces a Python
 checkpoint that you can inspect, verify, edit and resume. Run
 `python -m flagmega query stage --json` to see the stage graph and source locations.

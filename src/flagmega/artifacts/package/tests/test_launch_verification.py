@@ -74,11 +74,11 @@ def test_program_variants_require_attestation_and_check_typed_launches(tmp_path,
     from flagmega.compiler import Compiler
     from flagmega.runtime import load
     from flagmega.runtime.backends.triton.kernel_programs import verified_option_programs
-    from tests.codegen.triton.test_kernel_programs import compile_programs
-    from tests.codegen.triton.test_shared_program_entries import compile_repeated_stages
-    from tests.compiler.test_execution_mesh_dag import compile_mesh_fork
-    from tests.compiler.test_execution_mesh_programs import compile_graph
-    from tests.passes.auto_distributed.test_loop_yield_reshard import mixed_loop
+    from flagmega.compiler.core.codegen.triton.tests.test_kernel_programs import compile_programs
+    from flagmega.compiler.core.codegen.triton.tests.test_shared_program_entries import compile_repeated_stages
+    from flagmega.compiler.core.tests.test_execution_mesh_dag import compile_mesh_fork
+    from flagmega.compiler.core.tests.test_execution_mesh_programs import compile_graph
+    from flagmega.compiler.core.passes.distributed.tests.test_loop_yield_reshard import mixed_loop
 
     builders = {
         "shared": compile_repeated_stages,

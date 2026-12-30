@@ -1,7 +1,5 @@
 # Prompt library
 
-> 中文版：[`prompts.zh-CN.md`](prompts.zh-CN.md)
-
 These prompts are written to be handed to a coding agent with shell access. They assume the
 agent is in a FlagMega checkout, has read [`AGENTS.md`](https://github.com/flagos-ai/FlagMega/blob/main/AGENTS.md), and can run the
 `flagmega` CLI.
@@ -95,7 +93,7 @@ Steps:
 2. Model the target on <closest existing target>; implement the machine/capability and
    the policies the target owns.
 3. Register it and add the codegen platform/architecture.
-4. Add tests under tests/targets/: registration, a CPU-constructible compile, target
+4. Add tests under src/flagmega/compiler/core/targets/tests/: registration, a CPU-constructible compile, target
    verification, and one negative case.
 5. Run the CPU suite and the applicable GPU suite; report the exact commands.
 

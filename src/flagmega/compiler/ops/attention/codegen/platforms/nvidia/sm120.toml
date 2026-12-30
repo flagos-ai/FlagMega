@@ -36,7 +36,26 @@ requires_feature = "bf16_mma"
 requires = ["wmma"]
 standalone_tasks = true
 kernel_scheme = "flash_attention"
-contract = { min_head_dim = 32, head_dim_alignment = 16, max_single_pass_head_dim = 256, split_head_dim_tile = 128, supported_dtypes = ["bfloat16"] }
+contract = { min_head_dim = 32, head_dim_alignment = 8, max_single_pass_head_dim = 256, max_prefix_head_dim = 256, fp8_head_dims = [256], split_head_dim_tile = 128, split_head_dim_stages = 1, supported_dtypes = ["bfloat16"] }
+
+[[implementations]]
+family = "gqa_decode_fused"
+variant = "sm120_fused"
+requires_feature = "dp4a"
+requires = ["ptx"]
+fusion_kinds = ["gqa_decode_fused", "gqa_decode_fused_q8"]
+kernel_scheme = "gqa_decode_fused"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "split_kv_fp8_gqa"
+variant = "sm120_split_kv_fp8"
+requires_feature = "fp4_mma"
+requires = ["ptx", "wmma"]
+standalone_tasks = true
+fusion_kinds = ["split_kv_fp8_gqa"]
+kernel_scheme = "split_kv_fp8_gqa"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
 
 [[implementations]]
 id = "tir.rotary_embedding.sm120_prefill"
@@ -82,6 +101,18 @@ rationale = "SM120 batch-invariant Split-K GQA INT8/BF16 FlashDecode (M<=16, S=1
 
 [[schedule_rules]]
 op_kind = "attention"
+variant = "sm120_fused"
+m_range = [1, 16]
+k_range = [32, 256]
+tile_m = 1
+tile_n = 16
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 single-launch fused QK-RMSNorm + RoPE + paged KV update + GQA decode + sigmoid gate (+ optional Q8_1)"
+
+[[schedule_rules]]
+op_kind = "attention"
 variant = "sm120_flash"
 m_range = [8, 15]
 k_range = [1, 128]
@@ -107,6 +138,19 @@ rationale = "SM120 BF16 FlashAttention-2 32x64 tiled QxKV MMA schedule for short
 [[schedule_rules]]
 op_kind = "attention"
 variant = "sm120_flash"
+fusion_role = "sdpa"
+m_range = [128, 1048576]
+k_range = [1, 128]
+tile_m = 64
+tile_n = 64
+tile_k = 128
+num_warps = 4
+num_stages = 1
+rationale = "SM120 BF16 FlashAttention-2 64x64 double-buffered async cp.async SDPA (4x1 warps, 0 spill, D<=128)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
 m_range = [257, 1048576]
 k_range = [1, 128]
 tile_m = 64
@@ -119,6 +163,20 @@ rationale = "SM120 BF16 FlashAttention-2 64x32 double-buffered TLE-pinned QxKV M
 [[schedule_rules]]
 op_kind = "attention"
 variant = "sm120_flash"
+fusion_role = "sdpa"
+dtype = "bfloat16"
+m_range = [64, 1048576]
+k_range = [129, 256]
+tile_m = 64
+tile_n = 64
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "SM120 BF16 FlashAttention-2 64x64 schedule for wide head_dim=256 SDPA (FP8 MMA + FP16 acc for non-causal, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
 m_range = [16, 1048576]
 k_range = [129, 256]
 tile_m = 32
@@ -127,3 +185,15 @@ tile_k = 256
 num_warps = 4
 num_stages = 1
 rationale = "SM120 BF16 FlashAttention-2 GQA-grouped 32x64 schedule for wide head_dim=256 prefill (4 warps, 0 spill, 7.5-8.1x faster)"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash"
+m_range = [1, 1048576]
+k_range = [257, 2048]
+tile_m = 64
+tile_n = 32
+tile_k = 128
+num_warps = 4
+num_stages = 1
+rationale = "SM120 BF16 FlashAttention-2 chunked head-dim (bd_out=128) schedule for wide head_dim>256 (0 spill)"

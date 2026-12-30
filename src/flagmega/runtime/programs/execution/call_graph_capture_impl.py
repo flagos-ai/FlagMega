@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import weakref
 from contextlib import nullcontext
 
 from flagmega.runtime.core.tensor_abi import _torch
@@ -17,6 +18,16 @@ from flagmega.runtime.hal import (
     torch_stream,
 )
 from flagmega.runtime.programs.execution.call_graph_capture import _CapturedCallGraph
+
+
+def _tensor_weakrefs(tensors):
+    refs = []
+    for value in tensors:
+        try:
+            refs.append(weakref.ref(value))
+        except TypeError:
+            return None
+    return tuple(refs)
 
 
 class CallGraphCapture:
@@ -129,12 +140,22 @@ class CallGraphCapture:
                     caller.wait_stream(previous)
                 cached = self._step_graphs.get(key)
                 if cached is None:
-                    if key not in self._seen_step_graph_keys:
+                    tensors = tuple(value for value in arguments if isinstance(value, torch.Tensor))
+                    seen_refs = self._seen_step_graph_keys.get(key)
+                    stable = (
+                        seen_refs is not None
+                        and len(seen_refs) == len(tensors)
+                        and all(ref() is value for ref, value in zip(seen_refs, tensors, strict=True))
+                    )
+                    if not stable:
                         self._enqueue_external(arguments, stream=caller_handle)
                         self._step_graph_last_stream = caller
-                        self._seen_step_graph_keys[key] = None
-                        if len(self._seen_step_graph_keys) > 8:
-                            self._seen_step_graph_keys.popitem(last=False)
+                        refs = _tensor_weakrefs(tensors)
+                        if refs is not None:
+                            self._seen_step_graph_keys[key] = refs
+                            self._seen_step_graph_keys.move_to_end(key)
+                            if len(self._seen_step_graph_keys) > 8:
+                                self._seen_step_graph_keys.popitem(last=False)
                         return True
                     if self._step_graph_stream is None:
                         self._step_graph_stream = self._fixed_graph_stream or namespace.Stream(device=self._device)

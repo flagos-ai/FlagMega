@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from pathlib import PurePath
 
 from flagmega.abi.package.package_plan import plain_package_value
-from flagmega.abi.package.provider import launch_policy
+from flagmega.abi.package.provider import launch_policy, layout_flag
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.ir.schemas.shape_bucket import BINDING_KEY, SPECULATIVE_VERIFY_ROLE
 from flagmega.ir.schemas.states.speculative_verify import MAX_SMALL_T
@@ -58,6 +58,33 @@ def is_bounded_pdl_bucket(metadata):
     token_range = binding.get("ranges", {}).get("tokens")
     return (binding.get("role") == SPECULATIVE_VERIFY_ROLE
             and token_range is not None and token_range[1] <= MAX_SMALL_T)
+
+
+def is_static_pdl_eligible(metadata, capability, runtime_binding, *, minimum_major: int = 9):
+    """Capability-driven static opt-in for fixed-shape single-stream PDL execution."""
+    binding = metadata.get(BINDING_KEY)
+    cc = capability.get("compute_capability", (0,))
+    major = cc[0] if isinstance(cc, (tuple, list)) and cc else 0
+    return (
+        layout_flag(metadata, "bounded_programmatic_launch")
+        and capability.get("supports_pdl") is True
+        and major >= minimum_major
+        and (binding is None or binding.get("is_static_point") is True)
+        and not runtime_binding.get("runtime_dim_symbols")
+    )
+
+
+def is_static_pdl_schedule(launches):
+    """Verify every launch in a static PDL schedule is an ordinary single-stream program."""
+    return bool(launches) and all(
+        launch.get("program_kind") == "ordinary"
+        and launch.get("invocation_kind", "program") == "program"
+        and launch.get("stream_index", 0) == 0
+        and launch.get("requires_grid_wide_sync") is False
+        and not launch.get("dynamic_grid_expressions")
+        and not any(value for key, value in launch.items() if key.startswith(("fork_", "join_")))
+        for launch in launches
+    )
 
 
 def pdl_ordered_entries(launches):

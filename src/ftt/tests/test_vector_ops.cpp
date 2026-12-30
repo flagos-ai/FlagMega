@@ -1,0 +1,414 @@
+/* Copyright 2026 FlagOS Contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#include <ftt/ftt_v2.h>
+#include <ftt/ops/elementwise/elementwise_transform.h>
+#include <ftt/ops/norm/rms_norm.h>
+
+#include <cassert>
+#include <cstdint>
+
+namespace {
+
+struct mock_simd_arch {};
+
+struct mock_counters {
+    int loads = 0;
+    int stores = 0;
+    int adds = 0;
+    int subs = 0;
+    int muls = 0;
+    int fmas = 0;
+    int fast_sigmoid_2d = 0;
+    int reduce_sums = 0;
+    int reduce_maxs = 0;
+
+    void reset() { *this = mock_counters{}; }
+};
+
+mock_counters g_counters{};
+
+bool near(float actual, float expected, float tolerance = 1e-5f) {
+    return __builtin_fabsf(actual - expected) <= tolerance;
+}
+
+template <class A, class B>
+struct legacy_add2 {
+    FTT_HOST_DEVICE constexpr auto operator()(const A &a, const B &b) const noexcept { return a + b; }
+};
+
+}  // namespace
+
+namespace ftt {
+
+template <>
+struct native_vector_traits<mock_simd_arch, float> {
+    static constexpr dim_t lanes = 4;
+    static constexpr dim_t unroll = 2;
+    static constexpr size_t align_bytes = 16;
+    static constexpr bool has_native_vector = true;
+};
+
+template <>
+struct vector_io_traits<float, fixed_shape_t<4>, mock_simd_arch> {
+    using vec_t = arch_vector<mock_simd_arch, float, 4>;
+
+    static vec_t load(const float *src) noexcept {
+        ++g_counters.loads;
+        vec_t out{};
+        for (dim_t i = 0; i < 4; ++i) out.flat_at(i) = src[i];
+        return out;
+    }
+    static vec_t load_unaligned(const float *src) noexcept { return load(src); }
+    static void store(float *dst, const vec_t &v) noexcept {
+        ++g_counters.stores;
+        for (dim_t i = 0; i < 4; ++i) dst[i] = v.flat_at(i);
+    }
+    static void store_unaligned(float *dst, const vec_t &v) noexcept { store(dst, v); }
+    static void store_nt(float *dst, const vec_t &v) noexcept { store(dst, v); }
+    static vec_t load_masked(const float *src, dim_t valid, float fill = 0.0f) noexcept {
+        ++g_counters.loads;
+        if (valid <= 0) return vec_t::from_scalar(fill);
+        vec_t out{};
+        for (dim_t i = 0; i < 4; ++i) out.flat_at(i) = i < valid ? src[i] : fill;
+        return out;
+    }
+    static void store_masked(float *dst, const vec_t &v, dim_t valid) noexcept {
+        ++g_counters.stores;
+        if (valid <= 0) return;
+        for (dim_t i = 0; i < 4 && i < valid; ++i) dst[i] = v.flat_at(i);
+    }
+};
+
+namespace vops {
+using mock_f32x4 = arch_vector<mock_simd_arch, float, 4>;
+using mock_f32x2x4 = arch_vector<mock_simd_arch, float, 2, 4>;
+
+template <>
+struct add<mock_f32x4, mock_f32x4, mock_simd_arch> {
+    mock_f32x4 operator()(const mock_f32x4 &a, const mock_f32x4 &b) const noexcept {
+        ++g_counters.adds;
+        mock_f32x4 out{};
+        for (dim_t i = 0; i < 4; ++i) out(i) = a(i) + b(i);
+        return out;
+    }
+};
+template <>
+struct add<mock_f32x4, float, mock_simd_arch> {
+    mock_f32x4 operator()(const mock_f32x4 &a, float b) const noexcept {
+        ++g_counters.adds;
+        mock_f32x4 out{};
+        for (dim_t i = 0; i < 4; ++i) out(i) = a(i) + b;
+        return out;
+    }
+};
+template <>
+struct sub<mock_f32x4, mock_f32x4, mock_simd_arch> {
+    mock_f32x4 operator()(const mock_f32x4 &a, const mock_f32x4 &b) const noexcept {
+        ++g_counters.subs;
+        mock_f32x4 out{};
+        for (dim_t i = 0; i < 4; ++i) out(i) = a(i) - b(i);
+        return out;
+    }
+};
+template <>
+struct sub<mock_f32x4, float, mock_simd_arch> {
+    mock_f32x4 operator()(const mock_f32x4 &a, float b) const noexcept {
+        ++g_counters.subs;
+        mock_f32x4 out{};
+        for (dim_t i = 0; i < 4; ++i) out(i) = a(i) - b;
+        return out;
+    }
+};
+template <>
+struct mul<mock_f32x4, mock_f32x4, mock_simd_arch> {
+    mock_f32x4 operator()(const mock_f32x4 &a, const mock_f32x4 &b) const noexcept {
+        ++g_counters.muls;
+        mock_f32x4 out{};
+        for (dim_t i = 0; i < 4; ++i) out(i) = a(i) * b(i);
+        return out;
+    }
+};
+template <>
+struct mul<mock_f32x4, float, mock_simd_arch> {
+    mock_f32x4 operator()(const mock_f32x4 &a, float b) const noexcept {
+        ++g_counters.muls;
+        mock_f32x4 out{};
+        for (dim_t i = 0; i < 4; ++i) out(i) = a(i) * b;
+        return out;
+    }
+};
+template <>
+struct mul_add<mock_f32x4, mock_f32x4, mock_f32x4, mock_simd_arch> {
+    mock_f32x4 operator()(const mock_f32x4 &a, const mock_f32x4 &b, const mock_f32x4 &c) const noexcept {
+        ++g_counters.fmas;
+        mock_f32x4 out{};
+        for (dim_t i = 0; i < 4; ++i) out(i) = a(i) * b(i) + c(i);
+        return out;
+    }
+};
+template <>
+struct sigmoid<mock_f32x2x4, mock_simd_arch, math_policy::fast> {
+    mock_f32x2x4 operator()(const mock_f32x2x4 &v) const noexcept {
+        ++g_counters.fast_sigmoid_2d;
+        mock_f32x2x4 out{};
+        for (dim_t r = 0; r < 2; ++r) {
+            for (dim_t c = 0; c < 4; ++c) {
+                out(r, c) = 1.0f / (1.0f + __builtin_expf(-v(r, c)));
+            }
+        }
+        return out;
+    }
+};
+template <>
+struct reduce<add, float, mock_f32x4, mock_simd_arch> {
+    float operator()(const mock_f32x4 &v, float seed) const noexcept {
+        ++g_counters.reduce_sums;
+        for (dim_t i = 0; i < 4; ++i) seed += v(i);
+        return seed;
+    }
+    float operator()(const mock_f32x4 &v) const noexcept { return (*this)(v, 0.0f); }
+};
+template <>
+struct reduce<max, float, mock_f32x4, mock_simd_arch> {
+    float operator()(const mock_f32x4 &v, float seed) const noexcept {
+        ++g_counters.reduce_maxs;
+        for (dim_t i = 0; i < 4; ++i) seed = v(i) > seed ? v(i) : seed;
+        return seed;
+    }
+    float operator()(const mock_f32x4 &v) const noexcept {
+        ++g_counters.reduce_maxs;
+        float peak = v(0);
+        for (dim_t i = 1; i < 4; ++i) peak = v(i) > peak ? v(i) : peak;
+        return peak;
+    }
+};
+
+}  // namespace vops
+}  // namespace ftt
+
+namespace {
+
+void test_core_vector_ops_and_vmma() {
+    using namespace ftt;
+    // Portable vector<T, ...> always stays constexpr regardless of target headers.
+    constexpr auto cvec = vector<float, 4>::from_scalar(2.0f);
+    static_assert(cvec(0) == 2.0f && cvec(3) == 2.0f);
+
+    // Constexpr grouped masked loads must never form out-of-bounds pointers.
+    constexpr float one_elem[1] = {7.0f};
+    constexpr auto m1 = vload_masked<vector<float, 2, 4>>(one_elem, 1, -1.0f);
+    static_assert(m1(0, 0) == 7.0f && m1(0, 1) == -1.0f && m1(1, 0) == -1.0f && m1(1, 3) == -1.0f);
+    constexpr auto m0 = vload_masked<vector<float, 2, 4>>(static_cast<const float *>(nullptr), 0, 3.0f);
+    static_assert(m0(0, 0) == 3.0f && m0(1, 3) == 3.0f);
+    constexpr auto mneg = vload_masked<vector<float, 2, 4>>(static_cast<const float *>(nullptr), -3, 5.0f);
+    static_assert(mneg(0, 0) == 5.0f && mneg(1, 3) == 5.0f);
+
+    // Scalar reduce & legacy 2-parameter reducer API compatibility.
+    static_assert(reduce_sum<float>(3.5f, 1.0f) == 4.5f);
+    static_assert(reduce_sum<float>(3.5f) == 3.5f);
+    static_assert(reduce<legacy_add2, float>(cvec, 1.0f) == 9.0f);
+    static_assert(reduce<legacy_add2, float>(cvec) == 8.0f);
+
+    vector<float, 4> a{};
+    vector<float, 4> b{};
+    for (dim_t i = 0; i < 4; ++i) {
+        a(i) = float(i + 1);
+        b(i) = float(4 - i);
+    }
+    const auto sum = a + b;
+    for (dim_t i = 0; i < 4; ++i) assert(near(sum(i), 5.0f));
+    const auto scaled = a * 2.0f;
+    assert(near(scaled(3), 8.0f));
+    assert(near(reduce_sum<float>(a), 10.0f));
+    assert(near(reduce_max<float>(a), 4.0f));
+    assert(near(reduce_min<float>(a), 1.0f));
+    assert(near(inner_product(a, b), 1.0f * 4 + 2.0f * 3 + 3.0f * 2 + 4.0f * 1));
+
+    const auto sig = sigmoid(a);
+    const auto sl = silu(a);
+    for (dim_t i = 0; i < 4; ++i) {
+        const float expected_sig = 1.0f / (1.0f + __builtin_expf(-a(i)));
+        assert(near(sig(i), expected_sig));
+        assert(near(sl(i), a(i) * expected_sig));
+    }
+
+    // Cast widen & narrow.
+    vector<uint8_t, 4> bytes{};
+    for (dim_t i = 0; i < 4; ++i) bytes(i) = static_cast<uint8_t>(i + 10);
+    const auto widened = cast_elem<uint16_t>(bytes);
+    static_assert(decltype(widened)::rank() == 2 && decltype(widened)::shape().at(0) == 2);
+    const auto narrowed = cast_elem<uint8_t>(widened);
+    for (dim_t i = 0; i < 4; ++i) assert(narrowed(i) == bytes(i));
+
+    // Outer product and vmma (including AccC and TransA).
+    const auto op = outer_product(a, b);
+    assert(near(op(2, 1), 3.0f * 3.0f));
+
+    vector<float, 2, 2> ma{}, mb{}, mc{};
+    ma(0, 0) = 1; ma(0, 1) = 2; ma(1, 0) = 3; ma(1, 1) = 4;
+    mb(0, 0) = 5; mb(0, 1) = 6; mb(1, 0) = 7; mb(1, 1) = 8;
+    mc(0, 0) = 1; mc(0, 1) = 1; mc(1, 0) = 1; mc(1, 1) = 1;
+    const auto prod = vmma<false>(ma, mb, mc);
+    assert(near(prod(0, 0), 19.0f) && near(prod(0, 1), 22.0f));
+    assert(near(prod(1, 0), 43.0f) && near(prod(1, 1), 50.0f));
+    const auto acc = vmma<true>(ma, mb, mc);
+    assert(near(acc(0, 0), 20.0f) && near(acc(1, 1), 51.0f));
+    const auto trans = vmma<false, true>(ma, mb, mc);
+    assert(near(trans(0, 0), 1 * 5 + 3 * 7) && near(trans(1, 1), 2 * 6 + 4 * 8));
+}
+
+void test_vector_io_and_tensor_bridge() {
+    using namespace ftt;
+    static_assert(has_native_vector_v<mock_simd_arch, float>);
+    static_assert(!has_native_vector_v<generic_arch, float>);
+    static_assert(native_vector_align_v<mock_simd_arch, float> == 16);
+    g_counters.reset();
+    float src[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    float dst[10] = {};
+
+    const auto v2d = vload_unaligned<native_vector_group_t<mock_simd_arch, float>, mock_simd_arch>(src);
+    assert(g_counters.loads == 2);
+    const auto v2d_scaled = vmul<mock_simd_arch>(v2d, 3.0f);
+    assert(g_counters.muls == 2);
+    vstore_unaligned<mock_simd_arch>(dst, v2d_scaled);
+    assert(g_counters.stores == 2);
+    for (int i = 0; i < 8; ++i) assert(near(dst[i], src[i] * 3.0f));
+
+    // Masked tail load/store (including valid <= 0 with nullptr).
+    const auto tail = vload_masked<native_vector_t<mock_simd_arch, float>, mock_simd_arch>(src + 8, 2, -1.0f);
+    assert(near(tail(0), 9.0f) && near(tail(1), 10.0f) && near(tail(2), -1.0f) && near(tail(3), -1.0f));
+    float masked_out[4] = {-9, -9, -9, -9};
+    vstore_masked<mock_simd_arch>(masked_out, tail, 2);
+    assert(near(masked_out[0], 9.0f) && near(masked_out[1], 10.0f) && near(masked_out[2], -9.0f));
+    vstore_masked<mock_simd_arch>(static_cast<float *>(nullptr), tail, 0);
+
+    // Strided tensor view bridge.
+    auto strided = make_tensor_view_from_address(src, make_shape(dim_t{4}), make_strides(dim_t{2}));
+    const auto sv = vload_at<native_vector_t<mock_simd_arch, float>, mock_simd_arch>(strided, 0);
+    assert(near(sv(0), 1.0f) && near(sv(1), 3.0f) && near(sv(2), 5.0f) && near(sv(3), 7.0f));
+
+    // Chunking schedule counts (13 = 1*8 + 1*4 + 1*1).
+    int groups = 0, vecs = 0, scalars = 0;
+    for_each_vector_chunk<mock_simd_arch, float>(
+        13,
+        [&](dim_t) { ++groups; },
+        [&](dim_t) { ++vecs; },
+        [&](dim_t) { ++scalars; });
+    assert(groups == 1 && vecs == 1 && scalars == 1);
+}
+
+void test_vectorized_ukernels_and_ops() {
+    using namespace ftt;
+    constexpr dim_t kLen = 19;
+    float a[kLen], b[kLen], scale[kLen], bias[kLen];
+    for (dim_t i = 0; i < kLen; ++i) {
+        a[i] = float(i - 9) * 0.25f;
+        b[i] = float((i % 5) - 2) * 0.5f;
+        scale[i] = 1.0f + float(i) * 0.05f;
+        bias[i] = -0.2f + float(i) * 0.03f;
+    }
+
+    // 1. u_affine_norm_row: exact (bit-identical) and fast (FMA).
+    g_counters.reset();
+    float ref_aff[kLen]{}, exact_aff[kLen]{}, fast_aff[kLen]{};
+    ukernels::u_affine_norm_row<generic_arch>::apply<kLen>(a, scale, bias, ref_aff, 0.25f, 0.8f);
+    ukernels::u_affine_norm_row<mock_simd_arch>::apply<kLen, math_policy::exact>(a, scale, bias, exact_aff, 0.25f, 0.8f);
+    assert(g_counters.adds > 0 && g_counters.muls > 0 && g_counters.fmas == 0);
+    for (dim_t i = 0; i < kLen; ++i) assert(exact_aff[i] == ref_aff[i]);
+    ukernels::u_affine_norm_row<mock_simd_arch>::apply<kLen, math_policy::fast>(a, scale, bias, fast_aff, 0.25f, 0.8f);
+    assert(g_counters.fmas > 0);
+    for (dim_t i = 0; i < kLen; ++i) assert(near(fast_aff[i], ref_aff[i], 1e-5f));
+
+    // 2. u_moments (normal + near-FLT_MAX overflow resistance).
+    g_counters.reset();
+    auto av = make_tensor_view(a, make_shape(kLen));
+    const auto m_ref = ukernels::u_moments<generic_arch>(av);
+    const auto m_vec = ukernels::u_moments<mock_simd_arch>(av);
+    assert(g_counters.fmas > 0 && g_counters.reduce_sums > 0);
+    assert(near(m_vec.mean, m_ref.mean, 1e-5f));
+    assert(near(m_vec.square_sum, m_ref.square_sum, 1e-4f));
+    assert(near(m_vec.centered_sum, m_ref.centered_sum, 1e-4f));
+
+    const float huge[4] = {0x1p127f, 0x1p127f, 0x1p127f, 0x1p127f};
+    const auto mh_vec = ukernels::u_moments<mock_simd_arch>(make_tensor_view(huge, make_shape(dim_t{4})));
+    assert(mh_vec.mean == 0x1p127f && mh_vec.centered_sum == 0.0f);
+
+    // 3. u_softmax (normal, all -inf, NaN row, +inf row, mixed -inf/finite).
+    g_counters.reset();
+    float sm_ref[kLen]{}, sm_vec[kLen]{};
+    ukernels::u_softmax<generic_arch>(av, make_tensor_view(sm_ref, make_shape(kLen)));
+    ukernels::u_softmax<mock_simd_arch>(av, make_tensor_view(sm_vec, make_shape(kLen)));
+    assert(g_counters.reduce_maxs > 0 && g_counters.reduce_sums > 0);
+    for (dim_t i = 0; i < kLen; ++i) assert(near(sm_vec[i], sm_ref[i], 1e-5f));
+
+    const float neg_inf = -__builtin_huge_valf();
+    const float pos_inf = __builtin_huge_valf();
+    const float all_neg[5] = {neg_inf, neg_inf, neg_inf, neg_inf, neg_inf};
+    float out5[5] = {1, 1, 1, 1, 1};
+    ukernels::u_softmax<mock_simd_arch>(make_tensor_view(all_neg, make_shape(dim_t{5})),
+                                        make_tensor_view(out5, make_shape(dim_t{5})));
+    for (int i = 0; i < 5; ++i) assert(out5[i] == 0.0f);
+
+    const float nan_row[4] = {neg_inf, neg_inf, neg_inf, __builtin_nanf("")};
+    float nan_out[4]{};
+    ukernels::u_softmax<mock_simd_arch>(make_tensor_view(nan_row, make_shape(dim_t{4})),
+                                        make_tensor_view(nan_out, make_shape(dim_t{4})));
+    for (int i = 0; i < 4; ++i) assert(!(nan_out[i] == nan_out[i]));
+
+    const float pos_row[4] = {pos_inf, 0.0f, pos_inf, neg_inf};
+    float pos_out[4]{};
+    ukernels::u_softmax<mock_simd_arch>(make_tensor_view(pos_row, make_shape(dim_t{4})),
+                                        make_tensor_view(pos_out, make_shape(dim_t{4})));
+    assert(near(pos_out[0], 0.5f) && pos_out[1] == 0.0f && near(pos_out[2], 0.5f) && pos_out[3] == 0.0f);
+
+    const float mix_row[4] = {neg_inf, 0.0f, neg_inf, 0.0f};
+    float mix_out[4]{};
+    ukernels::u_softmax<mock_simd_arch>(make_tensor_view(mix_row, make_shape(dim_t{4})),
+                                        make_tensor_view(mix_out, make_shape(dim_t{4})));
+    assert(mix_out[0] == 0.0f && near(mix_out[1], 0.5f) && mix_out[2] == 0.0f && near(mix_out[3], 0.5f));
+
+    // 4. u_sigmoid_span with 2D fast specialization
+    g_counters.reset();
+    float sig_ref[kLen]{}, sig_vec[kLen]{};
+    ukernels::u_sigmoid_span<generic_arch>::apply<false>(a, sig_ref, kLen, b);
+    ukernels::u_sigmoid_span<mock_simd_arch>::apply<false, math_policy::fast>(a, sig_vec, kLen, b);
+    assert(g_counters.fast_sigmoid_2d == 2);
+    for (dim_t i = 0; i < kLen; ++i) assert(near(sig_vec[i], sig_ref[i], 1e-5f));
+
+    // 5. ops::rms_norm_contiguous: exact matches scalar bit-for-bit, fast runs SIMD.
+    const float tricky[8] = {4096.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+    const float ones[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+    float rms_scalar[8]{}, rms_exact[8]{}, rms_fast[8]{};
+    ops::rms_norm_contiguous<generic_arch>(1, 8, tricky, ones, rms_scalar, 0.0f);
+    g_counters.reset();
+    ops::rms_norm_contiguous<mock_simd_arch, math_policy::exact>(1, 8, tricky, ones, rms_exact, 0.0f);
+    assert(g_counters.fmas == 0);
+    for (int i = 0; i < 8; ++i) assert(rms_exact[i] == rms_scalar[i]);
+    ops::rms_norm_contiguous<mock_simd_arch, math_policy::fast>(1, 8, tricky, ones, rms_fast, 0.0f);
+    assert(g_counters.fmas > 0 && g_counters.reduce_sums > 0 && g_counters.stores > 0);
+    for (int i = 0; i < 8; ++i) assert(near(rms_fast[i], rms_scalar[i], 1e-4f));
+
+    // 6. ops::vector_add / vector_mul / vector_silu_mul
+    g_counters.reset();
+    float vadd_out[kLen]{}, vmul_out[kLen]{}, vsilu_out[kLen]{};
+    ops::vector_add<mock_simd_arch>(a, b, vadd_out, kLen);
+    ops::vector_mul<mock_simd_arch>(a, b, vmul_out, kLen);
+    ops::vector_silu_mul<mock_simd_arch>(a, b, vsilu_out, kLen);
+    assert(g_counters.adds > 0 && g_counters.muls > 0);
+    for (dim_t i = 0; i < kLen; ++i) {
+        assert(near(vadd_out[i], a[i] + b[i]));
+        assert(near(vmul_out[i], a[i] * b[i]));
+        const float expected = (a[i] / (1.0f + __builtin_expf(-a[i]))) * b[i];
+        assert(near(vsilu_out[i], expected, 1e-5f));
+    }
+}
+
+}  // namespace
+
+extern "C" int main() {
+    test_core_vector_ops_and_vmma();
+    test_vector_io_and_tensor_bridge();
+    test_vectorized_ukernels_and_ops();
+    return 0;
+}

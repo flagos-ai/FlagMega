@@ -4,10 +4,12 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -104,11 +106,21 @@ def snapshot_q8_0_table(checkpoint, paths, records, width, nbytes, name, target,
         before = file_identity(cached)
         with TemporaryDirectory(prefix=".host-q8-0-", dir=target.parent) as directory:
             link = Path(directory) / target.name
-            os.link(cached, link)
-            if not target.exists() or not target.samefile(link):
+            try:
+                os.link(cached, link)
+                linked = True
+            except OSError as exc:
+                if exc.errno != errno.EXDEV:
+                    raise
+                shutil.copy2(cached, link)
+                linked = False
+            if not target.exists() or not (linked and target.samefile(link)):
                 os.replace(link, target)
         identity = file_identity(target)
-        if identity[:4] != before[:4]:
+        if linked:
+            if identity[:4] != before[:4]:
+                raise ArtifactError("Q8_0 host table changed while publishing.")
+        elif file_identity(cached) != before or identity[2] != before[2]:
             raise ArtifactError("Q8_0 host table changed while publishing.")
         remember_snapshot_digest(target, digest, identity)
     return digest
