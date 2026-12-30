@@ -1,7 +1,5 @@
 # CLI reference
 
-> 中文版：[`cli.zh-CN.md`](cli.zh-CN.md)
-
 `flagmega` is the compiler's public interface (`python -m flagmega` is equivalent). Use `--json` for the single-line machine-readable envelope.
 
 > Loading a checkpoint executes its Python builders. Only load trusted checkpoints.
@@ -364,7 +362,7 @@ flagmega query schedule --target nvidia-sm120 --format table
 flagmega query schedule --target nvidia-sm120 --op-kind matmul --format tree
 flagmega query schedule --target nvidia-sm120 --op-kind matmul --format mermaid
 flagmega query fusion --target amd-gfx1151 --json
-flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
+flagmega query where --role microkernel --platform nvidia/sm120 --category matmul --json
 flagmega query deps targets.nvidia.sm120 --json
 flagmega query symbols src/flagmega/compiler/targets/nvidia/sm120/target.py --json
 ```

@@ -1,7 +1,5 @@
 # Qualcomm Hexagon NPU
 
-> English: [`hexagon.md`](hexagon.md)
-
 FlagMega 可将 GGUF decoder 模型编译为面向 Hexagon NPU（cDSP）的 C++ 代码，包含 HVX 向量代码、HMX 矩阵代码与 DMA 传输。编译产物是一个独立的模型库，由 llama.cpp 通过 [`ggml-flagos`](https://github.com/flagos-ai/ggml-flagos) 后端加载执行。本文说明各组件如何协同工作，以及如何扩展新芯片或新模型。
 
 相关示例记录了早期 Hexagon 模型流水线的环境配置、构建步骤与推理流程。当前的 C++ 后端能够渲染受支持的类型化子图（包括打包后的 GGUF 投影）。完整 decoder 配方仍需为门控增量循环（gated-delta recurrence）、专家路由以及 Hexagon prefill 注意力配置等操作提供原生 lowering。默认情况下，模型构建 CLI 要求每个选中的调用都具备有保障的向量 kernel。
@@ -23,7 +21,7 @@ FlagMega 可将 GGUF decoder 模型编译为面向 Hexagon NPU（cDSP）的 C++ 
 
 模型按 decoder 层区间切分为若干 **part**。每个 part 会编译为多个 **program**：1 个 decode program（单 token）以及每个 chunk 大小对应的 prefill program。同一 part 下的所有 program 读取相同的权重分块（chunk）与 KV cache，因此在 prefill 与 decode 之间切换无需任何拷贝。
 
-两类 program 来自同一套 importer 与编译流水线。Prefill 采用不同的数值配置（numerical profile），并选择 kernel 的 HMX 版本。FlagMega 编译器负责计算图、内存规划、kernel 选择与 kernel 融合；底层内循环则是 `compiler/core/codegen/cpp/ftt/include/ftt/arch/hexagon/` 下的手写头文件。
+两类 program 来自同一套 importer 与编译流水线。Prefill 采用不同的数值配置（numerical profile），并选择 kernel 的 HMX 版本。FlagMega 编译器负责计算图、内存规划、kernel 选择与 kernel 融合；底层内循环则是 `src/ftt/include/ftt/arch/hexagon/` 下的手写头文件。
 
 ## 代码分布
 
@@ -37,7 +35,7 @@ FlagMega 可将 GGUF decoder 模型编译为面向 Hexagon NPU（cDSP）的 C++ 
 | `compiler/core/codegen/cpp/build.py` | 各架构的编译选项；将多个 program 链接为单个库 |
 | `compiler/core/codegen/cpp/platforms/hexagon/chunks.py`, `chunk_projection.py`, `dispatch_source.py`, `launch.py` | 原生分块 rdata 布局表、分块生命周期投影、FastRPC 分发源码与启动能力声明 |
 | `compiler/ops/<category>/codegen/cpp/templates/kernels/**/platforms/hexagon/` | Kernel 模板 |
-| `compiler/core/codegen/cpp/ftt/include/ftt/arch/hexagon/` | HVX、HMX 与 DMA kernel |
+| `src/ftt/include/ftt/arch/hexagon/` | HVX、HMX 与 DMA kernel |
 | `compiler/models/ggml_decoder.py`, `compiler/models/qwen4/partition.py` | 模型计算图构建 |
 | `compiler/core/importer/gguf_in_place.py` | 原位读取 GGUF 张量，不改变其原始字节 |
 | `compiler/core/importer/numerics/dense_decode.py` | 数值配置 `hexagon-decode`、`hexagon-prefill*` |
@@ -61,7 +59,7 @@ FlagMega 可将 GGUF decoder 模型编译为面向 Hexagon NPU（cDSP）的 C++ 
 4. **Kernel。** 对依赖新指令集的代码使用 `__HEXAGON_ARCH__` 宏进行条件保护。所有头文件必须能针对全部已注册架构正常编译。
 5. **Provider。** 在 `ggml-flagos`（`ggml-flagos/providers/hexagon/core/flagos-hexagon.cpp`）中接受新 target 名称；该模块会拒绝未知名称。
 6. **传输层。** 使用对应芯片的 `-mvNN` 参数构建 FastRPC runner。Windows 平台还需要已签名的 catalog。
-7. **测试。** 在 `tests/targets/test_hexagon_target.py`、`tests/codegen/cpp/test_hexagon_program_library.py` 和 `tests/hosting/test_hexagon_build.py` 的参数化用例中添加新 target。
+7. **测试。** 在 `src/flagmega/compiler/core/targets/tests/test_hexagon_target.py`、`src/flagmega/compiler/core/codegen/cpp/tests/test_hexagon_program_library.py` 和 `src/flagmega/hosting/tests/test_hexagon_build.py` 的参数化用例中添加新 target。
 
 选择默认配置前务必实测。上一代芯片最快的 kernel 在另一代上可能会变慢：v73 至今保留独立的 prefill 注意力实现（`attention_prefill_hmx_v73.h`）正是出于这个原因。
 
@@ -100,7 +98,7 @@ flagmega artifact build-hexagon --model /path/to/NAME.json \
 
 1. 在 `compiler/core/importer/gguf_in_place.py` 中映射 GGUF 张量名与元数据。
 2. 尽量用现有算子搭建计算图。若需新增算子，必须先在 IR 中定义并提供通用平台的 kernel 模板，再补充 Hexagon 特化实现。
-3. 在测试中添加一个小型合成 GGUF，并为全部 Hexagon target 执行编译测试，参考 `tests/hosting/test_hexagon_build.py`。
+3. 在测试中添加一个小型合成 GGUF，并为全部 Hexagon target 执行编译测试，参考 `src/flagmega/hosting/tests/test_hexagon_build.py`。
 
 ## Kernel 编写规则
 
@@ -129,8 +127,8 @@ Target 会决定默认构建选项，但在实验中可通过以下环境变量�
 ## 测试变更
 
 ```sh
-python -m pytest tests/targets/test_hexagon_target.py tests/codegen/cpp/test_hexagon_program_library.py \
-    tests/hosting tests/importer/test_gguf_in_place.py tests/importer/test_qwen4_partition.py \
+python -m pytest src/flagmega/compiler/core/targets/tests/test_hexagon_target.py src/flagmega/compiler/core/codegen/cpp/tests/test_hexagon_program_library.py \
+    src/flagmega/hosting/tests src/flagmega/compiler/core/importer/tests/test_gguf_in_place.py src/flagmega/compiler/core/importer/tests/test_qwen4_partition.py \
     src/flagmega/runtime/hal/hexagon/tests/test_hexagon_runtime.py src/flagmega/runtime/core/tests/test_native_rt.py
 ```
 

@@ -9,9 +9,9 @@ from pathlib import Path
 
 OP_CATEGORIES: tuple[str, ...] = (
     "attention",
+    "conv",
     "recurrent",
     "matmul",
-    "quantized",
     "moe",
     "norm",
     "residual",

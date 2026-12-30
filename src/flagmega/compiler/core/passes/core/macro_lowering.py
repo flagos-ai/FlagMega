@@ -5,7 +5,12 @@
 from dataclasses import replace
 
 from flagmega.abi.package.package_plan import selected_kernel_nodes
-from flagmega.compiler.core.passes.core.constants import ConstantCSEPass, FreezeConstantIslandsPass
+from flagmega.compiler.core.passes.core.constants import (
+    ConstantCSEPass,
+    ConstnessAnalysis,
+    FreezeConstantIslandsPass,
+    thaw_constant_islands,
+)
 from flagmega.compiler.core.passes.core.g3_adapter_inventory import check_g3_adapters
 from flagmega.compiler.core.passes.core.macro_graph import PENDING, clear_pending, mark_pending, thaw_distribution
 from flagmega.compiler.core.passes.core.rewriter import DataflowPass
@@ -47,6 +52,11 @@ def fuse_regions(module, target, hooks, *, preserve_sharded_views=False, require
     form_target_regions = hooks.get("form_fused_regions")
     if form_target_regions is not None:
         module = form_target_regions(module)
+        const_ids = ConstnessAnalysis.analyze(module).constants
+        if any(n.op != "builtin.const_asset" and n.id in const_ids for n in module.nodes):
+            module = FreezeConstantIslandsPass().run(
+                thaw_constant_islands(module), preserve_sharded_views=preserve_sharded_views,
+            )
     else:
         policy = hooks.get("region_fusion_policy")
         if policy is not None:

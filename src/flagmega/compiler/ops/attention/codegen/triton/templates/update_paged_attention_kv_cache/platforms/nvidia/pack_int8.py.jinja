@@ -1,6 +1,0 @@
-{% macro pack_int8(head_dim) -%}
-q = tl.inline_asm_elementwise(
-    "cvt.rni.sat.s8.f32 $0, $1;", "=r,f", [x / scale.to(tl.float32)[:, None]],
-    dtype=tl.int32, is_pure=True, pack=1,
-).to(tl.int8).to(tl.uint8, bitcast=True).reshape({{ head_dim }})
-{%- endmacro %}

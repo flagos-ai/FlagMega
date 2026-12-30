@@ -78,6 +78,7 @@ def propose_routed_nvfp4_mlp(node: Node, context, hint: Mapping[str, object]):
         "num_stages": rule.candidate.num_stages,
         "compute_num_warps": rule.candidate.num_warps,
         "kernel_scheme": impl.contract.get("kernel_scheme"),
+        "sm_count": max(1, int(hardware.compute.count)),
     }
     return _proposal((context.configure_implementation(impl, semantic_parameters=params),))
 
@@ -143,20 +144,20 @@ def routed_nvfp4_mlp_call(raw) -> dict[str, object]:
         "moe_act_globals_ptr": _pointer(_buffer(raw, "workspaces", "moe_act_globals")),
         "moe_parts_ptr": _pointer(_buffer(raw, "workspaces", "moe_parts")),
     }
+    sm_count = max(1, int(params.get("sm_count", 36)))
     if params.get("kernel_scheme") == "nvfp4_moe_compact":
         return {
             **common,
             "moe_expert_bases_ptr": _pointer(_buffer(raw, "workspaces", "moe_expert_bases")),
             "moe_unique_count_ptr": _pointer(_buffer(raw, "workspaces", "moe_unique_count")),
             "native_phases": (
-                ("plan", (1, 1, 1), 4, None),
-                ("quant_x", (4, 1, 1), 4, None),
-                ("res_gate_up", (288, 1, 1), warps, None),
+                ("plan_quant_x", (5, 1, 1), 4, None),
+                ("res_gate_up", (12 * sm_count, 1, 1), warps, None),
                 ("res_quant_act", (32, 1, 1), 4, None),
-                ("res_down", (144, 1, 1), warps, None),
-                ("cold_gate_up", (288, 1, 1), warps, None),
+                ("res_down", (4 * sm_count, 1, 1), warps, None),
+                ("cold_gate_up", (4 * sm_count, 1, 1), warps, None),
                 ("cold_quant_act", (32, 1, 1), 4, None),
-                ("cold_down", (144, 1, 1), warps, None),
+                ("cold_down", (2 * sm_count, 1, 1), warps, None),
                 ("combine", (64, 1, 1), 4, None),
             ),
         }
@@ -187,6 +188,7 @@ def routed_nvfp4_mlp_call(raw) -> dict[str, object]:
             extra["resident_gate_grid"] = flat_resident_grid
         return extra
 
+    flat_grid = (4 * sm_count, 1, 1)
     return {
         **common,
         "max_blocks": max_blocks,
@@ -194,14 +196,14 @@ def routed_nvfp4_mlp_call(raw) -> dict[str, object]:
         "moe_block_offs_ptr": _pointer(_buffer(raw, "workspaces", "moe_block_offs")),
         "moe_expert_slots_ptr": _pointer(_buffer(raw, "workspaces", "moe_expert_slots")),
         "native_phases": (
-            ("count", (36, 1, 1), 4, None),
+            ("count", (sm_count, 1, 1), 4, None),
             ("prefix", (1, 1, 1), 4, None, _stage_extra(1)),
-            ("scatter", (36, 1, 1), 4, None),
-            ("quant_x", (144, 1, 1), 4, None),
-            ("gate_up", (gate_tiles, experts, 1), warps, None, _stage_extra(4, flat_resident_grid=(144, 1, 1))),
-            ("quant_act", (2, experts, 1) if layer_expr is not None else (144, 1, 1), 4, None, _stage_extra(5)),
-            ("down", (down_tiles, experts, 1), warps, None, _stage_extra(6, flat_resident_grid=(144, 1, 1))),
-            ("combine", (144, 1, 1), 4, None),
+            ("scatter", (sm_count, 1, 1), 4, None),
+            ("quant_x", flat_grid, 4, None),
+            ("gate_up", (gate_tiles, experts, 1), warps, None, _stage_extra(4, flat_resident_grid=flat_grid)),
+            ("quant_act", (2, experts, 1) if layer_expr is not None else flat_grid, 4, None, _stage_extra(5)),
+            ("down", (down_tiles, experts, 1), warps, None, _stage_extra(6, flat_resident_grid=flat_grid)),
+            ("combine", flat_grid, 4, None),
         ),
     }
 
@@ -233,7 +235,7 @@ def _reserve_routed_nvfp4_workspaces(*, variant, module, node, candidate, worksp
     workspace("moe_act_globals", DType.FLOAT32, (tok_dim, top_k), 128)
     if variant == "sm120_compact_m8":
         workspace("moe_parts", DType.BFLOAT16, (tok_dim, top_k, k), 128)
-        workspace("moe_offsets", DType.INT32, (258,), 128)
+        workspace("moe_offsets", DType.INT32, (385,), 128)
         workspace("moe_sorted_tok", DType.INT32, (128,), 128)
         workspace("moe_sorted_route", DType.INT32, (128,), 128)
         workspace("moe_expert_bases", DType.INT64, (128,), 128)

@@ -1,7 +1,5 @@
 # Reviewing changes
 
-> 中文版：[`reviewing-changes.zh-CN.md`](reviewing-changes.zh-CN.md)
-
 Use this guide before reviewing, opening, or updating a pull request. In about ten minutes,
 identify the contracts the change touches and the evidence needed to review it. Start with
 the [architecture and taxonomy](../design/00-architecture.md) and the PR's exact base and head.
@@ -41,12 +39,13 @@ On a re-review, check the changes since the previous review as well as the cases
 - **No upward imports or compatibility barrels.** Lower layers must not import upward layers,
   and retired re-export forwarding files must not be reintroduced.
 - **Colocated module tests and progressive lint enrollment.** Subsystems enrolled in
-  `SUBSYSTEM_CONTRACTS` (`src/flagmega/lint/rules/arch/slices.py`, covering `runtime`, `serving`,
-  `lint`, `optimize`, `analyze`, `artifacts`, and `compiler`) enforce their internal core/slice DAG,
-  token purity, retired barrels, and colocated `<module>/tests/` layout automatically through
-  `arch/module-slice-boundaries`. When refactoring any remaining subsystem (`ir`, `abi`, etc.),
-  enroll it in `SUBSYSTEM_CONTRACTS` and `pyproject.toml` `testpaths`
-  in the same change so the new boundaries cannot rot.
+  `SUBSYSTEM_CONTRACTS` (`src/flagmega/lint/rules/arch/slice_contracts.py`, covering `runtime`,
+  `serving`, `lint`, `optimize`, `analyze`, `artifacts`, `compiler`, `ir`, `abi`, `hosting`, and
+  `query`) enforce their internal core/slice DAG, token purity, retired barrels, and colocated
+  `<module>/tests/` layout automatically through `arch/module-slice-boundaries`. Standalone FTT
+  C++ tests live under `src/ftt/tests/`, while top-level `tests/` is reserved for cross-layer
+  suites (`integration/`, `features/`, `architecture/`, `examples/`, `generalization/`) and shared
+  fixtures.
 
 ## Verify the public path
 

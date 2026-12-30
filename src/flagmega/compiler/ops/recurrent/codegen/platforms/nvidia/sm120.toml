@@ -38,6 +38,37 @@ standalone_tasks = true
 kernel_scheme = "sm120_verify_scan"
 facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
 
+[[implementations]]
+family = "gdn_fused_q8"
+variant = "sm120_2launch_q8"
+requires_feature = "dp4a"
+requires = ["ptx"]
+fusion_kinds = ["gdn_fused_q8"]
+kernel_scheme = "gdn_2launch_q8"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "recurrent"
+variant = "sm120_2launch_q8"
+m_range = [1, 1]
+tile_m = 1
+tile_n = 8
+tile_k = 128
+num_warps = 4
+maxnreg = 64
+rationale = "SM120 2-launch fused GDN conv+gates+state+RMSNorm-SiLU+Q8_1 for single-token decode (TILE_V=8, 4 warps, 64 regs)"
+
+[[schedule_rules]]
+op_kind = "recurrent"
+variant = "sm120_2launch_q8"
+m_range = [2, 16]
+tile_m = 1
+tile_n = 8
+tile_k = 128
+num_warps = 4
+maxnreg = 64
+rationale = "SM120 2-launch fused GDN conv+gates+state+RMSNorm-SiLU+Q8_1 for multi-row speculative verify (2<=M<=16, TILE_V=8, 4 warps, 64 regs)"
+
 [[schedule_rules]]
 op_kind = "recurrent"
 variant = "sm120_conv_l2"

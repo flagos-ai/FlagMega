@@ -100,7 +100,7 @@ def test_partial_sum_publishes_each_device_before_collective(tmp_path, dtype, la
 def test_cross_mesh_partial_component_is_complete_before_the_collective(tmp_path, dtype, lanes, device_group):
     import torch
     import torch.distributed as dist
-    from tests.compiler.test_execution_mesh_partial import partial_mesh_graph
+    from flagmega.compiler.core.tests.test_execution_mesh_partial import partial_mesh_graph
     device = device_group
     runtime = None
     try:

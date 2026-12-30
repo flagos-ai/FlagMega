@@ -1,0 +1,5 @@
+recursive-include src/ftt/include *.h
+include src/ftt/THIRD-PARTY-LICENSE
+include src/ftt/README.md
+include src/ftt/CMakeLists.txt
+prune src/ftt/tests

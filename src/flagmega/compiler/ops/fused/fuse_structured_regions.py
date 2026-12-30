@@ -90,19 +90,35 @@ def _match_cast_rms_norm_cast(node: Node, node_map: Mapping[str, Node], uses: Co
     ):
         return None
     c_in, w = node_map.get(norm.inputs[0]), node_map.get(norm.inputs[1])
-    if (
-        c_in is None or w is None or c_in.op != "tensors.cast" or has_ops(c_in.attrs)
-        or uses[c_in.id] != 1 or c_in.id in protected or logical_type(w.type).dtype != DType.FLOAT32
-    ):
+    if c_in is None or w is None or logical_type(w.type).dtype != DType.FLOAT32:
         return None
-    x = node_map.get(c_in.inputs[0])
-    if x is None or x.id == w.id or not _is_single_owner_float(x.type) or logical_type(x.type) != out_t:
+    if (
+        c_in.op == "tensors.cast" and not has_ops(c_in.attrs)
+        and uses[c_in.id] == 1 and c_in.id not in protected
+    ):
+        x = node_map.get(c_in.inputs[0])
+        if x is None or x.id == w.id or not _is_single_owner_float(x.type) or logical_type(x.type) != out_t:
+            return None
+        body_ops = (replace(c_in, metadata={}), replace(norm, metadata={}), replace(node, metadata={}))
+        dead_ids: tuple[str, ...] = (c_in.id, norm.id)
+        chain_ops: tuple[Node, ...] = (c_in, norm, node)
+    elif (
+        _is_single_owner_float(c_in.type)
+        and logical_type(c_in.type).dtype == DType.FLOAT32
+        and logical_type(c_in.type).shape == out_t.shape
+        and c_in.id != w.id
+    ):
+        x = c_in
+        body_ops = (replace(norm, metadata={}), replace(node, metadata={}))
+        dead_ids = (norm.id,)
+        chain_ops = (norm, node)
+    else:
         return None
     if not out_t.shape or not out_t.shape[-1].is_fixed or out_t.shape[-1].fixed_value > _MAX_SINGLE_PASS_NORM_DIM:
         return None
     fused = _build_region_node(
         node.id, (x, w),
-        (replace(c_in, metadata={}), replace(norm, metadata={}), replace(node, metadata={})),
+        body_ops,
         (node.id,),
         pattern="norm_epilogue",
         schedule_hint={
@@ -113,7 +129,46 @@ def _match_cast_rms_norm_cast(node: Node, node_map: Mapping[str, Node], uses: Co
         },
         metadata=norm.metadata,
     )
-    return fused, (c_in.id, norm.id), (c_in, norm, node), "norm_epilogue", "rms_norm_cast"
+    return fused, dead_ids, chain_ops, "norm_epilogue", "rms_norm_cast"
+
+
+def _single_scale_value(body) -> float | None:
+    from flagmega.ir.fusion.model import Fusion
+
+    if isinstance(body, Fusion):
+        if (
+            len(body.nodes) == 2 and body.nodes[0].op == "builtin.var"
+            and body.nodes[1].op == "math.scale" and body.nodes[1].inputs == (body.nodes[0].id,)
+            and body.output == body.nodes[1].id
+        ):
+            return float(body.nodes[1].attrs.get("scale", 0.0))
+        return None
+    if isinstance(body, Mapping):
+        nodes = body.get("nodes", ())
+        if len(nodes) == 2 and nodes[1].get("op") == "math.scale":
+            return float((nodes[1].get("attrs") or {}).get("scale", 0.0))
+    return None
+
+
+def _resolve_l2_scale_source(
+    scale_in: Node, slot: str, pre_ops: Mapping[str, object], channels: int,
+    node_map: Mapping[str, Node], uses: Counter[str], protected: set[str],
+) -> tuple[Node, Node | None] | None:
+    if pre_ops:
+        if slot not in pre_ops:
+            return None
+        scale_val = _single_scale_value(pre_ops[slot])
+        if scale_val is None or abs(scale_val - channels ** 0.5) > 1e-4:
+            return None
+        return scale_in, None
+    if (
+        scale_in.op != "math.scale" or has_ops(scale_in.attrs)
+        or uses[scale_in.id] != 1 or scale_in.id in protected
+        or abs(float(scale_in.attrs.get("scale", 0.0)) - channels ** 0.5) > 1e-4
+    ):
+        return None
+    l2_n = node_map.get(scale_in.inputs[0])
+    return (l2_n, scale_in) if l2_n is not None else None
 
 
 @register_fusion_matcher(
@@ -126,14 +181,13 @@ def _match_l2_norm_scale_mul(node: Node, node_map: Mapping[str, Node], uses: Cou
     mul_node = node
     if node.op == "math.silu" and not has_ops(node.attrs) and _is_single_owner_float(node.type):
         cand = node_map.get(node.inputs[0])
-        if cand is not None and cand.op == "math.mul" and uses[cand.id] == 1 and cand.id not in protected:
-            apply_silu = True
-            mul_node = cand
-        else:
+        if cand is None or cand.op != "math.mul" or uses[cand.id] != 1 or cand.id in protected:
             return None
-    if mul_node.op != "math.mul" or mul_node.attrs.get("pre_ops") or not _is_single_owner_float(mul_node.type):
-        return None
+        apply_silu, mul_node = True, cand
+    pre_ops = mul_node.attrs.get("pre_ops") or {}
     post_ops = mul_node.attrs.get("post_ops") or ()
+    if mul_node.op != "math.mul" or len(pre_ops) > 1 or not _is_single_owner_float(mul_node.type):
+        return None
     if post_ops:
         if apply_silu or len(post_ops) != 1 or not _is_single_silu(post_ops[0]):
             return None
@@ -143,59 +197,53 @@ def _match_l2_norm_scale_mul(node: Node, node_map: Mapping[str, Node], uses: Cou
         return None
     channels = out_t.shape[-1].fixed_value
     for s_idx, g_idx in ((0, 1), (1, 0)):
-        scale_n, bcast_n = node_map.get(mul_node.inputs[s_idx]), node_map.get(mul_node.inputs[g_idx])
+        scale_in, bcast_n = node_map.get(mul_node.inputs[s_idx]), node_map.get(mul_node.inputs[g_idx])
         if (
-            scale_n is None or bcast_n is None or scale_n.op != "math.scale" or has_ops(scale_n.attrs)
-            or uses[scale_n.id] != 1 or scale_n.id in protected
-            or bcast_n.op != "tensors.broadcast_to" or has_ops(bcast_n.attrs)
-            or uses[bcast_n.id] != 1 or bcast_n.id in protected
+            scale_in is None or bcast_n is None or bcast_n.op != "tensors.broadcast_to"
+            or has_ops(bcast_n.attrs) or uses[bcast_n.id] != 1 or bcast_n.id in protected
         ):
             continue
-        if abs(float(scale_n.attrs.get("scale", 0.0)) - channels ** 0.5) > 1e-4:
+        resolved = _resolve_l2_scale_source(
+            scale_in, ("lhs", "rhs")[s_idx], pre_ops, channels, node_map, uses, protected,
+        )
+        if resolved is None:
             continue
-        l2_n, gamma = node_map.get(scale_n.inputs[0]), node_map.get(bcast_n.inputs[0])
+        l2_n, scale_n = resolved
+        gamma = node_map.get(bcast_n.inputs[0])
         if (
-            l2_n is None or gamma is None or l2_n.op != "nn.l2_normalization" or has_ops(l2_n.attrs)
+            gamma is None or l2_n.op != "nn.l2_normalization" or has_ops(l2_n.attrs)
             or uses[l2_n.id] != 1 or l2_n.id in protected
+            or tuple(l2_n.attrs.get("axes", (-1,))) not in ((-1,), (out_t.rank - 1,))
         ):
             continue
-        axes = tuple(l2_n.attrs.get("axes", (-1,)))
-        if axes not in ((-1,), (out_t.rank - 1,)):
-            continue
-        g_t = logical_type(gamma.type)
+        g_t, x = logical_type(gamma.type), node_map.get(l2_n.inputs[0])
         if (
             not isinstance(g_t, TensorType) or not g_t.shape or g_t.shape[-1] != out_t.shape[-1]
             or any(not d.is_fixed or d.fixed_value != 1 for d in g_t.shape[:-1])
+            or x is None or x.id == gamma.id or not _is_single_owner_float(x.type) or logical_type(x.type) != out_t
         ):
             continue
-        x = node_map.get(l2_n.inputs[0])
-        if x is None or x.id == gamma.id or not _is_single_owner_float(x.type) or logical_type(x.type) != out_t:
-            continue
-        bare_mul = Node(
-            f"{mul_node.id}_mul" if post_ops else mul_node.id,
-            "math.mul",
-            mul_node.inputs,
-            mul_node.type,
+        scale_body = (
+            Node(f"{l2_n.id}_scale", "math.scale", (l2_n.id,), l2_n.type, attrs={"scale": channels ** 0.5})
+            if scale_n is None else replace(scale_n, metadata={})
         )
-        body = [
-            replace(l2_n, metadata={}),
-            replace(scale_n, metadata={}),
-            replace(bcast_n, metadata={}),
-            bare_mul,
-        ]
-        dead = [l2_n.id, scale_n.id, bcast_n.id]
+        mul_inputs = (
+            ((scale_body.id, bcast_n.id) if s_idx == 0 else (bcast_n.id, scale_body.id))
+            if scale_n is None else mul_node.inputs
+        )
+        bare_mul = Node(f"{mul_node.id}_mul" if post_ops else mul_node.id, "math.mul", mul_inputs, mul_node.type)
+        body = [replace(l2_n, metadata={}), scale_body, replace(bcast_n, metadata={}), bare_mul]
+        dead = [l2_n.id, bcast_n.id, *((scale_n.id,) if scale_n is not None else ())]
         if post_ops:
             body.append(Node(node.id, "math.silu", (bare_mul.id,), node.type))
         elif apply_silu:
             body.append(replace(node, metadata={}))
             dead.append(mul_node.id)
-        eps = float(l2_n.attrs.get("epsilon", 1e-12)) / channels
         fused = _build_region_node(
-            node.id, (x, gamma), tuple(body), (node.id,),
-            pattern="norm_epilogue",
+            node.id, (x, gamma), tuple(body), (node.id,), pattern="norm_epilogue",
             schedule_hint={
                 "fusion_kind": "l2_norm_scale_mul",
-                "epsilon": eps,
+                "epsilon": float(l2_n.attrs.get("epsilon", 1e-12)) / channels,
                 "weight_bias": 0.0,
                 "apply_silu": apply_silu,
             },
@@ -236,7 +284,7 @@ def _match_norm_epilogue(node: Node, node_map: Mapping[str, Node], uses: Counter
     return fused, (norm.id,), (norm, node), "norm_epilogue", "rms_norm_silu"
 
 
-@register_fusion_matcher(name="FuseNormRope", pattern="norm_rope", root_op="nn.rope", order=50)
+@register_fusion_matcher(name="FuseNormRope", pattern="norm_rope", root_op="nn.rope", order=18)
 def _match_norm_rope(node: Node, node_map: Mapping[str, Node], uses: Counter[str], protected: set[str]):
     if has_ops(node.attrs) or not _is_single_owner_float(node.type):
         return None

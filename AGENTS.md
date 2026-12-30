@@ -53,9 +53,13 @@ performance claim. Record what you verified, including any checks that were skip
     never import upward layers, and retired re-export forwarding shells must not be
     reintroduced.
 13. **Colocate unit tests with enrolled modules.** For subsystems enrolled in colocated tests
-    (`SUBSYSTEM_CONTRACTS` in `src/flagmega/lint/rules/arch/slices.py`, including `runtime/`, `serving/`, `lint/`, `optimize/`, `analyze/`, `artifacts/`, and `compiler/`), place
-    unit tests directly under `<module>/tests/` (and per-vendor HAL tests under
-    `hal/<vendor>/tests/`) instead of recreating flat top-level `tests/<subsystem>/` trees.
+    (`SUBSYSTEM_CONTRACTS` in `src/flagmega/lint/rules/arch/slice_contracts.py`, covering `runtime/`,
+    `serving/`, `lint/`, `optimize/`, `analyze/`, `artifacts/`, `compiler/`, `ir/`, `abi/`,
+    `hosting/`, and `query/`), place unit tests directly under `<module>/tests/` (per-vendor HAL
+    tests under `hal/<vendor>/tests/`, and standalone C++ FTT tests under `src/ftt/tests/`)
+    instead of recreating flat top-level `tests/<subsystem>/` trees. Top-level `tests/` holds
+    cross-layer suites (`integration/`, `features/`, `architecture/`, `examples/`, `generalization/`)
+    and shared test fixtures.
 
 ## Canonical commands
 
@@ -64,7 +68,7 @@ performance claim. Record what you verified, including any checks that were skip
 flagmega --help
 
 # Source lookup
-flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
+flagmega query where --role microkernel --platform nvidia/sm120 --category matmul --json
 flagmega query op nn.rms_norm --json
 flagmega query target nvidia-sm120 --json
 flagmega query deps targets.nvidia.sm120 --json

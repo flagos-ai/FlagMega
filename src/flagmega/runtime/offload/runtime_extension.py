@@ -76,6 +76,14 @@ class ExpertBankRuntimeExtension(CallGraphExtension):
         runtime._bank_lock = RLock()
         runtime._bank_mapping = None
         runtime._bank_stream = None
+        runtime._bank_gather_stream = None
+        runtime._bank_gather_events = None
+        runtime._bank_gather_schedule = ()
+        runtime._bank_gather_input_ready = None
+        runtime._bank_gather_input_publishers = frozenset()
+        runtime._bank_shared_stream = None
+        runtime._bank_shared_events = None
+        runtime._bank_shared_schedule = ()
         runtime._bank_capture = None
         runtime._bank_external_writes = frozenset()
         runtime._bank_launch_specs = None

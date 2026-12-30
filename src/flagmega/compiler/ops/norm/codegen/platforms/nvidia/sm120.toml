@@ -1,0 +1,21 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# nvidia/sm120 implementations for norm operators.
+
+[[implementations]]
+family = "norm_quantize_nvfp4"
+variant = "sm120_row_norm_nvfp4"
+requires_feature = "fp4_mma"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["norm_quantize_nvfp4"]
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "quantize_nvfp4_5d"
+variant = "sm120_static_5d"
+requires_feature = "fp4_mma"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["quantize_nvfp4_5d"]
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }

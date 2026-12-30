@@ -1,5 +1,5 @@
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
-#include <ftt/kernels/conv1d.h>
+#include <ftt/ops/conv/conv1d.h>
 {% for header in convolution_vector_headers | default(()) %}
 #include <{{ header }}>
 {% endfor %}

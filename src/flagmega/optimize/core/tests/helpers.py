@@ -807,7 +807,7 @@ def built_artifact(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A real verified executable artifact with generated kernels; tests never modify it."""
 
     from flagmega.artifacts import write_artifact
-    from tests.codegen.triton.test_program_source_cache import compile_pair
+    from flagmega.compiler.core.codegen.triton.tests.test_program_source_cache import compile_pair
 
     root = tmp_path_factory.mktemp("opt-artifact")
     return write_artifact(

@@ -23,10 +23,19 @@ class GreedySampleCandidateProvider:
         )
         from flagmega.contracts.schedule_solver import ScheduleProblem
         from flagmega.contracts.schedule_tuning import lookup_schedule_rule
-        from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
+        from flagmega.ir import DistributedType
+        from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
 
         mesh = effective_execution_mesh(context.module, node)
-        local = mesh is not None and mesh.fixed_size == 1 and mesh.mapping == "row_major"
+        logits_type = context.module.node_map[node.inputs[0]].type
+        single_block_logits = (
+            not isinstance(logits_type, DistributedType)
+            or logits_type.placement.physical_level_size("b") == 1
+        )
+        local = (
+            (mesh is not None and mesh.fixed_size == 1 and mesh.mapping == "row_major")
+            or (mesh in (None, ExecutionMesh.dynamic()) and single_block_logits)
+        )
         implementations = context.implementations("greedy_sample", tie_break="lowest_index")
         single_owner = tuple(impl for impl in implementations if impl.contract.get("single_owner"))
         implementations = single_owner if local and single_owner else tuple(

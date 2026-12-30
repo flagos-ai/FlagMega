@@ -153,7 +153,7 @@ _JINJA_TAG = re.compile(r"(?P<expression>\{\{.*?\}\})|\{%.*?%\}|\{#.*?#\}", re.D
 
 def test_compiler_and_templates_import_existing_modules():
     violations = []
-    files = list(_live_files_under(SOURCE))
+    files = [file for file in _live_files_under(SOURCE) if "tests" not in file.relative_to(SOURCE).parts]
     canonical_modules = {
         ".".join(("flagmega", *file.relative_to(SOURCE).with_suffix("").parts)).removesuffix(".__init__")
         for file in files if file.suffix == ".py"

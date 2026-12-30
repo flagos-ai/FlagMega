@@ -59,7 +59,7 @@ tl.{{ "static_range" if call.greedy_epilogue is defined and call.local_k_capacit
 
 {% if render_calls is defined %}
 {% if render_calls | selectattr("greedy_epilogue", "defined") | list %}
-{% include "kernels/sampling/greedy_sample/_reduce.py.jinja" %}
+from flagmega.compiler.ops.sampling.codegen.triton.kernels.portable.reduce import argmax_combine as _flagmega_argmax_combine
 {% endif %}
 {% for call in render_calls %}
 {% if call.family == "dense_matmul" and call.variant == "packed_tensor_descriptor_smem_pipeline_gemv" %}

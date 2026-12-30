@@ -63,7 +63,7 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
     message = "Structured invocations or physical bindings differ from the typed TIR plan."
     verify_structured_schedule(module, codegen.get("program_execution"), raw, message=message)
     _verify_shared_expert_launches(module, raw, codegen["runtime_binding"])
-    pdl_entries = _verify_bounded_pdl(module, abi, raw)
+    pdl_entries = _verify_bounded_pdl(module, abi, raw, codegen["runtime_binding"])
     by_calls = {(request["function"], tuple(request["calls"])): request for request in requests}
     selected = _selected_parameters(module)
     call_phases = Counter(

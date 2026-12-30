@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-FTT_ARCH = Path("compiler/core/codegen/cpp/ftt/include/ftt/arch")
+FTT_ARCH = Path("include/ftt/arch")
 
 ALLOWED_VENDORS: dict[str, frozenset[str]] = {
     "nvidia": frozenset({"sm89", "sm90", "sm120", "common"}),

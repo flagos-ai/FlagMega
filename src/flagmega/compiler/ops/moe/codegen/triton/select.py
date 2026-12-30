@@ -17,7 +17,7 @@ from flagmega.compiler.core.codegen.triton.layout.operand_bindings import (
     _static_shape,
 )
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
-from flagmega.compiler.ops.quantized.codegen.triton.select import quantized_weight_parameters, weight_load
+from flagmega.compiler.ops.tensor.codegen.triton.quantize import quantized_weight_parameters, weight_load
 from flagmega.contracts.schedule_solver import ScheduleProblem
 from flagmega.errors import CodegenError
 from flagmega.ir import QuantizedTensorType
@@ -95,8 +95,9 @@ class MoeCandidateProvider:
                         implementations=impls or None, semantic_parameters=params,
                     )
                 if params["stage_all_tokens"]:
+                    params["compute_num_warps"] = 8
                     return propose_ragged(
-                        node, context, family, 32,
+                        node, context, family, 4,
                         implementations=impls or None, semantic_parameters=params,
                     )
                 stage_chunks = int(impls[0].parameters.get("stage_chunks", 1)) if impls else 1
@@ -281,7 +282,7 @@ def bank_resolve_call(raw):
     extra = (
         {
             "quant_helper": (
-                "from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.bank_clock_cache "
+                "from flagmega.compiler.ops.moe.codegen.triton.kernels.portable.bank_clock_cache "
                 "import clock_bank_resolve as _clock_bank_resolve"
             ),
             "indices_ptr": _pointer(indices),
@@ -332,7 +333,7 @@ def bank_stage_async_call(raw):
     stage_all_tokens = bool(params.get("stage_all_tokens", False)) and has_targets
     extra = {
         "quant_helper": (
-            "from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.bank_clock_cache "
+            "from flagmega.compiler.ops.moe.codegen.triton.kernels.portable.bank_clock_cache "
             "import stage_bank_flat as _stage_bank_flat, stage_bank_slot as _stage_bank_slot"
         ),
     }
@@ -434,7 +435,7 @@ def grouped_matmul_call(raw):
             return {
                 **base,
                 "quant_helper": (
-                    "from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.grouped_nvfp4 "
+                    "from flagmega.compiler.ops.moe.codegen.triton.kernels.portable.grouped_nvfp4 "
                     "import nvfp4_grouped_mma_tile as _nvfp4_grouped_mma_tile"
                 ),
                 "tile_m": int(raw["parameters"]["tile_m"]),
@@ -459,7 +460,7 @@ def grouped_matmul_call(raw):
             return {
                 **base,
                 "quant_helper": (
-                    "from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.grouped_nvfp4 "
+                    "from flagmega.compiler.ops.moe.codegen.triton.kernels.portable.grouped_nvfp4 "
                     "import nvfp4_grouped_gemv_tile as _nvfp4_grouped_gemv_tile"
                 ),
                 "tile_k": int(raw["parameters"]["tile_k"]),

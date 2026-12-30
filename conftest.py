@@ -1,23 +1,27 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Expose colocated checkout test subpackages when pytest runs against an installed wheel.
+"""Repository-wide pytest setup and suite selection rules.
 
-The built FlagMega wheel intentionally excludes ``*.tests`` packages (see
-``pyproject.toml``). When CI installs FlagMega from a wheel into
-``site-packages`` and runs pytest from a checkout, production modules load
-from the installed wheel (verifying packaged assets), while appending the
-checkout's matching ``src/flagmega/<subpkg>`` directory to the tail of each
-parent package's ``__path__`` allows colocated ``<module>/tests/`` packages to
-be imported without installing any ``sys.meta_path`` hook or shadowing the
-installed wheel's production modules.
+1. Expose colocated checkout test subpackages when pytest runs against an
+   installed wheel (which intentionally excludes ``*.tests`` packages).
+2. Skip backend-, reflink-, or FlagCX-gated tests across both ``tests/`` and
+   colocated ``src/flagmega/**/tests/`` when the environment does not satisfy
+   their markers.
 """
 
 from __future__ import annotations
 
 from importlib import import_module
 from pathlib import Path
+import tempfile
+
+import pytest
 
 _CHECKOUT_PKG = (Path(__file__).resolve().parent / "src" / "flagmega").resolve()
+_BACKENDS = ("nvidia", "amd")
+_FICLONE = 0x40049409
+
+_reflink: bool | None = None
 
 
 def _attach_checkout_test_paths() -> None:
@@ -41,6 +45,75 @@ def _attach_checkout_test_paths() -> None:
         parent_str = str(parent)
         if module_path is not None and parent_str not in module_path:
             module_path.append(parent_str)
+
+
+def active_backend() -> str:
+    """The backend of the installed FlagTree wheel, or '' when unknown."""
+    try:
+        from triton._flagtree_backend import FLAGTREE_BACKEND
+    except Exception:  # noqa: BLE001 - a missing wheel is not a collection error
+        FLAGTREE_BACKEND = ""
+    if FLAGTREE_BACKEND:
+        return FLAGTREE_BACKEND
+    try:
+        import torch
+    except ImportError:
+        return ""
+    return "amd" if torch.version.hip else "nvidia"
+
+
+def reflink_supported() -> bool:
+    """True when the pytest temp filesystem supports file reflinks."""
+    global _reflink
+    if _reflink is None:
+        try:
+            import fcntl
+        except ImportError:
+            _reflink = False
+            return False
+        import os
+
+        with tempfile.TemporaryDirectory(prefix="flagmega-reflink-") as directory:
+            source = os.path.join(directory, "source")
+            target = os.path.join(directory, "target")
+            with open(source, "wb") as handle:
+                handle.write(b"reflink-probe")
+            with open(target, "wb"):
+                pass
+            try:
+                with open(source, "rb") as src, open(target, "r+b") as dst:
+                    fcntl.ioctl(dst.fileno(), _FICLONE, src.fileno())
+            except OSError:
+                _reflink = False
+            else:
+                _reflink = True
+    return _reflink
+
+
+def flagcx_available() -> bool:
+    """True when the FlagTree wheel can resolve FlagCX device calls."""
+    try:
+        from triton.backends.nvidia.distributed import Distributed
+    except Exception:  # noqa: BLE001 - a non-NVIDIA wheel has no distributed module
+        return False
+    try:
+        return bool(Distributed().is_available)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def pytest_collection_modifyitems(config, items):
+    backend = active_backend()
+    for item in items:
+        for other in _BACKENDS:
+            if other != backend and item.get_closest_marker(other):
+                item.add_marker(pytest.mark.skip(reason=f"requires the {other} FlagTree backend"))
+                break
+        else:
+            if item.get_closest_marker("requires_reflink") and not reflink_supported():
+                item.add_marker(pytest.mark.skip(reason="filesystem does not support reflinks"))
+            elif item.get_closest_marker("requires_flagcx") and not flagcx_available():
+                item.add_marker(pytest.mark.skip(reason="FlagCX distributed runtime is not installed"))
 
 
 _attach_checkout_test_paths()

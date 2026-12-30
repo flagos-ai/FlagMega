@@ -1,7 +1,5 @@
 # 变更审查指南
 
-> English: [`reviewing-changes.md`](reviewing-changes.md)
-
 在审查、提交或更新 Pull Request 之前，请先阅读本指南。约十分钟即可厘清变更触及的契约以及审查所需的验证证据。请从[架构与目录分类](../design/00-architecture.zh-CN.md)以及 PR 确切的 base 和 head 提交开始。复审（re-review）时，既要核查自上次审查以来的新改动，也要复核前一次审查中指出的问题。
 
 ## 检查归属与复用
@@ -16,7 +14,7 @@
 - **通用底座按层划分，业务特性按垂直切片自治。** 稳定复用的基础设施留在分层底座包内，变化快且内部紧耦合的业务特性收口到独立垂直切片（如 `runtime/offload/`、`runtime/host_staged/`、`runtime/pipelines/`）。每当准备在通用底座文件里加第 2 个 `if <具体特性/模型/芯片>:` 分支时，应改为抽离扩展钩子（Extension Hook）、模板方法或注册表，而不是继续扩散分支。
 - **机制与策略分离。** 与模型或业务相关的策略决策（如 `compile_options`、stream/graph 捕获策略）由编译器或归属业务模块以类型化字段下传；HAL 与通用执行底座只执行通用机制，不得反向识别具体算子名或模型家族。
 - **严守单向依赖，禁止兼容转发壳。** 下层模块不得反向 import 上层模块，已清理的历史重导出转发壳不得重新引入。
-- **模块测试就近自治与渐进式门禁纳入。** 已登记在 `src/flagmega/lint/rules/arch/slices.py` 中 `SUBSYSTEM_CONTRACTS` 的子系统（含 `runtime`、`serving`、`lint`、`optimize`、`analyze`、`artifacts`、`compiler`），由 `arch/module-slice-boundaries` 自动守护内部层级 DAG、底座纯度、兼容壳禁用与 `<module>/tests/` 就近测试布局。后续重构剩余子系统（`ir`、`abi` 等）时，应在同一次变更中将其登记进 `SUBSYSTEM_CONTRACTS` 与 `pyproject.toml` 的 `testpaths`，防止新边界再次腐化。
+- **模块测试就近自治与渐进式门禁纳入。** 已登记在 `src/flagmega/lint/rules/arch/slice_contracts.py` 中 `SUBSYSTEM_CONTRACTS` 的子系统（覆盖 `runtime`、`serving`、`lint`、`optimize`、`analyze`、`artifacts`、`compiler`、`ir`、`abi`、`hosting`、`query`），由 `arch/module-slice-boundaries` 自动守护内部层级 DAG、底座纯度、兼容壳禁用与 `<module>/tests/` 就近测试布局。独立 C++ FTT 头文件与单测位于 `src/ftt/` 与 `src/ftt/tests/`；顶层 `tests/` 仅保留跨层端到端套件（`integration/`、`features/`、`architecture/`、`examples/`、`generalization/`）与共享测试夹具。
 
 ## 验证公开入口路径
 

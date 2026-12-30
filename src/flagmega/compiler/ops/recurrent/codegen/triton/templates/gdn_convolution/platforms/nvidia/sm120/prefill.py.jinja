@@ -1,15 +1,15 @@
 # flagmega-kernel: gdn_convolution/sm120_prefill platform=nvidia architecture=sm120
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% if render_calls | selectattr("verify_conv_trace", "defined") | list %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_state import _verify_conv
+from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.verify_state import _verify_conv
 {% endif %}
 {% if render_calls | selectattr("family", "equalto", "gated_delta_net") | selectattr("variant", "equalto", "sm120_chunked_wy") | list %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.gdn_chunked_wy import (
+from flagmega.compiler.ops.recurrent.codegen.triton.kernels.platforms.nvidia.sm120.gdn_chunked_wy import (
     dispatch_sm120_chunked_wy_phase as _sm120_chunked_wy_phase,
 )
 {% endif %}
 {% if render_calls | selectattr("family", "equalto", "gated_delta_net") | selectattr("variant", "equalto", "sm120_verify_scan") | list %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.gdn_chunked_wy import (
+from flagmega.compiler.ops.recurrent.codegen.triton.kernels.platforms.nvidia.sm120.gdn_chunked_wy import (
     sm120_verify_scan_head as _sm120_verify_scan_head,
 )
 {% endif %}

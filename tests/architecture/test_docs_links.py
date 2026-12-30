@@ -96,12 +96,11 @@ def test_docs_have_bilingual_zh_cn_pairs_and_mkdocs_nav_entries():
     zh = [path for path in all_md if path.endswith(".zh-CN.md")]
 
     assert [path[:-3] + ".zh-CN.md" for path in en] == zh
-    for en_rel, zh_rel in zip(en, zh, strict=True):
-        en_name = Path(en_rel).name
-        zh_name = Path(zh_rel).name
-        assert f"({zh_name})" in (docs / en_rel).read_text(encoding="utf-8"), en_rel
-        assert f"({en_name})" in (docs / zh_rel).read_text(encoding="utf-8"), zh_rel
 
     mkdocs_text = (REPO / "mkdocs.yml").read_text(encoding="utf-8")
-    missing_from_nav = [path for path in all_md if path not in mkdocs_text]
+    assert "docs_structure: suffix" in mkdocs_text
+    assert "reconfigure_material: true" in mkdocs_text
+    assert "locale: zh-CN" in mkdocs_text
+    assert ".zh-CN.md" not in mkdocs_text
+    missing_from_nav = [path for path in en if path not in mkdocs_text]
     assert missing_from_nav == []

@@ -8,7 +8,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.runtime import load
 from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Runtime
 
-from tests.codegen.triton.test_program_dag import compile_fork_join
+from flagmega.compiler.core.codegen.triton.tests.test_program_dag import compile_fork_join
 from tests.devices import is_nvidia_sm90
 
 

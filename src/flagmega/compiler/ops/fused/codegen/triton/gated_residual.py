@@ -45,14 +45,15 @@ def gated_residual_add_call(raw) -> dict[str, object]:
     tile_n = int(raw.get("parameters", {}).get("tile_n", min(1024, _next_power_of_two(width))))
     attrs = raw.get("semantic_attrs", {})
     outer_mode = bool(attrs.get("outer_mode", False))
-    gate_extra = {}
-    if outer_mode:
-        gate_extra["gate_stride"] = int(gate["abi"]["scalar_storage_strides"][0])
-        if "gate_col_offset" in attrs:
-            gate_extra["gate_col_offset"] = int(attrs["gate_col_offset"])
-        if "gate_out_scale" in attrs:
-            gate_extra["gate_in_scale"] = repr(float(attrs["gate_in_scale"]))
-            gate_extra["gate_out_scale"] = repr(float(attrs["gate_out_scale"]))
+    streams = int(attrs.get("streams", 1))
+    has_gate_scale = outer_mode and "gate_out_scale" in attrs
+    gate_extra: dict[str, object] = {
+        "gate_stride": int(gate["abi"]["scalar_storage_strides"][0]) if outer_mode else streams,
+        "gate_col_offset": int(attrs.get("gate_col_offset", 0)) if outer_mode else 0,
+        "has_gate_scale": has_gate_scale,
+        "gate_in_scale": repr(float(attrs["gate_in_scale"])) if has_gate_scale else "1.0",
+        "gate_out_scale": repr(float(attrs["gate_out_scale"])) if has_gate_scale else "1.0",
+    }
     return {
         "res": _pointer(res),
         "branch": _pointer(branch),
@@ -63,7 +64,7 @@ def gated_residual_add_call(raw) -> dict[str, object]:
         "tile_n": tile_n,
         "tiles_per_row": -(-width // tile_n),
         "outer_mode": outer_mode,
-        "streams": int(attrs.get("streams", 1)),
+        "streams": streams,
         "hidden": int(attrs.get("hidden", width)),
         "out_dtype": _triton_dtype(dst["abi"]["scalar_dtype"]),
         **gate_extra,

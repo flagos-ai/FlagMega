@@ -1,7 +1,5 @@
 # 常见问题（FAQ）
 
-> English: [`faq.md`](faq.md)
-
 ## FlagMega 是什么？
 
 FlagMega 是面向 FlagTree 的分阶段模型编译器与运行时。它把模型 checkpoint 导入为带类型的

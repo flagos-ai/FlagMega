@@ -178,19 +178,34 @@ def bind_preencoded(torch, codes, scales, result_type, attrs, *, tensor_scale=No
         decoded = decode_native_rows(rows, native, logical_k=width).reshape(*codes.shape[:-1], width)
     elif result_type.encoding.name == "nvfp4":
         from flagmega.ir.formats.nvfp4 import decode_operands
-        from flagmega.ir.formats.weight_storage import NVFP4_GLOBAL_SCALE
+        from flagmega.ir.formats.weight_storage import NVFP4_GLOBAL_SCALE, unswizzle_block_scale
 
-        rows = codes.reshape(-1, codes.shape[-1])
-        scale_rows = scales.reshape(-1, scales.shape[-1])
-        t_scale = NVFP4_GLOBAL_SCALE if tensor_scale is None else tensor_scale
-        if "dequant_dtype" in attrs:
-            decoded = decode_operands(
-                rows, scale_rows, tensor_scale=t_scale, dtype=getattr(torch, attrs["dequant_dtype"])
-            ).float()
-        else:
-            decoded = decode_operands(rows, scale_rows)
-            decoded = decoded * (t_scale if isinstance(t_scale, (int, float)) else t_scale.float())
-        decoded = decoded.reshape(*codes.shape[:-1], width)
+        batch_shape = codes.shape[:-2]
+        n_rows, code_w = codes.shape[-2], codes.shape[-1]
+        s_rows, s_cols = scales.shape[-2], scales.shape[-1]
+        codes_b = codes.reshape(-1, n_rows, code_w)
+        scales_b = scales.reshape(-1, s_rows, s_cols)
+        block_rows = int(attrs.get("scale_block_rows", 128))
+        decoded_list = []
+        for idx in range(codes_b.shape[0]):
+            s_mat = scales_b[idx]
+            if attrs.get("swizzled_scales"):
+                s_mat = unswizzle_block_scale(
+                    s_mat.contiguous().view(torch.uint8), n_rows, width // 16, block_rows=block_rows,
+                )
+            t_scale = NVFP4_GLOBAL_SCALE if tensor_scale is None else (
+                tensor_scale if isinstance(tensor_scale, (int, float))
+                else tensor_scale.reshape(-1, 1, 1)[idx]
+            )
+            if "dequant_dtype" in attrs:
+                dec = decode_operands(
+                    codes_b[idx], s_mat, tensor_scale=t_scale, dtype=getattr(torch, attrs["dequant_dtype"]),
+                ).float()
+            else:
+                dec = decode_operands(codes_b[idx], s_mat)
+                dec = dec * (t_scale if isinstance(t_scale, (int, float)) else t_scale.float())
+            decoded_list.append(dec)
+        decoded = torch.stack(decoded_list, dim=0).reshape(*batch_shape, n_rows, width)
     else:
         block_n, block_k = attrs["scale_block"]
         if codes.dtype == torch.uint8:

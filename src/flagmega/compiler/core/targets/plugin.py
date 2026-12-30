@@ -235,6 +235,10 @@ class ConfiguredTarget(BaseTargetPlugin):
         return module
 
     def prepare_pre_vectorize(self, module):
+        if getattr(self, "codegen_backend", None) in (None, "triton"):
+            from flagmega.compiler.core.passes.core.nvfp4_weight_layout import specialize_nvfp4_weight_scales
+
+            module = specialize_nvfp4_weight_scales(module, self.hardware, self.implementation_catalog())
         return module
 
     def prefer_scalar_vectorization(self, node, module) -> bool:

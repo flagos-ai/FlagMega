@@ -7,7 +7,8 @@ import pytest
 from flagmega.lint import evaluate_lint_gate
 
 SOURCE = "src/flagmega/"
-FTT_ARCH = "compiler/core/codegen/cpp/ftt/include/ftt/arch/"
+FTT_ROOT = "src/ftt/"
+FTT_ARCH = FTT_ROOT + "include/ftt/arch/"
 PURITY = "arch/abi-and-core-purity"
 TEMPLATE_PURITY = "arch/portable-template-purity"
 SCHEDULE_PURITY = "arch/schedule-config-purity"
@@ -104,6 +105,8 @@ def findings(root, *rules, **options):
      FTT_ARCH + "hexagon/primitive_ops_hvx.h", ""),
     ("arch/ftt-arch-boundary", FTT_ARCH + "hexagon/detail/attention.hpp", "",
      FTT_ARCH + "hexagon/host_api.h", ""),
+    ("arch/ftt-arch-boundary", FTT_ROOT + "include/ftt/kernels/matmul.h", "",
+     FTT_ARCH + "hexagon/host_api.h", ""),
     (PURITY, "abi/memory/probe.py", 'variant = "sm120"\nfrom foo import qwen',
      "abi/memory/layout.py", 'variant = "linear"\n# qwen and sm120'),
     (PURITY, "io/wire_names.py", 'tag = "sm120_qwen4"\n',
@@ -150,11 +153,14 @@ def findings(root, *rules, **options):
      "def allow(profile):\n    return 'norm_rope' in profile.enabled_patterns\n"),
 ])
 def test_architecture_rules(tmp_path, rule, path, source, allowed_path, allowed_source):
-    write(tmp_path, SOURCE + allowed_path, allowed_source)
+    (tmp_path / SOURCE).mkdir(parents=True, exist_ok=True)
+    full_allowed = allowed_path if allowed_path.startswith("src/") else SOURCE + allowed_path
+    full_path = path if path.startswith("src/") else SOURCE + path
+    write(tmp_path, full_allowed, allowed_source)
     assert findings(tmp_path, rule) == []
-    write(tmp_path, SOURCE + path, source)
+    write(tmp_path, full_path, source)
     result = findings(tmp_path, rule)
-    assert result and {item["path"] for item in result} == {SOURCE + path}
+    assert result and {item["path"] for item in result} == {full_path}
 
 
 def test_runtime_hal_allowance_is_limited_to_thin_glue(tmp_path):

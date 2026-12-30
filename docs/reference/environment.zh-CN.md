@@ -1,7 +1,5 @@
 # 环境变量
 
-> English: [`environment.md`](environment.md)
-
 只有下文列出的变量面向用户。其他所有 `FLAGMEGA_*` 变量均属于内部开发或调优开关，不属于兼容性接口，具体名称可能会在不经过弃用流程的情况下发生变化。
 
 <a id="install-and-backend"></a>

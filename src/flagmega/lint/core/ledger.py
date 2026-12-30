@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from flagmega.lint.core.sources import SOURCE_DIRECTORY, Finding, line_count
+from flagmega.lint.core.sources import FTT_DIRECTORY, SOURCE_DIRECTORY, Finding, line_count
 from flagmega.lint.core.vocab import FTT_ARCH
 
 FILE_SIZE_RULE = "budget/file-and-dir-size"
@@ -57,7 +57,7 @@ def _counts(values: object, name: str) -> dict[str, int]:
 
 def _source_pattern(value: object) -> bool:
     return (
-        isinstance(value, str) and value.startswith("src/flagmega/")
+        isinstance(value, str) and value.startswith(("src/flagmega/", "src/ftt/"))
         and ".." not in Path(value).parts and Path(value).as_posix() == value
     )
 
@@ -157,21 +157,29 @@ def apply_rule_exemptions(
     return remaining, stale
 
 
-def measure_sizes(root: Path, paths: Iterable[Path]) -> dict[str, tuple[int, int]]:
+def measure_sizes(
+    root: Path, paths: Iterable[Path], ftt_paths: Iterable[Path] = (),
+) -> dict[str, tuple[int, int]]:
     measures: dict[str, tuple[int, int]] = {}
     vendor_totals: Counter[Path] = Counter()
     for path in paths:
         limit = FILE_SIZE_LIMITS.get(path.suffix)
+        if limit is None:
+            continue
+        length = line_count(root / SOURCE_DIRECTORY / path)
+        measures[(SOURCE_DIRECTORY / path).as_posix()] = (length, limit)
+    for path in ftt_paths:
+        limit = FILE_SIZE_LIMITS.get(path.suffix)
         vendor = path.is_relative_to(FTT_ARCH) and len(path.parts) > len(FTT_ARCH.parts) + 1
         if limit is None and not vendor:
             continue
-        length = line_count(root / SOURCE_DIRECTORY / path)
+        length = line_count(root / FTT_DIRECTORY / path)
         if limit is not None:
-            measures[(SOURCE_DIRECTORY / path).as_posix()] = (length, limit)
+            measures[(FTT_DIRECTORY / path).as_posix()] = (length, limit)
         if vendor:
             vendor_totals[Path(*path.parts[:len(FTT_ARCH.parts) + 1])] += length
     for path, length in vendor_totals.items():
-        measures[(SOURCE_DIRECTORY / path).as_posix()] = (length, VENDOR_SIZE_LIMIT)
+        measures[(FTT_DIRECTORY / path).as_posix()] = (length, VENDOR_SIZE_LIMIT)
     return measures
 
 

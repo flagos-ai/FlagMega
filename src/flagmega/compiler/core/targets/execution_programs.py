@@ -106,9 +106,16 @@ def plan_execution_programs(module, target, kernels):
     from flagmega.compiler.core.targets.owner_execution_programs import _tile_one_owner_programs
 
     capability = getattr(getattr(target, "machine", None), "capability", None)
+    binding = module.metadata.get("shape_bucket_binding")
+    static_pdl_kernels = any(
+        isinstance(node.attrs.get("parameters"), Mapping)
+        and node.attrs["parameters"].get("supports_static_pdl")
+        for node in kernels
+    )
     if (getattr(capability, "supports_pdl", False)
             and getattr(capability, "compute_major", 0) >= 9
-            and is_bounded_pdl_bucket(module.metadata)):
+            and (is_bounded_pdl_bucket(module.metadata)
+                 or (static_pdl_kernels and (binding is None or binding.get("is_static_point") is True)))):
         module = replace(module, metadata={**module.metadata, "nvidia_pdl": True})
     if 'kernel_program_partition' in module.metadata:
         return _tile_one_owner_programs(module, target, kernels)

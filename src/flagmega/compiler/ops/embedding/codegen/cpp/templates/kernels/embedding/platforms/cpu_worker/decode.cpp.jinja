@@ -102,7 +102,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% endfor %}
 {% elif cpp_section == "routed_bank_gate_up_amd_amd_dp4a_q4_0x8" %}
 // flagmega-kernel: routed_bank_gate_up/amd_dp4a_q4_0x8 platform=amd
-#include <ftt/kernels/q4_0x8.h>
+#include <ftt/ops/matmul/q4_0x8.h>
 {% for call in render_calls if call.family == "routed_bank_gate_up" and call.variant == "amd_dp4a_q4_0x8" %}
 {% set row_bytes = call.hidden_size // 256 * 144 %}
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {

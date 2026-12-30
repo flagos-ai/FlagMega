@@ -121,7 +121,7 @@ def _match_hc_mix(
             ),
             None,
         )
-        if get_upd is None or get_upd.id in protected:
+        if get_upd is None:
             return None
     elif uses[hc_nd.id] != 2:
         return None

@@ -1,7 +1,5 @@
 # Serving
 
-> 中文版：[`serving.zh-CN.md`](serving.zh-CN.md)
-
 FlagMega serves verified full-vocabulary decoder artifacts through an HTTP server
 (`flagmega serve`) with automatic hardware-matched downloads from Hugging Face, ModelScope,
 or local directories, an interactive chat CLI (`python -m flagmega.serving.chat_cli`), and
@@ -125,7 +123,7 @@ example, MR100 G32 uses W4A16 weights even with BF16 routed outputs; optional MM
 stay local to the example). Full flag references and backend support matrices live in
 [`artifact export-serve`](../reference/cli.md#artifact-export-serve),
 [`artifact publish`](../reference/cli.md#artifact-publish), and
-[Features](../reference/features.md).
+[Features](../features/index.md).
 
 ## Continuous Batching
 
@@ -191,5 +189,5 @@ python -m flagmega.serving.chat_cli \
 
 - [Benchmarking](benchmarking.md) — measure decode with matched controls.
 - [Artifacts](artifacts.md) — verify and load artifacts programmatically.
-- [Features](../reference/features.md) — supported targets, backends, and serving capabilities.
+- [Features](../features/index.md) — supported targets, backends, and serving capabilities.
 - [Example 03](https://github.com/flagos-ai/FlagMega/blob/main/examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/README.md) — served quantized model with MTP.

@@ -3,16 +3,20 @@
 """C++ (FTT) codegen backend for FlagMega artifacts.
 
 Selecting this backend produces a generated ``generated_kernels.cpp`` built
-against the FTT header library under ``ftt/include``, compiled to one shared
-library and launched through the plain-C ABI in ``<ftt/runtime.h>``. The
+against the FTT header library under ``src/ftt/include``, compiled to one shared
+library and launched through the plain-C ABI in ``<flagmega/runtime.h>``. The
 Triton backend under ``codegen/triton`` remains the default; this is the
 alternative emission of the same selected, bufferized TIR.
 """
 
 from flagmega.compiler.core.codegen.cpp.build import (
+    FLAGMEGA_ABI_INCLUDE_DIR,
     FTT_INCLUDE_DIR,
+    FTT_ROOT,
     CppToolchain,
     build_cpp_package,
+    cpp_include_dirs,
+    cpp_include_flags,
     resolve_toolchain,
     toolchain_available,
 )
@@ -38,8 +42,12 @@ __all__ = [
     "CppKernelTemplateSpec",
     "CppTemplateRegistry",
     "CppToolchain",
+    "FLAGMEGA_ABI_INCLUDE_DIR",
     "FTT_INCLUDE_DIR",
+    "FTT_ROOT",
     "build_cpp_package",
+    "cpp_include_dirs",
+    "cpp_include_flags",
     "cpp_scalar_type",
     "describe_cpp_package",
     "render_cpp_package",

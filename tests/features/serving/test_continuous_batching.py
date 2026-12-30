@@ -16,7 +16,7 @@ from flagmega.ir.schemas.states.paged_attention import paged_attention_state_con
 from flagmega.runtime import MultiBucketCallGraphRuntime, PagedAttentionState, create_paged_attention_state, load
 from flagmega.serving import ContinuousBatchEngine, TextGenerationEngine
 from flagmega.serving.backends.artifact import ArtifactBackend
-from tests.importer.llama3.test_llama3_importer import _checkpoint, _config
+from flagmega.compiler.models.llama3.tests.test_llama3_importer import _checkpoint, _config
 
 
 def _cli(*args):

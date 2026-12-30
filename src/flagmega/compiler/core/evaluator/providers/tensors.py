@@ -12,7 +12,7 @@ from flagmega.compiler.core.evaluator.providers.quantized_tensor import (
     reference_quantize,
 )
 from flagmega.compiler.core.evaluator.providers.registry import register_evaluator, weight_transform
-from flagmega.ir.formats.weight_storage import swap_nibbles, unswizzle_block_scale
+from flagmega.ir.formats.weight_storage import swap_nibbles, swizzle_block_scale, unswizzle_block_scale
 from flagmega.ir.ops.tensors.broadcast_to import _input_physical_shape
 from flagmega.ir.types import DType, VectorType
 from flagmega.ir.types.axis import normalize_axis
@@ -80,6 +80,9 @@ def evaluate_weight_storage_recipe(cls, node, arguments, context):
     if transform == "unswizzle_block_scale":
         value = arguments[0].contiguous().view(context.torch.uint8)
         return unswizzle_block_scale(value, **node.attrs["options"]).contiguous()
+    if transform == "swizzle_block_scale":
+        value = arguments[0].contiguous().view(context.torch.uint8)
+        return swizzle_block_scale(value, **node.attrs["options"]).contiguous()
     if transform == "dequantize_nvfp4":
         from flagmega.compiler.core.evaluator.providers.tensor_helpers import dequantize_e2m1
 

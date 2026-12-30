@@ -36,7 +36,7 @@ def test_llama_dynamic_import_and_multi_bucket_executable(tmp_path, capsys, targ
 
     from flagmega.ir import DimVar, load_module
     from flagmega.ir.schemas.decode_geometry import is_exact_single_token
-    from tests.importer.llama3.test_llama3_importer import _checkpoint, _config
+    from flagmega.compiler.models.llama3.tests.test_llama3_importer import _checkpoint, _config
 
     config = _config(num_hidden_layers=1)
     source = _checkpoint(config)
@@ -72,7 +72,7 @@ def test_qwen35_moe_multibucket_shares_verified_readonly_image(tmp_path, capsys)
 
     from safetensors.torch import save_file
 
-    from tests.importer.qwen3_5_moe.helpers import checkpoint, configuration
+    from flagmega.compiler.models.qwen3_5.tests.helpers import checkpoint, configuration
 
     source = checkpoint(configuration(("linear_attention", "full_attention")), with_values=True)
     model = tmp_path / "model"
@@ -98,7 +98,7 @@ def test_import_refines_geometry_without_staticizing_intervals(family, tmp_path,
 
     from flagmega.ir import DimConst, DimVar, load_module
     from flagmega.ir.schemas.decode_geometry import is_exact_single_token
-    from tests.importer.qwen3_5_moe.helpers import checkpoint as moe_checkpoint
+    from flagmega.compiler.models.qwen3_5.tests.helpers import checkpoint as moe_checkpoint
     from tests.integration.qwen3.helpers import full_checkpoint
 
     source = full_checkpoint() if family == "qwen3" else moe_checkpoint(with_values=True)

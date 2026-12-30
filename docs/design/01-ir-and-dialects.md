@@ -1,7 +1,5 @@
 # Core IR, Fusion & Dialects
 
-> 中文版：[`01-ir-and-dialects.zh-CN.md`](01-ir-and-dialects.zh-CN.md)
-
 **Outcome and time.** In 12 minutes you will be able to follow an operator declaration
 into a typed checkpoint and review a fusion or dialect change at its ownership boundary.
 

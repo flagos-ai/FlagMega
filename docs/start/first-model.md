@@ -1,7 +1,5 @@
 # Your first model
 
-> 中文版：[`first-model.zh-CN.md`](first-model.zh-CN.md)
-
 **Goal:** compile a real checkpoint into a verified GPU executable artifact, run one decode
 step, and read its logits and paged KV state.
 

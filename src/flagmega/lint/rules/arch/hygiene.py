@@ -59,8 +59,8 @@ _LEVELS = {
         ("common",),
         ("distributed",),
         ("tensor", "elementwise"),
-        ("quantized", "norm"),
-        ("matmul", "attention", "recurrent", "moe", "residual", "embedding", "sampling"),
+        ("norm",),
+        ("matmul", "conv", "attention", "recurrent", "moe", "residual", "embedding", "sampling"),
     ))
     for category in categories
 }
@@ -217,7 +217,7 @@ def _catalog_layout(root: Path) -> Iterator[Finding]:
                 yield _layout_finding(root, path, "Obsolete operator directory")
     base = root / _TRITON
     for directory in sorted(_live_dirs(base)):
-        if directory.name not in _TRITON_PACKAGES:
+        if directory.name not in _TRITON_PACKAGES | {"tests"}:
             yield _layout_finding(root, directory, "Unexpected Triton package directory")
     if base.is_dir():
         for file in sorted(base.iterdir()):

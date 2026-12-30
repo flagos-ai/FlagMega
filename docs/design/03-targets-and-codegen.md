@@ -1,7 +1,5 @@
 # Targets, Codegen Backends & Microkernels
 
-> 中文版：[`03-targets-and-codegen.zh-CN.md`](03-targets-and-codegen.zh-CN.md)
-
 **Outcome and time.** In 12 minutes you will be able to trace a kernel choice from target
 capabilities through a catalog and renderer to the execution package.
 
@@ -157,7 +155,7 @@ sections and verifies its descriptor after the reader validates the IR and diges
 flagmega lint --rule arch/plugin-isolation --rule arch/layer-dag --json
 flagmega lint --rule taxonomy/platform-placement --rule static/jinja-ast --json
 flagmega query target nvidia-sm120 --json
-flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
+flagmega query where --role microkernel --platform nvidia/sm120 --category matmul --json
 flagmega query ext CodegenBackend --json
 ```
 

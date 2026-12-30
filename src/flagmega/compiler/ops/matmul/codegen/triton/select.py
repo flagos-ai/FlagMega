@@ -60,7 +60,7 @@ class DenseMatmulCandidateProvider:
         )
 
         if isinstance(context.module.node_map[node.inputs[1]].type, QuantizedTensorType):
-            from flagmega.compiler.ops.quantized.codegen.triton.select import propose_quantized_matmul
+            from flagmega.compiler.ops.matmul.codegen.triton.quantized.select import propose_quantized_matmul
 
             return propose_quantized_matmul(node, context)
 
@@ -143,7 +143,7 @@ class DenseMatmulCandidateProvider:
         distribution_contract = dense_matmul_distribution_contract(
             node, context.module
         )
-        for proposer in (_propose_router_warp_fma, _propose_dense_mma, _propose_contiguous_matmul, _propose_tiled_gemm):
+        for proposer in (_propose_router_warp_fma, _propose_contiguous_matmul, _propose_dense_mma, _propose_tiled_gemm):
             if (proposal := proposer(node, context, vector_contract, distribution_contract)) is not None:
                 return proposal
         return self._propose_logical(
@@ -259,19 +259,21 @@ def _propose_dense_mma(node, context, vector_contract, distribution_contract):
         or lhs_t.rank != 2 or rhs_t.rank != 2 or out_t.rank != 2
         or _scalar_dtype(lhs_t) not in {DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16}
         or _scalar_dtype(rhs_t) not in {DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16}
-        or _scalar_dtype(out_t) != DType.FLOAT32
+        or _scalar_dtype(out_t) not in {DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16}
     ):
         return None
     m_dim, k_dim = lhs_t.shape
     n_dim = out_t.shape[1]
     if not (k_dim.is_fixed and n_dim.is_fixed):
         return None
+    if _scalar_dtype(out_t) != DType.FLOAT32 and not (m_dim.is_fixed and k_dim.fixed_value % 16 != 0):
+        return None
     m_max = m_dim.fixed_value if m_dim.is_fixed else (m_dim.maximum or 1)
     n, k = n_dim.fixed_value, k_dim.fixed_value
     if not distribution_contract.get("all_broadcast", True):
         return None
     candidates = context.implementations("dense_matmul", node=node)
-    problem = ScheduleProblem("matmul", m=m_max, n=n, k=k, dtype=DType.FLOAT32)
+    problem = ScheduleProblem("matmul", m=m_max, n=n, k=k, dtype=_scalar_dtype(out_t))
     impl, rule = select_scheduled_implementation(
         hardware, candidates, problem,
         predicate=lambda c: c.contract.get("kernel_scheme") == "dense_mma",
@@ -358,13 +360,11 @@ def _propose_contiguous_matmul(node, context, vector_contract, distribution_cont
 
 def _propose_tiled_gemm(node, context, vector_contract, distribution_contract):
     from flagmega.compiler.core.codegen.triton.families.selection.core import TritonCandidateProposal
-    from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
-        bind_mma_schedule,
-        select_scheduled_implementation,
-    )
+    from flagmega.compiler.core.codegen.triton.families.selection.dispatch import select_scheduled_implementation
     from flagmega.compiler.ops.matmul.codegen.triton.dense_matmul.dense_predicates import (
         _configure_dense_implementation,
     )
+    from flagmega.compiler.ops.matmul.codegen.triton.quantized.schedule import bind_mma_schedule
     from flagmega.contracts.schedule_solver import ScheduleProblem
     from flagmega.ir import DistributedType, QuantizedTensorType, TensorLayout
     from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of

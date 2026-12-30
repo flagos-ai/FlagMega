@@ -205,21 +205,27 @@ def configure_descriptor(original, mode):
         "trace_owners": "one CTA thread0/event, no atomics",
         "trace_effect": "diagnostic auxiliary write-only memory; not a model pool or BufferPlan alias",
     }
-    root = Path(__file__).parent
-    paths = [
-        root / "operator_profile.py",
-        root / "templates/entrypoints/call_graph.cpp.jinja",
-        root / "templates/entrypoints/platforms/nvidia/launch.cpp.jinja",
-        root / "ftt/include/ftt/arch/nvidia/host_api.h",
-        root / "ftt/include/ftt/arch/nvidia/primitive_ops.h",
-    ]
-    metadata["implementation_sources"] = {
-        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths
-    }
+    metadata["implementation_sources"] = _profile_implementation_sources(Path(__file__).parent)
     metadata["implementation_sha256"] = digest(metadata["implementation_sources"])
     result["operator_profile"] = metadata
     result["entry_template"] = "entrypoints/call_graph_profile.cpp.jinja"
     return result
+
+
+def _profile_implementation_sources(root: Path) -> dict[str, str]:
+    from flagmega.compiler.core.codegen.cpp.build_support.toolchain import FTT_INCLUDE_DIR
+
+    entries = (
+        ("operator_profile.py", root / "operator_profile.py"),
+        ("templates/entrypoints/call_graph.cpp.jinja", root / "templates/entrypoints/call_graph.cpp.jinja"),
+        (
+            "templates/entrypoints/platforms/nvidia/launch.cpp.jinja",
+            root / "templates/entrypoints/platforms/nvidia/launch.cpp.jinja",
+        ),
+        ("ftt/include/ftt/arch/nvidia/host_api.h", FTT_INCLUDE_DIR / "ftt/arch/nvidia/host_api.h"),
+        ("ftt/include/ftt/arch/nvidia/primitive_ops.h", FTT_INCLUDE_DIR / "ftt/arch/nvidia/primitive_ops.h"),
+    )
+    return {key: hashlib.sha256(path.read_bytes()).hexdigest() for key, path in entries}
 
 
 def _plan_v1_profile_invocations(main, schedules, aliases):
@@ -403,13 +409,7 @@ def _configure_v2(original):
         "producer roles",
         "container_multiplicities": multiplicities,
     }
-    root = Path(__file__).parent
-    paths = [root / 'operator_profile.py', root / 'templates/entrypoints/call_graph.cpp.jinja',
-             root / 'templates/entrypoints/platforms/nvidia/launch.cpp.jinja',
-             root / 'ftt/include/ftt/arch/nvidia/host_api.h',
-             root / 'ftt/include/ftt/arch/nvidia/primitive_ops.h']
-    metadata['implementation_sources'] = {
-        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
+    metadata['implementation_sources'] = _profile_implementation_sources(Path(__file__).parent)
     metadata['implementation_sha256'] = digest(metadata['implementation_sources'])
     result['operator_profile'] = metadata
     result['entry_template'] = 'entrypoints/call_graph_profile.cpp.jinja'

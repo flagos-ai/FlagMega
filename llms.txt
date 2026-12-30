@@ -55,7 +55,7 @@ Pinned FlagTree revision: see `ci/flagtree-ref.txt`
 
 ## Reference
 
-- [Feature & backend support matrix](https://github.com/flagos-ai/FlagMega/blob/main/docs/reference/features.md): hardware-agnostic vs. capability-dependent feature matrix and current limitations across all 9 backends (15 targets).
+- [Feature & backend support matrix](https://github.com/flagos-ai/FlagMega/blob/main/docs/features/index.md): 8 vertical feature domains (45 capabilities), generalization ratings, limitations, and 1-to-1 `tests/features/` regression links across all 9 backends (15 targets).
 - [CLI](https://github.com/flagos-ai/FlagMega/blob/main/docs/reference/cli.md): every command, option, JSON envelope, exit code.
 - [Stages](https://github.com/flagos-ai/FlagMega/blob/main/docs/reference/stages.md): shared and target-extension stages with input/output states.
 - [Artifact format](https://github.com/flagos-ai/FlagMega/blob/main/docs/reference/artifact-format.md): manifest fields and section kinds.

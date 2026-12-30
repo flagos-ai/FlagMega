@@ -8,7 +8,7 @@ from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.ggml_deq
 {{ entry.kernel_decorator(call, prefer_inline=(launch_pdl | default(false) and call.weight_encoding is none and call.weight_scalar_dtype == "tl.bfloat16")) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
-{% set row_tasks = embedding_row_tasks | default(false) and tasks_per_owner | default(1) > 1 %}
+{% set row_tasks = (embedding_row_tasks | default(false) or call.row_tasks | default(false)) and tasks_per_owner | default(1) > 1 %}
 {% set feature_tasks = row_tasks and call.byte_feature_tile %}
 {% if row_tasks %}
 {% if feature_tasks %}
@@ -39,6 +39,7 @@ def {{ call.symbol }}({{ call.signature }}):
     value = _flagmega_iq4_nl_embedding(
         {{ call.weight }} + ({{ call.native_weight_row_offset }}),
         {{ call.global_feature }}, local_mask, {{ call.native_value_type }},
+        EXPLICIT_I32_BYTES={{ triton_explicit_i32_byte_loads | default(false) }},
     )
 {% elif call.weight_encoding in small_block_encodings %}
     weight_row = tl.full((1,), {{ call.native_weight_row_offset }}, tl.int64)
@@ -80,6 +81,8 @@ def {{ call.symbol }}({{ call.signature }}):
 {% else %}
         {{ call.weight }}, token_id, {{ call.global_feature }}, local_mask, {{ call.weight_hidden }}, {{ call.native_value_type }},
 {% endif %}
+        EXPLICIT_I32_BYTES={{ triton_explicit_i32_byte_loads | default(false) }},
+        AVOID_U16_LOAD={{ triton_avoid_u16_pointer_load | default(false) }},
     )
 {% else %}
     value = _flagmega_q4_k_embedding(
@@ -88,6 +91,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% else %}
         {{ call.weight }}, token_id, {{ call.global_feature }}, local_mask, {{ call.weight_hidden }}, {{ call.native_value_type }},
 {% endif %}
+        EXPLICIT_I32_BYTES={{ triton_explicit_i32_byte_loads | default(false) }},
     )
 {% endif %}
 {% else %}

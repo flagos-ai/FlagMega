@@ -75,6 +75,7 @@ def propose_hc_norm_down(node: Node, context, hint: Mapping[str, object]):
         "tile_k": int(rule.candidate.tile_k),
         "num_stages": int(rule.candidate.num_stages),
         "compute_num_warps": int(rule.candidate.num_warps),
+        "sm_count": max(1, int(hardware.compute.count)),
     }
     return _proposal((context.configure_implementation(impl, semantic_parameters=params),))
 
@@ -186,10 +187,11 @@ def hc_norm_down_call(raw) -> dict[str, object]:
             "q8_scales_ptr": _pointer(_buffer(raw, "workspaces", "q8_scales")),
             "native_phases": tuple(phases),
         }
+    sm_count = max(1, int(params.get("sm_count", 36)))
     phases = [
-        ("inject_norm_pack", (288, 1, 1), 8, None),
-        ("pack_w", (144, 1, 1), 4, None),
-        ("mma", (216, 1, 1), warps, None),
+        ("inject_norm_pack", (8 * sm_count, 1, 1), 8, None),
+        ("pack_w", (4 * sm_count, 1, 1), 4, None),
+        ("mma", (6 * sm_count, 1, 1), warps, None),
     ]
     extra_ws = {"hc_hi_ptr": "None", "hc_hs_ptr": "None"}
     if has_up:
@@ -198,8 +200,8 @@ def hc_norm_down_call(raw) -> dict[str, object]:
             "hc_hs_ptr": _pointer(_buffer(raw, "workspaces", "hc_hs")),
         }
         phases.extend((
-            ("preq_head", (144, 1, 1), 4, None),
-            ("up_collapse", (144, 1, 1), 4, None),
+            ("preq_head", (4 * sm_count, 1, 1), 4, None),
+            ("up_collapse", (4 * sm_count, 1, 1), 4, None),
         ))
     return {
         **common,

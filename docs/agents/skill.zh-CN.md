@@ -1,7 +1,5 @@
 # 开发者 Skill
 
-> English: [`skill.md`](skill.md)
-
 `skills/flagmega-developer/` 将“把这个模型优化得更快并拿出证据”转化为一套由代码强制执行的
 工作流。工作流的核心是 `flagmega opt` 子命令：一个只追加（append-only）的状态机，负责拒绝
 非法步骤、将每个候选方案绑定到已验证的 artifact，并且只有在收益超出噪声带时才更新最优结果。

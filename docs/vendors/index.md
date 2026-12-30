@@ -1,11 +1,9 @@
 # Integrate a hardware backend
 
-> 中文版：[`index.zh-CN.md`](index.zh-CN.md)
-
 Start with a target for one architecture and one executable model. The
 [live target and extension matrix](matrix.md) shows the built-in targets, registration
 sites, source locations, placement rules, and recipes for this checkout, and the
-[feature & backend support matrix](../reference/features.md) compares capability
+[feature & backend support matrix](../features/index.md) compares capability
 dependencies and feature coverage across all built-in backends.
 
 ## Shared compiler and runtime boundaries
@@ -48,7 +46,7 @@ FlagTree ListenAI build and simulator runtime. See [ListenAI Nebula](listenai.md
 supported boundary and current validation status.
 
 ```sh
-flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
+flagmega query where --role microkernel --platform nvidia/sm120 --category matmul --json
 flagmega query where --role template --platform nvidia/sm120 --category attention --json
 flagmega query recipe add-microkernel --json
 ```
@@ -57,7 +55,7 @@ flagmega query recipe add-microkernel --json
 
 Use this route for a vendor C++ device compiler or a custom C++ runtime. Reuse the same
 target and shared ABI. Provide architecture headers in
-`compiler/core/codegen/cpp/ftt/include/ftt/arch/<vendor>/` and kernel templates in
+`src/ftt/include/ftt/arch/<vendor>/` and kernel templates in
 `compiler/ops/<category>/codegen/cpp/templates/kernels/<family>/`. The shared FTT interface supplies
 static-shape vector and tensor operations over caller-owned memory.
 
@@ -120,7 +118,7 @@ flagmega query where --role hal --platform nvidia/sm120 --json
 flagmega query ext DeviceHal --json
 flagmega lint --json
 python scripts/generate_op_stubs.py --check
-python -m pytest tests/targets tests/architecture/test_devices.py -q
+python -m pytest src/flagmega/compiler/core/targets/tests tests/architecture/test_devices.py -q
 flagmega artifact verify "$ARTIFACT" --json
 flagmega opt gate --work-dir "$RUN" --stage s2 --json
 ```

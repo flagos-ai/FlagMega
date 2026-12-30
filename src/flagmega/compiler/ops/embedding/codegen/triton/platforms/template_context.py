@@ -13,7 +13,12 @@ register_triton_template_context_hook(
 register_triton_template_context_hook(
     "nvidia",
     lambda ctx: (
-        {"embedding_codebook_template": "kernels/_shared/ggml/platforms/nvidia/iq4_codebook.py.jinja"}
+        {
+            "embedding_iq4_dequant_module": (
+                "flagmega.compiler.ops.embedding.codegen.triton.kernels.platforms.nvidia.dequant"
+            ),
+            "embedding_export_iq4_codebook": True,
+        }
         if ctx.get("target_architecture") == "sm120"
         else {}
     ),
@@ -22,7 +27,8 @@ register_triton_template_context_hook(
     "amd",
     lambda _ctx: {
         "embedding_kernel_header_suffix": " platform=amd",
-        "embedding_native_helpers_template": "kernels/_shared/ggml/platforms/amd/native_gguf.py.jinja",
-        "embedding_iq4_lookup_expr": "_flagmega_amd_signed_byte(_flagmega_amd_iq4_nl_lookup(code.to(tl.uint32)), 0)",
+        "embedding_iq4_dequant_module": (
+            "flagmega.compiler.ops.embedding.codegen.triton.kernels.platforms.amd.dequant"
+        ),
     },
 )

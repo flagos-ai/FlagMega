@@ -1,7 +1,5 @@
 # System Layering & 5-Axis Taxonomy
 
-> 中文版：[`00-architecture.zh-CN.md`](00-architecture.zh-CN.md)
-
 **Outcome and time.** In 12 minutes you will be able to place a change in the layer DAG,
 identify its host, and check whether the proposed source path follows the taxonomy.
 
@@ -143,7 +141,7 @@ flagmega lint --rule arch/layer-dag --rule arch/plugin-isolation --json
 flagmega lint --pack taxonomy --json
 flagmega query ext --json
 flagmega query deps hosting --json
-flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
+flagmega query where --role microkernel --platform nvidia/sm120 --category matmul --json
 ```
 
 Use `arch/layer-dag` to check imports and `taxonomy/max-flat-files` to check directory
