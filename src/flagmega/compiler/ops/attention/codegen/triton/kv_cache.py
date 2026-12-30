@@ -83,6 +83,11 @@ def _cache_update_call(raw) -> dict[str, object]:
     kv_quant = "int8_g64" if cache_dtype == "uint8" else None
     state_type = next(value["type"] for value in raw["inputs"] if value["formal"] == "state")
     pooled_ratio = paged_attention_state_config_from_type(type_from_data(state_type)).pooled_ratio
+    if raw.get("kv_cache_forbid_quantized_or_pooled"):
+        if kv_quant == "int8_g64":
+            raise CodegenError("Paged KV cache update does not support int8_g64 KV cache on this target.")
+        if pooled_ratio is not None:
+            raise CodegenError("Paged KV cache update does not support pooled KV cache on this target.")
     storage_rows = cache_shape[3]
     if kv_quant == "int8_g64":
         block_size = storage_rows * 32 // 33

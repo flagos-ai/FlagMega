@@ -112,12 +112,12 @@ def ascend_planar_q4_parameters(width: int, k: int, vector_cores: int, *, hardwa
             if rule is not None:
                 parameters.update(
                     planar_q4_tile_n=rule.candidate.tile_n,
-                    planar_q4_tile_k=min(k, rule.candidate.tile_k),
+                    planar_q4_tile_k=min(k & -k, rule.candidate.tile_k),
                     planar_q4_loop_stages=int(rule.extra_param("planar_q4_loop_stages", rule.candidate.num_stages)),
                 )
                 return parameters
         if width <= vector_cores and width % 2 == 0:
-            parameters.update(planar_q4_tile_n=2, planar_q4_tile_k=min(k, 2048), planar_q4_loop_stages=2)
+            parameters.update(planar_q4_tile_n=2, planar_q4_tile_k=min(k & -k, 2048), planar_q4_loop_stages=2)
         elif width < 8 * vector_cores and width >= 4 * vector_cores and k >= 4096:
             parameters.update(planar_q4_tile_n=8, planar_q4_tile_k=1024, planar_q4_loop_stages=1)
         elif width % 16 == 0 and width // 16 >= wide_min_tasks:

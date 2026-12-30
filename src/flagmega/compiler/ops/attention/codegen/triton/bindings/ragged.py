@@ -14,6 +14,7 @@ from flagmega.compiler.core.codegen.triton.families.bindings.common import (
     register_builtin_family_encoder,
 )
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
+from flagmega.errors import CodegenError
 from flagmega.ir import type_from_data
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
 
@@ -72,7 +73,12 @@ def rotary_positions_call(raw):
 
 def _paged_bindings(raw):
     cache, offsets, lengths, slots, pages = (_input(raw, "state", index) for index in range(5))
-    blocks, layers, _, block, heads, packed_width = _shape(cache)
+    blocks, layers, planes, block, heads, packed_width = _shape(cache)
+    if raw.get("kv_cache_forbid_quantized_or_pooled"):
+        if cache["abi"]["scalar_dtype"] == "uint8":
+            raise CodegenError("Ragged paged attention does not support int8_g64 KV cache on this target.")
+        if planes != 2:
+            raise CodegenError("Ragged paged attention requires a two-plane KV cache on this target.")
     width = packed_width * int(cache["abi"]["scalar_lane_count"])
     return {
         "cache": _pointer(cache), "offsets": _pointer(offsets), "lengths": _pointer(lengths),
